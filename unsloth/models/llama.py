@@ -1177,7 +1177,7 @@ def fast_rms_layernorm_inference_gemma(
     XX *= variance.rsqrt_()
 
     if out_weight is None:
-        out_weight = self.weight + 1.0
+        out_weight = self.weight.to(torch.float32) + 1.0
     else:
         out_weight[:] = self.weight
         out_weight += 1.0
