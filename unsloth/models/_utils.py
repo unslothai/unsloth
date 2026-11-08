@@ -5987,7 +5987,10 @@ def offload_to_disk(
     name,
     temporary_location: str = "_unsloth_temporary_saved_buffers",
 ):
-    file_location = os.path.join(temporary_location, model.config._name_or_path)
+    # os.path.join drops temporary_location when the name is absolute, and ".." can leave it.
+    name_or_path = os.path.splitdrive(model.config._name_or_path)[1]
+    name_or_path = os.path.normpath(os.path.join(os.sep, name_or_path)).lstrip(os.sep)
+    file_location = os.path.join(temporary_location, name_or_path)
     if not os.path.exists(file_location):
         os.makedirs(file_location)
 
