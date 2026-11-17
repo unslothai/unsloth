@@ -1074,3 +1074,102 @@ def test_a_cpu_only_primary_is_saved_for_the_account_that_loaded_it(
     _unload(monkeypatch, env)
 
     assert len(env.saves) == saved
+
+
+class _SwitchingMlx(_FakeMlxOrchestrator):
+    def __init__(self, tmp_path):
+        super().__init__(tmp_path)
+        self.saves = 0
+
+    @property
+    def models(self):
+        return {self.active_model_name: {"is_mlx": True}} if self.active_model_name else {}
+
+    def save_prompt_cache_for_resume(self, should_abort):
+        self.saves += 1
+        directory = self.root / f"resume-mlx-{self.saves}"
+        directory.mkdir()
+        (directory / "text-0.safetensors").write_bytes(b"kv")
+        slot = {"filename": "text-0.safetensors", "store": "text"}
+        return {"engine": "mlx", "dir": str(directory), "fingerprint": (), "slots": [slot]}
+
+
+@pytest.fixture
+def mlx(env, monkeypatch, tmp_path):
+    import core.inference.orchestrator as orchestrator_mod
+    from hub.services.models import account_access
+
+    orch = _SwitchingMlx(tmp_path)
+    env.unload_model()
+    monkeypatch.setattr(kw, "_unload_kv", [], raising = False)
+    monkeypatch.setattr(orchestrator_mod, "peek_inference_backend", lambda: orch)
+    monkeypatch.setattr(account_access, "clear_resident", lambda owner: None)
+    monkeypatch.setattr(inference_routes, "release_chat_gpu_claim", lambda: True)
+    return orch
+
+
+def _unload_mlx(monkeypatch, env, orch):
+    _route_gate()
+    _stub_unload_backends(monkeypatch, llama = env, backend = orch)
+    request = UnloadRequest(model_path = orch.active_model_name)
+    asyncio.run(inference_routes.unload_model(request, "tester"))
+    assert orch.active_model_name is None
+
+
+def _load_mlx(orch, name):
+    orch.active_model_name = name
+    kw.note_model_loaded(orch)
+
+
+@pytest.mark.parametrize("keep_kv", [True, False])
+def test_switching_between_mlx_models_restores_each_ones_prompt_cache(
+    env, mlx, monkeypatch, keep_kv
+):
+    monkeypatch.setattr(settings, "get_auto_unload_keep_kv", lambda: keep_kv)
+
+    _unload_mlx(monkeypatch, env, mlx)
+    _load_mlx(mlx, "unsloth/B-MLX")
+    assert mlx.restores == []
+    _unload_mlx(monkeypatch, env, mlx)
+    _load_mlx(mlx, "unsloth/A-MLX")
+
+    if not keep_kv:
+        assert mlx.saves == 0 and mlx.restores == [] and kw._unload_kv == []
+        return
+    assert [m["identity"][0] for m in mlx.restores] == ["unsloth/A-MLX"]
+    assert not Path(mlx.restores[0]["dir"]).exists()
+    assert [m["identity"][0] for m in kw._unload_kv] == ["unsloth/B-MLX"]
+    _unload_mlx(monkeypatch, env, mlx)
+    _load_mlx(mlx, "unsloth/B-MLX")
+    assert [m["identity"][0] for m in mlx.restores] == ["unsloth/A-MLX", "unsloth/B-MLX"]
+
+
+def test_gguf_and_mlx_saves_are_restored_only_onto_their_own_model(env, mlx, monkeypatch):
+    _unload_mlx(monkeypatch, env, mlx)
+    env.reload()
+    kw.note_model_loaded(env)
+    assert env.restores == [] and mlx.restores == []
+    _unload(monkeypatch, env)
+    assert len(kw._unload_kv) == 2
+
+    _load_mlx(mlx, "unsloth/A-MLX")
+    assert len(mlx.restores) == 1 and env.restores == []
+    mlx.active_model_name = None
+    env.reload()
+    kw.note_model_loaded(env)
+    assert [m["gguf"] for m in env.restores] == [env._gguf_path]
+    assert len(mlx.restores) == 1 and kw._unload_kv == []
+
+
+@pytest.mark.parametrize("swapped", ["unsloth/B-MLX", "unsloth/A-MLX"])
+def test_an_mlx_load_restores_the_newest_save_of_its_own_model(env, mlx, monkeypatch, swapped):
+    _unload_mlx(monkeypatch, env, mlx)
+    unloaded = kw._unload_kv[0]
+    swap = mlx.save_prompt_cache_for_resume(lambda: False)
+    kw._set_kv_resume({"identity": (swapped, None, swapped, "mlx"), "origin": "swap", **swap})
+
+    _load_mlx(mlx, "unsloth/A-MLX")
+
+    newest = swapped == "unsloth/A-MLX"
+    assert [m["dir"] for m in mlx.restores] == [(swap if newest else unloaded)["dir"]]
+    assert not Path(swap["dir"]).exists() and not Path(unloaded["dir"]).exists()

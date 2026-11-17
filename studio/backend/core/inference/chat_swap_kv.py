@@ -319,6 +319,14 @@ def mlx_chat_identity(orchestrator):
     return (name, None, getattr(orchestrator, "_openai_advertised_id", None) or name, "mlx")
 
 
+def _mlx_saver():
+    from core.inference.orchestrator import peek_inference_backend
+
+    orchestrator = peek_inference_backend()
+    identity = mlx_chat_identity(orchestrator)
+    return None if identity is None else (identity, orchestrator.save_prompt_cache_for_resume)
+
+
 def _chat_saver():
     from core.inference.llama_keepwarm import _loaded_identity
     from routes.inference import get_llama_cpp_backend
@@ -329,11 +337,7 @@ def _chat_saver():
         if not getattr(llama, "_gguf_path", None):
             return None
         return identity, llama.save_slots_for_resume
-    from core.inference.orchestrator import peek_inference_backend
-
-    orchestrator = peek_inference_backend()
-    identity = mlx_chat_identity(orchestrator)
-    return None if identity is None else (identity, orchestrator.save_prompt_cache_for_resume)
+    return _mlx_saver()
 
 
 def _save_in_thread(save, should_abort, abort: threading.Event, loop, future) -> None:
@@ -361,7 +365,8 @@ def _save_in_thread(save, should_abort, abort: threading.Event, loop, future) ->
         _delete(manifest)
 
 
-async def save_chat_kv_before_unload() -> None:
+async def save_chat_kv_before_unload(*, mlx: bool = False) -> None:
+    """Save the outgoing chat model's KV: llama-server's, or with ``mlx`` the MLX worker's."""
     from core.inference.llama_keepwarm import stash_unload_kv
 
     abort = threading.Event()
@@ -369,8 +374,8 @@ async def save_chat_kv_before_unload() -> None:
     future = loop.create_future()
     deadline = time.monotonic() + SWAP_KV_SAVE_BUDGET_S
     try:
-        saver = _chat_saver()
-        if saver is None or saver[0][-1] == "mlx" or not _keep_kv():
+        saver = _mlx_saver() if mlx else _chat_saver()
+        if saver is None or (saver[0][-1] == "mlx") != mlx or not _keep_kv():
             return
         if _unload_account() != _account_id() or _chat_busy():
             return
@@ -388,7 +393,7 @@ async def save_chat_kv_before_unload() -> None:
         ).start()
         manifest = await asyncio.wait_for(asyncio.shield(future), SWAP_KV_SAVE_BUDGET_S)
         if manifest and _keep_kv():
-            stash_unload_kv(manifest)
+            stash_unload_kv({"identity": saver[0], **manifest} if mlx else manifest)
         else:
             _delete(manifest)
     except BaseException as exc:  # noqa: BLE001

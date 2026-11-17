@@ -38,6 +38,19 @@ def test_both_teardowns_in_the_load_route_save_the_slot_kv_first():
     )
 
 
+def test_both_load_paths_save_an_outgoing_mlx_model_before_its_teardown():
+    body = _load_model_impl_source()
+    mlx_save = "await save_chat_kv_before_unload(mlx = True)"
+    assert body.count(mlx_save) == 2
+    gguf = body.index(mlx_save)
+    standard = body.index(mlx_save, gguf + 1)
+    cancel_check = body.index("_raise_if_scoped_load_cancelled()", gguf)
+    assert gguf < cancel_check < body.index("unsloth_backend.unload_model", gguf)
+    assert body.rindex("if replacing and backend.active_model_name:", 0, standard) > gguf
+    assert body.index("managed_remote_code_refused()", gguf) < standard
+    assert standard < body.index("backend.load_model,", standard)
+
+
 def test_the_unload_route_keeps_its_own_save():
     source = _ROUTES.read_text(encoding = "utf-8")
     start = source.index("async def _unload_model_impl(")

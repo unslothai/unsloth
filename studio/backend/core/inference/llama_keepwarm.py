@@ -553,10 +553,13 @@ def note_model_loaded(backend = None) -> None:
     if gguf:
         from utils.account_context import current_account_id
         _loaded_by = (str(gguf), current_account_id())
+    mlx = None if gguf else _resident_mlx(backend)
     resume = take_kv_resume()
     _set_last_unloaded(None)
-    kept = _take_unload_kv(gguf)
-    if kept is not None and (resume is None or resume.get("gguf") != kept.get("gguf")):
+    kept = _take_unload_kv(
+        ("gguf", str(gguf)) if gguf else ("mlx", mlx.active_model_name) if mlx else None
+    )
+    if kept is not None and (resume is None or _unload_key(resume) != _unload_key(kept)):
         resume, kept = kept, resume
     if kept:
         _delete_resume_files(kept)
@@ -669,22 +672,31 @@ def _trim_unload_kv(stale: list, *, keep_newest: bool) -> None:
         _kv_resume = None
 
 
+def _unload_key(manifest):
+    """Which model a save belongs to: ("gguf", path) or ("mlx", model name)."""
+    if manifest.get("engine") == "mlx":
+        identity = manifest.get("identity")
+        return ("mlx", identity[0]) if identity else None
+    return ("gguf", str(manifest["gguf"])) if manifest.get("gguf") else None
+
+
 def stash_unload_kv(manifest) -> None:
+    key = _unload_key(manifest)
     with _lock:
-        stale = [m for m in _unload_kv if m.get("gguf") == manifest.get("gguf")]
-        _unload_kv[:] = [m for m in _unload_kv if m.get("gguf") != manifest.get("gguf")]
+        stale = [m for m in _unload_kv if _unload_key(m) == key]
+        _unload_kv[:] = [m for m in _unload_kv if _unload_key(m) != key]
         _unload_kv.append(manifest)
         _trim_unload_kv(stale, keep_newest = True)
     for old in stale:
         _delete_resume_files(old)
 
 
-def _take_unload_kv(gguf):
-    if not gguf:
+def _take_unload_kv(key):
+    if key is None or not key[1]:
         return None
     with _lock:
         for index, manifest in enumerate(_unload_kv):
-            if manifest.get("gguf") == str(gguf):
+            if _unload_key(manifest) == key:
                 return _unload_kv.pop(index)
     return None
 

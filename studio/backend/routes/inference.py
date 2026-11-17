@@ -23978,7 +23978,12 @@ async def _load_model_impl(
                 logger.info(
                     f"Unloading Unsloth model '{unsloth_backend.active_model_name}' before loading GGUF"
                 )
+                from core.inference.chat_swap_kv import save_chat_kv_before_unload
+
+                await save_chat_kv_before_unload(mlx = True)
                 try:
+                    # Cancelled during the save: the MLX model stays loaded.
+                    _raise_if_scoped_load_cancelled()
                     await asyncio.to_thread(
                         unsloth_backend.unload_model, unsloth_backend.active_model_name
                     )
@@ -24187,6 +24192,10 @@ async def _load_model_impl(
         # The inference worker is not bound to the account, so refuse here.
         if request.trust_remote_code and managed_remote_code_refused():
             raise HTTPException(status_code = 403, detail = MANAGED_REMOTE_CODE_REFUSAL)
+        # load_model tears the prior MLX worker down, so its prompt cache is saved first.
+        if replacing and backend.active_model_name:
+            from core.inference.chat_swap_kv import save_chat_kv_before_unload
+            await save_chat_kv_before_unload(mlx = True)
         try:
             success = await asyncio.to_thread(
                 backend.load_model,
@@ -26230,6 +26239,9 @@ async def _unload_model_impl(request: UnloadRequest, current_subject: str):
                 await _drain_and_recancel_before_teardown(
                     force = request.force_cancel_active, action = "Unloading the model"
                 )
+                from core.inference.chat_swap_kv import save_chat_kv_before_unload
+
+                await save_chat_kv_before_unload(mlx = True)
             managed = getattr(backend, "_managed_engine", None) is not None
             stopped = await asyncio.to_thread(
                 backend.unload_model, _resident_standard_model_name(backend, request.model_path)
