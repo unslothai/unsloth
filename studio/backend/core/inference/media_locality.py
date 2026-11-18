@@ -293,7 +293,7 @@ _SEEDED_COMPONENTS = ("transformer", "text_encoder")
 
 
 def seeded_cache_repo(path: Any) -> Optional[str]:
-    """Hub repo id of a pipeline snapshot staged for a pre-quantized seed (only the dense transformer and
+    """Hub repo id of a pipeline snapshot staged for a pre-quantized seed (only dense transformer and/or
     text-encoder weights missing), or None; everything else the loader opens, configs and tokenizer
     included, must be there"""
     import json
@@ -323,15 +323,14 @@ def seeded_cache_repo(path: Any) -> Optional[str]:
             ):
                 return None
         else:
-            # FLUX.2-klein, Z-Image: the seed comes from a separate prequant repo, so the mirror snapshot keeps
-            # transformer/config.json and no shards. A complete snapshot keeps loading from its path.
+            # FLUX.2-klein, Z-Image (seeded transformer), Wan (seeded text encoder): the seed comes from a separate
+            # prequant repo, so the snapshot keeps that component's config and no shards. A complete snapshot keeps
+            # loading from its path.
             index = json.loads((snapshot / "model_index.json").read_text(encoding = "utf-8-sig"))
             if not isinstance(index, dict) or _pipeline_components_present(snapshot):
                 return None
             seeded = tuple(c for c in _SEEDED_COMPONENTS if isinstance(index.get(c), list))
-            if "transformer" not in seeded or not all(
-                (snapshot / c / "config.json").is_file() for c in seeded
-            ):
+            if not seeded or not all((snapshot / c / "config.json").is_file() for c in seeded):
                 return None
             if not local_pipeline_components_are_complete(
                 snapshot, "model_index.json", excluded_components = seeded
@@ -487,13 +486,15 @@ def missing_download_bytes(
     family_override = None
     local_pipeline = not target.gguf_filename and Path(target.model_path).is_dir()
     if local_pipeline and not _pipeline_components_present(Path(target.model_path)):
-        repo = seeded_cache_repo(target.model_path) if owner == DIFFUSION else None
+        repo = seeded_cache_repo(target.model_path)
         if repo is None:
             return UNSIZED_MISSING
-        # A snapshot Studio staged for a pre-quantized seed holds no dense transformer shards: whether the seed
+        # A snapshot Studio staged for a pre-quantized seed lacks the dense shards it replaces: whether the seed
         # is cached and is what the load picks is the planner's question, so ask it of the repo, which is also what
         # the switch loads (cache only), instead of requiring dense weights the load never opens.
-        family_override = seeded_family_override(target.model_path, repo)
+        family_override = (
+            seeded_family_override(target.model_path, repo) if owner == DIFFUSION else None
+        )
         target = replace(target, model_path = repo)
         local_pipeline = False
     if owner == DIFFUSION:

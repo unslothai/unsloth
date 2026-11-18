@@ -145,3 +145,74 @@ def test_a_downloaded_base_wins_over_its_mirror(monkeypatch):
         lambda task: {"tongyi-mai/z-image-turbo": base, "unsloth/z-image-turbo": mirror},
     )
     assert mmi.resolve_local_media_model("Tongyi-MAI/Z-Image-Turbo", task = mmi.IMAGE_TASK) is base
+
+
+WAN = "Wan-AI/Wan2.1-T2V-1.3B-Diffusers"
+
+_WAN_INDEX = {
+    "_class_name": "WanPipeline",
+    "scheduler": ["diffusers", "UniPCMultistepScheduler"],
+    "text_encoder": ["transformers", "UMT5EncoderModel"],
+    "tokenizer": ["transformers", "T5TokenizerFast"],
+    "transformer": ["diffusers", "WanTransformer3DModel"],
+    "vae": ["diffusers", "AutoencoderKLWan"],
+}
+
+
+def _wan_snapshot(tmp_path):
+    """The text encoder came from a prequant seed: its folder keeps config.json and the shard index, no shards."""
+    snapshot = _snapshot(tmp_path, WAN, transformer_weights = True)
+    (snapshot / "model_index.json").write_text(json.dumps(_WAN_INDEX))
+    encoder = snapshot / "text_encoder"
+    (encoder / "model.safetensors").unlink()
+    (encoder / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"w": "model-00001-of-00002.safetensors"}})
+    )
+    return snapshot
+
+
+def test_a_video_snapshot_with_a_seeded_text_encoder_is_planned_against_its_repo(
+    tmp_path, monkeypatch
+):
+    snapshot = _wan_snapshot(tmp_path)
+    pick = MediaModelPick(WAN, str(snapshot))
+    seen = _plan_with(monkeypatch, [])
+    assert locality.missing_download_bytes(arb.VIDEO, pick) == 0
+    assert seen == [WAN]
+    _plan_with(monkeypatch, [{"repo_id": WAN}])
+    assert locality.missing_download_bytes(arb.VIDEO, pick) == 5
+
+
+def test_a_video_snapshot_missing_its_vae_is_still_refused(tmp_path, monkeypatch):
+    snapshot = _wan_snapshot(tmp_path)
+    (snapshot / "vae" / "diffusion_pytorch_model.safetensors").unlink()
+    seen = _plan_with(monkeypatch, [])
+    assert (
+        locality.missing_download_bytes(arb.VIDEO, MediaModelPick(WAN, str(snapshot)))
+        == UNSIZED_MISSING
+    )
+    assert seen == []
+
+
+def test_the_video_switch_loads_a_seeded_snapshot_by_its_repo(tmp_path, monkeypatch):
+    import asyncio
+
+    import routes.video as route
+    from core.inference import media_auto_switch as mas
+
+    seen = []
+
+    async def _load(
+        request,
+        subject,
+        user_initiated = True,
+    ):
+        seen.append((request.model_path, request.display_repo_id))
+
+    monkeypatch.setattr(route, "load_video_model_gated", _load)
+    snapshot = _wan_snapshot(tmp_path)
+    asyncio.run(mas._start_load(arb.VIDEO, MediaModelPick(WAN, str(snapshot)), "s"))
+    full = _snapshot(tmp_path / "full", WAN, transformer_weights = True)
+    (full / "model_index.json").write_text(json.dumps(_WAN_INDEX))
+    asyncio.run(mas._start_load(arb.VIDEO, MediaModelPick(WAN, str(full)), "s"))
+    assert seen == [(WAN, WAN), (str(full), WAN)]
