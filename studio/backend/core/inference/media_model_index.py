@@ -424,7 +424,13 @@ def resolve_local_media_model(name: str, *, task: str) -> Optional[MediaModelPic
     """The downloaded *task* model *name* refers to, or None."""
     if not isinstance(name, str) or not name.strip():
         return None
-    pick = _cached_index(task).get(name.strip().lower())
+    index = _cached_index(task)
+    pick = index.get(name.strip().lower())
+    if pick is None:
+        # Studio stores a mirrored vendor base under its unsloth mirror, which the listing shows
+        from core.inference.diffusion_families import mirror_repo
+        mirror = mirror_repo(name)
+        pick = index.get(mirror.lower()) if mirror else None
     return None if pick is _AMBIGUOUS else pick
 
 

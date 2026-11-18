@@ -1,0 +1,147 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A FLUX.2-klein / Z-Image mirror snapshot staged around a hosted pre-quantized transformer holds
+transformer/config.json and no shards; the media auto-switch must plan it by repo id, not refuse it."""
+
+import json
+import struct
+
+import pytest
+
+from core.inference import gpu_arbiter as arb
+from core.inference import media_locality as locality
+from core.inference import media_model_index as mmi
+from core.inference.media_model_index import MediaModelPick
+from core.inference.media_switch_errors import UNSIZED_MISSING
+
+REPO = "unsloth/FLUX.2-klein-4B"
+
+_INDEX = {
+    "_class_name": "Flux2KleinPipeline",
+    "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
+    "text_encoder": ["transformers", "Qwen3ForCausalLM"],
+    "tokenizer": ["transformers", "Qwen2TokenizerFast"],
+    "transformer": ["diffusers", "Flux2Transformer2DModel"],
+    "vae": ["diffusers", "AutoencoderKLFlux2"],
+}
+
+
+def _weights(path):
+    header = json.dumps({"w": {"dtype": "BF16", "shape": [8], "data_offsets": [0, 16]}}).encode()
+    path.write_bytes(struct.pack("<Q", len(header)) + header + b"\0" * 16)
+
+
+def _snapshot(
+    tmp_path,
+    repo = REPO,
+    *,
+    transformer_weights = False,
+):
+    repo_dir = tmp_path / "hub" / f"models--{repo.replace('/', '--')}"
+    snapshot = repo_dir / "snapshots" / "abc123"
+    snapshot.mkdir(parents = True)
+    (repo_dir / "refs").mkdir()
+    (repo_dir / "refs" / "main").write_text("abc123")
+    (snapshot / "model_index.json").write_text(json.dumps(_INDEX))
+    (snapshot / "scheduler").mkdir()
+    (snapshot / "scheduler" / "scheduler_config.json").write_text("{}")
+    (snapshot / "tokenizer").mkdir()
+    (snapshot / "tokenizer" / "tokenizer.json").write_text("{}")
+    (snapshot / "tokenizer" / "tokenizer_config.json").write_text("{}")
+    for component, filename in (
+        ("text_encoder", "model.safetensors"),
+        ("vae", "diffusion_pytorch_model.safetensors"),
+        ("transformer", "diffusion_pytorch_model.safetensors"),
+    ):
+        (snapshot / component).mkdir()
+        (snapshot / component / "config.json").write_text("{}")
+        if component != "transformer" or transformer_weights:
+            _weights(snapshot / component / filename)
+    return snapshot
+
+
+class _Planner:
+    def __init__(self, entries, seen):
+        self.entries, self.seen = entries, seen
+
+    def download_plan(self, model_path, **kwargs):
+        self.seen.append(model_path)
+        return {"total_bytes": 5 if self.entries else 0, "entries": self.entries}
+
+
+def _plan_with(monkeypatch, entries):
+    seen = []
+    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda: None)
+    monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner(entries, seen)])
+    return seen
+
+
+def test_a_prequant_seeded_flux2_snapshot_is_planned_against_its_repo(tmp_path, monkeypatch):
+    snapshot = _snapshot(tmp_path)
+    pick = MediaModelPick(REPO, str(snapshot))
+    # the prequant transformer is cached, so the planner (asked about the repo the switch loads) finds nothing
+    seen = _plan_with(monkeypatch, [])
+    assert locality.missing_download_bytes(arb.DIFFUSION, pick) == 0
+    assert seen == [REPO]
+    # neither the prequant nor the dense shards are cached: still refused, sized like any hub pick
+    _plan_with(monkeypatch, [{"repo_id": "unsloth/FLUX.2-klein-4B-FP8"}])
+    assert locality.missing_download_bytes(arb.DIFFUSION, pick) == 5
+
+
+def test_a_seeded_snapshot_also_staged_for_the_encoder_seed_is_planned(tmp_path, monkeypatch):
+    snapshot = _snapshot(tmp_path)
+    (snapshot / "text_encoder" / "model.safetensors").unlink()
+    assert locality.seeded_cache_repo(snapshot) == REPO
+    _plan_with(monkeypatch, [])
+    assert locality.missing_download_bytes(arb.DIFFUSION, MediaModelPick(REPO, str(snapshot))) == 0
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda s: (s / "transformer" / "config.json").unlink(),
+        lambda s: (s / "text_encoder" / "config.json").unlink(),
+        lambda s: (s / "vae" / "diffusion_pytorch_model.safetensors").unlink(),
+        lambda s: (s / "tokenizer" / "tokenizer.json").unlink(),
+        lambda s: (s.parent.parent / "refs" / "main").write_text("def456"),
+    ],
+)
+def test_a_snapshot_with_any_other_gap_is_still_refused_unsized(tmp_path, monkeypatch, damage):
+    snapshot = _snapshot(tmp_path)
+    damage(snapshot)
+    seen = _plan_with(monkeypatch, [])
+    assert locality.seeded_cache_repo(snapshot) is None
+    assert (
+        locality.missing_download_bytes(arb.DIFFUSION, MediaModelPick(REPO, str(snapshot)))
+        == UNSIZED_MISSING
+    )
+    assert seen == []
+
+
+def test_a_complete_snapshot_keeps_loading_from_its_path(tmp_path):
+    snapshot = _snapshot(tmp_path, transformer_weights = True)
+    assert locality.seeded_cache_repo(snapshot) is None
+
+
+def test_a_mirrored_base_id_resolves_to_its_downloaded_mirror(monkeypatch):
+    pick = MediaModelPick(REPO, "/hub/models--unsloth--FLUX.2-klein-4B/snapshots/abc123")
+    monkeypatch.setattr(mmi, "_cached_index", lambda task: {REPO.lower(): pick})
+    assert (
+        mmi.resolve_local_media_model("black-forest-labs/FLUX.2-klein-4B", task = mmi.IMAGE_TASK)
+        is pick
+    )
+    assert mmi.resolve_local_media_model(REPO, task = mmi.IMAGE_TASK) is pick
+    # an id with no mirror still answers only for itself
+    assert mmi.resolve_local_media_model("someone/other-model", task = mmi.IMAGE_TASK) is None
+
+
+def test_a_downloaded_base_wins_over_its_mirror(monkeypatch):
+    base = MediaModelPick("Tongyi-MAI/Z-Image-Turbo", "/hub/base")
+    mirror = MediaModelPick("unsloth/Z-Image-Turbo", "/hub/mirror")
+    monkeypatch.setattr(
+        mmi,
+        "_cached_index",
+        lambda task: {"tongyi-mai/z-image-turbo": base, "unsloth/z-image-turbo": mirror},
+    )
+    assert mmi.resolve_local_media_model("Tongyi-MAI/Z-Image-Turbo", task = mmi.IMAGE_TASK) is base

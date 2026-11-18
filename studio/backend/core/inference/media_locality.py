@@ -288,10 +288,14 @@ def _pipeline_components_present(root: Path) -> bool:
     return True
 
 
-def flux3_seeded_cache_repo(path: Any) -> Optional[str]:
-    """Hub repo id of a FLUX.3 snapshot whose only gaps are dense transformer and text-encoder
-    weights, or None; everything else the loader opens, configs and tokenizer included, must be
-    there"""
+# the components a hosted pre-quantized seed replaces; their configs are still read from the snapshot
+_SEEDED_COMPONENTS = ("transformer", "text_encoder")
+
+
+def seeded_cache_repo(path: Any) -> Optional[str]:
+    """Hub repo id of a pipeline snapshot staged for a pre-quantized seed (only the dense transformer and
+    text-encoder weights missing), or None; everything else the loader opens, configs and tokenizer
+    included, must be there"""
     import json
     try:
         snapshot = Path(path)
@@ -302,19 +306,37 @@ def flux3_seeded_cache_repo(path: Any) -> Optional[str]:
         # commit-pinned) snapshot would be swapped for a different one.
         if (repo_dir / "refs" / "main").read_text(encoding = "utf-8").strip() != snapshot.name:
             return None
-        index = json.loads((snapshot / "modular_model_index.json").read_text(encoding = "utf-8-sig"))
-        if not isinstance(index, dict) or not _is_flux3_manifest(index):
-            return None
         from core.inference.diffusion_families import local_pipeline_components_are_complete
-        from core.inference.diffusion_flux3 import FLUX3_COMPONENT_FOLDERS
 
-        if not local_pipeline_components_are_complete(
-            snapshot,
-            "modular_model_index.json",
-            excluded_components = ("transformer", "text_encoder"),
-            fixed_component_folders = FLUX3_COMPONENT_FOLDERS,
-        ):
-            return None
+        modular = snapshot / "modular_model_index.json"
+        if modular.is_file():
+            index = json.loads(modular.read_text(encoding = "utf-8-sig"))
+            if not isinstance(index, dict) or not _is_flux3_manifest(index):
+                return None
+            from core.inference.diffusion_flux3 import FLUX3_COMPONENT_FOLDERS
+
+            if not local_pipeline_components_are_complete(
+                snapshot,
+                "modular_model_index.json",
+                excluded_components = _SEEDED_COMPONENTS,
+                fixed_component_folders = FLUX3_COMPONENT_FOLDERS,
+            ):
+                return None
+        else:
+            # FLUX.2-klein, Z-Image: the seed comes from a separate prequant repo, so the mirror snapshot keeps
+            # transformer/config.json and no shards. A complete snapshot keeps loading from its path.
+            index = json.loads((snapshot / "model_index.json").read_text(encoding = "utf-8-sig"))
+            if not isinstance(index, dict) or _pipeline_components_present(snapshot):
+                return None
+            seeded = tuple(c for c in _SEEDED_COMPONENTS if isinstance(index.get(c), list))
+            if "transformer" not in seeded or not all(
+                (snapshot / c / "config.json").is_file() for c in seeded
+            ):
+                return None
+            if not local_pipeline_components_are_complete(
+                snapshot, "model_index.json", excluded_components = seeded
+            ):
+                return None
         owner, _, name = repo_dir.name[len("models--") :].partition("--")
         return f"{owner}/{name}" if owner and name else None
     except (OSError, ValueError):
@@ -465,10 +487,10 @@ def missing_download_bytes(
     family_override = None
     local_pipeline = not target.gguf_filename and Path(target.model_path).is_dir()
     if local_pipeline and not _pipeline_components_present(Path(target.model_path)):
-        repo = flux3_seeded_cache_repo(target.model_path) if owner == DIFFUSION else None
+        repo = seeded_cache_repo(target.model_path) if owner == DIFFUSION else None
         if repo is None:
             return UNSIZED_MISSING
-        # A FLUX.3 snapshot Studio staged for a pre-quantized seed holds no dense transformer shards: whether the seed
+        # A snapshot Studio staged for a pre-quantized seed holds no dense transformer shards: whether the seed
         # is cached and is what the load picks is the planner's question, so ask it of the repo, which is also what
         # the switch loads (cache only), instead of requiring dense weights the load never opens.
         family_override = seeded_family_override(target.model_path, repo)
@@ -519,7 +541,7 @@ __all__ = [
     "encoder_repo_complete",
     "hidden_ltx23_extras",
     "is_edit_only",
-    "flux3_seeded_cache_repo",
+    "seeded_cache_repo",
     "seeded_family_override",
     "missing_download_bytes",
     "normalized_pick",
