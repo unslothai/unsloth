@@ -4784,6 +4784,8 @@ def _row_logits_processors(processors):
                 state["offset"] = max(int(tokens.shape[0]) - 1, 0)
             return processor(tokens[state["offset"] :], logits)
 
+        if hasattr(processor, "settle"):
+            _narrowed.settle = lambda tokens: processor.settle(tokens[state["offset"] :])
         return _narrowed
 
     return [_shown(processor) for processor in processors]
@@ -9453,7 +9455,6 @@ class MLXInferenceBackend:
             recorder, recorded = _make_mlx_raw_logprob_recorder()
             token_logprobs = []
         draft = self._speculative_draft
-        # Not settle-able, so a budgeted reply decodes without the drafter.
         budget = self._reasoning_budget_processor(prompt, vlm_reasoning_markers, constraint)
         if (
             presence_penalty

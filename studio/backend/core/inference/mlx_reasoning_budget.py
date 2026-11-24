@@ -43,48 +43,62 @@ def make_reasoning_budget_processor(
     if not open_ids or not close_ids:
         return None
     forced = _encode(tokenizer, message) + close_ids
-    state = {
-        "seen": None,
-        "history": [],
-        "inside": prompt_opens_reasoning_channel(prompt, (opener, closer)),
-        "spent": 0,
-        "forcing": None,
-        "done": False,
-    }
+    width = max(len(open_ids), len(close_ids))
+    # (recent tokens, inside, spent, forced so far or None, done)
+    initial = ((), prompt_opens_reasoning_channel(prompt, (opener, closer)), 0, None, False)
 
-    def _advance(token_id: int) -> None:
-        history = state["history"]
-        history.append(token_id)
-        if state["forcing"] is not None:
-            state["forcing"] += 1
-            if state["forcing"] >= len(forced):
-                state.update(forcing = None, inside = False, done = True)
-        elif state["inside"]:
-            if _ends_with(history, close_ids):
-                state.update(inside = False, done = True)
-            else:
-                state["spent"] += 1
-        elif not state["done"] and _ends_with(history, open_ids):
-            state.update(inside = True, spent = 0)
+    def _due(state):
+        tail, inside, spent, forcing, done = state
+        if forcing is None and inside and spent >= budget:
+            return tail, inside, spent, 0, done
+        return state
+
+    def _advance(state, token_ids):
+        for token_id in token_ids:
+            tail, inside, spent, forcing, done = _due(state)
+            tail = (*tail, int(token_id))[-width:]
+            if forcing is not None:
+                # Another token where one is forced: a grammar forbade it, or a draft verify rejects.
+                forcing = forcing + 1 if int(token_id) == forced[forcing] else len(forced)
+                if forcing >= len(forced):
+                    forcing, inside, done = None, False, True
+            elif inside:
+                if _ends_with(list(tail), close_ids):
+                    inside, done = False, True
+                else:
+                    spent += 1
+            elif not done and _ends_with(list(tail), open_ids):
+                inside, spent = True, 0
+            state = tail, inside, spent, forcing, done
+        return state
+
+    # The grammar processor's contract: once ``settle`` is called, only it commits a look-ahead.
+    held = {"seen": None, "committed": None, "state": initial}
 
     def _processor(tokens, logits):
-        seen = state["seen"]
-        if seen is not None:
-            for token_id in tokens[seen:].tolist():
-                _advance(int(token_id))
-        state["seen"] = int(tokens.shape[0])
-        if state["forcing"] is None and state["inside"] and state["spent"] >= budget:
-            state["forcing"] = 0
-        if state["forcing"] is None:
+        if held["committed"] is None:
+            if held["seen"] is not None:
+                held["state"] = _advance(held["state"], tokens[held["seen"] :].tolist())
+            held["seen"] = int(tokens.shape[0])
+            state = held["state"]
+        else:
+            state = _advance(held["state"], tokens[held["committed"] :].tolist())
+        forcing = _due(state)[3]
+        if forcing is None:
             return logits
         import mlx.core as mx
 
-        wanted = forced[state["forcing"]]
+        wanted = forced[forcing]
         if logits[..., wanted].max().item() == -float("inf"):
             # An earlier processor, a grammar at its own reasoning cap, forbids it and ends the block.
-            state.update(forcing = None, inside = False, done = True)
             return logits
         keep = mx.arange(logits.shape[-1]) == wanted
         return mx.where(keep, logits, mx.array(-float("inf"), dtype = logits.dtype))
 
+    def settle(tokens):
+        start = held["seen"] if held["committed"] is None else held["committed"]
+        held["state"] = _advance(held["state"], tokens[start:].tolist())
+        held["committed"] = int(tokens.shape[0])
+
+    _processor.settle = settle
     return _processor

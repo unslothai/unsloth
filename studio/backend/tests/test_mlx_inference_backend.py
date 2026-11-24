@@ -13614,18 +13614,42 @@ class _BudgetTokenizer:
         (0, "Wrap up.", None, "user<think>", [-2, 9, 9], [2, 9, 9]),
     ],
 )
+@pytest.mark.parametrize("draft", [0, 3])
 def test_a_reasoning_budget_forces_the_closer_once_spent(
-    budget, message, markers, prompt, wants, expected
+    budget, message, markers, prompt, wants, expected, draft
 ):
     mx = pytest.importorskip("mlx.core")
     from core.inference.mlx_reasoning_budget import make_reasoning_budget_processor
 
-    make = lambda b, m: make_reasoning_budget_processor(_BudgetTokenizer(), b, message, m, prompt)
-    processor, tokens = make(budget, markers), [10, 11, 12]
-    for want in wants:
+    def logits_for(step):
+        want = wants[step]
         logits = mx.zeros((1, 16)) if want > 0 else mx.full((1, 16), -float("inf"))
         logits[:, abs(want)] = 1.0
-        tokens.append(int(mx.argmax(processor(mx.array(tokens), logits), axis = -1).item()))
+        return logits
+
+    make = lambda b, m: make_reasoning_budget_processor(_BudgetTokenizer(), b, message, m, prompt)
+    processor, tokens = make(budget, markers), [10, 11, 12]
+    pick = lambda history, step: int(
+        mx.argmax(processor(mx.array(history), logits_for(step)), axis = -1).item()
+    )
+    if not draft:
+        for step in range(len(wants)):
+            tokens.append(pick(tokens, step))
+    else:
+        # Speculative decode: the drafter guesses the model's own preference, the processor sees
+        # each look-ahead position, and only the accepted history is settled.
+        tokens.append(pick(tokens, 0))
+        processor.settle(mx.array(tokens))
+        while len(tokens) - 3 < len(wants):
+            step = len(tokens) - 3
+            guess = [abs(wants[i]) for i in range(step, min(step + draft, len(wants)))]
+            # The whole block is scored before any of it is accepted.
+            chosen = [pick(tokens + guess[:j], step + j) for j in range(len(guess))]
+            kept = next(
+                (j for j, (a, b) in enumerate(zip(chosen, guess)) if a != b), len(guess) - 1
+            )
+            tokens.extend(guess[:kept] + [chosen[kept]])
+            processor.settle(mx.array(tokens))
     assert tokens[3:] == expected
     # Muse Glimmer's markers name block recipients; "user" is no closer to force.
     assert make(-1, markers) is None and make(budget, ("self", "user")) is None
