@@ -13711,6 +13711,16 @@ def test_a_thinking_reply_closes_its_thought_with_room_left_to_answer(monkeypatc
         made.clear()
         backend._reasoning_budget_processor("p", None, prompt_n = prompt_len)
         assert made == []
+    backend._thought_close = "\n</think>\n\n"
+    made.clear()
+    backend._reasoning_budget_processor("p<think>\n\n</think>\n\n", None, prompt_n = prompt_len)
+    backend._reasoning_budget_processor("p</think>x", None, prompt_n = prompt_len)
+    assert made == [window_budget(100, prompt_len)]
+    backend._reasoning_budget = 2
+    made.clear()
+    backend._reasoning_budget_processor("p<think>\n\n</think>\n\n", None, prompt_n = prompt_len)
+    assert made == [2]
+    backend._thought_close = ""
     backend._reasoning_budget = 2
     assert turn(max_new_tokens = None) == [2] and turn(max_new_tokens = 4) == [2]
     backend._reasoning_budget, backend._template_reasons = -1, False

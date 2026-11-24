@@ -6944,10 +6944,13 @@ class MLXInferenceBackend:
         if getattr(self, "_is_vlm", False) and _vlm_generation_is_diffusion(self._model):
             return None
         budget = getattr(self, "_reasoning_budget", -1)
+        closed = (getattr(self, "_thought_close", "") or "").strip()
         if (
             prompt_n is not None
             and enable_thinking is not False
             and getattr(self, "_template_reasons", False)
+            # A prompt that already closes this turn's thought (a no-think render) leaves none to size.
+            and not (closed and prompt.rstrip().endswith(closed))
         ):
             from core.inference.cut_thought import window_budget
             window = getattr(self, "_kv_context_budget", None) or self._served_context
