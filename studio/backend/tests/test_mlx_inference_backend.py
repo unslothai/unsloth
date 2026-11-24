@@ -341,11 +341,16 @@ def test_mlx_fusion_failure_at_load_still_loads_the_model(monkeypatch, mlx_moe):
 
     monkeypatch.setattr(mlx_moe, "fused_moe_gate_up", refuse)
     monkeypatch.setattr(mlx_inference, "_MLX_FUSION_UNAVAILABLE", set())
+    # The load classifies its templates and reads the thought closer once, for every reply.
+    monkeypatch.setattr(mlx_inference, "_template_reasons", lambda *_a: True)
+    monkeypatch.setattr(mlx_inference, "_thought_close", lambda *_a: "\n</think>\n\n")
     config = SimpleNamespace(identifier = "fake/text", is_vision = False, is_lora = False)
     assert backend.load_model(config) is True
     assert backend.active_model_name == "fake/text"
     assert backend._model is not None
+    assert backend._template_reasons and backend._thought_close == "\n</think>\n\n"
     assert backend.unload_model("fake/text")
+    assert (backend._template_reasons, backend._thought_close) == (False, "")
 
 
 @pytest.mark.parametrize(
@@ -13673,7 +13678,7 @@ def test_a_thinking_reply_closes_its_thought_with_room_left_to_answer(monkeypatc
     monkeypatch.setattr(
         mlx_reasoning_budget,
         "make_reasoning_budget_processor",
-        lambda _tok, n, *_args: made.append(n) or budget,
+        lambda _tok, n, *_args, **_k: made.append(n) or budget,
     )
     room = 100 - prompt_len
     monkeypatch.setattr(
@@ -13787,6 +13792,39 @@ def test_a_template_that_thinks_is_told_apart_and_a_row_keeps_settling():
     assert settled == [[7, 8]]
 
 
+def test_a_spent_budget_forces_what_the_template_writes_after_a_thought(monkeypatch):
+    mx = pytest.importorskip("mlx.core")
+    from core.inference import mlx_inference
+    from core.inference.mlx_reasoning_budget import make_reasoning_budget_processor
+
+    def render(messages, tokenize = False):
+        turn = messages[-1]
+        return f"u<think>{turn['reasoning_content']}\n</think>\n\n{turn['content']}"
+
+    close = mlx_inference._thought_close(SimpleNamespace(apply_chat_template = render), None)
+    assert close == "\n</think>\n\n"
+    monkeypatch.setitem(_BudgetTokenizer.VOCAB, close, [8, 2, 8])
+    processor, tokens = (
+        make_reasoning_budget_processor(_BudgetTokenizer(), 1, "", None, "user<think>", close),
+        [10],
+    )
+    for _ in range(5):
+        logits = mx.zeros((1, 16))
+        logits[:, 9] = 1.0
+        tokens.append(int(mx.argmax(processor(mx.array(tokens), logits), axis = -1).item()))
+    assert tokens[1:] == [9, 8, 2, 8, 9]
+    made = []
+    monkeypatch.setattr(
+        "core.inference.mlx_reasoning_budget.make_reasoning_budget_processor",
+        lambda *_a, close: made.append(close),
+    )
+    backend = mlx_inference.MLXInferenceBackend()
+    backend._tokenizer, backend._reasoning_budget, backend._thought_close = None, 0, close
+    backend._reasoning_budget_processor("user", None)
+    backend._reasoning_budget_processor("", None)
+    assert made == [close, ""]
+
+
 def test_a_reasoning_budget_runs_last_on_a_text_reply_and_a_change_reloads(monkeypatch):
     from core.inference import mlx_inference, mlx_reasoning_budget
     from models.inference import LoadRequest
@@ -13800,7 +13838,7 @@ def test_a_reasoning_budget_runs_last_on_a_text_reply_and_a_change_reloads(monke
     monkeypatch.setattr(
         mlx_reasoning_budget,
         "make_reasoning_budget_processor",
-        lambda _tok, n, message, _markers, prompt: made.append((n, message)) or budget,
+        lambda _tok, n, message, _markers, prompt, **_k: made.append((n, message)) or budget,
     )
     for n in (-1, 3):
         backend._reasoning_budget, backend._reasoning_budget_message = n, "Wrap up."

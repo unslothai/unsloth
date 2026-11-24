@@ -3736,6 +3736,14 @@ def _template_reasons(tokenizer, processor, *templates):
         return False
 
 
+def _thought_close(tokenizer, processor):
+    from core.inference.cut_thought import close_marker_from_template
+    target = (*_template_render_targets(tokenizer, processor), tokenizer)[0]
+    return close_marker_from_template(
+        lambda messages: target.apply_chat_template(messages, tokenize = False)
+    )
+
+
 def _template_override_status(override, tokenizer, processor):
     """Resolve a requested override against this model, without applying it. Returns the targets to
     install onto and a status dict; an empty target list with a reason means the override cannot
@@ -6327,6 +6335,7 @@ class MLXInferenceBackend:
         self._reasoning_budget = -1
         self._reasoning_budget_message = ""
         self._template_reasons = False
+        self._thought_close = ""
         self._multi_image_marker = None
         self._media_splices = False
         self._config = {}
@@ -6950,7 +6959,13 @@ class MLXInferenceBackend:
         from core.inference.mlx_reasoning_budget import make_reasoning_budget_processor
 
         return make_reasoning_budget_processor(
-            self._tokenizer, budget, self._reasoning_budget_message, markers, prompt
+            self._tokenizer,
+            budget,
+            self._reasoning_budget_message,
+            markers,
+            prompt,
+            # A raw vision prompt arrives as "" and writes no template, so it keeps the bare closer.
+            close = getattr(self, "_thought_close", "") if prompt else "",
         )
 
     def _prefill_step_kwargs(
@@ -7758,6 +7773,7 @@ class MLXInferenceBackend:
         self._template_reasons = _template_reasons(
             self._tokenizer, self._processor, native_template
         )
+        self._thought_close = _thought_close(self._tokenizer, self._processor)
         # Release after the media checks: the pairs reference tokenizer and processor and would outlive the unload
         self._template_override["restore"] = []
         if self._template_override["reason"]:
@@ -8114,6 +8130,7 @@ class MLXInferenceBackend:
         self._prompt_cache_mib = None
         self._reasoning_budget = -1
         self._template_reasons = False
+        self._thought_close = ""
         self._model = None
         self._tokenizer = None
         self._processor = None

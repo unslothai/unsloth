@@ -29,10 +29,16 @@ def _ends_with(history: list[int], ids: list[int]) -> bool:
 
 
 def make_reasoning_budget_processor(
-    tokenizer, budget: int, message: str, markers: Optional[tuple[str, ...]], prompt: Optional[str]
+    tokenizer,
+    budget: int,
+    message: str,
+    markers: Optional[tuple[str, ...]],
+    prompt: Optional[str],
+    close: str = "",
 ):
     """A logits processor, or None when no budget applies. ``markers`` are the template's native
-    reasoning channel; without one the model reasons in ``<think>`` tags."""
+    reasoning channel; without one the model reasons in ``<think>`` tags. ``close`` is what the
+    template writes after a finished thought (``cut_thought.close_marker_from_template``)."""
     if budget is None or budget < 0:
         return None
     if markers and markers[0] == _ATEM_REASONING_RECIPIENT:
@@ -42,7 +48,11 @@ def make_reasoning_budget_processor(
     open_ids, close_ids = _encode(tokenizer, opener), _encode(tokenizer, closer)
     if not open_ids or not close_ids:
         return None
-    forced = _encode(tokenizer, message) + close_ids
+    # The whole marker, not the bare closer: cut off mid-thought, a small model left to write the
+    # separator itself often ends the turn instead of answering.
+    forced = _encode(tokenizer, message) + (
+        _encode(tokenizer, close) if closer in close else close_ids
+    )
     width = max(len(open_ids), len(close_ids))
     # (recent tokens, inside, spent, forced so far or None, done)
     initial = ((), prompt_opens_reasoning_channel(prompt, (opener, closer)), 0, None, False)
