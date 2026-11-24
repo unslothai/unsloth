@@ -4344,7 +4344,7 @@ def test_mlx_batch_rows_plan_a_raw_completion_prompt_untemplated(monkeypatch):
     assert kwargs[-1]["clean_up_tokenization_spaces"] is False
     monkeypatch.setattr(backend, "_render_vlm_prompt", lambda *_a, **_k: pytest.fail("templated"))
     monkeypatch.setattr(
-        backend, "_generation_limit", lambda prompt, limit, ids, **_k: (prompt, ids)
+        backend, "_sized_generation", lambda prompt, limit, ids, *_a, **_k: ((prompt, ids), None)
     )
     vision = backend._plan_vlm_request({"prompt_ids": [4, 5], "messages": []})
     assert (vision.prompt, vision.max_tokens) == ([4, 5], ([4, 5], [4, 5]))
@@ -8426,9 +8426,9 @@ def test_the_vlm_entry_point_hands_the_limit_a_clip_the_processor_can_read(monke
         seen.update(kwargs)
         seen["on_disk"] = [os.path.exists(clip) for clip in kwargs.get("videos") or ()]
         seen["contents"] = [Path(clip).read_bytes() for clip in kwargs.get("videos") or ()]
-        return 1
+        return 1, None
 
-    monkeypatch.setattr(backend, "_generation_limit", _limit)
+    monkeypatch.setattr(backend, "_sized_generation", _limit)
     clips = [base64.b64encode(b"not a readable clip").decode(), "BBBB"]
     with contextlib.suppress(Exception):
         _drive_vlm_generation(backend, monkeypatch, videos = clips)
@@ -8457,6 +8457,9 @@ def test_media_is_prepared_only_under_a_budget_and_only_once(monkeypatch):
     budgeted = _vision_backend()
     assert budgeted._generation_limit(prompt, None, images = [object()]) == 1024 - 524
     assert calls == [1]
+    # The count the limit was sized from, which a thinking budget reuses.
+    assert unbudgeted._sized_generation(prompt, 16, images = [object()]) == (16, 4)
+    assert budgeted._sized_generation(prompt, None, images = [object()]) == (1024 - 524, 524)
 
 
 @pytest.mark.parametrize("spliced", [0, 255])
@@ -9870,7 +9873,10 @@ def test_a_fixed_vision_batch_marks_each_row_s_clips_and_shares_their_decode_bud
     backend._render_vlm_prompt = lambda messages, images, videos, **k: (
         seen.append(([p["type"] for p in messages[-1]["content"]], videos)) or ("p", None, None)
     )
-    backend._media_generation_limit = lambda p, n, ids, images, videos: seen.append(videos) or n
+    backend._media_sized_generation = lambda p, n, ids, images, videos: (
+        seen.append(videos) or n,
+        None,
+    )
     backend._kv_window_generate_kwargs, backend._generation_lock = dict, threading.Lock()
     backend._release_vlm_snapshots = lambda: seen.append("freed")
 
@@ -13653,6 +13659,132 @@ def test_a_reasoning_budget_forces_the_closer_once_spent(
     assert tokens[3:] == expected
     # Muse Glimmer's markers name block recipients; "user" is no closer to force.
     assert make(-1, markers) is None and make(budget, ("self", "user")) is None
+
+
+# The rendered prompt's length: a template that drops earlier thoughts, then one that keeps them.
+@pytest.mark.parametrize("prompt_len", [3, 60])
+def test_a_thinking_reply_closes_its_thought_with_room_left_to_answer(monkeypatch, prompt_len):
+    from core.inference import mlx_reasoning_budget
+    from core.inference.cut_thought import window_budget
+
+    captured, made, budget = [], [], (lambda _tokens, logits: logits)
+    token_map = {"generated": [7], "p": list(range(prompt_len))}
+    backend = _install_fake_text_stack(monkeypatch, token_map, captured)
+    monkeypatch.setattr(
+        mlx_reasoning_budget,
+        "make_reasoning_budget_processor",
+        lambda _tok, n, *_args: made.append(n) or budget,
+    )
+    room = 100 - prompt_len
+    monkeypatch.setattr(
+        backend, "_sized_generation", lambda _p, n, *_a: (min(n or room, room), prompt_len)
+    )
+    backend._served_context, backend._template_reasons = 100, True
+
+    def turn(**kwargs):
+        made.clear()
+        list(backend.generate_chat_response(messages = [{"role": "user", "content": "p"}], **kwargs))
+        return made[:]
+
+    windowed = [window_budget(100, prompt_len)]
+    assert turn(max_new_tokens = None) == windowed
+    assert captured[-1]["logits_processors"][-1] is budget
+    # A cap the window reaches first is the window's; a smaller one stops the reply itself.
+    assert turn(max_new_tokens = 100) == turn(max_new_tokens = room) == windowed
+    assert turn(max_new_tokens = room - 1) == []
+    assert turn(max_new_tokens = None, enable_thinking = False) == []
+    # A limit generation sets below the room (the media default) stops the reply first.
+    made.clear()
+    backend._reasoning_budget_processor("p", None, prompt_n = prompt_len, limit = 20)
+    assert made == [window_budget(prompt_len + 20, prompt_len)]
+    with monkeypatch.context() as diffusion:
+        diffusion.setattr(
+            "core.inference.mlx_inference._vlm_generation_is_diffusion", lambda _model: True
+        )
+        assert turn(max_new_tokens = None) == windowed
+        diffusion.setattr(backend, "_is_vlm", True)
+        made.clear()
+        backend._reasoning_budget_processor("p", None, prompt_n = prompt_len)
+        assert made == []
+    backend._reasoning_budget = 2
+    assert turn(max_new_tokens = None) == [2] and turn(max_new_tokens = 4) == [2]
+    backend._reasoning_budget, backend._template_reasons = -1, False
+    assert turn(max_new_tokens = None) == []
+
+
+@pytest.mark.parametrize("rows_take_processors", [True, False])
+def test_batched_rows_size_the_thinking_budget_from_their_own_prompt(
+    monkeypatch, rows_take_processors
+):
+    from core.inference import mlx_inference
+
+    seen = []
+    record = lambda _prompt, _markers, _constraint = None, **kw: seen.append(kw) or "B"
+    monkeypatch.setattr(mlx_inference, "_row_processors_supported", lambda: rows_take_processors)
+    vision = _vlm_backend(monkeypatch, markers = None)
+    vision._reasoning_budget_processor = record
+    vision._media_sized_generation = lambda _p, n, *_a: (40, 7) if n is None else (n, 11)
+    for request in ({"max_new_tokens": None}, {"max_new_tokens": 9, "enable_thinking": False}):
+        row = mlx_inference._row_kwargs({"temperature": 0.7, **request})
+        plan = vision._plan_vlm_row([{"role": "user", "content": "hi"}], None, **row)
+        assert plan.processors[-1] == "B"
+    # Without per-row processors the reply would leave the batch, so it is left unbudgeted.
+    expected = [
+        dict(prompt_n = 7, limit = 40, max_tokens = None, enable_thinking = None),
+        dict(prompt_n = 11, limit = 9, max_tokens = 9, enable_thinking = False),
+    ]
+    assert seen == (expected if rows_take_processors else [{}, {}])
+
+    seen.clear()
+    text = _install_fake_text_stack(monkeypatch, {"generated": [7]}, [])
+    text._reasoning_budget_processor, text._served_context = record, 50
+    row = mlx_inference._row_kwargs({"prompt_ids": [1, 2, 3], "max_new_tokens": 9})
+    plan = text._plan_text_row([], **row)
+    # The row is sized from the ids it prefills, which an image expands past the plan's prompt.
+    assert mlx_inference._with_budget(plan, list(range(30)))[-1] == "B"
+    assert seen == [dict(prompt_n = 30, limit = 9, max_tokens = 9, enable_thinking = None)]
+
+
+def test_a_single_vision_reply_sizes_its_budget_from_the_limit_it_runs_with(monkeypatch):
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    backend, seen = MLXInferenceBackend(), []
+    # The media default (2048) is below the window's room, so it stops the reply first.
+    monkeypatch.setattr(backend, "_sized_generation", lambda *_a, **_k: (2048, 5))
+    budget = lambda _tokens, logits: logits
+    backend._reasoning_budget_processor = lambda _p, _m, _c = None, **kw: seen.append(kw) or budget
+    kwargs = _drive_vlm_generation(backend, monkeypatch, max_new_tokens = None, enable_thinking = True)
+    assert kwargs["logits_processors"][-1] is budget
+    assert seen == [dict(prompt_n = 5, limit = 2048, max_tokens = None, enable_thinking = True)]
+    # A raw completion renders no template, so it gets no window budget.
+    pytest.importorskip("mlx.core")
+    assert list(backend.generate_completion([1, 2, 3], max_new_tokens = 4))
+    assert seen[1]["prompt_n"] is None
+
+
+def test_a_template_that_thinks_is_told_apart_and_a_row_keeps_settling():
+    mx = pytest.importorskip("mlx.core")
+    from core.inference import mlx_inference
+
+    thinks = "{% if enable_thinking %}<think>\n{% endif %}{{ messages[0]['content'] }}"
+    plain = "{{ messages[0]['content'] }}"
+    named = {"default": plain, "tool_use": thinks}
+    for template, expected in ((thinks, True), (plain, False), (named, True)):
+        tokenizer = SimpleNamespace(chat_template = template)
+        assert mlx_inference._template_reasons(tokenizer, None) is expected
+    # A vision processor renders with its own (here named) templates, not the nested tokenizer's.
+    processor = SimpleNamespace(chat_template = named, apply_chat_template = lambda *_a, **_k: "")
+    assert mlx_inference._template_reasons(SimpleNamespace(chat_template = plain), processor)
+    # A plain override over a shipped template that thinks, which tool requests fall back to.
+    assert mlx_inference._template_reasons(SimpleNamespace(chat_template = plain), None, thinks)
+
+    settled = []
+    budget = lambda _tokens, logits: logits
+    budget.settle = lambda tokens: settled.append(tokens.tolist())
+    (row,) = mlx_inference._row_logits_processors([budget])
+    row(mx.array([5, 6, 7]), mx.zeros((1, 4)))
+    row.settle(mx.array([5, 6, 7, 8]))
+    assert settled == [[7, 8]]
 
 
 def test_a_reasoning_budget_runs_last_on_a_text_reply_and_a_change_reloads(monkeypatch):
