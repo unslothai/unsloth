@@ -65,6 +65,9 @@ with torch.no_grad():
 model.train()
 ids = torch.randint(10, 1000, (2, 48), generator = torch.Generator().manual_seed(2)).cuda()
 kwargs = {} if mode == "off" else {"output_router_logits": True}
+if mode == "compiled":
+    # A custom loop compiling the whole model before the first forward that asks for router logits.
+    model = torch.compile(model)
 if mode == "off_then_wrapped":
     # A step without router logits first, then wrappers like routing replay's and block swap's around each
     # layer's (still reentrant) checkpoint, then the forward that asks for router logits.
@@ -142,9 +145,13 @@ def test_router_logits_kwarg_switches_and_keeps_the_aux_gradient():
     config_on = _run("config_on")
     wrapped = _run("off_then_wrapped")
     late = _run("late_enable")
+    compiled = _run("compiled")
     assert plain["calls"] == 0 and plain["aux"] is not None, plain
-    for got in (kwarg, config_on, wrapped, late):
+    for got in (kwarg, config_on, wrapped, late, compiled):
         assert got["calls"] == 0, got
         assert got["n_funcs"] > 0 and got["non_reentrant"] == got["n_funcs"], got
-        assert got["aux"] == plain["aux"], (got, plain)
+        if got is compiled:  # compiled kernels round differently from eager
+            assert abs(got["aux"] - plain["aux"]) / plain["aux"] < 1e-4, (got, plain)
+        else:
+            assert got["aux"] == plain["aux"], (got, plain)
         assert abs(got["norm"] - plain["norm"]) / plain["norm"] < 2e-2, (got, plain)

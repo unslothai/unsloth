@@ -4244,8 +4244,9 @@ def _arm_router_aux_switch(model, offload):
     def pre_hook(module, args, kwargs):
         on = _router_aux_requested(module, kwargs, stack)
         stack.append(on)
-        if on and not switch.done and not torch.compiler.is_compiling():
-            switch()
+        if on and not switch.done:
+            # Under torch.compile(model) this graph-breaks and runs eagerly, before the layers are traced.
+            switch_eager()
 
     def post_hook(module, args, kwargs, output):
         if stack:
@@ -4253,6 +4254,7 @@ def _arm_router_aux_switch(model, offload):
 
     switch.done = False
     switch.disarm = disarm
+    switch_eager = torch.compiler.disable(switch)
     from transformers import PreTrainedModel
 
     for module in model.modules():
@@ -4271,6 +4273,12 @@ def _disarm_router_aux_switch(model):
         switch = module.__dict__.pop("_unsloth_router_aux_gc_switch", None)
         if switch is not None:
             switch.disarm()
+
+
+def keep_router_aux_reentrant(model):
+    """Disarm the switch: the trainer keeps reentrant checkpointing on purpose (DeepSpeed ZeRO-3 below 0.19.3)."""
+    if hasattr(model, "modules"):
+        _disarm_router_aux_switch(model)
 
 
 def ensure_router_aux_non_reentrant(model):

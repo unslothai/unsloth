@@ -133,15 +133,17 @@ def test_rl_py_appends_it_after_trl_init():
 def test_aux_loss_switches_an_armed_fastmodel(monkeypatch):
     import sys
 
-    seen = []
+    seen, kept = [], []
     fake = types.ModuleType("unsloth.models.vision")
     fake.ensure_router_aux_non_reentrant = seen.append
+    fake.keep_router_aux_reentrant = kept.append
     monkeypatch.setitem(sys.modules, "unsloth.models.vision", fake)
-    for aux in (False, True):
-        self = types.SimpleNamespace(
-            aux_loss_enabled = aux,
-            args = types.SimpleNamespace(gradient_checkpointing = False),
-            model = "model",
-        )
+    for aux, zero_stage in ((False, None), (True, None), (True, 3)):
+        args = types.SimpleNamespace(gradient_checkpointing = False)
+        if zero_stage is not None:
+            # DeepSpeed below 0.19.3 (or not importable) under ZeRO-3: reentrant stays.
+            args.deepspeed_plugin = types.SimpleNamespace(zero_stage = zero_stage)
+        self = types.SimpleNamespace(aux_loss_enabled = aux, args = args, model = f"model{zero_stage}")
         exec(_rl_py_constant("_ROUTER_AUX_LOSS_NON_REENTRANT_GC"), {"self": self})
-    assert seen == ["model"]
+    assert seen == ["modelNone"]
+    assert kept == ["model3"]
