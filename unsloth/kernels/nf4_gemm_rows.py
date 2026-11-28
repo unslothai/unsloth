@@ -274,6 +274,10 @@ def _nf4_gemm_rows_op(
     out_features: int,
     in_features: int,
 ) -> torch.Tensor:
+    # Under dynamic=True the weight sizes arrive as SymInts: specialize them, as nf4_gemv._launch does (an
+    # unhashable SymInt in the config lookup made Dynamo run the whole frame eagerly).
+    out_features, in_features = int(out_features), int(in_features)
+    blocksize, blocksize2 = int(blocksize), int(blocksize2)
     config = _config(out_features, in_features, blocksize)
     return _run(
         torch.library.wrap_triton(_nf4_gemm_rows_kernel),

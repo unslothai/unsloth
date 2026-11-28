@@ -245,3 +245,31 @@ def test_dynamic_batch_traces_one_graph():
     )
     assert out["frames"] == 1, out
     assert max(out["errs"]) < 2**-7, out
+
+
+def test_linear4bit_dynamic_compile_keeps_the_frame():
+    # A compiled decoder MLP (Gemma 3) under dynamic shapes hands the weight sizes to the rows op as SymInts;
+    # an unhashable SymInt in the config lookup made Dynamo drop the whole frame to eager.
+    out = run(
+        """
+        import torch._dynamo
+        from torch._dynamo.utils import counters
+        layer = bnb.nn.Linear4bit(1152, 1024, bias = False, compute_dtype = dtype, quant_type = "nf4")
+        layer.weight = bnb.nn.Params4bit(
+            (torch.randn(1024, 1152) / 1152 ** 0.5).to(dtype), requires_grad = False, quant_type = "nf4"
+        )
+        layer = layer.cuda()
+        Wq, qs = layer.weight, layer.weight.quant_state
+        fn = torch.compile(layer, dynamic = True)
+        counters.clear()
+        errs = []
+        with torch.no_grad():
+            for M in (11, 13, 6):
+                X = torch.randn(1, M, 1152, dtype = dtype, device = "cuda")
+                ref = reference(X, Wq, qs)
+                errs.append(float((fn(X).reshape(M, -1).float() - ref).abs().max() / ref.abs().max()))
+        print("OUT " + json.dumps({"breaks": sum(counters["graph_break"].values()), "errs": errs}))
+        """
+    )
+    assert out["breaks"] == 0, out
+    assert max(out["errs"]) < 2**-7, out
