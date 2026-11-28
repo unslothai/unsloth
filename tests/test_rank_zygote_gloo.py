@@ -91,13 +91,18 @@ def _rank_via_conftest(
 
         import torch.distributed as dist
 
-        store = dist.FileStore(out.rsplit("_", 1)[0] + ".store", world)
+        # A FileStore, or env:// (a TCPStore whose server lives in rank 0) when the case passes ("env",).
+        rendezvous = (
+            {"init_method": "env://"}
+            if group_first == ("env",)
+            else {"store": dist.FileStore(out.rsplit("_", 1)[0] + ".store", world)}
+        )
         dist.init_process_group(
             "gloo",
-            store = store,
             rank = rank,
             world_size = world,
             timeout = datetime.timedelta(seconds = 120),
+            **rendezvous,
         )
     for name in [import_first] if isinstance(import_first, str) else import_first or ():
         __import__(name)
@@ -135,6 +140,11 @@ def _drive(tmp, cases):
     ctx = multiprocessing.get_context("spawn")
     report = {}
     for name, (env, import_first, *group_first) in cases.items():
+        if env.get("MASTER_PORT") == "0":
+            import socket
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                env = {**env, "MASTER_PORT": str(probe.getsockname()[1])}
         outs = [os.path.join(tmp, f"{name}_{r}.json") for r in range(2)]
         procs = [
             ctx.Process(
@@ -176,6 +186,13 @@ CASES = {
     # rank of plain's kind (a list argument does not choose a kind), so forked from a zygote that ran the
     # conftest. It must re-execute as the group is made: after it, a second rendezvous on the same store hangs.
     "group_first": ({}, ["transformers"], True),
+    # The same through env://: rank 0 serves the TCPStore, so re-executing it after the store exists drops a
+    # server its peer may already be connected to. MASTER_PORT "0" is replaced by a free port.
+    "group_first_env": (
+        {"MASTER_ADDR": "127.0.0.1", "MASTER_PORT": "0"},
+        ["transformers"],
+        ("env",),
+    ),
     "imports_first": ({}, "transformers"),  # a new kind (its string argument): observed
     # The rank imports transformers itself before the conftest, so its zygote stops short of the conftest.
     "imports_first_again": ({}, "transformers"),
@@ -259,12 +276,12 @@ def test_the_env_layout_reaches_the_import(runs):
 def test_the_zygote_path_is_taken(runs):
     _, _, summary = runs
     counts, reasons = summary["counts"], summary["reasons"]
-    # imports_first's 2 ranks import transformers before the conftest, so they respawn; group_first's 2 forked
-    # ranks re-execute as their group is made.
+    # imports_first's 2 ranks import transformers before the conftest, so they respawn; the 4 forked ranks of
+    # group_first and group_first_env re-execute at their rendezvous.
     assert counts["hit"] >= 4, summary
     assert counts["start"] >= 8, summary
-    assert counts["respawn"] <= 4, summary
-    assert reasons.get("a process group before the conftest") == 2, summary
+    assert counts["respawn"] <= 6, summary
+    assert reasons.get("a process group before the conftest") == 4, summary
     assert set(reasons) <= {
         "spawned: observed",
         "imported transformers before the conftest",
