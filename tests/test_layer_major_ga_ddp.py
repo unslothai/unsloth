@@ -171,3 +171,15 @@ def test_sft_trainer_metric_gathers_inside_windows(reports):
             rank,
             sft,
         )
+
+
+def test_a_recoverable_abort_on_one_rank_does_not_stop_the_others(reports):
+    """Rank 1's first window rolls back for a reason it retries; rank 0 only sees that another rank stopped and must
+    not switch windows off for the run: the second step runs a window on both ranks, bitwise plain DDP."""
+    path = os.path.join(_zoo_dir(), "unsloth_zoo", "block_swap_layer_major.py")
+    if "COMPILED_IN_WINDOW" not in open(path).read():
+        pytest.skip("unsloth_zoo without compile rollbacks (the retried reason)")
+    for rank, r in reports.items():
+        a = r["rank1_recoverable_abort"]
+        assert a["windows"] == 1 and a["reduces"] == 1 and a["aborts"] == 1, (rank, a)
+        assert a["bitwise_vs_plain"] and a["close_to_one_process"], (rank, a)
