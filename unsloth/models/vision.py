@@ -5841,8 +5841,12 @@ class FastBaseModel:
     ):
         offload_layers = legacy_offload_layers(kwargs, offload_layers)
         prefetch_depth = prefetch_depth_arg(kwargs)
-        # Merged QAT-LoRA (models/_qat_lora_merged.py); None reads UNSLOTH_QAT_LORA_MERGED. Not a LoraConfig field.
-        qat_lora_merged = kwargs.pop("qat_lora_merged", None)
+        # QAT + LoRA mode (models/_qat_lora_merged.py): "merged" / "base" / "auto"; None reads
+        # UNSLOTH_QAT_LORA_MODE, else "auto" (merged). Not a LoraConfig field.
+        qat_lora_mode = kwargs.pop("qat_lora_mode", None)
+        if "qat_lora_merged" in kwargs:  # the earlier opt-in spelling
+            from ._qat_lora_merged import qat_lora_mode_from_legacy
+            qat_lora_mode = qat_lora_mode_from_legacy(qat_lora_mode, kwargs.pop("qat_lora_merged"))
         reject_alora(model, kwargs.get("alora_invocation_tokens"))
         # PEFT < 0.21 drops a scalar layer 0 with layers_pattern.
         if isinstance(layers_to_transform, int) and not isinstance(layers_to_transform, bool):
@@ -6352,9 +6356,11 @@ class FastBaseModel:
             _LoraModel._create_and_replace = _original_car
         if qat_scheme is not None:
             print("Unsloth: Applying QAT to mitigate quantization degradation")
-            model = _prepare_model_for_qat(model, qat_scheme, lora_merged = qat_lora_merged)
-        elif qat_lora_merged:
-            raise ValueError("Unsloth: qat_lora_merged = True needs a qat_scheme.")
+            model = _prepare_model_for_qat(
+                model, qat_scheme, lora_mode = qat_lora_mode, lora_default = "auto"
+            )
+        elif qat_lora_mode is not None:
+            raise ValueError("Unsloth: qat_lora_mode needs a qat_scheme.")
         fix_lora_auto_mapping(model)
         requires_grad_for_gradient_checkpointing(model)
         trust_remote_code = getattr(model, "_unsloth_trust_remote_code", False)

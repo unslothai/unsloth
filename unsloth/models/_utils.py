@@ -10382,10 +10382,12 @@ def _merged_torchao_config_for_peft_qat(model):
     from torchao.quantization import ModuleFqnToConfig
     from torchao.quantization.quant_api import _is_linear
 
+    from ._qat_lora_merged import export_matched_config
+
     _merged_name = _peft_merged_module_name
 
     configs = [
-        (base_config, _guard_grouped_filter(model, filter_fn))
+        (export_matched_config(model, base_config), _guard_grouped_filter(model, filter_fn))
         for base_config, filter_fn in model._torchao_config.base_config_and_filter_fns
     ]
     if len(configs) == 1:
@@ -11261,6 +11263,8 @@ def _exclude_lora_adapters_from_qat(model, torchao_config) -> None:
 def _prepare_model_for_qat(
     model: torch.nn.Module,
     qat_scheme: Union[str, TorchAOConfig],
+    lora_mode: Optional[str] = None,
+    lora_default: str = "base",
     lora_merged: Optional[bool] = None,
 ) -> torch.nn.Module:
     """Transform a model for Quantization-Aware Training: fake quantize the base (frozen) model during training, simulating quantization numerics in high precision (e.g. bf16) to mitigate post-training quantization degradation. Can be combined with LoRA; see https://dev-discuss.pytorch.org/t/speeding-up-qat-by-1-89x-with-lora/2700"""
@@ -11503,19 +11507,27 @@ def _prepare_model_for_qat(
     from .qat_expert_stacks import prepare_expert_stacks_for_qat
 
     expert_stacks = prepare_expert_stacks_for_qat(model, torchao_config)
-    from ._qat_lora_merged import install_qat_lora_merged, qat_lora_merged_requested
+    from ._qat_lora_merged import (
+        install_qat_lora_merged,
+        qat_lora_mode_from_legacy,
+        resolve_qat_lora_mode,
+    )
 
-    if qat_lora_merged_requested(lora_merged):
+    # get_peft_model defaults to "auto" (merged); direct callers keep base-only QAT unless they ask.
+    lora_mode = qat_lora_mode_from_legacy(lora_mode, lora_merged)
+    lora_mode = resolve_qat_lora_mode(lora_mode, default = lora_default)
+    if lora_mode != "base":
         # Before the memo and the in-place rounding: both treat the base weight as the quantized one.
-        merged = install_qat_lora_merged(model)
+        merged = install_qat_lora_merged(model, strict = lora_mode == "merged")
         if merged:
             print(
-                f"Unsloth: merged QAT-LoRA on {merged} layers: training fake quantizes "
-                "W + s * B @ A, so the exported quantized model is the trained one."
+                f"Unsloth: QAT trains the merged weight Q(W + s * B @ A) on {merged} LoRA layers, so the "
+                "quantized merged export is the trained model. qat_lora_mode = 'base' fake quantizes the "
+                "frozen base only (quantized base + 16-bit adapter serving)."
             )
-        else:
+        elif lora_mode == "merged":
             warnings.warn(
-                "Unsloth: qat_lora_merged = True found no LoRA layer over a fake quantized base; "
+                "Unsloth: qat_lora_mode = 'merged' found no LoRA layer over a fake quantized base; "
                 "QAT trains the base only.",
                 stacklevel = 2,
             )
