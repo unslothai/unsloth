@@ -1010,9 +1010,9 @@ def _rewrite_metadata(path: str) -> Optional[dict]:
 
 
 def check_alphas(path: str, name: str) -> None:
-    """Refuse an ``.alpha`` that is not a positive finite number before diffusers' converters see it: they split
-    ``alpha / rank`` by halving until it settles, which never ends for a negative value (a hung worker), and a zero
-    one would load as an adapter that changes nothing."""
+    """Refuse a negative or non-finite ``.alpha`` before diffusers' converters see it: they split ``alpha / rank``
+    by halving until it settles, which never ends for a negative value (a hung worker). A zero alpha is kohya's
+    "alpha = rank" and is filled in by ``_fill_missing_alphas``."""
     import math
 
     from safetensors import safe_open
@@ -1026,7 +1026,7 @@ def check_alphas(path: str, name: str) -> None:
             if not key.endswith(".alpha"):
                 continue
             values = handle.get_tensor(key).float().flatten().tolist()
-            bad = next((v for v in values if not (math.isfinite(v) and v > 0)), None)
+            bad = next((v for v in values if not (math.isfinite(v) and v >= 0)), None)
             if not values or bad is not None:
                 raise ValueError(
                     f"{name}: {key} is {bad if values else 'empty'}; a LoRA alpha must be a positive number "
@@ -1035,8 +1035,8 @@ def check_alphas(path: str, name: str) -> None:
 
 
 def _fill_missing_alphas(path: str) -> Optional[dict]:
-    """The file with ``alpha = rank`` (scale 1, the kohya default) on every ``lora_down`` module that has none, else
-    None. Some diffusers converters (FLUX.1's mixture layout) index ``.alpha`` and raise KeyError without it; the
+    """The file with ``alpha = rank`` (scale 1, the kohya default) on every ``lora_down`` module that has none or a
+    zero one (kohya reads 0 as the rank), else None. Some diffusers converters (FLUX.1's mixture layout) index ``.alpha`` and raise KeyError without it; the
     others already read a missing alpha as the rank, so the tensors they build are the same."""
     import torch
 
@@ -1046,9 +1046,14 @@ def _fill_missing_alphas(path: str) -> Optional[dict]:
         with safe_open(str(path), framework = "pt") as handle:
             keys = list(handle.keys())
             has_metadata = _METADATA_KEY in (handle.metadata() or {})
+            zero = {
+                k
+                for k in keys
+                if k.endswith(".alpha") and not handle.get_tensor(k).float().abs().max().item() > 0
+            }
     except Exception:  # noqa: BLE001 - not a safetensors file: diffusers' loader reports it as before
         return None
-    present = set(keys)
+    present = set(keys) - zero
     stems = [
         k[: -len(".lora_down.weight")]
         for k in keys

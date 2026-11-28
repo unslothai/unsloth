@@ -269,9 +269,9 @@ _KOHYA_Q = {
 
 
 @pytest.mark.parametrize("family", sorted(_KOHYA_Q))
-@pytest.mark.parametrize("alpha", [-4.0, 0.0, float("nan")])
+@pytest.mark.parametrize("alpha", [-4.0, float("nan")])
 def test_an_unusable_alpha_raises_at_once(tmp_path, family, alpha):
-    """diffusers' converter halves a negative scale forever (and makes a zero one an all-zero adapter)."""
+    """diffusers' converter halves a negative scale forever."""
     factory, stem, width = _KOHYA_Q[family]
     a, b = _pair(width, width, 2)
     path = _save(
@@ -548,3 +548,28 @@ def test_qwen21_kohya_file_diffusers_already_maps_loads_by_path(tmp_path, monkey
     assert seen == [path]
     _assert_same(_adapters(got), _adapters(want))
     assert len(_adapters(got)) == len(pairs)
+
+
+@pytest.mark.parametrize("family", sorted(_KOHYA_Q))
+def test_a_zero_alpha_loads_as_kohya_reads_it(tmp_path, family):
+    """kohya reads alpha 0 as alpha = rank: the adapter equals the one from an explicit alpha = rank."""
+    factory, stem, width = _KOHYA_Q[family]
+    a, b = _pair(width, width, 2)
+    loaded = []
+    for alpha in (0.0, float(a.shape[0])):
+        path = _save(
+            tmp_path,
+            {
+                f"{stem}.lora_down.weight": a,
+                f"{stem}.lora_up.weight": b,
+                f"{stem}.alpha": torch.tensor(alpha),
+            },
+            name = f"lora_{int(alpha)}.safetensors",
+        )
+        pipe = factory()
+        lf.load_adapter(pipe, path, "x", family)
+        loaded.append(_adapters(pipe))
+    assert loaded[0] and loaded[0].keys() == loaded[1].keys()
+    for k, (a0, b0, s0) in loaded[0].items():
+        a1, b1, s1 = loaded[1][k]
+        assert torch.equal(a0, a1) and torch.equal(b0, b1) and s0 == s1
