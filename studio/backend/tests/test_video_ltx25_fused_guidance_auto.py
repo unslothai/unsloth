@@ -330,6 +330,8 @@ def test_generate_wires_the_decision_into_the_render_and_the_planner():
     src = inspect.getsource(vm.VideoBackend.generate)
     assert "ltx25_fused_decide(" in src and "fused_guidance = ltx25_fused" in src
     assert "_ltx25_fused_budget(" in src and '"fused_guidance", 4' in src
+    # Auto never fuses where the planner did not price it; a fused fallback does not record a fused peak
+    assert "not ltx25_fused_priced" in src and 'ltx25_fused.get("fell_back")' in src
 
 
 # ── status ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -346,14 +348,21 @@ def test_status_block_reports_mode_decision_quality_and_counters(monkeypatch, _c
         "oom_fallbacks",
     }
     _promote(_clean, state)
-    _decide(state)
+    d = _decide(state)
     fg.FUSED_STATS["fused_calls"] += 30
+    fg._note_outcome(dict(d, engaged = True))
     block = fg.status(state)
     assert (
         block["engaged"] is True
         and block["decision"]["on"] is True
         and block["stats"]["fused_calls"] == 30
     )
+    # the next clip ran unfused: engaged follows the last clip, not the process counters
+    fg._note_outcome(dict(d, engaged = False))
+    assert fg.status(state)["engaged"] is False
+    # another load sees no decision of this one
+    other = _state()
+    assert fg.status(other)["decision"] is None and fg.status(other)["engaged"] is False
     monkeypatch.setenv(fg.FUSED_GUIDANCE_ENV, "0")
     assert fg.status(state)["mode"] == "off"
     assert fg.status(_state(dev = False)) is None
@@ -379,12 +388,16 @@ def _race(
     engage = True,
     idle = None,
     repeats = 3,
+    budget_declines = False,
 ):
     clock = [0.0]
     renders: list = []
 
     def render(prompt, seed, n):
+        n = n or CANVAS["steps"]  # None: the load's default, as generate resolves it
         d = fg.decide(state, **dict(CANVAS, steps = n))
+        if d["on"] and budget_declines:
+            d = fg.decline_for_budget(d, "test")
         renders.append((d["on"], n))
         if d["on"] and engage:
             fg.FUSED_STATS["fused_calls"] += n
@@ -396,7 +409,6 @@ def _race(
         idle = idle or (lambda: True),
         timer = lambda: clock[0],
         repeats = repeats,
-        **{k: v for k, v in CANVAS.items()},
     )
     return report, renders
 
@@ -433,6 +445,28 @@ def test_race_whose_fused_arm_did_not_engage_is_not_promoted(_clean):
     state = _state()
     report, _ = _race(state, engage = False)
     assert not report["verdict"]["promoted"] and "did not run" in report["verdict"]["reason"]
+
+
+def test_race_whose_fused_arm_the_planner_declined_is_not_promoted(_clean):
+    state = _state()
+    report, renders = _race(state, budget_declines = True)
+    assert not any(on for on, _ in renders)
+    assert not report["verdict"]["promoted"] and not _decide(state)["on"]
+
+
+def test_race_records_nothing_when_a_request_arrives_during_the_last_render(_clean):
+    from core.inference.diffusion_batch_race import RaceRefused
+
+    state = _state()
+    calls = [0]
+
+    def idle():
+        calls[0] += 1
+        return calls[0] <= 8  # 2 warm + 6 timed renders pass; the check before recording does not
+
+    with pytest.raises(RaceRefused, match = "last render"):
+        _race(state, idle = idle)
+    assert not _clean.table
 
 
 def test_race_stops_when_a_request_arrives_and_records_nothing(_clean):
@@ -525,5 +559,15 @@ def test_auto_without_verdicts_renders_main_bit_for_bit(monkeypatch):
     assert blocks == [2, 1, 1] * steps
     assert np.array_equal(frames_auto, frames_main) and np.array_equal(audio_auto, audio_main)
     assert fg.FUSED_STATS["renders"] == 0
-    assert type(pipe.transformer).__name__ == "LTX2VideoTransformer3DModel"
+    assert decision["engaged"] is False and decision["fell_back"] is False
+    assert fg.status(state)["engaged"] is False
     assert [type(a.processor) for a in fg._cross_modal_attentions(pipe.transformer)] == procs
+    # forced on, the same decision path engages and the status says so
+    monkeypatch.setenv(fg.FUSED_GUIDANCE_ENV, "1")
+    forced = _decide(state, width = 64, height = 64, frames = 9, steps = steps, guidance = 3.0)
+    blocks.clear()
+    run(forced)
+    assert (
+        blocks == [4] * steps and forced["engaged"] is True and fg.status(state)["engaged"] is True
+    )
+    assert type(pipe.transformer).__name__ == "LTX2VideoTransformer3DModel"

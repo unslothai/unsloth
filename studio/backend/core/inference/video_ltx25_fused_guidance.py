@@ -29,6 +29,7 @@ import contextlib
 import contextvars
 import inspect
 import os
+import threading
 from typing import Any, Optional
 
 FUSED_GUIDANCE_ENV = "UNSLOTH_LTX25_FUSED_GUIDANCE"
@@ -420,11 +421,20 @@ def fused_guidance(
     logger: Any = None,
     enabled: Optional[bool] = None,
     decline_key: Optional[str] = None,
+    decision: Optional[dict] = None,
 ):
-    """Around one dev ``runner(**call)``: the guidance passes ride the CFG call. ``enabled`` is the request's decision
-    (``decide``); None reads the env alone (forced on only). Nothing is installed when it is off."""
+    """Around one dev ``runner(**call)``: the guidance passes ride the CFG call. ``decision`` is the request's
+    ``decide`` result (its ``on``, ``key``); without one ``enabled`` / the env alone (forced on only) decide. Nothing is
+    installed when it is off. The render's outcome lands on ``decision`` and the status: ``engaged`` (a 4-row call ran)
+    and ``fell_back`` (a 4-row call failed and the separate calls finished the clip)."""
+    if isinstance(decision, dict):
+        enabled = bool(decision.get("on"))
+        decline_key = decision.get("key")
     if enabled is None:
         enabled = fused_guidance_enabled() is True
+    outcome = decision if isinstance(decision, dict) else {}
+    outcome.update(engaged = False, fell_back = False)
+    _note_outcome(outcome)
     if not enabled:
         yield None
         return
@@ -439,6 +449,7 @@ def fused_guidance(
     base = type(transformer)
     state = FusedGuidanceState(runner, _stg_blocks(runner, call), logger, decline_key)
     FUSED_STATS["renders"] += 1
+    calls, falls = FUSED_STATS["fused_calls"], FUSED_STATS["fallbacks"]
     transformer.__class__ = _routed_class(base)
     transformer.__dict__[_STATE_ATTR] = state
     try:
@@ -448,6 +459,11 @@ def fused_guidance(
         state.pending.clear()
         if type(transformer) is _ROUTED_CLASSES.get(base):
             transformer.__class__ = base
+        outcome.update(
+            engaged = FUSED_STATS["fused_calls"] > calls,
+            fell_back = FUSED_STATS["fallbacks"] > falls,
+        )
+        _note_outcome(outcome)
 
 
 # ── Auto: the quality verdict, the speed race verdict, the planner's price ──────────────────────────────────────────
@@ -458,8 +474,9 @@ RACE_KIND = "ltx25_fused_guidance"
 _DEV_ATTR = "_unsloth_ltx25_dev"
 _OOM_DECLINED: dict[str, str] = {}
 _STORE: list = []
-# What the last request decided (status reports it next to the counters).
+# What the last request decided and how its render went (status reports it next to the counters).
 LAST_DECISION: dict[str, Any] = {}
+_DECISION_LOCK = threading.Lock()
 
 # The 4-row call holds two more rows of activations than the CFG pair. Measured A100-40, 768x512x49 dev (2688 video
 # tokens): torch peak 22546 MiB fused vs 22259 MiB unfused, 143.5 MiB per extra row, so 53.4 MiB per extra row per 1000
@@ -553,7 +570,7 @@ def load_key(state: Any) -> str:
 
 def canvas_key(width: Any, height: Any, frames: Any, steps: Any, guidance: Any) -> str:
     try:
-        g = "" if guidance is None else f"{float(guidance):.3g}"
+        g = "" if guidance is None else f"{float(guidance):.6g}"
     except (TypeError, ValueError):
         g = str(guidance)
     return f"{int(width or 0)}x{int(height or 0)}x{int(frames or 0)}|s{int(steps or 0)}|g{g}|t2v"
@@ -659,9 +676,23 @@ def _decision(
     **extra: Any,
 ) -> dict:
     out = {"on": bool(on), "mode": mode, "reason": reason, "key": key, **extra}
-    LAST_DECISION.clear()
-    LAST_DECISION.update({k: v for k, v in out.items() if k != "key"})
+    with _DECISION_LOCK:
+        LAST_DECISION.clear()
+        LAST_DECISION.update({k: v for k, v in out.items() if k != "key"})
     return out
+
+
+def _note_outcome(decision: dict) -> None:
+    """The render's outcome on the last decision (status reads ``engaged`` from the last clip, not the process)."""
+    with _DECISION_LOCK:
+        if (
+            decision
+            and decision.get("pipe") is not None
+            and decision.get("pipe") == LAST_DECISION.get("pipe")
+        ):
+            LAST_DECISION.update(
+                engaged = bool(decision.get("engaged")), fell_back = bool(decision.get("fell_back"))
+            )
 
 
 def decide(
@@ -676,7 +707,35 @@ def decide(
     rows: int = 1,
 ) -> dict:
     """Whether this request's dev render fuses: ``{"on", "mode" (forced | off | auto | race), "reason", "key"}``.
-    Auto reads two stored verdicts and nothing else: no probe, compile or capture runs on a request."""
+    Auto reads two stored verdicts and nothing else: no probe, compile or capture runs on a request. The decision is
+    stamped with its load (``pipe``) so the status of a later load never reports it."""
+    out = _decide(
+        state,
+        width = width,
+        height = height,
+        frames = frames,
+        steps = steps,
+        guidance = guidance,
+        conditioned = conditioned,
+        rows = rows,
+    )
+    out["pipe"] = id(getattr(state, "pipe", None))
+    with _DECISION_LOCK:
+        LAST_DECISION["pipe"] = out["pipe"]
+    return out
+
+
+def _decide(
+    state: Any,
+    *,
+    width: Any,
+    height: Any,
+    frames: Any,
+    steps: Any,
+    guidance: Any,
+    conditioned: bool = False,
+    rows: int = 1,
+) -> dict:
     pipe = getattr(state, "pipe", None)
     if getattr(getattr(state, "family", None), "name", None) != "ltx-2.5" or not getattr(
         pipe, _DEV_ATTR, False
@@ -748,12 +807,15 @@ def decline_for_budget(decision: Optional[dict], reason: str) -> Optional[dict]:
     """The planner found the 4-row peak does not fit beside this load: the render runs unfused."""
     if not isinstance(decision, dict) or not decision.get("on"):
         return decision
-    return _decision(
+    extra = {k: v for k, v in decision.items() if k not in ("on", "mode", "reason", "key")}
+    out = _decision(
         False,
         decision.get("mode") or "auto",
         f"4-row peak does not fit: {reason}",
         decision.get("key"),
+        **extra,
     )
+    return out
 
 
 def status(state: Any) -> Optional[dict]:
@@ -764,6 +826,9 @@ def status(state: Any) -> Optional[dict]:
     ):
         return None
     forced = fused_guidance_enabled()
+    with _DECISION_LOCK:
+        # this load's last request only: a decision made on an earlier load says nothing about this one
+        mine = dict(LAST_DECISION) if LAST_DECISION.get("pipe") == id(pipe) else {}
     quality = None
     try:
         q = quality_verdict(state)
@@ -773,8 +838,8 @@ def status(state: Any) -> Optional[dict]:
         quality = None
     return {
         "mode": "on" if forced is True else "off" if forced is False else "auto",
-        "engaged": bool(LAST_DECISION.get("on")) and FUSED_STATS["fused_calls"] > 0,
-        "decision": dict(LAST_DECISION) or None,
+        "engaged": bool(mine.get("engaged")),
+        "decision": {k: v for k, v in mine.items() if k != "pipe"} or None,
         "quality": quality,
         "stats": dict(FUSED_STATS),
     }
@@ -811,18 +876,15 @@ def run_race(
     state: Any,
     *,
     idle: Any,
-    width: int,
-    height: int,
-    frames: int,
-    steps: int,
-    guidance: Any,
+    steps: Optional[int] = None,
     repeats: int = 3,
     timer: Any = None,
 ) -> dict:
     """Time unfused against fused renders of the same clip (whole requests, interleaved, alternating order) and persist
-    the verdict for this load and canvas. ``render(prompt, seed, steps)`` renders one clip; ``idle()`` is checked
-    before every render, and a request arriving stops the race with nothing recorded. Each arm is warmed first at
-    ``RACE_WARM_STEPS``, so any first-call cost lands here and never on a request."""
+    the verdict under the canvas the engine resolved (``decide`` stamps it). ``render(prompt, seed, steps)`` renders
+    one clip (``steps`` None = the load's default); ``idle()`` is checked before every render and before recording, and
+    a request arriving stops the race with nothing recorded. A request that arrives mid-render waits for that one
+    render. Each arm is warmed first at ``RACE_WARM_STEPS``, so first-call costs land here, never on a request."""
     import time
 
     from .diffusion_batch_race import MIN_REPEATS, RaceRefused, judge
@@ -850,12 +912,13 @@ def run_race(
     for r in range(repeats):
         times: dict = {}
         for on in (False, True) if r % 2 == 0 else (True, False):
-            dt, calls, falls = _go(on, RACE_PROMPTS[r % len(RACE_PROMPTS)], 100 + r, int(steps))
+            dt, calls, falls = _go(on, RACE_PROMPTS[r % len(RACE_PROMPTS)], 100 + r, steps)
             times[on] = dt
             canvas = LAST_DECISION.get("canvas")
             canvases.add(tuple(canvas) if isinstance(canvas, (list, tuple)) else None)
             if on:
-                engaged = engaged and calls == int(steps)
+                ran = int(canvas[3]) if isinstance(canvas, (list, tuple)) else -1
+                engaged = engaged and calls == ran
                 fell_back += falls
             elif calls:
                 engaged = False  # the unfused arm fused: the race timed nothing
@@ -884,6 +947,8 @@ def run_race(
         fused_s = [round(p[1], 3) for p in pairs],
         t = time.time(),
     )
+    if not idle():
+        raise RaceRefused("a request arrived during the last render; the race recorded nothing")
     recorded = record_speed(state, width, height, frames, steps, guidance, verdict)
     served = gated(verdict, state) or {}
     return {

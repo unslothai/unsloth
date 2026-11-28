@@ -16740,7 +16740,8 @@ class VideoBackend:
         repeats: int = 3,
     ) -> dict:
         """LTX-2.5 dev: race unfused against fused guidance on this idle engine at one canvas and persist the verdict
-        Auto reads (an explicit warm-up; never runs while a request holds or waits for the engine)."""
+        Auto reads (an explicit warm-up; never runs while a request holds or waits for the engine). A field left None
+        resolves as a request's does (generate's defaults), so the verdict lands on the key a default request reads."""
         from .diffusion_batch_race import RaceRefused
         from .video_ltx25_fused_guidance import race_refusal, run_race
 
@@ -16748,21 +16749,6 @@ class VideoBackend:
         refusal = race_refusal(state)
         if refusal is not None:
             raise RaceRefused(refusal)
-        fam = state.family
-        default_steps, default_guidance = default_video_generation_params(
-            state.variant_id,
-            state.gguf_filename,
-            state.display_repo_id,
-            state.repo_id,
-            state.base_repo,
-            fallback = (fam.default_steps, fam.default_guidance),
-            family = fam.name,
-        )
-        width = int(width or 768)
-        height = int(height or 512)
-        frames = int(snap_num_frames(fam, num_frames or fam.default_num_frames))
-        steps = int(steps or default_steps)
-        guidance = float(default_guidance if guidance is None else guidance)
 
         def idle() -> bool:
             with self._lock:
@@ -16774,32 +16760,19 @@ class VideoBackend:
                     and self._encode_tail is None
                 )
 
-        def render(prompt: str, seed: int, n: int) -> None:
-            out = self.generate(
+        def render(prompt: str, seed: int, n: Optional[int]) -> None:
+            self.generate(
                 prompt = prompt,
                 width = width,
                 height = height,
-                num_frames = frames,
+                num_frames = num_frames,
                 steps = n,
                 guidance = guidance,
                 seed = seed,
                 live_preview = False,
             )
-            finish = out.pop("_finish_encode", None) if isinstance(out, dict) else None
-            if callable(finish):
-                finish(True)
 
-        return run_race(
-            render,
-            state,
-            idle = idle,
-            width = width,
-            height = height,
-            frames = frames,
-            steps = steps,
-            guidance = guidance,
-            repeats = repeats,
-        )
+        return run_race(render, state, idle = idle, steps = steps, repeats = repeats)
 
     @keeps_system_awake
     @holds_inference
@@ -17037,8 +17010,12 @@ class VideoBackend:
                         raise BatchDoesNotFit(unmeasured)
                 # LTX-2.5 dev: whether the guidance passes ride the CFG call (stored verdicts only, no probe).
                 ltx25_fused = None
+                ltx25_fused_priced = False
                 if fam.name == "ltx-2.5" and getattr(state.pipe, "_unsloth_ltx25_dev", False):
-                    from .video_ltx25_fused_guidance import decide as ltx25_fused_decide
+                    from .video_ltx25_fused_guidance import (
+                        decide as ltx25_fused_decide,
+                        extra_rows_mib as ltx25_fused_extra_mib,
+                    )
                     ltx25_fused = ltx25_fused_decide(
                         state,
                         width = width,
@@ -17295,7 +17272,13 @@ class VideoBackend:
                         video_stream_residency.fit_for_request(
                             state.pipe,
                             device = device_obj,
-                            floor_mib = request_floor_mib,
+                            # a fused 4-row call keeps its two extra rows free of resident groups
+                            floor_mib = request_floor_mib
+                            + (
+                                ltx25_fused_extra_mib(width, height, frames)
+                                if ltx25_fused is not None and ltx25_fused.get("on")
+                                else 0
+                            ),
                             width = width,
                             height = height,
                             frames = denoise_frames,
@@ -17341,6 +17324,7 @@ class VideoBackend:
                         )
                     )
                     if ltx25_fused is not None and ltx25_fused.get("on"):
+                        ltx25_fused_priced = True
                         ltx25_fused, fused_denoise_mib = _ltx25_fused_budget(
                             ltx25_fused,
                             family = fam.name,
@@ -17405,6 +17389,19 @@ class VideoBackend:
                             from .video_batch import BatchDoesNotFit
                             raise BatchDoesNotFit(shortfall)
                         raise RuntimeError(shortfall)
+                if (
+                    ltx25_fused is not None
+                    and ltx25_fused.get("on")
+                    and ltx25_fused.get("mode") != "forced"
+                    and not ltx25_fused_priced
+                ):
+                    # Auto fuses only where the planner priced the 4-row peak (not a split or floorless placement).
+                    from .video_ltx25_fused_guidance import (
+                        decline_for_budget as ltx25_fused_decline,
+                    )
+                    ltx25_fused = ltx25_fused_decline(
+                        ltx25_fused, "this placement has no request planner"
+                    )
 
                 # diffusers reproduces a Metal seed only with a CPU generator.
                 generator_device = (
@@ -18080,7 +18077,9 @@ class VideoBackend:
                 report_attention_run(state)
                 if len(video_frames) and not fam.modular_workflow:
                     from . import video_stream_residency
-
+                    if ltx25_fused is not None and ltx25_fused.get("fell_back"):
+                        # the clip finished on the separate calls: its peak is not the fused key's
+                        video_stream_residency.discard_request(pipe)
                     # after decode and export: this peak sizes the next request of its size
                     video_stream_residency.record_request_peak(pipe, logger = logger)
                 duration_s = len(video_frames) / float(out_fps) if out_fps else 0.0

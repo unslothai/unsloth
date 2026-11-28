@@ -2202,13 +2202,11 @@ def _render(
         _keep(width, height, frames)
         from .video_ltx25_fused_guidance import fused_guidance
 
-        decided = fused_decision if isinstance(fused_decision, dict) else {}
         with fused_guidance(
             runner,
             call,
             logger,
-            enabled = decided.get("on") if decided else None,
-            decline_key = decided.get("key"),
+            decision = fused_decision if isinstance(fused_decision, dict) else None,
         ):
             return runner(**call)
 
