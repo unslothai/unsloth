@@ -128,3 +128,20 @@ def test_rl_py_appends_it_after_trl_init():
     assert src.index("RLTrainer_post += _DENSE_ROUTER_AUX_LOSS_OFF") < src.index(
         "RLTrainer_post += _ROUTER_AUX_LOSS_NON_REENTRANT_GC"
     )
+
+
+def test_aux_loss_switches_an_armed_fastmodel(monkeypatch):
+    import sys
+
+    seen = []
+    fake = types.ModuleType("unsloth.models.vision")
+    fake.ensure_router_aux_non_reentrant = seen.append
+    monkeypatch.setitem(sys.modules, "unsloth.models.vision", fake)
+    for aux in (False, True):
+        self = types.SimpleNamespace(
+            aux_loss_enabled = aux,
+            args = types.SimpleNamespace(gradient_checkpointing = False),
+            model = "model",
+        )
+        exec(_rl_py_constant("_ROUTER_AUX_LOSS_NON_REENTRANT_GC"), {"self": self})
+    assert seen == ["model"]

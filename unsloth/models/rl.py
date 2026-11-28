@@ -1666,7 +1666,8 @@ _DENSE_ROUTER_AUX_LOSS_OFF = (
 
 # Reentrant checkpointing runs each layer's first forward under no_grad, so the router logits transformers
 # records there carry no graph: the aux loss is logged but adds no gradient. FastModel MoE loads already
-# checkpoint non-reentrantly (vision.py, _router_aux_loss_on); a model from a plain from_pretrained still gets
+# checkpoint non-reentrantly (vision.py: at load with output_router_logits on, else from here or from the first
+# forward asking for router logits, ensure_router_aux_non_reentrant); a model from a plain from_pretrained still gets
 # the config's use_reentrant pin, so undo it when the aux loss is on. Gemma 3n / 4 keep reentrant, as in vision.py.
 # TRL (SFT / DPO / GRPO / KTO / RLOO / reward / distillation) forces reentrant under DeepSpeed ZeRO-3 on DeepSpeed
 # < 0.19.3 for correct training (deepspeedai/DeepSpeed#8148), so that case keeps it too. ZeRO-3 is read as TRL
@@ -1689,6 +1690,9 @@ _ROUTER_AUX_LOSS_NON_REENTRANT_GC = (
     "        return _V(_ds_version('deepspeed')) < _V('0.19.3')\n"
     "    except Exception:\n"
     "        return True\n"
+    "_unsloth_vision = __import__('sys').modules.get('unsloth.models.vision')\n"
+    "if getattr(self, 'aux_loss_enabled', False) and hasattr(_unsloth_vision, 'ensure_router_aux_non_reentrant'):\n"
+    "    _unsloth_vision.ensure_router_aux_non_reentrant(getattr(self, 'model', None))\n"
     "if getattr(self, 'aux_loss_enabled', False) and getattr(getattr(self, 'args', None), 'gradient_checkpointing', False):\n"
     "    _gc_kwargs = getattr(self.args, 'gradient_checkpointing_kwargs', None)\n"
     "    _gc_type = str(getattr(getattr(getattr(self, 'model', None), 'config', None), 'model_type', '') or '').lower()\n"
