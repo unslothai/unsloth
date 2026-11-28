@@ -1,0 +1,134 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""`import unsloth` sets mimalloc's purge delay on Windows before torch loads, so the large CPU buffers a training
+step frees stay committed for the next step instead of being faulted in again as fresh zero-filled pages."""
+
+import ast
+import importlib.util
+import os
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+MODULE = ROOT / "unsloth" / "_cpu_allocator_env.py"
+
+
+def _load():
+    # By path: importing unsloth._cpu_allocator_env would run unsloth/__init__.py (and import torch).
+    spec = importlib.util.spec_from_file_location("_unsloth_cpu_allocator_env_under_test", MODULE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_sets_purge_delay_on_windows_before_torch():
+    m = _load()
+    env = {}
+    assert m.keep_freed_cpu_memory_committed(env, "win32", {}) == (
+        True,
+        "mimalloc purge delay 10000 ms",
+    )
+    assert env == {"MIMALLOC_PURGE_DELAY": "10000"}
+
+
+@pytest.mark.parametrize(
+    "env, platform, modules, reason",
+    [
+        ({}, "linux", {}, "not Windows"),
+        ({}, "darwin", {}, "not Windows"),
+        ({"UNSLOTH_CPU_HEAP_REUSE": "0"}, "win32", {}, "UNSLOTH_CPU_HEAP_REUSE=0"),
+        (
+            {"MIMALLOC_PURGE_DELAY": "-1"},
+            "win32",
+            {},
+            "MIMALLOC_PURGE_DELAY set by the environment",
+        ),
+        ({}, "win32", {"torch": object()}, "torch was imported first"),
+    ],
+)
+def test_keeps_defaults(env, platform, modules, reason):
+    m = _load()
+    before = dict(env)
+    engaged, why = m.keep_freed_cpu_memory_committed(env, platform, modules)
+    assert not engaged and why == reason
+    assert env == before
+
+
+def test_runs_before_anything_imports_torch():
+    # Every other import in unsloth/__init__.py can reach torch, so the call is the first thing after the stdlib.
+    tree = ast.parse((ROOT / "unsloth" / "__init__.py").read_text(encoding = "utf-8"))
+    body = tree.body
+    first_relative = next(
+        i for i, node in enumerate(body) if isinstance(node, ast.ImportFrom) and node.level
+    )
+    assert body[first_relative].module == "_cpu_allocator_env"
+    call = body[first_relative + 1]
+    assert isinstance(call, ast.Expr) and isinstance(call.value, ast.Call)
+    assert call.value.func.id == "_keep_freed_cpu_memory_committed"
+    assert all(isinstance(node, (ast.Import, ast.Expr)) for node in body[:first_relative])
+
+
+_CHURN = textwrap.dedent("""
+    import ctypes, os, sys, time
+    from ctypes import wintypes
+    {pre}
+    import torch
+
+    class PMC(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
+            (n, ctypes.c_size_t) for n in ("a", "b", "c", "d", "e", "f", "g", "h")]
+
+    k32, psapi = ctypes.WinDLL("kernel32"), ctypes.WinDLL("psapi")
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(PMC), wintypes.DWORD]
+
+    def faults():
+        pmc = PMC()
+        pmc.cb = ctypes.sizeof(PMC)
+        psapi.GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb)
+        return pmc.PageFaultCount
+
+    rounds = []
+    for _ in range(6):  # a step's large buffers: allocated, first touched, freed; then the gap to the next step
+        f0 = faults()
+        xs = [torch.empty(n << 20, dtype = torch.uint8).fill_(1) for n in (256, 64, 16, 16)]
+        del xs
+        rounds.append(faults() - f0)
+        time.sleep(0.25)
+    print("FAULTS", os.environ.get("MIMALLOC_PURGE_DELAY"), min(rounds[2:]))
+""")
+
+
+def _faults(pre, **env):
+    out = subprocess.run(
+        [sys.executable, "-c", _CHURN.format(pre = pre)],
+        capture_output = True,
+        text = True,
+        timeout = 600,
+        cwd = str(ROOT),
+        env = dict(os.environ, **env),
+    )
+    line = [ln for ln in out.stdout.splitlines() if ln.startswith("FAULTS")]
+    assert out.returncode == 0 and line, out.stdout[-2000:] + out.stderr[-4000:]
+    _, delay, n = line[-1].split()
+    return delay, int(n)
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32", reason = "torch's mimalloc CPU allocator: Windows wheels"
+)
+def test_import_unsloth_reuses_freed_buffers_on_windows(monkeypatch):
+    pages = (352 << 20) // 4096
+    for k in list(os.environ):
+        if k.startswith("MIMALLOC_"):
+            monkeypatch.delenv(k)
+    # Kill switch: mimalloc's defaults fault every round's buffer in again (shows the check can fail).
+    delay, killed = _faults("import unsloth", UNSLOTH_CPU_HEAP_REUSE = "0")
+    assert delay == "None" and killed > pages // 2, killed
+    delay, reused = _faults("import unsloth", UNSLOTH_CPU_HEAP_REUSE = "1")
+    assert delay == "10000" and reused < pages // 8, reused
