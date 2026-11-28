@@ -425,7 +425,9 @@ def _load_expected(tmp_path, state):
     return _adapters(pipe)
 
 
-@pytest.mark.parametrize("layout", ["bfl", "bfl_kohya_suffix", "kohya", "kohya_no_alpha"])
+@pytest.mark.parametrize(
+    "layout", ["bfl", "bfl_kohya_suffix", "kohya", "kohya_no_alpha", "kohya_zero_alpha"]
+)
 def test_flux3_non_diffusers_files_reach_every_layer(tmp_path, layout):
     """BFL ``diffusion_model.`` files lost every layer diffusers' converter does not rename (norm_out among them, unswapped),
     ``lora_down`` / ``.alpha`` ones were refused and Kohya ``lora_unet_`` ones attached nothing."""
@@ -444,10 +446,12 @@ def test_flux3_non_diffusers_files_reach_every_layer(tmp_path, layout):
         )
         state[f"{lead}.lora_down.weight"] = a
         state[f"{lead}.lora_up.weight"] = b
-        if layout != "kohya_no_alpha":
+        if layout == "kohya_zero_alpha":
+            state[f"{lead}.alpha"] = torch.tensor(0.0)  # kohya reads 0 as alpha = rank
+        elif layout != "kohya_no_alpha":
             state[f"{lead}.alpha"] = torch.tensor(alpha)
     path = _save(tmp_path, state)
-    scale = 1.0 if layout in ("bfl", "kohya_no_alpha") else alpha / RANK
+    scale = 1.0 if layout in ("bfl", "kohya_no_alpha", "kohya_zero_alpha") else alpha / RANK
     want = _load_expected(tmp_path, _flux3_expected(pairs, scale))
     got = flux3()
     lf.load_adapter(got, path, "x", FLUX3)

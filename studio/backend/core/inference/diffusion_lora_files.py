@@ -266,7 +266,8 @@ def normalize_lora(
     for stem, alpha in alphas.items():
         a = renamed.get(stem + ".lora_A.weight")
         if a is not None:
-            scales[stem] = float(alpha) / int(a.shape[0])
+            rank = int(a.shape[0])
+            scales[stem] = (float(alpha) or rank) / rank  # kohya reads alpha 0 as alpha = rank
     # DoRA too: its norm reads W + scaling * B @ A, so scaling folded into B at scaling 1 is the same layer.
     if metadata is not None:
         for key, a in renamed.items():
