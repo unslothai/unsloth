@@ -1454,6 +1454,36 @@ def test_windows_wait_until_torch_compile_has_settled(ga, tmp_path, monkeypatch,
         assert torch.equal(w0[k], w1[k]), k
 
 
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_a_forward_calling_a_compiled_function_is_compiled_code(ga, wrapped):
+    """The generated unsloth_compiled_cache modules: a plain class forward calling a torch.compile'd function by
+    global name (Qwen3.5's RMSNorm). Before the first step it counts as compiled decoder code, so the first step
+    runs standard accumulation (a window compiling its graphs rolls back to a retry that is not bitwise)."""
+    import functools
+
+    mod, _ = ga
+    source = (
+        "import torch\n"
+        "def Norm_forward(self, x):\n"
+        "    return x * self.weight\n"
+        "class Norm(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.weight = torch.nn.Parameter(torch.ones(4))\n"
+        "    def forward(self, x):\n"
+        "        return Norm_forward(self, x = x)\n"
+    )
+    space = {"__name__": "generated_module"}
+    exec(compile(source, "generated_module.py", "exec"), space)
+    layers = torch.nn.ModuleList([torch.nn.Sequential(space["Norm"]())])
+    assert not mod._compiled_code(layers)
+    compiled = torch.compile(space["Norm_forward"])
+    space["Norm_forward"] = (
+        functools.wraps(space["Norm_forward"])(compiled) if wrapped else compiled
+    )
+    assert mod._compiled_code(layers)
+
+
 @pytest.mark.parametrize("reentrant", [True, False])
 @pytest.mark.parametrize("arch", sorted(_MOE))
 def test_moe_trainer_matches_standard_accumulation_bitwise(
@@ -1467,6 +1497,9 @@ def test_moe_trainer_matches_standard_accumulation_bitwise(
     engine.layer_major_stats(reset = True)
     w0, l0, _ = _train(mod, tmp_path, monkeypatch, "0", arch = arch, reentrant = reentrant)
     assert _windows(engine) == 0
+    # The standard run above built the compiled code's graphs (transformers 5.x experts, the vision tower), so
+    # the first-step compile hold (test_windows_wait_until_torch_compile_has_settled) does not apply here.
+    monkeypatch.setattr(mod, "_compiled_code", lambda layers: False)
     w1, l1, _ = _train(mod, tmp_path, monkeypatch, "1", arch = arch, reentrant = reentrant)
     assert _windows(engine) == 2 and engine.layer_major_stats()["aborts"] == 0
     assert l0 == l1 and len(l0) == 2
@@ -1485,6 +1518,9 @@ def test_moe_trl_sft_trainer_matches_standard_accumulation_bitwise(ga, tmp_path,
     engine.layer_major_stats(reset = True)
     w0, l0 = _sft(mod, tmp_path, monkeypatch, "0", arch = arch, reentrant = False)
     assert _windows(engine) == 0
+    # The standard run above built the compiled code's graphs (transformers 5.x experts, the vision tower), so
+    # the first-step compile hold (test_windows_wait_until_torch_compile_has_settled) does not apply here.
+    monkeypatch.setattr(mod, "_compiled_code", lambda layers: False)
     w1, l1 = _sft(mod, tmp_path, monkeypatch, "1", arch = arch, reentrant = False)
     assert _windows(engine) == 2
     assert l0 == l1 and len(l0) == 2

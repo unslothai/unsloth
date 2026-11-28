@@ -382,6 +382,9 @@ def test_gemma3_vision_image_and_text_micro_batches_bitwise(ga, tmp_path, monkey
         collate = _gemma3_image_collate,
         targets = targets,
     )
+    # The standard run above built the compiled code's graphs (transformers 5.x experts, the vision tower), so
+    # the first-step compile hold (test_windows_wait_until_torch_compile_has_settled) does not apply here.
+    monkeypatch.setattr(mod, "_compiled_code", lambda layers: False)
     engine.layer_major_stats(reset = True)
     run = _run(
         mod,
