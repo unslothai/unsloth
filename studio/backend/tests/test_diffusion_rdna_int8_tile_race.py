@@ -22,6 +22,7 @@ import core.inference.diffusion_rdna_int8_tile_race as race
 BACKEND = Path(__file__).resolve().parents[1]
 TODAY = (128, 128, 128, 8, 8, 2)
 FAST, SLOW = race.RACE_TILES[0], race.RACE_TILES[1]
+KEY = "256x512|m4096|torch.bfloat16|bias0|today128x128x128x8x8x2"
 
 
 class _Store:
@@ -87,19 +88,14 @@ def test_faster_bit_identical_tile_wins_and_is_reused(env):
     assert _call(env) == FAST and len(env["launches"]) == n  # decided once per key
     assert race.report()["races"] == 1
     ((_, key, rec),) = env["store"].puts
-    assert key == "256x512|m4096|torch.bfloat16|bias0" and rec["pick"] == list(FAST)
+    assert key == KEY and rec["pick"] == list(FAST)
 
 
 def test_tile_whose_output_differs_never_wins(env):
     env["ms"] = {"today": 10.0, FAST: 5.0, SLOW: 9.0}
     env["wrong"].add(FAST)
     assert _call(env) == SLOW
-    assert (
-        race.report()["keys"]["256x512|m4096|torch.bfloat16|bias0"]["equal"][
-            "x".join(map(str, FAST))
-        ]
-        is False
-    )
+    assert race.report()["keys"][KEY]["equal"]["x".join(map(str, FAST))] is False
 
 
 def test_win_inside_the_margin_keeps_today(env):
@@ -111,12 +107,7 @@ def test_candidate_that_fails_to_build_is_dropped(env):
     env["ms"] = {"today": 10.0, FAST: 5.0, SLOW: 8.0}
     env["raise"].add(FAST)
     assert _call(env) == SLOW
-    assert (
-        "RuntimeError"
-        in race.report()["keys"]["256x512|m4096|torch.bfloat16|bias0"]["equal"][
-            "x".join(map(str, FAST))
-        ]
-    )
+    assert "RuntimeError" in race.report()["keys"][KEY]["equal"]["x".join(map(str, FAST))]
 
 
 def test_every_candidate_failing_keeps_today(env):
@@ -177,7 +168,7 @@ def test_keys_split_by_bucket_dtype_bias(env):
 
 
 def test_stored_winner_serves_after_an_equality_recheck(env):
-    key = "256x512|m4096|torch.bfloat16|bias0"
+    key = KEY
     env["store"].table[("cuda:0", key)] = {
         "m": 4118,
         "today": list(TODAY),
@@ -190,7 +181,7 @@ def test_stored_winner_serves_after_an_equality_recheck(env):
 
 
 def test_stored_winner_that_no_longer_matches_is_raced_again(env):
-    key = "256x512|m4096|torch.bfloat16|bias0"
+    key = KEY
     env["store"].table[("cuda:0", key)] = {
         "m": 4118,
         "today": list(TODAY),
@@ -204,7 +195,7 @@ def test_stored_winner_that_no_longer_matches_is_raced_again(env):
 
 
 def test_stored_loss_and_foreign_tiles(env):
-    key = "256x512|m4096|torch.bfloat16|bias0"
+    key = KEY
     env["store"].table[("cuda:0", key)] = {"m": 4118, "today": list(TODAY), "ms": {}, "pick": None}
     assert _call(env) is None and env["launches"] == []
     race.reset()

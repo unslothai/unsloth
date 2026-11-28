@@ -86,9 +86,10 @@ def _arch_ok(index: int) -> bool:
         return False
 
 
-def _skey(key: tuple) -> str:
+def _skey(key: tuple, today_cfg: tuple) -> str:
+    """Store key; today's tile is part of it (``UNSLOTH_NATIVE_INT8_RDNA_TILES`` can move it)."""
     _, n, k, bucket, dtype, bias = key
-    return f"{n}x{k}|m{bucket}|{dtype}|bias{int(bias)}"
+    return f"{n}x{k}|m{bucket}|{dtype}|bias{int(bias)}|today{'x'.join(map(str, today_cfg))}"
 
 
 def _valid_tile(t: Any) -> Optional[tuple]:
@@ -198,7 +199,7 @@ def pick(
         got = _STATE["picks"].get(key, _MISSING)
         if got is not _MISSING:
             return got
-        card, skey = f"cuda:{int(index)}", _skey(key)
+        card, skey = f"cuda:{int(index)}", _skey(key, today_cfg)
         win: Optional[tuple] = None
         rec: dict = {}
         try:
