@@ -63,6 +63,7 @@ import {
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
 import { useSidebar } from "@/components/ui/sidebar";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { holdSidebarPinned, releaseSidebarPinned } from "@/hooks/use-sidebar-pin";
@@ -148,6 +149,7 @@ import {
   PinOffIcon,
   PencilEdit02Icon,
   Telescope02Icon,
+  ThreeDViewIcon,
 } from "@hugeicons/core-free-icons";
 import { Folder02Icon, FolderAttachmentIcon, FolderExportIcon } from "@/lib/folder-icons";
 import { useAui } from "@assistant-ui/react";
@@ -751,13 +753,24 @@ const SingleContent = memo(function SingleContent({
   const showResearchPanel = researchMatchesThread && !showEditorPreview && !isMobile;
   const browserOverlaid = useContext(BrowserOverlaidContext);
   const showBrowserPanel = !showEditorPreview && !showResearchPanel && !isMobile && !browserOverlaid && browserOpen;
-  // Research outranks the browser in the side pane, so a new browser open (a card, a link) closes it.
+  // A newly opened card or link takes over the side pane.
   const handledBrowserOpenRef = useRef(browserOpenSequence);
   useEffect(() => {
     if (handledBrowserOpenRef.current === browserOpenSequence) return;
     handledBrowserOpenRef.current = browserOpenSequence;
-    if (showResearchPanel && browserOpen && !browserOverlaid) closeResearchPanel();
-  }, [browserOpenSequence, browserOpen, browserOverlaid, showResearchPanel, closeResearchPanel]);
+    if (!browserOpen || browserOverlaid) return;
+    if (showEditorPreview) closeEditorPreview();
+    if (researchMatchesThread && !isMobile) closeResearchPanel();
+  }, [
+    browserOpenSequence,
+    browserOpen,
+    browserOverlaid,
+    showEditorPreview,
+    closeEditorPreview,
+    researchMatchesThread,
+    isMobile,
+    closeResearchPanel,
+  ]);
   const browserFullView =
     useBrowserStore((state) => state.fullView) && showBrowserPanel;
   // Floating stays mounted here, so switching layouts never reloads the page.
@@ -1108,12 +1121,14 @@ const SingleContent = memo(function SingleContent({
               (showEditorPreview || showResearchPanel || browserDocked) &&
                 (chatOnRight ? "border-r" : "border-l"),
               (showEditorPreview || showResearchPanel || browserDocked) && "border-border/70",
+              showEditorPreview &&
+                "pt-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-height,48px))]",
               browserFloating && "chat-browser-floating",
             )}
             style={showBrowserPanel ? { transform: "none" } : undefined}
           >
              {showEditorPreview ? (
-               <EditorPreviewPanel key={threadId ?? activeThreadId} onClose={closeEditorPreview} />
+               <EditorPreviewPanel key={threadId ?? activeThreadId} threadId={threadId ?? activeThreadId} onClose={closeEditorPreview} />
              ) : showResearchPanel && openResearchRunId ? (
                <ResearchActivityPanel
                  key={openResearchRunId}
@@ -2928,7 +2943,10 @@ export function ChatPage({
   );
   const navigate = useNavigate();
 
-  const [editorPreviewOpen, setEditorPreviewOpen] = useState(false);
+  const [editorPreviewOpen, setEditorPreviewOpen] = useState(Boolean(search.live));
+  useEffect(() => {
+    if (active && search.live) setEditorPreviewOpen(true);
+  }, [active, search.live]);
   const closeEditorPreview = useCallback(() => setEditorPreviewOpen(false), []);
   const settingsOpen = useChatRuntimeStore((s) => s.settingsPanelOpen);
   const setSettingsOpen = useChatRuntimeStore((s) => s.setSettingsPanelOpen);
@@ -5202,9 +5220,23 @@ export function ChatPage({
               />
             ) : null}
             {view.mode === "single" ? <ChatFilesMenu /> : null}
-            {view.mode === "single" && !isMobile ? (
-              <Button size="sm" variant="ghost" aria-pressed={editorPreviewOpen}
-                onClick={() => setEditorPreviewOpen((open) => !open)}>Editor preview</Button>
+            {view.mode === "single" ? (
+              <Tooltip>
+                <TooltipPrimitive.Trigger asChild={true}>
+                  <button
+                    type="button"
+                    aria-label="Editor preview"
+                    aria-pressed={editorPreviewOpen}
+                    className="flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-pressed:bg-nav-surface-hover aria-pressed:text-foreground dark:hover:text-white"
+                    onClick={() => setEditorPreviewOpen((open) => !open)}
+                  >
+                    <HugeiconsIcon icon={ThreeDViewIcon} strokeWidth={1.75} className="size-icon" />
+                  </button>
+                </TooltipPrimitive.Trigger>
+                <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
+                  Editor preview
+                </TooltipContent>
+              </Tooltip>
             ) : null}
             {view.mode === "single" && (
               <ChatHeaderMenu temporary={incognito} onToggleTemporary={toggleIncognito} />
@@ -5377,6 +5409,20 @@ export function ChatPage({
 
         </LibraryAttachmentTargetContext.Provider>
         {showBrowserOverlay ? <BrowserOverlay /> : null}
+        {active && isMobile && view.mode === "single" && editorPreviewOpen ? (
+          <Sheet open onOpenChange={(open) => { if (!open) closeEditorPreview(); }}>
+            <SheetContent
+              side="right"
+              showCloseButton={false}
+              className="max-w-none p-0 data-[side=right]:w-full data-[side=right]:border-l-0 data-[side=right]:sm:max-w-none"
+            >
+              <SheetHeader className="sr-only">
+                <SheetTitle>Editor preview</SheetTitle>
+              </SheetHeader>
+              <EditorPreviewPanel key={view.threadId ?? activeThreadId} threadId={view.threadId ?? activeThreadId} onClose={closeEditorPreview} />
+            </SheetContent>
+          </Sheet>
+        ) : null}
       </div>
 
       <ChatSettingsPanel

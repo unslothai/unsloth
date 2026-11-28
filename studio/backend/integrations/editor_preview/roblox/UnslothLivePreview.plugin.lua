@@ -127,41 +127,63 @@ local function connect()
             })
         end
         local streaming = false
+        local capturing = false
+        local newestFrame
+        local hasFrame = false
+        local nextInput = 0
         while session == generation do
             local started = os.clock()
-            local image
-            if streaming and not RunService:IsRunning() then
-                local ready, result = pcall(frame, session)
-                if ready then image = result end
+            if RunService:IsRunning() then
+                newestFrame = nil
+                hasFrame = false
             end
-            if session ~= generation then return end
-            local sent, response = pcall(request, image)
-            if session ~= generation then return end
-            local delay = 0.5
-            if sent and (response.StatusCode == 401 or response.StatusCode == 409) then
-                disconnect("Start a new preview in Studio.")
-                return
-            elseif sent and response.StatusCode == 429 then
-                streaming = false
-                status.Text = "Roblox is limiting preview requests"
-                delay = 2
-            elseif sent and response.Success then
-                local decoded, delta = pcall(function() return Http:JSONDecode(response.Body) end)
-                if decoded then
-                    streaming = delta.active and not RunService:IsRunning()
-                    if streaming then
-                        navigate(delta)
-                        status.Text = if image then "Live" else "Waiting for a viewport frame"
-                        delay = if image then 1 / 15 else 0.25
-                    else
-                        status.Text = if RunService:IsRunning() then "Return to edit mode" else "Waiting for Studio"
+            if streaming and not capturing and not RunService:IsRunning() then
+                capturing = true
+                task.spawn(function()
+                    local ready, result = pcall(frame, session)
+                    if ready and result and session == generation and streaming and not RunService:IsRunning() then
+                        newestFrame = result
                     end
-                end
-            else
-                streaming = false
-                status.Text = "Waiting for Studio"
+                    capturing = false
+                end)
             end
-            task.wait(math.max(0.01, delay - (os.clock() - started)))
+            local image = newestFrame
+            newestFrame = nil
+            if image or started >= nextInput then
+                local sent, response = pcall(request, image)
+                if session ~= generation then return end
+                nextInput = started + 0.5
+                if sent and (response.StatusCode == 401 or response.StatusCode == 409) then
+                    disconnect("Start a new preview in Studio.")
+                    return
+                elseif sent and response.StatusCode == 429 then
+                    streaming = false
+                    status.Text = "Roblox is limiting preview requests"
+                    nextInput = started + 2
+                elseif sent and response.Success then
+                    local decoded, delta = pcall(function() return Http:JSONDecode(response.Body) end)
+                    if decoded then
+                        streaming = delta.active and not RunService:IsRunning()
+                        if streaming then
+                            navigate(delta)
+                            hasFrame = hasFrame or image ~= nil
+                            status.Text = if hasFrame then "Live" else "Waiting for a viewport frame"
+                            nextInput = started + 0.125
+                        else
+                            status.Text = if RunService:IsRunning() then "Return to edit mode" else "Waiting for Studio"
+                        end
+                    end
+                else
+                    streaming = false
+                    status.Text = "Waiting for Studio"
+                end
+            end
+            if not streaming then
+                hasFrame = false
+                newestFrame = nil
+            end
+            local deadline = if streaming then started + 1 / 60 else nextInput
+            task.wait(math.max(0, deadline - os.clock()))
         end
     end)
 end

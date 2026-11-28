@@ -10,7 +10,7 @@ public class UnslothPreview : ModuleRules
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
         PrivateDependencyModuleNames.AddRange(new[] {
             "ApplicationCore", "Core", "CoreUObject", "Engine", "HTTP", "ImageWrapper",
-            "Json", "LevelEditor", "RHI", "Slate", "SlateCore", "UnrealEd"
+            "Json", "LevelEditor", "RenderCore", "RHI", "Slate", "SlateCore", "UnrealEd"
         });
     }
 }

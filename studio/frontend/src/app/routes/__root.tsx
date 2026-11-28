@@ -469,14 +469,16 @@ function RootLayout() {
   const rawNew = typeof rawSearch?.new === "string" ? rawSearch.new : undefined;
   const rawProject =
     typeof rawSearch?.project === "string" ? rawSearch.project : undefined;
+  const rawLive = rawSearch?.live === true ? true : undefined;
   const liveChatSearch = useMemo<ChatSearch>(
     () => ({
       thread: rawThread,
       compare: rawCompare,
       new: rawNew,
       project: rawProject,
+      live: rawLive,
     }),
-    [rawThread, rawCompare, rawNew, rawProject],
+    [rawThread, rawCompare, rawNew, rawProject, rawLive],
   );
   // Seed search only on /chat; another route's ?project= must not create a phantom chat.
   const [frozenChatSearch, setFrozenChatSearch] = useState<ChatSearch>({});

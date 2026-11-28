@@ -130,6 +130,7 @@ class McpBuiltinResponse(BaseModel):
     min_blender_version: Optional[str] = None
     project_path: str = ""
     installed: Optional[bool] = None
+    hosted: bool = False
 
 
 class McpStdioDecodeRequest(BaseModel):

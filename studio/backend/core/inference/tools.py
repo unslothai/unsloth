@@ -129,8 +129,10 @@ from core.inference.providers import _metadata_host as _provider_metadata_host
 from utils import sandbox_memory_limit, tool_result_limit
 from core.inference import tool_facts
 from core.inference.tool_confinement import ToolConfinementUnavailable, account_confinement
+from integrations.blender import hosted as hosted_blender
 from integrations.unreal import CALL_GUIDE as UNREAL_CALL_GUIDE
 from integrations.unreal import mcp_adapter as unreal_mcp_adapter
+from integrations.editors import hosted_runtime
 from pathlib import Path
 from utils.paths.storage_roots import RetiredAccountError, ensure_dir
 
@@ -14619,14 +14621,31 @@ def _runs_local_mcp(server: dict) -> bool:
     return is_stdio(server["url"]) or server.get("builtin_id") in mcp_servers_db.MANAGED_MCP_IDS
 
 
+def _mcp_server_allowed(server: dict, include_stdio: bool = True) -> bool:
+    if hosted_blender.is_server(server):
+        return include_stdio and hosted_blender.authorized()
+    if runtime := hosted_runtime(server):
+        return include_stdio and runtime.authorized()
+    return not _runs_local_mcp(server) or (include_stdio and stdio_mcp_enabled())
+
+
+def _catalog_tools(server: dict) -> list[dict] | None:
+    if runtime := hosted_runtime(server):
+        return runtime.tools()
+    if hosted_blender.is_server(server):
+        # Never reuse a schema from the full local Blender runtime in hosted chat.
+        from integrations.blender import runtime_ready
+        return hosted_blender.tools() if runtime_ready() else None
+    return get_cached_tools(server["id"])
+
+
 def _cached_mcp_catalog() -> list[dict]:
     """Every model-visible MCP tool spec already cached for this account's enabled servers."""
     servers = _enabled_mcp_servers(mcp_servers_db.list_servers())
-    if not stdio_mcp_enabled():
-        servers = [s for s in servers if not _runs_local_mcp(s)]
+    servers = [s for s in servers if _mcp_server_allowed(s)]
     specs: list[dict] = []
     for server in servers:
-        payload = get_cached_tools(server["id"])
+        payload = _catalog_tools(server)
         # An empty list can still carry resources (a resource-only server).
         if payload is not None:
             specs.extend(
@@ -15113,13 +15132,12 @@ def _enabled_mcp_servers(servers: list[dict]) -> list[dict]:
 def cached_mcp_tools() -> tuple[list[dict], bool]:
     """Reads only cached MCP schemas so a background count never probes servers; complete is False for an uncached server not in cool-off; callers must decline."""
     servers = _enabled_mcp_servers(mcp_servers_db.list_servers())
-    if not stdio_mcp_enabled():
-        servers = [s for s in servers if not _runs_local_mcp(s)]
+    servers = [s for s in servers if _mcp_server_allowed(s)]
 
     listed: list[tuple[dict, list[dict], list[dict]]] = []
     complete = True
     for server in servers:
-        payload = get_cached_tools(server["id"])
+        payload = _catalog_tools(server)
         if payload is None:
             if not in_failure_cooloff(server["id"]):
                 complete = False
@@ -15133,8 +15151,11 @@ async def _discover_mcp_tools(server: dict) -> list[dict]:
     if server.get("builtin_id") == "blender":
         from integrations.blender import runtime_ready
         from integrations.blender.runtime import ensure_runtime
+
         if not runtime_ready():
             await asyncio.to_thread(ensure_runtime)
+        if hosted_blender.is_server(server):
+            return hosted_blender.tools()
     return await list_tools_async(
         url = server["url"],
         headers = parse_server_headers(server),
@@ -15151,14 +15172,22 @@ async def get_enabled_mcp_tools(
     servers = await asyncio.to_thread(lambda: _enabled_mcp_servers(mcp_servers_db.list_servers()))
     if server_ids is not None:
         servers = [server for server in servers if server["id"] in server_ids]
-    if not include_stdio or not stdio_mcp_enabled():
-        servers = [s for s in servers if not _runs_local_mcp(s)]
+    servers = [s for s in servers if _mcp_server_allowed(s, include_stdio)]
     if not servers:
         return []
 
     # cool-off avoids blocking every send for the full probe timeout when a server is down. The in-process
     # Unsloth Studio row is re-listed every send, so tool toggles apply at once.
-    uncached = [s for s in servers if is_studio_tools(s["url"]) or needs_discovery(s["id"])]
+    uncached = [
+        s
+        for s in servers
+        if is_studio_tools(s["url"])
+        or (
+            (_catalog_tools(s) is None and not in_failure_cooloff(s["id"]))
+            if hosted_blender.is_server(s) or hosted_runtime(s)
+            else needs_discovery(s["id"])
+        )
+    ]
     if uncached:
         results = await asyncio.gather(
             *(_discover_mcp_tools(s) for s in uncached), return_exceptions = True
@@ -15189,7 +15218,7 @@ async def get_enabled_mcp_tools(
     def _listing() -> list[dict]:
         listed: list[tuple[dict, list[dict], list[dict]]] = []
         for server in servers:
-            payload = get_cached_tools(server["id"])
+            payload = _catalog_tools(server)
             if payload is None:
                 continue
             payload = [public_tool(server, tool) for tool in payload]
@@ -15226,11 +15255,10 @@ async def mcp_search_tools(
     servers = _enabled_mcp_servers(await asyncio.to_thread(mcp_servers_db.list_servers))
     if server_ids is not None:
         servers = [server for server in servers if server["id"] in server_ids]
-    if not include_stdio or not stdio_mcp_enabled():
-        servers = [s for s in servers if not _runs_local_mcp(s)]
+    servers = [s for s in servers if _mcp_server_allowed(s, include_stdio)]
     found = []
     for server in servers:
-        for tool in get_cached_tools(server["id"]) or ():
+        for tool in _catalog_tools(server) or ():
             raw_name = tool.get("name") if isinstance(tool, dict) else None
             if not isinstance(raw_name, str) or not tool_visible_to(tool, "model"):
                 continue
@@ -15496,8 +15524,26 @@ def execute_tool(
         selected = _MCP_SERVER_IDS.get()
         if selected is not None and server_id not in selected:
             return f"Error: MCP server '{display}' is outside this run's selection"
-        if _runs_local_mcp(server) and not stdio_mcp_enabled():
+        if not _mcp_server_allowed(server):
             return f"Error: stdio MCP server '{display}' is disabled on this host"
+        if runtime := hosted_runtime(server):
+            result = runtime.call(
+                tool_name,
+                arguments,
+                timeout = effective_timeout,
+                cancel_event = cancel_event,
+                thread_id = thread_id,
+            )
+            return _fit_result_to_room(_drop_forged_ui_sentinels(result), name)
+        if hosted_blender.is_server(server):
+            result = hosted_blender.call(
+                tool_name,
+                arguments,
+                timeout = effective_timeout,
+                cancel_event = cancel_event,
+                thread_id = thread_id,
+            )
+            return _fit_result_to_room(_drop_forged_ui_sentinels(result), name)
         mcp_scope = mcp_session_scope(session_id, thread_id)
         headers = parse_server_headers(server)
         url = server["url"]
