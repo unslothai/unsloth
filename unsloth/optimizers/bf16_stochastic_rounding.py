@@ -1026,6 +1026,13 @@ def _kind(optimizer):
         pass
     if type(optimizer) in (torch.optim.AdamW, torch.optim.Adam):
         return "torch"
+    # torchao low-bit Adam / AdamW (optim="adamw_torch_8bit" / "adamw_torch_4bit"): its own compiled step
+    # rounds bfloat16 weights stochastically when bf16_stochastic_round is set. It is off by default, and a
+    # torchao without the attribute is left alone.
+    if type(optimizer).__module__.startswith("torchao.") and isinstance(
+        getattr(optimizer, "bf16_stochastic_round", None), bool
+    ):
+        return "torchao"
     return None
 
 
@@ -1060,7 +1067,9 @@ def enable_bf16_stochastic_rounding(
     # A routed weight may first receive a gradient on either side of a checkpoint.
     tracked = {id(p): index for index, p in enumerate(params)}
     optimizer._unsloth_sr_index = tracked
-    if kind == "bitsandbytes":
+    if kind == "torchao":
+        optimizer.bf16_stochastic_round = True
+    elif kind == "bitsandbytes":
         _wrap_bitsandbytes(optimizer, tracked, seed)
     else:
         _wrap_torch(optimizer, tracked, seed)
