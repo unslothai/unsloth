@@ -165,12 +165,15 @@ def _auto_config(N, K, blocksize):
     block_k = max(blocksize, 128)
     tiles = -(-N // 64)
     steps = K // block_k
-    # Enough programs to cover the SMs for narrow outputs, while each split keeps several K steps.
+    # Enough programs to cover the SMs for narrow outputs, while each split keeps at least 3 K steps. Colab L4,
+    # 8 and 12 rows, CUDA graph replay: splits of 3 and 6 (K = 1152, 3072, 6912) ran Gemma-3-1B q / k / v and
+    # down 1.5x to 2x faster than the power of 2 splits alone.
     split = 1
-    while (
-        split < 8 and tiles * split < 96 and steps % (split * 2) == 0 and steps // (split * 2) >= 4
-    ):
-        split *= 2
+    for candidate in (2, 3, 4, 6, 8):
+        if tiles * split >= 96:
+            break
+        if steps % candidate == 0 and steps // candidate >= 3:
+            split = candidate
     return 64, block_k, split, 4, 2
 
 

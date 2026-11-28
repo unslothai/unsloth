@@ -59,3 +59,24 @@ def test_wide_rows_tile_t4_only():
         assert tile(1024, 1152, 64, cap) is None
     # Tiles never go below the quantization block.
     assert tile(1024, 1152, 256, (7, 5))[2] >= 256
+
+
+def test_rows_mma_split_k():
+    # The tl.dot rows kernel (sm80+, stand-in only) splits K over divisors of its K steps (3 and 6 included) until
+    # 96 programs, keeping at least 3 steps per split; every split covers whole BLOCK_K steps.
+    rows = pytest.importorskip("unsloth.kernels.nf4_gemm_rows")
+    want = {
+        (1024, 1152): 3,  # Gemma-3-1B q
+        (256, 1152): 3,  # k, v
+        (1152, 1024): 2,  # o
+        (6912, 1152): 1,  # gate, up: 108 tiles
+        (1152, 6912): 6,  # down
+        (3072, 1024): 2,  # Qwen3-0.6B up
+        (1024, 3072): 6,  # down
+        (8192, 3072): 1,  # Llama-3.2-3B up
+        (3072, 8192): 2,  # down
+    }
+    for (N, K), split in want.items():
+        block_n, block_k, got, _, _ = rows._auto_config(N, K, 64)
+        assert got == split, (N, K, got)
+        assert K % (block_k * got) == 0 and K // (block_k * got) >= 3
