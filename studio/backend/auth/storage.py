@@ -404,6 +404,8 @@ _ACCOUNT_COLUMNS = (
     ("model_allowlist", "TEXT"),
     # Owner's extra sign-in name; NULL = "unsloth" only.
     ("login_alias", "TEXT"),
+    # JSON list of ACCOUNT_PERMISSIONS the owner turned off; NULL = all granted (#20214).
+    ("denied_permissions", "TEXT"),
 )
 
 
@@ -719,6 +721,46 @@ def normalize_model_allowlist(entries) -> Optional[list[str]]:
     return normalized or None
 
 
+# What the owner can turn off per managed account; each is enforced server-side.
+ACCOUNT_PERMISSIONS = ("mcp", "training", "export")
+
+
+def normalize_denied_permissions(permissions) -> Optional[list[str]]:
+    """``{name: granted}`` -> sorted denied names; ``None`` when everything is granted."""
+    if permissions is None:
+        return None
+    if not isinstance(permissions, dict):
+        raise ValueError("Permissions must be an object of name: true/false")
+    denied: list[str] = []
+    for name, granted in permissions.items():
+        if name not in ACCOUNT_PERMISSIONS:
+            raise ValueError(f"Unknown permission {name!r}")
+        if not isinstance(granted, bool):
+            raise ValueError(f"Permission {name!r} must be true or false")
+        if not granted:
+            denied.append(name)
+    return sorted(denied) or None
+
+
+def _decode_denied_permissions(raw) -> frozenset[str]:
+    if raw is None:
+        return frozenset()
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        # A corrupt row must not silently grant everything.
+        return frozenset(ACCOUNT_PERMISSIONS)
+    if not isinstance(value, list):
+        return frozenset(ACCOUNT_PERMISSIONS)
+    return frozenset(entry for entry in value if entry in ACCOUNT_PERMISSIONS)
+
+
+def _public_permissions(row) -> dict[str, bool]:
+    raw = row["denied_permissions"] if "denied_permissions" in row.keys() else None
+    denied = frozenset() if row["role"] == "owner" else _decode_denied_permissions(raw)
+    return {name: name not in denied for name in ACCOUNT_PERMISSIONS}
+
+
 def _decode_model_allowlist(raw) -> Optional[list[str]]:
     if raw is None:
         return None
@@ -746,6 +788,7 @@ def _public_account(row) -> dict:
             else None
         ),
         "login_alias": row["login_alias"] if "login_alias" in row.keys() else None,
+        "permissions": _public_permissions(row),
     }
 
 
@@ -1016,6 +1059,44 @@ def set_account_model_allowlist(account_id: str, allowlist: Optional[list[str]])
         finally:
             conn.close()
     return result
+
+
+def set_account_permissions(account_id: str, permissions: dict) -> dict:
+    """Merge ``{name: granted}`` into the account's grants; names left out keep their value."""
+    from auth.policy import account_mutation
+
+    changes = {} if permissions is None else permissions
+    normalize_denied_permissions(changes)
+    with account_mutation():
+        conn = get_connection()
+        try:
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                row = _managed_account(conn, account_id)
+                merged = {**_public_permissions(row), **changes}
+                denied = normalize_denied_permissions(merged)
+                conn.execute(
+                    "UPDATE auth_user SET denied_permissions = ? WHERE account_id = ?",
+                    (None if denied is None else json.dumps(denied), account_id),
+                )
+                result = _public_account(_managed_account(conn, account_id))
+        finally:
+            conn.close()
+    return result
+
+
+def account_denied_permissions(account_id: str) -> frozenset[str]:
+    """Permissions turned off for ``account_id``. The owner is never restricted."""
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT role, denied_permissions FROM auth_user WHERE account_id = ?", (account_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None or row["role"] == "owner":
+        return frozenset()
+    return _decode_denied_permissions(row["denied_permissions"])
 
 
 def rename_account(account_id: str, username: str) -> dict:

@@ -127,6 +127,50 @@ async def require_owner() -> None:
         raise _forbid("Only the installation owner can do this")
 
 
+_PERMISSION_REFUSALS = {
+    "mcp": "use MCP servers and tools",
+    "training": "start training runs",
+    "export": "export models",
+}
+
+
+def permission_granted(name: str) -> bool:
+    """Whether the current account holds ``name``; the owner always does."""
+    from utils.account_context import current_account
+
+    account = current_account()
+    if account.is_owner:
+        return True
+    from auth import storage
+
+    try:
+        return name not in storage.account_denied_permissions(account.account_id)
+    except Exception:  # noqa: BLE001 - an unreadable auth.db must not grant a revoked permission
+        return False
+
+
+def refuse_unless_permitted(name: str) -> None:
+    if not permission_granted(name):
+        raise _forbid(
+            f"This account is not allowed to {_PERMISSION_REFUSALS[name]}. "
+            "Ask the installation owner to turn it on in Settings > Accounts."
+        )
+
+
+def require_permission(name: str):
+    """FastAPI dependency refusing callers whose account has ``name`` turned off."""
+    if name not in _PERMISSION_REFUSALS:
+        raise ValueError(f"Unknown permission {name!r}")
+
+    from auth.authentication import get_current_subject
+
+    # Depends on authentication so the account is bound first (the context defaults to the owner).
+    async def dependency(_subject: str = Depends(get_current_subject)) -> None:
+        refuse_unless_permitted(name)
+
+    return dependency
+
+
 def require_account_scope(resource_account_id: Optional[str]) -> None:
     """Refuse a resource owned by another account; ``None`` predates accounts and is owner-owned."""
     from utils.account_context import OWNER_ACCOUNT_ID, current_account_id
