@@ -382,6 +382,20 @@ def _block_swap_refusal(call):
     ):
         if call.get(key):
             return why
+    for key, why in (
+        ("num_labels", "a classification head (num_labels) is loaded"),
+        (
+            "config",
+            "a caller-supplied config may not describe the repo the block swap planner rebuilds",
+        ),
+        ("auto_model", "an explicit auto_model may not be the class the block swap planner sizes"),
+        ("qat_scheme", "QAT (qat_scheme) is on"),
+        ("resize_model_vocab", "resize_model_vocab changes the embedding the planner sizes"),
+    ):
+        if call.get(key) is not None:
+            return why
+    if call.get("text_only"):
+        return "text_only loads a decoder the repo config does not describe"
     if call.get("state_dict") is not None:
         return "a state_dict load cannot stream from host RAM"
     if call.get("use_safetensors") is False:
@@ -398,6 +412,34 @@ def _block_swap_refusal(call):
     if not origin or not os.path.exists(os.path.join(os.path.dirname(origin), "block_swap.py")):
         return "this unsloth_zoo has no block swap"
     return _discrete_cuda_why()
+
+
+def _checkpoint_quant_method(name, call, revision):
+    """config.json's quantization_config.quant_method (None when unquantized); raises when unreadable."""
+    quant = getattr(_config(name, call, revision), "quantization_config", None)
+    if quant is None:
+        return None
+    method = (
+        quant.get("quant_method")
+        if isinstance(quant, dict)
+        else getattr(quant, "quant_method", None)
+    )
+    return str(getattr(method, "value", method) or "unknown").lower()
+
+
+def _checkpoint_block_swap_refusal(name, call, revision, tensors, model_types):
+    """The checkpoint side of _block_swap_refusal: block swap rebuilds the host layers as dense or bnb 4-bit."""
+    if any(dt.startswith("F8") or dt == "I32" for _, dt, _ in tensors):
+        return "block swap does not rebuild FP8 or int32-packed (GPTQ / AWQ) layers"
+    try:
+        method = _checkpoint_quant_method(name, call, revision)
+    except Exception as exc:
+        return f"the checkpoint's quantization could not be read ({type(exc).__name__})"
+    if method not in (None, "bitsandbytes"):
+        return f"block swap does not rebuild {method} checkpoints"
+    if method == "bitsandbytes" and any("falcon_h1" in t for t in model_types):
+        return "a prequantized Falcon-H1 checkpoint is not planned for block swap"
+    return None
 
 
 def _offload_plan(weights, need, capacity, refusal):
@@ -855,6 +897,10 @@ def resolve_for_load(loader, args, kwargs):
             name, call.get("load_in_16bit")
         )
         model_types = _model_types(name, call, revision)
+        if probe.get("refusal") is None:
+            probe["refusal"] = _checkpoint_block_swap_refusal(
+                name, call, revision, tensors, model_types
+            )
         joined = ",".join(model_types) + ","
         if loaded == "float16" and any(
             f in joined or any(f == t.replace("-", "").replace("_", "") for t in model_types)

@@ -1184,6 +1184,7 @@ def _offload_env(
     host_gib = 64,
     cuda = None,
     local_world = 2,
+    quant_method = None,
 ):
     _auto_env(mp, auto, budget_mib = budget_gib * 1024)
     mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: _BIG)
@@ -1191,6 +1192,9 @@ def _offload_env(
     mp.setattr(auto, "_nvlink_active", lambda: nvlink, raising = False)
     mp.setattr(auto, "_host_share", lambda: int(host_gib * _GiB), raising = False)
     mp.setattr(auto, "_local_world", lambda: local_world, raising = False)
+    mp.setattr(
+        auto, "_checkpoint_quant_method", lambda name, call, revision: quant_method, raising = False
+    )
     mp.delenv("UNSLOTH_PARALLEL_AUTO_OFFLOAD", raising = False)
 
 
@@ -1245,6 +1249,14 @@ def test_tight_lora_load_streams_under_ddp_instead_of_fsdp2(clean):
         ({"budget_gib": 3.5}, {"load_in_8bit": True}, "load_in_8bit"),  # 4.1 GiB in 8-bit
         ({}, {"state_dict": {}}, "state_dict"),
         ({"env": True}, {}, "UNSLOTH_PARALLEL_AUTO_OFFLOAD=0"),
+        # What the loaders refuse or do not plan, so offload_layers = "auto" would load every layer on the GPU.
+        ({}, {"num_labels": 3}, "num_labels"),
+        ({}, {"config": object()}, "caller-supplied config"),
+        ({}, {"auto_model": object()}, "auto_model"),
+        ({}, {"text_only": True}, "text_only"),
+        ({}, {"qat_scheme": "int4"}, "qat_scheme"),
+        ({"quant_method": "gptq"}, {}, "gptq checkpoints"),
+        ({"quant_method": "compressed-tensors"}, {}, "compressed-tensors checkpoints"),
     ],
 )
 def test_streamed_ddp_is_refused_where_fsdp2_is_the_safer_layout(clean, setup, kwargs, why):
@@ -1311,6 +1323,7 @@ def _offload_worker(rank, world, port, out, nvlink_by_rank):
         auto._discrete_cuda_why = lambda: None
         auto._host_share = lambda: 64 * _GiB
         auto._nvlink_active = lambda: nvlink_by_rank[rank]
+        auto._checkpoint_quant_method = lambda name, call, revision: None
         auto._STATE.update(choice = None, reason = None)
         os.environ.update(UNSLOTH_PARALLEL = "auto", UNSLOTH_PARALLEL_AUTO_GB = "7.5")
         seen = {}
@@ -1358,3 +1371,11 @@ def test_ranks_agree_on_the_streamed_ddp_layout(nvlink_by_rank, expected):
         ), r
     if expected == "fsdp2":
         assert "NVML could not tell" in results[0]["reason"], results[0]["reason"]
+
+
+def test_fp8_and_int32_packed_checkpoints_are_not_streamed(clean):
+    _, _, auto = clean
+    fp8 = [("a.weight", "F8_E4M3", (8, 8))]
+    gptq = [("a.qweight", "I32", (8, 8))]
+    assert "FP8" in auto._checkpoint_block_swap_refusal("x", {}, None, fp8, ["llama"])
+    assert "GPTQ" in auto._checkpoint_block_swap_refusal("x", {}, None, gptq, ["llama"])
