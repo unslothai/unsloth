@@ -3,6 +3,7 @@
 """`gguf_packed = True`: quantized Linears keep their GGUF blocks, LoRA trains on top, and everything matches the
 same GGUF dequantized to dense (transformers' own load) bit for bit."""
 
+import contextlib
 import logging
 import os
 
@@ -45,6 +46,16 @@ def _blocks(
     return torch.from_numpy(raw.reshape(rows, ref.row_bytes(t, cols)).copy())
 
 
+def _install_fake_zoo_kernels(monkeypatch, fake):
+    # `import unsloth_zoo.gguf_kernels` reads the parent package's attribute once the real module was imported.
+    import sys
+
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.gguf_kernels", fake)
+    parent = sys.modules.get("unsloth_zoo")
+    if parent is not None:
+        monkeypatch.setattr(parent, "gguf_kernels", fake, raising = False)
+
+
 def _pair(
     name,
     rows = 64,
@@ -82,7 +93,98 @@ def test_packed_linear_forward_backward_match_dense(name):
     assert not module.weight_packed.requires_grad and module.weight_packed.grad is None
 
 
-def test_kernel_shim_defaults_to_the_reference(monkeypatch):
+def test_compiled_layers_of_mixed_types_see_constant_types_and_shapes():
+    # One compiled decoder-layer function runs layers whose packed Linears differ in ggml type and size (Q4_K_M puts
+    # Q6_K on some down_proj). Every graph must see the type and shape as constants: a SymInt there sends the zoo
+    # kernels' type lookup out of the graph (a graph break per Linear call) and the reference to generic code.
+    torch._dynamo.reset()
+    graphs = []
+
+    def backend(gm, example_inputs):
+        graphs.append(
+            [n.meta.get("example_value") for n in gm.graph.nodes if n.op == "placeholder"]
+        )
+        return gm.forward
+
+    @torch.compile(backend = backend, fullgraph = True)
+    def run(module, x):
+        return module(x) * module.ggml_type + module.shape[0] + module.shape[1]
+
+    modules = [
+        _pair("Q4_K", rows = 64, cols = 256)[0],
+        _pair("Q6_K", rows = 64, cols = 256)[0],
+        _pair("Q8_0", rows = 32, cols = 512)[0],
+        _pair("Q4_K", rows = 96, cols = 512)[0],
+    ]
+    for module in modules:
+        x = torch.randn(4, module.in_features)
+        expected = module(x) * module.ggml_type + module.out_features + module.in_features
+        assert torch.equal(run(module, x), expected)
+    symbolic = [
+        value
+        for placeholders in graphs
+        for value in placeholders
+        if isinstance(value, torch.SymInt)
+    ]
+    assert graphs and not symbolic
+    assert [m.ggml_type for m in modules] == [12, 14, 8, 12]
+    assert all(isinstance(m.ggml_type, int) for m in modules)
+    assert [m.shape for m in modules] == [(64, 256), (64, 256), (32, 512), (96, 512)]
+    torch._dynamo.reset()
+
+
+@pytest.mark.parametrize("permuted", (False, True))
+def test_checkpoint_recompute_keeps_its_decoded_weight_for_dx(monkeypatch, permuted):
+    # A gradient-checkpoint recompute is followed at once by its backward: the Linear keeps the weight it decoded for
+    # the forward and dX decodes nothing. Outside a recompute nothing 16-bit is saved. Same values either way.
+    zoo_gc = pytest.importorskip("unsloth_zoo.gradient_checkpointing")
+    if not hasattr(zoo_gc, "_gradient_checkpoint_recompute_marker"):
+        pytest.skip("this unsloth_zoo has no recompute marker")
+    permutation = (
+        torch.randperm(256, generator = torch.Generator().manual_seed(1)) if permuted else None
+    )
+    module, dense = _pair("Q4_K", permutation = permutation)
+    assert gp._mirror_checkpoint_recompute()
+    ops = gp.gguf_ops()
+    calls = {"decode": 0, "dx": 0}
+    real_dequantize, real_dx = ops.dequantize, ops.linear_backward_input
+
+    def dequantize(*args, **kwargs):
+        calls["decode"] += 1
+        return real_dequantize(*args, **kwargs)
+
+    def dx(*args, **kwargs):
+        calls["dx"] += 1
+        return real_dx(*args, **kwargs)
+
+    monkeypatch.setattr(ops, "dequantize", dequantize)
+    monkeypatch.setattr(ops, "linear_backward_input", dx)
+    grads = {}
+    for recompute in (False, True):
+        x = torch.randn(3, 256, generator = torch.Generator().manual_seed(2)).requires_grad_(True)
+        marker = (
+            zoo_gc._gradient_checkpoint_recompute_marker(None)
+            if recompute
+            else contextlib.nullcontext()
+        )
+        with marker:
+            y = module(x)
+        assert gp._IN_CHECKPOINT_RECOMPUTE[0] is False
+        before = dict(calls)
+        y.backward(torch.ones_like(y))
+        grads[recompute] = x.grad
+        decoded_in_backward = calls["decode"] - before["decode"] + calls["dx"] - before["dx"]
+        assert decoded_in_backward == (0 if recompute else 1)
+    assert torch.equal(grads[False], grads[True])
+    x = torch.randn(3, 256, generator = torch.Generator().manual_seed(2)).requires_grad_(True)
+    dense(x).backward(torch.ones(3, 64))
+    assert torch.equal(grads[True], x.grad)
+    monkeypatch.setattr(gp, "_RECOMPUTE_REUSE", False)
+    with zoo_gc._gradient_checkpoint_recompute_marker(None):
+        assert gp._reuse_recompute_weight() is False
+
+
+def test_kernel_shim_default_follows_the_zoo(monkeypatch):
     import sys
     import types
 
@@ -97,11 +199,20 @@ def test_kernel_shim_defaults_to_the_reference(monkeypatch):
         lambda g, packed, t, shape: gp._reference_linear_backward_input(g, packed, t, shape)
     )
     fake.SUPPORTED_TYPES = frozenset({ref.GGML_TYPE_IDS["Q8_0"]})
-    monkeypatch.setitem(sys.modules, "unsloth_zoo.gguf_kernels", fake)
+    _install_fake_zoo_kernels(monkeypatch, fake)
     monkeypatch.delenv("UNSLOTH_GGUF_KERNELS", raising = False)
+    # A zoo whose decodes are Python custom ops in compiled graphs (slower than the reference): opt-in only.
     assert gp._resolve_ops().name == "reference"
     monkeypatch.setenv("UNSLOTH_GGUF_KERNELS", "zoo")
     assert gp._resolve_ops().name == "unsloth_zoo.gguf_kernels"
+    # A zoo that launches its dequantize kernel from the graph: the default.
+    fake.COMPILE_TRACED_DEQUANTIZE = True
+    monkeypatch.delenv("UNSLOTH_GGUF_KERNELS", raising = False)
+    assert gp._resolve_ops().name == "unsloth_zoo.gguf_kernels"
+    monkeypatch.setenv("UNSLOTH_GGUF_KERNELS", "auto")
+    assert gp._resolve_ops().name == "unsloth_zoo.gguf_kernels"
+    monkeypatch.setenv("UNSLOTH_GGUF_KERNELS", "reference")
+    assert gp._resolve_ops().name == "reference"
 
 
 @pytest.mark.parametrize("kernels", ("reference", "zoo"))
@@ -140,7 +251,7 @@ def test_gguf_expert_stack_grouped_mm_routing(monkeypatch, kernels):
     )
     fake.gguf_linear_backward_input = gp._reference_linear_backward_input
     fake.gguf_grouped_mm = fake_grouped
-    monkeypatch.setitem(sys.modules, "unsloth_zoo.gguf_kernels", fake)
+    _install_fake_zoo_kernels(monkeypatch, fake)
     monkeypatch.setenv("UNSLOTH_GGUF_KERNELS", kernels)
     monkeypatch.setattr(gp, "_OPS", [])
     cls = gp.gguf_expert_param_class()
@@ -771,7 +882,11 @@ def _write_qwen35_gguf(
     path,
     fused,
     fused_type = "Q8_0",
+    keep = None,
+    shard = None,
 ):
+    """keep: write only tensors whose name it accepts (values are drawn either way, so shards of one file agree);
+    shard = (index, count) adds llama.cpp's split.* keys."""
     gguf = pytest.importorskip("gguf")
     c = _Q35
     value_dim, key_dim = c["v_heads"] * c["head_dim"], c["k_heads"] * c["head_dim"]
@@ -798,6 +913,9 @@ def _write_qwen35_gguf(
     writer.add_float32(f"{arch}.attention.layer_norm_rms_epsilon", 1e-6)
     writer.add_float32(f"{arch}.rope.freq_base", 10000.0)
     writer.add_array(f"{arch}.rope.dimension_sections", [6, 5, 5, 0])
+    if shard is not None:
+        writer.add_uint16("split.no", shard[0])
+        writer.add_uint16("split.count", shard[1])
     writer.add_string("tokenizer.ggml.model", "llama")
     writer.add_array("tokenizer.ggml.tokens", [f"t{i}" for i in range(_VOCAB)])
     rng = np.random.default_rng(0)
@@ -806,15 +924,19 @@ def _write_qwen35_gguf(
     def blocks(rows, cols, type_name):
         return _blocks(type_name, rows, cols, next(seed), scale = 1e-3).numpy()
 
+    def add(name, data, **kwargs):
+        if keep is None or keep(name):
+            writer.add_tensor(name, data, **kwargs)
+
     def quantized(name, data, type_name):
-        writer.add_tensor(name, data, raw_dtype = getattr(gguf.GGMLQuantizationType, type_name))
+        add(name, data, raw_dtype = getattr(gguf.GGMLQuantizationType, type_name))
 
     def floats(
         name,
         *shape,
         offset = 0.0,
     ):
-        writer.add_tensor(name, (offset + 0.1 * rng.standard_normal(shape)).astype(np.float32))
+        add(name, (offset + 0.1 * rng.standard_normal(shape)).astype(np.float32))
 
     quantized("token_embd.weight", blocks(_VOCAB, c["hidden"], "Q8_0"), "Q8_0")
     floats("output_norm.weight", c["hidden"], offset = 1.0)
@@ -858,9 +980,7 @@ def _write_qwen35_gguf(
             quantized(p + "ssm_beta.weight", beta, fused_type)
             quantized(p + "ssm_alpha.weight", alpha, fused_type)
         quantized(p + "ssm_out.weight", blocks(c["hidden"], value_dim, "Q4_K"), "Q4_K")
-        writer.add_tensor(
-            p + "ssm_a", -np.exp(0.1 * rng.standard_normal(c["v_heads"])).astype(np.float32)
-        )
+        add(p + "ssm_a", -np.exp(0.1 * rng.standard_normal(c["v_heads"])).astype(np.float32))
         floats(p + "ssm_dt.bias", c["v_heads"])
         floats(p + "ssm_conv1d.weight", 2 * key_dim + value_dim, 4)
         floats(p + "ssm_norm.weight", c["head_dim"])
@@ -913,6 +1033,28 @@ def test_fused_qwen35_layout_loads_packed(tmp_path, fused_type):
         logits = fused(input_ids = ids).logits
         assert torch.equal(logits, split(input_ids = ids).logits)
         torch.testing.assert_close(logits, dense(input_ids = ids).logits, rtol = 1e-5, atol = 1e-4)
+
+
+def test_fused_qwen35_layout_in_a_split_gguf(tmp_path):
+    # Fused tensors in one shard, the ssm_out their split points come from in another, and a metadata-only first
+    # shard: the load must equal the single unfused file's.
+    _new_gguf_path()
+    pytest.importorskip("transformers.models.qwen3_5")
+    fused_names = ("attn_qkv_gate.weight", "ssm_beta_alpha.weight")
+
+    def in_second(name):
+        return name.endswith(fused_names) or name == "token_embd.weight"
+
+    paths = [tmp_path / f"m-{i:05d}-of-00003.gguf" for i in (1, 2, 3)]
+    _write_qwen35_gguf(paths[0], fused = True, keep = lambda name: False, shard = (0, 3))
+    _write_qwen35_gguf(paths[1], fused = True, keep = in_second, shard = (1, 3))
+    _write_qwen35_gguf(paths[2], fused = True, keep = lambda name: not in_second(name), shard = (2, 3))
+    _write_qwen35_gguf(tmp_path / "unfused.gguf", fused = False)
+    loaded, want = _packed_from(paths[0]), _packed_from(tmp_path / "unfused.gguf")
+    a, b = loaded.state_dict(), want.state_dict()
+    assert a.keys() == b.keys()
+    for key in a:
+        assert a[key].dtype == b[key].dtype and torch.equal(a[key], b[key]), key
 
 
 def test_fused_split_is_row_slices_of_the_same_bytes():
