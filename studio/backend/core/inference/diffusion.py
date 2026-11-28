@@ -353,6 +353,7 @@ from .diffusion_speed import (
     family_compiles_regionally,
     fp16_compile_explicit_only,
     fp16_unet_offloaded,
+    unset_speed_on_rocm,
     fused_qkv_added_bytes,
     fresh_compile_count,
     restore_unfused_projections,
@@ -5311,6 +5312,21 @@ def _measured_sizes(
         }
     except Exception:  # noqa: BLE001 - no verdict: today's rules
         return {}
+
+
+def _seeded_verdict_ok(state: Any, verdict: Optional[dict]) -> bool:
+    """Seeded rows may render at this size: bit-exact replay, or a neighbour-exact win the G2c verdict admits."""
+    from . import diffusion_batch_race
+    from .diffusion_batch_quality import path_of, seeded_quality_ok
+
+    if diffusion_batch_race.seeded_join_ok(verdict):
+        return True
+    return (
+        isinstance(verdict, dict)
+        and bool(verdict.get("promoted"))
+        and bool(verdict.get("neighbour_exact"))
+        and seeded_quality_ok(state, path_of(verdict))
+    )
 
 
 def _note_small_host_hosted_int8(pipe: Any, reason: str, *, picked: bool) -> None:
@@ -12751,6 +12767,20 @@ class DiffusionBackend:
                         and compile_eligible(target, is_gguf = False, family = fam, probe = False)
                         and not fp16_compile_explicit_only(target)
                     )
+                    # Unset speed that will never compile on ROCm: `eager` keeps TunableOp / MIOpen db / weight pitch.
+                    promoted = unset_speed_on_rocm(
+                        speed_mode,
+                        effective_speed,
+                        target,
+                        deferred = speed_deferred,
+                        quantized = transformer_quant_engaged is not None or comfy_compile,
+                    )
+                    if promoted != effective_speed:
+                        logger.info(
+                            "diffusion.speed: speed_mode=%s (unset, and this ROCm load does not compile)",
+                            promoted,
+                        )
+                        effective_speed = promoted
                     # Speed optims run before placement: snapshot the global backend flags for unload restore.
                     backend_flags_before = snapshot_backend_flags()
                     # Pick the attention kernel BEFORE compile: auto upgrades to cuDNN fused attention on NVIDIA (~1.18x)
@@ -18574,7 +18604,6 @@ class DiffusionBackend:
         state = self._state
         if state is None:
             return False
-        from . import diffusion_batch_race
         from .image_request_batching import batch_max
 
         admitted = self.coalesce_batch_sizes(width, height, guidance, steps, layout)
@@ -18583,20 +18612,30 @@ class DiffusionBackend:
         if not sizes:
             return False
         measured = _measured_sizes(state, width, height, guidance, steps, layout)
-        from .diffusion_batch_quality import path_of, seeded_quality_ok
+        return all(_seeded_verdict_ok(state, measured.get(k)) for k in sizes)
 
-        def ok(verdict: Optional[dict]) -> bool:
-            if diffusion_batch_race.seeded_join_ok(verdict):
-                return True
-            # Seeded rows may join a neighbour-exact win where this card's G2c verdict admits them.
-            return (
-                isinstance(verdict, dict)
-                and bool(verdict.get("promoted"))
-                and bool(verdict.get("neighbour_exact"))
-                and seeded_quality_ok(state, path_of(verdict))
-            )
+    def coalesce_seeded_sizes(
+        self,
+        width: Any,
+        height: Any,
+        guidance: Optional[float],
+        images: int,
+        steps: Optional[int] = None,
+        layout: Any = None,
+    ) -> frozenset:
+        """Call sizes a seeded request may render at (same per-size rule as coalesce_seeded_ok)."""
+        state = self._state
+        if state is None:
+            return frozenset()
+        from .image_request_batching import batch_max
 
-        return all(ok(measured.get(k)) for k in sizes)
+        admitted = self.coalesce_batch_sizes(width, height, guidance, steps, layout)
+        sizes = set(range(2, batch_max() + 1)) if admitted is None else set(admitted)
+        sizes = {k for k in sizes if k > int(images or 1)}
+        if not sizes:
+            return frozenset()
+        measured = _measured_sizes(state, width, height, guidance, steps, layout)
+        return frozenset(k for k in sizes if _seeded_verdict_ok(state, measured.get(k)))
 
     def batch_race(
         self,
@@ -18605,7 +18644,7 @@ class DiffusionBackend:
         height: int,
         steps: Optional[int] = None,
         guidance: Optional[float] = None,
-        sizes: tuple = (2, 4),
+        sizes: Optional[tuple] = None,
         repeats: int = 5,
         accuracy: bool = True,
     ) -> dict:
@@ -18614,6 +18653,8 @@ class DiffusionBackend:
         from . import diffusion_batch_race
         from .image_request_batching import collecting
 
+        if sizes is None:
+            sizes = diffusion_batch_race.RACE_SIZES
         state = self._state
         if state is None:
             raise diffusion_batch_race.RaceRefused("no image model is loaded")

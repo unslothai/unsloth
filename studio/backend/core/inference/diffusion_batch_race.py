@@ -21,7 +21,8 @@ from typing import Any, Callable, Iterator, Optional, Sequence
 PROMOTE_LB = 1.05
 P95_SLACK = 1.03
 MIN_REPEATS = 3
-RACE_SIZES = (2, 4)
+# 3: a burst of four from idle runs one request, then three batched.
+RACE_SIZES = (2, 3, 4)
 _N_BOOT = 4000
 # One-sided 95% Student t quantiles by degrees of freedom (a df between rows uses the smaller df: more conservative).
 _T95 = (
@@ -222,6 +223,13 @@ def topology(state: Any) -> str:
         count = 0
     pipe = getattr(state, "pipe", None)
     parts = [f"cards{count}"]
+    # A tensor-parallel denoiser (diffusion_tp2) runs every block on both cards: a one-card verdict says nothing of it.
+    tp = getattr(getattr(pipe, "transformer", None), "_unsloth_tp2", None)
+    if tp is None:
+        tp = getattr(pipe, "_unsloth_tp2", None)
+    if tp is not None:
+        devices = tp.get("devices") if isinstance(tp, dict) else None
+        parts.append("tp2:" + ",".join(str(d) for d in devices or ()) if devices else "tp2")
     try:
         from . import diffusion_multigpu as mg
 

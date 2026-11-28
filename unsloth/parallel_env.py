@@ -27,8 +27,9 @@ mesh["pp"], context parallel mesh["cp"], and data parallel gradients (FSDP2 shar
 flattened (dp, cp) mesh, because context parallel peers hold different tokens of the same rows. The data loader
 splits over dp only. Size-1 axes are left out of the mesh, so they create no process group.
 
-UNSLOTH_PARALLEL=auto (opt-in) picks DDP when the model and its training state fit on every GPU, else native
-FSDP2, once per process at the first from_pretrained (unsloth/parallel_auto.py).
+UNSLOTH_PARALLEL=auto (opt-in) picks DDP when the model and its training state fit on every GPU, DDP with
+offload_layers = "auto" when a LoRA load is at most half over on PCIe-linked GPUs, else native FSDP2, once
+per process at the first from_pretrained (unsloth/parallel_auto.py).
 
 Imports nothing heavy at module level: the flag is translated before transformers / accelerate read it.
 """
@@ -775,7 +776,8 @@ class ParallelLayout:
             torch.cuda.set_device(int(os.environ.get("LOCAL_RANK", "0")))
         if not dist.is_initialized():
             # What the Trainer's accelerate state would create; it reuses an existing group.
-            dist.init_process_group("nccl" if cuda else "gloo")
+            from .nccl_env import init_default_process_group
+            init_default_process_group("nccl" if cuda else "gloo")
         if dist.get_world_size() != self.world:
             raise RuntimeError(
                 f"Unsloth: {self.env_vars} read WORLD_SIZE={self.world}, but the process group has "
