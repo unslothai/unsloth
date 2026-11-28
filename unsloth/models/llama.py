@@ -3979,8 +3979,12 @@ def _legacy_block_compile(model):
 
 class FastLlamaModel:
     @staticmethod
-    def _prepare_for_qat(model, qat_scheme):
-        model = _prepare_model_for_qat(model, qat_scheme)
+    def _prepare_for_qat(
+        model,
+        qat_scheme,
+        lora_merged = None,
+    ):
+        model = _prepare_model_for_qat(model, qat_scheme, lora_merged = lora_merged)
         return model
 
     @staticmethod
@@ -5203,6 +5207,8 @@ class FastLlamaModel:
         prefetch_depth = prefetch_depth_arg(kwargs)
         # QAT distillation (models/_qat_distill.py); Unsloth's own option, never a LoraConfig field.
         qat_distill = kwargs.pop("qat_distill", None)
+        # Merged QAT-LoRA (models/_qat_lora_merged.py); None reads UNSLOTH_QAT_LORA_MERGED. Not a LoraConfig field.
+        qat_lora_merged = kwargs.pop("qat_lora_merged", None)
         # A pre-wrapped model returns early below, before patch_peft_model; reject before PEFT injects layers.
         reject_alora(model, kwargs.get("alora_invocation_tokens"))
         # PEFT < 0.21 drops a scalar layer 0 with layers_pattern.
@@ -5251,6 +5257,7 @@ class FastLlamaModel:
                 checkpoint_skip_layers = checkpoint_skip_layers,
                 prefetch_depth = prefetch_depth,
                 qat_distill = qat_distill,
+                qat_lora_merged = qat_lora_merged,
                 **kwargs,
             )
         if _is_full_finetuning(model):
@@ -5753,11 +5760,13 @@ class FastLlamaModel:
             from ._qat_distill import set_qat_distill
 
             set_qat_distill(model, qat_distill)
-            model = FastLlamaModel._prepare_for_qat(model, qat_scheme)
+            model = FastLlamaModel._prepare_for_qat(model, qat_scheme, lora_merged = qat_lora_merged)
         elif qat_distill not in (None, False):
             raise ValueError(
                 "Unsloth: qat_distill distills a QAT model from its 16-bit base; pass qat_scheme too."
             )
+        elif qat_lora_merged:
+            raise ValueError("Unsloth: qat_lora_merged = True needs a qat_scheme.")
 
         model._saved_temp_tokenizer = _saved_temp_tokenizer
 

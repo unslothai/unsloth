@@ -468,7 +468,10 @@ class _NormNet(torch.nn.Module):
     def __init__(self):
         super().__init__()
         torch.manual_seed(0)
-        self.a = torch.nn.Linear(6, 8)
+        # No bias before BatchNorm: the norm subtracts it back out, so its gradient is zero up to rounding, and AdamW
+        # turns that rounding into lr-sized steps that differ between two equivalent paths. running_mean includes
+        # it, which made this comparison depend on the CPU's GEMM kernels rather than on the buffers.
+        self.a = torch.nn.Linear(6, 8, bias = False)
         self.norm = torch.nn.BatchNorm1d(8)
         self.b = torch.nn.Linear(8, 1)
 
@@ -683,6 +686,122 @@ def test_trigger_fires_only_on_a_predicted_oom(af, monkeypatch):
     monkeypatch.setattr(af, "_full_finetuning", lambda model: False)
     assert _decide_with(af, monkeypatch, between) == (None, None)
     assert _decide_with(af, monkeypatch, between, mode = "in_backward")[0] == "in_backward"
+
+
+def test_distributed_training_is_refused_except_fsdp2(af, monkeypatch):
+    """FSDP2 (accelerate's plugin with fsdp_version 2, or Unsloth's native FSDP2) can step inside backward, with
+    gradient accumulation too; DDP, FSDP1, DeepSpeed, tensor / pipeline / context parallelism, HSDP and FSDP2 CPU
+    offload keep their reasons."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(af, "_fsdp_calls_grad_hooks", lambda: True)
+    for name in ("UNSLOTH_TP_SIZE", "UNSLOTH_PP_SIZE", "UNSLOTH_CP_SIZE"):
+        monkeypatch.delenv(name, raising = False)
+
+    def trainer(
+        plugin = None,
+        config = None,
+        **kw,
+    ):
+        t = _Trainer(world_size = 2, **kw)
+        t.accelerator = SimpleNamespace(
+            state = SimpleNamespace(fsdp_plugin = plugin), parallelism_config = config
+        )
+        t.is_fsdp_enabled = plugin is not None
+        return t
+
+    model = _plan_model()
+    fsdp2 = SimpleNamespace(fsdp_version = 2, cpu_offload = None)
+    assert af._distributed(trainer(fsdp2), model) == ("fsdp2", None)
+    assert af._blocker(trainer(fsdp2, gradient_accumulation_steps = 4), model, False) is None
+    assert "gradient_accumulation" in af._blocker(
+        _Trainer(gradient_accumulation_steps = 4), model, False
+    )
+
+    class CPUOffloadPolicy:
+        pass
+
+    cases = [
+        (trainer(), "DDP"),
+        (trainer(SimpleNamespace(fsdp_version = 1)), "FSDP1"),
+        (trainer(SimpleNamespace(fsdp_version = 2, cpu_offload = CPUOffloadPolicy())), "CPU offload"),
+        (trainer(fsdp2, SimpleNamespace(tp_size = 2)), "tensor parallelism"),
+        (trainer(fsdp2, SimpleNamespace(dp_replicate_size = 2)), "HSDP"),
+        (trainer(fsdp2, SimpleNamespace(cp_size = 2)), "context parallelism"),
+    ]
+    deepspeed = trainer(fsdp2)
+    deepspeed.is_deepspeed_enabled = True
+    cases.append((deepspeed, "DeepSpeed"))
+    for t, why in cases:
+        kind, reason = af._distributed(t, model)
+        assert kind is None and why in reason, (why, reason)
+        assert why in af._blocker(t, model, True)
+    monkeypatch.setenv("UNSLOTH_PP_SIZE", "2")
+    assert "pipeline" in af._distributed(trainer(fsdp2), model)[1]
+    monkeypatch.delenv("UNSLOTH_PP_SIZE")
+    monkeypatch.setattr(af, "_fsdp_calls_grad_hooks", lambda: False)
+    assert "torch 2.5" in af._distributed(trainer(fsdp2), model)[1]
+
+
+def test_planner_budgets_whole_fsdp2_weights_before_sharding(af):
+    """accelerate shards after the optimizer is built: the root group (outside the decoder blocks) stays whole for
+    the step, resharding blocks are whole two at a time, and without reshard_after_forward every block stays whole."""
+    from types import SimpleNamespace
+
+    model = _tiny_model().float()
+    full = {n: p.numel() * p.element_size() for n, p in model.named_parameters()}
+    root = sum(v for n, v in full.items() if "layers." not in n)
+    block = sum(v for n, v in full.items() if "layers.0." in n)
+    trainer = SimpleNamespace(
+        accelerator = SimpleNamespace(
+            state = SimpleNamespace(
+                fsdp_plugin = SimpleNamespace(fsdp_version = 2, reshard_after_forward = True)
+            )
+        )
+    )
+    assert af._fsdp_gathered(trainer, model) == (root, 2 * block)
+    trainer.accelerator.state.fsdp_plugin.reshard_after_forward = False
+    assert af._fsdp_gathered(trainer, model) == (root + 2 * block, 0)
+    # Each group is one in-backward batch: the planner budgets the largest group, not the largest weight.
+    assert af._fsdp_group_bytes(model) == [block, block, root]
+
+
+def test_free_memory_reserves_the_shard_of_host_resident_weights(af, monkeypatch):
+    """Planning before accelerate moves the model to the GPU: the rank's weight shard still has to arrive there."""
+    params = [torch.nn.Parameter(torch.zeros(1000, 250)) for _ in range(4)]  # 4 MB on the host
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (100 << 20, 200 << 20))
+    monkeypatch.setattr(af, "_min_over_ranks", lambda value, device: value)
+    assert af._usable_bytes(params, world = 2) == (100 << 20) - 4 * 1000 * 250 * 4 // 2
+
+
+def test_planner_is_per_rank_under_fsdp2(af, monkeypatch):
+    from types import SimpleNamespace
+
+    model = _plan_model()
+    single = af.plan_auto_fit(_Trainer(), model, usable_bytes = 0)
+    monkeypatch.setattr(af, "_distributed", lambda trainer, model: ("fsdp2", None))
+    monkeypatch.setattr(af, "_world_size", lambda: 4)
+    sharded = af.plan_auto_fit(
+        SimpleNamespace(args = _Args(), optimizer_cls_and_kwargs = None), model, usable_bytes = 0
+    )
+    assert sharded["grads"] == single["grads"] // 4 and sharded["states"] == single["states"] // 4
+    assert sharded["in_backward"] < sharded["standard"] < single["standard"]
+    # Gradient accumulation: the earlier micro-batches' gradients are held in every tier (shards when reduced each
+    # micro-batch, else FSDP2's whole accumulators under no_sync).
+    for each, held in ((True, sharded["grads"]), (False, sharded["grads"] * 4)):
+        monkeypatch.setattr(
+            af, "_fsdp_reduces_every_micro_batch", lambda trainer, model, each = each: each
+        )
+        ga = af.plan_auto_fit(
+            SimpleNamespace(
+                args = _Args(gradient_accumulation_steps = 2), optimizer_cls_and_kwargs = None
+            ),
+            model,
+            usable_bytes = 0,
+        )
+        assert ga["held"] == held and ga["in_backward"] == sharded["in_backward"] + held
 
 
 def test_kill_switch_and_forced_modes(af, monkeypatch):
@@ -1200,3 +1319,322 @@ def test_planner_budgets_the_batch_workspace(af, monkeypatch):
     foreach = af.plan_auto_fit(_Trainer(optim = "adamw_torch"), model, usable_bytes = 0)
     assert foreach["in_backward"] - one_pass["in_backward"] == largest
     assert one_pass["in_backward"] - one_pass["states"] - (256 << 20) == 2 * largest
+
+
+class _CompiledNet(torch.nn.Module):
+    """A forward through a dynamic-shape torch.compile'd function (as Unsloth's compiled blocks are)."""
+
+    def __init__(self):
+        super().__init__()
+        torch.manual_seed(0)
+        self.a = torch.nn.Linear(6, 8)
+        self.b = torch.nn.Linear(8, 1)
+        self.body = torch.compile(self._body, backend = "eager", dynamic = True)
+
+    def _body(self, x, labels):
+        return (self.b(torch.relu(self.a(x))).squeeze(-1) - labels).square().mean()
+
+    def forward(self, x, labels):
+        return {"loss": self.body(x, labels)}
+
+
+def test_measuring_pass_does_not_recompile_the_real_pass(af, sr, monkeypatch, tmp_path):
+    """The measuring pass and the stepping pass hit the same compiled graphs: the measuring pass's inputs are new
+    tensor objects that are not views (a graph compiled on a view guards on its `_base`, which the real pass's
+    tensors do not have, so every graph recompiled once at the first step)."""
+    import sys
+
+    from datasets import Dataset
+    from torch._dynamo.utils import counters
+    from transformers import Trainer, TrainingArguments
+
+    # A module of its own name: dynamo imports the module of code it traces by name, and torch 2.6 keeps the module
+    # an earlier test registered under the fixture's name.
+    af = _load("_test_auto_fit_recompile", "unsloth/optimizers/auto_fit.py")
+    monkeypatch.setitem(sys.modules, af.__name__, af)
+    g = torch.Generator().manual_seed(2)
+    rows = [{"x": torch.randn(6, generator = g).tolist(), "labels": float(i % 3)} for i in range(16)]
+    graphs = {}
+    for mode, clip in (("0", "estimate"), ("in_backward", "estimate"), ("in_backward", "exact")):
+        monkeypatch.setenv("UNSLOTH_AUTO_FIT_OPTIMIZER", mode)
+        monkeypatch.setenv("UNSLOTH_AUTO_FIT_CLIP", clip)
+        torch._dynamo.reset()
+        counters.clear()
+        args = TrainingArguments(
+            output_dir = str(tmp_path),
+            per_device_train_batch_size = 4,
+            max_steps = 3,
+            learning_rate = 1e-2,
+            max_grad_norm = 0.5,
+            report_to = [],
+            use_cpu = True,
+            save_strategy = "no",
+            seed = 0,
+            dataloader_num_workers = 0,
+            disable_tqdm = True,
+        )
+        trainer = Trainer(model = _CompiledNet(), args = args, train_dataset = Dataset.from_list(rows))
+        af.install_auto_fit_optimizer(trainer)
+        trainer.train()
+        if mode != "0":
+            assert trainer._unsloth_in_backward_optimizer.measured_steps == (
+                3 if clip == "exact" else 1
+            )
+        graphs[mode, clip] = counters["stats"]["unique_graphs"]
+    torch._dynamo.reset()
+    assert graphs["0", "estimate"] >= 1
+    assert (
+        graphs["in_backward", "estimate"]
+        == graphs["in_backward", "exact"]
+        == graphs["0", "estimate"]
+    ), graphs
+
+
+def _two_linears(
+    af,
+    batch_bytes = None,
+    max_grad_norm = 0.0,
+):
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(torch.nn.Linear(8, 8), torch.nn.Linear(8, 4))
+    base = torch.optim.AdamW(model.parameters(), lr = 1e-3)
+    wrapper = af.InBackwardOptimizer(
+        base, model = model, batch_bytes = batch_bytes, max_grad_norm = max_grad_norm
+    )
+    return model, base, wrapper
+
+
+def _fail_once(
+    base,
+    at = 1,
+    when = lambda: True,
+):
+    """The base optimizer's `at`-th step (counting those where `when()` holds) raises an out-of-memory error."""
+    seen = []
+
+    def hook(_opt, _args, _kwargs):
+        if when():
+            seen.append(1)
+            if len(seen) == at:
+                raise RuntimeError("CUDA out of memory. (injected)")
+
+    base.register_step_pre_hook(hook)
+    return seen
+
+
+def test_a_step_that_raises_leaves_the_next_step_clean(af):
+    """An error inside step() (an OOM in an update, a step hook raising) ends that step: the next backward and
+    step run as after a completed step, instead of reporting every weight as a second gradient."""
+    model, base, wrapper = _two_linears(af, max_grad_norm = 1.0)
+    model(torch.randn(2, 8)).sum().backward()  # unarmed: step() steps every weight
+    wrapper.step()
+    reference = wrapper._prev_total
+    late = wrapper.late_steps
+    seen = _fail_once(base)
+    model(torch.randn(2, 8)).sum().backward()
+    with pytest.raises(RuntimeError, match = "injected"):
+        wrapper.step()
+    assert seen == [1]
+    assert not wrapper._done and not wrapper._norm_sq and not wrapper._cur_sq
+    assert wrapper._prev_total is reference  # the previous step's norms stay the reference
+    assert wrapper.late_steps == late  # nothing of the aborted step is counted
+    model.zero_grad()  # what the Trainer calls (never optimizer.zero_grad())
+    model(torch.randn(2, 8)).sum().backward()
+    wrapper.step()
+    assert all(p.grad is None for p in model.parameters())
+    assert wrapper.late_steps == late + 4
+
+
+def test_a_flush_that_raises_leaves_the_next_step_clean(af):
+    """accelerator.clip_grad_norm_ runs flush() before optimizer.step(): an error there ends the step too."""
+    model, base, wrapper = _two_linears(af, max_grad_norm = 1.0)
+    model(torch.randn(2, 8)).sum().backward()
+    _fail_once(base)
+    with pytest.raises(RuntimeError, match = "injected"):
+        wrapper.flush()
+    model.zero_grad()
+    with wrapper.armed():
+        model(torch.randn(2, 8)).sum().backward()
+    wrapper.flush()
+    wrapper.step()
+    assert all(p.grad is None for p in model.parameters())
+
+
+@pytest.mark.parametrize("batch_bytes", [0, None])
+def test_a_batch_that_raises_inside_backward_leaves_a_clean_retry(af, batch_bytes):
+    """A batch stepped inside backward raises (batch_bytes = 0: in the hook, after one weight was stepped; else in
+    the end-of-backward callback). Handled inside the armed region, the micro-batch runs again without
+    tripping the second-gradient check, and its weights are stepped."""
+    model, base, wrapper = _two_linears(af, batch_bytes = batch_bytes)
+    seen = _fail_once(base, at = 2 if batch_bytes == 0 else 1)
+    with wrapper.armed():
+        with pytest.raises(RuntimeError, match = "injected"):
+            model(torch.randn(2, 8)).sum().backward()
+        assert not wrapper._done and not wrapper._pending and not wrapper._queued
+        model.zero_grad()
+        before = [p.detach().clone() for p in model.parameters()]
+        model(torch.randn(2, 8)).sum().backward()
+    wrapper.step()
+    assert len(seen) > 1
+    assert all(p.grad is None for p in model.parameters())
+    assert all(not torch.equal(b, p) for b, p in zip(before, model.parameters()))
+
+
+def test_a_stepping_pass_that_raises_drops_the_measured_norm(af):
+    """A measured step whose stepping pass raises (an OOM in the forward, before any hook ran) ends that step:
+    the next step clips with its own norm, not the norm the aborted step's measuring pass kept."""
+    a = torch.nn.Parameter(torch.zeros(4))
+    wrapper = af.InBackwardOptimizer(
+        torch.optim.SGD([a], lr = 1.0), max_grad_norm = 1.0, clip = "estimate", batch_bytes = 1 << 30
+    )
+    with wrapper.measuring():
+        (a * torch.tensor([60.0, 80.0, 0.0, 0.0])).sum().backward()  # norm 100
+    assert wrapper._known_sq is not None
+    with pytest.raises(RuntimeError, match = "injected"):
+        with wrapper.armed():
+            raise RuntimeError("CUDA out of memory. (injected)")
+    assert wrapper._known_sq is None
+    assert torch.equal(a.detach(), torch.zeros(4))  # nothing was stepped
+    ga = torch.tensor([3.0, 4.0, 0.0, 0.0])  # norm 5
+    with wrapper.armed():
+        (a * ga).sum().backward()  # one batch: the whole step, clipped by its own norm
+    assert torch.allclose(a.detach(), -ga / (5.0 + 1e-6), atol = 1e-7)
+    wrapper.step()
+
+
+def test_bitsandbytes_sync_env_keeps_the_per_weight_sync(af, monkeypatch):
+    """UNSLOTH_BNB_OPTIMIZER_SYNC=1 keeps bitsandbytes' per-weight sync in the in-backward step too, as the core
+    and unsloth_zoo step patches do; read at each step. CPU: a stand-in for the bitsandbytes optimizer."""
+    import types
+
+    synced = []
+    monkeypatch.setattr(af, "_sync", synced.append)
+    p = torch.nn.Parameter(torch.zeros(2))
+    base = types.SimpleNamespace(
+        initialized = True,
+        is_paged = False,
+        param_groups = [{"params": [p]}],
+        state = {p: {"step": 0}},
+        prefetch_state = lambda p: None,
+        update_step = lambda group, p, gi, pi: None,
+    )
+    owner = types.SimpleNamespace(optimizer = base)
+    monkeypatch.delenv("UNSLOTH_BNB_OPTIMIZER_SYNC", raising = False)
+    for value, want in ((None, 0), ("1", 1), ("0", 0), ("", 0)):
+        synced.clear()
+        if value is not None:
+            monkeypatch.setenv("UNSLOTH_BNB_OPTIMIZER_SYNC", value)
+        af.InBackwardOptimizer._step_bitsandbytes(owner, 0, 0, p)
+        assert len(synced) == want, value
+    base.is_paged = True  # paged state always syncs
+    monkeypatch.delenv("UNSLOTH_BNB_OPTIMIZER_SYNC")
+    synced.clear()
+    af.InBackwardOptimizer._step_bitsandbytes(owner, 0, 0, p)
+    assert synced == [p]
+
+
+def test_a_real_second_gradient_is_still_reported(af):
+    """Two backwards before one step still raise (in the hook, or at step() when one armed region sees the
+    modules twice), and the step after that error is clean."""
+    model, base, wrapper = _two_linears(af, batch_bytes = 0)
+    with wrapper.armed():
+        model(torch.randn(2, 8)).sum().backward()
+    with pytest.raises(RuntimeError, match = "second gradient"):
+        with wrapper.armed():
+            model(torch.randn(2, 8)).sum().backward()
+    model.zero_grad()
+    wrapper.zero_grad()
+    with wrapper.armed():
+        model(torch.randn(2, 8)).sum().backward()
+        model(torch.randn(2, 8)).sum().backward()
+    with pytest.raises(RuntimeError, match = "second gradient"):
+        wrapper.step()
+    model.zero_grad()
+    with wrapper.armed():
+        model(torch.randn(2, 8)).sum().backward()
+    wrapper.step()
+    assert all(p.grad is None for p in model.parameters())
+
+
+def test_train_again_after_an_out_of_memory_step(af, sr, monkeypatch, tmp_path):
+    """A notebook rerun: the first train() runs out of memory in its second step's end-of-step update; train()
+    again keeps the Trainer's optimizer and trains, instead of failing its first backward."""
+    from transformers import TrainerCallback
+
+    trainers, seen = [], []
+
+    class Inject(TrainerCallback):
+        def on_train_begin(self, args, state, control, **kwargs):
+            trainer = trainers[0]
+            if not seen:
+                when = lambda: not af._in_backward_pass() and trainer.state.global_step == 1
+                seen.append(_fail_once(trainer._unsloth_in_backward_optimizer.optimizer, when = when))
+
+    original = af.install_auto_fit_optimizer
+
+    def install(trainer):
+        trainers.append(trainer)
+        trainer.add_callback(Inject())
+        return original(trainer)
+
+    monkeypatch.setattr(af, "install_auto_fit_optimizer", install)
+    with pytest.raises(RuntimeError, match = "injected"):
+        _train(af, sr, _tiny_model(), monkeypatch, "in_backward", 1.0, tmp_path = tmp_path)
+    trainer = trainers[0]
+    first = trainer.optimizer
+    assert seen[0] == [1] and trainer.state.global_step == 1
+    trainer.train()
+    assert trainer.optimizer is first and trainer.state.global_step == 4
+
+
+def test_fsdp2_hook_support_is_decided_without_reading_torch_source(af, monkeypatch):
+    """The in-backward FSDP2 tier follows the torch version (2.5+), never the text of torch's foreach_reduce."""
+    import inspect
+
+    reads = []
+
+    def no_source(obj):
+        reads.append(obj)
+        raise OSError("source not available")
+
+    monkeypatch.setattr(inspect, "getsource", no_source)
+    major, minor = (int(x) for x in torch.__version__.split(".")[:2])
+    assert af._fsdp_calls_grad_hooks() is ((major, minor) >= (2, 5))
+    monkeypatch.setattr(af.torch, "__version__", "2.4.1+cu121")
+    assert af._fsdp_calls_grad_hooks() is False
+    monkeypatch.setattr(af.torch, "__version__", "2.6.0")
+    assert af._fsdp_calls_grad_hooks() is True
+    assert reads == []
+
+
+def test_clip_retries_per_tensor_outside_the_except(af, monkeypatch):
+    """A failed _foreach_mul_ (mixed dtypes, or an OOM) is retried per tensor after the handler has exited, so the
+    retry never runs while the failed call's traceback is alive."""
+    import sys
+    from types import SimpleNamespace
+
+    seen = []
+
+    class Grad:
+        def __init__(self, dtype):
+            self.dtype = dtype
+            self.scaled = None
+
+        def mul_(self, coef):
+            seen.append(sys.exc_info()[0])
+            self.scaled = float(coef)
+
+    def failing_foreach_mul_(grads, coef):
+        raise RuntimeError("CUDA out of memory")
+
+    monkeypatch.setattr(af.torch, "_foreach_mul_", failing_foreach_mul_)
+    grads = [Grad(torch.float32), Grad(torch.bfloat16)]
+    owner = SimpleNamespace(
+        max_grad_norm = 1.0,
+        clip = "exact",
+        _known_sq = torch.tensor(4.0),
+        _total_sq = lambda: torch.tensor(4.0),
+    )
+    af.InBackwardOptimizer._clip(owner, {"g": (grads, torch.tensor([2.0]), None)}, final = True)
+    assert seen == [None, None]
+    assert all(abs(g.scaled - 1.0 / (2.0 + 1e-6)) < 1e-6 for g in grads)

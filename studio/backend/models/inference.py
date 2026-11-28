@@ -3136,7 +3136,10 @@ class ChatCompletionRequest(BaseModel):
         description = (
             "OpenAI function-tool definitions. When provided without `enable_tools=true`, "
             "Unsloth forwards the tools to the backend so the model returns structured "
-            "tool_calls for the client to execute (standard OpenAI function calling)."
+            "tool_calls for the client to execute (standard OpenAI function calling). "
+            "With `enable_tools=true` on a GGUF model they are offered beside Unsloth's "
+            "tools: Unsloth runs its own tools, and a call to one of these ends the turn as "
+            "tool_calls with finish_reason `tool_calls`."
         ),
     )
     tool_choice: Optional[Union[str, dict]] = Field(
@@ -8613,6 +8616,13 @@ class VideoStatusResponse(BaseModel):
         description = "Static step skip only: the schedule (mode, head, tail, every, "
         "planned_skips) and the denoiser call counts (calls, computed, skipped) of the clip in "
         "flight, else of the last one. null for any other step cache.",
+    )
+    ltx25_fused_guidance: Optional[dict] = Field(
+        None,
+        description = "LTX-2.5 dev only: mode (auto | on | off from UNSLOTH_LTX25_FUSED_GUIDANCE), engaged (the "
+        "last clip ran the uncond, cond, STG and modality rows in one DiT call per step), decision (that request's "
+        "on / reason), quality (this card's G2c verdict) and stats (fused_calls, fused_rows, served_stg, "
+        "served_modality, misses, fallbacks, oom_fallbacks). null for any other load.",
     )
     render_engagement: Optional[dict] = Field(
         None,
