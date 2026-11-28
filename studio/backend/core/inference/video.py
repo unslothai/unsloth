@@ -13296,8 +13296,7 @@ class VideoBackend:
         if effective_speed != SPEED_OFF:
             from .video_ltx25_qk_rope import install_ltx2_fused_qk_rope
             ltx2_qk_rope_engaged = install_ltx2_fused_qk_rope(pipe, logger = logger) > 0
-        # LTX-2.x STG: ltx-core's per-head gate order on perturbed self-attention (fidelity, so also on SPEED_OFF);
-        # after the fused install, whose perturbed processor already uses it. UNSLOTH_LTX25_STG_GATES=0 = diffusers'.
+        # LTX-2.x STG gate order is fidelity, so also on SPEED_OFF; UNSLOTH_LTX25_STG_GATES=0 = diffusers'.
         from .video_ltx25_stg_gates import install_ltx2_stg_gates
 
         install_ltx2_stg_gates(pipe, logger = logger)

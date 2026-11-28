@@ -10,11 +10,8 @@ projection used to bypass attention, fully perturbed and mixed batches, video an
 output: ``out = gates * attn * m + v * (1 - m)``, and ``v`` alone when every row is perturbed. Unperturbed rows and
 DiTs without gates (``to_gate_logits is None``) are unchanged.
 
-``LtxCoreSTGPerturbedAttnProcessor`` is the stock ``__call__`` with that order; ``install_ltx2_stg_gates`` swaps it
-in for every stock perturbed processor of the pipe's LTX-2.x DiTs (state carried over), after the fused q/k RoPE
-install, whose perturbed processor uses the same order itself. A diffusers whose ``__call__`` differs from the
-audited 0.42.1 body is left alone. ``UNSLOTH_LTX25_STG_GATES=0`` keeps diffusers' order (also in the fused
-processor). No heavy imports at module import."""
+A diffusers whose ``__call__`` differs from the audited 0.42.1 body (fingerprint) is left alone.
+``UNSLOTH_LTX25_STG_GATES=0`` keeps diffusers' order (also in the fused q/k RoPE processor)."""
 
 from __future__ import annotations
 
@@ -155,8 +152,7 @@ def processor_class() -> Any:
 
 
 def install_ltx2_stg_gates(pipe: Any, logger: Any = None) -> int:
-    """Swap every stock perturbed processor of the pipe's LTX-2.x DiTs for the ltx-core-order subclass. Returns the
-    processors now in ltx-core order (the fused q/k RoPE ones included); 0 when off or unaudited."""
+    """Swap the pipe's stock LTX-2.x perturbed processors for the ltx-core-order subclass; returns the count."""
     if not stg_gates_enabled():
         return 0
     cls = processor_class()
