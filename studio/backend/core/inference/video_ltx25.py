@@ -2202,8 +2202,7 @@ def _render(
         _keep(width, height, frames)
         from .video_ltx25_fused_guidance import dev_guidance
 
-        # The one place a dev render picks fused guidance (one 4-row call per step) or the separate passes; levers
-        # that rework a separate pass go in ``separate`` and run only when fused does not engage.
+        # Levers that rework a separate pass go in ``separate``; they run only when fused does not engage.
         with dev_guidance(
             runner,
             call,

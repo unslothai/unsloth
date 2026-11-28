@@ -6637,9 +6637,8 @@ def _ltx25_fused_budget(
     denoise_mib: Optional[int],
     decode_mib: Optional[int] = None,
 ) -> tuple[dict, Optional[int]]:
-    """LTX-2.5 dev fused guidance: the request's decision and the denoise headroom to price. The 4-row call needs the
-    CFG pair's headroom plus two more rows (``extra_rows_mib``); when that does not fit, the decision turns off and the
-    render runs the three separate calls (what main runs), so this never refuses a request main would admit."""
+    """LTX-2.5 dev fused guidance decision + denoise headroom. If the 4-row call does not fit, fall back to the
+    separate calls, so this never refuses a request main would admit."""
     from .video_ltx25_fused_guidance import decline_for_budget, extra_rows_mib
 
     fused_mib = (
@@ -6655,7 +6654,7 @@ def _ltx25_fused_budget(
         frames = frames,
         decode_floor_mib = decode_floor_mib,
         measured_extra_mib = measured_extra_mib,
-        decode_mib = decode_mib,  # the admission check's tiled decode price, so only the denoise phase differs
+        decode_mib = decode_mib,
         denoise_mib = fused_mib,
     )
     if shortfall is None:
@@ -16749,9 +16748,8 @@ class VideoBackend:
         guidance: Optional[float] = None,
         repeats: int = 3,
     ) -> dict:
-        """LTX-2.5 dev: race unfused against fused guidance on this idle engine at one canvas and persist the verdict
-        Auto reads (an explicit warm-up; never runs while a request holds or waits for the engine). A field left None
-        resolves as a request's does (generate's defaults), so the verdict lands on the key a default request reads."""
+        """LTX-2.5 dev: race unfused vs fused guidance on the idle engine and persist the verdict Auto reads. None
+        fields resolve as generate's defaults, so the verdict lands on the key a default request reads."""
         from .diffusion_batch_race import RaceRefused
         from .video_ltx25_fused_guidance import race_refusal, run_race
 
@@ -17018,7 +17016,6 @@ class VideoBackend:
                     if unmeasured is not None:
                         # Before any denoise: the clips render one at a time, none lost or rendered twice.
                         raise BatchDoesNotFit(unmeasured)
-                # LTX-2.5 dev: whether the guidance passes ride the CFG call (stored verdicts only, no probe).
                 ltx25_fused = None
                 ltx25_fused_priced = False
                 if fam.name == "ltx-2.5" and getattr(state.pipe, "_unsloth_ltx25_dev", False):
@@ -17247,7 +17244,6 @@ class VideoBackend:
                         calibration = video_stream_residency.with_extra(
                             calibration, "batch", batch_rows
                         )
-                    # The fused 4-row call records its own peaks; an unfused request keeps the key it had.
                     unfused_calibration = calibration
                     if ltx25_fused is not None and ltx25_fused.get("on"):
                         calibration = video_stream_residency.with_extra(
@@ -17282,7 +17278,6 @@ class VideoBackend:
                         video_stream_residency.fit_for_request(
                             state.pipe,
                             device = device_obj,
-                            # a fused 4-row call keeps its two extra rows free of resident groups
                             floor_mib = request_floor_mib
                             + (
                                 ltx25_fused_extra_mib(width, height, frames)
@@ -17408,8 +17403,7 @@ class VideoBackend:
                     and not ltx25_fused_priced
                     and getattr(state, "vram_split_cards", None)
                 ):
-                    # A split placement's planner prices one row set per card, not the 4-row call: Auto stays off. A
-                    # resident load (no per-request floor) fuses on the load's own headroom with the OOM fallback.
+                    # A split placement's planner does not price the 4-row call: Auto stays off.
                     from .video_ltx25_fused_guidance import (
                         decline_for_budget as ltx25_fused_decline,
                     )
@@ -18092,7 +18086,6 @@ class VideoBackend:
                 if len(video_frames) and not fam.modular_workflow:
                     from . import video_stream_residency
                     if ltx25_fused is not None and ltx25_fused.get("fell_back"):
-                        # the clip finished on the separate calls: its peak is not the fused key's
                         video_stream_residency.discard_request(pipe)
                     # after decode and export: this peak sizes the next request of its size
                     video_stream_residency.record_request_peak(pipe, logger = logger)
@@ -19332,7 +19325,7 @@ class VideoBackend:
             from .video_ltx25_fused_guidance import status as ltx25_fused_status
             ltx25_fused = ltx25_fused_status(state)
             if ltx25_fused is not None and ltx25_fused.get("engaged"):
-                # Per request, not a load lever: reported beside the levers, never part of a calibration key.
+                # Per request: never part of a calibration key.
                 speed_optims = [*speed_optims, "ltx25_fused_guidance"]
         default_steps, default_guidance = default_video_generation_params(
             state.variant_id,
@@ -19371,7 +19364,6 @@ class VideoBackend:
             "memory_mode": state.memory_mode,
             "speed_mode": state.speed_mode,
             "speed_optims": speed_optims,
-            # LTX-2.5 dev: mode (auto | on | off), the last request's decision, the card's G2c verdict, counters.
             "ltx25_fused_guidance": ltx25_fused,
             "bg_compile": state.bg_compile.describe()
             if getattr(state, "bg_compile", None) is not None

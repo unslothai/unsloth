@@ -118,7 +118,6 @@ def _decide(state, **over):
     return fg.decide(state, **dict(CANVAS, **over))
 
 
-# ── env ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 @pytest.mark.parametrize(
     "raw, want",
     [
@@ -152,7 +151,6 @@ def test_env_off_wins_over_both_verdicts(monkeypatch, _clean):
     assert not d["on"] and fg.FUSED_GUIDANCE_ENV in d["reason"]
 
 
-# ── Auto: verdicts ──────────────────────────────────────────────────────────────────────────────────────────────────
 def test_auto_without_a_speed_verdict_is_off_and_reads_no_store(_clean):
     d = _decide(_state())
     assert not d["on"] and d["mode"] == "auto"
@@ -284,7 +282,6 @@ def test_the_status_lever_does_not_change_the_load_key():
     )
 
 
-# ── OOM fallback ────────────────────────────────────────────────────────────────────────────────────────────────────
 def test_oom_in_the_4_row_call_falls_back_and_stops_auto_retrying(_clean):
     import torch
 
@@ -315,7 +312,6 @@ def test_oom_in_the_4_row_call_falls_back_and_stops_auto_retrying(_clean):
     assert not again["on"] and "out of memory" in again["reason"]
 
 
-# ── planner ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 def test_extra_rows_scale_with_the_canvas():
     small = fg.extra_rows_mib(768, 512, 49)
     assert 287 < small < 1024  # above the measured +287 MiB peak at this canvas
@@ -409,7 +405,6 @@ def test_generate_wires_the_decision_into_the_render_and_the_planner():
     )
 
 
-# ── status ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 def test_status_block_reports_mode_decision_quality_and_counters(monkeypatch, _clean):
     state = _state()
     block = fg.status(state)
@@ -454,7 +449,6 @@ def test_video_status_carries_the_block():
     assert '"ltx25_fused_guidance": ltx25_fused' in src and '"ltx25_fused_guidance"]' in src
 
 
-# ── the race ────────────────────────────────────────────────────────────────────────────────────────────────────────
 def _race(
     state,
     *,
@@ -584,7 +578,6 @@ def test_race_route_is_registered():
     assert any(getattr(r, "path", "") == "/video/fused-guidance/race" for r in router.routes)
 
 
-# ── Auto with no verdict renders exactly what main renders ──────────────────────────────────────────────────────────
 def test_auto_without_verdicts_renders_main_bit_for_bit(monkeypatch):
     import numpy as np
     import torch
@@ -666,7 +659,6 @@ def test_auto_without_verdicts_renders_main_bit_for_bit(monkeypatch):
     assert type(pipe.transformer).__name__ == "LTX2VideoTransformer3DModel"
 
 
-# ── composition with separate-pass levers (STG prefix reuse) ───────────────────────────────────────────────────────
 def test_the_render_has_one_seam_for_fused_or_separate_passes():
     import inspect
 

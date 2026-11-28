@@ -1207,9 +1207,8 @@ async def video_fused_guidance_race(
     body: Optional[VideoFusedGuidanceRaceRequest] = None,
     current_subject: str = Depends(get_current_subject),
 ):
-    """Explicit warm-up: on an idle engine, race LTX-2.5 dev renders with the guidance passes separate against fused
-    into the CFG call at this canvas, and persist the verdict Auto reads. Owner only; 409 when the load cannot be
-    raced or a request holds or waits for the engine (the race never runs on a user's request)."""
+    """Owner only: race LTX-2.5 dev unfused vs fused guidance on an idle engine and persist the verdict Auto reads.
+    409 when the load cannot be raced or the engine is busy."""
     import functools
 
     from core.inference.diffusion_batch_race import RaceRefused

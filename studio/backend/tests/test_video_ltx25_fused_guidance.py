@@ -1,13 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 dev fused guidance (UNSLOTH_LTX25_FUSED_GUIDANCE=1): the CFG call carries the STG and modality-isolation
-rows, and the pipeline's two later calls are answered from it.
-
-Exactness is proven at one execution shape: each fused row equals the same row of a call with the same batched inputs
-and the pass's global flag (all rows perturbed / all rows isolated), bit for bit, so the per-row masks reproduce the
-flags exactly; only the batch shape differs from the separate calls. A tiny real Diffusers LTX-2 DiT and pipeline run
-on the CPU (random weights); they skip where this Diffusers has no LTX-2 pipeline."""
+"""LTX-2.5 dev fused guidance: each fused row equals the same row of a call with the pass's global flag, bit for
+bit; only batch shape differs from the separate calls. Tiny real Diffusers LTX-2 on CPU; skips without LTX-2."""
 
 from __future__ import annotations
 

@@ -1,27 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 dev guidance in one denoiser forward per step (opt-in: UNSLOTH_LTX25_FUSED_GUIDANCE=1).
+"""LTX-2.5 dev guidance in one denoiser forward per step (``UNSLOTH_LTX25_FUSED_GUIDANCE``: 1 on, 0 off, unset Auto).
 
-The dev recipe makes three DiT calls per step in diffusers' ``LTX2Pipeline``: the CFG pair (uncond, cond), the STG
-pass (cond, self-attention of the ``spatio_temporal_guidance_blocks`` replaced by its value projection) and the
-modality-isolation pass (cond, a2v / v2a cross attention skipped). On a streamed load each call uploads the weights
-again. Here the CFG call runs the extra rows in the same forward and the two later calls are answered from it:
-
-* STG per row: the transformer's own ``perturbation_mask`` (0 = perturbed), ``lerp(value, attn, mask)`` in
-  ``LTX2PerturbedAttnProcessor``, which is exact at 0 and 1.
-* Modality isolation per row: ``isolate_modalities`` is one bool for the whole call, so the a2v / v2a processors are
-  wrapped to zero the isolated rows' outputs (the block adds ``gate * out``, so the row keeps its input, as when the
-  block skips the attention).
-
-A later call is served only when every input equals what the fused rows used (else it runs as before). Rows of a
-bigger batch are not bit-identical to the separate calls (batch-shaped kernels), so this is drift-gated, not exact.
-
-``UNSLOTH_LTX25_FUSED_GUIDANCE``: ``1`` forces it on, ``0`` off; unset is Auto, which fuses a text-to-video dev render
-only when (a) a passing G2c quality verdict exists for this card class (``diffusion_batch_quality``, measured against a
-higher-precision reference with a kernel-change floor) and (b) a persisted speed race for this load and canvas
-promoted it (``fused_guidance_race`` on an idle engine; lower 95% bound of the speedup at least ``PROMOTE_LB``). With
-either missing nothing here is installed and the render is the unfused one, bit for bit."""
+The CFG call also runs the STG row (via ``perturbation_mask``, exact at 0 and 1) and the modality-isolation row (a2v /
+v2a outputs zeroed per row, since ``isolate_modalities`` is one bool per call); the later two calls are answered from
+it only when their inputs match. Batch-shaped kernels make rows not bit-identical, so this is drift-gated. Auto fuses
+only with a passing G2c verdict for the card class and a persisted speed race that promoted this load and canvas;
+otherwise nothing is installed and the render is the unfused one, bit for bit."""
 
 from __future__ import annotations
 
@@ -39,7 +25,7 @@ _TRANSFORMER_CLS = "LTX2VideoTransformer3DModel"
 _STATE_ATTR = "_unsloth_fused_guidance_state"
 _KEEP_ATTR = "_unsloth_row_keep"
 
-# Rows taken from the CFG call's uncond half (the pipeline reuses ``chunk(2)[0]`` for these), the rest from its cond half.
+# Rows taken from the CFG call's uncond half (the pipeline reuses ``chunk(2)[0]`` for these).
 _FIRST_HALF = frozenset(
     {"timestep", "sigma", "audio_timestep", "audio_sigma", "video_coords", "audio_coords"}
 )
@@ -73,7 +59,6 @@ def reset_stats() -> None:
         FUSED_STATS[k] = None if k == "declined" else 0
 
 
-# ── per-row modality isolation ───────────────────────────────────────────────
 _KEEP_CLASSES: dict[type, type] = {}
 
 
@@ -154,7 +139,6 @@ def _set_keep(procs: list, keep: Any) -> None:
         setattr(proc, _KEEP_ATTR, keep)
 
 
-# ── the router ───────────────────────────────────────────────────────────────
 def _same(a: Any, b: Any) -> bool:
     import torch
 
@@ -205,7 +189,6 @@ class FusedGuidanceState:
         self.disabled: Optional[str] = None
         self._masks: dict = {}
 
-    # The step's first call (no guidance flag) fuses; the STG and modality calls are answered.
     def call(self, module: Any, base_call: Any, args: tuple, kwargs: dict) -> Any:
         kind = self._kind(args, kwargs)
         if kind == "main":
@@ -266,7 +249,6 @@ class FusedGuidanceState:
         cond = slice(n, rows) if cfg else slice(0, rows)
         first = slice(0, n)
         extra = int(stg) + int(mod)
-        # The rows each later pass takes from this call's tensors (per-row: leading dim == rows); the rest pass as is.
         parts: dict = {}
         fused_kwargs: dict = {}
         for key, value in kwargs.items():
@@ -367,13 +349,8 @@ def dev_guidance(
     decision: Optional[dict] = None,
     separate: tuple = (),
 ):
-    """The seam for one LTX-2.5 dev ``runner(**call)``: fused guidance when the request's decision installs it,
-    else the separate passes, each lever in ``separate`` (a context factory ``(runner, call, logger)``, e.g. STG
-    prefix reuse) entered around them. Yields ``"fused"`` or ``"separate"``.
-
-    Never both: when fused engages the STG and modality calls are answered from the 4-row call (a separate-pass
-    lever would have nothing to rework), so ``separate`` is not entered. A fused render that falls back mid-render
-    (an OOM) finishes on the stock separate calls, without those levers."""
+    """Fused guidance or the separate passes with each ``separate`` lever (``(runner, call, logger)`` factory)
+    entered; never both. Yields ``"fused"`` or ``"separate"``. An OOM fallback finishes without those levers."""
     with fused_guidance(runner, call, logger, decision = decision) as state:
         if state is not None:
             yield "fused"
@@ -448,10 +425,7 @@ def fused_guidance(
     decline_key: Optional[str] = None,
     decision: Optional[dict] = None,
 ):
-    """Around one dev ``runner(**call)``: the guidance passes ride the CFG call. ``decision`` is the request's
-    ``decide`` result (its ``on``, ``key``); without one ``enabled`` / the env alone (forced on only) decide. Nothing is
-    installed when it is off. The render's outcome lands on ``decision`` and the status: ``engaged`` (a 4-row call ran)
-    and ``fell_back`` (a 4-row call failed and the separate calls finished the clip)."""
+    """Without ``decision`` only the env (forced on) decides. Records ``engaged`` / ``fell_back`` on ``decision``."""
     if isinstance(decision, dict):
         enabled = bool(decision.get("on"))
         decline_key = decision.get("key")
@@ -491,21 +465,16 @@ def fused_guidance(
         _note_outcome(outcome)
 
 
-# ── Auto: the quality verdict, the speed race verdict, the planner's price ──────────────────────────────────────────
-# The G2c family token in ``diffusion_batch_quality`` (its own name: the image side's batching verdicts never apply).
 QUALITY_FAMILY = "ltx-2.5-dev-fused-guidance"
 QUALITY_PATH = "any"
 RACE_KIND = "ltx25_fused_guidance"
 _DEV_ATTR = "_unsloth_ltx25_dev"
 _OOM_DECLINED: dict[str, str] = {}
 _STORE: list = []
-# What the last request decided and how its render went (status reports it next to the counters).
 LAST_DECISION: dict[str, Any] = {}
 _DECISION_LOCK = threading.Lock()
 
-# The 4-row call holds two more rows of activations than the CFG pair. Measured A100-40, 768x512x49 dev (2688 video
-# tokens): torch peak 22546 MiB fused vs 22259 MiB unfused, 143.5 MiB per extra row, so 53.4 MiB per extra row per 1000
-# video tokens; priced at 1.5x that plus a fixed slack until this load records its own fused peak.
+# Measured A100-40 768x512x49 (2688 tokens): +143.5 MiB per extra row; priced at 1.5x plus slack until measured.
 _EXTRA_MIB_PER_ROW_KTOK = 53.4
 _EXTRA_MARGIN = 1.5
 _EXTRA_SLACK_MIB = 128
@@ -558,8 +527,7 @@ def _optims(state: Any) -> tuple:
 
 
 def load_key(state: Any) -> str:
-    """Everything about the load a speed verdict depends on (card, driver and torch come from the probe fingerprint):
-    weights, precision, levers, attention, placement and whether the denoiser streams from host."""
+    """Load fields a speed verdict depends on (card, driver, torch come from the probe fingerprint)."""
     pipe = getattr(state, "pipe", None)
     resolved = getattr(state, "resolved", None) or {}
     revision = ""
@@ -667,8 +635,7 @@ def quality_verdict(state: Any) -> Optional[dict]:
 
 
 def gated(verdict: Optional[dict], state: Any) -> Optional[dict]:
-    """The race verdict as it may serve: promoted only with a passing G2c verdict for this card class
-    (``diffusion_batch_quality.gate``)."""
+    """The race verdict, promoted only with a passing G2c verdict for this card class."""
     if not isinstance(verdict, dict):
         return verdict
     from .diffusion_batch_quality import gate
@@ -732,8 +699,7 @@ def decide(
     rows: int = 1,
 ) -> dict:
     """Whether this request's dev render fuses: ``{"on", "mode" (forced | off | auto | race), "reason", "key"}``.
-    Auto reads two stored verdicts and nothing else: no probe, compile or capture runs on a request. The decision is
-    stamped with its load (``pipe``) so the status of a later load never reports it."""
+    Auto reads only stored verdicts: nothing runs on a request."""
     out = _decide(
         state,
         width = width,
@@ -768,7 +734,6 @@ def _decide(
         return _decision(False, "off", "not an LTX-2.5 dev load")
     arm = _arm_override()
     if arm is not None:
-        # The canvas as the engine resolved it (snapped size, frames): the race records under exactly this key.
         return _decision(
             arm,
             "race",
@@ -870,7 +835,6 @@ def status(state: Any) -> Optional[dict]:
     }
 
 
-# ── the speed race (explicit, idle engine only) ─────────────────────────────────────────────────────────────────────
 RACE_PROMPTS = (
     "A red fox trots through fresh snow in a pine forest at dawn; soft crunch of snow and distant birdsong.",
     "Waves crash on a rocky cliff under a lighthouse at sunset; booming surf and seagulls calling.",
@@ -905,11 +869,8 @@ def run_race(
     repeats: int = 3,
     timer: Any = None,
 ) -> dict:
-    """Time unfused against fused renders of the same clip (whole requests, interleaved, alternating order) and persist
-    the verdict under the canvas the engine resolved (``decide`` stamps it). ``render(prompt, seed, steps)`` renders
-    one clip (``steps`` None = the load's default); ``idle()`` is checked before every render and before recording, and
-    a request arriving stops the race with nothing recorded. A request that arrives mid-render waits for that one
-    render. Each arm is warmed first at ``RACE_WARM_STEPS``, so first-call costs land here, never on a request."""
+    """Time interleaved unfused vs fused renders (alternating order, each arm warmed first) and persist the verdict.
+    ``idle()`` is checked before every render and before recording: a request arriving stops the race unrecorded."""
     import time
 
     from .diffusion_batch_race import MIN_REPEATS, RaceRefused, judge

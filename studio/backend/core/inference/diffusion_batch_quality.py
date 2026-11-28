@@ -95,16 +95,9 @@ SHIPPED[("sdxl", "NVIDIA L4", "eager")] = {
     "source": "batch_regate_nov28 (main f585e816d9)",
 }
 
-# LTX-2.5 dev fused guidance (uncond, cond, STG and modality rows in one DiT call; video_ltx25_fused_guidance).
-# unsloth/LTX-2.5-GGUF UD-Q4_K_XL dev, 768x512x49, 30 steps, Studio Auto, one fresh process per arm, seeds 1000+i,
-# 48 prompts (36 on an A100-SXM4-40GB under group offload, 12 on an A100-SXM4-80GB resident; the two placements and
-# cards rendered main, fused and the kernel control's first clip bitwise the same). Scored against a higher-precision
-# reference of the same weights (fp32 activations, fp32 attention, TF32 matmul): paired one-sided 95% upper bound of
-# (fused - main) mean-frame LPIPS to that reference. ``upper`` is the mean-frame bound, ``worst_upper`` the
-# worst-frame one. At n=48 the mean difference is zero (-0.0000) but the bound is above ``EPS``. Fusing changes only
-# batch shape (IEEE-class), so it is judged against a kernel-swap floor: main's own kernel change (the LTX-2 full-mask
-# drop switched off) moves main by more on the same reference (``kernel_floor_upper``, n=36), and fused - that
-# control stays within ``EPS`` on both metrics (``vs_kernel_floor_upper``, ``vs_kernel_floor_worst_upper``).
+# LTX-2.5 dev fused guidance, UD-Q4_K_XL 768x512x49, 30 steps, n=48 vs an fp32-activation reference. Batch shape
+# only (IEEE-class): the mean diff is zero but the bound exceeds EPS, so it is judged against main's own kernel-swap
+# floor (LTX-2 full-mask drop off): within that floor and within EPS of it on both metrics.
 _LTX25_FUSED_A100 = {
     "verdict": "PASS",
     "rule": "kernel_floor",
@@ -214,8 +207,7 @@ def family_card_ok(family: Optional[str], pipe: Any) -> bool:
 
 
 def _within_kernel_floor(verdict: dict) -> bool:
-    """IEEE-class change (batch shape, kernel swap) judged against a measured kernel-swap floor: each bound is
-    inside the floor's own bound on the same reference, and the change minus that control is within ``EPS``."""
+    """Each bound is inside the kernel-swap floor's bound, and the change minus that control is within ``EPS``."""
     pairs = (("upper", "kernel_floor_upper", "vs_kernel_floor_upper"),)
     if "worst_upper" in verdict:
         pairs += (("worst_upper", "kernel_floor_worst_upper", "vs_kernel_floor_worst_upper"),)
@@ -226,8 +218,8 @@ def _within_kernel_floor(verdict: dict) -> bool:
 
 
 def passes(verdict: Any) -> bool:
-    """A stored verdict that lets a measured win serve: PASS, enough pairs, upper bound within ``EPS`` (or, for a
-    ``kernel_floor`` verdict, within the measured kernel-swap floor)."""
+    """A stored verdict that lets a measured win serve: PASS, enough pairs, upper bound within ``EPS`` (or the
+    kernel-swap floor for a ``kernel_floor`` verdict)."""
     if not isinstance(verdict, dict) or verdict.get("verdict") != "PASS":
         return False
     try:
