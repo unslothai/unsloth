@@ -2196,7 +2196,10 @@ def _render(
         if cb is not None:
             call["callback_on_step_end"] = cb
         _keep(width, height, frames)
-        return runner(**call)
+        from .video_ltx25_fused_guidance import fused_guidance
+
+        with fused_guidance(runner, call, logger):
+            return runner(**call)
 
     distilled_sigmas = steps == len(LTX25_STAGE1_SIGMAS)
     guidance_off = _guidance_off(call_params)
