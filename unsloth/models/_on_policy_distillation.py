@@ -427,6 +427,54 @@ def forwards_are_collective(*models):
     return False
 
 
+# Chunks scored from hidden states through the zoo head kernel vs from materialised logits (an engagement count).
+SCORING_ROUTES = {"hidden_states": 0, "logits": 0}
+
+
+def _hidden_state_route(model):
+    """``(head, (multiply, divide, softcap), kernel)`` when ``model`` can be scored from its final hidden states, else
+    None. The kernel computes the head chunk by chunk in float32, so no ``[rows, columns, vocab]`` tensor is formed.
+    ``UNSLOTH_OPD_FUSED_SCORING=0`` turns it off."""
+    if os.environ.get("UNSLOTH_OPD_FUSED_SCORING", "1") == "0":
+        return None
+    try:
+        from ._fused_rl_logprobs import _kernel, fused_head
+
+        # A sharded head is never read directly; teacher_model = "base" holds no modules, so check its student.
+        if _native_parallel_modes(_unwrap(model.__dict__.get("_unsloth_student", model))):
+            return None
+        head, transforms, _ = fused_head(model)
+        kernel = _kernel()
+    except Exception:
+        return None
+    if head is None or transforms is None or kernel is None:
+        return None
+    return head, transforms, kernel
+
+
+def _returns_hidden_states(model, tensor, head):
+    try:
+        from .rl_replacements import _unsloth_pref_returns_hidden_states
+        return bool(_unsloth_pref_returns_hidden_states(_unwrap(model), tensor, head.weight))
+    except Exception:
+        return False
+
+
+def _hidden_state_logps(route, hidden, targets, mask, temperature):
+    head, (multiply, divide, softcap), kernel = route
+    return kernel(
+        hidden.to(head.weight.device),
+        head.weight,
+        targets.to(head.weight.device),
+        bias = head.bias,
+        mask = mask.to(head.weight.device),
+        temperature = float(temperature),
+        logit_scale_multiply = multiply,
+        logit_scale_divide = divide,
+        logit_softcapping = softcap,
+    ).to(torch.float32)
+
+
 def _autocast(device, dtype):
     if dtype is not None and device.type in ("cuda", "xpu", "cpu"):
         return torch.autocast(device_type = device.type, dtype = dtype)
@@ -506,9 +554,13 @@ def score_completion_logps(
     autocast = _autocast(ids.device, autocast_dtype)
     n_chunks = -(-B // rows_per_chunk)
     total_chunks = _max_over_ranks(n_chunks, device) if sync_chunks else n_chunks
-    # Real logits, with the model's own scaling and softcapping: no hidden-state shortcut while scoring.
+    # Hidden states through the zoo head kernel, with the model's own logit scale and softcap, when the head is a plain
+    # dense projection: the [rows, keep, V] logits (2.3 GiB per 8K-token row at a 152K vocab) are never formed. A forward
+    # that ignores the flag returns real logits, which are scored as before; with no route the forward is asked for
+    # real logits, since UNSLOTH_RETURN_HIDDEN_STATES would otherwise skip the scaling and softcapping.
+    route = _hidden_state_route(model) if vocab is not None else None
     prior_hidden_states = os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES")
-    os.environ["UNSLOTH_RETURN_HIDDEN_STATES"] = "0"
+    os.environ["UNSLOTH_RETURN_HIDDEN_STATES"] = "1" if route is not None else "0"
     try:
         for chunk in range(total_chunks):
             if chunk >= n_chunks:
@@ -530,6 +582,54 @@ def score_completion_logps(
                     pass_keep = False
                     outputs = model(input_ids = ids[rows], attention_mask = att[rows], use_cache = False)
             logits = outputs.logits if hasattr(outputs, "logits") else outputs[0]
+            if route is not None and _returns_hidden_states(model, logits, route[0]):
+                del outputs
+                width = logits.shape[1]
+                if width != L and width != keep:
+                    raise RuntimeError(
+                        f"Unsloth: distillation scoring asked for the last {keep} of {L} hidden-state columns, but "
+                        f"the forward returned {width}."
+                    )
+                index = (pos[rows] - (L - width)).to(logits.device)
+                hidden = logits.gather(1, index.unsqueeze(-1).expand(-1, -1, logits.shape[-1]))
+                del logits
+                targets = completion_ids[rows].to(hidden.device)
+                keep_mask = completion_mask[rows].to(hidden.device).bool()
+                token = _hidden_state_logps(route, hidden, targets, keep_mask, temperature)
+                if terminal_ids is not None:
+                    ids_t = terminal_ids.to(targets.device)
+                    is_terminal = torch.isin(targets, ids_t) & keep_mask
+                    merged = torch.zeros_like(token)
+                    if bool(is_terminal.any()):
+                        # Only the stop positions need the set's log-probs: one small kernel call per terminal id.
+                        h_t = hidden[is_terminal]
+                        per_id = [
+                            _hidden_state_logps(
+                                route,
+                                h_t,
+                                torch.full(
+                                    (h_t.shape[0],),
+                                    int(t),
+                                    dtype = targets.dtype,
+                                    device = targets.device,
+                                ),
+                                torch.ones(h_t.shape[0], dtype = torch.bool, device = targets.device),
+                                temperature,
+                            )
+                            for t in ids_t.tolist()
+                        ]
+                        merged[is_terminal] = torch.logsumexp(
+                            torch.stack(per_id, dim = -1), dim = -1
+                        ).to(merged.device)
+                    if terminal_gap:
+                        token = torch.where(is_terminal, merged - token, torch.zeros_like(token))
+                    else:
+                        token = torch.where(is_terminal, merged, token)
+                out[rows] = token.to(out.device)
+                SCORING_ROUTES["hidden_states"] += 1
+                del hidden, token
+                continue
+            SCORING_ROUTES["logits"] += 1
             if vocab is not None and logits.shape[-1] != vocab:
                 raise RuntimeError(
                     f"Unsloth: distillation scoring expected logits over {vocab} tokens, but the forward "
