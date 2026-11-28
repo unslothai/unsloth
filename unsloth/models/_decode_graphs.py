@@ -20,6 +20,7 @@ import math
 import os
 import sys
 import threading
+import weakref
 
 import torch
 
@@ -293,6 +294,40 @@ def _watch_cublas_workspaces():
 
 
 _watch_cublas_workspaces()
+
+
+# torch >= 2.12 frees the cuBLAS / cuBLASLt workspaces of a graph's capture stream when that graph is destroyed
+# (CUDAGraph::reset -> clearCublasWorkspacesForStream), and a captured step reads its workspace by address. So no
+# two live captured steps share a capture stream: dropping one (keep_only, eviction) would free the other's
+# workspace, and its next replay would read freed memory (an illegal memory access once empty_cache unmaps it).
+class StreamClaim:
+    """Held by a captured step for its lifetime: the capture streams it owns, used by no other live claim."""
+
+    __slots__ = ("streams", "__weakref__")
+
+    def __init__(self):
+        self.streams = []
+
+
+_CLAIMS = weakref.WeakSet()
+_CLAIM_LOCK = threading.Lock()
+# Streams come from torch's per-priority pools (32 each, handed out round robin).
+_STREAM_POOL_TRIES = 64
+
+
+def capture_stream(claim, device = None):
+    """A side stream for `claim` that no other live claim holds; the high-priority pool first, since
+    torch.cuda.graph() and most libraries capture on default-priority streams."""
+    with _CLAIM_LOCK:
+        used = {s.cuda_stream for other in list(_CLAIMS) for s in other.streams}
+        for priority in (-1, 0):
+            for _ in range(_STREAM_POOL_TRIES):
+                stream = torch.cuda.Stream(device = device, priority = priority)
+                if stream.cuda_stream not in used:
+                    claim.streams.append(stream)
+                    _CLAIMS.add(claim)
+                    return stream
+    raise RuntimeError("Unsloth: every pooled CUDA stream is held by a live decode graph")
 
 
 # Need = CALIB_WORK x (KV + prefill work) + CALIB_GRAPH_KV x KV. Calibrated on Qwen3-4B QLoRA bs16 x 2048,
@@ -1240,13 +1275,15 @@ def _static_inputs(state, bsz, device, dtype, hidden_size):
 class _Step:
     """One captured decode step: graph segments, and the eager attention cores between them."""
 
-    __slots__ = ("segments", "cores", "logits", "statics")
+    __slots__ = ("segments", "cores", "logits", "statics", "claim")
 
     def __init__(self, statics):
         self.segments = []
         self.cores = []
         self.logits = None
         self.statics = statics
+        # Its own capture stream (capture_stream): released with the step, never shared with a live one.
+        self.claim = StreamClaim()
 
     def replay(self):
         segments, cores = self.segments, self.cores
@@ -1469,17 +1506,16 @@ def _capture(
     span = None,
 ):
     if state.stream is not None and state.stream.device.index != torch.cuda.current_device():
-        state.stream = None
         state.pool = None
     if state.pool is None:
         state.pool = torch.cuda.graph_pool_handle()
-    if state.stream is None:
-        state.stream = torch.cuda.Stream()
-    stream = state.stream
     st = _StepStatics(
         rope_len, s["slot"], span,
         s.get("keep") if span is not None else None, s.get("drop") if span is not None else None,
     )  # fmt: skip
+    step = _Step(st)
+    # One stream per step, not per model: freeing another step's graphs must not free this step's workspace.
+    stream = state.stream = capture_stream(step.claim)
     st.kv_len = seq_len + 1
     if span is None:
         st.mask = mask_fn(model, attention_mask, s["ids"].shape[0], 1, s["like"], seq_len)
@@ -1487,7 +1523,6 @@ def _capture(
     # No autocast weight cache: a cast cached during capture would be freed into the graph's pool.
     no_cache = lambda: torch.autocast("cuda", dtype = dtype, enabled = enabled, cache_enabled = False)
     stream.wait_stream(torch.cuda.current_stream())
-    step = _Step(st)
     try:
         with torch.cuda.stream(stream), no_cache():
             # Warmup (JIT, workspaces, lazy RoPE / LoRA casts); its K / V write equals the replay's.
@@ -1540,7 +1575,8 @@ def _reset_rng_capture_flag(device):
         try:
             with torch.cuda.device(device):
                 x = torch.zeros(1, device = device)
-                stream = torch.cuda.Stream()
+                # Not a live step's stream: destroying this graph frees its stream's cuBLAS workspaces.
+                stream = capture_stream(StreamClaim())
                 stream.wait_stream(torch.cuda.current_stream())
                 graph = torch.cuda.CUDAGraph()
                 with torch.inference_mode(inference), torch.cuda.stream(stream):
