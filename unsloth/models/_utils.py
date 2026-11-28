@@ -10523,6 +10523,11 @@ def _convert_torchao_model(model):
     from torchao.utils import TorchAOBaseTensor
 
     _materialize_offloaded_fake_quantized_embeddings(model)
+    from .qat_expert_stacks import bake_trainable_expert_stacks
+
+    bake_trainable_expert_stacks(
+        model
+    )  # packed MoE expert stacks are saved as trained (on the QAT grid)
     module_to_fqn_dict = {}
     device = _TORCHAO_CONVERT_DEVICE[-1] if _TORCHAO_CONVERT_DEVICE else None
     for base_config, filter_fn in model._torchao_config.base_config_and_filter_fns:

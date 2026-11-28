@@ -279,3 +279,33 @@ def test_rounded_checkpoint_from_another_recipe_is_rounded_again():
         want = _reference_int4(_stacks(src)[name].detach(), True)
         assert torch.equal(p.detach(), want), name
         assert not torch.equal(p.detach(), _stacks(src)[name].detach())
+
+
+def test_convert_saves_trainable_stacks_as_trained(monkeypatch):
+    """Full finetuning: convert / export writes the fake-quantized expert weights training used into the stacks."""
+    import unsloth.models._utils as U
+    import unsloth.models.qat_expert_stacks as qes
+
+    model = _tiny_moe("gpt_oss")
+    model = _prepare(model)
+    with torch.no_grad():
+        for p in _stacks(model).values():
+            p.add_(0.01)  # an optimizer step moved the masters
+    masters = {k: v.detach().clone() for k, v in _stacks(model).items()}
+    ids = torch.randint(0, 256, (2, 12), generator = torch.Generator().manual_seed(1))
+    with torch.no_grad():
+        trained = model(input_ids = ids).logits
+    # Run the real convert entry point up to the torchao step (no CPU kernels needed for this check).
+    monkeypatch.setattr("torchao.quantization.quantize_", lambda *a, **k: None)
+    try:
+        U._convert_torchao_model(model)
+    except Exception:
+        pass
+    for name, p in _stacks(model).items():
+        assert torch.equal(p.detach(), _reference_int4(masters[name], True)), name
+    assert not any(m.__dict__.get("_unsloth_qat_expert_hooks") for m in model.modules())
+    with torch.no_grad():
+        assert torch.equal(
+            model(input_ids = ids).logits, trained
+        )  # same expert numerics, now from the weights
+    assert qes.bake_trainable_expert_stacks(model) == 0  # idempotent

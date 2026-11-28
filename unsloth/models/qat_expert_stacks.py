@@ -16,6 +16,7 @@ __all__ = [
     "ExpertStackFakeQuantize",
     "expert_stack_weight_fake_quantizer",
     "prepare_expert_stacks_for_qat",
+    "bake_trainable_expert_stacks",
     "qat_expert_stack_stats",
     "EXPERT_STACKS_ENV",
 ]
@@ -431,3 +432,23 @@ def prepare_expert_stacks_for_qat(model, torchao_config):
             stacklevel = 3,
         )
     return covered
+
+
+def bake_trainable_expert_stacks(model):
+    """QAT convert / export: write fake_quant(W) into every trainable stack that was fake quantized per forward and
+    turn its hooks off, so the saved checkpoint holds the expert weights training used (torchao's convert has no
+    path for 3-D stacks, so they are saved on the quantization grid in 16 bit). Returns the number of stacks."""
+    baked = 0
+    for owner in model.modules():
+        plan = owner.__dict__.get(_HOOKS)
+        if not plan:
+            continue
+        for name, (q, t) in list(plan.items()):
+            p = owner._parameters.get(name)
+            if p is None:
+                continue
+            with torch.no_grad():
+                p.data.copy_(_quantize_stack(p.detach(), q, t))
+            baked += 1
+        plan.clear()  # the forward hooks read this plan: empty = no-ops
+    return baked
