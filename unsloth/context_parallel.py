@@ -255,11 +255,6 @@ def _pads_ulysses_heads(model) -> bool:
     )
 
 
-def _ring_refused_here() -> bool:
-    # _check_cp_runtime: pure torch ring attention needs flash (compute capability >= 8.0).
-    return torch.cuda.is_available() and torch.cuda.get_device_capability()[0] < 8
-
-
 def resolve_cp_backend(
     backend,
     size: int,
@@ -278,13 +273,7 @@ def resolve_cp_backend(
     try:
         _ulysses_head_plans(model, size, tp)
     except ValueError:
-        # Ring keeps every FLOP where it runs; on T4 / V100 it does not, and padded Ulysses does.
-        if _ring_refused_here() and _pads_ulysses_heads(model):
-            try:
-                _ulysses_head_plans(model, size, tp, padded = True)
-                return "ulysses"
-            except ValueError:
-                pass
+        # Ring does no padding FLOPs. The pick never reads this rank's GPU: ranks on mixed GPUs must agree.
         return "ring"
     return "ulysses"
 
@@ -1952,7 +1941,8 @@ def _check_cp_runtime(self, size: int, backend: str) -> None:
     ):
         # Pure torch ring attention fails in backward without flash (2x T4, torch 2.10).
         raise NotImplementedError(
-            "Unsloth: context parallelism needs flash attention (compute capability >= 8.0)."
+            "Unsloth: context parallelism needs flash attention (compute capability >= 8.0). "
+            "Use context_parallel_backend = 'ulysses'."
         )
 
 

@@ -179,11 +179,12 @@ def test_check_and_auto_accept_padded_heads_for_unsloth_attention(monkeypatch):
     model = fast._wrap(attn)
     cp._check_cp_model(model, 4, "ulysses")  # refused before: 10 kv heads and cp 4
     assert cp.resolve_cp_backend("auto", 4, model, rl = True) == "ulysses"
-    # auto keeps ring (no padding FLOPs) where ring runs, and picks padded Ulysses where it cannot.
-    monkeypatch.setattr(cp, "_ring_refused_here", lambda: False)
+    # auto keeps ring (no padding FLOPs), whatever this rank's GPU: ranks on mixed GPUs pick the same backend.
+    monkeypatch.setattr(cp.torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(cp.torch.cuda, "get_device_capability", lambda *a: (7, 5))
     assert cp.resolve_cp_backend("auto", 4, model) == "ring"
-    monkeypatch.setattr(cp, "_ring_refused_here", lambda: True)
-    assert cp.resolve_cp_backend("auto", 4, model) == "ulysses"
+    monkeypatch.setattr(cp.torch.cuda, "get_device_capability", lambda *a: (9, 0))
+    assert cp.resolve_cp_backend("auto", 4, model) == "ring"
     # Hugging Face's own attention forward (the generic Ulysses path) still needs heads that split.
     from transformers.models.mistral.modeling_mistral import MistralAttention
 
