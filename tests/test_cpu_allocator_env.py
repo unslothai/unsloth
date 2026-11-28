@@ -129,14 +129,29 @@ _CHURN = textwrap.dedent("""
 """)
 
 
+# Test-harness switches a user never sets: they pick unsloth's route, which is not under test here.
+_ROUTE_ENV = (
+    "UNSLOTH_IS_PRESENT",
+    "UNSLOTH_ZOO_DISABLE_GPU_INIT",
+    "UNSLOTH_ALLOW_CPU",
+    "UNSLOTH_FORCE_GPU_PATH",
+    "UNSLOTH_COMPILE_DISABLE",
+)
+# The setting happens before torch loads; a route that fails later (no accelerator) has still loaded torch after it.
+_IMPORT_UNSLOTH = (
+    "try:\n    import unsloth\nexcept Exception as e:\n    print('ROUTE', type(e).__name__)"
+)
+
+
 def _faults(pre, **env):
+    env = {k: v for k, v in dict(os.environ, **env).items() if k not in _ROUTE_ENV}
     out = subprocess.run(
         [sys.executable, "-c", _CHURN.format(pre = pre)],
         capture_output = True,
         text = True,
         timeout = 600,
         cwd = str(ROOT),
-        env = dict(os.environ, **env),
+        env = env,
     )
     line = [ln for ln in out.stdout.splitlines() if ln.startswith("FAULTS")]
     assert out.returncode == 0 and line, out.stdout[-2000:] + out.stderr[-4000:]
@@ -153,7 +168,7 @@ def test_import_unsloth_reuses_freed_buffers_on_windows(monkeypatch):
         if k.startswith("MIMALLOC_"):
             monkeypatch.delenv(k)
     # Kill switch: mimalloc's defaults fault every round's buffer in again (shows the check can fail).
-    delay, killed = _faults("import unsloth", UNSLOTH_CPU_HEAP_REUSE = "0")
+    delay, killed = _faults(_IMPORT_UNSLOTH, UNSLOTH_CPU_HEAP_REUSE = "0")
     assert delay == "None" and killed > pages // 2, killed
-    delay, reused = _faults("import unsloth", UNSLOTH_CPU_HEAP_REUSE = "1")
+    delay, reused = _faults(_IMPORT_UNSLOTH, UNSLOTH_CPU_HEAP_REUSE = "1")
     assert delay == "10000" and reused < pages // 8, reused
