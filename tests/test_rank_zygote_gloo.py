@@ -141,7 +141,7 @@ def _drive(tmp, cases):
     report = {}
     for name, (env, import_first, *group_first) in cases.items():
         if env.get("MASTER_PORT") == "0":
-            from tests._rendezvous_port import free_port
+            from _rendezvous_port import free_port  # tests/ is on the driver's path
             env = {**env, "MASTER_PORT": str(free_port())}
         outs = [os.path.join(tmp, f"{name}_{r}.json") for r in range(2)]
         procs = [
