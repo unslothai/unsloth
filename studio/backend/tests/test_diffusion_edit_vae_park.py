@@ -152,12 +152,11 @@ def test_a_failed_return_stays_pending_and_the_next_request_finishes_it(monkeypa
     with pytest.raises(torch.OutOfMemoryError):
         restore()
     assert _parked(vae), "the tensor that failed is still pending, not dropped"
-    # parkable_mib refuses a VAE with tensors on the host, so the next request (an edit or not) never re-arms:
-    # finish_pending, which generate calls first on every request, returns what is left
+    # generate calls finish_pending first on every request
     vp.finish_pending(vae)
     assert not _parked(vae)
     assert torch.equal(vae.decode(vae.encode(x)), ref)
-    vp.finish_pending(vae)  # nothing pending: a no-op
+    vp.finish_pending(vae)
 
 
 def test_park_leaves_the_reference_latent_cache_key_alone():

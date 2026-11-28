@@ -1,15 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reference edit: the VAE waits in pinned host memory between its reference encode and its decode.
-
-An edit on a resident, hookless transformer that the activation guard finds short would otherwise hook the transformer
-and stream part of it. Those hooks make the next text-to-image recompile, and the streaming can free that render's
-CUDA graph memory. The VAE is idle for the whole denoise, so this request frees its weights instead. It parks after
-``prepare_latents`` (the pipeline's only encode: the references, or their cached latents) and returns before the
-next ``prepare_latents`` (a later chunk) or ``decode``, and at the end of the request. ``vae.encode`` is left alone
-on purpose: an override there keys the reference latent cache and would make every edit re-encode. The host copy is
-exact and its storage layout is kept, so pixels cannot change. Kill switch: UNSLOTH_DIFFUSION_EDIT_VAE_PARK=0."""
+"""Park an edit's VAE in pinned host memory between its reference encode and decode, so a short guard
+frees the idle VAE instead of hooking the resident transformer (which recompiles the next text-to-image).
+``vae.encode`` is not wrapped: an override there keys the reference latent cache. Kill switch:
+UNSLOTH_DIFFUSION_EDIT_VAE_PARK=0."""
 
 from __future__ import annotations
 
@@ -22,8 +17,7 @@ from . import decode_layers
 
 PARK_ENV = "UNSLOTH_DIFFUSION_EDIT_VAE_PARK"
 LAYER = "edit_vae_park"
-# One dict on the VAE (host copies, last freed MiB, off): never a scalar ``_unsloth_*`` attribute or an ``encode``
-# override, which key the reference latent cache (diffusion_reference_cache._overrides) and would make it miss.
+# One dict, never a scalar ``_unsloth_*`` attr: those key the reference latent cache and would make it miss.
 _STATE_ATTR = "_unsloth_vae_park"
 # A park that frees less than this share of the VAE (something else holds its storage) gives no credit again.
 _MIN_FREED_SHARE = 0.9
@@ -252,7 +246,6 @@ class _Park:
                 tensor, host = parked[0]
                 # only a tensor still holding the host copy: an OOM recovery that moved the VAE since owns it
                 if tensor.device.type == "cpu" and tensor.data_ptr() == host.data_ptr():
-                    # a failed allocation or copy raises with this tensor still pending, so a retry can return it
                     dev = torch.empty_strided(
                         host.size(), host.stride(), dtype = host.dtype, device = self.device
                     )

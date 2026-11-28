@@ -17589,7 +17589,6 @@ class DiffusionBackend:
                 guard_condition_pixels = 0
                 guard_reference_pixels = 0
                 guard_kv_mib = 0
-                # MiB the guard credits for a VAE that waits on the host through this edit's denoise
                 guard_vae_park_mib = 0
                 # a VAE return that failed after the last edit: back on the card before anything prices or runs
                 vae_park.finish_pending(getattr(state.pipe, "vae", None))
@@ -17753,8 +17752,7 @@ class DiffusionBackend:
                                 if fits.action != ACTIVATION_REFUSE:
                                     extra_mib = short
                             if short is not None and extra_mib > resident_group_mib(state.pipe):
-                                # Streaming would hook the resident transformer (the next text-to-image recompiles
-                                # and can lose its graph): free the idle VAE for the denoise instead when that covers it.
+                                # Free the idle VAE rather than hook the resident transformer (recompiles text-to-image)
                                 guard_vae_park_mib = _edit_vae_park_credit(
                                     pipe, state.pipe, guard_target, _guard_kwargs(), short
                                 )
