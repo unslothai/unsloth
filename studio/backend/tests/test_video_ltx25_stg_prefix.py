@@ -562,3 +562,24 @@ def test_dev_guidance_runs_the_lever_only_when_fused_does_not_engage(fused):
     else:
         assert fg.FUSED_STATS["fused_calls"] == 0
         assert sp.STATS["renders"] == 1 and sp.STATS["reused"] == 3, sp.STATS
+
+
+def test_shipped_verdict_covers_only_the_gated_card(monkeypatch):
+    from core.inference import diffusion_batch_quality as q
+
+    monkeypatch.setattr(q, "_read", lambda: {})
+    assert q.passes(q.lookup(sp.QUALITY_FAMILY, "NVIDIA A100-SXM4-80GB", sp.QUALITY_PATH))
+    # A100-40 group-offloads this load (the lever declines there) and L4 was not gated.
+    for card in (
+        "NVIDIA A100-SXM4-40GB",
+        "NVIDIA L4",
+        "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    ):
+        assert q.lookup(sp.QUALITY_FAMILY, card, sp.QUALITY_PATH) is None, card
+    # The fused-guidance verdicts never stand in for this lever's.
+    assert q.lookup("ltx-2.5-dev-fused-guidance", "NVIDIA L4", "any") is None
+    monkeypatch.delenv(sp.STG_PREFIX_ENV)
+    monkeypatch.setattr(q, "pipe_device_class", lambda p: "NVIDIA A100-SXM4-80GB")
+    assert sp.auto_decline(object()) is None
+    monkeypatch.setattr(q, "pipe_device_class", lambda p: "NVIDIA A100-SXM4-40GB")
+    assert sp.auto_decline(object()) == "Auto: no quality verdict for NVIDIA A100-SXM4-40GB"
