@@ -199,6 +199,12 @@ GROUP_CASES = {
         ("env",),
     ),
 }
+# Where each must re-execute: a FileStore exists before the call, so at the group; env:// at the rendezvous,
+# before rank 0's TCPStore server does.
+GROUP_REEXEC = {
+    "group_first": "a process group before the conftest",
+    "group_first_env": "a rendezvous before the conftest",
+}
 
 
 def _run(
@@ -308,8 +314,8 @@ def test_a_rank_that_rendezvouses_before_the_conftest_re_executes_first(tmp_path
         got, want = (dict(r[name]["ranks"][rank]) for r in (forked, spawned))
         got.pop("str_hash"), want.pop("str_hash")
         assert got == want, rank
-    # Both forked ranks re-executed, and at the rendezvous, not at the import after it.
-    assert summary["reasons"].get("a process group before the conftest") == 2, summary
+    # Both forked ranks re-executed before anything outside them knew them, not at the import after it.
+    assert summary["reasons"].get(GROUP_REEXEC[name]) == 2, summary
     assert "imported transformers before the conftest" not in summary["reasons"], summary
 
 

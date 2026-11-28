@@ -1049,7 +1049,10 @@ def _guard_process_groups():
     imported transformers after init_process_group). init_process_group, new_group and DeviceMesh look both names
     up in distributed_c10d at call time."""
     c10d = sys.modules.get("torch.distributed.distributed_c10d")
-    for name in ("rendezvous", "_new_process_group_helper"):
+    for name, reason in (
+        ("rendezvous", "a rendezvous before the conftest"),
+        ("_new_process_group_helper", "a process group before the conftest"),
+    ):
         original = getattr(c10d, name, None)
         if original is None:
             continue
@@ -1057,10 +1060,11 @@ def _guard_process_groups():
         def guarded(
             *args,
             _original = original,
+            _reason = reason,
             **kwargs,
         ):
             if _rank is not None and _rank["decided"] is None and _Z["hidden"]:
-                _respawn("a process group before the conftest")
+                _respawn(_reason)
             return _original(*args, **kwargs)
 
         guarded._rank_zygote_original = original
