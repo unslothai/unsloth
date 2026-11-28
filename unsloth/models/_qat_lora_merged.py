@@ -1,17 +1,22 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Mergeable QAT-LoRA: fake quantize the merged weight Q(W + s * B @ A) instead of the frozen base alone.
+"""QAT with LoRA on the merged weight: fake quantize Q(W + s * B @ A), not the frozen base alone.
 
-Default QAT with LoRA trains Q(W) x + s * B A x: the adapter runs unquantized beside a fake quantized base,
-and the export merges W + s * B A in 16 bits and then quantizes it, so the exported model is not the model
-that was trained (a LoRA update smaller than a quantization step can vanish in the export entirely).
+Base-only QAT trains Q(W) x + s * B A x: the adapter runs unquantized beside a fake quantized base, and the export
+merges W + s * B A in 16 bits and then quantizes it, so the exported model is not the model that was trained (a
+LoRA update smaller than a quantization step can vanish from the export entirely).
 
-With qat_lora_merged = True (or UNSLOTH_QAT_LORA_MERGED=1) every LoRA Linear over a torchao QAT base computes
-Q(W + s * B @ A) x, the weight the torchao export writes, so the exported checkpoint is the trained model.
+get_peft_model(..., qat_scheme = ...) therefore trains every LoRA Linear over a torchao QAT base on
+Q(W + s * B @ A) x by default (qat_lora_mode = "auto"; UNSLOTH_QAT_LORA_MODE sets the default): the weight the
+torchao export writes, so the exported checkpoint is the trained model. "auto" falls back to base-only QAT, with a
+warning, for adapters that cannot be merged (lora_dropout > 0, DoRA, ...); qat_lora_mode = "merged" raises
+instead. qat_lora_mode = "base" keeps base-only QAT, the right mode for serving the quantized base with the
+16-bit adapter left unmerged (vLLM --enable-lora): there the base is what gets quantized, not the merge.
+
 The gradient uses the straight-through estimator through Q: dL/dA and dL/dB are exactly the ordinary LoRA
 formulas (s * (G B)^T X and s * G^T (X A^T)), and dL/dX = G Q(W + s B A). So the backward costs what LoRA
-costs; the forward adds one merge and one fake quantization of the weight per call.
+costs; the forward adds one merge and one fake quantization of the weight per layer and optimizer step.
 
 How: for weight-only recipes the base layer's weight fake quantizer returns the residual R = Q(W + s B A) - s B A
 (no grad), so the unchanged LoRA forward (PEFT's, or Unsloth's fused LoRA kernels, which read the base weight
@@ -27,8 +32,9 @@ checkpoint replays, compiled or not, reuse it until the adapter changes.
 The merge is the one save.py's _merge_lora writes (fp32 W^T + s A^T B^T, cast back), shared through
 qat_lora_merged_weight, so the exported 16-bit weights are bitwise the weights fake quantized in training.
 Disabled adapters, merged adapters and disabled quantizers (QAD teacher) fall back to the base-only behaviour.
-Refused: lora_dropout > 0 (the dropped input cannot be merged), DoRA and other LoRA variants, lora_bias,
-fake quantized adapters (UNSLOTH_QAT_FAKE_QUANTIZE_LORA=1) and more than one adapter on a layer."""
+Not mergeable: lora_dropout > 0 (the dropped input cannot be merged), DoRA and other LoRA variants, lora_bias,
+fake quantized adapters (UNSLOTH_QAT_FAKE_QUANTIZE_LORA=1), static or learned scales, non-plain base weights and
+more than one adapter on a layer."""
 
 import contextlib
 import copy
