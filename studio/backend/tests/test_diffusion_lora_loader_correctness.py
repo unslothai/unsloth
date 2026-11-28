@@ -477,6 +477,21 @@ def test_flux3_bfl_file_diffusers_already_maps_loads_by_path(tmp_path, monkeypat
     _assert_same(_adapters(got), _adapters(want))
 
 
+def test_flux3_model_diffusion_model_block_file_loads(tmp_path):
+    """Block-only ``model.diffusion_model.`` BFL files are normalized rather than handed raw to diffusers."""
+    pairs = {k: v for k, v in _flux3_adapter().items() if k.startswith("single_blocks.")}
+    state = {}
+    for stem, (a, b) in pairs.items():
+        state[f"model.diffusion_model.{stem}.lora_A.weight"] = a
+        state[f"model.diffusion_model.{stem}.lora_B.weight"] = b
+    path = _save(tmp_path, state)
+    want = _load_expected(tmp_path, _flux3_expected(pairs, 1.0))
+    got = flux3()
+    lf.load_adapter(got, path, "x", FLUX3)
+    _assert_same(_adapters(got), want)
+    assert len(want) == len(pairs)
+
+
 def test_flux3_kohya_name_of_no_layer_raises(tmp_path):
     a, b = _pair(16, 16, 5)
     path = _save(

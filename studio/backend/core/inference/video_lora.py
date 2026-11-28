@@ -635,7 +635,9 @@ def read_deltas(files: Iterable[tuple[str, float]], *, family: Optional[str] = N
             r = int(a.shape[0])
             rank = int(_pattern_value(meta.get("rank_pattern"), module, meta.get("r", r)) or r)
             if "alpha" in slots:
-                alpha = float(slots["alpha"].float().reshape(-1)[0])
+                alpha = float(slots["alpha"].float().reshape(-1)[0]) or float(
+                    rank
+                )  # kohya reads alpha 0 as alpha = rank
             elif sidecar is not None and sidecar[0] == r:
                 alpha = sidecar[1]
             else:

@@ -4811,7 +4811,9 @@ def read_lora_deltas(loras: Sequence[tuple], into: Optional[dict] = None) -> dic
             r = int(a.shape[0])
             rank = int(_pattern_value(meta.get("rank_pattern"), module, meta.get("r", r)) or r)
             if "alpha" in slots:
-                alpha = float(slots["alpha"].float().reshape(-1)[0])
+                alpha = float(slots["alpha"].float().reshape(-1)[0]) or float(
+                    rank
+                )  # kohya reads alpha 0 as alpha = rank
             else:
                 alpha = float(
                     _pattern_value(meta.get("alpha_pattern"), module, meta.get("lora_alpha", rank))
@@ -4828,6 +4830,7 @@ _NATIVE_LORA_PREFIXES = (
     "final_layer.",
     "video_patch_proj",
     "condition_proj",
+    "time_embedder.proj_",
 )
 
 
