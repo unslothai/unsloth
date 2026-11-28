@@ -177,7 +177,12 @@ def test_rocm_fast_path_takes_decoder_levers_only(rocm, monkeypatch, int8_env):
         monkeypatch.setenv(H.H3_VAE_INT8_ENV, int8_env)
     calls = []
     monkeypatch.setattr(H, "cuda_fast_path_available", lambda vae = None: True)
-    for name in ("_install_encoder", "_install_int8_decoder", "_install_decoder", "_install_tile_batch"):
+    for name in (
+        "_install_encoder",
+        "_install_int8_decoder",
+        "_install_decoder",
+        "_install_tile_batch",
+    ):
         monkeypatch.setattr(H, name, lambda vae, *a, _n = name, **k: calls.append(_n) or 1)
     vae = AutoencoderKLMiniMaxH3(_convs())
     got = H.apply_h3_vae_speedups(vae, speed_mode = "default", workflow = "i2v", consumer_gpu = True)
