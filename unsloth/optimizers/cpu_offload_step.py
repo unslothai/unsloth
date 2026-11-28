@@ -188,7 +188,12 @@ class CpuStepEngine:
         )
         if self.device.index is None:
             self.device = torch.device("cuda", torch.cuda.current_device())
+        # Explicit (argument or UNSLOTH_CPU_OPTIMIZER_STEP_THREADS): used as is. Else measured once in the worker:
+        # physical cores - 1 vs every logical CPU - 1 (SMT siblings can lose on this bandwidth-bound step).
+        fixed = threads or os.environ.get(_ENV + "_THREADS", "").strip().isdigit()
         self.threads = int(threads) if threads else cpu_step_threads()
+        self._tune = not fixed
+        self.thread_rates = {}
         self.master_mode = master or _master_mode()
         self.slots = {}
         self.d2h = torch.cuda.Stream(self.device)
@@ -294,7 +299,50 @@ class CpuStepEngine:
         self._queue.put((slots, list(hparams), copied, ready, coef is not None))
         return CpuStepHandle(self, slots)
 
+    def _pick_threads(self):
+        try:
+            logical = len(os.sched_getaffinity(0))
+        except Exception:
+            logical = os.cpu_count() or 1
+        n = 4 << 20
+        p, g = torch.randn(n), torch.randn(n) * 1e-3
+        m, v, step = torch.zeros(n), torch.zeros(n), torch.zeros(())
+        for count in sorted({self.threads, max(1, logical - 1)}):
+            torch.set_num_threads(count)
+            times = []
+            for _ in range(3):
+                start = time.perf_counter()
+                step.add_(1)
+                torch._fused_adamw_(
+                    [p],
+                    [g],
+                    [m],
+                    [v],
+                    [],
+                    [step],
+                    lr = 1e-5,
+                    beta1 = 0.9,
+                    beta2 = 0.999,
+                    weight_decay = 0.0,
+                    eps = 1e-8,
+                    amsgrad = False,
+                    maximize = False,
+                )
+                times.append(time.perf_counter() - start)
+            self.thread_rates[count] = n / sorted(times)[1] / 1e9
+        # The smaller count unless the larger one is clearly faster (noise on a shared host).
+        best = min(self.thread_rates)
+        for count, rate in self.thread_rates.items():
+            if rate > self.thread_rates[best] * 1.1:
+                best = count
+        self.threads = best
+
     def _run(self):
+        if self._tune:
+            try:
+                self._pick_threads()
+            except Exception:
+                pass
         torch.set_num_threads(self.threads)
         while True:
             item = self._queue.get()

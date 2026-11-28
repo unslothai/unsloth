@@ -366,3 +366,15 @@ def test_clip_coefficient_survives_its_caller():
     assert float(engine.slots[id(p)].coef[0]) == 1.0
     del junk
     engine.close()
+
+
+@cuda
+def test_threads_measured_when_not_set(monkeypatch):
+    m = _load()
+    monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_THREADS", raising = False)
+    engine = m.CpuStepEngine()
+    p = torch.nn.Parameter(torch.randn(8192, device = "cuda"))
+    hp = dict(kind = "adamw", lr = 1e-3, beta1 = 0.9, beta2 = 0.999, eps = 1e-8, weight_decay = 0.0)
+    engine.step_async([p], [torch.randn(8192, device = "cuda")], hp).wait_into_gpu()
+    assert engine.thread_rates and engine.threads in engine.thread_rates
+    assert m.CpuStepEngine(threads = 3).threads == 3
