@@ -144,6 +144,7 @@ class RowCompactor:
         self.cache = None
         self.full = None
         self.restorable = True
+        self.epoch = None
         self.compactions = 0
         self.steps = 0
         self.last = None
@@ -226,6 +227,7 @@ class RowCompactor:
             return "cross attention"
         self.cache = cache
         self.full = [(layer.keys, layer.values) for layer in layers]
+        self.epoch = _epoch(cache)
         return None
 
     def step(self, kwargs):
@@ -252,6 +254,12 @@ class RowCompactor:
             self.refusal = "batch changed"
             return None
         self.steps += 1
+        if state.count != state.batch and _epoch(self.cache) != self.epoch:
+            # The cache grew while compacted: its layers hold new compact-size tensors, and the
+            # full-batch ones (the old size) are dropped now rather than at the end of the call.
+            self.epoch = _epoch(self.cache)
+            self.full = [(layer.keys, layer.values) for layer in self.cache.layers]
+            self.restorable = False
         if self.last is None or self.steps - self.last >= MIN_GAP:
             live = int((~self.done).sum())
             target = bucket(live)
@@ -355,6 +363,7 @@ class RowCompactor:
     def _regrow(self):
         batch = self.state.batch
         self.restorable = False
+        self.full = None
         for layer in self.cache.layers:
             for name in ("keys", "values"):
                 current = getattr(layer, name)
@@ -405,6 +414,14 @@ def _recording_class():
 
         _RECORDING.append(_Recording)
     return _RECORDING[0]
+
+
+def _epoch(cache):
+    try:
+        from . import _kv_cache as KV
+        return KV.epoch(cache)
+    except Exception:
+        return None
 
 
 def _written(cache):
