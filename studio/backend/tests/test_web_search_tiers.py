@@ -13,8 +13,8 @@ from ddgs.results import TextResult
 
 from core.inference import tools
 
-TIER1 = ("wikipedia", "brave", "duckduckgo", "mojeek", "startpage")
-TIER2 = ("grokipedia", "google", "yahoo")
+TIER1 = ("yandex", "wikipedia", "brave", "duckduckgo", "mojeek", "startpage")
+TIER2 = ("bing", "google", "grokipedia", "yahoo")
 
 
 class _Recorder:
@@ -81,7 +81,6 @@ def test_tier_one_answers_alone_and_tier_two_is_never_asked(engine_calls):
 
     assert set(_names(engine_calls)) <= set(TIER1)
     assert not set(_names(engine_calls)) & set(TIER2)
-    assert "yandex" not in _names(engine_calls)
     assert "URL: https://" in result
 
 
@@ -93,7 +92,6 @@ def test_tier_two_runs_only_after_tier_one_finds_nothing(engine_calls):
 
     contacted = _names(engine_calls)
     assert set(contacted) & set(TIER2), "tier 2 was never reached"
-    assert "yandex" not in contacted
     assert "URL: https://" in result
 
 
@@ -135,7 +133,6 @@ def test_every_tier_empty_reports_no_results_and_never_widens(engine_calls):
 
     result = tools.execute_tool("web_search", {"query": "unsloth"})
 
-    assert "yandex" not in _names(engine_calls)
     assert result == tools.EMPTY_SEARCH_RESULTS[0]
 
 
@@ -154,7 +151,6 @@ def test_an_engine_absent_from_the_registry_does_not_reopen_auto(
     result = tools.execute_tool("web_search", {"query": "unsloth"})
 
     contacted = set(_names(engine_calls))
-    assert "yandex" not in contacted
     # Equality, not a subset: a subset passed intermittently on the shuffling code.
     assert (
         contacted == expected
@@ -181,9 +177,8 @@ def test_disabled_engines_are_dropped_from_a_tier(monkeypatch, engine_calls):
 
     contacted = set(_names(engine_calls))
     assert "duckduckgo" not in contacted
-    # Subset, not just "no yandex", which passed intermittently on the shuffling code.
+    # Subset, not just "no duckduckgo", which passed intermittently on the shuffling code.
     assert contacted <= set(TIER1) - {"duckduckgo"}, f"an engine outside tier 1 ran: {contacted}"
-    assert "yandex" not in contacted
 
 
 def test_the_caller_timeout_is_one_budget_for_both_tiers(monkeypatch, engine_calls):
@@ -229,5 +224,87 @@ def test_the_resolver_never_names_an_engine_outside_the_tiers():
     named = {name for tier in resolved for name in tier.split(",")}
 
     assert named <= set(TIER1) | set(TIER2)
-    assert "yandex" not in named
-    assert "bing" not in named
+    # Newer ddgs (deedy5/ddgs@f4ba66ca) marks bing and google disabled; the resolver must keep
+    # dropping them while the flag stands, so a ddgs upgrade restores them without a code change.
+    if getattr(ENGINES["text"].get("bing"), "disabled", False):
+        assert "bing" not in named
+    if getattr(ENGINES["text"].get("google"), "disabled", False):
+        assert "google" not in named
+
+
+def test_a_registered_bing_reaches_tier_two(engine_calls):
+    """With bing enabled, tier 2 must actually run it (#16664 asks for Bing coverage)."""
+    _require_two_tiers()
+    if getattr(ENGINES["text"].get("bing"), "disabled", False):
+        pytest.skip("installed ddgs disables bing")
+    engine_calls.install(lambda name: "empty" if name in TIER1 else "results")
+
+    result = tools.execute_tool("web_search", {"query": "unsloth"})
+
+    assert set(_names(engine_calls)) & set(TIER2)
+    assert "URL: https://" in result
+
+
+def test_a_disabled_bing_is_reenabled_only_after_a_real_answer(monkeypatch):
+    class FakeDDGS:
+        calls = []
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def text(self, query, **kwargs):
+            FakeDDGS.calls.append(kwargs.get("engine"))
+            return [] if FakeDDGS.empty else [{"href": "https://bing.example/source"}]
+
+    FakeDDGS.empty = True
+    monkeypatch.setattr(tools, "_bing_reenable_tries", 3)
+
+    # A class-level flag, unlike a ddgs engine class: an instance attribute must not mask it.
+    class DisabledBing:
+        disabled = True
+
+    engines = dict(ENGINES["text"], bing = DisabledBing)
+    import ddgs.ddgs
+
+    monkeypatch.setattr(ddgs.ddgs, "DDGS", FakeDDGS)
+
+    tools._enable_bing_engine(engines)
+    assert DisabledBing.disabled is True, "an engine that answered nothing must stay disabled"
+    assert FakeDDGS.calls == ["bing"]
+
+    FakeDDGS.empty = False
+    tools._enable_bing_engine(engines)
+    assert DisabledBing.disabled is False, "a real answer must re-enable the engine"
+
+    # The probe already proved itself: no further DDGS calls, and the budget is back.
+    FakeDDGS.calls.clear()
+    tools._enable_bing_engine(engines)
+    assert FakeDDGS.calls == []
+
+
+def test_a_failing_bing_probe_stops_after_three_tries(monkeypatch):
+    class BoomDDGS:
+        calls = 0
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def text(self, query, **kwargs):
+            BoomDDGS.calls += 1
+            raise RuntimeError("bing refused")
+
+    monkeypatch.setattr(tools, "_bing_reenable_tries", 3)
+
+    class DisabledBing:
+        disabled = True
+
+    engines = dict(ENGINES["text"], bing = DisabledBing)
+    import ddgs.ddgs
+
+    monkeypatch.setattr(ddgs.ddgs, "DDGS", BoomDDGS)
+
+    for _ in range(5):
+        tools._enable_bing_engine(engines)
+
+    assert BoomDDGS.calls == 3, "the probe must stop after three tries, not run on every search"
+    assert DisabledBing.disabled is True
