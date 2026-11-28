@@ -805,10 +805,12 @@ def _ensure_process_group(
         backend = "nccl" if device.type == "cuda" and dist.is_nccl_available() else "gloo"
     if device.type == "cuda":
         torch.cuda.set_device(device)
-    kwargs = {"backend": backend}
+    kwargs = {}
     if timeout is not None:
         kwargs["timeout"] = timeout
-    dist.init_process_group(**kwargs)
+    from ..nccl_env import init_default_process_group
+
+    init_default_process_group(backend, device = device, **kwargs)
     return dist
 
 
@@ -5341,7 +5343,7 @@ def _offload_step_threads():
             cores = os.cpu_count() or 1
         try:
             # Logical CPUs: count one per physical core when SMT is on.
-            with open("/sys/devices/system/cpu/smt/active") as f:
+            with open("/sys/devices/system/cpu/smt/active", encoding = "utf-8") as f:
                 if f.read().strip() == "1":
                     cores = max(1, cores // 2)
         except OSError:
