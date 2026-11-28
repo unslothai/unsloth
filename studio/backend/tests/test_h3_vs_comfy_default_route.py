@@ -213,9 +213,7 @@ def test_the_guard_prices_a_streamed_conditioner_at_the_streamed_set_floor(monke
 
 
 def test_the_vram_tier_admits_only_cards_that_render_the_default_request(monkeypatch):
-    """The picker's VRAM tier covers the generate guard's floor for the page's default request (first preset, default
-    length), so the row it selects is never refused on the first render. The tier keeps the earlier activation
-    charge (only the guard and the residency plan were validated on the measured one): a 12 GB card keeps GGUF."""
+    """The picker's tier covers the guard's floor for the default request; it keeps the old charge, so 12 GB keeps GGUF."""
     monkeypatch.delenv("UNSLOTH_H3_DIFFUSERS_WIDE_TIERS", raising = False)
     monkeypatch.delenv("UNSLOTH_H3_TE_STREAM", raising = False)
     from core.inference.video_families import detect_video_family

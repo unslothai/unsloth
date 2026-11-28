@@ -16,17 +16,13 @@ H3_DIT_RESIDENT_ENV = "UNSLOTH_H3_DIT_RESIDENT"
 
 # Decimal GB each H3 render phase needs on top of the resident set (B200 peaks).
 H3_STREAM_WINDOW_GB = 1.5
-#   per million pixel-frames. Measured on the chunked-FFN + strided-attention denoiser (INT8, G4, 864x480x124 to
-#   1344x768x192, fl2va / ref2va / Low VRAM, fresh processes): peak allocated 0.029-0.030 GB, peak reserved at most
-#   0.039 GB per million pixel-frames; with the slack below the charge is 0.045.
+#   per million pixel-frames; measured peak reserved <= 0.039 (INT8, G4, up to 1344x768x192), 0.045 with slack
 H3_ACTIVATION_GB_PER_MPIXEL_FRAME = 0.03
-#   the engine picker's VRAM tier keeps the earlier charge: only the residency plan and the generate guard were
-#   validated on the new one (24 / 32 / 48 GB), so a 12 GB card keeps its GGUF default
+#   picker tier keeps the old charge (new one validated only for residency + guard), so 12 GB cards keep GGUF
 H3_PICKER_ACTIVATION_GB_PER_MPIXEL_FRAME = 0.08
 #   fraction of the activations: 1-2 GB MLP buffers fragment the caching allocator (OOM at 1344x768x124 without it)
 H3_FRAGMENTATION_FRACTION = 0.5
-#   floor of the VAE decode phase; the decode also grows with the clip (the resident blocks stay on the device through
-#   it): peak reserved measured 6.6 GB at 864x480x124, 8.8 at 1344x768x124 and 11.35 at 1344x768x192 (4-tile batches)
+#   VAE decode floor; it also grows with the clip (measured 6.6 GB at 864x480x124, 11.35 at 1344x768x192)
 H3_VAE_DECODE_GB = 6.0
 H3_VAE_DECODE_BASE_GB = 5.2
 H3_VAE_DECODE_GB_PER_MPIXEL_FRAME = 0.035
@@ -55,8 +51,7 @@ def h3_phase_need_gb(
     activation_gb_per_mpixel_frame: Optional[float] = None,
 ) -> float:
     """Device GB a request needs beyond the resident set: its largest phase. ``fragmentation`` is slack only the
-    residency plan keeps; the refusal floor leaves it out so residency never refuses what the streamed tier admitted.
-    ``activation_gb_per_mpixel_frame`` overrides the activation charge (the picker's tier)."""
+    residency plan keeps; the refusal floor leaves it out so residency never refuses what the streamed tier admitted."""
     volume = width * height * num_frames / 1_000_000
     per = (
         H3_ACTIVATION_GB_PER_MPIXEL_FRAME
