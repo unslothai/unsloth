@@ -36,7 +36,7 @@ SCRIPT = textwrap.dedent(
         scalars = [sr._adamw_scalars(1e-3, 0.9, 0.999, t) for t in (1, 7, 300)]
         for (p, g, m, v), seed, (neg, bc2) in zip(single, seeds, scalars):
             sr._adamw_kernel[sr._grid(p.numel())](
-                p, g, m, v, p.numel(), seed, *group_scalars[:4], neg, bc2, group_scalars[4], BLOCK = sr._BLOCK
+                p, g, m, v, p.numel(), seed, 0, *group_scalars[:4], neg, bc2, group_scalars[4], BLOCK = sr._BLOCK
             )
         if swap_seeds:
             seeds = seeds[::-1]
