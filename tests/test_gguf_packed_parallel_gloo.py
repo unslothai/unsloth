@@ -171,7 +171,12 @@ def _build(kind, path):
     return copy.deepcopy(_BUILT[kind])
 
 
-def _build_new(kind, path):
+def _build_new(
+    kind,
+    path,
+    model = None,
+):
+    """`model`: a base already loaded (expert parallel loading's per-rank model), wrapped like the others."""
     from peft import LoraConfig, get_peft_model
 
     gp = _gp()
@@ -181,7 +186,8 @@ def _build_new(kind, path):
         lora = LoraConfig(r = 4, lora_alpha = 8, target_modules = "all-linear", init_lora_weights = False)
     elif kind == "moe_file":
         _moe_backend()
-        model = _llama_from_gguf(path)  # the packed loader, here on a qwen35moe GGUF
+        if model is None:
+            model = _llama_from_gguf(path)  # the packed loader, here on a qwen35moe GGUF
         lora = LoraConfig(
             r = 4,
             lora_alpha = 8,
@@ -369,9 +375,18 @@ def _run_fsdp2(kind, path, rank, world, rows, n):
     return model, float(value), got, census + (sharded,), before, after
 
 
-def _run_ep(kind, path, rank, world, rows, n):
+def _run_ep(
+    kind,
+    path,
+    rank,
+    world,
+    rows,
+    n,
+    model = None,
+):
     """Expert parallel: each rank keeps its half of every packed GGUF expert stack (still packed), DDP over the
-    rest; expert gradients are gathered back to the full stack for the comparison."""
+    rest; expert gradients are gathered back to the full stack for the comparison. `model`: a LoRA model to use
+    instead of a fresh copy."""
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
     from torch.nn.parallel import DistributedDataParallel
@@ -379,7 +394,7 @@ def _run_ep(kind, path, rank, world, rows, n):
 
     epn = load_models_module("ep_native")
     tpn = load_models_module("tp_native")
-    model = _build(kind, path)
+    model = _build(kind, path) if model is None else model
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
     epn.apply_expert_parallel(model, mesh)
     blocks = tpn.moe_blocks_with_experts(model)
@@ -405,6 +420,39 @@ def _run_ep(kind, path, rank, world, rows, n):
     Expert = _gp().gguf_expert_param_class()
     local_experts = sorted({int(p.shape[0]) for p in model.parameters() if isinstance(p, Expert)})
     return model, float(value), got, census + (sharded, len(blocks), local_experts), before, after
+
+
+def _run_ep_load(kind, path, rank, world, rows, n):
+    """Expert parallel loading (UNSLOTH_EP_SIZE's from_pretrained): each rank reads only its experts' rows of every
+    packed GGUF expert stack, bitwise the whole stack's rows, then trains as the ep route."""
+    from torch.distributed.device_mesh import init_device_mesh
+    from unsloth_models_loader import load_models_module
+
+    epn = load_models_module("ep_native")
+    tpn = load_models_module("tp_native")
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
+    Expert = _gp().gguf_expert_param_class()
+    with epn.expert_parallel_loading(mesh):
+        base = _llama_from_gguf(path)
+    whole = dict(_llama_from_gguf(path).named_parameters())
+    loaded = [(k, p) for k, p in base.named_parameters() if isinstance(p, Expert)]
+    exact = 0
+    for k, p in loaded:
+        per = p.shape[0]
+        exact += bool(torch.equal(p.data, whole[k].data[rank * per : (rank + 1) * per]))
+    read = (
+        len(loaded),
+        sorted({int(p.shape[0]) for _, p in loaded}),
+        sum(p.numel() for _, p in loaded),
+        sum(whole[k].numel() for k, _ in loaded),
+        exact,
+        sorted({getattr(p, tpn._EXPERT_PRELOAD, None) for _, p in loaded}),
+    )
+    lora = _build_new(
+        kind, path, model = base
+    )  # not a deep copy: that drops the load's per-rank marks
+    model, value, got, census, before, after = _run_ep(kind, path, rank, world, rows, n, model = lora)
+    return model, value, got, census + (read,), before, after
 
 
 def _run_pp(kind, path, rank, world):
@@ -454,7 +502,12 @@ def _case_routes(rank, world, tmp, kind, path, routes):
                 cmp = _compare(got, want_pp)
                 out[route] = dict(loss = (loss, ref_loss), **cmp)
             else:
-                run = {"ddp": _run_ddp, "fsdp2": _run_fsdp2, "ep": _run_ep}[route]
+                run = {
+                    "ddp": _run_ddp,
+                    "fsdp2": _run_fsdp2,
+                    "ep": _run_ep,
+                    "ep_load": _run_ep_load,
+                }[route]
                 _, loss, got, census, before, after = run(kind, path, rank, world, rows, n)
                 out[route] = dict(loss = (loss, want_loss), **_compare(got, want))
             out[route].update(
@@ -578,7 +631,7 @@ def _check(results, routes, kind):
             got, want = r["loss"]
             # Packed expert stacks compute in bf16 (W4A16, never float32), and expert parallel regroups each
             # expert's rows over both ranks: bf16-level agreement there, float32-level everywhere else.
-            loose = route == "ep"
+            loose = route in ("ep", "ep_load")
             assert got == pytest.approx(want, rel = 1e-4 if loose else 1e-5, abs = 1e-6), (
                 rank,
                 route,
@@ -611,11 +664,20 @@ def _check(results, routes, kind):
                 assert r["lora_expert_grads"] > 0, (rank, route)
             if route == "fsdp2":
                 assert r["census"][2] > 0, (rank, "nothing sharded")
-            if route == "ep":
+            if route in ("ep", "ep_load"):
                 # Every MoE block is cut by expert (4 experts, 2 per rank) and its stacks stay packed.
-                _, _, sharded, blocks, local_experts = r["census"]
+                _, _, sharded, blocks, local_experts = r["census"][:5]
                 assert sharded == blocks > 0 and local_experts == [2], (rank, r["census"])
                 assert r["lora_expert_grads"] > 0, (rank, route)
+            if route == "ep_load":
+                # Read at load: half of every stack's packed bytes, bitwise the whole stack's rows of this rank,
+                # marked for apply_expert_parallel (4 experts over ranks (0, 1)).
+                stacks_read, experts, kept, full, exact, marks = r["census"][5]
+                assert stacks_read > 0 and experts == [2] and 2 * kept == full, (
+                    rank,
+                    r["census"][5],
+                )
+                assert exact == stacks_read and marks == [(4, 2, (0, 1))], (rank, r["census"][5])
 
 
 def test_packed_gguf_llama_from_the_loader_matches_one_process(tmp_path):
@@ -640,7 +702,8 @@ def test_packed_gguf_linears_and_expert_stacks_match_one_process():
 
 def test_packed_gguf_moe_file_under_expert_parallel_matches_one_process(tmp_path):
     """A Qwen3.6 (qwen35moe) GGUF written here, loaded packed, then cut by expert: every packed GGUF stack has an
-    empty per-expert scale companion, which expert parallel used to refuse."""
+    empty per-expert scale companion, which expert parallel used to refuse. ep_load: expert parallel loading reads
+    only each rank's experts of the GGUF (half the expert bytes per rank), and still matches one process."""
     _requirements("moe")
     pytest.importorskip("transformers.models.qwen3_5_moe")
     pytest.importorskip("gguf")
@@ -648,7 +711,7 @@ def test_packed_gguf_moe_file_under_expert_parallel_matches_one_process(tmp_path
 
     path = tmp_path / "tiny-moe.gguf"
     _write_qwen35moe_gguf(path)
-    routes = ("ddp", "ep")
+    routes = ("ddp", "ep", "ep_load")
     with tempfile.TemporaryDirectory() as tmp:
         results = _spawn("_case_routes", tmp, kind = "moe_file", path = str(path), routes = routes)
     _check(results, routes, "moe_file")
