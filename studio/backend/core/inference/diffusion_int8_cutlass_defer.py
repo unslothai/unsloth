@@ -196,9 +196,7 @@ def schedule(
             job = _JOBS[(index, owner)] = _Job(index, owner, logger, before, after)
             job.units.append(before)
         elif after is not job.after:
-            job.after = _chain(
-                job.after, after
-            )  # a merged job runs every finalizer, in queue order
+            job.after = _chain(job.after, after)
         job.units.extend(units)
         job.n_shapes += len(units)
         if _STATUS["state"] not in ("pending", "running"):
@@ -307,13 +305,12 @@ def render_begin(cancel: Any = None) -> bool:
     return refresh
 
 
-# (owner, fn): run once when the next outermost render ends, before it counts as ended (``after_render``)
+# (owner, fn)
 _AFTER_RENDER: list = []
 
 
 def after_render(fn: Callable[[], Any], owner: Any = None) -> None:
-    """Run ``fn()`` once when the next outermost render ends, while it still counts as under way, so a job ``fn``
-    schedules starts on this render's end like the race's own (the whole-step check reads the calls it made)."""
+    """Run ``fn()`` once at the next outermost render end, while the render still counts as active."""
     with _COND:
         _AFTER_RENDER.append((owner if owner is not None else (current_owner() or 0), fn))
 

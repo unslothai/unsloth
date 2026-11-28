@@ -1416,7 +1416,6 @@ def _plan_or_defer(
     except Exception:  # noqa: BLE001 - anything unreadable races at load, as before
         missed = []
     if ready or missed:
-        # an image load that defers: a new row bucket races after the render it shows up in (``_live_race_later``)
         _CUT_LIVE_LATER[index] = {
             "want": [],
             "hooked": False,
@@ -1424,12 +1423,10 @@ def _plan_or_defer(
             "owner": defer.current_owner() or 0,
         }
         if cut.step_check_enabled():
-            # this load's large-row calls, for the whole-step check (``_count_step_call``)
             _CUT_MIX.setdefault(index, {})
     if not missed:
         plan = _cutlass_plan(index, recs, triton_gemm, logger)
         if ready:
-            # an image load served whole from the race cache: the sustained whole-step check (``_step_after_plan``)
             _step_after_plan(index, logger)
             plan = _CUT_PLAN.get(index) or {}
         return plan
@@ -1455,7 +1452,6 @@ def _plan_or_defer(
             units,
             logger,
             before = partial(_defer_before, index),
-            # then the sustained whole-step check of what the race published
             after = partial(_defer_after_then_step, index, owner, logger),
             owner = owner,
         )
@@ -1470,21 +1466,15 @@ def _plan_or_defer(
     return _CUT_PLAN.get(index) or {}
 
 
-# Sustained whole-step check of the CUTLASS winners (image loads; after the deferred race, outside every request).
-# The per-shape race times one weight shape for 0.25 s, alone or paired with today's path. On a power-capped card the
-# render's clock is set by the whole step for seconds: RTX 6000 Ada (300 W), MiniMax-H3-Image at 2048x2048, the tiles
-# won every per-shape race and the render still ran 8% slower on them (SM 1480 -> 1340 MHz at 287 W).
-# index -> {shape key: [large-row calls since the load, last row bucket]}, first call first (model order)
+# Sustained whole-step check of CUTLASS winners (image loads, deferred); why: ``cut.time_round_us``.
+# index -> {shape key: [large-row calls since load, last row bucket]}, model order
 _CUT_MIX: dict = {}
-# index -> the whole-step verdict applied this load
 _CUT_STEP: dict = {}
-# index -> a step check is queued and not done
 _CUT_STEP_QUEUED: dict = {}
-# index -> this load's after-render look is registered (``_step_after_plan``; a merged Q/K/V plan comes back here)
+# a merged Q/K/V plan comes back through ``_step_after_plan``
 _CUT_STEP_HOOK: dict = {}
-# int8 GEMM calls per timed round: the step's calls scaled down, each shape at least once
 _STEP_ROUND_CALLS = 24
-# the step check's own code: an edit re-checks (the race verdicts are keyed by ``_RACE_SOURCES`` alone)
+# an edit to the step check re-checks (race verdicts key on ``_RACE_SOURCES`` alone)
 _STEP_SOURCES = {
     "diffusion_int8_gemm": ("_STEP_ROUND_CALLS", "_step_mix", "_step_operands", "_step_pair"),
     "diffusion_int8_cutlass": (
@@ -1513,8 +1503,7 @@ def _step_digest() -> str:
 
 
 def _step_reset(index: int) -> None:
-    """A swap on card ``index`` (a new load): no step check state; ``_plan_or_defer`` arms the call count (``_run``)
-    on an image load that can defer."""
+    """A new load on card ``index``: drop step check state."""
     for d in (_CUT_MIX, _CUT_STEP, _CUT_STEP_QUEUED, _CUT_STEP_HOOK, _CUT_LIVE_LATER):
         d.pop(index, None)
 
@@ -1760,9 +1749,7 @@ def _step_pair(index: int, mix: list, cutlass_first: bool) -> Optional[dict]:
 
 
 def _step_unit(index: int, state: dict, logger: Any) -> Any:
-    """One deferred unit of the whole-step check: one interleaved pair; the last one decides, stores the verdict and
-    applies it. False = a graph was recording on this card (retried); 1 = it sent tiles back (the next render
-    re-records its CUDA graphs), else 0."""
+    """One interleaved pair; the last unit decides and applies. False = graph capture (retried); 1 = tiles sent back."""
     import torch
 
     from . import diffusion_int8_cutlass as cut
@@ -1776,7 +1763,7 @@ def _step_unit(index: int, state: dict, logger: Any) -> Any:
         return 0
     sig = _step_sig(mix)
     if sig != state["sig"]:
-        # first unit, or the plan / rows moved since (a live race): start over on what runs now
+        # plan / rows moved since (a live race): start over
         state.update(sig = sig, pairs = [], mhz = [], w = [])
         stored = _step_stored(index, sig)
         if stored is not None:
@@ -1799,7 +1786,7 @@ def _step_unit(index: int, state: dict, logger: Any) -> Any:
         state["pairs"].append((c["us"], t["us"]))
         state["mhz"].append((c.get("mhz"), t.get("mhz")))
         state["w"].append((c.get("w"), t.get("w")))
-        # a signature reset dropped earlier pairs: the units still queued cannot finish, so this one takes the rest
+        # a reset dropped earlier pairs: queued units cannot finish, so this one takes the rest
         if cut._STEP_PAIRS - len(state["pairs"]) <= max(state["left"], 0):
             break
     if len(state["pairs"]) < cut._STEP_PAIRS:
@@ -1829,10 +1816,8 @@ def _queue_step(
     owner: Any = None,
     retries: int = 0,
 ) -> bool:
-    """After a render on card ``index``: check what its large-row int8 calls ran (``_step_mix``). A stored verdict for
-    that is applied now; else ``_STEP_PAIRS`` deferred units are queued, one interleaved pair each, so a render
-    arriving waits for one pair at most (once per load while one is pending). Arms the per-render watcher
-    (``_arm_step_watch``), which looks again after every render, so ``retries`` is kept for callers only."""
+    """After a render: apply a stored verdict for what ran, else queue ``_STEP_PAIRS`` units (a render waits one pair
+    at most). ``retries`` is unused (``_arm_step_watch`` re-looks every render)."""
     from functools import partial
 
     from . import diffusion_int8_cutlass as cut
@@ -1911,15 +1896,12 @@ def _arm_step_watch(index: int, logger: Any, owner: Any) -> None:
     defer.after_render(watch, owner)
 
 
-# index -> {"want": [(shape key, row bucket)], "hooked", "logger", "owner"} on an image load that defers its races:
-# the live race of a new row bucket (``_live_row_race``) runs after the render that met it, never inside it
+# index -> {"want": [(shape key, row bucket)], "hooked", "logger", "owner"}: live races run after the render
 _CUT_LIVE_LATER: dict = {}
 
 
 def _live_race_later(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> None:
-    """``_live_row_race``'s trigger on an image load: a large call at a row bucket its shape has no verdict for keeps
-    the plan's nearest slot for this render, and the bucket races once the render ends (``_live_units``), through the
-    deferred queue as the load's own race does. The race and its stored verdict are ``_live_row_race``'s."""
+    """Image load: a new row bucket keeps the nearest slot now and races after the render (``_live_units``)."""
     from . import diffusion_int8_cutlass as cut
 
     m = int(a.shape[0])

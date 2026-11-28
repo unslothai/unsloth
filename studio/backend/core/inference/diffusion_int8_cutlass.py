@@ -704,13 +704,11 @@ def paired_cost_us(fns: dict, base_name: str) -> dict:
 
 
 STEP_CHECK_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_STEP_CHECK"
-# Per arm of the whole-step check: seconds untimed while the clock settles on that arm, then seconds timed. The
-# per-shape race times each candidate for 0.25 s alone or paired; a render runs every GEMM of the step for seconds.
+# Whole-step check, per arm: settle untimed, then measure (seconds)
 _STEP_SETTLE_S = 1.0
 _STEP_MEASURE_S = 1.0
-# (CUTLASS arm, Triton arm) pairs, interleaved, one deferred unit each
 _STEP_PAIRS = 3
-# The CUTLASS arm keeps its tiles unless its median paired round runs this much slower than the Triton arm.
+# CUTLASS keeps its tiles unless its median round is this much slower than Triton
 _STEP_VETO = 0.01
 
 
@@ -740,14 +738,10 @@ def time_round_us(
     settle_s: float = _STEP_SETTLE_S,
     measure_s: float = _STEP_MEASURE_S,
 ) -> dict:
-    """``{"us": per round, "mhz": mean SM clock, "w": mean board power}`` of ``fn`` (one round of a denoise step's int8
-    GEMMs, every weight shape in model order) run back to back: ``settle_s`` untimed, then about ``measure_s`` timed,
-    with the clock and power sampled while the timed rounds run.
+    """``{"us", "mhz", "w"}`` per round of ``fn`` (one step's int8 GEMMs), ``settle_s`` untimed then ~``measure_s`` timed.
 
-    A per-shape race (``time_sustained_us`` / ``paired_cost_us``) runs one weight shape for 0.25 s. On a power-capped
-    card the clock a render runs at is set by the whole step for seconds: RTX 6000 Ada (300 W), MiniMax-H3-Image at
-    2048x2048, the CUTLASS tiles won every per-shape race, alone and paired, yet the render ran 8% slower on them (SM
-    clock 1480 -> 1340 MHz)."""
+    Per-shape races (0.25 s) miss power-cap droop: RTX 6000 Ada, MiniMax-H3-Image 2048^2, tiles won every race yet the
+    render ran 8% slower (SM 1480 -> 1340 MHz)."""
     import time
 
     import torch
@@ -783,8 +777,7 @@ def time_round_us(
 
 
 def step_verdict(pairs: list) -> dict:
-    """``pairs``: [(CUTLASS arm us, Triton arm us)] per interleaved pair. The CUTLASS arm keeps its tiles unless its
-    median ratio is over ``1 + _STEP_VETO`` (a near tie keeps them, as before this check)."""
+    """``pairs``: [(CUTLASS us, Triton us)]; keep unless the median ratio exceeds ``1 + _STEP_VETO``."""
     ratios = sorted(float(c) / float(t) for c, t in pairs if c and t)
     if not ratios:
         return {"keep": True, "ratio": None}
