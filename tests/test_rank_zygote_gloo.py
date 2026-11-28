@@ -182,24 +182,30 @@ CASES = {
         None,
     ),  # same function: forked from a zygote keyed by the layout
     "plain_again": ({}, None),
-    # As test_ep_moe_families_gloo's dense case: a gloo group, then an import the conftest would make, in a
-    # rank of plain's kind (a list argument does not choose a kind), so forked from a zygote that ran the
-    # conftest. It must re-execute as the group is made: after it, a second rendezvous on the same store hangs.
-    "group_first": ({}, ["transformers"], True),
-    # The same through env://: rank 0 serves the TCPStore, so re-executing it after the store exists drops a
-    # server its peer may already be connected to. MASTER_PORT "0" is replaced by a free port.
-    "group_first_env": (
-        {"MASTER_ADDR": "127.0.0.1", "MASTER_PORT": "0"},
-        ["transformers"],
-        ("env",),
-    ),
     "imports_first": ({}, "transformers"),  # a new kind (its string argument): observed
     # The rank imports transformers itself before the conftest, so its zygote stops short of the conftest.
     "imports_first_again": ({}, "transformers"),
 }
 
+# As test_ep_moe_families_gloo's dense case: a gloo group, then an import the conftest would make, in a rank of
+# plain's kind (a list argument does not choose a kind), so forked from a zygote that ran the conftest. It must
+# re-execute at its rendezvous: after it, the peer holds a connection to it (env://: rank 0 serves the TCPStore)
+# and a second rendezvous on the same store hangs. Each runs after plain's two cases, in a driver of its own.
+GROUP_CASES = {
+    "group_first": ({}, ["transformers"], True),
+    "group_first_env": (
+        {"MASTER_ADDR": "127.0.0.1", "MASTER_PORT": "0"},
+        ["transformers"],
+        ("env",),
+    ),
+}
 
-def _run(tmp_path, zygote):
+
+def _run(
+    tmp_path,
+    zygote,
+    names = None,
+):
     tmp = tmp_path / f"zygote{zygote}"
     tmp.mkdir()
     stats = tmp / "stats"
@@ -214,7 +220,12 @@ def _run(tmp_path, zygote):
     )
     for name in ("PYTEST_XDIST_TESTRUNUID", "PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT"):
         env.pop(name, None)  # its own learning, not the observations of the shard around it
-    code = f"import test_rank_zygote_gloo as t; t._drive({str(tmp)!r}, t.CASES)"
+    cases = (
+        "t.CASES"
+        if names is None
+        else f"{{k: {{**t.CASES, **t.GROUP_CASES}}[k] for k in {names!r}}}"
+    )
+    code = f"import test_rank_zygote_gloo as t; t._drive({str(tmp)!r}, {cases})"
     proc = subprocess.run(
         [sys.executable, "-c", code],
         env = env,
@@ -276,17 +287,30 @@ def test_the_env_layout_reaches_the_import(runs):
 def test_the_zygote_path_is_taken(runs):
     _, _, summary = runs
     counts, reasons = summary["counts"], summary["reasons"]
-    # imports_first's 2 ranks import transformers before the conftest, so they respawn; the 4 forked ranks of
-    # group_first and group_first_env re-execute at their rendezvous.
+    # imports_first's 2 ranks import transformers before the conftest, so they respawn.
     assert counts["hit"] >= 4, summary
     assert counts["start"] >= 8, summary
-    assert counts["respawn"] <= 6, summary
-    assert reasons.get("a process group before the conftest") == 4, summary
+    assert counts["respawn"] <= 2, summary
     assert set(reasons) <= {
         "spawned: observed",
         "imported transformers before the conftest",
-        "a process group before the conftest",
     }, summary
+
+
+@pytest.mark.parametrize("name", sorted(GROUP_CASES))
+def test_a_rank_that_rendezvouses_before_the_conftest_re_executes_first(tmp_path, name):
+    names = ("plain", "plain_again", name)
+    spawned, _ = _run(tmp_path, 0, names)
+    forked, summary = _run(tmp_path, 1, names)
+    assert spawned[name]["codes"] == [0, 0], spawned[name]
+    assert forked[name]["codes"] == [0, 0], forked[name]
+    for rank in range(2):
+        got, want = (dict(r[name]["ranks"][rank]) for r in (forked, spawned))
+        got.pop("str_hash"), want.pop("str_hash")
+        assert got == want, rank
+    # Both forked ranks re-executed, and at the rendezvous, not at the import after it.
+    assert summary["reasons"].get("a process group before the conftest") == 2, summary
+    assert "imported transformers before the conftest" not in summary["reasons"], summary
 
 
 def test_exit_codes_exceptions_and_queues_come_back(runs):
