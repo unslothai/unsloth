@@ -26,6 +26,7 @@ DIM = 128
 @pytest.fixture
 def ste():
     from unsloth.models import _qat_fp8_ste
+    _qat_fp8_ste.install_float8_fake_quant_ste()
     return _qat_fp8_ste
 
 
