@@ -85,8 +85,6 @@ def test_an_arch_probe_that_raises_keeps_off(monkeypatch):
 
 
 def test_the_dense_load_resolves_it_after_the_deferred_check_and_before_the_attention_pick():
-    """The dense image load applies it once the compile promotions and the deferred profile are decided, and before
-    the attention kernel and the speed optims read the tier."""
     src = (Path(speed.__file__).resolve().parent / "diffusion.py").read_text(encoding = "utf-8")
     tree = ast.parse(src)
     calls = [

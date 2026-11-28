@@ -432,11 +432,8 @@ ROCM_AUTO_EAGER_ENV = "UNSLOTH_DIFFUSION_ROCM_AUTO_EAGER"
 
 
 def rocm_auto_eager(target: Any) -> bool:
-    """Unset speed on a dense ROCm load with no compile coming (Windows without a usable Triton, a failed compile
-    probe, ``UNSLOTH_DIFFUSION_ROCM_COMPILE=0``): run the `eager` tier, not `off`. `off` uninstalls TunableOp and the
-    MIOpen db and returns before the weight pitch, so such a load ran with none of the measured eager levers. Only on
-    the archs those levers were measured on (TunableOp's ``TUNED_ARCHES``); ``UNSLOTH_DIFFUSION_ROCM_AUTO_EAGER=0``
-    keeps `off`. Never raises."""
+    """Unset speed on a dense never-compiling ROCm load runs `eager`, not `off`: `off` drops TunableOp, the MIOpen db
+    and the weight pitch. Only on TunableOp's ``TUNED_ARCHES``; never raises."""
     if getattr(target, "backend", None) != "rocm":
         return False
     if (os.environ.get(ROCM_AUTO_EAGER_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
@@ -451,8 +448,7 @@ def rocm_auto_eager(target: Any) -> bool:
 def unset_speed_on_rocm(
     speed_mode: Optional[str], effective_speed: str, target: Any, *, deferred: bool, quantized: bool
 ) -> str:
-    """The dense load's effective tier after the compile promotions: an unset speed still `off` with no deferred
-    compile and no quantized / single-file denoiser becomes `eager` where ``rocm_auto_eager`` allows it."""
+    """Unset `off` with no deferred compile and no quantized denoiser becomes `eager` where ``rocm_auto_eager`` allows."""
     if (
         speed_mode is None
         and effective_speed == SPEED_OFF
