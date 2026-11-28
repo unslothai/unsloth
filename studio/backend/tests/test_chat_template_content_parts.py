@@ -32,6 +32,26 @@ _IDEFICS3_TEMPLATE = """
 """
 
 
+# Mistral v0.3's rule: the system message is rendered only before a final user turn.
+_MISTRAL_V03_TEMPLATE = """
+{%- if messages[0]['role'] == 'system' %}
+{%- set system_message = messages[0]['content'] %}
+{%- set loop_messages = messages[1:] %}
+{%- else %}
+{%- set loop_messages = messages %}
+{%- endif %}
+{%- for message in loop_messages %}
+{%- if message['role'] == 'user' and loop.last and system_message is defined %}
+{{- '[INST] ' + system_message + '\\n\\n' + message['content'] + '[/INST]' }}
+{%- elif message['role'] == 'user' %}
+{{- '[INST] ' + message['content'] + '[/INST]' }}
+{%- else %}
+{{- ' ' + message['content'] + '</s>' }}
+{%- endif %}
+{%- endfor %}
+"""
+
+
 class _JinjaTokenizer:
     eos_token = ""
 
@@ -135,6 +155,25 @@ def test_native_alpaca_keeps_text_for_list_only_templates(tokenizer_class):
 
     assert result["success"] is True
     assert result["dataset"][0]["text"] == "system:Be brief.user:Say hi\n\nin Frenchassistant:Salut"
+
+
+def test_native_alpaca_keeps_a_system_prompt_the_template_drops():
+    dataset = Dataset.from_list(
+        [{"system": "Answer in French.", "instruction": "Name a color.", "output": "Rouge."}]
+    )
+    result = format_and_template_dataset(
+        dataset,
+        model_name = "unsloth/mistral-7b-instruct-v0.3",
+        tokenizer = _JinjaTokenizer(_MISTRAL_V03_TEMPLATE),
+        prefer_native_alpaca = True,
+        num_proc = 1,
+    )
+
+    assert result["success"] is True
+    assert (
+        result["dataset"][0]["text"]
+        == "[INST] Answer in French.\n\nName a color.[/INST] Rouge.</s>"
+    )
 
 
 @pytest.mark.parametrize("template_adds_eos", [True, False])

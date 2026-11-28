@@ -750,11 +750,15 @@ def apply_chat_template_to_dataset(
             if not (isinstance(system, str) and system.strip()):
                 return _render_messages(tokenizer, turns)
             try:
-                return _render_messages(tokenizer, [message("system", system), *turns])
+                text = _render_messages(tokenizer, [message("system", system), *turns])
+                # Mistral v0.3 and Nemo render the system turn only before a final user turn.
+                if system.strip() in text:
+                    return text
             except Exception:
-                # Templates without a system role carry explicit instructions in the user turn.
-                turns[0] = message("user", system + "\n\n" + prompt)
-                return _render_messages(tokenizer, turns)
+                pass
+            # Templates without a system role carry explicit instructions in the user turn.
+            turns[0] = message("user", system + "\n\n" + prompt)
+            return _render_messages(tokenizer, turns)
 
         def _probe_content_parts():
             # A list-only template given strings renders empty turns.
