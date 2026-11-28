@@ -621,3 +621,45 @@ def test_a_render_between_step_units_still_completes_the_check(monkeypatch):
     step = g8._CUT_STEP.get(0)
     assert step is not None and step.get("how") == "measured", step
     assert len(step.get("us") or []) == cut._STEP_PAIRS, step
+
+
+def test_another_cached_resolution_gets_its_own_step_check(monkeypatch):
+    """Both resolutions' buckets come from the race cache: after the first resolution is checked, a render at the
+    other one runs a new step signature, and that gets its own check instead of serving unchecked tiles."""
+    disk: dict = {}
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_CUTLASS_STEP_CHECK", "0")
+    s0 = _Studio(monkeypatch, "ada_droop", disk)
+    s0.load()
+    s0.render()
+    s0.idle()
+    s0.render(rows_at = 2100)
+    s0.idle()
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_INT8_CUTLASS_STEP_CHECK")
+    s = _Studio(monkeypatch, "ada_droop", disk)
+    s.load()
+    s.render()
+    s.idle()
+    assert "@4160" in g8._CUT_STEP[0]["sig"]
+    s.render(rows_at = 2100)
+    assert s.jobs, "the new signature queued a check"
+    s.idle()
+    step = g8._CUT_STEP[0]
+    assert "@2112" in step["sig"] and step["how"] == "measured", step
+
+
+def test_a_live_unit_allocates_nothing_while_a_capture_records(monkeypatch):
+    from core.inference import diffusion_cuda_graph as graphs
+
+    @contextlib.contextmanager
+    def recording(index):
+        yield False
+
+    monkeypatch.setattr(graphs, "hold_device_off_capture", recording)
+
+    def no_alloc(*a, **k):
+        raise AssertionError("allocated during a capture")
+
+    monkeypatch.setattr(torch, "randint", no_alloc)
+    key = g8._cut_key(28672, 5376, torch.float32, torch.bfloat16, False)
+    monkeypatch.setitem(g8._CUT_PLAN, 0, {key: {4160: 0}})
+    assert g8._live_unit(0, key, 2112) is False

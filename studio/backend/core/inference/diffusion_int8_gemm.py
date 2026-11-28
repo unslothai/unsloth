@@ -1831,19 +1831,20 @@ def _queue_step(
 ) -> bool:
     """After a render on card ``index``: check what its large-row int8 calls ran (``_step_mix``). A stored verdict for
     that is applied now; else ``_STEP_PAIRS`` deferred units are queued, one interleaved pair each, so a render
-    arriving waits for one pair at most (once per load while one is pending). No call seen yet (a render that never
-    reached the denoiser): looks again after the next ``retries`` renders."""
+    arriving waits for one pair at most (once per load while one is pending). Arms the per-render watcher
+    (``_arm_step_watch``), which looks again after every render, so ``retries`` is kept for callers only."""
     from functools import partial
 
     from . import diffusion_int8_cutlass as cut
     from . import diffusion_int8_cutlass_defer as defer
 
-    if not cut.step_check_enabled() or index not in _CUT_MIX or _CUT_STEP_QUEUED.get(index):
+    if not cut.step_check_enabled() or index not in _CUT_MIX:
+        return False
+    _arm_step_watch(index, logger, owner if owner is not None else (defer.current_owner() or 0))
+    if _CUT_STEP_QUEUED.get(index):
         return False
     mix = _step_mix(index)
     if not mix:
-        if not _CUT_MIX.get(index) and retries > 0:
-            defer.after_render(partial(_queue_step, index, logger, owner, retries - 1), owner)
         return False
     sig = _step_sig(mix)
     stored = _step_stored(index, sig)
@@ -1880,12 +1881,34 @@ def _step_after_plan(index: int, logger: Any) -> None:
 
     try:
         _step_apply(index, logger)
-        if not _CUT_STEP_HOOK.get(index):
-            _CUT_STEP_HOOK[index] = True
-            owner = defer.current_owner() or 0
-            defer.after_render(partial(_queue_step, index, logger, owner, 2), owner)
+        _arm_step_watch(index, logger, defer.current_owner() or 0)
     except Exception:  # noqa: BLE001 - the race verdicts stand
         pass
+
+
+def _arm_step_watch(index: int, logger: Any, owner: Any) -> None:
+    """Once per load: after every render, a step that now runs a signature with no verdict this load (another
+    resolution's cached buckets, a live race's tiles) gets its own check (``_queue_step``)."""
+    from functools import partial
+
+    from . import diffusion_int8_cutlass_defer as defer
+
+    if _CUT_STEP_HOOK.get(index) is not None:
+        return
+    token = _CUT_STEP_HOOK[index] = object()
+
+    def watch() -> None:
+        if _CUT_STEP_HOOK.get(index) is not token:
+            return  # a later load owns this card
+        defer.after_render(watch, owner)
+        try:
+            mix = _step_mix(index)
+            if mix and _step_sig(mix) != (_CUT_STEP.get(index) or {}).get("sig"):
+                _queue_step(index, logger, owner)
+        except Exception:  # noqa: BLE001 - the race verdicts stand
+            pass
+
+    defer.after_render(watch, owner)
 
 
 # index -> {"want": [(shape key, row bucket)], "hooked", "logger", "owner"} on an image load that defers its races:
@@ -1948,15 +1971,24 @@ def _live_units(index: int) -> None:
 def _live_unit(index: int, key: tuple, b: int) -> Any:
     """One deferred live race: ``_live_row_race`` on random operands of ``key`` at ``b`` rows (as the load's race
     draws them), outside capture. False = a capture held it off (retried); 1 = a tile won (graphs re-record)."""
-    import torch
-
-    from . import diffusion_int8_cutlass as cut
-    from . import diffusion_int8_cutlass_defer as defer
+    from .diffusion_cuda_graph import hold_device_off_capture
 
     entry = (_CUT_PLAN.get(index) or {}).get(key)
     if not entry or b in entry or (key, b) in (_CUT_LIVE.get(index) or set()):
         return 0
     n, k = int(key[0]), int(key[1])
+
+    with hold_device_off_capture(index) as safe:
+        if not safe:
+            return False  # a capture is recording on this card: no allocation, retried
+        return _live_unit_run(index, key, b, n, k)
+
+
+def _live_unit_run(index: int, key: tuple, b: int, n: int, k: int) -> Any:
+    import torch
+
+    from . import diffusion_int8_cutlass_defer as defer
+
     with torch.cuda.device(index), _empty_cache_outside_capture():
         dev = torch.device("cuda", index)
         g = torch.Generator(device = dev).manual_seed(11)
