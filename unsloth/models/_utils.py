@@ -11523,7 +11523,14 @@ def _prepare_model_for_qat(
     # torchao swaps only Linear / Embedding: packed 3-D MoE expert stacks get their own weight fake quant.
     from .qat_expert_stacks import prepare_expert_stacks_for_qat
 
-    expert_stacks = prepare_expert_stacks_for_qat(model, torchao_config)
+    # A distilling model's teacher is its 16-bit base: refuse before the in-place rounding of frozen stacks.
+    expert_stacks = prepare_expert_stacks_for_qat(
+        model,
+        torchao_config,
+        refuse_rounding = "qat_distill"
+        if getattr(model, "_unsloth_qat_distill", None) is not None
+        else None,
+    )
     from ._qat_lora_merged import install_qat_lora_merged, qat_lora_merged_requested
 
     if qat_lora_merged_requested(lora_merged):

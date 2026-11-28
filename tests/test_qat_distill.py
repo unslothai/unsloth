@@ -371,3 +371,33 @@ def test_encoder_decoder_models_are_refused():
     model.config = _types.SimpleNamespace(is_encoder_decoder = True)
     with pytest.raises(ValueError, match = "encoder-decoder"):
         qd.set_qat_distill(model, 0.5)
+
+
+def test_frozen_packed_expert_stacks_are_refused_before_rounding():
+    """QAT rounds frozen packed 3-D MoE expert stacks in place, which would leave QAD a quantized teacher: the
+    combination is refused before any stack is rounded (the weights stay 16-bit)."""
+    import transformers
+    from unsloth.models._utils import _prepare_model_for_qat
+
+    torch.manual_seed(0)
+    cfg = transformers.GptOssConfig(
+        vocab_size = 256, hidden_size = 128, intermediate_size = 128, num_hidden_layers = 2,
+        num_attention_heads = 4, num_key_value_heads = 2, head_dim = 32, num_local_experts = 4,
+        num_experts_per_tok = 2, layer_types = ["full_attention"] * 2,
+    )  # fmt: skip
+    model = transformers.AutoModelForCausalLM.from_config(cfg, torch_dtype = torch.float32)
+    stacks = {
+        f"{n}.{a}": p
+        for n, m in model.named_modules()
+        for a in ("gate_up_proj", "down_proj")
+        if (p := m._parameters.get(a)) is not None and p.dim() == 3
+    }
+    assert stacks
+    originals = {k: v.detach().clone() for k, v in stacks.items()}
+    for p in model.parameters():
+        p.requires_grad_(False)
+    qd.set_qat_distill(model, 0.5)
+    with pytest.raises(ValueError, match = "expert"):
+        _prepare_model_for_qat(model, "int4")
+    for name, p in stacks.items():
+        assert torch.equal(p.detach(), originals[name]), name

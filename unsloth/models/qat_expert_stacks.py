@@ -363,7 +363,11 @@ def _install_hooks(owner, attr, quantizer, transposed):
     owner.register_forward_hook(post, always_call = True)
 
 
-def prepare_expert_stacks_for_qat(model, torchao_config):
+def prepare_expert_stacks_for_qat(
+    model,
+    torchao_config,
+    refuse_rounding = None,
+):
     """Weight fake quantization for packed 3-D expert stacks, which torchao's Linear-only prepare skips.
 
     Frozen stacks (LoRA, including LoRA on the stacks themselves) are rounded onto the grid once, in place: equal
@@ -378,7 +382,7 @@ def prepare_expert_stacks_for_qat(model, torchao_config):
         return 0
     scheme = getattr(torchao_config, "qat_scheme", None)
     scheme = scheme if isinstance(scheme, str) else "custom"
-    skipped, covered, cache = [], 0, {}
+    skipped, covered, cache, to_round = [], 0, {}, []
     for fqn, owner, attr, proj, p in stacks:
         if type(p) is not torch.nn.Parameter or p.dtype not in _FLOAT_DTYPES:
             # NF4 / NVFP4 / FP8 packed stacks stay as stored.
@@ -405,12 +409,21 @@ def prepare_expert_stacks_for_qat(model, torchao_config):
             _skip("unsupported_shape", fqn, skipped)
             continue
         if not p.requires_grad:
-            _round_stack(owner, attr, quantizer, transposed)
-            _STATS["rounded"] += 1
+            to_round.append((owner, attr, quantizer, transposed, fqn))
         else:
             _install_hooks(owner, attr, quantizer, transposed)
             _STATS["fake_quantized"] += 1
         covered += 1
+    if to_round and refuse_rounding:
+        # Checked before any stack is rounded: in-place rounding cannot be undone.
+        raise ValueError(
+            f"Unsloth: {refuse_rounding} needs the frozen 16-bit weights, but QAT rounds frozen packed MoE expert "
+            f"stacks onto the quantization grid in place ({to_round[0][4]}, {len(to_round)} stack(s)). Set "
+            f"{EXPERT_STACKS_ENV}=0 to leave the expert stacks unquantized, or train without it."
+        )
+    for owner, attr, quantizer, transposed, _ in to_round:
+        _round_stack(owner, attr, quantizer, transposed)
+        _STATS["rounded"] += 1
     if skipped:
         import warnings
 
