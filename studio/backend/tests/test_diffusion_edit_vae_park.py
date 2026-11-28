@@ -130,6 +130,35 @@ def test_a_later_chunk_encodes_on_the_card_and_restore_returns_the_vae():
     assert "decode" not in vae.__dict__ and "prepare_latents" not in pipe.__dict__
 
 
+def test_a_failed_return_stays_pending_and_the_next_request_finishes_it(monkeypatch):
+    vae = _Vae()
+    pipe = _Pipe(vae)
+    x = torch.randn(1, 3, 8, 8)
+    ref = vae.decode(vae.encode(x))
+    restore = vp.arm(pipe, vae, "cpu")
+    pipe.prepare_latents(x)
+    assert _parked(vae)
+    real = torch.empty_strided
+    fail = {"left": 1}
+
+    def oom_once(*a, **k):
+        if fail["left"]:
+            fail["left"] -= 1
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return real(*a, **k)
+
+    monkeypatch.setattr(torch, "empty_strided", oom_once)
+    # a cancelled render's cleanup hits an OOM while returning the VAE
+    with pytest.raises(torch.OutOfMemoryError):
+        restore()
+    assert _parked(vae), "the tensor that failed is still pending, not dropped"
+    # the next request returns what is left before it runs
+    restore2 = vp.arm(pipe, vae, "cpu")
+    assert not _parked(vae)
+    assert torch.equal(vae.decode(vae.encode(x)), ref)
+    restore2()
+
+
 def test_park_leaves_the_reference_latent_cache_key_alone():
     """The reference cache keys on encode overrides and scalar ``_unsloth_*`` attributes: a key that moved per edit
     made every edit re-encode its reference (0.17 vs 0.02 s on L4)."""

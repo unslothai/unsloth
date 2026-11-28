@@ -240,22 +240,26 @@ class _Park:
             )
 
     def unpark(self) -> None:
-        parked, self.parked = self.parked, None
+        parked = self.parked
         if not parked:
+            self.parked = None
             return
         import torch
 
         t0 = time.perf_counter()
         with torch.no_grad():
-            for tensor, host in parked:
+            while parked:
+                tensor, host = parked[0]
                 # only a tensor still holding the host copy: an OOM recovery that moved the VAE since owns it
-                if tensor.device.type != "cpu" or tensor.data_ptr() != host.data_ptr():
-                    continue
-                dev = torch.empty_strided(
-                    host.size(), host.stride(), dtype = host.dtype, device = self.device
-                )
-                dev.copy_(host, non_blocking = True)
-                tensor.data = dev
+                if tensor.device.type == "cpu" and tensor.data_ptr() == host.data_ptr():
+                    # a failed allocation or copy raises with this tensor still pending, so a retry can return it
+                    dev = torch.empty_strided(
+                        host.size(), host.stride(), dtype = host.dtype, device = self.device
+                    )
+                    dev.copy_(host, non_blocking = True)
+                    tensor.data = dev
+                parked.pop(0)
+        self.parked = None
         STATS["unparks"] += 1
         STATS["unpark_s"] += time.perf_counter() - t0
 
@@ -272,6 +276,11 @@ def arm(
         return None
     if not callable(getattr(vae, "decode", None)):
         return None
+    leftover = _state(vae).get("pending")
+    if leftover is not None:
+        # a VAE return that failed last request: finish it first (raises again while the card has no room)
+        leftover.unpark()
+        _state(vae).pop("pending", None)
     state = _Park(vae, device, logger)
 
     def make_prepare(inner: Callable, _layer: Any) -> Callable:
@@ -302,6 +311,10 @@ def arm(
     def restore() -> None:
         try:
             state.unpark()
+        except BaseException:
+            # the tensors not yet returned stay pending on the VAE: the next request returns them before it runs
+            _state(vae, create = True)["pending"] = state
+            raise
         finally:
             for layer in reversed(layers):
                 decode_layers.unwrap(layer)
