@@ -75,9 +75,18 @@ def _state(
     return types.SimpleNamespace(**fields)
 
 
+SHIPPED_AT_IMPORT = dict(bq.SHIPPED)
+# A passing G2c verdict for the A100 classes, so the Auto rules are tested apart from the measured entries.
+PASSING = {"verdict": "PASS", "n": 48, "upper": 0.005, "mean": 0.0, "eps": bq.EPS, "path": "any"}
+
+
 @pytest.fixture(autouse = True)
 def _clean(monkeypatch, tmp_path):
     monkeypatch.delenv(fg.FUSED_GUIDANCE_ENV, raising = False)
+    for device in (A100_40, A100_80):
+        monkeypatch.setitem(
+            bq.SHIPPED, (getattr(fg, "QUALITY_FAMILY", "x"), device, "any"), dict(PASSING)
+        )
     monkeypatch.setattr(bq, "_file", lambda: tmp_path / "batch_quality.json")
     store = _Store(tmp_path / "diffusion_ltx25_fused_guidance.json")
     monkeypatch.setattr(fg, "_STORE", [store], raising = False)
@@ -196,14 +205,25 @@ def test_auto_on_another_card_class_is_off(_clean):
         assert not d["on"] and "G2c" in d["reason"], device
 
 
-def test_both_a100_classes_ship_a_passing_verdict():
+def test_both_a100_classes_ship_the_measured_n48_verdict():
     for device in (A100_40, A100_80):
-        found = bq.lookup(fg.QUALITY_FAMILY, device, fg.QUALITY_PATH)
-        assert bq.passes(found), device
-        assert found["n"] >= bq.MIN_PAIRS and found["upper"] <= bq.EPS
-    assert bq.lookup(fg.QUALITY_FAMILY, L4, fg.QUALITY_PATH) is None
+        found = SHIPPED_AT_IMPORT[(fg.QUALITY_FAMILY, device, fg.QUALITY_PATH)]
+        assert found["n"] >= bq.MIN_PAIRS and found["eps"] == bq.EPS
+        # the verdict field agrees with the bound the gate reads
+        assert (found["verdict"] == "PASS") == (found["upper"] <= bq.EPS)
+    assert (fg.QUALITY_FAMILY, L4, fg.QUALITY_PATH) not in SHIPPED_AT_IMPORT
     # the image side's batching families never read this token
-    assert all(k[0] != "ltx-2.5" for k in bq.SHIPPED)
+    assert all(k[0] != "ltx-2.5" for k in SHIPPED_AT_IMPORT)
+
+
+def test_a_shipped_failing_verdict_keeps_auto_off(monkeypatch, _clean):
+    monkeypatch.setitem(
+        bq.SHIPPED, (fg.QUALITY_FAMILY, A100_40, "any"), dict(PASSING, verdict = "FAIL", upper = 0.0149)
+    )
+    state = _state()
+    _promote(_clean, state)
+    d = _decide(state)
+    assert not d["on"] and "does not pass" in d["reason"]
 
 
 def test_a_failing_local_quality_verdict_turns_auto_off(_clean):

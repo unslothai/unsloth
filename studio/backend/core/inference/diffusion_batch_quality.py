@@ -96,24 +96,30 @@ SHIPPED[("sdxl", "NVIDIA L4", "eager")] = {
 }
 
 # LTX-2.5 dev fused guidance (uncond, cond, STG and modality rows in one DiT call; video_ltx25_fused_guidance).
-# unsloth/LTX-2.5-GGUF UD-Q4_K_XL dev, 768x512x49, 30 steps, Studio Auto (group offload), A100-SXM4-40GB, one fresh
-# process per arm, seeds 1000+i. Scored against a higher-precision reference of the same weights (fp32 activations,
-# fp32 attention, TF32 matmul): paired upper bound of (fused - main) mean-frame LPIPS to that reference. ``upper`` is
-# the mean-frame bound, ``worst_upper`` the worst-frame one; main's own kernel-change control (the full-mask drop
-# switched off) fails the same gate by more (``kernel_floor_upper``). The A100-SXM4-80GB runs the same SM80 kernels:
-# main, fused and that control rendered bitwise the same first clip on both cards.
+# unsloth/LTX-2.5-GGUF UD-Q4_K_XL dev, 768x512x49, 30 steps, Studio Auto, one fresh process per arm, seeds 1000+i,
+# 48 prompts (36 on an A100-SXM4-40GB under group offload, 12 on an A100-SXM4-80GB resident; the two placements and
+# cards rendered main, fused and the kernel control's first clip bitwise the same). Scored against a higher-precision
+# reference of the same weights (fp32 activations, fp32 attention, TF32 matmul): paired one-sided 95% upper bound of
+# (fused - main) mean-frame LPIPS to that reference. ``upper`` is the mean-frame bound, ``worst_upper`` the
+# worst-frame one. At n=48 the mean difference is zero (-0.0000) but the bound is above ``EPS``, so this does not
+# pass and Auto stays off on these cards. Main's own kernel change (the LTX-2 full-mask drop switched off) moves main
+# by more on the same reference (``kernel_floor_upper``, n=36), and fused - that control is below zero
+# (``vs_kernel_floor_upper``); a floor-relative rule would admit it, ``passes`` does not apply one.
 _LTX25_FUSED_A100 = {
-    "verdict": "PASS",
-    "n": 36,
-    "upper": 0.0071,
-    "mean": -0.0059,
-    "worst_upper": 0.0112,
-    "kernel_floor_upper": 0.0298,
+    "verdict": "FAIL",
+    "n": 48,
+    "upper": 0.0149,
+    "mean": -0.0000,
+    "worst_upper": 0.0204,
+    "worst_mean": 0.0026,
+    "kernel_floor_upper": 0.0311,
+    "kernel_floor_worst_upper": 0.0359,
+    "vs_kernel_floor_upper": -0.0006,
     "eps": EPS,
     "steps": 30,
     "path": "any",
     "metric": "mean-frame LPIPS (alex) to an fp32-activation reference",
-    "source": "ltx25_fg_regate a100_40 (base d54ebcaab7)",
+    "source": "ltx25_fg_regate a100_40 + a100_n48 (base d54ebcaab7)",
 }
 for _ltx_card in ("NVIDIA A100-SXM4-40GB", "NVIDIA A100-SXM4-80GB"):
     SHIPPED[("ltx-2.5-dev-fused-guidance", _ltx_card, "any")] = dict(_LTX25_FUSED_A100)
