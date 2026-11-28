@@ -195,6 +195,10 @@ def schedule(
         if job is None:
             job = _JOBS[(index, owner)] = _Job(index, owner, logger, before, after)
             job.units.append(before)
+        elif after is not job.after:
+            job.after = _chain(
+                job.after, after
+            )  # a merged job runs every finalizer, in queue order
         job.units.extend(units)
         job.n_shapes += len(units)
         if _STATUS["state"] not in ("pending", "running"):
@@ -204,6 +208,16 @@ def schedule(
         _STATUS.update(state = "pending", done_at = None, error = None)
         _STATUS["shapes"] += len(units)
         _COND.notify_all()
+
+
+def _chain(first: Callable, then: Callable) -> Callable:
+    def after() -> Any:
+        try:
+            first()
+        finally:
+            then()
+
+    return after
 
 
 def _starved() -> bool:

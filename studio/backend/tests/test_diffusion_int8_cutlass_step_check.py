@@ -546,3 +546,48 @@ def test_step_verdict_median_and_margin():
     assert cut.step_verdict([(1.009, 1.0)] * 3)["keep"] is True  # a near tie keeps the winners
     assert cut.step_verdict([(0.95, 1.0), (0.97, 1.0)])["ratio"] == 0.96
     assert cut.step_verdict([]) == {"keep": True, "ratio": None}
+
+
+def test_a_new_row_bucket_that_loses_re_records_the_graphs(monkeypatch):
+    """The render captured the nearest CUTLASS slot for the new bucket; a deferred race that picks Triton still
+    changes that route, so the next render re-records its graphs."""
+    disk: dict = {}
+    _session(monkeypatch, "capped_wins", disk)
+    s = _Studio(monkeypatch, "capped_wins", disk)
+    s.load()
+    s.render()
+    s.idle()
+    refreshed: list = []
+    monkeypatch.setattr(defer, "request_refresh", lambda: refreshed.append(1))
+
+    def lose(index, a, w, xs, ws, bias):
+        key = g8._cut_key(w.shape[0], w.shape[1], xs.dtype, ws.dtype, bias is not None)
+        b = cut.row_bucket(int(a.shape[0]))
+        g8._CUT_LIVE.setdefault(index, set()).add((key, b))
+        g8._CUT_PLAN[index][key][b] = None
+
+    monkeypatch.setattr(g8, "_live_row_race", lose)
+    s.render(rows_at = 2100)
+    s.idle()
+    key = g8._cut_key(28672, 5376, torch.float32, torch.bfloat16, False)
+    assert g8._CUT_PLAN[0][key][2112] is None
+    assert refreshed
+
+
+def test_a_merged_deferred_job_runs_every_finalizer(monkeypatch):
+    """The step check and a live race queued under one (card, owner) merge into one job: both finalizers run, in
+    queue order, so the live race's own step check is not dropped."""
+    monkeypatch.setattr(defer, "_JOBS", {})
+    monkeypatch.setattr(defer, "_STATUS", dict(defer._STATUS))
+    monkeypatch.setattr(defer, "_STATE", dict(defer._STATE))
+    calls: list = []
+    defer.schedule(
+        0, [lambda: 0], None, before = lambda: 0, after = lambda: calls.append("step"), owner = "t"
+    )
+    defer.schedule(
+        0, [lambda: 0], None, before = lambda: 0, after = lambda: calls.append("live"), owner = "t"
+    )
+    job = defer._JOBS[(0, "t")]
+    assert len(job.units) == 3  # one ``before``, both units
+    job.after()
+    assert calls == ["step", "live"]

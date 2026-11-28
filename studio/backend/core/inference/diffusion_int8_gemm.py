@@ -1945,6 +1945,7 @@ def _live_unit(index: int, key: tuple, b: int) -> Any:
     import torch
 
     from . import diffusion_int8_cutlass as cut
+    from . import diffusion_int8_cutlass_defer as defer
 
     entry = (_CUT_PLAN.get(index) or {}).get(key)
     if not entry or b in entry or (key, b) in (_CUT_LIVE.get(index) or set()):
@@ -1968,7 +1969,11 @@ def _live_unit(index: int, key: tuple, b: int) -> Any:
         del a, w, xs, ws, bias
     if (key, b) not in (_CUT_LIVE.get(index) or set()):
         return False  # a capture was recording: the race did not start
-    return 1 if (((_CUT_PLAN.get(index) or {}).get(key) or {}).get(b) is not None) else 0
+    if ((_CUT_PLAN.get(index) or {}).get(key) or {}).get(b) is not None:
+        return 1
+    # a loss still moves this bucket off the nearest slot the render captured: graphs re-record on Triton
+    defer.request_refresh()
+    return 0
 
 
 def _live_after(index: int, owner: Any, logger: Any) -> int:
