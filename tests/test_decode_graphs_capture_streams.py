@@ -124,3 +124,26 @@ def test_kept_graph_replays_after_another_batch_is_dropped(tmp_path):
     assert child.returncode == 0 and "SAME True" in child.stdout, (child.stdout + child.stderr)[
         -3000:
     ]
+
+
+@cuda
+def test_a_dropped_capture_stream_releases_its_claim_without_gc():
+    """Claims are acyclic: dropping a graph's stream frees the reservation at once, so recapturing many
+    times (or under a frozen GC during training) never runs out of pooled streams."""
+    import gc
+
+    import unsloth.models._generic_decode_graphs as GG
+
+    gc.collect()
+    gc.disable()
+    try:
+        before = len(G._CLAIMS)
+        stream = GG._Cuda.new_stream()
+        assert len(G._CLAIMS) == before + 1
+        del stream
+        assert len(G._CLAIMS) == before
+        for _ in range(4 * G._STREAM_POOL_TRIES):
+            GG._Cuda.side_stream(torch.cuda.current_device())
+        assert len(G._CLAIMS) == before
+    finally:
+        gc.enable()

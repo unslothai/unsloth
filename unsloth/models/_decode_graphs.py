@@ -301,12 +301,13 @@ _watch_cublas_workspaces()
 # two live captured steps share a capture stream: dropping one (keep_only, eviction) would free the other's
 # workspace, and its next replay would read freed memory (an illegal memory access once empty_cache unmaps it).
 class StreamClaim:
-    """Held by a captured step for its lifetime: the capture streams it owns, used by no other live claim."""
+    """Held by a captured step for its lifetime: the capture streams it owns (their cuda_stream ids, not the
+    stream objects, so a stream may hold its claim without a cycle), used by no other live claim."""
 
-    __slots__ = ("streams", "__weakref__")
+    __slots__ = ("ids", "__weakref__")
 
     def __init__(self):
-        self.streams = []
+        self.ids = []
 
 
 _CLAIMS = weakref.WeakSet()
@@ -319,12 +320,12 @@ def capture_stream(claim, device = None):
     """A side stream for `claim` that no other live claim holds; the high-priority pool first, since
     torch.cuda.graph() and most libraries capture on default-priority streams."""
     with _CLAIM_LOCK:
-        used = {s.cuda_stream for other in list(_CLAIMS) for s in other.streams}
+        used = {i for other in list(_CLAIMS) for i in other.ids}
         for priority in (-1, 0):
             for _ in range(_STREAM_POOL_TRIES):
                 stream = torch.cuda.Stream(device = device, priority = priority)
                 if stream.cuda_stream not in used:
-                    claim.streams.append(stream)
+                    claim.ids.append(stream.cuda_stream)
                     _CLAIMS.add(claim)
                     return stream
     raise RuntimeError("Unsloth: every pooled CUDA stream is held by a live decode graph")

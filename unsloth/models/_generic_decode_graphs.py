@@ -740,7 +740,8 @@ def _split_entry_card(model, target):
 
 
 def _claimed_stream(index):
-    """A capture stream no live decode graph holds; the claim lives as long as the stream object."""
+    """A capture stream no live decode graph holds; the claim lives as long as the stream object (the claim
+    keeps only the stream's id, so dropping the stream releases it at once, no cyclic GC needed)."""
     claim = G.StreamClaim()
     stream = G.capture_stream(claim, index)
     stream._unsloth_claim = claim
