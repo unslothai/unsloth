@@ -17,19 +17,24 @@ GROUP_M (2-4 row blocks share the weight tiles in L2) ran the large-N GEMMs 7-20
 (two 128-row activation tiles per weight tile, as hand-written HIP kernels use) were 7-40% slower than today's under
 Triton, so none is raced.
 
-``UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE=0`` keeps today's tiles everywhere; ``=1`` also races on RDNA cards other than
-gfx1151 (unmeasured there)."""
+Linux only by default: on Windows (torch 2.11 + ROCm 7.14, Triton 3.8) a prototype of this race sped Qwen-Image-2.1 up
+5% but 2 of 9 renders were not byte-identical to today's, so Windows keeps today's tiles until that is explained.
+
+``UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE=0`` keeps today's tiles everywhere; ``=1`` also races on Windows and on RDNA cards
+other than gfx1151 (unmeasured there)."""
 
 from __future__ import annotations
 
 import os
 import statistics
+import sys
 import threading
 from typing import Any, Optional
 
 TILE_RACE_ENV = "UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE"
-# Cards the race was measured on (Linux and Windows); others keep today's tiles unless TILE_RACE_ENV=1.
+# Cards and platforms the race was measured on; others keep today's tiles unless TILE_RACE_ENV=1.
 _RACE_ARCHS = ("gfx1151",)
+_RACE_PLATFORMS = ("linux",)
 _RACE_MIN_M = 1024
 _RACE_MARGIN = 0.03
 _ROUNDS, _REPS = 3, 3
@@ -85,6 +90,8 @@ def _store() -> Any:
 def _arch_ok(index: int) -> bool:
     if race_mode() == "force":
         return True
+    if not sys.platform.startswith(_RACE_PLATFORMS):
+        return False
     try:
         import torch
 
