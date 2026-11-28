@@ -354,6 +354,11 @@ def test_auto_engages_by_structure_bitwise(ga, tmp_path, monkeypatch, capsys, fa
     """No class list: auto runs windows for every decoder whose layers map hidden states to hidden states (after its
     two measured steps: 2 windows in 4 steps), bitwise equal to standard accumulation, LoRA and full fine-tuning."""
     mod, engine = ga
+    if not mod._engine_rng():
+        # Older engines keep auto to the decoders proven before (they cannot keep undeclared random ops in order).
+        pytest.skip("unsloth_zoo without random-draw plans")
+    if family == "gemma4" and not hasattr(engine, "_grad_observable"):
+        pytest.skip("unsloth_zoo without frozen per-layer input support")
     base = _run(mod, tmp_path, monkeypatch, family, "0", lora = lora)
     engine.layer_major_stats(reset = True)
     run = _run(mod, tmp_path, monkeypatch, family, None, lora = lora)

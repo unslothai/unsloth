@@ -60,6 +60,17 @@ def ga(monkeypatch):
     return mod, engine
 
 
+def _needs_rng_plans(mod):
+    """Tests that expect windows with random draws need an unsloth_zoo engine that keeps them in standard order."""
+    if not mod._engine_rng():
+        pytest.skip("unsloth_zoo without random-draw plans")
+
+
+def _needs_router_losses(engine):
+    if not (getattr(engine, "MOE_ROUTER_LOSSES", False) or hasattr(engine, "_thread_forwards")):
+        pytest.skip("unsloth_zoo without router losses in windows")
+
+
 class _Swap:
     """Stand-in for unsloth_zoo's BlockSwap: two of four layers swapped, holds recorded, optional stall totals."""
 
@@ -415,6 +426,7 @@ def test_random_draws_match_standard_accumulation_bitwise(ga, tmp_path, monkeypa
     part): the first step is standard and teaches the window each micro-batch's draws, the later steps run windows,
     and losses and LoRA weights are bitwise those of UNSLOTH_OFFLOAD_LAYER_MAJOR = 0."""
     mod, engine = ga
+    _needs_rng_plans(mod)
     kw = {"collate": _fixed_collate, "steps": 3}
     if case == "lora_dropout":
         kw["dropout"] = 0.1
@@ -438,6 +450,7 @@ def test_random_draws_match_standard_accumulation_bitwise(ga, tmp_path, monkeypa
 
 def test_trl_sft_trainer_with_lora_dropout_matches_standard_bitwise(ga, tmp_path, monkeypatch):
     mod, engine = ga
+    _needs_rng_plans(mod)
     engine.layer_major_stats(reset = True)
     a = _sft(mod, tmp_path, monkeypatch, "0", dropout = 0.1, steps = 3, collate = _fixed_collate)
     assert _windows(engine) == 0
@@ -450,6 +463,7 @@ def test_new_micro_batch_shapes_with_dropout_are_learned_first(ga, tmp_path, mon
     """Dynamic padding: a step with a micro-batch shape whose draws were not seen runs the standard way (and is
     learned); every step stays bitwise."""
     mod, engine = ga
+    _needs_rng_plans(mod)
     engine.layer_major_stats(reset = True)
     w0, l0, _ = _train(mod, tmp_path, monkeypatch, "0", dropout = 0.1, steps = 4)
     w1, l1, _ = _train(mod, tmp_path, monkeypatch, "1", dropout = 0.1, steps = 4)
@@ -462,6 +476,7 @@ def test_a_wrong_learned_count_rolls_back_and_is_relearned(ga, tmp_path, monkeyp
     """A ledger entry off by one draw: that step's window rolls back (rng_mismatches 1), the step runs the standard
     way and relearns, the next step's window is exact."""
     mod, engine = ga
+    _needs_rng_plans(mod)
     kw = {"collate": _fixed_collate, "steps": 4, "dropout": 0.1}
 
     class Corrupt(transformers.TrainerCallback):
@@ -997,6 +1012,8 @@ def test_decoders_outside_the_old_auto_list_engage_by_structure(
     mod, engine = ga
     if not hasattr(transformers, "OlmoForCausalLM"):
         pytest.skip("no Olmo in this transformers")
+    if mode == "auto":
+        _needs_rng_plans(mod)  # older engines keep auto to the proven decoders
     base = _train(mod, tmp_path, monkeypatch, "0", arch = "Olmo", steps = 4)
     capsys.readouterr()
     engine.layer_major_stats(reset = True)
@@ -1446,6 +1463,7 @@ def test_moe_trainer_matches_standard_accumulation_bitwise(
     and router weights are bitwise those of standard accumulation (non-reentrant checkpointing differentiates the
     recorded router logits, reentrant does not, in both)."""
     mod, engine = ga
+    _needs_router_losses(engine)
     engine.layer_major_stats(reset = True)
     w0, l0, _ = _train(mod, tmp_path, monkeypatch, "0", arch = arch, reentrant = reentrant)
     assert _windows(engine) == 0
@@ -1463,6 +1481,7 @@ def test_moe_trainer_matches_standard_accumulation_bitwise(
 def test_moe_trl_sft_trainer_matches_standard_accumulation_bitwise(ga, tmp_path, monkeypatch, arch):
     """TRL's SFTTrainer on a mixture-of-experts decoder (its aux_loss metric included), non-reentrant checkpointing."""
     mod, engine = ga
+    _needs_router_losses(engine)
     engine.layer_major_stats(reset = True)
     w0, l0 = _sft(mod, tmp_path, monkeypatch, "0", arch = arch, reentrant = False)
     assert _windows(engine) == 0
@@ -1471,3 +1490,87 @@ def test_moe_trl_sft_trainer_matches_standard_accumulation_bitwise(ga, tmp_path,
     assert l0 == l1 and len(l0) == 2
     for k in w0:
         assert torch.equal(w0[k], w1[k]), k
+
+
+@pytest.mark.parametrize("source", ["trainer", "batch"])
+def test_router_logits_requested_per_call_are_counted_in_the_memory_check(ga, source):
+    """TRL turns router logits on per call (aux_loss_enabled) and a micro-batch can ask for them while the config
+    says no: the window keeps them all the same, so the memory check counts them."""
+    from types import SimpleNamespace
+
+    mod, _ = ga
+    model = _model(arch = "Qwen3Moe")
+    config = model.config.get_text_config()
+    config.output_router_logits = False
+    layers = model.get_base_model().model.layers
+    samples = [{"input_ids": torch.zeros(2, 20, dtype = torch.long)} for _ in range(3)]
+    _, base = mod._fits(model, layers, samples)
+    trainer = SimpleNamespace(aux_loss_enabled = source == "trainer")
+    if source == "batch":
+        samples[0]["output_router_logits"] = True
+    _, need = mod._fits(model, layers, samples, None, mod._requests_router_logits(trainer, samples))
+    assert need - base == 3 * 2 * 20 * config.num_experts * len(layers) * 4
+
+
+def test_a_private_generator_in_the_model_keeps_the_step_standard(
+    ga, tmp_path, monkeypatch, capsys
+):
+    """Dropout drawn from a module's own torch.Generator: the window's cursors follow torch's default generators
+    only, so the step runs the standard way (bitwise) and says why."""
+    mod, engine = ga
+
+    class PrivateNoise(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.gen = torch.Generator().manual_seed(1234)
+
+        def forward(self, x):
+            mask = (torch.rand(x.shape, generator = self.gen) > 0.1).to(x.dtype)
+            return x * mask / 0.9
+
+    def hook(model):
+        for layer in model.get_base_model().model.layers:
+            layer.mlp.act_fn = torch.nn.Sequential(layer.mlp.act_fn, PrivateNoise())
+
+    w0, l0, _ = _train(
+        mod, tmp_path, monkeypatch, "0", model_hook = hook, steps = 3, collate = _fixed_collate
+    )
+    engine.layer_major_stats(reset = True)
+    w1, l1, _ = _train(
+        mod, tmp_path, monkeypatch, "1", model_hook = hook, steps = 3, collate = _fixed_collate
+    )
+    assert _windows(engine) == 0
+    assert "private torch.Generator" in capsys.readouterr().out
+    assert l0 == l1
+    for k in w0:
+        assert torch.equal(w0[k], w1[k]), k
+
+
+def test_an_engine_without_draw_plans_keeps_auto_to_the_proven_decoders(
+    ga, tmp_path, monkeypatch, capsys
+):
+    """With an unsloth_zoo that cannot keep random draws in standard order, an undeclared random op in a decoder
+    would be reordered: auto keeps windows to the decoders proven before (Olmo is not one) and says so."""
+    mod, engine = ga
+    monkeypatch.setattr(mod, "_engine_rng", lambda: False)
+    engine.layer_major_stats(reset = True)
+    _train(mod, tmp_path, monkeypatch, "auto", arch = "Olmo", steps = 4, stall = 50.0)
+    assert _windows(engine) == 0
+    assert "need a newer unsloth_zoo" in capsys.readouterr().out
+    _train(mod, tmp_path, monkeypatch, "auto", arch = "Llama", steps = 4, stall = 50.0)
+    assert _windows(engine) == 2
+
+
+def test_cached_visual_features_count_as_images_for_deepstack(ga):
+    """Qwen3-VL's deepstack also runs for already encoded image / video features (mm_encoder_outputs)."""
+    mod, _ = ga
+
+    class Deepstack(torch.nn.Module):
+        def _deepstack_process(self, *args):
+            return args[0]
+
+    model = torch.nn.Sequential(Deepstack())
+    text = {"input_ids": torch.zeros(1, 4, dtype = torch.long)}
+    cached = dict(text, mm_encoder_outputs = {"image": torch.zeros(1, 2, 8), "video": None})
+    assert mod._between_layers_blocker(model, [text, text]) is None
+    assert "deepstack" in mod._between_layers_blocker(model, [text, cached])

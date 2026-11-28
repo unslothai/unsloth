@@ -293,7 +293,10 @@ def _compiled_code(layers):
             return True
         for owner in (module, type(module)):
             forward = getattr(owner, "forward", None)
-            if hasattr(forward, "_torchdynamo_orig_callable"):
+            # Unsloth's block compile marks the forward it installs (the compiled call is inside it).
+            if getattr(forward, "_unsloth_block_compiled", False) or hasattr(
+                forward, "_torchdynamo_orig_callable"
+            ):
                 return True
     return False
 
@@ -393,14 +396,23 @@ def _structural_blocker(model, layers):
 _VISUAL_KEYS = ("pixel_values", "pixel_values_videos")
 
 
+def _has_visual_inputs(sample):
+    """Images or video in a micro-batch: raw pixels, or already encoded features (mm_encoder_outputs)."""
+    if not isinstance(sample, Mapping):
+        return False
+    if any(isinstance(sample.get(k), torch.Tensor) for k in _VISUAL_KEYS):
+        return True
+    encoded = sample.get("mm_encoder_outputs")
+    if isinstance(encoded, Mapping):
+        return any(v is not None for v in encoded.values())
+    return encoded is not None
+
+
 def _between_layers_blocker(model, samples):
     """Per step: work the model does on the hidden states between two decoder layers for these micro-batches.
     Qwen3-VL style deepstack adds visual features after the first decoder layers whenever a micro-batch has images
     or video (text-only micro-batches do not), and the window hands each layer exactly the previous layer's output."""
-    if not any(
-        isinstance(s, Mapping) and any(isinstance(s.get(k), torch.Tensor) for k in _VISUAL_KEYS)
-        for s in samples
-    ):
+    if not any(_has_visual_inputs(s) for s in samples):
         return None
     for module in model.modules():
         if callable(getattr(type(module), "_deepstack_process", None)):
@@ -432,6 +444,22 @@ def _untrusted_forward_hooks(model):
             for hook in getattr(module, kind, {}).values():
                 if _hook_package(hook) not in _TRUSTED_HOOK_PACKAGES:
                     return f"a forward hook on {name or 'the model'} ({_hook_package(hook) or 'unknown'})"
+    return None
+
+
+def _private_generator(model):
+    """A torch.Generator other than torch's default ones held by a module of the model: draws from it are not
+    followed by the window's generator cursors (only the default CPU / CUDA generators are), so the window would
+    reorder them across micro-batches."""
+    defaults = {id(torch.default_generator)}
+    try:
+        defaults.update(id(g) for g in getattr(torch.cuda, "default_generators", ()))
+    except Exception:
+        pass
+    for name, module in model.named_modules():
+        for attr, value in vars(module).items():
+            if isinstance(value, torch.Generator) and id(value) not in defaults:
+                return f"{name or 'the model'}.{attr}"
     return None
 
 
@@ -467,6 +495,9 @@ def _window_blocker(
     found = _untrusted_forward_hooks(model)
     if found is not None:
         return found
+    found = _private_generator(model)
+    if found is not None:
+        return f"a private torch.Generator ({found}) the window cannot keep in standard order"
     if _operator_modes_active():
         return "a TorchFunctionMode / TorchDispatchMode is active"
     device = _caller_autocast()
@@ -654,6 +685,30 @@ def layer_major_ineligible(
     return None
 
 
+# unsloth_zoo engines without random-draw plans cannot keep undeclared random ops (a custom forward's torch.rand)
+# in standard order: there, auto keeps the decoders that were proven before (class name: model_type).
+_LEGACY_AUTO_LAYERS = {
+    "LlamaDecoderLayer": ("llama",),
+    "Qwen2DecoderLayer": ("qwen2",),
+    "Qwen3DecoderLayer": ("qwen3",),
+    "MistralDecoderLayer": ("mistral",),
+    "Gemma2DecoderLayer": ("gemma2",),
+    "Gemma3DecoderLayer": ("gemma3_text",),
+}
+
+
+def _legacy_auto_layers(model, layers):
+    """None when every decoder layer is one the engines without random-draw plans were proven on, else its class."""
+    model_type = getattr(getattr(model, "config", None), "model_type", None)
+    for cls in {type(layer) for layer in layers}:
+        owner = getattr(cls, "__module__", "") or ""
+        if model_type not in _LEGACY_AUTO_LAYERS.get(cls.__name__, ()) or not (
+            owner.startswith("transformers.models.") or "unsloth_compiled_module" in owner
+        ):
+            return cls.__name__
+    return None
+
+
 def _random_draws_expected(trainer, model):
     """Dropout (config, any module, lora_dropout) or NEFTune: the micro-batches draw random numbers. A hint only: a
     window learns each micro-batch shape's draws from a standard step first (and checks them in any case)."""
@@ -809,11 +864,20 @@ def _peak_probe_end(start):
     }
 
 
+def _requests_router_logits(trainer, samples):
+    """Router logits recorded this step although the config may say otherwise: TRL turns them on per call
+    (aux_loss_enabled), and a micro-batch can ask for them."""
+    return bool(getattr(trainer, "aux_loss_enabled", False)) or any(
+        isinstance(s, Mapping) and s.get("output_router_logits") is True for s in samples
+    )
+
+
 def _fits(
     model,
     layers,
     samples,
     step_peak = None,
+    router_logits = False,
 ):
     """Whether every micro-batch's layer inputs fit on the card at once (standard checkpointing holds one). With
     `step_peak` (auto's measured standard step, per card) they must also fit beside that step's own peak: a window
@@ -831,7 +895,7 @@ def _fits(
         torch.empty((), dtype = weight.dtype).element_size() if weight.dtype.is_floating_point else 2
     )
     need = boundary_bytes(tokens, hidden, len(layers), element)
-    if getattr(config, "output_router_logits", False):
+    if router_logits or getattr(config, "output_router_logits", False):
         # The router logits of every layer and micro-batch, kept as leaves for the load-balancing loss's gradient.
         experts = max(
             [v for v in (getattr(config, k, 0) for k in _MOE_KEYS) if isinstance(v, int)] + [0]
@@ -1040,10 +1104,19 @@ def _plan(trainer, model, ddp, samples, mode):
             "between",
             f"Unsloth: offload_layers runs micro-batches one after another: {between}.",
         )
+    if mode == "auto" and not _engine_rng():
+        name = _legacy_auto_layers(model, layers)
+        if name is not None:
+            return (
+                None,
+                "old-engine",
+                f"Unsloth: offload_layers layer-major windows for {name} need a newer unsloth_zoo (one that keeps "
+                "random draws in standard order); set UNSLOTH_OFFLOAD_LAYER_MAJOR=1 to run them anyway.",
+            )
     if mode == "auto" and not _auto_ready(trainer, swapper, model):
         return None, None, None
     peak = _auto_state(trainer)["peak"] if mode == "auto" else None
-    ok, need = _fits(model, layers, samples, peak)
+    ok, need = _fits(model, layers, samples, peak, _requests_router_logits(trainer, samples))
     if not ok:
         return (
             None,
@@ -1115,6 +1188,7 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
         )
         layers = swapper = None
     agree = None
+    local_veto = [False]
     if ddp is not None:
         group, device = ddp.process_group, _collective_device(ddp.process_group)
         if not _all_ranks_agree(layers is not None, group, device):
@@ -1131,6 +1205,8 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
             if stage == "commit" and ok:
                 # A changed buffer (BatchNorm, dynamic RoPE) would be re-broadcast before the next micro-batch under DDP.
                 ok = all(b._version == v for b, v, _ in buffers)
+                if not ok:
+                    local_veto[0] = True
             return _all_ranks_agree(ok, group, device)
 
     else:
@@ -1162,6 +1238,10 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
         _restore_buffers(buffers)
         if why.startswith("another layer-major window"):
             return None  # transient: another trainer in this process holds the window
+        if ddp is not None and why.startswith("another rank stopped") and not local_veto[0]:
+            # Another rank rolled back (often a recoverable reason such as a compile or a draw plan); it decides
+            # for itself whether to stop for the run, and the next step's agreement follows it.
+            return None
         if compile_epoch is not None and why.startswith(COMPILED_IN_WINDOW):
             # Not a protocol break: this step's standard retry compiles in standard order, later steps can window.
             _say_once(

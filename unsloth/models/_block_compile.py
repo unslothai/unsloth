@@ -19,6 +19,16 @@ import torch
 __all__ = ["patch_block_compile"]
 
 _MARK = "_unsloth_block_compiled"
+
+
+def _deferred_compile(error):
+    """torch's fail_on_recompile stance (a layer-major window) refusing a compile: the caller retries the standard
+    way, so the block keeps its mode and the toolchain is not marked broken."""
+    return isinstance(error, RuntimeError) and "torch.compile stance is 'fail_on_recompile'" in str(
+        error
+    )
+
+
 # No max_autotune: it multiplies first-step compile time for every block.
 _COMPILE_OPTIONS = {
     "epilogue_fusion": True,
@@ -234,6 +244,8 @@ def _cpp_wrapper_probe(device):
         except torch.OutOfMemoryError:
             raise
         except Exception as e:
+            if _deferred_compile(e):
+                raise  # a layer-major window may not compile: not a broken toolchain
             if isinstance(getattr(e, "inner_exception", None), torch.OutOfMemoryError):
                 return "out of memory while building"  # not a broken toolchain: not cached
             why = (str(e).strip().splitlines() or [type(e).__name__])[0][:200]
@@ -3204,6 +3216,10 @@ def _wrap(
                 # flow, not a compile failure (demoting on it left the stock forward in every block).
                 # CheckpointError (forward / recompute mismatch) too: demoting would hide it.
                 if type(e).__name__ in ("_StopRecomputationError", "CheckpointError"):
+                    raise
+                # A layer-major window may not compile (torch's fail_on_recompile stance): it rolls back
+                # and the standard step compiles; not a broken block.
+                if _deferred_compile(e):
                     raise
                 # An OOM while Inductor compiles or autotunes is transient, not a compile failure.
                 if _backend_compile_failed(e) and isinstance(
