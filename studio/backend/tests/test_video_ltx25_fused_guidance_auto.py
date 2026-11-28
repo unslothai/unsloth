@@ -80,13 +80,14 @@ def _clean(monkeypatch, tmp_path):
     monkeypatch.delenv(fg.FUSED_GUIDANCE_ENV, raising = False)
     monkeypatch.setattr(bq, "_file", lambda: tmp_path / "batch_quality.json")
     store = _Store(tmp_path / "diffusion_ltx25_fused_guidance.json")
-    monkeypatch.setattr(fg, "_STORE", [store])
-    fg._OOM_DECLINED.clear()
-    fg.LAST_DECISION.clear()
+    monkeypatch.setattr(fg, "_STORE", [store], raising = False)
+    memos = [getattr(fg, name, {}) for name in ("_OOM_DECLINED", "LAST_DECISION")]
+    for memo in memos:
+        memo.clear()
     fg.reset_stats()
     yield store
-    fg._OOM_DECLINED.clear()
-    fg.LAST_DECISION.clear()
+    for memo in memos:
+        memo.clear()
 
 
 def _promote(
