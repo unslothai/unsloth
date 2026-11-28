@@ -602,7 +602,12 @@ def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
     if _CUT_DEFER_KEYS.get(index):
         _defer_note_rows(index, a, w, xs, ws, bias)
     if _CUT_PLAN.get(index):
-        _live_row_race(index, a, w, xs, ws, bias)
+        if index in _CUT_LIVE_LATER:
+            _live_race_later(
+                index, a, w, xs, ws, bias
+            )  # an image load: never a race inside the render
+        else:
+            _live_row_race(index, a, w, xs, ws, bias)
     mix = _CUT_MIX.get(index)
     if mix is not None:
         _count_step_call(mix, a, w, xs, ws, bias)
@@ -663,6 +668,7 @@ def _cut_forget_card(index: Any) -> None:
         _CUT_STEP,
         _CUT_STEP_QUEUED,
         _CUT_STEP_HOOK,
+        _CUT_LIVE_LATER,
     ):
         d.pop(index, None)
 
@@ -1409,10 +1415,17 @@ def _plan_or_defer(
             ready, missed = _cut_misses(index, recs)
     except Exception:  # noqa: BLE001 - anything unreadable races at load, as before
         missed = []
-    if (ready or missed) and cut.step_check_enabled():
-        _CUT_MIX.setdefault(
-            index, {}
-        )  # this load's large-row calls, for the whole-step check (``_count_step_call``)
+    if ready or missed:
+        # an image load that defers: a new row bucket races after the render it shows up in (``_live_race_later``)
+        _CUT_LIVE_LATER[index] = {
+            "want": [],
+            "hooked": False,
+            "logger": logger,
+            "owner": defer.current_owner() or 0,
+        }
+        if cut.step_check_enabled():
+            # this load's large-row calls, for the whole-step check (``_count_step_call``)
+            _CUT_MIX.setdefault(index, {})
     if not missed:
         plan = _cutlass_plan(index, recs, triton_gemm, logger)
         if ready:
@@ -1502,7 +1515,7 @@ def _step_digest() -> str:
 def _step_reset(index: int) -> None:
     """A swap on card ``index`` (a new load): no step check state; ``_plan_or_defer`` arms the call count (``_run``)
     on an image load that can defer."""
-    for d in (_CUT_MIX, _CUT_STEP, _CUT_STEP_QUEUED, _CUT_STEP_HOOK):
+    for d in (_CUT_MIX, _CUT_STEP, _CUT_STEP_QUEUED, _CUT_STEP_HOOK, _CUT_LIVE_LATER):
         d.pop(index, None)
 
 
@@ -1867,6 +1880,105 @@ def _step_after_plan(index: int, logger: Any) -> None:
             defer.after_render(partial(_queue_step, index, logger, owner, 2), owner)
     except Exception:  # noqa: BLE001 - the race verdicts stand
         pass
+
+
+# index -> {"want": [(shape key, row bucket)], "hooked", "logger", "owner"} on an image load that defers its races:
+# the live race of a new row bucket (``_live_row_race``) runs after the render that met it, never inside it
+_CUT_LIVE_LATER: dict = {}
+
+
+def _live_race_later(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> None:
+    """``_live_row_race``'s trigger on an image load: a large call at a row bucket its shape has no verdict for keeps
+    the plan's nearest slot for this render, and the bucket races once the render ends (``_live_units``), through the
+    deferred queue as the load's own race does. The race and its stored verdict are ``_live_row_race``'s."""
+    from . import diffusion_int8_cutlass as cut
+
+    m = int(a.shape[0])
+    if m < cut._LARGE_M or m >= cut._HUGE_M:
+        return
+    later = _CUT_LIVE_LATER.get(index)
+    key = _cut_key(w.shape[0], w.shape[1], xs.dtype, ws.dtype, bias is not None)
+    entry = (_CUT_PLAN.get(index) or {}).get(key)
+    b = cut.row_bucket(m)
+    if later is None or not entry or b in entry or (key, b) in later["want"]:
+        return
+    tried = _CUT_LIVE.get(index) or set()
+    if (key, b) in tried or sum(1 for k_, _b in tried if k_ == key) >= cut._MAX_ROW_RACES:
+        return
+    if not cut.live_race_enabled():
+        return
+    later["want"].append((key, b))
+    if not later["hooked"]:
+        from functools import partial
+
+        from . import diffusion_int8_cutlass_defer as defer
+
+        later["hooked"] = True
+        defer.after_render(partial(_live_units, index), later["owner"])
+
+
+def _live_units(index: int) -> None:
+    """At the end of the render that met new row buckets: queue one deferred race unit per (shape, bucket)."""
+    from functools import partial
+
+    from . import diffusion_int8_cutlass_defer as defer
+
+    later = _CUT_LIVE_LATER.get(index)
+    if not later:
+        return
+    want, later["want"], later["hooked"] = list(later["want"]), [], False
+    if not want:
+        return
+    defer.schedule(
+        index,
+        [partial(_live_unit, index, key, b) for key, b in want],
+        later["logger"],
+        before = partial(_defer_before, index),
+        after = partial(_live_after, index, later["owner"], later["logger"]),
+        owner = later["owner"],
+    )
+
+
+def _live_unit(index: int, key: tuple, b: int) -> Any:
+    """One deferred live race: ``_live_row_race`` on random operands of ``key`` at ``b`` rows (as the load's race
+    draws them), outside capture. False = a capture held it off (retried); 1 = a tile won (graphs re-record)."""
+    import torch
+
+    from . import diffusion_int8_cutlass as cut
+
+    entry = (_CUT_PLAN.get(index) or {}).get(key)
+    if not entry or b in entry or (key, b) in (_CUT_LIVE.get(index) or set()):
+        return 0
+    n, k = int(key[0]), int(key[1])
+    with torch.cuda.device(index), _empty_cache_outside_capture():
+        dev = torch.device("cuda", index)
+        g = torch.Generator(device = dev).manual_seed(11)
+        a = torch.randint(-127, 128, (b, k), generator = g, dtype = torch.int8, device = dev)
+        w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8, device = dev)
+        xs = (torch.rand(b, generator = g, device = dev) * 0.02 + 1e-4).to(
+            getattr(torch, str(key[2]).rsplit(".", 1)[-1])
+        )
+        ws = (torch.rand(n, generator = g, device = dev) * 1e-3 + 1e-5).to(
+            getattr(torch, str(key[3]).rsplit(".", 1)[-1])
+        )
+        bias = (
+            (torch.randn(n, generator = g, device = dev) * 0.1).to(torch.bfloat16) if key[4] else None
+        )
+        _live_row_race(index, a, w, xs, ws, bias)
+        del a, w, xs, ws, bias
+    if (key, b) not in (_CUT_LIVE.get(index) or set()):
+        return False  # a capture was recording: the race did not start
+    return 1 if (((_CUT_PLAN.get(index) or {}).get(key) or {}).get(b) is not None) else 0
+
+
+def _live_after(index: int, owner: Any, logger: Any) -> int:
+    """After the deferred live races: the stored whole-step vetoes, then the step check of what they published."""
+    try:
+        _step_apply(index, logger)
+        _queue_step(index, logger, owner)
+    except Exception:  # noqa: BLE001 - the race verdicts stand
+        pass
+    return 0
 
 
 def _defer_after_then_step(index: int, owner: Any, logger: Any) -> int:

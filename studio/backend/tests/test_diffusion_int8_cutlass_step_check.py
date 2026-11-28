@@ -161,7 +161,7 @@ _STATE = (
     g8._CUT_DEFER_KEYS,
     cut._PROBED,
 )
-_NEW_STATE = ("_CUT_MIX", "_CUT_STEP", "_CUT_STEP_QUEUED", "_CUT_STEP_HOOK")
+_NEW_STATE = ("_CUT_MIX", "_CUT_STEP", "_CUT_STEP_QUEUED", "_CUT_STEP_HOOK", "_CUT_LIVE_LATER")
 
 
 def _all_state():
@@ -208,6 +208,8 @@ class _Studio:
     ):
         self.mp, self.sim, self.disk, self.image = monkeypatch, _Card(POWER[card]), disk, image
         self.jobs: list = []
+        self.rendering = False
+        self.races = {"in_render": 0, "outside": 0}
         for d in _all_state():
             d.clear()
         self._patch()
@@ -215,6 +217,13 @@ class _Studio:
     def _patch(self):
         mp, sim = self.mp, self.sim
         real_paired = cut.paired_cost_us
+        real_race = cut.race
+
+        def race(*a, **k):
+            self.races["in_render" if self.rendering else "outside"] += 1
+            return real_race(*a, **k)
+
+        mp.setattr(cut, "race", race)
 
         def paired_cost_us(fns, base_name):
             sim.pairing = True
@@ -343,19 +352,31 @@ class _Studio:
         with defer.allow() if self.image else contextlib.nullcontext():
             g8._plan_or_defer(0, recs, True, False, None)
 
-    def render(self, steps: int = 2) -> dict:
-        """One render: every Linear called once per step through ``_run``; returns the step's launches."""
+    def render(
+        self,
+        steps: int = 2,
+        rows_at: int = 0,
+    ) -> dict:
+        """One render: every Linear called once per step through ``_run``; returns the step's launches.
+        ``rows_at``: the image-row calls' row count (another resolution); 0 keeps the inventory's."""
         self.sim.launches = {"cutlass": 0, "today": 0}
         defer.render_begin()
+        self.rendering = True
         try:
-            self._steps(steps)
+            self._steps(steps, rows_at)
         finally:
+            self.rendering = False
             defer.render_end()
         return {k_: v // steps for k_, v in self.sim.launches.items()}
 
-    def _steps(self, steps: int) -> None:
+    def _steps(
+        self,
+        steps: int,
+        rows_at: int = 0,
+    ) -> None:
         for _ in range(steps):
             for _label, n, k, count, rows in INVENTORY:
+                rows = rows_at if rows_at and rows >= 1024 else rows
                 for _ in range(count):
                     g8._run(
                         _ns(rows, k),
@@ -487,6 +508,34 @@ def test_video_loads_race_at_load_and_skip_the_check(monkeypatch):
     s2 = _Studio(monkeypatch, "ada_droop", {}, image = False)
     s2.load("MiniMaxH3VideoTransformer3DModel")
     assert s2.render() == got
+
+
+def test_a_new_row_bucket_races_after_the_render_not_inside_it(monkeypatch):
+    """A render at another resolution meets a row bucket with no verdict: it keeps the nearest slot and the bucket
+    races once it ends, through the deferred queue (origin/main raced it inside the render, before the first call)."""
+    disk: dict = {}
+    _session(monkeypatch, "capped_wins", disk)
+    s = _Studio(monkeypatch, "capped_wins", disk)
+    s.load()
+    s.render()
+    s.idle()
+    before = s.races["outside"]
+    s.render(rows_at = 2100)  # a smaller image: 2112-row bucket, never raced
+    assert s.races["in_render"] == 0
+    assert s.jobs  # queued as the render ended
+    s.idle()
+    assert s.races["outside"] > before
+    key = g8._cut_key(28672, 5376, torch.float32, torch.bfloat16, False)
+    assert 2112 in g8._CUT_PLAN[0][key]
+    assert s.races["in_render"] == 0
+
+
+def test_video_loads_keep_the_live_race_at_the_first_call(monkeypatch):
+    """Video loads do not defer: a new row bucket races at its first call, as before."""
+    s = _Studio(monkeypatch, "capped_wins", {}, image = False)
+    s.load("MiniMaxH3VideoTransformer3DModel")
+    s.render()
+    assert s.races["in_render"] > 0
 
 
 def test_step_verdict_median_and_margin():
