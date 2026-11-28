@@ -132,6 +132,30 @@ def test_calls_that_see_the_rows_are_refused(host, llama, extra, reason):
     assert rows.compactions == 0 and rows.refusal == reason
 
 
+def test_unpadded_finished_rows_are_refused(host, llama):
+    """No EOS criterion: transformers keeps sampling finished rows, so they must stay in the batch."""
+    from transformers import StoppingCriteria, StoppingCriteriaList
+
+    class StopOn(StoppingCriteria):
+        def __init__(self, token):
+            self.token = token
+
+        def __call__(self, input_ids, scores, **kwargs):
+            return input_ids[:, -1] == self.token
+
+    ids, mask = _ids(llama, ROWS, pad = 2)
+    eos, _ = _spread_eos(llama, ids, mask, False)
+    kwargs = _kwargs(
+        ids, mask, None, False, stopping_criteria = StoppingCriteriaList([StopOn(eos[0])])
+    )
+    _fresh(llama)
+    eager, _ = _run(llama, kwargs, False, False)
+    _fresh(llama)
+    out, rows = _run(llama, kwargs, True, True)
+    assert rows.refusal == "finished rows not padded" and rows.compactions == 0
+    assert torch.equal(eager, out)
+
+
 def test_small_batch_is_left_alone(host, llama):
     ids, mask = _ids(llama, R.MIN_ROWS - 1, pad = 2)
     kwargs = _kwargs(ids, mask, [5, 6, 7], False)

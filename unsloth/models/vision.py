@@ -1727,13 +1727,16 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
         finally:
             if self._zoo_scope is not None:
                 self._zoo_scope.__exit__(None, None, None)
-            keep = self.keep and exc[0] is None
-            if self.rows is not None:
-                self.rows.finish(keep = keep)
-                # A cache that grew while compacted and was not given full-batch tensors back.
-                keep = keep and self.rows.restorable
-            self.caches.__exit__(*exc)
-            _generic_decode_graphs.end(self.model, keep = keep)
+            wanted = self.keep and exc[0] is None
+            # Not kept unless row compaction hands every layer its full-batch tensors back.
+            keep = wanted if self.rows is None else False
+            try:
+                if self.rows is not None:
+                    self.rows.finish(keep = wanted)
+                    keep = wanted and self.rows.restorable
+            finally:
+                self.caches.__exit__(*exc)
+                _generic_decode_graphs.end(self.model, keep = keep)
 
 
 # One-token decode on stock flex is slower than SDPA, but prefill must stay on flex (its block mask skips tiles a

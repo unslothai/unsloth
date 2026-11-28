@@ -175,6 +175,12 @@ class RowCompactor:
 
         def get_stopping_criteria(*args, **kwargs):
             criteria = original(*args, **kwargs)
+            # transformers pads finished rows only when a criterion carries eos_token_id; without one
+            # (stop strings or custom criteria and no EOS) finished rows keep sampling real tokens.
+            if not any(hasattr(c, "eos_token_id") for c in criteria):
+                owner.refusal = "finished rows not padded"
+                STATS[f"refused: {owner.refusal}"] += 1
+                return criteria
             return _Recording(criteria)
 
         self._previous = model.__dict__.get("_get_stopping_criteria", _MISSING)
@@ -325,7 +331,12 @@ class RowCompactor:
         if not self.restorable:
             STATS["grown while compacted"] += 1
             if keep:
-                self._regrow()
+                try:
+                    self._regrow()
+                except torch.cuda.OutOfMemoryError:
+                    # The cache is then dropped (restorable stays False), not kept half rebuilt.
+                    self.restorable = False
+                    STATS["regrow out of memory"] += 1
         else:
             for layer, (keys, values) in zip(self.cache.layers, self.full):
                 layer.keys, layer.values = keys, values
@@ -335,6 +346,7 @@ class RowCompactor:
 
     def _regrow(self):
         batch = self.state.batch
+        self.restorable = False
         for layer in self.cache.layers:
             for name in ("keys", "values"):
                 current = getattr(layer, name)
