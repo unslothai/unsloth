@@ -142,9 +142,7 @@ class RowCompactor:
         self.done = None
         self.state = None
         self.cache = None
-        self.full = None
         self.restorable = True
-        self.epoch = None
         self.compactions = 0
         self.steps = 0
         self.last = None
@@ -226,8 +224,6 @@ class RowCompactor:
         if getattr(cache, "cross_attention_cache", None) is not None:
             return "cross attention"
         self.cache = cache
-        self.full = [(layer.keys, layer.values) for layer in layers]
-        self.epoch = _epoch(cache)
         return None
 
     def step(self, kwargs):
@@ -254,12 +250,6 @@ class RowCompactor:
             self.refusal = "batch changed"
             return None
         self.steps += 1
-        if state.count != state.batch and _epoch(self.cache) != self.epoch:
-            # The cache grew while compacted: its layers hold new compact-size tensors, and the
-            # full-batch ones (the old size) are dropped now rather than at the end of the call.
-            self.epoch = _epoch(self.cache)
-            self.full = [(layer.keys, layer.values) for layer in self.cache.layers]
-            self.restorable = False
         if self.last is None or self.steps - self.last >= MIN_GAP:
             live = int((~self.done).sum())
             target = bucket(live)
@@ -284,17 +274,12 @@ class RowCompactor:
         filler = torch.nonzero(~slot_live).flatten()[: max(target - live.numel(), 0)]
         select, _ = torch.sort(torch.cat((live, filler)))
         written = _written(self.cache)
-        for index, layer in enumerate(self.cache.layers):
-            for name, slot in (("keys", 0), ("values", 1)):
+        for layer in self.cache.layers:
+            for name in ("keys", "values"):
                 current = getattr(layer, name)
-                base = self.full[index][slot]
-                if current.data_ptr() != base.data_ptr() or current.shape[1:] != base.shape[1:]:
-                    # The layer grew (new tensors of the compact size): compact inside those.
-                    base = current
-                    self.restorable = False
-                    pair = list(self.full[index])
-                    pair[slot] = base
-                    self.full[index] = tuple(pair)
+                # Compact rows are a prefix view of the full tensor; only the view holds it, so a growth
+                # (new tensors of the compact size) frees it layer by layer as transformers' own would.
+                base = _full_of(current)
                 length = current.shape[2] if written is None else min(written, current.shape[2])
                 picked = current[:, :, :length].index_select(0, select.to(current.device))
                 base[:target, :, :length].copy_(picked)
@@ -330,10 +315,11 @@ class RowCompactor:
         if self.state is None or self.state.count == self.state.batch:
             self._release()
             return
-        for layer, (keys, values) in zip(self.cache.layers, self.full):
-            for current, base in ((layer.keys, keys), (layer.values, values)):
-                if current.data_ptr() != base.data_ptr() or current.shape[1:] != base.shape[1:]:
-                    # Grown after the last compaction: only the compact rows exist now.
+        batch = self.state.batch
+        for layer in self.cache.layers:
+            for current in (layer.keys, layer.values):
+                if _full_of(current).shape[0] != batch:
+                    # Grown while compacted: only the compact rows exist now.
                     self.restorable = False
         if not self.restorable:
             STATS["grown while compacted"] += 1
@@ -345,17 +331,16 @@ class RowCompactor:
                     self.restorable = False
                     STATS["regrow out of memory"] += 1
         else:
-            for layer, (keys, values) in zip(self.cache.layers, self.full):
-                layer.keys, layer.values = keys, values
+            for layer in self.cache.layers:
+                layer.keys, layer.values = _full_of(layer.keys), _full_of(layer.values)
                 if hasattr(layer, "max_batch_size"):
-                    layer.max_batch_size = self.state.batch
+                    layer.max_batch_size = batch
         self.state.count = self.state.batch
         self._release()
 
     def _release(self):
-        # The call is over: hold no tensors of it (the cache, the full-size views, the finished rows).
+        # The call is over: hold no tensors of it (the cache, the finished rows).
         self.cache = None
-        self.full = None
         self.done = None
         if self.state is not None:
             self.state.rows = None
@@ -363,7 +348,6 @@ class RowCompactor:
     def _regrow(self):
         batch = self.state.batch
         self.restorable = False
-        self.full = None
         for layer in self.cache.layers:
             for name in ("keys", "values"):
                 current = getattr(layer, name)
@@ -416,12 +400,18 @@ def _recording_class():
     return _RECORDING[0]
 
 
-def _epoch(cache):
-    try:
-        from . import _kv_cache as KV
-        return KV.epoch(cache)
-    except Exception:
-        return None
+def _full_of(tensor):
+    """The tensor a compact prefix view was cut from (same storage start and row layout), else itself."""
+    base = tensor._base
+    if (
+        base is not None
+        and base.dim() == tensor.dim()
+        and base.data_ptr() == tensor.data_ptr()
+        and base.shape[1:] == tensor.shape[1:]
+        and base.stride() == tensor.stride()
+    ):
+        return base
+    return tensor
 
 
 def _written(cache):

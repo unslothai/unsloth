@@ -98,7 +98,7 @@ def test_compacted_rollout_matches_eager_and_uncompacted(host, llama, sample, mo
     assert stats["captures"] >= 1 + rows.compactions and stats["replays"] >= 1, stats
     assert stats["refusals"] == {} or set(stats["refusals"]) <= {"kv cache grows"}, stats
     # The call is over: the compactor holds none of its tensors (no cycle keeps the cache alive).
-    assert rows.cache is None and rows.full is None and rows.done is None
+    assert rows.cache is None and rows.done is None
 
 
 def test_finished_call_is_freed_without_a_gc_pass(host, llama):
