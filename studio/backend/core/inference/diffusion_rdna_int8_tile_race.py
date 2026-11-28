@@ -11,9 +11,11 @@ time beats today's by ``_RACE_MARGIN``; otherwise the key keeps today's tile. Ve
 this file's source (``diffusion_probe_cache.Namespace``); a stored winner is re-checked for equality once per process
 before it serves a call. Never inside stream capture; any failure keeps today's tile for that key.
 
-The candidate tiles follow the layout of an Apache-2.0 gfx1151 INT8 GEMM (comfy-kitchen, Comfy Org): two 128-row
-activation tiles sharing one 128-column weight tile per workgroup (here one 256-row Triton block), 128-deep K steps,
-16 waves, one LDS stage refilled from registers. Triton picks the WMMA layout and LDS swizzle itself.
+The candidates are the fastest bit-identical tiles of a 110-tile sweep on gfx1151 (Triton 3.6, ROCm 7.13) at the
+Qwen-Image-2.1 / FLUX.3 klein 1024^2 shapes: 8 waves over 128x64 / 64x128 outputs with a 128-deep K step and a short
+GROUP_M (2-4 row blocks share the weight tiles in L2) ran the large-N GEMMs 7-20% faster than today's tiles. 256-row tiles
+(two 128-row activation tiles per weight tile, as hand-written HIP kernels use) were 7-40% slower than today's under
+Triton, so none is raced.
 
 ``UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE=0`` keeps today's tiles everywhere; ``=1`` also races on RDNA cards other than
 gfx1151 (unmeasured there)."""
@@ -33,10 +35,11 @@ _RACE_MARGIN = 0.03
 _ROUNDS, _REPS = 3, 3
 # (BLOCK_M, BLOCK_N, BLOCK_K, GROUP_M, warps, stages)
 RACE_TILES = (
-    (256, 128, 128, 8, 16, 2),
-    (128, 256, 128, 8, 16, 2),
-    (256, 128, 64, 8, 8, 2),
-    (128, 128, 128, 8, 8, 2),
+    (128, 64, 128, 4, 8, 2),
+    (64, 128, 128, 4, 8, 2),
+    (64, 128, 128, 2, 8, 2),
+    (128, 64, 128, 2, 8, 2),
+    (128, 128, 128, 4, 4, 2),
 )
 _SOURCES = ("diffusion_rdna_int8_tile_race.py", "diffusion_native_w8a8_rdna.py")
 
