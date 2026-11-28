@@ -60,17 +60,42 @@ def test_keeps_defaults(env, platform, modules, reason):
 
 
 def test_runs_before_anything_imports_torch():
-    # Every other import in unsloth/__init__.py can reach torch, so the call is the first thing after the stdlib.
-    tree = ast.parse((ROOT / "unsloth" / "__init__.py").read_text(encoding = "utf-8"))
-    body = tree.body
-    first_relative = next(
-        i for i, node in enumerate(body) if isinstance(node, ast.ImportFrom) and node.level
+    # Only the stdlib-only import helpers (gc threshold, metadata cache) and stdlib imports may precede the call.
+    body = ast.parse((ROOT / "unsloth" / "__init__.py").read_text(encoding = "utf-8")).body
+    call = next(
+        i
+        for i, node in enumerate(body)
+        if isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Call)
+        and getattr(node.value.func, "id", None) == "_keep_freed_cpu_memory_committed"
     )
-    assert body[first_relative].module == "_cpu_allocator_env"
-    call = body[first_relative + 1]
-    assert isinstance(call, ast.Expr) and isinstance(call.value, ast.Call)
-    assert call.value.func.id == "_keep_freed_cpu_memory_committed"
-    assert all(isinstance(node, (ast.Import, ast.Expr)) for node in body[:first_relative])
+    early = {"_import_gc", "_import_metadata_cache", "_cpu_allocator_env"}
+    for node in body[:call]:
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.ImportFrom):
+                assert sub.level == 1 and sub.module in early, ast.dump(sub)
+            elif isinstance(sub, ast.Import):
+                assert {a.name for a in sub.names} <= {
+                    "os",
+                    "importlib.util",
+                    "platform",
+                    "sys",
+                }, ast.dump(sub)
+    for name in early - {"_cpu_allocator_env"}:  # the helpers before it never import torch
+        tree = ast.parse((ROOT / "unsloth" / f"{name}.py").read_text(encoding = "utf-8"))
+        mods = {
+            a.name.split(".")[0]
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Import)
+            for a in n.names
+        }
+        mods |= {
+            (n.module or "").split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
+        }
+        assert not mods & {"torch", "transformers", "trl", "peft", "accelerate", "unsloth_zoo"}, (
+            name,
+            mods,
+        )
 
 
 _CHURN = textwrap.dedent("""
