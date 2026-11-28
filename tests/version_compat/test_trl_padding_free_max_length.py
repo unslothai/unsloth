@@ -360,6 +360,12 @@ def _tokenized_dataset(tok, with_labels = False):
     return Dataset.from_list([dict(row) for _ in range(4)])
 
 
+def _tokenized_ids(ids):
+    from datasets import Dataset
+
+    return Dataset.from_list([{"input_ids": ids, "attention_mask": [1] * len(ids)} for _ in range(4)])
+
+
 def _collated_width(trainer):
     rows = [trainer.train_dataset[i] for i in range(2)]
     return int(trainer.data_collator(rows)["input_ids"].shape[-1])
@@ -644,7 +650,7 @@ def _padding_free_codegen_block():
     from unsloth.models import rl
 
     source = inspect.getsource(rl)
-    start = source.index("if getattr(args, 'padding_free', False) is True")
+    start = source.index("if getattr(args, 'max_length', None) is not None and not (")
     return source[start : source.index("extra_args += max_length_check", start)]
 
 
@@ -3264,3 +3270,53 @@ def test_the_rank_window_degrades_to_a_no_op():
     exec("\n".join(line[8:] for line in lines), scope)
     with scope["_unsloth_rank_first"]():
         pass
+
+
+@pytest.mark.parametrize("mode", ["keep_start", "keep_end"])
+def test_padded_pretokenized_rows_are_truncated(tmp_path, trl_has_guard, mode):
+    """padding_free = False (also what a custom data_collator sets) left every pre-tokenized row whole."""
+    if not trl_has_guard:
+        pytest.skip("no guard in this TRL: the block under test is not generated at all")
+    ids = list(range(3, 3 + 2 * _MODEL_MAX_SEQ_LENGTH))
+    trainer = _build(
+        tmp_path,
+        dataset = lambda tok: _tokenized_ids(ids),
+        eval_dataset = _tokenized_ids(ids),
+        padding_free = False,
+        truncation_mode = mode,
+    )
+    kept = ids[:_MODEL_MAX_SEQ_LENGTH] if mode == "keep_start" else ids[-_MODEL_MAX_SEQ_LENGTH:]
+
+    assert trainer.train_dataset[0]["input_ids"] == kept
+    assert trainer.eval_dataset[0]["input_ids"] == kept
+    assert trainer.args.max_length == _MODEL_MAX_SEQ_LENGTH
+    assert trainer.args.padding_free is False
+
+
+def test_an_unpacked_eval_split_beside_a_packed_train_split_is_truncated(tmp_path, trl_has_guard):
+    if not trl_has_guard:
+        pytest.skip("no guard in this TRL: the block under test is not generated at all")
+    ids = list(range(3, 3 + 2 * _MODEL_MAX_SEQ_LENGTH))
+    trainer = _build(
+        tmp_path,
+        dataset = lambda tok: _tokenized_ids(ids),
+        eval_dataset = _tokenized_ids(ids),
+        packing = True,
+        eval_packing = False,
+    )
+
+    assert trainer.eval_dataset[0]["input_ids"] == ids[:_MODEL_MAX_SEQ_LENGTH]
+    assert trainer.args.max_length == _MODEL_MAX_SEQ_LENGTH
+
+
+def test_padded_vision_rows_keep_their_image_tokens(tmp_path, trl_has_guard):
+    ids = list(range(3, 3 + 2 * _MODEL_MAX_SEQ_LENGTH))
+
+    def _vision(tok):
+        from datasets import Dataset
+
+        return Dataset.from_list([{"input_ids": ids, "pixel_values": [[0.0]]}] * 4)
+
+    trainer = _build(tmp_path, dataset = _vision, padding_free = False)
+
+    assert trainer.train_dataset[0]["input_ids"] == ids
