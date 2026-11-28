@@ -204,3 +204,19 @@ def test_e2m1_magnitude_equals_the_code_round_trip():
         torch.tensor([6.0001, 7.0, 1e30, float("inf"), 0.0, 1e-45]),
     ])  # fmt: skip
     assert torch.equal(fq._e2m1_magnitude(pts), fq._e2m1_to_float(fq._round_e2m1(pts)))
+
+
+def test_default_mxfp4_never_leaves_a_clipped_block_worse_than_one_exponent_up(monkeypatch):
+    """Behaviour, through the pre-existing `fp4_quantize_weight` entry point only: every 32-value block of the
+    default MXFP4 quantization has an error no larger than the same block one shared exponent higher."""
+    monkeypatch.delenv("UNSLOTH_MXFP4_WEIGHT_QUANT", raising = False)
+    w = _weight(N = 64, K = 256, dtype = torch.float32)
+    packed, scale, g = fq.fp4_quantize_weight(w, "mxfp4")
+    got = _block_err(w, packed, scale, g, 32)
+    s = (scale.float() / g)[:, ::2]  # the block's power-of-two scale
+    b = w.float().view(64, -1, 32)
+    up = (2 * s)[..., None]
+    alt = ((_values(fq._round_e2m1(b / up)) * up - b) ** 2).sum(-1)
+    live = s > 0
+    assert (got[live] <= alt[live]).all()
+    assert (got[live] < alt[live]).any()
