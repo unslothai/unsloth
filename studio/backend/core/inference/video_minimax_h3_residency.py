@@ -20,6 +20,9 @@ H3_STREAM_WINDOW_GB = 1.5
 #   1344x768x192, fl2va / ref2va / Low VRAM, fresh processes): peak allocated 0.029-0.030 GB, peak reserved at most
 #   0.039 GB per million pixel-frames; with the slack below the charge is 0.045.
 H3_ACTIVATION_GB_PER_MPIXEL_FRAME = 0.03
+#   the engine picker's VRAM tier keeps the earlier charge: only the residency plan and the generate guard were
+#   validated on the new one (24 / 32 / 48 GB), so a 12 GB card keeps its GGUF default
+H3_PICKER_ACTIVATION_GB_PER_MPIXEL_FRAME = 0.08
 #   fraction of the activations: 1-2 GB MLP buffers fragment the caching allocator (OOM at 1344x768x124 without it)
 H3_FRAGMENTATION_FRACTION = 0.5
 #   floor of the VAE decode phase; the decode also grows with the clip (the resident blocks stay on the device through
@@ -49,11 +52,18 @@ def h3_phase_need_gb(
     te_streamed_gb: float,
     fragmentation: bool = True,
     top_gb: float = 0.0,
+    activation_gb_per_mpixel_frame: Optional[float] = None,
 ) -> float:
     """Device GB a request needs beyond the resident set: its largest phase. ``fragmentation`` is slack only the
-    residency plan keeps; the refusal floor leaves it out so residency never refuses what the streamed tier admitted."""
+    residency plan keeps; the refusal floor leaves it out so residency never refuses what the streamed tier admitted.
+    ``activation_gb_per_mpixel_frame`` overrides the activation charge (the picker's tier)."""
     volume = width * height * num_frames / 1_000_000
-    activations = H3_ACTIVATION_GB_PER_MPIXEL_FRAME * volume
+    per = (
+        H3_ACTIVATION_GB_PER_MPIXEL_FRAME
+        if activation_gb_per_mpixel_frame is None
+        else float(activation_gb_per_mpixel_frame)
+    )
+    activations = per * volume
     slack = H3_FRAGMENTATION_FRACTION if fragmentation else 0.0
     denoise = H3_STREAM_WINDOW_GB + top_gb + activations * (1.0 + slack)
     from .video_minimax_h3_sol_vae import sol_decode_need_gb
