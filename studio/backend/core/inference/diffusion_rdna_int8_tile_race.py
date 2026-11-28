@@ -3,25 +3,14 @@
 
 """Per-shape tile race for the RDNA W8A8 int8 GEMM (``diffusion_native_w8a8_rdna``) on gfx1151.
 
-The first large call (>= ``_RACE_MIN_M`` rows) of each (card, N, K, row bucket, output dtype, bias) runs today's tile
-and every candidate in ``RACE_TILES`` on the call's own operands. A candidate is admitted only when its output is
-``torch.equal`` to today's (the int32 accumulation is exact for any K order and the epilogue is the same fp32
-``(acc * xs) * ws (+ bias)`` with fp fusion off, so a correct tile is bit-identical), and kept only when its median
-time beats today's by ``_RACE_MARGIN``; otherwise the key keeps today's tile. Verdicts persist per card / toolchain /
-this file's source (``diffusion_probe_cache.Namespace``); a stored winner is re-checked for equality once per process
-before it serves a call. Never inside stream capture; any failure keeps today's tile for that key.
+The first large call of each (card, N, K, row bucket, dtype, bias) runs today's tile and every ``RACE_TILES``
+candidate on its own operands. A candidate is admitted only if ``torch.equal`` to today's (exact int32 accumulation,
+same fp32 epilogue with fp fusion off) and kept only if it beats today's by ``_RACE_MARGIN``. Verdicts persist per
+card / toolchain / source; a stored winner is re-checked once per process. Never inside capture; failures keep today's.
 
-The candidates are the fastest bit-identical tiles of a 110-tile sweep on gfx1151 (Triton 3.6, ROCm 7.13) at the
-Qwen-Image-2.1 / FLUX.3 klein 1024^2 shapes: 8 waves over 128x64 / 64x128 outputs with a 128-deep K step and a short
-GROUP_M (2-4 row blocks share the weight tiles in L2) ran the large-N GEMMs 7-20% faster than today's tiles. 256-row tiles
-(two 128-row activation tiles per weight tile, as hand-written HIP kernels use) were 7-40% slower than today's under
-Triton, so none is raced.
-
-Linux only by default: on Windows (torch 2.11 + ROCm 7.14, Triton 3.8) a prototype of this race sped Qwen-Image-2.1 up
-5% but 2 of 9 renders were not byte-identical to today's, so Windows keeps today's tiles until that is explained.
-
-``UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE=0`` keeps today's tiles everywhere; ``=1`` also races on Windows and on RDNA cards
-other than gfx1151 (unmeasured there)."""
+Candidates: fastest bit-identical tiles of a 110-tile gfx1151 sweep (7-20% faster on large-N GEMMs); 256-row tiles
+were 7-40% slower under Triton. Linux only by default: on Windows a prototype gave 2 of 9 non-identical renders.
+``UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE=0`` disables; ``=1`` also races on Windows and other RDNA cards."""
 
 from __future__ import annotations
 
@@ -32,7 +21,6 @@ import threading
 from typing import Any, Optional
 
 TILE_RACE_ENV = "UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE"
-# Cards and platforms the race was measured on; others keep today's tiles unless TILE_RACE_ENV=1.
 _RACE_ARCHS = ("gfx1151",)
 _RACE_PLATFORMS = ("linux",)
 _RACE_MIN_M = 1024
@@ -76,7 +64,7 @@ def race_mode() -> str:
 
 
 def row_bucket(m: int) -> int:
-    """Power-of-two row bucket (4118 rows -> 4096): text-length changes do not re-race inside a render."""
+    """Power-of-two row bucket so text-length changes do not re-race."""
     return 1 << (max(int(m), 1).bit_length() - 1)
 
 
@@ -118,8 +106,7 @@ def _valid_tile(t: Any) -> Optional[tuple]:
 
 
 def _time_ms(torch, fns: dict) -> dict:
-    """Median ms per arm: one warm call each, then _ROUNDS rounds of _REPS calls, the arm order reversed every round.
-    Waits only on the current stream (a device-wide sync would also wait on, and can break, a sibling capture)."""
+    """Median ms per arm. Syncs only the current stream: a device-wide sync can break a sibling capture."""
     stream = torch.cuda.current_stream()
     for f in fns.values():
         f()
@@ -145,8 +132,7 @@ def _bits(torch, t):
 
 
 def _validate(torch, launch, tile, ref, scratch, xq, xs, wq, ws, bias, m, n, k) -> bool:
-    """``tile`` reproduces ``ref`` bit for bit. The scratch starts as the bitwise complement of ``ref``, so an output
-    element the tile does not write can never match."""
+    """Bit-exact check; scratch starts as ~ref so unwritten elements can never match."""
     torch.bitwise_not(_bits(torch, ref), out = _bits(torch, scratch))
     launch(tile, xq, xs, wq, ws, bias, scratch, m, n, k)
     return bool(torch.equal(_bits(torch, scratch), _bits(torch, ref)))
@@ -233,7 +219,7 @@ def pick(
     # the operand's card, not the caller's current one: its capture state, its stream, its timing events
     with torch.cuda.device(int(index)):
         if _capturing(torch):
-            return None  # decided at a later eager call
+            return None
         with _LOCK:
             got = _STATE["picks"].get(key, _MISSING)
             if got is not _MISSING:
