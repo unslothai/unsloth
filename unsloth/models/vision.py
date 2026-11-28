@@ -1729,8 +1729,8 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
                 self._zoo_scope.__exit__(None, None, None)
             keep = self.keep and exc[0] is None
             if self.rows is not None:
-                self.rows.finish()
-                # A cache that grew while compacted lost its full-batch tensors.
+                self.rows.finish(keep = keep)
+                # A cache that grew while compacted and was not given full-batch tensors back.
                 keep = keep and self.rows.restorable
             self.caches.__exit__(*exc)
             _generic_decode_graphs.end(self.model, keep = keep)

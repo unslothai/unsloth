@@ -59,6 +59,29 @@ def eos(llama):
     return sorted({int(probe[r, 1 + r % 6]) for r in range(0, ROWS, 2)})
 
 
+def test_next_call_after_regrowth_matches(host, llama, eos, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DECODE_COMPACT_ROWS", "0")
+    off = _gen(llama, eos)
+    monkeypatch.delenv("UNSLOTH_DECODE_COMPACT_ROWS")
+    ids, mask = _ids()
+    GG.release(llama)
+    llama.__dict__.pop(GG._ATTR, None)
+    for _ in range(2):  # the second call reuses the regrown kept cache
+        torch.manual_seed(5)
+        with torch.inference_mode():
+            on = llama.generate(
+                input_ids = ids,
+                attention_mask = mask,
+                max_new_tokens = NEW,
+                do_sample = False,
+                pad_token_id = 0,
+                eos_token_id = eos,
+            )
+        assert "cache moved" not in GG.stats(llama)["refusals"]
+        assert torch.equal(off, on)
+    assert GG.kept_cache(llama) is not None
+
+
 def test_compaction_engages_and_matches_uncompacted(host, llama, eos, monkeypatch):
     monkeypatch.setenv("UNSLOTH_DECODE_COMPACT_ROWS", "0")
     before = R.STATS["compactions"]
@@ -73,13 +96,13 @@ def test_compaction_engages_and_matches_uncompacted(host, llama, eos, monkeypatc
     assert len(host.growths) > growths
 
 
-def test_cache_grown_while_compacted_is_not_kept(host, llama, eos):
+def test_cache_grown_while_compacted_is_kept_with_full_rows(host, llama, eos):
     grown = R.STATS["grown while compacted"]
     _gen(llama, eos)
     assert R.STATS["grown while compacted"] > grown
     kept = GG.kept_cache(llama)
-    # A kept cache always has every row.
-    assert kept is None or all(
-        layer.keys.shape[0] == ROWS for layer in kept.layers if hasattr(layer, "keys")
-    )
+    # Kept with new full-batch tensors of its grown size, so the next call reuses it.
+    assert kept is not None
+    assert all(layer.keys.shape[0] == ROWS for layer in kept.layers)
+    assert all(layer.values.shape[0] == ROWS for layer in kept.layers)
     assert KV.enabled()

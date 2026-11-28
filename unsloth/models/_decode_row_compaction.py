@@ -30,6 +30,9 @@ __all__ = ["enabled", "RowCompactor", "STATS"]
 STEP = 8
 # A batch of STEP rows or fewer has no smaller bucket to drop to.
 MIN_ROWS = 2 * STEP
+# Decode steps between two compactions: rows finishing in a burst give one drop (one new graph), not a
+# capture per step.
+MIN_GAP = 16
 STATS = collections.Counter()
 # Decode step inputs a plain text decoder takes; any other tensor input (images, rope state) refuses.
 _TEXT_INPUTS = frozenset(
@@ -141,6 +144,8 @@ class RowCompactor:
         self.full = None
         self.restorable = True
         self.compactions = 0
+        self.steps = 0
+        self.last = None
         self._previous = None
 
     # Finished rows, from transformers' own stopping criteria.
@@ -242,10 +247,13 @@ class RowCompactor:
                 )
             self.refusal = "batch changed"
             return None
-        live = int((~self.done).sum())
-        target = bucket(live)
-        if live > 0 and target < state.count:
-            self._compact(target)
+        self.steps += 1
+        if self.last is None or self.steps - self.last >= MIN_GAP:
+            live = int((~self.done).sum())
+            target = bucket(live)
+            if live > 0 and target < state.count:
+                self._compact(target)
+                self.last = self.steps
         if state.count == state.batch:
             return None
         return self._inputs(kwargs)
@@ -297,7 +305,10 @@ class RowCompactor:
         output.logits = full
         return output
 
-    def finish(self):
+    def finish(self, keep = False):
+        """Gives the layers their full-batch tensors back. A cache that grew while compacted only has the
+        compact rows: with `keep`, it gets new full-batch tensors of its grown size (the next call resets
+        a kept cache anyway), else it stays compact and must not be kept (`restorable` is False)."""
         if self._previous is not None:
             if self._previous is _MISSING:
                 self.model.__dict__.pop("_get_stopping_criteria", None)
@@ -313,12 +324,39 @@ class RowCompactor:
                     self.restorable = False
         if not self.restorable:
             STATS["grown while compacted"] += 1
+            if keep:
+                self._regrow()
         else:
             for layer, (keys, values) in zip(self.cache.layers, self.full):
                 layer.keys, layer.values = keys, values
                 if hasattr(layer, "max_batch_size"):
                     layer.max_batch_size = self.state.batch
         self.state.count = self.state.batch
+
+    def _regrow(self):
+        batch = self.state.batch
+        for layer in self.cache.layers:
+            for name in ("keys", "values"):
+                current = getattr(layer, name)
+                shape = (batch,) + tuple(current.shape[1:])
+                dtype, device = current.dtype, current.device
+                # Free the compact rows first: the peak stays one full-batch cache.
+                setattr(layer, name, None)
+                del current
+                fresh = torch.zeros(shape, dtype = dtype, device = device)
+                torch._dynamo.mark_static_address(fresh)
+                setattr(layer, name, fresh)
+            if hasattr(layer, "max_batch_size"):
+                layer.max_batch_size = batch
+        # New tensors: graphs key the cache on its growth epoch, so a bump makes them re-capture.
+        groups = {
+            id(g): g
+            for g in (getattr(layer, "group", None) for layer in self.cache.layers)
+            if g is not None
+        }
+        for group in groups.values():
+            group.epoch += 1
+        self.restorable = True
 
 
 _MISSING = object()
