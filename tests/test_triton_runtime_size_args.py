@@ -43,6 +43,13 @@ CASES = {
         "_quant4_kernel": ("n", "n_bytes", "n_blocks"),
         "_quant8_kernel": ("n", "n_blocks"),
     },
+    # The row count only masks the last row group of a program.
+    "nf4_gemv.py": {"_gemv_nf4_kernel": ("N_ROWS",), "_gemv_nf4_words_kernel": ("N_ROWS",)},
+    # M (2 to 16 decode rows) and the weight sizes only bound masks and loop limits.
+    "nf4_gemm_rows.py": {
+        "_nf4_gemm_rows_kernel": ("M", "N", "K", "k_per_split"),
+        "_splitk_sum_kernel": ("M", "N"),
+    },
     "qk_norm_rope.py": {
         "_qk_norm_rope_forward": ("seqlen",),
         "_qk_norm_rope_backward": ("seqlen",),
@@ -68,6 +75,7 @@ COMMENTED = (
     "nf4.py",
     "nf4_quantize.py",
     "nf4_gemv.py",
+    "nf4_gemm_rows.py",
     "fp8_lora.py",
     "multi_lora.py",
     "fp8.py",
