@@ -1365,7 +1365,6 @@ def _router_layer(module: Any) -> Any:
     return slot if getattr(type(slot), "_unsloth_cfg_router_layer", False) is True else None
 
 
-# _weights_token: an offload group of the module is streamed (its weights are on the host copy).
 _STREAMED = "streamed"
 
 
@@ -1684,7 +1683,6 @@ class GraphedForward:
             return self._weights_streamed
         self._weights_epoch = epoch
         if not self._weights_hooked:
-            # Only offload hooks added after arming move a resident denoiser's weights under its graphs.
             try:
                 self._weights_hooked = _offload_hooked(self.module)
             except Exception:  # noqa: BLE001 - unreadable: the graphs keep replaying as before
@@ -2220,7 +2218,6 @@ class GraphedForward:
                 self._render_scopes.add(scope)
             if (
                 scope in getattr(self, "_sealed_scopes", ())
-                # an offloaded key, or a resident one whose weights moved, re-records at its new addresses
                 and not (
                     key in self._recorded
                     and (self.placement is not None or key in self._moved_keys)

@@ -77,8 +77,8 @@ def _step(handle):
 
 def _graphed(module):
     handle = cg.GraphedForward(module).enable()
-    _step(handle)  # records
-    _step(handle)  # replays
+    _step(handle)
+    _step(handle)
     assert handle.stats["captures"] == 1 and handle.stats["replays"] == 2
     return handle
 

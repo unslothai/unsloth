@@ -6361,7 +6361,6 @@ def hook_resident_denoiser(
 
 
 def _resident_graph_over(module: Any) -> bool:
-    """Whether a resident (no offload placement) CUDA graph wrapper is armed on ``module``."""
     try:
         from .diffusion_cuda_graph import wrappers_over
     except Exception:  # noqa: BLE001
