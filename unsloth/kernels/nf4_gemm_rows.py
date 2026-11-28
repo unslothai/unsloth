@@ -16,6 +16,7 @@ import torch
 import triton
 import triton.language as tl
 
+from ..rocm_build import is_rocm_torch
 from .nf4 import _HAS_MUL_RN, _mul, _nf4_lut
 from .triton_launch import tag_compile_cache
 
@@ -139,7 +140,7 @@ def _capability(index):
 
 def nf4_gemm_rows_supported(device):
     """sm80+ NVIDIA (tensor cores through Triton). Read lazily, never at import."""
-    if torch.version.hip is not None or device.type != "cuda":
+    if torch.version.hip is not None or is_rocm_torch(torch) or device.type != "cuda":
         return False
     try:
         return _capability(device.index)[0] >= 8
@@ -151,15 +152,15 @@ def nf4_gemm_rows_supported(device):
 _FORCED = None
 
 
-def _config(N, K, blocksize, capability):
+def _config(N, K, blocksize):
     if _FORCED is not None:
         block_n, block_k, split, num_warps, num_stages = _FORCED
         return block_n, max(blocksize, block_k), split, num_warps, num_stages
-    return _auto_config(N, K, blocksize, capability)
+    return _auto_config(N, K, blocksize)
 
 
 @functools.lru_cache(maxsize = None)
-def _auto_config(N, K, blocksize, capability):
+def _auto_config(N, K, blocksize):
     """(BLOCK_N, BLOCK_K, SPLIT_K, num_warps, num_stages)."""
     block_k = max(blocksize, 128)
     tiles = -(-N // 64)
@@ -187,7 +188,7 @@ def _check(X, N, K, blocksize, blocksize2, nested):
         or N % 16
     ):
         return None
-    config = _config(N, K, blocksize, _capability(X.device.index))
+    config = _config(N, K, blocksize)
     if K % (config[1] * config[2]):
         return None
     return config
@@ -273,7 +274,7 @@ def _nf4_gemm_rows_op(
     out_features: int,
     in_features: int,
 ) -> torch.Tensor:
-    config = _config(out_features, in_features, blocksize, _capability(X.device.index))
+    config = _config(out_features, in_features, blocksize)
     return _run(
         torch.library.wrap_triton(_nf4_gemm_rows_kernel),
         torch.library.wrap_triton(_splitk_sum_kernel),

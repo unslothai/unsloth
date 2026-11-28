@@ -36,7 +36,7 @@ def run(body, **env_extra):
         import json, os, sys
         sys.path.insert(0, {REPO!r})
         import unsloth
-        assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath({REPO!r})), unsloth.__file__
+        assert os.path.commonpath([os.path.realpath(unsloth.__file__), os.path.realpath({REPO!r})]) == os.path.realpath({REPO!r}), unsloth.__file__
         import torch
         import bitsandbytes as bnb
         from bitsandbytes import functional as F
@@ -106,7 +106,7 @@ def test_matmul_4bit_inference_skips_full_dequantize():
             return impl(*a, **k)
 
         F._dequantize_4bit_impl = counted
-        res = {}
+        res = {"mma": bool(U._SHIM_MMA and U._SHIM_MMA_OK.get(0))}
         Wq, qs = weight(6912, 1152)
         bias = torch.randn(6912, dtype = dtype, device = "cuda")
         for M in (1, 2, 8, 16, 17):
@@ -119,10 +119,13 @@ def test_matmul_4bit_inference_skips_full_dequantize():
         print("OUT " + json.dumps(res))
         """
     )
+    mma = out.pop("mma")
     for M, (dequantized, shape, err) in out.items():
-        assert shape == [int(M), 1, 6912]
+        M = int(M)
+        assert shape == [M, 1, 6912]
         assert err < 2**-7, (M, err)
-        assert dequantized == (1 if int(M) > 16 else 0), (M, dequantized)
+        # Without tensor cores through Triton (T4) more than 8 rows still dequantize.
+        assert dequantized == (1 if M > 16 or (M > 8 and not mma) else 0), (M, dequantized)
 
 
 def test_kill_switch_dequantizes():
@@ -190,20 +193,55 @@ def test_rows_paths_trace_without_graph_breaks():
         """
         import torch._dynamo
         from torch._dynamo.utils import counters
+        calls = {"n": 0}
+        impl = F._dequantize_4bit_impl
+
+        def counted(*a, **k):
+            calls["n"] += 1
+            return impl(*a, **k)
+
+        F._dequantize_4bit_impl = counted
         Wq, qs = weight(6912, 1152)
         res = {}
+        # A fresh process traces first, before any eager call: the routing must already be bound.
         for M in (1, 4, 8):
             X = torch.randn(M, 1, 1152, dtype = dtype, device = "cuda")
             torch._dynamo.reset()
             counters.clear()
+            calls["n"] = 0
             fn = torch.compile(lambda x: bnb.matmul_4bit(x, Wq.t(), quant_state = qs), fullgraph = True)
             with torch.no_grad():
                 got = fn(X)
-                ref = reference(X, Wq, qs)
-            res[M] = [sum(counters["graph_break"].values()), float((got.reshape(M, -1).float() - ref).abs().max() / ref.abs().max())]
+            traced = calls["n"]
+            ref = reference(X, Wq, qs)
+            res[M] = [sum(counters["graph_break"].values()), traced,
+                      float((got.reshape(M, -1).float() - ref).abs().max() / ref.abs().max())]
         print("OUT " + json.dumps(res))
         """
     )
-    for M, (breaks, err) in out.items():
+    for M, (breaks, traced_dequantize, err) in out.items():
         assert breaks == 0, (M, breaks)
+        # The compiled graph holds the GEMV / rows op, not a dequantize.
+        assert traced_dequantize == 0, (M, traced_dequantize)
         assert err < 2**-7, (M, err)
+
+
+def test_dynamic_batch_traces_one_graph():
+    # Gemma 3 style: a compiled MLP sees several decode batches, so Dynamo makes the batch symbolic.
+    out = run(
+        """
+        from torch._dynamo.testing import CompileCounter
+        Wq, qs = weight(1024, 1152)
+        counter = CompileCounter()
+        fn = torch.compile(lambda x: bnb.matmul_4bit(x, Wq.t(), quant_state = qs), backend = counter, dynamic = True)
+        errs = []
+        with torch.no_grad():
+            for M in (5, 6, 7, 8):
+                X = torch.randn(M, 1, 1152, dtype = dtype, device = "cuda")
+                ref = reference(X, Wq, qs)
+                errs.append(float((fn(X).reshape(M, -1).float() - ref).abs().max() / ref.abs().max()))
+        print("OUT " + json.dumps({"frames": counter.frame_count, "errs": errs}))
+        """
+    )
+    assert out["frames"] == 1, out
+    assert max(out["errs"]) < 2**-7, out

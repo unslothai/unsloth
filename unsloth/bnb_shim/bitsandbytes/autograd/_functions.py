@@ -54,7 +54,7 @@ _KERNELS = []
 
 
 def _unsloth_kernels():
-    # Imported on the first eager call (Unsloth imports this package before its kernels); traced code reads it.
+    # unsloth.kernels.utils binds itself here at import; a stand-in loaded without it imports on an eager call.
     if not _KERNELS:
         if torch.compiler.is_compiling():
             return None
@@ -72,6 +72,7 @@ def _decode_rows(A, B, quant_state, bias):
     if (
         not A.is_cuda
         or A.dtype not in (torch.float16, torch.bfloat16)
+        or B.device != A.device
         or getattr(quant_state, "dtype", None) is not A.dtype
         or getattr(quant_state, "quant_type", None) != "nf4"
         or len(quant_state.shape) != 2
@@ -82,10 +83,14 @@ def _decode_rows(A, B, quant_state, bias):
     if not 1 <= rows <= 16 or K % quant_state.blocksize:
         return None
     U = _unsloth_kernels()
-    if U is None or not U._SHIM_ROWS:
+    if U is None or not U._SHIM_ROWS or not U._USE_NF4_KERNELS:
+        return None
+    # The kernels read the packed rows in memory order, as the dense path's reshape would.
+    if B.numel() * 2 != N * K or not (B.is_contiguous() or B.t().is_contiguous()):
         return None
     if rows == 1:
-        if not U._TRITON_GEMV_EAGER:
+        compiling = torch.compiler.is_compiling()
+        if not (compiling or U._TRITON_GEMV_EAGER) or (not compiling and U._shim_rows_declined(A)):
             return None
         result = U.fast_gemv(A.reshape(1, 1, K), B, quant_state)
     else:
