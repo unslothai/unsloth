@@ -41,7 +41,6 @@ class _Member:
     seeds: list[int]
     future: "asyncio.Future[dict[str, Any]]"
     owner: Hashable = None
-    # An explicit seed: the call must replay this row bit for bit (``seeded_fits``).
     seeded: bool = False
 
 
@@ -134,8 +133,7 @@ def _fitting_prefix(
     fits: Optional[Callable[[int], bool]],
     seeded_fits: Optional[Callable[[int], bool]] = None,
 ) -> list[_Member]:
-    """The longest prefix whose call size ``fits``; once it holds an explicitly seeded member, the size must also be
-    one ``seeded_fits`` admits (a measured size that replays a member bit for bit)."""
+    """Longest prefix whose size ``fits`` (and ``seeded_fits`` once it holds a seeded member)."""
     best, total, seeded = 0, 0, False
     for index, member in enumerate(members):
         total += len(member.seeds)
@@ -303,11 +301,10 @@ async def _generate_once(
     adapter: Any = None,
 ) -> Optional[dict[str, Any]]:
     """None = render alone. ``check`` raises when a joined member must leave. ``seeded_ok``: an explicitly seeded
-    request may join (a measured neighbour-exact path); the env switch still opts every seeded request in.
-    ``seeded_fits``: the call sizes a batch holding a seeded member may fire at (None = any size ``fits`` admits)."""
+    request may join; ``seeded_fits``: sizes a batch with a seeded member may fire at (None = any)."""
     cap = batch_max()
     if seeded_join_enabled():
-        seeded_fits = None  # the env switch opts every seeded request in, at every size
+        seeded_fits = None
     if cap <= 1 or n >= cap:
         trace.fallback("over the batch cap")
         return None

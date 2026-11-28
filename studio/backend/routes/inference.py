@@ -57037,8 +57037,6 @@ async def _coalesced_image_generate(
             return None
 
     seeded_of = getattr(backend, "coalesce_seeded_ok", None)
-    # A backend that names the exact sizes lets a seeded request join at those only (seeded_fits); one that does not
-    # answers for every size the request could render at.
     seeded_sizes_of = getattr(backend, "coalesce_seeded_sizes", None)
     if seeded_sizes_of is not None:
         seeded_of = seeded_sizes_of

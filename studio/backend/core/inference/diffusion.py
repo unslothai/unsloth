@@ -5314,8 +5314,7 @@ def _measured_sizes(
 
 
 def _seeded_verdict_ok(state: Any, verdict: Optional[dict]) -> bool:
-    """Whether a seeded row may render at this verdict's size: neighbour-exact and replayed bit for bit
-    (diffusion_batch_race.seeded_join_ok), or a neighbour-exact win where this card's G2c verdict admits seeded rows."""
+    """Seeded rows may render at this size: bit-exact replay, or a neighbour-exact win the G2c verdict admits."""
     from . import diffusion_batch_race
     from .diffusion_batch_quality import path_of, seeded_quality_ok
 
@@ -18609,10 +18608,7 @@ class DiffusionBackend:
         steps: Optional[int] = None,
         layout: Any = None,
     ) -> frozenset:
-        """The call sizes an explicitly seeded request may render at: admitted at this shape and passing the same
-        per-size rule as coalesce_seeded_ok (_seeded_verdict_ok). The coalescer fires
-        a batch holding a seeded member only at one of these (image_request_batching ``seeded_fits``), so a load that
-        also admits unmeasured sizes still serves seeded requests at the measured ones."""
+        """Call sizes a seeded request may render at (same per-size rule as coalesce_seeded_ok)."""
         state = self._state
         if state is None:
             return frozenset()

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The race measures batch size 3 (a burst of four from idle runs one request and three behind it), and a seeded request
-joins only at the sizes measured seeded-exact."""
+"""The race measures batch size 3, and a seeded request joins only at sizes measured seeded-exact."""
 
 from __future__ import annotations
 
@@ -54,9 +53,6 @@ def _race(generate, clock, **kw):
     )
 
 
-# ------------------------------------------------------------------------------------------- k = 3
-
-
 def test_the_race_measures_three_by_default():
     assert 3 in race.RACE_SIZES and {2, 4} <= set(race.RACE_SIZES)
     assert race.invalid_race_sizes(list(race.RACE_SIZES)) is None
@@ -80,8 +76,7 @@ def test_a_three_row_race_runs_and_promotes_a_real_win():
 
 
 def test_a_graphed_three_row_win_never_claims_a_batch_graph_that_was_not_recorded():
-    """Step graphs record batch graphs only at BATCH_GRAPH_SIZES (2, 4): a size-3 "batched" arm on such a load ran
-    without one, so its verdict serves only through the eager arm's own measurement."""
+    """Graphs exist only at BATCH_GRAPH_SIZES (2, 4), so a size-3 verdict serves only via the eager arm."""
     handle = types.SimpleNamespace(
         cache = {"k2": object(), "k4": object()},
         _batched = {"k2": 2, "k4": 4},
@@ -107,14 +102,10 @@ def test_a_graphed_three_row_win_never_claims_a_batch_graph_that_was_not_recorde
     ), "the neighbour check ran on the graphed arm: it vouches for nothing eager"
 
 
-# ------------------------------------------------------------------------------------------- seeded cohort sizes
-
-
 def test_a_streamed_load_names_the_sizes_a_seeded_request_may_join_at(monkeypatch):
     streamed = _engine(offload_policy = "sequential")
     _verdicts(monkeypatch, {2: EXACT, 3: dict(EXACT, b_exact = False), 4: {"promoted": False}})
     monkeypatch.setattr(quality, "quality_ok", lambda state, path: True)
-    # Every size another request could fire at needs a verdict for the all-or-nothing answer: still no.
     assert streamed.coalesce_seeded_ok(1024, 1024, 4.0, 1) is False
     assert streamed.coalesce_seeded_sizes(1024, 1024, 4.0, 1) == frozenset({2})
     assert (
@@ -172,11 +163,9 @@ def _seeded_route(studio, monkeypatch, seeded_sizes, order):
         )
         for name in order
     ]
-    # With no seeded size the seeded request never waits to coalesce.
     waiting = len(posts) if seeded_sizes else len(posts) - 1
     responses = _post_while_rendering(app, backend, posts, waiting)
     assert all(r.status_code == 200 for r in responses), [r.text for r in responses]
-    # The call that rendered bob's seeded row, and its size.
     [bob] = [c for c in backend.calls if 22 in (c["seeds"] or [c["seed"]])]
     return bob, backend
 
