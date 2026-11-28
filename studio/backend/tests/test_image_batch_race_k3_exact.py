@@ -132,6 +132,17 @@ def test_a_seeded_size_must_also_pass_the_quality_gate(monkeypatch):
     assert streamed.coalesce_seeded_sizes(1024, 1024, 4.0, 1) == frozenset({2})
 
 
+def test_a_stored_seeded_quality_verdict_admits_a_neighbour_exact_size(monkeypatch):
+    streamed = _engine(offload_policy = "sequential")
+    _verdicts(monkeypatch, {2: dict(EXACT, b_exact = False)})
+    monkeypatch.setattr(quality, "quality_ok", lambda state, path: True)
+    monkeypatch.setattr(quality, "seeded_quality_ok", lambda state, path: False)
+    assert streamed.coalesce_seeded_sizes(1024, 1024, 4.0, 1) == frozenset()
+    monkeypatch.setattr(quality, "seeded_quality_ok", lambda state, path: True)
+    # same per-size rule as coalesce_seeded_ok: a G2c verdict with ``seeded`` admits a neighbour-exact win
+    assert streamed.coalesce_seeded_sizes(1024, 1024, 4.0, 1) == frozenset({2})
+
+
 def test_the_coalescer_fires_a_batch_holding_a_seeded_member_only_at_a_seeded_size():
     member = lambda seeded: batching._Member("p", [1], None, None, seeded)  # noqa: E731
     unseeded, seeded = member(False), member(True)

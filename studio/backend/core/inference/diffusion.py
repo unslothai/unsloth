@@ -5313,6 +5313,22 @@ def _measured_sizes(
         return {}
 
 
+def _seeded_verdict_ok(state: Any, verdict: Optional[dict]) -> bool:
+    """Whether a seeded row may render at this verdict's size: neighbour-exact and replayed bit for bit
+    (diffusion_batch_race.seeded_join_ok), or a neighbour-exact win where this card's G2c verdict admits seeded rows."""
+    from . import diffusion_batch_race
+    from .diffusion_batch_quality import path_of, seeded_quality_ok
+
+    if diffusion_batch_race.seeded_join_ok(verdict):
+        return True
+    return (
+        isinstance(verdict, dict)
+        and bool(verdict.get("promoted"))
+        and bool(verdict.get("neighbour_exact"))
+        and seeded_quality_ok(state, path_of(verdict))
+    )
+
+
 def _note_small_host_hosted_int8(pipe: Any, reason: str, *, picked: bool) -> None:
     from .diffusion_small_host import mark
 
@@ -18574,7 +18590,6 @@ class DiffusionBackend:
         state = self._state
         if state is None:
             return False
-        from . import diffusion_batch_race
         from .image_request_batching import batch_max
 
         admitted = self.coalesce_batch_sizes(width, height, guidance, steps, layout)
@@ -18583,20 +18598,7 @@ class DiffusionBackend:
         if not sizes:
             return False
         measured = _measured_sizes(state, width, height, guidance, steps, layout)
-        from .diffusion_batch_quality import path_of, seeded_quality_ok
-
-        def ok(verdict: Optional[dict]) -> bool:
-            if diffusion_batch_race.seeded_join_ok(verdict):
-                return True
-            # Seeded rows may join a neighbour-exact win where this card's G2c verdict admits them.
-            return (
-                isinstance(verdict, dict)
-                and bool(verdict.get("promoted"))
-                and bool(verdict.get("neighbour_exact"))
-                and seeded_quality_ok(state, path_of(verdict))
-            )
-
-        return all(ok(measured.get(k)) for k in sizes)
+        return all(_seeded_verdict_ok(state, measured.get(k)) for k in sizes)
 
     def coalesce_seeded_sizes(
         self,
@@ -18607,14 +18609,13 @@ class DiffusionBackend:
         steps: Optional[int] = None,
         layout: Any = None,
     ) -> frozenset:
-        """The call sizes an explicitly seeded request may render at: admitted at this shape and measured
-        neighbour-exact with a member replayed bit for bit (diffusion_batch_race.seeded_join_ok). The coalescer fires
+        """The call sizes an explicitly seeded request may render at: admitted at this shape and passing the same
+        per-size rule as coalesce_seeded_ok (_seeded_verdict_ok). The coalescer fires
         a batch holding a seeded member only at one of these (image_request_batching ``seeded_fits``), so a load that
         also admits unmeasured sizes still serves seeded requests at the measured ones."""
         state = self._state
         if state is None:
             return frozenset()
-        from . import diffusion_batch_race
         from .image_request_batching import batch_max
 
         admitted = self.coalesce_batch_sizes(width, height, guidance, steps, layout)
@@ -18623,7 +18624,7 @@ class DiffusionBackend:
         if not sizes:
             return frozenset()
         measured = _measured_sizes(state, width, height, guidance, steps, layout)
-        return frozenset(k for k in sizes if diffusion_batch_race.seeded_join_ok(measured.get(k)))
+        return frozenset(k for k in sizes if _seeded_verdict_ok(state, measured.get(k)))
 
     def batch_race(
         self,
