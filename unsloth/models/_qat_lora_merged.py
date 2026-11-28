@@ -379,7 +379,17 @@ def _cached(kind, key, W, A, B, scale, compute_fn):
     if not _cache_usable(W):
         return compute()
     slot = (kind, key, W.data_ptr(), W.device, tuple(W.shape), W.dtype)
-    tag = (W._version, A.data_ptr(), A._version, B.data_ptr(), B._version, float(scale))
+    # The optimizer step count too: an optimizer may update an adapter through .data (same storage, no version
+    # bump; e.g. Q-GaLore's p.data = saved.add_(update)), so any step invalidates every entry.
+    tag = (
+        _CACHE_STATE["steps"],
+        W._version,
+        A.data_ptr(),
+        A._version,
+        B.data_ptr(),
+        B._version,
+        float(scale),
+    )
     storages = (W.untyped_storage(), A.untyped_storage(), B.untyped_storage())
     try:
         entry = _CACHE.get(slot)

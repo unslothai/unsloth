@@ -438,6 +438,17 @@ def test_merged_weight_computed_once_per_optimizer_step(scheme, monkeypatch):
         computes = stats()["computes"]
         model(x)
         assert stats()["computes"] - computes >= 1
+    # An optimizer that writes the adapter through .data (no version bump, same storage): the step still
+    # invalidates the cached merge.
+    with torch.no_grad():
+        model(x)
+        lora_B = up.lora_B["default"].weight
+        lora_B.data.add_(0.01)
+        optimizer.zero_grad()
+        optimizer.step()  # no gradients: SGD changes nothing, but the step boundary is seen
+        computes = stats()["computes"]
+        torch.testing.assert_close(model(x), _oracle_forward(model, x), rtol = 1e-5, atol = 1e-5)
+        assert stats()["computes"] - computes == 2
     qlm.clear_merged_weight_cache()
     assert stats()["entries"] == 0 and stats()["bytes"] == 0
 
