@@ -928,7 +928,11 @@ def _apply_weight_scales(quantizer, model):
         if param is None:
             continue
         if param.dtype == torch.uint8 and param.dim() == 3:
-            # A packed expert placeholder: GgufExpertParam takes the scale from here.
+            # A packed expert placeholder: GgufExpertParam takes the scale from here (this rank's experts only
+            # under expert parallel loading).
+            cut = module.__dict__.get(_EXPERT_CUT, {}).get(leaf)
+            if cut is not None:
+                scale = scale.reshape(-1)[cut[1] : cut[2]].clone()
             module.__dict__.setdefault("_unsloth_gguf_expert_scales", {})[leaf] = scale
         else:
             view = (
@@ -1136,6 +1140,80 @@ def _check_architecture(arch, known):
         )
 
 
+_EXPERT_CUT = "_unsloth_gguf_expert_cut"
+
+
+def _tp_native():
+    """unsloth.models.tp_native when already imported (an expert parallel load imports it first), else None."""
+    import sys
+    return sys.modules.get(__name__.rpartition(".")[0] + ".tp_native")
+
+
+def _expert_parallel_cuts(model, experts_plan, kernel):
+    """{experts module name: (lo, hi, mark)} for each experts module whose every planned stack stays packed, when
+    expert parallel loading reads only this rank's experts (tp_native.ep_gguf_load_cut), else {}."""
+    tpn = _tp_native()
+    cut_of = getattr(tpn, "ep_gguf_load_cut", None)
+    if not callable(cut_of):
+        return {}
+    stacks = {}
+    for name, ggml_type in experts_plan.items():
+        module_name, _, param_name = name.rpartition(".")
+        stacks.setdefault(module_name, []).append((param_name, ggml_type))
+    cuts = {}
+    for module_name, planned in stacks.items():
+        module = model.get_submodule(module_name)
+        packable = True
+        for param_name, ggml_type in planned:
+            param = module._parameters.get(param_name)
+            packable = packable and (
+                kernel.supports(ggml_type)
+                and param is not None
+                and param.dim() == 3
+                and not param.shape[-1] % _ref.GGML_BLOCK[ggml_type][0]
+            )
+        cut = cut_of(model, module) if packable else None
+        if cut is not None:
+            cuts[module_name] = cut
+    return cuts
+
+
+def _cut_expert_rows(quantizer, model, state_dict):
+    """Expert parallel loading: each GGUF expert stack (expert-major `(E, N, row_bytes)`, one contiguous byte range
+    per expert) whose packed placeholder holds experts [lo, hi) only is read for those experts only."""
+    targets = {}
+    for module_name, module in model.named_modules():
+        for leaf, cut in module.__dict__.get(_EXPERT_CUT, {}).items():
+            targets[f"{module_name}.{leaf}" if module_name else leaf] = cut
+    if not targets or not isinstance(state_dict, dict):
+        return state_dict
+    import copy
+
+    from transformers.core_model_loading import WeightConverter, WeightRenaming, rename_source_key
+
+    mapping = copy.deepcopy(quantizer.mapping)
+    renamings = [entry for entry in mapping if isinstance(entry, WeightRenaming)]
+    converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
+    out = dict(state_dict)
+    for key, lazy in state_dict.items():
+        cut = targets.get(rename_source_key(key, renamings, converters)[0])
+        if cut is None:
+            continue
+        E, lo, hi, _ = cut
+        shape, data = tuple(getattr(lazy, "shape", ())), getattr(lazy, "data", None)
+        if len(shape) != 3 or shape[0] != E or data is None or data.ndim != 1 or data.shape[0] % E:
+            raise RuntimeError(
+                f"Unsloth: expert parallel loading cannot read experts [{lo}, {hi}) of the GGUF tensor {key} "
+                f"{shape}; load without UNSLOTH_EP_SIZE, or with DDP."
+            )
+        per = data.shape[0] // E
+        rows = copy.copy(lazy)
+        rows.data = data[lo * per : hi * per]
+        rows.shape = (hi - lo, *shape[1:])
+        out[key] = rows
+    return out
+
+
 def _replace_with_packed_modules_factory(original):
     """transformers' `replace_with_gguf_modules`, except MoE expert stacks keep their module (and so Unsloth's MoE
     forward and expert LoRA) with uint8 placeholder parameters the loader fills with blocks."""
@@ -1156,6 +1234,7 @@ def _replace_with_packed_modules_factory(original):
                 "at load. Update unsloth_zoo to keep them packed."
             )
         elif experts_plan:
+            cuts = _expert_parallel_cuts(model, experts_plan, kernel)
             for name, ggml_type in experts_plan.items():
                 if not kernel.supports(ggml_type):
                     continue
@@ -1167,8 +1246,12 @@ def _replace_with_packed_modules_factory(original):
                 E, rows, cols = param.shape
                 if cols % _ref.GGML_BLOCK[ggml_type][0]:
                     continue
+                cut = cuts.get(module_name)
+                if cut is not None:
+                    # Expert parallel loading: only this rank's experts [lo, hi) are read (_cut_expert_rows).
+                    module.__dict__.setdefault(_EXPERT_CUT, {})[param_name] = (E, *cut)
                 placeholder = torch.empty(
-                    (E, rows, _ref.row_bytes(ggml_type, cols)),
+                    (E if cut is None else cut[1] - cut[0], rows, _ref.row_bytes(ggml_type, cols)),
                     dtype = torch.uint8,
                     device = param.device,
                 )
@@ -1282,13 +1365,13 @@ def gguf_packed_load(gguf_path = None):
                 and owners
                 and any(h.path != self.header.path for h in owners.values())
             ):
-                return _split_state_dict(owners, self.header)
+                return _cut_expert_rows(self, model, _split_state_dict(owners, self.header))
             state_dict = saved_get_state_dict(self, checkpoint_file, model)
             scales = getattr(self, "_unsloth_weight_scales", None)
             if scales and isinstance(state_dict, dict):
                 drop = {info.name for info in scales.values()}
                 state_dict = {k: v for k, v in state_dict.items() if k not in drop}
-            return state_dict
+            return _cut_expert_rows(self, model, state_dict)
 
         def after_weight_loading(self, model, **kwargs):
             _check_every_parameter_fed(self, model)
@@ -1472,19 +1555,31 @@ def convert_gguf_packed_model(model, dtype = None):
         else:
             types_of = module.__dict__.pop("_unsloth_gguf_expert_types", None)
             expert_scales = module.__dict__.pop("_unsloth_gguf_expert_scales", {})
+            cuts = module.__dict__.pop(_EXPERT_CUT, {})
             if not types_of:
                 continue
             cls = gguf_expert_param_class()
             for param_name, (ggml_type, cols) in types_of.items():
                 param = module._parameters[param_name]
                 scale = expert_scales.get(param_name)
-                module._parameters[param_name] = cls(
+                new = cls(
                     param.data,
                     ggml_type = ggml_type,
                     packed_cols = cols,
                     packed_dtype = dtype,
                     packed_scales = None if scale is None else scale.to(param.device),
                 )
+                cut = cuts.get(param_name)
+                if cut is not None:
+                    # This rank's experts only, read at load: the logical shape stays the whole stack (PEFT sizes
+                    # the expert LoRA for every expert) and apply_expert_parallel finishes the shard.
+                    E, lo, hi, mark = cut
+                    tpn = _tp_native()
+                    new._original_shape = torch.Size((E,) + tuple(new._original_shape)[1:])
+                    setattr(new, tpn._EXPERT_PRELOAD, mark)
+                    kept = new.numel() * new.element_size()
+                    tpn.ep_packed_load_count(kept * E // (hi - lo), kept)
+                module._parameters[param_name] = new
                 if scale is not None:
                     census["scaled_experts"] = census.get("scaled_experts", 0) + 1
                 census["packed_experts"] += 1

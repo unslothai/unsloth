@@ -1174,7 +1174,7 @@ def _multi_ok(device):
             with torch.cuda.device(device):
                 for (p, g, m, v), seed, (neg, bc2) in zip(single, seeds, scalars):
                     _adamw_kernel[_grid(p.numel())](
-                        p, g, m, v, p.numel(), seed, *group_scalars[:4], neg, bc2, group_scalars[4],
+                        p, g, m, v, p.numel(), seed, 0, *group_scalars[:4], neg, bc2, group_scalars[4],
                         BLOCK = _BLOCK, enable_fp_fusion = False,
                     )  # fmt: skip
                 chunks = _chunk_table(_PROBE, device, sizes)

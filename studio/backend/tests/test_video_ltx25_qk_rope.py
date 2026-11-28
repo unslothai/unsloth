@@ -129,8 +129,21 @@ def test_processor_parity_cpu(perturbed):
         for stock, fused, kw in cases:
             assert torch.equal(stock(**kw), fused(**kw))
         if perturbed:
-            kw = dict(hidden_states = x, query_rotary_emb = rq, all_perturbed = True)
-            assert torch.equal(a_self(**kw), f_self(**kw))
+            # all-perturbed / mixed rows: the fused processor uses ltx-core's gate order (video_ltx25_stg_gates)
+            import copy
+
+            from core.inference.video_ltx25_stg_gates import processor_class
+
+            core_self = copy.deepcopy(a_self)
+            core_self.set_processor(processor_class()())
+            mixed = torch.tensor([1.0, 0.0]).view(2, 1, 1).to(torch.bfloat16)
+            x2 = torch.cat([x, x.flip(1)])
+            rq2 = tuple(torch.cat([t, t]) for t in rq)
+            for kw in (
+                dict(hidden_states = x, query_rotary_emb = rq, all_perturbed = True),
+                dict(hidden_states = x2, query_rotary_emb = rq2, perturbation_mask = mixed),
+            ):
+                assert torch.equal(core_self(**kw), f_self(**kw))
     # CPU: the gate keeps the stock chain in Python; the op never runs
     assert Q.STATS == before
 

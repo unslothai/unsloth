@@ -36,7 +36,7 @@ SCRIPT = textwrap.dedent(
         scalars = [sr._adamw_scalars(1e-3, 0.9, 0.999, t) for t in (1, 7, 300)]
         for (p, g, m, v), seed, (neg, bc2) in zip(single, seeds, scalars):
             sr._adamw_kernel[sr._grid(p.numel())](
-                p, g, m, v, p.numel(), seed, *group_scalars[:4], neg, bc2, group_scalars[4], BLOCK = sr._BLOCK
+                p, g, m, v, p.numel(), seed, 0, *group_scalars[:4], neg, bc2, group_scalars[4], BLOCK = sr._BLOCK
             )
         if swap_seeds:
             seeds = seeds[::-1]
@@ -69,7 +69,7 @@ SCRIPT = textwrap.dedent(
 
 def test_multi_tensor_kernel_is_bitwise_per_weight_kernel_interpreted(tmp_path):
     script = tmp_path / "check.py"
-    script.write_text(SCRIPT)
+    script.write_text(SCRIPT, encoding = "utf-8")
     env = dict(os.environ, TRITON_INTERPRET = "1")
     env.pop("UNSLOTH_BF16_SR_MULTI_TENSOR", None)
     out = subprocess.run(
@@ -82,3 +82,41 @@ def test_multi_tensor_kernel_is_bitwise_per_weight_kernel_interpreted(tmp_path):
     assert out.returncode == 0 and "MULTI_TENSOR_BITWISE_OK" in out.stdout, (
         out.stdout[-2000:] + out.stderr[-4000:]
     )
+
+
+PROBE_SCRIPT = textwrap.dedent(
+    """
+    import contextlib, importlib.util, sys, torch
+    # The probes are written for CUDA; on the CPU interpreter, device scoping, sync and pinning are no-ops.
+    torch.cuda.device = lambda device: contextlib.nullcontext()
+    torch.cuda.synchronize = lambda device = None: None
+    _empty = torch.empty
+    torch.empty = lambda *args, pin_memory = False, **kwargs: _empty(*args, **kwargs)
+    spec = importlib.util.spec_from_file_location("sr", sys.argv[1])
+    sr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sr)
+    cpu = torch.device("cpu")
+    print("TRITON_OK", sr._triton_ok(cpu))
+    print("MULTI_OK", sr._multi_ok(cpu))
+    """
+)
+
+
+def test_the_shipped_probes_pass_interpreted(tmp_path):
+    """_triton_ok and _multi_ok gate the one-pass and multi-tensor kernels per device and swallow any error
+    into "unavailable". A probe launching a kernel with a stale signature therefore turns the path off on
+    every GPU without failing anything, so run the probes themselves, not a copy of their launches."""
+    script = tmp_path / "probe.py"
+    script.write_text(PROBE_SCRIPT, encoding = "utf-8")
+    env = dict(os.environ, TRITON_INTERPRET = "1")
+    out = subprocess.run(
+        [sys.executable, str(script), str(ROOT / "unsloth/optimizers/bf16_stochastic_rounding.py")],
+        env = env,
+        capture_output = True,
+        text = True,
+        timeout = 600,
+    )
+    tail = out.stdout[-2000:] + out.stderr[-4000:]
+    assert out.returncode == 0, tail
+    assert "unavailable" not in out.stdout and "differs" not in out.stdout, tail
+    assert "TRITON_OK True" in out.stdout and "MULTI_OK True" in out.stdout, tail
