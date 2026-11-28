@@ -7982,6 +7982,9 @@ def unsloth_generic_save(
                 "Unsloth: `dtype` needs a newer unsloth_zoo. Update via "
                 "`pip install --upgrade --no-cache-dir unsloth_zoo`."
             )
+        if not in_place:
+            from unsloth.models.qat_expert_stacks import raise_if_export_cannot_use_trained_stacks
+            raise_if_export_cannot_use_trained_stacks(model)
         _trained_rope_factor = _gemma_rope_the_zoo_export_drops(model)
         if _trained_rope_factor is not None and push_to_hub:
             raise RuntimeError(

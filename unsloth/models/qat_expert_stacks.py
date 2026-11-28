@@ -18,6 +18,7 @@ __all__ = [
     "prepare_expert_stacks_for_qat",
     "bake_trainable_expert_stacks",
     "qat_expert_stack_stats",
+    "raise_if_export_cannot_use_trained_stacks",
     "EXPERT_STACKS_ENV",
 ]
 
@@ -179,6 +180,7 @@ _FLOAT_DTYPES = (torch.bfloat16, torch.float16, torch.float32)
 _HOOKS = "_unsloth_qat_expert_hooks"
 _ROUNDED = "_unsloth_qat_expert_rounded"
 _INCOMING = "_unsloth_qat_expert_incoming"
+_MERGE_BASE_HOOK = "_unsloth_merge_base"  # unsloth_zoo.saving_utils.MERGE_BASE_HOOK: the LoRA export merges onto this
 _META = "unsloth_qat_expert_rounded"  # state dict metadata: fingerprints of this module's rounded stacks
 _STATS = {"fake_quantized": 0, "rounded": 0, "skipped": {}}
 
@@ -307,6 +309,7 @@ def _round_stack(owner, attr, quantizer, transposed):
     plan[attr] = (quantizer, transposed, _fingerprint(p))
     if not first:
         return
+    owner.__dict__[_MERGE_BASE_HOOK] = _MergeBaseHook(owner)
 
     def mark(module, state_dict, prefix, local_metadata):
         rounded = module.__dict__.get(_ROUNDED, {})
@@ -335,6 +338,97 @@ def _round_stack(owner, attr, quantizer, transposed):
     owner._register_state_dict_hook(mark)
     owner._register_load_state_dict_pre_hook(before_load, with_module = True)
     owner.register_load_state_dict_post_hook(after_load)
+
+
+# A merged weight further than this from the checkpoint tensor it replaces is a layout mismatch, not rounding: every
+# weight scheme moves a weight by at most about half a quantization step (relative error <= ~0.2 for 4-bit grids).
+_LAYOUT_GUARD = 0.5
+
+
+class _MergeBaseHook:
+    """The rounded stacks as the base the LoRA export merges onto (unsloth_zoo.saving_utils._trained_merge_base).
+
+    The export reads the downloaded checkpoint, which holds W; the adapter trained on Q(W), so merging onto W
+    would write W + delta, neither the trained model nor on the grid. For `parameter_name`, return the rounded
+    stack in the layout of the checkpoint tensor `W`: the fused stack itself, or one expert's (out, in) gate / up /
+    down weight. Raises when the stack cannot be mapped onto `W` (the export is then refused). A class, not a
+    closure, so a deep copy or a pickle of the model carries a hook bound to its own copy of the experts module."""
+
+    def __init__(self, owner):
+        self.owner = owner
+
+    def __call__(
+        self,
+        parameter_name,
+        W,
+        role,
+        expert_idx = None,
+    ):
+        owner = self.owner
+        rounded = owner.__dict__.get(_ROUNDED) or {}
+        if parameter_name not in rounded:
+            return None
+        live = owner._parameters.get(parameter_name)
+        if live is None or live.dim() != 3:
+            return None
+        _, transposed, _ = rounded[parameter_name]
+        live = live.detach()
+        if W.dim() == 3:
+            base = live
+        else:
+            if expert_idx is None or not 0 <= expert_idx < live.shape[0]:
+                raise RuntimeError(
+                    f"Unsloth: cannot place expert {expert_idx} of the QAT-rounded {parameter_name} stack "
+                    f"({live.shape[0]} experts) in the export."
+                )
+            linear = (
+                live[expert_idx].t() if transposed else live[expert_idx]
+            )  # (out, in), like nn.Linear
+            rows = W.shape[0]
+            if role == "gate":
+                base = linear[:rows]
+            elif role == "up":
+                base = linear[
+                    linear.shape[0] - rows :
+                ]  # gate_up holds gate then up; ungated: up alone
+            else:
+                base = linear
+        mismatch = tuple(base.shape) != tuple(W.shape)
+        if not mismatch:
+            w = W.detach().to(base.device, torch.float32)
+            mismatch = bool(
+                torch.linalg.vector_norm(base.float() - w)
+                > _LAYOUT_GUARD * torch.linalg.vector_norm(w)
+            )
+        if mismatch:
+            raise RuntimeError(
+                f"Unsloth: QAT rounded the frozen {parameter_name} expert stack onto the quantization grid and "
+                "the LoRA adapter trained on that rounded stack, but the checkpoint stores these experts in a "
+                f"layout this export cannot match it to (checkpoint {tuple(W.shape)}, stack {tuple(live.shape)}, "
+                f"{role}). Merging onto the checkpoint would export weights the model never trained on, so the "
+                "export was stopped. Set UNSLOTH_QAT_EXPERT_STACKS=0 before preparing the model to train on the "
+                "unrounded experts instead."
+            )
+        return base
+
+
+def raise_if_export_cannot_use_trained_stacks(model):
+    """Refuse a LoRA merge export of QAT-rounded expert stacks with an unsloth_zoo that would merge the adapter
+    onto the downloaded (unrounded) experts instead of the rounded ones it trained on."""
+    modules = getattr(model, "modules", None)
+    if not callable(modules) or not any(_MERGE_BASE_HOOK in vars(m) for m in modules()):
+        return
+    try:
+        import unsloth_zoo.saving_utils as saving_utils
+    except Exception:
+        return
+    if getattr(saving_utils, "MERGE_BASE_HOOK", None) == _MERGE_BASE_HOOK:
+        return
+    raise RuntimeError(
+        "Unsloth: this model's MoE expert stacks were rounded onto the QAT grid and its LoRA adapter trained on "
+        "them, but the installed unsloth_zoo merges the adapter onto the downloaded experts, so the export would "
+        "not be the trained model. Update via `pip install --upgrade --no-cache-dir unsloth_zoo`."
+    )
 
 
 def _install_hooks(owner, attr, quantizer, transposed):
