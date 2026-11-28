@@ -247,7 +247,8 @@ def test_no_op_cases(helpers, tiny_tokenizer, monkeypatch, tmp_path, case):
     if case == "tokenizer_eos":  # get_chat_template(map_eos_token = True): TRL already stops on it
         tokenizer.eos_token = "<|im_end|>"
     model = _model(gen_eos)
-    args = _args(use_vllm = True)
+    # HF path for these two: TRL already stops on the id there (vLLM is covered below).
+    args = _args(use_vllm = case not in ("already", "tokenizer_eos"))
     if case == "ignore_eos_kwargs":
         args.generation_kwargs = {"ignore_eos": True}
     if case == "ignore_eos_sampling_params":
@@ -259,6 +260,33 @@ def test_no_op_cases(helpers, tiny_tokenizer, monkeypatch, tmp_path, case):
     )
     assert model.generation_config.eos_token_id == gen_eos
     assert args.generation_kwargs is user_kwargs
+
+
+@pytest.mark.parametrize("case", ["already", "tokenizer_eos"])
+def test_vllm_stops_even_when_in_memory_config_has_it(
+    helpers, tiny_tokenizer, monkeypatch, tmp_path, case
+):
+    """vLLM reads the checkpoint's generation_config.json, not the in-memory one TRL masks with."""
+    tokenizer = _qwen_base_tokenizer(tiny_tokenizer)
+    eot = tokenizer.convert_tokens_to_ids("<|im_end|>")
+    eos = tokenizer.eos_token_id
+    _fake_trl(monkeypatch, tmp_path, "aware")
+    gen_eos = [eos, eot] if case == "already" else eos
+    if case == "tokenizer_eos":
+        tokenizer.eos_token = "<|im_end|>"
+    model = _model(gen_eos)
+    args = _args(use_vllm = True)
+    assert (
+        helpers["_unsloth_rl_end_of_turn_stop"]("grpo_trainer", model, tokenizer, CONV, args) == eot
+    )
+    assert model.generation_config.eos_token_id == gen_eos
+    assert args.generation_kwargs == {"stop_token_ids": [eot]}
+    # A user stop list that already has it is left alone.
+    args = _args(use_vllm = True, generation_kwargs = {"stop_token_ids": [eot]})
+    assert (
+        helpers["_unsloth_rl_end_of_turn_stop"]("grpo_trainer", model, tokenizer, CONV, args)
+        is None
+    )
 
 
 def test_extra_args_code_runs_in_trainer_init(helpers, tiny_tokenizer, monkeypatch, tmp_path):
