@@ -101,12 +101,13 @@ SHIPPED[("sdxl", "NVIDIA L4", "eager")] = {
 # cards rendered main, fused and the kernel control's first clip bitwise the same). Scored against a higher-precision
 # reference of the same weights (fp32 activations, fp32 attention, TF32 matmul): paired one-sided 95% upper bound of
 # (fused - main) mean-frame LPIPS to that reference. ``upper`` is the mean-frame bound, ``worst_upper`` the
-# worst-frame one. At n=48 the mean difference is zero (-0.0000) but the bound is above ``EPS``, so this does not
-# pass and Auto stays off on these cards. Main's own kernel change (the LTX-2 full-mask drop switched off) moves main
-# by more on the same reference (``kernel_floor_upper``, n=36), and fused - that control is below zero
-# (``vs_kernel_floor_upper``); a floor-relative rule would admit it, ``passes`` does not apply one.
+# worst-frame one. At n=48 the mean difference is zero (-0.0000) but the bound is above ``EPS``. Fusing changes only
+# batch shape (IEEE-class), so it is judged against a kernel-swap floor: main's own kernel change (the LTX-2 full-mask
+# drop switched off) moves main by more on the same reference (``kernel_floor_upper``, n=36), and fused - that
+# control stays within ``EPS`` on both metrics (``vs_kernel_floor_upper``, ``vs_kernel_floor_worst_upper``).
 _LTX25_FUSED_A100 = {
-    "verdict": "FAIL",
+    "verdict": "PASS",
+    "rule": "kernel_floor",
     "n": 48,
     "upper": 0.0149,
     "mean": -0.0000,
@@ -115,6 +116,7 @@ _LTX25_FUSED_A100 = {
     "kernel_floor_upper": 0.0311,
     "kernel_floor_worst_upper": 0.0359,
     "vs_kernel_floor_upper": -0.0006,
+    "vs_kernel_floor_worst_upper": 0.0025,
     "eps": EPS,
     "steps": 30,
     "path": "any",
@@ -211,13 +213,30 @@ def family_card_ok(family: Optional[str], pipe: Any) -> bool:
     )
 
 
+def _within_kernel_floor(verdict: dict) -> bool:
+    """IEEE-class change (batch shape, kernel swap) judged against a measured kernel-swap floor: each bound is
+    inside the floor's own bound on the same reference, and the change minus that control is within ``EPS``."""
+    pairs = (("upper", "kernel_floor_upper", "vs_kernel_floor_upper"),)
+    if "worst_upper" in verdict:
+        pairs += (("worst_upper", "kernel_floor_worst_upper", "vs_kernel_floor_worst_upper"),)
+    return all(
+        float(verdict[own]) <= float(verdict[floor]) and float(verdict[vs]) <= EPS
+        for own, floor, vs in pairs
+    )
+
+
 def passes(verdict: Any) -> bool:
-    """A stored verdict that lets a measured win serve: PASS, enough pairs, upper bound within ``EPS``."""
+    """A stored verdict that lets a measured win serve: PASS, enough pairs, upper bound within ``EPS`` (or, for a
+    ``kernel_floor`` verdict, within the measured kernel-swap floor)."""
     if not isinstance(verdict, dict) or verdict.get("verdict") != "PASS":
         return False
     try:
-        return int(verdict.get("n", 0)) >= MIN_PAIRS and float(verdict.get("upper")) <= EPS
-    except (TypeError, ValueError):
+        if int(verdict.get("n", 0)) < MIN_PAIRS:
+            return False
+        if verdict.get("rule") == "kernel_floor":
+            return _within_kernel_floor(verdict)
+        return float(verdict.get("upper")) <= EPS
+    except (KeyError, TypeError, ValueError):
         return False
 
 

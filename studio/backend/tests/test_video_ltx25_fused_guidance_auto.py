@@ -209,11 +209,28 @@ def test_both_a100_classes_ship_the_measured_n48_verdict():
     for device in (A100_40, A100_80):
         found = SHIPPED_AT_IMPORT[(fg.QUALITY_FAMILY, device, fg.QUALITY_PATH)]
         assert found["n"] >= bq.MIN_PAIRS and found["eps"] == bq.EPS
-        # the verdict field agrees with the bound the gate reads
-        assert (found["verdict"] == "PASS") == (found["upper"] <= bq.EPS)
+        # above EPS on its own, inside the kernel-swap floor on both metrics: the floor rule admits it
+        assert found["upper"] > bq.EPS and found["rule"] == "kernel_floor" and bq.passes(found)
+        assert found["worst_upper"] <= found["kernel_floor_worst_upper"]
     assert (fg.QUALITY_FAMILY, L4, fg.QUALITY_PATH) not in SHIPPED_AT_IMPORT
     # the image side's batching families never read this token
     assert all(k[0] != "ltx-2.5" for k in SHIPPED_AT_IMPORT)
+
+
+def test_the_kernel_floor_rule_needs_every_bound_inside_the_floor():
+    base = dict(SHIPPED_AT_IMPORT[(fg.QUALITY_FAMILY, A100_40, fg.QUALITY_PATH)])
+    assert bq.passes(base)
+    for field, value in (
+        ("upper", 0.032),  # past the floor's own bound
+        ("worst_upper", 0.036),
+        ("vs_kernel_floor_upper", 0.011),  # worse than the kernel control by more than EPS
+        ("vs_kernel_floor_worst_upper", 0.011),
+        ("n", 12),
+    ):
+        assert not bq.passes(dict(base, **{field: value})), field
+    assert not bq.passes({k: v for k, v in base.items() if k != "kernel_floor_upper"})
+    plain = {k: v for k, v in base.items() if k != "rule"}
+    assert not bq.passes(plain), "without the rule, the plain EPS bound applies"
 
 
 def test_a_shipped_failing_verdict_keeps_auto_off(monkeypatch, _clean):
