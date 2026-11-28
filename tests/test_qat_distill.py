@@ -57,6 +57,9 @@ def _hidden_states_forward(model):
         hidden = self.model(
             input_ids = input_ids, attention_mask = attention_mask, use_cache = False
         ).last_hidden_state
+        keep = kwargs.get("logits_to_keep") or kwargs.get("num_logits_to_keep")
+        if keep and kwargs.get("labels") is None:  # Unsloth's forward slices only without labels
+            hidden = hidden[:, -keep:]
         if os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") == "1":
             return CausalLMOutputWithPast(logits = hidden)
         return CausalLMOutputWithPast(logits = self.lm_head(hidden))
@@ -316,6 +319,22 @@ def test_dense_fallback_matches_fused():
     finally:
         os.environ.pop("UNSLOTH_FUSED_LINEAR")
     assert abs(fused.item() - dense.item()) <= 2e-3 * abs(dense.item())
+
+
+@pytest.mark.parametrize("fused", ["1", "0"])
+@pytest.mark.parametrize("name", ["logits_to_keep", "num_logits_to_keep"])
+def test_logits_slicing_arguments_do_not_reach_the_label_free_forwards(name, fused, monkeypatch):
+    """A batch carrying logits_to_keep: the labelled training forward ignores it, so the QAD forwards (run
+    without labels) must not slice either, or the outputs stop lining up with the shifted labels."""
+    student, _ = _student("int8", distill = {"coef": 0.5, "beta": 0.0, "temperature": 1.0})
+    student.train()
+    monkeypatch.setenv("UNSLOTH_FUSED_LINEAR", fused)
+    x = _ids(2, 12, seed = 6)
+    plain = qd.qat_distill_compute_loss(_Trainer(), student, {"input_ids": x, "labels": x.clone()})
+    sliced = qd.qat_distill_compute_loss(
+        _Trainer(), student, {"input_ids": x, "labels": x.clone(), name: 3}
+    )
+    torch.testing.assert_close(sliced, plain)
 
 
 def test_dense_fallback_does_not_transform_logits_twice(monkeypatch):

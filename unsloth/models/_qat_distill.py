@@ -334,8 +334,19 @@ def qat_distill_compute_loss(
     except Exception:
         pass
     shift_labels = _shifted_labels(inputs)
+    # Without labels the forward may slice to the last logits_to_keep positions; the losses score every shifted
+    # label, so drop the slicing arguments too (a labelled training forward ignores them anyway).
     forward_inputs = {
-        k: v for k, v in inputs.items() if k not in ("labels", "shift_labels", "num_items_in_batch")
+        k: v
+        for k, v in inputs.items()
+        if k
+        not in (
+            "labels",
+            "shift_labels",
+            "num_items_in_batch",
+            "logits_to_keep",
+            "num_logits_to_keep",
+        )
     }
     forward_inputs.setdefault("use_cache", False)
 
