@@ -358,17 +358,32 @@ def _cache_usable(W):
     return mode in ("1", "true", "on") or _armed()
 
 
+_BUDGET = {}  # device -> [optimizer step, free bytes, total bytes, peak reserved, bytes stored since]
+
+
 def _cache_fits(device, nbytes):
+    """Whether one more cached weight fits. The device is queried once per optimizer step, not per store:
+    cudaMemGetInfo costs about 1 ms (20 ms on a busy multi-process GPU), and every layer stores once per step."""
     if _memo_mode() in ("1", "true", "on") or device.type != "cuda":
         return True
-    try:
-        total = torch.cuda.get_device_properties(device).total_memory
-        free, _ = torch.cuda.mem_get_info(device)
-        peak = torch.cuda.max_memory_reserved(device)
-    except Exception:
-        return False
+    step = _CACHE_STATE["steps"]
+    budget = _BUDGET.get(device)
+    if budget is None or budget[0] != step:
+        try:
+            total = torch.cuda.get_device_properties(device).total_memory
+            free, _ = torch.cuda.mem_get_info(device)
+            # Plus what the caching allocator holds unused: last step's entries, freed at this step, sit there.
+            free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+            peak = torch.cuda.max_memory_reserved(device)
+        except Exception:
+            return False
+        budget = _BUDGET[device] = [step, free, total, peak, 0]
+    _, free, total, peak, since = budget
     used = _CACHE_STATE["bytes"].get(device, 0)
-    return peak + used + nbytes <= _CACHE_DEVICE_FRACTION * total and nbytes < free
+    if peak + used + nbytes <= _CACHE_DEVICE_FRACTION * total and nbytes + since < free:
+        budget[4] += nbytes
+        return True
+    return False
 
 
 def _cached(kind, key, W, A, B, scale, compute_fn):

@@ -647,3 +647,32 @@ def test_microscaling_exported_weights_are_bitwise_the_trained_ones(scheme, monk
         exported = plain[0].weight.dequantize(W.dtype)
         assert torch.equal(exported, quantized(merged))
         assert not torch.equal(exported, quantized(base.weight.detach()))
+
+
+def test_cache_budget_queries_the_device_once_per_optimizer_step(monkeypatch):
+    """cudaMemGetInfo costs ~1 ms (20 ms on a busy GPU) and every layer stores once per step: query once per step
+    and count the step's stores against that reading (plus what the allocator holds unused)."""
+    import types as _types
+
+    calls = []
+    GB = 2**30
+    monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "auto")
+    monkeypatch.setattr(
+        torch.cuda, "mem_get_info", lambda d = None: (calls.append(d) or (3 * GB, 80 * GB))
+    )
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda d = None: _types.SimpleNamespace(total_memory = 80 * GB),
+    )
+    monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda d = None: 10 * GB)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda d = None: 12 * GB)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda d = None: 11 * GB)
+    monkeypatch.setitem(qlm._CACHE_STATE, "steps", 1000)
+    monkeypatch.setattr(qlm, "_BUDGET", {})
+    device = torch.device("cuda", 0)
+    fits = [qlm._cache_fits(device, GB) for _ in range(5)]
+    assert len(calls) == 1
+    assert fits == [True, True, True, False, False]  # 3 GB driver free + 1 GB held by the allocator
+    qlm._CACHE_STATE["steps"] += 1
+    assert qlm._cache_fits(device, GB) and len(calls) == 2
