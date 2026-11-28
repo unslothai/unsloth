@@ -1850,7 +1850,8 @@ _SHIM_ROWS = (
     and bool(getattr(bnb, "__unsloth_shim__", False))
     and os.environ.get("UNSLOTH_SHIM_ROWS", "1") != "0"
 )
-_SHIM_ROWS_MAX = int(os.environ.get("UNSLOTH_SHIM_ROWS_MAX", "8"))
+# The rows GEMV unrolls at most 8 rows per program.
+_SHIM_ROWS_MAX = max(2, min(8, int(os.environ.get("UNSLOTH_SHIM_ROWS_MAX", "8"))))
 _SHIM_ROWS_MIN_NK = int(os.environ.get("UNSLOTH_SHIM_ROWS_MIN_NK", str(3 << 20)))
 _SHIM_MMA = _SHIM_ROWS and os.environ.get("UNSLOTH_SHIM_MMA", "1") != "0"
 _SHIM_MMA_OK = {}
@@ -2099,10 +2100,11 @@ def fast_linear_forward(
         # The stand-in where bitsandbytes would run its fused gemm_4bit here (T4 fp16, see _bnb_gemm_4bit_ok);
         # every other GPU dequantizes with either package, so outputs stay bitwise equal there.
         _SHIM_ROWS
+        and not _is_compiling()
         and 2 <= bsz <= _BNB_GEMM_4BIT_MAX_ROWS
         and X.dtype is torch.float16
         and X.is_cuda
-        and _bnb_gemm_4bit_arch_ok(X.device)
+        and _bnb_gemm_4bit_device_ok(X.device)
         and (rows := _shim_rows_linear(X.reshape(bsz, in_dim), W, W_quant)) is not None
     ):
         out = rows if out is None else out.copy_(rows)

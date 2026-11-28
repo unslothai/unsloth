@@ -398,7 +398,8 @@ def _rows_per_program(M, max_rows = None):
     max_rows (the bitsandbytes stand-in, CUDA only): programs of up to max_rows rows, the last group masked by
     N_ROWS."""
     if max_rows is not None and not _ROCM:
-        return max(min(M, max_rows), 1)
+        # The kernels unroll at most 8 rows per program.
+        return max(min(M, max_rows, 8), 1)
     if M <= 4:
         return max(M, 1)
     if _ROCM:
@@ -437,7 +438,7 @@ def _launch(
         # A dynamic batch under torch.compile: a row-count constexpr would pin the graph to one M
         # (mark_dynamic raised, dynamic=True compiled a graph per M). One row per program keeps M runtime;
         # with max_rows (the stand-in), programs of max_rows rows, the last group masked by N_ROWS.
-        m_rows = 1 if max_rows is None or _ROCM else max_rows
+        m_rows = 1 if max_rows is None or _ROCM else min(max_rows, 8)
     else:
         m_rows = _rows_per_program(M, max_rows)
     m_groups = (M + m_rows - 1) // m_rows

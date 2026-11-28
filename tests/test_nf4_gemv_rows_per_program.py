@@ -29,3 +29,18 @@ def test_cuda_rows_unchanged(monkeypatch):
     for M in range(0, 129):
         old = max(M, 1) if M <= 4 else next(r for r in (4, 3, 2, 1) if M % r == 0)
         assert nf4_gemv._rows_per_program(M) == old, M
+
+
+def test_stand_in_rows_per_program(monkeypatch):
+    # The bitsandbytes stand-in passes max_rows: programs of up to max_rows rows (the kernels unroll at most 8),
+    # the last group masked; ROCm keeps its one-row rule above 4.
+    monkeypatch.setattr(nf4_gemv, "_ROCM", False)
+    for max_rows in (2, 4, 8, 16):
+        for M in range(1, 17):
+            assert nf4_gemv._rows_per_program(M, max_rows) == max(min(M, max_rows, 8), 1), (
+                M,
+                max_rows,
+            )
+    monkeypatch.setattr(nf4_gemv, "_ROCM", True)
+    assert nf4_gemv._rows_per_program(6, 8) == 1
+    assert nf4_gemv._rows_per_program(3, 8) == 3
