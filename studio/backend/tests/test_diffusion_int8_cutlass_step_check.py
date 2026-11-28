@@ -591,3 +591,33 @@ def test_a_merged_deferred_job_runs_every_finalizer(monkeypatch):
     assert len(job.units) == 3  # one ``before``, both units
     job.after()
     assert calls == ["step", "live"]
+
+
+def test_a_render_between_step_units_still_completes_the_check(monkeypatch):
+    """A render at another already-raced resolution lands between two step units and changes what the step runs:
+    the pairs taken so far are dropped, and the units left still finish a full check on the new signature."""
+    disk: dict = {}
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_CUTLASS_STEP_CHECK", "0")
+    s0 = _Studio(monkeypatch, "ada_droop", disk)
+    s0.load()
+    s0.render()
+    s0.idle()
+    s0.render(rows_at = 2100)
+    s0.idle()  # both row buckets raced and stored
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_INT8_CUTLASS_STEP_CHECK")
+    s = _Studio(monkeypatch, "ada_droop", disk)
+    s.load()
+    s.render()
+    (job,) = s.jobs
+    s.jobs.clear()
+    before, first, *rest = job
+    before()
+    assert first() is not False
+    s.render(rows_at = 2100)  # between units: the step signature moves
+    for fn in rest:
+        for _ in range(5):
+            if fn() is not False:
+                break
+    step = g8._CUT_STEP.get(0)
+    assert step is not None and step.get("how") == "measured", step
+    assert len(step.get("us") or []) == cut._STEP_PAIRS, step

@@ -1782,20 +1782,26 @@ def _step_unit(index: int, state: dict, logger: Any) -> Any:
         if stored is not None:
             state["done"] = True
             return int(_step_publish(index, mix, sig, stored, logger, "stored") > 0)
-    with hold_device_off_capture(index) as safe:
-        if not safe:
-            return False
-        with torch.cuda.device(index), _empty_cache_outside_capture():
-            got = _step_pair(index, mix, cutlass_first = len(state["pairs"]) % 2 == 0)
-    if got is None:
-        state["done"] = (
-            True  # no room for the operands: the race verdicts stand, checked again next load
-        )
-        return 0
-    c, t = got["cutlass"], got["triton"]
-    state["pairs"].append((c["us"], t["us"]))
-    state["mhz"].append((c.get("mhz"), t.get("mhz")))
-    state["w"].append((c.get("w"), t.get("w")))
+    state["left"] = state.get("left", cut._STEP_PAIRS) - 1
+    while True:
+        with hold_device_off_capture(index) as safe:
+            if not safe:
+                state["left"] += 1
+                return False
+            with torch.cuda.device(index), _empty_cache_outside_capture():
+                got = _step_pair(index, mix, cutlass_first = len(state["pairs"]) % 2 == 0)
+        if got is None:
+            state["done"] = (
+                True  # no room for the operands: the race verdicts stand, checked again next load
+            )
+            return 0
+        c, t = got["cutlass"], got["triton"]
+        state["pairs"].append((c["us"], t["us"]))
+        state["mhz"].append((c.get("mhz"), t.get("mhz")))
+        state["w"].append((c.get("w"), t.get("w")))
+        # a signature reset dropped earlier pairs: the units still queued cannot finish, so this one takes the rest
+        if cut._STEP_PAIRS - len(state["pairs"]) <= max(state["left"], 0):
+            break
     if len(state["pairs"]) < cut._STEP_PAIRS:
         return 0
     state["done"] = True
@@ -1846,7 +1852,7 @@ def _queue_step(
             defer.request_refresh()
         return False
     _CUT_STEP_QUEUED[index] = True
-    state = {"sig": None, "pairs": [], "mhz": [], "w": [], "done": False}
+    state = {"sig": None, "pairs": [], "mhz": [], "w": [], "done": False, "left": cut._STEP_PAIRS}
     defer.schedule(
         index,
         [partial(_step_unit, index, state, logger) for _ in range(cut._STEP_PAIRS)],
