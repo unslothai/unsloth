@@ -273,3 +273,27 @@ def test_linear4bit_dynamic_compile_keeps_the_frame():
     )
     assert out["breaks"] == 0, out
     assert max(out["errs"]) < 2**-7, out
+
+
+def test_autocast_to_another_dtype_keeps_the_dense_path():
+    # Under autocast F.linear computes in the autocast dtype; the rows kernels compute in X's, so they must
+    # step aside, compiled or not.
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("needs bf16 autocast")
+    out = run(
+        """
+        W = torch.randn(1024, 1152, dtype = torch.float16, device = "cuda") / 1152 ** 0.5
+        Wq, qs = F.quantize_4bit(W, blocksize = 64, compress_statistics = True, quant_type = "nf4")
+        fn = torch.compile(lambda x: bnb.matmul_4bit(x, Wq.t(), quant_state = qs), fullgraph = True)
+        res = {}
+        for M in (1, 4, 8):
+            X = torch.randn(M, 1, 1152, dtype = torch.float16, device = "cuda")
+            with torch.no_grad(), torch.autocast("cuda", dtype = torch.bfloat16):
+                eager = bnb.matmul_4bit(X, Wq.t(), quant_state = qs)
+                compiled = fn(X)
+            res[M] = [str(eager.dtype), str(compiled.dtype)]
+        print("OUT " + json.dumps(res))
+        """
+    )
+    for M, dtypes in out.items():
+        assert dtypes == ["torch.bfloat16", "torch.bfloat16"], (M, dtypes)

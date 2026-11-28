@@ -90,7 +90,11 @@ def _decode_rows(A, B, quant_state, bias):
         return None
     if rows == 1:
         compiling = torch.compiler.is_compiling()
-        if not (compiling or U._TRITON_GEMV_EAGER) or (not compiling and U._shim_rows_declined(A)):
+        if (
+            not (compiling or U._TRITON_GEMV_EAGER)
+            or U._shim_autocast_mismatch(A)
+            or (not compiling and U._shim_rows_declined(A))
+        ):
             return None
         result = U.fast_gemv(A.reshape(1, 1, K), B, quant_state)
     else:

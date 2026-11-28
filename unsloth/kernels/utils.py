@@ -1902,18 +1902,18 @@ _forward_ad = torch.autograd.forward_ad
 _dispatch_stack = getattr(torch._C, "_len_torch_dispatch_stack", None)
 
 
+def _shim_autocast_mismatch(X):
+    """Autocast to another dtype: F.linear would follow it, the rows kernels compute in X's dtype. Dynamo
+    folds both queries to constants (torch >= 2.4 takes the device type), so this also holds when compiled."""
+    device_type = X.device.type
+    return (
+        torch.is_autocast_enabled(device_type) and torch.get_autocast_dtype(device_type) != X.dtype
+    )
+
+
 def _shim_rows_declined(X):
-    """Eager calls the raw-pointer kernels must not take: a different autocast dtype (F.linear would follow it),
-    forward-mode AD, a TorchDispatchMode or a JIT trace (they keep the dispatched ops)."""
-    try:
-        if (
-            torch.is_autocast_enabled(X.device.type)
-            and torch.get_autocast_dtype(X.device.type) != X.dtype
-        ):
-            return True
-    except Exception:
-        if torch.is_autocast_enabled():
-            return True
+    """Eager calls the raw-pointer kernels must not take: forward-mode AD, a TorchDispatchMode or a JIT trace
+    (they keep the dispatched ops), or a tensor subclass."""
     return (
         getattr(_forward_ad, "_current_level", -1) >= 0
         or (_dispatch_stack is not None and _dispatch_stack() != 0)
@@ -1943,7 +1943,7 @@ def _shim_rows_linear(X, W, quant_state):
     if W.numel() * 2 != N * K or not (W.is_contiguous() or W.t().is_contiguous()):
         return None
     compiling = _is_compiling()
-    if not compiling and _shim_rows_declined(X):
+    if _shim_autocast_mismatch(X) or (not compiling and _shim_rows_declined(X)):
         return None
     gemv_ok = compiling or _TRITON_GEMV_EAGER
     if M <= 4:
