@@ -1410,3 +1410,33 @@ def test_child_inherits_the_streamed_ddp_layout(clean):
     plain = {"load_in_4bit": False}
     auto.resolve_for_load(_from_pretrained, ("org/model",), plain)
     assert "offload_layers" not in plain
+
+
+def test_streamed_ddp_refuses_loads_without_checkpointing(clean):
+    """Block swap needs gradient checkpointing: a load that turns it off keeps FSDP2."""
+    _, _, auto = clean
+    for off in (False, 0):
+        why = auto._block_swap_refusal({"use_gradient_checkpointing": off})
+        assert why is not None and "gradient checkpointing" in why, why
+    for on in ("unsloth", True):
+        why = auto._block_swap_refusal({"use_gradient_checkpointing": on})
+        assert why is None or "gradient checkpointing" not in why, why
+
+
+def test_streamed_ddp_needs_the_zoo_streaming_functions(clean, tmp_path, monkeypatch):
+    """A zoo that ships block_swap.py without load_layers_to_host / plan_block_swap would load every layer."""
+    _, _, auto = clean
+    pkg = tmp_path / "unsloth_zoo"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "block_swap.py").write_text("def swap():\n    pass\n")
+    (pkg / "device_map_planner.py").write_text("def plan_block_swap(*a):\n    pass\n")
+    spec = types.SimpleNamespace(origin = str(pkg / "__init__.py"))
+    monkeypatch.setattr(auto.importlib.util, "find_spec", lambda name: spec)
+    assert "load_layers_to_host" in auto._block_swap_refusal({})
+    (pkg / "block_swap.py").write_text("def load_layers_to_host(n):\n    pass\n")
+    (pkg / "device_map_planner.py").write_text("x = 1\n")
+    assert "plan_block_swap" in auto._block_swap_refusal({})
+    (pkg / "device_map_planner.py").write_text("def plan_block_swap(*a):\n    pass\n")
+    why = auto._block_swap_refusal({})
+    assert why is None or "unsloth_zoo" not in why, why

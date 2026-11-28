@@ -405,6 +405,9 @@ def _block_swap_refusal(call):
             return why
     if call.get("text_only"):
         return "text_only loads a decoder the repo config does not describe"
+    gc = call.get("use_gradient_checkpointing")
+    if gc is not None and not gc:
+        return "use_gradient_checkpointing = False (block swap needs gradient checkpointing)"
     if call.get("state_dict") is not None:
         return "a state_dict load cannot stream from host RAM"
     if call.get("use_safetensors") is False:
@@ -418,8 +421,21 @@ def _block_swap_refusal(call):
         origin = zoo.origin if zoo is not None else None
     except (ImportError, ValueError):
         origin = None
-    if not origin or not os.path.exists(os.path.join(os.path.dirname(origin), "block_swap.py")):
+    if not origin:
         return "this unsloth_zoo has no block swap"
+    # The loaders fall back to zero offloaded layers when either is missing, so read for both, by source.
+    for file, fn in (
+        ("block_swap.py", "load_layers_to_host"),
+        ("device_map_planner.py", "plan_block_swap"),
+    ):
+        path = os.path.join(os.path.dirname(origin), file)
+        try:
+            with open(path, encoding = "utf-8") as f:
+                found = f"def {fn}(" in f.read()
+        except OSError:
+            found = False
+        if not found:
+            return f"this unsloth_zoo has no {fn} (load-time block swap streaming)"
     return _discrete_cuda_why()
 
 
