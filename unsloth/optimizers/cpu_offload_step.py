@@ -265,14 +265,14 @@ class CpuStepEngine:
         hparams,
         coef = None,
     ):
+        # A weight seen for the first time copies its master here, on the current stream (blocking).
+        slots = [self.slot(p) for p in params]
         compute = torch.cuda.current_stream(self.device)
         ready = torch.cuda.Event()
         ready.record(compute)
         self.d2h.wait_event(ready)
-        slots = []
         with torch.cuda.stream(self.d2h):
-            for p, g in zip(params, grads):
-                s = self.slot(p)
+            for s, g in zip(slots, grads):
                 if s.busy:
                     raise RuntimeError(
                         "Unsloth: a weight was handed to the CPU optimizer step twice in one step."
@@ -281,7 +281,6 @@ class CpuStepEngine:
                 g.record_stream(self.d2h)
                 if coef is not None:
                     s.coef.copy_(coef.detach().reshape(1), non_blocking = True)
-                slots.append(s)
         if coef is not None:
             # Made on the compute stream and dropped by the caller: keep its memory until this copy ran.
             coef.record_stream(self.d2h)

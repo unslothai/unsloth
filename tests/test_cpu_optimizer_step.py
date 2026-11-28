@@ -348,12 +348,20 @@ def test_clip_coefficient_survives_its_caller():
     engine = m.CpuStepEngine(threads = 1)
     p = torch.nn.Parameter(torch.randn(8192, device = "cuda"))
     hp = dict(kind = "adamw", lr = 0.0, beta1 = 0.9, beta2 = 0.999, eps = 1e-8, weight_decay = 0.0)
+    engine.slot(p)  # its host buffers first: the first copy of the weight blocks on the copy stream
+    grad = torch.randn(8192, device = "cuda")
+    # Load these kernels first: lazy module loading on a cold process can outlast the stall below.
+    torch.clamp(torch.full((), 3.0, device = "cuda"), max = 1.0).cpu()
     with torch.cuda.stream(engine.d2h):
-        torch.cuda._sleep(200_000_000)
+        torch.cuda._sleep(1000)
+    torch.cuda.synchronize()
+    with torch.cuda.stream(engine.d2h):
+        torch.cuda._sleep(2_000_000_000)
     coef = torch.clamp(torch.full((), 3.0, device = "cuda"), max = 1.0)
-    handle = engine.step_async([p], [torch.randn(8192, device = "cuda")], hp, coef)
+    handle = engine.step_async([p], [grad], hp, coef)
     del coef
     junk = [torch.full((), 0.25, device = "cuda") for _ in range(64)]
+    assert not engine.d2h.query(), "the copy stream was not stalled: this check would prove nothing"
     handle.wait_into_gpu()
     assert float(engine.slots[id(p)].coef[0]) == 1.0
     del junk
