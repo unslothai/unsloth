@@ -1017,6 +1017,27 @@ def _fused_adamw_step(optimizer, group, params, seed):
     return left
 
 
+def _wrap_torchao(optimizer, tracked, seed):
+    """torchao draws its rounding noise from the default generators inside its compiled step. Draw it from
+    (seed, optimizer step) on a forked RNG instead: DDP replicas round alike and stay in sync, a resume draws
+    what an uninterrupted run would, and the training RNG stream is left as it was."""
+    original = optimizer.step
+    params = [p for group in optimizer.param_groups for p in group["params"] if id(p) in tracked]
+    devices = sorted({p.device.index or 0 for p in params if p.device.type == "cuda"})
+
+    def step(self, closure = None):
+        owner = next((p for p in params if self.state.get(p)), None)
+        count = 0 if owner is None else _step_of(self, owner)
+        draw = (int(seed) + 0x5EED + count * 2654435761) & 0x7FFFFFFFFFFFFFFF
+        with torch.random.fork_rng(devices = devices):
+            torch.random.default_generator.manual_seed(draw)
+            for index in devices:
+                torch.cuda.default_generators[index].manual_seed(draw)
+            return original(closure)
+
+    optimizer.step = types.MethodType(step, optimizer)
+
+
 def _kind(optimizer):
     try:
         from bitsandbytes.optim.optimizer import Optimizer8bit
@@ -1069,6 +1090,7 @@ def enable_bf16_stochastic_rounding(
     optimizer._unsloth_sr_index = tracked
     if kind == "torchao":
         optimizer.bf16_stochastic_round = True
+        _wrap_torchao(optimizer, tracked, seed)
     elif kind == "bitsandbytes":
         _wrap_bitsandbytes(optimizer, tracked, seed)
     else:

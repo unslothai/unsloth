@@ -210,7 +210,7 @@ def test_torchao_low_bit_adamw_rounds_stochastically(sr, name, monkeypatch):
     g = torch.Generator().manual_seed(0)
     weights = [torch.randn(64, 128, generator = g) * 0.05]  # >= 4096 elements: quantized states
 
-    def train(mode):
+    def train(mode, rng = 0):
         dtype = torch.float32 if mode == "fp32" else torch.bfloat16
         params = [torch.nn.Parameter(w.to(torch.bfloat16).to(dtype)) for w in weights]
         start = [p.detach().float().clone() for p in params]
@@ -219,10 +219,14 @@ def test_torchao_low_bit_adamw_rounds_stochastically(sr, name, monkeypatch):
         if mode == "sr":
             assert sr.enable_bf16_stochastic_rounding(opt, verbose = False) == 1
             assert opt.bf16_stochastic_round
+        torch.manual_seed(rng)  # e.g. what each DDP rank's dropout left behind
         for step in range(STEPS):
             grad = torch.randn(64, 128, generator = torch.Generator().manual_seed(100 + step)) * 1e-3
             params[0].grad = grad.to(dtype)
+            before = torch.get_rng_state()
             opt.step()
+            if mode == "sr":  # the rounding draws from its own (seed, step) stream
+                assert torch.equal(torch.get_rng_state(), before)
             opt.zero_grad(set_to_none = True)
         assert params[0].dtype == dtype
         return (params[0].detach().float() - start[0]).flatten().double()
@@ -235,6 +239,8 @@ def test_torchao_low_bit_adamw_rounds_stochastically(sr, name, monkeypatch):
     assert kept["bf16"] < 0.5, kept
     assert abs(kept["sr"] - 1) < 0.15, kept
     assert changed["sr"] > 2 * changed["bf16"], changed
+    # Replicas whose RNG streams differ still round alike, so DDP weights stay in sync.
+    assert torch.equal(train("sr", rng = 1), delta["sr"])
     monkeypatch.setenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", "0")
     opt = cls([torch.nn.Parameter(weights[0].to(torch.bfloat16))], lr = 1e-5)
     assert sr.enable_bf16_stochastic_rounding(opt, verbose = False) == 0
