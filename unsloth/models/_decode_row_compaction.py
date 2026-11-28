@@ -20,6 +20,7 @@ linear layers) decodes as before. UNSLOTH_DECODE_COMPACT_ROWS=0 turns it off."""
 
 import collections
 import os
+import weakref
 
 import torch
 
@@ -160,28 +161,25 @@ class RowCompactor:
             self.refusal = "no stopping criteria hook"
             STATS[f"refused: {self.refusal}"] += 1
             return self
-        try:
-            from transformers.generation.stopping_criteria import StoppingCriteriaList
-        except Exception:
+        recording = _recording_class()
+        if recording is None:
             self.refusal = "no stopping criteria hook"
             return self
-        owner = self
-
-        class _Recording(StoppingCriteriaList):
-            def __call__(self, input_ids, scores, **kwargs):
-                is_done = super().__call__(input_ids, scores, **kwargs)
-                owner._record(is_done)
-                return is_done
+        # Weak: no cycle keeps this call's cache tensors alive until a gc pass.
+        owner = weakref.ref(self)
 
         def get_stopping_criteria(*args, **kwargs):
             criteria = original(*args, **kwargs)
+            compactor = owner()
+            if compactor is None:
+                return criteria
             # transformers pads finished rows only when a criterion carries eos_token_id; without one
             # (stop strings or custom criteria and no EOS) finished rows keep sampling real tokens.
             if not any(hasattr(c, "eos_token_id") for c in criteria):
-                owner.refusal = "finished rows not padded"
-                STATS[f"refused: {owner.refusal}"] += 1
+                compactor.refusal = "finished rows not padded"
+                STATS[f"refused: {compactor.refusal}"] += 1
                 return criteria
-            return _Recording(criteria)
+            return recording(criteria, owner)
 
         self._previous = model.__dict__.get("_get_stopping_criteria", _MISSING)
         model._get_stopping_criteria = get_stopping_criteria
@@ -322,6 +320,7 @@ class RowCompactor:
                 self.model._get_stopping_criteria = self._previous
             self._previous = None
         if self.state is None or self.state.count == self.state.batch:
+            self._release()
             return
         for layer, (keys, values) in zip(self.cache.layers, self.full):
             for current, base in ((layer.keys, keys), (layer.values, values)):
@@ -343,6 +342,15 @@ class RowCompactor:
                 if hasattr(layer, "max_batch_size"):
                     layer.max_batch_size = self.state.batch
         self.state.count = self.state.batch
+        self._release()
+
+    def _release(self):
+        # The call is over: hold no tensors of it (the cache, the full-size views, the finished rows).
+        self.cache = None
+        self.full = None
+        self.done = None
+        if self.state is not None:
+            self.state.rows = None
 
     def _regrow(self):
         batch = self.state.batch
@@ -372,6 +380,31 @@ class RowCompactor:
 
 
 _MISSING = object()
+_RECORDING = []
+
+
+def _recording_class():
+    """A StoppingCriteriaList that also reports each step's finished rows to its compactor (weakly held)."""
+    if not _RECORDING:
+        try:
+            from transformers.generation.stopping_criteria import StoppingCriteriaList
+        except Exception:
+            return None
+
+        class _Recording(StoppingCriteriaList):
+            def __init__(self, criteria, owner):
+                super().__init__(criteria)
+                self._unsloth_owner = owner
+
+            def __call__(self, input_ids, scores, **kwargs):
+                is_done = super().__call__(input_ids, scores, **kwargs)
+                compactor = self._unsloth_owner()
+                if compactor is not None:
+                    compactor._record(is_done)
+                return is_done
+
+        _RECORDING.append(_Recording)
+    return _RECORDING[0]
 
 
 def _written(cache):
