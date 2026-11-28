@@ -362,8 +362,9 @@ def _tokenized_dataset(tok, with_labels = False):
 
 def _tokenized_ids(ids):
     from datasets import Dataset
-
-    return Dataset.from_list([{"input_ids": ids, "attention_mask": [1] * len(ids)} for _ in range(4)])
+    return Dataset.from_list(
+        [{"input_ids": ids, "attention_mask": [1] * len(ids)} for _ in range(4)]
+    )
 
 
 def _collated_width(trainer):
@@ -3314,7 +3315,6 @@ def test_padded_vision_rows_keep_their_image_tokens(tmp_path, trl_has_guard):
 
     def _vision(tok):
         from datasets import Dataset
-
         return Dataset.from_list([{"input_ids": ids, "pixel_values": [[0.0]]}] * 4)
 
     trainer = _build(tmp_path, dataset = _vision, padding_free = False)
