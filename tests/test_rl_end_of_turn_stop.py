@@ -114,8 +114,16 @@ def _model(eos):
     return types.SimpleNamespace(generation_config = GenerationConfig(eos_token_id = eos))
 
 
-def _args(use_vllm = False, generation_kwargs = None):
-    return types.SimpleNamespace(use_vllm = use_vllm, generation_kwargs = generation_kwargs)
+def _args(
+    use_vllm = False,
+    generation_kwargs = None,
+    vllm_sampling_params = None,
+):
+    return types.SimpleNamespace(
+        use_vllm = use_vllm,
+        generation_kwargs = generation_kwargs,
+        vllm_sampling_params = vllm_sampling_params,
+    )
 
 
 CONV = [{"prompt": [{"role": "user", "content": "hi"}]}]
@@ -198,11 +206,24 @@ def test_vllm_stop_token_ids_merge_user_stops(helpers, tiny_tokenizer, monkeypat
     args = _args(use_vllm = True, generation_kwargs = {"stop_token_ids": [7], "top_k": 5})
     user_kwargs = args.generation_kwargs
     helpers["_unsloth_rl_end_of_turn_stop"]("rloo_trainer", model, tokenizer, CONV, args)
-    assert args.generation_kwargs == {"stop_token_ids": [7, eos, eot], "top_k": 5}
+    assert args.generation_kwargs == {"stop_token_ids": [7, eot], "top_k": 5}
     assert user_kwargs == {"stop_token_ids": [7], "top_k": 5}  # caller's dict untouched
 
 
-@pytest.mark.parametrize("case", ["native", "old", "plain", "off", "no_template", "already"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "native",
+        "old",
+        "plain",
+        "off",
+        "no_template",
+        "already",
+        "tokenizer_eos",
+        "ignore_eos_kwargs",
+        "ignore_eos_sampling_params",
+    ],
+)
 def test_no_op_cases(helpers, tiny_tokenizer, monkeypatch, tmp_path, case):
     tokenizer = _qwen_base_tokenizer(tiny_tokenizer)
     eot = tokenizer.convert_tokens_to_ids("<|im_end|>")
@@ -223,15 +244,21 @@ def test_no_op_cases(helpers, tiny_tokenizer, monkeypatch, tmp_path, case):
         tokenizer.chat_template = None
     if case == "already":
         gen_eos = [eos, eot]
+    if case == "tokenizer_eos":  # get_chat_template(map_eos_token = True): TRL already stops on it
+        tokenizer.eos_token = "<|im_end|>"
     model = _model(gen_eos)
     args = _args(use_vllm = True)
+    if case == "ignore_eos_kwargs":
+        args.generation_kwargs = {"ignore_eos": True}
+    if case == "ignore_eos_sampling_params":
+        args.vllm_sampling_params = types.SimpleNamespace(ignore_eos = True)
+    user_kwargs = args.generation_kwargs
     assert (
         helpers["_unsloth_rl_end_of_turn_stop"]("grpo_trainer", model, tokenizer, data, args)
         is None
     )
     assert model.generation_config.eos_token_id == gen_eos
-    if case != "already":
-        assert args.generation_kwargs is None
+    assert args.generation_kwargs is user_kwargs
 
 
 def test_extra_args_code_runs_in_trainer_init(helpers, tiny_tokenizer, monkeypatch, tmp_path):

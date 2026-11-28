@@ -6721,8 +6721,8 @@ def _unsloth_rl_end_of_turn_stop(trainer_file, model, processing_class, train_da
     max_completion_length. Add the template's end-of-turn id the way newer TRL does: to
     model.generation_config.eos_token_id, from which TRL 1.15+ builds its HF stop set and completion masks,
     and to the vLLM stop_token_ids. A TRL that already does this is left to it; one that still stops on
-    tokenizer.eos_token_id alone (< 1.15) is left unchanged. UNSLOTH_RL_END_OF_TURN_STOP=0 turns it off.
-    Returns the id added, or None."""
+    tokenizer.eos_token_id alone (< 1.15) is left unchanged, and so is a run with ignore_eos.
+    UNSLOTH_RL_END_OF_TURN_STOP=0 turns it off. Returns the id added, or None."""
     import os
     import inspect
     import importlib
@@ -6747,6 +6747,15 @@ def _unsloth_rl_end_of_turn_stop(trainer_file, model, processing_class, train_da
             return None
     except Exception:
         return None
+    # ignore_eos (in generation_kwargs or vllm_sampling_params) opts out of every EOS-like stop.
+    user_generation_kwargs = (
+        (getattr(args, "generation_kwargs", None) or {}) if args is not None else {}
+    )
+    vllm_sampling_params = getattr(args, "vllm_sampling_params", None) if args is not None else None
+    if user_generation_kwargs.get("ignore_eos", False) or getattr(
+        vllm_sampling_params, "ignore_eos", False
+    ):
+        return None
     generation_config = getattr(model, "generation_config", None)
     if generation_config is None:
         return None
@@ -6761,31 +6770,26 @@ def _unsloth_rl_end_of_turn_stop(trainer_file, model, processing_class, train_da
     else:
         eos_token_ids = list(eos_token_ids)
     tokenizer = getattr(processing_class, "tokenizer", processing_class)
-    tokenizer_eos = getattr(tokenizer, "eos_token_id", None)
-    added = None
-    if end_of_turn_id not in eos_token_ids:
-        eos_token_ids = [*eos_token_ids, end_of_turn_id]
-        generation_config.eos_token_id = eos_token_ids
-        if end_of_turn_id != tokenizer_eos:
-            added = end_of_turn_id
+    if end_of_turn_id in eos_token_ids or end_of_turn_id == getattr(
+        tokenizer, "eos_token_id", None
+    ):
+        return None
+    eos_token_ids = [*eos_token_ids, end_of_turn_id]
+    generation_config.eos_token_id = eos_token_ids
     if args is not None and (
         getattr(args, "use_vllm", False) or getattr(model, "vllm_engine", None) is not None
     ):
         # vLLM stops on its own checkpoint's generation_config, not on the in-memory one above.
-        stops = [tokenizer_eos] if isinstance(tokenizer_eos, int) else []
-        stops += [t for t in eos_token_ids if t not in stops]
-        generation_kwargs = dict(getattr(args, "generation_kwargs", None) or {})
+        generation_kwargs = dict(user_generation_kwargs)
         user_stops = list(generation_kwargs.get("stop_token_ids", None) or [])
-        merged = user_stops + [t for t in stops if t not in user_stops]
-        if merged != user_stops:
-            generation_kwargs["stop_token_ids"] = merged
+        if end_of_turn_id not in user_stops:
+            generation_kwargs["stop_token_ids"] = [*user_stops, end_of_turn_id]
             args.generation_kwargs = generation_kwargs
-    if added is not None:
-        print(
-            f"Unsloth: {class_name} also stops rollouts on the chat template's end-of-turn token "
-            f"{tokenizer.decode([added])!r} (id {added}), which the model's generation_config lacked."
-        )
-    return added
+    print(
+        f"Unsloth: {class_name} also stops rollouts on the chat template's end-of-turn token "
+        f"{tokenizer.decode([end_of_turn_id])!r} (id {end_of_turn_id}), which the model's generation_config lacked."
+    )
+    return end_of_turn_id
 
 
 def rl_trainer_end_of_turn_stop(trainer_file):
