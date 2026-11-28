@@ -6,6 +6,7 @@ race tile against today's tile and the reference maths in the Triton interpreter
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
@@ -46,8 +47,17 @@ def env(monkeypatch):
     monkeypatch.setattr(race, "_store", lambda: store)
     monkeypatch.setattr(race, "_arch_ok", lambda index: True)
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(torch.cuda, "device", lambda d: contextlib.nullcontext())
     monkeypatch.delenv(race.TILE_RACE_ENV, raising = False)
-    box = {"store": store, "ms": {}, "launches": [], "wrong": set(), "raise": set()}
+    box = {
+        "store": store,
+        "ms": {},
+        "launches": [],
+        "wrong": set(),
+        "raise": set(),
+        "skip": set(),
+        "oom": set(),
+    }
 
     def fake_time(_torch, fns):
         return {nm: box["ms"].get(nm, 10.0) for nm in fns}
@@ -59,6 +69,11 @@ def env(monkeypatch):
         box["launches"].append(cfg)
         if cfg in box["raise"]:
             raise RuntimeError("out of resource: shared memory")
+        if cfg in box["oom"]:
+            raise RuntimeError("Triton Error [HIP]: Code: 2, Messsage: out of memory")
+        if cfg in box["skip"]:
+            out[1:].fill_(1.0)  # leaves row 0 unwritten
+            return
         out.fill_(1.0)
         if cfg in box["wrong"]:
             out[0, 0] = 2.0
@@ -95,7 +110,7 @@ def test_tile_whose_output_differs_never_wins(env):
     env["ms"] = {"today": 10.0, FAST: 5.0, SLOW: 9.0}
     env["wrong"].add(FAST)
     assert _call(env) == SLOW
-    assert race.report()["keys"][KEY]["equal"]["x".join(map(str, FAST))] is False
+    assert race.report()["keys"]["cuda:0|" + KEY]["equal"]["x".join(map(str, FAST))] is False
 
 
 def test_win_inside_the_margin_keeps_today(env):
@@ -107,7 +122,9 @@ def test_candidate_that_fails_to_build_is_dropped(env):
     env["ms"] = {"today": 10.0, FAST: 5.0, SLOW: 8.0}
     env["raise"].add(FAST)
     assert _call(env) == SLOW
-    assert "RuntimeError" in race.report()["keys"][KEY]["equal"]["x".join(map(str, FAST))]
+    assert (
+        "RuntimeError" in race.report()["keys"]["cuda:0|" + KEY]["equal"]["x".join(map(str, FAST))]
+    )
 
 
 def test_every_candidate_failing_keeps_today(env):
@@ -240,6 +257,84 @@ def test_launch_mm_dispatches_the_raced_tile(monkeypatch):
     assert seen == [FAST, rdna._mm_cfg(4118, 4096)]
     assert rdna.race_report()["tile_calls"] == 1 and rdna.race_report()["today_calls"] == 1
     race.reset()
+
+
+def test_tile_that_leaves_output_unwritten_never_wins(env):
+    # the scratch it writes into held the previous candidate's correct output: still rejected
+    env["ms"] = {"today": 10.0, FAST: 9.0, SLOW: 5.0}
+    env["skip"].add(SLOW)
+    assert _call(env) == FAST
+
+
+def test_validation_compares_bits_not_values():
+    a = torch.tensor([0.0, 1.0], dtype = torch.bfloat16)
+    b = torch.tensor([-0.0, 1.0], dtype = torch.bfloat16)
+    assert torch.equal(a, b)  # a float compare would admit this
+    assert not torch.equal(race._bits(torch, a), race._bits(torch, b))
+    n = torch.tensor([float("nan")], dtype = torch.bfloat16)
+    assert torch.equal(race._bits(torch, n), race._bits(torch, n.clone()))
+
+
+def test_candidate_error_race_is_not_stored(env):
+    env["ms"] = {"today": 10.0, FAST: 5.0, SLOW: 8.0}
+    env["raise"].add(FAST)
+    assert _call(env) == SLOW
+    assert env["store"].puts == []
+
+
+def test_wrapped_hip_oom_keeps_today_and_stores_nothing(env):
+    env["oom"].add(FAST)
+    env["ms"] = {"today": 10.0, SLOW: 1.0}
+    assert _call(env) is None
+    assert env["store"].puts == []
+    assert "out of memory" in race.report()["keys"]["cuda:0|" + KEY]["error"]
+
+
+def test_kill_switch_overrides_an_earlier_pick(env, monkeypatch):
+    env["ms"] = {"today": 10.0, FAST: 1.0}
+    assert _call(env) == FAST
+    monkeypatch.setenv(race.TILE_RACE_ENV, "0")
+    assert _call(env) is None
+
+
+def test_unanswerable_capture_query_does_not_race(env, monkeypatch):
+    def boom():
+        raise RuntimeError("operation not permitted when stream is capturing")
+
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", boom)
+    env["ms"] = {"today": 10.0, FAST: 1.0}
+    assert _call(env) is None and env["launches"] == []
+
+
+def test_failed_raced_tile_falls_back_to_today_not_the_stock_path(monkeypatch):
+    seen, rejected = [], []
+
+    def launch(cfg, *a):
+        seen.append(tuple(cfg))
+        if tuple(cfg) == FAST:
+            raise RuntimeError("hipErrorLaunchFailure")
+
+    monkeypatch.setattr(rdna, "_launch_tile", launch)
+    race.reset()
+    monkeypatch.setattr(race, "pick", lambda *a, **k: FAST)
+    monkeypatch.setattr(race, "reject", lambda index, tile, *a: rejected.append(tile))
+    xq = torch.zeros(4118, 4096, dtype = torch.int8)
+    out = torch.empty(4118, 64, dtype = torch.bfloat16)
+    rdna._launch_mm(xq, None, None, None, None, out, 4118, 64, 4096)
+    assert seen == [FAST, rdna._mm_cfg(4118, 4096)] and rejected == [FAST]
+    assert race.report()["today_calls"] == 1 and race.report()["tile_calls"] == 0
+    assert rdna._STATE["broken"] is None
+    race.reset()
+
+
+def test_reject_drops_only_that_pick(env):
+    env["ms"] = {"today": 10.0, FAST: 1.0}
+    assert _call(env) == FAST
+    out = torch.empty(4118, 256, dtype = torch.bfloat16)
+    race.reject(0, SLOW, out, 4118, 256, 512, None)  # not the key's pick: no change
+    assert _call(env) == FAST
+    race.reject(0, FAST, out, 4118, 256, 512, None)
+    assert _call(env) is None and race.report()["rejected"] == 1
 
 
 def test_race_tiles_are_valid_configs():

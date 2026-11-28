@@ -334,10 +334,21 @@ def _mm_cfg(m: int, k: int) -> tuple:
 def _launch_mm(xq, xs, wq, ws, bias, out, m, n, k) -> None:
     from . import diffusion_rdna_int8_tile_race as race
 
+    import torch
+
     cfg = _mm_cfg(m, k)
     tile = race.pick(xq.device.index, _launch_tile, cfg, xq, xs, wq, ws, bias, out, m, n, k)
-    race.count(tile)
-    _launch_tile(cfg if tile is None else tile, xq, xs, wq, ws, bias, out, m, n, k)
+    if tile is not None:
+        try:
+            _launch_tile(tile, xq, xs, wq, ws, bias, out, m, n, k)
+            race.count(tile)
+            return
+        except torch.cuda.OutOfMemoryError:
+            raise
+        except Exception:  # noqa: BLE001 - a raced tile that fails keeps its key on today's tile, not the stock path
+            race.reject(xq.device.index, tile, out, m, n, k, bias)
+    _launch_tile(cfg, xq, xs, wq, ws, bias, out, m, n, k)
+    race.count(None)
 
 
 def race_report() -> dict:
