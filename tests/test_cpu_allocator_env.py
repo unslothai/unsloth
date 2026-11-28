@@ -118,14 +118,24 @@ _CHURN = textwrap.dedent("""
         psapi.GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb)
         return pmc.PageFaultCount
 
+    # One CPU full finetuning step's large buffers on Qwen3-0.6B shapes: the fp32 [V, H] head gradient and its bf16
+    # cast, two fp32 [rows, V] logit chunks, 20 fp32 [3072, H] gradients. Allocated, first touched, freed; then the
+    # gap to the next step.
+    V, H = 151936, 1024
+    src = torch.randn(80, V)
     rounds = []
-    for _ in range(6):  # a step's large buffers: allocated, first touched, freed; then the gap to the next step
+    for _ in range(7):
         f0 = faults()
-        xs = [torch.empty(n << 20, dtype = torch.uint8).fill_(1) for n in (256, 64, 16, 16)]
-        del xs
+        gw = torch.empty(V, H).fill_(1.0)
+        gb = gw.to(torch.bfloat16)
+        l1 = src * 1.0
+        l2 = l1 * 0.5
+        gs = [torch.empty(3072, H).fill_(0.5) for _ in range(20)]
+        del gw, gb, l1, l2, gs
         rounds.append(faults() - f0)
-        time.sleep(0.25)
-    print("FAULTS", os.environ.get("MIMALLOC_PURGE_DELAY"), min(rounds[2:]))
+        time.sleep(0.05)
+    rounds = sorted(rounds[2:])
+    print("FAULTS", os.environ.get("MIMALLOC_PURGE_DELAY"), rounds[len(rounds) // 2])
 """)
 
 
@@ -163,12 +173,12 @@ def _faults(pre, **env):
     sys.platform != "win32", reason = "torch's mimalloc CPU allocator: Windows wheels"
 )
 def test_import_unsloth_reuses_freed_buffers_on_windows(monkeypatch):
-    pages = (352 << 20) // 4096
+    pages = (151936 * 1024 * 6 + 80 * 151936 * 8 + 20 * 3072 * 1024 * 4) // 4096  # about 310K
     for k in list(os.environ):
         if k.startswith("MIMALLOC_"):
             monkeypatch.delenv(k)
     # Kill switch: mimalloc's defaults fault every round's buffer in again (shows the check can fail).
     delay, killed = _faults(_IMPORT_UNSLOTH, UNSLOTH_CPU_HEAP_REUSE = "0")
-    assert delay == "None" and killed > pages // 2, killed
+    assert delay == "None" and killed > pages // 4, (killed, pages)
     delay, reused = _faults(_IMPORT_UNSLOTH, UNSLOTH_CPU_HEAP_REUSE = "1")
-    assert delay == "10000" and reused < pages // 8, reused
+    assert delay == "10000" and reused < pages // 16, (reused, pages)
