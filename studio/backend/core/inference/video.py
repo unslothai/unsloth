@@ -6635,6 +6635,7 @@ def _ltx25_fused_budget(
     decode_floor_mib: Optional[int],
     measured_extra_mib: Optional[int],
     denoise_mib: Optional[int],
+    decode_mib: Optional[int] = None,
 ) -> tuple[dict, Optional[int]]:
     """LTX-2.5 dev fused guidance: the request's decision and the denoise headroom to price. The 4-row call needs the
     CFG pair's headroom plus two more rows (``extra_rows_mib``); when that does not fit, the decision turns off and the
@@ -6654,6 +6655,7 @@ def _ltx25_fused_budget(
         frames = frames,
         decode_floor_mib = decode_floor_mib,
         measured_extra_mib = measured_extra_mib,
+        decode_mib = decode_mib,  # the admission check's tiled decode price, so only the denoise phase differs
         denoise_mib = fused_mib,
     )
     if shortfall is None:
@@ -17331,6 +17333,15 @@ class VideoBackend:
                             fps = out_fps,
                         )
                     )
+                    request_decode_mib = _video_tiled_decode_mib(
+                        state,
+                        width = width,
+                        height = height,
+                        frames = frames,
+                        available_mib = int(available_bytes // (1024 * 1024)),
+                        device = device_obj,
+                        decode_floor_mib = request_decode_floor_mib,
+                    )
                     if ltx25_fused is not None and ltx25_fused.get("on"):
                         ltx25_fused_priced = True
                         ltx25_fused, fused_denoise_mib = _ltx25_fused_budget(
@@ -17345,6 +17356,7 @@ class VideoBackend:
                             decode_floor_mib = request_decode_floor_mib,
                             measured_extra_mib = request_measured_mib,
                             denoise_mib = request_denoise_mib,
+                            decode_mib = request_decode_mib,
                         )
                         if ltx25_fused.get("on"):
                             request_denoise_mib = fused_denoise_mib
@@ -17381,15 +17393,7 @@ class VideoBackend:
                         frames = frames,
                         decode_floor_mib = request_decode_floor_mib,
                         measured_extra_mib = request_measured_mib,
-                        decode_mib = _video_tiled_decode_mib(
-                            state,
-                            width = width,
-                            height = height,
-                            frames = frames,
-                            available_mib = int(available_bytes // (1024 * 1024)),
-                            device = device_obj,
-                            decode_floor_mib = request_decode_floor_mib,
-                        ),
+                        decode_mib = request_decode_mib,
                         denoise_mib = request_denoise_mib,
                     )
                     if shortfall is not None:

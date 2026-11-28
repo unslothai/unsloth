@@ -359,6 +359,40 @@ def test_planner_prices_the_4_row_peak_and_declines_when_it_does_not_fit():
     assert fg.LAST_DECISION["on"] is False
 
 
+def test_the_fused_budget_prices_the_decode_like_admission():
+    from core.inference import video as vm
+
+    on = {"on": True, "mode": "auto", "reason": "x", "key": "k"}
+    kw = dict(
+        family = "ltx-2.5",
+        floor_mib = 20000,
+        placement = "'group' offload",
+        width = 1920,
+        height = 1088,
+        frames = 241,
+        decode_floor_mib = 20000,  # the weights stay through the decode, so the decode phase binds
+        measured_extra_mib = None,
+    )
+    fused = vm.DEFAULT_BASE_OVERHEAD_MIB + fg.extra_rows_mib(1920, 1088, 241)
+    tiled = 256
+
+    def short(available, **extra):
+        return vm.video_offload_shortfall_message(
+            available_mib = available, denoise_mib = fused, **kw, **extra
+        )
+
+    room = next(a for a in range(20000, 400000, 64) if short(a, decode_mib = tiled) is None)
+    assert (
+        short(room) is not None
+    ), "the flat decode estimate must not fit here for this to test anything"
+    decision, denoise = vm._ltx25_fused_budget(
+        dict(on), available_mib = room, denoise_mib = None, decode_mib = tiled, **kw
+    )
+    assert (
+        decision["on"] and denoise == fused
+    )  # the tiled decode admission uses also admits the 4-row call
+
+
 def test_generate_wires_the_decision_into_the_render_and_the_planner():
     import inspect
 
