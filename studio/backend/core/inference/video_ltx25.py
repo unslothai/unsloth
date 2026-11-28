@@ -2200,13 +2200,16 @@ def _render(
         if cb is not None:
             call["callback_on_step_end"] = cb
         _keep(width, height, frames)
-        from .video_ltx25_fused_guidance import fused_guidance
+        from .video_ltx25_fused_guidance import dev_guidance
 
-        with fused_guidance(
+        # The one place a dev render picks fused guidance (one 4-row call per step) or the separate passes; levers
+        # that rework a separate pass go in ``separate`` and run only when fused does not engage.
+        with dev_guidance(
             runner,
             call,
             logger,
             decision = fused_decision if isinstance(fused_decision, dict) else None,
+            separate = (),
         ):
             return runner(**call)
 

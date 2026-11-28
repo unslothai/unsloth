@@ -359,6 +359,31 @@ class FusedGuidanceState:
         return all(k in kwargs or k in _GUIDANCE_KEYS for k in expected)
 
 
+@contextlib.contextmanager
+def dev_guidance(
+    runner: Any,
+    call: dict,
+    logger: Any = None,
+    decision: Optional[dict] = None,
+    separate: tuple = (),
+):
+    """The seam for one LTX-2.5 dev ``runner(**call)``: fused guidance when the request's decision installs it,
+    else the separate passes, each lever in ``separate`` (a context factory ``(runner, call, logger)``, e.g. STG
+    prefix reuse) entered around them. Yields ``"fused"`` or ``"separate"``.
+
+    Never both: when fused engages the STG and modality calls are answered from the 4-row call (a separate-pass
+    lever would have nothing to rework), so ``separate`` is not entered. A fused render that falls back mid-render
+    (an OOM) finishes on the stock separate calls, without those levers."""
+    with fused_guidance(runner, call, logger, decision = decision) as state:
+        if state is not None:
+            yield "fused"
+            return
+        with contextlib.ExitStack() as stack:
+            for lever in separate or ():
+                stack.enter_context(lever(runner, call, logger))
+            yield "separate"
+
+
 _ROUTED_CLASSES: dict[type, type] = {}
 
 

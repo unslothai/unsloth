@@ -547,6 +547,18 @@ def test_auto_without_verdicts_renders_main_bit_for_bit(monkeypatch):
         pytest.skip("this Diffusers' LTX2Pipeline has no STG / modality guidance")
     pipe.transformer = base._transformer()
     pipe._unsloth_ltx25_dev = True
+    # A separate-pass lever (as STG prefix reuse would be) wired through the render's one seam.
+    entered: list = []
+    real_seam = fg.dev_guidance
+
+    @__import__("contextlib").contextmanager
+    def lever(runner, call, logger):
+        entered.append(type(runner.transformer).__name__)
+        yield
+
+    monkeypatch.setattr(
+        fg, "dev_guidance", lambda *a, **k: real_seam(*a, **dict(k, separate = (lever,)))
+    )
     video_ltx25.prepare_scheduler(pipe, dev = True)
     steps = 2
     blocks: list = []
@@ -582,6 +594,9 @@ def test_auto_without_verdicts_renders_main_bit_for_bit(monkeypatch):
     frames_auto, audio_auto = run(decision)
     assert blocks == [2, 1, 1] * steps
     assert np.array_equal(frames_auto, frames_main) and np.array_equal(audio_auto, audio_main)
+    assert (
+        len(entered) == 2
+    )  # main's render and Auto-off both ran the separate passes with the lever
     assert fg.FUSED_STATS["renders"] == 0
     assert decision["engaged"] is False and decision["fell_back"] is False
     assert fg.status(state)["engaged"] is False
@@ -594,4 +609,52 @@ def test_auto_without_verdicts_renders_main_bit_for_bit(monkeypatch):
     assert (
         blocks == [4] * steps and forced["engaged"] is True and fg.status(state)["engaged"] is True
     )
+    assert (
+        len(entered) == 2
+    )  # fused engaged: the separate-pass lever was not entered on this render
     assert type(pipe.transformer).__name__ == "LTX2VideoTransformer3DModel"
+
+
+# ── composition with separate-pass levers (STG prefix reuse) ───────────────────────────────────────────────────────
+def test_the_render_has_one_seam_for_fused_or_separate_passes():
+    import inspect
+
+    from core.inference import video_ltx25
+
+    src = inspect.getsource(video_ltx25._render)
+    assert src.count("dev_guidance(") == 1 and "fused_guidance(" not in src.replace(
+        "dev_guidance(", ""
+    )
+
+
+def test_seam_enters_separate_levers_only_when_fused_does_not_engage(monkeypatch):
+    import contextlib
+
+    from . import test_video_ltx25_fused_guidance as base
+
+    entered: list = []
+
+    @contextlib.contextmanager
+    def lever(runner, call, logger):
+        entered.append(getattr(type(runner.transformer), "_unsloth_fused_guidance_cls", False))
+        yield
+
+    t = base._transformer()
+    runner = base._Runner(t)
+    with fg.dev_guidance(runner, {}, decision = {"on": True, "key": None}, separate = (lever,)) as path:
+        assert path == "fused" and getattr(type(t), "_unsloth_fused_guidance_cls", False)
+    assert entered == []
+    with fg.dev_guidance(runner, {}, decision = {"on": False}, separate = (lever,)) as path:
+        assert path == "separate"
+    # the lever sees the stock class: nothing of fused guidance is installed under it
+    assert entered == [False]
+    monkeypatch.setenv(fg.FUSED_GUIDANCE_ENV, "0")
+    with fg.dev_guidance(runner, {}, separate = (lever,)) as path:
+        assert path == "separate"
+    assert entered == [False, False]
+    # declined at install (a step cache): the separate passes and their levers run
+    monkeypatch.setenv(fg.FUSED_GUIDANCE_ENV, "1")
+    monkeypatch.setattr(type(t), "is_cache_enabled", property(lambda self: True), raising = False)
+    with fg.dev_guidance(runner, {}, separate = (lever,)) as path:
+        assert path == "separate"
+    assert len(entered) == 3
