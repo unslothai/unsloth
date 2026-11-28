@@ -2892,7 +2892,7 @@ H3_VIDEO_EXACT_START_PER_ARCH = {
 @pytest.mark.parametrize("arch", sorted(ARCH_KEYS))
 def test_incident_r7_r8_h3_video_int8_attention_per_arch(arch, golden, monkeypatch):
     """R7 / R8: #19098's sm89 deny-list turned H3 Auto INT8 attention off on the Ada (-25%); #19344 restored it with a
-    4-step exact start (R8: 3090 -11%, Ada -5%); the n=12 re-gate cut it to 2 steps. Replay: a #19098-shaped deny-list moves the cell."""
+    4-step exact start (R8: 3090 -11%, Ada -5%), now 2 steps. Replay: a #19098-shaped deny-list moves the cell."""
     from core.inference import video_minimax_h3_attn as h3
 
     p = PROFILES[ARCH_KEYS[arch]]

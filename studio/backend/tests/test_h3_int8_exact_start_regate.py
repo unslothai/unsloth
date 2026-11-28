@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video Auto INT8 attention: a 2-step exact start (was 4), one rule on every card.
-
-Regated against an fp32-attention reference with the bf16 kernel-swap floor as the margin on L4, A100-40 and
-RTX PRO 6000: 2 exact steps stay within the floor of the 4-step start on every card, 1 step and INT8 on every step
-do not. The gate is driven directly; the runtime routing runs on a tiny real H3 transformer on CPU, where the INT8
-entry point is a spy (the CUDA kernel cannot run there)."""
+"""H3 video Auto INT8: 2-step exact start (was 4) on every card; regated vs fp32 on L4, A100-40, RTX PRO 6000."""
 
 from __future__ import annotations
 
@@ -57,7 +52,6 @@ def test_every_card_gets_the_same_exact_start(capability):
 
 
 def test_no_per_arch_exact_start_table():
-    # one step count for every card: the module carries no arch-keyed step table and no Auto deny-list
     assert not A.H3_INT8_AUTO_OFF_ARCHS
     tables = [
         name
@@ -81,8 +75,6 @@ def test_explicit_on_still_runs_int8_on_every_step():
     gate = _gate(mode = I8.resolve_policy("on").mode)
     assert (gate.forced, gate.auto, gate.exact_steps) == (True, False, 0), gate
 
-
-# ── runtime: the default count on a tiny H3 transformer ──
 
 h3 = pytest.importorskip("diffusers.models.transformers.transformer_minimax_h3")
 
@@ -174,11 +166,10 @@ def test_a_default_load_runs_two_exact_steps_then_int8(monkeypatch):
 
     monkeypatch.setattr(I8, "int8_attention_impl", spy)
     pipe = _Pipe()
-    # the step count the H3 load passes: the gate's, under Auto on any card
     steps = _gate(capability = (8, 6)).exact_steps
     assert A.install_int8_exact_start(model, pipe, steps) == 3
     ref = _run(off)
-    # step index None before the first scheduler step, then the count of steps taken
+    # step index: None before the first step, then steps taken
     for index, int8 in ((None, False), (1, False), (2, True), (3, True), (19, True)):
         pipe.scheduler._step_index = index
         calls.clear()
