@@ -4077,9 +4077,9 @@ def _router_aux_capable(model):
     return text is not None and hasattr(text, "output_router_logits")
 
 
-def _install_non_reentrant_checkpoint(model, offload):
+def _install_non_reentrant_checkpoint(model, _offload):
     """Replace the process-wide checkpoint with torch's, forced non-reentrant and offloading through
-    saved-tensor hooks when `offload`. Returns the installed checkpoint."""
+    saved-tensor hooks when `_offload`. Returns the installed checkpoint."""
     unpatch_unsloth_gradient_checkpointing()
     unpatch_unsloth_smart_gradient_checkpointing()
     _orig_checkpoint = getattr(
@@ -4087,13 +4087,13 @@ def _install_non_reentrant_checkpoint(model, offload):
         "_unsloth_original",
         torch_checkpoint.checkpoint,
     )
-    _register_gc_offload_root(model, offload)
+    _register_gc_offload_root(model, _offload)
     from .non_reentrant_checkpoint import non_reentrant_checkpoint
 
     _nonre_checkpoint = non_reentrant_checkpoint(
         _orig_checkpoint,
         (lambda function: _offload_activation_hooks(_gc_checkpoint_owner(function)))
-        if offload
+        if _offload
         else None,
     )
     torch_checkpoint.checkpoint = _nonre_checkpoint
