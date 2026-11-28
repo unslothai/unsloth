@@ -1026,8 +1026,9 @@ def _wrap_torchao(optimizer, tracked, seed):
     devices = sorted({p.device.index or 0 for p in params if p.device.type == "cuda"})
 
     def step(self, closure = None):
-        owner = next((p for p in params if self.state.get(p)), None)
-        count = 0 if owner is None else _step_of(self, owner)
+        # The furthest step any weight reached (torchao keeps it on the CPU): a weight left without a gradient
+        # on later steps does not hold the draws back.
+        count = max((_step_of(self, p) for p in params if self.state.get(p)), default = 0)
         draw = (int(seed) + 0x5EED + count * 2654435761) & 0x7FFFFFFFFFFFFFFF
         with torch.random.fork_rng(devices = devices):
             torch.random.default_generator.manual_seed(draw)

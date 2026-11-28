@@ -241,6 +241,17 @@ def test_torchao_low_bit_adamw_rounds_stochastically(sr, name, monkeypatch):
     assert changed["sr"] > 2 * changed["bf16"], changed
     # Replicas whose RNG streams differ still round alike, so DDP weights stay in sync.
     assert torch.equal(train("sr", rng = 1), delta["sr"])
+    # A weight that stops getting gradients does not freeze the other weights' draws at its step.
+    idle, live = (torch.nn.Parameter(weights[0].to(torch.bfloat16)) for _ in range(2))
+    opt = cls([idle, live], lr = 1e-5, weight_decay = 0.0)
+    seeds, step = [], opt.step
+    opt.step = lambda closure = None: (seeds.append(torch.initial_seed()), step(closure))[1]
+    sr.enable_bf16_stochastic_rounding(opt, verbose = False)
+    for i in range(3):
+        idle.grad = torch.full_like(idle, 1e-3) if i == 0 else None
+        live.grad = torch.full_like(live, 1e-3)
+        opt.step()
+    assert len(set(seeds)) == 3, seeds
     monkeypatch.setenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", "0")
     opt = cls([torch.nn.Parameter(weights[0].to(torch.bfloat16))], lr = 1e-5)
     assert sr.enable_bf16_stochastic_rounding(opt, verbose = False) == 0
