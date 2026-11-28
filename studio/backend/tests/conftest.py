@@ -163,6 +163,24 @@ def _no_real_windows_commit_reading(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _dspark_auto_build_gate_open(request):
+    """Fake llama-server binaries report no build number; only the gate's own tests see the real gate.
+    Its own MonkeyPatch context, since some helpers call monkeypatch.undo() between loads."""
+    module = sys.modules.get("core.inference.llama_cpp")
+    backend = getattr(module, "LlamaCppBackend", None)
+    if "dspark_auto_build_gate" in request.node.nodeid or not hasattr(
+        backend, "_dspark_auto_build_allowed"
+    ):
+        yield
+        return
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            backend, "_dspark_auto_build_allowed", classmethod(lambda cls, binary = None: True)
+        )
+        yield
+
+
+@pytest.fixture(autouse = True)
 def _no_vae_structural_verdict_cache(monkeypatch):
     """VAE fusion verdicts persist in Studio's cache root; tests must not touch the real one."""
     monkeypatch.setenv("UNSLOTH_VAE_FUSED_STRUCTURAL_CACHE", "0")
