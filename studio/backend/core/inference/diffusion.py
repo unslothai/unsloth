@@ -18598,6 +18598,33 @@ class DiffusionBackend:
 
         return all(ok(measured.get(k)) for k in sizes)
 
+    def coalesce_seeded_sizes(
+        self,
+        width: Any,
+        height: Any,
+        guidance: Optional[float],
+        images: int,
+        steps: Optional[int] = None,
+        layout: Any = None,
+    ) -> frozenset:
+        """The call sizes an explicitly seeded request may render at: admitted at this shape and measured
+        neighbour-exact with a member replayed bit for bit (diffusion_batch_race.seeded_join_ok). The coalescer fires
+        a batch holding a seeded member only at one of these (image_request_batching ``seeded_fits``), so a load that
+        also admits unmeasured sizes still serves seeded requests at the measured ones."""
+        state = self._state
+        if state is None:
+            return frozenset()
+        from . import diffusion_batch_race
+        from .image_request_batching import batch_max
+
+        admitted = self.coalesce_batch_sizes(width, height, guidance, steps, layout)
+        sizes = set(range(2, batch_max() + 1)) if admitted is None else set(admitted)
+        sizes = {k for k in sizes if k > int(images or 1)}
+        if not sizes:
+            return frozenset()
+        measured = _measured_sizes(state, width, height, guidance, steps, layout)
+        return frozenset(k for k in sizes if diffusion_batch_race.seeded_join_ok(measured.get(k)))
+
     def batch_race(
         self,
         *,
@@ -18605,7 +18632,7 @@ class DiffusionBackend:
         height: int,
         steps: Optional[int] = None,
         guidance: Optional[float] = None,
-        sizes: tuple = (2, 4),
+        sizes: Optional[tuple] = None,
         repeats: int = 5,
         accuracy: bool = True,
     ) -> dict:
@@ -18614,6 +18641,8 @@ class DiffusionBackend:
         from . import diffusion_batch_race
         from .image_request_batching import collecting
 
+        if sizes is None:
+            sizes = diffusion_batch_race.RACE_SIZES
         state = self._state
         if state is None:
             raise diffusion_batch_race.RaceRefused("no image model is loaded")
