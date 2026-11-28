@@ -1369,12 +1369,16 @@ def _router_layer(module: Any) -> Any:
 _STREAMED = "streamed"
 
 
+def _offload_hooked(module: Any) -> bool:
+    registry = getattr(module, "_diffusers_hook", None)
+    return any("offload" in str(name) for name in (getattr(registry, "hooks", None) or {}))
+
+
 def _weights_token(module: Any) -> Any:
     """Where a resident denoiser's weights sit: their leaf data pointers, ``_STREAMED`` while an offload group added
     after the graphs were armed (``diffusion_memory.hook_resident_denoiser``) streams, None when unreadable."""
     try:
-        registry = getattr(module, "_diffusers_hook", None)
-        if any("offload" in str(name) for name in (getattr(registry, "hooks", None) or {})):
+        if _offload_hooked(module):
             from .diffusion_memory import _offload_groups
             if any(not getattr(g, "_unsloth_resident", False) for g in _offload_groups(module)):
                 return _STREAMED
@@ -1545,6 +1549,8 @@ class GraphedForward:
         self._weights_epoch: Any = None
         self._weights_at: Any = None
         self._weights_streamed = False
+        # Set once the module has offload hooks; until then an epoch change costs no weight walk.
+        self._weights_hooked = False
         # Keys dropped because the weights moved: they re-record (same shapes) instead of running length-eager.
         self._moved_keys: set = set()
         # A text-length-keyed denoiser would record a graph per prompt; each image scope records
@@ -1677,6 +1683,14 @@ class GraphedForward:
         if epoch == self._weights_epoch:
             return self._weights_streamed
         self._weights_epoch = epoch
+        if not self._weights_hooked:
+            # Only offload hooks added after arming move a resident denoiser's weights under its graphs.
+            try:
+                self._weights_hooked = _offload_hooked(self.module)
+            except Exception:  # noqa: BLE001 - unreadable: the graphs keep replaying as before
+                return False
+            if not self._weights_hooked:
+                return False
         token = _weights_token(self.module)
         self._weights_streamed = token is _STREAMED
         if (

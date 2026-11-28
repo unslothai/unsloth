@@ -6342,6 +6342,15 @@ def hook_resident_denoiser(
         return False
     # The weights left the card and came back at new addresses: a resident CUDA graph re-reads them before a replay.
     _bump_placement_epoch()
+    if resident and _resident_graph_over(transformer):
+        # Its graph re-records once at these addresses; later re-pins of streamed groups land where they last did.
+        try:
+            from .diffusion_stable_arena import want_stable_repin
+            why = want_stable_repin(transformer)
+        except Exception as exc:  # noqa: BLE001 - re-pins move the stock way and the graph re-records
+            why = str(exc)
+        if why is not None and logger is not None:
+            logger.info("diffusion.memory: resident transformer re-pins the stock way (%s)", why)
     if logger is not None:
         logger.info(
             "diffusion.memory: the resident transformer takes offload hooks (%d MiB kept resident) so this request "
@@ -6349,6 +6358,18 @@ def hook_resident_denoiser(
             kept,
         )
     return True
+
+
+def _resident_graph_over(module: Any) -> bool:
+    """Whether a resident (no offload placement) CUDA graph wrapper is armed on ``module``."""
+    try:
+        from .diffusion_cuda_graph import wrappers_over
+    except Exception:  # noqa: BLE001
+        return False
+    return any(
+        getattr(w, "module", None) is module and getattr(w, "placement", None) is None
+        for w in wrappers_over(module)
+    )
 
 
 _FORWARD_HOOK_DICTS = (

@@ -168,19 +168,32 @@ def test_a_sealed_prompt_length_re_records_after_the_weights_move(stub_torch, mo
     assert next(iter(handle.cache.values())).graph.replays == 2
 
 
-def test_unchanged_weights_cost_no_fingerprint_per_step(stub_torch, monkeypatch):
+def test_weights_are_walked_only_on_an_epoch_change_of_a_hooked_module(stub_torch, monkeypatch):
     module = _HookedDiT()
     handle = _graphed(module)
     reads = []
     real = cg._weights_token
     monkeypatch.setattr(cg, "_weights_token", lambda m: reads.append(1) or real(m))
+    op.bump_placement_epoch()  # another component moved (a streamed text encoder): no walk while unhooked
     for _ in range(5):
         _step(handle)
     assert reads == []
+    module.take_offload_hooks(monkeypatch)
     op.bump_placement_epoch()
     for _ in range(5):
         _step(handle)
     assert reads == [1]
+    assert next(iter(handle.cache.values())).graph.replays == 12
+
+
+def test_resident_graph_over_names_only_a_resident_wrapper(stub_torch):
+    module = _HookedDiT()
+    module.modules = lambda: [module]
+    assert not dm._resident_graph_over(module)
+    handle = cg.GraphedForward(module).enable()
+    assert dm._resident_graph_over(module)
+    handle.placement = object()
+    assert not dm._resident_graph_over(module)
 
 
 def test_unhooking_the_transformer_bumps_the_placement_epoch(monkeypatch):
