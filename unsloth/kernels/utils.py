@@ -1911,14 +1911,21 @@ def _shim_autocast_mismatch(X):
     )
 
 
+_functorch_wrapped = getattr(
+    getattr(torch._C, "_functorch", None), "is_functorch_wrapped_tensor", None
+)
+
+
 def _shim_rows_declined(X):
     """Eager calls the raw-pointer kernels must not take: forward-mode AD, a TorchDispatchMode or a JIT trace
-    (they keep the dispatched ops), or a tensor subclass."""
+    (they keep the dispatched ops), a tensor subclass, or a functorch (vmap, grad) wrapper, which is a plain
+    Tensor without storage."""
     return (
         getattr(_forward_ad, "_current_level", -1) >= 0
         or (_dispatch_stack is not None and _dispatch_stack() != 0)
         or torch.jit.is_tracing()
         or type(X) is not torch_Tensor
+        or (_functorch_wrapped is not None and _functorch_wrapped(X))
     )
 
 

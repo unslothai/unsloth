@@ -158,6 +158,21 @@ def test_gemv_rows_programs_of_8_match_programs_of_4():
                 ref = reference(X, Wq, qs)
                 res.append([N, M, float((a.view(M, N).float() - ref).abs().max() / ref.abs().max()),
                             float((b.view(M, N).float() - ref).abs().max() / ref.abs().max())])
+        # The T4 tile for 5 to 8 rows (8 output rows, 2 warps, padded K tiles), forced on this GPU.
+        from unsloth.kernels import nf4_gemv as G
+        G._capability = lambda index: (7, 5)
+        for N, K in ((1024, 1152), (1152, 1024), (1000, 1152)):
+            assert G._wide_rows_tile(N, K, 64, (7, 5)) is not None
+            Wq, qs = weight(N, K)
+            args = (qs.absmax, qs.state2.code, qs.state2.absmax, qs.offset, qs.code, qs.blocksize,
+                    qs.state2.blocksize, qs.shape)
+            for M in (5, 7, 8):
+                X = torch.randn(M, 1, K, dtype = dtype, device = "cuda")
+                b = torch.empty(M, 1, N, dtype = dtype, device = "cuda")
+                gemv_nf4_rows(X, Wq, *args, b, max_rows = 8)
+                ref = reference(X, Wq, qs)
+                err = float((b.view(M, N).float() - ref).abs().max() / ref.abs().max())
+                res.append([N, M, err, err])
         print("OUT " + json.dumps(res))
         """
     )
@@ -297,3 +312,24 @@ def test_autocast_to_another_dtype_keeps_the_dense_path():
     )
     for M, dtypes in out.items():
         assert dtypes == ["torch.bfloat16", "torch.bfloat16"], (M, dtypes)
+
+
+def test_vmap_keeps_the_dense_path():
+    # A vmap BatchedTensor is a plain Tensor without storage: the raw-pointer kernels must decline it, also after
+    # ordinary decode cached a plan for the same weight.
+    out = run(
+        """
+        Wq, qs = weight(1024, 1152)
+        fn = lambda x: bnb.matmul_4bit(x, Wq.t(), quant_state = qs)
+        X = torch.randn(3, 2, 1152, dtype = dtype, device = "cuda")
+        errs = []
+        with torch.no_grad():
+            fn(X[0])
+            fn(X[0, :1])
+            for got in (torch.vmap(fn)(X), torch.vmap(fn)(X[:, :1])):
+                ref = reference(X[:, : got.shape[1]], Wq, qs)
+                errs.append(float((got.reshape(ref.shape).float() - ref).abs().max() / ref.abs().max()))
+        print("OUT " + json.dumps(errs))
+        """
+    )
+    assert max(out) < 2**-7, out
