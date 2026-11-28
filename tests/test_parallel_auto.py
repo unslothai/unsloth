@@ -1199,12 +1199,16 @@ def _offload_env(
     mp.delenv("UNSLOTH_PARALLEL_AUTO_OFFLOAD", raising = False)
 
 
+class _DefaultDeviceMap(str):
+    """Stands in for loader_utils.DEFAULT_DEVICE_MAP, the loaders' own device_map default."""
+
+
 def _from_pretrained(
     model_name = "x",
     load_in_4bit = True,
     full_finetuning = False,
     fast_inference = False,
-    device_map = None,
+    device_map = _DefaultDeviceMap("sequential"),
     **kwargs,
 ):
     return model_name
@@ -1440,3 +1444,10 @@ def test_streamed_ddp_needs_the_zoo_streaming_functions(clean, tmp_path, monkeyp
     (pkg / "device_map_planner.py").write_text("def plan_block_swap(*a):\n    pass\n")
     why = auto._block_swap_refusal({})
     assert why is None or "unsloth_zoo" not in why, why
+
+
+def test_streamed_ddp_refuses_an_explicit_null_device_map(clean):
+    """device_map = None is not replaced with the rank's GPU, so block swap would plan zero layers."""
+    _, _, auto = clean
+    why = auto._block_swap_refusal({"device_map": None})
+    assert why is not None and "device_map" in why, why

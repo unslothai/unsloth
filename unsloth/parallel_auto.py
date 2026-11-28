@@ -412,9 +412,10 @@ def _block_swap_refusal(call):
         return "a state_dict load cannot stream from host RAM"
     if call.get("use_safetensors") is False:
         return "block swap needs a safetensors checkpoint"
-    device_map = call.get("device_map")
-    if device_map is not None and type(device_map).__name__ != "_DefaultDeviceMap":
-        return f"device_map = {device_map!r} was passed"
+    # The loaders' signatures default to DEFAULT_DEVICE_MAP, so any other value, None included, was passed: the
+    # loaders neither move device_map = None to this rank's GPU nor stream it (zero offloaded layers).
+    if "device_map" in call and type(call["device_map"]).__name__ != "_DefaultDeviceMap":
+        return f"device_map = {call['device_map']!r} was passed"
     try:
         # Without importing unsloth_zoo (find_spec of a submodule would).
         zoo = importlib.util.find_spec("unsloth_zoo")
