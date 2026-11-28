@@ -6340,6 +6340,8 @@ def hook_resident_denoiser(
         if logger is not None:
             logger.warning("diffusion.memory: resident transformer left without hooks (%s)", exc)
         return False
+    # The weights left the card and came back at new addresses: a resident CUDA graph re-reads them before a replay.
+    _bump_placement_epoch()
     if logger is not None:
         logger.info(
             "diffusion.memory: the resident transformer takes offload hooks (%d MiB kept resident) so this request "
@@ -6371,6 +6373,7 @@ def _unhook_and_return(transformer: Any, onload: Any, torch_hooks: Optional[dict
     for attr in (PREFETCHER_ATTR, "_unsloth_stream_state"):
         transformer.__dict__.pop(attr, None)
     _return_module_tensors(transformer, onload)
+    _bump_placement_epoch()
 
 
 def return_torchao_denoiser(
