@@ -27,6 +27,8 @@ on:
       - 'tests/test_ulysses_hybrid.py'
       # test_gguf_packed_parallel_gloo.py imports its GGUF writer and reference blocks from here.
       - 'tests/test_gguf_packed_lora.py'
+      # and its qwen35moe GGUF writer from here.
+      - 'tests/test_gguf_packed_moe_export.py'
       - 'tests/_*.py'
       - 'tests/_shared/**'
       - 'tests/conftest.py'
@@ -53,6 +55,8 @@ on:
       - 'tests/test_ulysses_hybrid.py'
       # test_gguf_packed_parallel_gloo.py imports its GGUF writer and reference blocks from here.
       - 'tests/test_gguf_packed_lora.py'
+      # and its qwen35moe GGUF writer from here.
+      - 'tests/test_gguf_packed_moe_export.py'
       - 'tests/_*.py'
       - 'tests/_shared/**'
       - 'tests/conftest.py'
