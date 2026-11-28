@@ -293,8 +293,26 @@ def _compiled_code(layers):
             return True
         for owner in (module, type(module)):
             forward = getattr(owner, "forward", None)
-            if hasattr(forward, "_torchdynamo_orig_callable"):
+            if hasattr(forward, "_torchdynamo_orig_callable") or _calls_compiled(forward):
                 return True
+    return False
+
+
+def _calls_compiled(forward):
+    """A plain forward that calls a compiled function by global name (the generated unsloth_compiled_cache modules:
+    `def forward(self, x): return Qwen3_5RMSNorm_forward(self, x = x)`, the callee decorated with torch.compile)."""
+    forward = getattr(forward, "__func__", forward)
+    code = getattr(forward, "__code__", None)
+    names = getattr(forward, "__globals__", None)
+    if code is None or not isinstance(names, dict):
+        return False
+    for name in code.co_names:
+        callee = names.get(name)
+        if callable(callee) and (
+            hasattr(callee, "_torchdynamo_orig_callable")
+            or hasattr(getattr(callee, "__wrapped__", None), "_torchdynamo_orig_callable")
+        ):
+            return True
     return False
 
 
