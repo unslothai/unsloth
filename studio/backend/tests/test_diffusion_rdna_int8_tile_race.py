@@ -149,7 +149,6 @@ def test_arch_gate_reads_the_card(monkeypatch):
     import core.inference.rocm_bf16 as rb
 
     monkeypatch.delenv(race.TILE_RACE_ENV, raising = False)
-    monkeypatch.setattr(race.sys, "platform", "linux")
     monkeypatch.setattr(rb, "_device_gfx_arch", lambda _t, i: {0: "gfx1151", 1: "gfx1100"}[i])
     assert race._arch_ok(0) is True
     assert race._arch_ok(1) is False
@@ -157,14 +156,13 @@ def test_arch_gate_reads_the_card(monkeypatch):
     assert race._arch_ok(1) is True
 
 
-def test_windows_keeps_today_unless_forced(monkeypatch):
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_gfx1151_races_on_linux_and_windows(monkeypatch, platform):
     import core.inference.rocm_bf16 as rb
 
     monkeypatch.delenv(race.TILE_RACE_ENV, raising = False)
     monkeypatch.setattr(rb, "_device_gfx_arch", lambda _t, i: "gfx1151")
-    monkeypatch.setattr(race.sys, "platform", "win32")
-    assert race._arch_ok(0) is False
-    monkeypatch.setenv(race.TILE_RACE_ENV, "1")
+    monkeypatch.setattr(sys, "platform", platform)
     assert race._arch_ok(0) is True
 
 
