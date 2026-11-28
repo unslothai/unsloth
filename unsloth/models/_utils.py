@@ -11501,13 +11501,17 @@ def _prepare_model_for_qat(
     _patch_microscaling_qat_forwards(model)
     # torchao swaps only Linear / Embedding: packed 3-D MoE expert stacks get their own weight fake quant.
     from .qat_expert_stacks import prepare_expert_stacks_for_qat
-
-    expert_stacks = prepare_expert_stacks_for_qat(model, torchao_config)
     from ._qat_lora_merged import install_qat_lora_merged, qat_lora_merged_requested
+
+    # Merged QAT-LoRA: LoRA-adapted frozen stacks train on Q(W + delta) (models/_qat_lora_merged_experts.py).
+    expert_stacks = prepare_expert_stacks_for_qat(
+        model, torchao_config, lora_merged = qat_lora_merged_requested(lora_merged)
+    )
 
     if qat_lora_merged_requested(lora_merged):
         # Before the memo and the in-place rounding: both treat the base weight as the quantized one.
-        merged = install_qat_lora_merged(model)
+        from ._qat_lora_merged_experts import lora_merged_expert_stack_count
+        merged = install_qat_lora_merged(model) + lora_merged_expert_stack_count(model)
         if merged:
             print(
                 f"Unsloth: merged QAT-LoRA on {merged} layers: training fake quantizes "
