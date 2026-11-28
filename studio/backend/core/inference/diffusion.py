@@ -17591,6 +17591,8 @@ class DiffusionBackend:
                 guard_kv_mib = 0
                 # MiB the guard credits for a VAE that waits on the host through this edit's denoise
                 guard_vae_park_mib = 0
+                # a VAE return that failed after the last edit: back on the card before anything prices or runs
+                vae_park.finish_pending(getattr(state.pipe, "vae", None))
 
                 try:
                     # Forward dims, not sliders: conditioned workflows size from the input image; same derivation as the compile-cache registration below.

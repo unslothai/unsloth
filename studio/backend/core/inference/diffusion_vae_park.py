@@ -264,6 +264,16 @@ class _Park:
         STATS["unpark_s"] += time.perf_counter() - t0
 
 
+def finish_pending(vae: Any) -> None:
+    """Return the tensors a failed VAE return left on the host. Every request calls it before its placement checks,
+    so no render runs on a VAE split across devices; it raises again while the card still has no room."""
+    leftover = _state(vae).get("pending") if vae is not None else None
+    if leftover is None:
+        return
+    leftover.unpark()
+    _state(vae).pop("pending", None)
+
+
 def arm(
     pipe: Any,
     vae: Any,
@@ -276,11 +286,7 @@ def arm(
         return None
     if not callable(getattr(vae, "decode", None)):
         return None
-    leftover = _state(vae).get("pending")
-    if leftover is not None:
-        # a VAE return that failed last request: finish it first (raises again while the card has no room)
-        leftover.unpark()
-        _state(vae).pop("pending", None)
+    finish_pending(vae)
     state = _Park(vae, device, logger)
 
     def make_prepare(inner: Callable, _layer: Any) -> Callable:
@@ -330,5 +336,6 @@ __all__ = [
     "credit_fits",
     "credited_memory",
     "disabled",
+    "finish_pending",
     "parkable_mib",
 ]
