@@ -1648,6 +1648,8 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
     step replays a captured graph of the step the eager path runs (_generic_decode_graphs), else
     runs as before (inside `unsloth_eager_decode()` for the models that compile their decode)."""
 
+    rows = None
+
     def __init__(
         self,
         model,
