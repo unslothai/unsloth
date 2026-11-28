@@ -2535,7 +2535,11 @@ async def _plan_parallel_training(request, training_kwargs: dict, hf_token) -> N
     )
 
 
-@router.post("/start", responses = _TRAINING_START_ERROR_RESPONSES, dependencies = [Depends(require_permission("training"))])
+@router.post(
+    "/start",
+    responses = _TRAINING_START_ERROR_RESPONSES,
+    dependencies = [Depends(require_permission("training"))],
+)
 async def start_training(
     request: TrainingStartRequest,
     current_subject: str = Depends(get_current_subject),

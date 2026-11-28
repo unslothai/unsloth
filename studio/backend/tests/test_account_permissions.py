@@ -57,7 +57,12 @@ def headers(username = "unsloth"):
     return {"Authorization": "Bearer " + authentication.create_access_token(username)}
 
 
-def put_permissions(client, target, permissions, actor = "unsloth"):
+def put_permissions(
+    client,
+    target,
+    permissions,
+    actor = "unsloth",
+):
     account = storage.get_account(target)
     return client.put(
         f"/api/accounts/{account.account_id}/permissions",
