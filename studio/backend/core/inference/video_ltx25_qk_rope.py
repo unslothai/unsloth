@@ -28,6 +28,7 @@ from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
+from .video_ltx25_stg_gates import ltxcore_gate_and_blend, stg_gates_enabled
 
 QK_ROPE_ENV = "UNSLOTH_LTX25_QK_ROPE"
 SPEED_OPTIM_KEY = "ltx2_fused_qk_rope"
@@ -686,9 +687,11 @@ def processor_classes() -> dict:
     ):
 
         class FusedQKRopeLTX2PerturbedAttnProcessor(base):
-            """diffusers 0.42.1 ``LTX2PerturbedAttnProcessor.__call__`` with the norm / RoPE / unflatten fused."""
+            """diffusers 0.42.1 ``LTX2PerturbedAttnProcessor.__call__`` with the norm / RoPE / unflatten fused, and
+            ltx-core's STG gate order (``video_ltx25_stg_gates``) unless ``UNSLOTH_LTX25_STG_GATES=0``."""
 
             _unsloth_fused_qk_rope = True
+            _unsloth_ltxcore_stg = stg_gates_enabled()
 
             def __call__(
                 self,
@@ -738,12 +741,11 @@ def processor_classes() -> dict:
                     query, key = norm_rope_unflatten(
                         attn, query, key, query_rotary_emb, key_rotary_emb
                     )
-                    value = value.unflatten(2, (attn.heads, -1))
 
                     hidden_states = dispatch_attention_fn(
                         query,
                         key,
-                        value,
+                        value.unflatten(2, (attn.heads, -1)),
                         attn_mask = attention_mask,
                         dropout_p = 0.0,
                         is_causal = False,
@@ -753,11 +755,19 @@ def processor_classes() -> dict:
                     hidden_states = hidden_states.flatten(2, 3)
                     hidden_states = hidden_states.to(query.dtype)
 
-                    if perturbation_mask is not None:
-                        value = value.flatten(2, 3)
+                    if self._unsloth_ltxcore_stg:
+                        # ltx-core 1.6 order: gates on the attention output only, then the blend with ungated v
+                        hidden_states = ltxcore_gate_and_blend(
+                            attn,
+                            hidden_states,
+                            value,
+                            gate_logits if attn.to_gate_logits is not None else None,
+                            perturbation_mask,
+                        )
+                    elif perturbation_mask is not None:
                         hidden_states = torch.lerp(value, hidden_states, perturbation_mask)
 
-                if attn.to_gate_logits is not None:
+                if attn.to_gate_logits is not None and not self._unsloth_ltxcore_stg:
                     hidden_states = hidden_states.unflatten(2, (attn.heads, -1))
                     gates = 2.0 * torch.sigmoid(gate_logits)
                     hidden_states = hidden_states * gates.unsqueeze(-1)
