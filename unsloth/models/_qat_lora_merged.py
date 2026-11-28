@@ -152,6 +152,7 @@ def _quantizer_key(quantizer):
             canonical.enabled = True
         canonical.requires_grad_(False)
         _drop_qparams(canonical)
+        _export_numerics(canonical)
         key = _QUANTIZER_KEYS[signature] = len(_QUANTIZERS)
         _QUANTIZERS[key] = canonical
     return key
@@ -168,18 +169,75 @@ _COMPILED_TAILS = {}
 
 def _compiled_tail(key, quantizer):
     """UNSLOTH_QAT_LORA_MERGED_COMPILE=1: the quantize + residual step as one inductor kernel per recipe, about
-    3x less memory traffic. Not bitwise: Triton's fp32 division is not correctly rounded, so about 1e-4 of the
-    weights land one quantization step away from the export. Off by default."""
+    3x less memory traffic. Triton's default fp32 division is not correctly rounded (about 1e-4 of the weights
+    land one quantization step away from the export), so inductor's correctly rounded division is requested where
+    this torch has it (eager_numerics.division_rounding). Off by default."""
     if os.environ.get(_COMPILE_ENV, "0").strip().lower() not in _TRUE:
         return None
     fn = _COMPILED_TAILS.get(key)
     if fn is None:
+        options = {"emulate_precision_casts": True}
+        try:
+            from torch._inductor import config as inductor_config
+            if hasattr(getattr(inductor_config, "eager_numerics", None), "division_rounding"):
+                options["eager_numerics.division_rounding"] = True
+        except Exception:
+            pass
         fn = _COMPILED_TAILS[key] = torch.compile(
             functools.partial(_residual_tail, quantizer = quantizer),
             dynamic = True,
-            options = {"emulate_precision_casts": True},
+            options = options,
         )
     return fn or None
+
+
+def _int4_export_numerics(self, w):
+    """torchao's Int4WeightFakeQuantizer (bf16 activations) as the export stores it: the same integer codes, with
+    the group scale and zero point rounded to the weight dtype (Int4Tensor.from_hp keeps them in w.dtype). torchao's
+    fake quantizer dequantizes with fp32 scales, about a third of the bf16 weights one rounding away from the
+    checkpoint; this is bitwise its dequantized codes."""
+    if not self.enabled:
+        return w
+    group_size = self.config.group_size
+    grouped = w.to(torch.float32).view(w.shape[0], -1, group_size)
+    max_val = torch.amax(grouped, dim = -1, keepdim = True)
+    min_val = torch.amin(grouped, dim = -1, keepdim = True)
+    scale = torch.clamp(max_val - min_val, min = 1e-6) / 15
+    zero_point = min_val + scale * 8
+    codes = torch.round((grouped - min_val) / scale).clamp(0, 15) - 8
+    out = codes * scale.to(w.dtype).to(torch.float32) + zero_point.to(w.dtype).to(torch.float32)
+    return out.view(w.shape).to(w.dtype)
+
+
+def _export_numerics(quantizer):
+    """Swap in export-exact numerics where torchao's fake quantizer and its real quantization differ."""
+    config = getattr(quantizer, "config", None)
+    if (
+        type(quantizer).__name__ == "Int4WeightFakeQuantizer"
+        and getattr(config, "activation_dtype", None) == torch.bfloat16
+        and isinstance(getattr(config, "group_size", None), int)
+    ):
+        quantizer.forward = types.MethodType(_int4_export_numerics, quantizer)
+
+
+def export_matched_config(model, base_config):
+    """The torchao config a merged QAT-LoRA model exports with: its training config, except that fp8 weight +
+    activation recipes quantize with torch's kernels (kernel_preference TORCH) instead of AUTO. AUTO picks MSLK's
+    row quantize kernel when mslk is installed on sm90+, which rounds about 19% of the weights differently from
+    the QAT fake quantizer (and the activations at serving time); torch's path is the fake quantizer bit for bit.
+    Base-only models and other configs: unchanged."""
+    if not any(is_qat_lora_merged(m) for m in model.modules()):
+        return base_config
+    if type(base_config).__name__ != "Float8DynamicActivationFloat8WeightConfig":
+        return base_config
+    try:
+        import dataclasses
+        from torchao.quantization.quantize_.common import KernelPreference
+    except Exception:
+        return base_config
+    if getattr(base_config, "kernel_preference", None) != KernelPreference.AUTO:
+        return base_config
+    return dataclasses.replace(base_config, kernel_preference = KernelPreference.TORCH)
 
 
 def _drop_qparams(quantizer):

@@ -10382,10 +10382,12 @@ def _merged_torchao_config_for_peft_qat(model):
     from torchao.quantization import ModuleFqnToConfig
     from torchao.quantization.quant_api import _is_linear
 
+    from ._qat_lora_merged import export_matched_config
+
     _merged_name = _peft_merged_module_name
 
     configs = [
-        (base_config, _guard_grouped_filter(model, filter_fn))
+        (export_matched_config(model, base_config), _guard_grouped_filter(model, filter_fn))
         for base_config, filter_fn in model._torchao_config.base_config_and_filter_fns
     ]
     if len(configs) == 1:

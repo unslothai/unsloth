@@ -438,6 +438,37 @@ def test_compiles_without_graph_breaks(monkeypatch):
             assert torch.equal(eager, traced)
 
 
+def _division_rounding():
+    from torch._inductor import config as inductor_config
+    return hasattr(getattr(inductor_config, "eager_numerics", None), "division_rounding")
+
+
+@pytest.mark.skipif(
+    not (torch.cuda.is_available() and _division_rounding()),
+    reason = "needs CUDA and inductor's eager_numerics.division_rounding",
+)
+@pytest.mark.parametrize("scheme", ["int4", "int8", "cactus"])
+def test_opt_in_compiled_residual_is_bitwise_the_eager_one(scheme, monkeypatch):
+    """UNSLOTH_QAT_LORA_MERGED_COMPILE=1 fuses the quantize + residual step; with correctly rounded division it
+    is bit for bit the eager residual (and so the export); Triton's default division moved some int4 weights."""
+    torch.manual_seed(0)
+    W = (torch.randn(768, 512, device = "cuda") * 0.03).to(torch.bfloat16)
+    A = torch.randn(16, 512, device = "cuda", dtype = torch.bfloat16) * 0.02
+    B = torch.randn(768, 16, device = "cuda", dtype = torch.bfloat16) * 0.02
+    model = _model(scheme, monkeypatch, dtype = torch.bfloat16)
+    key = _lora_layers(model)[0].get_base_layer().weight_fake_quantizer._key
+    quantizer = qlm._QUANTIZERS[key]
+    monkeypatch.setenv("UNSLOTH_QAT_LORA_MERGED_COMPILE", "0")
+    eager = qlm._residual_eager(W, A, B, 2.0, quantizer, key)
+    monkeypatch.setenv("UNSLOTH_QAT_LORA_MERGED_COMPILE", "1")
+    qlm._COMPILED_TAILS.pop(key, None)
+    compiled = qlm._residual_eager(W, A, B, 2.0, quantizer, key)
+    assert qlm._COMPILED_TAILS.get(key) not in (None, False)  # the compiled tail really ran
+    qlm._COMPILED_TAILS.pop(key, None)
+    torch._dynamo.reset()
+    assert torch.equal(eager, compiled), (eager != compiled).float().mean()
+
+
 def _sm100():
     return torch.cuda.is_available() and torch.cuda.get_device_capability()[0] >= 10
 
@@ -483,6 +514,21 @@ def test_merged_weight_cache_frees_with_the_model(monkeypatch):
     assert qlm.merged_weight_cache_stats()["entries"] == 0
 
 
+def _dequantize(weight):
+    """A real torchao weight's dequantized values. Int4Tensor has no dequantize: unpack its stored int4 codes
+    (two per int8, low nibble first) and apply its stored group scale and zero point."""
+    if type(weight).__name__ != "Int4Tensor":
+        return weight.dequantize()
+    packed = weight.qdata
+    low = torch.bitwise_left_shift(packed, 4).bitwise_right_shift(4)
+    high = packed.bitwise_right_shift(4)
+    codes = torch.stack([low, high], dim = -1).view(packed.shape[0], -1).float()
+    group_size = weight.block_size[-1]
+    scale = weight.scale.t().float().repeat_interleave(group_size, dim = -1)
+    zero_point = weight.zero_point.t().float().repeat_interleave(group_size, dim = -1)
+    return (codes * scale + zero_point).to(weight.dtype)
+
+
 @pytest.mark.parametrize("scheme", ["int8", "cactus", "int4", "fp8-fp8", "fp8-int4"])
 def test_exported_weights_are_bitwise_the_trained_fake_quant(scheme, monkeypatch):
     """The torchao export merges in 16 bits and really quantizes with the training recipe's config: dequantized,
@@ -494,26 +540,40 @@ def test_exported_weights_are_bitwise_the_trained_fake_quant(scheme, monkeypatch
 
     model = _model(scheme, monkeypatch, dtype = torch.bfloat16)
     config = _merged_torchao_config_for_peft_qat(model).quant_type
+    if (
+        scheme == "fp8-fp8"
+    ):  # AUTO would pick MSLK's row quantize, which rounds unlike the fake quantizer
+        assert config.kernel_preference.value == "torch"
     for proj in _lora_layers(model):
         base = proj.get_base_layer()
         A, B = proj.lora_A["default"].weight, proj.lora_B["default"].weight
         s = proj.scaling["default"]
         inner = base.weight_fake_quantizer.inner
-        trained = inner(qlm.qat_lora_merged_weight(base.weight, A, B, s))
-        base_only = inner(base.weight) + s * (B @ A).to(base.weight.dtype)
+        # The quantizer the merged forward runs (export-exact numerics, see _export_numerics).
+        trained_quantizer = qlm._QUANTIZERS[base.weight_fake_quantizer._key]
+        with torch.no_grad():
+            trained = trained_quantizer(qlm.qat_lora_merged_weight(base.weight, A, B, s))
+            base_only = inner(base.weight) + s * (B @ A).to(base.weight.dtype)
         W, _ = _merge_lora(proj, "layer")
         plain = torch.nn.Sequential(torch.nn.Linear(W.shape[1], W.shape[0], bias = False)).to(W.dtype)
         with torch.no_grad():
             plain[0].weight.copy_(W)
         try:
             quantize_(plain, config)
-            exported = plain[0].weight.dequantize()
+            exported = _dequantize(plain[0].weight)
         except (ImportError, NotImplementedError, RuntimeError, AssertionError) as exc:
             pytest.skip(f"{scheme} real quantization unavailable here: {exc}")
         assert torch.equal(exported.to(trained.dtype), trained), (
             (exported != trained).float().mean()
         )
         assert not torch.equal(exported.to(trained.dtype), base_only)
+        if (
+            scheme == "int4"
+        ):  # torchao's own fake quantizer dequantizes with fp32 scales: not the checkpoint
+            with torch.no_grad():
+                assert not torch.equal(
+                    exported, inner(qlm.qat_lora_merged_weight(base.weight, A, B, s))
+                )
 
 
 @pytest.mark.skipif(not _sm100(), reason = "NVFP4 / MXFP8 QAT matmuls need compute capability 10.0+")
