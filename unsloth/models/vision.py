@@ -6652,9 +6652,9 @@ class FastBaseModel:
         )
         # A MoE whose aux loss can still be requested at forward time (output_router_logits kwarg, TRL's
         # router_aux_loss_coef) keeps reentrant "unsloth" checkpointing until then: _arm_router_aux_switch below.
+        # Armed with checkpointing off too: a later gradient_checkpointing_enable / for_training turns it on.
         _arm_router_aux = (
             use_reentrant
-            and bool(use_gradient_checkpointing)
             and _router_aux_capable(model)
             and not _gc_model_type.startswith(("gemma3n", "gemma4"))
         )

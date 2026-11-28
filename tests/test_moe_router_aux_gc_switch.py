@@ -49,8 +49,11 @@ text.output_router_logits = mode == "config_on"
 model = FastModel.get_peft_model(
     model, r = 8, lora_alpha = 16, random_state = 0,
     target_modules = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
-    use_gradient_checkpointing = "unsloth" if mode != "plain" else False,
+    use_gradient_checkpointing = "unsloth" if mode not in ("plain", "late_enable") else False,
 )
+if mode == "late_enable":
+    # Checkpointing off at load, turned on later by a custom loop.
+    model.gradient_checkpointing_enable()
 for module in model.modules():
     if hasattr(module, "router_aux_loss_coef"):
         module.router_aux_loss_coef = 0.9
@@ -138,8 +141,9 @@ def test_router_logits_kwarg_switches_and_keeps_the_aux_gradient():
     kwarg = _run("kwarg")
     config_on = _run("config_on")
     wrapped = _run("off_then_wrapped")
+    late = _run("late_enable")
     assert plain["calls"] == 0 and plain["aux"] is not None, plain
-    for got in (kwarg, config_on, wrapped):
+    for got in (kwarg, config_on, wrapped, late):
         assert got["calls"] == 0, got
         assert got["n_funcs"] > 0 and got["non_reentrant"] == got["n_funcs"], got
         assert got["aux"] == plain["aux"], (got, plain)
