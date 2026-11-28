@@ -1,28 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 dev: the STG pass reuses the CFG call's prefix (blocks before the first perturbed block).
+"""LTX-2.5 dev: the STG call reuses the CFG call's positive rows at the first perturbed block, skipping the prefix.
 
-Per denoise step diffusers' ``LTX2Pipeline`` (and ``LTX2ConditionPipeline``) runs the CFG call on
-``[negative rows, positive rows]`` (``torch.cat([negative_prompt_embeds, prompt_embeds])``), then the STG call on the
-positive rows with ``spatio_temporal_guidance_blocks`` perturbed. Blocks below the first perturbed one see the same
-inputs in both calls, so the CFG call keeps the positive rows' (video, audio) hidden states at the input of that block
-and the STG call starts there: blocks ``< first`` are skipped, the rest run with their own indices, so the
-perturbation lands on the same blocks. The STG call is served only when it directly follows the CFG call of the same
-render and every input equals the positive rows of that call (latents, timesteps, prompts, masks, coords and every
-scalar), which pins the same step and request; anything else runs the stock prefix.
-
-Not bit-identical to the separate call: the prefix rows come from a batch of ``2 * clips`` instead of ``clips``, and
-batch-shaped GEMM tiling rounds differently (quality-gated, not bitwise). Declined, with the reason in ``STATS``:
-group offloading (a skipped block would not prefetch the next one), a step cache, a compiled whole DiT, another
-forward router, gradient checkpointing with grad on.
-
-Installed from ``video_ltx25_fused_guidance.dev_guidance`` as a ``separate`` lever, so it runs only on renders fused
-guidance does not take. ``UNSLOTH_LTX25_STG_PREFIX``: ``0`` off (nothing installed, the stock calls), ``1`` on, unset
-Auto: on only where ``diffusion_batch_quality`` holds a passing verdict for ``QUALITY_FAMILY`` on the denoiser's card
-(no speed race: the reused call runs a strict subset of the stock call's blocks). ``UNSLOTH_LTX25_STG_PREFIX_CHECK=1``
-also runs the stock prefix on every reused call and records rel-L2 / max-abs of the reused vs recomputed states (the
-reused states still drive the result). Must import nothing heavy at module level."""
+Served only when the STG call directly follows the CFG call of the same render with inputs equal to its positive rows;
+else the stock prefix. Not bit-identical (batch-2 GEMM tiling), so quality-gated. Declines group offloading (skipped
+blocks would not prefetch), step caches, a compiled whole DiT, other routers, grad checkpointing with grad on.
+``UNSLOTH_LTX25_STG_PREFIX``: 0 off, 1 on, unset Auto (needs a passing ``diffusion_batch_quality`` verdict for the
+card). ``UNSLOTH_LTX25_STG_PREFIX_CHECK=1`` also recomputes the prefix and records the error. No heavy imports here."""
 
 from __future__ import annotations
 
@@ -42,13 +27,13 @@ _GUIDANCE_KEYS = ("spatio_temporal_guidance_blocks", "perturbation_mask")
 _CHECK_KEEP = 256
 
 STATS: dict[str, Any] = {
-    "renders": 0,  # dev renders the lever was installed on
-    "captured": 0,  # CFG calls that kept the positive rows at the first perturbed block
-    "reused": 0,  # STG calls that started at the first perturbed block from the kept rows
+    "renders": 0,
+    "captured": 0,
+    "reused": 0,
     "computed": 0,  # STG calls that ran the stock prefix while installed (reason in decline_reasons)
     "declined": 0,  # renders the lever was not installed on, plus STG calls that ran the stock prefix
-    "decline_reasons": {},  # reason -> count
-    "skipped_blocks": 0,  # transformer blocks not run, summed over reused calls
+    "decline_reasons": {},
+    "skipped_blocks": 0,
     "check": [],  # UNSLOTH_LTX25_STG_PREFIX_CHECK=1: one record per reused call (last 256)
     "check_calls": 0,
     "check_max_video_rel_l2": 0.0,

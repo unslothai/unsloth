@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 dev STG prefix reuse: the STG call starts at its first perturbed block from the CFG call's positive rows.
+"""LTX-2.5 dev STG prefix reuse on a tiny real Diffusers LTX-2 DiT (4 blocks, STG on block 2) on CPU.
 
-A tiny real Diffusers LTX-2 DiT (4 blocks, STG on block 2) runs inside the real ``LTX2Pipeline`` /
-``LTX2ConditionPipeline`` denoise loops on the CPU (random weights, the encoder worker stubbed as in
-test_video_batch_ltx25). On fp32 CPU the reused rows match the stock recompute to rounding; the kill switch is
-bit-exact stock. They skip where this Diffusers has no LTX-2 pipeline."""
+fp32 reuse matches the stock recompute to rounding; the kill switch is bit-exact stock."""
 
 from __future__ import annotations
 
