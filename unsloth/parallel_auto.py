@@ -366,8 +366,9 @@ def _host_share():
 def _discrete_cuda_why():
     """None when block swap has a discrete CUDA GPU to stream to, else why not."""
     import torch
+    from .rocm_build import is_rocm_torch
 
-    if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
+    if not torch.cuda.is_available() or is_rocm_torch(torch):
         return "block swap here needs an NVIDIA CUDA GPU"
     try:
         from .models._uma_safetensors import is_integrated_unified_memory_gpu
