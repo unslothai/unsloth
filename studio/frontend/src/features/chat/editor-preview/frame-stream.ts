@@ -41,3 +41,42 @@ export async function readFrames(
     reader.releaseLock();
   }
 }
+
+/** Resolves true on an orderly rotation after receiving frames. Other closes use HTTP fallback. */
+export function readSocketFrames(
+  socket: WebSocket,
+  signal: AbortSignal,
+  onFrame: (frame: Uint8Array<ArrayBuffer>) => void,
+): Promise<boolean> {
+  socket.binaryType = "arraybuffer";
+  return new Promise((resolve) => {
+    let receivedFrame = false;
+    let timeout = window.setTimeout(() => finish(false), 2500);
+    function waitForFrame() {
+      window.clearTimeout(timeout);
+      timeout = window.setTimeout(() => finish(false), 6000);
+    }
+    function abort() {
+      finish(false);
+    }
+    function finish(rotate: boolean) {
+      window.clearTimeout(timeout);
+      signal.removeEventListener("abort", abort);
+      socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
+      socket.close();
+      resolve(rotate);
+    }
+    socket.onopen = waitForFrame;
+    socket.onmessage = (event) => {
+      if (event.data instanceof ArrayBuffer) {
+        receivedFrame = true;
+        waitForFrame();
+        onFrame(new Uint8Array(event.data));
+      }
+    };
+    socket.onerror = () => finish(false);
+    socket.onclose = (event) => finish(receivedFrame && event.code === 1000);
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+  });
+}
