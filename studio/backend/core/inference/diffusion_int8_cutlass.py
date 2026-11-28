@@ -703,6 +703,96 @@ def paired_cost_us(fns: dict, base_name: str) -> dict:
     return {name: (half if name == base_name else us - half) for name, us in t.items()}
 
 
+STEP_CHECK_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_STEP_CHECK"
+# Per arm of the whole-step check: seconds untimed while the clock settles on that arm, then seconds timed. The
+# per-shape race times each candidate for 0.25 s alone or paired; a render runs every GEMM of the step for seconds.
+_STEP_SETTLE_S = 1.0
+_STEP_MEASURE_S = 1.0
+# (CUTLASS arm, Triton arm) pairs, interleaved, one deferred unit each
+_STEP_PAIRS = 3
+# The CUTLASS arm keeps its tiles unless its median paired round runs this much slower than the Triton arm.
+_STEP_VETO = 0.01
+
+
+def step_check_enabled() -> bool:
+    raw = (os.environ.get(STEP_CHECK_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def _clock_power(index: Any) -> tuple:
+    """(SM MHz, board W) now, or (None, None) without NVML."""
+    import torch
+
+    try:
+        mhz = float(torch.cuda.clock_rate(index))
+    except Exception:  # noqa: BLE001 - no pynvml / amdsmi
+        mhz = None
+    try:
+        w = float(torch.cuda.power_draw(index)) / 1000.0
+    except Exception:  # noqa: BLE001
+        w = None
+    return mhz, w
+
+
+def time_round_us(
+    fn: Callable,
+    index: Any = None,
+    settle_s: float = _STEP_SETTLE_S,
+    measure_s: float = _STEP_MEASURE_S,
+) -> dict:
+    """``{"us": per round, "mhz": mean SM clock, "w": mean board power}`` of ``fn`` (one round of a denoise step's int8
+    GEMMs, every weight shape in model order) run back to back: ``settle_s`` untimed, then about ``measure_s`` timed,
+    with the clock and power sampled while the timed rounds run.
+
+    A per-shape race (``time_sustained_us`` / ``paired_cost_us``) runs one weight shape for 0.25 s. On a power-capped
+    card the clock a render runs at is set by the whole step for seconds: RTX 6000 Ada (300 W), MiniMax-H3-Image at
+    2048x2048, the CUTLASS tiles won every per-shape race, alone and paired, yet the render ran 8% slower on them (SM
+    clock 1480 -> 1340 MHz)."""
+    import time
+
+    import torch
+
+    start, end = torch.cuda.Event(enable_timing = True), torch.cuda.Event(enable_timing = True)
+    rounds, t0 = 0, time.perf_counter()
+    while True:
+        fn()
+        torch.cuda.synchronize()
+        rounds += 1
+        if time.perf_counter() - t0 >= settle_s and rounds >= 2:
+            break
+    per_round = (time.perf_counter() - t0) / rounds
+    n = max(2, int(measure_s / max(per_round, 1e-6)))
+    start.record()
+    for _ in range(n):
+        fn()
+    end.record()
+    mhz, w = [], []
+    while not end.query():
+        c, p = _clock_power(index)
+        if c is not None:
+            mhz.append(c)
+        if p is not None:
+            w.append(p)
+        time.sleep(0.02)
+    end.synchronize()
+    return {
+        "us": start.elapsed_time(end) * 1000.0 / n,
+        "mhz": round(sum(mhz) / len(mhz)) if mhz else None,
+        "w": round(sum(w) / len(w), 1) if w else None,
+    }
+
+
+def step_verdict(pairs: list) -> dict:
+    """``pairs``: [(CUTLASS arm us, Triton arm us)] per interleaved pair. The CUTLASS arm keeps its tiles unless its
+    median ratio is over ``1 + _STEP_VETO`` (a near tie keeps them, as before this check)."""
+    ratios = sorted(float(c) / float(t) for c, t in pairs if c and t)
+    if not ratios:
+        return {"keep": True, "ratio": None}
+    mid = len(ratios) // 2
+    med = ratios[mid] if len(ratios) % 2 else (ratios[mid - 1] + ratios[mid]) / 2.0
+    return {"keep": med <= 1.0 + _STEP_VETO, "ratio": round(med, 4)}
+
+
 def time_us(
     fns: dict,
     rounds: int = 3,
