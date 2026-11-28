@@ -137,10 +137,8 @@ def media_unallocated_mib() -> dict[int, int]:
 
 
 def idle_cache_credit_mib(gpu: int, idle_headroom_mib: int) -> int:
-    """MiB of ``idle_headroom_mib`` (idle media residents' generation headroom on physical ``gpu``) this process's
-    caching allocator already holds reserved but unallocated, so live free VRAM already counts it as used; at most
-    the headroom. CUDA graph pools are not credited (only their graphs reuse them). 0 before CUDA is initialised,
-    off CUDA, or when the allocator cannot be read. Never raises."""
+    """MiB of idle headroom on physical ``gpu`` already cached by this process's allocator (so NVML counts it used).
+    CUDA graph pools are not credited (only their graphs reuse them). 0 if unreadable; never raises."""
     if idle_headroom_mib <= 0:
         return 0
     torch = sys.modules.get("torch")
@@ -149,7 +147,7 @@ def idle_cache_credit_mib(gpu: int, idle_headroom_mib: int) -> int:
             return 0
         from core.inference.diffusion_memory import cuda_reusable_cache_bytes
         cached_mib = cuda_reusable_cache_bytes(_ordinal_for_physical(gpu)) // (1024 * 1024)
-    except Exception:  # noqa: BLE001 - unreadable: credit nothing, as before
+    except Exception:  # noqa: BLE001
         return 0
     return max(0, min(int(idle_headroom_mib), int(cached_mib)))
 
@@ -636,8 +634,7 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
         free = row["free_mib"]
         others = [(name, need) for name, need in records.items() if name != owner and gpu in need]
         free -= sum(int(need[gpu]) for name, need in others if name in loading)
-        # An idle resident's generation headroom is not allocated yet; it will be when it generates. What this
-        # process's allocator already caches from an earlier render is counted used in free_mib, so only the rest.
+        # Idle headroom is unallocated, minus what the allocator already caches (counted used in free_mib).
         idle = sum(
             int(getattr(need, "headroom_mib", 0)) for name, need in others if name not in loading
         )

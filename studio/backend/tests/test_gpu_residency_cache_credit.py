@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An idle media resident's generation headroom, once its first render left it in the caching allocator, is already
-in NVML's used figure: pricing a load beside it must not subtract it a second time."""
+"""Idle media headroom already cached by the allocator is in NVML's used figure: don't subtract it twice."""
 
 import os
 import sys
@@ -29,7 +28,7 @@ from test_gpu_residency_coexistence import (  # noqa: E402
 
 MIB = 1024 * 1024
 TOTAL_GB = 24.0
-WEIGHTS_GB = 12.0  # resident weights, allocated
+WEIGHTS_GB = 12.0
 HEADROOM = 6000  # the resident's priced generation headroom, MiB
 
 
