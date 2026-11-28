@@ -95,6 +95,29 @@ SHIPPED[("sdxl", "NVIDIA L4", "eager")] = {
     "source": "batch_regate_nov28 (main f585e816d9)",
 }
 
+# LTX-2.5 dev fused guidance (uncond, cond, STG and modality rows in one DiT call; video_ltx25_fused_guidance).
+# unsloth/LTX-2.5-GGUF UD-Q4_K_XL dev, 768x512x49, 30 steps, Studio Auto (group offload), A100-SXM4-40GB, one fresh
+# process per arm, seeds 1000+i. Scored against a higher-precision reference of the same weights (fp32 activations,
+# fp32 attention, TF32 matmul): paired upper bound of (fused - main) mean-frame LPIPS to that reference. ``upper`` is
+# the mean-frame bound, ``worst_upper`` the worst-frame one; main's own kernel-change control (the full-mask drop
+# switched off) fails the same gate by more (``kernel_floor_upper``). The A100-SXM4-80GB runs the same SM80 kernels:
+# main, fused and that control rendered bitwise the same first clip on both cards.
+_LTX25_FUSED_A100 = {
+    "verdict": "PASS",
+    "n": 36,
+    "upper": 0.0071,
+    "mean": -0.0059,
+    "worst_upper": 0.0112,
+    "kernel_floor_upper": 0.0298,
+    "eps": EPS,
+    "steps": 30,
+    "path": "any",
+    "metric": "mean-frame LPIPS (alex) to an fp32-activation reference",
+    "source": "ltx25_fg_regate a100_40 (base d54ebcaab7)",
+}
+for _ltx_card in ("NVIDIA A100-SXM4-40GB", "NVIDIA A100-SXM4-80GB"):
+    SHIPPED[("ltx-2.5-dev-fused-guidance", _ltx_card, "any")] = dict(_LTX25_FUSED_A100)
+
 _LOCK = threading.Lock()
 _DEVICE_CLASS: dict[str, Optional[str]] = {}
 

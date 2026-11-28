@@ -6622,6 +6622,45 @@ def video_offload_shortfall_message(
     )
 
 
+def _ltx25_fused_budget(
+    decision: dict,
+    *,
+    family: str,
+    floor_mib: int,
+    available_mib: int,
+    placement: str,
+    width: Optional[int],
+    height: Optional[int],
+    frames: Optional[int],
+    decode_floor_mib: Optional[int],
+    measured_extra_mib: Optional[int],
+    denoise_mib: Optional[int],
+) -> tuple[dict, Optional[int]]:
+    """LTX-2.5 dev fused guidance: the request's decision and the denoise headroom to price. The 4-row call needs the
+    CFG pair's headroom plus two more rows (``extra_rows_mib``); when that does not fit, the decision turns off and the
+    render runs the three separate calls (what main runs), so this never refuses a request main would admit."""
+    from .video_ltx25_fused_guidance import decline_for_budget, extra_rows_mib
+
+    fused_mib = (
+        DEFAULT_BASE_OVERHEAD_MIB if denoise_mib is None else int(denoise_mib)
+    ) + extra_rows_mib(width, height, frames)
+    shortfall = video_offload_shortfall_message(
+        family = family,
+        floor_mib = floor_mib,
+        available_mib = available_mib,
+        placement = placement,
+        width = width,
+        height = height,
+        frames = frames,
+        decode_floor_mib = decode_floor_mib,
+        measured_extra_mib = measured_extra_mib,
+        denoise_mib = fused_mib,
+    )
+    if shortfall is None:
+        return decision, fused_mib
+    return decline_for_budget(decision, shortfall), denoise_mib
+
+
 def _progress(phase: Optional[str], **extra: Any) -> dict[str, Any]:
     return {"phase": phase, **extra}
 
@@ -16690,6 +16729,78 @@ class VideoBackend:
             accounts.discard(None)
             return frozenset(accounts)
 
+    def fused_guidance_race(
+        self,
+        *,
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+        num_frames: Optional[int] = None,
+        steps: Optional[int] = None,
+        guidance: Optional[float] = None,
+        repeats: int = 3,
+    ) -> dict:
+        """LTX-2.5 dev: race unfused against fused guidance on this idle engine at one canvas and persist the verdict
+        Auto reads (an explicit warm-up; never runs while a request holds or waits for the engine)."""
+        from .diffusion_batch_race import RaceRefused
+        from .video_ltx25_fused_guidance import race_refusal, run_race
+
+        state = self._state
+        refusal = race_refusal(state)
+        if refusal is not None:
+            raise RaceRefused(refusal)
+        fam = state.family
+        default_steps, default_guidance = default_video_generation_params(
+            state.variant_id,
+            state.gguf_filename,
+            state.display_repo_id,
+            state.repo_id,
+            state.base_repo,
+            fallback = (fam.default_steps, fam.default_guidance),
+            family = fam.name,
+        )
+        width = int(width or 768)
+        height = int(height or 512)
+        frames = int(snap_num_frames(fam, num_frames or fam.default_num_frames))
+        steps = int(steps or default_steps)
+        guidance = float(default_guidance if guidance is None else guidance)
+
+        def idle() -> bool:
+            with self._lock:
+                return (
+                    self._state is state
+                    and not self._generate_job_active
+                    and self._forming is None
+                    and not self._teardown_waiters
+                    and self._encode_tail is None
+                )
+
+        def render(prompt: str, seed: int, n: int) -> None:
+            out = self.generate(
+                prompt = prompt,
+                width = width,
+                height = height,
+                num_frames = frames,
+                steps = n,
+                guidance = guidance,
+                seed = seed,
+                live_preview = False,
+            )
+            finish = out.pop("_finish_encode", None) if isinstance(out, dict) else None
+            if callable(finish):
+                finish(True)
+
+        return run_race(
+            render,
+            state,
+            idle = idle,
+            width = width,
+            height = height,
+            frames = frames,
+            steps = steps,
+            guidance = guidance,
+            repeats = repeats,
+        )
+
     @keeps_system_awake
     @holds_inference
     @vram_budget_scope("video")
@@ -16924,6 +17035,22 @@ class VideoBackend:
                     if unmeasured is not None:
                         # Before any denoise: the clips render one at a time, none lost or rendered twice.
                         raise BatchDoesNotFit(unmeasured)
+                # LTX-2.5 dev: whether the guidance passes ride the CFG call (stored verdicts only, no probe).
+                ltx25_fused = None
+                if fam.name == "ltx-2.5" and getattr(state.pipe, "_unsloth_ltx25_dev", False):
+                    from .video_ltx25_fused_guidance import decide as ltx25_fused_decide
+                    ltx25_fused = ltx25_fused_decide(
+                        state,
+                        width = width,
+                        height = height,
+                        frames = frames,
+                        steps = steps,
+                        guidance = guidance,
+                        conditioned = first_pil is not None
+                        or last_pil is not None
+                        or bool(references),
+                        rows = batch_rows,
+                    )
 
                 if state.engine == "diffusers" and fam.modular_workflow and state.device != "cpu":
                     from .video_minimax_h3 import (
@@ -17133,6 +17260,12 @@ class VideoBackend:
                         calibration = video_stream_residency.with_extra(
                             calibration, "batch", batch_rows
                         )
+                    # The fused 4-row call records its own peaks; an unfused request keeps the key it had.
+                    unfused_calibration = calibration
+                    if ltx25_fused is not None and ltx25_fused.get("on"):
+                        calibration = video_stream_residency.with_extra(
+                            calibration, "fused_guidance", 4
+                        )
                     # Tag BEFORE the residency fit: after a reload the fit reads process-wide peaks through this key.
                     video_stream_residency.arm_request(
                         state.pipe,
@@ -17207,6 +17340,37 @@ class VideoBackend:
                             fps = out_fps,
                         )
                     )
+                    if ltx25_fused is not None and ltx25_fused.get("on"):
+                        ltx25_fused, fused_denoise_mib = _ltx25_fused_budget(
+                            ltx25_fused,
+                            family = fam.name,
+                            floor_mib = request_floor_mib,
+                            available_mib = int(available_bytes // (1024 * 1024)),
+                            placement = f"'{state.offload_policy}' offload",
+                            width = width,
+                            height = height,
+                            frames = frames,
+                            decode_floor_mib = request_decode_floor_mib,
+                            measured_extra_mib = request_measured_mib,
+                            denoise_mib = request_denoise_mib,
+                        )
+                        if ltx25_fused.get("on"):
+                            request_denoise_mib = fused_denoise_mib
+                        else:
+                            calibration = unfused_calibration
+                            video_stream_residency.arm_request(
+                                state.pipe,
+                                key = calibration,
+                                width = width,
+                                height = height,
+                                frames = denoise_frames,
+                                device = device_obj,
+                                rearm = False,
+                            )
+                            request_measured_mib = video_stream_residency.measured_extra_mib(
+                                calibration, int(width) * int(height) * int(frames) * batch_rows
+                            )
+                            logger.info("ltx25.fused_guidance: %s", ltx25_fused.get("reason"))
                     apply_request_prefetch_depth(
                         state.pipe,
                         floor_mib = request_floor_mib,
@@ -17454,6 +17618,7 @@ class VideoBackend:
                             on_stage = lambda w, h: (
                                 previewer.set_render_size(h, w) if previewer is not None else None
                             ),
+                            fused_guidance = ltx25_fused,
                         )
 
                 started = time.monotonic()
@@ -19108,6 +19273,7 @@ class VideoBackend:
                 "memory_mode": None,
                 "speed_mode": None,
                 "speed_optims": [],
+                "ltx25_fused_guidance": None,
                 "attention_backend": None,
                 "sd_cpp_cudnn_attention": None,
                 "sd_cpp_cudnn_reason": None,
@@ -19143,6 +19309,13 @@ class VideoBackend:
             getattr(getattr(state, "pipe", None), "_unsloth_cuda_graphs", ()) or (),
         )
         fam = state.family
+        ltx25_fused = None
+        if fam.name == "ltx-2.5":
+            from .video_ltx25_fused_guidance import status as ltx25_fused_status
+            ltx25_fused = ltx25_fused_status(state)
+            if ltx25_fused is not None and ltx25_fused.get("engaged"):
+                # Per request, not a load lever: reported beside the levers, never part of a calibration key.
+                speed_optims = [*speed_optims, "ltx25_fused_guidance"]
         default_steps, default_guidance = default_video_generation_params(
             state.variant_id,
             state.gguf_filename,
@@ -19180,6 +19353,8 @@ class VideoBackend:
             "memory_mode": state.memory_mode,
             "speed_mode": state.speed_mode,
             "speed_optims": speed_optims,
+            # LTX-2.5 dev: mode (auto | on | off), the last request's decision, the card's G2c verdict, counters.
+            "ltx25_fused_guidance": ltx25_fused,
             "bg_compile": state.bg_compile.describe()
             if getattr(state, "bg_compile", None) is not None
             else None,
