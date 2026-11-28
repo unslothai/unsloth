@@ -1,0 +1,310 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""RDNA W8A8 int8 GEMM tile race: dispatch, race verdicts, fallbacks (CPU, fake launches and timings), and every
+race tile against today's tile and the reference maths in the Triton interpreter."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+import core.inference.diffusion_native_w8a8_rdna as rdna
+import core.inference.diffusion_rdna_int8_tile_race as race
+
+BACKEND = Path(__file__).resolve().parents[1]
+TODAY = (128, 128, 128, 8, 8, 2)
+FAST, SLOW = race.RACE_TILES[0], race.RACE_TILES[1]
+
+
+class _Store:
+    def __init__(self, table = None):
+        self.table = dict(table or {})
+        self.puts = []
+
+    def get(self, card, key):
+        return self.table.get((card, key))
+
+    def put(self, card, key, value):
+        self.table[(card, key)] = value
+        self.puts.append((card, key, value))
+        return True
+
+
+@pytest.fixture
+def env(monkeypatch):
+    race.reset()
+    store = _Store()
+    monkeypatch.setattr(race, "_store", lambda: store)
+    monkeypatch.setattr(race, "_arch_ok", lambda index: True)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    monkeypatch.delenv(race.TILE_RACE_ENV, raising = False)
+    box = {"store": store, "ms": {}, "launches": [], "wrong": set(), "raise": set()}
+
+    def fake_time(_torch, fns):
+        return {nm: box["ms"].get(nm, 10.0) for nm in fns}
+
+    monkeypatch.setattr(race, "_time_ms", fake_time)
+
+    def launch(cfg, xq, xs, wq, ws, bias, out, m, n, k):
+        cfg = tuple(cfg)
+        box["launches"].append(cfg)
+        if cfg in box["raise"]:
+            raise RuntimeError("out of resource: shared memory")
+        out.fill_(1.0)
+        if cfg in box["wrong"]:
+            out[0, 0] = 2.0
+
+    box["launch"] = launch
+    yield box
+    race.reset()
+
+
+def _call(
+    box,
+    m = 4118,
+    n = 256,
+    k = 512,
+    bias = None,
+    index = 0,
+):
+    xq = torch.zeros(m, k, dtype = torch.int8)
+    out = torch.empty(m, n, dtype = torch.bfloat16)
+    return race.pick(index, box["launch"], TODAY, xq, None, None, None, bias, out, m, n, k)
+
+
+def test_faster_bit_identical_tile_wins_and_is_reused(env):
+    env["ms"] = {"today": 10.0, FAST: 8.0, SLOW: 9.0}
+    assert _call(env) == FAST
+    n = len(env["launches"])
+    assert _call(env) == FAST and len(env["launches"]) == n  # decided once per key
+    assert race.report()["races"] == 1
+    ((_, key, rec),) = env["store"].puts
+    assert key == "256x512|m4096|torch.bfloat16|bias0" and rec["pick"] == list(FAST)
+
+
+def test_tile_whose_output_differs_never_wins(env):
+    env["ms"] = {"today": 10.0, FAST: 5.0, SLOW: 9.0}
+    env["wrong"].add(FAST)
+    assert _call(env) == SLOW
+    assert (
+        race.report()["keys"]["256x512|m4096|torch.bfloat16|bias0"]["equal"][
+            "x".join(map(str, FAST))
+        ]
+        is False
+    )
+
+
+def test_win_inside_the_margin_keeps_today(env):
+    env["ms"] = {"today": 10.0, FAST: 9.9, SLOW: 9.95}
+    assert _call(env) is None
+
+
+def test_candidate_that_fails_to_build_is_dropped(env):
+    env["ms"] = {"today": 10.0, FAST: 5.0, SLOW: 8.0}
+    env["raise"].add(FAST)
+    assert _call(env) == SLOW
+    assert (
+        "RuntimeError"
+        in race.report()["keys"]["256x512|m4096|torch.bfloat16|bias0"]["equal"][
+            "x".join(map(str, FAST))
+        ]
+    )
+
+
+def test_every_candidate_failing_keeps_today(env):
+    env["raise"].update(race.RACE_TILES)
+    assert _call(env) is None
+
+
+def test_kill_switch_never_races(env, monkeypatch):
+    monkeypatch.setenv(race.TILE_RACE_ENV, "0")
+    env["ms"] = {"today": 10.0, FAST: 1.0}
+    assert _call(env) is None
+    assert env["launches"] == []
+
+
+def test_other_rdna_cards_keep_today_unless_forced(env, monkeypatch):
+    monkeypatch.setattr(race, "_arch_ok", lambda index: False)
+    env["ms"] = {"today": 10.0, FAST: 1.0}
+    assert _call(env) is None and env["launches"] == []
+
+
+def test_arch_gate_reads_the_card(monkeypatch):
+    import core.inference.rocm_bf16 as rb
+
+    monkeypatch.delenv(race.TILE_RACE_ENV, raising = False)
+    monkeypatch.setattr(rb, "_device_gfx_arch", lambda _t, i: {0: "gfx1151", 1: "gfx1100"}[i])
+    assert race._arch_ok(0) is True
+    assert race._arch_ok(1) is False
+    monkeypatch.setenv(race.TILE_RACE_ENV, "1")
+    assert race._arch_ok(1) is True
+
+
+def test_small_rows_cpu_tensors_and_the_probe_never_race(env):
+    env["ms"] = {"today": 10.0, FAST: 1.0}
+    assert _call(env, m = 1023) is None
+    assert _call(env, index = None) is None
+    with race.suspended():
+        assert _call(env) is None
+    assert env["launches"] == []
+    assert _call(env) == FAST  # after the probe, the same key races
+
+
+def test_capture_defers_the_race(env, monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+    env["ms"] = {"today": 10.0, FAST: 1.0}
+    assert _call(env) is None and env["launches"] == []
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    assert _call(env) == FAST
+
+
+def test_keys_split_by_bucket_dtype_bias(env):
+    env["ms"] = {"today": 10.0, FAST: 1.0}
+    _call(env, m = 4118)
+    _call(env, m = 4200)  # same 4096 bucket
+    _call(env, m = 8300)
+    _call(env, bias = torch.zeros(256))
+    assert race.report()["races"] == 3
+    assert race.row_bucket(4118) == race.row_bucket(4200) == 4096 and race.row_bucket(8300) == 8192
+
+
+def test_stored_winner_serves_after_an_equality_recheck(env):
+    key = "256x512|m4096|torch.bfloat16|bias0"
+    env["store"].table[("cuda:0", key)] = {
+        "m": 4118,
+        "today": list(TODAY),
+        "ms": {},
+        "pick": list(SLOW),
+    }
+    assert _call(env) == SLOW
+    assert race.report()["races"] == 0
+    assert set(env["launches"]) == {TODAY, SLOW}
+
+
+def test_stored_winner_that_no_longer_matches_is_raced_again(env):
+    key = "256x512|m4096|torch.bfloat16|bias0"
+    env["store"].table[("cuda:0", key)] = {
+        "m": 4118,
+        "today": list(TODAY),
+        "ms": {},
+        "pick": list(SLOW),
+    }
+    env["wrong"].add(SLOW)
+    env["ms"] = {"today": 10.0, FAST: 8.0, SLOW: 1.0}
+    assert _call(env) == FAST
+    assert race.report()["races"] == 1
+
+
+def test_stored_loss_and_foreign_tiles(env):
+    key = "256x512|m4096|torch.bfloat16|bias0"
+    env["store"].table[("cuda:0", key)] = {"m": 4118, "today": list(TODAY), "ms": {}, "pick": None}
+    assert _call(env) is None and env["launches"] == []
+    race.reset()
+    env["store"].table[("cuda:0", key)] = {
+        "pick": [1, 2, 3, 4, 5, 6]
+    }  # not a race tile: raced again
+    env["ms"] = {"today": 10.0, FAST: 1.0}
+    assert _call(env) == FAST
+
+
+def test_oom_during_the_race_keeps_today_and_stores_nothing(env, monkeypatch):
+    def oom(*a, **k):
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(race, "_race", oom)
+    assert _call(env) is None
+    assert env["store"].puts == []
+
+
+def test_launch_mm_dispatches_the_raced_tile(monkeypatch):
+    seen = []
+    monkeypatch.setattr(rdna, "_launch_tile", lambda cfg, *a: seen.append(tuple(cfg)))
+    race.reset()
+    monkeypatch.setattr(race, "pick", lambda *a, **k: FAST)
+    xq = torch.zeros(4118, 4096, dtype = torch.int8)
+    out = torch.empty(4118, 64, dtype = torch.bfloat16)
+    rdna._launch_mm(xq, None, None, None, None, out, 4118, 64, 4096)
+    monkeypatch.setattr(race, "pick", lambda *a, **k: None)
+    rdna._launch_mm(xq, None, None, None, None, out, 4118, 64, 4096)
+    assert seen == [FAST, rdna._mm_cfg(4118, 4096)]
+    assert rdna.race_report()["tile_calls"] == 1 and rdna.race_report()["today_calls"] == 1
+    race.reset()
+
+
+def test_race_tiles_are_valid_configs():
+    for t in race.RACE_TILES:
+        bm, bn, bk, gm, warps, stages = t
+        assert all(v > 0 for v in t)
+        assert bm % 16 == 0 and bn % 16 == 0 and bk % 16 == 0
+        assert (bm + bn) * bk * max(1, stages - 1) <= 65536  # one workgroup's LDS on RDNA
+    assert len(set(race.RACE_TILES)) == len(race.RACE_TILES)
+
+
+def test_nvidia_dispatch_does_not_reach_the_race():
+    inf = BACKEND / "core" / "inference"
+    users = sorted(
+        p.name
+        for p in inf.glob("*.py")
+        if "diffusion_rdna_int8_tile_race" in p.read_text(encoding = "utf-8")
+        and p.name != "diffusion_rdna_int8_tile_race.py"
+    )
+    assert users == ["diffusion_native_w8a8_rdna.py"]
+
+
+_INTERP = textwrap.dedent(
+    """
+    import contextlib, os, sys
+    os.environ["TRITON_INTERPRET"] = "1"
+    sys.path.insert(0, sys.argv[1])
+    import torch
+    from core.inference import diffusion_native_w8a8_rdna as r
+    from core.inference import diffusion_rdna_int8_tile_race as race
+    torch.cuda.device = lambda d: contextlib.nullcontext()
+    torch.manual_seed(0)
+    # 1040 rows: a partial last 256-row block; K 384: a partial 128-deep step is not taken (EVEN_K) and 320 is
+    for m, n, k in ((1040, 256, 384), (1040, 128, 320)):
+        xq = torch.randint(-127, 128, (m, k), dtype = torch.int8)
+        xs = torch.rand(m, 1) * 1e-2 + 1e-4
+        wq = torch.randint(-127, 128, (n, k), dtype = torch.int8)
+        ws = torch.rand(n) * 1e-2 + 1e-4
+        for bias in (torch.randn(n).half(), None):
+            ref = r.reference_mm(xq, xs, wq, ws, bias, torch.float16)
+            today = torch.empty(m, n, dtype = torch.float16)
+            r._launch_tile(r._mm_cfg(m, k), xq, xs, wq, ws, bias, today, m, n, k)
+            assert torch.equal(today, ref), ("today", m, n, k)
+            for t in race.RACE_TILES:
+                out = torch.empty(m, n, dtype = torch.float16)
+                r._launch_tile(t, xq, xs, wq, ws, bias, out, m, n, k)
+                assert torch.equal(out, today), (t, m, n, k, bias is None)
+    print("INTERP_OK")
+    """
+)
+
+
+def test_race_tiles_match_today_in_interpreter(tmp_path):
+    pytest.importorskip("triton")
+    script = tmp_path / "interp.py"
+    script.write_text(_INTERP)
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES = "")
+    proc = subprocess.run(
+        [sys.executable, str(script), str(BACKEND)],
+        capture_output = True,
+        text = True,
+        timeout = 1200,
+        env = env,
+    )
+    if (
+        "INTERP_OK" not in proc.stdout
+        and "interpreter" in proc.stderr.lower()
+        and "not supported" in proc.stderr.lower()
+    ):
+        pytest.skip("Triton interpreter unavailable")
+    assert "INTERP_OK" in proc.stdout, proc.stderr[-3000:]
