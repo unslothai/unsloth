@@ -296,13 +296,10 @@ def _watch_cublas_workspaces():
 _watch_cublas_workspaces()
 
 
-# torch >= 2.12 frees the cuBLAS / cuBLASLt workspaces of a graph's capture stream when that graph is destroyed
-# (CUDAGraph::reset -> clearCublasWorkspacesForStream), and a captured step reads its workspace by address. So no
-# two live captured steps share a capture stream: dropping one (keep_only, eviction) would free the other's
-# workspace, and its next replay would read freed memory (an illegal memory access once empty_cache unmaps it).
+# torch >= 2.12: destroying a graph frees its capture stream's cuBLAS workspaces (CUDAGraph::reset), which a
+# captured step reads by address. Live steps never share a stream, else dropping one breaks the other's replay.
 class StreamClaim:
-    """Held by a captured step for its lifetime: the capture streams it owns (their cuda_stream ids, not the
-    stream objects, so a stream may hold its claim without a cycle), used by no other live claim."""
+    """A captured step's capture stream ids (ids, not streams: a stream may hold its claim without a cycle)."""
 
     __slots__ = ("ids", "__weakref__")
 
@@ -312,13 +309,12 @@ class StreamClaim:
 
 _CLAIMS = weakref.WeakSet()
 _CLAIM_LOCK = threading.Lock()
-# Streams come from torch's per-priority pools (32 each, handed out round robin).
+# torch's stream pools: 32 per priority, round robin.
 _STREAM_POOL_TRIES = 64
 
 
 def capture_stream(claim, device = None):
-    """A side stream for `claim` that no other live claim holds; the high-priority pool first, since
-    torch.cuda.graph() and most libraries capture on default-priority streams."""
+    """A stream no other live claim holds; high priority first (torch.cuda.graph() uses the default pool)."""
     with _CLAIM_LOCK:
         used = {i for other in list(_CLAIMS) for i in other.ids}
         for priority in (-1, 0):
@@ -1283,7 +1279,6 @@ class _Step:
         self.cores = []
         self.logits = None
         self.statics = statics
-        # Its own capture stream (capture_stream): released with the step, never shared with a live one.
         self.claim = StreamClaim()
 
     def replay(self):
@@ -1515,7 +1510,6 @@ def _capture(
         s.get("keep") if span is not None else None, s.get("drop") if span is not None else None,
     )  # fmt: skip
     step = _Step(st)
-    # One stream per step, not per model: freeing another step's graphs must not free this step's workspace.
     stream = state.stream = capture_stream(step.claim)
     st.kv_len = seq_len + 1
     if span is None:
@@ -1576,7 +1570,6 @@ def _reset_rng_capture_flag(device):
         try:
             with torch.cuda.device(device):
                 x = torch.zeros(1, device = device)
-                # Not a live step's stream: destroying this graph frees its stream's cuBLAS workspaces.
                 stream = capture_stream(StreamClaim())
                 stream.wait_stream(torch.cuda.current_stream())
                 graph = torch.cuda.CUDAGraph()

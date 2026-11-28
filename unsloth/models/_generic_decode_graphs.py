@@ -740,8 +740,7 @@ def _split_entry_card(model, target):
 
 
 def _claimed_stream(index):
-    """A capture stream no live decode graph holds; the claim lives as long as the stream object (the claim
-    keeps only the stream's id, so dropping the stream releases it at once, no cyclic GC needed)."""
+    """A capture stream no live graph holds, claimed for as long as the stream object lives."""
     claim = G.StreamClaim()
     stream = G.capture_stream(claim, index)
     stream._unsloth_claim = claim
@@ -763,8 +762,7 @@ class _Entry:
         self.leaves = leaves
         self.outputs = outputs
         self.validated = validated
-        # Its capture streams, which hold their claims (G.capture_stream): no other live graph captures on them,
-        # so dropping this graph frees only its own streams' cuBLAS workspaces.
+        # Its capture streams (their claims): dropping this graph frees only their cuBLAS workspaces.
         self.claim = claim
 
 
@@ -2231,7 +2229,7 @@ def _capture(state, key, forward, kwargs, leaves, cache):
         for d in state.others:
             if d not in state.mempools:
                 state.mempools[d] = _BACKEND.mempool()
-        # Streams per graph, not per model: destroying a graph frees its capture streams' cuBLAS workspaces.
+        # Streams per graph (G.capture_stream).
         side = state.side = {d: _BACKEND.side_stream(d) for d in state.others}
         stream = state.stream = _BACKEND.new_stream()
         # Static buffers match their argument (dtype, strides, inference-ness): same compiled variants as eager.
