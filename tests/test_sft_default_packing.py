@@ -132,6 +132,15 @@ def test_default_packing_stays_off(monkeypatch, case):
     assert config.packing is False and calls["pack"] == 0
 
 
+@pytest.mark.parametrize("mode, packs", [("keep_start", True), ("keep_end", False)])
+def test_default_packing_keeps_keep_end_for_pretokenized_rows(monkeypatch, mode, packs):
+    SFT, calls = _patched(monkeypatch)
+    config = _config(truncation_mode = mode)
+    rows = datasets.Dataset.from_dict({"input_ids": [[1, 2, 3], [4, 5]]})
+    SFT(model = _Model(), args = config, train_dataset = rows)
+    assert config.packing is packs and calls["pack"] == int(packs)
+
+
 def test_a_trainer_refusing_default_packing_falls_back_to_padding_free(monkeypatch):
     SFT, calls = _patched(monkeypatch, refuse_packing = True)
     config = _config()

@@ -245,6 +245,9 @@ def _default_packing_dataset(dataset, config, formatting_func) -> bool:
     # Already packed: TRL's packer keeps input_ids only, so the stored documents would merge into one.
     if columns & {"seq_lengths", "position_ids"}:
         return False
+    # TRL's packer cuts an over-length pre-tokenized row at the end, whatever truncation_mode says.
+    if "input_ids" in columns and getattr(config, "truncation_mode", None) == "keep_end":
+        return False
     if formatting_func is not None:
         return True
     field = getattr(config, "dataset_text_field", None) or "text"
