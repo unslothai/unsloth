@@ -43,6 +43,8 @@ FLAG = "UNSLOTH_PARALLEL"
 RESOLVED = "UNSLOTH_PARALLEL_AUTO_RESOLVED"
 BUDGET = "UNSLOTH_PARALLEL_AUTO_GB"
 OFFLOAD = "UNSLOTH_PARALLEL_AUTO_OFFLOAD"
+# Exported beside RESOLVED=ddp when the parent streamed its load: a child's first load streams too.
+OFFLOAD_RESOLVED = "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESOLVED"
 DDP, FSDP2 = "ddp", "fsdp2"
 # Matches loader_utils._plan_fits_first_device. Kaggle 2x T4 sweep: DDP training peak above post-setup
 # reserved was 0.97 GB median, 3.04 GB p90 (21% of a 14.56 GB T4).
@@ -61,7 +63,7 @@ _OFFLOAD_HOST_FACTOR = 1.5
 _OFFLOAD_HOST_RESERVE = 4 * 1024**3
 _FALSY = ("0", "false", "no", "off")
 
-_STATE = {"choice": None, "reason": None, "offload": False}
+_STATE = {"choice": None, "reason": None, "offload": False, "offload_pending": False}
 
 
 def auto_requested(environ = None):
@@ -96,7 +98,13 @@ def check_auto_env(environ = None):
             )
     # After it: a parent that picked FSDP2 exported UNSLOTH_FSDP2 and accelerate's FSDP env itself.
     if inherited in (DDP, FSDP2) and fsdp2 == ("1" if inherited == FSDP2 else "0"):
-        _STATE.update(choice = inherited, reason = f"inherited {RESOLVED}={inherited}", offload = False)
+        offload = inherited == DDP and str(environ.get(OFFLOAD_RESOLVED, "")).strip() == "1"
+        _STATE.update(
+            choice = inherited,
+            reason = f"inherited {RESOLVED}={inherited}",
+            offload = offload,
+            offload_pending = offload,
+        )
         return
     if fsdp2:
         raise ValueError(
@@ -487,7 +495,12 @@ def _resolve(
         return _STATE["choice"]
     world = _world(os.environ)
     if world <= 1:
-        _STATE.update(choice = "single", reason = "one process: nothing to choose", offload = False)
+        _STATE.update(
+            choice = "single",
+            reason = "one process: nothing to choose",
+            offload = False,
+            offload_pending = False,
+        )
         return _STATE["choice"]
     try:
         weights, state, held, *rest = estimate()
@@ -524,7 +537,11 @@ def _resolve(
     reason = _describe(choice, entries, streamed)
     os.environ["UNSLOTH_FSDP2"] = "1" if choice == FSDP2 else "0"
     os.environ[RESOLVED] = choice
-    _STATE.update(choice = choice, reason = reason, offload = streamed)
+    _STATE.update(choice = choice, reason = reason, offload = streamed, offload_pending = False)
+    if streamed:
+        os.environ[OFFLOAD_RESOLVED] = "1"
+    else:
+        os.environ.pop(OFFLOAD_RESOLVED, None)
     from .fsdp2_launch import apply_unsloth_fsdp2_launch_env
 
     apply_unsloth_fsdp2_launch_env()
@@ -796,6 +813,11 @@ def _loaded_dtype(dtype, supports_bf16):
 def resolve_for_load(loader, args, kwargs):
     """First Unsloth `from_pretrained` under UNSLOTH_PARALLEL=auto: size the checkpoint before it loads."""
     if _STATE["choice"] is not None or not auto_requested():
+        if _STATE.get("offload_pending"):
+            # A child inheriting a streamed DDP decision: its first load streams like the parent's.
+            _STATE["offload_pending"] = False
+            if _STATE["choice"] == DDP:
+                kwargs.setdefault("offload_layers", "auto")
         return _STATE["choice"]
     probe = {}
 

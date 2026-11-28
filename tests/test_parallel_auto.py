@@ -33,6 +33,7 @@ _ENV = (
     "UNSLOTH_PARALLEL",
     "UNSLOTH_PARALLEL_AUTO_RESOLVED",
     "UNSLOTH_PARALLEL_AUTO_GB",
+    "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESOLVED",
     "UNSLOTH_FSDP2",
     "UNSLOTH_TP_SIZE",
     "UNSLOTH_PP_SIZE",
@@ -135,7 +136,7 @@ def clean(monkeypatch):
         raising = False,
     )
     yield monkeypatch, env, auto
-    auto._STATE.update(choice = None, reason = None)
+    auto._STATE.update(choice = None, reason = None, offload = False, offload_pending = False)
 
 
 def _snapshot():
@@ -1379,3 +1380,33 @@ def test_fp8_and_int32_packed_checkpoints_are_not_streamed(clean):
     gptq = [("a.qweight", "I32", (8, 8))]
     assert "FP8" in auto._checkpoint_block_swap_refusal("x", {}, None, fp8, ["llama"])
     assert "GPTQ" in auto._checkpoint_block_swap_refusal("x", {}, None, gptq, ["llama"])
+
+
+def test_child_inherits_the_streamed_ddp_layout(clean):
+    """A parent that streamed its load exports the marker; the child's first load streams too, once."""
+    mp, env, auto = clean
+    _offload_env(mp, auto)
+    kwargs = {"load_in_4bit": False}
+    assert auto.resolve_for_load(_from_pretrained, ("org/model",), kwargs) == "ddp"
+    assert os.environ.get("UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESOLVED") == "1"
+    environ = {
+        "UNSLOTH_PARALLEL": "auto",
+        "UNSLOTH_FSDP2": "0",
+        "UNSLOTH_PARALLEL_AUTO_RESOLVED": "ddp",
+        "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESOLVED": "1",
+        "WORLD_SIZE": "2",
+    }
+    auto._STATE.update(choice = None, reason = None, offload = False)
+    env.apply_parallel_env(environ)
+    child = {"load_in_4bit": False}
+    assert auto.resolve_for_load(_from_pretrained, ("org/model",), child) == "ddp"
+    assert child["offload_layers"] == "auto"
+    second = {"load_in_4bit": False}
+    auto.resolve_for_load(_from_pretrained, ("org/model",), second)
+    assert "offload_layers" not in second  # only the first load
+    # Without the marker an inherited DDP adds nothing.
+    auto._STATE.update(choice = None, reason = None, offload = False)
+    env.apply_parallel_env({**environ, "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESOLVED": ""})
+    plain = {"load_in_4bit": False}
+    auto.resolve_for_load(_from_pretrained, ("org/model",), plain)
+    assert "offload_layers" not in plain
