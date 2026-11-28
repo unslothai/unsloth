@@ -3940,12 +3940,12 @@ CUDNN_HEAD_DIM_PROBE_ENV = "UNSLOTH_DIFFUSION_CUDNN_HEAD_DIM_PROBE"
 
 
 def _run_cudnn_head_dim_probe(device: str, dtype: Any, head_dim: int) -> bool:
-    """True when cuDNN attention serves ``head_dim`` per SDPA's own gate (launches no kernel); raises when unaskable."""
+    """True when cuDNN attention runs at ``head_dim``: SDPA's gate, then one launch; raises when unaskable."""
     import torch
 
     if dtype not in (torch.float16, torch.bfloat16):
         dtype = torch.bfloat16
-    q = torch.empty((1, 2, 8, int(head_dim)), device = device, dtype = dtype)
+    q = torch.zeros((1, 2, 8, int(head_dim)), device = device, dtype = dtype)
     try:
         from torch.backends.cuda import SDPAParams, can_use_cudnn_attention
     except ImportError:
@@ -3955,7 +3955,10 @@ def _run_cudnn_head_dim_probe(device: str, dtype: Any, head_dim: int) -> bool:
             params = SDPAParams(q, q, q, None, 0.0, False, False)
         except TypeError:  # torch < 2.5 has no enable_gqa argument
             params = SDPAParams(q, q, q, None, 0.0, False)
-        return bool(can_use_cudnn_attention(params, False))
+        if not can_use_cudnn_attention(params, False):
+            return False
+        # The gate checks shapes and arch only; cuDNN can still build no engine at run time
+        # (GB10/sm_121 on a cu128 torch, whose NVRTC cannot target sm_121), so launch once.
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
     try:

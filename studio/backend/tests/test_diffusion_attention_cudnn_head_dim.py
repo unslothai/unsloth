@@ -166,6 +166,28 @@ def test_real_probe_agrees_with_a_real_pinned_attention():
         assert att._run_cudnn_head_dim_probe("cuda", torch.bfloat16, head_dim) is runs
 
 
+def test_probe_launches_once_the_gate_passes(monkeypatch):
+    """GB10 (sm_121) on a cu128 torch: SDPA's gate passes, cuDNN builds no engine."""
+    torch = pytest.importorskip("torch")
+    import torch.backends.cuda as tbc
+
+    if not hasattr(tbc, "can_use_cudnn_attention"):
+        pytest.skip("torch without can_use_cudnn_attention")
+    launched: list = []
+
+    def _no_engine(q, k, v):
+        launched.append(q.shape[-1])
+        raise RuntimeError("cuDNN Frontend error: No valid engine configs for {}")
+
+    monkeypatch.setattr(torch.nn.functional, "scaled_dot_product_attention", _no_engine)
+    monkeypatch.setattr(tbc, "can_use_cudnn_attention", lambda p, debug: True)
+    assert att._run_cudnn_head_dim_probe("cpu", torch.bfloat16, 128) is False
+    assert launched == [128]
+    monkeypatch.setattr(tbc, "can_use_cudnn_attention", lambda p, debug: False)
+    assert att._run_cudnn_head_dim_probe("cpu", torch.bfloat16, 128) is False
+    assert launched == [128]
+
+
 def test_kill_switch_pins_cudnn_without_asking(monkeypatch):
     seen: list = []
     _stub_probe(monkeypatch, served = (), seen = seen)
