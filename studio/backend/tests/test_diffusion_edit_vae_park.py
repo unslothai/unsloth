@@ -269,7 +269,7 @@ def test_credit_is_zero_when_the_guard_still_refuses(monkeypatch):
 def test_generate_guard_parks_before_hooking_and_restores_in_finally():
     """The reference branch tries the park before the hook, the guard reading carries the credit, and the
     finally brings the VAE back."""
-    src = pathlib.Path(diffusion.__file__).read_text()
+    src = pathlib.Path(diffusion.__file__).read_text(encoding = "utf-8")
     tree = ast.parse(src)
     gen = next(
         n
