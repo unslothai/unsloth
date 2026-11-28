@@ -406,6 +406,7 @@ def _cached(kind, key, W, A, B, scale, compute_fn):
         float(scale),
     )
     storages = (W.untyped_storage(), A.untyped_storage(), B.untyped_storage())
+    entry = out = None
     try:
         entry = _CACHE.get(slot)
         # Same storages, not only the same addresses: a freed model's memory may come back at the same pointers.
@@ -435,7 +436,11 @@ def _cached(kind, key, W, A, B, scale, compute_fn):
         return out
     except torch.OutOfMemoryError:
         _CACHE_STATE["off"] = True
+        # Drop this frame's references too, or the weight-sized buffers the cache held stay alive.
+        entry = None
         clear_merged_weight_cache()
+        if out is not None:
+            return out  # computed; only its cached copy failed, and it is out of the cache now
         return compute()
 
 

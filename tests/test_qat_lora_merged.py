@@ -676,3 +676,26 @@ def test_cache_budget_queries_the_device_once_per_optimizer_step(monkeypatch):
     assert fits == [True, True, True, False, False]  # 3 GB driver free + 1 GB held by the allocator
     qlm._CACHE_STATE["steps"] += 1
     assert qlm._cache_fits(device, GB) and len(calls) == 2
+
+
+def test_out_of_memory_while_caching_returns_the_computed_weight(monkeypatch):
+    """A CUDA OOM while cloning a fresh result turns the cache off and returns that result, without computing it
+    again while the cache's buffers are still referenced."""
+
+    class _NoClone(torch.Tensor):
+        def clone(self, *args, **kwargs):
+            raise torch.OutOfMemoryError("simulated")
+
+    monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "1")
+    monkeypatch.setitem(qlm._CACHE_STATE, "off", False)
+    qlm.clear_merged_weight_cache()
+    W, A, B = torch.randn(4, 8), torch.randn(2, 8), torch.randn(4, 2)
+    made = []
+
+    def compute():
+        made.append(1)
+        return torch.Tensor._make_subclass(_NoClone, torch.randn(4, 8))
+
+    out = qlm._cached("residual", 12345, W, A, B, 1.0, compute)
+    assert len(made) == 1 and isinstance(out, _NoClone)
+    assert qlm._CACHE_STATE["off"] and qlm.merged_weight_cache_stats()["entries"] == 0
