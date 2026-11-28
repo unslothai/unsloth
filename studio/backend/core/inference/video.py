@@ -17394,13 +17394,15 @@ class VideoBackend:
                     and ltx25_fused.get("on")
                     and ltx25_fused.get("mode") != "forced"
                     and not ltx25_fused_priced
+                    and getattr(state, "vram_split_cards", None)
                 ):
-                    # Auto fuses only where the planner priced the 4-row peak (not a split or floorless placement).
+                    # A split placement's planner prices one row set per card, not the 4-row call: Auto stays off. A
+                    # resident load (no per-request floor) fuses on the load's own headroom with the OOM fallback.
                     from .video_ltx25_fused_guidance import (
                         decline_for_budget as ltx25_fused_decline,
                     )
                     ltx25_fused = ltx25_fused_decline(
-                        ltx25_fused, "this placement has no request planner"
+                        ltx25_fused, "the split placement's planner does not price the 4-row call"
                     )
 
                 # diffusers reproduces a Metal seed only with a CPU generator.

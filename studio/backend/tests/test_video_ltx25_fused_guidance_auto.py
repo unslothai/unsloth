@@ -351,7 +351,11 @@ def test_generate_wires_the_decision_into_the_render_and_the_planner():
     assert "ltx25_fused_decide(" in src and "fused_guidance = ltx25_fused" in src
     assert "_ltx25_fused_budget(" in src and '"fused_guidance", 4' in src
     # Auto never fuses where the planner did not price it; a fused fallback does not record a fused peak
-    assert "not ltx25_fused_priced" in src and 'ltx25_fused.get("fell_back")' in src
+    assert (
+        "not ltx25_fused_priced" in src
+        and "vram_split_cards" in src
+        and 'ltx25_fused.get("fell_back")' in src
+    )
 
 
 # ── status ──────────────────────────────────────────────────────────────────────────────────────────────────────────
