@@ -4142,13 +4142,53 @@ _REENTRANT_CHECKPOINT_NAMES = frozenset(
 )
 
 
-def _rebindable_checkpoint(func):
-    if getattr(func, "_unsloth_original", None) is not None:  # already a non-reentrant wrapper
-        return False
+def _non_reentrant_wrapper(func):
+    return getattr(func, "_unsloth_original", None) is not None
+
+
+def _reentrant_checkpoint(func):
     return getattr(func, "__module__", None) == "torch.utils.checkpoint" or (
         getattr(func, "__name__", None) in _REENTRANT_CHECKPOINT_NAMES
         and str(getattr(func, "__module__", "")).startswith("unsloth_zoo")
     )
+
+
+def _rebind_checkpoint_chain(
+    func,
+    _nonre_checkpoint,
+    depth = 0,
+):
+    """`func` (a layer's _gradient_checkpointing_func) with its reentrant checkpoint replaced by
+    `_nonre_checkpoint`, or None when it is not one this can see through."""
+    if depth > 8 or func is None:
+        return None
+    if isinstance(func, functools.partial):
+        if _non_reentrant_wrapper(func.func):
+            return func
+        if _reentrant_checkpoint(func.func):
+            return functools.partial(
+                _nonre_checkpoint, *func.args, **dict(func.keywords, use_reentrant = False)
+            )
+        return None
+    if _non_reentrant_wrapper(func):
+        return func
+    if _reentrant_checkpoint(func):
+        return _nonre_checkpoint
+    if getattr(func, "_unsloth_block_swap_wrapper", None) is func:
+        # Block swap wraps the layer's checkpoint lazily in each layer's pre-hook: drop its wrapper (as its
+        # own teardown does) so the next layer call wraps the non-reentrant checkpoint instead.
+        return _rebind_checkpoint_chain(
+            getattr(func, "__wrapped__", None), _nonre_checkpoint, depth + 1
+        )
+    inner = getattr(func, "_unsloth_replay_checkpoint", None)
+    if inner is not None:  # routing replay's _RecordingCheckpoint: an attribute, rebound in place
+        new = _rebind_checkpoint_chain(inner, _nonre_checkpoint, depth + 1)
+        if new is None:
+            return None
+        if new is not inner:
+            func._unsloth_replay_checkpoint = new
+        return func
+    return None
 
 
 def _router_aux_requested(module, kwargs, stack):
@@ -4175,14 +4215,25 @@ def _arm_router_aux_switch(model, offload):
         switch.done = True
         switch.disarm()
         _nonre_checkpoint = _install_non_reentrant_checkpoint(model, offload)
+        unknown = set()
         for module in model.modules():
             func = module.__dict__.get("_gradient_checkpointing_func")
-            if isinstance(func, functools.partial) and _rebindable_checkpoint(func.func):
-                module._gradient_checkpointing_func = functools.partial(
-                    _nonre_checkpoint, *func.args, **dict(func.keywords, use_reentrant = False)
-                )
-        _bind_torch_checkpoint_funcs(model, _nonre_checkpoint)
+            if func is None:
+                continue
+            new = _rebind_checkpoint_chain(func, _nonre_checkpoint)
+            if new is None:
+                if getattr(module, "gradient_checkpointing", False):
+                    unknown.add(type(module).__name__)
+            elif new is not func:
+                module._gradient_checkpointing_func = new
         _wrap_gc_enable_non_reentrant(model, _nonre_checkpoint)
+        if unknown:
+            print(
+                "Unsloth: the MoE router aux loss is on, but the gradient checkpoint of "
+                f"{', '.join(sorted(unknown))} is wrapped by code Unsloth cannot rebind to non-reentrant "
+                "checkpointing, so the aux loss may get no gradient there. Load with "
+                "config.output_router_logits = True to checkpoint non-reentrantly from the start."
+            )
 
     def disarm():
         for handle in handles:

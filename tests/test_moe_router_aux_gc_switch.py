@@ -62,6 +62,33 @@ with torch.no_grad():
 model.train()
 ids = torch.randint(10, 1000, (2, 48), generator = torch.Generator().manual_seed(2)).cuda()
 kwargs = {} if mode == "off" else {"output_router_logits": True}
+if mode == "off_then_wrapped":
+    # A step without router logits first, then wrappers like routing replay's and block swap's around each
+    # layer's (still reentrant) checkpoint, then the forward that asks for router logits.
+    model(input_ids = ids, labels = ids).loss.backward()
+    model.zero_grad(set_to_none = True)
+    assert calls[0] > 0, calls
+    calls[0] = 0
+
+    class Replay:
+        def __init__(self, checkpoint):
+            self._unsloth_replay_checkpoint = checkpoint
+
+        def __call__(self, function, *args, **kw):
+            return self._unsloth_replay_checkpoint(function, *args, **kw)
+
+    def swap(inner):
+        def run_in_checkpoint(function, *args, **kw):
+            return inner(function, *args, **kw)
+        run_in_checkpoint._unsloth_block_swap = object()
+        run_in_checkpoint._unsloth_block_swap_wrapper = run_in_checkpoint
+        run_in_checkpoint.__wrapped__ = inner
+        return run_in_checkpoint
+
+    for module in model.modules():
+        func = module.__dict__.get("_gradient_checkpointing_func")
+        if func is not None and getattr(module, "gradient_checkpointing", False):
+            module._gradient_checkpointing_func = swap(Replay(func))
 out = model(input_ids = ids, labels = ids, **kwargs)
 out.loss.backward()
 grads = {n: p.grad.float() for n, p in model.named_parameters() if "lora_" in n and p.grad is not None}
@@ -70,7 +97,13 @@ funcs = [
     m.__dict__["_gradient_checkpointing_func"] for m in model.modules()
     if m.__dict__.get("_gradient_checkpointing_func") is not None and getattr(m, "gradient_checkpointing", False)
 ]
-non_reentrant = [hasattr(getattr(f, "func", f), "_unsloth_original") for f in funcs]
+def _innermost(f):
+    for _ in range(8):
+        f = getattr(f, "__wrapped__", None) or getattr(f, "_unsloth_replay_checkpoint", None) or f
+        if isinstance(f, __import__("functools").partial) or hasattr(f, "_unsloth_original"):
+            break
+    return getattr(f, "func", f)
+non_reentrant = [hasattr(_innermost(f), "_unsloth_original") for f in funcs]
 aux = getattr(out, "aux_loss", None)
 print("@@@" + json.dumps({
     "calls": calls[0], "loss": float(out.loss), "aux": None if aux is None else float(aux), "norm": norm,
@@ -104,8 +137,9 @@ def test_router_logits_kwarg_switches_and_keeps_the_aux_gradient():
     plain = _run("plain")
     kwarg = _run("kwarg")
     config_on = _run("config_on")
+    wrapped = _run("off_then_wrapped")
     assert plain["calls"] == 0 and plain["aux"] is not None, plain
-    for got in (kwarg, config_on):
+    for got in (kwarg, config_on, wrapped):
         assert got["calls"] == 0, got
         assert got["n_funcs"] > 0 and got["non_reentrant"] == got["n_funcs"], got
         assert got["aux"] == plain["aux"], (got, plain)
