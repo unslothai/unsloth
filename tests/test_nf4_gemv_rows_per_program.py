@@ -44,3 +44,18 @@ def test_stand_in_rows_per_program(monkeypatch):
     monkeypatch.setattr(nf4_gemv, "_ROCM", True)
     assert nf4_gemv._rows_per_program(6, 8) == 1
     assert nf4_gemv._rows_per_program(3, 8) == 3
+
+
+def test_wide_rows_tile_t4_only():
+    # Programs of 5 to 8 stand-in rows on T4 take 8 output rows and 2 warps with the widest K tile padding K by
+    # at most 1/8; other GPUs and K >= 8192 keep the batch 1 tile.
+    tile = nf4_gemv._wide_rows_tile
+    assert tile(1024, 1152, 64, (7, 5)) == ((128,), 8, 256, 2)
+    assert tile(1152, 6912, 64, (7, 5)) == ((144,), 8, 1024, 2)
+    assert tile(8192, 3072, 64, (7, 5)) == ((1024,), 8, 1024, 2)
+    assert tile(1000, 1152, 64, (7, 5)) == ((125,), 8, 256, 2)
+    assert tile(3072, 8192, 64, (7, 5)) is None
+    for cap in ((8, 0), (8, 9), (9, 0), (10, 0), (12, 0)):
+        assert tile(1024, 1152, 64, cap) is None
+    # Tiles never go below the quantization block.
+    assert tile(1024, 1152, 256, (7, 5))[2] >= 256

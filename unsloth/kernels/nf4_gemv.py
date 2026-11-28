@@ -407,6 +407,21 @@ def _rows_per_program(M, max_rows = None):
     return next(r for r in (4, 3, 2, 1) if M % r == 0)
 
 
+@functools.lru_cache(maxsize = None)
+def _wide_rows_tile(N, K, blocksize, capability):
+    """(grid, BLOCK_N, BLOCK_K, num_warps) for programs of 5 to 8 rows on T4 (the bitsandbytes stand-in), or
+    None for the batch 1 tile. Colab T4 fp16, CUDA graph replay, 5 and 8 rows: 8 output rows and 2 warps per
+    program, with the widest K tile padding K by at most 1/8, ran 10% to 45% faster than the batch 1 tile on
+    Gemma-3-1B, Qwen3-0.6B and Llama-3.2-3B projections, except the 3072 x 8192 down projection (kept)."""
+    if capability != (7, 5) or K >= 8192:
+        return None
+    block_k = next(
+        (b for b in (1024, 512, 256) if b >= blocksize and -(-K // b) * b - K <= K // 8),
+        max(blocksize, 128),
+    )
+    return (-(-N // 8),), 8, block_k, 2
+
+
 def _launch(
     kernels,
     X,
@@ -441,6 +456,10 @@ def _launch(
         m_rows = 1 if max_rows is None or _ROCM else min(max_rows, 8)
     else:
         m_rows = _rows_per_program(M, max_rows)
+    if max_rows is not None and m_rows > 4 and not use_words:
+        tile = _wide_rows_tile(N, K, blocksize, _capability(X.device.index))
+        if tile is not None:
+            grid, block_n, block_k, num_warps = tile
     m_groups = (M + m_rows - 1) // m_rows
     args = (
         X,
