@@ -5277,6 +5277,21 @@ def _assert_export_target_is_not_base_with_lora_layers(self):
         )
 
 
+def _assert_merge_has_adapter_layers(model):
+    """A 16-bit merge rereads the base checkpoint and folds in the live adapter layers. `merge_and_unload()` / `unload()` remove them from the `PeftModel` in place, so merging that wrapper would write the base."""
+    from peft.tuners.tuners_utils import BaseTuner, BaseTunerLayer
+
+    # Prompt learning never had tuner layers, and its base_model is not a tuner.
+    if isinstance(getattr(model, "base_model", None), BaseTuner) and not any(
+        isinstance(m, BaseTunerLayer) for m in model.modules()
+    ):
+        raise RuntimeError(
+            "Unsloth: This PeftModel has no adapter layers left, because `merge_and_unload()` "
+            "or `unload()` removed them, so a merge would write the base model. Save the model "
+            "that call returned: `model = model.merge_and_unload()`."
+        )
+
+
 def _fsdp2_export_on_rank0(
     method,
     adapter_only = None,
@@ -7764,6 +7779,10 @@ def unsloth_generic_save(
             "to the Hub first and load it from there before finetuning, or push a merged model "
             '(`save_method = "merged_16bit"`).'
         )
+
+    # Before the Hub revision route too. merged_4bit is not refused: it saves the live weights.
+    if isinstance(model, PeftModel) and save_method in ("merged_16bit", "mxfp4"):
+        _assert_merge_has_adapter_layers(model)
 
     # A trained MTP head can only be stitched into a local copy, which this route makes first.
     if push_to_hub and (
