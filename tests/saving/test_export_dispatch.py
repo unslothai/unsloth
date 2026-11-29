@@ -262,6 +262,71 @@ def test_reused_gemma_checkpoint_hands_the_live_rope_to_the_converter(
     assert seen["gemma_linear_rope"] == (scaling_factor or 1.0)
 
 
+@pytest.mark.parametrize("unload", ["merge_and_unload", "merge_adapter_then_unload"])
+def test_gguf_converts_a_merged_model_not_its_source_checkpoint(monkeypatch, tmp_path, unload):
+    """A LoRA merged into the live model is not in the folder the base was loaded from."""
+    from peft import LoraConfig, get_peft_model
+    from safetensors.torch import load_file
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    def q_proj(folder):
+        return load_file(os.path.join(folder, "model.safetensors"))[
+            "model.layers.0.self_attn.q_proj.weight"
+        ]
+
+    checkpoint = str(tmp_path / "checkpoint")
+    config = LlamaConfig(
+        vocab_size = 32,
+        hidden_size = 16,
+        intermediate_size = 16,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+    )
+    LlamaForCausalLM(config).save_pretrained(checkpoint)
+    base = LlamaForCausalLM.from_pretrained(checkpoint)
+    base._unsloth_full_finetuning = False  # as an Unsloth load for LoRA stamps it
+    assert save_mod._gguf_reuses_loaded_checkpoint(base)
+
+    # init_lora_weights = False gives a non-zero adapter, standing in for a trained one.
+    peft_model = get_peft_model(
+        base, LoraConfig(r = 2, target_modules = ["q_proj"], init_lora_weights = False)
+    )
+    if unload == "merge_and_unload":
+        merged = peft_model.merge_and_unload()
+    else:
+        peft_model.merge_adapter()
+        merged = peft_model.unload()
+    trained = merged.state_dict()["model.layers.0.self_attn.q_proj.weight"].clone()
+    assert not save_mod.torch.equal(trained, q_proj(checkpoint))
+
+    monkeypatch.setattr(save_mod, "_is_vlm", lambda _model: False)
+    monkeypatch.setattr(save_mod, "_is_gpt_oss", lambda _model: False)
+    monkeypatch.setattr(save_mod, "fix_tokenizer_bos_token", lambda _tokenizer: (False, None))
+    monkeypatch.setattr(save_mod, "_resolve_imatrix_file", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(save_mod, "dtype_from_config", lambda _config: save_mod.torch.float16)
+    monkeypatch.setattr(save_mod, "create_ollama_modelfile", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        save_mod,
+        "_preflight_gguf_disk",
+        lambda **kwargs: (kwargs["save_directory"], True),
+    )
+    converted = []
+
+    def _save_to_gguf(**kwargs):
+        converted.append(q_proj(kwargs["model_directory"]))
+        return [str(tmp_path / "model.F16.gguf")], True, False
+
+    monkeypatch.setattr(save_mod, "save_to_gguf", _save_to_gguf)
+    save_mod.unsloth_save_pretrained_gguf(
+        merged,
+        str(tmp_path / "export"),
+        tokenizer = _FakeTokenizer(),
+        quantization_method = "f16",
+    )
+
+    assert save_mod.torch.equal(converted[0], trained)
+
+
 @pytest.mark.parametrize(
     "full_finetuning, state_dict",
     [

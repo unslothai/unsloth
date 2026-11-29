@@ -107,6 +107,32 @@ except:
         from huggingface_hub.utils._token import get_token
 from pathlib import Path
 from peft import PeftModelForCausalLM, PeftModel
+from peft.tuners.tuners_utils import BaseTuner
+
+
+def _mark_peft_unloads():
+    """Stamp the model `merge_and_unload()` / `unload()` hand back: its weights may no longer be those of the folder it was loaded from."""
+    for name in ("merge_and_unload", "unload"):
+        original = getattr(BaseTuner, name)
+        if getattr(original, "_unsloth_marks_unload", False):
+            continue
+
+        @functools.wraps(original)
+        def marking(
+            self,
+            *args,
+            _original = original,
+            **kwargs,
+        ):
+            model = _original(self, *args, **kwargs)
+            model._unsloth_peft_unloaded = True
+            return model
+
+        marking._unsloth_marks_unload = True
+        setattr(BaseTuner, name, marking)
+
+
+_mark_peft_unloads()
 
 
 def _collect_garbage(
@@ -4595,10 +4621,12 @@ def _check_gguf_quantization_methods(quantization_method, imatrix_file):
 
 
 def _gguf_reuses_loaded_checkpoint(model, state_dict = None):
-    """Whether a non-PEFT GGUF export converts the folder the model was loaded from. Only when the weights to export are that folder's: full finetuning trains them in place, and a `state_dict` replaces them."""
+    """Whether a non-PEFT GGUF export converts the folder the model was loaded from. Only when the weights to export are that folder's: full finetuning trains them in place, `merge_and_unload()` folds an adapter into them, and a `state_dict` replaces them."""
     if isinstance(model, (PeftModel, PeftModelForCausalLM)):
         return False
     if state_dict is not None or getattr(model, "_unsloth_full_finetuning", False):
+        return False
+    if getattr(model, "_unsloth_peft_unloaded", False):
         return False
     # REAP pruned in memory: the loaded folder still holds every expert.
     if getattr(model, "_unsloth_reap_report", None) and not getattr(
