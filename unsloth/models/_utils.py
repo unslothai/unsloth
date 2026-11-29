@@ -12208,8 +12208,8 @@ def _foreign_cuda_bytes(device):
 def _default_checkpoint_skip_allowed(distributed_ok = False):
     """checkpoint_skip_layers left unset plans "auto" by default only for one process on one CUDA GPU with no
     vLLM engine sharing the card (its standby mode hands memory back and takes it again). distributed_ok: also
-    under torchrun, where the plan then needs plain DDP (_AutoCheckpointSkip._plain_ddp) and every rank keeps the
-    smallest count; UNSLOTH_GC_KEEP_LAYERS_DDP = 0 keeps distributed launches fully checkpointed."""
+    under torchrun, with plain DDP, tensor parallel, pipeline parallel or FSDP2 (_AutoCheckpointSkip._default_layout).
+    UNSLOTH_GC_KEEP_LAYERS_DDP = 0 turns off all distributed defaults; _TP / _PP / _FSDP2 = 0 turn off one layout."""
     import sys
 
     if not torch.cuda.is_available():
@@ -12239,11 +12239,31 @@ def _default_checkpoint_skip_allowed(distributed_ok = False):
     return True
 
 
+def _pipeline_stand_in(layer):
+    """A pipeline parallel pass-through for a decoder layer another stage owns (never checkpointed, no weights)."""
+    return bool(getattr(layer, "_unsloth_pipeline_stand_in", False))
+
+
+def _fsdp2_sharded(model):
+    try:
+        from torch.distributed.fsdp import FSDPModule
+    except ImportError:
+        try:
+            from torch.distributed._composable.fsdp import FSDPModule
+        except ImportError:
+            return False
+    try:
+        return any(isinstance(module, FSDPModule) for module in model.modules())
+    except Exception:
+        return False
+
+
 class _AutoCheckpointSkip:
     """Plan checkpoint skips from measured memory, using the smallest count across ranks.
     One process: each training forward re-sizes the count for its batch shape within the same budget.
     quiet (the unset default): refusals print nothing; stands down if vLLM or a process group appears.
-    Multimodal inputs must stay within max_seq_length; tensor/pipeline parallel models are excluded.
+    Multimodal inputs must stay within max_seq_length. Pipeline stages each size their own layers, after the first
+    optimizer step.
     """
 
     MARGIN = 1 << 30
@@ -12327,7 +12347,9 @@ class _AutoCheckpointSkip:
         eligible = [
             i
             for i, layer in enumerate(layers)
-            if i not in swapped and hasattr(layer, "gradient_checkpointing")
+            if i not in swapped
+            and hasattr(layer, "gradient_checkpointing")
+            and not _pipeline_stand_in(layer)
         ]
         if not eligible:
             return None
@@ -12462,6 +12484,9 @@ class _AutoCheckpointSkip:
             self.remove()
             return
         if self.layer_bytes is not None:
+            if not self.stepped and self._pp_stage() is not None:
+                # Wait for the first step's peak: a stage holds several micro-batches before its first backward.
+                return
             self.plan(device)
 
     def _probe_pre_hook(self, index, module, args):
@@ -12600,18 +12625,10 @@ class _AutoCheckpointSkip:
         initialized = dist is not None and dist.is_available() and dist.is_initialized()
         if not distributed and not (initialized and dist.get_world_size() > 1):
             return count
-        try:
-            from .tp_native import is_tensor_parallel
-            from .pp_native import is_pipeline_parallel
-            sharded = is_tensor_parallel(self.model) or is_pipeline_parallel(self.model)
-        except Exception:
-            sharded = False
-        if sharded:
-            # Stages / shards hold different layers and memory: one K does not fit all ranks.
-            print(
-                'Unsloth: checkpoint_skip_layers = "auto" does not plan tensor / pipeline parallel models; every layer stays checkpointed.'
-            )
-            return 0
+        if self._distributed_layout() == "pp":
+            # Stages plan apart: a world collective would deadlock the schedule. A stage's tp peers and dp
+            # replicas must agree: a recompute re-runs tp collectives.
+            return self._agree_within_stage(count, device) if initialized else 0
         if not initialized:
             print(
                 'Unsloth: checkpoint_skip_layers = "auto" under torchrun needs the process group before the second step; every layer stays checkpointed.'
@@ -12639,18 +12656,24 @@ class _AutoCheckpointSkip:
         self.remove()
         self._recheck_probes()
         single = self._single_process()
-        # The unset default under torchrun: plain DDP only. Every rank still votes (0 when it cannot keep any),
-        # so no rank waits in the agreement collective another rank skipped.
+        layout = None if single else self._distributed_layout()
+        # Every DDP / TP / FSDP2 rank still votes (0 if none kept), or the others hang in the agreement collective.
         vote_only = False
         if self.quiet and (
             not _default_checkpoint_skip_allowed(distributed_ok = not single)
             or getattr(self.model, "_unsloth_block_swap", None) is not None
-            or (not single and not self._plain_ddp())
+            or (not single and not self._default_layout(layout))
         ):
-            if single or not self._plain_ddp():
+            if single or not self._default_layout(layout) or layout == "pp":
                 self.kept = []
                 return self.kept
             vote_only = True
+        in_flight, microbatches = 1, 1
+        if layout == "pp":
+            in_flight, microbatches = self._pp_in_flight()
+            if in_flight is None:
+                self.kept = []
+                return self.kept
         allocated_start = self.started
         peak = (
             self.step_peak
@@ -12660,7 +12683,11 @@ class _AutoCheckpointSkip:
         # A short first batch must still reserve activations for the trainer's maximum batch/length.
         rows = max(1, self.layer_rows)
         max_seq = max(rows, self.target_seq or getattr(self.model, "max_seq_length", None) or rows)
-        batch = max(self.target_batch or 0, self.layer_batch)
+        target = self.target_batch or 0
+        if layout == "pp" and target:
+            # Trainer batch split into micro-batches (ceil).
+            target = -(-target // max(1, microbatches))
+        batch = max(target, self.layer_batch)
         tokens = max(1.0, batch * max_seq / (self.layer_batch * rows))
         # Eager attention keeps a seq x seq matrix per layer: one more length factor (over-estimates the rest).
         scale = tokens * max(1.0, max_seq / rows) ** (self._seq_exponent() - 1)
@@ -12688,8 +12715,10 @@ class _AutoCheckpointSkip:
         usable = usable_cuda_bytes(device)
         margin = self._card_margin(device)
         headroom = usable - activation_peak - optimizer
+        # Under torchrun the ranks agree: MIN over the world (DDP / TP / FSDP2), over each stage (PP).
+        # _fit_to_peak re-plans only in one process: a per-forward re-plan would need a collective each time.
         budget = headroom * self.FRACTION - margin
-        per_layer = self.layer_bytes * scale
+        per_layer = self.layer_bytes * scale * in_flight
         count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
         if vote_only:
             count = 0
@@ -12698,6 +12727,11 @@ class _AutoCheckpointSkip:
         if self.kept:
             self._recount_offload()
         self.applied = self.planned = self.forward_count = len(self.kept)
+        if layout == "pp" and self.kept:
+            # Rows each kept layer was sized for. A step holding more (a GPipe fallback) keeps proportionally fewer
+            # layers for that step only, decided from its own shape so a stage's ranks stay on the same layers.
+            self.pp_rows = in_flight * batch
+            self.handles.append(self.model.register_forward_pre_hook(self._pp_step_pre_hook))
         if single and self.dynamic:
             self.sizing = dict(
                 usable = usable,
@@ -12868,8 +12902,149 @@ class _AutoCheckpointSkip:
         return [
             i
             for i, layer in enumerate(self.layers)
-            if i not in swapped and hasattr(layer, "gradient_checkpointing")
+            if i not in swapped
+            and hasattr(layer, "gradient_checkpointing")
+            and not _pipeline_stand_in(layer)
         ]
+
+    def _pp_step_rows(self):
+        """Activation rows this stage holds at once in its latest schedule step; None when unknown."""
+        stage = self._pp_stage()
+        shapes = getattr(stage, "_shapes", None)
+        if not shapes:
+            return None
+        try:
+            key = next(reversed(shapes))
+            if not (isinstance(key, tuple) and len(key) >= 5 and key[3]):
+                return None
+            mb, m, schedule = int(key[0]), int(key[2]), str(key[4]).lower()
+            stages, index = int(stage.num_stages), int(stage.stage_index)
+            held = min(m, stages - index) if schedule == "1f1b" and m >= stages else m
+            return held * mb
+        except Exception:
+            return None
+
+    def _pp_step_pre_hook(self, module, args):
+        if torch.compiler.is_compiling() or not module.training or not torch.is_grad_enabled():
+            return
+        rows = self._pp_step_rows()
+        planned_rows = getattr(self, "pp_rows", None)
+        if rows is None or not planned_rows:
+            return
+        count = self.planned if rows <= planned_rows else int(self.planned * planned_rows // rows)
+        if count != self.applied:
+            self._apply(count)
+            self._recount_offload()
+
+    def _pp_stage(self):
+        try:
+            from .pp_native import pipeline_stage_of
+            return pipeline_stage_of(self.model)
+        except Exception:
+            return None
+
+    def _pp_in_flight(self):
+        """(held, most): micro-batches held in flight, and the most in one step, from the steps this stage ran.
+        1F1B holds min(m, stages - index) (its warm-up depth), GPipe holds m. (None, None): not sized here."""
+        stage = self._pp_stage()
+        if stage is None:
+            return None, None
+        try:
+            if int(getattr(stage, "stages_per_rank", 1) or 1) != 1:
+                return (
+                    None,
+                    None,
+                )  # several stages per rank: layers swap in and out per forward
+            stages, index = int(stage.num_stages), int(stage.stage_index)
+            # Step keys (micro-batch, seq, m, train, schedule) set by PipelineParallel.
+            ran = [
+                (int(key[2]), str(key[4]).lower())
+                for key in (getattr(stage, "_shapes", None) or {})
+                if isinstance(key, tuple) and len(key) >= 5 and key[3]
+            ]
+            if not ran:
+                ran = [(int(stage.n_microbatches), str(getattr(stage, "schedule", "")).lower())]
+            held, most = 1, 1
+            for m, schedule in ran:
+                # 1F1B with m < stages runs as GPipe.
+                one_f_one_b = schedule == "1f1b" and m >= stages
+                held = max(held, min(m, stages - index) if one_f_one_b else m)
+                most = max(most, m)
+            return held, most
+        except Exception:
+            return None, None
+
+    def _agree_within_stage(self, count, device):
+        """MIN over this stage's ranks: one all-reduce per tp / dp mesh, entered only by this stage's ranks.
+        0 (no collective) when the meshes do not cover the stage's ranks."""
+        dist = torch.distributed
+        stage = self._pp_stage()
+        if stage is None:
+            return 0
+        if not bool(getattr(stage, "composed", False)):
+            return count
+        groups = []
+        for mesh in (
+            getattr(stage, "tp_mesh", None),
+            getattr(stage, "dp_mesh", None) or getattr(stage, "ddp_mesh", None),
+        ):
+            if mesh is None:
+                continue
+            try:
+                groups.append(mesh.get_group())
+            except Exception:
+                return 0
+        covered = 1
+        for group in groups:
+            covered *= dist.get_world_size(group)
+        if covered * int(stage.num_stages) != dist.get_world_size():
+            return 0
+        for group in groups:
+            backend = str(dist.get_backend(group))
+            on = device if "nccl" in backend and device is not None else torch.device("cpu")
+            agreed = torch.tensor([int(count)], dtype = torch.int64, device = on)
+            dist.all_reduce(agreed, op = dist.ReduceOp.MIN, group = group)
+            count = int(agreed.item())
+        return count
+
+    def _distributed_layout(self):
+        """'tp', 'pp', 'fsdp2' or 'ddp'; None for context / expert parallel, DDP.join(), FSDP1 or no wrapper.
+        Same on every rank."""
+        try:
+            from ..parallel_env import layout_signature
+            env = layout_signature()
+        except Exception:
+            env = None
+        if env is not None and any(env.get(key, 1) != 1 for key in ("cp", "ep")):
+            return None
+        try:
+            from .pp_native import is_pipeline_parallel
+            if is_pipeline_parallel(self.model):
+                return "pp"
+        except Exception:
+            pass
+        try:
+            from .tp_native import is_tensor_parallel
+            if is_tensor_parallel(self.model):
+                return "tp"
+        except Exception:
+            pass
+        if env is not None and env.get("pp", 1) != 1:
+            return None  # pipeline launch, unsplit model: not sized here
+        if _fsdp2_sharded(self.model):
+            return "fsdp2"
+        if self._plain_ddp():
+            return "ddp"
+        return None
+
+    @staticmethod
+    def _default_layout(layout):
+        if layout == "ddp":
+            return True
+        if layout not in ("tp", "pp", "fsdp2"):
+            return False
+        key = "UNSLOTH_GC_KEEP_LAYERS_" + layout.upper()
+        return os.environ.get(key, "1").strip().lower() not in ("0", "false", "no", "off")
 
     def _plain_ddp(self):
         """Inside the forward of a DistributedDataParallel wrapping this model, with no tensor / pipeline / context /
@@ -13006,9 +13181,8 @@ def checkpoint_skip_pending():
 def skip_checkpointing(model, layers = 0):
     """get_peft_model(checkpoint_skip_layers = K | "max"): K decoder layers (evenly spaced; "max" =
     all) keep their activations instead of recomputing them in backward. Faster, at the cost of
-    each layer's activations on the card. Block-swapped layers keep checkpointing. "auto" (or
-    UNSLOTH_GC_KEEP_LAYERS when 0): _AutoCheckpointSkip. Left at 0 with UNSLOTH_GC_KEEP_LAYERS unset, "auto"
-    is the default on one process / one CUDA GPU without vLLM or block swap; UNSLOTH_GC_KEEP_LAYERS = 0 opts out."""
+    each layer's activations on the card. "auto" is the default with layers 0 and UNSLOTH_GC_KEEP_LAYERS unset
+    (one GPU, or torchrun with DDP, TP, PP or FSDP2; no vLLM or block swap). UNSLOTH_GC_KEEP_LAYERS = 0 opts out."""
     quiet = False
     if not layers:
         layers = _gc_keep_layers_env()
@@ -13040,7 +13214,9 @@ def _mark_checkpoint_skips(model, layers):
     eligible = [
         i
         for i, layer in enumerate(layer_list)
-        if i not in swapped and hasattr(layer, "gradient_checkpointing")
+        if i not in swapped
+        and hasattr(layer, "gradient_checkpointing")
+        and not _pipeline_stand_in(layer)
     ]
     if layers == "max":
         chosen = eligible
