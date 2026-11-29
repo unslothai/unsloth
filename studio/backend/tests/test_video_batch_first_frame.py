@@ -316,3 +316,91 @@ def test_auto_keeps_a_first_frame_clip_alone_on_an_unmeasured_card(monkeypatch, 
         )
     base._wait_idle(backend)
     assert set(saved) == {"h"}
+
+
+# ---- Auto widens only where measured: TI2V-5B, sizes 2 and 4, 960x544x33 at 12 steps ------------------------
+
+
+@pytest.mark.parametrize(
+    "repo", ["Wan-AI/Wan2.1-T2V-1.3B-Diffusers", "Wan-AI/Wan2.1-T2V-14B-Diffusers"]
+)
+def test_auto_keeps_unmeasured_wan_2_1_serial_and_force_still_batches_it(repo, monkeypatch):
+    from core.inference.video_families import detect_video_family
+
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.setattr(video_batch, "auto_card_decline", lambda state: None)
+    wan21 = base._state(family = detect_video_family(repo))
+    assert wan21.family.name in video_batch.WAN_FAMILIES
+    assert "forced" in video_batch.load_decline_reason(wan21)
+    monkeypatch.setenv(video_batch.ENV, "force")
+    assert video_batch.load_decline_reason(wan21) is None
+
+
+def test_auto_runs_only_the_measured_ti2v_5b_batch_sizes(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    state = base._state()
+    assert state.family.name == "wan2.2-ti2v-5b"
+    assert video_batch.auto_size_decline(state, 2) is None
+    assert video_batch.auto_size_decline(state, 4) is None
+    for rows in (3, 5, 8, 16):
+        assert f"not {rows}" in video_batch.auto_size_decline(state, rows)
+    monkeypatch.setenv(video_batch.ENV, "force")
+    assert video_batch.auto_size_decline(state, 3) is None
+
+
+def test_auto_batches_ti2v_5b_only_at_the_measured_shape(monkeypatch):
+    from core.inference.video_families import detect_video_family
+
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    fam = base._state().family
+    measured = dict(width = 960, height = 544, num_frames = 33, steps = 12)
+    assert video_batch.auto_shape_decline(fam, **measured) is None
+    for other in (
+        dict(measured, width = 544, height = 960),  # portrait: never run
+        dict(measured, width = 1280, height = 704),  # the 720p preset
+        dict(measured, num_frames = 121),
+        dict(measured, steps = 8),  # fewer steps than measured: the serial encode / decode weigh more
+    ):
+        assert "measured shape" in video_batch.auto_shape_decline(fam, **other)
+    # more steps repeat the measured step; the family default is more than 12
+    assert video_batch.auto_shape_decline(fam, **dict(measured, steps = 20)) is None
+    assert fam.default_steps >= 12
+    assert video_batch.auto_shape_decline(fam, **dict(measured, steps = None)) is None
+    ltx = detect_video_family("Lightricks/LTX-2.5-Diffusers")
+    assert video_batch.auto_shape_decline(ltx, width = 64, height = 64, num_frames = 9, steps = 8) is None
+    monkeypatch.setenv(video_batch.ENV, "force")
+    assert video_batch.auto_shape_decline(fam, **dict(measured, num_frames = 121)) is None
+
+
+def _auto_measured_card(monkeypatch, backend):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.setattr(video_batch, "auto_card_decline", lambda state: None)
+    object.__setattr__(backend._state, "memory_mode", "low_vram")
+    object.__setattr__(backend._state, "offload_policy", "group")
+    assert video_batch.load_decline_reason(backend._state) is None
+
+
+def test_auto_keeps_an_unmeasured_shape_alone_on_the_measured_card(monkeypatch, saved):
+    """The tiny shape is not the measured one: on the measured card and placement the head takes no riders."""
+    backend = _backend(monkeypatch)
+    _auto_measured_card(monkeypatch, backend)
+    backend.begin_generate(
+        prompt = "a cat", seed = 1, video_id = "h", batch_open = True, first_frame = RED, **_SHAPE
+    )
+    assert backend._forming is None
+    with pytest.raises(RuntimeError, match = VIDEO_GENERATION_BUSY_MSG):
+        backend.begin_generate(
+            prompt = "a dog", seed = 2, video_id = "i", join = True, first_frame = BLUE, **_SHAPE
+        )
+    base._wait_idle(backend)
+    assert set(saved) == {"h"}
+
+
+def test_auto_batches_first_frame_clips_at_a_measured_shape(monkeypatch, saved):
+    """The same load batches once its shape is a measured one (the tiny shape stands in for 960x544x33 at 12)."""
+    backend = _backend(monkeypatch)
+    _auto_measured_card(monkeypatch, backend)
+    tiny = (_SHAPE["width"], _SHAPE["height"], _SHAPE["num_frames"], _SHAPE["steps"])
+    monkeypatch.setitem(video_batch.AUTO_SHAPES, "wan2.2-ti2v-5b", frozenset({tiny}))
+    _batch(backend, [("a cat", 1, "h", RED), ("a dog", 2, "i", BLUE)])
+    assert {"h", "i"} <= set(saved)

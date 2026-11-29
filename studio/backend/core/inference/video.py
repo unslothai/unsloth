@@ -15785,6 +15785,14 @@ class VideoBackend:
                     family = getattr(state.family, "name", None),
                 ) or video_batch.load_decline_reason(state)
                 if declined is None:
+                    declined = video_batch.auto_shape_decline(
+                        state.family,
+                        width = canvas_w,
+                        height = canvas_h,
+                        num_frames = run_num_frames,
+                        steps = steps,
+                    )
+                if declined is None:
                     declined = self._batch_engine_decline(state)
                 if declined is None and getattr(state, "cache_auto", False):
                     from .diffusion_cache import FBCACHE_MIN_STEPS
