@@ -51,6 +51,17 @@ _MISTRAL_V03_TEMPLATE = """
 {%- endfor %}
 """
 
+# A system-capable template that normalizes the system text instead of printing it verbatim.
+_NORMALIZED_SYSTEM_TEMPLATE = """
+{%- for message in messages %}
+{%- if message['role'] == 'system' %}
+{{- '<system>' + message['content'] | replace('\\n', ' ') + '</system>' }}
+{%- else %}
+{{- '<' + message['role'] + '>' + message['content'] + '</' + message['role'] + '>' }}
+{%- endif %}
+{%- endfor %}
+"""
+
 
 class _JinjaTokenizer:
     eos_token = ""
@@ -173,6 +184,49 @@ def test_native_alpaca_keeps_a_system_prompt_the_template_drops():
     assert (
         result["dataset"][0]["text"]
         == "[INST] Answer in French.\n\nName a color.[/INST] Rouge.</s>"
+    )
+
+
+def test_native_alpaca_keeps_a_dropped_system_prompt_the_instruction_repeats():
+    # The system text inside the instruction must not hide that the template dropped the system turn.
+    dataset = Dataset.from_list(
+        [
+            {
+                "system": "Answer in French.",
+                "instruction": "Answer in French. Name a color.",
+                "output": "Rouge.",
+            }
+        ]
+    )
+    result = format_and_template_dataset(
+        dataset,
+        model_name = "unsloth/mistral-7b-instruct-v0.3",
+        tokenizer = _JinjaTokenizer(_MISTRAL_V03_TEMPLATE),
+        prefer_native_alpaca = True,
+        num_proc = 1,
+    )
+
+    assert result["success"] is True
+    assert result["dataset"][0]["text"] == (
+        "[INST] Answer in French.\n\nAnswer in French. Name a color.[/INST] Rouge.</s>"
+    )
+
+
+def test_native_alpaca_keeps_a_system_turn_the_template_normalizes():
+    dataset = Dataset.from_list(
+        [{"system": "Be brief.\nUse French.", "instruction": "Say hi", "output": "Salut"}]
+    )
+    result = format_and_template_dataset(
+        dataset,
+        model_name = "unsloth/normalized-system",
+        tokenizer = _JinjaTokenizer(_NORMALIZED_SYSTEM_TEMPLATE),
+        prefer_native_alpaca = True,
+        num_proc = 1,
+    )
+
+    assert result["success"] is True
+    assert result["dataset"][0]["text"] == (
+        "<system>Be brief. Use French.</system><user>Say hi</user><assistant>Salut</assistant>"
     )
 
 
