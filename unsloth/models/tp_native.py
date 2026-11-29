@@ -1246,8 +1246,27 @@ def _logical_shape(weight, base):
     return tuple(weight.shape)
 
 
+def _zoo_tiled(module):
+    """unsloth_zoo's tiled MLP forward (tiling_registry) is installed on this module."""
+    forward = module.__dict__.get("forward")
+    return bool(getattr(getattr(forward, "__func__", None), "_unsloth_tiled_forward", False))
+
+
+def _zoo_tiled_inner(module):
+    """The forward unsloth_zoo's tiled MLP runs per row tile, bound to the module."""
+    inner = module.__dict__.get("_unsloth_forward")
+    if inner is None:
+        inner = type(module).forward
+    return functools.partial(inner, module) if isinstance(inner, types.FunctionType) else inner
+
+
 def _forward_source(module):
     forward = module.forward
+    if _zoo_tiled(module):
+        # The tiled forward runs the module's own forward per row tile: check that one.
+        forward = _zoo_tiled_inner(module)
+        while isinstance(forward, functools.partial):
+            forward = forward.func
     for _ in range(4):
         forward = getattr(forward, "__func__", forward)
         forward = inspect.unwrap(forward)
@@ -4079,7 +4098,15 @@ def apply_tensor_parallel(
             proj.module._unsloth_tp_coord = (rank, tp)
         if _region_dropout_p(module, model):
             dropout_regions += 1
-            module.__dict__["forward"] = _dropout_region_forward(module, module.forward)
+            if _zoo_tiled(module):
+                # unsloth_zoo's tiled MLP replays its inner forward per tile in backward: wrap that inner forward,
+                # so every tile (and its recompute) draws its masks under the tensor parallel dropout mode.
+                inner = _zoo_tiled_inner(module)
+                module.__dict__["_unsloth_forward"] = functools.partial(
+                    _dropout_region_forward(module, inner)
+                )
+            else:
+                module.__dict__["forward"] = _dropout_region_forward(module, module.forward)
         module.register_forward_pre_hook(_region_pre_hook, with_kwargs = True)
         module.register_forward_hook(_region_post_hook)
     if tp > 1 and (dropout_regions or _has_lora_dropout(model)):
