@@ -12,6 +12,7 @@
 import importlib
 import contextlib
 import os
+import sys
 import triton
 import ctypes
 
@@ -717,11 +718,17 @@ def _scratch(kind, device, numel, dtype):
     return buffer[:numel]
 
 
+# Compute capabilities _nf4_kernels_supported already read, by device index (CUDA).
+_CAPABILITIES = {}
+
+
 def _nf4_kernels_supported():
     # ptxas rejects their ld eviction hints below sm_70 (Maxwell, Pascal).
     if DEVICE_TYPE == "hip":
         return True
-    return all(torch.cuda.get_device_capability(i)[0] >= 7 for i in range(DEVICE_COUNT))
+    for i in range(DEVICE_COUNT):
+        _CAPABILITIES[i] = tuple(torch.cuda.get_device_capability(i))
+    return all(_CAPABILITIES[i][0] >= 7 for i in range(DEVICE_COUNT))
 
 
 # Fused NF4 kernels, traceable by torch.compile and on the live stream by construction.
@@ -1729,18 +1736,32 @@ def _bnb_gemm_4bit_ok(X, W, quant_state):
     )
 
 
-def _gemv_rows(X, W, quant_state, out):
-    """One gemv_nf4_rows launch for 2.._GEMV_MAX_ROWS decode rows (#2798); None = dequantize."""
+def _gemv_rows(
+    X,
+    W,
+    quant_state,
+    out,
+    max_rows = None,
+):
+    """One gemv_nf4_rows launch for 2.._GEMV_MAX_ROWS decode rows (#2798); None = dequantize.
+    max_rows (the bitsandbytes stand-in, _shim_rows_linear): that row cap instead of the per-arch one, and
+    programs of up to max_rows rows (a traced dynamic batch launches exactly max_rows per program)."""
     M = X.shape[0]
     # First, so rows above the cap cost the dequantize path nothing.
-    if not 2 <= M <= _gemv_rows_cap(X.device) or W.device != X.device:
-        return None
-    if (
-        not _is_compiling()
-        and M >= _GEMV_ROWS_BNB_FROM.get(X.device.index, M + 1)
-        and _bnb_gemm_4bit_ok(X, W, quant_state)
-    ):
-        return None
+    if max_rows is None:
+        if not 2 <= M <= _gemv_rows_cap(X.device) or W.device != X.device:
+            return None
+        if (
+            not _is_compiling()
+            and M >= _GEMV_ROWS_BNB_FROM.get(X.device.index, M + 1)
+            and _bnb_gemm_4bit_ok(X, W, quant_state)
+        ):
+            return None
+        program_rows = None
+    else:
+        if not 2 <= M <= max_rows or W.device != X.device:
+            return None
+        program_rows = max_rows
     eager = (
         not _is_compiling()
         and type(quant_state) is not list
@@ -1803,8 +1824,8 @@ def _gemv_rows(X, W, quant_state, out):
         if out is None:
             out = torch_empty((M, 1, shape[0]), dtype = X.dtype, device = X.device)
         if not eager or out.data_ptr() & 15:
-            return gemv_nf4_rows(X, W, *args, out)
-        rerun = gemv_nf4_rows_planned(X, W, *args, out)
+            return gemv_nf4_rows(X, W, *args, out, max_rows = program_rows)
+        rerun = gemv_nf4_rows_planned(X, W, *args, out, max_rows = program_rows)
         if rerun is not None:
             _rows_plans(quant_state)[M] = _NF4Plan(
                 [
@@ -1823,6 +1844,159 @@ def _gemv_rows(X, W, quant_state, out):
         if not _nf4_kernels_failed(error):
             raise
         return None
+
+
+# Unsloth's bitsandbytes stand-in has no fused small batch 4-bit GEMM (bitsandbytes >= 0.50 runs gemm_4bit for
+# 2+ rows), so 2 to 16 decode rows would dequantize the whole weight per step. There they take the tl.dot rows
+# kernel (sm80+, nf4_gemm_rows.py) or the rows GEMV in programs of up to 8 rows (T4: Triton has no mma on sm75),
+# which reads each 4-bit weight once instead of writing and reading a 16-bit copy. UNSLOTH_SHIM_ROWS=0 turns
+# this off (dequantize, as before).
+from ..rocm_build import is_rocm_torch as _is_rocm_torch  # noqa: E402
+
+_SHIM_ROWS = (
+    _USE_NF4_KERNELS
+    and torch.version.hip is None
+    and not _is_rocm_torch(torch)
+    and bool(getattr(bnb, "__unsloth_shim__", False))
+    and os.environ.get("UNSLOTH_SHIM_ROWS", "1") != "0"
+)
+# The rows GEMV unrolls at most 8 rows per program.
+_SHIM_ROWS_MAX = max(2, min(8, int(os.environ.get("UNSLOTH_SHIM_ROWS_MAX", "8"))))
+_SHIM_MMA = _SHIM_ROWS and os.environ.get("UNSLOTH_SHIM_MMA", "1") != "0"
+_SHIM_MMA_OK = {}
+# Calls that took each kernel (eager Python counts, as rocm_skinny_linear.STATS; graph replays do not count).
+SHIM_ROWS_STATS = {"mma": 0, "gemv": 0}
+if _SHIM_ROWS:
+    try:
+        from .nf4_gemm_rows import nf4_gemm_rows as _nf4_gemm_rows
+        from .nf4_gemm_rows import nf4_gemm_rows_supported as _nf4_gemm_rows_supported
+    except Exception:
+        _SHIM_MMA = False
+    # Tensor cores through Triton from sm80, read from the capabilities the import check already took.
+    if _SHIM_MMA:
+        _SHIM_MMA_OK.update({i: cap[0] >= 8 for i, cap in _CAPABILITIES.items()})
+    try:
+        # The stand-in's matmul_4bit routes here; bound now so a first call under torch.compile finds it.
+        # The stand-in is imported as the top level bitsandbytes package, not under unsloth.bnb_shim.
+        if bnb.__name__ == "bitsandbytes":
+            from bitsandbytes.autograd import _functions as _shim_functions
+            _shim_functions._KERNELS[:] = [sys.modules[__name__]]
+    except Exception:
+        pass
+
+
+def shim_rows_prepare():
+    """Record which visible GPUs take the tl.dot rows kernel; eager only (model load), so compiled code never
+    queries the device."""
+    if not _SHIM_MMA:
+        return
+    try:
+        for index in range(torch.cuda.device_count()):
+            if index not in _SHIM_MMA_OK:
+                _SHIM_MMA_OK[index] = _nf4_gemm_rows_supported(torch.device("cuda", index))
+    except Exception:
+        pass
+
+
+_forward_ad = torch.autograd.forward_ad
+_dispatch_stack = getattr(torch._C, "_len_torch_dispatch_stack", None)
+
+
+def _shim_autocast_mismatch(X):
+    """Autocast to another dtype: F.linear would follow it, the rows kernels compute in X's dtype. Dynamo
+    folds both queries to constants (torch >= 2.4 takes the device type), so this also holds when compiled."""
+    device_type = X.device.type
+    return (
+        torch.is_autocast_enabled(device_type) and torch.get_autocast_dtype(device_type) != X.dtype
+    )
+
+
+_functorch_wrapped = getattr(
+    getattr(torch._C, "_functorch", None), "is_functorch_wrapped_tensor", None
+)
+
+
+def _shim_rows_declined(X):
+    """Eager calls the raw-pointer kernels must not take: forward-mode AD, a TorchDispatchMode or a JIT trace
+    (they keep the dispatched ops), a tensor subclass, or a functorch (vmap, grad) wrapper, which is a plain
+    Tensor without storage."""
+    return (
+        getattr(_forward_ad, "_current_level", -1) >= 0
+        or (_dispatch_stack is not None and _dispatch_stack() != 0)
+        or torch.jit.is_tracing()
+        or type(X) is not torch_Tensor
+        or (_functorch_wrapped is not None and _functorch_wrapped(X))
+    )
+
+
+def _shim_rows_linear(X, W, quant_state):
+    """X (M, K) 16-bit decode rows, 2 <= M <= 16 -> X @ dequant(W).T as (M, 1, N), or None (dequantize).
+    Traceable: both kernels are torch.library triton_ops under torch.compile."""
+    M, K = X.shape
+    if (
+        not _SHIM_ROWS
+        # Live: a failed Triton compile turns the NF4 kernels off for the process.
+        or not _USE_NF4_KERNELS
+        or not 2 <= M <= 16
+        or type(quant_state) is list
+        or getattr(quant_state, "quant_type", None) != "nf4"
+        or X.dtype not in (torch.float16, torch.bfloat16)
+        or W.device != X.device
+        or len(quant_state.shape) != 2
+    ):
+        return None
+    N = int(quant_state.shape[0])
+    # Both kernels read the packed rows in memory order: the (N * K / 2, 1) buffer or its transpose.
+    if W.numel() * 2 != N * K or not (W.is_contiguous() or W.t().is_contiguous()):
+        return None
+    compiling = _is_compiling()
+    if _shim_autocast_mismatch(X) or (not compiling and _shim_rows_declined(X)):
+        return None
+    gemv_ok = compiling or _TRITON_GEMV_EAGER
+    if M <= 4:
+        if not gemv_ok:
+            return None
+        # The rows GEMV reads the weight once for up to 4 rows: fastest there on T4 and L4. Under torch.compile
+        # a dynamic batch runs max_rows rows per program, so 1 or 2 rows ask for 2 (a guard on the batch).
+        out = _gemv_rows(X.reshape(M, 1, K), W, quant_state, None, max_rows = 2 if M <= 2 else 4)
+        if out is not None and not compiling:
+            SHIM_ROWS_STATS["gemv"] += 1
+        return out
+    if _SHIM_MMA:
+        ok = _SHIM_MMA_OK.get(X.device.index)
+        if ok is None and not compiling:
+            shim_rows_prepare()
+            ok = _SHIM_MMA_OK.get(X.device.index)
+        if ok:
+            absmax, shape, dtype, blocksize, code, code2, absmax2, offset, blocksize2 = (
+                _unpack_quant_state(quant_state)
+            )
+            if dtype is X.dtype and all(
+                t is None or not isinstance(t, torch_Tensor) or t.device == X.device
+                for t in (absmax, code, code2, absmax2, offset)
+            ):
+                X = X.contiguous()
+                try:
+                    out = _nf4_gemm_rows(
+                        X, W, absmax, code2, absmax2, offset, code, blocksize, blocksize2, shape
+                    )
+                except Exception as error:
+                    if not _nf4_kernels_failed(error):
+                        raise
+                    # The NF4 kernels are off now: the caller dequantizes.
+                    return None
+                if out is not None:
+                    if not compiling:
+                        SHIM_ROWS_STATS["mma"] += 1
+                    return out.view(M, 1, N)
+    # No tensor cores through Triton (T4): programs of up to 8 rows (Colab T4 Gemma-3-1B decode at 6 and 8 rows
+    # ran faster with every projection on it than with the small ones dequantizing); more rows dequantize.
+    if M > _SHIM_ROWS_MAX or not gemv_ok:
+        return None
+    out = _gemv_rows(X.reshape(M, 1, K), W, quant_state, None, max_rows = _SHIM_ROWS_MAX)
+    if out is not None and not compiling:
+        SHIM_ROWS_STATS["gemv"] += 1
+    return out
 
 
 class _NF4Plans(dict):
@@ -1989,6 +2163,19 @@ def fast_linear_forward(
         and (rows := _gemv_rows(X, W, W_quant, out)) is not None
     ):
         out = rows
+    elif (
+        # The stand-in where bitsandbytes would run its fused gemm_4bit here (T4 fp16, see _bnb_gemm_4bit_ok);
+        # every other GPU dequantizes with either package, so outputs stay bitwise equal there.
+        _SHIM_ROWS
+        and not _is_compiling()
+        and not (torch.is_grad_enabled() and X.requires_grad)
+        and 2 <= bsz <= _BNB_GEMM_4BIT_MAX_ROWS
+        and X.dtype is torch.float16
+        and X.is_cuda
+        and _bnb_gemm_4bit_device_ok(X.device)
+        and (rows := _shim_rows_linear(X.reshape(bsz, in_dim), W, W_quant)) is not None
+    ):
+        out = rows if out is None else out.copy_(rows)
     elif (
         # _is_compiling() first: reading the lazy global while tracing guards on it and recompiles later.
         not _is_compiling()

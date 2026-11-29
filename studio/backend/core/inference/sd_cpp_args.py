@@ -334,7 +334,9 @@ def rejected_conv_direct_mode(
 METAL_VAE_CONV_DIRECT_ENV = "UNSLOTH_SD_CPP_METAL_VAE_CONV_DIRECT"
 METAL_VAE_CONV_DIRECT_MODE = "off,vae=on"
 # Unsloth prebuilts carrying the implicit GEMM Metal CONV_2D. Every later sd.cpp master build (> 982) does too.
-METAL_IMPLICIT_GEMM_CONV_TAGS = frozenset({"master-982-0518b34-u9455ee1"})
+METAL_IMPLICIT_GEMM_CONV_TAGS = frozenset(
+    {"master-982-0518b34-u9455ee1", "master-982-0518b34-u6bc0f39"}
+)
 METAL_IMPLICIT_GEMM_CONV_MIN_BUILD = 983
 
 

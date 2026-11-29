@@ -278,8 +278,11 @@ class _MergedStack:
         if not force and key == self.key:
             return False
         adapter = key[0]
-        value = self.quantized(adapter, residual = adapter is not None)
-        owner._parameters[self.attr] = torch.nn.Parameter(value, requires_grad = False)
+        # A refresh inside inference_mode (generation between steps) must still leave a normal tensor: the next
+        # training forward reuses it and autograd saves it for the input gradient.
+        with torch.inference_mode(False), torch.no_grad():
+            value = self.quantized(adapter, residual = adapter is not None)
+            owner._parameters[self.attr] = torch.nn.Parameter(value, requires_grad = False)
         self.key = self.wanted_key()
         _STATS["refreshes"] += 1
         return True

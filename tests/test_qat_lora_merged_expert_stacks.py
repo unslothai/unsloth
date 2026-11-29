@@ -174,6 +174,43 @@ def test_an_optimizer_step_refreshes_the_residual_without_touching_the_old_one()
         torch.testing.assert_close(mlp(x)[0], _reference(mlp, experts, qm, x), atol = 1e-5, rtol = 1e-5)
 
 
+def test_a_refresh_under_inference_mode_still_trains_afterwards():
+    """The first forward after a step runs under inference_mode (generation): the residual it builds is a normal
+    tensor, so the next training forward can save it for backward."""
+    model, wrappers, downloaded, experts = _merged_model()
+    model.train()
+    mlp = model.base_model.model.model.layers[0].mlp
+    x = _x()
+    params = [p for p in model.parameters() if p.requires_grad]
+    opt = torch.optim.SGD(params, lr = 1.0)
+    mlp(x)[0].pow(2).mean().backward()
+    opt.step()
+    opt.zero_grad()
+    with torch.inference_mode():
+        mlp(x)
+    for name in STACKS:
+        assert not experts._parameters[name].is_inference(), name
+    x = x.clone().requires_grad_(True)
+    mlp(x)[0].pow(2).mean().backward()
+    assert x.grad is not None and x.grad.abs().max() > 0
+
+
+def test_distillation_refuses_merged_expert_stacks_before_changing_them():
+    """QAT distillation scores against the 16-bit base, which merged expert stacks replace: refused up front."""
+    from unsloth.models._qat_lora_merged_experts import _PLAN
+    from unsloth.models._utils import _prepare_model_for_qat
+
+    model = _peft(_gpt_oss())
+    experts = model.base_model.model.model.layers[0].mlp.experts.get_base_layer()
+    before = {a: getattr(experts, a).detach().clone() for a in STACKS}
+    model._unsloth_qat_distill = {"alpha": 0.5}
+    with pytest.raises(ValueError, match = "needs the frozen 16-bit weights"):
+        _prepare_model_for_qat(model, "int4", lora_merged = True)
+    assert _PLAN not in experts.__dict__
+    for a in STACKS:
+        assert torch.equal(getattr(experts, a).detach(), before[a]), a
+
+
 def test_a_disabled_adapter_computes_the_rounded_base_and_enabling_it_restores_the_merge():
     from unsloth.models.qat_expert_stacks import _quantize_stack
 

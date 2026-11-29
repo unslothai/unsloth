@@ -652,6 +652,7 @@ def prepare_expert_stacks_for_qat(
     model,
     torchao_config,
     lora_merged = False,
+    refuse_rounding = None,
 ):
     """Weight fake quantization for packed 3-D expert stacks, which torchao's Linear-only prepare skips.
 
@@ -678,8 +679,16 @@ def prepare_expert_stacks_for_qat(
             raise ValueError(
                 "Unsloth: qat_lora_merged = True cannot train this model: " + reason + "."
             )
+        if merged_stacks and refuse_rounding:
+            # The merged stacks replace the 16-bit weights with Q(W + delta) - delta: checked before any changes.
+            raise ValueError(
+                f"Unsloth: {refuse_rounding} needs the frozen 16-bit weights, but merged QAT-LoRA trains "
+                f"{len(merged_stacks)} MoE expert stack(s) on Q(W + delta) in place of them. Pass "
+                "qat_lora_mode = 'base' and set "
+                f"{EXPERT_STACKS_ENV}=0 to leave the expert stacks unquantized, or train without it."
+            )
     merged_count = merged_bytes = 0
-    skipped, covered, cache = [], 0, {}
+    skipped, covered, cache, to_round = [], 0, {}, []
     for fqn, owner, attr, proj, p in stacks:
         quantizer, transposed, why = _stack_quantizer(
             torchao_config, fqn, owner, attr, proj, p, cache
@@ -696,12 +705,21 @@ def prepare_expert_stacks_for_qat(
             )
             merged_count += 1
         elif not p.requires_grad:
-            _round_stack(owner, attr, quantizer, transposed)
-            _STATS["rounded"] += 1
+            to_round.append((owner, attr, quantizer, transposed, fqn))
         else:
             _install_hooks(owner, attr, quantizer, transposed)
             _STATS["fake_quantized"] += 1
         covered += 1
+    if to_round and refuse_rounding:
+        # Checked before any stack is rounded: in-place rounding cannot be undone.
+        raise ValueError(
+            f"Unsloth: {refuse_rounding} needs the frozen 16-bit weights, but QAT rounds frozen packed MoE expert "
+            f"stacks onto the quantization grid in place ({to_round[0][4]}, {len(to_round)} stack(s)). Set "
+            f"{EXPERT_STACKS_ENV}=0 to leave the expert stacks unquantized, or train without it."
+        )
+    for owner, attr, quantizer, transposed, _ in to_round:
+        _round_stack(owner, attr, quantizer, transposed)
+        _STATS["rounded"] += 1
     if skipped:
         import warnings
 
