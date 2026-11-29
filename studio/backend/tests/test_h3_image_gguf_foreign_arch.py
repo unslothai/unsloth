@@ -81,7 +81,9 @@ def test_other_unrunnable_archs_keep_their_label(buildable, arch, hints):
 
 def test_the_h3_video_bundle_is_still_video(buildable):
     assert (
-        models_route._arch_to_task("hyvid", ("unsloth/MiniMax-H3-GGUF", "minimax_h3_fl2va-Q4_K_M.gguf"))
+        models_route._arch_to_task(
+            "hyvid", ("unsloth/MiniMax-H3-GGUF", "minimax_h3_fl2va-Q4_K_M.gguf")
+        )
         == models_route._VIDEO_GEN_TASK
     )
 
