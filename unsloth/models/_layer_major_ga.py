@@ -27,12 +27,9 @@ then a bucketed sum all-reduce). The ranks agree before every window (one MIN al
 inside it (unsloth_zoo's forward / commit votes), so either every rank runs a window or every rank runs the step the
 standard way.
 
-Sharded FSDP2 (native, 2+ ranks): the same window runs over the FSDP2 decoder units, with unsloth_zoo's provider
-hooks driving them (_layer_major_fsdp2.FSDP2LayerMajorProvider): each unit is gathered once for the window's forward
-and once for its backward instead of once per micro-batch each, and reduce-scattered once. UNSLOTH_FSDP2_LAYER_MAJOR:
-"auto" (default) for the sharded layout after two standard steps (the second measures the step's peak, which the held
-layer inputs must fit beside); "1" for any native FSDP2 layout that passes the checks; "0" never. The ranks agree
-before every window and inside it (forward, backward and commit votes), so every rank issues the same collectives.
+Sharded FSDP2 (native, 2+ ranks): the same window over the decoder units, each gathered once per window forward and
+backward. UNSLOTH_FSDP2_LAYER_MAJOR: "auto" (default: sharded layouts, after two standard steps), "1" or "0".
+Every rank votes before and inside each window, so all issue the same collectives.
 """
 
 import copy
@@ -77,7 +74,7 @@ try:
         fsdp2_layer_major_blocker,
         fsdp2_replicated_grad_hook,
     )
-except ImportError:  # loaded outside the unsloth package (no FSDP2 windows)
+except ImportError:
     FSDP2LayerMajorProvider = None
 
 _TLS = threading.local()
@@ -133,7 +130,6 @@ def _mode():
 
 
 def _fsdp2_mode():
-    """UNSLOTH_FSDP2_LAYER_MAJOR: "off", "on" or "auto" (default)."""
     v = os.environ.get("UNSLOTH_FSDP2_LAYER_MAJOR", "auto").strip().lower()
     if v in ("0", "false", "off", "no"):
         return "off"
@@ -143,7 +139,6 @@ def _fsdp2_mode():
 
 
 def _engine_provider():
-    """Whether unsloth_zoo's window takes a layout provider (FSDP2 units)."""
     if run_layer_major is None or FSDP2LayerMajorProvider is None:
         return False
     try:
@@ -153,7 +148,6 @@ def _engine_provider():
 
 
 def _fsdp2_root(model):
-    """`model` if it is a native FSDP2 root (Unsloth's shard_model), else None."""
     FSDPModule = None
     try:
         from torch.distributed.fsdp import FSDPModule
@@ -175,7 +169,7 @@ def _fsdp2_sharded_layout(model):
 
 
 def _fsdp2_candidate(trainer):
-    """Whether this trainer's model could run FSDP2 windows (the step's micro-batches are kept for them)."""
+    """Whether this trainer's model could run FSDP2 windows, so its micro-batches are kept."""
     if _world_size() < 2 or not _engine_provider():
         return False
     mode = _fsdp2_mode()
@@ -736,8 +730,7 @@ def layer_major_ineligible(
     fsdp = False,
 ):
     """Why a layer-major window cannot run for this trainer and model, or None. `model` is the module inside DDP
-    when `ddp` (the wrapper training_step got) is given; with `fsdp` it is the native FSDP2 root and `layers` its
-    decoder units (no block swap)."""
+    when `ddp` (the wrapper) is given; with `fsdp` `model` is the native FSDP2 root and `layers` its decoder units."""
     if fsdp:
         if not _engine_provider() or not _engine_votes():
             return "unsloth_zoo is too old for FSDP2 layer-major windows"
@@ -748,7 +741,7 @@ def layer_major_ineligible(
             return why
         tied = getattr(_engine_module(), "_tied_trainable_io", None)
         if callable(tied) and tied(model):
-            # unsloth_zoo refuses it inside the window, where every rank would first drain its forward gathers.
+            # unsloth_zoo refuses this inside a window, where ranks would first drain their forward gathers
             return "the input embedding and the output head share a trainable weight"
     elif run_layer_major is None or not hasattr(swapper, "hold"):
         return "unsloth_zoo is too old for layer-major windows"
@@ -1258,8 +1251,7 @@ _FSDP2_NOT_STARTED = "the FSDP2 root has not run a forward yet"
 
 
 def _auto_ready_fsdp2(trainer, model):
-    """FSDP2 auto: two standard steps; the second measures each card's peak above the step's start (_fits keeps the
-    held layer inputs beside it)."""
+    """Two standard steps first; the second measures the peak above its start that _fits must leave room for."""
     state = _auto_state(trainer)
     if state["on"] is not None:
         return state["on"]
@@ -1274,12 +1266,11 @@ def _auto_ready_fsdp2(trainer, model):
 
 
 def _plan_fsdp2(trainer, model, samples, mode):
-    """(layers, provider, need) for an FSDP2 window over `samples`, or (None, message key, message)."""
     if trainer.__dict__.get("_unsloth_layer_major_off"):
         return None, None, None
     if mode == "auto":
         if not _fsdp2_sharded_layout(model):
-            return None, None, None  # the fit layout keeps its units gathered already
+            return None, None, None
         from .fsdp2_native import _ga_mode
         if _ga_mode(model) == "defer":
             return None, None, None
@@ -1295,7 +1286,7 @@ def _plan_fsdp2(trainer, model, samples, mode):
             None,
             None,
             None,
-        )  # the first step: FSDP2 initialises in its forward (said once would hide the rest)
+        )  # first step: FSDP2 initialises in its forward; reporting it once would hide later reasons
     if why is not None:
         return None, "why", f"{_FSDP2_PREFIX}: {why}."
     blocker = _window_blocker(trainer, model, layers, grad_hook_ok = fsdp2_replicated_grad_hook)
@@ -1398,7 +1389,7 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
     local_veto = [False]
     if fsdp is not None:
         device = _collective_device(None)
-        # One decision for every rank: a rank that runs no window issues its standard step's collectives.
+        # one decision for every rank, or their collectives would differ
         if not _all_ranks_agree(layers is not None, None, device):
             if layers is not None:
                 _say_once(

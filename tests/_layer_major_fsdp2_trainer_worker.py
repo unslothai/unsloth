@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""One gloo rank for test_layer_major_fsdp2_gloo.py: transformers.Trainer with a sharded native FSDP2 LoRA model (tiny
-Qwen3, fp32, GA 4, padded variable-length rows, num_items_in_batch normalisation across ranks, gradient clipping)
-and Trainer.training_step patched for layer-major windows. Prints one TRAINER_REPORT line per rank:
-
-- UNSLOTH_FSDP2_LAYER_MAJOR=0: no window (the kill switch);
-- =1: a window from the first step, =auto: from the third (two measured standard steps); both bitwise equal to the
-  kill-switch run in logged losses, the gradients the optimizer saw at every step and the final weights;
-- resume: a windowed run saved at step 2, resumed into a fresh sharded model, ends bitwise equal to the
-  uninterrupted run."""
+"""One gloo rank for test_layer_major_fsdp2_gloo.py: transformers.Trainer on sharded FSDP2, windows off vs on."""
 
 import datetime
 import importlib.util
@@ -156,7 +148,7 @@ def main(tmp, zoo_dir):
     engine, native, lmf = W.load(zoo_dir)
     from test_fsdp2_native_trainer_ckpt_gloo import _stub_unsloth_save
 
-    _stub_unsloth_save()  # unsloth/save.py needs the whole package (GPU); checkpoints need only its PEFT selector
+    _stub_unsloth_save()  # save.py needs the GPU package; checkpointing needs only its PEFT selector
     ga_mod = load_ga()
     rank = dist.get_rank()
     report = {}
@@ -176,7 +168,6 @@ def main(tmp, zoo_dir):
             "printed_on": "layer by layer" in on["printed"],
         }
     report["off"] = {"windows": off["windows"], "gathers": off["gathers"], "fsdp2": off["fsdp2"]}
-    # Full fine-tuning with a tied input embedding / output head: refused before any window (no drain gathers).
     tied = train(engine, native, lmf, ga_mod, os.path.join(tmp, "tied"), "1", kind = "full_tied")
     report["tied"] = {
         "windows": tied["windows"],
@@ -184,7 +175,6 @@ def main(tmp, zoo_dir):
         "fsdp2": tied["fsdp2"],
         "printed": "share a trainable weight" in tied["printed"],
     }
-    # Resume: a windowed run that checkpoints at step 2; a fresh model resumes from it, windows on.
     full = train(engine, native, lmf, ga_mod, os.path.join(tmp, "resume_full"), "1", save = True)
     dist.barrier()
     resumed = train(

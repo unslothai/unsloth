@@ -1,20 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Layer-major gradient accumulation windows over sharded native FSDP2 units, two gloo ranks on CPU
-(tests/_layer_major_fsdp2_worker.py, tests/_layer_major_fsdp2_trainer_worker.py):
-
-- engine level, tiny Qwen3 LoRA (UNSLOTH_FSDP2_GA_SYNC=skip semantics), with dropout, and Qwen3-MoE with the router
-  loss: losses, gradients and weights after 2 optimizer steps bitwise those of standard accumulation, with
-  2 x L all-gathers per window step instead of N x 2 x L (root + L forward + L - 1 backward);
-- full fine-tuning with a reduce-scatter every micro-batch (the sharded full fine-tune default): the window
-  reduce-scatters each unit once, gradients within the derived floating-point bound of reordering the sum;
-- dropping the provider's reductions makes the comparison fail;
-- one rank stopping before the forward vote (it drains the gathers the other rank still issues), before the decoder
-  backward, or at the commit vote: every rank rolls back and runs the step the standard way, bitwise, no hang;
-- transformers.Trainer: UNSLOTH_FSDP2_LAYER_MAJOR=0 runs no window, =1 and auto run them, bitwise equal in logged
-  losses, gradients at every optimizer step (GA 4, num_items_in_batch across ranks, clipping) and weights; a
-  checkpoint written by a windowed run resumes bitwise."""
+"""Layer-major accumulation windows over sharded FSDP2 units, on two gloo ranks run by the two worker scripts."""
 
 import importlib.util
 import inspect
@@ -127,19 +114,16 @@ def test_windows_are_bitwise_standard_with_one_gather_per_unit_and_pass(engine_r
         assert a["windows"] == 1 and a["aborts"] == 0, (rank, a)
         assert a["losses_equal"] and a["grads_bitwise"] and a["weights_bitwise"], (rank, a)
         assert a["fsdp2"]["unit_reduces"] == LAYERS and a["fsdp2"]["windows"] == 1, (rank, a)
-        # Window step: root once, every unit once for the forward and once for the backward (the last one stays).
+        # Window step: root, L forward and L - 1 backward gathers = 2 x L (the last unit stays gathered).
         assert [s["gathers"] for s in a["head_per_step"]][1] == 2 * LAYERS, (rank, a)
         if arm != "prefetch2":
-            standard = GA * (1 + LAYERS + LAYERS - 1)  # root, forward, recompute, per micro-batch
+            standard = GA * (1 + LAYERS + LAYERS - 1)
             assert [s["gathers"] for s in a["base_per_step"]] == [standard, standard], (rank, a)
             assert [s["gathers"] for s in a["head_per_step"]][0] == standard, (rank, a)
         assert a["base_per_step"][1]["gathers"] >= GA * (1 + LAYERS + LAYERS - 1), (rank, a)
     if arm == "dropout":
-        assert all(
-            r[arm]["draws"] for r in engine_reports.values()
-        )  # the arm really draws random numbers
+        assert all(r[arm]["draws"] for r in engine_reports.values())
     if arm == "full_mixed":
-        # float32 norms replicated beside the bfloat16 units, all-reduced by the provider once per window.
         assert all(r[arm]["replicated"] > 0 for r in engine_reports.values())
 
 
@@ -170,7 +154,7 @@ def test_a_rank_stopping_rolls_every_rank_back_to_the_standard_step(engine_repor
         a = r[arm]
         assert a["windows"] == 0 and a["aborts"] == 1 and a["fsdp2"]["rollbacks"] == 1, (rank, a)
         assert a["losses_equal"] and a["grads_bitwise"] and a["weights_bitwise"], (rank, a)
-    # Rank 1 stopped at decoder layer 0: units 2 and 3 were not gathered yet; it drains them for rank 0's forward.
+    # rank 1 aborts at decoder layer 0 and drains units 2 and 3 for rank 0's forward.
     assert engine_reports[1]["rank1_forward_abort"]["fsdp2"]["drained_gathers"] == 2
     assert engine_reports[0]["rank1_forward_abort"]["fsdp2"]["drained_gathers"] == 0
 

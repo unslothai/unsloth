@@ -1,21 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""One gloo rank for test_layer_major_fsdp2_gloo.py: layer-major gradient accumulation windows over sharded native
-FSDP2 units (tiny Qwen3 / Qwen3-MoE, fp32, reentrant gradient checkpointing, GA 4) against standard accumulation on
-the same sharded model. Prints one RANK_REPORT line per rank.
-
-Arms (each builds, shards and trains its own model from the same seed):
-- skip: LoRA, standard accumulation without a reduce-scatter until the last micro-batch (UNSLOTH_FSDP2_GA_SYNC=skip,
-  the sharded LoRA default); windows must give bitwise losses, gradients and weights after 2 optimizer steps, with
-  2 x L + 1 all-gathers per step instead of N x (2 x L) (the root once per micro-batch);
-- dropout: the same with attention / LoRA dropout 0.1 (random draws in standard order through the rng plan);
-- moe: Qwen3-MoE with the router load-balancing loss, LoRA on attention;
-- each: full fine-tuning, standard accumulation reduce-scattering every micro-batch (the sharded full fine-tune
-  default); the window reduces once per unit: gradients within the derived floating-point bound;
-- dropped_reduce: the provider's per-unit reduce-scatter removed: the comparison must fail;
-- rank1_forward_abort / rank1_backward_veto / rank1_commit_veto: one rank stops (forward, before the decoder
-  backward, after it); every rank rolls back and runs the step the standard way, bitwise, with no hang."""
+"""One gloo rank for test_layer_major_fsdp2_gloo.py: layer-major windows vs standard accumulation, sharded FSDP2."""
 
 import datetime
 import importlib.util
@@ -97,8 +83,6 @@ def build(
     model.config.use_cache = False
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})
     if kind == "full_mixed":
-        # bfloat16 weights, float32 norms: native FSDP2 keeps the minority dtype replicated, all-reduced through
-        # fsdp2_save's gradient hooks (one deferred callback per backward).
         model = model.to(torch.bfloat16)
         for name, module in model.named_modules():
             if "norm" in type(module).__name__.lower():
@@ -148,7 +132,7 @@ def batches(step):
 
 
 class Counter:
-    """FSDP2's all-gathers and reduce-scatters, at the param group's call sites (every torch version)."""
+    """Counts FSDP2's all-gathers and reduce-scatters at the param group's call sites."""
 
     def __init__(self):
         from torch.distributed.fsdp._fully_shard import _fsdp_param_group as pg
@@ -197,7 +181,6 @@ def full_weights(model):
 def micro_loss(model, b, n):
     import contextlib
 
-    # Mixed bfloat16 / float32 weights run under autocast, as a trainer's mixed precision does.
     mixed = getattr(model, "_lmfsdp2_mixed", False)
     with torch.autocast("cpu", dtype = torch.bfloat16) if mixed else contextlib.nullcontext():
         out = model(**b)
@@ -233,7 +216,7 @@ def train(
             bs = batches(step)
             g0, r0 = counter.gathers, counter.reduces
             ran = False
-            # A standard first step (FSDP2's lazy init, and the draws each micro-batch makes).
+            # step 0 is standard: FSDP2 initialises in its first forward, and its draws set the rng plan
             if window and step > 0:
                 blocker = lmf.fsdp2_layer_major_blocker(model, layers)
                 assert blocker is None, blocker
@@ -300,8 +283,7 @@ def train(
 
 
 class ForwardAbort:
-    """Rank 1 stops at decoder layer 0 of micro-batch 1 (rank-local, before the forward vote): units 2 and 3 are
-    not gathered yet there, so rank 1 drains them."""
+    """Rank 1 aborts at decoder layer 0 of micro-batch 1 (rank-local, before the forward vote)."""
 
     def __init__(self):
         self.real = None
@@ -330,8 +312,6 @@ class ForwardAbort:
 
 
 class StageVeto(ForwardAbort):
-    """Rank 1 votes False at `stage` ("backward": before the decoder backward, "commit": after it)."""
-
     def __init__(self, stage):
         super().__init__()
         self.stage = stage
@@ -344,8 +324,7 @@ class StageVeto(ForwardAbort):
 
 
 class DropReduce(ForwardAbort):
-    """The provider's reductions removed: units released without a reduce-scatter, and the end of the window with
-    reduction off (so the leftover unsharded gradients are not reduced there either)."""
+    """The provider's reduce-scatters removed: the comparison must fail."""
 
     def arm(self, engine, lmf):
         cls = lmf.FSDP2LayerMajorProvider
@@ -426,7 +405,7 @@ def main(zoo_dir):
             "lora",
             0.0,
             2,
-        ),  # explicit prefetch two units ahead / behind (fsdp2_perf's pre-hooks)
+        ),
         ("dropout", "lora", 0.1, 0),
         ("moe", "moe", 0.0, 0),
         (
@@ -434,7 +413,7 @@ def main(zoo_dir):
             "full_mixed",
             0.0,
             0,
-        ),  # full fine-tuning, reductions deferred to the last micro-batch
+        ),
     ):
         base = train(engine, native, lmf, kind, window = False, dropout = dropout, prefetch = prefetch)
         head = train(engine, native, lmf, kind, window = True, dropout = dropout, prefetch = prefetch)
@@ -450,13 +429,12 @@ def main(zoo_dir):
                 compare(
                     arm, skip_base, train(engine, native, lmf, kind, window = True, inject = inject)
                 )
-    # Full fine-tuning, reduce-scatter every micro-batch (standard) vs once per unit (window): one optimizer step.
+    # "each": standard reduce-scatters every micro-batch, the window once per unit.
     base = train(engine, native, lmf, "full", window = False, sync = "each")
     head = train(engine, native, lmf, "full", window = True, sync = "each")
     compare("each", base, head)
     report["each"]["bound"] = None
     try:
-        # The bound for step 1 (the window step): |g| sums of each rank's micro-batches at step 1's weights.
         sums = each_bound(engine, native, lmf)
         u = 2.0**-24
         n_terms = GA * dist.get_world_size()
@@ -466,14 +444,13 @@ def main(zoo_dir):
         for k, total in sums.items():
             if g_head.get(k) is None:
                 continue
-            # Each arm's sum is within gamma * sum|terms| (/ world for FSDP2's average) of the exact one, plus the
-            # final division's rounding: the two arms differ by at most twice that.
+            # each arm is within gamma * sum|terms| / world of exact, so they differ by at most twice that (+ rounding).
             diff = (g_head[k] - g_base[k]).abs().reshape(-1)
             bound = 2 * gamma * total / dist.get_world_size() + 2 * u * g_base[k].abs().reshape(-1)
             worst = max(worst, float((diff / bound.clamp_min(1e-30)).max()))
             ok = ok and bool((diff <= bound).all())
         report["each"]["bound"] = {"within": ok, "worst_ratio": worst}
-    except Exception as e:  # reported, the test fails on None
+    except Exception as e:
         report["each"]["bound_error"] = f"{type(e).__name__}: {e}"
     out_dir = sys.argv[2] if len(sys.argv) > 2 else None
     if out_dir:
@@ -485,8 +462,7 @@ def main(zoo_dir):
 
 
 def each_bound(engine, native, lmf):
-    """|g| sums (over ranks and micro-batches) at the window step of the "each" arms: replay step 0 the standard
-    way, then capture each micro-batch's unreduced gradients of step 1."""
+    """|g| sums over ranks and micro-batches at step 1 (the window step), after a standard replay of step 0."""
     model = build(native, "full")
     opt = torch.optim.SGD([p for p in model.parameters() if p.requires_grad], lr = LR)
     for b in batches(0):
