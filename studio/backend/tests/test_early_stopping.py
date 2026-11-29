@@ -436,7 +436,7 @@ def test_fsdp2_resume_restores_shards_after_evaluation(tmp_path):
     import torch.distributed as dist
 
     if not dist.is_available() or not dist.is_gloo_available():
-        pytest.skip("needs a gloo-enabled PyTorch build")
+        pytest.skip(reason = "needs a gloo-enabled PyTorch build")
     from torch.distributed.device_mesh import init_device_mesh
     from torch.distributed.tensor import DTensor
     from unsloth.models.fsdp2_native import _fsdp_api
