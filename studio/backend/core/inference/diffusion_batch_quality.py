@@ -198,8 +198,9 @@ def device_class(state: Any) -> Optional[str]:
 
 
 def pipe_device_class(pipe: Any) -> Optional[str]:
-    """The card a pipe's denoiser runs on (its first CUDA weight, else the current CUDA device for a load whose
-    weights stream from host), None without CUDA."""
+    """The card a pipe's denoiser runs on: its first CUDA weight (a leading weight left on host does not decide it),
+    else the pipe's execution device, else the current CUDA device for a load whose weights all stream from host.
+    None without CUDA."""
     try:
         import torch
 
@@ -211,7 +212,14 @@ def pipe_device_class(pipe: Any) -> Optional[str]:
             for param in model.parameters():
                 if param.device.type == "cuda":
                     index = param.device.index
-                break
+                    break
+        if index is None:
+            try:
+                execution = getattr(pipe, "_execution_device", None)
+            except Exception:  # noqa: BLE001 - a pipe that cannot say: the current device
+                execution = None
+            if getattr(execution, "type", None) == "cuda" and execution.index is not None:
+                index = execution.index
         card = f"cuda:{torch.cuda.current_device() if index is None else int(index)}"
         if card not in _DEVICE_CLASS:
             _DEVICE_CLASS[card] = str(torch.cuda.get_device_name(int(card.split(":")[1])))
