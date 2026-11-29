@@ -298,3 +298,34 @@ def test_download_plan_encoder_files_come_from_the_mirror(hub, quant):
     repos = {repo for repo, _files in planned.values()}
     assert TE_UPSTREAM not in repos
     assert TE_MIRROR in repos
+
+
+def test_encoder_files_carry_blob_keys_for_resumed_downloads(hub, monkeypatch):
+    # Without keys a resumed encoder .incomplete counted only the bytes landed after the load started.
+    keys = _run_h3_load(monkeypatch)["loading"].planned_blob_keys
+    int8_name = LISTINGS[TE_INT8_REPO][0].rfilename
+    assert keys.get((TE_INT8_REPO.lower(), int8_name))
+    assert keys.get((TE_MIRROR.lower(), "text_encoder/config.json"))
+
+
+@pytest.mark.parametrize("scheme", ["int8", None])
+def test_encoder_fetch_repo_keeps_an_upstream_cached_in_the_loaders_cache_dir(
+    hub, tmp_path, scheme
+):
+    from core.inference.diffusion_minimax_h3_image import (
+        H3_IMAGE_TE_CONFIG_FILE,
+        H3_IMAGE_TE_INDEX_FILE,
+        h3_image_te_fetch_repo,
+    )
+
+    cache = tmp_path / "hub"
+    assert h3_image_te_fetch_repo(TE_UPSTREAM, scheme, str(cache)) == TE_MIRROR
+    repo_dir = cache / ("models--" + TE_UPSTREAM.replace("/", "--"))
+    rev = "a" * 40
+    (repo_dir / "refs").mkdir(parents = True)
+    (repo_dir / "refs" / "main").write_text(rev)
+    for name in (H3_IMAGE_TE_CONFIG_FILE, H3_IMAGE_TE_INDEX_FILE):
+        path = repo_dir / "snapshots" / rev / name
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_text("{}")
+    assert h3_image_te_fetch_repo(TE_UPSTREAM, scheme, str(cache)) == TE_UPSTREAM

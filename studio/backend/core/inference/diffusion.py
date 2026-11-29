@@ -7755,8 +7755,13 @@ class DiffusionBackend:
             size, key = listing(hosted[0])[hosted[1]]
             add(hosted[0], hosted[1], size, key)
         for repo, files in self._h3_image_te_plan_files(text_encoder_quant, hf_token).values():
+            try:
+                # Blob keys let a resumed encoder download count its .incomplete bytes, as the base files do.
+                te_listing = listing(repo)
+            except Exception:  # noqa: BLE001 - sizes are known; only the resume keys are missing
+                te_listing = {}
             for name, size in files:
-                add(repo, name, size, (listings.get(repo) or {}).get(name, (0, None))[1])
+                add(repo, name, size, te_listing.get(name, (0, None))[1])
         return tuple(planned.values()), keys
 
     def _claim_h3_image_progress(

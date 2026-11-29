@@ -4158,18 +4158,29 @@ def h3_image_te_scheme(requested: Optional[str]) -> Optional[str]:
     return None if str(requested or "").strip().lower() in DENSE_TE_REQUESTS else "int8"
 
 
-def h3_image_te_fetch_repo(text_encoder_repo: str, scheme: Optional[str]) -> str:
+def h3_image_te_fetch_repo(
+    text_encoder_repo: str,
+    scheme: Optional[str],
+    cache_dir: Optional[str] = None,
+) -> str:
     """The repo the encoder's files are fetched from: the byte-identical unsloth mirror of ``text_encoder_repo``
     (``MiniMaxAI/MiniMax-H3`` -> ``unsloth/MiniMax-H3``, the video family's mirror pair) through the same
     ``prefer_ungated_mirror`` every base fetch uses. Its opt-outs hold: a local folder, an upstream whose cached
     snapshot already holds the files this scheme reads, and ``UNSLOTH_DIFFUSION_NO_MIRROR``. No network."""
-    from .diffusion_families import prefer_ungated_mirror
+    from .diffusion_families import _root_holds_upstream, prefer_ungated_mirror
 
     files = (
         (H3_IMAGE_TE_CONFIG_FILE,)
         if scheme == "int8"
         else (H3_IMAGE_TE_CONFIG_FILE, H3_IMAGE_TE_INDEX_FILE)
     )
+    # The loader reads the caller's cache_dir, not only the active hub cache: an upstream copy there keeps the upstream.
+    if cache_dir and not os.environ.get("UNSLOTH_DIFFUSION_NO_MIRROR", "").strip():
+        try:
+            if _root_holds_upstream(Path(cache_dir), text_encoder_repo, files):
+                return text_encoder_repo
+        except Exception:  # noqa: BLE001 - an unreadable cache_dir just means "not cached"
+            pass
     return prefer_ungated_mirror(text_encoder_repo, files = files)
 
 
@@ -5115,7 +5126,7 @@ def load_h3_image_text_encoder(
         from .video_minimax_h3_te import load_h3_quantized_text_encoder
 
         # The config comes from the unsloth mirror of the H3 release (h3_image_te_fetch_repo), never MiniMaxAI.
-        int8_repo = h3_image_te_fetch_repo(text_encoder_repo, "int8")
+        int8_repo = h3_image_te_fetch_repo(text_encoder_repo, "int8", cache_dir)
         # __wrapped__: this backend owns the encoder's lifetime (the low-host tier frees it after each prompt).
         loader = getattr(
             load_h3_quantized_text_encoder, "__wrapped__", load_h3_quantized_text_encoder
@@ -5139,7 +5150,7 @@ def load_h3_image_text_encoder(
     from .diffusion_families import pinned_revision_kwargs
     from .video_minimax_h3_te import h3_read_layers_text_encoder_class
 
-    bf16_repo = h3_image_te_fetch_repo(text_encoder_repo, None)
+    bf16_repo = h3_image_te_fetch_repo(text_encoder_repo, None, cache_dir)
     # Only the 50 layers hidden_states[50] reads, as the hosted int8 one: layers 50+, norm and head are never read.
     encoder = h3_read_layers_text_encoder_class().from_pretrained(
         bf16_repo,
