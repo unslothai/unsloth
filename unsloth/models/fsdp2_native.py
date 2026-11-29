@@ -819,14 +819,18 @@ _NCCL2_WARNED = False
 _NCCL2_WARN_MAX_BYTES = 24 * 2**30
 
 
-def _torch_nccl2_is_default():
-    """torch 2.15 builds backend "nccl" as ProcessGroupNCCL2 unless TORCH_DIST_USE_NCCL2=0; 2.14 only
-    with TORCH_DIST_USE_NCCL2=1."""
+def _torch_minor():
     try:
         major, minor = (int(x) for x in torch.__version__.split(".")[:2])
     except Exception:
-        return False
-    return (major, minor) >= (2, 15)
+        return (0, 0)
+    return (major, minor)
+
+
+def _torch_nccl2_is_default():
+    """torch 2.15 builds backend "nccl" as ProcessGroupNCCL2 unless TORCH_DIST_USE_NCCL2=0; 2.14 only
+    with TORCH_DIST_USE_NCCL2=1."""
+    return _torch_minor() >= (2, 15)
 
 
 def _uses_nccl2(dist, device):
@@ -845,9 +849,10 @@ def _uses_nccl2(dist, device):
         return True
     if name != "nccl":
         return False
-    # Mirrors torch's _register_builtin_nccl_backend.
+    # Mirrors torch's _register_builtin_nccl_backend. torch 2.16 OSS builds no legacy ProcessGroupNCCL
+    # (the name is an alias of ProcessGroupNCCL2), so TORCH_DIST_USE_NCCL2=0 no longer selects it.
     if _torch_nccl2_is_default():
-        return os.environ.get("TORCH_DIST_USE_NCCL2") != "0"
+        return _torch_minor() >= (2, 16) or os.environ.get("TORCH_DIST_USE_NCCL2") != "0"
     return os.environ.get("TORCH_DIST_USE_NCCL2", "").strip() == "1"
 
 
