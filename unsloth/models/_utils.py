@@ -7176,6 +7176,18 @@ def patch_gradient_accumulation_fix(Trainer):
                     install_flat_adamw8bit_hook(self)
                 except Exception as e:
                     logger.warning_once(f"Unsloth: fused 8-bit AdamW step not installed ({e})")
+            # The auto-fit installer always runs: its AdaLomo 3-D repair is the fallback when the CPU step declines.
+            if os.environ.get("UNSLOTH_CPU_OPTIMIZER_STEP", "0").strip().lower() in (
+                "1",
+                "true",
+                "yes",
+                "on",
+            ):
+                try:
+                    from ..optimizers.cpu_offload_step import install_cpu_optimizer_step
+                    install_cpu_optimizer_step(self)
+                except Exception as e:
+                    logger.warning_once(f"Unsloth: CPU optimizer step not installed ({e})")
             try:
                 # Full finetuning predicted to run out of memory: step the optimizer inside backward
                 # (UNSLOTH_AUTO_FIT_OPTIMIZER); also repairs AdaLomo's state for 3-D weights.
