@@ -113,7 +113,7 @@ def test_a_minified_json_line_quoting_the_note_stays_fast():
     started = time.perf_counter()
     notes = found(text)
     elapsed = time.perf_counter() - started
-    # JSON-escaped notes never match, so only the first and the last line yield spans.
+    # JSON-escaped notes never match.
     last = text.rindex(note() + note())
     assert [span for span, _ in notes] == [
         (0, len(note()) + 1),
