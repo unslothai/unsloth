@@ -3,7 +3,9 @@
 
 """Early stopping on eval loss, driven through a real transformers Trainer on CPU."""
 
+import importlib.util
 import math
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +15,13 @@ from transformers import Trainer, TrainingArguments
 
 from core.training import early_stopping as es
 from core.training.early_stopping import attach_early_stopping, early_stopping_patience
+
+# The pipeline / FSDP2 restore paths and UnslothTrainer import unsloth, which needs unsloth_zoo. CI's backend
+# suite runs without it and installs it for a later step that runs this file again (pinned below).
+needs_unsloth = pytest.mark.skipif(
+    importlib.util.find_spec("unsloth_zoo") is None,
+    reason = "imports unsloth, which needs unsloth_zoo",
+)
 
 
 class _Line(nn.Module):
@@ -269,6 +278,7 @@ def test_mlx_manual_stop_turns_off_the_best_adapter_restore():
     stop_thread.join(timeout = 5)
 
 
+@needs_unsloth
 def test_status_reports_an_early_stop_even_without_a_restore(tmp_path, monkeypatch):
     import types
 
@@ -379,6 +389,7 @@ def test_manual_checkpoint_resume_keeps_patience_and_restores_best_weights(
     assert resumed.model.w.item() == pytest.approx(_w_after_steps(tmp_path, 1))
 
 
+@needs_unsloth
 def test_pipeline_checkpoint_restores_each_stages_own_weights(tmp_path):
     checkpoint = tmp_path / "checkpoint-2"
     checkpoint.mkdir()
@@ -432,6 +443,7 @@ def test_checkpoint_keeps_patience_when_weights_cannot_be_serialized(tmp_path):
     assert resumed._best_weights is None
 
 
+@needs_unsloth
 def test_fsdp2_resume_restores_shards_after_evaluation(tmp_path):
     import torch.distributed as dist
 
@@ -527,3 +539,18 @@ def test_running_out_of_patience_on_the_last_step_is_not_an_early_stop(tmp_path)
     assert callback.restored and trainer.model.w.item() == pytest.approx(
         _w_after_steps(tmp_path, 1)
     )
+
+
+def test_the_unsloth_cases_run_in_the_ci_step_that_installs_unsloth_zoo():
+    """The skips above are only safe while the backend workflow runs this file once unsloth_zoo is installed."""
+    workflow = (
+        Path(__file__).resolve().parents[3] / ".github" / "workflows" / "studio-backend-ci.yml"
+    )
+    if not workflow.is_file():
+        pytest.skip(reason = "needs the repository checkout")
+    text = workflow.read_text(encoding = "utf-8")
+    install = text.index("pip install unsloth_zoo")
+    run = text.index("tests/test_early_stopping.py", install)
+    assert (
+        "- name:" not in text[install:run]
+    ), "test_early_stopping.py must run in the step that installs unsloth_zoo"
