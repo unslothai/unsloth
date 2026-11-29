@@ -329,3 +329,25 @@ def test_encoder_fetch_repo_keeps_an_upstream_cached_in_the_loaders_cache_dir(
         path.parent.mkdir(parents = True, exist_ok = True)
         path.write_text("{}")
     assert h3_image_te_fetch_repo(TE_UPSTREAM, scheme, str(cache)) == TE_UPSTREAM
+
+
+def test_deferred_encoder_leaves_the_plan(hub, monkeypatch):
+    # Short host memory: the loader fetches the encoder on the first prompt, so this load never downloads it.
+    def during(backend, token):
+        backend._h3_image_te_deferred_hook(token)()
+
+    seen = _run_h3_load(monkeypatch, during = during)
+    repos = {r for r, _n, _s in seen["loading"].planned_files}
+    assert TE_MIRROR not in repos and TE_INT8_REPO not in repos
+    want = sum(s.size for s in LISTINGS[BASE] if s.rfilename in DENSE_FILES)
+    assert seen["progress"]["bytes_total"] == want
+
+
+def test_loader_announces_a_deferred_encoder(monkeypatch):
+    import inspect
+
+    from core.inference import diffusion_minimax_h3_image as h3i
+
+    src = inspect.getsource(h3i.load_minimax_h3_image_pipeline)
+    assert "on_te_deferred" in inspect.signature(h3i.load_minimax_h3_image_pipeline).parameters
+    assert "not plan.te_kept_on_host and on_te_deferred is not None" in src

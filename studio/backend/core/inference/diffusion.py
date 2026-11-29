@@ -2123,6 +2123,8 @@ class _LoadingState:
     committed: bool = False
     # MiniMax-H3-Image only: re-plans ``planned_files`` when its loader fetches a different DiT than the plan priced.
     h3_image_dit_source: Optional[Callable[[Optional[str]], None]] = None
+    # ... and drops the encoder files when the loader defers the encoder to the first prompt.
+    h3_image_te_deferred: Optional[Callable[[], None]] = None
 
 
 def _account_owned_load(method):
@@ -7701,6 +7703,7 @@ class DiffusionBackend:
         text_encoder_quant: Optional[str],
         hf_token: Optional[str],
         listings: dict[str, dict[str, tuple[int, Optional[str]]]],
+        include_te: bool = True,
     ) -> tuple[tuple[tuple[str, str, int], ...], dict[tuple[str, str], str]]:
         """``(planned_files, blob keys)`` for an H3-Image load reading ``dit_scheme`` (None = the released bf16
         shards): the same patterns its loader fetches (``H3_IMAGE_BASE_PATTERNS`` / ``H3_IMAGE_DENSE_DIT_PATTERNS``),
@@ -7754,7 +7757,8 @@ class DiffusionBackend:
         if hosted:
             size, key = listing(hosted[0])[hosted[1]]
             add(hosted[0], hosted[1], size, key)
-        for repo, files in self._h3_image_te_plan_files(text_encoder_quant, hf_token).values():
+        te_plan = self._h3_image_te_plan_files(text_encoder_quant, hf_token) if include_te else {}
+        for repo, files in te_plan.values():
             try:
                 # Blob keys let a resumed encoder download count its .incomplete bytes, as the base files do.
                 te_listing = listing(repo)
@@ -7782,11 +7786,11 @@ class DiffusionBackend:
                 fam, kwargs.get("transformer_quant"), kwargs.get("gpu_ordinal"), None, te_quant
             )
         )
-        current = {"scheme": planned_scheme}
+        current = {"scheme": planned_scheme, "te": True}
 
-        def publish(scheme: Optional[str]) -> None:
+        def publish(scheme: Optional[str], include_te: bool = True) -> None:
             planned, keys = self._h3_image_progress_files(
-                fam, base, scheme, te_quant, hf_token, listings
+                fam, base, scheme, te_quant, hf_token, listings, include_te
             )
             total = sum(size for _r, _n, size in planned)
             if not total:
@@ -7811,10 +7815,15 @@ class DiffusionBackend:
                 loading.planned_files = planned
                 loading.expected_bytes = total
             current["scheme"] = scheme
+            current["te"] = include_te
 
         def on_dit_source(scheme: Optional[str]) -> None:
             if scheme != current["scheme"]:
-                publish(scheme)
+                publish(scheme, current["te"])
+
+        def on_te_deferred() -> None:
+            if current["te"]:
+                publish(current["scheme"], False)
 
         try:
             publish(planned_scheme)
@@ -7824,6 +7833,7 @@ class DiffusionBackend:
         with self._load_cancel_lock:
             if self._load_token == token and self._loading is not None:
                 self._loading.h3_image_dit_source = on_dit_source
+                self._loading.h3_image_te_deferred = on_te_deferred
 
     def _h3_image_planned_dit_scheme(
         self,
@@ -14014,6 +14024,20 @@ class DiffusionBackend:
 
         return hook
 
+    def _h3_image_te_deferred_hook(self, load_token: Any) -> Callable[[], None]:
+        """The loader's encoder-deferral callback for the in-flight load ``load_token`` (a no-op once not current)."""
+
+        def hook() -> None:
+            with self._load_cancel_lock:
+                loading = self._loading
+                if loading is None or self._load_token != load_token:
+                    return
+                replan = loading.h3_image_te_deferred
+            if replan is not None:
+                replan()
+
+        return hook
+
     def _load_h3_image_locked(
         self,
         *,
@@ -14065,6 +14089,7 @@ class DiffusionBackend:
             int8_policy = int8_policy,
             attention_backend = attention_backend,
             on_dit_source = self._h3_image_dit_source_hook(load_token),
+            on_te_deferred = self._h3_image_te_deferred_hook(load_token),
         )
         if baked:
             pipe._unsloth_loras = baked
