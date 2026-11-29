@@ -204,3 +204,91 @@ def test_diffusion_load_installs_it_after_the_vae_hooks():
     assert src.index("install_vae_sync(pipe, target") < src.index(
         "install_patch_embed_linear(pipe, target"
     )
+
+
+def _fake_build(monkeypatch, *, hip):
+    monkeypatch.delenv(pe.PATCH_EMBED_LINEAR_ENV, raising = False)
+    monkeypatch.setattr(torch.version, "hip", hip, raising = False)
+    monkeypatch.setattr(torch, "__version__", "2.11.0+rocm7.13.0" if hip else "2.11.0+cu130")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+
+
+@pytest.mark.parametrize("rocm_only", [False, True])
+def test_rocm_build_enables_it_in_auto_mode(monkeypatch, rocm_only):
+    # A cold MIOpen solver search fails at 16384+ patches.
+    _fake_build(monkeypatch, hip = "7.13.99004")
+    module = _embed(p = 16, out = 1024, dtype = torch.bfloat16)
+    pipe = _Pipe(text_encoder = _Component(module))
+    assert pe.install_patch_embed_linear(pipe, _Target("cuda"), rocm_only = rocm_only) == 1
+    assert module.proj._unsloth_patch_embed_rocm is True
+    assert pe.install_patch_embed_linear(pipe, _Target("cpu")) == 0
+    monkeypatch.setenv(pe.PATCH_EMBED_LINEAR_ENV, "0")
+    fresh = _Pipe(text_encoder = _Component(_embed(p = 16, out = 1024)))
+    assert pe.install_patch_embed_linear(fresh, _Target("cuda")) == 0
+
+
+def test_cuda_builds_keep_their_gate(monkeypatch):
+    _fake_build(monkeypatch, hip = None)
+    monkeypatch.setattr(torch.backends.cudnn, "version", lambda: 91002)
+    pipe = _Pipe(text_encoder = _Component(_embed(dtype = torch.bfloat16)))
+    assert pe.install_patch_embed_linear(pipe, _Target("cuda")) == 0  # torch 2.11: cuDNN used
+    monkeypatch.setattr(torch, "__version__", "2.9.1+cu128")
+    assert pe.install_patch_embed_linear(pipe, _Target("cuda"), rocm_only = True) == 0
+    assert pe.install_patch_embed_linear(pipe, _Target("cuda")) == 1
+    assert pipe.components["text_encoder"].children_[0].proj._unsloth_patch_embed_rocm is False
+
+
+def _patched_rocm_conv(monkeypatch, out, dtype):
+    _fake_build(monkeypatch, hip = "7.13.99004")
+    module = _embed(p = 16, out = out, dtype = dtype)
+    assert pe.install_patch_embed_linear(_Pipe(te = _Component(module)), _Target("cuda")) == 1
+    calls = []
+    real = pe.patch_conv_as_linear
+    monkeypatch.setattr(pe, "_is_cuda", lambda _x: True)
+    monkeypatch.setattr(pe, "patch_conv_as_linear", lambda *a: calls.append(1) or real(*a))
+    return module.proj, calls
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+def test_rocm_matmul_matches_the_conv_in_every_dtype(monkeypatch, dtype):
+    conv, calls = _patched_rocm_conv(monkeypatch, 1024, dtype)
+    gen = torch.Generator().manual_seed(0)
+    x = torch.randn(256, 3, 2, 16, 16, generator = gen).to(dtype)
+    with torch.no_grad():
+        got = conv(x)
+        stock = torch.nn.Conv3d.forward(conv, x)
+        b = conv.bias.double()
+        oracle = F.conv3d(x.double(), conv.weight.double(), b, stride = (2, 16, 16))
+    assert calls == [1] and got.dtype == stock.dtype == dtype and got.shape == stock.shape
+    if dtype == torch.float32:
+        # the same dot products, reordered: fp32 GEMM rounding only
+        assert (got - stock).abs().max().item() < 1e-5
+        assert (got.double() - oracle).abs().max().item() < 1e-5
+    else:
+        # half / bf16 output: within one output rounding of the fp64 oracle, like the conv
+        tol = (2.0**-7 if dtype == torch.bfloat16 else 2.0**-10) * oracle.abs().max().item()
+        assert (got.double() - oracle).abs().max().item() <= tol
+        assert (stock.double() - oracle).abs().max().item() <= tol
+
+
+def test_rocm_matmul_under_the_h3_float32_tower(monkeypatch):
+    from core.inference.h3_vision_fp32 import _float32_mode_class
+
+    conv, calls = _patched_rocm_conv(monkeypatch, 64, torch.bfloat16)
+    x = torch.randn(32, 3, 2, 16, 16)  # float32 pixels on the bf16 weight
+    with torch.no_grad(), _float32_mode_class()([]):
+        got = conv(x)
+        stock = torch.nn.Conv3d.forward(conv, x)
+    assert calls == [1] and got.dtype == stock.dtype == torch.float32
+    assert (got - stock).abs().max().item() < 1e-5
+    # a tensor that is not one patch per row keeps the stock conv
+    conv(torch.randn(1, 3, 4, 32, 32).bfloat16())
+    assert calls == [1]
+
+
+def test_video_load_installs_it_rocm_only():
+    src = Path(pe.__file__).with_name("video.py").read_text(encoding = "utf-8")
+    assert "install_patch_embed_linear(pipe, target, logger = logger, rocm_only = True)" in src
+    assert src.index("install_frame_pad_fix(pipe, target") < src.index(
+        "install_patch_embed_linear(pipe, target"
+    )

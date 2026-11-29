@@ -13493,6 +13493,12 @@ class VideoBackend:
                 if install_untiled_decode(pipe, fam.name, logger = logger):
                     speed_optims += ("vae_untiled_when_fits",)
             install_frame_pad_fix(pipe, target, logger = logger)
+            # ROCm: H3's Qwen3-VL patch embed as a matmul (cold MIOpen search fails at 16384+ patches).
+            try:
+                from .diffusion_patch_embed import install_patch_embed_linear
+                install_patch_embed_linear(pipe, target, logger = logger, rocm_only = True)
+            except Exception as exc:  # noqa: BLE001 - the stock Conv3d patch embed stays
+                logger.warning("video.patch_embed_linear: not installed: %s", exc)
             from .diffusion_vae_noclone import install_on_pipe as install_vae_noclone
 
             install_vae_noclone(pipe, logger)
