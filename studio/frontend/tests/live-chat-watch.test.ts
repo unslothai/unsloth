@@ -100,7 +100,9 @@ test("forwards each frame in order and asks for every thread id after the cursor
   assert.equal(url.searchParams.get("after"), "7");
   assert.equal(seen[0].method, "POST");
   assert.equal(seen[0].headers.get("accept"), "text/event-stream");
-  assert.equal(seen[0].signal, controller.signal);
+  // The connect deadline links the caller's signal by hand, so the fetch sees the linked
+  // signal; it is live until the caller aborts or the deadline fires.
+  assert.equal(seen[0].signal?.aborted, false);
 });
 
 test("an empty thread list watches globally, without a threadId param", async () => {
@@ -690,6 +692,126 @@ test(
     );
   },
 );
+
+test("a fetch that never delivers headers ends the watch at the connect deadline", async () => {
+  const clock = installClock();
+  const forwarded: AbortSignal[] = [];
+  globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+    const signal = init?.signal;
+    assert.ok(signal);
+    forwarded.push(signal);
+    // A buffering proxy: the connection is accepted, but headers never arrive.
+    return new Promise<Response>((_resolve, reject) => {
+      signal.addEventListener(
+        "abort",
+        () => reject(new DOMException("Aborted", "AbortError")),
+        { once: true },
+      );
+    });
+  }) as typeof fetch;
+
+  let settledWith: "closed" | "unsupported" | null = null;
+  const done = watchChatRevisions({
+    threadIds: ["a"],
+    after: 0,
+    signal: new AbortController().signal,
+    onFrame: () => {},
+  }).then((result) => {
+    settledWith = result;
+    return result;
+  });
+
+  await settle();
+  assert.equal(settledWith, null, "the watch settled before any deadline fired");
+  assert.equal(forwarded.length, 1);
+  assert.equal(forwarded[0].aborted, false);
+  assert.deepEqual(
+    clock.pending().map((timer) => timer.ms),
+    [45_000],
+    "the connect phase armed no deadline",
+  );
+
+  clock.advance(45_000);
+  assert.equal(await done, "closed");
+});
+
+test("the caller's signal aborts an unresponsive connect immediately", async () => {
+  const clock = installClock();
+  const controller = new AbortController();
+  let forwarded: AbortSignal | null | undefined;
+  globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+    forwarded = init?.signal;
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener(
+        "abort",
+        () => reject(new DOMException("Aborted", "AbortError")),
+        { once: true },
+      );
+    });
+  }) as typeof fetch;
+
+  const done = watchChatRevisions({
+    threadIds: ["a"],
+    after: 0,
+    signal: controller.signal,
+    onFrame: () => {},
+  });
+
+  await settle();
+  const signal = forwarded;
+  assert.ok(signal);
+  assert.equal(signal.aborted, false);
+
+  controller.abort();
+  assert.equal(signal.aborted, true, "the caller's abort did not reach the fetch");
+  assert.equal(await done, "closed");
+  assert.deepEqual(
+    clock.pending(),
+    [],
+    "the connect timer outlived the fetch it guarded",
+  );
+});
+
+test("detaching after headers aborts the open body instead of waiting out the stall", async () => {
+  const clock = installClock();
+  const controller = new AbortController();
+  let pending!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(stream) {
+      pending = stream;
+    },
+  });
+  installFetch((request) => {
+    // A real fetch errors an open body when its request signal aborts.
+    request.signal?.addEventListener(
+      "abort",
+      () => pending.error(new DOMException("Aborted", "AbortError")),
+      { once: true },
+    );
+    return new Response(body, {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    });
+  });
+
+  const done = watchChatRevisions({
+    threadIds: ["a"],
+    after: 0,
+    signal: controller.signal,
+    onFrame: () => {},
+  });
+
+  await settle();
+  // Only the reader's stall is left: the connect deadline was cleared at the headers.
+  assert.deepEqual(
+    clock.pending().map((timer) => timer.ms),
+    [45_000],
+  );
+
+  controller.abort();
+  assert.equal(await done, "closed");
+  assert.deepEqual(clock.pending(), [], "the read stall outlived the aborted body");
+});
 
 test("a non-ok response has its body cancelled, not just 404 and 405", async () => {
   let cancelled = false;

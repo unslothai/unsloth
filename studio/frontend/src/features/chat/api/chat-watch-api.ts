@@ -12,6 +12,13 @@ import type { RemoteHistoryRevision } from "../utils/remote-history-sync";
  */
 const WATCH_STALL_TIMEOUT_MS = 45_000;
 
+/**
+ * The read deadline above only starts once headers arrive. A proxy that accepts the
+ * connection and then buffers or parks it would leave the request pending forever, so the
+ * connect phase gets the same deadline; an abandoned fetch is aborted and reconnects.
+ */
+const WATCH_CONNECT_TIMEOUT_MS = WATCH_STALL_TIMEOUT_MS;
+
 /** "unsupported" only when the server predates the route, so the caller stops retrying. */
 export type ChatWatchResult = "closed" | "unsupported";
 
@@ -30,48 +37,66 @@ export async function watchChatRevisions(
   for (const threadId of opts.threadIds) query.append("threadId", threadId);
   query.set("after", String(Math.max(0, Math.floor(opts.after))));
 
-  let response: Response;
-  try {
-    response = await authFetch(`/api/chat/watch?${query.toString()}`, {
-      method: "POST",
-      headers: { accept: "text/event-stream" },
-      signal: opts.signal,
-    });
-  } catch {
-    // A transport failure or an abort ends the watch; the caller reconnects.
-    return "closed";
-  }
+  // Both reasons end the watch: the caller detaching, or headers that never arrive.
+  // Linked by hand rather than with AbortSignal.any, which Safari only got in 17.4.
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (opts.signal.aborted) abort();
+  else opts.signal.addEventListener("abort", abort, { once: true });
+  const connectTimeout = setTimeout(abort, WATCH_CONNECT_TIMEOUT_MS);
 
-  if (!response.ok) {
-    // A non-ok body is never read; cancel it for every status, not only 404/405.
-    await response.body?.cancel().catch(() => undefined);
-    return response.status === 404 || response.status === 405
-      ? "unsupported"
-      : "closed";
-  }
-  if (response.body === null) return "closed";
-
-  const iterator = readSseJsonEvents<RemoteHistoryRevision>(
-    response.body,
-    WATCH_STALL_TIMEOUT_MS,
-  )[Symbol.asyncIterator]();
   try {
-    while (true) {
-      let step: IteratorResult<RemoteHistoryRevision>;
-      try {
-        step = await iterator.next();
-      } catch {
-        // Aborts and mid-stream failures both end the watch without an error.
-        return "closed";
-      }
-      if (step.done) break;
-      if (opts.signal.aborted) break;
-      // Outside the guarded read: a throw here is a caller bug and must surface.
-      opts.onFrame(step.value);
+    let response: Response;
+    try {
+      response = await authFetch(`/api/chat/watch?${query.toString()}`, {
+        method: "POST",
+        headers: { accept: "text/event-stream" },
+        signal: controller.signal,
+      });
+    } catch {
+      // A transport failure, an abort, or the connect deadline ends the watch;
+      // the caller reconnects.
+      return "closed";
+    } finally {
+      // Headers arrived or the fetch failed: the connect deadline is over either way.
+      clearTimeout(connectTimeout);
     }
+
+    if (!response.ok) {
+      // A non-ok body is never read; cancel it for every status, not only 404/405.
+      await response.body?.cancel().catch(() => undefined);
+      return response.status === 404 || response.status === 405
+        ? "unsupported"
+        : "closed";
+    }
+    if (response.body === null) return "closed";
+
+    const iterator = readSseJsonEvents<RemoteHistoryRevision>(
+      response.body,
+      WATCH_STALL_TIMEOUT_MS,
+    )[Symbol.asyncIterator]();
+    try {
+      while (true) {
+        let step: IteratorResult<RemoteHistoryRevision>;
+        try {
+          step = await iterator.next();
+        } catch {
+          // Aborts and mid-stream failures both end the watch without an error.
+          return "closed";
+        }
+        if (step.done) break;
+        if (opts.signal.aborted) break;
+        // Outside the guarded read: a throw here is a caller bug and must surface.
+        opts.onFrame(step.value);
+      }
+    } finally {
+      // A rejecting return must not mask the result the read already produced.
+      await iterator.return?.(undefined).catch(() => undefined);
+    }
+    return "closed";
   } finally {
-    // A rejecting return must not mask the result the read already produced.
-    await iterator.return?.(undefined).catch(() => undefined);
+    // The link lives through the whole watch, so a mid-stream detach aborts the body it
+    // is reading; release it here once the watch has settled.
+    opts.signal.removeEventListener("abort", abort);
   }
-  return "closed";
 }
