@@ -335,7 +335,7 @@ METAL_VAE_CONV_DIRECT_ENV = "UNSLOTH_SD_CPP_METAL_VAE_CONV_DIRECT"
 METAL_VAE_CONV_DIRECT_MODE = "off,vae=on"
 # Unsloth prebuilts carrying the implicit GEMM Metal CONV_2D. Every later sd.cpp master build (> 982) does too.
 METAL_IMPLICIT_GEMM_CONV_TAGS = frozenset(
-    {"master-982-0518b34-u9455ee1", "master-982-0518b34-u6bc0f39"}
+    {"master-982-0518b34-u9455ee1", "master-982-0518b34-u6bc0f39", "master-982-0518b34-ub6ed0ee"}
 )
 METAL_IMPLICIT_GEMM_CONV_MIN_BUILD = 983
 
@@ -357,7 +357,9 @@ def metal_implicit_gemm_conv(binary: Optional[str]) -> bool:
 
 # Unsloth prebuilts whose Vulkan --offload-to-cpu keeps offloaded weights in pageable RAM, not GTT
 # (unslothai/stable-diffusion.cpp#106, upstream #2450). Older pins keep them in GTT.
-VULKAN_PAGEABLE_OFFLOAD_TAGS = frozenset({"master-982-0518b34-u6bc0f39"})
+VULKAN_PAGEABLE_OFFLOAD_TAGS = frozenset(
+    {"master-982-0518b34-u6bc0f39", "master-982-0518b34-ub6ed0ee"}
+)
 
 
 def vulkan_pageable_offload(binary: Optional[str]) -> bool:
