@@ -2056,8 +2056,7 @@ def h3_native_live_fit(
         vram_free = amdgpu_vram_free_bytes(inputs.gtt_pci_slot) or 0
         spill = max(int(compute_bytes) - vram_free, 0)
     elif inputs.check_gtt and inputs.pageable_offload and compute_bytes:
-        # Discrete card, pageable build: GTT is charged only the activations free VRAM cannot hold, so read it.
-        # Unreadable VRAM charges none (as before) rather than refusing on a missing reading.
+        # Discrete card: GTT holds only what free VRAM cannot, so read it. Unreadable VRAM charges none.
         vram_free = amdgpu_vram_free_bytes(inputs.gtt_pci_slot)
         if vram_free is not None:
             spill = max(int(compute_bytes) - int(vram_free), 0)

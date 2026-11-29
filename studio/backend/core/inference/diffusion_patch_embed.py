@@ -145,8 +145,7 @@ def _linear_patch_conv(module: Any, x: Any) -> Any:
 
 
 def _linear_conv_forward(module: Any, x: Any, weight: Any, bias: Any) -> Any:
-    """``Conv3d._conv_forward`` for a projection whose ``forward`` an offload hook owns: same rules as
-    ``_linear_patch_conv``, on the weight the stock forward passes in."""
+    """``Conv3d._conv_forward`` replacement for a hook-owned forward; same rules as ``_linear_patch_conv``."""
     import torch
 
     if (
@@ -222,9 +221,8 @@ def install_patch_embed_linear(
             if "forward" not in conv.__dict__:
                 conv.forward = types.MethodType(_linear_patch_conv, conv)
             elif _hook_wraps_conv3d_forward(conv) and "_conv_forward" not in conv.__dict__:
-                # An offload hook (diffusers group / leaf offload, accelerate) owns ``forward`` and calls the
-                # stock Conv3d.forward under it, which calls ``self._conv_forward``: swap that, so the hook's
-                # onload still runs first and the matmul sees the onloaded weight.
+                # An offload hook owns ``forward``: swap ``_conv_forward`` instead so the hook's onload runs
+                # first and the matmul sees the onloaded weight.
                 conv._conv_forward = types.MethodType(_linear_conv_forward, conv)
             else:
                 continue

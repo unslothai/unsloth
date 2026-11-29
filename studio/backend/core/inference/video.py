@@ -14532,8 +14532,8 @@ class VideoBackend:
             del pipe
             clear_gpu_cache()
             raise RuntimeError("Video load was cancelled or superseded.")
-        # ROCm: the Qwen3-VL patch embed as a matmul (cold MIOpen search fails at 16384+ patches). This loader
-        # returns before the conventional path's call; install before placement so offload hooks wrap it.
+        # ROCm: patch embed as a matmul (cold MIOpen search fails at 16384+ patches). Install before placement
+        # so offload hooks wrap it; this loader never reaches the conventional path's call.
         try:
             from .diffusion_patch_embed import install_patch_embed_linear
             install_patch_embed_linear(pipe, umem_target, logger = logger, rocm_only = True)
