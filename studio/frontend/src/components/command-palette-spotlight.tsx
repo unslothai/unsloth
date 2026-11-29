@@ -58,7 +58,7 @@ import {
   SparklesIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { PlayIcon } from "lucide-react";
 import { type ComponentProps, useEffect, useMemo } from "react";
 import {
@@ -150,14 +150,17 @@ const PERMISSION_META: Record<
 export interface CommandPaletteSpotlightProps {
   isOpen: boolean;
   runAndClose: (action: () => void) => () => void;
+  runAfterClose: (action: () => void) => () => void;
 }
 
 export function CommandPaletteSpotlight({
   isOpen,
   runAndClose,
+  runAfterClose,
 }: CommandPaletteSpotlightProps) {
   const t = useT();
   const navigate = useNavigate();
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
 
   // Loaded models: poll and read status only while the palette is open.
   const { entries, ejecting, eject, refresh: refreshLoadedModels } = useLoadedModels(
@@ -182,7 +185,6 @@ export function CommandPaletteSpotlight({
   const setPermissionMode = useChatRuntimeStore((s) => s.setPermissionMode);
   const [skillsOn, setSkillsOn] = useSkillsSwitch();
 
-  const modelPickerAvailable = useShortcutAvailable("openModelPicker", false);
   const modelPickerLabel = useShortcutLabel("openModelPicker");
   const mcpServersAvailable = useShortcutAvailable("openMcpServers", false);
   const mcpServersLabel = useShortcutLabel("openMcpServers");
@@ -234,11 +236,13 @@ export function CommandPaletteSpotlight({
     }
   });
 
-  const handleSwitchModel = runAndClose(() => {
-    if (modelPickerAvailable) {
+  const handleSwitchModel = runAfterClose(() => {
+    if (pathname === "/chat") {
       void triggerShortcut("openModelPicker");
     } else {
-      void navigate({ to: "/chat" });
+      void navigate({ to: "/chat" }).then(() => {
+        requestAnimationFrame(() => void triggerShortcut("openModelPicker"));
+      });
     }
   });
 

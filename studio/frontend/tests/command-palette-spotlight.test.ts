@@ -10,6 +10,7 @@ import {
   isDirectPermissionMode,
   isScheduledTaskActive,
   loadedModelSubtitle,
+  scheduleAfterModalClose,
   scheduledTaskKeywords,
   sortRunnableScheduledTasks,
   unloadAllLoadedModels,
@@ -124,6 +125,94 @@ test("unloadAllLoadedModels unloads all ejectable models and reports full succes
     failed: 0,
     errors: [],
   });
+});
+
+test("unloadAllLoadedModels serializes ejects so chat-stop confirmations cannot cancel each other", async () => {
+  const entries = [
+    makeLoadedModel({ id: "chat:1" }),
+    makeLoadedModel({ id: "chat:2" }),
+    makeLoadedModel({ id: "image:3", kind: "image", source: "image" }),
+  ];
+
+  let active = 0;
+  let maxConcurrent = 0;
+  const order: string[] = [];
+
+  const result = await unloadAllLoadedModels(entries, async (entry) => {
+    active += 1;
+    maxConcurrent = Math.max(maxConcurrent, active);
+    order.push(`start:${entry.id}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    order.push(`end:${entry.id}`);
+    active -= 1;
+    return { status: "ejected" };
+  });
+
+  assert.equal(maxConcurrent, 1);
+  assert.deepEqual(order, [
+    "start:chat:1",
+    "end:chat:1",
+    "start:chat:2",
+    "end:chat:2",
+    "start:image:3",
+    "end:image:3",
+  ]);
+  assert.deepEqual(result, {
+    attempted: 3,
+    succeeded: 3,
+    failed: 0,
+    errors: [],
+  });
+});
+
+test("scheduleAfterModalClose waits until modal unmounts before invoking action", () => {
+  let framesOpen = 3;
+  let ran = 0;
+  const queue: (() => void)[] = [];
+
+  scheduleAfterModalClose(
+    () => {
+      ran += 1;
+    },
+    () => framesOpen > 0,
+    (cb) => {
+      queue.push(cb);
+    },
+    10,
+  );
+
+  while (queue.length > 0) {
+    const next = queue.shift()!;
+    next();
+    if (framesOpen > 0) framesOpen -= 1;
+  }
+
+  assert.equal(ran, 1);
+});
+
+test("scheduleAfterModalClose falls back after maxFrames if modal never clears", () => {
+  let ran = 0;
+  let frames = 0;
+  const queue: (() => void)[] = [];
+
+  scheduleAfterModalClose(
+    () => {
+      ran += 1;
+    },
+    () => true,
+    (cb) => {
+      frames += 1;
+      queue.push(cb);
+    },
+    4,
+  );
+
+  while (queue.length > 0) {
+    queue.shift()!();
+  }
+
+  assert.equal(ran, 1);
+  assert.equal(frames, 5);
 });
 
 test("unloadAllLoadedModels classifies EjectOutcome statuses accurately", async () => {
@@ -322,6 +411,9 @@ test("Spotlight component wires loaded models, MCP, skills, safe permissions, an
   // while the palette itself is open, and must defer until after close().
   assert.doesNotMatch(paletteSource, /useShortcutAvailable\("toggleSidebar"/);
   assert.doesNotMatch(paletteSource, /useShortcutAvailable\("findInPage"/);
+  assert.doesNotMatch(spotlightSource, /useShortcutAvailable\("openModelPicker"/);
+  assert.match(spotlightSource, /const handleSwitchModel = runAfterClose\(/);
+  assert.match(paletteSource, /scheduleAfterModalClose\(/);
   assert.match(paletteSource, /runAfterClose\(\(\) => requestFind\(null\)\)/);
   assert.match(
     paletteSource,

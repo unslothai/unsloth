@@ -46,8 +46,9 @@ function isEjectFreed(outcome: EjectOutcomeLike): boolean {
 }
 
 /**
- * Unloads every ejectable model concurrently and summarizes the outcome without throwing,
- * so a single runtime error never hides the rest of the freed models.
+ * Unloads every ejectable model sequentially and summarizes the outcome without throwing,
+ * so confirmation dialogs (e.g. stopping running chats) never cancel one another and a single
+ * runtime error never hides the rest of the freed models.
  */
 export async function unloadAllLoadedModels(
   entries: readonly LoadedModelEntry[],
@@ -57,29 +58,25 @@ export async function unloadAllLoadedModels(
   if (targets.length === 0) {
     return { attempted: 0, succeeded: 0, failed: 0, errors: [] };
   }
-  const settled = await Promise.allSettled(targets.map((entry) => eject(entry)));
   let succeeded = 0;
   let failed = 0;
   const errors: string[] = [];
-  for (const result of settled) {
-    if (result.status === "fulfilled") {
-      if (isEjectFreed(result.value)) {
+  for (const entry of targets) {
+    try {
+      const outcome = await eject(entry);
+      if (isEjectFreed(outcome)) {
         succeeded += 1;
       } else {
         failed += 1;
         errors.push(
-          result.value && typeof result.value === "object"
-            ? result.value.status
+          outcome && typeof outcome === "object"
+            ? outcome.status
             : "not_ejected",
         );
       }
-    } else {
+    } catch (reason) {
       failed += 1;
-      errors.push(
-        result.reason instanceof Error
-          ? result.reason.message
-          : String(result.reason),
-      );
+      errors.push(reason instanceof Error ? reason.message : String(reason));
     }
   }
   return { attempted: targets.length, succeeded, failed, errors };
@@ -132,4 +129,28 @@ export function scheduledTaskKeywords(task: ScheduledTask): string[] {
     keywords.push(task.model);
   }
   return keywords;
+}
+
+/**
+ * Waits until the command-palette modal has fully unmounted (removing Radix's `aria-hidden`
+ * overlay) before dispatching an action whose shortcut predicate requires an uncovered surface.
+ */
+export function scheduleAfterModalClose(
+  action: () => void,
+  isModalStillOpen: () => boolean,
+  scheduleFrame: (cb: () => void) => void = (cb) => {
+    requestAnimationFrame(cb);
+  },
+  maxFrames = 30,
+): void {
+  let remaining = maxFrames;
+  const step = () => {
+    if (!isModalStillOpen() || remaining <= 0) {
+      action();
+      return;
+    }
+    remaining -= 1;
+    scheduleFrame(step);
+  };
+  scheduleFrame(step);
 }

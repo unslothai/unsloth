@@ -56,6 +56,7 @@ import { ProjectIcon } from "@/lib/project-icon";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { Command as CommandPrimitive } from "cmdk";
 import { type ComponentProps, Suspense, lazy, useEffect, useState } from "react";
+import { scheduleAfterModalClose } from "./command-palette-helpers";
 
 const CommandPaletteSpotlight = lazy(() =>
   import("./command-palette-spotlight").then((m) => ({
@@ -261,10 +262,15 @@ function PaletteContent() {
     action();
   };
 
-  // Defer actions whose handlers refuse an open modal until the palette dialog commits closed.
+  // Defer actions whose handlers refuse an open/exiting modal until the dialog unmounts.
   const runAfterClose = (action: () => void) => () => {
     close();
-    requestAnimationFrame(action);
+    scheduleAfterModalClose(
+      action,
+      () =>
+        typeof document !== "undefined" &&
+        document.querySelector('[data-slot="dialog-content"]') !== null,
+    );
   };
 
   const openSettings = (tab?: SettingsTab) =>
@@ -452,6 +458,7 @@ function PaletteContent() {
             <CommandPaletteSpotlight
               isOpen={isOpen}
               runAndClose={runAndClose}
+              runAfterClose={runAfterClose}
             />
           </Suspense>
         )}
