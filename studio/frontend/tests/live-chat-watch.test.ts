@@ -196,6 +196,281 @@ test("an older hub answers 404 or 405, so the watch reports unsupported", async 
   }
 });
 
+type WatchOptions = {
+  threadIds: string[];
+  after: number;
+  signal: AbortSignal;
+  onFrame: (frame: RemoteHistoryRevision) => void;
+};
+
+type Attach = WatchOptions & {
+  resolve: (result: "closed" | "unsupported") => void;
+};
+
+type RemoteWatchModule = {
+  watchRemoteHistory: (watcher: {
+    threadId?: () => string | null | undefined;
+  }) => () => void;
+};
+
+type WatchEnv = {
+  listeners: Map<string, () => void>;
+  interval: (() => void) | null;
+  intervalMs: number;
+  intervalCleared: boolean;
+  timeoutDelays: number[];
+};
+
+const nativeSetInterval = globalThis.setInterval;
+const nativeClearInterval = globalThis.clearInterval;
+const nativeSetTimeout = globalThis.setTimeout;
+const nativeClearTimeout = globalThis.clearTimeout;
+const hadWindow = "window" in globalThis;
+const hadDocument = "document" in globalThis;
+const originalWindow = (globalThis as unknown as Record<string, unknown>)
+  .window;
+const originalDocument = (globalThis as unknown as Record<string, unknown>)
+  .document;
+
+let watchCleanups: (() => void)[] = [];
+
+afterEach(() => {
+  for (const cleanup of watchCleanups.splice(0)) cleanup();
+  globalThis.setInterval = nativeSetInterval;
+  globalThis.clearInterval = nativeClearInterval;
+  globalThis.setTimeout = nativeSetTimeout;
+  globalThis.clearTimeout = nativeClearTimeout;
+  const globals = globalThis as unknown as Record<string, unknown>;
+  if (hadWindow) globals.window = originalWindow;
+  else delete globals.window;
+  if (hadDocument) globals.document = originalDocument;
+  else delete globals.document;
+});
+
+function installDom(): WatchEnv {
+  const env: WatchEnv = {
+    listeners: new Map(),
+    interval: null,
+    intervalMs: 0,
+    intervalCleared: false,
+    timeoutDelays: [],
+  };
+  const globals = globalThis as unknown as Record<string, unknown>;
+  globals.window = {
+    addEventListener: (type: string, listener: () => void) => {
+      env.listeners.set(type, listener);
+    },
+    removeEventListener: (type: string) => {
+      env.listeners.delete(type);
+    },
+    dispatchEvent: () => true,
+  };
+  globals.document = {
+    visibilityState: "visible",
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  globalThis.setInterval = ((listener: () => void, ms?: number) => {
+    env.interval = listener;
+    env.intervalMs = Number(ms);
+    return 1 as unknown as ReturnType<typeof setInterval>;
+  }) as typeof setInterval;
+  globalThis.clearInterval = (() => {
+    env.intervalCleared = true;
+  }) as typeof clearInterval;
+  globalThis.setTimeout = ((_listener: () => void, ms?: number) => {
+    env.timeoutDelays.push(Number(ms));
+    return env.timeoutDelays.length as unknown as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = (() => {}) as typeof clearTimeout;
+  return env;
+}
+
+function loadRemoteWatch() {
+  const attaches: Attach[] = [];
+  const polls = { count: 0 };
+  const watched = new Set<unknown>();
+  const sync = {
+    watch(watcher: unknown) {
+      watched.add(watcher);
+      return () => {
+        watched.delete(watcher);
+      };
+    },
+    poll: async () => {
+      polls.count += 1;
+    },
+    watching: () => watched.size > 0,
+    noteOwnWrite: () => {},
+  };
+  const mod = loadWithStubs<RemoteWatchModule>(
+    new URL("../src/features/chat/utils/remote-history-watch.ts", import.meta.url),
+    {
+      "../api/chat-api": {
+        CHAT_HISTORY_UPDATED_EVENT: "chat-history-updated",
+        getChatHistoryRevision: async () => null,
+        subscribeOwnChatHistoryWrites: () => () => {},
+      },
+      "../api/chat-watch-api": {
+        watchChatRevisions: (opts: WatchOptions) =>
+          new Promise<"closed" | "unsupported">((resolve) => {
+            attaches.push({ ...opts, resolve });
+          }),
+      },
+      "./remote-history-sync": {
+        REMOTE_HISTORY_POLL_MS: 4_000,
+        createRemoteHistorySync: () => sync,
+      },
+    },
+  );
+  return { mod, attaches, polls };
+}
+
+function watch(
+  mod: RemoteWatchModule,
+  watcher: { threadId?: () => string | null | undefined },
+): () => void {
+  const unwatch = mod.watchRemoteHistory(watcher);
+  watchCleanups.push(unwatch);
+  return unwatch;
+}
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test("each pushed frame runs the existing poll exactly once", () => {
+  installDom();
+  const { mod, attaches, polls } = loadRemoteWatch();
+  watch(mod, { threadId: () => "a" });
+
+  assert.equal(attaches.length, 1);
+  assert.equal(polls.count, 1, "the start still takes its own baseline read");
+
+  attaches[0].onFrame({ revision: 3, threads: { a: 3 } });
+  assert.equal(polls.count, 2);
+  attaches[0].onFrame({ revision: 4, threads: { a: 4 } });
+  assert.equal(polls.count, 3);
+});
+
+test("an unsupported watch stops trying for the session", async () => {
+  const env = installDom();
+  const { mod, attaches, polls } = loadRemoteWatch();
+  watch(mod, { threadId: () => "a" });
+
+  attaches[0].resolve("unsupported");
+  await settle();
+  const before = polls.count;
+  env.interval?.();
+  await settle();
+
+  assert.equal(attaches.length, 1, "an older server was asked again");
+  assert.ok(polls.count > before, "the fallback interval stopped");
+});
+
+test("a closed stream leaves the fallback interval running", async () => {
+  const env = installDom();
+  const { mod, attaches, polls } = loadRemoteWatch();
+  watch(mod, { threadId: () => "a" });
+
+  attaches[0].resolve("closed");
+  await settle();
+  assert.equal(env.intervalCleared, false);
+  assert.ok(env.interval !== null, "the interval was registered");
+  assert.equal(env.intervalMs, 4_000);
+
+  const before = polls.count;
+  env.interval?.();
+  await settle();
+  assert.equal(polls.count, before + 1);
+  assert.equal(attaches.length, 1, "a closed stream reopened without a new id");
+});
+
+test("an unchanged attach seeds the cursor from the last frame, so it stays silent", async () => {
+  const env = installDom();
+  const { mod, attaches, polls } = loadRemoteWatch();
+  let open = "a";
+  watch(mod, { threadId: () => open });
+
+  attaches[0].onFrame({ revision: 5, threads: { a: 5 } });
+  assert.equal(polls.count, 2);
+
+  open = "b";
+  env.interval?.();
+  await settle();
+
+  assert.equal(attaches.length, 2);
+  assert.deepEqual(attaches[1].threadIds, ["b"]);
+  assert.equal(attaches[1].after, 5);
+  assert.equal(polls.count, 3, "the attach added a poll of its own");
+  assert.ok(attaches[0].signal.aborted, "the old watch outlived its ids");
+});
+
+test("the cursor adopts a lower frame revision verbatim", async () => {
+  const env = installDom();
+  const { mod, attaches } = loadRemoteWatch();
+  let open = "a";
+  watch(mod, { threadId: () => open });
+
+  attaches[0].onFrame({ revision: 9, threads: { a: 9 } });
+  attaches[0].onFrame({ revision: 4, threads: { a: 4 } });
+  open = "b";
+  env.interval?.();
+  await settle();
+
+  assert.equal(attaches.length, 2);
+  assert.equal(
+    attaches[1].after,
+    4,
+    "a reset database's lower revision must not be raised to the old cursor",
+  );
+});
+
+test("more than fifty watched ids are truncated to the server's cap", async () => {
+  const env = installDom();
+  const { mod, attaches } = loadRemoteWatch();
+  watch(mod, { threadId: () => "t0" });
+  for (let i = 1; i < 51; i += 1) {
+    watch(mod, { threadId: () => `t${i}` });
+  }
+
+  env.interval?.();
+  await settle();
+
+  const last = attaches.at(-1);
+  assert.ok(last);
+  assert.equal(last.threadIds.length, 50);
+  assert.equal(last.threadIds[0], "t0");
+  assert.equal(last.threadIds.at(-1), "t49");
+});
+
+test("a watcher with no thread id opens the global watch with no ids", () => {
+  installDom();
+  const { mod, attaches, polls } = loadRemoteWatch();
+  watch(mod, {});
+
+  assert.equal(attaches.length, 1);
+  assert.deepEqual(attaches[0].threadIds, []);
+  assert.equal(attaches[0].after, 0);
+  assert.equal(polls.count, 1);
+});
+
+test("the stall timeout sits well above the server's keepalive", () => {
+  const env = installDom();
+  const { mod } = loadRemoteWatch();
+  watch(mod, { threadId: () => "a" });
+
+  assert.deepEqual(env.timeoutDelays, [45_000]);
+});
+
+test("detaching aborts the open stream and clears the interval", () => {
+  const env = installDom();
+  const { mod, attaches } = loadRemoteWatch();
+  const unwatch = watch(mod, { threadId: () => "a" });
+
+  unwatch();
+  assert.equal(attaches[0].signal.aborted, true);
+  assert.equal(env.intervalCleared, true);
+});
+
 test("aborting stops the read and resolves without throwing", async () => {
   const controller = new AbortController();
   const encoder = new TextEncoder();

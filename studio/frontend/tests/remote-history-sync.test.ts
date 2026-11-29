@@ -424,3 +424,35 @@ test("a write from elsewhere the first poll already counted is read after this t
   await sync.poll();
   assert.equal(recovered, 1);
 });
+
+test("a pushed frame and the fallback tick share one in-flight read", async () => {
+  // The watch triggers the same poll the interval does: a frame landing on a read must not add one.
+  const asked: string[][] = [];
+  let release: (() => void) | null = null;
+  const sync = createRemoteHistorySync({
+    fetchRevision: async (ids) => {
+      asked.push([...ids]);
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { revision: 2, threads: { a: 2 } };
+    },
+    onHistoryChanged: () => {},
+    isVisible: () => true,
+  });
+  let recovered = 0;
+  sync.watch({
+    threadId: () => "a",
+    onThreadChanged: () => {
+      recovered += 1;
+    },
+  });
+
+  const fromFrame = sync.poll();
+  const fromInterval = sync.poll();
+  assert.equal(asked.length, 1, "two triggers started two reads");
+  (release as (() => void) | null)?.();
+  await Promise.all([fromFrame, fromInterval]);
+  assert.equal(asked.length, 1);
+  assert.equal(recovered, 0, "the first read is only the baseline");
+});
