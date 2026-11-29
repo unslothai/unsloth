@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The grad-mode trial a block's no-grad call runs (it compiles the graph the checkpoint replay of that call
-runs in backward) ran once per layer. A packed call that first came after another input set (a one-row padded
-GRPO batch, SFT before GRPO, the packed reference of a PrefixGrouper step) got no trial, so its replay graph
-compiled in a later backward, mid-run: GRPO Qwen3-0.6B 4-bit, B200, a 9 s backward-only stall at the first
-packed training step. Each packed kwargs set now gets its own trial. CPU: no accelerator needed."""
+"""Each packed kwargs set gets its own grad-mode trial, so its checkpoint replay graph compiles up front."""
 
 import os
 import sys
@@ -39,7 +35,7 @@ def _layer_class():
             **kwargs,
         ):
             out = self.proj(hidden_states)
-            if packed_seq_lengths is None:  # padded rows
+            if packed_seq_lengths is None:
                 return out
             cu = torch.nn.functional.pad(packed_seq_lengths.cumsum(0), (1, 0))
             return out * (cu[-1].to(out.dtype) / hidden_states.shape[1])
@@ -79,12 +75,11 @@ def test_first_packed_no_grad_call_after_a_padded_one_compiles_its_replay_graph(
     M._wrap(cls, {})
     layer = cls().train()
 
-    # A padded no-grad call first (a one-row padded batch): the layer's trial runs here.
     padded = torch.randn(2, 6, 8)
     with torch.no_grad():
         layer(padded, position_ids = torch.arange(6)[None].expand(2, 6))
 
-    # A packed call, as a reentrant checkpoint runs it: no-grad forward, then the grad-mode replay.
+    # Reentrant checkpoint order: no-grad forward, then grad-mode replay.
     lengths = [5, 4, 3]
     with torch.no_grad():
         layer(torch.randn(1, sum(lengths), 8), **_packed_kwargs(lengths))
@@ -93,7 +88,6 @@ def test_first_packed_no_grad_call_after_a_padded_one_compiles_its_replay_graph(
     layer(x, **_packed_kwargs(lengths)).sum().backward()
     replay_compiles = counter.frame_count - before_replay
 
-    # A later packed batch (other document count) compiles nothing in either mode.
     lengths = [6, 6, 2, 2]
     before_later = counter.frame_count
     with torch.no_grad():
@@ -125,9 +119,6 @@ def test_packed_trial_runs_once_per_kwargs_set(monkeypatch):
 
 
 def test_rope_table_width_equal_to_the_packed_length_is_not_marked(monkeypatch):
-    # A packed row passes the whole RoPE cos / sin cache [max_positions, head_dim]; a packed length equal to
-    # head_dim (a two-row GRPO batch of 64-token rows, head_dim 128) marked its width dynamic: a new dim mark,
-    # so the block recompiled forward and backward mid-run (B200 Qwen3-0.6B: 10 s at that step).
     M = P._load()
     marked = []
     monkeypatch.setattr(
@@ -136,7 +127,6 @@ def test_rope_table_width_equal_to_the_packed_length_is_not_marked(monkeypatch):
     table = torch.zeros(64, 16)
     M._mark_seq_dynamic(16, (torch.zeros(1, 16, 8), {"position_embeddings": (table, table)}), 1)
     assert marked == [((1, 16, 8), 1)]
-    # A [batch, seq] float mask keeps its sequence mark.
     marked.clear()
     M._mark_seq_dynamic(16, (torch.zeros(2, 16, 8), {"m": torch.zeros(2, 16)}), 2)
     assert sorted(marked) == [((2, 16), 1), ((2, 16, 8), 1)]

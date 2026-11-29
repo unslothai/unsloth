@@ -1655,9 +1655,7 @@ def _mark_seq_dynamic(
     batch = None,
 ):
     if isinstance(obj, torch.Tensor):
-        # A 2-D float tensor without the batch dim in front is a lookup table: the full RoPE cos / sin
-        # cache [max_positions, head_dim] a packed row passes. Marking its head_dim when the packed length
-        # equals it (128 tokens) was a new dim mark on that call, a forward + backward recompile mid-run.
+        # A 2-D float tensor not batch-first (batch given) is a RoPE cos/sin lookup table: never mark it.
         if (
             obj.dim() == 2
             and obj.is_floating_point()
@@ -3193,10 +3191,7 @@ def _wrap(
         )
         trial_due = (bit == 1 or nonreentrant) and not checked & trial_bit
         if bit == 1 and _packed_kwargs(kwargs):
-            # The trial compiles the graph a checkpoint replay of this call runs in backward. Once per layer
-            # left a packed call that first came after another input set (a one-row padded batch, SFT before
-            # GRPO, a PrefixGrouper step's packed reference) to compile its replay graph in a later backward,
-            # mid-run. Each packed kwargs set gets its own trial.
+            # Each packed kwargs set needs its own trial, or its replay graph compiles mid-backward.
             packed_sig = tuple(sorted(k for k, v in kwargs.items() if v is not None))
             trials = self.__dict__.setdefault("_unsloth_block_packed_trials", set())
             trial_due = trial_due or packed_sig not in trials
