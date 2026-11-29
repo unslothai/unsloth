@@ -29491,7 +29491,6 @@ def _prepare_audio_clips_for_llama(clips: list[str]) -> list[tuple[str, str]]:
 
 
 def _prepare_audio_clips_for_llama_uncached(clips: list[str]) -> tuple[list[tuple[str, str]], bool]:
-    """(prepared clips, whether any clip was transcoded)."""
     stripped = [_strip_audio_data_uri(clip) for clip in clips]
     raws = [base64.b64decode(clip) for clip in stripped]
     passthrough = [_llama_passthrough_audio(raw) for raw in raws]
