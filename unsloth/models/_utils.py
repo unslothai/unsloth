@@ -12618,9 +12618,10 @@ class _AutoCheckpointSkip:
         if not distributed and not (initialized and dist.get_world_size() > 1):
             return count
         if self._distributed_layout() == "pp":
-            # Each stage holds its own layers and memory, so each plans alone. A collective here would also
-            # deadlock: a later stage reaches this forward only after receiving the earlier stage's activations.
-            return count
+            # Each stage holds its own layers and memory, so stages plan apart: a world collective here would also
+            # deadlock (a later stage reaches this forward only after the earlier stage's activations arrive).
+            # The ranks of one stage (its tp peers and dp replicas) must agree: a recompute re-runs tp collectives.
+            return self._agree_within_stage(count, device) if initialized else 0
         if not initialized:
             print(
                 'Unsloth: checkpoint_skip_layers = "auto" under torchrun needs the process group before the second step; every layer stays checkpointed.'
@@ -12869,6 +12870,40 @@ class _AutoCheckpointSkip:
             return held, most
         except Exception:
             return None, None
+
+    def _agree_within_stage(self, count, device):
+        """Pipeline parallel composed with tp and / or dp: MIN of count over the ranks holding this stage, one
+        all-reduce per mesh dimension (tp, then dp), which only this stage's ranks enter. 0 (no collective) when
+        those meshes do not cover the stage's ranks; every rank of the launch sees the same layout."""
+        dist = torch.distributed
+        stage = self._pp_stage()
+        if stage is None:
+            return 0
+        if not bool(getattr(stage, "composed", False)):
+            return count
+        groups = []
+        for mesh in (
+            getattr(stage, "tp_mesh", None),
+            getattr(stage, "dp_mesh", None) or getattr(stage, "ddp_mesh", None),
+        ):
+            if mesh is None:
+                continue
+            try:
+                groups.append(mesh.get_group())
+            except Exception:
+                return 0
+        covered = 1
+        for group in groups:
+            covered *= dist.get_world_size(group)
+        if covered * int(stage.num_stages) != dist.get_world_size():
+            return 0
+        for group in groups:
+            backend = str(dist.get_backend(group))
+            on = device if "nccl" in backend and device is not None else torch.device("cpu")
+            agreed = torch.tensor([int(count)], dtype = torch.int64, device = on)
+            dist.all_reduce(agreed, op = dist.ReduceOp.MIN, group = group)
+            count = int(agreed.item())
+        return count
 
     def _distributed_layout(self):
         """'tp', 'pp', 'fsdp2' or 'ddp' (plain DDP) when the planner sizes this launch's layout, else None (context

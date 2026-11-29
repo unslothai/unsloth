@@ -45,17 +45,33 @@ def _load(
     pp = types.ModuleType("unsloth_s9stub.models.pp_native")
     pp.is_pipeline_parallel = lambda model: pipeline_parallel
     # A 1F1B stage per rank, 4 micro-batches: stage 0 holds 2 in flight, the last stage 1.
-    pp.pipeline_stage_of = lambda model: (
-        types.SimpleNamespace(
+    # pipeline_parallel == "tp": one stage over both ranks, which are its tp peers.
+    import torch.distributed as dist
+
+    def stage_of(model):
+        if not pipeline_parallel:
+            return None
+        if pipeline_parallel == "tp":
+            return types.SimpleNamespace(
+                schedule = "1f1b",
+                n_microbatches = 4,
+                num_stages = 1,
+                stage_index = 0,
+                stages_per_rank = 1,
+                composed = True,
+                tp_mesh = types.SimpleNamespace(get_group = lambda: dist.group.WORLD),
+                dp_mesh = None,
+                ddp_mesh = None,
+            )
+        return types.SimpleNamespace(
             schedule = "1f1b",
             n_microbatches = 4,
             num_stages = int(os.environ.get("WORLD_SIZE", "1")),
             stage_index = int(os.environ.get("RANK", "0")),
             stages_per_rank = 1,
         )
-        if pipeline_parallel
-        else None
-    )
+
+    pp.pipeline_stage_of = stage_of
     for module in (package, models, loader, tp, pp):
         sys.modules[module.__name__] = module
     return T, ns
@@ -89,7 +105,7 @@ def _fake_scenario(rank, scenario, usable):
     kind = scenario[: -len("_default")] if default else scenario
     T, ns = _load(
         tensor_parallel = kind == "tp",
-        pipeline_parallel = kind == "pp",
+        pipeline_parallel = "tp" if kind == "pp_tp" else kind == "pp",
     )
     memory = {"allocated": 0}
     _spoof_cuda(ns, usable, memory)
@@ -103,7 +119,7 @@ def _fake_scenario(rank, scenario, usable):
         model(torch.zeros(1, 16, 4))
     T._fake_step(model, rows = 16)
     waited = None
-    if kind == "pp":
+    if kind in ("pp", "pp_tp"):
         # A stage runs every micro-batch forward before its first backward: no plan before the optimizer step.
         model(torch.zeros(1, 16, 4))
         waited = planner.kept
@@ -377,6 +393,14 @@ def test_unset_default_plans_tensor_and_pipeline_parallel(scenario):
         # stage 0: 1.625 GiB / (2 x 1/16) -> all 8; stage 1: 0.125 GiB / (1/16) -> 2
         assert len(results[0]["kept"]) == 8 and results[1]["kept"] == [3, 7]
         assert results[0]["all_reduce"] == results[1]["all_reduce"] == 0
+
+
+def test_tensor_parallel_peers_of_a_pipeline_stage_agree():
+    """pp x tp: the tp peers of one stage keep the same layers (a recompute re-runs tp collectives), with one
+    all-reduce over the stage's tp group; 4 / 2 GiB -> both keep the 2 that fit the smaller."""
+    results = _launch("fake", "pp_tp", [4 * GIB, 2 * GIB])
+    assert results[0]["kept"] == results[1]["kept"] == [3, 7]
+    assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
 
 
 def test_process_group_missing_under_torchrun_keeps_every_layer(monkeypatch, capsys):
