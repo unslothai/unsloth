@@ -37,6 +37,25 @@ _COMPILE_OPTIONS = {
 }
 
 
+def _emulate_precision_casts_supported():
+    try:
+        import torch._inductor.config as inductor_config
+    except Exception:
+        return False
+    return hasattr(inductor_config, "emulate_precision_casts")
+
+
+# Keep eager's bf16 / fp16 rounding between fused ops. Without it a no-grad block (the DPO / KTO reference,
+# GRPO old-policy and reference logps, the first pass of a checkpointed layer) fused the two residual adds in
+# fp32 while the grad block rounds the first one to bf16 like eager: a fresh LoRA scored a DPO loss of 0.6954
+# on Qwen3-0.6B instead of log 2. UNSLOTH_BLOCK_EMULATE_PRECISION_CASTS=0 lets Inductor elide them again.
+if (
+    os.environ.get("UNSLOTH_BLOCK_EMULATE_PRECISION_CASTS", "1").strip() != "0"
+    and _emulate_precision_casts_supported()
+):
+    _COMPILE_OPTIONS["emulate_precision_casts"] = True
+
+
 def _strict_dynamo():
     """Dynamo with suppress_errors off; some torch builds (AMD's ROCm torch 2.11) have no such flag."""
     config = torch._dynamo.config
@@ -3599,7 +3618,8 @@ def patch_block_compile(model):
         installed._unsloth_block_before = before
         wrapped.append(cls.__name__)
         _rebind_hooked_instances(model, cls, before)
-    for layer in compiled_layers:
+    # FP8 layers need eager's casts; the class region already keeps them unless they were opted out.
+    for layer in [] if _COMPILE_OPTIONS.get("emulate_precision_casts") else compiled_layers:
         if not any(m.__dict__.get("_unsloth_fp8_lora") is not None for m in layer.modules()):
             continue
         default = type(layer).forward

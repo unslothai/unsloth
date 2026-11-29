@@ -1333,6 +1333,12 @@ def _graph_held_cache_bytes(device: Optional[int] = None) -> int:
             held += int(live_pool_free_bytes())
     except Exception:  # noqa: BLE001 -- no graph layer: nothing held
         pass
+    try:
+        # The VAE tile decoder's replicas each capture into their own private pool, kept between renders.
+        from .diffusion_vae_canvas import tile_graph_pool_free_bytes
+        held += int(tile_graph_pool_free_bytes(device))
+    except Exception:  # noqa: BLE001
+        pass
     return held
 
 

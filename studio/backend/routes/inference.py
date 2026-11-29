@@ -53560,6 +53560,13 @@ def _live_preview_kwarg(generate: Any, requested: Optional[bool]) -> dict:
     return {}
 
 
+def _default_sampler_call(generate_kwargs: dict) -> bool:
+    """Whether a call runs the load's default sampler and schedule (what the batch race measured)."""
+    return generate_kwargs.get("sampler") in (None, "default") and generate_kwargs.get(
+        "schedule_type"
+    ) in (None, "automatic")
+
+
 def _sampler_kwargs(generate: Any, sampler: Optional[str], schedule_type: Optional[str]) -> dict:
     """``sampler`` / ``schedule_type`` for an engine whose generate() takes them (diffusers only).
 
@@ -57043,7 +57050,12 @@ async def _coalesced_image_generate(
     seeded_steps = seeded_of is not None and _callable_takes(seeded_of, "steps")
     seeded_layout = seeded_of is not None and _callable_takes(seeded_of, "layout")
 
+    # The race renders with the load's default sampler and schedule; its seeded verdict says nothing about another.
+    seeded_default_sampler = _default_sampler_call(generate_kwargs)
+
     def seeded_sizes() -> frozenset:
+        if not seeded_default_sampler:
+            return frozenset()
         try:
             return frozenset(
                 seeded_sizes_of(
@@ -57062,7 +57074,7 @@ async def _coalesced_image_generate(
     def seeded_ok() -> bool:
         if seeded_sizes_of is not None:
             return bool(seeded_sizes())
-        if seeded_of is None:
+        if seeded_of is None or not seeded_default_sampler:
             return False
         try:
             return bool(
