@@ -30,6 +30,8 @@ STATS = {
     "unpark_s": 0.0,
     "short_frees": 0,
     "host_copies": 0,
+    "pageable_copies": 0,
+    "park_failures": 0,
 }
 
 
@@ -152,6 +154,21 @@ def credit_fits(verdict_kwargs: dict, mib: int) -> bool:
     return image_activation_verdict(**vae_phase).action != ACTIVATION_REFUSE
 
 
+def _host_buffer(tensor: Any) -> Any:
+    """A host buffer shaped like ``tensor``: pinned when CUDA is up, pageable when the pinned allocation fails (a
+    pinned-memory limit or host pressure), so a guard that already credited the VAE still parks it."""
+    import torch
+
+    if torch.cuda.is_available():
+        try:
+            return torch.empty_strided(
+                tensor.size(), tensor.stride(), dtype = tensor.dtype, device = "cpu", pin_memory = True
+            )
+        except Exception:  # noqa: BLE001 - pinned allocation refused: the pageable copy is slower, not wrong
+            STATS["pageable_copies"] += 1
+    return torch.empty_strided(tensor.size(), tensor.stride(), dtype = tensor.dtype, device = "cpu")
+
+
 def _host_copies(vae: Any) -> Optional[dict]:
     """Pinned host copies keyed by storage pointer, made once per VAE and refreshed when a tensor changed."""
     import torch
@@ -170,13 +187,7 @@ def _host_copies(vae: Any) -> Optional[dict]:
             or entry[0].stride() != tensor.stride()
             or entry[0].dtype != tensor.dtype
         ):
-            host = torch.empty_strided(
-                tensor.size(),
-                tensor.stride(),
-                dtype = tensor.dtype,
-                device = "cpu",
-                pin_memory = torch.cuda.is_available(),
-            )
+            host = _host_buffer(tensor)
             host.copy_(tensor.detach())
             STATS["host_copies"] += 1
             entry = (host, tensor._version)
@@ -205,7 +216,18 @@ class _Park:
         cuda = self.device.type == "cuda"
         before = torch.cuda.memory_allocated(self.device) if cuda else 0
         with torch.no_grad():
-            hosts = _host_copies(self.vae)
+            try:
+                hosts = _host_copies(self.vae)
+            except Exception as exc:  # noqa: BLE001 - no host room even pageable: the VAE stays on the card
+                # nothing was swapped yet, so the VAE is whole; this request renders unparked, later ones get no credit
+                STATS["park_failures"] += 1
+                _state(self.vae, create = True)["off"] = True
+                if self.logger is not None:
+                    self.logger.warning(
+                        "diffusion.memory: the VAE stays on the card through this edit (host copy failed: %s)",
+                        exc,
+                    )
+                return
             done: dict = {}
             parked = []
             for _module, _kind, _name, tensor in _slots(self.vae):
