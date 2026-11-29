@@ -4290,6 +4290,11 @@ export const ar = {
         hint: "تدريب مسبق مستمر لمجالات أو لغات جديدة.",
         note: "مستمر",
       },
+      dpo: {
+        label: "DPO",
+        hint: "درّب باستخدام أزواج من الردود المفضّلة والمرفوضة.",
+        note: "تفضيل",
+      },
     },
     subtitles: {
       configure: "إعداد التدريب وبدئه",
@@ -4383,6 +4388,7 @@ export const ar = {
             "يبدو أن مجموعة البيانات هذه تحتوي على صور، ولا يمكن بثها.",
           audioDataset:
             "يبدو أن مجموعة البيانات هذه تحتوي على صوت، ولا يمكن بثها.",
+          dpo: "يتطلب DPO مجموعة البيانات كاملة ولا يدعم البث.",
         },
         options: {
           trainOnCompletions: "إكمالات المساعد فقط",
@@ -4402,6 +4408,20 @@ export const ar = {
         },
       },
       auto: "تلقائي",
+      preference: {
+        label: "أزواج التفضيل (DPO)",
+        mapColumns: "تعيين أعمدة التفضيل",
+        selectColumn: "اختر عمودًا",
+        previewPlaceholder:
+          "عيّن أعمدة الموجّه والرد المفضّل والرد المرفوض لمعاينة أزواج التفضيل.",
+        mappingTip:
+          "يجب أن تستخدم كل دور عمودًا مختلفًا. يدعم النص العادي ورسائل الدردشة التي تحتوي على نص فقط.",
+        roles: {
+          prompt: "الموجّه",
+          chosen: "الرد المفضّل",
+          rejected: "الرد المرفوض",
+        },
+      },
       rawText: "نص خام",
       trainSplitStart: "بداية تقسيم التدريب",
       trainSplitStartTooltip:
@@ -4466,6 +4486,7 @@ export const ar = {
         instructionAndOutput: "التعليمات والمخرجات",
         humanAndGpt: "الإنسان وGPT",
         userAndAssistant: "المستخدم والمساعد",
+        promptChosenRejected: "الموجّه والرد المفضّل والرد المرفوض",
       },
       mappingStatus: {
         heuristicTitle: "تعيين مكتشف بالاستدلال",
@@ -4506,6 +4527,12 @@ export const ar = {
       projectNameDescription:
         "يُستخدم في أسماء مجلدات مخرجات التدريب والقيم الافتراضية للتصدير والسجل.",
       loraSettings: "إعدادات LoRA",
+      precision: "الدقة",
+      precisionTooltip:
+        "يدرّب QLoRA مهايئات 4 بت لتقليل الذاكرة؛ يُبقي LoRA النموذج الأساسي دون تكميم.",
+      dpoBeta: "بيتا DPO",
+      dpoBetaTooltip:
+        "قوة تنظيم DPO يجب أن تكون أكبر من 0 ولا تتجاوز 1. كلما زادت القيمة، اقترب النموذج أكثر من النموذج المرجعي؛ الافتراضي: 0.1.",
       trainingHyperparameters: "المعلمات الفائقة للتدريب",
       drafterSettings: "مسودّة فك الترميز التخميني",
       drafterTrain: "تدريب مسودّة فك الترميز التخميني",
@@ -4687,6 +4714,15 @@ export const ar = {
         hfDatasetSplitRequired: "اختر قسم التدريب أو أدخله أولًا.",
         localDatasetRequired: "اختر مجموعة بيانات محلية أولًا.",
         unsupportedDatasetSource: "مصدر مجموعة البيانات غير مدعوم.",
+        dpoRequiresCudaRocm:
+          "يتطلب DPO حاليًا CUDA أو ROCm وغير مدعوم على Apple Silicon.",
+        dpoTextOnly:
+          "يدعم DPO حاليًا النماذج ومجموعات البيانات النصية فقط، دون محتوى صور أو صوت.",
+        dpoBetaRange: "أدخل قيمة بيتا لـ DPO أكبر من 0 ولا تتجاوز 1.",
+        dpoStreamingUnsupported:
+          "يتطلب DPO مجموعة البيانات كاملة؛ أوقف بث مجموعة البيانات.",
+        preferenceMappingRequired:
+          "اختر تنسيق مجموعة البيانات «أزواج التفضيل (DPO)».",
       },
       startFailed: "فشل بدء التدريب",
       startUnconfirmed:
@@ -4815,6 +4851,11 @@ export const ar = {
       lr: "LR",
       gradNorm: "معيار التدرّج",
       gradientNorm: "معيار التدرّج",
+      dpoRewards: "مكافآت DPO",
+      dpoChosenRewards: "مكافأة الرد المفضّل",
+      dpoRejectedRewards: "مكافأة الرد المرفوض",
+      dpoRewardMargins: "هامش المكافأة",
+      dpoRewardAccuracies: "دقة المكافأة",
       step: "الخطوة {step}",
       averageValue: "متوسط {value}",
       waitingForFirstEvaluationStep: "في انتظار خطوة التقييم الأولى...",

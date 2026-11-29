@@ -12,4 +12,8 @@ export interface TrainingChartSeries {
   lrHistory: { step: number; lr: number }[];
   gradNormHistory: { step: number; gradNorm: number }[];
   evalLossHistory: { step: number; loss: number }[];
+  chosenRewardsHistory: { step: number; chosenRewards: number }[];
+  rejectedRewardsHistory: { step: number; rejectedRewards: number }[];
+  rewardMarginsHistory: { step: number; rewardMargins: number }[];
+  rewardAccuraciesHistory: { step: number; rewardAccuracies: number }[];
 }

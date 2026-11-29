@@ -9,6 +9,7 @@ import {
   getTrainingRun,
   onTrainingRunUpdated,
   parseBackendTrainingMethod,
+  toDpoMetricSeries,
   useTrainingActions,
 } from "@/features/training";
 import { normalizeRunParallel } from "@/features/training/lib/parallel-plan";
@@ -108,6 +109,26 @@ function mapToViewData(
     lrHistory,
     gradNormHistory,
     evalLossHistory,
+    chosenRewardsHistory: toDpoMetricSeries(
+      "chosenRewards",
+      metrics.dpo_metric_history,
+      metrics.dpo_metric_step_history,
+    ),
+    rejectedRewardsHistory: toDpoMetricSeries(
+      "rejectedRewards",
+      metrics.dpo_metric_history,
+      metrics.dpo_metric_step_history,
+    ),
+    rewardMarginsHistory: toDpoMetricSeries(
+      "rewardMargins",
+      metrics.dpo_metric_history,
+      metrics.dpo_metric_step_history,
+    ),
+    rewardAccuraciesHistory: toDpoMetricSeries(
+      "rewardAccuracies",
+      metrics.dpo_metric_history,
+      metrics.dpo_metric_step_history,
+    ),
   };
 }
 
@@ -243,6 +264,10 @@ export function HistoricalTrainingView({
         lrHistory={viewData.lrHistory}
         gradNormHistory={viewData.gradNormHistory}
         evalLossHistory={viewData.evalLossHistory}
+        chosenRewardsHistory={viewData.chosenRewardsHistory}
+        rejectedRewardsHistory={viewData.rejectedRewardsHistory}
+        rewardMarginsHistory={viewData.rewardMarginsHistory}
+        rewardAccuraciesHistory={viewData.rewardAccuraciesHistory}
       />
     </div>
   );

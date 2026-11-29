@@ -8,6 +8,7 @@ import { type TranslationKey, translate } from "@/i18n";
 import { primeNativeNotificationPermission } from "@/lib/native-notifications";
 import { toast } from "@/lib/toast";
 import { getTrainingRun } from "../api/history-api";
+import { normalizeTrainingStartRequest } from "../api/mappers";
 import {
   TrainingStartError,
   isTrainingStartOutcomeUnknownError,
@@ -238,7 +239,7 @@ async function loadResumePayload(
   payload.hf_token = attempt.hfToken || null;
   payload.wandb_token = null;
   payload.resume_from_checkpoint = outputDir;
-  return payload;
+  return normalizeTrainingStartRequest(payload);
 }
 
 async function prepareResumeHfToken(

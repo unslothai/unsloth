@@ -82,6 +82,10 @@ test("migration preserves tuned values while protecting them from model defaults
     loraAlphaBeforeCpt: null,
     loraVariantBeforeCpt: null,
     trainOnCompletionsBeforeCpt: null,
+    datasetFormatBeforeDpo: null,
+    datasetManualMappingBeforeDpo: null,
+    packingBeforeDpo: null,
+    trainOnCompletionsBeforeDpo: null,
   });
   assert.equal("wandbToken" in migrated, false);
 });

@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type {
+  DpoMetricHistory,
+  DpoMetricStepHistory,
+} from "../lib/dpo-metrics";
+
 export interface TrainingRunSummary {
   id: string;
   status: "running" | "completed" | "stopped" | "error";
@@ -41,6 +46,8 @@ export interface TrainingRunMetrics {
   grad_norm_step_history: number[];
   eval_loss_history: number[];
   eval_step_history: number[];
+  dpo_metric_history?: DpoMetricHistory | null;
+  dpo_metric_step_history?: DpoMetricStepHistory | null;
   final_epoch: number | null;
   final_num_tokens: number | null;
 }

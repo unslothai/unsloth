@@ -13,6 +13,7 @@ const BACKEND_TRAINING_TYPE: Record<TrainingMethod, string> = {
   lora: "LoRA/QLoRA",
   full: "Full Finetuning",
   cpt: "Continued Pretraining",
+  dpo: "DPO",
 };
 
 const TRAINING_METHOD_LABELS: Record<TrainingMethod, string> = {
@@ -20,6 +21,7 @@ const TRAINING_METHOD_LABELS: Record<TrainingMethod, string> = {
   lora: "LoRA",
   full: "Full",
   cpt: "CPT",
+  dpo: "DPO",
 };
 
 export function toBackendTrainingType(trainingMethod: TrainingMethod): string {
@@ -35,6 +37,16 @@ export function getTrainingMethodLabel(
     return TRAINING_METHOD_LABELS[trainingMethod as TrainingMethod];
   }
   return TRAINING_METHOD_LABELS.full;
+}
+
+export function isTrainingMethodSupportedOnDevice(
+  trainingMethod: TrainingMethod,
+  deviceType?: string,
+): boolean {
+  return (
+    deviceType !== "mac" ||
+    (trainingMethod !== "cpt" && trainingMethod !== "dpo")
+  );
 }
 
 export function isTrainingModelTypeSupportedOnDevice(
@@ -55,7 +67,8 @@ export function isTrainingLoraVariantSupportedOnDevice(
   const usesAdapter =
     trainingMethod === "qlora" ||
     trainingMethod === "lora" ||
-    trainingMethod === "cpt";
+    trainingMethod === "cpt" ||
+    trainingMethod === "dpo";
   return deviceType !== "mac" || !usesAdapter || loraVariant !== "loftq";
 }
 
@@ -65,6 +78,9 @@ export function parseBackendTrainingMethod(
 ): TrainingMethod {
   if (trainingType === "Continued Pretraining") {
     return "cpt";
+  }
+  if (trainingType === "DPO") {
+    return "dpo";
   }
   if (trainingType === "LoRA/QLoRA") {
     return loadIn4Bit ? "qlora" : "lora";

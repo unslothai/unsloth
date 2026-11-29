@@ -11,7 +11,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { useT } from "@/i18n";
+import {
+  PREFERENCE_ROLES,
+  type PreferenceRole,
+  preferenceColumnForRole,
+} from "@/features/training";
+import { type TranslationKey, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import {
   Alert02Icon,
@@ -19,6 +24,13 @@ import {
   SparklesIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { formatCell } from "./dataset-preview-dialog-utils";
+
+const PREFERENCE_ROLE_LABEL_KEYS: Record<PreferenceRole, TranslationKey> = {
+  prompt: "studio.dataset.preference.roles.prompt",
+  chosen: "studio.dataset.preference.roles.chosen",
+  rejected: "studio.dataset.preference.roles.rejected",
+};
 
 const ROLE_LABELS: Record<string, string> = {
   system: "System",
@@ -44,6 +56,7 @@ export function HeaderRolePicker({
   onRoleChange: (role: string | undefined) => void;
   availableRoles: readonly string[];
 }) {
+  const t = useT();
   return (
     <Select
       value={currentRole ?? "_none"}
@@ -58,11 +71,107 @@ export function HeaderRolePicker({
         </SelectItem>
         {availableRoles.map((role) => (
           <SelectItem key={role} value={role} className="text-ui-11">
-            {ROLE_LABELS[role] ?? role}
+            {PREFERENCE_ROLE_LABEL_KEYS[role as PreferenceRole]
+              ? t(PREFERENCE_ROLE_LABEL_KEYS[role as PreferenceRole])
+              : (ROLE_LABELS[role] ?? role)}
           </SelectItem>
         ))}
       </SelectContent>
     </Select>
+  );
+}
+
+export function PreferenceMappingFields({
+  columns,
+  mapping,
+  previewSample,
+  onMappingChange,
+}: {
+  columns: readonly string[];
+  mapping: Record<string, string>;
+  previewSample?: Record<string, unknown>;
+  onMappingChange: (mapping: Record<string, string>) => void;
+}) {
+  const t = useT();
+  return (
+    <div className="grid grid-cols-1 gap-3 mb-4 md:grid-cols-3">
+      {PREFERENCE_ROLES.map((role) => {
+        const selectedColumn = preferenceColumnForRole(mapping, role);
+        return (
+          <div
+            key={role}
+            className="flex min-w-0 flex-col gap-2 rounded-xl border bg-muted/20 p-3"
+          >
+            <span className="text-xs font-medium text-muted-foreground">
+              {t(PREFERENCE_ROLE_LABEL_KEYS[role])}
+            </span>
+            <Select
+              value={selectedColumn ?? "_none"}
+              onValueChange={(value) => {
+                const next = Object.fromEntries(
+                  Object.entries(mapping).filter(
+                    ([column, assignedRole]) =>
+                      assignedRole !== role && column !== value,
+                  ),
+                );
+                if (value !== "_none") next[value] = role;
+                onMappingChange(next);
+              }}
+            >
+              <SelectTrigger className="w-full font-mono text-xs">
+                <SelectValue
+                  placeholder={t("studio.dataset.preference.selectColumn")}
+                />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="_none" className="text-xs">
+                  {t("studio.dataset.preference.selectColumn")}
+                </SelectItem>
+                {columns
+                  .filter(
+                    (column) =>
+                      column === selectedColumn || mapping[column] === role,
+                  )
+                  .map((column) => (
+                    <SelectItem
+                      key={column}
+                      value={column}
+                      className="font-mono text-xs"
+                    >
+                      {column}
+                    </SelectItem>
+                  ))}
+                {columns
+                  .filter((column) => !mapping[column])
+                  .map((column) => (
+                    <SelectItem
+                      key={column}
+                      value={column}
+                      className="font-mono text-xs"
+                    >
+                      {column}
+                    </SelectItem>
+                  ))}
+              </SelectContent>
+            </Select>
+            <div className="min-h-12 rounded-lg bg-background/60 px-2.5 py-2 text-ui-11 leading-relaxed text-muted-foreground">
+              {selectedColumn && previewSample ? (
+                <p
+                  className="line-clamp-3 break-words"
+                  title={formatCell(previewSample[selectedColumn])}
+                >
+                  {formatCell(previewSample[selectedColumn]) || "--"}
+                </p>
+              ) : (
+                <span className="italic opacity-60">
+                  {t("studio.dataset.preference.previewPlaceholder")}
+                </span>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -93,15 +202,18 @@ export function DatasetMappingCard({
 }) {
   const t = useT();
   const entries = Object.entries(mapping);
-  const requiredLabel = isAudio
-    ? t("studio.dataset.mappingRequirements.audioAndText")
-    : isVlm
-      ? t("studio.dataset.mappingRequirements.imageAndText")
-      : format === "alpaca"
-        ? t("studio.dataset.mappingRequirements.instructionAndOutput")
-        : format === "sharegpt"
-          ? t("studio.dataset.mappingRequirements.humanAndGpt")
-          : t("studio.dataset.mappingRequirements.userAndAssistant");
+  const requiredLabel =
+    format === "preference"
+      ? t("studio.dataset.mappingRequirements.promptChosenRejected")
+      : isAudio
+        ? t("studio.dataset.mappingRequirements.audioAndText")
+        : isVlm
+          ? t("studio.dataset.mappingRequirements.imageAndText")
+          : format === "alpaca"
+            ? t("studio.dataset.mappingRequirements.instructionAndOutput")
+            : format === "sharegpt"
+              ? t("studio.dataset.mappingRequirements.humanAndGpt")
+              : t("studio.dataset.mappingRequirements.userAndAssistant");
 
   return (
     <div
@@ -163,7 +275,11 @@ export function DatasetMappingCard({
                 >
                   <span className="font-mono">{col}</span>
                   <span className="mx-1 text-muted-foreground/60">&rarr;</span>
-                  <span>{ROLE_LABELS[role] ?? role}</span>
+                  <span>
+                    {PREFERENCE_ROLE_LABEL_KEYS[role as PreferenceRole]
+                      ? t(PREFERENCE_ROLE_LABEL_KEYS[role as PreferenceRole])
+                      : (ROLE_LABELS[role] ?? role)}
+                  </span>
                 </Badge>
               ))}
             </div>
@@ -189,7 +305,10 @@ export function DatasetMappingCard({
                   </>
                 ) : (
                   <>
-                    <HugeiconsIcon icon={SparklesIcon} className="mr-1.5 h-3.5 w-3.5" />
+                    <HugeiconsIcon
+                      icon={SparklesIcon}
+                      className="mr-1.5 h-3.5 w-3.5"
+                    />
                     AI Assist
                     <Badge
                       variant="outline"
@@ -210,7 +329,10 @@ export function DatasetMappingCard({
           {advisorNotification && (
             <div className="mt-3 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2.5 text-xs text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 space-y-2">
               <div className="flex items-start gap-2">
-                <HugeiconsIcon icon={SparklesIcon} className="size-3.5 shrink-0 mt-0.5" />
+                <HugeiconsIcon
+                  icon={SparklesIcon}
+                  className="size-3.5 shrink-0 mt-0.5"
+                />
                 <span>{advisorNotification}</span>
               </div>
               {advisorSystemPrompt && (
@@ -234,10 +356,12 @@ export function DatasetMappingFooter({
   startBlocked,
   stopRequested,
   startError,
+  preference = false,
   onCancel,
   onStartTraining,
 }: {
   mappingOk: boolean;
+  preference?: boolean;
   startBlocked: boolean;
   stopRequested: boolean;
   startError: string | null;
@@ -250,7 +374,9 @@ export function DatasetMappingFooter({
     <div className="mt-3 flex flex-col gap-2">
       <div className="flex items-center justify-between gap-3">
         <p className="text-ui-11 text-muted-foreground/70 leading-relaxed">
-          Tip: use the role dropdowns in the column headers to assign roles.
+          {preference
+            ? t("studio.dataset.preference.mappingTip")
+            : "Tip: use the role dropdowns in the column headers to assign roles."}
         </p>
         <div className="flex items-center gap-2">
           <Button

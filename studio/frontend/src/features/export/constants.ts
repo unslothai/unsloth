@@ -305,6 +305,7 @@ export const METHOD_LABELS: Record<TrainingMethod, string> = {
   lora: "LoRA",
   full: "Full Fine-tune",
   cpt: "Continued Pretraining",
+  dpo: "DPO",
 };
 
 export const GUIDE_STEPS = [

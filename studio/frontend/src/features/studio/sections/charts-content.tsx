@@ -4,6 +4,7 @@
 import { type ReactElement, useEffect, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useChartPreferencesStore } from "./charts/chart-preferences-store";
+import { DpoRewardChartCard, type DpoRewardPoint } from "./charts/dpo-reward-chart-card";
 import { EvalLossChartCard } from "./charts/eval-loss-chart-card";
 import { GradNormChartCard } from "./charts/grad-norm-chart-card";
 import { LearningRateChartCard } from "./charts/learning-rate-chart-card";
@@ -115,6 +116,33 @@ export function ChartsContent({
     () => compressSeries(metrics.evalLossHistory, MAX_RENDER_POINTS),
     [metrics.evalLossHistory],
   );
+  const dpoData = useMemo(() => {
+    const points = new Map<number, DpoRewardPoint>();
+    const histories = [
+      [metrics.chosenRewardsHistory, "chosenRewards"],
+      [metrics.rejectedRewardsHistory, "rejectedRewards"],
+      [metrics.rewardMarginsHistory, "rewardMargins"],
+      [metrics.rewardAccuraciesHistory, "rewardAccuracies"],
+    ] as const;
+    for (const [history, key] of histories) {
+      for (const point of history) {
+        const existing = points.get(point.step) ?? { step: point.step };
+        points.set(point.step, {
+          ...existing,
+          [key]: (point as DpoRewardPoint)[key],
+        });
+      }
+    }
+    return compressSeries(
+      Array.from(points.values()).sort((a, b) => a.step - b.step),
+      MAX_RENDER_POINTS,
+    );
+  }, [
+    metrics.chosenRewardsHistory,
+    metrics.rejectedRewardsHistory,
+    metrics.rewardMarginsHistory,
+    metrics.rewardAccuraciesHistory,
+  ]);
 
   const allSteps = useMemo(() => {
     const set = new Set<number>();
@@ -127,8 +155,16 @@ export function ChartsContent({
     for (const point of metrics.lrHistory) {
       set.add(point.step);
     }
+    for (const point of dpoData) {
+      set.add(point.step);
+    }
     return Array.from(set).sort((a, b) => a - b);
-  }, [metrics.gradNormHistory, metrics.lossHistory, metrics.lrHistory]);
+  }, [
+    dpoData,
+    metrics.gradNormHistory,
+    metrics.lossHistory,
+    metrics.lrHistory,
+  ]);
 
   useEffect(() => {
     setAvailableSteps(allSteps.length);
@@ -261,6 +297,24 @@ export function ChartsContent({
     return buildYDomain(vals);
   }, [reducedEvalLossData]);
 
+  const dpoDomain = useMemo(
+    () =>
+      buildYDomain(
+        dpoData.flatMap((point) =>
+          [
+            point.chosenRewards,
+            point.rejectedRewards,
+            point.rewardMargins,
+            point.rewardAccuracies,
+          ].filter(
+            (value): value is number =>
+              typeof value === "number" && Number.isFinite(value),
+          ),
+        ),
+      ),
+    [dpoData],
+  );
+
   const evalLossStepTicks = useMemo(() => {
     if (reducedEvalLossData.length < 2) {
       return undefined;
@@ -314,6 +368,14 @@ export function ChartsContent({
         isTraining={isTraining}
         evalEnabled={evalEnabled}
       />
+      {dpoData.length > 0 ? (
+        <DpoRewardChartCard
+          data={dpoData}
+          domain={dpoDomain}
+          visibleStepDomain={visibleStepDomain}
+          xAxisTicks={xAxisTicks}
+        />
+      ) : null}
     </div>
   );
 }

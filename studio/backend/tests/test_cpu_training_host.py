@@ -163,6 +163,7 @@ def cpu_training_host(monkeypatch):
 @pytest.mark.parametrize(
     "overrides, named",
     [
+        (dict(training_type = "DPO", format_type = "preference"), "DPO training"),
         (dict(is_dataset_image = True), "Vision and audio training"),
         (dict(is_dataset_audio = True), "Vision and audio training"),
         (dict(is_embedding = True), "Embedding model training"),

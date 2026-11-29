@@ -4,7 +4,7 @@
 """Pydantic response models for training and model management routes (previously returned as raw dicts)."""
 
 from pydantic import BaseModel, Field
-from typing import Optional, List
+from typing import Dict, Optional, List
 
 
 class TrainingStopResponse(BaseModel):
@@ -25,6 +25,8 @@ class TrainingMetricsResponse(BaseModel):
     grad_norm_step_history: List[int] = Field(
         default_factory = list, description = "Step numbers for gradient norm values"
     )
+    dpo_metric_history: Dict[str, List[float]] = Field(default_factory = dict)
+    dpo_metric_step_history: Dict[str, List[int]] = Field(default_factory = dict)
     current_loss: Optional[float] = Field(None, description = "Most recent loss value")
     current_lr: Optional[float] = Field(None, description = "Most recent learning rate")
     current_step: Optional[int] = Field(None, description = "Most recent step number")

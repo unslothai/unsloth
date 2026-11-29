@@ -8,6 +8,8 @@ export const MODEL_DEFAULT_STATE_KEYS = [
   "contextLength",
   "learningRate",
   "embeddingLearningRate",
+  "dpoBeta",
+  "dpoLoadIn4Bit",
   "optimizerType",
   "lrSchedulerType",
   "loraRank",

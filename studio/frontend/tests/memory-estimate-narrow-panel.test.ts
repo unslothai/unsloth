@@ -248,11 +248,8 @@ test("memory figures are keyboard targets with the full value as their name", ()
 });
 
 test("breakdown captions preserve word groups", () => {
-  assert.ok(
-    render({ expanded: true }).includes(
-      glueNoteItems("f16 · 262,144 tokens · 4 slots"),
-    ),
-  );
+  const note = resolveKvNote(props.estimate!);
+  assert.ok(render({ expanded: true }).includes(glueNoteItems(note)));
 });
 
 test("an item's own spaces do not break", () => {

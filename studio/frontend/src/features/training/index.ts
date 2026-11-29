@@ -97,6 +97,25 @@ export {
   type StartValidationResult,
   validateTrainingConfig,
 } from "./lib/validation";
+export {
+  DPO_CHART_KEYS,
+  DPO_METRIC_KEYS,
+  type DpoMetricHistory,
+  type DpoMetricPoint,
+  type DpoMetricRole,
+  type DpoMetricStepHistory,
+  type DpoMetricValues,
+  formatDpoMetricKey,
+  normalizeDpoMetricValues,
+  toDpoMetricSeries,
+} from "./lib/dpo-metrics";
+export {
+  PREFERENCE_ROLES,
+  type PreferenceRole,
+  derivePreferenceMapping,
+  isPreferenceMappingComplete,
+  preferenceColumnForRole,
+} from "./lib/preference-mapping";
 export { useTrainingReadiness } from "./hooks/use-training-readiness";
 export { useTrainingResourceNotices } from "./hooks/use-training-resource-notices";
 export {

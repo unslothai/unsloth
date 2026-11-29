@@ -11,6 +11,9 @@ from pydantic import BaseModel, Field, model_validator
 class CheckFormatRequest(BaseModel):
     dataset_name: str
     is_vlm: bool = False
+    training_type: Literal["LoRA/QLoRA", "Full Finetuning", "Continued Pretraining", "DPO"] = (
+        "LoRA/QLoRA"
+    )
     subset: Optional[str] = None
     train_split: Optional[str] = "train"
     prefer_local_cache: bool = False

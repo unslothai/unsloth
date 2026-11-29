@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { CheckFormatResponse } from "@/features/training";
+import {
+  type CheckFormatResponse,
+  PREFERENCE_ROLES,
+  derivePreferenceMapping,
+  isPreferenceMappingComplete,
+} from "@/features/training";
 
 const CHATML_ROLES = ["system", "user", "assistant"] as const;
 const ALPACA_ROLES = ["instruction", "input", "output"] as const;
@@ -34,6 +39,9 @@ export function getAvailableRoles(
   format?: string,
   isAudio?: boolean,
 ): readonly string[] {
+  if (format === "preference") {
+    return PREFERENCE_ROLES;
+  }
   if (isAudio) {
     return AUDIO_ROLES;
   }
@@ -55,6 +63,9 @@ export function isMappingComplete(
   format?: string,
   isAudio?: boolean,
 ): boolean {
+  if (format === "preference") {
+    return isPreferenceMappingComplete(mapping);
+  }
   const roles = new Set(Object.values(mapping));
   if (isAudio) {
     return roles.has("audio") && roles.has("text");
@@ -90,6 +101,9 @@ export function deriveDefaultMapping(
   format?: string,
   isAudio?: boolean,
 ): Record<string, string> {
+  if (format === "preference") {
+    return derivePreferenceMapping(data.columns, data.suggested_mapping);
+  }
   if (data.suggested_mapping) {
     return remapRolesForFormat({ ...data.suggested_mapping }, format);
   }

@@ -15,6 +15,8 @@ type CheckDatasetFormatArgs = {
   subset?: string | null;
   split?: string | null;
   isVlm?: boolean;
+  trainingType?: string;
+  objective?: string;
   preferLocalCache?: boolean;
   localPath?: string | null;
   signal?: AbortSignal;
@@ -71,6 +73,8 @@ export async function checkDatasetFormat({
   subset,
   split,
   isVlm,
+  trainingType,
+  objective,
   preferLocalCache,
   localPath,
   signal,
@@ -87,6 +91,8 @@ export async function checkDatasetFormat({
       subset: subset || undefined,
       train_split: split || "train",
       is_vlm: !!isVlm,
+      training_type: trainingType || undefined,
+      objective: objective || undefined,
       prefer_local_cache: !!preferLocalCache,
       local_path: localPath || undefined,
     }),

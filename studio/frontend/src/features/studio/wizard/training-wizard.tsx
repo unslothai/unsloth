@@ -16,6 +16,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { usePlatformStore } from "@/config/env";
 import { HfTokenIndicator } from "@/features/hub";
 import {
   DECISION_MODEL_LABELS,
@@ -32,10 +33,7 @@ import { useT } from "@/i18n";
 import { ChipIcon, Settings01Icon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import type { TrainingMethod } from "@/types/training";
-import {
-  Database02Icon,
-  Edit03Icon,
-} from "@hugeicons/core-free-icons";
+import { Database02Icon, Edit03Icon } from "@hugeicons/core-free-icons";
 import type { ReactNode } from "react";
 import { DatasetPanel } from "../sections/dataset-section";
 import { DatasetSourceToggleAction } from "../sections/dataset-source-toggle";
@@ -98,6 +96,7 @@ function TrainingMethodSelect() {
   const t = useT();
   const trainingMethod = useTrainingConfigStore((s) => s.trainingMethod);
   const setTrainingMethod = useTrainingConfigStore((s) => s.setTrainingMethod);
+  const deviceType = usePlatformStore((state) => state.deviceType);
   const isDecision = useTrainingConfigStore((s) => s.modelType === "decision");
   // Clef and LLM decision models have an LLM backbone, so they take QLoRA; Laya does not.
   const decisionTakesQlora = useTrainingConfigStore(
@@ -148,10 +147,11 @@ function TrainingMethodSelect() {
             (decisionTakesQlora && method === "qlora"),
         ).map((method) => {
           const meta = TRAINING_METHOD_META[method];
+          const unsupportedOnMlx = method === "dpo" && deviceType === "mac";
           return (
             <Tooltip key={method} delayDuration={300}>
               <TooltipTrigger asChild={true} disableClickToggle={true}>
-                <SelectItem value={method}>
+                <SelectItem value={method} disabled={unsupportedOnMlx}>
                   <span className="flex items-center gap-2">
                     <span
                       aria-hidden="true"
@@ -161,6 +161,14 @@ function TrainingMethodSelect() {
                       )}
                     />
                     {t(meta.labelKey)}
+                    {unsupportedOnMlx && (
+                      <span className="text-ui-10 text-muted-foreground">
+                        ·{" "}
+                        {method === "dpo"
+                          ? t("studio.training.validation.dpoRequiresCudaRocm")
+                          : t("studio.params.notSupportedAppleSilicon")}
+                      </span>
+                    )}
                   </span>
                 </SelectItem>
               </TooltipTrigger>
@@ -169,7 +177,11 @@ function TrainingMethodSelect() {
                 sideOffset={10}
                 className="max-w-[calc(220px*var(--ui-space-scale,1))] text-ui-11p5 leading-snug"
               >
-                {t(meta.hintKey)}
+                {unsupportedOnMlx
+                  ? method === "dpo"
+                    ? t("studio.training.validation.dpoRequiresCudaRocm")
+                    : t("studio.params.notSupportedAppleSilicon")
+                  : t(meta.hintKey)}
               </TooltipContent>
             </Tooltip>
           );

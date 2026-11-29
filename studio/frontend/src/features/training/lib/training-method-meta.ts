@@ -7,6 +7,7 @@ import type { TrainingMethod } from "@/types/training";
 export const TRAINING_METHOD_ORDER: readonly TrainingMethod[] = [
   "qlora",
   "lora",
+  "dpo",
   "full",
   "cpt",
 ];
@@ -31,6 +32,12 @@ export const TRAINING_METHOD_META: Record<TrainingMethod, TrainingMethodMeta> =
       hintKey: "studio.methods.lora.hint",
       noteKey: "studio.methods.lora.note",
       dotClass: "bg-sky-500/70",
+    },
+    dpo: {
+      labelKey: "studio.methods.dpo.label",
+      hintKey: "studio.methods.dpo.hint",
+      noteKey: "studio.methods.dpo.note",
+      dotClass: "bg-rose-500/70",
     },
     full: {
       labelKey: "studio.methods.full.label",
