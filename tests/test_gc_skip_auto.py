@@ -1186,6 +1186,29 @@ def test_pipeline_stage_sizes_for_the_schedule_its_steps_ran(monkeypatch):
     monkeypatch.undo()
 
 
+@pytest.mark.parametrize("layout", ["tp", "pp", "fsdp2"])
+def test_card_margin_applies_under_tensor_pipeline_parallel_and_fsdp2(monkeypatch, layout):
+    """5% of the card (#20298) is left free on every rank of these layouts too: with 2 GiB usable a 1 GiB margin
+    keeps 1-2 layers, the 2 GiB margin of a 40 GiB card keeps none."""
+    import types
+
+    kept = {}
+    for total in (8 << 30, 40 << 30):
+        planner, votes, model = _layout_planner(monkeypatch, layout, stage_index = 1)
+        monkeypatch.setitem(
+            type(planner).plan.__globals__, "usable_cuda_bytes", lambda device: 2 << 30
+        )
+        monkeypatch.setattr(
+            torch.cuda,
+            "get_device_properties",
+            lambda device: types.SimpleNamespace(total_memory = total),
+        )
+        _layout_step(planner, model, layout)
+        kept[total] = list(planner.kept)
+        monkeypatch.undo()
+    assert len(kept[8 << 30]) >= 1 and kept[40 << 30] == [], kept
+
+
 def test_unset_env_keeps_every_layer_with_several_pipeline_stages_per_rank(monkeypatch):
     """Interleaved schedules swap a rank's stages in and out per forward: not sized by the default."""
     planner, votes, model = _layout_planner(monkeypatch, "pp", stages_per_rank = 2)
