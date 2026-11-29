@@ -856,15 +856,25 @@ def ep_sync_expert_grads(model):
     rep = _replicas(model)
     if rep is None:
         return
-    grads = [p.grad for _, p in _ep_params(model) if p.requires_grad]
-    if any(g is None for g in grads):
-        grads = []
-        for _, p in _ep_params(model):
-            if p.requires_grad:
-                if p.grad is None:
-                    p.grad = torch.zeros_like(p)
-                grads.append(p.grad)
+    params = [p for _, p in _ep_params(model) if p.requires_grad]
     group = rep.get_group()
+    # A per-expert list leaves an unrouted expert's gradients None (ep_expert_lists). One that no replica routed
+    # to stays None, so the optimizer skips it (no AdamW moments, weight decay or step) as in one process and
+    # under DDP; one that only some replicas routed to is zero-filled on the others so every replica reduces
+    # the same buckets. Every replica holds the same expert parameters, so the mask lines up.
+    if not params:
+        return
+    used = torch.tensor(
+        [p.grad is not None for p in params], dtype = torch.int32, device = params[0].device
+    )
+    dist.all_reduce(used, op = dist.ReduceOp.MAX, group = group)
+    grads = []
+    for p, u in zip(params, used.tolist()):
+        if not u:
+            continue  # None on every replica
+        if p.grad is None:
+            p.grad = torch.zeros_like(p)
+        grads.append(p.grad)
     with torch.no_grad():
         for tensors in _replica_buckets(grads, _REPLICA_BUCKET_BYTES):
             if len(tensors) == 1 and tensors[0].is_contiguous():
