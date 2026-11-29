@@ -6631,6 +6631,48 @@ def _async_grpo_sampler_kl_compute_loss(compute_loss, masked = False):
     return functools.wraps(compute_loss)(namespace[compute_loss.__name__])
 
 
+# TOPR (Tapered Off-Policy REINFORCE, arXiv 2503.14286 Eq. 6): a completion with advantage >= 0 is trained on
+# as on-policy REINFORCE (no importance weight); one with advantage < 0 is weighted by its sequence ratio
+# pi_theta(y) / pi_rollout(y) truncated to [0, 1], held constant. AsyncGRPO's old_log_probs are the sampler's.
+_ASYNC_GRPO_TOPR = (
+    "{i}with torch.no_grad():\n"
+    "{i}    _unsloth_seq_log_ratio = torch.zeros("
+    "int(segment_id.max()) + 1 if segment_id.numel() else 0,"
+    " dtype = torch.promote_types(log_ratio.dtype, torch.float32), device = log_probs.device)"
+    ".index_add_(0, segment_id, torch.nan_to_num(log_ratio.detach(), nan = 0.0).to("
+    "torch.promote_types(log_ratio.dtype, torch.float32)))\n"
+    "{i}    _unsloth_topr_weight = torch.where("
+    "advantages >= 0, 1.0, torch.exp(_unsloth_seq_log_ratio.clamp(max = 0.0))[segment_id])\n"
+    "{i}per_token_loss = -advantages * _unsloth_topr_weight.to(log_probs.dtype) * log_probs\n"
+)
+
+
+@functools.lru_cache(maxsize = None)
+def _async_grpo_topr_compute_loss(compute_loss):
+    source = textwrap.dedent(inspect.getsource(compute_loss))
+    lines = source.splitlines(keepends = True)
+    hits = [
+        n for n, line in enumerate(lines) if line.lstrip().startswith("loss = per_token_loss.sum()")
+    ]
+    if len(hits) != 1 or not all(
+        name in source for name in ("segment_id", "log_ratio", "advantages", "log_probs")
+    ):
+        raise ValueError(
+            "Unsloth: unsloth_topr = True could not find where "
+            f"{compute_loss.__qualname__} reduces its per-token loss (TRL >= 1.16), so TOPR cannot be applied."
+        )
+    line = lines[hits[0]]
+    indent = line[: len(line) - len(line.lstrip())]
+    lines.insert(hits[0], _ASYNC_GRPO_TOPR.format(i = indent))
+    namespace = {}
+    exec(
+        compile("".join(lines), f"<unsloth topr {compute_loss.__qualname__}>", "exec"),
+        compute_loss.__globals__,
+        namespace,
+    )
+    return functools.wraps(compute_loss)(namespace[compute_loss.__name__])
+
+
 def _import_trl_async_grpo_module():
     # TRL >= 1.18: stable module (experimental is a subclassing shim, so both are covered); 1.13-1.17: experimental.
     errors = []
@@ -6715,6 +6757,7 @@ def patch_trl_async_grpo():
         importance_sampling_mask = False,
         unsloth_sampler_kl_coef = 0.0,
         unsloth_sampler_kl_estimator = "k1",
+        unsloth_topr = False,
         **kwargs,
     ):
         sampler_kl_coef = float(unsloth_sampler_kl_coef or 0.0)
@@ -6726,7 +6769,20 @@ def patch_trl_async_grpo():
             raise ValueError(
                 f"Unsloth: unsloth_sampler_kl_estimator must be 'k1' or 'k3', not {unsloth_sampler_kl_estimator!r}."
             )
-        if sampler_kl_coef != 0.0:
+        if unsloth_topr:
+            if importance_sampling_mask or sampler_kl_coef != 0.0:
+                raise ValueError(
+                    "Unsloth: unsloth_topr = True replaces the policy loss, so it cannot be combined with "
+                    "importance_sampling_mask or unsloth_sampler_kl_coef."
+                )
+            topr_config = args[1] if len(args) >= 2 else kwargs.get("args")
+            if topr_config is None or getattr(topr_config, "score_centering", False):
+                raise ValueError(
+                    "Unsloth: unsloth_topr = True replaces the policy loss; set score_centering = False in "
+                    "AsyncGRPOConfig so the forward does not compute the unused centering terms."
+                )
+            masked_loss = _async_grpo_topr_compute_loss(type(self).compute_loss)
+        elif sampler_kl_coef != 0.0:
             masked_loss = _async_grpo_sampler_kl_compute_loss(
                 type(self).compute_loss, bool(importance_sampling_mask)
             )
