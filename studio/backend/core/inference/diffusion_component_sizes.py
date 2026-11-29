@@ -357,14 +357,16 @@ def local_component_sizes(
 
 def manifest_entry_loaded(name: Any, spec: Any) -> bool:
     """Whether a ``model_index.json`` entry is a component the pipeline loads: a public name whose spec is a
-    ``[library, class]`` list with both set. The ONE predicate, shared with the loader's staging selection
-    (DiffusionBackend download plan), so sizing and loading cannot disagree about what is loaded."""
+    ``[library, class]`` list (modular manifests: ``[library, class, {spec}]``) with both names strings. A list of
+    numbers (Qwen-Image-2.1-Turbo's ``sample_sigmas``) is config, not a component. The ONE predicate, shared with the
+    loader's staging selection (DiffusionBackend download plan) and the use_safetensors check, so sizing and loading
+    cannot disagree about what is loaded."""
     return (
         not str(name).startswith("_")
         and isinstance(spec, (list, tuple))
         and len(spec) >= 2
-        and spec[0] is not None
-        and spec[1] is not None
+        and isinstance(spec[0], str)
+        and isinstance(spec[1], str)
     )
 
 
