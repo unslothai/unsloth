@@ -2123,8 +2123,8 @@ class _LoadingState:
     committed: bool = False
     # MiniMax-H3-Image only: re-plans ``planned_files`` when its loader fetches a different DiT than the plan priced.
     h3_image_dit_source: Optional[Callable[[Optional[str]], None]] = None
-    # ... and drops the encoder files when the loader defers the encoder to the first prompt.
-    h3_image_te_deferred: Optional[Callable[[], None]] = None
+    # ... and re-plans the encoder files when the loader defers the encoder or falls back to bf16.
+    h3_image_te_source: Optional[Callable[[str], None]] = None
 
 
 def _account_owned_load(method):
@@ -7786,11 +7786,15 @@ class DiffusionBackend:
                 fam, kwargs.get("transformer_quant"), kwargs.get("gpu_ordinal"), None, te_quant
             )
         )
-        current = {"scheme": planned_scheme, "te": True}
+        current = {"scheme": planned_scheme, "te": True, "te_quant": te_quant}
 
-        def publish(scheme: Optional[str], include_te: bool = True) -> None:
+        def publish(
+            scheme: Optional[str],
+            include_te: bool = True,
+            te_files_quant: Any = te_quant,
+        ) -> None:
             planned, keys = self._h3_image_progress_files(
-                fam, base, scheme, te_quant, hf_token, listings, include_te
+                fam, base, scheme, te_files_quant, hf_token, listings, include_te
             )
             total = sum(size for _r, _n, size in planned)
             if not total:
@@ -7816,14 +7820,17 @@ class DiffusionBackend:
                 loading.expected_bytes = total
             current["scheme"] = scheme
             current["te"] = include_te
+            current["te_quant"] = te_files_quant
 
         def on_dit_source(scheme: Optional[str]) -> None:
             if scheme != current["scheme"]:
-                publish(scheme, current["te"])
+                publish(scheme, current["te"], current["te_quant"])
 
-        def on_te_deferred() -> None:
-            if current["te"]:
-                publish(current["scheme"], False)
+        def on_te_source(source: str) -> None:
+            if source == "deferred" and current["te"]:
+                publish(current["scheme"], False, current["te_quant"])
+            elif source == "bf16" and current["te_quant"] != "bf16":
+                publish(current["scheme"], current["te"], "bf16")
 
         try:
             publish(planned_scheme)
@@ -7833,7 +7840,7 @@ class DiffusionBackend:
         with self._load_cancel_lock:
             if self._load_token == token and self._loading is not None:
                 self._loading.h3_image_dit_source = on_dit_source
-                self._loading.h3_image_te_deferred = on_te_deferred
+                self._loading.h3_image_te_source = on_te_source
 
     def _h3_image_planned_dit_scheme(
         self,
@@ -14024,17 +14031,17 @@ class DiffusionBackend:
 
         return hook
 
-    def _h3_image_te_deferred_hook(self, load_token: Any) -> Callable[[], None]:
-        """The loader's encoder-deferral callback for the in-flight load ``load_token`` (a no-op once not current)."""
+    def _h3_image_te_source_hook(self, load_token: Any) -> Callable[[str], None]:
+        """The loader's encoder-source callback for the in-flight load ``load_token`` (a no-op once not current)."""
 
-        def hook() -> None:
+        def hook(source: str) -> None:
             with self._load_cancel_lock:
                 loading = self._loading
                 if loading is None or self._load_token != load_token:
                     return
-                replan = loading.h3_image_te_deferred
+                replan = loading.h3_image_te_source
             if replan is not None:
-                replan()
+                replan(source)
 
         return hook
 
@@ -14089,7 +14096,7 @@ class DiffusionBackend:
             int8_policy = int8_policy,
             attention_backend = attention_backend,
             on_dit_source = self._h3_image_dit_source_hook(load_token),
-            on_te_deferred = self._h3_image_te_deferred_hook(load_token),
+            on_te_source = self._h3_image_te_source_hook(load_token),
         )
         if baked:
             pipe._unsloth_loras = baked

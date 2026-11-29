@@ -6175,7 +6175,7 @@ def load_minimax_h3_image_pipeline(
     int8_policy: Any = None,
     attention_backend: Optional[str] = None,
     on_dit_source: Optional[Callable[[Optional[str]], None]] = None,
-    on_te_deferred: Optional[Callable[[], None]] = None,
+    on_te_source: Optional[Callable[[str], None]] = None,
 ) -> Any:
     """A ready ``MiniMaxH3ImagePipeline`` for ``repo_id`` (Hub id or local folder) placed for ``device``.
 
@@ -6193,8 +6193,9 @@ def load_minimax_h3_image_pipeline(
 
     ``on_dit_source(scheme)`` is told which DiT files the load is about to fetch, before it fetches them: the hosted
     ``scheme`` checkpoint, or None for the released bf16 shards (also after a hosted file turned out missing), so
-    the load-progress plan counts the files this load really reads. ``on_te_deferred()`` is told the encoder is not
-    fetched by this load (short host memory: it loads per prompt). Their errors never fail the load."""
+    the load-progress plan counts the files this load really reads. ``on_te_source(source)`` is told when the encoder
+    files differ from the requested scheme's: "deferred" (short host memory, fetched per prompt) or "bf16" (the
+    hosted int8 encoder failed and the released bf16 one is fetched instead). Their errors never fail the load."""
     import torch
 
     t0 = time.perf_counter()
@@ -6270,11 +6271,17 @@ def load_minimax_h3_image_pipeline(
         plan.placement,
         "; ".join(plan.reasons),
     )
-    if text_encoder is None and not plan.te_kept_on_host and on_te_deferred is not None:
+
+    def _announce_te(source: str) -> None:
+        if on_te_source is None:
+            return
         try:
-            on_te_deferred()
+            on_te_source(source)
         except Exception as exc:  # noqa: BLE001 - progress bookkeeping only
-            logger.debug("diffusion.minimax_h3_image: encoder deferral hook failed: %r", exc)
+            logger.debug("diffusion.minimax_h3_image: encoder source hook failed: %r", exc)
+
+    if text_encoder is None and not plan.te_kept_on_host:
+        _announce_te("deferred")
     stats: dict = {"layout": "supplied", "quantized_linears": 0, "bytes_read": 0}
     # Any selection (a weight-0 one included) loads the release DiT, so weights 0 and 1 run the same base weights.
     lora_deltas = read_lora_deltas(list(loras)) if loras else None
@@ -6401,6 +6408,7 @@ def load_minimax_h3_image_pipeline(
                 "Studio's hosted int8 text encoder could not be loaded (check the network or the Hugging Face "
                 "cache), and the bf16 encoder it would fall back to",
             )
+            _announce_te("bf16")
 
         text_encoder, engaged_te = load_h3_image_text_encoder(
             te_scheme, fallback_check = _bf16_fits, **te_kwargs

@@ -334,7 +334,7 @@ def test_encoder_fetch_repo_keeps_an_upstream_cached_in_the_loaders_cache_dir(
 def test_deferred_encoder_leaves_the_plan(hub, monkeypatch):
     # Short host memory: the loader fetches the encoder on the first prompt, so this load never downloads it.
     def during(backend, token):
-        backend._h3_image_te_deferred_hook(token)()
+        backend._h3_image_te_source_hook(token)("deferred")
 
     seen = _run_h3_load(monkeypatch, during = during)
     repos = {r for r, _n, _s in seen["loading"].planned_files}
@@ -349,5 +349,19 @@ def test_loader_announces_a_deferred_encoder(monkeypatch):
     from core.inference import diffusion_minimax_h3_image as h3i
 
     src = inspect.getsource(h3i.load_minimax_h3_image_pipeline)
-    assert "on_te_deferred" in inspect.signature(h3i.load_minimax_h3_image_pipeline).parameters
-    assert "not plan.te_kept_on_host and on_te_deferred is not None" in src
+    assert "on_te_source" in inspect.signature(h3i.load_minimax_h3_image_pipeline).parameters
+    assert '_announce_te("deferred")' in src
+    # The bf16 fallback is announced inside the check that admits it, before the bf16 fetch.
+    fits = src[src.index("def _bf16_fits") :][:600]
+    assert '_announce_te("bf16")' in fits, fits
+
+
+def test_int8_encoder_fallback_replans_to_the_bf16_encoder(hub, monkeypatch):
+    # The hosted int8 encoder failed and the loader fetches the released bf16 one: the bar counts those shards.
+    def during(backend, token):
+        backend._h3_image_te_source_hook(token)("bf16")
+
+    seen = _run_h3_load(monkeypatch, during = during)
+    planned = {(r, n) for r, n, _s in seen["loading"].planned_files}
+    assert (TE_MIRROR, "text_encoder/model-00002-of-00002.safetensors") in planned
+    assert not any(r == TE_INT8_REPO for r, _n in planned)
