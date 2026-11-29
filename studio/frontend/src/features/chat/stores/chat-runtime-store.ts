@@ -6187,6 +6187,14 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     if (globalThreadScopedDefaults !== null) {
       globalThreadScopedDefaults = { ...globalThreadScopedDefaults, permissionMode };
     }
+    // A chat still loading holds this pick as its edit and restores the pre-window default when it
+    // pairs, so the window's copy has to move too.
+    if (pairingWindowDefaults !== null) {
+      pairingWindowDefaults = { ...pairingWindowDefaults, permissionMode };
+    }
+    if (isHeldThreadScopedField("permissionMode")) {
+      hydratedDefaultsByHeldField.set("permissionMode", permissionMode);
+    }
   },
   setBypassPermissions: (bypassPermissions) =>
     // Not persisted: a reload must not keep the bypass unaccepted.

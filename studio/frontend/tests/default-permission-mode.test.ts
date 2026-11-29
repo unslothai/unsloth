@@ -32,7 +32,7 @@ const CHAT = "chat-open-in-settings";
 
 async function load(name: string) {
   const module = (await import(`${STORE}?scenario=${name}`)) as Runtime;
-  return () => module.useChatRuntimeStore.getState();
+  return Object.assign(() => module.useChatRuntimeStore.getState(), { module });
 }
 
 function open(
@@ -103,4 +103,24 @@ test("Full access picked in Settings is never stored as the default", async () =
   assert.equal(browser.store.get(MODE_KEY), "ask");
   const restarted = await load("settings-full-restart");
   assert.equal(restarted().permissionMode, "ask");
+});
+
+test("a Settings pick while a chat's settings are still loading is the default once they land", async () => {
+  threadRows.reset();
+  threadRows.rows.set(CHAT, { permissionMode: "off" });
+  browser.store.set(MODE_KEY, "off");
+  const state = await load("settings-during-pairing");
+  state().setActiveThreadId(CHAT);
+  state.module.beginThreadScopedPairing(CHAT);
+
+  state().setDefaultPermissionMode("ask");
+  state().applyThreadScopedSettings(
+    CHAT,
+    sanitizeThreadScopedSettings(threadRows.rows.get(CHAT) ?? {}),
+  );
+  await settle();
+  assert.equal(state().permissionMode, "ask", "the chat takes the pick");
+
+  open(state, null);
+  assert.equal(state().permissionMode, "ask", "and so does a new chat");
 });
