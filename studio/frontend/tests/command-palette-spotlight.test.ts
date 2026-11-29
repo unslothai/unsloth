@@ -416,13 +416,15 @@ test("sortRunnableScheduledTasks orders enabled tasks before paused tasks alphab
   assert.equal(input[0].id, "1");
 });
 
-test("scheduledTaskKeywords includes task title and optional model", () => {
+test("scheduledTaskKeywords includes task title, optional model, and displayed action labels", () => {
   const withModel = scheduledTaskKeywords(
     makeScheduledTask({ title: "Morning Brief", model: "llama-3.3" }),
+    ["Run now"],
   );
   assert.ok(withModel.includes("Morning Brief"));
   assert.ok(withModel.includes("llama-3.3"));
   assert.ok(withModel.includes("scheduled"));
+  assert.ok(withModel.includes("Run now"));
 
   const withoutModel = scheduledTaskKeywords(
     makeScheduledTask({ title: "Cleanup", model: null }),
@@ -467,6 +469,9 @@ test("Spotlight component wires loaded models, MCP, skills, safe permissions, an
   assert.doesNotMatch(spotlightSource, /useShortcutAvailable\("openModelPicker"/);
   assert.match(spotlightSource, /const handleSwitchModel = runAfterClose\(/);
   assert.match(spotlightSource, /retryShortcutUntilHandled\(/);
+  assert.match(spotlightSource, /!inCompareMode && \(/);
+  assert.match(spotlightSource, /t\("shell\.commandPalette\.unloadModel"\)/);
+  assert.match(spotlightSource, /t\("shell\.commandPalette\.runTaskNow"\)/);
   assert.match(paletteSource, /scheduleAfterModalClose\(/);
   assert.match(paletteSource, /runAfterClose\(\(\) => requestFind\(null\)\)/);
   assert.match(

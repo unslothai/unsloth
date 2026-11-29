@@ -123,10 +123,18 @@ export function sortRunnableScheduledTasks(
   });
 }
 
-export function scheduledTaskKeywords(task: ScheduledTask): string[] {
+export function scheduledTaskKeywords(
+  task: ScheduledTask,
+  extraLabels: readonly string[] = [],
+): string[] {
   const keywords = ["scheduled", "schedule", "task", "run", task.title];
   if (task.model) {
     keywords.push(task.model);
+  }
+  for (const label of extraLabels) {
+    if (label) {
+      keywords.push(label);
+    }
   }
   return keywords;
 }

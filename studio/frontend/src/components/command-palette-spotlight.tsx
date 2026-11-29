@@ -161,7 +161,11 @@ export function CommandPaletteSpotlight({
 }: CommandPaletteSpotlightProps) {
   const t = useT();
   const navigate = useNavigate();
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const location = useRouterState({ select: (s) => s.location });
+  const pathname = location.pathname;
+  const inCompareMode =
+    pathname === "/chat" &&
+    Boolean((location.search as Record<string, unknown> | undefined)?.compare);
 
   // Loaded models: poll and read status only while the palette is open.
   const { entries, ejecting, eject, refresh: refreshLoadedModels } = useLoadedModels(
@@ -241,7 +245,9 @@ export function CommandPaletteSpotlight({
     const dispatch = () => {
       retryShortcutUntilHandled(
         () => triggerShortcut("openModelPicker"),
-        () => window.location.pathname === "/chat",
+        () =>
+          window.location.pathname === "/chat" &&
+          !new URLSearchParams(window.location.search).has("compare"),
       );
     };
     if (pathname === "/chat") {
@@ -362,6 +368,7 @@ export function CommandPaletteSpotlight({
                     "vram",
                     "memory",
                     "model",
+                    t("shell.commandPalette.unloadModel"),
                     entry.kind,
                     entry.name,
                     label,
@@ -394,18 +401,20 @@ export function CommandPaletteSpotlight({
         heading={t("shell.commandPalette.quickControls")}
         className="p-0"
       >
-        <SpotlightItem
-          keywords={["model", "switch", "swap", "picker", "chat", "load"]}
-          onSelect={handleSwitchModel}
-        >
-          <HugeiconsIcon icon={MessageCircleIcon} strokeWidth={1.75} />
-          <span>{t("shell.commandPalette.switchChatModel")}</span>
-          {modelPickerLabel && (
-            <CommandShortcut className="text-ui-11 font-normal">
-              {modelPickerLabel}
-            </CommandShortcut>
-          )}
-        </SpotlightItem>
+        {!inCompareMode && (
+          <SpotlightItem
+            keywords={["model", "switch", "swap", "picker", "chat", "load"]}
+            onSelect={handleSwitchModel}
+          >
+            <HugeiconsIcon icon={MessageCircleIcon} strokeWidth={1.75} />
+            <span>{t("shell.commandPalette.switchChatModel")}</span>
+            {modelPickerLabel && (
+              <CommandShortcut className="text-ui-11 font-normal">
+                {modelPickerLabel}
+              </CommandShortcut>
+            )}
+          </SpotlightItem>
+        )}
         <SpotlightItem
           keywords={["mcp", "tools", "servers", "toggle", "enable", "disable"]}
           onSelect={handleToggleMcp}
@@ -485,7 +494,12 @@ export function CommandPaletteSpotlight({
                   key={task.id}
                   value={`${task.title} ${task.id}`}
                   disabled={running}
-                  keywords={scheduledTaskKeywords(task)}
+                  keywords={scheduledTaskKeywords(task, [
+                    t("shell.commandPalette.runTaskNow"),
+                    ...(!task.enabled
+                      ? [t("shell.commandPalette.taskPaused")]
+                      : []),
+                  ])}
                   onSelect={handleRunScheduledTask(task)}
                 >
                   <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} />
