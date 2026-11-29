@@ -2215,7 +2215,7 @@ def _lift_inline_image_values(value: Any) -> tuple[Any, list[tuple[str, str]]]:
 
 
 def _same_json_value(decoded: Any, value: Any) -> bool:
-    # Python equality alone treats JSON booleans as numbers, even inside lists.
+    # Python == treats JSON booleans as 0/1, even inside lists.
     return decoded == value and json.dumps(decoded, sort_keys = True, allow_nan = False) == json.dumps(
         value, sort_keys = True, allow_nan = False
     )
@@ -2254,7 +2254,7 @@ def _flatten_result(result: Any, ui_resource_uri: Optional[str] = None) -> str:
     payloads = set()
     omitted = 0
     structured = getattr(result, "structured_content", None)
-    # FastMCP wraps non-object results while keeping the original value in text content.
+    # FastMCP wraps non-object results under "result"; the text block repeats the value.
     wrapped = (
         structured.get("result", _MIRRORED)
         if isinstance(structured, dict) and len(structured) == 1
