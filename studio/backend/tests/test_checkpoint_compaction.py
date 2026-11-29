@@ -343,10 +343,13 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
         assert report["dropped_messages"] == recorded - (2 if delete_older_turn else 0)
         assert report["prompt_tokens_after"] == count(replayed)
         assert not report["checkpoint_started"]
-        assert tool_answer and report["boundary_tool_answer"] == tool_answer
+        assert tool_answer and report["boundary_tool_answer"]
+        if not delete_older_turn:
+            assert report["boundary_tool_answer"] == tool_answer
 
 
-def test_saved_tool_answer_distinguishes_repeated_tool_turns(monkeypatch):
+@pytest.mark.parametrize("second_call", [1, 2])
+def test_saved_tool_answer_distinguishes_repeated_tool_turns(monkeypatch, second_call):
     from core.inference import llama_cpp
 
     question = {"role": "user", "content": "Check the rollout status."}
@@ -359,7 +362,7 @@ def test_saved_tool_answer_distinguishes_repeated_tool_turns(monkeypatch):
         dict(followup),
         {"role": "assistant", "content": "Standing by."},
         question,
-        *_exchange(2, "Deployment log " * 1000),
+        *_exchange(second_call, "Deployment log " * 1000),
         answer,
         followup,
     ]

@@ -435,8 +435,31 @@ def _tool_answer_before(
     return None
 
 
+def _visible_message_bytes(message: dict) -> bytes:
+    role = message.get("role")
+    if role in ("user", "assistant") and not message.get("tool_calls"):
+        return json.dumps((role, _text_of(message))).encode()
+    return b""
+
+
+def _tool_answer_replay_key(
+    key: str, answer: dict, messages: list[dict], source: Optional[list[dict]]
+) -> str:
+    # A refit may already have dropped earlier messages. Use the same original prefix.
+    original = source if source and any(message is answer for message in source) else messages
+    prefix = hashlib.sha256()
+    for message in original:
+        prefix.update(_visible_message_bytes(message))
+        if message is answer:
+            break
+    return f"{key}:{prefix.hexdigest()}"
+
+
 def saved_tool_answer_boundary(messages: list[dict], key: str) -> Optional[int]:
     """Find the saved pair's follow-up, counted without system and developer messages."""
+    pair_key, _, saved_prefix = key.partition(":")
+    prefix = hashlib.sha256()
+    first_match = None
     position = 0
     for index, message in enumerate(messages):
         role = message.get("role")
@@ -447,11 +470,16 @@ def saved_tool_answer_boundary(messages: list[dict], key: str) -> Optional[int]:
             if pair is not None:
                 question, candidate_key = pair
                 if _matches_tool_answer(
-                    key, candidate_key, messages[question], messages[index - 1]
+                    pair_key, candidate_key, messages[question], messages[index - 1]
                 ):
-                    return position
+                    if not saved_prefix or prefix.hexdigest() == saved_prefix:
+                        return position
+                    if first_match is None:
+                        first_match = position
+        prefix.update(_visible_message_bytes(message))
         position += 1
-    return None
+    # After edits, matching an earlier occurrence keeps more live history.
+    return first_match
 
 
 def _with_completed_tool_answer(
@@ -463,6 +491,7 @@ def _with_completed_tool_answer(
 ) -> tuple[list[dict], str]:
     """Rejoin the question and answer immediately before the surviving history."""
     positions = {id(message): index for index, message in enumerate(kept)}
+    expected_pair = expected_key.partition(":")[0] if expected_key is not None else None
     for index in range(len(messages) - 1, 0, -1):
         followup = messages[index]
         if followup.get("role") != "user" or id(followup) not in positions:
@@ -474,11 +503,12 @@ def _with_completed_tool_answer(
         if pair is not None:
             question, key = pair
             if all(id(message) not in positions for message in messages[question : index - 1]) and (
-                expected_key is None
-                or _matches_tool_answer(expected_key, key, messages[question], answer)
+                expected_pair is None
+                or _matches_tool_answer(expected_pair, key, messages[question], answer)
             ):
                 at = positions[id(followup)]
-                return [*kept[:at], messages[question], answer, *kept[at:]], key
+                replay_key = _tool_answer_replay_key(key, answer, messages, source)
+                return [*kept[:at], messages[question], answer, *kept[at:]], replay_key
         break
     return kept, ""
 
