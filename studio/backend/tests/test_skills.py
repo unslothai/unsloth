@@ -1657,7 +1657,6 @@ def test_parse_memo_matches_uncached_copies_and_bounds(monkeypatch):
     assert skills._parse_skill_markdown_cached(raw, "memo") == skills._parse_skill_markdown(
         raw, "memo"
     )
-    # The parent name is part of the key: the same bytes under another folder still fail.
     with pytest.raises(skills.SkillError, match = "must match its parent directory"):
         skills._parse_skill_markdown_cached(raw, "other")
     for index in range(3):
@@ -1695,7 +1694,6 @@ def test_parse_memo_rereads_edits_and_keeps_permission_checks(isolated_skills, m
     assert skills.list_skills()[0]["valid"] is False
     with pytest.raises(skills.SkillNotFoundError):
         skills.read_skill_instructions("memo")
-    # A warm memo never bypasses the enabled check.
     (root / "SKILL.md").write_text(
         "---\nname: memo\ndescription: Second.\n---\nNew", encoding = "utf-8"
     )

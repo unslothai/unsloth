@@ -111,14 +111,12 @@ def mentioned_skill_names(text: str) -> list[str]:
     return list(dict.fromkeys(match[1] for match in _TOKEN.finditer(text)))
 
 
-# Every request rescans earlier user turns; a pasted 50 KB turn costs ~13 ms per parse.
 _NAMES_CACHE: OrderedDict[bytes, tuple[str, ...]] = OrderedDict()
 _NAMES_CACHE_MAX = 256
 _NAMES_LOCK = threading.Lock()
 
 
 def _cached_mentioned_skill_names(text: str) -> list[str]:
-    # Keyed on a digest so the cache never holds whole pasted messages.
     key = hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest()
     with _NAMES_LOCK:
         names = _NAMES_CACHE.get(key)

@@ -475,7 +475,7 @@ def _parse_skill_markdown(raw: bytes, parent_name: Optional[str] = None) -> dict
     return parsed
 
 
-# Each request rediscovers every root 1+K times; only the pure parse of identical bytes is reused.
+# Memoizes the pure parse only: output may depend on raw bytes and parent_name alone.
 _PARSE_CACHE: OrderedDict[tuple[bytes, Optional[str]], dict] = OrderedDict()
 _PARSE_CACHE_MAX = 1024
 _PARSE_LOCK = threading.Lock()
@@ -488,7 +488,6 @@ def _parse_skill_markdown_cached(raw: bytes, parent_name: Optional[str]) -> dict
         if parsed is not None:
             _PARSE_CACHE.move_to_end(key)
             return copy.deepcopy(parsed)
-    # Failures raise before caching, so a broken manifest is re-parsed and re-reported each time.
     parsed = _parse_skill_markdown(raw, parent_name)
     with _PARSE_LOCK:
         _PARSE_CACHE[key] = copy.deepcopy(parsed)
