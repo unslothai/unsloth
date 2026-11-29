@@ -97,25 +97,56 @@ class _SentinelParent:
         return True
 
 
+def _creator_sentinel():
+    """(sentinel, end_creator, cleanup) in the form multiprocessing's own sentinel takes on this OS: a pipe read end
+    on POSIX, a process handle on Windows (where wait() reads integers as native handles, not CRT fds)."""
+    if sys.platform == "win32":
+        import subprocess
+
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin = subprocess.PIPE
+        )
+
+        def end():
+            proc.stdin.close()
+            proc.wait(10)
+
+        def cleanup():
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(10)
+
+        return int(proc._handle), end, cleanup
+    read_fd, write_fd = os.pipe()
+    state = {"w": write_fd}
+
+    def end():
+        os.close(state.pop("w"))
+
+    def cleanup():
+        if "w" in state:
+            os.close(state.pop("w"))
+        os.close(read_fd)
+
+    return read_fd, end, cleanup
+
+
 def test_bind_watches_the_creator_off_linux(monkeypatch):
     import multiprocessing
     import threading
 
-    read_fd, write_fd = os.pipe()
+    sentinel, end_creator, cleanup = _creator_sentinel()
     exited = threading.Event()
     monkeypatch.setattr(pl, "_is_linux", lambda: False)
     monkeypatch.setattr(pl.os, "_exit", lambda code: exited.set())
-    monkeypatch.setattr(multiprocessing, "parent_process", lambda: _SentinelParent(read_fd))
+    monkeypatch.setattr(multiprocessing, "parent_process", lambda: _SentinelParent(sentinel))
     try:
         pl.bind_current_process_to_parent_lifetime()
         assert not exited.wait(0.3), "exited while the creator is alive"
-        os.close(write_fd)  # the creator's end closes when it dies
-        write_fd = None
+        end_creator()
         assert exited.wait(5), "no exit after the creator went away"
     finally:
-        if write_fd is not None:
-            os.close(write_fd)
-        os.close(read_fd)
+        cleanup()
 
 
 def test_bind_without_a_sentinel_is_a_no_op_off_linux(monkeypatch):
