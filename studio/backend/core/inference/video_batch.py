@@ -62,11 +62,12 @@ AUTO_FAMILIES = WAN_AUTO_FAMILIES | {LTX25_FAMILY}
 # Batch sizes Auto may run, per family: the sizes whose quality gate passed. Another size renders its clips one at
 # a time (force runs any size). TI2V-5B: 2 and 4 passed, text only and first frame; 3 was never run.
 AUTO_SIZES = {LTX25_FAMILY: frozenset({2, 4}), "wan2.2-ti2v-5b": frozenset({2, 4})}
-# Render shapes Auto may batch, per family, as (width, height, frames, steps): the shapes the speed and quality gates
-# ran at. A batch's win depends on how compute bound one clip already is (an L4 at the same shape gained nothing),
-# and its byte-identity on the kernels that shape picks, so another canvas, length or step count renders one clip at
-# a time on Auto (force batches any). TI2V-5B: 960x544, 33 frames, 12 steps, in both PRs. A family not listed has no
-# shape gate (LTX-2.5 is gated by its sizes and placement).
+# Render shapes Auto may batch, per family, as (width, height, frames, fewest steps): the canvas and length the speed
+# and quality gates ran at. A batch's win depends on how compute bound one clip's step already is (an L4 at the same
+# shape gained nothing) and its byte-identity on the kernels that shape picks, so another canvas or length renders
+# one clip at a time on Auto (force batches any). More steps only repeat the measured step (the serial encode and
+# decode weigh less), fewer were never run. TI2V-5B: 960x544, 33 frames, 12 steps, in both PRs. A family not listed
+# has no shape gate (LTX-2.5 is gated by its sizes and placement).
 AUTO_SHAPES = {"wan2.2-ti2v-5b": frozenset({(960, 544, 33, 12)})}
 
 _OFF = frozenset({"0", "off", "false", "no", "disable", "disabled"})
@@ -223,9 +224,9 @@ def auto_shape_decline(
         shape = (int(width), int(height), int(num_frames), int(steps))
     except (TypeError, ValueError):
         return f"Auto batches {name} clips only at a measured shape, and this one is unreadable"
-    if shape in shapes:
+    if any(shape[:3] == (w, h, f) and shape[3] >= s for w, h, f, s in shapes):
         return None
-    measured = ", ".join(f"{w}x{h} {f} frames {s} steps" for w, h, f, s in sorted(shapes))
+    measured = ", ".join(f"{w}x{h} {f} frames, {s}+ steps" for w, h, f, s in sorted(shapes))
     return (
         f"Auto batches {name} clips only at the measured shape ({measured}), not "
         f"{shape[0]}x{shape[1]} {shape[2]} frames {shape[3]} steps"

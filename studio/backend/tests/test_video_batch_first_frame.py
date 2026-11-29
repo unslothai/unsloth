@@ -360,10 +360,13 @@ def test_auto_batches_ti2v_5b_only_at_the_measured_shape(monkeypatch):
         dict(measured, width = 544, height = 960),  # portrait: never run
         dict(measured, width = 1280, height = 704),  # the 720p preset
         dict(measured, num_frames = 121),
-        dict(measured, steps = 20),
-        dict(measured, steps = None),  # the family default, not 12
+        dict(measured, steps = 8),  # fewer steps than measured: the serial encode / decode weigh more
     ):
         assert "measured shape" in video_batch.auto_shape_decline(fam, **other)
+    # more steps repeat the measured step; the family default is more than 12
+    assert video_batch.auto_shape_decline(fam, **dict(measured, steps = 20)) is None
+    assert fam.default_steps >= 12
+    assert video_batch.auto_shape_decline(fam, **dict(measured, steps = None)) is None
     # LTX-2.5 has no shape gate here (its own sizes and placement gate it).
     ltx = detect_video_family("Lightricks/LTX-2.5-Diffusers")
     assert video_batch.auto_shape_decline(ltx, width = 64, height = 64, num_frames = 9, steps = 8) is None
