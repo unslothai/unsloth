@@ -149,3 +149,48 @@ def test_real_zoo_import_keeps_nccl_info(switch):
         timeout = 600,
     ).stdout
     assert "NCCL_DEBUG=INFO" in out.splitlines()
+
+
+def _with_torch(monkeypatch, version):
+    mod = _module()
+    monkeypatch.setattr(mod, "_torch_version", lambda: version)
+    return mod
+
+
+@pytest.mark.parametrize("version", [(2, 6), (2, 14), None])
+def test_backend_left_alone_where_nccl_is_the_legacy_default(monkeypatch, capsys, version):
+    env = {"UNSLOTH_DEBUG_DISTRIBUTED": "1"}
+    changed = _with_torch(monkeypatch, version).apply_debug_distributed_env(env)
+    assert "TORCH_DIST_USE_NCCL2" not in env and "TORCH_DIST_USE_NCCL2" not in changed
+    assert capsys.readouterr().err == ""
+
+
+def test_torch_2_15_selects_legacy_nccl_for_the_desync_report(monkeypatch):
+    # torch 2.15's default nccl2 ignores TORCH_NCCL_DESYNC_DEBUG; =0 builds the legacy ProcessGroupNCCL.
+    env = {"UNSLOTH_DEBUG_DISTRIBUTED": "1"}
+    changed = _with_torch(monkeypatch, (2, 15)).apply_debug_distributed_env(env)
+    assert env["TORCH_DIST_USE_NCCL2"] == "0" and "TORCH_DIST_USE_NCCL2" in changed
+
+
+@pytest.mark.parametrize("user_value", ["1", "0", ""])
+def test_torch_2_15_keeps_the_users_backend_choice(monkeypatch, user_value):
+    env = {"UNSLOTH_DEBUG_DISTRIBUTED": "1", "TORCH_DIST_USE_NCCL2": user_value}
+    changed = _with_torch(monkeypatch, (2, 15)).apply_debug_distributed_env(env)
+    assert env["TORCH_DIST_USE_NCCL2"] == user_value and "TORCH_DIST_USE_NCCL2" not in changed
+
+
+@pytest.mark.parametrize("version", [(2, 16), (3, 0)])
+def test_torch_2_16_says_desync_debug_is_unavailable(monkeypatch, capsys, version):
+    env = {"UNSLOTH_DEBUG_DISTRIBUTED": "1"}
+    changed = _with_torch(monkeypatch, version).apply_debug_distributed_env(env)
+    assert "TORCH_DIST_USE_NCCL2" not in env and "TORCH_DIST_USE_NCCL2" not in changed
+    assert "no TORCH_NCCL_DESYNC_DEBUG report" in capsys.readouterr().err
+
+
+def test_torch_version_is_read_without_importing_torch(monkeypatch):
+    import sys
+
+    monkeypatch.delitem(sys.modules, "torch", raising = False)
+    version = _module()._torch_version()
+    assert version is None or (isinstance(version, tuple) and len(version) == 2)
+    assert "torch" not in sys.modules
