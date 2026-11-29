@@ -68,6 +68,7 @@ import {
   isDirectPermissionMode,
   isScheduledTaskActive,
   loadedModelSubtitle,
+  retryShortcutUntilHandled,
   scheduledTaskKeywords,
   sortRunnableScheduledTasks,
   unloadAllLoadedModels,
@@ -237,11 +238,17 @@ export function CommandPaletteSpotlight({
   });
 
   const handleSwitchModel = runAfterClose(() => {
+    const dispatch = () => {
+      retryShortcutUntilHandled(
+        () => triggerShortcut("openModelPicker"),
+        () => window.location.pathname === "/chat",
+      );
+    };
     if (pathname === "/chat") {
-      void triggerShortcut("openModelPicker");
+      dispatch();
     } else {
       void navigate({ to: "/chat" }).then(() => {
-        requestAnimationFrame(() => void triggerShortcut("openModelPicker"));
+        dispatch();
       });
     }
   });

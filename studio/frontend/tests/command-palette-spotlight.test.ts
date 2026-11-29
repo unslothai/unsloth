@@ -10,6 +10,7 @@ import {
   isDirectPermissionMode,
   isScheduledTaskActive,
   loadedModelSubtitle,
+  retryShortcutUntilHandled,
   scheduleAfterModalClose,
   scheduledTaskKeywords,
   sortRunnableScheduledTasks,
@@ -165,8 +166,8 @@ test("unloadAllLoadedModels serializes ejects so chat-stop confirmations cannot 
   });
 });
 
-test("scheduleAfterModalClose waits until modal unmounts before invoking action", () => {
-  let framesOpen = 3;
+test("scheduleAfterModalClose waits until modal unmounts even on 240Hz displays", () => {
+  let clock = 0;
   let ran = 0;
   const queue: (() => void)[] = [];
 
@@ -174,25 +175,28 @@ test("scheduleAfterModalClose waits until modal unmounts before invoking action"
     () => {
       ran += 1;
     },
-    () => framesOpen > 0,
+    () => clock < 200,
     (cb) => {
       queue.push(cb);
     },
-    10,
+    500,
+    () => clock,
   );
 
+  // Simulate 240Hz (~4ms per frame): 50 frames = 200ms > 180ms exit animation.
   while (queue.length > 0) {
     const next = queue.shift()!;
+    clock += 4;
     next();
-    if (framesOpen > 0) framesOpen -= 1;
   }
 
   assert.equal(ran, 1);
+  assert.ok(clock >= 200);
 });
 
-test("scheduleAfterModalClose falls back after maxFrames if modal never clears", () => {
+test("scheduleAfterModalClose falls back after maxWaitMs if modal never clears", () => {
+  let clock = 1000;
   let ran = 0;
-  let frames = 0;
   const queue: (() => void)[] = [];
 
   scheduleAfterModalClose(
@@ -201,18 +205,67 @@ test("scheduleAfterModalClose falls back after maxFrames if modal never clears",
     },
     () => true,
     (cb) => {
-      frames += 1;
       queue.push(cb);
     },
-    4,
+    500,
+    () => clock,
   );
 
   while (queue.length > 0) {
-    queue.shift()!();
+    const next = queue.shift()!;
+    clock += 100;
+    next();
   }
 
   assert.equal(ran, 1);
-  assert.equal(frames, 5);
+  assert.equal(clock, 1500);
+});
+
+test("retryShortcutUntilHandled waits for lazy shortcut registration and stops if aborted", () => {
+  let clock = 0;
+  let attempts = 0;
+  const queue: (() => void)[] = [];
+
+  retryShortcutUntilHandled(
+    () => {
+      attempts += 1;
+      return attempts === 4;
+    },
+    () => true,
+    (cb) => {
+      queue.push(cb);
+    },
+    3000,
+    () => clock,
+  );
+
+  while (queue.length > 0) {
+    const next = queue.shift()!;
+    clock += 16;
+    next();
+  }
+  assert.equal(attempts, 4);
+
+  // Stops immediately when shouldContinue turns false (e.g. navigated away).
+  let abortedAttempts = 0;
+  let stayOnRoute = true;
+  retryShortcutUntilHandled(
+    () => {
+      abortedAttempts += 1;
+      stayOnRoute = false;
+      return false;
+    },
+    () => stayOnRoute,
+    (cb) => {
+      queue.push(cb);
+    },
+    3000,
+    () => clock,
+  );
+  while (queue.length > 0) {
+    queue.shift()!();
+  }
+  assert.equal(abortedAttempts, 1);
 });
 
 test("unloadAllLoadedModels classifies EjectOutcome statuses accurately", async () => {
@@ -413,6 +466,7 @@ test("Spotlight component wires loaded models, MCP, skills, safe permissions, an
   assert.doesNotMatch(paletteSource, /useShortcutAvailable\("findInPage"/);
   assert.doesNotMatch(spotlightSource, /useShortcutAvailable\("openModelPicker"/);
   assert.match(spotlightSource, /const handleSwitchModel = runAfterClose\(/);
+  assert.match(spotlightSource, /retryShortcutUntilHandled\(/);
   assert.match(paletteSource, /scheduleAfterModalClose\(/);
   assert.match(paletteSource, /runAfterClose\(\(\) => requestFind\(null\)\)/);
   assert.match(

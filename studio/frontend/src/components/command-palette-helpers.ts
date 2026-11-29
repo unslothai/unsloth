@@ -134,6 +134,8 @@ export function scheduledTaskKeywords(task: ScheduledTask): string[] {
 /**
  * Waits until the command-palette modal has fully unmounted (removing Radix's `aria-hidden`
  * overlay) before dispatching an action whose shortcut predicate requires an uncovered surface.
+ * Uses elapsed wall-clock time rather than frame count so high-refresh displays (120-240 Hz)
+ * never expire before the 180 ms exit animation finishes.
  */
 export function scheduleAfterModalClose(
   action: () => void,
@@ -141,16 +143,39 @@ export function scheduleAfterModalClose(
   scheduleFrame: (cb: () => void) => void = (cb) => {
     requestAnimationFrame(cb);
   },
-  maxFrames = 30,
+  maxWaitMs = 500,
+  now: () => number = () => Date.now(),
 ): void {
-  let remaining = maxFrames;
+  const deadline = now() + maxWaitMs;
   const step = () => {
-    if (!isModalStillOpen() || remaining <= 0) {
+    if (!isModalStillOpen() || now() >= deadline) {
       action();
       return;
     }
-    remaining -= 1;
     scheduleFrame(step);
   };
   scheduleFrame(step);
+}
+
+/**
+ * Retries a shortcut dispatch across animation frames until it succeeds (returns `true`),
+ * `shouldContinue()` turns false (e.g. the user navigated away), or `maxWaitMs` elapses.
+ * Handles lazy route chunks (such as `ChatPageSlot`) that register shortcuts after navigation.
+ */
+export function retryShortcutUntilHandled(
+  attempt: () => boolean,
+  shouldContinue: () => boolean = () => true,
+  scheduleFrame: (cb: () => void) => void = (cb) => {
+    requestAnimationFrame(cb);
+  },
+  maxWaitMs = 3000,
+  now: () => number = () => Date.now(),
+): void {
+  const deadline = now() + maxWaitMs;
+  const step = () => {
+    if (!shouldContinue()) return;
+    if (attempt() || now() >= deadline) return;
+    scheduleFrame(step);
+  };
+  step();
 }
