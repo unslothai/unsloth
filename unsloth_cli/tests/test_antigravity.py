@@ -252,7 +252,6 @@ def test_endpoint_requires_session_credential_and_closes_after_launch():
         req = urllib.request.Request(
             url + "/v1beta/models/unsloth:streamGenerateContent", data = b"{}"
         )
-        # Even the backend key is not a session credential.
         req.add_header("x-goog-api-key", "backend-key")
         with pytest.raises(urllib.error.HTTPError) as error:
             urllib.request.urlopen(req, timeout = 3)
@@ -275,7 +274,6 @@ def test_images_from_agy_tool_results_are_user_inputs_after_all_parallel_results
                 for key in ("photo", "notes")
             ],
         },
-        # Stock agy sends results in model turns, including embedded tool media.
         {
             "role": "model",
             "parts": [

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Session-scoped Gemini streaming endpoint for the Antigravity CLI."""
-
 import json
 import secrets
 import selectors
@@ -20,8 +18,6 @@ from urllib.parse import unquote, urlsplit
 from unsloth_cli._inference import _USER_AGENT, urlopen_no_redirect
 
 
-# agy accepts values beginning with a dash, including a literal "--settings"
-# as the prompt. Only inspect option positions when collecting its override.
 _VALUE_FLAGS = frozenset(
     "p print prompt i prompt-interactive model agent project conversation r resume "
     "effort mode add-dir log-file input-format output-format json-schema print-timeout".split()
@@ -29,7 +25,6 @@ _VALUE_FLAGS = frozenset(
 
 
 def session_settings(args):
-    """Extract agy's last --settings, preserving its other arguments and their values."""
     remaining = []
     value = None
     args = iter(args)
@@ -124,8 +119,6 @@ def _chat_request(
                         "content": json.dumps(result["response"], ensure_ascii = False),
                     }
                 )
-                # agy puts functionResponse in a model turn. Tool images are
-                # inputs from the user/tool side in OpenAI vision templates.
                 tool_media.extend(_content_part(p) for p in result.get("parts", []))
                 if not ids:
                     del pending[result["name"]]
@@ -147,7 +140,6 @@ def _chat_request(
         "stream": True,
         "stream_options": {"include_usage": True},
     }
-    # agy includes declarations even when the custom model disables tools.
     if supports_tools:
         tools = [
             {
@@ -298,7 +290,7 @@ def _cancel_on_disconnect(client):
 
 class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
-        pass  # Prompts and tool results belong to the agent session.
+        pass
 
     def _error(self, status, message):
         self.send_response(status)

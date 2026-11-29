@@ -9048,7 +9048,6 @@ def antigravity(
         launch = launch,
         server_options = server_options,
     )
-    # A printed command must create a fresh listener when it is eventually run.
     if not launch:
         command = ["unsloth", "start", "antigravity"]
         if model or _looks_like_model(entry["id"]):
@@ -9066,8 +9065,7 @@ def antigravity(
         )
         return
 
-    # DiffusionGemma status describes Studio's tool loop, while the bridge passes
-    # client tools through to the template.
+    # DiffusionGemma's status describes Studio's tool loop; the bridge passes client tools through.
     tools, images, thinking = _vscode_capabilities(base, key, entry, allow_diffusion_tools = True)
     window = entry.get("context_length") or entry.get("max_context_length")
     overrides = server_options.request_body()
@@ -9092,17 +9090,14 @@ def antigravity(
             },
         }
         if window:
-            # agy 1.5 reserves 65,536 output tokens for every custom model. Its
-            # settings expose only the total. Give its planner the real input
-            # budget while the adapter enforces the real output allowance.
+            # agy takes 65,536 of maxTokens for output; add it back so input gets window - output.
             custom_model["maxTokens"] = int(window) - output + 65536
         settings = {
             **user_settings,
             "modelProvider": "gemini",
             "customModelsConfig": {"customModels": {"unsloth": custom_model}},
         }
-        # User settings may contain private values or exceed the Windows
-        # command-line limit. Pass one session file to agy on every platform.
+        # Settings may hold private values or exceed Windows' command-line limit, so pass a file.
         with _temporary_agent_config("agy-") as directory:
             path = directory / "settings.json"
             _write_private_json(path, settings)
