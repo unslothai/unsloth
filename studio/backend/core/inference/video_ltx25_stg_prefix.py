@@ -77,6 +77,18 @@ def auto_decline(runner: Any) -> Optional[str]:
     return None
 
 
+def incumbent_token(runner: Any) -> str:
+    """Whether the separate CFG + STG path a fused-guidance race times against reuses the STG prefix here: ``on`` when
+    forced, or Auto with a passing verdict for the card; ``off`` otherwise. Part of that race's verdict key."""
+    mode = stg_prefix_mode()
+    if mode is None:
+        try:
+            mode = auto_decline(runner) is None
+        except Exception:  # noqa: BLE001 - unreadable: the reuse declines, so the incumbent is the stock prefix
+            mode = False
+    return "on" if mode else "off"
+
+
 def stg_prefix_check_enabled() -> bool:
     return (os.environ.get(STG_PREFIX_CHECK_ENV) or "").strip().lower() in _ON
 

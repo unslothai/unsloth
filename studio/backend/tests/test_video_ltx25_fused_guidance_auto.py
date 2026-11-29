@@ -282,6 +282,34 @@ def test_the_status_lever_does_not_change_the_load_key():
     )
 
 
+def test_the_stg_prefix_reuse_state_is_part_of_the_load_key(monkeypatch):
+    from core.inference import video_ltx25_stg_prefix as stg
+
+    monkeypatch.setenv(stg.STG_PREFIX_ENV, "0")
+    off = fg.load_key(_state())
+    monkeypatch.setenv(stg.STG_PREFIX_ENV, "1")
+    on = fg.load_key(_state())
+    assert off != on
+    # Auto serves the reuse only with a passing card verdict: then it is the same incumbent as forced on.
+    monkeypatch.delenv(stg.STG_PREFIX_ENV)
+    monkeypatch.setattr(stg, "auto_decline", lambda runner: None)
+    assert fg.load_key(_state()) == on
+    monkeypatch.setattr(stg, "auto_decline", lambda runner: "Auto: no quality verdict")
+    assert fg.load_key(_state()) == off
+
+
+def test_a_verdict_raced_without_stg_prefix_reuse_is_not_served_with_it(monkeypatch, _clean):
+    from core.inference import video_ltx25_stg_prefix as stg
+
+    monkeypatch.setenv(stg.STG_PREFIX_ENV, "0")
+    state = _state()
+    _promote(_clean, state, lb = 1.21)
+    assert _decide(state)["on"]
+    monkeypatch.setenv(stg.STG_PREFIX_ENV, "1")
+    d = _decide(state)
+    assert not d["on"] and "no speed race verdict" in d["reason"]
+
+
 def test_oom_in_the_4_row_call_falls_back_and_stops_auto_retrying(_clean):
     import torch
 
