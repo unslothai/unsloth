@@ -22,11 +22,8 @@ completions (sufficiency-gated termination, TailRoll, arXiv 2611.22206). Cut row
 length-truncated rows: they keep their reward in the group statistics and `mask_truncated_completions = True`
 removes them from the loss. The cut only engages when that masking is on, so the objective never changes silently.
 
-Without vLLM (fast_inference = False), the same rule runs inside the graphed generate() decode loop
-(_decode_row_compaction): the transformers stopping criteria see the cut rows as finished, so the call ends once only
-expendable rows are left. Rows stop at the step the rule first holds, keep every token sampled so far, and the random
-numbers drawn for the other rows are unchanged. Eager decode (UNSLOTH_DECODE_GENERIC_GRAPHS=0) and calls row
-compaction refuses (beams, streamers, returned scores, multimodal) are not cut.
+Without vLLM the same rule runs in the graphed generate() loop (_decode_row_compaction): cut rows stop at the step it
+first holds, keep their tokens, and other rows' random draws are unchanged. Eager and refused calls are not cut.
 
 Off unless UNSLOTH_ROLLOUT_TAIL_CUT=<k_min> is set:
   UNSLOTH_ROLLOUT_TAIL_CUT_MAX_FRAC   most rows cut per generate call, as a fraction of its rows (default 0.125)
@@ -302,8 +299,6 @@ class TailCutEngine:
 
 
 class HFTailCut:
-    """One rollout scope of the non-vLLM decode loop: per-generate-call cut decisions share its CutRows."""
-
     def __init__(self, group_size, k_min, max_frac, min_tokens):
         self.group_size = int(group_size)
         self.k_min = int(k_min)
@@ -316,9 +311,6 @@ class HFTailCut:
 
 
 class _HFCall:
-    """One generate() call. `check(input_ids, done)` runs after every decode step's stopping criteria and returns
-    the rows to stop now (a bool tensor), or None."""
-
     def __init__(self, scope):
         self.scope = scope
         self.prompt_len = None
@@ -329,7 +321,7 @@ class _HFCall:
     def _first(self, input_ids, done):
         scope = self.scope
         rows = int(done.shape[0])
-        # The stopping criteria first run after one sampled token.
+        # First call: input_ids is the prompt plus one sampled token.
         self.prompt_len = int(input_ids.shape[1]) - 1
         self.offset = scope.num_rows
         scope.num_rows += rows
@@ -339,7 +331,7 @@ class _HFCall:
         if rows < g or rows % g != 0 or input_ids.shape[0] != rows or self.prompt_len < 1:
             self.ok = False
             return
-        # TRL lists the num_generations copies of a prompt consecutively; trust a group only when its rows share it.
+        # TRL repeats each prompt over consecutive rows; a call with a mixed group is not cut.
         prompts = input_ids[:, : self.prompt_len].reshape(rows // g, g, self.prompt_len)
         if not bool((prompts == prompts[:, :1]).all()):
             self.ok = False
@@ -361,7 +353,6 @@ class _HFCall:
         running = ~done
         groups = done.reshape(-1, scope.group_size)
         short = running.reshape(-1, scope.group_size).any(1) & (groups.sum(1) < scope.k_min)
-        # One host sync per step (transformers' loop syncs on its own finished check every step too).
         n_running, blocked = (int(x) for x in torch.stack((running.sum(), short.sum())).tolist())
         if n_running == 0 or blocked or n_running > int(scope.max_frac * rows):
             return None
@@ -378,7 +369,6 @@ _HF_ACTIVE = []
 
 
 def hf_tail_cut_for_call():
-    """The per-call cut of the innermost active non-vLLM rollout scope, or None (no scope: decode is unchanged)."""
     if not _HF_ACTIVE:
         return None
     return _HFCall(_HF_ACTIVE[-1])
@@ -437,7 +427,6 @@ def rollout_tail_cut_scope(trainer):
         yield
         return
     if not getattr(trainer, "use_vllm", False):
-        # Non-vLLM generate(): the graphed decode loop asks hf_tail_cut_for_call() for the active scope.
         scope = HFTailCut(group_size, k_min, max_frac, min_tokens)
         trainer._unsloth_tail_cut_rows = scope.cut_rows
         _HF_ACTIVE.append(scope)

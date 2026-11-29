@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Opt-in GRPO rollout tail cut on the non-vLLM graphed decode loop (UNSLOTH_ROLLOUT_TAIL_CUT with
-fast_inference = False), on the host through test_generic_decode_graphs' stand-in graphs: the call ends at the
-step the rule first holds, every row keeps the tokens it sampled without the cut, cut rows are reported as
-truncated, and nothing changes outside a tail cut scope."""
-
 import contextlib
 import os
 import sys
@@ -90,14 +85,13 @@ def _run(
 def _first_eos(out, prompt, eos):
     gen = out[:, prompt:]
     hits = torch.isin(gen, torch.tensor(eos))
-    # Generated tokens up to and including the EOS (NEW + 1: never finished).
+    # Generated length through the first EOS; NEW + 1 if none.
     return torch.where(
         hits.any(1), hits.float().argmax(1) + 1, torch.full((gen.shape[0],), NEW + 1)
     )
 
 
 def _expected_cut_step(first):
-    """The first generated length at which the rule holds, from the uncut rollout's finish steps."""
     for t in range(1, NEW + 1):
         done = first <= t
         running = ~done
@@ -116,7 +110,6 @@ def rollout(host, llama):
     ids, mask = _grouped_ids(llama)
     probe, _ = _run(llama, _kwargs(ids, mask, None), graphs = False)
     gen = probe[:, ids.shape[1] :]
-    # EOS ids that stop most rows early and leave a few long rows, spread over the groups.
     eos = sorted({int(gen[r, 1 + (r * 3) % 6]) for r in range(ROWS) if r % GROUP not in (0, 5)})
     kwargs = _kwargs(ids, mask, eos)
     full, _ = _run(llama, kwargs)
@@ -134,7 +127,6 @@ def test_cut_ends_the_call_and_keeps_every_sampled_token(host, llama, rollout):
     before = R.STATS["tail cut rows"]
     out, rows = _run(llama, rollout["kwargs"], scope)
     cut_at, running = rollout["cut_at"], rollout["running"]
-    # The call stops at the step the rule first holds; every token before it is the uncut rollout's.
     assert out.shape[1] == prompt + cut_at, (out.shape, cut_at)
     assert torch.equal(out, rollout["full"][:, : prompt + cut_at])
     cut_rows = sorted(i for i, _ in scope.cut_rows)
@@ -149,7 +141,6 @@ def test_cut_ends_the_call_and_keeps_every_sampled_token(host, llama, rollout):
 def test_no_scope_and_eager_decode_are_unchanged(host, llama, rollout):
     out, rows = _run(llama, rollout["kwargs"])
     assert torch.equal(out, rollout["full"]) and rows.tail is None
-    # Eager decode never consults the scope.
     scope = tc.HFTailCut(GROUP, K_MIN, MAX_FRAC, MIN_TOKENS)
     eager, _ = _run(llama, rollout["kwargs"], scope, graphs = False)
     assert scope.num_rows == 0 and scope.num_cut == 0
@@ -169,7 +160,7 @@ def test_no_cut_outside_the_limits(host, llama, rollout, k_min, max_frac, min_to
 def test_no_cut_when_groups_do_not_share_a_prompt(host, llama, rollout):
     kwargs = dict(rollout["kwargs"])
     ids = kwargs["input_ids"].clone()
-    ids[1, -1] = ids[1, -1] + 1  # row 1 no longer matches its group's prompt
+    ids[1, -1] = ids[1, -1] + 1
     kwargs["input_ids"] = ids
     scope = tc.HFTailCut(GROUP, K_MIN, MAX_FRAC, MIN_TOKENS)
     _run(llama, kwargs, scope)
@@ -185,7 +176,6 @@ def test_kill_switch_of_row_compaction_also_stops_the_cut(host, llama, rollout, 
 
 
 def test_cut_rows_count_as_truncated(host, llama, rollout):
-    """TRL's completion lists (up to the first EOS) of the cut call: cut rows are truncated, the rest as before."""
     prompt = rollout["ids"].shape[1]
     scope = tc.HFTailCut(GROUP, K_MIN, MAX_FRAC, MIN_TOKENS)
     out, _ = _run(llama, rollout["kwargs"], scope)
@@ -200,7 +190,6 @@ def test_cut_rows_count_as_truncated(host, llama, rollout):
     flags = rl_replacements._unsloth_grpo_is_truncated(trainer, completions, None, eos | {0})
     expected = rollout["running"].tolist()
     assert flags == expected and any(expected)
-    # Without the cut record the same rows would not count as truncated (shorter than the limit, no EOS).
     trainer._unsloth_tail_cut_rows = None
     assert (
         rl_replacements._unsloth_grpo_is_truncated(trainer, completions, None, eos | {0})
