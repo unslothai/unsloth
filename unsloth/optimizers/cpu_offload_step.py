@@ -8,8 +8,8 @@ Weights of at least 4096 elements keep a pinned bfloat16 master and moments on t
 index, chunk), so a resumed run draws the same noise. Clipping: the global-norm estimate of optimizers/auto_fit.py.
 
 Gradient accumulation (gradient_accumulation_steps > 1): every micro-batch's gradient of an owned weight is copied to
-the host as soon as it is accumulated and added into a pinned accumulator (float32, or bfloat16 when host RAM is
-short), and the GPU gradient is freed. The last micro-batch steps from the accumulator, so the GPU never holds the
+the host as soon as it is accumulated and added into a pinned accumulator (bfloat16, the rounding of standard GPU
+accumulation; float32 on request), and the GPU gradient is freed. The last micro-batch steps from the accumulator, so the GPU never holds the
 owned weights' gradients. It is engaged by UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD=1, or (unset) by the auto-fit
 planner when keeping the gradients on the GPU until the last micro-batch is predicted not to fit; =0 never.
 UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE = float32 / bfloat16 picks the accumulator."""
@@ -74,19 +74,25 @@ def ga_offload_enabled(trainer = None):
 
 
 def ga_accumulator_dtype(numel = 0):
-    """The host accumulator: float32 unless UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE says bfloat16, or float32 accumulators
-    for numel elements would not leave 4 GiB of the host's available RAM."""
+    """The host accumulator: bfloat16 (the rounding of standard accumulation on the GPU, bitwise in the same order),
+    or float32 with UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE=float32 (rounded once, at the step; 4 more bytes of host RAM
+    per weight and a slower add), unless float32 accumulators for numel elements would not leave 4 GiB of RAM."""
     value = os.environ.get(_ENV + "_GA_DTYPE", "").strip().lower()
-    if value in ("bf16", "bfloat16"):
+    if value not in ("fp32", "float32"):
         return torch.bfloat16
-    if value in ("fp32", "float32"):
-        return torch.float32
     try:
         import psutil
         available = psutil.virtual_memory().available
     except Exception:
         return torch.float32
     return torch.float32 if numel * 4 + (4 << 30) <= available else torch.bfloat16
+
+
+def _stage_numel():
+    value = os.environ.get(_ENV + "_GA_STAGE_MB", "").strip()
+    if value.isascii() and value.isdigit() and int(value) > 0:
+        return int(value) << 19  # bfloat16 elements
+    return None
 
 
 def _master_mode():
@@ -344,6 +350,9 @@ class CpuStepEngine:
         self.acc_adds = 0
         self.acc_steps = 0
         self.acc_seconds = 0.0
+        self.acc_direct = 0  # first micro-batch copied straight into a bfloat16 accumulator
+        self.stage_wait_seconds = 0.0  # training thread blocked on a full staging ring
+        self.d2h_wait_seconds = 0.0  # worker waiting for a micro-batch copy to land
         self.slots = {}
         self.d2h = torch.cuda.Stream(self.device)
         self.h2d = torch.cuda.Stream(self.device)
@@ -416,6 +425,8 @@ class CpuStepEngine:
         for s in self.slots.values():
             self._accumulator(s)
         sizes = [s.master.numel() for s in self.slots.values()] or [MIN_NUMEL]
+        if stage_numel is None:
+            stage_numel = _stage_numel()
         if stage_numel is None:
             # Room for several weights in flight: an eighth of the owned weights, at most 256M elements.
             stage_numel = max(2 * max(sizes), min(sum(sizes) // 8, 256 << 20))
@@ -549,7 +560,16 @@ class CpuStepEngine:
         grad = grad if grad.dtype == torch.bfloat16 else grad.to(torch.bfloat16)
         grad = grad if grad.is_contiguous() else grad.contiguous()
         n = s.master.numel()
-        start, staged = self._ring.take(n)
+        with self._cond:
+            direct = (
+                s.acc is s.grad and s.acc_n == 0 and not s.busy
+            )  # bfloat16, first micro-batch, slot idle
+        if direct:
+            start, staged = None, s.acc
+        else:
+            began = time.perf_counter()
+            start, staged = self._ring.take(n)
+            self.stage_wait_seconds += time.perf_counter() - began
         try:
             compute = torch.cuda.current_stream(self.device)
             ready = torch.cuda.Event()
@@ -565,7 +585,8 @@ class CpuStepEngine:
             with self._cond:
                 s.busy += 1
         except BaseException:
-            self._ring.give(start)
+            if start is not None:
+                self._ring.give(start)
             raise
         self._queue.put(("acc", s, start, n, bool(final), hparams, policy, key, copied, ready))
 
@@ -606,14 +627,20 @@ class CpuStepEngine:
         try:
             if item[0] == "acc":
                 _, s, start, n, final, hp, policy, key, copied, ready = item
-                copied.synchronize()
                 began = time.perf_counter()
-                staged = self._ring.buffer.narrow(0, start, n).view(s.master.shape)
-                with torch.no_grad():
-                    if s.acc_n == 0:
-                        s.acc.copy_(staged)
-                    else:
-                        s.acc.add_(staged)
+                copied.synchronize()
+                self.d2h_wait_seconds += time.perf_counter() - began
+                began = time.perf_counter()
+                staged = None
+                if start is None:  # copied straight into the accumulator
+                    self.acc_direct += 1
+                else:
+                    staged = self._ring.buffer.narrow(0, start, n).view(s.master.shape)
+                    with torch.no_grad():
+                        if s.acc_n == 0:
+                            s.acc.copy_(staged)
+                        else:
+                            s.acc.add_(staged)
                 s.acc_n += 1
                 self.acc_adds += 1
                 self.acc_seconds += time.perf_counter() - began

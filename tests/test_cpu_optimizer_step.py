@@ -1218,6 +1218,9 @@ def test_ga_offload_bfloat16_is_bitwise_standard_accumulation(monkeypatch, nativ
     assert (
         engine.acc_adds == 4 * 4 * 2 and engine.acc_steps == 4 * 2 and wrapper.hook_steps == 4 * 2
     )
+    assert (
+        engine.acc_direct == 4 * 2
+    )  # each step's first micro-batch lands in the accumulator itself
     assert kept_wrapper.engine.acc_adds == 0
     route = engine.sr_native_updates if native == "1" else engine.sr_eager_updates
     assert route == 8
@@ -1555,10 +1558,16 @@ def test_ga_offload_kill_switch_and_accumulator_dtype(monkeypatch):
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE", "bf16")
     assert m.ga_accumulator_dtype(10) == torch.bfloat16
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE", "float32")
-    assert m.ga_accumulator_dtype(1 << 60) == torch.float32
-    monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE")
     assert m.ga_accumulator_dtype(10) == torch.float32
     assert m.ga_accumulator_dtype(1 << 60) == torch.bfloat16  # float32 would not fit the host's RAM
+    monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE")
+    assert (
+        m.ga_accumulator_dtype(10) == torch.bfloat16
+    )  # standard accumulation's rounding by default
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_STAGE_MB", "64")
+    assert m._stage_numel() == 64 << 19
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_STAGE_MB", "x")
+    assert m._stage_numel() is None
 
 
 def test_ring_hands_out_regions_first_in_first_out():
