@@ -542,8 +542,13 @@ def _load_qwen21(pipe: Any, path: str, name: str) -> None:
     with it loads rewritten. Either is refused if nothing lands."""
     raw = read_lora_file(path)
     if not any(_QWEN21_GATE_UP_KEY.search(k) for k in raw):
+        # a zero alpha is kohya's alpha = rank, as on every other family; diffusers would scale by 0
+        filled = _fill_missing_alphas(path)
+        if filled is not None:
+            raw = filled
         renamed = _qwen21_kohya_rename(pipe, raw)
-        _load_lora_weights(pipe, path if renamed is None else renamed, name)
+        source = renamed if renamed is not None else (path if filled is None else raw)
+        _load_lora_weights(pipe, source, name)
         _require_loaded(pipe, name)
         return
     metadata = None
@@ -1153,7 +1158,7 @@ def _flux3_split(key: str) -> Optional[tuple[str, str, str]]:
     stem = key[: -len(suffix) - 1]
     for prefix, layout in (
         ("lora_unet_", "kohya"),
-        ("model.diffusion_model.", "bfl"),
+        ("model.diffusion_model.", "bfl-model"),
         ("diffusion_model.", "bfl"),
         ("transformer.", "diffusers"),
     ):
@@ -1190,7 +1195,8 @@ def _flux3_native_lora(pipe: Any, raw: dict, path: str) -> Optional[dict]:
 
     if all(
         suffix in ("lora_A.weight", "lora_B.weight", "lora_B.bias")
-        and (layout == "diffusers" or plain_bfl(module))
+        # diffusers converts only ``diffusion_model.`` keys, so ``model.diffusion_model.`` ones are renamed here
+        and (layout == "diffusers" or (layout == "bfl" and plain_bfl(module)))
         for layout, module, suffix in split.values()
     ):
         return None
