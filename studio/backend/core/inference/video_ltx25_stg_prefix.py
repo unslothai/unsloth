@@ -20,7 +20,7 @@ STG_PREFIX_ENV = "UNSLOTH_LTX25_STG_PREFIX"
 STG_PREFIX_CHECK_ENV = "UNSLOTH_LTX25_STG_PREFIX_CHECK"
 _OFF = ("0", "off", "false", "no", "disable", "disabled")
 _ON = ("1", "on", "true", "yes", "force")
-# Studio's "Off (bit-exact)" speed mode (diffusion_speed.SPEED_OFF; not imported: no heavy imports here).
+# Mirrors diffusion_speed.SPEED_OFF (not imported to keep this module light).
 SPEED_OFF = "off"
 _TRANSFORMER_CLS = "LTX2VideoTransformer3DModel"
 _STATE_ATTR = "_unsloth_stg_prefix_state"
@@ -515,9 +515,8 @@ def stg_prefix_reuse(
     speed_mode: Optional[str] = None,
 ):
     """Around one dev ``runner(**call)``: the STG call starts from the CFG call's positive rows. A no-op when off or
-    declined (Auto without a passing verdict for the card included). ``speed_mode`` is the load's effective Studio
-    speed mode: ``off`` (bit-exact) declines, as for every other optional speed lever, since reuse matches the stock
-    prefix only to rounding."""
+    declined (Auto without a passing verdict for the card included). ``speed_mode`` ``off`` (bit-exact)
+    declines: reuse matches the stock prefix only to rounding."""
     mode = stg_prefix_mode()
     if mode is False:
         yield None

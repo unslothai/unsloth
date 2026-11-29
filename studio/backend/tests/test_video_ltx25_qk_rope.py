@@ -360,8 +360,7 @@ def test_processor_fused_path_triton_interpreter():
 
 
 def test_fused_launch_enters_the_operand_device(monkeypatch):
-    """The real launch runs inside ``torch.cuda.device(q.device)``: a CUDA:1 operand (layer split) must not launch on
-    whatever device is current. CPU: a fake device context records what was entered around ``_launch``."""
+    """The launch runs inside ``torch.cuda.device(q.device)``, checked via a fake device context."""
     import contextlib
     import types
 

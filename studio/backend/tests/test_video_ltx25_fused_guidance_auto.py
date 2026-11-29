@@ -732,8 +732,7 @@ def test_seam_enters_separate_levers_only_when_fused_does_not_engage(monkeypatch
 
 
 def test_oom_while_building_the_4_row_inputs_falls_back(_clean, monkeypatch):
-    """An OOM in the input expansion (``torch.cat``) of the fused attempt is a fallback like one inside the forward:
-    the separate CFG call runs and returns the stock result, nothing reaches the caller."""
+    """An OOM in the fused input expansion falls back to the separate calls."""
     import torch
 
     from . import test_video_ltx25_fused_guidance as base

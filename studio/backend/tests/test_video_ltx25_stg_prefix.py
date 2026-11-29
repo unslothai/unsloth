@@ -582,7 +582,7 @@ def test_shipped_verdict_covers_only_the_gated_card(monkeypatch):
     assert sp.auto_decline(object()) == "Auto: no quality verdict for NVIDIA A100-SXM4-40GB"
 
 
-# ---- Studio's "Off (bit-exact)" speed mode -----------------------------------------------------------
+# ---- speed mode off ----
 
 
 def _speed_render(pipe, speed_mode):

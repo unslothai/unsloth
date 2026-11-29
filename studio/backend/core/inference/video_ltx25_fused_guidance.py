@@ -261,8 +261,7 @@ class FusedGuidanceState:
                 self.disabled = "the denoiser has no a2v / v2a attention processors to mask per row"
                 return None
         try:
-            # Every allocation of the fused attempt (expanded inputs, masks) sits inside the fallback: an OOM while
-            # building the 4-row call falls back to the separate calls exactly like one inside the forward.
+            # Build inputs inside the try so an OOM here also falls back to the separate calls.
             for key, value in kwargs.items():
                 if key in _GUIDANCE_KEYS:
                     continue
@@ -950,8 +949,7 @@ def run_race(
     )
     if not idle():
         raise RaceRefused("a request arrived during the last render; the race recorded nothing")
-    # A fused arm that fell back (an OOM, say) is a failed attempt, not a measurement: report it, never persist it,
-    # so one transient failure cannot keep Auto off this load and canvas (the batch races' rule since #20266).
+    # A fused arm that fell back is not a measurement: never persist it, so one transient OOM cannot disable Auto.
     recorded = (
         False if fell_back else record_speed(state, width, height, frames, steps, guidance, verdict)
     )
