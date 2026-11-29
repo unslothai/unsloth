@@ -3292,3 +3292,5 @@ def test_the_h3_vulkan_reverse_rung_skips_a_rocm_build_that_already_failed(fake_
     load = source[source.index("allow_install = _install_allowed()") :]
     rung = load[load.index("h3_vulkan_replaced = (") :][:400]
     assert "not accelerator_runtime_failed(torch_accelerator, selected_card)" in rung, rung
+    # The Windows ROCm skip policy (UNSLOTH_SD_CPP_WINDOWS_ROCM=0, or the HIP SDK missing) holds on this rung too.
+    assert "not windows_rocm_build_skipped()" in rung, rung
