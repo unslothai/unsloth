@@ -417,3 +417,25 @@ def test_an_optimizer_that_writes_through_raw_storage_still_refreshes_the_residu
         torch.testing.assert_close(
             experts._parameters[name].detach() + delta, qm[name], atol = 1e-6, rtol = 0
         )
+
+
+def test_merging_right_after_an_optimizer_step_merges_the_updated_adapter():
+    """merge_adapter() / merge_and_unload() before the next forward: the merged stack is Q(W + delta_new), not
+    R_old + delta_new."""
+    for unload in (False, True):
+        model, wrappers, downloaded, experts = _merged_model()
+        model.train()
+        mlp = model.base_model.model.model.layers[0].mlp
+        params = [p for p in model.parameters() if p.requires_grad]
+        opt = torch.optim.SGD(params, lr = 1.0)
+        mlp(_x())[0].pow(2).mean().backward()
+        opt.step()
+        qm = _q_of_merge(experts, wrappers, downloaded)
+        if unload:
+            model = model.merge_and_unload()
+        else:
+            model.merge_adapter()
+        for name in wrappers:
+            torch.testing.assert_close(
+                experts._parameters[name].detach(), qm[name], atol = 1e-6, rtol = 0
+            )

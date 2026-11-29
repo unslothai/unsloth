@@ -321,6 +321,21 @@ class _MergedWeightHook:
         return trained.to(merged.device)
 
 
+class _RefreshThenMerge:
+    """The wrapper's `merge` (merge_adapter / merge_and_unload): bring R up to date first. The residual refreshes
+    on the next forward, so after an optimizer step it is still R_old, and PEFT would merge R_old + delta_new instead
+    of Q(W + delta_new). A class bound to its wrapper (not a closure) so deep copies stay bound to their own copy."""
+
+    def __init__(self, wrapper):
+        self.wrapper = wrapper
+        self.states = []
+
+    def __call__(self, *args, **kwargs):
+        for state in self.states:
+            state.refresh()
+        return type(self.wrapper).merge(self.wrapper, *args, **kwargs)
+
+
 def install_merged_expert_stack(owner, attr, wrapper, outermost, quantizer, transposed):
     """Train `owner.<attr>` as Q(W + delta) (see the module docstring). Returns the master's size in bytes."""
     plan = owner.__dict__.setdefault(_PLAN, {})
@@ -331,6 +346,10 @@ def install_merged_expert_stack(owner, attr, wrapper, outermost, quantizer, tran
     owner.register_buffer(_MASTER + attr, p.detach().clone(), persistent = False)
     state = plan[attr] = _MergedStack(owner, attr, wrapper, quantizer, transposed)
     state.refresh(force = True)
+    merge = wrapper.__dict__.get("merge")
+    if not isinstance(merge, _RefreshThenMerge):
+        merge = wrapper.__dict__["merge"] = _RefreshThenMerge(wrapper)
+    merge.states.append(state)
     _STATS["stacks"] += 1
     nbytes = p.numel() * p.element_size()
     _STATS["master_bytes"] += nbytes
