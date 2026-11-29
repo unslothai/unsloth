@@ -89,6 +89,7 @@ jobs:
             tests/version_compat/test_sentence_transformers_pinned_symbols.py \
             tests/version_compat/test_bitsandbytes_pinned_symbols.py \
             tests/version_compat/test_transformers_pinned_symbols.py \
+            tests/version_compat/test_pinned_matrices_resolve_once.py \
             tests/version_compat/test_no_dtype_kwarg_at_load.py \
             tests/version_compat/test_trl_vllm_colocate_weight_sync.py \
             tests/version_compat/test_router_aux_loss_non_reentrant_gc.py \
