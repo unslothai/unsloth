@@ -279,7 +279,7 @@ class RowCompactor:
                 current = getattr(layer, name)
                 # Compact rows are a prefix view of the full tensor; only the view holds it, so a growth
                 # (new tensors of the compact size) frees it layer by layer as transformers' own would.
-                base = _full_of(current)
+                base = _full_of(current, state.batch)
                 length = current.shape[2] if written is None else min(written, current.shape[2])
                 picked = current[:, :, :length].index_select(0, select.to(current.device))
                 base[:target, :, :length].copy_(picked)
@@ -318,7 +318,7 @@ class RowCompactor:
         batch = self.state.batch
         for layer in self.cache.layers:
             for current in (layer.keys, layer.values):
-                if _full_of(current).shape[0] != batch:
+                if _full_of(current, batch).shape[0] != batch:
                     # Grown while compacted: only the compact rows exist now.
                     self.restorable = False
         if not self.restorable:
@@ -332,7 +332,14 @@ class RowCompactor:
                     STATS["regrow out of memory"] += 1
         else:
             for layer in self.cache.layers:
-                layer.keys, layer.values = _full_of(layer.keys), _full_of(layer.values)
+                layer.keys = _full_of(layer.keys, batch)
+                layer.values = _full_of(layer.values, batch)
+                for tensor in (layer.keys, layer.values):
+                    try:
+                        # As transformers' StaticLayer marks the tensors it allocates.
+                        torch._dynamo.mark_static_address(tensor)
+                    except Exception:
+                        pass
                 if hasattr(layer, "max_batch_size"):
                     layer.max_batch_size = batch
         self.state.count = self.state.batch
@@ -400,18 +407,16 @@ def _recording_class():
     return _RECORDING[0]
 
 
-def _full_of(tensor):
-    """The tensor a compact prefix view was cut from (same storage start and row layout), else itself."""
-    base = tensor._base
-    if (
-        base is not None
-        and base.dim() == tensor.dim()
-        and base.data_ptr() == tensor.data_ptr()
-        and base.shape[1:] == tensor.shape[1:]
-        and base.stride() == tensor.stride()
-    ):
-        return base
-    return tensor
+def _full_of(tensor, batch):
+    """`batch` rows over the storage a compact prefix view was cut from, else the tensor itself (it grew
+    while compacted, so only the compact rows exist). Read from the storage, not `_base`: views of
+    inference tensors carry no base."""
+    rows = int(tensor.shape[0])
+    if rows == batch or tensor.storage_offset() != 0 or not tensor.is_contiguous():
+        return tensor
+    if tensor.untyped_storage().nbytes() < batch * tensor.stride(0) * tensor.element_size():
+        return tensor
+    return tensor.as_strided((batch,) + tuple(tensor.shape[1:]), tensor.stride(), 0)
 
 
 def _written(cache):

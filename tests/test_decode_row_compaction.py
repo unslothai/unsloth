@@ -192,7 +192,7 @@ def test_second_call_replays_kept_graphs(host, llama):
     _fresh(llama)
     eager, _ = _run(llama, kwargs, False, False)
     _fresh(llama)
-    captures = []
+    captures, replays = [], []
     for _ in range(2):
         scope = vision._GraphDecodeSteps(llama, kwargs)
         torch.manual_seed(7)
@@ -201,9 +201,16 @@ def test_second_call_replays_kept_graphs(host, llama):
             scope.keep = True
         assert torch.equal(eager, out)
         assert scope.rows.compactions >= 1
-        captures.append(GG.stats(llama)["captures"])
+        # The cache was allocated in inference mode (views carry no base): its full rows still come back.
+        assert scope.rows.restorable
+        stats = GG.stats(llama)
+        captures.append(stats["captures"])
+        replays.append(stats["replays"])
+        assert "cache moved" not in stats["refusals"], stats
     # The second call replays the kept graphs of every batch size, the compact ones included.
     assert captures[1] == captures[0], captures
+    assert replays[1] > replays[0], replays
+    assert GG.kept_cache(llama) is not None
 
 
 def test_bucket_is_a_multiple_of_eight():
