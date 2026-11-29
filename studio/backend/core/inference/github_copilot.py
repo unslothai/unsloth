@@ -50,7 +50,8 @@ async def sdk_client(token: str):
 
 async def list_models(token: str) -> list[dict[str, Any]]:
     async with sdk_client(token) as client:
-        async with asyncio.timeout(60):
+        # Above the 3.10 floor on purpose: sdk_client raises first unless the SDK, which needs 3.11+, imported.
+        async with asyncio.timeout(60):  # novermin
             models = await client.list_models()
             if not models:
                 from copilot.rpc import PermissionDecisionReject
