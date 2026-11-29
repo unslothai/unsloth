@@ -7675,11 +7675,49 @@ def _unsloth_env_size(name):
 
 
 def _unsloth_tp_skip_ref_adapter(model, trainer = "DPOTrainer"):
-    """Under tp, a fresh adapter equals the disabled-adapter reference: True skips TRL's "ref" adapter copy
-    (DPOTrainer, KTOTrainer), False off tp; raises if trained (tp DTensor shards cannot seed a "ref" copy).
-    Expert parallel keeps the copy: its expert LoRA rows are plain local parameters, so the copy is exact."""
+    """A fresh adapter equals the disabled-adapter reference: True skips TRL's "ref" adapter copy (DPOTrainer,
+    KTOTrainer). Under tp a trained adapter raises (tp DTensor shards cannot seed a "ref" copy); off tp it keeps
+    the copy (_unsloth_fresh_adapter_is_reference). Expert parallel keeps the copy: its expert LoRA rows are plain
+    local parameters, so the copy is exact."""
     if not (_is_unsloth_tensor_parallel(model) or _unsloth_env_size("UNSLOTH_TP_SIZE") > 1):
+        return _unsloth_fresh_adapter_is_reference(model, trainer)
+    nonzero = _unsloth_adapter_departures(model)
+    if nonzero:
+        raise ValueError(
+            f"Unsloth: {trainer} with ref_model = None on a tensor parallel PEFT model whose adapter is already "
+            'trained (non-zero lora_B or a changed saved module) is not supported: TRL\'s frozen "ref" copy of the adapter cannot be built '
+            f"from tensor parallel shards. Start {trainer.replace('Trainer', '')} from a fresh adapter (the base model is then the reference), "
+            "pass an explicit ref_model, or unset UNSLOTH_TP_SIZE."
+        )
+    return True
+
+
+def _unsloth_fresh_adapter_is_reference(model, trainer = "DPOTrainer"):
+    """Off tp: True when the "default" adapter is still untrained (zero lora_B, no DoRA magnitudes, trainable
+    tokens or changed saved modules). Its frozen "ref" copy then scores base + 0 * LoRA, which is what the
+    disabled-adapter forward TRL falls back to computes, bit for bit, without the LoRA launches in every
+    reference forward or the copy's memory. UNSLOTH_DPO_REF_ADAPTER_COPY=1 keeps TRL's copy."""
+    if os.environ.get("UNSLOTH_DPO_REF_ADAPTER_COPY", "0") == "1":
         return False
+    try:
+        if "ref" in getattr(model, "peft_config", {}) or "default" not in model.peft_config:
+            return False
+        # ZeRO-3 partitions parameters at load: the local tensors are empty, so a trained adapter reads as zero.
+        if any(hasattr(p, "ds_id") for p in model.parameters()):
+            return False
+        fresh = _unsloth_adapter_departures(model) == 0
+    except Exception:
+        return False
+    if fresh:
+        logger.info(
+            f"Unsloth: {trainer} reference = the base model (the adapter is untrained), so TRL's frozen "
+            '"ref" adapter copy is skipped. Set UNSLOTH_DPO_REF_ADAPTER_COPY=1 to keep it.'
+        )
+    return fresh
+
+
+def _unsloth_adapter_departures(model):
+    """How many places the "default" adapter departs from its zero init (agreed across ranks)."""
     nonzero, device = 0, torch.device("cpu")
     params = dict(model.named_parameters(remove_duplicate = False))
     with torch.no_grad():
@@ -7723,14 +7761,7 @@ def _unsloth_tp_skip_ref_adapter(model, trainer = "DPOTrainer"):
         flag = torch.tensor([float(nonzero)], device = device)
         dist.all_reduce(flag)
         nonzero = int(flag.item())
-    if nonzero:
-        raise ValueError(
-            f"Unsloth: {trainer} with ref_model = None on a tensor parallel PEFT model whose adapter is already "
-            'trained (non-zero lora_B or a changed saved module) is not supported: TRL\'s frozen "ref" copy of the adapter cannot be built '
-            f"from tensor parallel shards. Start {trainer.replace('Trainer', '')} from a fresh adapter (the base model is then the reference), "
-            "pass an explicit ref_model, or unset UNSLOTH_TP_SIZE."
-        )
-    return True
+    return nonzero
 
 
 def _unsloth_tp_skip_dpo_ref_adapter(model):
