@@ -1500,9 +1500,23 @@ def resolve_lora_dtype(lora_dtype):
     return torch.bfloat16
 
 
+def _float16_frozen_weights(model):
+    """True when the frozen floating weights are float16: such a model trains under a float16 GradScaler, whose
+    unscale_ has no bfloat16 kernel, or (forced float32 families) with no loss scaling for non-float32 adapters."""
+    return any(not p.requires_grad and p.dtype == torch.float16 for p in model.parameters())
+
+
 def cast_lora_adapters_(model, dtype = torch.bfloat16):
     """Cast the trained float32 LoRA / DoRA adapters in place (Parameter identity kept), so they train in bfloat16
-    with stochastic rounding: half the adapter, gradient and AdamW state memory. Returns how many it cast."""
+    with stochastic rounding: half the adapter, gradient and AdamW state memory. Returns how many it cast.
+    A float16 model keeps float32 adapters: bfloat16 ones either crash the GradScaler or lose small gradients."""
+    if dtype == torch.bfloat16 and _float16_frozen_weights(model):
+        print(
+            "Unsloth: lora_dtype = torch.bfloat16 needs a bfloat16 model. This model's weights are float16, which "
+            "trains with a float16 GradScaler that cannot unscale bfloat16 gradients, so the LoRA adapters stay "
+            "float32. Load with dtype = torch.bfloat16 on a GPU that supports it to train bfloat16 adapters."
+        )
+        return 0
     cast = 0
     for name, p in model.named_parameters():
         if p.requires_grad and p.dtype == torch.float32 and any(k in name for k in _ADAPTER_KEYS):
