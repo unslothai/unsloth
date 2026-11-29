@@ -191,7 +191,11 @@ class _MergedStack:
         return active[0] if active else None
 
     def wanted_key(self):
-        adapter = self.adapter()
+        return self.key_for(self.adapter())
+
+    def key_for(self, adapter):
+        """What Q(W + delta) (adapter given) or Q(W) depends on: the master and, for an adapter, its factors by
+        storage and version, the optimizer step count and its scaling."""
         master = self.master
         base = (master.data_ptr(), master._version, master.dtype)
         if adapter is None:
@@ -283,7 +287,10 @@ class _MergedWeightHook:
         adapter = next(
             iter(state.wrapper.lora_A)
         )  # the export merges the adapter whatever its enabled state
-        key = (state.attr, adapter, state.wanted_key())
+        key = (
+            state.attr,
+            state.key_for(adapter),
+        )  # the merged adapter's own key, even while it is disabled
         stack = self._cache.get(key)
         if stack is None:
             stack = state.quantized(adapter)

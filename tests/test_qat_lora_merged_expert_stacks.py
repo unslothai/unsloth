@@ -439,3 +439,21 @@ def test_merging_right_after_an_optimizer_step_merges_the_updated_adapter():
             torch.testing.assert_close(
                 experts._parameters[name].detach(), qm[name], atol = 1e-6, rtol = 0
             )
+
+
+def test_an_export_with_the_adapter_disabled_follows_adapter_updates():
+    """The export merges the adapter even while it is disabled; its cached Q(W + delta) must follow the adapter."""
+    from unsloth.models._qat_lora_merged_experts import MERGED_WEIGHT_HOOK
+
+    model, wrappers, downloaded, experts = _merged_model()
+    hook = experts.__dict__[MERGED_WEIGHT_HOOK]
+    with model.disable_adapter():
+        first = {n: hook._stack(_state(experts, n)).clone() for n in wrappers}
+        with torch.no_grad():
+            for w in wrappers.values():
+                w.lora_B["default"].weight.add_(0.05)
+        qm = _q_of_merge(experts, wrappers, downloaded)
+        for n in wrappers:
+            again = hook._stack(_state(experts, n))
+            assert not torch.equal(again, first[n])
+            torch.testing.assert_close(again, qm[n], atol = 1e-6, rtol = 0)
