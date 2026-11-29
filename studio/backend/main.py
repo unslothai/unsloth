@@ -525,6 +525,7 @@ from routes import (
     video_openai_router,
     youtube_router,
 )
+from routes.chat_watch import router as chat_watch_router
 import routes.browser as _browser_routes
 from routes.llama import router as llama_router
 from routes.engines import router as engines_router
@@ -2372,6 +2373,7 @@ app.include_router(
 app.include_router(training_router, prefix = "/api/train", tags = ["training"])
 app.include_router(models_router, prefix = "/api/models", tags = ["models"])
 app.include_router(chat_history_router, prefix = "/api/chat", tags = ["chat"])
+app.include_router(chat_watch_router, prefix = "/api/chat", tags = ["chat"])
 app.include_router(chat_export_router, prefix = "/api/chat-export", tags = ["chat"])
 app.include_router(research_runs_router, prefix = "/api/chat/research-runs", tags = ["research-runs"])
 app.include_router(
