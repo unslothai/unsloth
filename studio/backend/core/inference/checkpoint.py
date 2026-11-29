@@ -29,6 +29,8 @@ searchable history that is gone), and needs `search_conversation` to be offerabl
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 from collections.abc import Callable
@@ -365,8 +367,83 @@ def _live_turn_groups(messages: list[dict]) -> list[list[dict]]:
     return [] if newest is None else groups[newest + 1 : -1]
 
 
-def _with_completed_tool_answer(messages: list[dict], kept: list[dict]) -> list[dict]:
-    """Rejoin the question and answer immediately before the surviving history, in their original roles."""
+def _tool_answer_key(question: dict, answer: dict) -> str:
+    # Metadata identifies the kept pair without copying its text into the event or storage.
+    text = json.dumps([_text_of(question), _text_of(answer)]).encode()
+    return hashlib.sha256(text).hexdigest()
+
+
+def _was_tool_answer(question: dict, answer: dict, source: list[dict]) -> bool:
+    """The same messages can reach a refit after their tool exchanges have been evicted."""
+    has_result = False
+    found_answer = False
+    for message in reversed(source):
+        if message is answer:
+            found_answer = True
+        elif found_answer:
+            if message.get("role") in ("user", "system", "developer"):
+                return message is question and has_result
+            has_result |= message.get("role") == "tool"
+    return False
+
+
+def _tool_answer_before(
+    messages: list[dict],
+    followup: int,
+    source: Optional[list[dict]] = None,
+) -> Optional[int]:
+    if followup < 2:
+        return None
+    answer = messages[followup - 1]
+    if (
+        answer.get("role") != "assistant"
+        or answer.get("tool_calls")
+        or _has_non_text_part(answer)
+        or not _text_of(answer).strip()
+    ):
+        return None
+    has_result = False
+    for index in range(followup - 2, -1, -1):
+        question = messages[index]
+        role = question.get("role")
+        if role == "user":
+            if not _has_non_text_part(question) and (
+                has_result or (source is not None and _was_tool_answer(question, answer, source))
+            ):
+                return index
+            break
+        if role not in ("assistant", "tool"):
+            break
+        has_result |= role == "tool"
+    return None
+
+
+def saved_tool_answer_boundary(messages: list[dict], key: str) -> Optional[int]:
+    """Find the saved pair's follow-up, counted without system and developer messages."""
+    position = 0
+    for index, message in enumerate(messages):
+        role = message.get("role")
+        if role in ("system", "developer"):
+            continue
+        if role == "user":
+            question = _tool_answer_before(messages, index)
+            if (
+                question is not None
+                and _tool_answer_key(messages[question], messages[index - 1]) == key
+            ):
+                return position
+        position += 1
+    return None
+
+
+def _with_completed_tool_answer(
+    messages: list[dict],
+    kept: list[dict],
+    *,
+    source: Optional[list[dict]] = None,
+    expected_key: Optional[str] = None,
+) -> tuple[list[dict], str]:
+    """Rejoin the question and answer immediately before the surviving history."""
     positions = {id(message): index for index, message in enumerate(kept)}
     for index in range(len(messages) - 1, 0, -1):
         followup = messages[index]
@@ -375,31 +452,39 @@ def _with_completed_tool_answer(messages: list[dict], kept: list[dict]) -> list[
         answer = messages[index - 1]
         if id(answer) in positions:
             continue  # A later turn of an already compacted epoch.
-        if (
-            answer.get("role") != "assistant"
-            or answer.get("tool_calls")
-            or _has_non_text_part(answer)
-            or not _text_of(answer).strip()
+        question = _tool_answer_before(messages, index, source)
+        if question is not None and all(
+            id(message) not in positions for message in messages[question : index - 1]
         ):
-            return kept
-        # Only a completed tool turn. A plain exchange, an unfinished call, and the live
-        # turn all keep their existing eviction rules. Never bridge a system/developer turn.
-        has_result = False
-        for earlier in range(index - 2, -1, -1):
-            previous = messages[earlier]
-            role = previous.get("role")
-            if id(previous) in positions or role not in ("assistant", "tool", "user"):
-                return kept
-            if role == "user":
-                # The token counter may see only the text of prior media attachments.
-                if has_result and not _has_non_text_part(previous):
-                    at = positions[id(followup)]
-                    return [*kept[:at], previous, answer, *kept[at:]]
-                return kept
-            if role == "tool":
-                has_result = True
-        return kept
-    return kept
+            key = _tool_answer_key(messages[question], answer)
+            if expected_key is None or key == expected_key:
+                at = positions[id(followup)]
+                return [*kept[:at], messages[question], answer, *kept[at:]], key
+        break
+    return kept, ""
+
+
+def _try_completed_tool_answer(
+    messages: list[dict],
+    projected: list[dict],
+    count_tokens: Callable[[list[dict]], int],
+    limit: int,
+    *,
+    source: Optional[list[dict]] = None,
+    expected_key: Optional[str] = None,
+) -> tuple[list[dict], str, int]:
+    candidate, key = _with_completed_tool_answer(
+        messages, projected, source = source, expected_key = expected_key
+    )
+    if key:
+        try:
+            tokens = count_tokens(candidate)
+        except (RuntimeError, ValueError):
+            # A strict template may reject the shortened exchange.
+            tokens = 0
+        if 0 < tokens <= limit:
+            return candidate, key, tokens
+    return projected, "", 0
 
 
 def fit_checkpoint_context(
@@ -420,6 +505,8 @@ def fit_checkpoint_context(
     headroom_ratio: Optional[float] = None,
     force_reset: bool = False,
     sticky_manual: bool = False,
+    sticky_tool_answer: Optional[str] = None,
+    checkpoint_source: Optional[list[dict]] = None,
     replay_only: bool = False,
     on_evict: Optional[Callable[[], None]] = None,
 ) -> tuple[list[dict], Optional[dict[str, Any]]]:
@@ -435,12 +522,8 @@ def fit_checkpoint_context(
 
     budget = min(MAX_TOKENS, max(0, int(prompt_target * MAX_FRACTION)))
 
-    def _project(
-        kept: list[dict], *, boundary: Optional[list[dict]] = None
-    ) -> tuple[list[dict], str]:
-        # A retained tool answer is extra context. Carry the same standing instructions and
-        # archive link as the whole-turn checkpoint, including the request that led to it.
-        alive = {id(message) for message in (kept if boundary is None else boundary)}
+    def _project(kept: list[dict]) -> tuple[list[dict], str]:
+        alive = {id(message) for message in kept}
         evicted = [message for message in messages if id(message) not in alive]
         items = carried_forward_items(evicted, max_tokens = budget, estimate_message = estimate_message)
         # Merge into ONE block so the cap bounds the system turn; keep merged, not dropped: the only copy.
@@ -470,7 +553,7 @@ def fit_checkpoint_context(
     fitted = list(messages)
     dropped = 0
     is_new_epoch = False
-    replay_boundary = None
+    retained_tool_answer = ""
     if sticky_dropped > 0 and (initial_tokens > prompt_target or sticky_manual) and not force_reset:
         candidate, replayed = truncate_oldest_messages(
             fitted,
@@ -482,20 +565,26 @@ def fit_checkpoint_context(
         if replayed:
             fitted = candidate
             dropped = replayed
-            # The stored depth counts the omitted calls/results. Whole-turn eviction also
-            # took their question and answer; restore them only for that partial boundary.
-            if not sticky_manual and replayed == sticky_dropped + 2:
-                restored = _with_completed_tool_answer(messages, fitted)
-                if restored is not fitted:
-                    replay_boundary = candidate
-                    fitted = restored
-                    dropped = sticky_dropped
-
     if replay_only and not dropped:
         projected, block, current_tokens = messages, "", initial_tokens
     else:
-        projected, block = _project(fitted, boundary = replay_boundary)
+        projected, block = _project(fitted)
         current_tokens = count_tokens(projected)
+
+    # Legacy checkpoints only recorded the count. A saved key can restore the same
+    # pair even if deleting a different turn changed the whole-turn eviction count.
+    if (
+        dropped
+        and not sticky_manual
+        and (sticky_tool_answer or (sticky_tool_answer is None and dropped == sticky_dropped + 2))
+    ):
+        restored, key, tokens = _try_completed_tool_answer(
+            messages, projected, count_tokens, prompt_target, expected_key = sticky_tool_answer
+        )
+        if key:
+            projected, current_tokens, retained_tool_answer = restored, tokens, key
+            dropped -= 2
+
     if replay_only:
         return projected, {
             "dropped_messages": dropped,
@@ -505,6 +594,7 @@ def fit_checkpoint_context(
             "fits": current_tokens <= prompt_target,
             "checkpoint": True,
             "checkpoint_started": False,
+            "boundary_tool_answer": retained_tool_answer,
             "carried_forward_chars": len(block),
         }
 
@@ -534,6 +624,7 @@ def fit_checkpoint_context(
             fitted = candidate
             dropped = reset_dropped
             is_new_epoch = True
+            retained_tool_answer = ""
             projected, block = _project(fitted)
             current_tokens = count_tokens(projected)
             measured = projected
@@ -571,16 +662,12 @@ def fit_checkpoint_context(
         }
 
     if is_new_epoch and not force_reset and current_tokens < hold_target:
-        with_answer = _with_completed_tool_answer(messages, projected)
-        if with_answer is not projected:
-            try:
-                answer_tokens = count_tokens(with_answer)
-            except (RuntimeError, ValueError):
-                # A strict template may reject the shortened exchange. The plain reset already fit.
-                answer_tokens = None
-            if answer_tokens is not None and 0 < answer_tokens <= hold_target:
-                projected, current_tokens = with_answer, answer_tokens
-                dropped -= 2
+        restored, key, tokens = _try_completed_tool_answer(
+            messages, projected, count_tokens, hold_target, source = checkpoint_source
+        )
+        if key:
+            projected, current_tokens, retained_tool_answer = restored, tokens, key
+            dropped -= 2
 
     return projected, {
         "dropped_messages": dropped,
@@ -591,6 +678,7 @@ def fit_checkpoint_context(
         # Measured turns only, so not hedged (Gemma tool results count by difference); no default role, since an unnameable one gets generic advice
         "checkpoint": True,
         "checkpoint_started": is_new_epoch,
+        "boundary_tool_answer": retained_tool_answer,
         "carried_forward_chars": len(block),
         # Explicit on a new epoch: the client merges a reply's fits, and a stale True would outlive it.
         **({"manual": force_reset} if is_new_epoch else {"manual": True} if sticky_manual else {}),

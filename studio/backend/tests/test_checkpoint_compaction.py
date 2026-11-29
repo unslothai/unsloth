@@ -290,7 +290,10 @@ def test_a_reset_inside_a_tool_loop_keeps_the_turn_in_progress(results, kept):
     assert calls == [f"call-{i}" for i in kept]
 
 
-def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay():
+@pytest.mark.parametrize("delete_older_turn", [False, True])
+def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
+    monkeypatch, delete_older_turn
+):
     from core.inference import llama_cpp
 
     request = {"role": "user", "content": "Inspect the repository and propose a migration plan."}
@@ -300,7 +303,7 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay():
     }
     followup = {"role": "user", "content": "Implement that plan."}
     messages = [
-        {"role": "user", "content": "What is the migration order?"},
+        dict(followup),
         dict(answer),
         request,
         *_exchange(1, "file contents " * 1000),
@@ -319,17 +322,77 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay():
     assert reset["prompt_tokens_after"] == count(fitted)
 
     assert request["content"] in fitted[0]["content"]
-    later = [
-        *messages,
-        {"role": "assistant", "content": "Jobs migrated."},
-        {"role": "user", "content": "Now switch the reader."},
-    ]
+    reply = {"role": "assistant", "content": "Jobs migrated."}
+    next_user = {"role": "user", "content": "Now switch the reader."}
+    later = [*(messages[2:] if delete_older_turn else messages), reply, next_user]
+    _stub_studio_db(
+        monkeypatch,
+        [{**reply, "metadata": {"contextTruncation": {**reset, **boundary}}}],
+    )
+    depth, is_checkpoint, manual, tool_answer = llama_cpp._sticky_compaction_details(
+        "t1", later, context_policy = "checkpoint"
+    )
+    assert depth == recorded and is_checkpoint and not manual
     for recount in (True, False):
-        replayed, report = _fit(later, sticky_dropped = recorded, replay_only = recount)
-        assert replayed == [*fitted, *later[-2:]]
-        assert report["dropped_messages"] == recorded
+        replayed, report = _fit(
+            later, sticky_dropped = depth, sticky_tool_answer = tool_answer, replay_only = recount
+        )
+        assert replayed[1:] == [request, answer, followup, reply, next_user]
+        if not delete_older_turn:
+            assert replayed[0] == fitted[0]
+        assert report["dropped_messages"] == recorded - (2 if delete_older_turn else 0)
         assert report["prompt_tokens_after"] == count(replayed)
         assert not report["checkpoint_started"]
+        assert tool_answer and report["boundary_tool_answer"] == tool_answer
+
+
+def test_a_second_tool_loop_reset_keeps_the_completed_tool_answer():
+    from core.inference import llama_cpp
+    from core.inference.context_window import prompt_budget, tool_result_budget, turn_is_servable
+
+    def price(messages):
+        return count(messages) + sum(
+            len(call["function"]["arguments"]) // 4
+            for message in messages
+            for call in message.get("tool_calls", ())
+        )
+
+    request = {"role": "user", "content": "Find the rollout identifier for the pending jobs."}
+    answer = {"role": "assistant", "content": "The rollout identifier is ZQX-9915."}
+    followup = {"role": "user", "content": "Implement that plan."}
+    branch = [request, *_exchange(1, "log " * 5000), answer, followup]
+    limits = {"context_length": 4096, "max_tokens": 1024}
+    fitted, first = _fit(branch, **limits, count_tokens = price, protected_message_ids = {id(followup)})
+    assert first["checkpoint_started"]
+    assert fitted[-3:] == [request, answer, followup]
+
+    call, result = _exchange(2, "log " * 2700)
+    assert price([result]) <= tool_result_budget(
+        **limits, prompt_tokens = price([*fitted, call, {**result, "content": ""}])
+    )
+    conversation, report = _fit(
+        [*fitted, call, result], **limits, count_tokens = price, checkpoint_source = branch
+    )
+    assert report is None
+
+    call, result = _exchange(3, "")
+    call["tool_calls"][0]["function"]["arguments"] = '{"patch":"' + "x" * 1800 + '"}'
+    before = [*conversation, call, result]
+    assert price(before) > prompt_budget(**limits)
+    assert turn_is_servable(**limits, prompt_tokens = price(before))
+    assert tool_result_budget(**limits, prompt_tokens = price(before)) == 0
+
+    fitted, second = _fit(
+        before,
+        **limits,
+        count_tokens = price,
+        checkpoint_source = branch,
+        protected_message_ids = {id(followup)},
+    )
+    assert second["checkpoint_started"]
+    assert fitted[-5:] == [request, answer, followup, call, result]
+    assert second["boundary_tool_answer"] == first["boundary_tool_answer"]
+    assert llama_cpp._boundary_metadata(fitted, branch)["boundary_messages"] == 2
 
 
 def test_completed_tool_answer_cannot_spend_the_reset_headroom():
