@@ -25,6 +25,13 @@ del _install_metadata_cache
 
 os.environ["UNSLOTH_IS_PRESENT"] = "1"
 
+# Windows: before torch loads, since its CPU allocator (mimalloc) reads its options once, at load. Freed step buffers
+# stay committed for the next step instead of coming back as fresh zero-filled pages. UNSLOTH_CPU_HEAP_REUSE=0 opts out.
+from ._cpu_allocator_env import keep_freed_cpu_memory_committed as _keep_freed_cpu_memory_committed
+
+_keep_freed_cpu_memory_committed()
+del _keep_freed_cpu_memory_committed
+
 # Opt into ROCm AOTriton kernels torch still gates as experimental; setdefault keeps an explicit "0".
 os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 

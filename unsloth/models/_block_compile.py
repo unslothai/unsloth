@@ -19,6 +19,16 @@ import torch
 __all__ = ["patch_block_compile"]
 
 _MARK = "_unsloth_block_compiled"
+
+
+def _deferred_compile(error):
+    """torch's fail_on_recompile stance (a layer-major window) refusing a compile: the caller retries the standard
+    way, so the block keeps its mode and the toolchain is not marked broken."""
+    return isinstance(error, RuntimeError) and "torch.compile stance is 'fail_on_recompile'" in str(
+        error
+    )
+
+
 # No max_autotune: it multiplies first-step compile time for every block.
 _COMPILE_OPTIONS = {
     "epilogue_fusion": True,
@@ -238,6 +248,8 @@ def _cpp_wrapper_probe(device):
         except torch.OutOfMemoryError:
             raise
         except Exception as e:
+            if _deferred_compile(e):
+                raise  # a layer-major window may not compile: not a broken toolchain
             if isinstance(getattr(e, "inner_exception", None), torch.OutOfMemoryError):
                 return _CPP_WRAPPER_PROBE_OOM  # not a broken toolchain: not cached
             why = (str(e).strip().splitlines() or [type(e).__name__])[0][:200]
@@ -578,7 +590,9 @@ def _no_output_capture(layer):
     """Hide the trial forward from transformers output recording (an extra router_logits entry skews the aux loss)."""
     swapped = []
     for module in layer.modules():
-        fn = module.__dict__.get("forward")
+        # Through attribute lookup: inside a layer-major window transformers 4.x's capture wrappers are kept per
+        # thread by a class-level forward, not in the instance dict.
+        fn = getattr(module, "forward", None)
         # functools.wraps copies __qualname__, not the code object's.
         code = getattr(fn, "__code__", None)
         qual = getattr(code, "co_qualname", None)  # Python >= 3.11
@@ -3212,6 +3226,10 @@ def _wrap(
                 # flow, not a compile failure (demoting on it left the stock forward in every block).
                 # CheckpointError (forward / recompute mismatch) too: demoting would hide it.
                 if type(e).__name__ in ("_StopRecomputationError", "CheckpointError"):
+                    raise
+                # A layer-major window may not compile (torch's fail_on_recompile stance): it rolls back
+                # and the standard step compiles; not a broken block.
+                if _deferred_compile(e):
                     raise
                 # An OOM while Inductor compiles or autotunes is transient, not a compile failure.
                 if _backend_compile_failed(e) and isinstance(

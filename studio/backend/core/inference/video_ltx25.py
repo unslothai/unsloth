@@ -2201,14 +2201,16 @@ def _render(
             call["callback_on_step_end"] = cb
         _keep(width, height, frames)
         from .video_ltx25_fused_guidance import dev_guidance
+        from .video_ltx25_stg_prefix import stg_prefix_reuse
 
         # Levers that rework a separate pass go in ``separate``; they run only when fused does not engage.
+        # stg_prefix_reuse: the STG pass starts at its first perturbed block from the CFG call's positive rows.
         with dev_guidance(
             runner,
             call,
             logger,
             decision = fused_decision if isinstance(fused_decision, dict) else None,
-            separate = (),
+            separate = (stg_prefix_reuse,),
         ):
             return runner(**call)
 

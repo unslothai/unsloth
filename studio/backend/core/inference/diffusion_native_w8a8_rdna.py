@@ -332,11 +332,36 @@ def _mm_cfg(m: int, k: int) -> tuple:
 
 
 def _launch_mm(xq, xs, wq, ws, bias, out, m, n, k) -> None:
+    from . import diffusion_rdna_int8_tile_race as race
+
+    import torch
+
+    cfg = _mm_cfg(m, k)
+    tile = race.pick(xq.device.index, _launch_tile, cfg, xq, xs, wq, ws, bias, out, m, n, k)
+    if tile is not None:
+        try:
+            _launch_tile(tile, xq, xs, wq, ws, bias, out, m, n, k)
+            race.count(tile)
+            return
+        except torch.cuda.OutOfMemoryError:
+            raise
+        except Exception:  # noqa: BLE001 - a raced tile that fails keeps its key on today's tile, not the stock path
+            race.reject(xq.device.index, tile, out, m, n, k, bias)
+    _launch_tile(cfg, xq, xs, wq, ws, bias, out, m, n, k)
+    race.count(None)
+
+
+def race_report() -> dict:
+    from . import diffusion_rdna_int8_tile_race as race
+    return race.report()
+
+
+def _launch_tile(cfg, xq, xs, wq, ws, bias, out, m, n, k) -> None:
     import torch
 
     kern = _kernels()
     triton = kern.triton
-    bm, bn, bk, gm, warps, stages = _mm_cfg(m, k)
+    bm, bn, bk, gm, warps, stages = cfg
     with torch.cuda.device(xq.device):
         kern.w8a8_mm[(triton.cdiv(m, bm) * triton.cdiv(n, bn),)](
             xq,
@@ -531,7 +556,9 @@ def prepare(device: Any = None) -> bool:
             why = "no torch.library.custom_op"
         else:
             try:
-                why = _probe(key)
+                from .diffusion_rdna_int8_tile_race import suspended
+                with suspended():
+                    why = _probe(key)
             except Exception as exc:  # noqa: BLE001 - a kernel that cannot build keeps the stock path
                 why = f"{type(exc).__name__}: {exc}"
         devices[key] = why

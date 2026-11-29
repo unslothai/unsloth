@@ -3142,3 +3142,43 @@ def test_mask_rebuilt_in_inference_mode_is_safe_for_training():
     weight = torch.randn(8, 8, requires_grad = True)
     (((hidden + 1) @ weight) * mask[:, :, None]).sum().backward()
     assert weight.grad is not None and not mask.is_inference()
+
+
+def test_a_layer_major_no_compile_refusal_does_not_demote(monkeypatch):
+    """A layer-major window runs under torch's fail_on_recompile stance: a cache miss there is a rollback signal for
+    the window, not a broken block, so the block keeps its mode and the error reaches the window."""
+    M = _load()
+    message = (
+        "Detected recompile when torch.compile stance is 'fail_on_recompile'. filename: 'x.py'"
+    )
+
+    def fake_compile(fn, **kwargs):
+        def compiled(*args, **kw):
+            raise RuntimeError(message)
+
+        return compiled
+
+    monkeypatch.setattr(torch, "compile", fake_compile)
+    cls = _toy_class()
+    M._wrap(cls, {})
+    layer = cls()
+    with pytest.raises(RuntimeError, match = "fail_on_recompile"):
+        layer(torch.randn(2, 4, 8, requires_grad = True))
+    assert layer._unsloth_block_mode == M._FIRST_MODE
+    assert layer.__dict__.get("_unsloth_block_checked", 0) == 0
+
+
+def test_layer_major_sees_the_block_compiled_forward_as_compiled(monkeypatch):
+    """Layer-major windows wait for torch.compile to settle when the decoder layers run compiled code: the forward
+    the block compile installs carries its marker."""
+    M = _load()
+    spec = importlib.util.spec_from_file_location(
+        "_u_layer_major_ga_probe", os.path.join(_DIR, "_layer_major_ga.py")
+    )
+    lmga = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lmga)
+    cls = _toy_class()
+    layers = torch.nn.ModuleList([cls()])
+    assert not lmga._compiled_code(layers)
+    M._wrap(cls, {})
+    assert lmga._compiled_code(layers)
