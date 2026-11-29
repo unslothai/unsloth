@@ -440,17 +440,15 @@ def _dtensor_cls():
 def _local_offset(dtensor):
     """Global dim-0 offset of this rank's local shard of a 1-D DTensor (holders split evenly)."""
     compute = None
-    for path in ("torch.distributed.tensor._utils", "torch.distributed._tensor._utils"):
+    try:
+        from torch.distributed.tensor._utils import compute_local_shape_and_global_offset as compute
+    except ImportError:
         try:
-            compute = getattr(
-                __import__(path, fromlist = ["compute_local_shape_and_global_offset"]),
-                "compute_local_shape_and_global_offset",
-                None,
+            from torch.distributed._tensor._utils import (
+                compute_local_shape_and_global_offset as compute,
             )
         except ImportError:
             compute = None
-        if compute is not None:
-            break
     if compute is not None:
         try:
             _, offset = compute(dtensor.shape, dtensor.device_mesh, dtensor.placements)
