@@ -367,7 +367,7 @@ def mlx_saved_16bit_dtype(model_dir: str, *, vision: bool) -> Optional[str]:
         }
     except (OSError, ValueError, AttributeError, KeyError, TypeError):
         return None
-    # Stray fp32 tensors (norms, SSM state) are recast by the loader either way.
+    # Loader recasts stray fp32 (norms, SSM state), so ignore them.
     dtypes = dtypes & {"F16", "BF16"} if dtypes & {"F16", "BF16"} else dtypes
     if len(dtypes) == 1:
         (dtype,) = dtypes
