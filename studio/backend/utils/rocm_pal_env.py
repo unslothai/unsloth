@@ -22,6 +22,9 @@ import sys
 from typing import Callable, MutableMapping, Optional
 
 PAL_DISABLE_SDMA_ENV = "PAL_DISABLE_SDMA"
+# HIP runtime flag: 3 waits for each copy before and after it is enqueued, so no copy overlaps the kernels around it.
+AMD_SERIALIZE_COPY_ENV = "AMD_SERIALIZE_COPY"
+AMD_SERIALIZE_COPY_DEFAULT = "3"
 
 
 def _installed_torch_version() -> Optional[str]:
@@ -58,5 +61,30 @@ def apply_windows_rocm_pal_defaults(
             return None
         env[PAL_DISABLE_SDMA_ENV] = "1"
         return PAL_DISABLE_SDMA_ENV
+    except Exception:  # noqa: BLE001 - a startup default must never stop the server
+        return None
+
+
+def apply_windows_rocm_copy_serialize_default(
+    environ: Optional[MutableMapping[str, str]] = None,
+    *,
+    platform: Optional[str] = None,
+    torch_version: Optional[Callable[[], Optional[str]]] = None,
+) -> Optional[str]:
+    """Set ``AMD_SERIALIZE_COPY=3`` for a Windows process that runs a ROCm build of torch, unless already set.
+    On Windows ROCm one seed rendered different images call to call, sometimes visibly broken; 3 made every
+    render identical at the same speed. Same contract as :func:`apply_windows_rocm_pal_defaults`: before HIP
+    initialises, inherited by children, an explicit value (including ``0``) wins, never raises.
+    """
+    env = os.environ if environ is None else environ
+    try:
+        if (platform or sys.platform) != "win32":
+            return None
+        if AMD_SERIALIZE_COPY_ENV in env:
+            return None
+        if not _is_rocm_torch((torch_version or _installed_torch_version)()):
+            return None
+        env[AMD_SERIALIZE_COPY_ENV] = AMD_SERIALIZE_COPY_DEFAULT
+        return AMD_SERIALIZE_COPY_ENV
     except Exception:  # noqa: BLE001 - a startup default must never stop the server
         return None

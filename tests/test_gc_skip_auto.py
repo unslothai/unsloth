@@ -75,7 +75,7 @@ def _checkpointed(model):
 def test_zero_env_changes_nothing(monkeypatch):
     ns, found = _load()
     monkeypatch.setenv("UNSLOTH_GC_KEEP_LAYERS", "0")
-    ns["_default_checkpoint_skip_allowed"] = lambda: True
+    ns["_default_checkpoint_skip_allowed"] = lambda **kwargs: True
     model = _model()
     hooks = dict(model._forward_pre_hooks)
     assert ns["skip_checkpointing"](model, 0) == []
@@ -160,16 +160,43 @@ def test_auto_keeps_everything_checkpointed_without_headroom(monkeypatch):
 
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "the auto planner sizes CUDA memory")
-def test_auto_backs_off_without_reentrant_checkpointing():
+def test_auto_plans_under_non_reentrant_checkpointing_and_keeps_gradients():
+    """Non-reentrant checkpointing (Unsloth's under torchrun DDP): the first forward runs one later layer unchecked
+    to measure it, then the plan keeps what fits; losses and gradients stay bitwise those of checkpointing."""
+    ns, found = _load()
+    ids = torch.randint(0, 128, (2, 64), generator = torch.Generator().manual_seed(1)).cuda()
+    reference = _model(device = "cuda")
+    reference.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
+    ref = [_step(reference, ids) for _ in range(3)]
+    model = _model(device = "cuda")
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    first = _step(model, ids)
+    assert planner.non_reentrant and planner.layer_bytes and planner.layer_bytes > 0
+    assert _checkpointed(model) == [True] * 6  # the measured layer is checkpointed again
+    second = _step(model, ids)
+    third = _step(model, ids)
+    assert planner.kept == [0, 1, 2, 3, 4, 5]
+    assert _checkpointed(model) == [False] * 6
+    for (loss, grads), (ref_loss, ref_grads) in zip((first, second, third), ref):
+        assert torch.equal(loss, ref_loss)
+        assert grads.keys() == ref_grads.keys()
+        for name in grads:
+            torch.testing.assert_close(grads[name], ref_grads[name], rtol = 0, atol = 0, msg = name)
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "the auto planner sizes CUDA memory")
+def test_auto_backs_off_without_checkpointing():
+    """Checkpointing off: no checkpointed call to measure, the planner removes itself after the first step."""
     ns, found = _load()
     ids = torch.randint(0, 128, (2, 64), generator = torch.Generator().manual_seed(1)).cuda()
     model = _model(device = "cuda")
-    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
+    model.gradient_checkpointing_disable()
     ns["skip_checkpointing"](model, "auto")
     _step(model, ids)
     _step(model, ids)
     assert not hasattr(model, "_unsloth_auto_skip")
-    assert _checkpointed(model) == [True] * 6
 
 
 def test_auto_without_cuda_says_so_once(monkeypatch, capsys):
@@ -669,7 +696,7 @@ def test_unset_env_plans_auto_by_default_quietly(monkeypatch, capsys):
     gib = 1 << 30
     memory = _fake_cuda(monkeypatch, ns, usable = 10 * gib)
     monkeypatch.delenv("UNSLOTH_GC_KEEP_LAYERS", raising = False)
-    ns["_default_checkpoint_skip_allowed"] = lambda: True
+    ns["_default_checkpoint_skip_allowed"] = lambda **kwargs: True
     model = _FakeModel([gib // 16] * 8, memory)
     assert ns["skip_checkpointing"](model, 0) == []
     planner = model._unsloth_auto_skip
@@ -689,11 +716,11 @@ def test_unset_env_stays_off_where_the_default_does_not_apply(monkeypatch):
     gib = 1 << 30
     memory = _fake_cuda(monkeypatch, ns, usable = 10 * gib)
     monkeypatch.delenv("UNSLOTH_GC_KEEP_LAYERS", raising = False)
-    ns["_default_checkpoint_skip_allowed"] = lambda: False
+    ns["_default_checkpoint_skip_allowed"] = lambda **kwargs: False
     model = _FakeModel([gib // 16] * 8, memory)
     assert ns["skip_checkpointing"](model, 0) == []
     assert not hasattr(model, "_unsloth_auto_skip")
-    ns["_default_checkpoint_skip_allowed"] = lambda: True
+    ns["_default_checkpoint_skip_allowed"] = lambda **kwargs: True
     model._unsloth_block_swap = type("Swap", (), {"indices": [0]})()
     assert ns["skip_checkpointing"](model, 0) == []
     assert not hasattr(model, "_unsloth_auto_skip")
@@ -925,7 +952,7 @@ def test_default_plan_without_a_trainable_decoder_weight_and_no_room(monkeypatch
     ns, found = _load()
     gib = 1 << 30
     memory = _fake_cuda(monkeypatch, ns, usable = gib)
-    ns["_default_checkpoint_skip_allowed"] = lambda: True
+    ns["_default_checkpoint_skip_allowed"] = lambda **kwargs: True
     monkeypatch.delenv("UNSLOTH_GC_KEEP_LAYERS", raising = False)
     model = _FakeModel([gib // 16] * 8, memory)
     ns["skip_checkpointing"](model, 0)
@@ -978,4 +1005,79 @@ def test_trainer_torch_compile_keeps_the_fixed_plan(monkeypatch):
     _fake_step(model, rows = 16)
     model(torch.zeros(1, 16, 4))
     assert len(planner.kept) == 2 and planner.sizing is None
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize("case", ["torchrun", "torchrun_off", "vllm"])
+def test_default_applies_under_torchrun_when_planning_checks_ddp(monkeypatch, case):
+    """distributed_ok: torchrun keeps the default (plain DDP is checked at planning); UNSLOTH_GC_KEEP_LAYERS_DDP = 0
+    keeps distributed launches fully checkpointed, and vLLM still turns it off."""
+    import sys
+
+    ns, found = _load()
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.delenv("UNSLOTH_VLLM_STANDBY", raising = False)
+    monkeypatch.delenv("UNSLOTH_GC_KEEP_LAYERS_DDP", raising = False)
+    monkeypatch.delitem(sys.modules, "vllm", raising = False)
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", "2")
+    if case == "torchrun_off":
+        monkeypatch.setenv("UNSLOTH_GC_KEEP_LAYERS_DDP", "0")
+    if case == "vllm":
+        monkeypatch.setitem(sys.modules, "vllm", type(sys)("vllm"))
+    assert ns["_default_checkpoint_skip_allowed"](distributed_ok = True) == (case == "torchrun")
+    assert (
+        ns["_default_checkpoint_skip_allowed"]() is False
+    )  # one-process callers keep the old answer
+
+
+def _ddp_planner(
+    monkeypatch,
+    plain_ddp,
+    swapped = False,
+):
+    """The unset default under torchrun with 2 ranks (fake CUDA), the agreement collective recorded."""
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 10 * gib)
+    monkeypatch.delenv("UNSLOTH_GC_KEEP_LAYERS", raising = False)
+    monkeypatch.delenv("UNSLOTH_GC_KEEP_LAYERS_DDP", raising = False)
+    monkeypatch.delenv("UNSLOTH_VLLM_STANDBY", raising = False)
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", "2")
+    model = _FakeModel([gib // 16] * 8, memory)
+    assert ns["skip_checkpointing"](model, 0) == []
+    planner = model._unsloth_auto_skip
+    assert planner.quiet
+    votes = []
+    cls = ns["_AutoCheckpointSkip"]
+    monkeypatch.setattr(cls, "_single_process", staticmethod(lambda: False))
+    monkeypatch.setattr(cls, "_plain_ddp", lambda self: plain_ddp)
+    monkeypatch.setattr(
+        cls, "_agree_across_ranks", lambda self, count, device: votes.append(count) or count
+    )
+    if swapped:
+        model._unsloth_block_swap = type("Swap", (), {"indices": []})()
+    _fake_step(model, rows = 16)
+    model(torch.zeros(1, 16, 4))
+    return planner, votes
+
+
+def test_unset_env_plans_under_plain_ddp_with_one_agreement(monkeypatch):
+    planner, votes = _ddp_planner(monkeypatch, plain_ddp = True)
+    assert len(planner.kept) == 8 and len(votes) == 1 and votes[0] >= 8, (planner.kept, votes)
+    monkeypatch.undo()
+
+
+def test_unset_env_under_ddp_votes_zero_when_this_rank_cannot_keep(monkeypatch):
+    """A rank that may not keep layers (block swap here) still meets the others in the agreement, with 0."""
+    planner, votes = _ddp_planner(monkeypatch, plain_ddp = True, swapped = True)
+    assert planner.kept == [] and votes == [0], (planner.kept, votes)
+    monkeypatch.undo()
+
+
+def test_unset_env_outside_plain_ddp_keeps_every_layer_and_runs_no_collective(monkeypatch):
+    """FSDP2 / tensor / pipeline / context / expert parallel, or DDP.join(): fully checkpointed, no collective."""
+    planner, votes = _ddp_planner(monkeypatch, plain_ddp = False)
+    assert planner.kept == [] and votes == [], (planner.kept, votes)
     monkeypatch.undo()

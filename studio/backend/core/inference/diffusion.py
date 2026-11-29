@@ -2121,6 +2121,10 @@ class _LoadingState:
     finalized_scan: Optional[tuple[int, int]] = None
     # The load published its pipeline (status() reads loaded) and only finishes its tail: encoder pins, heap trim.
     committed: bool = False
+    # MiniMax-H3-Image only: re-plans ``planned_files`` when its loader fetches a different DiT than the plan priced.
+    h3_image_dit_source: Optional[Callable[[Optional[str]], None]] = None
+    # ... and re-plans the encoder files when the loader defers the encoder or falls back to bf16.
+    h3_image_te_source: Optional[Callable[[str], None]] = None
 
 
 def _account_owned_load(method):
@@ -7040,7 +7044,9 @@ class DiffusionBackend:
                     kwargs["_checkpoint_base"] = checkpoint_base
             kwargs["base_repo"] = base
             if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
-                # Its loader fetches only the files it reads, so the generic estimate / prefetch is skipped.
+                # Its loader fetches only the files it reads, so the generic estimate / prefetch is skipped; the
+                # progress plan lists exactly those files instead (an empty plan read "downloading 0/0" throughout).
+                self._claim_h3_image_progress(kwargs, base, fam, token)
                 self.load_pipeline(**kwargs)
                 with self._load_cancel_lock:
                     if self._load_token == token:
@@ -7636,10 +7642,17 @@ class DiffusionBackend:
         """H3-Image encoder files (hosted int8 + H3 config, or H3 bf16), never the bundled copy."""
         from huggingface_hub import HfApi
 
-        from .diffusion_minimax_h3_image import H3_IMAGE_TEXT_ENCODER_REPO, h3_image_te_scheme
+        from .diffusion_minimax_h3_image import (
+            H3_IMAGE_TE_CONFIG_FILE,
+            H3_IMAGE_TEXT_ENCODER_REPO,
+            h3_image_te_fetch_repo,
+            h3_image_te_scheme,
+        )
         from .video_minimax_h3_te import h3_te_quant_filename, h3_te_quant_source
 
         scheme = h3_image_te_scheme(text_encoder_quant)
+        # The repo the load reads the encoder from: the unsloth mirror unless the upstream already holds it.
+        te_repo = h3_image_te_fetch_repo(H3_IMAGE_TEXT_ENCODER_REPO, scheme)
         if scheme:
             wanted = {
                 "text_encoder": (
@@ -7647,14 +7660,14 @@ class DiffusionBackend:
                     lambda name: name == h3_te_quant_filename(scheme),
                 ),
                 "text_encoder_config": (
-                    H3_IMAGE_TEXT_ENCODER_REPO,
-                    lambda name: name == "text_encoder/config.json",
+                    te_repo,
+                    lambda name: name == H3_IMAGE_TE_CONFIG_FILE,
                 ),
             }
         else:
             wanted = {
                 "text_encoder": (
-                    H3_IMAGE_TEXT_ENCODER_REPO,
+                    te_repo,
                     lambda name: name.startswith("text_encoder/"),
                 )
             }
@@ -7681,6 +7694,150 @@ class DiffusionBackend:
                 files = []
             planned[component] = (repo, files)
         return planned
+
+    def _h3_image_progress_files(
+        self,
+        fam: Any,
+        base: str,
+        dit_scheme: Optional[str],
+        text_encoder_quant: Optional[str],
+        hf_token: Optional[str],
+        listings: dict[str, dict[str, tuple[int, Optional[str]]]],
+        include_te: bool = True,
+    ) -> tuple[tuple[tuple[str, str, int], ...], dict[tuple[str, str], str]]:
+        """``(planned_files, blob keys)`` for the files the H3-Image loader reads with ``dit_scheme``
+        (None = bf16 shards). Raises on an unlistable base: no plan beats a wrong one."""
+        from fnmatch import fnmatch
+
+        from huggingface_hub import HfApi
+
+        from .diffusion_families import family_prequant_filename, family_prequant_repo
+        from .diffusion_minimax_h3_image import (
+            H3_IMAGE_BASE_PATTERNS,
+            H3_IMAGE_DENSE_DIT_PATTERNS,
+        )
+
+        def listing(repo: str) -> dict[str, tuple[int, Optional[str]]]:
+            if repo not in listings:
+                info = hub_reachability.model_info(
+                    HfApi(token = hf_token or None),
+                    repo,
+                    files_metadata = True,
+                    skip_when_unreachable = False,
+                )
+                listings[repo] = {
+                    s.rfilename: (int(s.size), _sibling_blob_key(s))
+                    for s in getattr(info, "siblings", None) or ()
+                    if getattr(s, "size", None) is not None
+                }
+            return listings[repo]
+
+        planned: dict[tuple[str, str], tuple[str, str, int]] = {}
+        keys: dict[tuple[str, str], str] = {}
+
+        def add(repo: str, name: str, size: int, key: Optional[str]) -> None:
+            planned.setdefault((repo.lower(), name), (repo, name, int(size)))
+            if key:
+                keys[(repo.lower(), name)] = key
+
+        hosted = None
+        if dit_scheme:
+            repo = family_prequant_repo(fam, dit_scheme, base)
+            filename = family_prequant_filename(fam, dit_scheme)
+            if repo and filename and filename in listing(repo):
+                hosted = (repo, filename)
+        patterns = tuple(H3_IMAGE_BASE_PATTERNS) + (
+            () if hosted else tuple(H3_IMAGE_DENSE_DIT_PATTERNS)
+        )
+        for name, (size, key) in listing(base).items():
+            if any(fnmatch(name, pattern) for pattern in patterns):
+                add(base, name, size, key)
+        if hosted:
+            size, key = listing(hosted[0])[hosted[1]]
+            add(hosted[0], hosted[1], size, key)
+        te_plan = self._h3_image_te_plan_files(text_encoder_quant, hf_token) if include_te else {}
+        for repo, files in te_plan.values():
+            try:
+                # Blob keys let a resumed encoder download count its .incomplete bytes, as the base files do.
+                te_listing = listing(repo)
+            except Exception:  # noqa: BLE001 - sizes are known; only the resume keys are missing
+                te_listing = {}
+            for name, size in files:
+                add(repo, name, size, te_listing.get(name, (0, None))[1])
+        return tuple(planned.values()), keys
+
+    def _claim_h3_image_progress(
+        self, kwargs: dict[str, Any], base: str, fam: Any, token: Any
+    ) -> None:
+        """Publishes the files this H3-Image load reads as its progress plan. Best effort: a local folder,
+        an offline load or a failed listing keeps the phase-only report."""
+        if not base or _is_local_path(base) or kwargs.get("local_files_only"):
+            return
+        hf_token = kwargs.get("hf_token")
+        te_quant = kwargs.get("text_encoder_quant")
+        listings: dict[str, dict[str, tuple[int, Optional[str]]]] = {}
+        planned_scheme = (
+            None
+            if _has_active_lora(kwargs.get("loras"))
+            else self._h3_image_planned_dit_scheme(
+                fam, kwargs.get("transformer_quant"), kwargs.get("gpu_ordinal"), None, te_quant
+            )
+        )
+        current = {"scheme": planned_scheme, "te": True, "te_quant": te_quant}
+
+        def publish(
+            scheme: Optional[str],
+            include_te: bool = True,
+            te_files_quant: Any = te_quant,
+        ) -> None:
+            planned, keys = self._h3_image_progress_files(
+                fam, base, scheme, te_files_quant, hf_token, listings, include_te
+            )
+            total = sum(size for _r, _n, size in planned)
+            if not total:
+                return
+            baseline = self._incomplete_blob_sizes({repo for repo, _n, _s in planned})
+            with self._load_cancel_lock:
+                loading = self._loading
+                if self._load_token != token or loading is None:
+                    return
+                loading.base_repo = base
+                loading.fetch_repo = base
+                loading.planned_blob_keys = keys
+                loading.incomplete_baseline = baseline
+                loading.finalized_scan = None
+                loading.asset_repos = tuple(
+                    dict.fromkeys(
+                        loading.asset_repos
+                        + tuple(repo for repo, _n, _s in planned if repo != base)
+                    )
+                )
+                # Last: load_progress reads lock-free and takes the planned path once this is set.
+                loading.planned_files = planned
+                loading.expected_bytes = total
+            current["scheme"] = scheme
+            current["te"] = include_te
+            current["te_quant"] = te_files_quant
+
+        def on_dit_source(scheme: Optional[str]) -> None:
+            if scheme != current["scheme"]:
+                publish(scheme, current["te"], current["te_quant"])
+
+        def on_te_source(source: str) -> None:
+            if source == "deferred" and current["te"]:
+                publish(current["scheme"], False, current["te_quant"])
+            elif source == "bf16" and current["te_quant"] != "bf16":
+                publish(current["scheme"], current["te"], "bf16")
+
+        try:
+            publish(planned_scheme)
+        except Exception as exc:  # noqa: BLE001 - progress only: the load still runs and reports its phase
+            logger.warning("diffusion.h3_image_progress_plan_failed: %s", exc)
+            return
+        with self._load_cancel_lock:
+            if self._load_token == token and self._loading is not None:
+                self._loading.h3_image_dit_source = on_dit_source
+                self._loading.h3_image_te_source = on_te_source
 
     def _h3_image_planned_dit_scheme(
         self,
@@ -13857,6 +14014,34 @@ class DiffusionBackend:
         trim_host_heap_after_load(logger)
         return self.status()
 
+    def _h3_image_dit_source_hook(self, load_token: Any) -> Callable[[Optional[str]], None]:
+        """The loader's DiT-source callback for the in-flight load ``load_token`` (a no-op once it is not current)."""
+
+        def hook(scheme: Optional[str]) -> None:
+            with self._load_cancel_lock:
+                loading = self._loading
+                if loading is None or self._load_token != load_token:
+                    return
+                replan = loading.h3_image_dit_source
+            if replan is not None:
+                replan(scheme)
+
+        return hook
+
+    def _h3_image_te_source_hook(self, load_token: Any) -> Callable[[str], None]:
+        """The loader's encoder-source callback for the in-flight load ``load_token`` (a no-op once not current)."""
+
+        def hook(source: str) -> None:
+            with self._load_cancel_lock:
+                loading = self._loading
+                if loading is None or self._load_token != load_token:
+                    return
+                replan = loading.h3_image_te_source
+            if replan is not None:
+                replan(source)
+
+        return hook
+
     def _load_h3_image_locked(
         self,
         *,
@@ -13907,6 +14092,8 @@ class DiffusionBackend:
             check_cancelled = lambda: self._raise_if_load_cancelled(load_token),
             int8_policy = int8_policy,
             attention_backend = attention_backend,
+            on_dit_source = self._h3_image_dit_source_hook(load_token),
+            on_te_source = self._h3_image_te_source_hook(load_token),
         )
         if baked:
             pipe._unsloth_loras = baked

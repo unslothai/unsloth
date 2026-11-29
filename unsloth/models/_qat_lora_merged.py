@@ -52,6 +52,8 @@ __all__ = [
     "qat_lora_merged_weight",
     "install_qat_lora_merged",
     "is_qat_lora_merged",
+    "base_only_qat_lora_layers",
+    "warn_base_only_qat_export",
     "qat_lora_merged_stats",
     "nearest_merge_rounding",
     "clear_merged_weight_cache",
@@ -678,6 +680,40 @@ def _refusal(layer, name):
     if getattr(config, "range_learning", False) or not getattr(config, "is_dynamic", True):
         return f"{name} uses a static or learned weight scale; merged QAT-LoRA needs dynamic scales"
     return None
+
+
+def base_only_qat_lora_layers(model):
+    """LoRA Linears over a torchao QAT base that train base-only, Q(W) x + s B A x."""
+    try:
+        from peft.tuners.lora import Linear as LoraLinear
+    except Exception:
+        return 0
+    count = 0
+    for layer in model.modules():
+        if not isinstance(layer, LoraLinear) or is_qat_lora_merged(layer):
+            continue
+        base = layer.get_base_layer()
+        if (
+            base._modules.get("weight_fake_quantizer") is not None
+            or _microscaling_weight_forward(base) is not None
+        ):
+            count += 1
+    return count
+
+
+def warn_base_only_qat_export(model):
+    """Qwen3-0.6B int4, 60 steps: KLD(trained || export) 0.083 vs 0.0018 untrained; scale dtype is 0.0001 of it."""
+    count = base_only_qat_lora_layers(model)
+    if count:
+        warnings.warn(
+            f"Unsloth: {count} LoRA layers trained base-only QAT (qat_lora_mode = 'base'), Q(W) x + s * B @ A x. "
+            "This export merges W + s * B @ A and then quantizes it, which training never saw, so the exported "
+            "model differs from the trained one (Qwen3-0.6B int4 after 60 steps: KLD 0.08 per token). Train with "
+            "qat_lora_mode = 'merged' (the default) for an export equal to training, or serve the quantized base "
+            "with the 16-bit adapter left unmerged.",
+            stacklevel = 3,
+        )
+    return count
 
 
 def install_qat_lora_merged(model, strict = True):
