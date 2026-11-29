@@ -42,3 +42,89 @@ def test_a_streamed_denoiser_reads_its_execution_device(monkeypatch):
     assert quality.pipe_device_class(_pipe(["cpu", "cpu"], torch.device("cuda:1"))) == L4
     # Nothing on CUDA and no execution device: the current card, as before.
     assert quality.pipe_device_class(_pipe(["cpu"])) == G4
+
+
+def _state(
+    family,
+    card,
+    *,
+    quant = None,
+    memory_mode = "auto",
+    gguf = None,
+):
+    return types.SimpleNamespace(
+        family = types.SimpleNamespace(name = family),
+        device_name = card,
+        transformer_quant = quant,
+        memory_mode = memory_mode,
+        gguf_filename = gguf,
+        pipe = None,
+    )
+
+
+@pytest.fixture
+def no_local_verdicts(monkeypatch, tmp_path):
+    monkeypatch.setattr(quality, "_file", lambda: tmp_path / quality.FILE_NAME)
+
+
+def test_the_anima_bf16_verdict_does_not_admit_streamed_int8(no_local_verdicts):
+    measured = _state("anima", G4)
+    assert quality.quality_ok(measured, "eager") and quality.any_quality_ok(measured)
+    for other in (
+        _state("anima", G4, quant = "int8", memory_mode = "low_vram"),
+        _state("anima", G4, quant = "int8"),
+        _state("anima", G4, memory_mode = "low_vram"),
+    ):
+        assert not quality.quality_ok(other, "eager")
+        assert not quality.any_quality_ok(other)
+        held = quality.gate({"promoted": True, "path": "eager"}, other)
+        assert held["promoted"] is False and "no G2c verdict" in held["quality_gate"]
+
+
+@pytest.mark.parametrize(
+    "family, card, path, quant, memory_mode",
+    [
+        ("flux.3-klein", G4, "eager", "int8", "low_vram"),
+        ("flux.3-klein", G4, "graph", "int8", "low_vram"),
+        ("flux.3-klein", "NVIDIA A100-SXM4-40GB", "eager", "int8", "auto"),
+        ("flux.3-klein", L4, "eager", "int8", "auto"),
+        ("anima", "NVIDIA A100-SXM4-40GB", "eager", None, "auto"),
+        ("anima", G4, "graph", None, "auto"),
+        ("sdxl", L4, "eager", None, "low_vram"),
+    ],
+)
+def test_each_shipped_verdict_still_admits_the_load_it_was_measured_on(
+    no_local_verdicts, family, card, path, quant, memory_mode
+):
+    measured = _state(family, card, quant = quant, memory_mode = memory_mode)
+    assert quality.quality_ok(measured, path)
+    flipped = _state(family, card, quant = None if quant else "int8", memory_mode = memory_mode)
+    assert not quality.quality_ok(flipped, path)
+
+
+def test_the_sdxl_seeded_allowance_holds_only_for_its_load(no_local_verdicts):
+    assert quality.seeded_quality_ok(_state("sdxl", L4, memory_mode = "low_vram"), "eager")
+    assert not quality.seeded_quality_ok(_state("sdxl", L4, memory_mode = "auto"), "eager")
+    assert not quality.seeded_quality_ok(
+        _state("sdxl", L4, quant = "fp8", memory_mode = "low_vram"), "eager"
+    )
+
+
+def test_anima_row_fusion_reads_the_serving_load(monkeypatch, no_local_verdicts):
+    from core.inference import diffusion_minimax_h3_image_batch_race as h3_race
+
+    monkeypatch.setattr(quality, "pipe_device_class", lambda pipe: G4)
+    denoiser = object()
+    pipe = types.SimpleNamespace(transformer = denoiser)
+    backend = types.SimpleNamespace(_state = None)
+    monkeypatch.setattr(h3_race, "_BACKENDS", [backend])
+    backend._state = types.SimpleNamespace(
+        pipe = pipe, transformer_quant = None, memory_mode = "auto", gguf_filename = None
+    )
+    assert quality.family_card_ok("anima", pipe)
+    # A workflow pipe sharing the denoiser reads the same load.
+    assert quality.family_card_ok("anima", types.SimpleNamespace(transformer = denoiser))
+    backend._state.transformer_quant = "int8"
+    assert not quality.family_card_ok("anima", pipe)
+    # A pipe no loaded state holds cannot prove its load.
+    assert not quality.family_card_ok("anima", types.SimpleNamespace(transformer = object()))
