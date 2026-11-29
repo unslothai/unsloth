@@ -155,7 +155,6 @@ def _manifest_components(root: Path) -> Optional[list]:
             return None
         if not isinstance(data, dict):
             return None
-        # the sizing / staging predicate: [library, class] or modular [library, class, {spec}], never config lists
         return [(key, value[1]) for key, value in data.items() if manifest_entry_loaded(key, value)]
     return None
 

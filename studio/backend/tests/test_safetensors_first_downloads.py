@@ -404,11 +404,7 @@ def test_an_orphan_shard_without_its_index_is_not_safetensors_weights(tmp_path):
     assert ds.component_weight_state(folder) is True
 
 
-# --- non-component manifest keys --------------------------------------------------------------------------------
-
-
 def _turbo_like_pipeline(tmp_path: Path) -> Path:
-    """unsloth/Qwen-Image-2.1-Turbo-FP8 layout: a numeric ``sample_sigmas`` list sits beside the components."""
     root = _pipeline(
         tmp_path,
         {

@@ -1707,7 +1707,6 @@ def test_manifest_predicate_matches_the_loader(tmp_path):
     from core.inference import diffusion
 
     assert dcs.manifest_entry_loaded("vae", ["diffusers", "AutoencoderKL"])
-    # modular_model_index.json: [library, class, {spec}]
     assert dcs.manifest_entry_loaded(
         "vae",
         [
@@ -1717,7 +1716,6 @@ def test_manifest_predicate_matches_the_loader(tmp_path):
         ],
     )
     for spec in (
-        # config lists are not components (Qwen-Image-2.1-Turbo's sample_sigmas)
         [1.0, 0.978453, 0.95418, 0.926626],
         [0.5, 0.25],
         [1, 2],
