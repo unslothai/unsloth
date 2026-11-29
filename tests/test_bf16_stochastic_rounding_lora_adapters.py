@@ -169,8 +169,7 @@ def _kept(
     seeds = (3407,),
 ):
     """Per adapter kind (lora_A / lora_B / lora_magnitude_vector): the projection of the bfloat16 adapters'
-    update onto the float32 adapters' update (1 = the expected update kept), averaged over the rounding seeds,
-    and the optimizer."""
+    update onto the float32 adapters' update (1 = kept)."""
     key = (kind, device, optimizer, STEPS, LR)
     if (
         key not in _REFERENCE
@@ -205,8 +204,7 @@ def _close(kept, tol):
 
 @pytest.mark.parametrize("kind", ["lora", "dora", "experts"])
 def test_bf16_adapters_keep_the_float32_update(sr, kind):
-    # lora_A holds 1024 elements moving about LR / spacing = 1 / 40 of a step each: one seed's projection spreads
-    # by about 0.1, so three seeds are averaged (CPU weights take unsloth_zoo's table noise, CUDA Philox).
+    # One seed's projection spreads by about 0.1 (lora_A moves ~1/40 of a step per element): average three seeds.
     kept, optimizer, trained = _kept(sr, kind, seeds = (3407, 1, 2))
     assert _close(kept, 0.15), kept
     # Every trained adapter tensor is covered: A, B (and DoRA's magnitude vectors).

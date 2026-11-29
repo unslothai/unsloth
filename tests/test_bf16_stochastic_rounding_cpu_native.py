@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU-resident bfloat16 weights (native FSDP2 with UNSLOTH_FSDP2_CPU_OFFLOAD, a CPU mesh, any CPU bfloat16 trained
-weight) step through unsloth_zoo's stochastically rounded CPU AdamW: the native single-pass op (zoo #3001), or zoo's
-eager table step where it cannot be built (Windows, no compiler). Bit for bit what zoo's own CPU trainer steps, and
-never torch.randint.
-
-Before, they took the float32-copy route: an float32 copy per weight, torch's step, then torch.randint noise chunk by
-chunk on one thread (134M weights: 2259 ms per step against 29 ms for zoo's native step)."""
-
 import multiprocessing
 import os
 
@@ -58,14 +50,14 @@ def _no_randint(monkeypatch):
 
 def _data():
     g = torch.Generator().manual_seed(0)
-    # 660000 elements: more than one of zoo's chunks (2**19 on x86, 2**21 on Arm) on x86.
+    # 660000 elements: more than one zoo chunk on x86 (2**19).
     shapes = [(1100, 600), (600,), (37, 5)]
     weights = [(torch.randn(s, generator = g) * 0.05).to(torch.bfloat16) for s in shapes]
     grads = [
         [(torch.randn(s, generator = g) * 1e-2).to(torch.bfloat16) for s in shapes]
         for _ in range(STEPS)
     ]
-    extra = torch.randn(16, 8, generator = g)  # float32: the optimizer's own step on both sides
+    extra = torch.randn(16, 8, generator = g)
     extra_grads = [torch.randn(16, 8, generator = g) for _ in range(STEPS)]
     return weights, grads, extra, extra_grads
 
@@ -79,7 +71,7 @@ def _train(
     weights, grads, extra, extra_grads = _data()
     params = [torch.nn.Parameter(w.clone()) for w in weights]
     fp32 = torch.nn.Parameter(extra.clone())
-    # The float32 weight last: zoo indexes every weight, Unsloth only the bfloat16 ones; same order then.
+    # float32 last keeps zoo's noise indices aligned with Unsloth's bf16-only indexing.
     opt = torch.optim.AdamW(
         params + [fp32],
         lr = 1e-3,
@@ -140,8 +132,7 @@ def test_cpu_bf16_weights_step_bitwise_like_zoo(
     assert opt.__dict__.get(route) == 3 * STEPS, opt.__dict__
     assert opt.__dict__.get(other, 0) == 0
     assert not opt.__dict__.get("_unsloth_sr_generators"), "the float32-copy route ran"
-    # The rounding is stochastic: some weights moved by less than half their bfloat16 spacing would be lost to
-    # round to nearest. A sanity check that this is not round to nearest in disguise.
+    # Some weight must differ from round-to-nearest, or the rounding is not stochastic.
     nearest = _train_nearest(amsgrad, maximize, weight_decay)
     assert any(not torch.equal(x.detach(), y.detach()) for x, y in zip(mine[0], nearest)), zoo
 
@@ -182,7 +173,6 @@ def test_kill_switch_keeps_float32_route(monkeypatch):
 
 
 def test_float32_moments_take_float32_route_then_native(monkeypatch):
-    """float32 moments (a checkpoint from a float32 run): the float32 route converts them, then zoo's step runs."""
     _zoo()
     monkeypatch.delenv("UNSLOTH_BF16_SR_FUSED", raising = False)
     weights, grads, _, _ = _data()
@@ -205,9 +195,6 @@ def test_float32_moments_take_float32_route_then_native(monkeypatch):
     assert int(opt.state[p]["step"].item()) == 2
 
 
-# DTensor shards (native FSDP2 / TP on a CPU mesh, FSDP2 CPU offload): local shards through zoo's step.
-
-
 def _dtensor_worker(rank, world, port, out, root):
     try:
         import datetime
@@ -218,7 +205,7 @@ def _dtensor_worker(rank, world, port, out, root):
             MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port), RANK = str(rank), WORLD_SIZE = str(world)
         )
         os.environ.pop("UNSLOTH_BF16_SR_FUSED", None)
-        # The parent's suite imported unsloth_zoo under the test spoof; a spawned rank imports it the same way.
+        # Spawned ranks import unsloth_zoo under the same CPU spoof as this suite.
         os.environ["UNSLOTH_ALLOW_CPU"] = "1"
         dist.init_process_group(
             "gloo", rank = rank, world_size = world, timeout = datetime.timedelta(seconds = 120)
@@ -252,7 +239,6 @@ def _dtensor_worker(rank, world, port, out, root):
         }
         opt = torch.optim.AdamW(list(params.values()), lr = 1e-3, weight_decay = 0.01, fused = True)
         covered = sr.enable_bf16_stochastic_rounding(opt, seed = SEED, verbose = False)
-        # Reference: zoo's eager step on plain copies of this rank's shards, keyed as Unsloth keys a shard.
         local = {}
         for i, (k, p) in enumerate(params.items()):
             q = torch.nn.Parameter(p._local_tensor.detach().clone())
@@ -326,10 +312,9 @@ def test_dtensor_cpu_shards_step_through_zoo():
         assert r["covered"] == 2, r
         assert r["native"] + r["eager"] == 2 * STEPS, r
         assert r["dtensor_rounds"] == 2 * STEPS, r
-        assert r["generators"] == [], r  # the float32-copy route never ran
+        assert r["generators"] == [], r
         assert all(r["equal_zoo"].values()), r["equal_zoo"]
         assert all(r["moments_equal_zoo"].values()), r["moments_equal_zoo"]
         assert r["state_dtensor"], r
-    # Replicas of one weight round alike; the two row shards draw different noise.
     assert r0["rep"] == r1["rep"]
     assert r0["row"] != r1["row"]
