@@ -215,7 +215,7 @@ def _fake_build(monkeypatch, *, hip):
 
 @pytest.mark.parametrize("rocm_only", [False, True])
 def test_rocm_build_enables_it_in_auto_mode(monkeypatch, rocm_only):
-    # No find-db for gfx1151: MIOpen's cold-cache search launches a 2^32 grid at 16384 x 1024 and torch raises.
+    # A cold MIOpen solver search fails at 16384+ patches.
     _fake_build(monkeypatch, hip = "7.13.99004")
     module = _embed(p = 16, out = 1024, dtype = torch.bfloat16)
     pipe = _Pipe(text_encoder = _Component(module))

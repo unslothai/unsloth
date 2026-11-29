@@ -6,10 +6,8 @@
 torch 2.9.x refuses cuDNN for bf16 / fp16 Conv3d on cuDNN 9.8-9.14 (``use_cudnn`` in
 Convolution.cpp; fixed in 2.10), and the 2.9 wheels ship 9.10.2, so it hits slow_conv3d
 (37 s for 4096 patches on an L4 vs under 1 ms as a matmul).
-ROCm: with no shipped MIOpen find-db for the arch (gfx1151), the first call of each new shape benchmarks every solver
-(about 100 s at 4032 patches), and at 16384+ patches x 1024 channels the naive direct solver launches an invalid
-2^32 grid whose sticky hipErrorInvalidValue surfaces at torch's next check. The matmul avoids both on every ROCm build,
-in fp32 too (MiniMax-H3 runs this tower in float32).
+ROCm: a cold MIOpen solver search fails at 16384+ patches; the matmul also avoids the slow first call.
+fp32 is allowed on ROCm because MiniMax-H3 runs this tower in float32.
 ``UNSLOTH_PATCH_EMBED_LINEAR=0`` keeps the stock conv, ``=1`` forces it on any CUDA / ROCm torch.
 """
 
@@ -120,8 +118,7 @@ def _is_cuda(x: Any) -> bool:
 
 
 def _dtype_ok(x: Any, weight: Any, rocm: bool) -> bool:
-    """CUDA: half / bf16, matching. ROCm: also fp32, and fp32 pixels on a half / bf16 weight (H3's float32
-    tower upcasts the weight per op, for F.linear exactly as for conv3d)."""
+    """CUDA: matching half / bf16. ROCm: also fp32, incl. fp32 pixels on a half / bf16 weight (H3 tower)."""
     import torch
 
     half = (torch.bfloat16, torch.float16)
@@ -157,7 +154,7 @@ def install_patch_embed_linear(
     rocm_only: bool = False,
 ) -> int:
     """Swap every ``*PatchEmbed.proj`` patchify Conv3d in the pipeline for the matmul; returns the count.
-    ``rocm_only`` skips the CUDA cuDNN gate in auto mode (callers that never had it)."""
+    ``rocm_only`` keeps CUDA video loads unchanged."""
     mode = _mode()
     if mode == "off" or getattr(target, "device", None) != "cuda":
         return 0
