@@ -297,7 +297,6 @@ def test_estimate_drops_the_nextn_block_unless_mtp_engages(tmp_path, monkeypatch
 
 
 def test_a_bare_draft_file_keeps_the_nextn_block_priced(tmp_path, monkeypatch):
-    # llama.cpp infers draft-mtp from a NextN-bearing --model-draft, which loads the target head.
     from types import SimpleNamespace
 
     import routes.inference as ri
@@ -325,7 +324,6 @@ def test_a_bare_draft_file_keeps_the_nextn_block_priced(tmp_path, monkeypatch):
     "arch, engages", [("glm5-next", True), ("glm5next", True), ("deepseek2", False)]
 )
 def test_auto_keeps_a_fast_mla_head_engaged(monkeypatch, arch, engages):
-    # The launcher exempts fast-MLA archs from the MLA Auto default-off, so the estimate must too.
     from types import SimpleNamespace
 
     import routes.inference as ri

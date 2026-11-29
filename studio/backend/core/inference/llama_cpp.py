@@ -12111,7 +12111,7 @@ class LlamaCppBackend:
             except Exception:  # noqa: BLE001 -- unknown build: treated as current
                 build = None
             if build is not None and build < min_build:
-                return 0  # this build still loads the block
+                return 0
         first = n_blocks - nextn
 
         def in_head(name: str) -> bool:
