@@ -12146,25 +12146,30 @@ def _foreign_cuda_bytes(device):
         return 0
 
 
-def _default_checkpoint_skip_allowed():
+def _default_checkpoint_skip_allowed(distributed_ok = False):
     """checkpoint_skip_layers left unset plans "auto" by default only for one process on one CUDA GPU with no
-    vLLM engine sharing the card (its standby mode hands memory back and takes it again)."""
+    vLLM engine sharing the card (its standby mode hands memory back and takes it again). distributed_ok: also
+    under torchrun, where the plan then needs plain DDP (_AutoCheckpointSkip._plain_ddp) and every rank keeps the
+    smallest count; UNSLOTH_GC_KEEP_LAYERS_DDP = 0 keeps distributed launches fully checkpointed."""
     import sys
 
     if not torch.cuda.is_available():
         return False
     if "vllm" in sys.modules or os.environ.get("UNSLOTH_VLLM_STANDBY", "0") == "1":
         return False
+    if distributed_ok and os.environ.get("UNSLOTH_GC_KEEP_LAYERS_DDP", "1").strip() == "0":
+        distributed_ok = False
     for key in ("WORLD_SIZE", "LOCAL_WORLD_SIZE"):
         try:
-            if int(os.environ.get(key, "1")) > 1:
+            if int(os.environ.get(key, "1")) > 1 and not distributed_ok:
                 return False
         except ValueError:
             return False
     dist = getattr(torch, "distributed", None)
     try:
         if (
-            dist is not None
+            not distributed_ok
+            and dist is not None
             and dist.is_available()
             and dist.is_initialized()
             and dist.get_world_size() > 1
@@ -12210,6 +12215,10 @@ class _AutoCheckpointSkip:
         self.handles = []
         self.started = None
         self.no_grad_forward = False
+        self.unchecked = (
+            set()
+        )  # layers run unchecked in the first forward under non-reentrant checkpointing
+        self.non_reentrant = False
         self.before = None
         self.measured = set()
         self.layer_bytes = None
@@ -12388,6 +12397,11 @@ class _AutoCheckpointSkip:
                 p for p in self._parameters() if p.requires_grad and self._gradient(p) is None
             ]
             return
+        if self.layer_bytes is None and self.stepped and not self.no_grad_forward:
+            # A whole step with no recompute to measure (checkpointing off, or another checkpoint): nothing to plan.
+            self._recheck_probes()
+            self.remove()
+            return
         if self.layer_bytes is not None:
             self.plan(device)
 
@@ -12400,7 +12414,20 @@ class _AutoCheckpointSkip:
             # The reentrant checkpoint's own forward: the next grad-mode call is its recompute.
             self.no_grad_forward = True
             return
-        if not self.no_grad_forward:
+        if (
+            not self.non_reentrant
+            and not self.no_grad_forward
+            and getattr(module, "gradient_checkpointing", False)
+            and torch._C._current_graph_task_id() == -1
+        ):
+            self.non_reentrant = True
+            self._uncheck_probes(after = index)
+        if self.non_reentrant:
+            # Only the layers left unchecked in the first forward keep their activations (and are measured);
+            # checkpointed forwards and their recomputes inside backward are not.
+            if index not in self.unchecked or torch._C._current_graph_task_id() != -1:
+                return
+        elif not self.no_grad_forward:
             if not self.quiet:
                 print(
                     'Unsloth: checkpoint_skip_layers = "auto" needs reentrant gradient checkpointing; unchanged.'
@@ -12413,6 +12440,32 @@ class _AutoCheckpointSkip:
             self.layer_batch = math.prod(hidden.shape[:-2]) if hidden.dim() >= 3 else 1
             self.before = (index, torch.cuda.memory_allocated(hidden.device), hidden.device)
 
+    def _uncheck_probes(self, after):
+        """A checkpointed layer called in grad mode outside backward: non-reentrant checkpointing (Unsloth's under
+        torchrun DDP), or transformers >= 5.23 calling the hooks outside the checkpoint. Neither shows what a kept
+        layer holds (the non-reentrant forward keeps nothing, its recompute is inside backward and not a module
+        call on 5.23+). So the rest of this first training forward runs one later eligible layer of each kind
+        unchecked, and its forward is measured as the reentrant recompute is."""
+        kinds = {}
+        for i in self._eligible():
+            if i > after:
+                layer = self.layers[i]
+                kinds[(type(layer).__name__, getattr(layer, "attention_type", None))] = i
+        self.unchecked = set(kinds.values())
+        for i in self.unchecked:
+            layer = self.layers[i]
+            current = layer.__dict__.pop("gradient_checkpointing", None)
+            _skip_aware_flag(type(layer))
+            if current is not None:
+                layer.__dict__["_unsloth_gc_flag"] = current
+            layer.__dict__["_unsloth_skip_checkpoint"] = True
+
+    def _recheck_probes(self):
+        for i in self.unchecked:
+            if 0 <= i < len(self.layers):
+                self.layers[i].__dict__.pop("_unsloth_skip_checkpoint", None)
+        self.unchecked = set()
+
     def _probe_hook(self, index, module, args, output):
         if torch.compiler.is_compiling():
             return
@@ -12424,6 +12477,9 @@ class _AutoCheckpointSkip:
         # Conservative: the most expensive layer type sizes every kept layer.
         self.layer_bytes = max(self.layer_bytes or 0, cost)
         self.before = None
+        if index in self.unchecked:
+            module.__dict__.pop("_unsloth_skip_checkpoint", None)
+            self.unchecked.discard(index)
 
     def _seq_exponent(self):
         """Activation growth with sequence length: 1 for SDPA / flash / flex, 2 for anything that
@@ -12522,12 +12578,20 @@ class _AutoCheckpointSkip:
 
     def plan(self, device):
         self.remove()
+        self._recheck_probes()
+        single = self._single_process()
+        # The unset default under torchrun: plain DDP only. Every rank still votes (0 when it cannot keep any),
+        # so no rank waits in the agreement collective another rank skipped.
+        vote_only = False
         if self.quiet and (
-            not _default_checkpoint_skip_allowed()
+            not _default_checkpoint_skip_allowed(distributed_ok = not single)
             or getattr(self.model, "_unsloth_block_swap", None) is not None
+            or (not single and not self._plain_ddp())
         ):
-            self.kept = []
-            return self.kept
+            if single or not self._plain_ddp():
+                self.kept = []
+                return self.kept
+            vote_only = True
         allocated_start = self.started
         peak = (
             self.step_peak
@@ -12567,7 +12631,8 @@ class _AutoCheckpointSkip:
         budget = headroom * self.FRACTION - self.MARGIN
         per_layer = self.layer_bytes * scale
         count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
-        single = self._single_process()
+        if vote_only:
+            count = 0
         count = count if single else self._agree_across_ranks(count, device)
         self.kept = _mark_checkpoint_skips(self.model, count) if count > 0 else []
         if self.kept:
@@ -12682,6 +12747,32 @@ class _AutoCheckpointSkip:
             if i not in swapped and hasattr(layer, "gradient_checkpointing")
         ]
 
+    def _plain_ddp(self):
+        """Inside the forward of a DistributedDataParallel wrapping this model, with no tensor / pipeline / context /
+        expert parallel layout: every rank holds the same layers and the same batch shape. Every rank answers the
+        same (one launch, one layout), so it decides whether the ranks meet in the agreement collective."""
+        try:
+            from torch.nn.parallel import DistributedDataParallel
+            ddp = DistributedDataParallel._get_active_ddp_module()
+        except Exception:
+            return False
+        if (
+            ddp is None
+            or getattr(ddp, "_join_config", None) is not None
+            and ddp._join_config.enable
+        ):
+            return False
+        if not any(module is self.model for module in ddp.module.modules()):
+            return False
+        try:
+            from ..parallel_env import layout_signature
+            layout = layout_signature()
+            if any(layout.get(key, 1) != 1 for key in ("tp", "pp", "cp", "ep")):
+                return False
+        except Exception:
+            return False
+        return True
+
     @staticmethod
     def _single_process():
         try:
@@ -12789,7 +12880,7 @@ def skip_checkpointing(model, layers = 0):
         layers = _gc_keep_layers_env()
         if layers is None:
             quiet = (
-                _default_checkpoint_skip_allowed()
+                _default_checkpoint_skip_allowed(distributed_ok = True)
                 and getattr(model, "_unsloth_block_swap", None) is None
             )
             layers = "auto" if quiet else 0
