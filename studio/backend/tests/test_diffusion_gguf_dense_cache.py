@@ -550,3 +550,85 @@ def test_a_dropped_stale_weight_frees_its_cap_bytes(monkeypatch):
     layer.weight, layer.bias = other.weight, other.bias
     assert torch.equal(layer(x), other(x))
     assert dc.kept_bytes(layer) == one, "the swapped-in weight is kept again"
+
+
+def test_untracked_in_place_rewrite_is_dropped_before_the_next_render(monkeypatch):
+    # recheck #20170: ``.data.copy_`` does not bump the version the forward key reads
+    monkeypatch.setenv(dc.ENV, "1")
+    layer = _layer("Q8_0", torch.bfloat16, seed = 1)
+    assert dc.install(layer, device = "cpu", free = lambda: _HUGE, reserve = 0) == 1
+    x = _inputs(torch.bfloat16, (3,))[0]
+    layer(x)
+    assert dc.kept_bytes(layer) > 0
+    other = _layer("Q8_0", torch.bfloat16, seed = 2)
+    before = layer.weight._version
+    layer.weight.data.copy_(other.weight.data)
+    layer.bias.data.copy_(other.bias.data)
+    assert layer.weight._version == before, "the write is invisible to the version counter"
+    assert dc.revalidate(layer) == 1
+    assert torch.equal(layer(x), other(x))
+    # unchanged content keeps the entry
+    assert dc.kept_bytes(layer) > 0 and dc.revalidate(layer) == 0
+
+
+def test_revalidate_keeps_unchanged_layers(monkeypatch, counted):
+    monkeypatch.setenv(dc.ENV, "1")
+    net = _Net(*[_layer("Q4_K", torch.bfloat16, seed = s) for s in range(3)])
+    dc.install(net, device = "cpu", free = lambda: _HUGE, reserve = 0)
+    x = _inputs(torch.bfloat16, (4,))[0]
+    net(x)
+    kept = dc.kept_bytes(net)
+    assert dc.revalidate(net) == 0 and dc.kept_bytes(net) == kept
+    counted["n"] = 0
+    net(x)
+    assert counted["n"] == 0
+    assert dc.invalidate(net) == 3 and dc.kept_bytes(net) == 0
+
+
+def test_inference_created_weight_first_cached_forward(monkeypatch):
+    # recheck #20170: an inference tensor has no version counter; reading it raised on cache admission
+    monkeypatch.setenv(dc.ENV, "1")
+    with torch.inference_mode():
+        layer, ref = _layer("Q8_0", torch.bfloat16, seed = 5), _layer("Q8_0", torch.bfloat16, seed = 5)
+    assert dc.install(layer, device = "cpu", free = lambda: _HUGE, reserve = 0) == 1
+    x = _inputs(torch.bfloat16, (6,))[0]
+    with torch.inference_mode():
+        want = ref(x)
+        assert torch.equal(layer(x), want)
+        assert torch.equal(layer(x), want)
+    assert dc.kept_bytes(layer) > 0
+
+
+def _fake_cuda(
+    monkeypatch,
+    free_gib,
+    total_gib = 16,
+):
+    import types as _types
+
+    import psutil
+
+    gib = 1024**3
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(
+        torch.cuda, "mem_get_info", lambda device = None: (int(free_gib * gib), int(total_gib * gib))
+    )
+    # host RAM is plentiful: only the device reading may decide
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: _types.SimpleNamespace(available = 1 << 45, total = 1 << 46)
+    )
+
+
+def test_force_on_discrete_device_admits_against_its_own_free_memory(monkeypatch):
+    # recheck #20170: force-on priced a CUDA / XPU fill against host and Metal headroom
+    monkeypatch.setenv(dc.ENV, "1")
+    _fake_cuda(monkeypatch, free_gib = 1)
+    layer = _layer("Q8_0", torch.bfloat16)
+    assert dc.install(layer, device = "cuda") == 1
+    layer(_inputs(torch.bfloat16, (1,))[0])
+    assert dc.kept_bytes(layer) == 0, "1 GiB free of 16 GiB is under the device reserve"
+    _fake_cuda(monkeypatch, free_gib = 15)
+    roomy = _layer("Q8_0", torch.bfloat16)
+    assert dc.install(roomy, device = "cuda") == 1
+    roomy(_inputs(torch.bfloat16, (1,))[0])
+    assert dc.kept_bytes(roomy) > 0

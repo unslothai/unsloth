@@ -110,9 +110,36 @@ def _total_ram_bytes() -> int:
         return 0
 
 
-def free_bytes() -> Optional[int]:
-    """Unified memory a fill may still use: available RAM, capped by the Metal working set left and a chat
-    worker's reserved growth. None when nothing can be read (then nothing is kept)."""
+def _device_kind(device: Any) -> str:
+    return str(getattr(device, "type", device) or "").split(":", 1)[0]
+
+
+def device_memory(device: Any) -> Optional[tuple[int, int]]:
+    """(free, total) bytes of a discrete CUDA / ROCm / XPU device, read from that device; None for MPS / CPU (the
+    host-memory readings apply there) or when the device cannot be read."""
+    kind = _device_kind(device)
+    if kind not in ("cuda", "xpu"):
+        return None
+    try:
+        import torch
+
+        backend = getattr(torch, kind, None)
+        if backend is None or not backend.is_available():
+            return None
+        free, total = backend.mem_get_info(device)
+        return int(free), int(total)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def free_bytes(device: Any = None) -> Optional[int]:
+    """Memory a fill may still use. A discrete CUDA / XPU ``device``: that device's own free memory (dense weights
+    live there, so host RAM says nothing about whether they fit). Otherwise unified memory: available RAM, capped by
+    the Metal working set left and a chat worker's reserved growth. None when nothing can be read (then nothing is
+    kept)."""
+    if _device_kind(device) in ("cuda", "xpu"):
+        reading = device_memory(device)
+        return None if reading is None else reading[0]
     readings = []
     try:
         import psutil
@@ -321,19 +348,131 @@ def _dequant_table() -> Any:
     return table
 
 
+def _version(t: Any) -> Optional[int]:
+    """The autograd version, or None for an inference tensor (it has no version counter and raises on read)."""
+    if t is None:
+        return None
+    try:
+        return int(t._version)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _data_ptr(t: Any) -> Optional[int]:
+    if t is None:
+        return None
+    try:
+        return int(t.data_ptr())
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _key(module: Any) -> tuple:
-    """What the kept weight depends on: the weight / bias objects and versions, the compute dtype, and which class
-    forward and dequant function produced it (a later install or uninstall of another dequant path re-captures)."""
+    """What the kept weight depends on: the weight / bias objects, storages and versions, the compute dtype, and which
+    class forward and dequant function produced it (a later install or uninstall of another dequant path re-captures).
+    A write the version cannot see (``.data.copy_``, an inference tensor written in inference mode) is caught by the
+    content signature ``revalidate`` checks before each render."""
     weight, bias = module.weight, module.bias
     return (
         type(module).__dict__.get(_FORWARD_ATTR),
         _dequant_table().get(getattr(weight, "quant_type", None)),
         id(weight),
-        getattr(weight, "_version", None),
+        _data_ptr(weight),
+        _version(weight),
         id(bias) if bias is not None else None,
-        getattr(bias, "_version", None) if bias is not None else None,
+        _data_ptr(bias),
+        _version(bias),
         module.compute_dtype,
     )
+
+
+def _signature(t: Any) -> Any:
+    """Device-side content signature of a packed weight or a bias: the byte total plus a row-position-weighted sum of
+    the row byte sums, so a rewrite, a row swap or a changed scale moves it. Returned as a 2-element int32 tensor so a
+    whole model is read with one host sync."""
+    import torch
+
+    raw = t.detach()
+    if type(raw) is not torch.Tensor:
+        # GGUFParameter re-wraps every op result (and fails on a 0-d one): read the plain tensor
+        raw = raw.as_subclass(torch.Tensor)
+    if raw.dtype != torch.uint8:
+        raw = raw.contiguous().view(torch.uint8)
+    raw = raw.reshape(raw.shape[0], -1) if raw.dim() >= 2 else raw.reshape(1, -1)
+    # int32 everywhere (MPS-safe); overflow wraps, which is order-independent, so equal content gives equal bits
+    rows = raw.sum(dim = 1, dtype = torch.int32)
+    weights = torch.arange(1, rows.numel() + 1, device = rows.device, dtype = torch.int32)
+    return torch.stack((rows.sum(dtype = torch.int32), (rows * weights).sum(dtype = torch.int32)))
+
+
+def _entry_signature(module: Any) -> Any:
+    import torch
+
+    sig = _signature(module.weight)
+    if module.bias is not None:
+        sig = torch.cat((sig, _signature(module.bias)))
+    return sig
+
+
+def invalidate(model: Any) -> int:
+    """Drops every kept weight (the next forward re-captures it). For a path that rewrites GGUF weights in place.
+    Returns how many entries it dropped."""
+    dropped = 0
+    for module in getattr(model, "modules", lambda: ())():
+        d = getattr(module, "__dict__", {})
+        entry = d.pop(_ENTRY, None)
+        if entry is None:
+            continue
+        dropped += 1
+        state = d.get(_STATE_ATTR)
+        if state is not None:
+            with state.lock:
+                state.kept = max(0, state.kept - _storage_bytes(entry[1]))
+    return dropped
+
+
+def revalidate(model: Any) -> int:
+    """Drops every kept weight whose packed weight or bias content changed since it was captured; returns how many.
+    Called before each render: one content read of the kept layers and one host sync, so a write the version counter
+    misses (``.data.copy_``, an inference tensor) is never served. Any failure drops everything (safe, re-captures)."""
+    held = []
+    for module in getattr(model, "modules", lambda: ())():
+        entry = getattr(module, "__dict__", {}).get(_ENTRY)
+        if entry is not None:
+            held.append((module, entry))
+    if not held:
+        return 0
+    try:
+        import torch
+        with torch.no_grad():
+            stale: list = [True] * len(held)
+            checks, where = [], []
+            for i, (module, entry) in enumerate(held):
+                was = entry[3] if len(entry) > 3 else None
+                if was is None:
+                    continue
+                sig = _entry_signature(module)
+                if sig.shape != was.shape or sig.device != was.device:
+                    continue
+                checks.append(torch.ne(sig, was).any())
+                where.append(i)
+            if checks:
+                for i, bad in zip(where, torch.stack(checks).tolist()):
+                    stale[i] = bool(bad)
+    except Exception:  # noqa: BLE001
+        return invalidate(model)
+    dropped = 0
+    for (module, entry), bad in zip(held, stale):
+        if not bad:
+            continue
+        module.__dict__.pop(_ENTRY, None)
+        dropped += 1
+        state = module.__dict__.get(_STATE_ATTR)
+        if state is not None:
+            with state.lock:
+                state.kept = max(0, state.kept - _storage_bytes(entry[1]))
+    COUNTS["revalidated"] = COUNTS.get("revalidated", 0) + dropped
+    return dropped
 
 
 def _forward_native(self: Any, inputs: Any) -> Any:
@@ -345,7 +484,7 @@ def _forward_native(self: Any, inputs: Any) -> Any:
         # compiled: the graph fuses the dequant itself; autograd: a kept inference tensor cannot be saved for backward
         return stock(self, inputs)
     if entry is not None:
-        key, dense, bias = entry
+        key, dense, bias = entry[:3]
         if key == _key(self) and dense.device == inputs.device:
             COUNTS["hits"] += 1
             return torch.nn.functional.linear(inputs, dense, bias)
@@ -375,7 +514,11 @@ def _forward_native(self: Any, inputs: Any) -> Any:
         ):
             nbytes = _storage_bytes(dense)
             if state.admit(nbytes):
-                self.__dict__[_ENTRY] = (_key(self), dense, bias)
+                try:
+                    sig = _entry_signature(self)
+                except Exception:  # noqa: BLE001 - no signature: revalidate drops it before the next render
+                    sig = None
+                self.__dict__[_ENTRY] = (_key(self), dense, bias, sig)
                 COUNTS["cached"] += 1
                 COUNTS["bytes"] += nbytes
                 kept = True
@@ -445,10 +588,14 @@ def install(
     if not layers:
         return 0
     total = _total_ram_bytes()
+    reading = device_memory(device)
+    if reading is not None:
+        # a discrete device holds the kept weights: admit and reserve against its own memory, not the host's
+        total = reading[1]
     multiplier = footprint_multiplier(device)
     state = _State(
         cap = _cap_bytes(),
-        free = free or free_bytes,
+        free = free or (lambda: free_bytes(device)),
         reserve = reserve_bytes(total) if reserve is None else int(reserve),
         multiplier = multiplier,
         # auto prices the whole fill at the first forward (the pipeline is placed by then)
