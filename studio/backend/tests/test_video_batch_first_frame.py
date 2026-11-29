@@ -267,3 +267,15 @@ def test_api_first_frame_clips_share_a_batch_shape(monkeypatch):
     assert routes._batch_mates(head, [head, mate]) == [mate]
     mate.body.last_frame = GREEN
     assert routes._batch_mates(head, [head, mate]) == []
+
+
+def test_auto_keeps_wan_a14b_serial_and_force_still_batches_it(monkeypatch):
+    from core.inference.video_families import detect_video_family
+
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    a14b = base._state(family = detect_video_family("Wan-AI/Wan2.2-T2V-A14B-Diffusers"))
+    assert "forced" in video_batch.load_decline_reason(a14b)
+    # The 5B load on the same placement still batches on Auto.
+    assert video_batch.load_decline_reason(base._state()) is None
+    monkeypatch.setenv(video_batch.ENV, "force")
+    assert video_batch.load_decline_reason(a14b) is None

@@ -55,7 +55,10 @@ FIRST_FRAME_FAMILIES = frozenset({"wan2.2-ti2v-5b"})
 # 10.3 by 4 (2.89x); against a bf16 eager reference with fp32 attention, the paired upper bound of batched minus
 # solo LPIPS is 0.0085 by 2 and 0.0080 by 4 over 72 clips each (audio 0.0029 / 0.0086), and a clip's frames and
 # audio are bit-identical when only its neighbour changes.
-AUTO_FAMILIES = WAN_FAMILIES | {LTX25_FAMILY}
+# Wan 2.2 A14B stays serial on Auto: under Low VRAM, eager (A100-80, 960x544x33, 12 steps) one clip takes 102 s and a
+# batch of 2 takes 199.6 s (1.02x). Its two 14B experts are compute bound per call, so the streamed weights have
+# nothing left to amortise. ``force`` still batches it (both experts switch at the same step for every row).
+AUTO_FAMILIES = (WAN_FAMILIES - {"wan2.2-t2v-a14b"}) | {LTX25_FAMILY}
 # Batch sizes Auto may run, per family: the sizes whose quality gate passed. Another size renders its clips one at
 # a time (force runs any size).
 AUTO_SIZES = {LTX25_FAMILY: frozenset({2, 4})}
