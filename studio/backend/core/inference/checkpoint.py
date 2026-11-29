@@ -38,6 +38,8 @@ from typing import Any, Optional
 
 from core.inference.context_window import (
     _COMPACTION_HEADROOM_RATIO,
+    _SANDBOX_ATTACHMENT_NOTE_KEY,
+    _cut_content,
     clamp_compaction_headroom_ratio,
     estimate_message_tokens,
     group_turns,
@@ -367,13 +369,26 @@ def _live_turn_groups(messages: list[dict]) -> list[list[dict]]:
     return [] if newest is None else groups[newest + 1 : -1]
 
 
+def _checkpoint_text(message: dict) -> str:
+    text = _text_of(message)
+    if message.get("role") == "user" and _SANDBOX_ATTACHMENT_NOTE_KEY in text:
+        # Fit may already have replaced an older inline attachment with its sandbox path.
+        content = _cut_content(message.get("content"), 0, excerpt = False)
+        return _text_of({"content": content})
+    return text
+
+
+def _tool_result_key(message: dict) -> str:
+    return hashlib.sha256(_text_of(message).encode("utf-8", "surrogatepass")).hexdigest()
+
+
 def _tool_answer_key(
     question: dict,
     answer: dict,
     call_id: str = "",
 ) -> str:
     # The call ID distinguishes identical questions and answers in different turns.
-    parts = [_text_of(question), _text_of(answer)]
+    parts = [_checkpoint_text(question), _text_of(answer)]
     if call_id:
         parts.append(call_id)
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
@@ -388,7 +403,7 @@ def _tool_answer_before(
     messages: list[dict],
     followup: int,
     source: Optional[list[dict]] = None,
-) -> Optional[tuple[int, str]]:
+) -> Optional[tuple[int, str, str]]:
     if followup < 2:
         return None
     answer = messages[followup - 1]
@@ -399,7 +414,7 @@ def _tool_answer_before(
         or not _text_of(answer).strip()
     ):
         return None
-    has_result = False
+    results = None
     call_id = ""
     for index in range(followup - 2, -1, -1):
         message = messages[index]
@@ -407,22 +422,24 @@ def _tool_answer_before(
         if role == "user":
             if _has_non_text_part(message):
                 return None
-            if has_result:
-                return index, _tool_answer_key(message, answer, call_id)
+            if results is not None:
+                return index, _tool_answer_key(message, answer, call_id), results.hexdigest()
             # A refit can see the same pair after its tool exchanges were removed.
             if source is not None:
                 for original in range(len(source) - 1, 0, -1):
                     if source[original] is answer:
                         previous = _tool_answer_before(source, original + 1)
                         if previous is not None and source[previous[0]] is message:
-                            return index, previous[1]
+                            return index, previous[1], previous[2]
                         break
             break
         if role not in ("assistant", "tool"):
             break
         if role == "tool":
-            has_result = True
-        elif has_result and not call_id:
+            if results is None:
+                results = hashlib.sha256()
+            results.update(_tool_result_key(message).encode())
+        elif results is not None and not call_id:
             # The branch normalizer retains call IDs on assistant messages.
             call_id = next(
                 (
@@ -435,31 +452,35 @@ def _tool_answer_before(
     return None
 
 
-def _visible_message_bytes(message: dict) -> bytes:
+def _branch_message_bytes(message: dict) -> bytes:
     role = message.get("role")
+    if role == "tool":
+        return b"tool:" + _tool_result_key(message).encode()
     if role in ("user", "assistant") and not message.get("tool_calls"):
-        return json.dumps((role, _text_of(message))).encode()
+        return json.dumps((role, _checkpoint_text(message))).encode()
     return b""
 
 
 def _tool_answer_replay_key(
-    key: str, answer: dict, messages: list[dict], source: Optional[list[dict]]
+    key: str, result_key: str, answer: dict, messages: list[dict], source: Optional[list[dict]]
 ) -> str:
     # A refit may already have dropped earlier messages. Use the same original prefix.
     original = source if source and any(message is answer for message in source) else messages
     prefix = hashlib.sha256()
     for message in original:
-        prefix.update(_visible_message_bytes(message))
+        prefix.update(_branch_message_bytes(message))
         if message is answer:
             break
-    return f"{key}:{prefix.hexdigest()}"
+    return f"{key}:{prefix.hexdigest()}:{result_key}"
 
 
 def saved_tool_answer_boundary(messages: list[dict], key: str) -> Optional[int]:
     """Find the saved pair's follow-up, counted without system and developer messages."""
-    pair_key, _, saved_prefix = key.partition(":")
+    pair_key, _, suffix = key.partition(":")
+    saved_prefix, _, saved_result = suffix.partition(":")
     prefix = hashlib.sha256()
     first_match = None
+    first_result_match = None
     position = 0
     for index, message in enumerate(messages):
         role = message.get("role")
@@ -468,18 +489,21 @@ def saved_tool_answer_boundary(messages: list[dict], key: str) -> Optional[int]:
         if role == "user":
             pair = _tool_answer_before(messages, index)
             if pair is not None:
-                question, candidate_key = pair
+                question, candidate_key, result_key = pair
                 if _matches_tool_answer(
                     pair_key, candidate_key, messages[question], messages[index - 1]
                 ):
-                    if not saved_prefix or prefix.hexdigest() == saved_prefix:
-                        return position
+                    if not saved_result or result_key == saved_result:
+                        if not saved_prefix or prefix.hexdigest() == saved_prefix:
+                            return position
+                        if first_result_match is None:
+                            first_result_match = position
                     if first_match is None:
                         first_match = position
-        prefix.update(_visible_message_bytes(message))
+        prefix.update(_branch_message_bytes(message))
         position += 1
-    # After edits, matching an earlier occurrence keeps more live history.
-    return first_match
+    # A history edit changes the prefix. Prefer a matching result, then the earliest pair.
+    return first_match if first_result_match is None else first_result_match
 
 
 def _with_completed_tool_answer(
@@ -501,13 +525,13 @@ def _with_completed_tool_answer(
             continue  # A later turn of an already compacted epoch.
         pair = _tool_answer_before(messages, index, source)
         if pair is not None:
-            question, key = pair
+            question, key, result_key = pair
             if all(id(message) not in positions for message in messages[question : index - 1]) and (
                 expected_pair is None
                 or _matches_tool_answer(expected_pair, key, messages[question], answer)
             ):
                 at = positions[id(followup)]
-                replay_key = _tool_answer_replay_key(key, answer, messages, source)
+                replay_key = _tool_answer_replay_key(key, result_key, answer, messages, source)
                 return [*kept[:at], messages[question], answer, *kept[at:]], replay_key
         break
     return kept, ""

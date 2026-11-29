@@ -348,31 +348,59 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
             assert report["boundary_tool_answer"] == tool_answer
 
 
-@pytest.mark.parametrize("second_call", [1, 2])
-def test_saved_tool_answer_distinguishes_repeated_tool_turns(monkeypatch, second_call):
+@pytest.mark.parametrize(
+    ("second_call", "older_turn"),
+    [(1, None), (2, None), (1, "attachment"), (1, "deleted")],
+)
+def test_saved_tool_answer_distinguishes_repeated_tool_turns(monkeypatch, second_call, older_turn):
     from core.inference import llama_cpp
+
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
+
+    def fit(messages, **state):
+        return llama_cpp._fit_with_instruction_pins(
+            messages,
+            context_length = 1200,
+            max_tokens = 200,
+            count_tokens = count,
+            context_policy = "checkpoint",
+            can_reset = True,
+            **state,
+        )
 
     question = {"role": "user", "content": "Check the rollout status."}
     answer = {"role": "assistant", "content": "The rollout is ready."}
     followup = {"role": "user", "content": "Continue."}
+    older = []
+    if older_turn:
+        opening = "Hi."
+        if older_turn == "attachment":
+            opening += "\n" + SANDBOX_NOTE + "\n[PDF: contract.pdf]\n" + CONTRACT
+        older = [{"role": "user", "content": opening}, {"role": "assistant", "content": "Hello."}]
+    log = "Deployment log " * 1000
     request_branch = [
+        *older,
         dict(question),
-        *_exchange(1, "Ready."),
+        *_exchange(1, log if older_turn == "attachment" else "Ready."),
         dict(answer),
         dict(followup),
         {"role": "assistant", "content": "Standing by."},
         question,
-        *_exchange(second_call, "Deployment log " * 1000),
+        *_exchange(second_call, log),
         answer,
         followup,
     ]
-    fitted, report = _fit(request_branch)
+    # Studio resends the stored attachment text even when the preceding fit clipped it.
+    resent = [{**m} for m in older] + request_branch[len(older) :]
+    fitted, report = fit(request_branch)
+    if older_turn == "attachment":
+        assert "too long for the context window" in older[0]["content"]
     assert fitted[-3:] == [question, answer, followup]
     assert fitted[-2] is answer
     metadata = {**report, **llama_cpp._boundary_metadata(fitted, request_branch)}
     reply = {"role": "assistant", "content": "Proceeding."}
     next_user = {"role": "user", "content": "Check the rollout again."}
-    branch = [*request_branch, reply, next_user]
+    branch = [*(resent[len(older) :] if older_turn == "deleted" else resent), reply, next_user]
     _stub_studio_db(
         monkeypatch,
         [{**reply, "metadata": {"contextTruncation": metadata}}],
@@ -380,8 +408,8 @@ def test_saved_tool_answer_distinguishes_repeated_tool_turns(monkeypatch, second
     depth, _, _, tool_answer = llama_cpp._sticky_compaction_details(
         "t1", branch, context_policy = "checkpoint"
     )
-    replayed, replay = _fit(branch, sticky_dropped = depth, sticky_tool_answer = tool_answer)
-    assert replayed == [*fitted, reply, next_user]
+    replayed, replay = fit(branch, sticky_dropped = depth, sticky_tool_answer = tool_answer)
+    assert replayed[-5:] == [question, answer, followup, reply, next_user]
     assert replayed[-4] is answer
     assert not replay["checkpoint_started"]
 
