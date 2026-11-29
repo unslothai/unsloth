@@ -291,3 +291,50 @@ def test_generate_guard_parks_before_hooking_and_restores_in_finally():
     assert pending < body.index("_edit_vae_park_credit(") and pending < body.index(
         "_compile_shape_dims("
     )
+
+
+def test_a_refused_pinned_allocation_parks_in_pageable_memory(monkeypatch):
+    # recheck #20221: the guard credits the VAE before the first pinned allocation; a refused pin must not abort
+    vae = _Vae()
+    pipe = _Pipe(vae)
+    x = torch.randn(1, 3, 8, 8)
+    ref = vae.decode(vae.encode(x))
+    real = torch.empty_strided
+    pinned = {"tries": 0}
+
+    def no_pin(*a, **k):
+        if k.get("pin_memory"):
+            pinned["tries"] += 1
+            raise RuntimeError("CUDA error: out of memory (cudaHostAlloc)")
+        return real(*a, **k)
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch, "empty_strided", no_pin)
+    restore = vp.arm(pipe, vae, "cpu")
+    z = pipe.prepare_latents(x)
+    assert pinned["tries"] > 0, "the pinned path was tried first"
+    assert _parked(vae), "the VAE still parks, in pageable memory"
+    assert torch.equal(vae.decode(z), ref)
+    restore()
+    assert not _parked(vae)
+
+
+def test_a_failed_host_copy_leaves_the_vae_on_the_card_and_the_edit_runs(monkeypatch):
+    vae = _Vae()
+    pipe = _Pipe(vae)
+    x = torch.randn(1, 3, 8, 8)
+    ref = vae.decode(vae.encode(x))
+    real = torch.empty_strided
+
+    def no_host(*a, **k):
+        if k.get("device") == "cpu":
+            raise RuntimeError("host out of memory")
+        return real(*a, **k)
+
+    monkeypatch.setattr(torch, "empty_strided", no_host)
+    # no host room is found at arm, before the guard keeps the credit: nothing is armed, the edit is priced unparked
+    assert vp.arm(pipe, vae, "cpu") is None
+    z = pipe.prepare_latents(x)
+    assert not _parked(vae)
+    assert torch.equal(vae.decode(z), ref)
+    assert vae.__dict__[vp._STATE_ATTR].get("off") is True
