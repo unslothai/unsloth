@@ -292,3 +292,65 @@ def test_video_load_installs_it_rocm_only():
     assert src.index("install_frame_pad_fix(pipe, target") < src.index(
         "install_patch_embed_linear(pipe, target"
     )
+
+
+def _engaged(monkeypatch, module, x):
+    calls = []
+    real = pe.patch_conv_as_linear
+    monkeypatch.setattr(pe, "_is_cuda", lambda _x: True)
+    monkeypatch.setattr(pe, "patch_conv_as_linear", lambda *a: calls.append(1) or real(*a))
+    return module.proj(x), calls
+
+
+def test_rocm_install_reaches_a_leaf_offloaded_projection(monkeypatch):
+    # Diffusers group offload assigns ``forward`` on the instance; the matmul must still run under its hook.
+    pytest.importorskip("diffusers")
+    from diffusers.hooks.group_offloading import apply_group_offloading
+
+    monkeypatch.delenv(pe.PATCH_EMBED_LINEAR_ENV, raising = False)
+    module = _embed()
+    stock = _embed()
+    stock.load_state_dict(module.state_dict())
+    apply_group_offloading(
+        module, onload_device = "cpu", offload_device = "cpu", offload_type = "leaf_level"
+    )
+    assert "forward" in module.proj.__dict__
+    pipe = _Pipe(text_encoder = _Component(module))
+    assert pe.install_patch_embed_linear(pipe, _Target("cuda"), rocm = True, rocm_only = True) == 1
+    assert pe.install_patch_embed_linear(pipe, _Target("cuda"), rocm = True, rocm_only = True) == 0
+    x = torch.randn(13, 3, 2, 4, 4)
+    got, calls = _engaged(monkeypatch, module, x)
+    assert calls == [1]
+    assert (got - stock.proj(x)).abs().max().item() < 1e-5
+
+
+def test_rocm_install_reaches_an_accelerate_hooked_projection(monkeypatch):
+    accelerate_hooks = pytest.importorskip("accelerate.hooks")
+    monkeypatch.delenv(pe.PATCH_EMBED_LINEAR_ENV, raising = False)
+    module = _embed()
+    accelerate_hooks.add_hook_to_module(module.proj, accelerate_hooks.ModelHook())
+    assert "forward" in module.proj.__dict__
+    pipe = _Pipe(text_encoder = _Component(module))
+    assert pe.install_patch_embed_linear(pipe, _Target("cuda"), rocm = True, rocm_only = True) == 1
+    _got, calls = _engaged(monkeypatch, module, torch.randn(5, 3, 2, 4, 4))
+    assert calls == [1]
+
+
+def test_install_skips_a_replaced_forward_that_is_not_the_conv(monkeypatch):
+    monkeypatch.delenv(pe.PATCH_EMBED_LINEAR_ENV, raising = False)
+    module = _embed()
+    module.proj.forward = lambda x: x
+    pipe = _Pipe(text_encoder = _Component(module))
+    assert pe.install_patch_embed_linear(pipe, _Target("cuda"), rocm = True, rocm_only = True) == 0
+
+
+def test_h3_modular_video_load_installs_it_before_placement():
+    # MiniMax-H3 returns from _load_h3_modular_pipeline, never reaching the conventional loader's call.
+    import inspect
+
+    from core.inference.video import VideoBackend
+
+    src = inspect.getsource(VideoBackend._load_h3_modular_pipeline)
+    call = "install_patch_embed_linear(pipe, umem_target, logger = logger, rocm_only = True)"
+    assert call in src
+    assert src.index(call) < src.index("manager.enable_auto_cpu_offload(")
