@@ -54,15 +54,20 @@ def _hidden_states_forward(model):
         use_cache = None,
         **kwargs,
     ):
+        return_dict = kwargs.get("return_dict")
+        if return_dict is None:  # transformers' rule: the call's argument, else the config
+            return_dict = getattr(self.config, "return_dict", True)
         hidden = self.model(
-            input_ids = input_ids, attention_mask = attention_mask, use_cache = False
+            input_ids = input_ids, attention_mask = attention_mask, use_cache = False, return_dict = True
         ).last_hidden_state
         keep = kwargs.get("logits_to_keep") or kwargs.get("num_logits_to_keep")
         if keep and kwargs.get("labels") is None:  # Unsloth's forward slices only without labels
             hidden = hidden[:, -keep:]
         if os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") == "1":
-            return CausalLMOutputWithPast(logits = hidden)
-        return CausalLMOutputWithPast(logits = self.lm_head(hidden))
+            out = CausalLMOutputWithPast(logits = hidden)
+        else:
+            out = CausalLMOutputWithPast(logits = self.lm_head(hidden))
+        return out if return_dict else (out.logits,)
 
     model.forward = types.MethodType(forward, model)
 
@@ -335,6 +340,20 @@ def test_logits_slicing_arguments_do_not_reach_the_label_free_forwards(name, fus
         _Trainer(), student, {"input_ids": x, "labels": x.clone(), name: 3}
     )
     torch.testing.assert_close(sliced, plain)
+
+
+@pytest.mark.parametrize("fused", ["1", "0"])
+def test_return_dict_false_config_still_distills(fused, monkeypatch):
+    """A config with return_dict = False makes the forwards return tuples; the QAD forwards ask for structured
+    outputs, so the loss matches the default config."""
+    student, _ = _student("int8", distill = {"coef": 0.5, "beta": 0.0, "temperature": 1.0})
+    student.train()
+    monkeypatch.setenv("UNSLOTH_FUSED_LINEAR", fused)
+    x = _ids(2, 12, seed = 7)
+    plain = qd.qat_distill_compute_loss(_Trainer(), student, {"input_ids": x, "labels": x.clone()})
+    monkeypatch.setattr(student.config, "return_dict", False)
+    tupled = qd.qat_distill_compute_loss(_Trainer(), student, {"input_ids": x, "labels": x.clone()})
+    torch.testing.assert_close(tupled, plain)
 
 
 def test_dense_fallback_does_not_transform_logits_twice(monkeypatch):

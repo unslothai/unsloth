@@ -349,6 +349,8 @@ def qat_distill_compute_loss(
         )
     }
     forward_inputs.setdefault("use_cache", False)
+    # Structured outputs for both forwards: a config with return_dict = False would hand back tuples.
+    forward_inputs["return_dict"] = True
 
     from .rl_replacements import _unsloth_gkd_logit_transforms, _unsloth_grpo_returns_hidden_states
 
