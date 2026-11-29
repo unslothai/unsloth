@@ -197,3 +197,51 @@ def test_compiled_forward_reads_no_environment(monkeypatch):
     with torch.no_grad():
         m(x)
     assert la.CALLS == [0, 1] and la._ENABLED == [False]
+
+
+def _fixed_base(base_cls, dtype):
+    from peft import LoraConfig, inject_adapter_in_model
+
+    m = torch.nn.Sequential(base_cls(4, 4))
+    cfg = LoraConfig(r = 2, lora_alpha = 2, lora_dropout = 0.0, target_modules = ["0"])
+    layer = inject_adapter_in_model(cfg, m)[0].eval().to(dtype)
+    with torch.no_grad():
+        layer.lora_A["default"].weight.fill_(0.125)
+        layer.lora_B["default"].weight.fill_(0.125)
+    return layer
+
+
+def test_autocast_to_another_dtype_keeps_the_base_output_dtype():
+    # a base pinned to bf16 under fp16 autocast: addmm would autocast the base output to fp16 and overflow 70000
+    class NoAutocastLinear(torch.nn.Linear):
+        def forward(self, x):
+            with torch.autocast(x.device.type, enabled = False):
+                return super().forward(x)
+
+    layer = _fixed_base(NoAutocastLinear, torch.bfloat16)
+    with torch.no_grad():
+        layer.base_layer.weight.zero_()
+        layer.base_layer.bias.fill_(70000)
+    x = torch.ones(2, 4, dtype = torch.bfloat16)
+    with torch.no_grad(), torch.autocast("cpu", dtype = torch.float16):
+        want = _stock(torch.nn.Sequential(layer), x)
+        got = layer(x)
+    assert want.dtype == torch.bfloat16 and torch.isfinite(want).all()
+    assert got.dtype == want.dtype and torch.isfinite(got).all()
+    torch.testing.assert_close(got, want)
+    assert la.CALLS[0] == 0
+
+
+def test_narrower_base_output_keeps_its_dtype():
+    # a base returning bf16 from fp32 input: PEFT's sum is cast back to bf16
+    class NarrowLinear(torch.nn.Linear):
+        def forward(self, x):
+            return super().forward(x).bfloat16()
+
+    layer = _fixed_base(NarrowLinear, torch.float32)
+    x = torch.ones(2, 4)
+    with torch.no_grad():
+        want = _stock(torch.nn.Sequential(layer), x)
+        got = layer(x)
+    assert want.dtype == torch.bfloat16 and got.dtype == torch.bfloat16
+    torch.testing.assert_close(got, want)
