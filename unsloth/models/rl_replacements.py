@@ -2485,6 +2485,33 @@ def _unsloth_grpo_autocast(self):
     return self._autocast_enabled, self._autocast_dtype
 
 
+def _unsloth_grpo_training_stance():
+    """Reset the eager_on_recompile stance Unsloth's inference forwards leave on, as a training forward does.
+
+    Without it the no-grad ref forward runs eagerly where the policy forward compiles: a fresh adapter
+    (lr 0) logged step-1 KL 6e-4 instead of 0 on gemma-3."""
+    if torch.compiler.is_compiling():
+        return
+    try:
+        import torch._dynamo.eval_frame as _eval_frame
+        from unsloth_zoo.temporary_patches.utils import (
+            UNSLOTH_INFERENCE_RUNS,
+            unsloth_owns_stance,
+            unsloth_release_stance,
+        )
+    except Exception:
+        return
+    current = getattr(_eval_frame, "_stance", None)
+    if getattr(current, "stance", None) != "eager_on_recompile" or not unsloth_owns_stance(current):
+        return
+    UNSLOTH_INFERENCE_RUNS[0] = 0
+    previous = unsloth_release_stance(current)
+    if previous is not None and hasattr(_eval_frame, "_set_stance"):
+        _eval_frame._set_stance(previous)
+    else:
+        torch.compiler.set_stance(stance = "default", skip_guard_eval_unsafe = False)
+
+
 def _unsloth_grpo_autocast_unscored(self):
     """Latch for a step that ran no scoring forward. Where the ordinary latch would force float16 autocast on a
     forced float32 model (Gemma3 on a T4) without vLLM, record no loss autocast instead: nothing latched there
@@ -5201,6 +5228,8 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
             # A hooked output head must run as a module: score the real logits its own call returns.
             _unsloth_head_hooked = _unsloth_grpo_head_hooked(unwrapped_model)
             _unsloth_grpo_refuse_boundary_blind_packing(self, model)
+            # Must stay after the leak probe: its eval forwards leave eager_on_recompile on.
+            _unsloth_grpo_training_stance()
             _grpo_collective_forwards = _unsloth_grpo_refuse_rank_local_forwards(self, model)
 
             from unsloth_zoo.rl_replacements import (
@@ -7569,6 +7598,7 @@ UnslothEfficientGRPO = RL_REPLACEMENTS["UnslothEfficientGRPO"]
 grpo_accumulated_loss = RL_REPLACEMENTS["grpo_accumulated_loss"]
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_autocast_forced_float32))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_autocast))
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_training_stance))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_packing_leaks))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_enable_packed_varlen))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_refuse_boundary_blind_packing))
