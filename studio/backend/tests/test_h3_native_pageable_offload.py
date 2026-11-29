@@ -176,3 +176,56 @@ def test_live_fit_passes_the_pageable_flag(monkeypatch):
     assert "--clip-on-cpu" in h3_native_live_fit(inputs(False), "auto", compute).flags
     fit = h3_native_live_fit(inputs(True), "auto", compute)
     assert fit.refusal is None and "--clip-on-cpu" not in fit.flags and fit.max_vram is None
+
+
+def _discrete_inputs(pageable):
+    from core.inference.video_minimax_h3 import H3NativeFitInputs
+    return H3NativeFitInputs(
+        base_flags = AUTO,
+        accelerator = "vulkan",
+        check_gtt = True,
+        gtt_pci_slot = "0000:03:00.0",
+        dit_bytes = Q4["dit_bytes"],
+        te_bytes = Q4["te_bytes"],
+        vae_bytes = Q4["vae_bytes"],
+        device_name = "Vulkan0",
+        uma = False,
+        pageable_offload = pageable,
+    )
+
+
+def test_live_fit_charges_the_activation_spill_on_a_discrete_pageable_card(monkeypatch):
+    # 5 GiB of compute on a discrete card with 1 GiB of VRAM free spills 4 GiB to GTT; 2 GiB of GTT cannot take it.
+    from core.inference import video_minimax_h3
+    from core.inference.video_minimax_h3 import h3_native_live_fit
+
+    reads = []
+
+    def vram(*a, **k):
+        reads.append(a)
+        return GIB
+
+    monkeypatch.setattr(video_minimax_h3, "amdgpu_gtt_reading", lambda *a, **k: (2 * GIB, True))
+    monkeypatch.setattr(video_minimax_h3, "amdgpu_vram_free_bytes", vram)
+    monkeypatch.setattr(video_minimax_h3, "h3_native_host_budgets", lambda: (120 * GIB, 0))
+
+    fit = h3_native_live_fit(_discrete_inputs(True), "balanced", 5 * GIB)
+    assert reads, "the discrete pageable fit never read free VRAM"
+    assert fit.refusal
+    # Enough GTT for the 4 GiB spill plus the margin admits it.
+    monkeypatch.setattr(video_minimax_h3, "amdgpu_gtt_reading", lambda *a, **k: (7 * GIB, True))
+    assert h3_native_live_fit(_discrete_inputs(True), "balanced", 5 * GIB).refusal is None
+    # Activations that fit in free VRAM charge nothing.
+    monkeypatch.setattr(video_minimax_h3, "amdgpu_gtt_reading", lambda *a, **k: (2 * GIB, True))
+    monkeypatch.setattr(video_minimax_h3, "amdgpu_vram_free_bytes", lambda *a, **k: 8 * GIB)
+    assert h3_native_live_fit(_discrete_inputs(True), "balanced", 5 * GIB).refusal is None
+
+
+def test_live_fit_discrete_unreadable_vram_charges_no_spill(monkeypatch):
+    from core.inference import video_minimax_h3
+    from core.inference.video_minimax_h3 import h3_native_live_fit
+
+    monkeypatch.setattr(video_minimax_h3, "amdgpu_gtt_reading", lambda *a, **k: (2 * GIB, True))
+    monkeypatch.setattr(video_minimax_h3, "amdgpu_vram_free_bytes", lambda *a, **k: None)
+    monkeypatch.setattr(video_minimax_h3, "h3_native_host_budgets", lambda: (120 * GIB, 0))
+    assert h3_native_live_fit(_discrete_inputs(True), "balanced", 5 * GIB).refusal is None
