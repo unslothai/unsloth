@@ -264,12 +264,13 @@ def test_gradient_accumulation_is_exact_with_num_items():
     g_parts = _lora_grads(student)
     _zero(student)
     assert abs(full.item() - parts.item()) <= 1e-4 * abs(full.item())
-    # Relative to the whole gradient, not per element: a split batch can land an int8 fake-quantised activation
-    # one step over, which moves a few elements by ~4e-5 on some CPUs (12 of 1024 on CI) and leaves the norm
-    # alone. Dividing each half by its own token count instead of num_items_in_batch moves it by ~0.95.
+    # Relative to the whole gradient, not per element: a split batch runs its bf16 matmuls at another shape, and
+    # on some CPUs that lands int8 fake-quantised activations one step over. CI measured 2.4e-3 (1e-7 here);
+    # dividing each half by its own token count instead of num_items_in_batch gives 0.95. 3e-2 is the bf16
+    # gradient tolerance of the oracle test above.
     num = sum(((g_full[k].double() - g_parts[k].double()) ** 2).sum() for k in g_full) ** 0.5
     den = sum((g_full[k].double() ** 2).sum() for k in g_full) ** 0.5
-    assert den > 0 and num / den < 1e-3, (num / den).item()
+    assert den > 0 and num / den < 3e-2, (num / den).item()
 
 
 def test_identity_gives_zero_kd():
