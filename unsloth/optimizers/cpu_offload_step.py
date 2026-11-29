@@ -10,8 +10,9 @@ index, chunk), so a resumed run draws the same noise. Clipping: the global-norm 
 Gradient accumulation (gradient_accumulation_steps > 1): every micro-batch's gradient of an owned weight is copied to
 the host as soon as it is accumulated and added into a pinned accumulator (float32, or bfloat16 when host RAM is
 short), and the GPU gradient is freed. The last micro-batch steps from the accumulator, so the GPU never holds the
-owned weights' gradients. UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD=0 keeps them on the GPU until the last micro-batch
-instead; UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE = float32 / bfloat16 picks the accumulator."""
+owned weights' gradients. It is engaged by UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD=1, or (unset) by the auto-fit
+planner when keeping the gradients on the GPU until the last micro-batch is predicted not to fit; =0 never.
+UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE = float32 / bfloat16 picks the accumulator."""
 
 import collections
 import math
@@ -26,6 +27,7 @@ import torch
 
 __all__ = [
     "cpu_optimizer_step_enabled",
+    "ga_offload_mode",
     "ga_offload_enabled",
     "ga_accumulator_dtype",
     "cpu_step_threads",
@@ -48,9 +50,27 @@ def cpu_optimizer_step_enabled():
     return os.environ.get(_ENV, "0").strip().lower() in _ON
 
 
-def ga_offload_enabled():
-    """Gradient accumulation copies each micro-batch's gradients to the host (on unless set to 0)."""
-    return os.environ.get(_ENV + "_GA_OFFLOAD", "1").strip().lower() not in _OFF
+_GA_FLAG = "_unsloth_cpu_step_ga_offload"  # set on the trainer by the auto-fit planner
+
+
+def ga_offload_mode():
+    """UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD: 'on' (1), 'off' (0), or 'auto' (unset): offload only when the auto-fit
+    planner predicts that keeping the micro-batch gradients on the GPU would not fit. Offloading frees the owned
+    weights' gradients on the GPU but adds a host copy and add per micro-batch (slower where host memory is slow)."""
+    value = os.environ.get(_ENV + "_GA_OFFLOAD", "").strip().lower()
+    if value in _ON:
+        return "on"
+    if value in _OFF:
+        return "off"
+    return "auto"
+
+
+def ga_offload_enabled(trainer = None):
+    """Whether gradient accumulation copies each micro-batch's gradients to the host for this trainer."""
+    mode = ga_offload_mode()
+    if mode != "auto":
+        return mode == "on"
+    return bool(trainer is not None and getattr(trainer, "__dict__", {}).get(_GA_FLAG, False))
 
 
 def ga_accumulator_dtype(numel = 0):
@@ -1447,10 +1467,9 @@ def install_cpu_optimizer_step(trainer):
                 "_unsloth_token_budget_partial", False
             )
 
-        accumulate = (
-            int(getattr(trainer.args, "gradient_accumulation_steps", 1) or 1) > 1
-            and ga_offload_enabled()
-        )
+        accumulate = int(
+            getattr(trainer.args, "gradient_accumulation_steps", 1) or 1
+        ) > 1 and ga_offload_enabled(trainer)
         wrapper = CpuOptimizerStep(
             optimizer,
             max_grad_norm = getattr(trainer.args, "max_grad_norm", 0.0) or 0.0,
@@ -1481,7 +1500,7 @@ def install_cpu_optimizer_step(trainer):
                 dtype = "float32" if wrapper.engine.acc_dtype == torch.float32 else "bfloat16"
                 print(
                     f"Unsloth: gradient accumulation adds each micro-batch's gradients of those weights into {dtype} "
-                    f"host buffers and frees them on the GPU ({_ENV}_GA_OFFLOAD=0 keeps them on the GPU)."
+                    f"host buffers and frees them on the GPU ({_ENV}_GA_OFFLOAD=0 keeps them on the GPU: faster when they fit)."
                 )
         return scheduler
 

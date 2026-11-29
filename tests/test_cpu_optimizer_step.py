@@ -1539,10 +1539,19 @@ def test_ga_offload_weight_without_a_last_micro_batch_gradient_still_steps():
 def test_ga_offload_kill_switch_and_accumulator_dtype(monkeypatch):
     m = _load()
     monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD", raising = False)
-    assert m.ga_offload_enabled()
+    planned, unplanned = types.SimpleNamespace(), types.SimpleNamespace()
+    planned.__dict__[m._GA_FLAG] = True
+    assert m.ga_offload_mode() == "auto"
+    assert (
+        m.ga_offload_enabled(planned)
+        and not m.ga_offload_enabled(unplanned)
+        and not m.ga_offload_enabled()
+    )
     for off in ("0", "false", "off"):
         monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD", off)
-        assert not m.ga_offload_enabled()
+        assert not m.ga_offload_enabled(planned)
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD", "1")
+    assert m.ga_offload_enabled(unplanned)
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE", "bf16")
     assert m.ga_accumulator_dtype(10) == torch.bfloat16
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE", "float32")
@@ -1571,13 +1580,17 @@ def test_ring_hands_out_regions_first_in_first_out():
 
 @cuda
 @pytest.mark.gpu
-@pytest.mark.parametrize("ga_offload", ["1", "0"])
+@pytest.mark.parametrize("ga_offload", ["1", "0", "auto", "auto_planned"])
 def test_installer_engages_ga_offload_by_gradient_accumulation(monkeypatch, ga_offload):
     _zoo()
     m = _load()
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP", "1")
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_THREADS", "1")
-    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD", ga_offload)
+    if ga_offload in ("1", "0"):
+        monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD", ga_offload)
+    else:
+        monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD", raising = False)
+    on = ga_offload in ("1", "auto_planned")
     monkeypatch.delenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE", raising = False)
     model = _model()
 
@@ -1596,21 +1609,25 @@ def test_installer_engages_ga_offload_by_gradient_accumulation(monkeypatch, ga_o
     trainer.args = types.SimpleNamespace(
         max_grad_norm = 0.0, seed = 1, fp16 = False, gradient_accumulation_steps = 4
     )
+    if ga_offload == "auto_planned":
+        trainer.__dict__[m._GA_FLAG] = (
+            True  # what the auto-fit planner sets when only the offload fits
+        )
     m.install_cpu_optimizer_step(trainer)
     opt = _optimizer(model)
     trainer.create_scheduler(1, optimizer = opt)
     w = trainer._unsloth_cpu_optimizer_step
-    assert w.accumulate == (ga_offload == "1")
+    assert w.accumulate == on
     data = _batches(4)
     for k, (x, y) in enumerate(data):
         accelerator.gradient_state.sync_gradients = k == 3
         _loss(model, x, y, 4).backward()
         if k < 3:
             held = [p.grad is not None for p in w.owned.values()]
-            assert all(not h for h in held) if ga_offload == "1" else all(held)
+            assert all(not h for h in held) if on else all(held)
     opt.step()
     torch.cuda.synchronize()
-    assert w.engine.acc_adds == (4 * 2 if ga_offload == "1" else 0) and w.engine.updates == 2
+    assert w.engine.acc_adds == (4 * 2 if on else 0) and w.engine.updates == 2
     w.close()
 
 
@@ -1675,8 +1692,10 @@ def test_auto_fit_leaves_gradient_accumulation_to_the_cpu_step(monkeypatch):
         tier is None and "gradient_accumulation_steps = 1" in message
     )  # today: a hint, then out of memory
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP", "1")
-    tier, message = af._decide(_PlanTrainer(), _plan_model(), "auto")
+    trainer = _PlanTrainer()
+    tier, message = af._decide(trainer, _plan_model(), "auto")
     assert tier == "cpu_step" and "UNSLOTH_CPU_OPTIMIZER_STEP=1" in message
+    assert trainer.__dict__[m._GA_FLAG] is False  # the kept gradients fit: no offload (faster)
     # GA 1, where not even LOMO's update fits: the CPU step does, with AdamW (its first clipped step holds the
     # gradients, so it is planned without clipping here).
     monkeypatch.setattr(af, "_usable_bytes", lambda params: tight)
@@ -1689,16 +1708,24 @@ def test_auto_fit_leaves_gradient_accumulation_to_the_cpu_step(monkeypatch):
     )
     assert tier is None and "Neither" in message  # not even LOMO's update fits today
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP", "1")
-    # Kill switch: GA offload off keeps every micro-batch's gradients on the GPU, so the CPU step needs them too.
-    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD", "0")
-    plan_kept = af.plan_auto_fit(_PlanTrainer(), _plan_model(), usable_bytes = 0)
-    assert plan_kept["cpu_step"] == plan["cpu_step"] + plan["grads"]  # held beside the activations
-    room = (plan["cpu_step"] + plan_kept["cpu_step"]) // 2
+    # Only the offload fits (the kept micro-batch gradients sit beside the activations): auto engages it, =1 too,
+    # and the kill switch =0 leaves today's hint.
+    assert plan["cpu_step_kept"] == plan["cpu_step"] + plan["grads"]
+    room = (plan["cpu_step"] + plan["cpu_step_kept"]) // 2
     monkeypatch.setattr(af, "_usable_bytes", lambda params: room)
-    tier, message = af._decide(_PlanTrainer(), _plan_model(), "auto")
-    assert tier is None and "gradient_accumulation_steps = 1" in message
+    for env, want in (("", True), ("1", True), ("0", None)):
+        monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD", env)
+        trainer = _PlanTrainer()
+        tier, message = af._decide(trainer, _plan_model(), "auto")
+        if want is None:
+            assert tier is None and "gradient_accumulation_steps = 1" in message
+            assert m._GA_FLAG not in trainer.__dict__
+        else:
+            assert (
+                tier == "cpu_step" and "offload" in message and trainer.__dict__[m._GA_FLAG] is True
+            )
+            assert m.ga_offload_enabled(trainer)
     monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD")
-    assert af._decide(_PlanTrainer(), _plan_model(), "auto")[0] == "cpu_step"
     # Forced tiers, other blockers and LoRA stay as they were.
     assert (
         af._decide(_PlanTrainer(gradient_accumulation_steps = 1), _plan_model(), "in_backward")[0]

@@ -1255,11 +1255,11 @@ def plan_auto_fit(
     unowned_states = _state_bytes(optim_name, optimizer_cls, unowned, model) if unowned else 0
     largest_owned = max((p.numel() * p.element_size() for p in owned), default = 0)
     cpu_run = max(activations, largest_owned * 2)
-    if accumulation > 1 and not _cpu_ga_offload():
-        cpu_run += owned_bytes
-    elif accumulation == 1 and (getattr(args, "max_grad_norm", 0) or 0) > 0:
-        cpu_run = max(cpu_run, owned_bytes)
+    cpu_kept = cpu_run + owned_bytes if accumulation > 1 else cpu_run
+    if accumulation == 1 and (getattr(args, "max_grad_norm", 0) or 0) > 0:
+        cpu_run = cpu_kept = max(cpu_run, owned_bytes)
     cpu_step = (unowned_bytes + unowned_states + cpu_run + margin) if owned else None
+    cpu_step_kept = (unowned_bytes + unowned_states + cpu_kept + margin) if owned else None
     if usable_bytes is None:
         usable_bytes = _usable_bytes(params) if world == 1 else _usable_bytes(params, world)
     return dict(
@@ -1267,7 +1267,8 @@ def plan_auto_fit(
         standard = standard,
         in_backward = in_backward,
         lomo = lomo,
-        cpu_step = cpu_step,
+        cpu_step = cpu_step,  # with gradient accumulation offload (GA > 1)
+        cpu_step_kept = cpu_step_kept,  # micro-batch gradients kept on the GPU
         grads = grads,
         states = states,
         deferred = deferred,
@@ -1279,12 +1280,12 @@ def plan_auto_fit(
     )
 
 
-def _cpu_ga_offload():
+def _cpu_ga_offload_mode():
     try:
-        from .cpu_offload_step import ga_offload_enabled
+        from .cpu_offload_step import ga_offload_mode
     except Exception:
-        return False
-    return ga_offload_enabled()
+        return "off"
+    return ga_offload_mode()
 
 
 def _cpu_step_owned(model, params):
@@ -1320,6 +1321,10 @@ def _cpu_step_tier(trainer, model, blocker):
         from .cpu_offload_step import cpu_optimizer_step_enabled
     except Exception:
         return None
+    from .cpu_offload_step import _GA_FLAG
+
+    if hasattr(trainer, "__dict__"):
+        trainer.__dict__.pop(_GA_FLAG, None)  # decided again for each new optimizer
     if not cpu_optimizer_step_enabled() or not _full_finetuning(model):
         return None
     if blocker is not None and not str(blocker).startswith("gradient_accumulation"):
@@ -1329,12 +1334,18 @@ def _cpu_step_tier(trainer, model, blocker):
     if _distributed(trainer, model) != (None, None):
         return None
     plan = plan_auto_fit(trainer, model)
-    if (
-        plan["usable"] is None
-        or plan["standard"] <= plan["usable"]
-        or plan["cpu_step"] is None
-        or plan["cpu_step"] > plan["usable"]
-    ):
+    if plan["usable"] is None or plan["standard"] <= plan["usable"] or plan["cpu_step"] is None:
+        return None
+    accumulation = int(
+        getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", 1) or 1
+    )
+    mode = _cpu_ga_offload_mode() if accumulation > 1 else "off"
+    if mode == "auto":
+        offload = plan["cpu_step_kept"] > plan["usable"]
+    else:
+        offload = mode == "on"
+    need = plan["cpu_step"] if offload else plan["cpu_step_kept"]
+    if need > plan["usable"]:
         return None
     try:
         import psutil
@@ -1342,12 +1353,18 @@ def _cpu_step_tier(trainer, model, blocker):
             return None
     except Exception:
         pass
+    trainer.__dict__[_GA_FLAG] = offload
     args = getattr(trainer, "args", None)
     optim = _optim_name(args) or "the optimizer"
+    held = (
+        " and adds every micro-batch's gradients on the host (gradient accumulation offload)"
+        if offload
+        else ""
+    )
     return "cpu_step", (
         f"Unsloth: full finetuning of {plan['params'] / 1e9:.2f}B weights is predicted to run out of memory "
         f"({_gb(plan['standard'])} needed, {_gb(plan['usable'])} free), so UNSLOTH_CPU_OPTIMIZER_STEP=1 steps {optim} "
-        f"on the CPU and keeps no gradient of its weights on the GPU (predicted {_gb(plan['cpu_step'])})."
+        f"on the CPU{held} (predicted {_gb(need)})."
     )
 
 
