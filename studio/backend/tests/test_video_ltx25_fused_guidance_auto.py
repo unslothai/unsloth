@@ -729,3 +729,62 @@ def test_seam_enters_separate_levers_only_when_fused_does_not_engage(monkeypatch
     with fg.dev_guidance(runner, {}, separate = (lever,)) as path:
         assert path == "separate"
     assert len(entered) == 3
+
+
+def test_oom_while_building_the_4_row_inputs_falls_back(_clean, monkeypatch):
+    """An OOM in the fused input expansion falls back to the separate calls."""
+    import torch
+
+    from . import test_video_ltx25_fused_guidance as base
+
+    t = base._transformer()
+    runner = base._Runner(t)
+    main, _, _ = base._main_kwargs(t)
+    real = type(t).__call__
+    with torch.no_grad():
+        want = real(t, **main)
+    fused = fg.FusedGuidanceState(runner, tuple(base._STG), None, "oom-in-cat")
+    real_cat = torch.cat
+    raised = [0]
+
+    def cat(*args, **kwargs):
+        if not raised[0]:
+            raised[0] = 1
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB")
+        return real_cat(*args, **kwargs)
+
+    calls: list = []
+
+    def call(module, *args, **kwargs):
+        calls.append(int(kwargs["hidden_states"].shape[0]))
+        return real(module, *args, **kwargs)
+
+    monkeypatch.setattr(torch, "cat", cat)
+    with torch.no_grad():
+        out = fused.call(t, call, (), dict(main))
+    monkeypatch.setattr(torch, "cat", real_cat)
+    assert raised[0] == 1
+    assert calls == [int(main["hidden_states"].shape[0])], calls
+    assert torch.equal(out[0], want[0]) and torch.equal(out[1], want[1])
+    assert fg.FUSED_STATS["fallbacks"] == 1 and fg.FUSED_STATS["oom_fallbacks"] == 1
+    assert fused.disabled and not fused.pending
+
+
+def test_race_whose_fused_arm_fell_back_records_nothing(_clean):
+    state = _state()
+    clock = [0.0]
+
+    def render(prompt, seed, n):
+        n = n or CANVAS["steps"]
+        d = fg.decide(state, **dict(CANVAS, steps = n))
+        if d["on"]:
+            fg.FUSED_STATS["fallbacks"] += 1  # the 4-row call ran out of memory and fell back
+            fg.FUSED_STATS["oom_fallbacks"] += 1
+        clock[0] += 3.0
+
+    report = fg.run_race(render, state, idle = lambda: True, timer = lambda: clock[0], repeats = 3)
+    assert not report["verdict"]["promoted"] and "fallbacks" in report["verdict"]["reason"]
+    assert report["recorded"] is False
+    assert not _clean.table
+    d = _decide(state)
+    assert not d["on"] and "no speed race verdict" in d["reason"]

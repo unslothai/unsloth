@@ -580,3 +580,70 @@ def test_shipped_verdict_covers_only_the_gated_card(monkeypatch):
     assert sp.auto_decline(object()) is None
     monkeypatch.setattr(q, "pipe_device_class", lambda p: "NVIDIA A100-SXM4-40GB")
     assert sp.auto_decline(object()) == "Auto: no quality verdict for NVIDIA A100-SXM4-40GB"
+
+
+# ---- speed mode off ----
+
+
+def _speed_render(pipe, speed_mode):
+    import torch
+
+    from core.inference import video_ltx25
+
+    kwargs = dict(
+        prompt = "a cat on a sofa",
+        negative_prompt = "blurry",
+        width = 64,
+        height = 64,
+        num_frames = 9,
+        num_inference_steps = 2,
+        guidance_scale = 3.0,
+        spatio_temporal_guidance_blocks = list(_STG),
+        generator = torch.Generator().manual_seed(5),
+        output_type = "latent",
+        return_dict = False,
+    )
+    with torch.no_grad():
+        return video_ltx25.render(pipe, kwargs, dev = True, speed_mode = speed_mode)
+
+
+@pytest.mark.parametrize("auto", [False, True])
+def test_speed_off_installs_nothing_and_is_exact_stock(monkeypatch, auto):
+    """Speed "off" (bit-exact) declines the reuse under Auto with a passing card verdict and when forced on."""
+    from core.inference import diffusion_batch_quality as q
+
+    pipe = _pipe()
+    cls = type(pipe.transformer)
+    if auto:
+        monkeypatch.delenv(sp.STG_PREFIX_ENV)
+        monkeypatch.setattr(q, "pipe_device_class", lambda p: "NVIDIA Test Card")
+        monkeypatch.setattr(q, "_read", lambda: {})
+        verdict = dict(verdict = "PASS", n = 48, upper = 0.004)
+        monkeypatch.setitem(q.SHIPPED, (sp.QUALITY_FAMILY, "NVIDIA Test Card", "any"), verdict)
+    monkeypatch.setenv(sp.STG_PREFIX_ENV, "0")
+    stock = _speed_render(pipe, "off")
+    if auto:
+        monkeypatch.delenv(sp.STG_PREFIX_ENV)
+    else:
+        monkeypatch.setenv(sp.STG_PREFIX_ENV, "1")
+    sp.reset_stats()
+    with sp.stg_prefix_reuse(pipe, _call(), speed_mode = "off") as state:
+        assert state is None and type(pipe.transformer) is cls
+    _equal(_speed_render(pipe, "off"), stock)
+    assert sp.STATS["renders"] == sp.STATS["reused"] == sp.STATS["captured"] == 0, sp.STATS
+    assert sp.STATS["decline_reasons"] == {"speed_mode=off keeps the output bit-identical": 2}
+    # Any other speed mode keeps today's behaviour: the same render reuses the prefix.
+    reused = _speed_render(pipe, "default")
+    assert sp.STATS["renders"] == 1 and sp.STATS["reused"] == 2, sp.STATS
+    _close(reused, stock)
+
+
+def test_studio_generate_passes_the_load_speed_mode_to_the_render():
+    import inspect
+
+    from core.inference import video as vm
+
+    src = inspect.getsource(vm.VideoBackend.generate)
+    call = src[src.index("return ltx25_render(") :]
+    call = call[: call.index("\n                        )\n")]
+    assert "speed_mode = state.speed_mode" in call, call

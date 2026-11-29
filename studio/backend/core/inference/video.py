@@ -17674,6 +17674,7 @@ class VideoBackend:
                                 previewer.set_render_size(h, w) if previewer is not None else None
                             ),
                             fused_guidance = ltx25_fused,
+                            speed_mode = state.speed_mode,
                         )
 
                 started = time.monotonic()
