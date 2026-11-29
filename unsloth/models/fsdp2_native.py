@@ -1439,6 +1439,40 @@ def _patch_accumulated_grad_guard():
     return True
 
 
+def _patch_mixed_dtype_accumulation_guard():
+    """float32 reduce_dtype + accumulation without sync keeps a unit's earlier grads as float32 accumulated
+    grads, but a parameter whose first grad arrives on the sync micro-step (an expert routed late, a branch taken
+    late) still holds its bf16 grad, and torch's reduce-scatter asserts "expects uniform gradient dtype"
+    (pytorch#196996). Before such a unit reduces, upcast those fresh grads into accumulated grads with torch's own
+    to_accumulated_grad_if_needed: the reduce casts to reduce_dtype anyway, so the values are unchanged.
+    A wrapper; a unit with no accumulated grads (no no-sync step, or all fresh) runs torch's code untouched."""
+    try:
+        FSDPParamGroup = _fsdp_private("_fsdp_param_group").FSDPParamGroup
+    except Exception:
+        return False
+    original = getattr(FSDPParamGroup, "post_backward", None)
+    if original is None or getattr(original, _PATCHED, False):
+        return original is not None
+
+    @functools.wraps(original)
+    def post_backward(self, *args, **kwargs):
+        if getattr(self, "reduce_grads", False):
+            params = [
+                p
+                for p in getattr(self, "fsdp_params", ())
+                if getattr(p, "_unsharded_param", None) is not None
+            ]
+            if any(getattr(p, "unsharded_accumulated_grad", None) is not None for p in params):
+                for p in params:
+                    if p.unsharded_accumulated_grad is None and p._unsharded_param.grad is not None:
+                        p.to_accumulated_grad_if_needed()
+        return original(self, *args, **kwargs)
+
+    setattr(post_backward, _PATCHED, True)
+    FSDPParamGroup.post_backward = post_backward
+    return True
+
+
 def _recompute_skips_input_cast(original):
     """torch < 2.13: FSDPState._pre_forward returns early for an activation-checkpoint recompute (training
     state PRE_BACKWARD) without the mixed precision cast of the forward inputs."""
@@ -2319,6 +2353,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
 
     install_vision_dummy(model)  # mixed image / text ranks
     _patch_accumulated_grad_guard()
+    _patch_mixed_dtype_accumulation_guard()
     from .fsdp2_save import install_dcp_frozen_table_state_dict
 
     install_dcp_frozen_table_state_dict()  # Trainer / DCP checkpoints never hold a frozen lookup table
