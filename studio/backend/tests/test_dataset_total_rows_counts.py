@@ -307,7 +307,6 @@ def test_local_json_lines_with_a_huge_first_row_give_none(tmp_path, monkeypatch)
 
 @pytest.fixture
 def parse_calls(monkeypatch):
-    """Count real parses behind the memo, starting from an empty memo."""
     row_counts._local_rows_cache.clear()
     calls = []
     real = row_counts._count_local_file_rows
@@ -369,7 +368,6 @@ def test_local_count_memo_is_bounded(tmp_path, parse_calls, monkeypatch):
     for index, path in enumerate(paths):
         assert row_counts.count_local_file_rows(path) == index + 1
     assert len(row_counts._local_rows_cache) == 3
-    # The oldest was evicted and is parsed again; the newest is still a hit.
     parse_calls.clear()
     assert row_counts.count_local_file_rows(paths[4]) == 5
     assert row_counts.count_local_file_rows(paths[0]) == 1

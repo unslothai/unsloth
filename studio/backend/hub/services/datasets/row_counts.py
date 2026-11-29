@@ -206,7 +206,6 @@ def _count_json_rows(path: Path) -> Optional[int]:
     import json
 
     size = path.stat().st_size
-    # Past both caps: reject before reading a byte.
     if size > max(JSON_ARRAY_MAX_BYTES, LINE_SCAN_MAX_BYTES):
         return None
     first = _first_non_blank_line(path)
@@ -220,7 +219,7 @@ def _count_json_rows(path: Path) -> Optional[int]:
         if isinstance(payload, list) and all(isinstance(row, dict) for row in payload):
             return len(payload)
         return None
-    # JSONL saved as .json: only if the first line is a whole object (pretty-printed would miscount).
+    # JSONL as .json: line 1 must be a whole object (pretty-printed would miscount).
     try:
         if not isinstance(json.loads(first), dict):
             return None
@@ -249,7 +248,7 @@ def _count_csv_rows(path: Path) -> Optional[int]:
     return rows
 
 
-# Check-format recounts the same file on every request; answers (None too) are kept per file version, read errors are not.
+# Caches None answers, never read errors (those must retry).
 _LOCAL_ROWS_CACHE_MAX = 32
 _local_rows_cache: "OrderedDict[tuple, Optional[int]]" = OrderedDict()
 _local_rows_lock = threading.Lock()
@@ -262,7 +261,7 @@ def _local_rows_key(path: Path) -> Optional[tuple]:
     except Exception:
         return None
     caps = (LINE_SCAN_MAX_BYTES, CSV_PARSE_MAX_BYTES, JSON_ARRAY_MAX_BYTES, FIRST_LINE_MAX_BYTES)
-    # ctime_ns too (POSIX): a same-size rewrite whose mtime is set back still moves it.
+    # ctime too (POSIX): still moves when a same-size rewrite resets mtime.
     return (
         resolved,
         stat.st_dev,
