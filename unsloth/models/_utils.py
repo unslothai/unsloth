@@ -11518,6 +11518,18 @@ def _prepare_model_for_qat(
     # get_peft_model defaults to "auto" (merged); direct callers keep base-only QAT unless they ask.
     lora_mode = qat_lora_mode_from_legacy(lora_mode, lora_merged)
     lora_mode = resolve_qat_lora_mode(lora_mode, default = lora_default)
+    if lora_mode == "auto":
+        from .qat_expert_stacks import merged_expert_stacks_refusal
+
+        # "auto" falls back to base-only QAT where merged training cannot apply; "merged" raises below.
+        refusal = merged_expert_stacks_refusal(model, torchao_config)
+        if refusal is not None:
+            warnings.warn(
+                "Unsloth: QAT trains the base only (qat_lora_mode = 'base'), since merged QAT-LoRA cannot "
+                f"train this model's MoE expert stacks: {refusal}.",
+                stacklevel = 2,
+            )
+            lora_mode = "base"
     # Merged QAT-LoRA: LoRA-adapted frozen stacks train on Q(W + delta) (models/_qat_lora_merged_experts.py).
     expert_stacks = prepare_expert_stacks_for_qat(
         model, torchao_config, lora_merged = lora_mode != "base"

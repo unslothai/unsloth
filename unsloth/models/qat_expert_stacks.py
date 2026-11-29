@@ -598,6 +598,56 @@ def _install_hooks(owner, attr, quantizer, transposed):
     owner.register_forward_hook(post, always_call = True)
 
 
+def _stack_quantizer(torchao_config, fqn, owner, attr, proj, p, cache):
+    """(quantizer, transposed, None) for a stack QAT fake quantizes, else (None, None, why it stays as stored)."""
+    if type(p) is not torch.nn.Parameter or p.dtype not in _FLOAT_DTYPES:
+        return None, None, "packed_or_quantized"  # NF4 / NVFP4 / FP8 packed stacks stay as stored.
+    if p.device.type == "meta":
+        return None, None, "meta"
+    transposed = _transposed(owner, attr, proj)
+    if transposed is None:
+        return None, None, "unknown_layout"
+    quantizer = _linear_weight_quantizer(torchao_config, fqn, p, transposed, cache)
+    if quantizer is None:
+        # No recipe's filter takes these experts as Linears (embedding-only recipe, group size, ...).
+        return None, None, "no_linear_recipe"
+    try:
+        with torch.no_grad():
+            _quantize_stack(p[:1], quantizer, transposed)  # shape / group-size check on one expert
+    except Exception:
+        return None, None, "unsupported_shape"
+    return quantizer, transposed, None
+
+
+def _merged_stack_plan(model, torchao_config, stacks):
+    """(refusal or None, {stack key: (wrapper, outermost)}) for merged QAT-LoRA over the stacks QAT quantizes:
+    a stack the recipe leaves unquantized keeps its adapter as is, so it is never refused."""
+    from ._qat_lora_merged_experts import expert_stack_lora_wrappers, merged_expert_stack_refusal
+
+    lora = expert_stack_lora_wrappers(model)
+    plan, cache = {}, {}
+    for fqn, owner, attr, proj, p in stacks:
+        entry = lora.get((id(owner), attr))
+        if (
+            entry is None
+            or _stack_quantizer(torchao_config, fqn, owner, attr, proj, p, cache)[0] is None
+        ):
+            continue
+        reason = merged_expert_stack_refusal(entry[0], p, fqn)
+        if reason is not None:
+            return reason, {}
+        plan[(id(owner), attr)] = (entry[0][0], entry[1])
+    return None, plan
+
+
+def merged_expert_stacks_refusal(model, torchao_config):
+    """Why merged QAT-LoRA cannot train this model's quantized expert stacks, or None (also with no stacks)."""
+    if not _enabled():
+        return None
+    stacks = _expert_stacks(model)
+    return _merged_stack_plan(model, torchao_config, stacks)[0] if stacks else None
+
+
 def prepare_expert_stacks_for_qat(
     model,
     torchao_config,
@@ -623,47 +673,19 @@ def prepare_expert_stacks_for_qat(
     scheme = scheme if isinstance(scheme, str) else "custom"
     merged_stacks = {}
     if lora_merged:
-        from ._qat_lora_merged_experts import (
-            expert_stack_lora_wrappers,
-            merged_expert_stack_refusal,
-        )
-        lora = expert_stack_lora_wrappers(model)
-        for fqn, owner, attr, proj, p in stacks:
-            entry = lora.get((id(owner), attr))
-            if entry is None:
-                continue
-            reason = merged_expert_stack_refusal(entry[0], p, fqn)
-            if reason is not None:
-                raise ValueError(
-                    "Unsloth: qat_lora_merged = True cannot train this model: " + reason + "."
-                )
-            merged_stacks[(id(owner), attr)] = (entry[0][0], entry[1])
+        reason, merged_stacks = _merged_stack_plan(model, torchao_config, stacks)
+        if reason is not None:
+            raise ValueError(
+                "Unsloth: qat_lora_merged = True cannot train this model: " + reason + "."
+            )
     merged_count = merged_bytes = 0
     skipped, covered, cache = [], 0, {}
     for fqn, owner, attr, proj, p in stacks:
-        if type(p) is not torch.nn.Parameter or p.dtype not in _FLOAT_DTYPES:
-            # NF4 / NVFP4 / FP8 packed stacks stay as stored.
-            _skip("packed_or_quantized", fqn, skipped)
-            continue
-        if p.device.type == "meta":
-            _skip("meta", fqn, skipped)
-            continue
-        transposed = _transposed(owner, attr, proj)
-        if transposed is None:
-            _skip("unknown_layout", fqn, skipped)
-            continue
-        quantizer = _linear_weight_quantizer(torchao_config, fqn, p, transposed, cache)
+        quantizer, transposed, why = _stack_quantizer(
+            torchao_config, fqn, owner, attr, proj, p, cache
+        )
         if quantizer is None:
-            # No recipe's filter takes these experts as Linears (embedding-only recipe, group size, ...).
-            _skip("no_linear_recipe", fqn, skipped)
-            continue
-        try:
-            with torch.no_grad():
-                _quantize_stack(
-                    p[:1], quantizer, transposed
-                )  # shape / group-size check on one expert
-        except Exception:
-            _skip("unsupported_shape", fqn, skipped)
+            _skip(why, fqn, skipped)
             continue
         if (id(owner), attr) in merged_stacks:
             from ._qat_lora_merged_experts import install_merged_expert_stack

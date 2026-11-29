@@ -342,6 +342,46 @@ def test_unsupported_states_are_refused():
         _prepare_model_for_qat(model, "int4", lora_merged = True)
 
 
+def _two_adapter_model():
+    import peft
+
+    # The second adapter sits on the expert stacks only: q_proj keeps one adapter, which merged mode trains.
+    model = _peft(_gpt_oss())
+    model.add_adapter(
+        "second",
+        peft.LoraConfig(
+            r = 2,
+            target_modules = [],
+            target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
+        ),  # fmt: skip
+    )
+    return model
+
+
+def test_auto_mode_falls_back_to_base_only_qat_where_merged_training_cannot_apply():
+    from unsloth.models._qat_lora_merged_experts import _PLAN
+    from unsloth.models._utils import _prepare_model_for_qat
+    from unsloth.models.qat_expert_stacks import _ROUNDED
+
+    model = _two_adapter_model()
+    with pytest.warns(UserWarning, match = "QAT trains the base only"):
+        model = _prepare_model_for_qat(model, "int4", lora_mode = "auto")
+    experts = model.base_model.model.model.layers[0].mlp.experts.get_base_layer()
+    assert _PLAN not in experts.__dict__ and set(experts.__dict__[_ROUNDED]) == set(STACKS)
+
+
+def test_stacks_the_recipe_leaves_unquantized_are_not_refused(monkeypatch):
+    import unsloth.models.qat_expert_stacks as stacks
+    from unsloth.models._qat_lora_merged_experts import _PLAN
+    from unsloth.models._utils import _prepare_model_for_qat
+
+    # No recipe takes the experts: their adapters stay as they are, so their states are never refused.
+    monkeypatch.setattr(stacks, "_linear_weight_quantizer", lambda *args, **kwargs: None)
+    model = _prepare_model_for_qat(_two_adapter_model(), "int4", lora_merged = True)
+    experts = model.base_model.model.model.layers[0].mlp.experts.get_base_layer()
+    assert _PLAN not in experts.__dict__ and stacks._ROUNDED not in experts.__dict__
+
+
 def test_without_merged_mode_the_stacks_are_rounded_in_place_as_before():
     from unsloth.models._qat_lora_merged_experts import MERGED_WEIGHT_HOOK, _PLAN
     from unsloth.models.qat_expert_stacks import _MERGE_BASE_HOOK, _ROUNDED, _quantize_stack
