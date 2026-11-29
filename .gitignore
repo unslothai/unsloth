@@ -277,3 +277,21 @@ tests/security/fixtures/clean_wheel.whl
 
 # Codebase Memory MCP index: a local tooling cache, never part of the repo.
 .codebase-memory/
+
+# Secrets and credentials: never commit these. `.studio/`, auth.db and .env are
+# ignored above; this catches key material and credential files dropped in by
+# hand, including the common cloud and SSH names.
+.env*
+*.env
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa*
+id_ed25519*
+.netrc
+credentials.json
+*service-account*.json
