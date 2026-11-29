@@ -43,6 +43,28 @@ def _right_padded_lengths(attention_mask):
     return lengths
 
 
+def _forwards_are_collective(module):
+    # FSDP / ZeRO-3 / expert / tensor parallel forwards run collectives, and each rank picks its micro-batches
+    # from its own lengths, so ranks would run different numbers of forwards and hang. Read live per call: ZeRO-3
+    # can go live after the trainer is built. Distributed with no way to tell: assume collective.
+    import torch.distributed as dist
+
+    if (
+        module is None
+        or not (dist.is_available() and dist.is_initialized())
+        or dist.get_world_size() == 1
+    ):
+        return False
+    try:
+        from unsloth_zoo.rl_replacements import grpo_forwards_are_collective
+    except Exception:
+        return True
+    try:
+        return bool(grpo_forwards_are_collective(module))
+    except Exception:
+        return True
+
+
 def _chunks(lengths, budget):
     # Greedy over rows sorted longest first: a chunk's padded size is its row count times its first row's length.
     order = sorted(range(len(lengths)), key = lambda i: -lengths[i])
@@ -56,7 +78,11 @@ def _chunks(lengths, budget):
         yield chunk
 
 
-def length_sorted_forward(forward, budget = None):
+def length_sorted_forward(
+    forward,
+    budget = None,
+    module = None,
+):
     @functools.wraps(forward)
     def wrapped(*args, **kwargs):
         limit = _token_budget() if budget is None else budget
@@ -69,6 +95,7 @@ def length_sorted_forward(forward, budget = None):
             or not torch.is_tensor(input_ids)
             or input_ids.dim() != 2
             or input_ids.numel() <= limit
+            or _forwards_are_collective(module)
         ):
             return forward(*args, **kwargs)
         batch, width = input_ids.shape
@@ -116,6 +143,6 @@ def wrap_reward_models(trainer):
         forward = getattr(reward_func, "forward", None)
         if forward is None or getattr(forward, _WRAPPED_ATTR, False):
             continue
-        reward_func.forward = length_sorted_forward(forward)
+        reward_func.forward = length_sorted_forward(forward, module = reward_func)
         wrapped += 1
     return wrapped

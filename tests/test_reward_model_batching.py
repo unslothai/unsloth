@@ -149,3 +149,42 @@ def test_wrap_reward_models_wraps_modules_once(monkeypatch):
     other = _tiny_rm()
     trainer.reward_funcs = [other]
     assert rmb.wrap_reward_models(trainer) == 0
+
+
+def test_collective_reward_model_forwards_are_not_split(monkeypatch):
+    # Sharded reward models (FSDP / ZeRO-3 / EP / TP) all-gather per forward: a rank-local chunk count would hang.
+    import sys
+    import types
+
+    import torch.distributed as dist
+
+    model = _tiny_rm()
+    calls = []
+
+    def forward(*args, **kwargs):
+        calls.append(kwargs["input_ids"].shape)
+        return model.forward(*args, **kwargs)
+
+    ids, mask = _batch(LENGTHS)
+    monkeypatch.setattr(dist, "is_initialized", lambda: True)
+    monkeypatch.setattr(dist, "get_world_size", lambda *a, **k: 2)
+    zoo = types.ModuleType("unsloth_zoo.rl_replacements")
+    zoo.grpo_forwards_are_collective = lambda m: True
+    monkeypatch.setitem(sys.modules, "unsloth_zoo", types.ModuleType("unsloth_zoo"))
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.rl_replacements", zoo)
+    with torch.inference_mode():
+        rmb.length_sorted_forward(forward, 64, module = model)(input_ids = ids, attention_mask = mask)
+    assert calls == [ids.shape]
+    # Data parallel with replicated reward models: rank-local forwards are fine, so it still splits.
+    zoo.grpo_forwards_are_collective = lambda m: False
+    calls.clear()
+    with torch.inference_mode():
+        rmb.length_sorted_forward(forward, 64, module = model)(input_ids = ids, attention_mask = mask)
+    assert len(calls) > 1
+    # Distributed and the check cannot be imported: assume collective.
+    monkeypatch.delitem(sys.modules, "unsloth_zoo.rl_replacements")
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.rl_replacements", None)
+    calls.clear()
+    with torch.inference_mode():
+        rmb.length_sorted_forward(forward, 64, module = model)(input_ids = ids, attention_mask = mask)
+    assert calls == [ids.shape]
