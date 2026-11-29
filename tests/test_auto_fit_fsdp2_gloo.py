@@ -82,12 +82,28 @@ def test_weights_match_standard_fsdp2_and_single_process(results, case):
     for rank in (0, 1):
         r = _case(results, rank, case)
         if mp:
-            # bfloat16 compute, float32 reduction: bitwise FSDP2's standard step without clipping; with it, the
-            # clip coefficient is rounded differently (float32 norms here, float64 in the harness) and bfloat16
-            # forwards amplify that, so the losses and norms are compared instead.
+            # bfloat16 compute, float32 reduction: bitwise FSDP2's standard step without clipping.
             if clip is None:
                 assert r["inb_vs_std"] == 0.0, r
-            assert r["loss_vs_std"] < 1e-3 and r["norm_vs_std"] < 2e-2, r
+                assert r["loss_vs_std"] == 0.0, r
+                continue
+            # With clipping the arms differ only in how the clip coefficient is rounded: float32 norms summed per
+            # group here, float64 in the standard arm. Once a bfloat16 forward reads weights one float32 ulp apart,
+            # some casts round the other way and every later step amplifies that, so later losses, norms and
+            # weights compare chaos (a correct run and a 1% wrong coefficient both moved the last loss by 1e-4 to
+            # 1e-3, depending on the CPU kernels). The first update is compared instead: both arms start from the
+            # same weights with bitwise the same gradients, so its error is bounded from the rounding alone.
+            # norm: a sum of n float32 squares is within n * eps of the exact one (n = the largest local tensor,
+            # plus the tensor, group and rank sums). update: AdamW's first step is lr * c g / (c |g| + eps_adam),
+            # whose sensitivity to a relative change d in c is at most lr * d / 4, plus one ulp of rounding of
+            # each arm's weight. Measured: 0 to 6e-8 on every ATEN_CPU_CAPABILITY / MKL_CBWR setting tried, under
+            # a 2.8e-6 bound; a missing all-reduce, clipping with the partial norm, no clipping or a coefficient
+            # 1% off move it by 2.5e-5 to 7e-3. Later steps' coefficients are pinned to TOL by the float32 cases.
+            eps = torch.finfo(torch.float32).eps
+            n = r["max_numel"] + 64
+            assert r["norm0_vs_std"] <= n * eps, r
+            bound = worker.LR * n * eps + 2 * eps * r["max_weight"]
+            assert r["first_vs_std"] <= bound, (r["first_vs_std"], bound)
             continue
         assert r["moved"] > 1e-3, r  # the weights trained, so equality is not trivial
         if clip in (None, "exact"):
@@ -166,3 +182,9 @@ def test_planner_reads_which_fsdp2_groups_stay_whole(results):
 
 def test_ranks_agree_on_the_memory_budget(results):
     assert results[0]["_min_over_ranks"] == results[1]["_min_over_ranks"] == 1000
+
+
+def test_a_failed_budget_agreement_raises(results):
+    assert (
+        results[0]["_min_over_ranks_failure"] == results[1]["_min_over_ranks_failure"] == "raised"
+    )

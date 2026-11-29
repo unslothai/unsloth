@@ -4057,17 +4057,241 @@ def _offload_activation_hooks(owner = None):
 _NON_REENTRANT_GC_MODEL_TYPES = ("deepseek_v41",)
 
 
-def _router_aux_loss_on(model):
-    """MoE aux loss on: reentrant GC's no_grad pass would leave it without a gradient."""
+def _router_aux_text_config(model):
     config = getattr(model, "config", None)
-    text = config.get_text_config() if hasattr(config, "get_text_config") else config
+    return config.get_text_config() if hasattr(config, "get_text_config") else config
+
+
+def _router_aux_loss_on(model):
+    """MoE aux loss on for every forward: reentrant GC's no_grad pass would leave it without a gradient.
+    transformers adds it only when output_router_logits is set (config, or the forward's own kwarg, which
+    the hooks of _arm_router_aux_switch see); router_aux_loss_coef alone only weighs it."""
+    text = _router_aux_text_config(model)
     if text is None or not hasattr(text, "output_router_logits"):
         return False
-    try:
-        coef = float(getattr(text, "router_aux_loss_coef", 0.0) or 0.0)
-    except (TypeError, ValueError):
-        coef = 0.0
-    return bool(getattr(text, "output_router_logits", False)) or coef > 0.0
+    return bool(getattr(text, "output_router_logits", False))
+
+
+def _router_aux_capable(model):
+    text = _router_aux_text_config(model)
+    return text is not None and hasattr(text, "output_router_logits")
+
+
+def _install_non_reentrant_checkpoint(model, _offload):
+    """Replace the process-wide checkpoint with torch's, forced non-reentrant and offloading through
+    saved-tensor hooks when `_offload`. Returns the installed checkpoint."""
+    unpatch_unsloth_gradient_checkpointing()
+    unpatch_unsloth_smart_gradient_checkpointing()
+    _orig_checkpoint = getattr(
+        torch_checkpoint.checkpoint,
+        "_unsloth_original",
+        torch_checkpoint.checkpoint,
+    )
+    _register_gc_offload_root(model, _offload)
+    from .non_reentrant_checkpoint import non_reentrant_checkpoint
+
+    _nonre_checkpoint = non_reentrant_checkpoint(
+        _orig_checkpoint,
+        (lambda function: _offload_activation_hooks(_gc_checkpoint_owner(function)))
+        if _offload
+        else None,
+    )
+    torch_checkpoint.checkpoint = _nonre_checkpoint
+    hf_modeling_utils.checkpoint = _nonre_checkpoint
+    return _nonre_checkpoint
+
+
+def _bind_torch_checkpoint_funcs(model, _nonre_checkpoint):
+    # _set_gradient_checkpointing() binds torch's checkpoint as a default argument, bypassing the global.
+    for module in model.modules():
+        func = getattr(module, "_gradient_checkpointing_func", None)
+        if getattr(func, "__module__", None) == "torch.utils.checkpoint":
+            module._gradient_checkpointing_func = _nonre_checkpoint
+
+
+def _wrap_gc_enable_non_reentrant(model, _nonre_checkpoint):
+    # Wrap the unpatched method so a second post_patch_model (get_peft_model) replaces the wrapper instead of nesting it.
+    _original_gc_enable_nr = getattr(
+        model.gradient_checkpointing_enable,
+        "_unsloth_gc_original",
+        model.gradient_checkpointing_enable,
+    )
+
+    def _gc_enable_non_reentrant(
+        gradient_checkpointing_kwargs = None,
+        *args,
+        **kwargs,
+    ):
+        gc_kwargs = dict(gradient_checkpointing_kwargs or {})
+        gc_kwargs["use_reentrant"] = False
+        # Bind this model's wrapper (and its offloading) even if a later load restored the global.
+        _prev_checkpoint = hf_modeling_utils.checkpoint
+        hf_modeling_utils.checkpoint = _nonre_checkpoint
+        try:
+            return _original_gc_enable_nr(gc_kwargs, *args, **kwargs)
+        finally:
+            hf_modeling_utils.checkpoint = _prev_checkpoint
+
+    _gc_enable_non_reentrant._unsloth_gc_original = _original_gc_enable_nr
+    model.gradient_checkpointing_enable = _gc_enable_non_reentrant
+
+
+# What a layer's checkpoint resolves to when it is Unsloth's reentrant shim or torch's own.
+_REENTRANT_CHECKPOINT_NAMES = frozenset(
+    {"unsloth_checkpoint", "unsloth_gradient_checkpoint", "unsloth_offloaded_gradient_checkpoint"}
+)
+
+
+def _non_reentrant_wrapper(func):
+    return getattr(func, "_unsloth_original", None) is not None
+
+
+def _reentrant_checkpoint(func):
+    return getattr(func, "__module__", None) == "torch.utils.checkpoint" or (
+        getattr(func, "__name__", None) in _REENTRANT_CHECKPOINT_NAMES
+        and str(getattr(func, "__module__", "")).startswith("unsloth_zoo")
+    )
+
+
+def _rebind_checkpoint_chain(
+    func,
+    _nonre_checkpoint,
+    depth = 0,
+):
+    """`func` (a layer's _gradient_checkpointing_func) with its reentrant checkpoint replaced by
+    `_nonre_checkpoint`, or None when it is not one this can see through."""
+    if depth > 8 or func is None:
+        return None
+    if isinstance(func, functools.partial):
+        if _non_reentrant_wrapper(func.func):
+            return func
+        if _reentrant_checkpoint(func.func):
+            return functools.partial(
+                _nonre_checkpoint, *func.args, **dict(func.keywords, use_reentrant = False)
+            )
+        return None
+    if _non_reentrant_wrapper(func):
+        return func
+    if _reentrant_checkpoint(func):
+        return _nonre_checkpoint
+    if getattr(func, "_unsloth_block_swap_wrapper", None) is func:
+        # Block swap wraps the layer's checkpoint lazily in each layer's pre-hook: drop its wrapper (as its
+        # own teardown does) so the next layer call wraps the non-reentrant checkpoint instead.
+        return _rebind_checkpoint_chain(
+            getattr(func, "__wrapped__", None), _nonre_checkpoint, depth + 1
+        )
+    inner = getattr(func, "_unsloth_replay_checkpoint", None)
+    if inner is not None:  # routing replay's _RecordingCheckpoint: an attribute, rebound in place
+        new = _rebind_checkpoint_chain(inner, _nonre_checkpoint, depth + 1)
+        if new is None:
+            return None
+        if new is not inner:
+            func._unsloth_replay_checkpoint = new
+        return func
+    return None
+
+
+def _router_aux_requested(module, kwargs, stack):
+    value = kwargs.get("output_router_logits")
+    if value is not None:
+        return bool(value)
+    if stack:
+        return stack[-1]
+    text = _router_aux_text_config(module)
+    return bool(getattr(text, "output_router_logits", False))
+
+
+def _arm_router_aux_switch(model, offload):
+    """Reentrant "unsloth" checkpointing stays on until a forward asks for the router logits (the aux loss):
+    that forward, or trainer init (ensure_router_aux_non_reentrant), switches the model to the non-reentrant
+    checkpoint a config with output_router_logits = True gets at load."""
+    _disarm_router_aux_switch(model)
+    stack = []
+    handles = []
+
+    def switch():
+        if switch.done:
+            return
+        switch.done = True
+        switch.disarm()
+        _nonre_checkpoint = _install_non_reentrant_checkpoint(model, offload)
+        unknown = set()
+        for module in model.modules():
+            func = module.__dict__.get("_gradient_checkpointing_func")
+            if func is None:
+                continue
+            new = _rebind_checkpoint_chain(func, _nonre_checkpoint)
+            if new is None:
+                if getattr(module, "gradient_checkpointing", False):
+                    unknown.add(type(module).__name__)
+            elif new is not func:
+                module._gradient_checkpointing_func = new
+        _wrap_gc_enable_non_reentrant(model, _nonre_checkpoint)
+        if unknown:
+            print(
+                "Unsloth: the MoE router aux loss is on, but the gradient checkpoint of "
+                f"{', '.join(sorted(unknown))} is wrapped by code Unsloth cannot rebind to non-reentrant "
+                "checkpointing, so the aux loss may get no gradient there. Load with "
+                "config.output_router_logits = True to checkpoint non-reentrantly from the start."
+            )
+
+    def disarm():
+        for handle in handles:
+            handle.remove()
+        handles.clear()
+        stack.clear()
+
+    def pre_hook(module, args, kwargs):
+        on = _router_aux_requested(module, kwargs, stack)
+        stack.append(on)
+        if on and not switch.done:
+            # Under torch.compile(model) this graph-breaks and runs eagerly, before the layers are traced.
+            switch_eager()
+
+    def post_hook(module, args, kwargs, output):
+        if stack:
+            stack.pop()
+
+    switch.done = False
+    switch.disarm = disarm
+    switch_eager = torch.compiler.disable(switch)
+    from transformers import PreTrainedModel
+
+    for module in model.modules():
+        if isinstance(module, PreTrainedModel) and _router_aux_capable(module):
+            handles.append(module.register_forward_pre_hook(pre_hook, with_kwargs = True))
+            handles.append(
+                module.register_forward_hook(post_hook, with_kwargs = True, always_call = True)
+            )
+    model._unsloth_router_aux_gc_switch = switch
+    return switch
+
+
+def _disarm_router_aux_switch(model):
+    # A second post_patch_model (get_peft_model) may get the PeftModel: an earlier switch sits on a submodule.
+    for module in model.modules():
+        switch = module.__dict__.pop("_unsloth_router_aux_gc_switch", None)
+        if switch is not None:
+            switch.disarm()
+
+
+def keep_router_aux_reentrant(model):
+    """Disarm the switch: the trainer keeps reentrant checkpointing on purpose (DeepSpeed ZeRO-3 below 0.19.3)."""
+    if hasattr(model, "modules"):
+        _disarm_router_aux_switch(model)
+
+
+def ensure_router_aux_non_reentrant(model):
+    """Switch a model armed by _arm_router_aux_switch to non-reentrant checkpointing (the aux loss is on).
+    Returns True when the model was armed."""
+    if not hasattr(model, "modules"):
+        return False
+    for module in model.modules():
+        switch = module.__dict__.get("_unsloth_router_aux_gc_switch")
+        if switch is not None:
+            switch()
+            return True
+    return False
 
 
 class FastBaseModel:
@@ -6434,26 +6658,17 @@ class FastBaseModel:
         model._unsloth_vlm_gc_non_reentrant = bool(
             use_gradient_checkpointing and not use_reentrant and not _force_non_reentrant
         )
+        # A MoE whose aux loss can still be requested at forward time (output_router_logits kwarg, TRL's
+        # router_aux_loss_coef) keeps reentrant "unsloth" checkpointing until then: _arm_router_aux_switch below.
+        # Armed with checkpointing off too: a later gradient_checkpointing_enable / for_training turns it on.
+        _arm_router_aux = (
+            use_reentrant
+            and _router_aux_capable(model)
+            and not _gc_model_type.startswith(("gemma3n", "gemma4"))
+        )
         if not use_reentrant:
-            unpatch_unsloth_gradient_checkpointing()
-            unpatch_unsloth_smart_gradient_checkpointing()
-            _orig_checkpoint = getattr(
-                torch_checkpoint.checkpoint,
-                "_unsloth_original",
-                torch_checkpoint.checkpoint,
-            )
             _offload = use_gradient_checkpointing == "unsloth"
-            _register_gc_offload_root(model, _offload)
-            from .non_reentrant_checkpoint import non_reentrant_checkpoint
-
-            _nonre_checkpoint = non_reentrant_checkpoint(
-                _orig_checkpoint,
-                (lambda function: _offload_activation_hooks(_gc_checkpoint_owner(function)))
-                if _offload
-                else None,
-            )
-            torch_checkpoint.checkpoint = _nonre_checkpoint
-            hf_modeling_utils.checkpoint = _nonre_checkpoint
+            _nonre_checkpoint = _install_non_reentrant_checkpoint(model, _offload)
         else:
             # Drop the wrapper an earlier deepseek_v41 load in this process installed.
             for _mod, _name in (
@@ -6488,11 +6703,7 @@ class FastBaseModel:
         _unsloth_freeze_norm_running_stats(model)
         _model_type = getattr(getattr(model, "config", None), "model_type", "") or ""
         if not use_reentrant and not any(x in _model_type.lower() for x in ("gemma3n", "gemma4")):
-            # _set_gradient_checkpointing() binds torch's checkpoint as a default argument, bypassing the patch above.
-            for module in model.modules():
-                func = getattr(module, "_gradient_checkpointing_func", None)
-                if getattr(func, "__module__", None) == "torch.utils.checkpoint":
-                    module._gradient_checkpointing_func = _nonre_checkpoint
+            _bind_torch_checkpoint_funcs(model, _nonre_checkpoint)
         # Persist the configured GC mode so the trainer restores it verbatim: for_inference() clears the module flags every GRPO generation step, and TrainingArguments defaults gradient_checkpointing=False, which would silently disable it at train time (#4735).
         model._unsloth_gradient_checkpointing = use_gradient_checkpointing
 
@@ -6513,30 +6724,11 @@ class FastBaseModel:
             model.gradient_checkpointing_enable = _gc_enable_reentrant
 
         if _force_non_reentrant:
-            # Wrap the unpatched method so a second post_patch_model (get_peft_model) replaces the wrapper instead of nesting it.
-            _original_gc_enable_nr = getattr(
-                model.gradient_checkpointing_enable,
-                "_unsloth_gc_original",
-                model.gradient_checkpointing_enable,
-            )
-
-            def _gc_enable_non_reentrant(
-                gradient_checkpointing_kwargs = None,
-                *args,
-                **kwargs,
-            ):
-                gc_kwargs = dict(gradient_checkpointing_kwargs or {})
-                gc_kwargs["use_reentrant"] = False
-                # Bind this model's wrapper (and its offloading) even if a later load restored the global.
-                _prev_checkpoint = hf_modeling_utils.checkpoint
-                hf_modeling_utils.checkpoint = _nonre_checkpoint
-                try:
-                    return _original_gc_enable_nr(gc_kwargs, *args, **kwargs)
-                finally:
-                    hf_modeling_utils.checkpoint = _prev_checkpoint
-
-            _gc_enable_non_reentrant._unsloth_gc_original = _original_gc_enable_nr
-            model.gradient_checkpointing_enable = _gc_enable_non_reentrant
+            _wrap_gc_enable_non_reentrant(model, _nonre_checkpoint)
+        elif _arm_router_aux:
+            _arm_router_aux_switch(model, use_gradient_checkpointing == "unsloth")
+        else:
+            _disarm_router_aux_switch(model)
 
         from transformers.trainer import Trainer
 

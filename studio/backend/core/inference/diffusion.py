@@ -265,6 +265,7 @@ from .diffusion_memory import (
     reference_kv_cache_mib,
     image_activation_verdict,
     ACTIVATION_REFUSE,
+    _offload_groups,
     graph_release_fits,
     guard_release_graphs_enabled,
     raise_on_unified_memory_shortfall,
@@ -353,6 +354,7 @@ from .diffusion_speed import (
     family_compiles_regionally,
     fp16_compile_explicit_only,
     fp16_unet_offloaded,
+    unset_speed_on_rocm,
     fused_qkv_added_bytes,
     fresh_compile_count,
     restore_unfused_projections,
@@ -399,6 +401,7 @@ from . import diffusion_prompt_cache as prompt_cache
 from . import diffusion_embeddings
 from . import diffusion_te_release as te_release
 from . import diffusion_te_residency as te_residency
+from . import diffusion_vae_park as vae_park
 from . import diffusion_gguf_compile as gguf_compile
 from . import diffusion_bg_compile as bg_compile
 from . import diffusion_cuda_graph as cuda_graph
@@ -3967,6 +3970,26 @@ def _guard_graph_handles(state: Any) -> tuple:
     return tuple(handles.values())
 
 
+def _edit_vae_park_credit(
+    pipe: Any, state_pipe: Any, guard_target: Any, guard_kwargs: dict, short_mib: int
+) -> int:
+    """MiB to credit an edit whose VAE waits on the host through the denoise, else 0: only a hookless resident
+    transformer (hooking it is what the credit avoids), a VAE wholly on the guard's card that covers the live
+    shortfall ``short_mib``, and only when the guard then admits the request."""
+    try:
+        transformer = getattr(state_pipe, "transformer", None)
+        if transformer is None or _offload_groups(transformer):
+            return 0
+        if _vae_on_other_card(pipe, guard_target) is not None:
+            return 0
+        mib = vae_park.parkable_mib(getattr(pipe, "vae", None), guard_target.torch_device)
+        if mib <= 0 or int(short_mib) > mib or not vae_park.credit_fits(guard_kwargs, mib):
+            return 0
+        return mib
+    except Exception:  # noqa: BLE001 - unknown: the transformer streams as before
+        return 0
+
+
 def _release_graphs_for_guard(
     state: Any, guard_kwargs: dict, rebuild: Callable[[], dict], logger: Any
 ) -> dict:
@@ -5311,6 +5334,21 @@ def _measured_sizes(
         }
     except Exception:  # noqa: BLE001 - no verdict: today's rules
         return {}
+
+
+def _seeded_verdict_ok(state: Any, verdict: Optional[dict]) -> bool:
+    """Seeded rows may render at this size: bit-exact replay, or a neighbour-exact win the G2c verdict admits."""
+    from . import diffusion_batch_race
+    from .diffusion_batch_quality import path_of, seeded_quality_ok
+
+    if diffusion_batch_race.seeded_join_ok(verdict):
+        return True
+    return (
+        isinstance(verdict, dict)
+        and bool(verdict.get("promoted"))
+        and bool(verdict.get("neighbour_exact"))
+        and seeded_quality_ok(state, path_of(verdict))
+    )
 
 
 def _note_small_host_hosted_int8(pipe: Any, reason: str, *, picked: bool) -> None:
@@ -12751,6 +12789,20 @@ class DiffusionBackend:
                         and compile_eligible(target, is_gguf = False, family = fam, probe = False)
                         and not fp16_compile_explicit_only(target)
                     )
+                    # Unset speed that will never compile on ROCm: `eager` keeps TunableOp / MIOpen db / weight pitch.
+                    promoted = unset_speed_on_rocm(
+                        speed_mode,
+                        effective_speed,
+                        target,
+                        deferred = speed_deferred,
+                        quantized = transformer_quant_engaged is not None or comfy_compile,
+                    )
+                    if promoted != effective_speed:
+                        logger.info(
+                            "diffusion.speed: speed_mode=%s (unset, and this ROCm load does not compile)",
+                            promoted,
+                        )
+                        effective_speed = promoted
                     # Speed optims run before placement: snapshot the global backend flags for unload restore.
                     backend_flags_before = snapshot_backend_flags()
                     # Pick the attention kernel BEFORE compile: auto upgrades to cuDNN fused attention on NVIDIA (~1.18x)
@@ -17000,6 +17052,7 @@ class DiffusionBackend:
             applied_embeddings: Optional[diffusion_embeddings.AppliedEmbeddings] = None
             applied_shift: Optional[float] = None
             restore_vae: Optional[Callable[[], None]] = None
+            restore_vae_park: Optional[Callable[[], None]] = None
             restore_resident: Optional[Callable[[], None]] = None
             bg = None
             # Kicked from the finally below: an offloaded denoiser's placement (restore_resident) must be back first.
@@ -17549,6 +17602,9 @@ class DiffusionBackend:
                 guard_condition_pixels = 0
                 guard_reference_pixels = 0
                 guard_kv_mib = 0
+                guard_vae_park_mib = 0
+                # a VAE return that failed after the last edit: back on the card before anything prices or runs
+                vae_park.finish_pending(getattr(state.pipe, "vae", None))
 
                 try:
                     # Forward dims, not sliders: conditioned workflows size from the input image; same derivation as the compile-cache registration below.
@@ -17657,7 +17713,9 @@ class DiffusionBackend:
                     def _guard_kwargs() -> dict:
                         return dict(
                             # Not the settled snapshot: its empty_cache() is wrong per generation (re-mallocs activations).
-                            device_memory = reclaimable_snapshot_device_memory(guard_target),
+                            device_memory = vae_park.credited_memory(
+                                reclaimable_snapshot_device_memory(guard_target), guard_vae_park_mib
+                            ),
                             width = guard_width,
                             height = guard_height,
                             batch_size = guard_batch,
@@ -17706,6 +17764,19 @@ class DiffusionBackend:
                                 )
                                 if fits.action != ACTIVATION_REFUSE:
                                     extra_mib = short
+                            if short is not None and extra_mib > resident_group_mib(state.pipe):
+                                # Free the idle VAE rather than hook the resident transformer (recompiles text-to-image)
+                                guard_vae_park_mib = _edit_vae_park_credit(
+                                    pipe, state.pipe, guard_target, _guard_kwargs(), short
+                                )
+                                if guard_vae_park_mib:
+                                    restore_vae_park = vae_park.arm(
+                                        pipe, pipe.vae, guard_target.torch_device, logger
+                                    )
+                                    if restore_vae_park is None:
+                                        guard_vae_park_mib = 0
+                                    else:
+                                        extra_mib = 0
                     if (
                         extra_mib > 0
                         and guard_condition_pixels > 0
@@ -18438,6 +18509,13 @@ class DiffusionBackend:
                         reset_static_step_skip(static_skip_pipe, None)
                     except Exception as exc:  # noqa: BLE001
                         logger.debug("diffusion.step_skip: reset failed: %s", exc)
+                if restore_vae_park is not None:
+                    try:
+                        restore_vae_park()
+                    except Exception as exc:  # noqa: BLE001 - the decode wrapper already brought it back
+                        logger.warning(
+                            "diffusion.memory: VAE return after the edit failed: %s", exc
+                        )
                 if restore_vae is not None:
                     restore_vae()
                 end_cfg_render(getattr(state, "pipe", None))
@@ -18587,7 +18665,6 @@ class DiffusionBackend:
         state = self._state
         if state is None:
             return False
-        from . import diffusion_batch_race
         from .image_request_batching import batch_max
 
         admitted = self.coalesce_batch_sizes(width, height, guidance, steps, layout)
@@ -18596,20 +18673,30 @@ class DiffusionBackend:
         if not sizes:
             return False
         measured = _measured_sizes(state, width, height, guidance, steps, layout)
-        from .diffusion_batch_quality import path_of, seeded_quality_ok
+        return all(_seeded_verdict_ok(state, measured.get(k)) for k in sizes)
 
-        def ok(verdict: Optional[dict]) -> bool:
-            if diffusion_batch_race.seeded_join_ok(verdict):
-                return True
-            # Seeded rows may join a neighbour-exact win where this card's G2c verdict admits them.
-            return (
-                isinstance(verdict, dict)
-                and bool(verdict.get("promoted"))
-                and bool(verdict.get("neighbour_exact"))
-                and seeded_quality_ok(state, path_of(verdict))
-            )
+    def coalesce_seeded_sizes(
+        self,
+        width: Any,
+        height: Any,
+        guidance: Optional[float],
+        images: int,
+        steps: Optional[int] = None,
+        layout: Any = None,
+    ) -> frozenset:
+        """Call sizes a seeded request may render at (same per-size rule as coalesce_seeded_ok)."""
+        state = self._state
+        if state is None:
+            return frozenset()
+        from .image_request_batching import batch_max
 
-        return all(ok(measured.get(k)) for k in sizes)
+        admitted = self.coalesce_batch_sizes(width, height, guidance, steps, layout)
+        sizes = set(range(2, batch_max() + 1)) if admitted is None else set(admitted)
+        sizes = {k for k in sizes if k > int(images or 1)}
+        if not sizes:
+            return frozenset()
+        measured = _measured_sizes(state, width, height, guidance, steps, layout)
+        return frozenset(k for k in sizes if _seeded_verdict_ok(state, measured.get(k)))
 
     def batch_race(
         self,
@@ -18618,7 +18705,7 @@ class DiffusionBackend:
         height: int,
         steps: Optional[int] = None,
         guidance: Optional[float] = None,
-        sizes: tuple = (2, 4),
+        sizes: Optional[tuple] = None,
         repeats: int = 5,
         accuracy: bool = True,
     ) -> dict:
@@ -18627,6 +18714,8 @@ class DiffusionBackend:
         from . import diffusion_batch_race
         from .image_request_batching import collecting
 
+        if sizes is None:
+            sizes = diffusion_batch_race.RACE_SIZES
         state = self._state
         if state is None:
             raise diffusion_batch_race.RaceRefused("no image model is loaded")

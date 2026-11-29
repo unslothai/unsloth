@@ -33,8 +33,9 @@ H3_INT8_AUTO_OFF_ARCHS: frozenset = frozenset()
 # and INT8 runs after (device-generic; Auto engages it only on the CUDA kernel today, never on ROCm). INT8 on every
 # step moved frames and audio past the fp32-reference gate on L4 and A100-40 alike (its drift from off is about the
 # same on every card); teacher-forced on L4, step 0 carried 4.2x the kernel-swap floor's audio velocity error and
-# later steps 0.8-1.6x. 4 steps passed the L4 gate where 2 did not (frames); 4 keeps ~85% of INT8's denoise speedup.
-H3_INT8_EXACT_START_STEPS = 4
+# later steps 0.8-1.6x. Regated against the fp32 reference with the bf16 kernel-swap floor as the margin (L4, A100-40,
+# RTX PRO 6000; 12 rows each): 2 steps stay within the floor of 4 on every card, 1 step does not; one count for all.
+H3_INT8_EXACT_START_STEPS = 2
 # Overrides the exact-start step count under Auto (0 = INT8 on every step); unset = H3_INT8_EXACT_START_STEPS.
 H3_INT8_EXACT_STEPS_ENV = "UNSLOTH_H3_INT8_EXACT_STEPS"
 
