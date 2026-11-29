@@ -19,6 +19,7 @@ from auth.authentication import get_current_subject
 from routes import chat_history, chat_watch
 from routes.chat_watch import chat_watch_frames
 from storage import studio_db
+from utils.account_context import AccountContext, bind_account, current_account
 
 THREAD_ID = "watch-thread"
 
@@ -56,18 +57,34 @@ def _payload(frame: str) -> dict:
     return json.loads(frame[len("data: ") :])
 
 
-def _app(*, authenticated = True) -> FastAPI:
+def _app(*, authenticated = True, account = None, keepalive_ms = None) -> FastAPI:
     app = FastAPI()
     app.include_router(chat_watch.router, prefix = "/api/chat")
     # Also the revision route, so the 400 bodies can be compared directly.
     app.include_router(chat_history.router, prefix = "/api/chat")
     if authenticated:
-        app.dependency_overrides[get_current_subject] = lambda: "test-user"
+        if account is None:
+            app.dependency_overrides[get_current_subject] = lambda: "test-user"
+        else:
+
+            async def bind_request_account():
+                bind_account(account)
+                return account.username
+
+            app.dependency_overrides[get_current_subject] = bind_request_account
+    if keepalive_ms is not None:
+        app.dependency_overrides[chat_watch.get_keepalive_ms] = lambda: keepalive_ms
     return app
 
 
-def _client(*, authenticated = True) -> TestClient:
-    return TestClient(_app(authenticated = authenticated))
+def _client(*, authenticated = True, account = None, keepalive_ms = None) -> TestClient:
+    return TestClient(
+        _app(
+            authenticated = authenticated,
+            account = account,
+            keepalive_ms = keepalive_ms,
+        )
+    )
 
 
 async def _assert_quiet(frames, timeout = 0.2) -> None:
@@ -83,17 +100,24 @@ def test_watch_is_post_only(monkeypatch):
         yield 'data: {"revision":1,"threads":{"watch-thread":1}}\n\n'
 
     monkeypatch.setattr(chat_watch, "chat_watch_frames", finite)
-    client = _client()
+    client = _client(keepalive_ms = 5)
 
     assert client.get("/api/chat/watch?threadId=a").status_code == 405
 
-    response = client.post("/api/chat/watch?threadId=a&after=3&keepalive_ms=5")
+    # The query value is ignored: only the server-side dependency sets the interval.
+    response = client.post("/api/chat/watch?threadId=a&after=3&keepalive_ms=1")
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
     assert response.headers["cache-control"] == "no-cache"
     assert response.headers["x-accel-buffering"] == "no"
     assert _payload(response.text) == {"revision": 1, "threads": {"watch-thread": 1}}
     assert seen == {"thread_ids": ["a"], "after": 3, "keepalive_ms": 5}
+
+
+def test_watch_keepalive_is_not_a_query_parameter():
+    operation = _client().get("/openapi.json").json()["paths"]["/api/chat/watch"]["post"]
+
+    assert "keepalive_ms" not in {param["name"] for param in operation.get("parameters", [])}
 
 
 def test_watch_rejects_unauthenticated(monkeypatch):
@@ -126,14 +150,90 @@ def test_watch_rejects_more_than_50_thread_ids(monkeypatch):
     )
 
 
+def test_watch_pins_the_request_account_for_a_managed_install(monkeypatch):
+    alice = AccountContext("account-alice", "alice", "user")
+    monkeypatch.setattr(chat_watch.policy, "installation_has_managed_accounts", lambda: True)
+    real_run_as = chat_watch.run_as
+    pinned = []
+
+    def spy_run_as(account, target, /, *args, **kwargs):
+        pinned.append((account, target))
+        return real_run_as(account, target, *args, **kwargs)
+
+    monkeypatch.setattr(chat_watch, "run_as", spy_run_as)
+    read_accounts = []
+
+    def read_revisions(thread_ids):
+        read_accounts.append(current_account())
+        return (7, {THREAD_ID: 7})
+
+    monkeypatch.setattr(chat_watch, "get_chat_history_revisions", read_revisions)
+
+    async def finite(thread_ids, after, *, read_revisions, keepalive_ms = 15_000):
+        assert read_revisions(thread_ids) == (7, {THREAD_ID: 7})
+        yield 'data: {"revision":7,"threads":{}}\n\n'
+
+    monkeypatch.setattr(chat_watch, "chat_watch_frames", finite)
+
+    response = _client(account = alice).post("/api/chat/watch?threadId=a")
+
+    assert response.status_code == 200
+    # The read must be pinned to Alice, not left on the streaming task's own context.
+    assert pinned == [(alice, read_revisions)]
+    assert read_accounts == [alice]
+
+
+def test_watch_caps_concurrent_streams_and_frees_on_close(monkeypatch):
+    async def held(thread_ids, after, *, read_revisions = None, keepalive_ms = 15_000):
+        yield 'data: {"revision":1,"threads":{}}\n\n'
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(chat_watch, "chat_watch_frames", held)
+    client = _client()
+    streams = []
+    try:
+        for _ in range(chat_watch._MAX_WATCH_STREAMS):
+            manager = client.stream("POST", "/api/chat/watch?threadId=a")
+            response = manager.__enter__()
+            assert response.status_code == 200
+            # Keep the line iterator alive, or dropping it closes the response and frees the slot.
+            lines = response.iter_lines()
+            streams.append((manager, lines))
+            assert next(lines).startswith("data: ")
+
+        blocked = client.post("/api/chat/watch?threadId=a")
+        assert blocked.status_code == 429
+        assert blocked.json()["detail"] == (
+            f"At most {chat_watch._MAX_WATCH_STREAMS} concurrent watch streams per server"
+        )
+        assert not blocked.text.startswith("data:")
+
+        # A client that goes away returns its slot for the next watcher.
+        manager, _lines = streams.pop()
+        manager.__exit__(None, None, None)
+
+        async def finite(thread_ids, after, *, read_revisions = None, keepalive_ms = 15_000):
+            yield 'data: {"revision":1,"threads":{}}\n\n'
+
+        monkeypatch.setattr(chat_watch, "chat_watch_frames", finite)
+        freed = client.post("/api/chat/watch?threadId=a")
+        assert freed.status_code == 200
+        assert _payload(freed.text) == {"revision": 1, "threads": {}}
+    finally:
+        for manager, _lines in streams:
+            manager.__exit__(None, None, None)
+
+
 @pytest.mark.parametrize("keepalive_ms", [0, -5])
 def test_watch_rejects_nonpositive_keepalive(keepalive_ms, monkeypatch):
     def started(*args, **kwargs):
         raise AssertionError("the generator must not start for an invalid keepalive")
 
     monkeypatch.setattr(chat_watch, "chat_watch_frames", started)
+    # The interval is server-side now, so the invalid value arrives through the dependency.
+    client = _client(keepalive_ms = keepalive_ms)
 
-    response = _client().post(f"/api/chat/watch?threadId=a&keepalive_ms={keepalive_ms}")
+    response = client.post("/api/chat/watch?threadId=a")
 
     assert response.status_code == 422
 
