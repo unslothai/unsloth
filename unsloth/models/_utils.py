@@ -12700,8 +12700,7 @@ class _AutoCheckpointSkip:
                 target = (batch, max_seq),
             )
             self.peak_seen = self._reserved_peak(device)
-            # The planning forward is the first one whose peak gets checked: record what it kept, or a saturated count
-            # (every eligible layer, budget to spare) would survive its own peak inside the margin.
+            # Record the planning forward too, or a count that kept every eligible layer would survive its own peak.
             self.last_forward = ((self.layer_batch, rows), len(self.kept))
             self.handles.append(
                 self.model.register_forward_pre_hook(self._resize_pre_hook, with_kwargs = True)
@@ -12782,8 +12781,7 @@ class _AutoCheckpointSkip:
         weakref.finalize(self, handle.remove)
 
     def _card_margin(self, device):
-        """Free card memory every plan leaves: 5% of the card (allocator fragmentation and the error of a one-layer
-        measurement grow with the batch), at least MARGIN."""
+        """5% of the card, at least MARGIN: allocator fragmentation and one-layer measurement error grow with batch."""
         try:
             total = torch.cuda.get_device_properties(device).total_memory
         except Exception:
@@ -12798,11 +12796,7 @@ class _AutoCheckpointSkip:
             return None
 
     def _fit_to_peak(self):
-        """The kept layers can hold more than the probe forward measured (2026-11: Inkling-2-Mini on an A100 40 GB kept
-        12 of 24 layers sized at 0.75 GB each, held about 1.4 GB each and peaked 0.02 GB short of the card). Before
-        each training forward, the allocator's peak since the plan shows what the last forward and backward really
-        used: when it left less than the margin free on the card, the shortfall comes out of the budget of every
-        later count. The peak is never reset (user code reads it), so only a new peak is acted on."""
+        """Cut the budget on a new peak leaving under the margin free; peaks are never reset, so only new ones count."""
         s = self.sizing
         device = getattr(self, "device", None)
         seen = getattr(self, "peak_seen", None)
@@ -12823,8 +12817,7 @@ class _AutoCheckpointSkip:
         usable = s["usable"] - shortfall / self.FRACTION
         last = getattr(self, "last_forward", None)
         if last is not None:
-            # The forward that peaked must keep enough fewer layers to give the shortfall back (at the estimated
-            # size per layer), even when its count was capped at every eligible layer with budget to spare.
+            # The forward that peaked must give back the shortfall, even when it kept every eligible layer.
             shape, kept = last
             activation_peak, per_layer = self._terms(*shape)
             if per_layer > 0:
@@ -12922,7 +12915,6 @@ class _AutoCheckpointSkip:
             pass
 
     def _terms(self, batch, seq):
-        """(activation peak, bytes per kept layer) of a training forward of batch x seq tokens."""
         s = self.sizing
         rows, measured_batch = s["rows"], s["batch"]
         seq = max(rows, int(seq))
@@ -12931,7 +12923,7 @@ class _AutoCheckpointSkip:
         return s["step"] * scale + s["persistent"], self.layer_bytes * scale
 
     def count_for(self, batch, seq):
-        """Layers that fit for a training forward of batch x seq tokens (never sized below the measured shape)."""
+        """Layers that fit a batch x seq training forward (never sized below the measured shape)."""
         s = self.sizing
         activation_peak, per_layer = self._terms(batch, seq)
         budget = (s["usable"] - activation_peak - s["optimizer"]) * self.FRACTION - s.get(

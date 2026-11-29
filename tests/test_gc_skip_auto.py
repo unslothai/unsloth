@@ -1089,8 +1089,6 @@ def _fake_card(
     peak,
     other = 0,
 ):
-    """A card of `total` bytes: `other` held outside torch (context, other processes), `peak` = the allocator's
-    max_memory_reserved, nothing reserved now."""
     props = type("Props", (), {"total_memory": total})()
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device = None: props)
     monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda device = None: peak[0])
@@ -1109,7 +1107,6 @@ def test_auto_margin_is_five_percent_of_the_card(monkeypatch, total_gib, kept):
     planner = model._unsloth_auto_skip
     _fake_step(model, rows = 16)
     model(torch.zeros(1, 16, 4))
-    # (2 GiB - 0.5 GiB of activations) * 0.75 - margin: 1 GiB on a 20 GiB card keeps 2 layers, 2 GiB on 40 keeps none
     assert planner.sizing["margin"] == max(gib, total_gib * gib // 20)
     assert len(planner.kept) == kept
     monkeypatch.undo()
@@ -1132,13 +1129,11 @@ def test_auto_keeps_fewer_layers_when_training_peaks_inside_the_margin(monkeypat
     _backward(model)
     model(torch.zeros(1, 16, 4))
     assert len(planner.kept) == 8  # a short batch keeps every layer
-    # That forward and backward peaked 0.25 GiB short of the card, inside the 1 GiB margin.
     peak[0] = total - other - gib // 4
     _backward(model)
     model(torch.zeros(1, 16, 4))
     assert planner.planned == 0 and len(planner.kept) < 8
     kept = len(planner.kept)
-    # No new peak: nothing changes again.
     _backward(model)
     model(torch.zeros(1, 16, 4))
     assert len(planner.kept) == kept
@@ -1152,7 +1147,7 @@ def test_auto_ignores_a_peak_from_before_the_plan(monkeypatch):
     gib = 1 << 30
     total = 20 * gib
     memory = _fake_cuda(monkeypatch, ns, usable = 4 * gib + (1 << 20))
-    peak = [total - gib // 4]  # loading the model peaked near the card
+    peak = [total - gib // 4]
     _fake_card(monkeypatch, total, peak)
     model = _FakeModel([gib // 16] * 8, memory, trainable = True)
     ns["skip_checkpointing"](model, "auto")
@@ -1178,8 +1173,7 @@ def test_auto_caps_a_saturated_planning_forward_that_peaks_inside_the_margin(mon
     planner = model._unsloth_auto_skip
     _fake_step(model, rows = 16)
     model(torch.zeros(1, 16, 4))
-    assert len(planner.kept) == 8  # every eligible layer, with budget to spare
-    # The planning forward and its backward peaked 0.25 GiB short of the card, inside the 1 GiB margin.
+    assert len(planner.kept) == 8
     peak[0] = total - other - gib // 4
     _backward(model)
     model(torch.zeros(1, 16, 4))
