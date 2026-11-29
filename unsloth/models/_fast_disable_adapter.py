@@ -25,7 +25,7 @@ __all__ = ["patch_peft_disable_adapter"]
 
 # PeftModel -> (key, weakrefs to the adapter parameters, their requires_grad flags, per-layer active adapter)
 _SNAPSHOTS = weakref.WeakKeyDictionary()
-STATS = {"fast": 0, "peft": 0}
+STATS = {"fast": 0, "peft": 0, "peft_exit": 0}
 
 
 def _fast_enabled():
@@ -147,6 +147,21 @@ def _replay_plan(model):
     return layers, params, flags
 
 
+def _untouched(model, layers, params, key, actives):
+    """True when nothing inside a replayed context changed what PEFT's re-enable would act on."""
+    try:
+        if _key(model, layers) != key:
+            return False
+        if any(
+            layer._active_adapter != active or not layer._disable_adapters
+            for layer, active in zip(layers, actives)
+        ):
+            return False
+        return not any(p.requires_grad for p in params)
+    except Exception:
+        return False
+
+
 def patch_peft_disable_adapter():
     try:
         from peft import PeftModel
@@ -169,6 +184,8 @@ def patch_peft_disable_adapter():
             return
         STATS["fast"] += 1
         layers, params, flags = plan
+        key = _key(self, layers)
+        actives = [layer._active_adapter for layer in layers]
         had_flag = "_adapters_disabled" in vars(self)
         was_disabled = getattr(self, "_adapters_disabled", False)
         for p in params:
@@ -180,12 +197,21 @@ def patch_peft_disable_adapter():
         try:
             yield
         finally:
-            for layer in layers:
-                layer._disable_adapters = False
-            for p, flag in zip(params, flags):
-                p.requires_grad_(flag)
+            untouched = _untouched(self, layers, params, key, actives)
+            if untouched:
+                for layer in layers:
+                    layer._disable_adapters = False
+                for p, flag in zip(params, flags):
+                    p.requires_grad_(flag)
+            else:
+                # The context switched adapters or flags: PEFT's own exit (every layer re-enabled through
+                # set_adapter with the now active adapter), then a fresh snapshot of what it leaves.
+                STATS["peft_exit"] += 1
+                self.base_model.enable_adapter_layers()
             if had_flag:
                 self._adapters_disabled = was_disabled
+            if not untouched:
+                _snapshot(self)
 
     disable_adapter._unsloth_fast = True
     disable_adapter._unsloth_original = original

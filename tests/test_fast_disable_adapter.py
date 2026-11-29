@@ -188,3 +188,39 @@ def test_kill_switch(monkeypatch):
     monkeypatch.setenv("UNSLOTH_FAST_DISABLE_ADAPTER", "0")
     fast, peft = _compare(_tiny)
     assert (fast, peft) == (0, 3)
+
+
+def _with_ref_adapter():
+    model = _tiny()
+    model.add_adapter("ref", model.peft_config["default"])
+    return model
+
+
+@pytest.mark.parametrize("inside", ["set_adapter", "requires_grad", "enable_layers"])
+def test_changes_inside_a_replayed_context_take_peft_exit(inside):
+    """Switching adapters (or flags) inside the context: the exit must be what PEFT's re-enable produces."""
+
+    def run(context):
+        model = _with_ref_adapter()
+        states = []
+        for trip in range(4):
+            with context(model):
+                if trip == 2:
+                    if inside == "set_adapter":
+                        model.set_adapter("ref")
+                    elif inside == "requires_grad":
+                        next(
+                            p for n, p in model.named_parameters() if "lora_A" in n
+                        ).requires_grad_(True)
+                    else:
+                        model.base_model.enable_adapter_layers()
+                states.append(_state(model))
+            states.append(_state(model))
+        return states
+
+    before = dict(F.STATS)
+    want = run(PeftModel.disable_adapter._unsloth_original)
+    got = run(PeftModel.disable_adapter)
+    assert want == got
+    assert F.STATS["peft_exit"] - before["peft_exit"] == 1
+    assert F.STATS["fast"] - before["fast"] >= 2
