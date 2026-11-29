@@ -20,6 +20,16 @@ import {
 const WATCH_THREAD_LIMIT = 50;
 /** The server's keepalive comment is 15 s; a dead socket must resolve well after a live idle one. */
 const WATCH_STALL_TIMEOUT_MS = 45_000;
+/** A stream we did not stop gets retried, backing off from this delay. */
+const WATCH_RECONNECT_MIN_MS = 15_000;
+const WATCH_RECONNECT_MAX_MS = 60_000;
+
+type StopReason = "hidden" | "detach" | "ids";
+
+type AttachCause = {
+  abortedByUs: boolean;
+  stopReason: StopReason | null;
+};
 
 let sync: RemoteHistorySync | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
@@ -60,9 +70,14 @@ function watchedThreadIds(): string[] {
 function start(current: RemoteHistorySync): void {
   let controller: AbortController | null = null;
   let attachedKey: string | null = null;
-  let attached = false;
   let generation = 0;
   let stall: ReturnType<typeof setTimeout> | null = null;
+  let reconnect: ReturnType<typeof setTimeout> | null = null;
+  let reconnectDelayMs = 0;
+  // Per generation: a stream this module aborted is not a dead stream to retry.
+  let cause: AttachCause = { abortedByUs: false, stopReason: null };
+
+  const hidden = () => document.visibilityState === "hidden";
 
   const clearStall = () => {
     if (stall !== null) {
@@ -71,33 +86,64 @@ function start(current: RemoteHistorySync): void {
     }
   };
 
-  const stopWatch = () => {
+  const clearReconnect = () => {
+    if (reconnect !== null) {
+      clearTimeout(reconnect);
+      reconnect = null;
+    }
+  };
+
+  /** The one teardown path: hide, detach and an id change all stop here. */
+  const stopWatch = (reason: StopReason) => {
     clearStall();
+    clearReconnect();
+    cause.abortedByUs = true;
+    cause.stopReason = reason;
     generation += 1;
-    controller?.abort();
+    const abort = controller;
     controller = null;
+    attachedKey = null;
+    abort?.abort();
+  };
+
+  const scheduleReconnect = () => {
+    if (watchUnsupported || reconnect !== null) return;
+    reconnectDelayMs =
+      reconnectDelayMs === 0
+        ? WATCH_RECONNECT_MIN_MS
+        : Math.min(reconnectDelayMs * 2, WATCH_RECONNECT_MAX_MS);
+    // Never reopen from the settle handler itself: the interval keeps polling meanwhile.
+    reconnect = setTimeout(() => {
+      reconnect = null;
+      ensureWatch();
+    }, reconnectDelayMs);
   };
 
   const ensureWatch = () => {
-    if (watchUnsupported) return;
+    if (watchUnsupported || hidden()) return;
     const ids = watchedThreadIds();
     const key = ids.join("\n");
+    if (reconnect !== null) {
+      // The same ids wait out the backoff; new ids are worth attaching at once.
+      if (key === attachedKey) return;
+      clearReconnect();
+      reconnectDelayMs = 0;
+    }
     if (controller !== null) {
       if (key === attachedKey) return;
-      stopWatch();
-    } else if (attached && key === attachedKey) {
-      // A finished stream stays finished until the ids change; Task 6 adds the reconnect.
-      return;
+      stopWatch("ids");
     }
-    attached = true;
     attachedKey = key;
     const abort = new AbortController();
     controller = abort;
     const mine = ++generation;
+    const mineCause: AttachCause = { abortedByUs: false, stopReason: null };
+    cause = mineCause;
     const alive = () => generation === mine && !abort.signal.aborted;
     const armStall = () => {
       clearStall();
       stall = setTimeout(() => {
+        stall = null;
         if (generation === mine) abort.abort();
       }, WATCH_STALL_TIMEOUT_MS);
     };
@@ -110,20 +156,30 @@ function start(current: RemoteHistorySync): void {
         if (!alive()) return;
         // The stream is a trigger only: the existing engine still owns fetching and suppression.
         watchCursor = frame.revision;
+        reconnectDelayMs = 0;
         armStall();
         void current.poll();
       },
     })
-      .then((result) => {
-        if (!alive()) return;
+      .then(
+        (result) => {
+          if (generation !== mine || mineCause.abortedByUs) return;
+          if (result === "unsupported") {
+            watchUnsupported = true;
+            return;
+          }
+          scheduleReconnect();
+        },
+        () => {
+          if (generation !== mine || mineCause.abortedByUs) return;
+          scheduleReconnect();
+        },
+      )
+      .finally(() => {
+        // A stall abort makes alive() false; its state must still be cleared.
+        if (generation !== mine) return;
         clearStall();
-        controller = null;
-        if (result === "unsupported") watchUnsupported = true;
-      })
-      .catch(() => {
-        if (!alive()) return;
-        clearStall();
-        controller = null;
+        if (controller === abort) controller = null;
       });
   };
 
@@ -132,7 +188,11 @@ function start(current: RemoteHistorySync): void {
     void current.poll();
   };
   const onVisible = () => {
-    if (document.visibilityState === "visible") poll();
+    if (hidden()) {
+      stopWatch("hidden");
+      return;
+    }
+    poll();
   };
   const onLocal = () => {
     if (!dispatching) lastLocalEventAt = Date.now();
@@ -145,7 +205,7 @@ function start(current: RemoteHistorySync): void {
   const unsubscribeOwn = subscribeOwnChatHistoryWrites(current.noteOwnWrite);
   timer = setInterval(poll, REMOTE_HISTORY_POLL_MS);
   detach = () => {
-    stopWatch();
+    stopWatch("detach");
     unsubscribeOwn();
     window.removeEventListener("focus", poll);
     window.removeEventListener("online", poll);

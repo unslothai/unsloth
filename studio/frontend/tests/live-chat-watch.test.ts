@@ -213,12 +213,22 @@ type RemoteWatchModule = {
   }) => () => void;
 };
 
+type FakeTimeout = {
+  id: number;
+  ms: number;
+  listener: () => void;
+  cleared: boolean;
+};
+
 type WatchEnv = {
   listeners: Map<string, () => void>;
+  documentListeners: Map<string, () => void>;
   interval: (() => void) | null;
   intervalMs: number;
   intervalCleared: boolean;
   timeoutDelays: number[];
+  timeouts: FakeTimeout[];
+  setVisibility: (state: "visible" | "hidden") => void;
 };
 
 const nativeSetInterval = globalThis.setInterval;
@@ -250,10 +260,13 @@ afterEach(() => {
 function installDom(): WatchEnv {
   const env: WatchEnv = {
     listeners: new Map(),
+    documentListeners: new Map(),
     interval: null,
     intervalMs: 0,
     intervalCleared: false,
     timeoutDelays: [],
+    timeouts: [],
+    setVisibility: () => {},
   };
   const globals = globalThis as unknown as Record<string, unknown>;
   globals.window = {
@@ -265,10 +278,19 @@ function installDom(): WatchEnv {
     },
     dispatchEvent: () => true,
   };
-  globals.document = {
+  const documentStub = {
     visibilityState: "visible",
-    addEventListener: () => {},
-    removeEventListener: () => {},
+    addEventListener: (type: string, listener: () => void) => {
+      env.documentListeners.set(type, listener);
+    },
+    removeEventListener: (type: string) => {
+      env.documentListeners.delete(type);
+    },
+  };
+  globals.document = documentStub;
+  env.setVisibility = (state) => {
+    documentStub.visibilityState = state;
+    env.documentListeners.get("visibilitychange")?.();
   };
   globalThis.setInterval = ((listener: () => void, ms?: number) => {
     env.interval = listener;
@@ -278,18 +300,36 @@ function installDom(): WatchEnv {
   globalThis.clearInterval = (() => {
     env.intervalCleared = true;
   }) as typeof clearInterval;
-  globalThis.setTimeout = ((_listener: () => void, ms?: number) => {
+  globalThis.setTimeout = ((listener: () => void, ms?: number) => {
+    const id = env.timeouts.length + 1;
     env.timeoutDelays.push(Number(ms));
-    return env.timeoutDelays.length as unknown as ReturnType<typeof setTimeout>;
+    env.timeouts.push({ id, ms: Number(ms), listener, cleared: false });
+    return id as unknown as ReturnType<typeof setTimeout>;
   }) as typeof setTimeout;
-  globalThis.clearTimeout = (() => {}) as typeof clearTimeout;
+  globalThis.clearTimeout = ((id: unknown) => {
+    const timer = env.timeouts.find((entry) => entry.id === id);
+    if (timer) timer.cleared = true;
+  }) as typeof clearTimeout;
   return env;
+}
+
+function pendingTimeouts(env: WatchEnv, ms: number): FakeTimeout[] {
+  return env.timeouts.filter((timer) => !timer.cleared && timer.ms === ms);
+}
+
+function fireTimeout(timer: FakeTimeout): void {
+  timer.cleared = true;
+  timer.listener();
 }
 
 function loadRemoteWatch() {
   const attaches: Attach[] = [];
   const polls = { count: 0 };
   const watched = new Set<unknown>();
+  const ownWrites: {
+    handler: ((write: unknown) => void) | null;
+    notes: number;
+  } = { handler: null, notes: 0 };
   const sync = {
     watch(watcher: unknown) {
       watched.add(watcher);
@@ -301,7 +341,9 @@ function loadRemoteWatch() {
       polls.count += 1;
     },
     watching: () => watched.size > 0,
-    noteOwnWrite: () => {},
+    noteOwnWrite: () => {
+      ownWrites.notes += 1;
+    },
   };
   const mod = loadWithStubs<RemoteWatchModule>(
     new URL("../src/features/chat/utils/remote-history-watch.ts", import.meta.url),
@@ -309,7 +351,10 @@ function loadRemoteWatch() {
       "../api/chat-api": {
         CHAT_HISTORY_UPDATED_EVENT: "chat-history-updated",
         getChatHistoryRevision: async () => null,
-        subscribeOwnChatHistoryWrites: () => () => {},
+        subscribeOwnChatHistoryWrites: (handler: (write: unknown) => void) => {
+          ownWrites.handler = handler;
+          return () => {};
+        },
       },
       "../api/chat-watch-api": {
         watchChatRevisions: (opts: WatchOptions) =>
@@ -323,7 +368,7 @@ function loadRemoteWatch() {
       },
     },
   );
-  return { mod, attaches, polls };
+  return { mod, attaches, polls, sync, ownWrites };
 }
 
 function watch(
@@ -461,7 +506,7 @@ test("the stall timeout sits well above the server's keepalive", () => {
   assert.deepEqual(env.timeoutDelays, [45_000]);
 });
 
-test("detaching aborts the open stream and clears the interval", () => {
+test("detaching aborts the open stream, clears the interval, and never retries", async () => {
   const env = installDom();
   const { mod, attaches } = loadRemoteWatch();
   const unwatch = watch(mod, { threadId: () => "a" });
@@ -469,6 +514,14 @@ test("detaching aborts the open stream and clears the interval", () => {
   unwatch();
   assert.equal(attaches[0].signal.aborted, true);
   assert.equal(env.intervalCleared, true);
+
+  attaches[0].resolve("closed");
+  await settle();
+  assert.equal(
+    pendingTimeouts(env, 15_000).length,
+    0,
+    "a stream we aborted was retried",
+  );
 });
 
 test("aborting stops the read and resolves without throwing", async () => {
@@ -511,4 +564,194 @@ test("aborting stops the read and resolves without throwing", async () => {
 
   assert.equal(result, "closed");
   assert.deepEqual(frames, [{ revision: 2, threads: { a: 2 } }]);
+});
+
+test("a non-ok response has its body cancelled, not just 404 and 405", async () => {
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    start(stream) {
+      stream.enqueue(new TextEncoder().encode("error"));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  installFetch(() => new Response(body, { status: 500 }));
+
+  const result = await watchChatRevisions({
+    threadIds: ["a"],
+    after: 1,
+    signal: new AbortController().signal,
+    onFrame: () => {},
+  });
+
+  assert.equal(result, "closed");
+  assert.equal(cancelled, true);
+});
+
+test("a frame arriving after detach does not poll", () => {
+  installDom();
+  const { mod, attaches, polls } = loadRemoteWatch();
+  const unwatch = watch(mod, { threadId: () => "a" });
+
+  const before = polls.count;
+  unwatch();
+  attaches[0].onFrame({ revision: 2, threads: { a: 2 } });
+
+  assert.equal(polls.count, before, "a detached frame still ran a poll");
+  assert.equal(attaches.length, 1);
+});
+
+test("an interval tick with a live stream does not attach again", async () => {
+  const env = installDom();
+  const { mod, attaches } = loadRemoteWatch();
+  watch(mod, { threadId: () => "a" });
+
+  env.interval?.();
+  await settle();
+
+  assert.equal(attaches.length, 1);
+});
+
+test("the stall timer is re-armed per frame and cleared on detach", () => {
+  const env = installDom();
+  const { mod, attaches } = loadRemoteWatch();
+  const unwatch = watch(mod, { threadId: () => "a" });
+
+  assert.equal(pendingTimeouts(env, 45_000).length, 1);
+  attaches[0].onFrame({ revision: 2, threads: { a: 2 } });
+
+  const stalls = pendingTimeouts(env, 45_000);
+  assert.equal(stalls.length, 1, "the frame did not arm a fresh stall");
+  const [fresh] = stalls;
+  const earlier = env.timeouts.filter(
+    (timer) => timer.ms === 45_000 && timer !== fresh,
+  );
+  assert.equal(earlier.length, 1);
+  assert.equal(
+    earlier[0].cleared,
+    true,
+    "the frame did not clear the old stall",
+  );
+
+  unwatch();
+  assert.equal(fresh.cleared, true, "detach did not clear the stall");
+});
+
+test("a closed stream clears the stall timer", async () => {
+  const env = installDom();
+  const { mod, attaches } = loadRemoteWatch();
+  watch(mod, { threadId: () => "a" });
+  const [stall] = pendingTimeouts(env, 45_000);
+
+  attaches[0].resolve("closed");
+  await settle();
+
+  assert.equal(stall.cleared, true);
+});
+
+test("the own-write subscription receives the sync's noteOwnWrite", () => {
+  installDom();
+  const { mod, ownWrites, sync } = loadRemoteWatch();
+  watch(mod, { threadId: () => "a" });
+
+  ownWrites.handler?.({
+    threadId: "a",
+    thread: [1, 2],
+    history: [1, 2],
+  });
+  assert.equal(ownWrites.notes, 1);
+  assert.equal(ownWrites.handler, sync.noteOwnWrite);
+});
+
+test("a stall abort clears the stream state and reconnects after the backoff", async () => {
+  const env = installDom();
+  const { mod, attaches } = loadRemoteWatch();
+  watch(mod, { threadId: () => "a" });
+
+  const [stall] = pendingTimeouts(env, 45_000);
+  fireTimeout(stall);
+  assert.equal(attaches[0].signal.aborted, true);
+
+  attaches[0].resolve("closed");
+  await settle();
+
+  env.interval?.();
+  await settle();
+  assert.equal(attaches.length, 1, "the reconnect raced the fallback interval");
+
+  const retries = pendingTimeouts(env, 15_000);
+  assert.equal(
+    retries.length,
+    1,
+    "the stalled stream did not schedule a retry",
+  );
+  fireTimeout(retries[0]);
+  await settle();
+  assert.equal(attaches.length, 2);
+  assert.equal(attaches[1].after, 0);
+});
+
+test("hiding the tab stops the stream; showing it resumes from the last frame", async () => {
+  const env = installDom();
+  const { mod, attaches, polls } = loadRemoteWatch();
+  watch(mod, { threadId: () => "a" });
+  attaches[0].onFrame({ revision: 5, threads: { a: 5 } });
+  const [stall] = pendingTimeouts(env, 45_000);
+
+  env.setVisibility("hidden");
+  assert.equal(attaches[0].signal.aborted, true);
+  assert.equal(stall.cleared, true, "hide did not clear the stall");
+  assert.equal(pendingTimeouts(env, 15_000).length, 0);
+
+  // A real aborted stream still settles; it must not schedule a reconnect.
+  attaches[0].resolve("closed");
+  await settle();
+  assert.equal(pendingTimeouts(env, 15_000).length, 0);
+
+  const before = polls.count;
+  env.interval?.();
+  await settle();
+  assert.equal(attaches.length, 1, "a hidden tab reattached");
+  assert.equal(polls.count, before + 1);
+
+  env.setVisibility("visible");
+  await settle();
+  assert.equal(attaches.length, 2);
+  assert.deepEqual(attaches[1].threadIds, ["a"]);
+  assert.equal(attaches[1].after, 5, "the resume did not use the last frame");
+  assert.equal(polls.count, before + 2);
+});
+
+test("the reconnect backoff doubles to a minute and resets on a frame", async () => {
+  const env = installDom();
+  const { mod, attaches } = loadRemoteWatch();
+  watch(mod, { threadId: () => "a" });
+
+  const closeAndWait = async (attach: Attach, ms: number) => {
+    attach.resolve("closed");
+    await settle();
+    const timers = pendingTimeouts(env, ms);
+    assert.equal(timers.length, 1, `no ${ms} ms retry`);
+    fireTimeout(timers[0]);
+    await settle();
+  };
+
+  await closeAndWait(attaches[0], 15_000);
+  assert.equal(attaches.length, 2);
+  await closeAndWait(attaches[1], 30_000);
+  assert.equal(attaches.length, 3);
+  await closeAndWait(attaches[2], 60_000);
+  assert.equal(attaches.length, 4);
+  await closeAndWait(attaches[3], 60_000);
+  assert.equal(attaches.length, 5);
+
+  attaches[4].onFrame({ revision: 1, threads: { a: 1 } });
+  attaches[4].resolve("closed");
+  await settle();
+  assert.equal(
+    pendingTimeouts(env, 15_000).length,
+    1,
+    "a frame did not reset the backoff",
+  );
 });

@@ -35,11 +35,14 @@ export async function watchChatRevisions(
     return "closed";
   }
 
-  if (response.status === 404 || response.status === 405) {
+  if (!response.ok) {
+    // A non-ok body is never read; cancel it for every status, not only 404/405.
     await response.body?.cancel().catch(() => undefined);
-    return "unsupported";
+    return response.status === 404 || response.status === 405
+      ? "unsupported"
+      : "closed";
   }
-  if (!response.ok || response.body === null) return "closed";
+  if (response.body === null) return "closed";
 
   const iterator = readSseJsonEvents<RemoteHistoryRevision>(
     response.body,
@@ -59,7 +62,8 @@ export async function watchChatRevisions(
       opts.onFrame(step.value);
     }
   } finally {
-    await iterator.return?.(undefined);
+    // A rejecting return must not mask the result the read already produced.
+    await iterator.return?.(undefined).catch(() => undefined);
   }
   return "closed";
 }
