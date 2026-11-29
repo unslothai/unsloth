@@ -38,13 +38,13 @@ def test_sets_nccl_and_both_flight_recorder_names(flag):
     assert env["TORCH_NCCL_TRACE_BUFFER_SIZE"] == "2000"
 
 
-def test_user_values_win_and_old_buffer_name_is_respected():
+def test_user_values_win_and_old_buffer_name_is_respected(monkeypatch):
     env = {
         "UNSLOTH_DEBUG_DISTRIBUTED": "1",
         "NCCL_DEBUG": "WARN",
         "TORCH_NCCL_TRACE_BUFFER_SIZE": "0",
     }
-    changed = _module().apply_debug_distributed_env(env)
+    changed = _with_torch(monkeypatch, (2, 14)).apply_debug_distributed_env(env)
     assert env["NCCL_DEBUG"] == "WARN"
     assert env["TORCH_NCCL_TRACE_BUFFER_SIZE"] == "0"
     assert env["TORCH_FR_BUFFER_SIZE"] == "0"
