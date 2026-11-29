@@ -41,41 +41,42 @@ DEFAULT_REPO = "unslothai/stable-diffusion.cpp"
 UPSTREAM_FALLBACK_REPO = "leejet/stable-diffusion.cpp"
 # Pinned for reproducibility; UNSLOTH_SD_CPP_TAG overrides (empty tracks latest) and a missing tag falls back to latest. The -u<id> suffix is the mirror's patch set: an unpatched build aborts on the default --cfg-scale and on --vae-on-cpu, and quantizes MiniMax-H3's 1-D norms into an output uncorrelated with its own bf16 reference (leejet/stable-diffusion.cpp#1861, #1862, #1863).
 # The base must carry every family's sd_cpp_arch_marker / sd_cpp_edit_marker: hosts the mirror does
-# not build (ROCm) install it from upstream. -ub6ed0ee is -u6bc0f39 (#103 implicit GEMM Metal CONV_2D, #90, #102,
+# not build (ROCm) install it from upstream. -u9213d05 is -ub6ed0ee plus #107 (FLUX.3 underscore-style LoRA
+# tensor names). -ub6ed0ee is -u6bc0f39 (#103 implicit GEMM Metal CONV_2D, #90, #102,
 # #104, #105, #106 Vulkan offload buffers in pageable RAM) plus #91, #92, #100, #101 and #96, which splits each CUDA
 # line into per-GPU-family older / newer bundles beside the portable one. -ud331c66, an earlier pin on this base,
 # ignores the MOSS-Image moss_uncond_skip* sample args; master-968 predates MOSS-Image (master-975, split-QKV GGUF loading in the same
 # release); master-951 before it predated FLUX.3 Image Klein (master-968), and master-813 Qwen-Image-2.1 (master-883)
 # and its reference-alpha fix (master-896). CUDA bundles carry no CUDA runtime.
-DEFAULT_TAG = "master-982-0518b34-ub6ed0ee"
+DEFAULT_TAG = "master-982-0518b34-u9213d05"
 
 # Pins each DEFAULT_TAG asset on DEFAULT_REPO with its sha256, so installs survive when the releases
 # API refuses anonymous lookups (60/h per IP) or is unreachable; fixed URLs are still verified
 # against these digests; refresh with DEFAULT_TAG (test_sd_cpp_install_ratelimit checks it).
 PINNED_RELEASE_ASSETS: dict[str, dict[str, str]] = {
     DEFAULT_TAG: {
-        "sd-master-982-0518b34-ub6ed0ee-bin-Darwin-macOS-arm64.zip": "27f8406cd5d481e082a88059a84bc198dde8a3ed96fac7a10f810d7da047e5e4",
-        "sd-master-982-0518b34-ub6ed0ee-bin-Darwin-macOS-x86_64.zip": "f620390600fdb9401c22ac4a1d4f8c5c2774abca932042c5e7ace8e4caaaf353",
-        "sd-master-982-0518b34-ub6ed0ee-bin-Linux-Ubuntu-22.04-x86_64-cuda12.zip": "1f44512bd960d735df134d1d7cf6ad119cfa142adc37faaba5e7b3eeda9ff9fb",
-        "sd-master-982-0518b34-ub6ed0ee-bin-Linux-Ubuntu-22.04-x86_64-cuda13.zip": "5a0580e24ad480af1b69088c4833b1b2b3f7221b2d1a61b7b9041ba292e4193d",
-        "sd-master-982-0518b34-ub6ed0ee-bin-Linux-Ubuntu-22.04-x86_64-vulkan.zip": "d303bf4d52b3a3eae3ca321ce4ce34f360c714bd571d08bd4c820e96df14fe4e",
-        "sd-master-982-0518b34-ub6ed0ee-bin-Linux-Ubuntu-22.04-x86_64.zip": "df51e0c341f67ec74ef91c7df299f12ad71b0bfd4ec9795b2ced3869e9d8f692",
-        "sd-master-982-0518b34-ub6ed0ee-bin-Linux-Ubuntu-24.04-aarch64.zip": "8a670854e48ae0d5e00d883010fda8fb1d83e2d5d2a70ef5ed9cbec3a68bb843",
-        "sd-master-982-0518b34-ub6ed0ee-bin-win-cpu-arm64.zip": "a172ec8c310b3b15c36c60b3b2e9dfa96b16cf03b07fe1b6054e986c27ab0e34",
-        "sd-master-982-0518b34-ub6ed0ee-bin-win-cpu-x64.zip": "272d7aa38082ade748f41828f67b2a52dc5e991dbdca7d8e51f582ab6eac985c",
-        "sd-master-982-0518b34-ub6ed0ee-bin-win-cuda12-x64.zip": "ecf1f59def0e99d479a73b8a5fe07ff42179317b8783bee15f0460e88cc8fd04",
-        "sd-master-982-0518b34-ub6ed0ee-bin-win-cuda13-x64.zip": "57daae14d9e668e5e55aff372a21c683110e4e9ba1bccbd60a2da3f56b2945c5",
-        "sd-master-982-0518b34-ub6ed0ee-bin-win-vulkan-x64.zip": "d787713ffaa1e55255a8dabff051a28ffe46dbb23ef5da63d4be5ba3ef04ae2d",
-        "sd-master-982-0518b34-ub6ed0ee-linux-x64-cuda12-newer.tar.gz": "735e2e27c551a62cbdaf5a5de7d5790841b645c3d80c946489f4d2840f3d9ebf",
-        "sd-master-982-0518b34-ub6ed0ee-linux-x64-cuda12-older.tar.gz": "13c4bdf49010865e8a024a38fc3a6acd131ceacf79c1210b57e7b552fcb6d840",
-        "sd-master-982-0518b34-ub6ed0ee-linux-x64-cuda13-newer.tar.gz": "dd02deb748fd6cafe2002c180976fba6c571c55ed4b1a6d484da0ac682749234",
-        "sd-master-982-0518b34-ub6ed0ee-linux-x64-cuda13-older.tar.gz": "c88522bd8cdb00b46dcb58f9fddca4a816bccf15f923ed3152eeb545578a2081",
-        "sd-master-982-0518b34-ub6ed0ee-windows-x64-cuda12-newer.zip": "b5b5f68b4f5375fcbe342ee02f44e1156dc35fb0882198535e59791498dc02da",
-        "sd-master-982-0518b34-ub6ed0ee-windows-x64-cuda12-older.zip": "5eb273c486b4a63d98059213da575346572a766d2f8adfe028f2838f5d27d11d",
-        "sd-master-982-0518b34-ub6ed0ee-windows-x64-cuda13-newer.zip": "0bea2ee0f6fbebe1415685bf287ca6f7e9528978eed3bd9e3d82a0cd57f652a8",
-        "sd-master-982-0518b34-ub6ed0ee-windows-x64-cuda13-older.zip": "7a77001a6257f4cca9fa8caf4d6f38623f261ef4b8afd303ef5174c1c05f1963",
-        "sd-prebuilt-manifest.json": "0aef655840b954af93d5f951db6a175d2e5c62495087993df283ae9e273b612c",
-        "sd-prebuilt-sha256.json": "d34b1c82de1b670eb5d4eea18c55e27615d9017e20b82dbc37f3b75e593a3d78",
+        "sd-master-982-0518b34-u9213d05-bin-Darwin-macOS-arm64.zip": "6074e6ba3c98222249b18f2982fd0814ef1ff656ba24b2e6bddafb353c80891d",
+        "sd-master-982-0518b34-u9213d05-bin-Darwin-macOS-x86_64.zip": "1cde6a52a0da3b33705ca6b3901043225329450ce7b36289e2d0ed096f4978f2",
+        "sd-master-982-0518b34-u9213d05-bin-Linux-Ubuntu-22.04-x86_64-cuda12.zip": "8a0a4c30c915b043a8bfe1da2ea1f119ceb26da141ef5f5cbff4102351d79f9d",
+        "sd-master-982-0518b34-u9213d05-bin-Linux-Ubuntu-22.04-x86_64-cuda13.zip": "dfdeb87de0f8b3ecd1ca0012d94cf17f183be3248f38330fa8801b4190f06234",
+        "sd-master-982-0518b34-u9213d05-bin-Linux-Ubuntu-22.04-x86_64-vulkan.zip": "b99f2b9853181917326b1e149715e0eadaebfeafaf65676a25b7b27f73ba3393",
+        "sd-master-982-0518b34-u9213d05-bin-Linux-Ubuntu-22.04-x86_64.zip": "88d0d7c840b8ee8ae5477e7e9a0a54b3b499f3d9e188b4d0fb07d5eba9e37185",
+        "sd-master-982-0518b34-u9213d05-bin-Linux-Ubuntu-24.04-aarch64.zip": "6dfe16e5678eca684ab1fbe985eed8a72e007c7eb685901205e94672af02bab0",
+        "sd-master-982-0518b34-u9213d05-bin-win-cpu-arm64.zip": "5dccb42b7ba2562ba1394d57b924db522e62ace96764b879e06dc65f89a012d2",
+        "sd-master-982-0518b34-u9213d05-bin-win-cpu-x64.zip": "9e2c360af821c7cc66842c36d9dc2505846eef3a2ee8447d8636805829a7dd14",
+        "sd-master-982-0518b34-u9213d05-bin-win-cuda12-x64.zip": "ce2c9db2068d341debc7ab358aedc325e734d5be636f8cb57c69af056350266c",
+        "sd-master-982-0518b34-u9213d05-bin-win-cuda13-x64.zip": "3188f8d4c767ed3e269940408e02f3f86672cc2636431178ae349b9ffb8b14c9",
+        "sd-master-982-0518b34-u9213d05-bin-win-vulkan-x64.zip": "2c1fafefd1fcd36a7061cdcd09e0fec2b03b9977458faad168cf729d03e8ca3f",
+        "sd-master-982-0518b34-u9213d05-linux-x64-cuda12-newer.tar.gz": "c1971608ddc5fac923d9cd50b9e403366dda2377d86547a030e3e5f4a800c8e3",
+        "sd-master-982-0518b34-u9213d05-linux-x64-cuda12-older.tar.gz": "5ad116b7b21631a2c9647f545e475f1c8f8c0f3274e073dc544b979dda216803",
+        "sd-master-982-0518b34-u9213d05-linux-x64-cuda13-newer.tar.gz": "52a30a08ba98614b94b3e90b913b9d6c72fda81980997e695a87536c778ecf05",
+        "sd-master-982-0518b34-u9213d05-linux-x64-cuda13-older.tar.gz": "f7527283e6b2a1263f7988688a05578142d18675c4d2e75dfad5313f285002ed",
+        "sd-master-982-0518b34-u9213d05-windows-x64-cuda12-newer.zip": "e3226b0307dc41a9425b2772592cc5d7b33c1561230c7c9a612ded70a8f746ef",
+        "sd-master-982-0518b34-u9213d05-windows-x64-cuda12-older.zip": "b78b7c1407c6a0f931c7b483561895e4e71a847169730bbe3684b0997f724035",
+        "sd-master-982-0518b34-u9213d05-windows-x64-cuda13-newer.zip": "e52da970614991667d2f6b43cf87b4750908b0f88e44517538c869a38a64db29",
+        "sd-master-982-0518b34-u9213d05-windows-x64-cuda13-older.zip": "d4f77a4114efd25de4c4a970f580439e9c30a3bb709e08945694f906c9fbb710",
+        "sd-prebuilt-manifest.json": "458a5162eabad9d10002970c4f53f07cf9a1d22c4f24029884712d429ff8df0a",
+        "sd-prebuilt-sha256.json": "be7cf997177a566994392335e0cf7eed323ba44bb302a31304f702dc0f8ff8de",
     },
 }
 
