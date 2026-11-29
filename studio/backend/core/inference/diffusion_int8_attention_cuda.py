@@ -322,10 +322,14 @@ __device__ __forceinline__ u32 bytesum(u32 w, u32 acc) {
   return y;
 }
 
+// fp32 -> bf16 bits, round to nearest even, as __float2bfloat16_rn: a NaN becomes the canonical quiet NaN 0x7fff
+// (adding the rounding bias to a NaN payload could carry it into +-Inf or wrap it to -0), +-Inf stays +-Inf, and every
+// finite value rounds exactly as before.
 __device__ __forceinline__ u32 f2bf16(float x) {
   u32 u = __float_as_uint(x);
+  const bool nan = (u & 0x7fffffffu) > 0x7f800000u;
   u += 0x7fffu + ((u >> 16) & 1u);
-  return u >> 16;
+  return nan ? 0x7fffu : u >> 16;
 }
 
 __device__ __forceinline__ u32 f2h(float x) {
@@ -1561,6 +1565,14 @@ extern "C" __global__ void unsloth_i8quant_kv(
 #define RMAGIC_I 0x4b400000
 #define RMAGIC_F 12582912.0f
 
+// fp32 -> bf16 bits as the attention kernel's f2bf16 (round to nearest even; NaN -> 0x7fff, +-Inf kept).
+__device__ __forceinline__ u32 f2bf16(float x) {
+  u32 u = __float_as_uint(x);
+  const bool nan = (u & 0x7fffffffu) > 0x7f800000u;
+  u += 0x7fffu + ((u >> 16) & 1u);
+  return nan ? 0x7fffu : u >> 16;
+}
+
 // The keys a head clipped (attention sinks, v_range), added back after the attention kernel: each key's exact P,
 // 255 * 2^(score - mref) from the same int8 score as the kernel's (qi . ki, the q scale times the K scale of its
 // lane group) in the frame of the kernel's row maximum mref, times the part of its (v - centre) / gain clipped off,
@@ -1645,9 +1657,7 @@ extern "C" __global__ void unsloth_i8resid(
       } else {
         u16 h;
         if (out_kind == 1) {
-          u32 u = __float_as_uint(y);
-          u += 0x7fffu + ((u >> 16) & 1u);
-          h = (u16)(u >> 16);
+          h = (u16)f2bf16(y);
         } else {
           asm("cvt.rn.f16.f32 %0, %1;" : "=h"(h) : "f"(y));
         }
