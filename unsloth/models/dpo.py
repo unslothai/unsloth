@@ -33,18 +33,13 @@ def PatchKTOTrainer():
     return
 
 
-# TRL < 0.29 turned loss_type="sigmoid" with label_smoothing > 0 into conservative DPO (cDPO).
-# The TRL 0.29 rewrite (self.loss_types) dropped that: sigmoid is -logsigmoid(beta * delta) and
-# label_smoothing only reaches robust / exo_pair / aot / aot_unpaired (/ udpo), with no warning.
-# Our fused path follows TRL, so the setting is silently ignored there too.
+# TRL >= 0.29 (self.loss_types) ignores label_smoothing for sigmoid; older TRL ran it as cDPO. We only warn.
 _SIGMOID_LABEL_SMOOTHING_WARNED = [False]
 
 
 def warn_sigmoid_label_smoothing(trainer):
-    """Print once when ``trainer`` ignores label_smoothing for the sigmoid loss. Returns True if it warned."""
     if _SIGMOID_LABEL_SMOOTHING_WARNED[0]:
         return False
-    # Only the TRL >= 0.29 trainer sets loss_types; older ones (self.loss_type) still apply cDPO.
     loss_types = getattr(trainer, "loss_types", None)
     if loss_types is None:
         return False
@@ -66,7 +61,6 @@ def warn_sigmoid_label_smoothing(trainer):
 
 
 def wrap_dpo_label_smoothing_warning(trainer_cls):
-    """Run warn_sigmoid_label_smoothing after ``trainer_cls.__init__``; idempotent."""
     init = trainer_cls.__dict__.get("__init__")
     if init is None or getattr(init, "_unsloth_label_smoothing_warning", False):
         return False

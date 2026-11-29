@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL >= 0.29 ignores label_smoothing for loss_type="sigmoid" (older TRL ran cDPO): warn once, change nothing."""
-
 import importlib.util
 import pathlib
 import sys
@@ -15,7 +13,6 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 def _dpo_module():
-    # Load this tree's dpo.py by path, so the test exercises the checkout, not an installed unsloth.
     path = ROOT / "unsloth" / "models" / "dpo.py"
     spec = importlib.util.spec_from_file_location("unsloth_dpo_label_smoothing_under_test", path)
     module = importlib.util.module_from_spec(spec)
@@ -26,7 +23,6 @@ def _dpo_module():
 
 def _trainer_cls(module):
     class FakeDPOTrainer:
-        # Mirrors TRL >= 0.29: self.loss_types = args.loss_type (already a list), self.label_smoothing.
         def __init__(
             self,
             loss_types,
@@ -40,7 +36,7 @@ def _trainer_cls(module):
             self.label_smoothing = label_smoothing
 
     assert module.wrap_dpo_label_smoothing_warning(FakeDPOTrainer)
-    assert not module.wrap_dpo_label_smoothing_warning(FakeDPOTrainer)  # idempotent
+    assert not module.wrap_dpo_label_smoothing_warning(FakeDPOTrainer)
     return FakeDPOTrainer
 
 
@@ -50,10 +46,9 @@ def test_warns_once_for_sigmoid_with_label_smoothing(capsys):
     trainer = Trainer(["sigmoid"], 0.1)
     out = capsys.readouterr().out
     assert out.count("label_smoothing") >= 1 and "loss_type = 'robust'" in out
-    # Nothing on the trainer changes: the loss TRL computes stays exactly what it was.
     assert trainer.loss_types == ["sigmoid"] and trainer.label_smoothing == 0.1
     Trainer(["sigmoid", "sft"], 0.2)
-    assert capsys.readouterr().out == ""  # one time only
+    assert capsys.readouterr().out == ""
 
 
 @pytest.mark.parametrize(
@@ -63,7 +58,7 @@ def test_warns_once_for_sigmoid_with_label_smoothing(capsys):
         (["robust"], 0.1, True),
         (["exo_pair"], 1e-3, True),
         ("sigmoid", None, True),
-        # TRL < 0.29 (self.loss_type) still applies label_smoothing to sigmoid as cDPO.
+        # Silent: TRL < 0.29 (self.loss_type) applies label_smoothing to sigmoid as cDPO.
         (["sigmoid"], 0.1, False),
     ],
 )
@@ -84,21 +79,18 @@ def test_str_loss_types_still_warn(capsys):
 
 
 def test_gate_matches_installed_trl():
-    """The attribute the warning keys on tracks whether installed TRL's sigmoid reads label_smoothing."""
     pytest.importorskip("trl")
     spec = importlib.util.find_spec("trl.trainer.dpo_trainer")
     if spec is None or spec.origin is None:
         pytest.skip("this TRL has no trl.trainer.dpo_trainer")
-    # TRL's own file: an Unsloth patch may have rebound trl's DPOTrainer to the generated class.
+    # Read TRL's file on disk: Unsloth rebinds trl's DPOTrainer to its own class.
     source = pathlib.Path(spec.origin).read_text()
     new_api = "self.loss_types =" in source
     if new_api:
-        # TRL >= 0.29: the sigmoid branch is -logsigmoid(beta * delta_score), no label_smoothing.
         start = source.index('if loss_type == "sigmoid":')
         branch = source[start : source.index("elif", start)]
         assert "label_smoothing" not in branch, branch
     else:
-        # TRL < 0.29: dpo_loss blends in the flipped label (cDPO), so label_smoothing moves the loss.
         name = "trl.trainer.dpo_trainer_label_smoothing_reference"
         module = importlib.util.module_from_spec(
             importlib.util.spec_from_file_location(name, spec.origin)
