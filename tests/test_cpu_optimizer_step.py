@@ -1561,10 +1561,10 @@ def test_ring_hands_out_regions_first_in_first_out():
     ring.give(a)
     c, _ = ring.take(4)  # does not fit after b (8 + 4 > 10): wraps to the start, before b
     assert c == 0
-    with pytest.raises(RuntimeError, match = "out of order"):
-        ring.give(c)
+    ring.give(c)  # given back before b (an error before its job was queued): reclaimed only after b
+    assert [r[0] for r in ring.live] == [4, 0]
     ring.give(b)
-    ring.give(c)
+    assert not ring.live
     big, view = ring.take(16)  # larger than the arena: regrown once empty
     assert big == 0 and view.numel() == 16 and ring.size == 16
 
@@ -1692,7 +1692,7 @@ def test_auto_fit_leaves_gradient_accumulation_to_the_cpu_step(monkeypatch):
     # Kill switch: GA offload off keeps every micro-batch's gradients on the GPU, so the CPU step needs them too.
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD", "0")
     plan_kept = af.plan_auto_fit(_PlanTrainer(), _plan_model(), usable_bytes = 0)
-    assert plan_kept["cpu_step"] >= plan["grads"] and plan_kept["cpu_step"] > plan["cpu_step"]
+    assert plan_kept["cpu_step"] == plan["cpu_step"] + plan["grads"]  # held beside the activations
     room = (plan["cpu_step"] + plan_kept["cpu_step"]) // 2
     monkeypatch.setattr(af, "_usable_bytes", lambda params: room)
     tier, message = af._decide(_PlanTrainer(), _plan_model(), "auto")
@@ -1708,6 +1708,11 @@ def test_auto_fit_leaves_gradient_accumulation_to_the_cpu_step(monkeypatch):
         assert af._decide(_PlanTrainer(**blocked), _plan_model(), "auto")[0] != "cpu_step", blocked
     model = _plan_model()
     model._unsloth_full_finetuning = False
+    assert af._decide(_PlanTrainer(), model, "auto")[0] != "cpu_step"
+    # Weights it would not step (float32) keep their gradient and state on the GPU: no CPU tier for them.
+    model = _plan_model().float()
+    model._unsloth_full_finetuning = True
+    assert af.plan_auto_fit(_PlanTrainer(), model, usable_bytes = 0)["cpu_step"] is None
     assert af._decide(_PlanTrainer(), model, "auto")[0] != "cpu_step"
 
 
@@ -1734,9 +1739,20 @@ def test_auto_fit_create_optimizer_falls_back_when_the_cpu_step_declines(monkeyp
             self.optimizer = torch.optim.AdamW(model.parameters(), lr = 1e-3)
             return self.optimizer
 
-    for why, want in ((None, [True]), ("no CUDA device", [True, False])):
+    for why, owned, want in (
+        (None, True, [True]),
+        ("no CUDA device", True, [True, False]),
+        (
+            None,
+            False,
+            [True, False],
+        ),  # nothing it would step (float32 weights, L2-decay Adam groups)
+    ):
         calls.clear()
         monkeypatch.setattr(m, "_blocker", lambda trainer, optimizer, why = why: why)
+        monkeypatch.setattr(
+            m, "_select_owned", lambda optimizer, model, owned = owned: [1] if owned else []
+        )
         trainer = Trainer()
         af.install_auto_fit_optimizer(trainer)
         optimizer = trainer.create_optimizer()

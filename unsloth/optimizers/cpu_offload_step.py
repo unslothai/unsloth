@@ -206,7 +206,8 @@ def _host_zeros(shape, dtype):
 
 class _Ring:
     """A pinned bfloat16 arena handed out first in, first out: the micro-batch gradients on their way to the host.
-    take() blocks until the worker gave back enough of the oldest regions."""
+    take() blocks until enough of the oldest regions were given back; a region given back early (an error before its
+    job was queued) is reclaimed once every older one is."""
 
     def __init__(self, numel):
         self.size = max(1, int(numel))
@@ -217,7 +218,7 @@ class _Ring:
     def _place(self, n):
         if not self.live:
             return 0 if n <= self.size else None
-        oldest, (newest, length) = self.live[0][0], self.live[-1]
+        oldest, (newest, length, _) = self.live[0][0], self.live[-1]
         end = newest + length
         if newest >= oldest:  # not wrapped: free after the newest and before the oldest
             if end + n <= self.size:
@@ -234,16 +235,17 @@ class _Ring:
                 self.buffer = _pinned((n,), torch.bfloat16)
             while (start := self._place(n)) is None:
                 self.cond.wait()
-            self.live.append((start, n))
+            self.live.append([start, n, False])
         return start, self.buffer.narrow(0, start, n)
 
     def give(self, start):
         with self.cond:
-            if not self.live or self.live[0][0] != start:
-                raise RuntimeError(
-                    "Unsloth: the CPU optimizer step returned a staging region out of order."
-                )
-            self.live.popleft()
+            for region in self.live:
+                if region[0] == start and not region[2]:
+                    region[2] = True
+                    break
+            while self.live and self.live[0][2]:
+                self.live.popleft()
             self.cond.notify_all()
 
 
@@ -615,11 +617,13 @@ class CpuStepEngine:
         except BaseException as exc:
             self._error = exc
         finally:
-            if start is not None:
-                self._ring.give(start)
-            with self._cond:
-                s.busy -= 1
-                self._cond.notify_all()
+            try:
+                if start is not None:
+                    self._ring.give(start)
+            finally:
+                with self._cond:
+                    s.busy -= 1
+                    self._cond.notify_all()
 
     def _step_accumulated(self, s, scratch, hp, coef, ready):
         self._fence(s)

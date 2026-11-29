@@ -1243,18 +1243,23 @@ def plan_auto_fit(
     standard = grads + states + held_standard + resident + max(activations, step_temp) + margin
     in_backward = states + deferred + held + resident + max(activations, live) + margin
     lomo = deferred + held + resident + max(activations, live_lomo) + margin
-    # UNSLOTH_CPU_OPTIMIZER_STEP (one process): reused weights keep their gradient and state on the GPU, the others
-    # only a gradient on its way to the host. Without gradient accumulation offload, the earlier micro-batches'
-    # gradients stay on the GPU, and with max_grad_norm the first step holds every gradient for the exact norm.
-    unowned_states = states * deferred // max(grads, 1)
-    cpu_held = 0
+    # UNSLOTH_CPU_OPTIMIZER_STEP (one process): the weights it steps (contiguous bfloat16, at least 4096 elements,
+    # not reused) keep only a gradient on its way to the host; every other weight keeps its gradient and state on the
+    # GPU. Without gradient accumulation offload the owned gradients of the earlier micro-batches stay on the GPU
+    # beside the activations; with max_grad_norm at GA 1 the first step holds them for the exact norm.
+    owned = _cpu_step_owned(model, params) if world == 1 else []
+    owned_bytes = sum(p.numel() * p.element_size() for p in owned)
+    owned_ids = {id(p) for p in owned}
+    unowned = [p for p in params if id(p) not in owned_ids]
+    unowned_bytes = sum(p.numel() * p.element_size() for p in unowned)
+    unowned_states = _state_bytes(optim_name, optimizer_cls, unowned, model) if unowned else 0
+    largest_owned = max((p.numel() * p.element_size() for p in owned), default = 0)
+    cpu_run = max(activations, largest_owned * 2)
     if accumulation > 1 and not _cpu_ga_offload():
-        cpu_held = grads
+        cpu_run += owned_bytes
     elif accumulation == 1 and (getattr(args, "max_grad_norm", 0) or 0) > 0:
-        cpu_held = grads
-    cpu_step = (
-        unowned_states + deferred + max(cpu_held, max(activations, largest_bytes * 2)) + margin
-    )
+        cpu_run = max(cpu_run, owned_bytes)
+    cpu_step = (unowned_bytes + unowned_states + cpu_run + margin) if owned else None
     if usable_bytes is None:
         usable_bytes = _usable_bytes(params) if world == 1 else _usable_bytes(params, world)
     return dict(
@@ -1282,11 +1287,30 @@ def _cpu_ga_offload():
     return ga_offload_enabled()
 
 
+def _cpu_step_owned(model, params):
+    """The weights UNSLOTH_CPU_OPTIMIZER_STEP steps on the host (its _select_owned rule, before the optimizer exists:
+    the group's Adam kind is checked once it does)."""
+    shared = set()
+    try:
+        from .cpu_offload_step import MIN_NUMEL, _shared_params
+        shared = _shared_params(model)
+    except Exception:
+        MIN_NUMEL = 4096
+    return [
+        p
+        for p in params
+        if p.dtype == torch.bfloat16
+        and p.numel() >= MIN_NUMEL
+        and p.is_contiguous()
+        and type(p) in (torch.Tensor, torch.nn.Parameter)
+        and id(p) not in shared
+    ]
+
+
 def _cpu_step_host_bytes(model):
-    """Host RAM the CPU step pins: bfloat16 master and moments per weight, plus a float32 accumulator only when
-    gradient accumulation offloads (the minimum, bfloat16, counted otherwise)."""
-    numel = sum(p.numel() for p in _trainable(model) if p.dtype == torch.bfloat16)
-    return numel * 8
+    """Host RAM the CPU step pins: bfloat16 master, moments and gradient accumulator per owned weight (the float32
+    accumulator falls back to bfloat16 when RAM is short)."""
+    return sum(p.numel() for p in _cpu_step_owned(model, _trainable(model))) * 8
 
 
 def _cpu_step_tier(trainer, model, blocker):
@@ -1308,6 +1332,7 @@ def _cpu_step_tier(trainer, model, blocker):
     if (
         plan["usable"] is None
         or plan["standard"] <= plan["usable"]
+        or plan["cpu_step"] is None
         or plan["cpu_step"] > plan["usable"]
     ):
         return None
@@ -2251,9 +2276,13 @@ def install_auto_fit_optimizer(trainer):
         optimizer = getattr(trainer, "optimizer", None) or result
         fix_adalomo_state(optimizer)
         if tier == "cpu_step":
-            from .cpu_offload_step import _blocker as cpu_step_blocker
+            from .cpu_offload_step import _blocker as cpu_step_blocker, _innermost, _select_owned
 
-            if optimizer is not None and cpu_step_blocker(trainer, optimizer) is None:
+            if (
+                optimizer is not None
+                and cpu_step_blocker(trainer, optimizer) is None
+                and _select_owned(_innermost(optimizer), model)
+            ):
                 print(message)
                 return result
             tier, message = _decide(trainer, model, mode, cpu_step = False)
