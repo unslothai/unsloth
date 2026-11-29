@@ -37,12 +37,10 @@ def test_guard_cache_follows_in_place_updates():
 
 
 def test_guard_cache_follows_optimizer_steps_that_skip_the_version_bump():
-    # A fused / stand-in optimizer step writes W in place without bumping _version; the step counter
-    # (torch's global optimizer post hook) still moves the key, as for the LoRA cast cache.
     w = torch.full((8,), 0.5)
     assert rms_layernorm._save_output_ok(w, False, torch.bfloat16)
     version = w._version
-    w.data.zero_()  # .data writes do not bump the version counter
+    w.data.zero_()
     assert w._version == version
     opt = torch.optim.SGD([torch.nn.Parameter(torch.zeros(1))], lr = 0.0)
     opt.step()

@@ -42,8 +42,7 @@ __all__ = [
 
 
 def _is_rocm_torch():
-    # Inlined, not imported: this module also loads standalone (tests). rocm_build.is_rocm_torch: torch.version.hip,
-    # else a +rocm tag in torch.__version__ (a build that leaves hip unset).
+    # Inlined: this module also loads standalone (tests). Mirrors rocm_build.is_rocm_torch (+rocm tag fallback).
     if getattr(torch.version, "hip", None):
         return True
     version = torch.__version__

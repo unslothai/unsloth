@@ -950,8 +950,8 @@ _SAVE_OUTPUT = os.environ.get("UNSLOTH_RMSNORM_SAVE_OUTPUT", "0") == "1"
 
 
 def _save_output_ok(W, gemma, dtype):
-    # Y / W needs |W| (|1 + W| for Gemma) clear of 0 and fp16 Y not subnormal. Cached per weight version and
-    # optimizer step: fused / stand-in optimizer steps write W without bumping _version (kernels/utils.py).
+    # Y / W needs |W| (|1 + W| for Gemma) clear of 0 and fp16 Y not subnormal.
+    # Fused optimizer steps skip the _version bump; _OPTIMIZER_STEPS covers them.
     if torch.is_inference(W):
         # Inference tensors have no version counter to key the cache on: save X.
         return False

@@ -246,7 +246,7 @@ def test_decode_gate_refuses_non_decode_shapes_on_cpu():
 
 
 def test_fast_linear_forward_hook_is_rocm_gated():
-    """The hook sits before the 16-bit decode GEMM, only behind _ROCM_SKINNY_LINEAR, which needs a ROCm build
+    """Hook before the 16-bit decode GEMM, behind _ROCM_SKINNY_LINEAR, which needs a ROCm build
     (or a CUDA build) and the kill switch unset, and returns early only when the kernel took the call."""
     src = UTILS.read_text(encoding = "utf-8")
     tree = ast.parse(src)

@@ -144,7 +144,6 @@ def test_nf4_quantize_takes_the_ieee_path_on_rocm_tagged_builds():
 
 
 def test_adam8bit_takes_the_ieee_path_on_rocm_tagged_builds():
-    # Same import-time PTX switch as nf4_quantize, in the 8-bit Adam kernels.
     import os
 
     source = (ROOT / "unsloth/kernels/adam8bit_blockwise.py").read_text(encoding = "utf-8")
