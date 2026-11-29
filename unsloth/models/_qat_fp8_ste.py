@@ -63,7 +63,8 @@ class _Float8FakeQuantizeSTE(torch.autograd.Function):
 
 
 def _ste_forward(self, x):
-    if not self.enabled:
+    # torchao 0.17's Float8FakeQuantizer has no `enabled` (0.18 added it, default True).
+    if not getattr(self, "enabled", True):
         return x
     config = self.config
     return _Float8FakeQuantizeSTE.apply(
