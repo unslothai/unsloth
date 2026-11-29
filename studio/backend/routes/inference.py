@@ -52,6 +52,7 @@ import re
 import httpx
 from hub.services.models import account_access
 from hub.services.models.account_access import media_link_account, media_link_target
+from hub.services.models.common import _is_decision_folder
 from utils.account_context import (
     OWNER_ACCOUNT_ID,
     account_thread,
@@ -3658,6 +3659,8 @@ from models.inference import (
     ValidateModelResponse,
     EstimateMemoryRequest,
     EstimateMemoryResponse,
+    GpuLayerEstimate,
+    GpuSplitBasis,
     Int8PrefillAvailabilityRequest,
     Int8PrefillAvailabilityResponse,
     AnePrefillAvailabilityRequest,
@@ -3904,13 +3907,9 @@ from core.inference.external_provider import (
     llama_cpp_template_controls,
     _is_kimi_k3,
     _is_openai_family_cloud,
-    _ANTHROPIC_COMPACTION_MIN,
-    _OPENAI_COMPACTION_MIN,
-    compacts_server_side,
 )
 from core.inference.external_tool_transport import OAICompatTransport
 from core.inference.sse_control_frames import (
-    _sse_payload,
     is_ui_control_sse_line,
     ServerToolCallStripper,
 )
@@ -4998,6 +4997,33 @@ def _passthrough_client_tools(payload):
     ):
         return None
     return payload.tools or None
+
+
+def _client_tools_beside_studio_tools(payload, studio_tools) -> list[dict]:
+    """The request's function tools for the GGUF tool loop; Unsloth's win shared names (#19593)."""
+    if getattr(payload, "tool_choice", None) == "none":
+        return []
+    taken = {
+        (tool.get("function") or {}).get("name")
+        for tool in studio_tools or []
+        if isinstance(tool, dict)
+    }
+    client_tools: list[dict] = []
+    for tool in getattr(payload, "tools", None) or []:
+        if not isinstance(tool, dict) or tool.get("type", "function") != "function":
+            continue
+        function = tool.get("function")
+        name = function.get("name") if isinstance(function, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            continue
+        if name in taken:
+            logger.warning(
+                "Client tool %r shares a name with an Unsloth tool; the Unsloth tool is used", name
+            )
+            continue
+        taken.add(name)
+        client_tools.append({**tool, "type": "function"})
+    return client_tools
 
 
 def _admit_tool_access(payload) -> None:
@@ -15191,6 +15217,8 @@ class _GgufMemoryBreakdown(NamedTuple):
     kv_checkpoint_bytes: int = 0
     lookup_table_bytes: int = 0
     lookup_table_on_disk: bool = False
+    per_gpu: Optional[list[GpuLayerEstimate]] = None
+    per_gpu_basis: Optional[GpuSplitBasis] = None
 
 
 def _gguf_offloaded_layer_fraction(
@@ -15534,6 +15562,184 @@ def _cached_inference_devices() -> Optional[list[tuple[int, int, int]]]:
         return None
 
 
+class _ManualLayerSplit(NamedTuple):
+    ids: list[int]
+    shares: list[float]
+    basis: GpuSplitBasis
+
+
+def _manual_estimate_split(
+    request: EstimateMemoryRequest, gguf_path: str
+) -> Optional[_ManualLayerSplit]:
+    """Reconstruct the fixed layer split from the picker and /api/system's last inventory."""
+    from core.inference.llama_cpp import (
+        _CPU_FFN_COUNT_FLAGS,
+        _OVERRIDE_TENSOR_FLAGS,
+        _extra_args_main_device,
+        _extra_args_set_any_flag,
+    )
+    from core.inference.llama_server_args import (
+        _as_emitted,
+        _effective_tensor_parallel,
+        parse_gpu_layers_override,
+        parse_split_mode_override,
+        parse_tensor_split_override,
+    )
+
+    if request.gpu_memory_mode != "manual" or request.n_cpu_moe:
+        return None
+    args = request.llama_extra_args
+    try:
+        layers = parse_gpu_layers_override(args)
+        if layers is None:
+            layers = request.gpu_layers
+        if layers is None or layers <= 0:
+            return None
+        if _effective_tensor_parallel(args, bool(request.tensor_parallel)):
+            return None
+        if (parse_split_mode_override(args) or "layer").strip().lower() != "layer":
+            return None
+        # /load promotes these extras into the manual fields before stripping them.
+        ratio = parse_tensor_split_override(args, reserialized = True) or request.tensor_split
+    except ValueError:
+        return None
+
+    # These reach the child and can re-place tensors or devices (manual strips only -ncmoe/-cmoe).
+    if _extra_args_set_any_flag(
+        args,
+        _OVERRIDE_TENSOR_FLAGS
+        | _CPU_FFN_COUNT_FLAGS
+        | {
+            "--override-kv",
+            "--rpc",
+            "--moe-cache-mib",
+            "--ple",
+            "--shard",
+            "-mv",
+            "--model-vocoder",
+        },
+    ) or any(
+        os.environ.get(key)
+        for key in (
+            "LLAMA_ARG_OVERRIDE_TENSOR",
+            "LLAMA_ARG_N_CPU_FFN",
+            "LLAMA_ARG_RPC",
+            "LLAMA_ARG_MOE_CACHE_MIB",
+        )
+    ):
+        return None
+    if request.native_path_lease:
+        # A lease authorizes only sibling shards: validate them before GGUFReader opens any.
+        from core.inference.offload_layout import split_shard_paths
+        try:
+            for shard in split_shard_paths(gguf_path) or ():
+                _validate_native_gguf_companion(shard, gguf_path, "GGUF shard")
+        except HTTPException:
+            return None
+    pin = request.selected_gpu_ids
+    # A pin strips --device / LLAMA_ARG_DEVICE; unpinned, they can change membership and order.
+    if not pin and (
+        _extra_args_main_device(args) is not None or os.environ.get("LLAMA_ARG_DEVICE")
+    ):
+        return None
+    main = sys.modules.get("main")
+    cached = getattr(main, "_system_gpu_cache", None)
+    if not cached:
+        return None
+    sampled_at, (_, inventory) = cached
+    if not inventory or not inventory.get("available") or inventory.get("stale"):
+        return None
+    backend = inventory.get("backend")
+    if (
+        backend not in {"cuda", "rocm", "vulkan"}
+        # An unpinned ROCm child may drop GPUs unsupported by the installed llama.cpp build.
+        or (backend == "rocm" and not pin)
+        or not inventory.get("gguf_gpu_ids_supported")
+        or inventory.get("index_kind") not in {"physical", "vulkan", "cuda_device"}
+    ):
+        return None
+    devices = inventory.get("devices") or []
+    by_id = {d["index"]: d for d in devices if isinstance(d.get("index"), int)}
+    ids = list(pin or by_id)
+    if (
+        len(ids) < 2
+        or len(set(ids)) != len(ids)
+        or len(by_id) != len(devices)
+        or any(i not in by_id for i in ids)
+        or any(by_id[i].get("shared_memory") or by_id[i].get("unified_memory") for i in ids)
+    ):
+        return None
+    if ratio and len(ratio) == len(ids):
+        # Unpinned, the launch counts torch devices, which a Vulkan inventory need not match.
+        if not pin and backend == "vulkan":
+            return None
+        # An emitted ratio pins picker order (see _pin_visible_gpu_order_for_split).
+        rendered = [_as_emitted(v) for v in ratio]
+        try:
+            parse_tensor_split_override(["-ts", ",".join(str(v) for v in rendered)])
+        except ValueError:
+            return None
+        return _ManualLayerSplit(ids, rendered, "tensor_split")
+
+    if not pin:
+        # No ratio: the child keeps its inherited order, which the picker's PCI order may not match.
+        if backend == "cuda" and os.environ.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID":
+            return None
+        ordinals = [d.get("visible_ordinal") for d in devices]
+        if set(ordinals) != set(range(len(ids))):
+            return None
+        ids = sorted(ids, key = lambda i: by_id[i]["visible_ordinal"])
+    if time.monotonic() - sampled_at >= getattr(main, "_SYSTEM_GPU_CACHE_TTL_SECONDS", 10.0):
+        return None
+    # llama.cpp splits by raw free bytes; rounded or display figures can move the boundary block.
+    free = [by_id[i].get("vram_free_bytes") for i in ids]
+    if any(type(value) is not int or value < 0 for value in free) or not any(free):
+        return None
+    return _ManualLayerSplit(ids, free, "free_memory")
+
+
+@functools.lru_cache(maxsize = 16)
+def _estimate_layer_layout(gguf_path: str, shard_stats: tuple):
+    """The header-derived layout survives slider changes until any shard changes."""
+    from core.inference.offload_layout import layout_from_gguf
+    return layout_from_gguf(gguf_path, all_shards = True)
+
+
+def _estimate_gpu_layers(
+    gguf_path: str,
+    gpu_layers: int,
+    split: _ManualLayerSplit,
+    cache_bytes: Optional[int],
+    n_parallel: int,
+) -> Optional[list[GpuLayerEstimate]]:
+    from core.inference.offload_layout import split_shard_paths
+    from core.inference.offload_planner import estimate_layer_split
+
+    try:
+        paths = split_shard_paths(gguf_path) or [gguf_path]
+        stats = [os.stat(path) for path in paths]
+        layout = _estimate_layer_layout(gguf_path, tuple((s.st_size, s.st_mtime_ns) for s in stats))
+    except OSError:
+        return None
+    rows = estimate_layer_split(
+        layout, gpu_layers, split.shares, kv_bytes = cache_bytes, n_parallel = n_parallel
+    )
+    return [
+        GpuLayerEstimate(
+            gpu_id = gpu_id,
+            layer_count = row.layer_count,
+            output_layer = row.has_output_layer,
+            weights_bytes = row.weights_bytes,
+            cache_bytes = (
+                row.kv_bytes + row.recurrent_bytes
+                if row.kv_bytes is not None and row.recurrent_bytes is not None
+                else None
+            ),
+        )
+        for gpu_id, row in zip(split.ids, rows)
+    ] or None
+
+
 def _tensor_split_possible(requested_gpu_ids: Optional[list[int]]) -> bool:
     """Tensor split needs two usable GPUs, since load_model falls back to a layer split below that."""
     if requested_gpu_ids:
@@ -15792,6 +15998,7 @@ def _gguf_memory_breakdown(
     # A GPU pin owns placement: load_model strips device flags and env before launch.
     device_pin_governs: bool = False,
     selected_gpu_ids: Optional[list[int]] = None,
+    layer_split: Optional[_ManualLayerSplit] = None,
 ) -> Optional[_GgufMemoryBreakdown]:
     """None if nothing sizes. Files are cached; the KV and compute buffers are re-derived per call."""
     from core.inference.llama_server_args import (
@@ -16260,8 +16467,40 @@ def _gguf_memory_breakdown(
     kv_on_gpu = _kv_offload_from_args(llama_extra_args) and gpu_fraction > 0.0
     # Context checkpoints are host heap (--cache-ram); excluded from the GPU figure.
     gpu_kv_bytes = max(0, runtime.kv_bytes - runtime.kv_checkpoint_bytes)
-    # Cache follows its layer's device; scale linearly by offloaded fraction (exact at 0 and full).
-    gpu_bytes = gpu_weights + (int(gpu_kv_bytes * gpu_fraction) if kv_on_gpu else 0)
+    per_gpu = None
+    if (
+        layer_split
+        and gpu_layers is not None
+        and not tensor_parallel
+        and not (embedded_mtp or companion_bytes or host_drafter_bytes or drafter_kv_unsized)
+        and not (adapter_bytes or adapters_unsized or lookup_table_bytes or _lt_device_bytes)
+        and not getattr(probe, "is_diffusion", False)
+    ):
+        from core.inference.llama_cpp import (
+            _extra_args_n_parallel,
+            _kv_bytes_per_elem,
+            _planned_main_cache_types,
+        )
+
+        cache_bytes = None
+        if not kv_on_gpu:
+            cache_bytes = 0
+        elif runtime.kv_estimable:
+            # Mixed K/V types or a pass-through --parallel make the aggregate cache unsplittable.
+            types = _planned_main_cache_types(cache_type_kv, extras)
+            slots = _extra_args_n_parallel(extras, {})
+            if len({_kv_bytes_per_elem(t) for t in types}) == 1 and slots in (
+                None,
+                runtime.n_parallel,
+            ):
+                cache_bytes = gpu_kv_bytes
+        per_gpu = _estimate_gpu_layers(
+            gguf_path, gpu_layers, layer_split, cache_bytes, runtime.n_parallel
+        )
+    if per_gpu and all(row.cache_bytes is not None for row in per_gpu):
+        gpu_bytes = sum(row.weights_bytes + row.cache_bytes for row in per_gpu)
+    else:
+        gpu_bytes = gpu_weights + (int(gpu_kv_bytes * gpu_fraction) if kv_on_gpu else 0)
     if gpu_fraction > 0.0:
         # Compute buffers land on the devices running layers.
         gpu_bytes += runtime.compute_bytes
@@ -16285,6 +16524,7 @@ def _gguf_memory_breakdown(
     ):
         # No GPU given or present: zero even for companions, which ignore --gpu-layers; a GPU pin overrides both readings.
         gpu_bytes = 0
+        per_gpu = None
         drafter_runtime_gpu_bytes = 0
     return _GgufMemoryBreakdown(
         weights_bytes = weights_bytes,
@@ -16307,6 +16547,8 @@ def _gguf_memory_breakdown(
         kv_checkpoint_bytes = runtime.kv_checkpoint_bytes,
         lookup_table_bytes = lookup_table_bytes,
         lookup_table_on_disk = lookup_table_on_disk,
+        per_gpu = per_gpu,
+        per_gpu_basis = layer_split.basis if per_gpu else None,
     )
 
 
@@ -19339,6 +19581,12 @@ def _note_load_fetched_with_a_request_token(model_ref, hf_token) -> None:
         pass
 
 
+_NOT_A_CHAT_MODEL = (
+    "This is a Decision API model, not a chat model. "
+    "Use it from Settings > API > Decision API (POST /v1/systemone)."
+)
+
+
 async def load_model_gated(
     request: LoadRequest,
     fastapi_request: Request,
@@ -19359,13 +19607,7 @@ async def load_model_gated(
     holds the model load, lifecycle and media admission gates.
     """
     if is_decision_api_model(request.model_path):
-        raise HTTPException(
-            status_code = 400,
-            detail = (
-                "This is a Decision API model, not a chat model. "
-                "Use it from Settings > API > Decision API (POST /v1/systemone)."
-            ),
-        )
+        raise HTTPException(status_code = 400, detail = _NOT_A_CHAT_MODEL)
     # A sidecar install that has reserved the swap must not lose to a load that
     # then gets unloaded by the pre-swap teardown. Rechecked under the gate: an
     # install can reserve while this request queues on the gate, so the pre-gate
@@ -20473,6 +20715,12 @@ async def _load_model_impl(
         request = request.model_copy(
             update = {"hf_token": account_access.account_hf_token(request.hf_token)}
         )
+    # After the access check: share paths are refused before any disk call. `or None`: the anonymous False sentinel
+    # would skip the cache read. A native lease's model_path is a label.
+    if not request.native_path_lease and await asyncio.to_thread(
+        _is_decision_folder, request.model_path, request.hf_token or None
+    ):
+        raise HTTPException(status_code = 400, detail = _NOT_A_CHAT_MODEL)
     # A one-off X-Unsloth-HF-Token keeps no record, so record provenance in the finally; header presence alone is not the test (an existing repo can gain blobs).
     _cached_before_this_load = _repo_is_in_the_hub_cache(request.model_path)
     _cache_footprint_before = _hub_cache_footprint(request.model_path)
@@ -23181,6 +23429,7 @@ async def estimate_memory(
             # A pin names the cards; the launch strips conflicting device flags.
             device_pin_governs = bool(request.selected_gpu_ids),
             selected_gpu_ids = pinned_gpu_ids,
+            layer_split = _manual_estimate_split(request, gguf_path),
         )
         breakdown = price(n_ctx = request.n_ctx or 0)
         if breakdown is None:
@@ -30653,9 +30902,6 @@ async def _stop_on_cancel(agen, cancel_event: threading.Event):
 
 # keep these limits aligned with auto-compaction.ts, which derives catalogued-window thresholds.
 _EXTERNAL_COMPACTION_HEADROOM = 0.25
-# /compact on Anthropic lowers the native trigger to its 50K floor, which only fires on a prompt
-# past it; the margin covers the estimate running high. Shorter threads get Unsloth's summary.
-_ANTHROPIC_NATIVE_COMPACT_NOW_TOKENS = 60_000
 _EXTERNAL_COMPACTION_THRESHOLD_MAX = 2_000_000
 
 
@@ -30941,6 +31187,7 @@ def _fit_external_context(
     ``can_reset`` lets the fit start a checkpoint epoch, which /compact needs; ``replays_manual``
     replays a /compact epoch on a request that may not start one. ``unsummarised`` is ``messages``
     before a summary replaced its oldest turns, so those are archived and recalled too."""
+    from core.inference import cloud_compaction
     from core.inference.context_window import (
         _ATTACHMENT_FIT_MARGIN,
         estimate_message_tokens_without_unpriced_media,
@@ -31020,7 +31267,7 @@ def _fit_external_context(
     recall_offered = can_reset and "search_conversation" in _catalog_names(tools)
     fitted, truncation = _fit_with_instruction_pins(
         messages,
-        anchor_ids = anchors or None,
+        anchor_ids = (anchors | cloud_compaction.request_reference_ids(messages, turn)) or None,
         context_length = context_length,
         max_tokens = max_tokens,
         count_tokens = _count,
@@ -31180,6 +31427,7 @@ def _plan_external_compaction(
             cut = cloud_compaction.tail_start(
                 plan.body, estimate_message_tokens_without_unpriced_media, 0, turn
             )
+        cut = cloud_compaction.keep_request_reference(plan.body, cut, turn)
         if cut > plan.covered:
             plan.cut = cut
             plan.to_summarise = plan.body[plan.covered : cut]
@@ -31388,31 +31636,6 @@ async def _finish_external_compaction(
     if truncation is None and refusal is not None:
         truncation = {**refusal, "summary_failed": bool(summary_failed)}
     return current, truncation, max_tokens
-
-
-def _is_compaction_block_sse(line: str) -> bool:
-    if '"compaction_block"' not in line:
-        return False
-    event = (_sse_payload(line) or {}).get("_toolEvent")
-    return isinstance(event, dict) and event.get("type") == "compaction_block"
-
-
-def _provider_compaction_truncation(messages: list[dict]) -> dict:
-    latest_user = max(
-        (index for index, message in enumerate(messages) if message.get("role") == "user"),
-        default = 0,
-    )
-    summarized = sum(
-        1
-        for message in messages[:latest_user]
-        if message.get("role") not in ("system", "developer")
-    )
-    return {
-        "dropped_messages": summarized,
-        "boundary_messages": summarized,
-        "fits": True,
-        "summarized": True,
-    }
 
 
 async def _proxy_to_external_provider(
@@ -32141,13 +32364,11 @@ async def _proxy_to_external_provider(
     )
     if _external_nudge:
         chat_messages = _append_to_system_message(chat_messages, _external_nudge)
-    _provider_compacts = compacts_server_side(provider_type, base_url, api_type, model)
     # UNSLOTH_CONTEXT_OVERFLOW must not bypass Studio's auto-compact switch.
     if (
         managed is None
         and payload.context_overflow == "truncate_oldest"
         and (provider_type == "ollama" or not payload.compaction_threshold)
-        and not _provider_compacts
     ):
         # a self-hosted server reports its startup window when the catalog has none.
         _loaded_window = None
@@ -32218,31 +32439,18 @@ async def _proxy_to_external_provider(
 
     _external_truncation = None
     _external_max_tokens = _effective_max_tokens(payload)
-    _compaction_fallback = None
     _request_branch = chat_messages
     _rolling = _rolling_context_policy(payload) is not None
-    # The connection's "Auto-compact after" may pass the 200K default, never the model's window.
-    _compaction_uncapped = bool(payload.compaction_uncapped and payload.compaction_threshold)
-    if _compaction_uncapped and payload.context_window:
+    if payload.compaction_uncapped and payload.compaction_threshold and payload.context_window:
         payload = payload.model_copy(
             update = {
                 "compaction_threshold": min(payload.compaction_threshold, payload.context_window)
             }
         )
     # No summary call; dropped turns go to the archive. "rolling" is the pre-summary cloud fit.
-    _evict_only = (
-        managed is None
-        and payload.compaction_mode in ("rolling", "checkpoint")
-        and not _provider_compacts
-    )
+    _evict_only = managed is None and payload.compaction_mode in ("rolling", "checkpoint")
     _rolling_only = _evict_only and payload.compaction_mode == "rolling"
-    # Eviction's replacement: providers that compact server-side keep doing so themselves.
-    _auto_summary = (
-        bool(payload.compaction_threshold)
-        and _rolling
-        and not _provider_compacts
-        and not _evict_only
-    )
+    _auto_summary = bool(payload.compaction_threshold) and _rolling and not _evict_only
     # /compact. A saved thread only, so the summary outlives this request.
     _compact_now = (
         managed is None
@@ -32250,22 +32458,7 @@ async def _proxy_to_external_provider(
         and payload.compact_context is True
         and bool(payload.thread_id)
     )
-    _first_turn_overrides: dict = {}
-    if _compact_now and _provider_compacts:
-        _native_trigger = None
-        if provider_type != "anthropic":
-            _native_trigger = _OPENAI_COMPACTION_MIN
-        elif (
-            await asyncio.to_thread(
-                _external_token_counter(payload, _external_fit_tools), chat_messages
-            )
-            >= _ANTHROPIC_NATIVE_COMPACT_NOW_TOKENS
-        ):
-            _native_trigger = _ANTHROPIC_COMPACTION_MIN
-        if _native_trigger is not None:
-            # The provider compacts on this request because its trigger is already behind us.
-            _first_turn_overrides = {"compaction_threshold": _native_trigger}
-    _manual_summary_pending = _compact_now and not _first_turn_overrides
+    _manual_summary_pending = _compact_now
     _has_saved_summary = False
     if (
         managed is None
@@ -32491,16 +32684,6 @@ async def _proxy_to_external_provider(
     # Only with auto-compact on: a user who switched it off gets the provider's refusal as is.
     _overflow_recovery = managed is None and _rolling
 
-    if (
-        payload.compaction_threshold
-        and _rolling
-        and _provider_compacts
-        and (provider_type == "openai" or api_type == "responses")
-    ):
-
-        async def _compaction_fallback(messages):
-            return await _external_context_fitter(messages, auto = True)
-
     _deferred_fit_plan = None
     # An overflow refit starts from the transcript, not from a prompt that already holds a summary.
     _unfitted_messages = chat_messages
@@ -32579,9 +32762,6 @@ async def _proxy_to_external_provider(
             openai_code_exec_container_id = payload.openai_code_exec_container_id,
             anthropic_code_exec_container_id = payload.anthropic_code_exec_container_id,
             prompt_cache_ttl = payload.prompt_cache_ttl,
-            compaction_threshold = payload.compaction_threshold,
-            compaction_uncapped = _compaction_uncapped,
-            compaction_fallback = _compaction_fallback,
             fast_mode = payload.fast_mode,
             response_format = _extract_response_format(payload),
             thread_id = payload.thread_id,
@@ -32611,7 +32791,6 @@ async def _proxy_to_external_provider(
                     continue_final_message = _continue_final_message(payload),
                     message_fitter = _external_fit_steps if _fit_active else None,
                     overflow_refitter = _external_overflow_refit if _overflow_recovery else None,
-                    first_turn_overrides = _first_turn_overrides,
                     reply_limit = _reply_room,
                     enabled_tools = loop_hosted_tools or None,
                     stream = True,
@@ -32672,7 +32851,7 @@ async def _proxy_to_external_provider(
 
             async def _plain_turn():
                 nonlocal _sent_messages
-                overrides = dict(_first_turn_overrides)
+                overrides = {}
                 if _deferred_fit_plan is not None:
                     fit = None
                     async for step in _external_fit_steps(chat_messages, plan = _deferred_fit_plan):
@@ -32740,7 +32919,6 @@ async def _proxy_to_external_provider(
                 yield _context_truncated_sse_chunk(
                     f"chatcmpl-{uuid.uuid4().hex}", model, _external_truncation
                 )
-            provider_compaction_reported = False
             async for line in gen:
                 if _is_openai_sse_done(line) and _managed_cut_short():
                     # intercept [DONE] before the monitor records a cut-short reply as complete.
@@ -32777,25 +32955,6 @@ async def _proxy_to_external_provider(
                             yield _OPENAI_PASSTHROUGH_SSE_KEEPALIVE
                         continue
                 yield f"{line}\n\n"
-                if (
-                    _provider_compacts
-                    and not provider_compaction_reported
-                    and _is_compaction_block_sse(line)
-                ):
-                    provider_compaction_reported = True
-                    yield _context_truncated_sse_chunk(
-                        f"chatcmpl-{uuid.uuid4().hex}",
-                        model,
-                        {
-                            **_provider_compaction_truncation(chat_messages),
-                            # /compact lowered the provider's trigger for this request.
-                            **(
-                                {"manual": True, "checkpoint_started": True}
-                                if _first_turn_overrides
-                                else {}
-                            ),
-                        },
-                    )
                 # inspect the line directly because a disabled monitor would duplicate [DONE].
                 if _is_openai_sse_done(line):
                     sent_done = True
@@ -35509,6 +35668,7 @@ async def produce_openai_chat_completions(
         ):
             use_tools = True
 
+        _gguf_client_tools: list[dict] = []
         if use_tools:
             from core.inference.tools import set_mcp_listing_context_tokens
 
@@ -35530,9 +35690,10 @@ async def produce_openai_chat_completions(
                 checkpoint_fitted = _rolling_context_policy(payload) is not None,
                 ui_events = _ui_events,
             )
-            _reject_missing_forced_tool(payload.tool_choice, tools_to_use)
+            _gguf_client_tools = _client_tools_beside_studio_tools(payload, tools_to_use)
+            _reject_missing_forced_tool(payload.tool_choice, tools_to_use + _gguf_client_tools)
             # Skip the loop when no tool survived so 'empty = allow all' cannot reach built-ins.
-            if not tools_to_use:
+            if not tools_to_use and not _gguf_client_tools:
                 use_tools = False
 
         if _response_format_constrains_decoding(payload):
@@ -35565,7 +35726,10 @@ async def produce_openai_chat_completions(
             # Derive confirm from permission_mode for CLI-forced loops; a non-stream ask/auto is rejected below.
             _effective_confirm = _permission_mode_confirm(payload)
             # Bypass, or auto with only always-safe tools, never prompts, so no stream is required.
-            if _confirm_gate_has_no_channel(payload, _ui_events, _catalog_names(tools_to_use)):
+            # A client-only catalogue runs nothing here, so there is nothing to approve.
+            if tools_to_use and _confirm_gate_has_no_channel(
+                payload, _ui_events, _catalog_names(tools_to_use)
+            ):
                 raise _reject(
                     400,
                     openai_error_body(
@@ -35620,6 +35784,10 @@ async def produce_openai_chat_completions(
             from core.inference.tools import mcp_match_exchange
 
             _gguf_mcp_exchange = mcp_match_exchange(gguf_messages, tools_to_use)
+            _gguf_loop_tools = tools_to_use + _gguf_client_tools
+            _gguf_client_tool_names = frozenset(
+                tool["function"]["name"] for tool in _gguf_client_tools
+            )
 
             _gguf_auto_heal_tool_calls = (
                 payload.auto_heal_tool_calls if payload.auto_heal_tool_calls is not None else True
@@ -35648,7 +35816,7 @@ async def produce_openai_chat_completions(
                     payload = payload,
                     # NOT `or 0`: None means uncapped; zero would re-cost the loop on its first round.
                     output_tokens = effective_max_tokens,
-                    injected_tools = tools_to_use,
+                    injected_tools = _gguf_loop_tools,
                     count_prepared_prompt = True,
                     # Same event the loop polls, so a cache-room wait still honors Stop.
                     cancel_event = cancel_event,
@@ -35657,7 +35825,7 @@ async def produce_openai_chat_completions(
                 )
 
             # Active tool names gating the bare-rehearsal strip, matching the loop gate.
-            _gguf_display_tool_names = _display_tool_name_gate(tools_to_use)
+            _gguf_display_tool_names = _display_tool_name_gate(_gguf_loop_tools)
 
             # ── Strip stale tool-call XML from conversation history ─
             # Continuation target keeps exact whitespace: the frontend appends output to its partial.
@@ -35708,7 +35876,8 @@ async def produce_openai_chat_completions(
                     instruction_anchor_ids = skill_instruction_ids,
                     messages = gguf_messages,
                     replayed_image_parts = tuple(_gguf_replayed_image_parts),
-                    tools = tools_to_use,
+                    tools = _gguf_loop_tools,
+                    client_tool_names = _gguf_client_tool_names,
                     temperature = payload.temperature,
                     top_p = payload.top_p,
                     top_k = payload.top_k,
@@ -35771,7 +35940,7 @@ async def produce_openai_chat_completions(
                     llama_backend = llama_backend,
                     payload = payload,
                     # Server-side catalogue: not in payload.tools and roughly 1250 prompt tokens.
-                    injected_tools = tools_to_use,
+                    injected_tools = _gguf_loop_tools,
                     # Server-side loop from any tool source opens at an equal share; _gguf_recost re-costs it.
                     tool_loop = True,
                 )
@@ -36083,6 +36252,20 @@ async def produce_openai_chat_completions(
                             _stream_finish = event.get("finish_reason")
                             continue
 
+                        if event["type"] == "client_tool_calls":
+                            for chunk in _release_held_mention() + _flush_reasoning_extractor():
+                                yield chunk
+                            api_monitor.mark_first_token(monitor_id)
+                            yield _gguf_chat_delta_line(
+                                ChoiceDelta(
+                                    tool_calls = [
+                                        {"index": index, **call}
+                                        for index, call in enumerate(event["tool_calls"])
+                                    ]
+                                )
+                            )
+                            continue
+
                         if event["type"] == "context_usage":
                             # Must not reach the content branch below: its empty text resets prev_text.
                             if _ui_events:
@@ -36363,11 +36546,24 @@ async def produce_openai_chat_completions(
                 context_truncation = None
                 gen = gguf_generate_with_tools()
                 raw_text = None
+                client_calls = None
+                # Content since the last run tool: the calling turn's own snapshot, <think> included.
+                round_has_content = False
                 turn_mark = snapshot_mark = _think_ledger_mark(_gguf_think_prov)
                 try:
                     for event in gen:
                         if cancel_event.is_set():
                             break
+                        if event.get("type") == "client_tool_calls":
+                            client_calls = event["tool_calls"]
+                            if not round_has_content:
+                                snapshot_mark = turn_mark
+                                raw_text = event.get("content") or ""
+                            continue
+                        if event.get("type") == "tool_start" and not (
+                            event.get("provenance") or {}
+                        ).get("provisional"):
+                            round_has_content = False
                         if event.get("type") == "tool_start" or (
                             event.get("type") == "status" and not event.get("text")
                         ):
@@ -36382,6 +36578,7 @@ async def produce_openai_chat_completions(
                                 context_truncation, event
                             )
                         elif event.get("type") == "content":
+                            round_has_content = True
                             # Taken with the snapshot: a terminal empty status would move the mark past it.
                             snapshot_mark = turn_mark
                             # Content is cumulative within a turn and resets
@@ -36401,7 +36598,15 @@ async def produce_openai_chat_completions(
                             auto_heal_tool_calls = _gguf_auto_heal_tool_calls,
                             enabled_tool_names = _gguf_display_tool_names,
                         )
-                    return full_text, usage, finish, timings, context_truncation, provenance
+                    return (
+                        full_text,
+                        usage,
+                        finish,
+                        timings,
+                        context_truncation,
+                        provenance,
+                        client_calls,
+                    )
                 finally:
                     # Close on early break/cancel so the llama-server socket is released.
                     try:
@@ -36476,6 +36681,7 @@ async def produce_openai_chat_completions(
                         completion_timings,
                         completion_context_truncation,
                         think_provenance,
+                        completion_client_calls,
                     ) = await asyncio.shield(drain_task)
                 finally:
                     await _stop_local_disconnect_cancel_watcher(disconnect_watcher)
@@ -36485,6 +36691,13 @@ async def produce_openai_chat_completions(
                     think_provenance = think_provenance,
                 )
                 message_kwargs = {"content": visible_text}
+                if completion_client_calls:
+                    # A pure tool-call turn carries content=null, as OpenAI sends it.
+                    message_kwargs = {
+                        "content": visible_text or None,
+                        "tool_calls": completion_client_calls,
+                    }
+                    completion_finish = "tool_calls"
                 if reasoning_text:
                     message_kwargs["reasoning_content"] = reasoning_text
                 _usage = completion_usage or {}
@@ -46573,8 +46786,10 @@ async def chat_count_tokens(
         )
         # Appended in the position _select_request_tools would have used, so the order matches.
         tools_to_use = tools_to_use + _mcp_tools
-        if tools_to_use:
-            openai_tools = tools_to_use
+        # The GGUF loop renders the request's own tools after Unsloth's.
+        _count_client_tools = _client_tools_beside_studio_tools(payload, tools_to_use)
+        if tools_to_use or _count_client_tools:
+            openai_tools = tools_to_use + _count_client_tools
             openai_messages = _set_or_prepend_system_message(
                 openai_messages,
                 _apply_current_date_prompt(
@@ -46608,7 +46823,7 @@ async def chat_count_tokens(
             _count_auto_heal = (
                 payload.auto_heal_tool_calls if payload.auto_heal_tool_calls is not None else True
             )
-            _count_history_gate = _display_tool_name_gate(tools_to_use)
+            _count_history_gate = _display_tool_name_gate(openai_tools)
             openai_messages = [dict(msg) for msg in openai_messages]
             for _msg in openai_messages:
                 if _msg.get("role") == "assistant" and isinstance(_msg.get("content"), str):
@@ -53345,6 +53560,13 @@ def _live_preview_kwarg(generate: Any, requested: Optional[bool]) -> dict:
     return {}
 
 
+def _default_sampler_call(generate_kwargs: dict) -> bool:
+    """Whether a call runs the load's default sampler and schedule (what the batch race measured)."""
+    return generate_kwargs.get("sampler") in (None, "default") and generate_kwargs.get(
+        "schedule_type"
+    ) in (None, "automatic")
+
+
 def _sampler_kwargs(generate: Any, sampler: Optional[str], schedule_type: Optional[str]) -> dict:
     """``sampler`` / ``schedule_type`` for an engine whose generate() takes them (diffusers only).
 
@@ -55513,7 +55735,10 @@ async def diffusion_load_progress(
 
 
 @studio_router.get("/images/generate-progress", response_model = DiffusionGenerateProgressResponse)
-async def diffusion_generate_progress(current_subject: str = Depends(get_current_subject)):
+async def diffusion_generate_progress(
+    current_subject: str = Depends(get_current_subject), preview: bool = Query(False)
+):
+    """``preview``: a visible page shows the running render's live preview, so the denoise loop keeps producing it."""
     external = _external_image_run_active()
 
     def _hidden():
@@ -55538,6 +55763,9 @@ async def diffusion_generate_progress(current_subject: str = Depends(get_current
         return _hidden()
 
     progress = get_active_diffusion_engine().generate_progress()
+    if preview is True:  # a direct call gets the Query default object
+        from core.inference.diffusion_preview import note_preview_watch
+        note_preview_watch("image")
     log_media_generation_progress("image", progress)
     if not progress["active"]:
         from core.inference.flux3_prompt_upsampler import progress as upsampler_progress
@@ -56593,6 +56821,15 @@ def _follow_up_pass():
 _COALESCE_KEY_IGNORED = frozenset({"live_preview"})
 
 
+def _callable_takes(fn: Any, name: str) -> bool:
+    import inspect
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 async def _coalesced_image_generate(
     backend: Any,
     status: Optional[dict],
@@ -56603,12 +56840,13 @@ async def _coalesced_image_generate(
     generate_kwargs: dict,
 ) -> Optional[dict]:
     """Join a batch while a render runs; None = render alone. ``generate_kwargs`` all go into the key."""
+    from core.inference import diffusion_batch_trace as batch_trace
     from core.inference import image_request_batching
     from core.inference.diffusion_engine_router import ENGINE_DIFFUSERS, active_engine_name
     from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
-    from core.inference.diffusion_anima import ANIMA_FAMILY_NAME
+    from core.inference.diffusion_batch_adapters import admits_without_pipe
+    from core.inference.diffusion_cuda_graph import batch_rows
     from core.inference.diffusion_families import detect_family
-    from core.inference.diffusion_flux3 import FLUX3_FAMILY_NAMES
     from core.inference.generation_ticket import (
         GenerationTicket,
         TicketStopEvent,
@@ -56618,19 +56856,27 @@ async def _coalesced_image_generate(
     holder = getattr(backend, "generation_holder", None)
     if holder is None or active_engine_name() != ENGINE_DIFFUSERS:
         return None
+    batch_trace.count("admitted")
     if not image_request_batching.collecting():
         try:
             if holder() is None:
+                # Idle: dispatch now, before any key, policy, status read or timer.
+                batch_trace.count("idle_direct")
                 return None
         except Exception:  # noqa: BLE001 -- no busy signal; render individually
             return None
     if status is None:
         status = await asyncio.to_thread(backend.status)
     family = status.get("family")
-    if family in FLUX3_FAMILY_NAMES or family == ANIMA_FAMILY_NAME:
-        return None
-    if family and getattr(detect_family("", family), "layer_count", 0):
-        return None
+    if family:
+        try:
+            fused = admits_without_pipe(detect_family("", family))
+        except Exception:  # noqa: BLE001 -- an unknown family renders alone
+            fused = False
+        if not fused:
+            # FLUX.3, Anima, layered and the other families that loop one image per forward, unless they say so.
+            batch_trace.fallback("family renders one image per forward")
+            return None
     if generate_kwargs.get("expected_load") is None:
         # Pin to the model read here, so a swapped model is refused rather than rendering every member.
         from core.inference.diffusion_families import load_identity
@@ -56646,6 +56892,7 @@ async def _coalesced_image_generate(
     if plan is not None:
         decided = await asyncio.to_thread(plan, prompt, bool(loras))
         if decided is None:
+            batch_trace.fallback("engine policy or prompt layout")
             return None
         prompt_key, private = decided
     else:
@@ -56704,7 +56951,8 @@ async def _coalesced_image_generate(
             # Row 0 may be another account's image, so a cross-account batch shows no preview.
             call.update(_live_preview_kwarg(backend.generate, False))
         runner = _image_generate_on_reserved_turn if "turn" in lead else _image_generate_in_thread
-        with generation_ticket(ticket), _reserved_turn(lead.get("turn")):
+        # A user's call never records a batch-size graph (only an idle race does): an unrecorded size runs eager.
+        with generation_ticket(ticket), _reserved_turn(lead.get("turn")), batch_rows(len(seeds)):
             try:
                 return await runner(
                     backend.generate,
@@ -56760,15 +57008,87 @@ async def _coalesced_image_generate(
         }
 
     sizes_of = getattr(backend, "coalesce_batch_sizes", None)
+    shape_kwargs = {}
+    if sizes_of is not None and _callable_takes(sizes_of, "guidance"):
+        shape_kwargs["guidance"] = generate_kwargs.get("guidance")
+    if sizes_of is not None and _callable_takes(sizes_of, "steps"):
+        shape_kwargs["steps"] = generate_kwargs.get("steps")
+    if sizes_of is not None and _callable_takes(sizes_of, "layout"):
+        # A verdict won by graph replay holds only for the prompt layout it was raced at.
+        shape_kwargs["layout"] = prompt_key
 
     def fits(total: int) -> bool:
         if sizes_of is None:
             return True
         try:
-            sizes = sizes_of(generate_kwargs.get("width"), generate_kwargs.get("height"))
+            sizes = sizes_of(
+                generate_kwargs.get("width"), generate_kwargs.get("height"), **shape_kwargs
+            )
         except Exception:  # noqa: BLE001 -- unknown shapes: render alone
             return False
         return sizes is None or total in sizes
+
+    if sizes_of is not None:
+        try:
+            admitted = await asyncio.to_thread(
+                sizes_of,
+                generate_kwargs.get("width"),
+                generate_kwargs.get("height"),
+                **shape_kwargs,
+            )
+        except Exception:  # noqa: BLE001 -- unknown shapes: render alone
+            admitted = frozenset()
+        if admitted is not None and not any(size > n for size in admitted):
+            # No batch size this request could be part of at this shape: never wait to coalesce.
+            batch_trace.fallback("no admitted batch size at this shape")
+            return None
+
+    seeded_of = getattr(backend, "coalesce_seeded_ok", None)
+    seeded_sizes_of = getattr(backend, "coalesce_seeded_sizes", None)
+    if seeded_sizes_of is not None:
+        seeded_of = seeded_sizes_of
+    seeded_steps = seeded_of is not None and _callable_takes(seeded_of, "steps")
+    seeded_layout = seeded_of is not None and _callable_takes(seeded_of, "layout")
+
+    # The race renders with the load's default sampler and schedule; its seeded verdict says nothing about another.
+    seeded_default_sampler = _default_sampler_call(generate_kwargs)
+
+    def seeded_sizes() -> frozenset:
+        if not seeded_default_sampler:
+            return frozenset()
+        try:
+            return frozenset(
+                seeded_sizes_of(
+                    generate_kwargs.get("width"),
+                    generate_kwargs.get("height"),
+                    generate_kwargs.get("guidance"),
+                    n,
+                    **({"steps": generate_kwargs.get("steps")} if seeded_steps else {}),
+                    **({"layout": prompt_key} if seeded_layout else {}),
+                )
+                or ()
+            )
+        except Exception:  # noqa: BLE001 -- unknown: a seeded request renders alone
+            return frozenset()
+
+    def seeded_ok() -> bool:
+        if seeded_sizes_of is not None:
+            return bool(seeded_sizes())
+        if seeded_of is None or not seeded_default_sampler:
+            return False
+        try:
+            return bool(
+                seeded_of(
+                    generate_kwargs.get("width"),
+                    generate_kwargs.get("height"),
+                    generate_kwargs.get("guidance"),
+                    n,
+                    **({"steps": generate_kwargs.get("steps")} if seeded_steps else {}),
+                    **({"layout": prompt_key} if seeded_layout else {}),
+                )
+            )
+        except Exception:  # noqa: BLE001 -- unknown: a seeded request renders alone
+            return False
 
     waiter = getattr(backend, "generation_waiter", None)
     rider = getattr(backend, "generation_rider", None)
@@ -56790,6 +57110,12 @@ async def _coalesced_image_generate(
             salvage = salvage,
             on_lead = on_lead,
             wait = wait,
+            seeded_ok = seeded_ok,
+            seeded_fits = (
+                (lambda total: total in seeded_sizes()) if seeded_sizes_of is not None else None
+            ),
+            # Left out of a fired batch: coalesce again behind the generation running now.
+            on_rejoin = arrived_behind.clear,
         )
         # A Stop recorded while the batch ran is final: never fall back to rendering alone or retry.
         if result is None and stopped.is_set():
@@ -56813,6 +57139,65 @@ async def _coalesced_image_generate(
             lead["remove"]()
         if "turn" in lead:
             backend.release_slot_turn(lead["turn"])
+
+
+class ImageBatchRaceRequest(BaseModel):
+    width: Optional[int] = None
+    height: Optional[int] = None
+    steps: Optional[int] = None
+    guidance: Optional[float] = None
+    sizes: Optional[list[int]] = None
+    repeats: int = 5
+    accuracy: bool = True
+
+
+@studio_router.post("/images/batching/race")
+async def images_batching_race(
+    body: Optional[ImageBatchRaceRequest] = None,
+    current_subject: str = Depends(get_current_subject),
+):
+    """Explicit warm-up: on an idle engine, race serial against batched calls for the loaded model at this shape and
+    persist the verdicts that decide whether concurrent requests share a call. Owner only; 409 when a request holds
+    or waits for the slot (the race never runs on a user's request)."""
+    from core.inference.diffusion_batch_race import RACE_SIZES, RaceRefused, invalid_race_sizes
+    from core.inference.diffusion_engine_router import (
+        ENGINE_DIFFUSERS,
+        active_engine_name,
+        get_active_diffusion_engine,
+    )
+
+    if account_access.managed_account():
+        raise HTTPException(status_code = 403, detail = "Only the owner can run the batching race.")
+    body = body or ImageBatchRaceRequest()
+    bad = invalid_race_sizes(body.sizes)
+    if bad:
+        raise HTTPException(status_code = 422, detail = bad)
+    backend = get_active_diffusion_engine()
+    race = getattr(backend, "batch_race", None)
+    if race is None or active_engine_name() != ENGINE_DIFFUSERS:
+        raise HTTPException(
+            status_code = 409, detail = "The active image engine does not batch requests."
+        )
+    status = await asyncio.to_thread(backend.status)
+    if not status.get("loaded"):
+        raise HTTPException(status_code = 409, detail = "No image model is loaded.")
+    steps, guidance = await asyncio.to_thread(_image_generation_defaults, status)
+    try:
+        report = await asyncio.to_thread(
+            functools.partial(
+                race,
+                width = int(body.width or 1024),
+                height = int(body.height or 1024),
+                steps = int(body.steps or steps),
+                guidance = float(guidance if body.guidance is None else body.guidance),
+                sizes = tuple(body.sizes or RACE_SIZES),
+                repeats = max(1, min(int(body.repeats), 20)),
+                accuracy = bool(body.accuracy),
+            )
+        )
+    except RaceRefused as exc:
+        raise HTTPException(status_code = 409, detail = str(exc))
+    return {"race": report, "request_batching": backend.request_batching()}
 
 
 async def _batched_openai_images(

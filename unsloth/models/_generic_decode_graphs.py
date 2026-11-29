@@ -12,8 +12,9 @@ and strides, ambient autocast + cache flag, compiled regions as eager runs them)
 these and another compiled variant rounds differently. Plain generate() runs inside generate_scope(), so
 graphs are on by default there (plan() decides per call: short calls, low free memory and unsupported
 calls decode eagerly; an out-of-memory graphed call is redone once eagerly). After an inference-mode call
-the graph and its StaticCache are kept for the next call of the same batch (keep()); training, a returned
-or caller-owned cache, and parameter / adapter / quant changes drop them. UNSLOTH_DECODE_GENERIC_GRAPHS=0
+the graph and its StaticCache are kept for the next call of the same batch (keep()); training (unless
+UNSLOTH_DECODE_GRAPHS_KEEP_FOR_TRAINING=1), a returned or caller-owned cache, and parameter / adapter / quant
+changes drop them. UNSLOTH_DECODE_GENERIC_GRAPHS=0
 disables; _VALIDATE_ALL=1 checks every replay (debug); batches over UNSLOTH_DECODE_GENERIC_GRAPH_MAX_BSZ
 (64) decode eagerly; UNSLOTH_DECODE_GENERIC_GRAPHS_KEEP=0 drops graphs at the end of every call."""
 
@@ -109,7 +110,7 @@ class _Cuda:
 
     @staticmethod
     def new_stream():
-        return torch.cuda.Stream()
+        return _claimed_stream(None)
 
     @staticmethod
     def stream(stream):
@@ -134,7 +135,7 @@ class _Cuda:
 
     @staticmethod
     def side_stream(index):
-        return torch.cuda.Stream(device = index)
+        return _claimed_stream(index)
 
     @staticmethod
     @contextlib.contextmanager
@@ -738,14 +739,31 @@ def _split_entry_card(model, target):
     }
 
 
-class _Entry:
-    __slots__ = ("graph", "leaves", "outputs", "validated")
+def _claimed_stream(index):
+    """A capture stream no live graph holds, claimed for as long as the stream object lives."""
+    claim = G.StreamClaim()
+    stream = G.capture_stream(claim, index)
+    stream._unsloth_claim = claim
+    return stream
 
-    def __init__(self, graph, leaves, outputs, validated):
+
+class _Entry:
+    __slots__ = ("graph", "leaves", "outputs", "validated", "claim")
+
+    def __init__(
+        self,
+        graph,
+        leaves,
+        outputs,
+        validated,
+        claim = None,
+    ):
         self.graph = graph
         self.leaves = leaves
         self.outputs = outputs
         self.validated = validated
+        # Its capture streams (their claims): dropping this graph frees only their cuBLAS workspaces.
+        self.claim = claim
 
 
 class _State:
@@ -2204,7 +2222,6 @@ def _capture(state, key, forward, kwargs, leaves, cache):
         state.cache_sig = sig
     try:
         if state.stream is not None and state.stream.device.index != _BACKEND.current_device():
-            state.stream = None
             state.pool = None
         if state.pool is None:
             state.pool = _BACKEND.pool()
@@ -2212,12 +2229,9 @@ def _capture(state, key, forward, kwargs, leaves, cache):
         for d in state.others:
             if d not in state.mempools:
                 state.mempools[d] = _BACKEND.mempool()
-            if d not in state.side:
-                state.side[d] = _BACKEND.side_stream(d)
-        side = {d: state.side[d] for d in state.others}
-        if state.stream is None:
-            state.stream = _BACKEND.new_stream()
-        stream = state.stream
+        # Streams per graph (G.capture_stream).
+        side = state.side = {d: _BACKEND.side_stream(d) for d in state.others}
+        stream = state.stream = _BACKEND.new_stream()
         # Static buffers match their argument (dtype, strides, inference-ness): same compiled variants as eager.
         buffers = [_buffer_like(_compact(leaf)) for leaf in leaves]
         for buffer, leaf in zip(buffers, leaves):
@@ -2303,7 +2317,9 @@ def _capture(state, key, forward, kwargs, leaves, cache):
     if oom_cards is not None:
         _reset_rng_capture(oom_cards)
         return outputs
-    state.graphs[key] = _Entry(graph, buffers, static_outputs, key in state.validated)
+    state.graphs[key] = _Entry(
+        graph, buffers, static_outputs, key in state.validated, (stream, side)
+    )
     state.captures += 1
     state.unreplayed += 1
     state.key_captures[hash(key)] += 1

@@ -46,6 +46,15 @@ try:
 except Exception:
     pass
 
+# Windows ROCm: AMD_SERIALIZE_COPY=3 before HIP initialises (one seed rendered different images call to call).
+try:
+    from utils.rocm_pal_env import (
+        apply_windows_rocm_copy_serialize_default as _apply_windows_rocm_copy_serialize_default,
+    )
+    _apply_windows_rocm_copy_serialize_default()
+except Exception:
+    pass
+
 # normalize allocator booleans before torch parses them; spawned workers inherit the environment.
 from utils.allocator_conf import normalize_allocator_conf as _normalize_allocator_conf
 

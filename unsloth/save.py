@@ -13,7 +13,7 @@
 from unsloth_zoo.utils import Version
 from importlib.metadata import version as importlib_version
 from unsloth_zoo.hf_utils import dtype_from_config, HAS_TORCH_DTYPE
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from unsloth_zoo.llama_cpp import (
     convert_to_gguf,
     quantize_gguf,
@@ -227,6 +227,24 @@ IMATRIX_QUANTS = {
     "iq4_nl": "4.5 bpw non-linear. Benefits from an imatrix.",
     "iq4_xs": "4.25 bpw. Benefits from an imatrix.",
 }
+
+
+def _check_quant_method(quant_method, has_imatrix):
+    """`quant_method` is lowercased with aliases resolved; IQ quants need an imatrix."""
+    if quant_method in IMATRIX_QUANTS:
+        if not has_imatrix:
+            raise RuntimeError(
+                f"Unsloth: quant method '{quant_method}' is an IQ low-bit quant that requires an "
+                "importance matrix. Pass imatrix_file=True (to fetch the upstream Unsloth imatrix) "
+                "or imatrix_file='/path/to/imatrix' to save_pretrained_gguf / push_to_hub_gguf."
+            )
+    elif quant_method not in ALLOWED_QUANTS.keys():
+        error = f"Unsloth: Quant method = [{quant_method}] not supported. Choose from below:\n"
+        for key, value in ALLOWED_QUANTS.items():
+            error += f"[{key}] => {value}\n"
+        for key, value in IMATRIX_QUANTS.items():
+            error += f"[{key}] => {value} (needs imatrix_file)\n"
+        raise RuntimeError(error)
 
 
 def _describe_exception(exc) -> str:
@@ -3026,21 +3044,7 @@ def save_to_gguf(
         elif quant_method is None:
             quant_method = "q8_0"
 
-        # IQ low-bit quants are only valid with an imatrix; other methods use the normal allow-list.
-        if quant_method in IMATRIX_QUANTS:
-            if not has_imatrix:
-                raise RuntimeError(
-                    f"Unsloth: quant method '{quant_method}' is an IQ low-bit quant that requires an "
-                    "importance matrix. Pass imatrix_file=True (to fetch the upstream Unsloth imatrix) "
-                    "or imatrix_file='/path/to/imatrix' to save_pretrained_gguf / push_to_hub_gguf."
-                )
-        elif quant_method not in ALLOWED_QUANTS.keys():
-            error = f"Unsloth: Quant method = [{quant_method}] not supported. Choose from below:\n"
-            for key, value in ALLOWED_QUANTS.items():
-                error += f"[{key}] => {value}\n"
-            for key, value in IMATRIX_QUANTS.items():
-                error += f"[{key}] => {value} (needs imatrix_file)\n"
-            raise RuntimeError(error)
+        _check_quant_method(quant_method, has_imatrix)
 
         new_quantization_methods.append(quant_method)
     quantization_method = new_quantization_methods
@@ -4554,7 +4558,7 @@ def _preflight_merge_disk(
 
 
 def _normalize_quantization_methods(quantization_method):
-    """The list of GGUF types an export will actually write. Mirrors save_to_gguf's normalisation but cheaply and without validating, since this only feeds a size estimate: an unrecognised name is sized as q8_0 rather than rejected, and the real validation still happens later."""
+    """The list of GGUF types an export will actually write. Mirrors save_to_gguf's normalisation but cheaply and without validating, since this only feeds a size estimate: an unrecognised name is sized as q8_0 rather than rejected (`_check_gguf_quantization_methods` validates)."""
     if quantization_method is None:
         return []
     if isinstance(quantization_method, str):
@@ -4581,6 +4585,13 @@ def _normalize_quantization_methods(quantization_method):
 def _imatrix_is_enabled(imatrix_file):
     """Whether an imatrix will really be applied, as `_resolve_imatrix_file` reads it. None and False both disable it, and the preflight has to agree: an imatrix forces the two-pass route, so reading False as "enabled" sizes an intermediate GGUF a direct-convertible export never writes and can refuse an export that fits."""
     return imatrix_file is not None and imatrix_file is not False
+
+
+def _check_gguf_quantization_methods(quantization_method, imatrix_file):
+    """save_to_gguf's gate, run before the 16-bit merge so a bad method fails fast."""
+    has_imatrix = _imatrix_is_enabled(imatrix_file)
+    for quant_method in _normalize_quantization_methods(quantization_method):
+        _check_quant_method(quant_method, has_imatrix)
 
 
 def _gguf_reuses_loaded_checkpoint(model, state_dict = None):
@@ -5338,6 +5349,19 @@ def _torchao_gather_options(model, arguments):
     return gather_on_accelerator_if_it_fits(model)
 
 
+def _shard_bytes(max_shard_size):
+    """`max_shard_size` ("5GB", "500MB" or bytes) as bytes for the GGUF dense writer."""
+    from transformers.utils.hub import convert_file_size_to_int
+    return convert_file_size_to_int(max_shard_size)
+
+
+# The dense writer reads the model's own (packed or merged) weights; a supplied state dict would be ignored.
+_GGUF_PACKED_STATE_DICT_REFUSAL = (
+    "Unsloth: this model still holds GGUF-packed weights, which are saved from the model itself, so a supplied "
+    "`state_dict` cannot be used. Load its weights into the model, or call without `state_dict`."
+)
+
+
 @_model_parallel_refuses_save("save_pretrained_gguf")
 @_fsdp2_export_on_rank0("save_pretrained_gguf", adapter_only = _gguf_lora_only)
 @_normalize_tied_weights_keys_for_save
@@ -5460,6 +5484,7 @@ def unsloth_save_pretrained_gguf(
     # Will this fit? Ask before the merge. Runs here because `arguments` below snapshots locals(), so a redirected save_directory must be in place first. gpt-oss takes the mxfp4 route, not the merge/convert/quantize one this sizes.
     _gguf_prewarm_ok = True
     if not is_gpt_oss:
+        _check_gguf_quantization_methods(quantization_method, imatrix_file)
         save_directory, _gguf_prewarm_ok = _preflight_gguf_disk(
             model = self,
             save_directory = save_directory,
@@ -5558,7 +5583,27 @@ def unsloth_save_pretrained_gguf(
             original_path = getattr(self, "_unsloth_modelscope_snapshot", None) or getattr(
                 self.config, "_name_or_path", None
             )
-            if _gguf_reuses_loaded_checkpoint(self, state_dict):
+            from unsloth.models.gguf_packed import is_gguf_packed_model, write_gguf_dense_base
+            if is_gguf_packed_model(self):
+                # Packed GGUF linears are uint8 blocks to save_pretrained: the converter reads the dequantized
+                # (and any merged) weights instead.
+                if state_dict is not None:
+                    raise ValueError(_GGUF_PACKED_STATE_DICT_REFUSAL)
+                print("Unsloth: Model is not a PEFT model. Saving its dequantized GGUF weights...")
+                try:
+                    write_gguf_dense_base(
+                        self, save_directory, max_shard_bytes = _shard_bytes(max_shard_size)
+                    )
+                    if getattr(self, "generation_config", None) is not None:
+                        self.generation_config.save_pretrained(save_directory)
+                    if tokenizer is not None:
+                        tokenizer.save_pretrained(save_directory)
+                except Exception as e:
+                    raise RuntimeError(
+                        f"Failed to save model: {_describe_exception(e)}"
+                        f"{_offloaded_parameter_hint(self)}"
+                    ) from e
+            elif _gguf_reuses_loaded_checkpoint(self, state_dict):
                 print(
                     f"Unsloth: Model is not a PEFT model. Using existing checkpoint at {original_path}"
                 )
@@ -7745,6 +7790,31 @@ def unsloth_generic_save(
     if not _is_peft:
         if _defer_to_main_process(is_main_process):
             return
+        from unsloth.models.gguf_packed import is_gguf_packed_model, write_gguf_dense_base
+
+        if is_gguf_packed_model(model):
+            # GGUF blocks are not a checkpoint transformers reads: write the dequantized (and any merged) weights.
+            if state_dict is not None:
+                raise ValueError(_GGUF_PACKED_STATE_DICT_REFUSAL)
+            if "16bit" not in save_method:
+                raise RuntimeError(
+                    "Unsloth: this model's base weights stay packed in their GGUF blocks, so it saves as "
+                    '`save_method = "merged_16bit"` (dequantized) or, before merging, as a LoRA adapter.'
+                )
+            print(f"Unsloth: Saving the dequantized GGUF model to '{save_directory}' ...")
+            write_gguf_dense_base(
+                model,
+                save_directory,
+                dtype = torch.float32 if _requests_float32(dtype) else None,
+                max_shard_bytes = _shard_bytes(max_shard_size),
+            )
+            if getattr(model, "generation_config", None) is not None:
+                model.generation_config.save_pretrained(save_directory)
+            if tokenizer is not None:
+                with _left_padding_side(tokenizer):
+                    tokenizer.save_pretrained(save_directory)
+            print(f"Unsloth: Model saved successfully to '{save_directory}'")
+            return
 
         _save_kwargs = dict(
             safe_serialization = safe_serialization,
@@ -7912,6 +7982,9 @@ def unsloth_generic_save(
                 "Unsloth: `dtype` needs a newer unsloth_zoo. Update via "
                 "`pip install --upgrade --no-cache-dir unsloth_zoo`."
             )
+        if not in_place:
+            from unsloth.models.qat_expert_stacks import raise_if_export_cannot_use_trained_stacks
+            raise_if_export_cannot_use_trained_stacks(model)
         _trained_rope_factor = _gemma_rope_the_zoo_export_drops(model)
         if _trained_rope_factor is not None and push_to_hub:
             raise RuntimeError(
@@ -7921,29 +7994,52 @@ def unsloth_generic_save(
                 "Update via `pip install --upgrade --no-cache-dir unsloth_zoo`, or save "
                 "locally with `save_pretrained_merged` and upload that folder."
             )
-        _prewarm_base_model_hub_cache(model, save_method = save_method, token = token)
+        from unsloth.models.gguf_packed import gguf_dense_base_for_merge
 
-        # Under FSDP2 the gathered packed 4-bit base waits on the CPU: merge it one layer at a time on
-        # its GPU first, so the merge below only unloads those layers.
-        streamed = []
-        if in_place and getattr(model.config, "quantization_config", None):
-            from .models.fsdp2_save import merge_4bit_lora_layer_by_layer
-            streamed = merge_4bit_lora_layer_by_layer(model)
-        relative = nullcontext() if in_place else lora_relative_to_original_base(model)
-        with relative, _unmerge_flags_on_error(streamed):
-            merge_and_overwrite_lora(
-                _merge_base_resolver(in_place),
-                model = model,
-                tokenizer = tokenizer,
-                save_directory = save_directory,
-                push_to_hub = push_to_hub,
-                private = private,
-                token = token,
-                save_method = save_method,
-                output_dtype = dtype,
-                low_disk_space_usage = True,
-                use_temp_file = False,
+        # A packed GGUF base has no 16-bit checkpoint to read: merge onto its dequantized copy.
+        _merge_stack = ExitStack()
+        if not in_place:
+            from unsloth.models.qat_expert_stacks import release_export_caches
+            _merge_stack.callback(release_export_caches)  # on success and on failure
+        try:
+            _gguf_resolver = (
+                None
+                if in_place
+                else _merge_stack.enter_context(
+                    gguf_dense_base_for_merge(
+                        model,
+                        save_directory,
+                        # As the unwrapped export: a float32 merge decodes the blocks in float32, not via bf16.
+                        dtype = torch.float32 if _requests_float32(dtype) else None,
+                    )
+                )
             )
+            if _gguf_resolver is None:
+                _prewarm_base_model_hub_cache(model, save_method = save_method, token = token)
+
+            # Under FSDP2 the gathered packed 4-bit base waits on the CPU: merge it one layer at a time on
+            # its GPU first, so the merge below only unloads those layers.
+            streamed = []
+            if in_place and getattr(model.config, "quantization_config", None):
+                from .models.fsdp2_save import merge_4bit_lora_layer_by_layer
+                streamed = merge_4bit_lora_layer_by_layer(model)
+            relative = nullcontext() if in_place else lora_relative_to_original_base(model)
+            with relative, _unmerge_flags_on_error(streamed):
+                merge_and_overwrite_lora(
+                    _gguf_resolver or _merge_base_resolver(in_place),
+                    model = model,
+                    tokenizer = tokenizer,
+                    save_directory = save_directory,
+                    push_to_hub = push_to_hub,
+                    private = private,
+                    token = token,
+                    save_method = save_method,
+                    output_dtype = dtype,
+                    low_disk_space_usage = True,
+                    use_temp_file = False,
+                )
+        finally:
+            _merge_stack.close()
         # Pushes with an attached head were rerouted to a local save above.
         if not push_to_hub:
             if _trained_rope_factor is not None and _is_main_rank():
@@ -8499,6 +8595,9 @@ def _unsloth_save_torchao_with_attached_config(
     """Save a QAT-trained model by converting fake-quantized weights to real quantized weights."""
     if isinstance(model, (PeftModelForCausalLM, PeftModel)):
         # Quantizing in place leaves int4 base layers the LoRA merge cannot read, so merge in 16-bit and quantize the reload with the QAT configs.
+        from .models._qat_lora_merged import warn_base_only_qat_export
+
+        warn_base_only_qat_export(model)
         torchao_config = _merged_torchao_config_for_peft_qat(model)
         untied_lm_head = _peft_untied_lm_head(model)
         _strip_torchao_fake_quantization(model)
@@ -8794,7 +8893,11 @@ def _unsloth_save_torchao_with_given_config(
             model.save_pretrained(staging)
             tokenizer.save_pretrained(staging)
         else:
-            unsloth_generic_save(**arguments)
+            from .models._qat_lora_merged import nearest_merge_rounding
+
+            # Merged QAT-LoRA trained on the round-to-nearest merge: the staging copy must hold those weights.
+            with nearest_merge_rounding(model):
+                unsloth_generic_save(**arguments)
 
         if untied_lm_head is not None:
             _untie_merged_checkpoint(staging, *untied_lm_head)

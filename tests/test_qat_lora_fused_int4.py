@@ -1,0 +1,302 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""The fused int4 tail of merged QAT-LoRA (kernels/qat_int4.py) is bitwise the eager residual, so training,
+its gradients and the torchao export are unchanged; UNSLOTH_QAT_LORA_FUSED=0 restores the eager path."""
+
+import pytest
+import torch
+import transformers
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+
+pytest.importorskip("torchao.quantization.qat")
+peft = pytest.importorskip("peft")
+
+import unsloth  # noqa: F401
+from unsloth.models import _qat_lora_merged as qlm
+from unsloth.models._utils import _prepare_model_for_qat
+from unsloth.rocm_build import is_rocm_torch
+
+pytestmark = pytest.mark.skipif(
+    not has_real_cuda() or is_rocm_torch(torch), reason = "the fused int4 kernel is NVIDIA CUDA only"
+)
+DIM = 256
+
+
+class _Block(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.config = transformers.PretrainedConfig(tie_word_embeddings = False)
+        self.up_proj = torch.nn.Linear(DIM, 3 * DIM, bias = False)
+        self.down_proj = torch.nn.Linear(3 * DIM, DIM, bias = False)
+
+    def forward(self, x):
+        return self.down_proj(torch.relu(self.up_proj(x)))
+
+
+def _model(
+    monkeypatch,
+    dtype = torch.bfloat16,
+    seed = 0,
+):
+    monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "0")
+    torch.manual_seed(seed)
+    model = peft.get_peft_model(
+        _Block().to("cuda", dtype),
+        peft.LoraConfig(
+            r = 16, lora_alpha = 32, target_modules = ["up_proj", "down_proj"], lora_dropout = 0.0
+        ),
+    )
+    for name, p in model.named_parameters():
+        if "lora_B" in name:
+            torch.nn.init.normal_(p, std = 0.02)
+    try:
+        return _prepare_model_for_qat(model, "int4", lora_mode = "merged")
+    except (ImportError, NotImplementedError, RuntimeError) as exc:
+        pytest.skip(f"int4 QAT unavailable here: {exc}")
+
+
+def _layers(model):
+    return [m for m in model.modules() if isinstance(m, peft.tuners.lora.Linear)]
+
+
+def _int4_quantizer(model):
+    quantizer = qlm._QUANTIZERS[_layers(model)[0].get_base_layer().weight_fake_quantizer._key]
+    assert qlm._int4_group_size(quantizer) == 128
+    return quantizer
+
+
+def _special(rows, cols, dtype, seed):
+    """Unit scale and LoRA scale weights, plus groups that are constant, zero, signed zero, tiny (subnormal in
+    16 bits), huge, and a single outlier."""
+    g = torch.Generator(device = "cuda").manual_seed(seed)
+    W = torch.randn(rows, cols, device = "cuda", generator = g)
+    W[::3] *= 0.02
+    if cols >= 128 and rows >= 8:
+        W[0, :128] = 0.0
+        W[1, :128] = -0.0
+        W[2, :128] = 0.375
+        W[3, :128] *= 1e-39 if dtype == torch.bfloat16 else 1e-6
+        W[4, :128] *= 2e3 if dtype == torch.float16 else 1e30
+        W[5, :128] = 0.01
+        W[5, 7] = 9.0
+    return W.to(dtype)
+
+
+def _merged(
+    W,
+    seed,
+    scale = 2.0,
+    r = 16,
+):
+    g = torch.Generator(device = "cuda").manual_seed(seed + 1)
+    A = torch.randn(r, W.shape[1], device = "cuda", generator = g, dtype = W.dtype) * 0.02
+    B = torch.randn(W.shape[0], r, device = "cuda", generator = g, dtype = W.dtype) * 0.02
+    if W.shape[0] >= 8:
+        B[3] = 0  # the subnormal row stays subnormal in the merge
+    return qlm._merged_fp32(W, A, B, scale), A, B
+
+
+def _eager_residual(merged, W, quantizer):
+    quantized = quantizer(merged.to(W.dtype))
+    return merged.clone().sub_(W).neg_().add_(quantized).to(quantized.dtype), quantized
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize(
+    "shape",
+    [
+        (1, 128),
+        (7, 128),
+        (33, 256),
+        (31, 384),
+        (1024, 1024),
+        (3072, 1024),
+        (1000, 3072),
+        (4097, 640),
+    ],
+)
+def test_fused_residual_is_bitwise_the_eager_one(shape, dtype, monkeypatch):
+    from unsloth.kernels import qat_int4
+    quantizer = _int4_quantizer(_model(monkeypatch))
+    for seed in range(3):
+        W = _special(*shape, dtype, seed)
+        merged, _, _ = _merged(W, seed, scale = (2.0, 0.5, 1 / 16)[seed])
+        assert qat_int4.supported(merged, W, 128)
+        eager, quantized = _eager_residual(merged, W, quantizer)
+        fused = qat_int4.int4_residual(merged, W, 128)
+        assert fused.dtype == eager.dtype and fused.stride() == eager.stride()
+        assert torch.equal(fused.view(torch.int16), eager.view(torch.int16)), (fused != eager).sum()
+        fused_q = qat_int4.int4_residual(merged, W, 128, quantized = True)
+        assert torch.equal(fused_q.view(torch.int16), quantized.view(torch.int16))
+
+
+def test_non_finite_groups_match_the_eager_residual(monkeypatch):
+    """NaN and +-inf in a group: the same positions are NaN, every other element is bitwise the eager one."""
+    from unsloth.kernels import qat_int4
+
+    quantizer = _int4_quantizer(_model(monkeypatch))
+    W = _special(16, 512, torch.bfloat16, 3)
+    merged, _, _ = _merged(W, 3)
+    merged[0, 5] = float("nan")
+    merged[1, 130] = float("inf")
+    merged[2, 300] = -float("inf")
+    merged[3, 0:2] = float("inf")
+    eager, quantized = _eager_residual(merged, W, quantizer)
+    for out, ref in (
+        (qat_int4.int4_residual(merged, W, 128), eager),
+        (qat_int4.int4_residual(merged, W, 128, quantized = True), quantized),
+    ):
+        assert torch.equal(out.isnan(), ref.isnan()) and ref.isnan().any()
+        keep = ~ref.isnan()
+        assert torch.equal(out[keep].view(torch.int16), ref[keep].view(torch.int16))
+
+
+@pytest.mark.parametrize("group_size", [32, 64, 256])
+def test_other_group_sizes(group_size, monkeypatch):
+    import copy
+
+    from unsloth.kernels import qat_int4
+
+    quantizer = copy.deepcopy(_int4_quantizer(_model(monkeypatch)))
+    quantizer.config.group_size = group_size
+    W = _special(130, 1024, torch.bfloat16, 7)
+    merged, _, _ = _merged(W, 7)
+    eager, _ = _eager_residual(merged, W, quantizer)
+    assert torch.equal(
+        qat_int4.int4_residual(merged, W, group_size).view(torch.int16), eager.view(torch.int16)
+    )
+
+
+def test_engages_and_kill_switch(monkeypatch):
+    """The model's residual op runs the kernel (count > 0); UNSLOTH_QAT_LORA_FUSED=0 runs none and gives the
+    same forward and the same straight-through gradients, bit for bit."""
+    results = {}
+    for flag in ("1", "0"):
+        monkeypatch.setenv("UNSLOTH_QAT_LORA_FUSED", flag)
+        model = _model(monkeypatch)
+        torch.manual_seed(1)
+        x = torch.randn(4, 9, DIM, device = "cuda", dtype = torch.bfloat16, requires_grad = True)
+        before = qlm.fused_stats()["calls"]
+        out = model(x)
+        params = [p for n, p in model.named_parameters() if "lora_" in n]
+        grads = torch.autograd.grad(out.float().square().sum(), [x, *params])
+        results[flag] = (out, grads, qlm.fused_stats()["calls"] - before)
+    assert results["1"][2] == 2 and results["0"][2] == 0
+    assert torch.equal(results["1"][0], results["0"][0])
+    for a, b in zip(results["1"][1], results["0"][1]):
+        assert torch.equal(a, b)
+
+
+def test_compiled_region_uses_the_kernel_without_graph_breaks(monkeypatch):
+    from unsloth.kernels.utils import get_lora_parameters
+
+    monkeypatch.setenv("UNSLOTH_QAT_LORA_FUSED", "1")
+    model = _model(monkeypatch)
+    torch._dynamo.reset()
+    explanation = torch._dynamo.explain(model)(
+        torch.randn(3, DIM, device = "cuda", dtype = torch.bfloat16)
+    )
+    assert explanation.graph_break_count == 0, explanation.break_reasons
+
+    def residuals():
+        return [get_lora_parameters(proj)[0] for proj in _layers(model)]
+
+    torch._dynamo.reset()
+    compiled = torch.compile(residuals, fullgraph = True)
+    with torch.no_grad():
+        eager = residuals()
+        before = qlm.fused_stats()["calls"]
+        traced = compiled()
+        assert qlm.fused_stats()["calls"] - before == 2
+    for a, b in zip(eager, traced):
+        assert torch.equal(a, b)
+
+
+def test_exported_weights_are_bitwise_the_fused_trained_weights(monkeypatch):
+    """save.py's merge, really quantized by torchao's int4 config, dequantizes to the weight the fused kernel
+    trained on: Q = the kernel's quantized output, and the kernel's residual + s B A rounds back to it."""
+    from torchao.quantization import quantize_
+    from unsloth.kernels import qat_int4
+    from unsloth.models._utils import _merged_torchao_config_for_peft_qat
+    from unsloth.save import _merge_lora
+
+    model = _model(monkeypatch)
+    config = _merged_torchao_config_for_peft_qat(model).quant_type
+    for proj in _layers(model):
+        base = proj.get_base_layer()
+        A, B = proj.lora_A["default"].weight, proj.lora_B["default"].weight
+        s = proj.scaling["default"]
+        with torch.no_grad():
+            merged = qlm._merged_fp32(base.weight, A, B, s)
+            trained = qat_int4.int4_residual(merged, base.weight, 128, quantized = True)
+            residual = base.weight_fake_quantizer(base.weight)  # the op the training forward calls
+            assert torch.equal(residual, qat_int4.int4_residual(merged, base.weight, 128))
+        W, _ = _merge_lora(proj, "layer")
+        plain = torch.nn.Sequential(torch.nn.Linear(W.shape[1], W.shape[0], bias = False)).to(
+            "cuda", W.dtype
+        )
+        with torch.no_grad():
+            plain[0].weight.copy_(W)
+        try:
+            quantize_(plain, config)
+            weight = plain[0].weight
+            packed = weight.qdata
+        except (
+            ImportError,
+            NotImplementedError,
+            RuntimeError,
+            AssertionError,
+            AttributeError,
+        ) as exc:
+            pytest.skip(f"real int4 quantization unavailable here: {exc}")
+        low = torch.bitwise_left_shift(packed, 4).bitwise_right_shift(4)
+        high = packed.bitwise_right_shift(4)
+        codes = torch.stack([low, high], dim = -1).view(packed.shape[0], -1).float()
+        group = weight.block_size[-1]
+        exported = (
+            codes * weight.scale.t().float().repeat_interleave(group, dim = -1)
+            + weight.zero_point.t().float().repeat_interleave(group, dim = -1)
+        ).to(weight.dtype)
+        assert torch.equal(exported, trained), (exported != trained).float().mean()
+
+
+def test_falls_back_where_it_does_not_apply(monkeypatch):
+    from unsloth.kernels import qat_int4
+
+    quantizer = _int4_quantizer(_model(monkeypatch))
+    W = torch.randn(64, 256, device = "cuda", dtype = torch.bfloat16)
+    merged, _, _ = _merged(W, 0)
+    assert not qat_int4.supported(merged, W.float(), 128)  # fp32 weight
+    assert not qat_int4.supported(merged[:, :200], W[:, :200], 128)  # partial group
+    assert not qat_int4.supported(merged.cpu(), W.cpu(), 128)
+    assert not qat_int4.supported(merged, W, 96)  # not a power of two
+    before = dict(qlm.fused_stats())
+    out = qlm._fused_tail(merged.cpu(), W.cpu(), quantizer)  # CPU: eager path, nothing counted
+    assert out is None and qlm.fused_stats()["calls"] == before["calls"]
+    monkeypatch.setenv("UNSLOTH_QAT_LORA_FUSED", "0")
+    assert qlm._fused_tail(merged, W, quantizer) is None
+
+
+@pytest.mark.skipif(
+    not has_real_cuda() or torch.cuda.mem_get_info()[0] < 24 * 2**30, reason = "needs 24 GB free"
+)
+def test_int64_offsets_past_two_to_the_31(monkeypatch):
+    """A weight with more than 2**31 elements: the last rows (offsets past 2**31) match the eager residual."""
+    from unsloth.kernels import qat_int4
+
+    quantizer = _int4_quantizer(_model(monkeypatch))
+    rows, cols = 131_200, 16_384  # 2.15e9 elements
+    W = torch.empty(rows, cols, device = "cuda", dtype = torch.bfloat16)
+    merged = torch.empty(rows, cols, device = "cuda", dtype = torch.float32)
+    g = torch.Generator(device = "cuda").manual_seed(0)
+    for i in range(0, rows, 8192):
+        chunk = torch.randn(min(8192, rows - i), cols, device = "cuda", generator = g)
+        W[i : i + 8192] = chunk.to(torch.bfloat16)
+        merged[i : i + 8192] = chunk + 1e-3 * torch.randn(chunk.shape, device = "cuda", generator = g)
+    del chunk
+    fused = qat_int4.int4_residual(merged, W, 128)
+    for start in (0, rows - 300, (2**31) // cols - 5):
+        sl = slice(start, start + 300)
+        eager, _ = _eager_residual(merged[sl], W[sl], quantizer)
+        assert torch.equal(fused[sl].view(torch.int16), eager.view(torch.int16)), start

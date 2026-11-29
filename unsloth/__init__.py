@@ -25,6 +25,13 @@ del _install_metadata_cache
 
 os.environ["UNSLOTH_IS_PRESENT"] = "1"
 
+# Windows: before torch loads, since its CPU allocator (mimalloc) reads its options once, at load. Freed step buffers
+# stay committed for the next step instead of coming back as fresh zero-filled pages. UNSLOTH_CPU_HEAP_REUSE=0 opts out.
+from ._cpu_allocator_env import keep_freed_cpu_memory_committed as _keep_freed_cpu_memory_committed
+
+_keep_freed_cpu_memory_committed()
+del _keep_freed_cpu_memory_committed
+
 # Opt into ROCm AOTriton kernels torch still gates as experimental; setdefault keeps an explicit "0".
 os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 
@@ -58,6 +65,17 @@ from .parallel_env import bind_local_cuda_device as _bind_local_cuda_device
 
 _bind_local_cuda_device()
 del _bind_local_cuda_device
+
+# Without a usable bitsandbytes, 4bit QLoRA runs on Unsloth's NF4 stand-in (unsloth/bnb_shim).
+# Before transformers / PEFT read bitsandbytes availability, after the device binding above (probing
+# an installed bitsandbytes initialises CUDA). UNSLOTH_BNB_SHIM=0 opts out.
+try:
+    from .bnb_shim import install as _install_bnb_shim
+    _install_bnb_shim()
+    del _install_bnb_shim
+except Exception as _bnb_shim_error:
+    print(f"Unsloth: could not set up the bitsandbytes stand-in ({_bnb_shim_error}).")
+    del _bnb_shim_error
 
 # Before transformers, which reads sentencepiece availability during its own import. On Windows
 # the extension is never imported at all: a code integrity policy can refuse it by reputation,

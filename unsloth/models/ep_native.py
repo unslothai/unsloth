@@ -93,7 +93,8 @@ def ep_env_mesh():
             torch.cuda.set_device(int(os.environ.get("LOCAL_RANK", "0")))
         if not dist.is_initialized():
             # As parallel_env.ParallelLayout.mesh (torchrun's environment); the Trainer's accelerate reuses it.
-            dist.init_process_group("nccl" if cuda else "gloo")
+            from ..nccl_env import init_default_process_group
+            init_default_process_group("nccl" if cuda else "gloo")
         ep, world = ep_env_size(), dist.get_world_size()
         if world % ep:
             raise ValueError(f"Unsloth: {_EP_ENV}={ep} must divide WORLD_SIZE = {world}.")
@@ -611,7 +612,11 @@ _DDP_FIT_FRACTION = 0.6
 def _device_total_bytes():
     if not torch.cuda.is_available():
         return None
-    return torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory
+    # Advisory hint only: a CPU-mesh rank whose current device cannot be read gives none.
+    try:
+        return torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory
+    except Exception:
+        return None
 
 
 def _list_exchange_hint(model, listed, ep):

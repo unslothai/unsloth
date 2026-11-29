@@ -3959,6 +3959,11 @@ def gguf_dequantize_kwargs(kwargs):
     so Trainer refuses LoRA and full finetuning alike. `GgufConfig(dequantize = True)` unpacks every weight and
     drops the quantizer, which is what a GGUF load did before 5.17. A `quantization_config` the caller passed
     is left alone."""
+    if kwargs.pop("gguf_packed", None) and kwargs.get("gguf_file"):
+        # Keep the GGUF blocks packed (unsloth/models/gguf_packed.py); checked in the loader's entry point.
+        from .gguf_packed import gguf_packed_quantization_config
+        kwargs["quantization_config"] = gguf_packed_quantization_config()
+        return kwargs
     if not kwargs.get("gguf_file") or kwargs.get("quantization_config") is not None:
         return kwargs
     try:
@@ -3971,12 +3976,20 @@ def gguf_dequantize_kwargs(kwargs):
     return kwargs
 
 
-def gguf_drop_bitsandbytes(gguf_file, load_in_4bit, load_in_8bit):
+def gguf_drop_bitsandbytes(
+    gguf_file,
+    load_in_4bit,
+    load_in_8bit,
+    gguf_packed = False,
+):
     """A `gguf_file` is unpacked to dense weights at load, and transformers refuses a bitsandbytes config
     beside it. So `load_in_4bit` (the default) and `load_in_8bit` are dropped for GGUF loads, with a notice.
     Returns the new `(load_in_4bit, load_in_8bit)`."""
     if not gguf_file or not (load_in_4bit or load_in_8bit):
         return load_in_4bit, load_in_8bit
+    if gguf_packed:
+        # The GGUF's own blocks are the quantization: nothing for bitsandbytes to add.
+        return False, False
     print(
         "Unsloth: `gguf_file` weights are dequantized at load, so load_in_4bit / load_in_8bit is ignored "
         "and the model loads in 16bit."
@@ -4105,6 +4118,10 @@ def maybe_prefetch_hf_snapshot(
             else gguf_file
         )
         allow_patterns = [_gguf_path, *_ROOT_AUX_PREFETCH_PATTERNS]
+        # A llama.cpp split GGUF (name-00001-of-00003.gguf) is read whole: warm every sibling shard too.
+        _split = re.match(r"^(.*)-\d{5}-of-(\d{5})\.gguf$", _gguf_path)
+        if _split is not None:
+            allow_patterns.insert(1, f"{_split.group(1)}-*-of-{_split.group(2)}.gguf")
     elif tokenizer_only:
         # A distinct tokenizer repo: warm only tokenizer / config / vocab files, never its weights.
         allow_patterns = list(_ROOT_AUX_PREFETCH_PATTERNS)
@@ -6365,6 +6382,22 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
                 inputs["mm_token_type_ids"] = torch.zeros_like(inputs["input_ids"])
 
     _unsloth_attach_accelerator_scaler(self, model)
+    # QAT distillation: CE mixed with KD from the adapter-off, fake-quantizer-off base (models/_qat_distill.py).
+    _qad = getattr(model, "_unsloth_qat_distill", None) or getattr(
+        getattr(model, "module", None), "_unsloth_qat_distill", None
+    )
+    if (
+        _qad is not None
+        and _qad["coef"] > 0
+        and getattr(model, "training", False)
+        and torch.is_grad_enabled()
+        and "labels" in inputs
+    ):
+        from ._qat_distill import qat_distill_compute_loss
+        return_outputs = kwargs.get("return_outputs", args[0] if args else False)
+        return qat_distill_compute_loss(
+            self, model, inputs, num_items_in_batch, return_outputs = return_outputs, config = _qad
+        )
     outputs = self._old_compute_loss(model, inputs, *args, **kwargs)
     return outputs
 
@@ -7642,11 +7675,49 @@ def _unsloth_env_size(name):
 
 
 def _unsloth_tp_skip_ref_adapter(model, trainer = "DPOTrainer"):
-    """Under tp, a fresh adapter equals the disabled-adapter reference: True skips TRL's "ref" adapter copy
-    (DPOTrainer, KTOTrainer), False off tp; raises if trained (tp DTensor shards cannot seed a "ref" copy).
-    Expert parallel keeps the copy: its expert LoRA rows are plain local parameters, so the copy is exact."""
+    """A fresh adapter equals the disabled-adapter reference: True skips TRL's "ref" adapter copy (DPOTrainer,
+    KTOTrainer). Under tp a trained adapter raises (tp DTensor shards cannot seed a "ref" copy); off tp it keeps
+    the copy (_unsloth_fresh_adapter_is_reference). Expert parallel keeps the copy: its expert LoRA rows are plain
+    local parameters, so the copy is exact."""
     if not (_is_unsloth_tensor_parallel(model) or _unsloth_env_size("UNSLOTH_TP_SIZE") > 1):
+        return _unsloth_fresh_adapter_is_reference(model, trainer)
+    nonzero = _unsloth_adapter_departures(model)
+    if nonzero:
+        raise ValueError(
+            f"Unsloth: {trainer} with ref_model = None on a tensor parallel PEFT model whose adapter is already "
+            'trained (non-zero lora_B or a changed saved module) is not supported: TRL\'s frozen "ref" copy of the adapter cannot be built '
+            f"from tensor parallel shards. Start {trainer.replace('Trainer', '')} from a fresh adapter (the base model is then the reference), "
+            "pass an explicit ref_model, or unset UNSLOTH_TP_SIZE."
+        )
+    return True
+
+
+def _unsloth_fresh_adapter_is_reference(model, trainer = "DPOTrainer"):
+    """Off tp: True when the "default" adapter is still untrained (zero lora_B, no DoRA magnitudes, trainable
+    tokens or changed saved modules). Its frozen "ref" copy then scores base + 0 * LoRA, which is what the
+    disabled-adapter forward TRL falls back to computes, bit for bit, without the LoRA launches in every
+    reference forward or the copy's memory. UNSLOTH_DPO_REF_ADAPTER_COPY=1 keeps TRL's copy."""
+    if os.environ.get("UNSLOTH_DPO_REF_ADAPTER_COPY", "0") == "1":
         return False
+    try:
+        if "ref" in getattr(model, "peft_config", {}) or "default" not in model.peft_config:
+            return False
+        # ZeRO-3 partitions parameters at load: the local tensors are empty, so a trained adapter reads as zero.
+        if any(hasattr(p, "ds_id") for p in model.parameters()):
+            return False
+        fresh = _unsloth_adapter_departures(model) == 0
+    except Exception:
+        return False
+    if fresh:
+        logger.info(
+            f"Unsloth: {trainer} reference = the base model (the adapter is untrained), so TRL's frozen "
+            '"ref" adapter copy is skipped. Set UNSLOTH_DPO_REF_ADAPTER_COPY=1 to keep it.'
+        )
+    return fresh
+
+
+def _unsloth_adapter_departures(model):
+    """How many places the "default" adapter departs from its zero init (agreed across ranks)."""
     nonzero, device = 0, torch.device("cpu")
     params = dict(model.named_parameters(remove_duplicate = False))
     with torch.no_grad():
@@ -7690,14 +7761,7 @@ def _unsloth_tp_skip_ref_adapter(model, trainer = "DPOTrainer"):
         flag = torch.tensor([float(nonzero)], device = device)
         dist.all_reduce(flag)
         nonzero = int(flag.item())
-    if nonzero:
-        raise ValueError(
-            f"Unsloth: {trainer} with ref_model = None on a tensor parallel PEFT model whose adapter is already "
-            'trained (non-zero lora_B or a changed saved module) is not supported: TRL\'s frozen "ref" copy of the adapter cannot be built '
-            f"from tensor parallel shards. Start {trainer.replace('Trainer', '')} from a fresh adapter (the base model is then the reference), "
-            "pass an explicit ref_model, or unset UNSLOTH_TP_SIZE."
-        )
-    return True
+    return nonzero
 
 
 def _unsloth_tp_skip_dpo_ref_adapter(model):
@@ -10365,10 +10429,12 @@ def _merged_torchao_config_for_peft_qat(model):
     from torchao.quantization import ModuleFqnToConfig
     from torchao.quantization.quant_api import _is_linear
 
+    from ._qat_lora_merged import export_matched_config
+
     _merged_name = _peft_merged_module_name
 
     configs = [
-        (base_config, _guard_grouped_filter(model, filter_fn))
+        (export_matched_config(model, base_config), _guard_grouped_filter(model, filter_fn))
         for base_config, filter_fn in model._torchao_config.base_config_and_filter_fns
     ]
     if len(configs) == 1:
@@ -10506,6 +10572,11 @@ def _convert_torchao_model(model):
     from torchao.utils import TorchAOBaseTensor
 
     _materialize_offloaded_fake_quantized_embeddings(model)
+    from .qat_expert_stacks import bake_trainable_expert_stacks
+
+    bake_trainable_expert_stacks(
+        model
+    )  # packed MoE expert stacks are saved as trained (on the QAT grid)
     module_to_fqn_dict = {}
     device = _TORCHAO_CONVERT_DEVICE[-1] if _TORCHAO_CONVERT_DEVICE else None
     for base_config, filter_fn in model._torchao_config.base_config_and_filter_fns:
@@ -10835,16 +10906,29 @@ def _trainable_bias(module, fqn = "") -> bool:
     return bias.requires_grad or _is_lora_adapter_name(fqn)
 
 
-def _mx_autocast_forward(self, x):
+def _mx_autocast_forward(
+    self,
+    x,
+    weight = None,
+):
     # torchao's MX QAT matmul returns bfloat16 under autocast and asserts it matches x, whatever the weight dtype.
     from torchao.prototype.qat import MXFakeQuantizedLinear
+
+    if getattr(self, "_unsloth_qat_teacher", False):  # QAT distillation teacher: the 16-bit weight
+        return torch.nn.functional.linear(x, self.weight, self.bias)
 
     if x.dtype != torch.bfloat16 and torch.is_autocast_enabled(x.device.type):
         x = x.to(torch.bfloat16)
     # torchao flattens the input with .view, which raises on a strided (e.g. transposed) activation.
     if not x.is_contiguous():
         x = x.contiguous()
-    out = MXFakeQuantizedLinear.forward(self, x)
+    if weight is None:
+        out = MXFakeQuantizedLinear.forward(self, x)
+    else:  # merged QAT-LoRA (_qat_lora_merged.py): the same MX forward on W + s * B @ A
+        from torchao.prototype.qat.mx import _MXQuantizedForwardFakeQuantizedBackward
+        out = _MXQuantizedForwardFakeQuantizedBackward.apply(
+            x, weight, self.bias, self.activation_config, self.weight_config
+        )
     # Its backward flattens grad_output with .view too; a later transpose hands it a strided gradient.
     return _ContiguousGrad.apply(out) if out.requires_grad else out
 
@@ -11115,10 +11199,16 @@ def _register_nvfp4_qat_linear_v1(forward_v2, backward_v2, forward_schema):
     return forward
 
 
-def _nvfp4_qat_linear(self, x):
+def _nvfp4_qat_linear(
+    self,
+    x,
+    weight_tensor = None,
+):
     from torchao.prototype.qat import NVFP4FakeQuantizedLinear
 
     act, weight = self.activation_config, self.weight_config
+    if weight_tensor is None:
+        weight_tensor = self.weight
     op = None
     # The custom op covers torchao's CUDA kernel path with its QAT config (unswizzled, plain activation
     # quantizer); anything else, or a torchao without these internals, keeps torchao's own forward.
@@ -11128,11 +11218,16 @@ def _nvfp4_qat_linear(self, x):
         except Exception:
             op = None
     if op is None:
-        return NVFP4FakeQuantizedLinear.forward(self, x)
+        if weight_tensor is self.weight:
+            return NVFP4FakeQuantizedLinear.forward(self, x)
+        from torchao.prototype.qat.nvfp4 import _NVFP4QuantizedForwardFakeQuantizedBackward
+        return _NVFP4QuantizedForwardFakeQuantizedBackward.apply(
+            x, weight_tensor, self.bias, act, weight
+        )
     mm_dtype = torch.get_autocast_dtype("cuda") if torch.is_autocast_enabled("cuda") else None
     return op(
         x,
-        self.weight,
+        weight_tensor,
         self.bias,
         act.use_per_tensor_scale,
         weight.use_per_tensor_scale,
@@ -11142,9 +11237,15 @@ def _nvfp4_qat_linear(self, x):
     )[0]
 
 
-def _nvfp4_any_rank_forward(self, x):
+def _nvfp4_any_rank_forward(
+    self,
+    x,
+    weight = None,
+):
     # torchao's NVFP4FakeQuantizedLinear flattens only rank-3 inputs (vision layers see rank 4+), and
     # its quantizer asserts contiguous bfloat16 / float32 activations (nvfp4_quantize).
+    if getattr(self, "_unsloth_qat_teacher", False):  # QAT distillation teacher: the 16-bit weight
+        return torch.nn.functional.linear(x, self.weight, self.bias)
     out_dtype = None
     # float16 autocast hands over float16 activations (an earlier Linear / SDPA); prepare only
     # admits bfloat16 / float32 weights, so quantize from the weight dtype and return what an
@@ -11155,7 +11256,8 @@ def _nvfp4_any_rank_forward(self, x):
     x2 = x if x.dim() == 2 else x.reshape(-1, x.shape[-1])
     if not x2.is_contiguous():
         x2 = x2.contiguous()
-    out = _nvfp4_qat_linear(self, x2)
+    # weight: merged QAT-LoRA (_qat_lora_merged.py) passes W + s * B @ A.
+    out = _nvfp4_qat_linear(self, x2, weight)
     if x.dim() != 2:
         out = out.view(*x.shape[:-1], out.shape[-1])
     return out if out_dtype is None or out.dtype == out_dtype else out.to(out_dtype)
@@ -11211,7 +11313,11 @@ def _exclude_lora_adapters_from_qat(model, torchao_config) -> None:
 
 
 def _prepare_model_for_qat(
-    model: torch.nn.Module, qat_scheme: Union[str, TorchAOConfig]
+    model: torch.nn.Module,
+    qat_scheme: Union[str, TorchAOConfig],
+    lora_mode: Optional[str] = None,
+    lora_default: str = "base",
+    lora_merged: Optional[bool] = None,
 ) -> torch.nn.Module:
     """Transform a model for Quantization-Aware Training: fake quantize the base (frozen) model during training, simulating quantization numerics in high precision (e.g. bf16) to mitigate post-training quantization degradation. Can be combined with LoRA; see https://dev-discuss.pytorch.org/t/speeding-up-qat-by-1-89x-with-lora/2700"""
     try:
@@ -11449,13 +11555,70 @@ def _prepare_model_for_qat(
     _reinstall_input_require_grads(require_grads_owners)
     _reregister_unowned_require_grads_hooks(model, all_embeddings, unowned_require_grads)
     _patch_microscaling_qat_forwards(model)
+    # fp8 fake quant backward: torchao rounds the gradient to float8 (zero / NaN); see _qat_fp8_ste.py.
+    from ._qat_fp8_ste import install_float8_fake_quant_ste
+
+    install_float8_fake_quant_ste(model)
+    # torchao swaps only Linear / Embedding: packed 3-D MoE expert stacks get their own weight fake quant.
+    from .qat_expert_stacks import prepare_expert_stacks_for_qat
+    from ._qat_lora_merged import (
+        install_qat_lora_merged,
+        qat_lora_mode_from_legacy,
+        resolve_qat_lora_mode,
+    )
+
+    # get_peft_model defaults to "auto" (merged); direct callers keep base-only QAT unless they ask.
+    lora_mode = qat_lora_mode_from_legacy(lora_mode, lora_merged)
+    lora_mode = resolve_qat_lora_mode(lora_mode, default = lora_default)
+    if lora_mode == "auto":
+        from .qat_expert_stacks import merged_expert_stacks_refusal
+
+        # "auto" falls back to base-only QAT where merged training cannot apply; "merged" raises below.
+        refusal = merged_expert_stacks_refusal(model, torchao_config)
+        if refusal is not None:
+            warnings.warn(
+                "Unsloth: QAT trains the base only (qat_lora_mode = 'base'), since merged QAT-LoRA cannot "
+                f"train this model's MoE expert stacks: {refusal}.",
+                stacklevel = 2,
+            )
+            lora_mode = "base"
+    # Merged QAT-LoRA: LoRA-adapted frozen stacks train on Q(W + delta) (models/_qat_lora_merged_experts.py).
+    # A distilling model's teacher is its 16-bit base: refuse before the in-place rounding of frozen stacks.
+    expert_stacks = prepare_expert_stacks_for_qat(
+        model,
+        torchao_config,
+        lora_merged = lora_mode != "base",
+        refuse_rounding = "qat_distill"
+        if getattr(model, "_unsloth_qat_distill", None) is not None
+        else None,
+    )
+    if lora_mode != "base":
+        # Before the memo and the in-place rounding: both treat the base weight as the quantized one.
+        from ._qat_lora_merged_experts import lora_merged_expert_stack_count
+        merged = install_qat_lora_merged(
+            model, strict = lora_mode == "merged"
+        ) + lora_merged_expert_stack_count(model)
+        if merged:
+            print(
+                f"Unsloth: QAT trains the merged weight Q(W + s * B @ A) on {merged} LoRA layers, so the "
+                "quantized merged export is the trained model. qat_lora_mode = 'base' fake quantizes the "
+                "frozen base only (quantized base + 16-bit adapter serving)."
+            )
+        elif lora_mode == "merged":
+            warnings.warn(
+                "Unsloth: qat_lora_mode = 'merged' found no LoRA layer over a fake quantized base; "
+                "QAT trains the base only.",
+                stacklevel = 2,
+            )
     from ._qat_weight_memo import install_qat_weight_memo
 
     install_qat_weight_memo(model)
-    _record_qat_engagement(model, torchao_config)
+    _record_qat_engagement(model, torchao_config, expert_stacks)
     from ._qat_round import round_frozen_qat_weights
 
-    round_frozen_qat_weights(model)
+    # A distilling model's teacher is its 16-bit base: keep the base weights off the QAT grid.
+    if getattr(model, "_unsloth_qat_distill", None) is None:
+        round_frozen_qat_weights(model)
 
     return model
 
@@ -11497,14 +11660,19 @@ def _qat_grouped_linear_guard(model, torchao_config):
         )
 
 
-def _record_qat_engagement(model, torchao_config):
-    """Store how many layers QAT fake-quantizes on the model (unsloth.precision.engaged); under
-    UNSLOTH_STRICT_ENGAGE=1 a scheme that wrapped nothing raises instead of training unquantized."""
+def _record_qat_engagement(
+    model,
+    torchao_config,
+    expert_stacks = 0,
+):
+    """Store how many layers (plus packed MoE expert stacks) QAT fake-quantizes on the model
+    (unsloth.precision.engaged); under UNSLOTH_STRICT_ENGAGE=1 a scheme that wrapped nothing raises instead of
+    training unquantized."""
     from ..precision import record, require
 
     scheme = getattr(torchao_config, "qat_scheme", None)
     name = "qat:" + (scheme if isinstance(scheme, str) else "custom")
-    count = sum(1 for m in model.modules() if "FakeQuantized" in type(m).__name__)
+    count = sum(1 for m in model.modules() if "FakeQuantized" in type(m).__name__) + expert_stacks
     record(model, name, count)
     require(name, count, "no Linear / Embedding layer matched the scheme's filters")
 
@@ -12025,25 +12193,30 @@ def _foreign_cuda_bytes(device):
         return 0
 
 
-def _default_checkpoint_skip_allowed():
+def _default_checkpoint_skip_allowed(distributed_ok = False):
     """checkpoint_skip_layers left unset plans "auto" by default only for one process on one CUDA GPU with no
-    vLLM engine sharing the card (its standby mode hands memory back and takes it again)."""
+    vLLM engine sharing the card (its standby mode hands memory back and takes it again). distributed_ok: also
+    under torchrun, where the plan then needs plain DDP (_AutoCheckpointSkip._plain_ddp) and every rank keeps the
+    smallest count; UNSLOTH_GC_KEEP_LAYERS_DDP = 0 keeps distributed launches fully checkpointed."""
     import sys
 
     if not torch.cuda.is_available():
         return False
     if "vllm" in sys.modules or os.environ.get("UNSLOTH_VLLM_STANDBY", "0") == "1":
         return False
+    if distributed_ok and os.environ.get("UNSLOTH_GC_KEEP_LAYERS_DDP", "1").strip() == "0":
+        distributed_ok = False
     for key in ("WORLD_SIZE", "LOCAL_WORLD_SIZE"):
         try:
-            if int(os.environ.get(key, "1")) > 1:
+            if int(os.environ.get(key, "1")) > 1 and not distributed_ok:
                 return False
         except ValueError:
             return False
     dist = getattr(torch, "distributed", None)
     try:
         if (
-            dist is not None
+            not distributed_ok
+            and dist is not None
             and dist.is_available()
             and dist.is_initialized()
             and dist.get_world_size() > 1
@@ -12089,6 +12262,10 @@ class _AutoCheckpointSkip:
         self.handles = []
         self.started = None
         self.no_grad_forward = False
+        self.unchecked = (
+            set()
+        )  # layers run unchecked in the first forward under non-reentrant checkpointing
+        self.non_reentrant = False
         self.before = None
         self.measured = set()
         self.layer_bytes = None
@@ -12267,6 +12444,11 @@ class _AutoCheckpointSkip:
                 p for p in self._parameters() if p.requires_grad and self._gradient(p) is None
             ]
             return
+        if self.layer_bytes is None and self.stepped and not self.no_grad_forward:
+            # A whole step with no recompute to measure (checkpointing off, or another checkpoint): nothing to plan.
+            self._recheck_probes()
+            self.remove()
+            return
         if self.layer_bytes is not None:
             self.plan(device)
 
@@ -12279,7 +12461,20 @@ class _AutoCheckpointSkip:
             # The reentrant checkpoint's own forward: the next grad-mode call is its recompute.
             self.no_grad_forward = True
             return
-        if not self.no_grad_forward:
+        if (
+            not self.non_reentrant
+            and not self.no_grad_forward
+            and getattr(module, "gradient_checkpointing", False)
+            and torch._C._current_graph_task_id() == -1
+        ):
+            self.non_reentrant = True
+            self._uncheck_probes(after = index)
+        if self.non_reentrant:
+            # Only the layers left unchecked in the first forward keep their activations (and are measured);
+            # checkpointed forwards and their recomputes inside backward are not.
+            if index not in self.unchecked or torch._C._current_graph_task_id() != -1:
+                return
+        elif not self.no_grad_forward:
             if not self.quiet:
                 print(
                     'Unsloth: checkpoint_skip_layers = "auto" needs reentrant gradient checkpointing; unchanged.'
@@ -12292,6 +12487,32 @@ class _AutoCheckpointSkip:
             self.layer_batch = math.prod(hidden.shape[:-2]) if hidden.dim() >= 3 else 1
             self.before = (index, torch.cuda.memory_allocated(hidden.device), hidden.device)
 
+    def _uncheck_probes(self, after):
+        """A checkpointed layer called in grad mode outside backward: non-reentrant checkpointing (Unsloth's under
+        torchrun DDP), or transformers >= 5.23 calling the hooks outside the checkpoint. Neither shows what a kept
+        layer holds (the non-reentrant forward keeps nothing, its recompute is inside backward and not a module
+        call on 5.23+). So the rest of this first training forward runs one later eligible layer of each kind
+        unchecked, and its forward is measured as the reentrant recompute is."""
+        kinds = {}
+        for i in self._eligible():
+            if i > after:
+                layer = self.layers[i]
+                kinds[(type(layer).__name__, getattr(layer, "attention_type", None))] = i
+        self.unchecked = set(kinds.values())
+        for i in self.unchecked:
+            layer = self.layers[i]
+            current = layer.__dict__.pop("gradient_checkpointing", None)
+            _skip_aware_flag(type(layer))
+            if current is not None:
+                layer.__dict__["_unsloth_gc_flag"] = current
+            layer.__dict__["_unsloth_skip_checkpoint"] = True
+
+    def _recheck_probes(self):
+        for i in self.unchecked:
+            if 0 <= i < len(self.layers):
+                self.layers[i].__dict__.pop("_unsloth_skip_checkpoint", None)
+        self.unchecked = set()
+
     def _probe_hook(self, index, module, args, output):
         if torch.compiler.is_compiling():
             return
@@ -12303,6 +12524,9 @@ class _AutoCheckpointSkip:
         # Conservative: the most expensive layer type sizes every kept layer.
         self.layer_bytes = max(self.layer_bytes or 0, cost)
         self.before = None
+        if index in self.unchecked:
+            module.__dict__.pop("_unsloth_skip_checkpoint", None)
+            self.unchecked.discard(index)
 
     def _seq_exponent(self):
         """Activation growth with sequence length: 1 for SDPA / flash / flex, 2 for anything that
@@ -12401,12 +12625,20 @@ class _AutoCheckpointSkip:
 
     def plan(self, device):
         self.remove()
+        self._recheck_probes()
+        single = self._single_process()
+        # The unset default under torchrun: plain DDP only. Every rank still votes (0 when it cannot keep any),
+        # so no rank waits in the agreement collective another rank skipped.
+        vote_only = False
         if self.quiet and (
-            not _default_checkpoint_skip_allowed()
+            not _default_checkpoint_skip_allowed(distributed_ok = not single)
             or getattr(self.model, "_unsloth_block_swap", None) is not None
+            or (not single and not self._plain_ddp())
         ):
-            self.kept = []
-            return self.kept
+            if single or not self._plain_ddp():
+                self.kept = []
+                return self.kept
+            vote_only = True
         allocated_start = self.started
         peak = (
             self.step_peak
@@ -12446,7 +12678,8 @@ class _AutoCheckpointSkip:
         budget = headroom * self.FRACTION - self.MARGIN
         per_layer = self.layer_bytes * scale
         count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
-        single = self._single_process()
+        if vote_only:
+            count = 0
         count = count if single else self._agree_across_ranks(count, device)
         self.kept = _mark_checkpoint_skips(self.model, count) if count > 0 else []
         if self.kept:
@@ -12561,6 +12794,32 @@ class _AutoCheckpointSkip:
             if i not in swapped and hasattr(layer, "gradient_checkpointing")
         ]
 
+    def _plain_ddp(self):
+        """Inside the forward of a DistributedDataParallel wrapping this model, with no tensor / pipeline / context /
+        expert parallel layout: every rank holds the same layers and the same batch shape. Every rank answers the
+        same (one launch, one layout), so it decides whether the ranks meet in the agreement collective."""
+        try:
+            from torch.nn.parallel import DistributedDataParallel
+            ddp = DistributedDataParallel._get_active_ddp_module()
+        except Exception:
+            return False
+        if (
+            ddp is None
+            or getattr(ddp, "_join_config", None) is not None
+            and ddp._join_config.enable
+        ):
+            return False
+        if not any(module is self.model for module in ddp.module.modules()):
+            return False
+        try:
+            from ..parallel_env import layout_signature
+            layout = layout_signature()
+            if any(layout.get(key, 1) != 1 for key in ("tp", "pp", "cp", "ep")):
+                return False
+        except Exception:
+            return False
+        return True
+
     @staticmethod
     def _single_process():
         try:
@@ -12668,7 +12927,7 @@ def skip_checkpointing(model, layers = 0):
         layers = _gc_keep_layers_env()
         if layers is None:
             quiet = (
-                _default_checkpoint_skip_allowed()
+                _default_checkpoint_skip_allowed(distributed_ok = True)
                 and getattr(model, "_unsloth_block_swap", None) is None
             )
             layers = "auto" if quiet else 0

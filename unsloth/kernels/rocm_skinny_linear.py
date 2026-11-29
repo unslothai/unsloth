@@ -9,8 +9,8 @@
 # fp32 partials go to a [SPLIT_K, 16, N] scratch buffer and a second small launch sums them in a fixed
 # order, so the result is deterministic. On by default only where measured (gfx1151, Radeon 8060S / Strix Halo); UNSLOTH_ROCM_SKINNY_LINEAR=all
 # enables it on every gfx11 part, =0 disables it.
-# NVIDIA: on by default on L4 (sm89) for 2 to 16 rows, where cuBLAS runs the two rank-r GEMMs as extra
-# tile passes; UNSLOTH_CUDA_SKINNY_LINEAR=all enables it on every sm80+ card, =0 disables it. Turing (T4)
+# NVIDIA: on by default on L4 (sm89) and A100 (sm80) for 2 to 16 rows, where cuBLAS runs the two rank-r GEMMs
+# as extra tile passes; UNSLOTH_CUDA_SKINNY_LINEAR=all enables it on every sm80+ card, =0 disables it. Turing (T4)
 # never takes it: Triton ran these shapes 3-10x slower than cuBLAS there. With split K on NVIDIA, the X @ A.T
 # partials are summed with the base ones and the scaled LoRA term is added once, in the reduce launch.
 
@@ -252,8 +252,8 @@ CUDA_MIN_ROWS = 2
 
 # Archs with a measured decode win; others keep rocBLAS / hipBLASLt unless UNSLOTH_ROCM_SKINNY_LINEAR=all.
 _ARCHS = ("gfx1151",)
-# NVIDIA compute capabilities with a measured decode win (L4); others keep cuBLAS unless =all (sm80+).
-_CUDA_ARCHS = ((8, 9),)
+# NVIDIA compute capabilities with a measured decode win (L4, A100); others keep cuBLAS unless =all (sm80+).
+_CUDA_ARCHS = ((8, 9), (8, 0))
 
 
 def skinny_linear_supported(device):
