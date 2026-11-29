@@ -122,3 +122,76 @@ def test_packed_trial_runs_once_per_kwargs_set(monkeypatch):
     torch._dynamo.reset()
     trials = layer.__dict__.get("_unsloth_block_packed_trials")
     assert trials is not None and len(trials) == 1
+
+
+def test_rope_table_width_equal_to_the_packed_length_is_not_marked(monkeypatch):
+    # A packed row passes the whole RoPE cos / sin cache [max_positions, head_dim]; a packed length equal to
+    # head_dim (a two-row GRPO batch of 64-token rows, head_dim 128) marked its width dynamic: a new dim mark,
+    # so the block recompiled forward and backward mid-run (B200 Qwen3-0.6B: 10 s at that step).
+    M = P._load()
+    marked = []
+    monkeypatch.setattr(
+        torch._dynamo, "maybe_mark_dynamic", lambda t, d: marked.append((tuple(t.shape), d))
+    )
+    table = torch.zeros(64, 16)
+    M._mark_seq_dynamic(16, (torch.zeros(1, 16, 8), {"position_embeddings": (table, table)}), 1)
+    assert marked == [((1, 16, 8), 1)]
+    # A [batch, seq] float mask keeps its sequence mark.
+    marked.clear()
+    M._mark_seq_dynamic(16, (torch.zeros(2, 16, 8), {"m": torch.zeros(2, 16)}), 2)
+    assert sorted(marked) == [((2, 16), 1), ((2, 16, 8), 1)]
+
+
+def test_packed_length_equal_to_the_rope_width_does_not_recompile(monkeypatch):
+    M = P._load()
+    counter = P._counted_compile(monkeypatch)
+    torch._dynamo.reset()
+
+    class Attention(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(8, 8)
+
+        def forward(
+            self,
+            hidden_states,
+            position_ids = None,
+            position_embeddings = None,
+            packed_seq_lengths = None,
+            **kwargs,
+        ):
+            cos, _ = position_embeddings
+            return self.proj(hidden_states) + cos[position_ids[0]][None, :, :8]
+
+    class RopeDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.self_attn = Attention()
+
+        def forward(
+            self,
+            hidden_states,
+            attention_mask = None,
+            position_ids = None,
+            **kwargs,
+        ):
+            return hidden_states + self.self_attn(
+                hidden_states, position_ids = position_ids, **kwargs
+            )
+
+    M._wrap(RopeDecoderLayer, {})
+    layer = RopeDecoderLayer().train()
+    table = torch.randn(64, 16)
+
+    def step(lengths):
+        x = torch.randn(1, sum(lengths), 8, requires_grad = True)
+        kw = _packed_kwargs(lengths)
+        layer(x, position_embeddings = (table, table), **kw).sum().backward()
+
+    step([5, 4, 3])
+    before = counter.frame_count
+    step([8, 8])  # 16 tokens == the table width
+    step([7, 6])
+    extra = counter.frame_count - before
+    torch._dynamo.reset()
+    assert extra == 0, f"{extra} recompiled frame(s) when the packed length equals the RoPE width"

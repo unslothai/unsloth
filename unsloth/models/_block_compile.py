@@ -1649,8 +1649,22 @@ def _relax_strict_dynamic(obj):
     return obj
 
 
-def _mark_seq_dynamic(seq_len, obj):
+def _mark_seq_dynamic(
+    seq_len,
+    obj,
+    batch = None,
+):
     if isinstance(obj, torch.Tensor):
+        # A 2-D float tensor without the batch dim in front is a lookup table: the full RoPE cos / sin
+        # cache [max_positions, head_dim] a packed row passes. Marking its head_dim when the packed length
+        # equals it (128 tokens) was a new dim mark on that call, a forward + backward recompile mid-run.
+        if (
+            obj.dim() == 2
+            and obj.is_floating_point()
+            and batch is not None
+            and obj.shape[0] != batch
+        ):
+            return
         # A float tensor's last dim is a width even when it equals seq_len (mrope ids are int).
         last = obj.dim() - 1 if obj.dim() == 3 and obj.is_floating_point() else None
         for dim, size in enumerate(obj.shape):
@@ -1658,10 +1672,10 @@ def _mark_seq_dynamic(seq_len, obj):
                 torch._dynamo.maybe_mark_dynamic(obj, dim)
     elif isinstance(obj, (tuple, list)):
         for o in obj:
-            _mark_seq_dynamic(seq_len, o)
+            _mark_seq_dynamic(seq_len, o, batch)
     elif isinstance(obj, dict):
         for o in obj.values():
-            _mark_seq_dynamic(seq_len, o)
+            _mark_seq_dynamic(seq_len, o, batch)
 
 
 def _mark_batch_dynamic(batch, obj):
@@ -3156,7 +3170,9 @@ def _wrap(
         if hidden_states.dim() == 3 and hidden_states.shape[1] > 1:
             kwargs = _normalise_mask(self, hidden_states, kwargs)
             hidden_states, args, kwargs = _relax_strict_dynamic((hidden_states, args, kwargs))
-            _mark_seq_dynamic(hidden_states.shape[1], (hidden_states, args, kwargs))
+            _mark_seq_dynamic(
+                hidden_states.shape[1], (hidden_states, args, kwargs), hidden_states.shape[0]
+            )
             if _DYNAMIC_BATCH and hidden_states.shape[0] > 1:
                 _mark_batch_dynamic(hidden_states.shape[0], (hidden_states, args, kwargs))
             _mark_packed_dynamic(kwargs)
