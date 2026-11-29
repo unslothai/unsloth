@@ -1734,10 +1734,19 @@ def _branch_boundary_anchor(conversation: list[dict], branch: Optional[list[dict
         (index for index, message in enumerate(messages) if id(message) not in live),
         default = -1,
     )
-    for message in messages[last_dropped + 1 :]:
-        if id(message) in live:
-            return _anchor_text(message)
-    return ""
+    first = last_dropped + 1
+    if (
+        last_dropped >= 0
+        and first + 1 < len(messages)
+        and messages[last_dropped].get("role") == "tool"
+        and messages[first].get("role") == "assistant"
+        and not messages[first].get("tool_calls")
+        and messages[first + 1].get("role") == "user"
+    ):
+        # A checkpoint can keep the final answer across the tool exchanges it dropped.
+        # Anchor the follow-up as before: a repeated answer ("Done.") may occur before the cut.
+        first += 1
+    return _anchor_text(messages[first]) if first < len(messages) else ""
 
 
 # Bounded so a long tool argument cannot bloat per-turn UI metadata; the name and args head suffice.

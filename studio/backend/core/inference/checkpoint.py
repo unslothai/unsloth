@@ -10,7 +10,9 @@ while the same instruction in plain view was obeyed every time.
 
 So compaction is an EVENT, not a slope. When the next turn will not fit, context resets to
 ``[system prompt + X] + [newest user turn]``, with everything earlier reachable through
-`search_conversation`. X is a bounded verbatim record of the user's standing instructions
+`search_conversation`. An automatic reset can also keep the preceding tool turn's question
+and final answer when they fit in the remaining space after reserving headroom.
+X is a bounded verbatim record of the user's standing instructions
 from the dropped turns, built deterministically so there is no summariser to fail.
 
 X lives in the SYSTEM message: unevictable by construction, needs no chat-template support,
@@ -40,7 +42,7 @@ from core.inference.context_window import (
     prompt_budget,
     truncate_oldest_messages,
 )
-from core.inference.instruction_pin import is_substantive
+from core.inference.instruction_pin import _has_non_text_part, is_substantive
 from utils.current_date_prompt_settings import strip_current_date_update_note
 
 # "rolling" is the old window, kept as A/B arm and escape hatch.
@@ -363,6 +365,43 @@ def _live_turn_groups(messages: list[dict]) -> list[list[dict]]:
     return [] if newest is None else groups[newest + 1 : -1]
 
 
+def _with_completed_tool_answer(messages: list[dict], kept: list[dict]) -> list[dict]:
+    """Rejoin the question and answer immediately before the surviving history, in their original roles."""
+    positions = {id(message): index for index, message in enumerate(kept)}
+    for index in range(len(messages) - 1, 0, -1):
+        followup = messages[index]
+        if followup.get("role") != "user" or id(followup) not in positions:
+            continue
+        answer = messages[index - 1]
+        if id(answer) in positions:
+            continue  # A later turn of an already compacted epoch.
+        if (
+            answer.get("role") != "assistant"
+            or answer.get("tool_calls")
+            or _has_non_text_part(answer)
+            or not _text_of(answer).strip()
+        ):
+            return kept
+        # Only a completed tool turn. A plain exchange, an unfinished call, and the live
+        # turn all keep their existing eviction rules. Never bridge a system/developer turn.
+        has_result = False
+        for earlier in range(index - 2, -1, -1):
+            previous = messages[earlier]
+            role = previous.get("role")
+            if id(previous) in positions or role not in ("assistant", "tool", "user"):
+                return kept
+            if role == "user":
+                # The token counter may see only the text of prior media attachments.
+                if has_result and not _has_non_text_part(previous):
+                    at = positions[id(followup)]
+                    return [*kept[:at], previous, answer, *kept[at:]]
+                return kept
+            if role == "tool":
+                has_result = True
+        return kept
+    return kept
+
+
 def fit_checkpoint_context(
     messages: list[dict],
     *,
@@ -396,8 +435,12 @@ def fit_checkpoint_context(
 
     budget = min(MAX_TOKENS, max(0, int(prompt_target * MAX_FRACTION)))
 
-    def _project(kept: list[dict]) -> tuple[list[dict], str]:
-        alive = {id(message) for message in kept}
+    def _project(
+        kept: list[dict], *, boundary: Optional[list[dict]] = None
+    ) -> tuple[list[dict], str]:
+        # A retained tool answer is extra context. Carry the same standing instructions and
+        # archive link as the whole-turn checkpoint, including the request that led to it.
+        alive = {id(message) for message in (kept if boundary is None else boundary)}
         evicted = [message for message in messages if id(message) not in alive]
         items = carried_forward_items(evicted, max_tokens = budget, estimate_message = estimate_message)
         # Merge into ONE block so the cap bounds the system turn; keep merged, not dropped: the only copy.
@@ -427,6 +470,7 @@ def fit_checkpoint_context(
     fitted = list(messages)
     dropped = 0
     is_new_epoch = False
+    replay_boundary = None
     if sticky_dropped > 0 and (initial_tokens > prompt_target or sticky_manual) and not force_reset:
         candidate, replayed = truncate_oldest_messages(
             fitted,
@@ -438,10 +482,21 @@ def fit_checkpoint_context(
         if replayed:
             fitted = candidate
             dropped = replayed
+            # The stored depth counts the omitted calls/results. Whole-turn eviction also
+            # took their question and answer; restore them only for that partial boundary.
+            if not sticky_manual and replayed == sticky_dropped + 2:
+                restored = _with_completed_tool_answer(messages, fitted)
+                if restored is not fitted:
+                    replay_boundary = candidate
+                    fitted = restored
+                    dropped = sticky_dropped
 
+    if replay_only and not dropped:
+        projected, block, current_tokens = messages, "", initial_tokens
+    else:
+        projected, block = _project(fitted, boundary = replay_boundary)
+        current_tokens = count_tokens(projected)
     if replay_only:
-        projected, block = _project(fitted) if dropped else (messages, "")
-        current_tokens = count_tokens(projected) if dropped else initial_tokens
         return projected, {
             "dropped_messages": dropped,
             "prompt_tokens_before": initial_tokens,
@@ -453,8 +508,6 @@ def fit_checkpoint_context(
             "carried_forward_chars": len(block),
         }
 
-    projected, block = _project(fitted)
-    current_tokens = count_tokens(projected)
     # current_tokens is tracked apart: projected is rebound unrecounted; refusal reports both.
     measured = projected
 
@@ -516,6 +569,18 @@ def fit_checkpoint_context(
             "context_length": context_length,
             "prompt_target": prompt_target,
         }
+
+    if is_new_epoch and not force_reset and current_tokens < hold_target:
+        with_answer = _with_completed_tool_answer(messages, projected)
+        if with_answer is not projected:
+            try:
+                answer_tokens = count_tokens(with_answer)
+            except (RuntimeError, ValueError):
+                # A strict template may reject the shortened exchange. The plain reset already fit.
+                answer_tokens = None
+            if answer_tokens is not None and 0 < answer_tokens <= hold_target:
+                projected, current_tokens = with_answer, answer_tokens
+                dropped -= 2
 
     return projected, {
         "dropped_messages": dropped,

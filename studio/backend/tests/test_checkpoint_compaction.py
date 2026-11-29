@@ -290,6 +290,90 @@ def test_a_reset_inside_a_tool_loop_keeps_the_turn_in_progress(results, kept):
     assert calls == [f"call-{i}" for i in kept]
 
 
+def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay():
+    from core.inference import llama_cpp
+
+    request = {"role": "user", "content": "Inspect the repository and propose a migration plan."}
+    answer = {"role": "assistant", "content": "Migrate the pending jobs before switching the reader."}
+    followup = {"role": "user", "content": "Implement that plan."}
+    messages = [
+        {"role": "user", "content": "What is the migration order?"},
+        dict(answer),
+        request,
+        *_exchange(1, "file contents " * 1000),
+        *_exchange(2, "search results " * 1000),
+        answer,
+        followup,
+    ]
+
+    fitted, reset = _fit(messages)
+    assert reset["checkpoint_started"]
+    assert fitted[-3:] == [request, answer, followup]
+    boundary = llama_cpp._boundary_metadata(fitted, messages)
+    assert boundary["boundary_anchor"] == followup["content"]
+    recorded = boundary["boundary_messages"]
+    assert recorded == reset["dropped_messages"] == 6
+    assert reset["prompt_tokens_after"] == count(fitted)
+
+    assert request["content"] in fitted[0]["content"]
+    later = [
+        *messages,
+        {"role": "assistant", "content": "Jobs migrated."},
+        {"role": "user", "content": "Now switch the reader."},
+    ]
+    for recount in (True, False):
+        replayed, report = _fit(later, sticky_dropped = recorded, replay_only = recount)
+        assert replayed == [*fitted, *later[-2:]]
+        assert report["dropped_messages"] == recorded
+        assert report["prompt_tokens_after"] == count(replayed)
+        assert not report["checkpoint_started"]
+
+
+def test_completed_tool_answer_cannot_spend_the_reset_headroom():
+    request = {"role": "user", "content": "Inspect the repository."}
+    answer = {"role": "assistant", "content": "plan " * 700}
+    followup = {"role": "user", "content": "Implement it."}
+    messages = [request, *_exchange(1, "log " * 2000), answer, followup]
+
+    fitted, reset = _fit(messages)
+    assert reset["checkpoint_started"]
+    assert answer not in fitted
+    assert reset["dropped_messages"] == 4
+    assert _fit(messages, sticky_dropped = 4, replay_only = True)[0] == fitted
+
+
+@pytest.mark.parametrize("case", ["manual", "unanswered", "newer_plain_turn", "media", "template"])
+def test_checkpoint_keeps_its_whole_turn_boundary_when_no_tool_answer_should_survive(case):
+    request = {"role": "user", "content": "Inspect the repository."}
+    answer = {"role": "assistant", "content": "Migrate the pending jobs first."}
+    messages = [request, *_exchange(1, "log " * 2000), answer]
+    if case == "media":
+        request["content"] = [
+            {"type": "text", "text": "Inspect this video."},
+            {"type": "video_url", "video_url": {"url": "file:///clip.mp4"}},
+        ]
+    if case == "newer_plain_turn":
+        messages += [
+            {"role": "user", "content": "Change the subject."},
+            {"role": "assistant", "content": "Let's talk about trees."},
+        ]
+    if case == "unanswered":
+        messages.pop()
+    followup = {"role": "user", "content": "Continue."}
+
+    def render(candidate):
+        has_tools = any(m["role"] == "tool" for m in candidate)
+        if case == "template" and answer in candidate and not has_tools:
+            raise ValueError("Template rejects the shortened exchange")
+        return count(candidate)
+
+    fitted, reset = _fit(
+        [*messages, followup], force_reset = case == "manual", count_tokens = render
+    )
+    assert reset["checkpoint_started"]
+    assert [m for m in fitted if m["role"] != "system"] == [followup]
+
+
 def test_a_reset_inside_a_tool_loop_leaves_room_for_the_next_tool_call():
     """At the brim, a tool loop resets again on every later call and re-prefills each time."""
     messages = _mid_turn("A" * 1200, "B" * 1200, "C" * 400)
