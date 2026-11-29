@@ -290,7 +290,6 @@ def test_a_discrete_card_beside_the_n1x_keeps_its_own_margin(tmp_path, monkeypat
     without, with_gap = runs
     if len(without) == 1:
         without = without * 2  # one broadcast value: every card had the same margin
-    # The N1X keeps its gap free; the discrete card's margin does not move.
     assert with_gap == [without[0] + 53023, without[1]]
 
 
@@ -329,7 +328,6 @@ def test_a_full_slider_cannot_eat_into_the_commit_gap(tmp_path, monkeypatch, vra
         intent = GgufLoadIntent(gguf_path = str(gguf), model_identifier = "test", n_ctx = 8192)
         margins.append(h.margin(_spawn_cmd(backend, intent)))
     without, with_gap = margins
-    # The fitter keeps the slider's own (floored) margin plus the whole gap free.
     assert with_gap == without + gap
 
 
@@ -347,7 +345,6 @@ def test_the_launch_reads_cuda_free_after_an_nvidia_smi_probe(tmp_path, monkeypa
     gaps = dict(LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB)
     commit_free = dict(getattr(LlamaCppBackend, "_WINDOWS_COMMIT_FREE_MIB", {}))
     assert gaps[0] < N1X_CUDA_FREE_IDLE - N1X_COMMIT_IDLE  # the estimate errs small
-    # Back to this host's platform and GPU mask for the launch harness; keep what the probe recorded.
     monkeypatch.undo()
     monkeypatch.setattr(LlamaCppBackend, "_WINDOWS_COMMIT_FIT_HEADROOM_MIB", gaps)
     monkeypatch.setattr(LlamaCppBackend, "_WINDOWS_COMMIT_FREE_MIB", commit_free, raising = False)
@@ -374,7 +371,6 @@ def test_an_unread_cuda_free_keeps_the_recorded_gap(monkeypatch):
     monkeypatch.setattr(LlamaCppBackend, "_WINDOWS_COMMIT_FREE_MIB", {0: N1X_COMMIT_IDLE})
     monkeypatch.setattr(nvidia, "get_cuda_free_mib", lambda: None)
     assert LlamaCppBackend._live_commit_fit_headroom_mib({0: 50922}) == {0: 50922}
-    # A live reading below the estimate never shrinks the gap.
     monkeypatch.setattr(nvidia, "get_cuda_free_mib", lambda: [100_000])
     assert LlamaCppBackend._live_commit_fit_headroom_mib({0: 50922}) == {0: 50922}
 
