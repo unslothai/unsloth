@@ -2240,7 +2240,7 @@ def _capture(state, key, forward, kwargs, leaves, cache):
         static_kwargs = {k: _build(v, it, cache) for k, v in kwargs.items()}
     except Exception as error:
         if isinstance(error, torch.cuda.OutOfMemoryError):
-            # As a capture OOM: free the call's graphs, decode eagerly; not refused (the next call may fit).
+            # Transient: drop this call's graphs and decode eagerly; not refused, since the next call may fit.
             reason = "capture setup failed: out of memory"
             sig = state.cache_sig
             state.clear()
@@ -2255,7 +2255,7 @@ def _capture(state, key, forward, kwargs, leaves, cache):
     else:
         setup_failed = False
     if setup_failed:
-        # Outside the handler: the error's traceback (holding the static buffers) is gone before eager runs.
+        # Outside the handler: the error's traceback holds the static buffers until the handler exits.
         buffers = static_kwargs = it = None
         return forward(**kwargs)
     cache = _self_attention_cache(cache)

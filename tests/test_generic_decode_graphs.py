@@ -575,8 +575,6 @@ def test_capture_setup_failure_runs_eagerly(host, llama, monkeypatch):
 
 
 def test_out_of_memory_capture_setup_stops_the_call_not_the_key(host, llama, monkeypatch):
-    # An OOM allocating the static buffers is as transient as one in the capture: the next call may fit,
-    # so the key is not refused for the rest of the run.
     real = GG._buffer_like
     fail = [True]
 

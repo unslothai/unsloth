@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The capability a parallel plan is gated on is the model's card, not whichever card is current."""
-
 import os
 import types
 
@@ -17,7 +15,6 @@ def test_imports_this_tree():
 
 
 def _mixed_host(monkeypatch):
-    # Current card 0 is a T4 (sm75); card 1 an H100 (sm90).
     def capability(device = None):
         index = torch.cuda.current_device() if device is None else torch.device(device).index
         return (9, 0) if index == 1 else (7, 5)

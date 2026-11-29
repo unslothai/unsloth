@@ -825,7 +825,7 @@ def _partial_worker(rank, world, port, out):
             def __init__(self):
                 super().__init__()
                 self.proj = torch.nn.Linear(8, 8)
-                self.expert = torch.nn.Linear(8, 8)  # routed only on the last micro-step
+                self.expert = torch.nn.Linear(8, 8)
 
             def forward(self, x, routed):
                 x = self.proj(x)
@@ -874,9 +874,6 @@ def _partial_worker(rank, world, port, out):
 
 
 def test_accumulation_with_a_param_first_used_on_the_sync_step(tmp_path):
-    """float32 reduce + no-sync accumulation: a parameter of a unit whose first gradient arrives on the sync
-    micro-step (an expert routed late, a branch taken late) is reduced with its unit's accumulated float32
-    grads; torch's reduce-scatter asserts on the bf16 / float32 mix (pytorch#196996)."""
     import json
 
     import torch.multiprocessing as mp
@@ -885,7 +882,7 @@ def test_accumulation_with_a_param_first_used_on_the_sync_step(tmp_path):
     mp.spawn(_partial_worker, args = (2, _free_port(), out), nprocs = 2, join = True)
     r = json.load(open(out, encoding = "utf-8"))
     assert r["error"] is None, r
-    # Same gradient as one process up to bf16 rounding of the forward (ranks see the same data).
+    # Same data on every rank; matches the unsharded run up to bf16 rounding.
     assert r["worst"] < 5e-2, r
 
 

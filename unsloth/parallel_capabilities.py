@@ -1820,7 +1820,6 @@ def _torch_version():
 
 
 def _model_cuda_device(model):
-    """The card the model's first CUDA parameter lives on, or None (no model, CPU / meta only)."""
     parameters = getattr(model, "parameters", None)
     if not callable(parameters):
         return None
@@ -1834,7 +1833,7 @@ def _model_cuda_device(model):
 
 
 def _sm(model = None):
-    """Major compute capability of the model's card (the operand), else the current device's."""
+    """Major compute capability of the model's CUDA card, else the current device's."""
     try:
         import torch
         if torch.cuda.is_available() and getattr(torch.version, "cuda", None):

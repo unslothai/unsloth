@@ -1440,12 +1440,7 @@ def _patch_accumulated_grad_guard():
 
 
 def _patch_mixed_dtype_accumulation_guard():
-    """float32 reduce_dtype + accumulation without sync keeps a unit's earlier grads as float32 accumulated
-    grads, but a parameter whose first grad arrives on the sync micro-step (an expert routed late, a branch taken
-    late) still holds its bf16 grad, and torch's reduce-scatter asserts "expects uniform gradient dtype"
-    (pytorch#196996). Before such a unit reduces, upcast those fresh grads into accumulated grads with torch's own
-    to_accumulated_grad_if_needed: the reduce casts to reduce_dtype anyway, so the values are unchanged.
-    A wrapper; a unit with no accumulated grads (no no-sync step, or all fresh) runs torch's code untouched."""
+    """Upcast fresh grads to accumulated float32 before reducing: torch asserts on dtype mixes (pytorch#196996)."""
     try:
         FSDPParamGroup = _fsdp_private("_fsdp_param_group").FSDPParamGroup
     except Exception:
