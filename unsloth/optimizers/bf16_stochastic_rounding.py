@@ -1412,9 +1412,12 @@ def _kind(optimizer):
         return "torch"
     # torchao low-bit Adam / AdamW (optim="adamw_torch_8bit" / "adamw_torch_4bit"): its own compiled step
     # rounds bfloat16 weights stochastically when bf16_stochastic_round is set. It is off by default, and a
-    # torchao without the attribute is left alone.
-    if type(optimizer).__module__.startswith("torchao.") and isinstance(
-        getattr(optimizer, "bf16_stochastic_round", None), bool
+    # torchao without the attribute is left alone. transformers 5 passes strtobool(...), an int 0 / 1.
+    flag = getattr(optimizer, "bf16_stochastic_round", None)
+    if (
+        type(optimizer).__module__.startswith("torchao.")
+        and isinstance(flag, int)
+        and flag in (0, 1)
     ):
         return "torchao"
     return None
@@ -1534,6 +1537,20 @@ def _unsloth_model(model):
     return False
 
 
+def _turned_off_in_optim_args(args):
+    """optim_args = "bf16_stochastic_round=False" with optim = "adamw_torch_8bit" / "adamw_torch_4bit": the
+    user turned torchao's rounding off by name, which its optimizer cannot tell apart from the default."""
+    optim = str(getattr(getattr(args, "optim", None), "value", getattr(args, "optim", "")))
+    optim_args = getattr(args, "optim_args", None)
+    if optim not in ("adamw_torch_8bit", "adamw_torch_4bit") or not isinstance(optim_args, str):
+        return False
+    for mapping in optim_args.replace(" ", "").split(","):
+        key, _, value = mapping.partition("=")
+        if key == "bf16_stochastic_round":
+            return value.lower() in ("n", "no", "f", "false", "off", "0")
+    return False
+
+
 def patch_trainer_bf16_stochastic_rounding(Trainer):
     """create_scheduler: the optimizer exists and the LR scheduler has not yet wrapped its step."""
     original = Trainer.create_scheduler
@@ -1548,8 +1565,10 @@ def patch_trainer_bf16_stochastic_rounding(Trainer):
         **kwargs,
     ):
         target = optimizer if optimizer is not None else getattr(self, "optimizer", None)
-        if getattr(self, "lr_scheduler", None) is None and _unsloth_model(
-            getattr(self, "model", None)
+        if (
+            getattr(self, "lr_scheduler", None) is None
+            and _unsloth_model(getattr(self, "model", None))
+            and not _turned_off_in_optim_args(getattr(self, "args", None))
         ):
             try:
                 enable_bf16_stochastic_rounding(target, seed = getattr(self.args, "seed", 3407))
