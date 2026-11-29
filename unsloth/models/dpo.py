@@ -33,6 +33,58 @@ def PatchKTOTrainer():
     return
 
 
+# TRL < 0.29 turned loss_type="sigmoid" with label_smoothing > 0 into conservative DPO (cDPO).
+# The TRL 0.29 rewrite (self.loss_types) dropped that: sigmoid is -logsigmoid(beta * delta) and
+# label_smoothing only reaches robust / exo_pair / aot / aot_unpaired (/ udpo), with no warning.
+# Our fused path follows TRL, so the setting is silently ignored there too.
+_SIGMOID_LABEL_SMOOTHING_WARNED = [False]
+
+
+def warn_sigmoid_label_smoothing(trainer):
+    """Print once when ``trainer`` ignores label_smoothing for the sigmoid loss. Returns True if it warned."""
+    if _SIGMOID_LABEL_SMOOTHING_WARNED[0]:
+        return False
+    # Only the TRL >= 0.29 trainer sets loss_types; older ones (self.loss_type) still apply cDPO.
+    loss_types = getattr(trainer, "loss_types", None)
+    if loss_types is None:
+        return False
+    if isinstance(loss_types, str):
+        loss_types = [loss_types]
+    try:
+        label_smoothing = float(getattr(trainer, "label_smoothing", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return False
+    if "sigmoid" not in loss_types or not label_smoothing > 0.0:
+        return False
+    _SIGMOID_LABEL_SMOOTHING_WARNED[0] = True
+    print(
+        f"Unsloth: label_smoothing = {label_smoothing} has no effect with loss_type = 'sigmoid' on this TRL "
+        "version (TRL 0.29 and later ignore it there). For conservative / robust DPO with label noise "
+        "use loss_type = 'robust', which reads label_smoothing as the flip probability in [0, 0.5)."
+    )
+    return True
+
+
+def wrap_dpo_label_smoothing_warning(trainer_cls):
+    """Run warn_sigmoid_label_smoothing after ``trainer_cls.__init__``; idempotent."""
+    init = trainer_cls.__dict__.get("__init__")
+    if init is None or getattr(init, "_unsloth_label_smoothing_warning", False):
+        return False
+    import functools
+
+    @functools.wraps(init)
+    def __init__(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        try:
+            warn_sigmoid_label_smoothing(self)
+        except Exception:
+            pass
+
+    __init__._unsloth_label_smoothing_warning = True
+    trainer_cls.__init__ = __init__
+    return True
+
+
 # Opt-in: UNSLOTH_FUSED_PREFERENCE_LOSS=1 scores DPO / ORPO / CPO completions from the
 # final hidden states in row chunks (unsloth_zoo.fused_losses.preference_loss) instead of
 # materialising batch x seq_len x vocab logits. Every helper below returns None when it
