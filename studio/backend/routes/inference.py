@@ -29444,7 +29444,7 @@ def _prepare_audio_for_llama(b64: str) -> tuple[str, str]:
     return _prepare_audio_clips_for_llama([b64])[0]
 
 
-# Follow-up turns replay the same recording, so the last transcode is kept (one entry, at most the ~33 MB base64 WAV budget).
+# Single entry: follow-up turns replay the same recording.
 _PREPARED_AUDIO_CACHE: dict = {}
 _PREPARED_AUDIO_CACHE_LOCK = threading.Lock()
 _PREPARED_AUDIO_CACHE_MAX_CHARS = 4 * math.ceil(STT_AUDIO_RAW_MAX_BYTES / 3) + 4096
@@ -29478,12 +29478,10 @@ def _prepare_audio_clips_for_llama(clips: list[str]) -> list[tuple[str, str]]:
     lengths = tuple(len(clip) for clip in clips)
     with _PREPARED_AUDIO_CACHE_LOCK:
         entry = _PREPARED_AUDIO_CACHE.get(lengths)
-    # Hash only when the lengths match the kept entry, so uncached wav/mp3 turns pay nothing.
     key = _prepared_audio_key(clips) if entry is not None else None
     if entry is not None and entry[0] == key:
         return list(entry[1])
     prepared, transcoded = _prepare_audio_clips_for_llama_uncached(clips)
-    # Errors are not cached, so they re-run.
     if transcoded and sum(len(clip) for clip, _ in prepared) <= _PREPARED_AUDIO_CACHE_MAX_CHARS:
         key = key or _prepared_audio_key(clips)
         with _PREPARED_AUDIO_CACHE_LOCK:
