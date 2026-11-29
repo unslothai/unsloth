@@ -1559,14 +1559,12 @@ def _step_mix(index: int) -> list:
 
 
 def _step_reps(mix: list) -> list:
-    """Calls per shape in one timed round: the step's call counts scaled to ``_STEP_ROUND_CALLS``."""
     total = sum(count for _, _, _, count in mix) or 1
     return [max(1, round(count * _STEP_ROUND_CALLS / total)) for _, _, _, count in mix]
 
 
 def _step_sig(mix: list) -> str:
-    """The workload a verdict was timed on: every shape, its rows, its tile and its share of the round (two steps
-    running the same shapes in other proportions are different workloads)."""
+    """Workload key: shapes, rows, tiles and call shares (other proportions = another workload)."""
     return ";".join(
         f"{key!r}@{rows}:{tile}x{reps}" for (key, rows, tile, _), reps in zip(mix, _step_reps(mix))
     )
@@ -1590,8 +1588,6 @@ def _step_stored(index: int, sig: str) -> Optional[dict]:
 
 
 def _step_store(index: int, mix: list, sig: str, verdict: dict) -> None:
-    """The verdict by ``sig``, with the workload it was timed on: every shape of the step and the (shape, row
-    bucket) tiles it ran (read back at load: ``_step_apply``)."""
     key = _step_key(index)
     if not key:
         return
@@ -1662,11 +1658,7 @@ def _step_publish(index: int, mix: list, sig: str, verdict: dict, logger: Any, h
 
 
 def _step_apply(index: int, logger: Any) -> int:
-    """At load: the (shape, row bucket) tiles a stored whole-step check sent back, back again before the first
-    image, only for a vetoed workload this load's plan runs whole (every shape of it planned, every tile it timed
-    still the plan's tile). A veto timed on another model's step, or on a plan whose tiles moved since, is not this
-    load's workload: its shapes keep their race winners and get their own check after the render (``_queue_step``).
-    Returns how many (shape, bucket) entries it moved."""
+    """Re-apply a stored step veto only if this load's plan runs that exact workload; returns entries moved."""
     from . import diffusion_int8_cutlass as cut
 
     if not cut.step_check_enabled():
@@ -1676,7 +1668,7 @@ def _step_apply(index: int, logger: Any) -> int:
         return 0
     plan = _CUT_PLAN.get(index) or {}
     by_repr = {repr(k_): k_ for k_ in plan}
-    # every shape raced on this card, Triton winners included: the plan keeps only shapes with a CUTLASS tile
+    # includes Triton winners, which the plan omits
     raced = {repr(k_) for k_ in (_CUT_DONE.get(index) or ())} | set(by_repr)
     losers = []
     for verdict in sigs.values():

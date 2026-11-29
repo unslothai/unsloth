@@ -425,8 +425,7 @@ _HIP_OOM = "Triton Error [HIP]: Code: 2, Messsage: out of memory"
 
 
 def test_wrapped_hip_oom_on_the_serving_tile_reaches_the_oom_path(monkeypatch):
-    """Triton's HIP launcher raises hipErrorOutOfMemory as a RuntimeError. On the raced tile it is an OOM, not a
-    failed tile: no reject, no today's-tile launch on a full card, and the caller sees an OutOfMemoryError."""
+    """HIP OOM on a raced tile surfaces as OutOfMemoryError: no reject, no fallback launch."""
     seen, rejected = [], []
 
     def launch(cfg, *a):

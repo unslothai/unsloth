@@ -291,8 +291,7 @@ def _launch_rotq(kern, x2, h, q, s, m, ng, g, bm, bk, rows, group, warps, stages
 
 
 def _raise_if_oom(exc: BaseException) -> None:
-    """Triton's HIP launcher reports hipErrorOutOfMemory as a plain RuntimeError: raise it as the OOM it is (the
-    caller's OOM path) instead of treating the kernel as broken or the tile as failed."""
+    """HIP reports OOM as a plain RuntimeError: re-raise as OutOfMemoryError, not a failed tile."""
     from . import diffusion_rdna_int8_tile_race as race
 
     import torch
@@ -358,7 +357,7 @@ def _launch_mm(xq, xs, wq, ws, bias, out, m, n, k) -> None:
             return
         except torch.cuda.OutOfMemoryError:
             raise
-        except Exception as exc:  # noqa: BLE001 - a raced tile that fails keeps its key on today's tile, not the stock path
+        except Exception as exc:  # noqa: BLE001
             _raise_if_oom(exc)
             race.reject(xq.device.index, tile, out, m, n, k, bias)
     _launch_tile(cfg, xq, xs, wq, ws, bias, out, m, n, k)

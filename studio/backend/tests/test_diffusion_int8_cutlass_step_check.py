@@ -705,8 +705,7 @@ def _veto_disk(monkeypatch):
 
 
 def test_a_vetoed_workload_does_not_veto_another_workload_sharing_a_shape(monkeypatch):
-    """Model A's step (shapes A and B on CUTLASS) lost the whole-step check. Model B on the same card runs shape A
-    beside a shape model A never had: model A's veto is not this workload's, shape A keeps its race winner."""
+    """Another model's step veto does not apply to a different workload sharing shape A."""
     _veto_disk(monkeypatch)
     mix_a = [(_K_A, 4096, 0, 150), (_K_B, 4096, 1, 50)]
     g8._step_store(0, mix_a, g8._step_sig(mix_a), {"keep": False, "ratio": 1.08})
@@ -735,8 +734,7 @@ def test_the_same_vetoed_workload_is_sent_back_at_load(monkeypatch):
 
 
 def test_a_vetoed_workload_with_a_triton_shape_is_sent_back_at_load(monkeypatch):
-    """A shape whose races all chose Triton is part of the timed workload but has no plan entry: the veto still
-    applies before the first image when this load raced that shape too."""
+    """A Triton-won shape (no plan entry) still counts toward the workload match."""
     _veto_disk(monkeypatch)
     mix_a = [(_K_A, 4096, 0, 150), (_K_B, 4096, None, 50)]
     g8._step_store(0, mix_a, g8._step_sig(mix_a), {"keep": False, "ratio": 1.08})
@@ -751,8 +749,7 @@ def test_a_vetoed_workload_with_a_triton_shape_is_sent_back_at_load(monkeypatch)
 
 
 def test_other_call_proportions_are_another_workload():
-    """The timed round weights each shape by its calls: the same shapes in reversed proportions time a different
-    round, so they must not share a stored verdict."""
+    """Reversed call proportions are a different workload."""
     a = [(_K_A, 4096, 0, 150), (_K_B, 4096, 1, 50)]
     b = [(_K_A, 4096, 0, 50), (_K_B, 4096, 1, 150)]
     assert g8._step_sig(a) != g8._step_sig(b)
