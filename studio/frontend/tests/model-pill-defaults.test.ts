@@ -35,6 +35,7 @@ async function load(name: string) {
   const module = (await import(`${STORE}?scenario=${name}`)) as Runtime;
   const state = () => module.useChatRuntimeStore.getState();
   return Object.assign(state, {
+    module,
     setModel(checkpoint: string) {
       module.useChatRuntimeStore.setState((s) => ({
         params: { ...s.params, checkpoint },
@@ -167,4 +168,46 @@ test("a toggle on the New chat screen updates that model's memory too", async ()
   state.setModel(MODEL_B);
   state.setModel(MODEL_A);
   assert.equal(state().webFetchToolsEnabled, false, "the newer pick wins");
+});
+
+test("a pill the next model never remembered goes back to the installation's", async () => {
+  threadRows.reset();
+  browser.store.set(WEB_FETCH_KEY, "false");
+  browser.store.set(
+    "unsloth_chat_pills_by_model",
+    JSON.stringify({
+      [MODEL_A]: { webFetchToolsEnabled: true },
+      [MODEL_B]: { mcpEnabledForChat: true },
+    }),
+  );
+  const state = await load("pills-partial-records");
+  state.setModel(MODEL_A);
+  state.open(null);
+  assert.equal(state().webFetchToolsEnabled, true);
+
+  state.setModel(MODEL_B);
+  assert.equal(state().mcpEnabledForChat, true, "model B's own pick");
+  assert.equal(state().webFetchToolsEnabled, false, "not model A's Fetch");
+});
+
+test("the external-model pill reads see a model's pills on New chat only", async () => {
+  threadRows.reset();
+  browser.store.set(
+    "unsloth_chat_pills_by_model",
+    JSON.stringify({ [MODEL_A]: { toolsEnabled: false } }),
+  );
+  threadRows.rows.set("chat-a", { toolsEnabled: true });
+  const state = await load("pills-external-reads");
+  const { rememberedModelPill } = state.module;
+  state.setModel(MODEL_A);
+  state.open(null);
+  assert.equal(rememberedModelPill("toolsEnabled", MODEL_A), false);
+  assert.equal(rememberedModelPill("toolsEnabled", MODEL_B), undefined);
+  state.open("chat-a");
+  await settle();
+  assert.equal(
+    rememberedModelPill("toolsEnabled", MODEL_A),
+    undefined,
+    "a chat's own pills win",
+  );
 });

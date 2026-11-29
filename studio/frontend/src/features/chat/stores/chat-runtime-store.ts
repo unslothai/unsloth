@@ -1148,6 +1148,17 @@ function saveModelPills(checkpoint: string, pills: ModelPills): void {
   writeStorageValue(MODEL_PILLS_KEY, JSON.stringify(all));
 }
 
+/** A pill `checkpoint` remembers, while no chat is paired: the New chat screen's own pills. */
+export function rememberedModelPill(
+  key: ModelPillKey,
+  checkpoint: string | null | undefined,
+): boolean | undefined {
+  if (!checkpoint || threadScopedSettingsThreadId !== null || pendingPairingThreadId !== null) {
+    return undefined;
+  }
+  return loadModelPills()[checkpoint]?.[key];
+}
+
 /** What a new chat on a model with nothing remembered starts with. */
 function installationPill(checkpoint: string, key: ModelPillKey): boolean {
   if (key === "mcpEnabledForChat") return loadOptionalBool(CHAT_MCP_ENABLED_KEY) ?? false;
@@ -6879,13 +6890,21 @@ function applyRememberedModelPills(state: ChatRuntimeStore): void {
   const checkpoint = state.params.checkpoint;
   if (threadScopedSettingsThreadId !== null || pendingPairingThreadId !== null) return;
   if (state.modelLoading || !checkpoint) return;
-  const remembered = loadModelPills()[checkpoint];
-  const leaving = modelPillsAppliedFor !== null && modelPillsAppliedFor !== checkpoint;
-  if (!remembered && !leaving) return;
+  const all = loadModelPills();
+  const remembered = all[checkpoint];
+  // Records hold only the pills saved, so what the previous model set and this one never saved
+  // goes back to the installation's rather than carrying over.
+  const left =
+    modelPillsAppliedFor !== null && modelPillsAppliedFor !== checkpoint
+      ? (all[modelPillsAppliedFor] ?? {})
+      : undefined;
+  if (!remembered && !left) return;
   const patch: Partial<Record<ModelPillKey, boolean>> = {};
   for (const key of MODEL_PILL_KEYS) {
     if (isClampedPillKey(key) && isPillClampedOff(state, key)) continue;
-    const value = remembered ? remembered[key] : installationPill(checkpoint, key);
+    const value =
+      remembered?.[key] ??
+      (left && (key in left || !remembered) ? installationPill(checkpoint, key) : undefined);
     if (typeof value === "boolean" && state[key] !== value) patch[key] = value;
   }
   modelPillsAppliedFor = remembered ? checkpoint : null;

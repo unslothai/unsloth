@@ -304,6 +304,7 @@ import {
   readPendingAttachmentTargetClaim,
   reconcilePinnedReasoningEffort,
   takeEffortDisplacedByPin,
+  rememberedModelPill,
   threadScopedOverride,
   resolvePreserveThinkingOnLoad,
   resolveToolsEnabledOnLoad,
@@ -3411,18 +3412,23 @@ export function ChatPage({
       supportsBuiltinWebSearch &&
       (provider?.providerType === "anthropic" ||
         provider?.providerType === "openai");
-    // the open chat's own pills win, or selecting a model would revert them to the global ones.
+    // the open chat's own pills win, then on New chat the model's remembered ones, or selecting a
+    // model would revert them to the global ones.
     const storedToolsEnabled =
       threadScopedOverride("toolsEnabled") ??
+      rememberedModelPill("toolsEnabled", inferenceCheckpoint) ??
       loadOptionalBool(CHAT_TOOLS_ENABLED_KEY);
     const storedCodeToolsEnabled =
       threadScopedOverride("codeToolsEnabled") ??
+      rememberedModelPill("codeToolsEnabled", inferenceCheckpoint) ??
       loadOptionalBool(CHAT_CODE_TOOLS_ENABLED_KEY);
     const storedImageToolsEnabled =
       threadScopedOverride("imageToolsEnabled") ??
+      rememberedModelPill("imageToolsEnabled", inferenceCheckpoint) ??
       loadOptionalBool(CHAT_IMAGE_TOOLS_ENABLED_KEY);
     const storedWebFetchToolsEnabled =
       threadScopedOverride("webFetchToolsEnabled") ??
+      rememberedModelPill("webFetchToolsEnabled", inferenceCheckpoint) ??
       loadOptionalBool(CHAT_WEB_FETCH_TOOLS_ENABLED_KEY);
     // Unsloth runs Search and Code itself for any capable provider, so a self-hosted connection has no
     // hosted flag to key off; keying on those alone dropped the saved preference.
