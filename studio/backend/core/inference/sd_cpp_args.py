@@ -355,6 +355,18 @@ def metal_implicit_gemm_conv(binary: Optional[str]) -> bool:
     return build is not None and build >= METAL_IMPLICIT_GEMM_CONV_MIN_BUILD
 
 
+# Unsloth prebuilts whose Vulkan --offload-to-cpu keeps offloaded weights in pageable RAM, not GTT
+# (unslothai/stable-diffusion.cpp#106, upstream #2450). Older pins keep them in GTT.
+VULKAN_PAGEABLE_OFFLOAD_TAGS = frozenset({"master-982-0518b34-u6bc0f39"})
+
+
+def vulkan_pageable_offload(binary: Optional[str]) -> bool:
+    """True when ``binary`` is an allowlisted Unsloth prebuilt that keeps Vulkan-offloaded weights in pageable RAM.
+    Fails closed on an unrecorded binary (``SD_CLI_PATH``, PATH, a source build) or any other tag."""
+    tag = _installed_sd_cpp_tag(str(binary)) if binary else None
+    return bool(tag) and tag in VULKAN_PAGEABLE_OFFLOAD_TAGS
+
+
 def metal_vae_conv_direct_decision(
     backend_args: Sequence[str] = (),
     binary: Optional[str] = None,

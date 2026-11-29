@@ -8387,6 +8387,7 @@ class VideoBackend:
             SdCppModelFiles,
             device_backend_flags,
             offload_flags,
+            vulkan_pageable_offload,
             with_h3_vae_tile_overlap,
         )
         from .diffusion_engine_router import _install_accelerator_for
@@ -8808,6 +8809,7 @@ class VideoBackend:
                 device_name = native_device_name,
                 uma = check_gtt
                 and sd_cpp_vulkan_device_is_uma(binary, native_device_name, probe = False) is True,
+                pageable_offload = check_gtt and vulkan_pageable_offload(binary),
             )
             # The smallest clip's estimate: a load is refused only when even that is not expected to fit.
             fam_presets = [p for p in (fam.resolution_presets or ()) if len(p) == 2]
