@@ -3181,7 +3181,7 @@ def test_an_overridden_release_skips_the_preflight(fake_settings, monkeypatch, e
 
 @pytest.fixture
 def windows_with_hip_sdk(monkeypatch):
-    """A Windows ROCm-torch host with the HIP SDK installed (so the ROCm build is not skipped) and no override."""
+    """Windows ROCm host with the HIP SDK and no override."""
     monkeypatch.setattr(sd_backend, "_on_windows", lambda: True)
     monkeypatch.setattr(sd_backend, "windows_hip_runtime_missing_dlls", lambda: [])
     monkeypatch.setattr(sd_backend, "_h3_mirror_vulkan_logged", False, raising = False)
@@ -3284,8 +3284,7 @@ def test_a_recorded_vulkan_failure_goes_straight_to_rocm(windows_with_hip_sdk, m
 
 
 def test_the_h3_vulkan_reverse_rung_skips_a_rocm_build_that_already_failed(fake_settings):
-    """A failed Vulkan probe steps back to the ROCm build it replaced only while ROCm has no runtime-failure record
-    on the selected card; otherwise the usual ladder (down to the CPU) applies."""
+    """A failed Vulkan probe steps back to ROCm only without a recorded ROCm failure on the card."""
     from core.inference import video as video_mod
 
     source = inspect.getsource(video_mod)

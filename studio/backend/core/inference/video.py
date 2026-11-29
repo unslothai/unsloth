@@ -8449,9 +8449,8 @@ class VideoBackend:
         torch_accelerator = _install_accelerator_for(target.backend)
         # Windows ROCm: the mirror's Vulkan build carries the H3 patches, the upstream ROCm one does not.
         requested_accelerator = h3_install_accelerator(torch_accelerator, selected_card)
-        # The ROCm build the Vulkan preference replaced: the rung a Vulkan build that cannot run steps back to,
-        # unless the Windows ROCm policy skips that build (off, or the HIP SDK missing) or ROCm already failed on
-        # this card: then the usual ladder, down to the CPU, applies.
+        # Rung back to the replaced ROCm build, skipped when the Windows ROCm skip policy or a recorded
+        # ROCm failure on this card says so.
         h3_vulkan_replaced = (
             torch_accelerator
             if requested_accelerator != torch_accelerator
