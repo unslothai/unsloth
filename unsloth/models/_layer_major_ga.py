@@ -26,6 +26,13 @@ fires, and their gradients are averaged once after the window (_reduce_like_ddp:
 then a bucketed sum all-reduce). The ranks agree before every window (one MIN all-reduce of each rank's decision) and
 inside it (unsloth_zoo's forward / commit votes), so either every rank runs a window or every rank runs the step the
 standard way.
+
+Sharded FSDP2 (native, 2+ ranks): the same window runs over the FSDP2 decoder units, with unsloth_zoo's provider
+hooks driving them (_layer_major_fsdp2.FSDP2LayerMajorProvider): each unit is gathered once for the window's forward
+and once for its backward instead of once per micro-batch each, and reduce-scattered once. UNSLOTH_FSDP2_LAYER_MAJOR:
+"auto" (default) for the sharded layout after two standard steps (the second measures the step's peak, which the held
+layer inputs must fit beside); "1" for any native FSDP2 layout that passes the checks; "0" never. The ranks agree
+before every window and inside it (forward, backward and commit votes), so every rank issues the same collectives.
 """
 
 import copy
@@ -63,6 +70,15 @@ try:
     from unsloth_zoo.block_swap_layer_major import COMPILED_IN_WINDOW, compile_epoch
 except Exception:  # unsloth_zoo whose windows do not watch torch.compile
     compile_epoch = None
+try:
+    from ._layer_major_fsdp2 import (
+        FSDP2LayerMajorProvider,
+        fsdp2_decoder_units,
+        fsdp2_layer_major_blocker,
+        fsdp2_replicated_grad_hook,
+    )
+except ImportError:  # loaded outside the unsloth package (no FSDP2 windows)
+    FSDP2LayerMajorProvider = None
 
 _TLS = threading.local()
 # With UNSLOTH_OFFLOAD_LAYER_MAJOR unset: "auto" (after measured copy stalls, when the held layer inputs fit beside the
@@ -114,6 +130,61 @@ def _mode():
     if not os.environ.get("UNSLOTH_OFFLOAD_LAYER_MAJOR", "").strip():
         return _DEFAULT_MODE
     return layer_major_mode()
+
+
+def _fsdp2_mode():
+    """UNSLOTH_FSDP2_LAYER_MAJOR: "off", "on" or "auto" (default)."""
+    v = os.environ.get("UNSLOTH_FSDP2_LAYER_MAJOR", "auto").strip().lower()
+    if v in ("0", "false", "off", "no"):
+        return "off"
+    if v in ("1", "true", "on", "yes", "force"):
+        return "on"
+    return "auto"
+
+
+def _engine_provider():
+    """Whether unsloth_zoo's window takes a layout provider (FSDP2 units)."""
+    if run_layer_major is None or FSDP2LayerMajorProvider is None:
+        return False
+    try:
+        return "provider" in inspect.signature(run_layer_major).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _fsdp2_root(model):
+    """`model` if it is a native FSDP2 root (Unsloth's shard_model), else None."""
+    FSDPModule = None
+    try:
+        from torch.distributed.fsdp import FSDPModule
+    except Exception:
+        try:
+            from torch.distributed._composable.fsdp import FSDPModule
+        except Exception:
+            return None
+    return (
+        model
+        if isinstance(model, FSDPModule) and getattr(model, "_unsloth_fsdp2_native", False)
+        else None
+    )
+
+
+def _fsdp2_sharded_layout(model):
+    layout = getattr(model, "_unsloth_fsdp2_layout", None)
+    return isinstance(layout, dict) and not layout.get("fits") and not layout.get("root_only")
+
+
+def _fsdp2_candidate(trainer):
+    """Whether this trainer's model could run FSDP2 windows (the step's micro-batches are kept for them)."""
+    if _world_size() < 2 or not _engine_provider():
+        return False
+    mode = _fsdp2_mode()
+    if mode == "off":
+        return False
+    root = _fsdp2_root(getattr(trainer, "model", None))
+    if root is None:
+        return False
+    return mode == "on" or _fsdp2_sharded_layout(root)
 
 
 def _say_once(trainer, key, message):
@@ -511,6 +582,7 @@ def _window_blocker(
     trainer,
     model,
     layers = None,
+    grad_hook_ok = None,
 ):
     """Per step (they can appear after the first): what makes this step's micro-batches run the standard way."""
     control = getattr(trainer, "control", None)
@@ -542,7 +614,12 @@ def _window_blocker(
         for p in model.parameters()
     ):
         return "post-accumulate-grad hooks (an optimizer step inside backward)"
-    if any(p.requires_grad and getattr(p, "_backward_hooks", None) for p in model.parameters()):
+    if any(
+        p.requires_grad
+        and getattr(p, "_backward_hooks", None)
+        and not (grad_hook_ok is not None and grad_hook_ok(p))
+        for p in model.parameters()
+    ):
         # They run inside backward, where they would see the window's accumulation state, not their micro-batch's.
         return "gradient hooks on trainable parameters"
     from torch.nn.modules import module as nn_module
@@ -656,16 +733,28 @@ def layer_major_ineligible(
     layers,
     swapper,
     ddp = None,
+    fsdp = False,
 ):
     """Why a layer-major window cannot run for this trainer and model, or None. `model` is the module inside DDP
-    when `ddp` (the wrapper training_step got) is given."""
-    if run_layer_major is None or not hasattr(swapper, "hold"):
+    when `ddp` (the wrapper training_step got) is given; with `fsdp` it is the native FSDP2 root and `layers` its
+    decoder units (no block swap)."""
+    if fsdp:
+        if not _engine_provider() or not _engine_votes():
+            return "unsloth_zoo is too old for FSDP2 layer-major windows"
+        if _world_size() < 2:
+            return "FSDP2 windows need 2+ ranks"
+        why = fsdp2_layer_major_blocker(model, layers)
+        if why is not None:
+            return why
+    elif run_layer_major is None or not hasattr(swapper, "hold"):
         return "unsloth_zoo is too old for layer-major windows"
-    if not getattr(swapper, "indices", None):
+    elif not getattr(swapper, "indices", None):
         return "no layer is swapped"
-    if getattr(swapper, "total", len(layers)) != len(layers):
+    elif getattr(swapper, "total", len(layers)) != len(layers):
         return "the block swap does not cover the decoder layer list"
-    if _world_size() > 1:
+    if fsdp:
+        pass
+    elif _world_size() > 1:
         if ddp is None:
             return "distributed training other than DDP"
         why = _ddp_ineligible(trainer, ddp, layers)
@@ -833,7 +922,11 @@ def _rng_flush(trainer):
 
 def _rng_recording(trainer):
     """Whether this standard micro-batch step is bracketed by generator snapshots."""
-    if not _engine_rng() or _mode() == "off":
+    if not _engine_rng():
+        return False
+    if trainer.__dict__.get("_unsloth_layer_major_fsdp2") is not None:
+        return _fsdp2_mode() != "off" and _rng_state(trainer)["off"] is None
+    if _mode() == "off":
         return False
     cached = trainer.__dict__.get("_unsloth_layer_major_target")
     return cached is not None and cached[2] is not None and _rng_state(trainer)["off"] is None
@@ -1156,6 +1249,67 @@ def _plan(trainer, model, ddp, samples, mode):
     return layers, swapper, need
 
 
+_FSDP2_PREFIX = "Unsloth: FSDP2 runs micro-batches one after another"
+
+
+def _auto_ready_fsdp2(trainer, model):
+    """FSDP2 auto: two standard steps; the second measures each card's peak above the step's start (_fits keeps the
+    held layer inputs beside it)."""
+    state = _auto_state(trainer)
+    if state["on"] is not None:
+        return state["on"]
+    state["steps"] += 1
+    if state["steps"] == _AUTO_PROBE_STEPS:
+        state["peak_start"] = _peak_probe_start(model)
+    if state["steps"] <= _AUTO_PROBE_STEPS:
+        return False
+    state["peak"] = _peak_probe_end(state["peak_start"])
+    state["on"] = True
+    return True
+
+
+def _plan_fsdp2(trainer, model, samples, mode):
+    """(layers, provider, need) for an FSDP2 window over `samples`, or (None, message key, message)."""
+    if trainer.__dict__.get("_unsloth_layer_major_off"):
+        return None, None, None
+    if mode == "auto":
+        if not _fsdp2_sharded_layout(model):
+            return None, None, None  # the fit layout keeps its units gathered already
+        from .fsdp2_native import _ga_mode
+        if _ga_mode(model) == "defer":
+            return None, None, None
+    cached = trainer.__dict__.get("_unsloth_layer_major_fsdp2")
+    if cached is not None and cached[0] == id(model):
+        layers = cached[1]
+    else:
+        layers = fsdp2_decoder_units(model)
+        trainer._unsloth_layer_major_fsdp2 = (id(model), layers)
+    why = layer_major_ineligible(trainer, model, layers, None, fsdp = True)
+    if why is not None:
+        return None, "why", f"{_FSDP2_PREFIX}: {why}."
+    blocker = _window_blocker(trainer, model, layers, grad_hook_ok = fsdp2_replicated_grad_hook)
+    if blocker is not None:
+        return None, "blocker", f"{_FSDP2_PREFIX}: {blocker}."
+    between = _between_layers_blocker(model, samples)
+    if between is not None:
+        return None, "between", f"{_FSDP2_PREFIX}: {between}."
+    if mode == "auto" and not _engine_rng():
+        name = _legacy_auto_layers(model, layers)
+        if name is not None:
+            return (
+                None,
+                "old-engine",
+                f"{_FSDP2_PREFIX}: {name} needs a newer unsloth_zoo for windows.",
+            )
+    if mode == "auto" and not _auto_ready_fsdp2(trainer, model):
+        return None, None, None
+    peak = _auto_state(trainer)["peak"] if mode == "auto" else None
+    ok, need = _fits(model, layers, samples, peak, _requests_router_logits(trainer, samples))
+    if not ok:
+        return None, "fit", f"{_FSDP2_PREFIX} this step: {need}."
+    return layers, FSDP2LayerMajorProvider(model, layers), need
+
+
 def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
     """The loss of micro-batch `inputs` if a layer-major window ran (or runs now) for it, else None."""
     window = trainer.__dict__.get("_unsloth_layer_major_window")
@@ -1181,15 +1335,19 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
     samples, items = batch
     if len(samples) < 2 or samples[0] is not inputs or items is not num_items_in_batch:
         return None
-    mode = _mode() if run_layer_major is not None else "off"
+    ddp = _ddp_of(model) if _world_size() > 1 else None
+    fsdp = _fsdp2_root(model) if _world_size() > 1 and ddp is None else None
+    if fsdp is not None:
+        mode = _fsdp2_mode() if _engine_provider() else "off"
+    else:
+        mode = _mode() if run_layer_major is not None else "off"
     # After an evaluation the model is still in eval mode here; the trainer's training_step switches it back.
     if mode == "off" or (
         not getattr(model, "training", True) and not getattr(trainer, "is_in_train", False)
     ):
         return None
     # Above: identical on every rank. Below: this rank's decision, then agreed on.
-    ddp = _ddp_of(model) if _world_size() > 1 else None
-    if _world_size() > 1 and ddp is None:
+    if _world_size() > 1 and ddp is None and fsdp is None:
         _say_once(
             trainer,
             "why",
@@ -1197,10 +1355,18 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
         )
         return None
     inner = ddp.module if ddp is not None else model
-    plan = _plan(trainer, inner, ddp, samples, mode)
+    provider = None
+    if fsdp is not None:
+        plan = _plan_fsdp2(trainer, inner, samples, mode)
+        provider = plan[1] if plan[0] is not None else None
+        swapper = None
+    else:
+        plan = _plan(trainer, inner, ddp, samples, mode)
     if plan[0] is None and plan[1] is not None:
         _say_once(trainer, plan[1], plan[2])
     layers, swapper, need = plan
+    if fsdp is not None:
+        swapper = None
     rng_plan = None
     if layers is not None and _engine_rng():
         _rng_flush(trainer)
@@ -1219,7 +1385,23 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
         layers = swapper = None
     agree = None
     local_veto = [False]
-    if ddp is not None:
+    if fsdp is not None:
+        device = _collective_device(None)
+        # One decision for every rank: a rank that runs no window issues its standard step's collectives.
+        if not _all_ranks_agree(layers is not None, None, device):
+            if layers is not None:
+                _say_once(
+                    trainer,
+                    "rank",
+                    f"{_FSDP2_PREFIX} this step: another rank cannot run a layer-major window.",
+                )
+            return None
+        buffers = []
+
+        def agree(ok, stage):
+            return _all_ranks_agree(ok, None, device)
+
+    elif ddp is not None:
         group, device = ddp.process_group, _collective_device(ddp.process_group)
         if not _all_ranks_agree(layers is not None, group, device):
             if layers is not None:
@@ -1258,6 +1440,8 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
         vote = {"agree": agree} if agree is not None else {}
         if rng_plan is not None:
             vote.update(rng_plan = rng_plan, rng_trace = rng_trace)
+        if provider is not None:
+            vote["provider"] = provider
         losses, why = run_layer_major(layers, fns, swapper = swapper, model = inner, **vote)
     except BaseException:
         trainer.__dict__.update(counters)  # the engine already put back gradients and RNG
@@ -1268,7 +1452,11 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
         _restore_buffers(buffers)
         if why.startswith("another layer-major window"):
             return None  # transient: another trainer in this process holds the window
-        if ddp is not None and why.startswith("another rank stopped") and not local_veto[0]:
+        if (
+            (ddp is not None or fsdp is not None)
+            and why.startswith("another rank stopped")
+            and not local_veto[0]
+        ):
             # Another rank rolled back (often a recoverable reason such as a compile or a draw plan); it decides
             # for itself whether to stop for the run, and the next step's agreement follows it.
             return None
@@ -1302,8 +1490,8 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
         _say_once(
             trainer,
             "abort",
-            f"Unsloth: offload_layers layer-major gradient accumulation stopped ({why}); "
-            "micro-batches run one after another from here on.",
+            f"Unsloth: {'FSDP2' if fsdp is not None else 'offload_layers'} layer-major gradient accumulation "
+            f"stopped ({why}); micro-batches run one after another from here on.",
         )
         trainer._unsloth_layer_major_off = True
         return None
@@ -1317,13 +1505,23 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
             before, after = rng_trace[-1]
             if before is not None and after is not None and len(before[1]) == len(after[1]):
                 _rng_learn(trainer, sig, rng_consumption(before, after))
-    _say_once(
-        trainer,
-        "on",
-        f"Unsloth: offload_layers runs the {len(samples)} micro-batches of each step layer by layer, so each "
-        f"swapped layer is fetched once per step instead of {len(samples)} times "
-        f"({need / 2**30:.2f} GiB of layer inputs held). UNSLOTH_OFFLOAD_LAYER_MAJOR = 0 turns it off.",
-    )
+    if fsdp is not None:
+        _say_once(
+            trainer,
+            "on",
+            f"Unsloth: FSDP2 runs the {len(samples)} micro-batches of each step layer by layer, so each sharded "
+            f"decoder unit is gathered once per step for the forward and once for the backward instead of "
+            f"{len(samples)} times each, and reduce-scattered once ({need / 2**30:.2f} GiB of layer inputs held). "
+            "UNSLOTH_FSDP2_LAYER_MAJOR = 0 turns it off.",
+        )
+    else:
+        _say_once(
+            trainer,
+            "on",
+            f"Unsloth: offload_layers runs the {len(samples)} micro-batches of each step layer by layer, so each "
+            f"swapped layer is fetched once per step instead of {len(samples)} times "
+            f"({need / 2**30:.2f} GiB of layer inputs held). UNSLOTH_OFFLOAD_LAYER_MAJOR = 0 turns it off.",
+        )
     trainer._unsloth_layer_major_window = (samples, losses, 1)
     return losses[0]
 
@@ -1366,7 +1564,11 @@ def patch_layer_major_gradient_accumulation(Trainer):
         except (TypeError, ValueError):
             return out
         # Only for trainers whose training_step reaches the wrapper below, which consumes it each step.
-        if isinstance(samples, list) and len(samples) > 1 and _mode() != "off":
+        if (
+            isinstance(samples, list)
+            and len(samples) > 1
+            and (_mode() != "off" or _fsdp2_candidate(self))
+        ):
             ok = _trainer_ok(self) and _instance_overrides(self) is None
             if _world_size() > 1:
                 # Every rank stashes or none does: a rank-local wrapper (a rank 0 observer) must not leave the
