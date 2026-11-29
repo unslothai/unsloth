@@ -54,11 +54,15 @@ WAN_AUTO_CAPABILITIES = frozenset({(8, 0)})
 # 10.3 by 4 (2.89x); against a bf16 eager reference with fp32 attention, the paired upper bound of batched minus
 # solo LPIPS is 0.0085 by 2 and 0.0080 by 4 over 72 clips each (audio 0.0029 / 0.0086), and a clip's frames and
 # audio are bit-identical when only its neighbour changes.
-# A14B stays serial on Auto: batch of 2 is only 1.02x (A100), its 14B experts are compute bound.
-AUTO_FAMILIES = (WAN_FAMILIES - {"wan2.2-t2v-a14b"}) | {LTX25_FAMILY}
+# A14B stays serial on Auto: batch of 2 is only 1.02x (A100). Wan 2.1 was never measured batched.
+WAN_AUTO_FAMILIES = frozenset({"wan2.2-ti2v-5b"})
+AUTO_FAMILIES = WAN_AUTO_FAMILIES | {LTX25_FAMILY}
 # Batch sizes Auto may run, per family: the sizes whose quality gate passed. Another size renders its clips one at
 # a time (force runs any size).
-AUTO_SIZES = {LTX25_FAMILY: frozenset({2, 4})}
+AUTO_SIZES = {LTX25_FAMILY: frozenset({2, 4}), "wan2.2-ti2v-5b": frozenset({2, 4})}
+# (width, height, frames, fewest steps) the gates ran at; other shapes stay serial on Auto (speedup and
+# byte-identity are shape dependent). Unlisted families have no shape gate.
+AUTO_SHAPES = {"wan2.2-ti2v-5b": frozenset({(960, 544, 33, 12)})}
 
 _OFF = frozenset({"0", "off", "false", "no", "disable", "disabled"})
 _FORCE = frozenset({"force", "always", "on", "1", "true", "yes"})
@@ -197,6 +201,31 @@ def auto_size_decline(state: Any, rows: int) -> Optional[str]:
     return None
 
 
+def auto_shape_decline(
+    family: Any, *, width: Any, height: Any, num_frames: Any, steps: Any
+) -> Optional[str]:
+    """Why Auto renders this shape serially (not in ``AUTO_SHAPES``), else None. ``steps=None`` = family default."""
+    if mode() != "auto":
+        return None
+    name = getattr(family, "name", None)
+    shapes = AUTO_SHAPES.get(name)
+    if shapes is None:
+        return None
+    if steps is None:
+        steps = getattr(family, "default_steps", None)
+    try:
+        shape = (int(width), int(height), int(num_frames), int(steps))
+    except (TypeError, ValueError):
+        return f"Auto batches {name} clips only at a measured shape, and this one is unreadable"
+    if any(shape[:3] == (w, h, f) and shape[3] >= s for w, h, f, s in shapes):
+        return None
+    measured = ", ".join(f"{w}x{h} {f} frames, {s}+ steps" for w, h, f, s in sorted(shapes))
+    return (
+        f"Auto batches {name} clips only at the measured shape ({measured}), not "
+        f"{shape[0]}x{shape[1]} {shape[2]} frames {shape[3]} steps"
+    )
+
+
 def stochastic_sampler(scheduler: Any) -> Optional[str]:
     """Why ``scheduler.step`` draws noise each step, else None. Only the initial noise is per row (one generator
     each); a sampler that renoises every step from a shared stream would shift a clip's draws with the batch."""
@@ -271,8 +300,11 @@ def streamed_load(state: Any) -> bool:
     """Low VRAM: the denoiser streams its weights for every call. The one placement measured faster batched, on
     Wan 2.2 5B (A100-40, 960x544x33, 12 steps, eager, CFG 5): a batch of 4 ran 1.65x to 1.72x the clips per
     minute of serial, every batched clip byte-identical to its solo render. The default group offload (its groups
-    mostly stay on the card) measured 1.00x on the A100-40 and 0.78x to 0.92x on a T4; other tiers are unmeasured."""
-    return str(getattr(state, "memory_mode", "") or "") == "low_vram"
+    mostly stay on the card) measured 1.00x on the A100-40 and 0.78x to 0.92x on a T4; other tiers are unmeasured. On MPS / CPU Low VRAM plans
+    ``offload_policy="none"`` (resident, unmeasured), so the policy must also move weights."""
+    if str(getattr(state, "memory_mode", "") or "") != "low_vram":
+        return False
+    return str(getattr(state, "offload_policy", "") or "none") != "none"
 
 
 def request_decline_reason(
