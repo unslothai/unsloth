@@ -10,6 +10,8 @@ import torch
 import triton
 import triton.language as tl
 
+from ..rocm_build import is_rocm_torch
+
 __all__ = ["int4_residual", "supported"]
 
 _RCP15 = float(torch.tensor(1.0, dtype = torch.float32) / torch.tensor(15.0, dtype = torch.float32))
@@ -97,7 +99,7 @@ def _bf16_ok(device):
 def supported(merged, W, group_size):
     """Whether int4_residual takes these tensors: CUDA (not ROCm), fp32 merge, 16-bit 2D weight, whole groups."""
     return (
-        torch.version.hip is None
+        not is_rocm_torch(torch)
         and W.is_cuda
         and merged.device == W.device
         and W.dim() == 2
