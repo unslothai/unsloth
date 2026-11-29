@@ -490,6 +490,8 @@ def test_auto_batches_a_guided_clip_on_a_low_vram_load(monkeypatch, saved):
     """Auto at the Wan default guidance (CFG above 1): the measured placement (Low VRAM, eager) batches."""
     backend = _backend(monkeypatch)
     monkeypatch.delenv(video_batch.ENV)
+    # The tiny load renders on the CPU; this is the measured card's path.
+    monkeypatch.setattr(video_batch, "auto_card_decline", lambda state: None)
     object.__setattr__(backend._state, "memory_mode", "low_vram")
     object.__setattr__(backend._state, "offload_policy", "group")
     backend.begin_generate(prompt = "a cat", seed = 1, video_id = "l2", batch_open = True, **_SHAPE)
@@ -794,6 +796,8 @@ def _state(**fields):
 
 def test_auto_batches_a_streamed_wan_load_and_keeps_the_rest_serial(monkeypatch):
     monkeypatch.delenv(video_batch.ENV, raising = False)
+    # On a measured card (test_video_batch_first_frame covers the card rule).
+    monkeypatch.setattr(video_batch, "auto_card_decline", lambda state: None)
     assert video_batch.load_decline_reason(_state()) is None
     assert "Low VRAM" in video_batch.load_decline_reason(
         _state(offload_policy = "none", memory_mode = "auto")

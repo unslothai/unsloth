@@ -5213,6 +5213,8 @@ class FastLlamaModel:
     ):
         offload_layers = legacy_offload_layers(kwargs, offload_layers)
         prefetch_depth = prefetch_depth_arg(kwargs)
+        # QAT distillation (models/_qat_distill.py); Unsloth's own option, never a LoraConfig field.
+        qat_distill = kwargs.pop("qat_distill", None)
         # QAT + LoRA mode (models/_qat_lora_merged.py): "merged" / "base" / "auto"; None reads
         # UNSLOTH_QAT_LORA_MODE, else "auto" (merged). Not a LoraConfig field.
         qat_lora_mode = kwargs.pop("qat_lora_mode", None)
@@ -5266,6 +5268,7 @@ class FastLlamaModel:
                 offload_layers = offload_layers,
                 checkpoint_skip_layers = checkpoint_skip_layers,
                 prefetch_depth = prefetch_depth,
+                qat_distill = qat_distill,
                 qat_lora_mode = qat_lora_mode,
                 **kwargs,
             )
@@ -5766,8 +5769,15 @@ class FastLlamaModel:
 
         if qat_scheme is not None:
             print("Unsloth: Applying QAT to mitigate quantization degradation")
+            from ._qat_distill import set_qat_distill
+
+            set_qat_distill(model, qat_distill)
             model = FastLlamaModel._prepare_for_qat(
                 model, qat_scheme, lora_mode = qat_lora_mode, lora_default = "auto"
+            )
+        elif qat_distill not in (None, False):
+            raise ValueError(
+                "Unsloth: qat_distill distills a QAT model from its 16-bit base; pass qat_scheme too."
             )
         elif qat_lora_mode is not None:
             raise ValueError("Unsloth: qat_lora_mode needs a qat_scheme.")
