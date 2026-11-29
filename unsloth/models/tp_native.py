@@ -3618,7 +3618,6 @@ _VOCAB_PARALLEL = "_unsloth_vocab_parallel"
 _VOCAB_CHUNK_BYTES = 256 * 2**20
 # Engagement counters, read by tests: whole-logit gathers and vocab-parallel cross entropy calls.
 VOCAB_PARALLEL_CALLS = {"gather": 0, "cross_entropy": 0, "rows": 0}
-# Set to 0 to run every row (ignored ones included) through the head and three collectives per chunk.
 _VOCAB_CE_COMPACT_ENV = "UNSLOTH_TP_VOCAB_CE_COMPACT"
 
 
@@ -3779,7 +3778,6 @@ def _vocab_head_forward(self, x, *args, **kwargs):
 
 
 def _vocab_ce_compact():
-    """UNSLOTH_TP_VOCAB_CE_COMPACT=0 restores the uncompacted, three-collective vocab-parallel cross entropy."""
     import os
     return os.environ.get(_VOCAB_CE_COMPACT_ENV, "1").strip().lower() not in (
         "0",
@@ -3803,7 +3801,7 @@ def _vocab_ce_chunk(head, x, labels, softcap, scale, group, lo, width):
     owned = valid & (local >= 0) & (local < width)
     picked = logits.gather(-1, torch.where(owned, local, 0).unsqueeze(-1)).squeeze(-1)
     if _vocab_ce_compact():
-        # Both partial sums go over the same group with SUM: one all-reduce of [2, rows] instead of two.
+        # Both partials are SUM over one group: stack them into a single all-reduce.
         partial = torch.stack(
             (torch.exp(logits - m.unsqueeze(-1)).sum(-1), torch.where(owned, picked, 0.0))
         )
@@ -3866,9 +3864,7 @@ def vocab_parallel_cross_entropy(
     if n_items is None:
         n_items = (labels != -100).sum().clamp_min(1)
     if _vocab_ce_compact() and not torch.compiler.is_compiling():
-        # Ignored rows add 0 to the loss: drop them before the head GEMM. Every tp rank holds the same labels, so
-        # the kept rows agree across ranks. An all-ignored batch keeps one (masked) row, so the head and the
-        # collectives still run and every parameter still gets its (zero) gradient.
+        # Ranks share labels, so they drop the same rows; all-ignored keeps 1 masked row for collectives and grads.
         keep = (labels != -100).nonzero().squeeze(-1)
         if keep.numel() == 0:
             keep = keep.new_zeros(1)

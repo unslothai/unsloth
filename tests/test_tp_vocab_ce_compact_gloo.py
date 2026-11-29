@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Vocab-parallel cross entropy drops ignored (-100) rows before the head GEMM and sums exp and target in one
-all-reduce (UNSLOTH_TP_VOCAB_CE_COMPACT, default on). On a gloo CPU world (2 and 4 ranks), fp32: loss and every
-gradient match the uncompacted three-collective path (=0) and one process, for partly ignored, all-ignored,
-no-ignored, boundary-target and gradient-accumulation batches; the head sees only the supervised rows and each
-chunk runs two collectives instead of three."""
-
 import multiprocessing
 import os
 
@@ -35,7 +29,7 @@ _CHUNK = 3
 
 
 def _labels(kind, vocab, width, generator):
-    """[2, 12] labels before the shift: kind = partial (~25% supervised), none (all ignored), all, boundary."""
+    """[2, 12] labels before the shift, which the CE applies."""
     labels = torch.randint(0, vocab, (2, 12), generator = generator)
     if kind == "none":
         labels.fill_(-100)
@@ -45,7 +39,6 @@ def _labels(kind, vocab, width, generator):
         keep[1, 8:11] = True
         labels[~keep] = -100
     elif kind == "boundary":
-        # Targets on both edges of every rank's vocab slice, a few ignored rows between.
         edges = sorted({e for lo in range(0, vocab, width) for e in (lo, lo + width - 1)})
         flat = labels.reshape(-1)
         for i, e in enumerate(edges):
@@ -76,7 +69,6 @@ def _run(
     compact,
     ref = False,
 ):
-    """Loss values and grads (hidden per micro-batch + head parameters), plus forward collective counts."""
     os.environ[_ENV] = "1" if compact else "0"
     model.zero_grad(set_to_none = True)
     head = _head(model)
@@ -132,7 +124,7 @@ def _case_compact(rank, world, tmp, head, overrides):
     for kind in ("partial", "none", "all", "boundary", "ga"):
         g = torch.Generator().manual_seed(7)
         if kind == "ga":
-            # Two micro-batches, one loss normaliser: num_items_in_batch over both (the Trainer's GA contract).
+            # Two micro-batches, one loss normaliser (the Trainer's GA contract).
             labels_list = [
                 _labels("partial", vocab, width, g),
                 _labels("boundary", vocab, width, g),
@@ -224,8 +216,6 @@ def test_compacted_vocab_ce_matches_the_uncompacted_path(world, head):
             for name in old["grads"]:
                 _close(new["grads"][name], old["grads"][name], f"{kind} {name}")
                 _close(new["grads"][name], ref["grads"][name], f"{kind} ref {name}")
-            # Engagement: the head saw only the supervised rows (one masked row when there are none), and each
-            # chunk ran MAX + one SUM instead of MAX + two SUMs.
             total_rows = 24 * len(arms["valid"])
             kept = [max(v, 1) for v in arms["valid"]]
             assert old["rows"] == total_rows, (kind, old["rows"])
