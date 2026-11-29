@@ -2691,8 +2691,7 @@ async def get_gguf_variants_answer(
                     requirement.mmproj_filenames
                 ):
                     continue
-                # A finalized LFS blob proves completeness in a symlink cache. A copied
-                # snapshot needs the old revision's own manifest and declared sizes.
+                # Copies lack a blob hash, so they need the old revision's manifest and sizes.
                 try:
                     snapshot_dir = snap.resolve(strict = True)
                     blobs_dir = (snap.parent.parent / "blobs").resolve()
