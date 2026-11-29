@@ -128,3 +128,53 @@ def test_anima_row_fusion_reads_the_serving_load(monkeypatch, no_local_verdicts)
     assert not quality.family_card_ok("anima", pipe)
     # A pipe no loaded state holds cannot prove its load.
     assert not quality.family_card_ok("anima", types.SimpleNamespace(transformer = object()))
+
+
+def _h3_state(**over):
+    pipe = types.SimpleNamespace(transformer = None)
+    base = dict(
+        family = types.SimpleNamespace(name = "minimax-h3-image"),
+        pipe = pipe,
+        repo_id = "MiniMaxAI/H3-Image",
+        transformer_quant = "int8",
+        text_encoder_quant = "int8",
+        int8_policy = None,
+        offload_policy = "none",
+        cuda_graphs = (),
+        speed_optims = (),
+    )
+    base.update(over)
+    return types.SimpleNamespace(**base)
+
+
+def test_the_race_key_separates_baked_loras_encoder_precision_and_int8_attention():
+    from core.inference import diffusion_batch_race as race
+    from core.inference.diffusion_int8_attention import Int8Policy
+
+    state = _h3_state()
+    key = race.load_key(state)
+    assert race.load_key(_h3_state()) == key
+    assert race.load_key(_h3_state(text_encoder_quant = None)) != key
+    assert race.load_key(_h3_state(int8_policy = Int8Policy(request = "off"))) != key
+    assert race.load_key(_h3_state(int8_policy = Int8Policy(request = "on"))) != race.load_key(
+        _h3_state(int8_policy = Int8Policy(request = "off"))
+    )
+    baked = _h3_state()
+    baked.pipe._unsloth_loras = (("adapted", "adapted.safetensors", 0.8),)
+    baked.pipe._unsloth_loras_baked = True
+    assert race.load_key(baked) != key
+
+
+def test_an_h3_verdict_never_serves_a_load_with_active_adapters(monkeypatch):
+    from core.inference import diffusion_minimax_h3_image_batch_race as h3r
+
+    state = _h3_state()
+    serving = {"promoted": True, "engaged": True, "rows_exact": True, "solo_exact": True}
+    monkeypatch.setattr(h3r, "state_of", lambda pipe: state)
+    monkeypatch.setattr(h3r, "lookup", lambda *a: dict(serving))
+    assert h3r.measured_size(state.pipe, 1024, 1024, 20, 3) == 3
+    state.pipe._unsloth_loras = (("adapted", "adapted.safetensors", 0.8),)
+    assert h3r.measured_size(state.pipe, 1024, 1024, 20, 3) is None
+    # Attached at zero weight: no adapter runs, the adapter-free verdict holds.
+    state.pipe._unsloth_loras = (("adapted", "adapted.safetensors", 0.0),)
+    assert h3r.measured_size(state.pipe, 1024, 1024, 20, 3) == 3

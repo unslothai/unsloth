@@ -280,9 +280,32 @@ def load_key(state: Any) -> str:
         "graphs" if getattr(state, "cuda_graphs", ()) else "nographs",
         _compile_state(state),
         str(getattr(state, "transformer_cache", None) or ""),
+        "te:" + str(getattr(state, "text_encoder_quant", None) or "bf16"),
+        "int8attn:" + _int8_attention_token(state),
+        "lora:" + _baked_lora_token(pipe),
         topology(state),
     )
     return "|".join(parts)
+
+
+def _int8_attention_token(state: Any) -> str:
+    """The load's INT8 attention policy (``force`` / ``off`` / the env-resolved mode); unreadable is its own token."""
+    policy = getattr(state, "int8_policy", None)
+    if policy is None:
+        return ""
+    try:
+        return str(policy.mode)
+    except Exception:  # noqa: BLE001
+        return "policy?"
+
+
+def _baked_lora_token(pipe: Any) -> str:
+    """Adapters baked into the weights at load (a baked adapter is part of the build, even at scale 0)."""
+    try:
+        from .diffusion import _baked_lora_names
+        return ",".join(sorted(_baked_lora_names(pipe))) if pipe is not None else ""
+    except Exception:  # noqa: BLE001 - unreadable: its own key, never another load's verdict
+        return "lora?"
 
 
 def shape_key(
