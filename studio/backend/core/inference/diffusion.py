@@ -18463,6 +18463,11 @@ class DiffusionBackend:
                                 cuda_graph.reset_all(state.cuda_graphs)
                             if len(chunk) < 2 or not oom:
                                 raise
+                            from .diffusion_batched import oom_split_blocked
+
+                            if oom_split_blocked():
+                                # Admitted only at this size (a seeded cohort, a race arm): the caller decides.
+                                raise
                             # OOM backoff: halve the failed chunk and retry; per-image seeds keep every retry reproducible.
                             empty_cache = getattr(getattr(torch, "cuda", None), "empty_cache", None)
                             if callable(empty_cache):
