@@ -408,6 +408,15 @@ def _structural_blocker(model, layers):
         for module in layer.modules():
             if getattr(module, "is_kv_shared_layer", False) is True:
                 return "decoder layers share key / value states (KV sharing)"
+    # Block attention residuals (Inkling-2, Inkling-2-Loop): every layer also takes `block_states`, the stacked
+    # inputs of the earlier block boundary layers. Those carry gradients into trained weights, so unsloth_zoo's
+    # window would only abort at the first layer after the second boundary, after that layer's forwards.
+    block = getattr(config, "n_layers_per_attn_res_block", None)
+    if isinstance(block, int) and not isinstance(block, bool) and block > 0:
+        return (
+            "decoder layers read earlier layers' outputs through block attention residuals "
+            f"(n_layers_per_attn_res_block = {block})"
+        )
     for cls in {type(layer) for layer in layers}:
         if not _hidden_first(cls):
             return f"{cls.__name__}.forward does not take the hidden states first"

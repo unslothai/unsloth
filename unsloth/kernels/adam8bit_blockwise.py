@@ -30,6 +30,7 @@ import torch
 import triton
 import triton.language as tl
 
+from ..rocm_build import is_rocm_torch
 from .triton_launch import tag_compile_cache
 
 __all__ = [
@@ -43,7 +44,7 @@ __all__ = [
 ]
 
 BLOCKSIZE = 256  # bitsandbytes' blockwise optimizer block (Optimizer2State.init_state)
-_EXACT = torch.version.hip is None and os.environ.get("TRITON_INTERPRET", "0") != "1"
+_EXACT = not is_rocm_torch(torch) and os.environ.get("TRITON_INTERPRET", "0") != "1"
 _ROWS = 4  # 256-element blocks per program
 _ELEMS_32 = 1024  # elements per program, 32-bit state
 

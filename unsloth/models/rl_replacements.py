@@ -1296,6 +1296,35 @@ def online_dpo_trainer__forward(function_name, function):
 RL_FUNCTIONS["online_dpo_trainer"].append(online_dpo_trainer__forward)
 
 
+# Online DPO / GKD rollouts set use_cache = not gradient_checkpointing; Unsloth's unwrap turns checkpointing off for
+# generate, so keep the cache. Read once at import, also by PatchRL: set UNSLOTH_RL_EXPERIMENTAL_FAST_GENERATE=0
+# before importing Unsloth to keep TRL's setting and rollout path.
+_EXPERIMENTAL_FAST_GENERATE = os.environ.get("UNSLOTH_RL_EXPERIMENTAL_FAST_GENERATE", "1") != "0"
+_GC_GATED_USE_CACHE = re.compile(
+    r"(?P<key>[\"']use_cache[\"']\s*:\s*|use_cache\s*=\s*)"
+    r"(?:True if not (?:self\.)?args\.gradient_checkpointing else False"
+    r"|False if (?:self\.)?args\.gradient_checkpointing else True)"
+)
+
+
+def rl_generation_config_use_cache(function_name, function):
+    if function_name != "__init__" or "gradient_checkpointing" not in function:
+        return function
+    return _GC_GATED_USE_CACHE.sub(
+        lambda m: m.group("key")
+        + "(_EXPERIMENTAL_FAST_GENERATE or not args.gradient_checkpointing)",
+        function,
+    )
+
+
+RL_FUNCTIONS["online_dpo_trainer"].append(rl_generation_config_use_cache)
+RL_FUNCTIONS["gkd_trainer"].append(rl_generation_config_use_cache)
+for _rollout_trainer in ("online_dpo_trainer", "gkd_trainer"):
+    RL_PRE_ITEMS[_rollout_trainer].append(
+        "from unsloth.models.rl_replacements import _EXPERIMENTAL_FAST_GENERATE"
+    )
+
+
 def _unsloth_online_dpo_mm_types(self, model, prompt_ids, completion_ids, vision_inputs):
     """mm_token_type_ids for Online DPO's forward, or None. Transformers 5.x M-RoPE models (Qwen2-VL, Qwen2.5-VL,
     ...) refuse image_grid_thw without them, and TRL < 1.17 never puts them in vision_inputs. Prompt image / video
@@ -8066,6 +8095,15 @@ def grpo_trainer_compute_loss(function_name, function):
         else:
             _unsloth_grpo_defer_metric(self, self._metrics["completion_length"], completion_length)
             _unsloth_grpo_defer_metric(self, self._metrics["kl"], mean_kl)
+        # Reuses the loss's entropy mean (set only if it scored entropies); no extra vocab pass.
+        _entropy_mean = self.__dict__.pop("_unsloth_grpo_entropy_mean", None)
+        if _entropy_mean is not None:
+            _entropy_target = (
+                self._metrics[mode]["entropy"]
+                if "train" in self._metrics
+                else self._metrics["entropy"]
+            )
+            _unsloth_grpo_defer_metric(self, _entropy_target, _entropy_mean)
 
         if delta is not None and (
             (self.use_vllm and getattr(self, "vllm_importance_sampling_correction", False))

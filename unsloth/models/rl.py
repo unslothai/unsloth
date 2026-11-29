@@ -48,6 +48,7 @@ except ImportError:  # unsloth_zoo predates the scope
 from ..device_type import DEVICE_COUNT, DEVICE_TYPE, clean_gpu_cache
 from . import _decode_graphs
 from .rl_replacements import (
+    _EXPERIMENTAL_FAST_GENERATE,
     _class_source,
     _unsloth_forward_returns_hidden_states,
     _unsloth_get_model_config,
@@ -533,10 +534,30 @@ def PatchRL(FastLanguageModel):
                 setattr(current_trainer, unwrap, unsloth_unwrap_model_for_generation)
             except:
                 continue
-    # TRL >= 0.29 keeps PPO only under trl.experimental, which the trl.trainer walk above never sees.
-    ppo_module = _import_trl_experimental_trainers().get("ppo")
-    if ppo_module is not None and hasattr(ppo_module, unwrap):
-        setattr(ppo_module, unwrap, unsloth_unwrap_model_for_generation)
+
+    @contextmanager
+    def unsloth_unwrap_model_for_generation_experimental(model, *args, **kwargs):
+        # Only training rollouts: an eval-mode model (GKD's frozen teacher, SDFT evaluation) keeps TRL's context, since
+        # Unsloth's exits into for_training() with the cache off.
+        context = (
+            unsloth_unwrap_model_for_generation if model.training else unwrap_model_for_generation
+        )
+        with context(model, *args, **kwargs) as unwrapped_model:
+            yield unwrapped_model
+
+    # TRL >= 0.29 trainers under trl.experimental (Online DPO, GKD, PPO, ...) would otherwise roll out in the
+    # training forward. UNSLOTH_RL_EXPERIMENTAL_FAST_GENERATE=0 (read at import) swaps only PPO's.
+    for name, experimental_module in _import_trl_experimental_trainers().items():
+        if (_EXPERIMENTAL_FAST_GENERATE or name == "ppo") and hasattr(experimental_module, unwrap):
+            wrapper = (
+                unsloth_unwrap_model_for_generation
+                if name == "ppo"
+                else unsloth_unwrap_model_for_generation_experimental
+            )
+            try:
+                setattr(experimental_module, unwrap, wrapper)
+            except Exception:
+                continue
     Trainer.prediction_step = unsloth_prediction_step
     _patch_loss_only_eval_flush(Trainer)
 
@@ -1666,7 +1687,8 @@ _DENSE_ROUTER_AUX_LOSS_OFF = (
 
 # Reentrant checkpointing runs each layer's first forward under no_grad, so the router logits transformers
 # records there carry no graph: the aux loss is logged but adds no gradient. FastModel MoE loads already
-# checkpoint non-reentrantly (vision.py, _router_aux_loss_on); a model from a plain from_pretrained still gets
+# checkpoint non-reentrantly (vision.py: at load with output_router_logits on, else from here or from the first
+# forward asking for router logits, ensure_router_aux_non_reentrant); a model from a plain from_pretrained still gets
 # the config's use_reentrant pin, so undo it when the aux loss is on. Gemma 3n / 4 keep reentrant, as in vision.py.
 # TRL (SFT / DPO / GRPO / KTO / RLOO / reward / distillation) forces reentrant under DeepSpeed ZeRO-3 on DeepSpeed
 # < 0.19.3 for correct training (deepspeedai/DeepSpeed#8148), so that case keeps it too. ZeRO-3 is read as TRL
@@ -1689,6 +1711,12 @@ _ROUTER_AUX_LOSS_NON_REENTRANT_GC = (
     "        return _V(_ds_version('deepspeed')) < _V('0.19.3')\n"
     "    except Exception:\n"
     "        return True\n"
+    "_unsloth_vision = __import__('sys').modules.get('unsloth.models.vision')\n"
+    "if getattr(self, 'aux_loss_enabled', False) and hasattr(_unsloth_vision, 'ensure_router_aux_non_reentrant'):\n"
+    "    if _unsloth_zero3_needs_reentrant(getattr(self, 'args', None)):\n"
+    "        _unsloth_vision.keep_router_aux_reentrant(getattr(self, 'model', None))\n"
+    "    else:\n"
+    "        _unsloth_vision.ensure_router_aux_non_reentrant(getattr(self, 'model', None))\n"
     "if getattr(self, 'aux_loss_enabled', False) and getattr(getattr(self, 'args', None), 'gradient_checkpointing', False):\n"
     "    _gc_kwargs = getattr(self.args, 'gradient_checkpointing_kwargs', None)\n"
     "    _gc_type = str(getattr(getattr(getattr(self, 'model', None), 'config', None), 'model_type', '') or '').lower()\n"
@@ -3731,6 +3759,16 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    pass\n"
         )
 
+    # Model-based rewards: score in length-sorted micro-batches instead of one batch padded to its longest row.
+    if trainer_file in ("grpo_trainer", "rloo_trainer"):
+        RLTrainer_post += (
+            "try:\n"
+            "    from unsloth.models._reward_model_batching import wrap_reward_models as _unsloth_wrap_reward_models\n"
+            "    _unsloth_wrap_reward_models(self)\n"
+            "except ImportError:\n"
+            "    pass\n"
+        )
+
     # unsloth_distillation_coef / unsloth_sampler_kl_coef: validate once and resolve the teacher (adapter-off base by default).
     if trainer_file == "grpo_trainer":
         RLTrainer_post += (
@@ -4664,6 +4702,14 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             _wrap_grpo_hidden_states_fallback(getattr(created_module, f"Unsloth{RLTrainer_name}"))
         except Exception as e:
             logger.info(f"Unsloth: Could not wrap hidden-state fallback for {RLTrainer_name}: {e}")
+    if trainer_file == "dpo_trainer":
+        try:
+            from .dpo import wrap_dpo_label_smoothing_warning
+            wrap_dpo_label_smoothing_warning(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+        except Exception as e:
+            logger.info(
+                f"Unsloth: Could not add the label_smoothing check to {RLTrainer_name}: {e}"
+            )
     if trainer_file in ("dpo_trainer", "orpo_trainer", "cpo_trainer"):
         # Chosen and rejected share the prompt: run it once (UNSLOTH_DPO_PREFIX_SHARE, dpo_prefix_share.py).
         try:
@@ -6595,6 +6641,46 @@ def _async_grpo_sampler_kl_compute_loss(compute_loss, masked = False):
     return functools.wraps(compute_loss)(namespace[compute_loss.__name__])
 
 
+# TOPR (arXiv 2503.14286 Eq. 6): weight 1 if A >= 0, else min(1, seq pi_theta / pi_rollout); old_log_probs = sampler's.
+_ASYNC_GRPO_TOPR = (
+    "{i}with torch.no_grad():\n"
+    "{i}    _unsloth_seq_log_ratio = torch.zeros("
+    "int(segment_id.max()) + 1 if segment_id.numel() else 0,"
+    " dtype = torch.promote_types(log_ratio.dtype, torch.float32), device = log_probs.device)"
+    ".index_add_(0, segment_id, torch.nan_to_num(log_ratio.detach(), nan = 0.0).to("
+    "torch.promote_types(log_ratio.dtype, torch.float32)))\n"
+    "{i}    _unsloth_topr_weight = torch.where("
+    "advantages >= 0, 1.0, torch.exp(_unsloth_seq_log_ratio.clamp(max = 0.0))[segment_id])\n"
+    "{i}per_token_loss = -advantages * _unsloth_topr_weight.to(log_probs.dtype) * log_probs\n"
+)
+
+
+@functools.lru_cache(maxsize = None)
+def _async_grpo_topr_compute_loss(compute_loss):
+    source = textwrap.dedent(inspect.getsource(compute_loss))
+    lines = source.splitlines(keepends = True)
+    hits = [
+        n for n, line in enumerate(lines) if line.lstrip().startswith("loss = per_token_loss.sum()")
+    ]
+    if len(hits) != 1 or not all(
+        name in source for name in ("segment_id", "log_ratio", "advantages", "log_probs")
+    ):
+        raise ValueError(
+            "Unsloth: unsloth_topr = True could not find where "
+            f"{compute_loss.__qualname__} reduces its per-token loss (TRL >= 1.16), so TOPR cannot be applied."
+        )
+    line = lines[hits[0]]
+    indent = line[: len(line) - len(line.lstrip())]
+    lines.insert(hits[0], _ASYNC_GRPO_TOPR.format(i = indent))
+    namespace = {}
+    exec(
+        compile("".join(lines), f"<unsloth topr {compute_loss.__qualname__}>", "exec"),
+        compute_loss.__globals__,
+        namespace,
+    )
+    return functools.wraps(compute_loss)(namespace[compute_loss.__name__])
+
+
 def _import_trl_async_grpo_module():
     # TRL >= 1.18: stable module (experimental is a subclassing shim, so both are covered); 1.13-1.17: experimental.
     errors = []
@@ -6679,6 +6765,7 @@ def patch_trl_async_grpo():
         importance_sampling_mask = False,
         unsloth_sampler_kl_coef = 0.0,
         unsloth_sampler_kl_estimator = "k1",
+        unsloth_topr = False,
         **kwargs,
     ):
         sampler_kl_coef = float(unsloth_sampler_kl_coef or 0.0)
@@ -6690,7 +6777,20 @@ def patch_trl_async_grpo():
             raise ValueError(
                 f"Unsloth: unsloth_sampler_kl_estimator must be 'k1' or 'k3', not {unsloth_sampler_kl_estimator!r}."
             )
-        if sampler_kl_coef != 0.0:
+        if unsloth_topr:
+            if importance_sampling_mask or sampler_kl_coef != 0.0:
+                raise ValueError(
+                    "Unsloth: unsloth_topr = True replaces the policy loss, so it cannot be combined with "
+                    "importance_sampling_mask or unsloth_sampler_kl_coef."
+                )
+            topr_config = args[1] if len(args) >= 2 else kwargs.get("args")
+            if topr_config is None or getattr(topr_config, "score_centering", False):
+                raise ValueError(
+                    "Unsloth: unsloth_topr = True replaces the policy loss; set score_centering = False in "
+                    "AsyncGRPOConfig so the forward does not compute the unused centering terms."
+                )
+            masked_loss = _async_grpo_topr_compute_loss(type(self).compute_loss)
+        elif sampler_kl_coef != 0.0:
             masked_loss = _async_grpo_sampler_kl_compute_loss(
                 type(self).compute_loss, bool(importance_sampling_mask)
             )
@@ -6806,6 +6906,11 @@ def patch_trl_async_grpo():
                         model.for_inference()
 
         trainer_class.train = train
+    try:
+        from ._async_grpo_resume import patch_async_grpo_resume
+        patch_async_grpo_resume(trainer_class)
+    except Exception as e:
+        logger.info(f"Unsloth: Could not patch the AsyncGRPOTrainer resume cursor: {e}")
     try:
         # Every rollout comes from vLLM, so score the LoRA term in its rounding order.
         _wrap_grpo_vllm_lora_rounding(trainer_class, always = True)

@@ -134,6 +134,13 @@ def measured_size(
     if state is None:
         return None
     try:
+        from .diffusion import _race_adapters_active
+        if _race_adapters_active(getattr(state, "pipe", None)):
+            # The race refuses an adapted load, and its verdicts were measured adapter-free: none serves here.
+            return None
+    except Exception:  # noqa: BLE001 - unreadable adapters: no verdict
+        return None
+    try:
         verdict = lookup(state, width, height, steps, images)
     except Exception:  # noqa: BLE001
         return None
@@ -302,7 +309,10 @@ def run_race(
                 "the load's execution configuration changed during the race; race it again"
             )
         verdict["serves"] = serves(verdict)
-        if persist:
+        if persist and not verdict.get("failed"):
+            # A capacity failure is not a measurement, so it is never stored.
             verdict["persisted"] = record(state, width, height, steps, size, verdict)
+        elif persist:
+            verdict["persisted"] = False
         report["sizes"][str(size)] = verdict
     return report

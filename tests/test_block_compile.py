@@ -471,6 +471,8 @@ def _install_blocks(M, model, monkeypatch):
 def test_fp8_precision_options_are_per_instance_and_reused(monkeypatch, fp8_first):
     import copy
 
+    # The per-instance FP8 region only exists when the class region elides casts (opted out).
+    monkeypatch.setenv("UNSLOTH_BLOCK_EMULATE_PRECISION_CASTS", "0")
     M = _load()
 
     class PrecisionDecoderLayer(torch.nn.Module):
@@ -516,6 +518,42 @@ def test_fp8_precision_options_are_per_instance_and_reused(monkeypatch, fp8_firs
     torch.testing.assert_close(twin(x), original(twin, x) + 1)
     fp8.eval()
     torch.testing.assert_close(fp8(x), original(fp8, x))
+
+
+def test_fp8_layers_share_the_class_region_when_it_keeps_casts(monkeypatch):
+    import torch._inductor.config as inductor_config
+
+    if not hasattr(inductor_config, "emulate_precision_casts"):
+        pytest.skip("torch without emulate_precision_casts")
+    monkeypatch.delenv("UNSLOTH_BLOCK_EMULATE_PRECISION_CASTS", raising = False)
+    M = _load()
+
+    class CastsDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(8, 8)
+
+        def forward(self, x):
+            return self.proj(x)
+
+    plain, fp8 = CastsDecoderLayer(), CastsDecoderLayer()
+    fp8.proj._unsloth_fp8_lora = object()
+    options = []
+
+    def compile(fn, **kwargs):
+        options.append(kwargs["options"].get("emulate_precision_casts", False))
+        return fn
+
+    monkeypatch.setattr(torch, "compile", compile)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(M, "_layers", lambda model: [(model, True)])
+    monkeypatch.setattr(M, "_torch_supported", lambda: True)
+    monkeypatch.setattr(M, "_zero3_partitioned", lambda *args: False)
+    for layer in (fp8, plain):
+        M.patch_block_compile(layer)
+    assert M._COMPILE_OPTIONS["emulate_precision_casts"] is True
+    assert options == [True]
+    assert "forward" not in fp8.__dict__ and "forward" not in plain.__dict__
 
 
 def _outer_loss(

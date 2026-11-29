@@ -7982,6 +7982,9 @@ def unsloth_generic_save(
                 "Unsloth: `dtype` needs a newer unsloth_zoo. Update via "
                 "`pip install --upgrade --no-cache-dir unsloth_zoo`."
             )
+        if not in_place:
+            from unsloth.models.qat_expert_stacks import raise_if_export_cannot_use_trained_stacks
+            raise_if_export_cannot_use_trained_stacks(model)
         _trained_rope_factor = _gemma_rope_the_zoo_export_drops(model)
         if _trained_rope_factor is not None and push_to_hub:
             raise RuntimeError(
@@ -7995,6 +7998,9 @@ def unsloth_generic_save(
 
         # A packed GGUF base has no 16-bit checkpoint to read: merge onto its dequantized copy.
         _merge_stack = ExitStack()
+        if not in_place:
+            from unsloth.models.qat_expert_stacks import release_export_caches
+            _merge_stack.callback(release_export_caches)  # on success and on failure
         try:
             _gguf_resolver = (
                 None
@@ -8589,6 +8595,9 @@ def _unsloth_save_torchao_with_attached_config(
     """Save a QAT-trained model by converting fake-quantized weights to real quantized weights."""
     if isinstance(model, (PeftModelForCausalLM, PeftModel)):
         # Quantizing in place leaves int4 base layers the LoRA merge cannot read, so merge in 16-bit and quantize the reload with the QAT configs.
+        from .models._qat_lora_merged import warn_base_only_qat_export
+
+        warn_base_only_qat_export(model)
         torchao_config = _merged_torchao_config_for_peft_qat(model)
         untied_lm_head = _peft_untied_lm_head(model)
         _strip_torchao_fake_quantization(model)

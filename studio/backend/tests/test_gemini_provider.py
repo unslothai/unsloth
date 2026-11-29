@@ -945,6 +945,22 @@ def test_image_generation_tool_sets_response_modalities_on_image_model(monkeypat
     assert captured["body"]["generationConfig"]["responseModalities"] == ["TEXT", "IMAGE"]
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_native_vertex_requests_image_output_only_when_enabled(monkeypatch, enabled):
+    captured = _capture_body(
+        monkeypatch,
+        model = "gemini-3.1-flash-image",
+        base_url = "https://aiplatform.googleapis.com/v1/publishers/google",
+        enabled_tools = ["image_generation"] if enabled else [],
+    )
+    assert captured["body"]["generationConfig"]["responseModalities"] == (
+        ["TEXT", "IMAGE"] if enabled else ["TEXT"]
+    )
+    assert (
+        "/publishers/google/models/gemini-3.1-flash-image:streamGenerateContent" in captured["url"]
+    )
+
+
 def test_image_response_emits_image_b64_tool_event(monkeypatch):
     """`inlineData` parts become a tool_end with image_b64 + image_mime."""
     fake_b64 = base64.b64encode(b"PNG-BYTES").decode()
@@ -1281,6 +1297,21 @@ def _turns_with_image(captured) -> list[bool]:
         for c in captured["body"]["contents"]
         if c["role"] == "user"
     ]
+
+
+@pytest.mark.parametrize(
+    "image_sizes, limit",
+    [([8] * 9, "8 images"), ([7_400_000, 7_400_000], "14 MiB")],
+)
+def test_an_over_budget_current_turn_does_not_reach_gemini(monkeypatch, image_sizes, limit):
+    parts = [{"type": "text", "text": "Compare these"}]
+    parts.extend(
+        _image_turns([bytes(size) for size in image_sizes])[i]["content"][1]
+        for i in range(0, len(image_sizes) * 2 - 1, 2)
+    )
+    messages = [{"role": "user", "content": parts}]
+    assert "body" not in _capture_body(monkeypatch, messages = messages)
+    assert any(limit in line for line in _collect(monkeypatch, [], messages = messages))
 
 
 def test_newest_image_survives_the_per_request_image_count_cap(monkeypatch):

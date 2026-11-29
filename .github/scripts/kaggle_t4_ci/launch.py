@@ -39,6 +39,14 @@ from gate import GONE_MARKERS  # noqa: E402
 
 API_ROOT = "https://www.kaggle.com/api/v1"
 RESULT_PREFIX = "T4_SMOKE_REPORT "
+
+
+def failed_payload_names(failing: list) -> str:
+    """Every payload report names itself under "label" (run_t4_smoke.py, the gptoss / GRPO payloads, the
+    install probe in build_kernel.py)."""
+    return ", ".join(str(r.get("label") or r.get("payload") or "?") for r in failing)
+
+
 OUTPUT_SUFFIX = "_output.ipynb"
 
 TERMINAL_OK = {"COMPLETE"}
@@ -1107,7 +1115,8 @@ def main() -> int:
         if failing:
             result["verdict"] = "fail"
             result["reason"] = (
-                f"{len(failing)} of {len(reports)} payload(s) failed their " f"assertions"
+                f"{len(failing)} of {len(reports)} payload(s) failed their "
+                f"assertions: {failed_payload_names(failing)}"
             )
         elif len(reports) < args.expect:
             result["verdict"] = "partial"
