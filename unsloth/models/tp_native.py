@@ -5603,6 +5603,15 @@ def ep_packed_load_cut(model, experts):
     return None
 
 
+def ep_gguf_load_cut(model, experts):
+    """ep_packed_load_cut for a gguf_packed load's expert stacks (gguf_packed reads rows [lo, hi) of each), or None
+    outside a gguf_packed expert parallel load or when its device map offloads."""
+    info = _EP_PACKED_LOAD.get()
+    if info is None or not info.get("gguf_cut"):
+        return None
+    return ep_packed_load_cut(model, experts)
+
+
 def ep_packed_load_count(loaded_bytes, kept_bytes):
     """packed_expert_loader read one packed expert stack for this rank's experts only."""
     info = _EP_PACKED_LOAD.get()
@@ -5746,12 +5755,22 @@ def _guard_preloaded_save(model):
     model.save_pretrained = save_pretrained
 
 
-def _ep_packed_load(original, cls, name, args, kwargs, mesh, state):
+def _ep_packed_load(
+    original,
+    cls,
+    name,
+    args,
+    kwargs,
+    mesh,
+    state,
+    gguf = False,
+):
     """transformers' own load of an otherwise quantized checkpoint under expert parallel loading:
     packed_expert_loader reads each packed expert stack for this rank's experts only (ep_packed_load_cut), and a
     routed expert stack transformers' converters build and set (gpt-oss MXFP4 kept packed by unsloth_zoo or
     dequantized) is cut to this rank's experts as soon as it is set (transformers 5), unless the device map
-    offloads (its dispatch expects the whole stacks)."""
+    offloads (its dispatch expects the whole stacks). `gguf`: a gguf_packed load, whose GGUF expert stacks are
+    read for this rank's experts only (ep_gguf_load_cut); nothing is cut after it is set."""
     from .fsdp2_load import sharded_load_memory
 
     owner = object()
@@ -5764,8 +5783,10 @@ def _ep_packed_load(original, cls, name, args, kwargs, mesh, state):
         "sharded_expert_stacks": 0,
         "loaded_bytes": 0,
         "kept_bytes": 0,
-        "converter_cut": _keeps_experts_on_device(kwargs.get("device_map"))
+        "converter_cut": not gguf
+        and _keeps_experts_on_device(kwargs.get("device_map"))
         and _install_converter_cut_setter(),
+        "gguf_cut": gguf and _keeps_experts_on_device(kwargs.get("device_map")),
     }
     # As _tp_load_quantizing: an enclosing sharded_loading passes this load through, a nested one is ordinary.
     state["active"] = True
@@ -6150,9 +6171,13 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
             finally:
                 state.pop("on_load", None)
         if chunked is None or on_load or mesh.ndim != 1:
-            if other and not fp8 and mesh.ndim == 1 and mesh.size() > 1:
-                # A pre-quantized packed checkpoint: packed_expert_loader reads this rank's experts only.
-                return _ep_packed_load(original, cls, name, args, original_kwargs, mesh, state)
+            gguf = bool(original_kwargs.get("gguf_file")) and _is_gguf_packed_load(original_kwargs)
+            if (other and not fp8 or gguf) and mesh.ndim == 1 and mesh.size() > 1:
+                # A pre-quantized packed checkpoint: packed_expert_loader reads this rank's experts only; a
+                # gguf_packed load reads only this rank's rows of every GGUF expert stack (gguf_packed).
+                return _ep_packed_load(
+                    original, cls, name, args, original_kwargs, mesh, state, gguf = gguf
+                )
             return original(cls, name, *args, **original_kwargs)
         state["on_load"] = False
         try:

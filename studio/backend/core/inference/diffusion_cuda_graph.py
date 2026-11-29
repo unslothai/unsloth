@@ -21,6 +21,7 @@ from typing import Any, Optional
 
 from .diffusion_bg_compile import capture_suppressed as _bg_capture_suppressed
 from .diffusion_bg_compile import eager_forced as _bg_eager_forced
+from .diffusion_offload_prefetch import placement_epoch as _placement_epoch
 
 BG_PLANNED_REPLAY_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_PLANNED"
 
@@ -1364,6 +1365,30 @@ def _router_layer(module: Any) -> Any:
     return slot if getattr(type(slot), "_unsloth_cfg_router_layer", False) is True else None
 
 
+_STREAMED = "streamed"
+
+
+def _offload_hooked(module: Any) -> bool:
+    registry = getattr(module, "_diffusers_hook", None)
+    return any("offload" in str(name) for name in (getattr(registry, "hooks", None) or {}))
+
+
+def _weights_token(module: Any) -> Any:
+    """Where a resident denoiser's weights sit: their leaf data pointers, ``_STREAMED`` while an offload group added
+    after the graphs were armed (``diffusion_memory.hook_resident_denoiser``) streams, None when unreadable."""
+    try:
+        if _offload_hooked(module):
+            from .diffusion_memory import _offload_groups
+            if any(not getattr(g, "_unsloth_resident", False) for g in _offload_groups(module)):
+                return _STREAMED
+        out: list = []
+        for t in _module_tensors(module):
+            _leaf_ptrs(t, out)
+        return tuple(out)
+    except Exception:  # noqa: BLE001 - unreadable: the graphs keep replaying as before
+        return None
+
+
 class _Entry:
     """One captured graph plus the static buffers it replays into."""
 
@@ -1518,6 +1543,15 @@ class GraphedForward:
         # Why this load records no more batched graphs (an OOM recording one), else None.
         self._batched_off: Optional[str] = None
         self.valid_token: Any = None
+        # Resident only (no placement): the weight addresses the cached graphs recorded, re-read on a placement epoch
+        # change. Offload hooks added after arming move the weights, and a replay would read the old addresses.
+        self._weights_epoch: Any = None
+        self._weights_at: Any = None
+        self._weights_streamed = False
+        # Set once the module has offload hooks; until then an epoch change costs no weight walk.
+        self._weights_hooked = False
+        # Keys dropped because the weights moved: they re-record (same shapes) instead of running length-eager.
+        self._moved_keys: set = set()
         # A text-length-keyed denoiser would record a graph per prompt; each image scope records
         # lengths only in its first render, sealed once a graph replays or the render ends, then
         # unseen lengths run ungraphed (same image); a new scope gets its own window.
@@ -1641,6 +1675,39 @@ class GraphedForward:
         getattr(self, "_edit_keys", set()).clear()
         self._warmed.clear()
         self.valid_token = token
+
+    def _resident_weights_streamed(self) -> bool:
+        """Resident graphs: drop them once the weights sit elsewhere than where they recorded; True while streamed."""
+        epoch = _placement_epoch()
+        if epoch == self._weights_epoch:
+            return self._weights_streamed
+        self._weights_epoch = epoch
+        if not self._weights_hooked:
+            try:
+                self._weights_hooked = _offload_hooked(self.module)
+            except Exception:  # noqa: BLE001 - unreadable: the graphs keep replaying as before
+                return False
+            if not self._weights_hooked:
+                return False
+        token = _weights_token(self.module)
+        self._weights_streamed = token is _STREAMED
+        if (
+            not self._weights_streamed
+            and token is not None
+            and self._weights_at is not None
+            and token != self._weights_at
+        ):
+            if self.cache:
+                self._moved_keys.update(self.cache)
+                if self.logger is not None:
+                    self.logger.info(
+                        "diffusion.cuda_graph: %s weights moved under its %d graph(s); they re-record",
+                        type(self.module).__name__,
+                        len(self.cache),
+                    )
+                self._invalidate_for_placement(None)
+            self._weights_at = None
+        return self._weights_streamed
 
     def _unbatched_count(self) -> int:
         batched = getattr(self, "_batched", {})
@@ -2064,6 +2131,10 @@ class GraphedForward:
                 self.cache or not self._slower
             ):
                 self.capture_error = None
+        elif self._resident_weights_streamed():
+            # Part of the weights is on the host copy: neither a replay nor a capture can see the hooks' onloads.
+            self.stats["streamed_eager"] = self.stats.get("streamed_eager", 0) + 1
+            return self._eager(args, kwargs)
 
         call = self.orig
         # Every eager fallback below runs the caller's own call, never the planned one.
@@ -2147,7 +2218,10 @@ class GraphedForward:
                 self._render_scopes.add(scope)
             if (
                 scope in getattr(self, "_sealed_scopes", ())
-                and (self.placement is None or key not in self._recorded)
+                and not (
+                    key in self._recorded
+                    and (self.placement is not None or key in self._moved_keys)
+                )
                 and not (self.plan is not None and key in self._open_warmups)
                 # a key the first render already ran (real warm-ups it did not finish) records, as it would have then
                 and key not in getattr(self, "_real_warm_closed", ())
@@ -2328,6 +2402,9 @@ class GraphedForward:
                 return self._eager(eager_args, eager_kwargs)
             entry = captured
             self.cache[key] = entry
+            if self.placement is None:
+                self._weights_at = _weights_token(self.module)
+                self._moved_keys.discard(key)
             if rows is not None:
                 self._batched[key] = rows[0]
                 canvas = _BATCH_CANVAS.get()

@@ -119,6 +119,28 @@ _LTX25_FUSED_A100 = {
 for _ltx_card in ("NVIDIA A100-SXM4-40GB", "NVIDIA A100-SXM4-80GB"):
     SHIPPED[("ltx-2.5-dev-fused-guidance", _ltx_card, "any")] = dict(_LTX25_FUSED_A100)
 
+# LTX-2.5 dev STG prefix reuse (fused guidance off), A100-80 resident, same canvas, weights and reference, n=24
+# (paired over the same seeds on the same VM). Batch-2 vs batch-1 GEMM tiling only; the reuse sits closer to the
+# reference than main, inside main's kernel-swap floor (LTX-2 full-mask drop off) on both LPIPS metrics.
+SHIPPED[("ltx-2.5-dev-stg-prefix", "NVIDIA A100-SXM4-80GB", "any")] = {
+    "verdict": "PASS",
+    "n": 24,
+    "upper": -0.0069,
+    "mean": -0.0202,
+    "worst_upper": -0.0110,
+    "worst_mean": -0.0250,
+    "audio_upper": 0.0004,
+    "kernel_floor_upper": 0.0007,
+    "kernel_floor_worst_upper": -0.0002,
+    "vs_kernel_floor_upper": 0.0003,
+    "vs_kernel_floor_worst_upper": 0.0002,
+    "eps": EPS,
+    "steps": 30,
+    "path": "any",
+    "metric": "mean-frame LPIPS (alex) to an fp32-activation reference",
+    "source": "ltx25_stgp vm1 + vm2 (base 489962ada6)",
+}
+
 _LOCK = threading.Lock()
 _DEVICE_CLASS: dict[str, Optional[str]] = {}
 

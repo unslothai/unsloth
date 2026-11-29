@@ -17,6 +17,7 @@ peft = pytest.importorskip("peft")
 import unsloth  # noqa: F401
 from unsloth.models import _qat_lora_merged as qlm
 from unsloth.models._utils import _prepare_model_for_qat
+from unsloth.rocm_build import is_rocm_torch
 
 DIM = 128
 SCHEMES = ["int4", "int8", "cactus", "int8-int4", "fp8-int4", "fp8-fp8"]
@@ -412,7 +413,12 @@ def test_compiles_without_graph_breaks(monkeypatch):
 
 
 def _sm100():
-    return torch.cuda.is_available() and torch.cuda.get_device_capability()[0] >= 10
+    # ROCm reports the gfx arch as the capability (gfx1151 = 11.5): no NVFP4 / MXFP8 tensor cores there.
+    return (
+        torch.cuda.is_available()
+        and not is_rocm_torch(torch)
+        and torch.cuda.get_device_capability()[0] >= 10
+    )
 
 
 @pytest.mark.skipif(not _sm100(), reason = "NVFP4 / MXFP8 QAT matmuls need compute capability 10.0+")
