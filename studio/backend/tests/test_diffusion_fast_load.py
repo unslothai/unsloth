@@ -531,7 +531,6 @@ def _gguf_module(torch):
     torch.manual_seed(0)
     q8 = gguf.GGMLQuantizationType.Q8_0
     module = torch.nn.Module()
-    # Q8_0: 34 bytes per 32 weights
     module.weight = gguf_utils.GGUFParameter(
         torch.randint(0, 256, (1024, 34 * 32), dtype = torch.uint8), quant_type = q8
     )
@@ -556,8 +555,8 @@ def test_a_staged_gguf_hit_is_what_ggufparameter_to_returns():
     torch = pytest.importorskip("torch")
     module, cls, q8 = _gguf_module(torch)
     src = module.weight
-    stock = src.to("cpu", dtype = torch.uint8)  # diffusers' own .to: re-wrapped GGUFParameter
-    dst = torch.Tensor._make_subclass(torch.Tensor, src, False).clone()  # what the ring hands back
+    stock = src.to("cpu", dtype = torch.uint8)
+    dst = torch.Tensor._make_subclass(torch.Tensor, src, False).clone()
     shape, quant_shape = tuple(src.shape), tuple(src.quant_shape)
     mode = fl._StagedTo({id(src): (src, dst)}, torch.device("cpu"))
     with mode:

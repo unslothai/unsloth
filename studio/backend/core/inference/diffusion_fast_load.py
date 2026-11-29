@@ -17,7 +17,6 @@ PREFETCH_ENV = "UNSLOTH_DIFFUSION_PREFETCH"
 # "0": every slice is read whole, its page-cache-resident chunks included.
 PREFETCH_SKIP_CACHED_ENV = "UNSLOTH_DIFFUSION_PREFETCH_SKIP_CACHED"
 FAST_UPLOAD_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD"
-# "0": GGUF weights keep diffusers' own pageable .to (the ring still carries the plain tensors).
 FAST_UPLOAD_GGUF_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD_GGUF"
 _SWITCH_OFF = ("0", "off", "false", "no")
 
@@ -416,7 +415,6 @@ def start_load_prefetch(
 
 
 def _gguf_parameter_class() -> Optional[type]:
-    """diffusers' GGUFParameter class, or None when GGUF is unavailable or switched off."""
     if not _switch_on(FAST_UPLOAD_GGUF_ENV):
         return None
     module = sys.modules.get("diffusers.quantizers.gguf.utils")
@@ -441,7 +439,7 @@ def _upload_candidates(modules: Sequence[Any], device: Any) -> list[Any]:
             if type(tensor) not in (torch.Tensor, torch.nn.Parameter) and (
                 gguf is None or type(tensor) is not gguf
             ):
-                continue  # subclasses (torchao) keep their own .to; GGUFParameter is re-wrapped on the hit
+                continue
             if tensor.device.type != "cpu" or tensor.is_sparse or tensor.is_quantized:
                 continue
             if not tensor.is_contiguous() or tensor.storage_offset() < 0:
@@ -515,7 +513,7 @@ def _ring_copy(sources: list[Any], device: Any) -> list[Any]:
 
     import torch
 
-    # GGUFParameter's __torch_function__ re-wraps every view: the ring reads and writes plain aliases.
+    # GGUFParameter re-wraps every view: the ring needs plain aliases.
     sources = [
         src
         if type(src) in (torch.Tensor, torch.nn.Parameter)
@@ -723,7 +721,6 @@ def _staged_to_class():
                     ):
                         out = hit[1]
                         if type(args[0]) not in (torch.Tensor, torch.nn.Parameter):
-                            # what GGUFParameter.to returns: same class and quant type, quant_shape from the bytes
                             out = type(args[0])(
                                 out, requires_grad = False, quant_type = args[0].quant_type
                             )
