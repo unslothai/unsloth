@@ -1937,12 +1937,15 @@ def _arm_step_watch(index: int, logger: Any, owner: Any) -> None:
     defer.after_render(watch, owner)
 
 
-# index -> {"want": [(shape key, row bucket)], "hooked", "logger", "owner"}: live races run after the render
+# index -> {"want": [(shape key, row bucket)], "hooked", "logger", "owner", "inherit", "inherited"}: live races run
+# after the render; "inherit" = in-band buckets whose serving point's verdict is persisted then (``_inherit_later``)
 _CUT_LIVE_LATER: dict = {}
 
 
 def _live_race_later(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> None:
-    """Image load: a new row bucket keeps the nearest slot now and races after the render (``_live_units``)."""
+    """Image load: a new row bucket keeps the nearest slot now and races after the render (``_live_units``), unless
+    it is within ``cut.decided_rows`` of the point serving it (``cut.decided_point``: a prompt length change, not
+    another resolution), which decides it for the load."""
     from . import diffusion_int8_cutlass as cut
 
     m = int(a.shape[0])
@@ -1954,14 +1957,21 @@ def _live_race_later(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) ->
     b = cut.row_bucket(m)
     if later is None or not entry or b in entry or (key, b) in later["want"]:
         return
-    if cut.decided_point(m, entry) is not None:
-        return  # rows a prompt length moved: the serving point's verdict stands, no race, check or graph re-record
+    point = cut.decided_point(m, entry)
+    if point is not None:
+        # rows a prompt length moved: the serving point's verdict stands, no race, check or graph re-record
+        _inherit_later(index, later, key, b, point)
+        return
     tried = _CUT_LIVE.get(index) or set()
     if (key, b) in tried or sum(1 for k_, _b in tried if k_ == key) >= cut._MAX_ROW_RACES:
         return
     if not cut.live_race_enabled():
         return
     later["want"].append((key, b))
+    _hook_live_units(index, later)
+
+
+def _hook_live_units(index: int, later: dict) -> None:
     if not later["hooked"]:
         from functools import partial
 
@@ -1971,8 +1981,46 @@ def _live_race_later(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) ->
         defer.after_render(partial(_live_units, index), later["owner"])
 
 
+def _inherit_later(index: int, later: dict, key: tuple, b: int, point: int) -> None:
+    """A row bucket ``cut.decided_point`` serves from ``point``: at the render's end its race cache entry takes
+    ``point``'s verdict (``_persist_inherited``), once per load."""
+    seen = later.setdefault("inherited", set())
+    if (key, b) in seen:
+        return
+    seen.add((key, b))
+    later.setdefault("inherit", []).append((key, b, point))
+    _hook_live_units(index, later)
+
+
+def _persist_inherited(index: int, items: list) -> None:
+    """Write each in-band bucket's serving point's race verdict under the bucket too. The bucket is recorded as a
+    row of this load (``_note_rows``), so the next load would race it; this way it reads back the tile this load
+    served it with. Never overwrites a bucket's own verdict."""
+    from . import diffusion_int8_cutlass as cut
+
+    ckey = _CUT_CKEY.get(index)
+    if not ckey or not cut.row_race_enabled():
+        return  # without row races the next load races the 4096-row point only
+    table = _cut_cache_read()
+    cached = table.get(ckey) if isinstance(table.get(ckey), dict) else {}
+    changed = False
+    for key, b, point in items:
+        hit = cached.get(repr(key))
+        if not isinstance(hit, dict) or str(point) not in hit or str(b) in hit:
+            continue
+        if hit[str(point)] == _CUT_SKIPPED:
+            continue
+        hit[str(b)] = hit[str(point)]
+        changed = True
+    if changed:
+        table.pop(ckey, None)
+        table[ckey] = cached
+        _cut_cache_write(table)
+
+
 def _live_units(index: int) -> None:
-    """At the end of the render that met new row buckets: queue one deferred race unit per (shape, bucket)."""
+    """At the end of the render that met new row buckets: queue one deferred race unit per (shape, bucket), and
+    persist the verdicts in-band buckets inherited (``_inherit_later``)."""
     from functools import partial
 
     from . import diffusion_int8_cutlass_defer as defer
@@ -1981,6 +2029,12 @@ def _live_units(index: int) -> None:
     if not later:
         return
     want, later["want"], later["hooked"] = list(later["want"]), [], False
+    inherit, later["inherit"] = list(later.get("inherit") or []), []
+    if inherit:
+        try:
+            _persist_inherited(index, inherit)
+        except Exception:  # noqa: BLE001 - the next load races those buckets, as before
+            pass
     if not want:
         return
     defer.schedule(

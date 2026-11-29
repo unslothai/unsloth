@@ -855,3 +855,30 @@ def test_slot_point_is_the_point_slot_reads():
             d = cut.decided_point(m, entry)
             if d is not None:
                 assert d == p and cut.slot(d, entry) == cut.slot(m, entry), (m, entry)
+
+
+def test_the_next_load_reads_back_the_buckets_a_prompt_moved(monkeypatch):
+    """The prompt-moved buckets are recorded as rows of the load, so the next load's race points name them: they are
+    cached with the verdict of the point that served them, and the next process races nothing for them."""
+    disk: dict = {}
+    s = _Studio(monkeypatch, "capped_wins", disk)
+    s.load()
+    _prefix_render(s, _QWEN_TE_IDS[0])
+    s.idle()
+    for ids in _QWEN_TE_IDS[1:]:
+        _prefix_render(s, ids)
+        assert not s.jobs
+    key = g8._cut_key(28672, 5376, torch.float32, torch.bfloat16, False)
+    served = cut.slot(_IMAGE_ROWS, g8._CUT_PLAN[0][key])
+    cached = disk["modelled card|race key"][repr(key)]
+    for ids in (82, 222):
+        assert cached[str(cut.row_bucket(_IMAGE_ROWS + ids))] == served
+    s2 = _Studio(monkeypatch, "capped_wins", disk)
+    s2.load()
+    _prefix_render(s2, 222)
+    s2.idle()
+    assert s2.races == {"in_render": 0, "outside": 0}
+    for ids in _QWEN_TE_IDS:
+        _prefix_render(s2, ids)
+        s2.idle()
+    assert s2.races == {"in_render": 0, "outside": 0}
