@@ -10271,6 +10271,7 @@ def _capture_launch(monkeypatch, argv):
     ):
         captured["command"] = command
         captured["env"] = env
+        captured["cwd"] = os.getcwd()
         return SimpleNamespace(returncode = 0)
 
     monkeypatch.setattr(start.subprocess, "run", run)
@@ -10377,8 +10378,8 @@ def test_bare_continue_uses_the_original_workspace(agent, fake_studio, tmp_path,
     monkeypatch.chdir(caller)
     resumed = _capture_launch(monkeypatch, ["--continue"])
 
-    assert Path(first["env"]["PWD"]).resolve() == original.resolve()
-    assert Path(resumed["env"]["PWD"]).resolve() == original.resolve()
+    assert Path(first["cwd"]).resolve() == original.resolve()
+    assert Path(resumed["cwd"]).resolve() == original.resolve()
     assert Path.cwd() == caller.resolve()
 
 
@@ -10394,7 +10395,7 @@ def test_bare_continue_keeps_the_caller_directory_for_legacy_records(
     monkeypatch.chdir(tmp_path)
 
     resumed = _capture_launch(monkeypatch, ["--continue"])
-    assert Path(resumed["env"]["PWD"]).resolve() == tmp_path.resolve()
+    assert Path(resumed["cwd"]).resolve() == tmp_path.resolve()
 
 
 def test_bare_continue_reports_a_removed_workspace(fake_studio, tmp_path, monkeypatch):
