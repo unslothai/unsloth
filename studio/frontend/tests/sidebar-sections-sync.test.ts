@@ -624,3 +624,10 @@ test("an unrelated save drops moves that were undone while the last write was pe
   assert.equal(posts[1].orderMoves, undefined);
   assert.deepEqual(posts[1].layout.sectionOrder, remoteOrder);
 });
+
+test("Library and project filing record the unpin like the sidebar does", () => {
+  const library = readSrc("features/library/chats/chats-library.tsx");
+  assert.match(library, /recordUnpinFilings\("chat", sectionId, unpinned\)/);
+  const project = readSrc("features/chat/hooks/use-file-project-in-section.ts");
+  assert.match(project, /recordUnpinFilings\("project", sectionId, \[project\.id\]\)/);
+});
