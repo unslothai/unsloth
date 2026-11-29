@@ -3759,6 +3759,16 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    pass\n"
         )
 
+    # Model-based rewards: score in length-sorted micro-batches instead of one batch padded to its longest row.
+    if trainer_file in ("grpo_trainer", "rloo_trainer"):
+        RLTrainer_post += (
+            "try:\n"
+            "    from unsloth.models._reward_model_batching import wrap_reward_models as _unsloth_wrap_reward_models\n"
+            "    _unsloth_wrap_reward_models(self)\n"
+            "except ImportError:\n"
+            "    pass\n"
+        )
+
     # unsloth_distillation_coef / unsloth_sampler_kl_coef: validate once and resolve the teacher (adapter-off base by default).
     if trainer_file == "grpo_trainer":
         RLTrainer_post += (
