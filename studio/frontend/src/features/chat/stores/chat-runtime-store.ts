@@ -1123,6 +1123,8 @@ const MODEL_PILL_STORAGE_KEYS: ReadonlySet<string> = new Set(MODEL_PILL_BY_STORA
 let modelPillsAppliedFor: string | null = null;
 /** What the New chat screen showed for each pill before a model's memory replaced it. */
 let modelPillsUnderneath: ModelPills = {};
+/** The model the unpaired New chat screen last showed, whose memory a pairing chat may capture. */
+let pillsUnpairedOn: string | null = null;
 
 /** Only the pill saved: a side effect (Full access, incognito) must not record the others. */
 function rememberModelPill(storageKey: string, value: boolean): void {
@@ -6943,22 +6945,42 @@ function applyRememberedModelPills(state: ChatRuntimeStore): void {
   }
 }
 
+/** The chat that just paired captured the New chat screen as its defaults, memory included. These
+ *  are the remembered pills' values without it: the installation's saved pick, else what the screen
+ *  showed before memory, else a local model's default. A hosted model's default is the provider's
+ *  (Code off without an opt-in), so with neither it keeps what was captured. */
+function pillsUnderMemory(checkpoint: string): ModelPills {
+  const keys = new Set<string>([
+    ...Object.keys(loadModelPills()[checkpoint] ?? {}),
+    ...Object.keys(modelPillsUnderneath),
+  ]);
+  const out: ModelPills = {};
+  for (const key of MODEL_PILL_KEYS) {
+    if (!keys.has(key)) continue;
+    const value =
+      loadOptionalBool(MIRRORED_SETTINGS[key].storageKey) ??
+      modelPillsUnderneath[key] ??
+      (isExternalModelId(checkpoint) ? undefined : installationPill(checkpoint, key));
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
+}
+
 /** Arriving on New chat is applyThreadScopedSettings(null); here, a model switch or a load or hydration landing. */
 function reconcileModelPills(state: ChatRuntimeStore, prev: ChatRuntimeStore): void {
   if (threadScopedSettingsThreadId !== null) {
-    // The chat paired with the remembered pills, as it should; the defaults it captured take back
-    // what memory replaced, so a snapshot-less chat or another model does not inherit them. The
-    // rest stay as captured: provider defaults (Code off for a hosted model) are not the installation's.
-    if (modelPillsAppliedFor !== null && globalThreadScopedDefaults !== null) {
+    if (pillsUnpairedOn !== null && globalThreadScopedDefaults !== null) {
       globalThreadScopedDefaults = {
         ...globalThreadScopedDefaults,
-        ...modelPillsUnderneath,
+        ...pillsUnderMemory(pillsUnpairedOn),
       } as ThreadScopedSettings;
     }
+    pillsUnpairedOn = null;
     modelPillsAppliedFor = null;
     modelPillsUnderneath = {};
     return;
   }
+  if (pendingPairingThreadId === null) pillsUnpairedOn = state.params.checkpoint || null;
   // Hydration writes the installation's pills over the screen, and a model's capabilities can
   // arrive after its id, unclamping a pill the first pass had to skip.
   if (

@@ -315,3 +315,35 @@ test("a New chat toggle over remembered pills is what later chats on other model
     "the installation default the toggle set",
   );
 });
+
+test("memory applied by the load-time resolver still leaves the defaults alone", async () => {
+  threadRows.reset();
+  browser.store.set("unsloth_chat_tools_enabled", "true");
+  browser.store.set(
+    "unsloth_chat_pills_by_model",
+    JSON.stringify({ [MODEL_A]: { toolsEnabled: false } }),
+  );
+  threadRows.rows.set("chat-new", {});
+  const state = await load("pills-resolver-first");
+  const store = state.module.useChatRuntimeStore;
+  // A reload with the model resident: its id lands before what it supports.
+  store.setState((s) => ({
+    params: { ...s.params, checkpoint: MODEL_A },
+    supportsTools: false,
+  }));
+  state.open(null);
+  store.setState({
+    supportsTools: true,
+    ...state.module.resolveToolsEnabledOnLoad(true, MODEL_A),
+  });
+  assert.equal(state().toolsEnabled, false);
+  state.open("chat-new");
+  await settle();
+  state.setModel(MODEL_B);
+  state.open(null);
+  assert.equal(
+    state().toolsEnabled,
+    true,
+    "model B gets the installation's Search",
+  );
+});
