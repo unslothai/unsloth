@@ -394,6 +394,15 @@ RULES = (
         "with none (its reason follows the layout below)",
         "drop ep (DDP, or UNSLOTH_FSDP2=1, over the dp axis)",
     ),
+    Rule(
+        "ep x memory",
+        "block swap (offload_layers) under expert parallel",
+        lambda q: q.ep > 1 and q.block_swap,
+        "block swap keeps decoder layers in host RAM behind placeholders it rebinds each step, while expert "
+        "parallel replaces each rank's expert parameters by its own slice (models/ep_native.py refuses it on "
+        "every rank); no run proves the two compose",
+        "offload_layers = 0 at load and in get_peft_model, or drop ep (DDP with offload_layers)",
+    ),
 )
 
 
@@ -1734,7 +1743,8 @@ def _gated(query: Query) -> bool:
 
 def cell_status(query: Query) -> tuple:
     """("supported", cell) | ("unverified", reason) | ("single", None) for one axis alone or none."""
-    axes = sum(1 for n in (query.tp, query.pp, query.cp) if n > 1) + (query.dp > 1)
+    # ep counts beside dp (its ranks are data parallel too): ep with anything no cell covers is not "single".
+    axes = sum(1 for n in (query.tp, query.pp, query.cp, query.ep) if n > 1) + (query.dp > 1)
     for cell in CELLS:
         if cell.covers(query):
             missing = cell.missing()
