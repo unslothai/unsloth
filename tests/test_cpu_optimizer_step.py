@@ -32,6 +32,25 @@ def _load():
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
 
 
+def _zoo():
+    try:
+        from unsloth_zoo.cpu import stochastic_rounding as zoo
+    except Exception as exc:
+        pytest.skip(f"unsloth_zoo without the CPU stochastic rounding step ({exc})")
+    if not hasattr(zoo, "_slice_size"):
+        pytest.skip("unsloth_zoo older than #3001")
+    return zoo
+
+
+def _native_or_skip(native):
+    from unsloth_zoo.cpu.stochastic_rounding_native import native_sr_available
+    if native == "1" and not native_sr_available():
+        pytest.skip("zoo's native CPU step cannot be built here")
+
+
+native_and_eager = pytest.mark.parametrize("native", ["1", "0"], ids = ["native", "eager"])
+
+
 def test_env_installs_on_trainer(monkeypatch):
     # Flip test: absent on main.
     assert PATH.exists(), "optimizers/cpu_offload_step.py is missing"
@@ -54,35 +73,33 @@ def test_kinds_and_settings(monkeypatch):
         m.adam_kind(torch.optim.AdamW([w]), {"betas": (0.9, 0.99), "weight_decay": 0.1}) == "adamw"
     )
     adam = torch.optim.Adam([w], weight_decay = 0.1)
-    assert m.adam_kind(adam, adam.param_groups[0]) == "adam"
+    assert m.adam_kind(adam, adam.param_groups[0]) == "adam"  # L2 decay: not zoo's step, not owned
     assert m.adam_kind(adam, dict(adam.param_groups[0], amsgrad = True)) is None
     assert m.adam_kind(torch.optim.SGD([w], lr = 0.1), {}) is None
-    for value, want in (
-        ("", None),
-        ("0", None),
-        ("auto", "auto"),
-        ("0.25", 0.25),
-        ("3", 1.0),
-        ("x", None),
-    ):
-        monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_CPU_FRACTION", value)
-        assert m.cpu_fraction_setting() == want
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_THREADS", "3")
     assert m.cpu_step_threads() == 3
     monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_THREADS")
     assert m.cpu_step_threads() >= 1
-    # bf16 state streamed by the GPU (4 B / weight each way) at 12 GB/s = 3 Gparam/s vs a 1 Gparam/s CPU.
-    f, rates = m.auto_cpu_fraction(None, 4, rates = (12.0, 1.0))
-    assert abs(f - 0.25) < 1e-9 and rates["pcie_GBps"] == 12.0
-    # The CPU half still moves its bf16 gradient and weight (2 B each way) over the same link.
-    f, _ = m.auto_cpu_fraction(None, 4, 2, rates = (11.0, 2.0))
-    assert abs(f / 2.0 - ((1 - f) * 4 + f * 2) / 11.0) < 1e-9
-    params = [torch.zeros(n) for n in (100, 8192, 4096, 50000, 20000)]
-    chosen = m.split_for_cpu(params, 0.25)
-    assert [p.numel() for p in chosen] == [20000, 4096]
+    for value, want in (
+        ("", "bf16_sr"),
+        ("bf16_sr", "bf16_sr"),
+        ("sr", "bf16_sr"),
+        ("fp32", None),
+        ("param", None),
+    ):
+        monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MASTER", value)
+        assert m._master_mode() == want
 
 
-def _model(dtype, seed = 0):
+def test_other_master_modes_are_refused(monkeypatch):
+    m = _load()
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MASTER", "fp32")
+    trainer = types.SimpleNamespace(args = types.SimpleNamespace(fp16 = False))
+    reason = m._blocker(trainer, torch.optim.AdamW([torch.nn.Parameter(torch.zeros(4))]))
+    assert reason is not None and ("bf16_sr" in reason or "CUDA" in reason), reason
+
+
+def _model(dtype = torch.bfloat16, seed = 0):
     torch.manual_seed(seed)
     model = torch.nn.Sequential(
         torch.nn.Linear(64, 128),
@@ -100,7 +117,7 @@ def _groups(model, **kw):
     return [dict(params = decay, weight_decay = 0.05), dict(params = rest, weight_decay = 0.0)]
 
 
-def _batches(steps, dtype):
+def _batches(steps, dtype = torch.bfloat16):
     g = torch.Generator().manual_seed(1)
     return [
         (
@@ -111,36 +128,42 @@ def _batches(steps, dtype):
     ]
 
 
-def _ulp(a, b):
-    a, b = a.detach().float().cpu().contiguous(), b.detach().float().cpu().contiguous()
-    ia, ib = a.view(torch.int32).long(), b.view(torch.int32).long()
-    ia = torch.where(ia < 0, -(2**31) - ia, ia)
-    ib = torch.where(ib < 0, -(2**31) - ib, ib)
-    return int((ia - ib).abs().max())
+LR = 1e-3
+SEED = 11
+
+
+def _optimizer(model):
+    return torch.optim.AdamW(_groups(model), lr = LR, betas = (0.9, 0.99), eps = 1e-8, fused = True)
+
+
+def _loss(
+    model,
+    x,
+    y,
+    ga = 1,
+):
+    return torch.nn.functional.mse_loss(model(x).float(), y.float()) / ga
 
 
 def _run_cpu_step(
     m,
-    dtype,
     steps,
     clip,
     ga = 1,
-    master = "fp32",
 ):
-    model = _model(dtype)
-    opt = torch.optim.AdamW(_groups(model), lr = 1e-2, betas = (0.9, 0.99), eps = 1e-8, fused = True)
+    model = _model()
+    opt = _optimizer(model)
     final = {"v": True}
     wrapper = m.CpuOptimizerStep(
-        opt, max_grad_norm = clip, is_final = lambda: final["v"], model = model, threads = 2, master = master
+        opt, max_grad_norm = clip, is_final = lambda: final["v"], model = model, threads = 2, seed = SEED
     )
-    data = _batches(steps * ga, dtype)
+    data = _batches(steps * ga)
     norms = []
     for s in range(steps):
         for k in range(ga):
             final["v"] = k == ga - 1
             x, y = data[s * ga + k]
-            loss = torch.nn.functional.mse_loss(model(x).float(), y.float()) / ga
-            loss.backward()
+            _loss(model, x, y, ga).backward()
         if clip > 0:
             norms.append(float(wrapper.flush(clip)))
         opt.step()
@@ -151,27 +174,31 @@ def _run_cpu_step(
 
 def _run_reference(
     m,
-    dtype,
     steps,
     clip,
     ga = 1,
-    exact_coefs = None,
 ):
-    """The same CPU fused AdamW, stepped after backward by hand (no hooks, streams or threads)."""
-    model = _model(dtype)
-    opt = torch.optim.AdamW(_groups(model), lr = 1e-2, betas = (0.9, 0.99), eps = 1e-8, fused = True)
+    """The same updates stepped after backward by hand: the large bfloat16 weights' masters through unsloth_zoo's own
+    CPU stochastic rounding AdamW (indexed in the engine's order), the small ones by the GPU optimizer."""
+    zoo = _zoo()
+    model = _model()
+    opt = _optimizer(model)
     big = [(p, g) for g in opt.param_groups for p in g["params"] if p.numel() >= 4096]
-    master = {id(p): p.detach().float().cpu().clone() for p, _ in big}
-    moments = {
-        id(p): (torch.zeros_like(master[id(p)]), torch.zeros_like(master[id(p)]), torch.zeros(()))
-        for p, _ in big
-    }
-    data = _batches(steps * ga, dtype)
+    masters = [torch.nn.Parameter(p.detach().cpu().clone()) for p, _ in big]
+    cpu_opt = torch.optim.AdamW(
+        [dict(params = [q], weight_decay = g["weight_decay"]) for q, (_, g) in zip(masters, big)],
+        lr = LR,
+        betas = (0.9, 0.99),
+        eps = 1e-8,
+        fused = True,
+    )
+    assert zoo.enable_cpu_bf16_stochastic_rounding(cpu_opt, seed = SEED)
+    data = _batches(steps * ga)
     norms = []
     for s in range(steps):
         for k in range(ga):
             x, y = data[s * ga + k]
-            (torch.nn.functional.mse_loss(model(x).float(), y.float()) / ga).backward()
+            _loss(model, x, y, ga).backward()
         # The CPU step's order: the large weights, then the small ones.
         grads = [p.grad for p, _ in big] + [
             p.grad for g in opt.param_groups for p in g["params"] if p.numel() < 4096
@@ -180,65 +207,66 @@ def _run_reference(
         norms.append(float(total.sqrt()))
         coef = torch.clamp(clip / (total.sqrt() + 1e-6), max = 1.0) if clip > 0 else None
         c = float(coef) if coef is not None else 1.0
-        for p, group in big:
-            mm, vv, st = moments[id(p)]
-            st.add_(1)
-            g32 = p.grad.detach().float().cpu()
-            torch._fused_adamw_(
-                [master[id(p)]],
-                [g32],
-                [mm],
-                [vv],
-                [],
-                [st],
-                lr = group["lr"],
-                beta1 = 0.9,
-                beta2 = 0.99,
-                weight_decay = group["weight_decay"],
-                eps = 1e-8,
-                amsgrad = False,
-                maximize = False,
-                grad_scale = torch.tensor(1.0 / c) if c != 1.0 else None,
-                found_inf = torch.zeros(1) if c != 1.0 else None,
-            )
+        cpu_opt.grad_scale = torch.tensor(1.0 / c, dtype = torch.float32) if c != 1.0 else None
+        for q, (p, _) in zip(masters, big):
+            q.grad = p.grad.detach().cpu()
             p.grad = None
+        cpu_opt.step()
         small = [p for g in opt.param_groups for p in g["params"] if p.grad is not None]
         if coef is not None and small:
             torch._foreach_mul_([p.grad for p in small], coef)
         opt.step()
         with torch.no_grad():
-            for p, _ in big:
-                p.copy_(master[id(p)].to("cuda"))
+            for q, (p, _) in zip(masters, big):
+                p.copy_(q.detach().to("cuda"))
         opt.zero_grad(set_to_none = True)
-    return model, opt, master, moments, norms
+    return model, opt, masters, cpu_opt, norms
+
+
+def _same(a, b):
+    return torch.equal(a.detach().view(torch.int16), b.detach().view(torch.int16))
 
 
 @cuda
-def test_unclipped_bitwise_vs_plain_cpu_step():
+@native_and_eager
+def test_unclipped_bitwise_vs_zoo_step(monkeypatch, native):
+    _zoo()
+    monkeypatch.setenv("UNSLOTH_CPU_SR_NATIVE", native)
+    _native_or_skip(native)
     m = _load()
-    model, opt, wrapper, _ = _run_cpu_step(m, torch.float32, 20, clip = 0.0)
-    ref, ref_opt, master, moments, _ = _run_reference(m, torch.float32, 20, clip = 0.0)
+    model, opt, wrapper, _ = _run_cpu_step(m, 20, clip = 0.0)
+    ref, _, masters, cpu_opt, _ = _run_reference(m, 20, clip = 0.0)
+    engine = wrapper.engine
     assert len(wrapper.owned) == 2  # the two weights with >= 4096 elements
-    assert wrapper.hook_steps == 20 * 2 and wrapper.engine.updates == 40
+    assert wrapper.hook_steps == 20 * 2 and engine.updates == 40
+    route = engine.sr_native_updates if native == "1" else engine.sr_eager_updates
+    assert route == 40, (engine.sr_native_updates, engine.sr_eager_updates)
     for a, b in zip(model.parameters(), ref.parameters()):
-        assert torch.equal(a, b)
-    for p in model.parameters():
-        if p.numel() >= 4096:
-            s = wrapper.engine.slots[id(p)]
-            q = [r for r in ref.parameters() if r.shape == p.shape][0]
-            assert torch.equal(s.exp_avg, moments[id(q)][0]) and torch.equal(
-                s.exp_avg_sq, moments[id(q)][1]
-            )
+        assert _same(a, b)
+    for q in masters:
+        s = next(s for s in engine.slots.values() if s.master.shape == q.shape)
+        assert torch.equal(s.exp_avg, cpu_opt.state[q]["exp_avg"])
+        assert torch.equal(s.exp_avg_sq, cpu_opt.state[q]["exp_avg_sq"])
+    # Stochastic rounding, not round to nearest: at this LR some updates are below half a bfloat16 spacing.
+    plain = _model()
+    plain_opt = _optimizer(plain)
+    for x, y in _batches(20):
+        _loss(plain, x, y).backward()
+        plain_opt.step()
+        plain_opt.zero_grad(set_to_none = True)
+    big = [p for p in model.parameters() if p.numel() >= 4096]
+    nearest = [p for p in plain.parameters() if p.numel() >= 4096]
+    assert any(not _same(a, b) for a, b in zip(big, nearest))
 
 
 @cuda
 def test_clipped_first_step_exact_then_estimate():
     m = _load()
-    model, opt, wrapper, norms = _run_cpu_step(m, torch.float32, 6, clip = 0.05)
-    ref, *_, ref_norms = _run_reference(m, torch.float32, 1, clip = 0.05)
-    one, *_ = _run_cpu_step(m, torch.float32, 1, clip = 0.05)
+    model, opt, wrapper, norms = _run_cpu_step(m, 6, clip = 0.05)
+    ref, *_, ref_norms = _run_reference(m, 1, clip = 0.05)
+    one, *_ = _run_cpu_step(m, 1, clip = 0.05)
     for a, b in zip(one.parameters(), ref.parameters()):
-        assert torch.equal(a, b)  # step 1: exact norm, same kernel
+        assert _same(a, b)  # step 1: exact norm, same step
     assert wrapper.late_steps == 2 and wrapper.hook_steps == 5 * 2
     assert abs(norms[0] - ref_norms[0]) <= 1e-6 * ref_norms[0]
     assert all(torch.isfinite(p).all() for p in model.parameters())
@@ -247,18 +275,18 @@ def test_clipped_first_step_exact_then_estimate():
 @cuda
 def test_gradient_accumulation_waits_for_last_micro_batch():
     m = _load()
-    model, opt, wrapper, _ = _run_cpu_step(m, torch.float32, 4, clip = 0.0, ga = 2)
-    ref, *_ = _run_reference(m, torch.float32, 4, clip = 0.0, ga = 2)
+    model, opt, wrapper, _ = _run_cpu_step(m, 4, clip = 0.0, ga = 2)
+    ref, *_ = _run_reference(m, 4, clip = 0.0, ga = 2)
     assert wrapper.hook_steps == 4 * 2
     for a, b in zip(model.parameters(), ref.parameters()):
-        assert torch.equal(a, b)
+        assert _same(a, b)
 
 
 @cuda
 def test_state_dict_round_trip_matches_uninterrupted():
     m = _load()
-    full, *_ = _run_cpu_step(m, torch.float32, 6, clip = 0.0)
-    model, opt, wrapper, _ = _run_cpu_step(m, torch.float32, 3, clip = 0.0)
+    full, *_ = _run_cpu_step(m, 6, clip = 0.0)
+    model, opt, wrapper, _ = _run_cpu_step(m, 3, clip = 0.0)
     saved = opt.state_dict()
     big = [
         i
@@ -266,27 +294,28 @@ def test_state_dict_round_trip_matches_uninterrupted():
         if p.numel() >= 4096
     ]
     assert all(
-        i in saved["state"] and saved["state"][i]["exp_avg"].dtype == torch.float32 for i in big
+        i in saved["state"] and saved["state"][i]["exp_avg"].dtype == torch.bfloat16 for i in big
     )
     # A stock AdamW can read it.
-    plain = torch.optim.AdamW(_groups(_model(torch.float32)), lr = 1e-2)
+    plain = torch.optim.AdamW(_groups(_model()), lr = LR)
     plain.load_state_dict(saved)
     weights = [p.detach().clone() for p in model.parameters()]
     wrapper.close()
-    resumed = _model(torch.float32)
+    resumed = _model()
     with torch.no_grad():
         for p, w in zip(resumed.parameters(), weights):
             p.copy_(w)
-    opt2 = torch.optim.AdamW(_groups(resumed), lr = 1e-2, betas = (0.9, 0.99), eps = 1e-8, fused = True)
-    w2 = m.CpuOptimizerStep(opt2, model = resumed, threads = 2)
+    opt2 = _optimizer(resumed)
+    w2 = m.CpuOptimizerStep(opt2, model = resumed, threads = 2, seed = SEED)
     opt2.load_state_dict(saved)
-    for x, y in _batches(6, torch.float32)[3:]:
-        torch.nn.functional.mse_loss(resumed(x), y).backward()
+    for x, y in _batches(6)[3:]:
+        _loss(resumed, x, y).backward()
         opt2.step()
         opt2.zero_grad(set_to_none = True)
     torch.cuda.synchronize()
+    # The noise is a hash of (seed, step, weight index, chunk): the resumed run draws what the whole one drew.
     for a, b in zip(resumed.parameters(), full.parameters()):
-        assert torch.equal(a, b)
+        assert _same(a, b)
     assert w2.hook_steps == 6
 
 
@@ -294,15 +323,15 @@ def test_state_dict_round_trip_matches_uninterrupted():
 def test_reads_live_groups_after_rebuild():
     # The LR scheduler writes the dicts the optimizer holds when it steps, which a trainer may have rebuilt.
     m = _load()
-    model = _model(torch.float32)
+    model = _model()
     opt = torch.optim.AdamW(_groups(model), lr = 0.0, fused = True)
     w = m.CpuOptimizerStep(opt, model = model, threads = 2)
     opt.param_groups = [dict(g) for g in opt.param_groups]
     for g in opt.param_groups:
-        g["lr"] = 1e-2
+        g["lr"] = 1e-1
     before = [p.detach().clone() for p in model.parameters() if p.numel() >= 4096]
-    x, y = _batches(1, torch.float32)[0]
-    torch.nn.functional.mse_loss(model(x), y).backward()
+    x, y = _batches(1)[0]
+    _loss(model, x, y).backward()
     opt.step()
     torch.cuda.synchronize()
     after = [p for p in model.parameters() if p.numel() >= 4096]
@@ -310,33 +339,32 @@ def test_reads_live_groups_after_rebuild():
 
 
 @cuda
+def test_float32_weights_stay_on_the_gpu():
+    m = _load()
+    model = _model(torch.float32)
+    opt = _optimizer(model)
+    w = m.CpuOptimizerStep(opt, model = model, threads = 2)
+    assert w.engine is None and not w.owned
+
+
+@cuda
 def test_engine_step_async_contract():
+    zoo = _zoo()
     m = _load()
     engine = m.CpuStepEngine(threads = 2)
-    p = torch.nn.Parameter(torch.randn(8192, device = "cuda"))
-    g = torch.randn(8192, device = "cuda")
+    p = torch.nn.Parameter(torch.randn(8192, device = "cuda", dtype = torch.bfloat16))
+    g = torch.randn(8192, device = "cuda", dtype = torch.bfloat16)
     hp = dict(kind = "adamw", lr = 1e-2, beta1 = 0.9, beta2 = 0.999, eps = 1e-8, weight_decay = 0.0)
-    master = p.detach().cpu().clone()
-    mm, vv, st = torch.zeros_like(master), torch.zeros_like(master), torch.zeros(())
+    q = torch.nn.Parameter(p.detach().cpu().clone())
+    ref = torch.optim.AdamW(
+        [q], lr = 1e-2, betas = (0.9, 0.999), eps = 1e-8, weight_decay = 0.0, fused = True
+    )
+    assert zoo.enable_cpu_bf16_stochastic_rounding(ref, seed = engine.seed)
     handle = engine.step_async([p], [g], hp)
     handle.wait_into_gpu()
-    st.add_(1)
-    torch._fused_adamw_(
-        [master],
-        [g.cpu()],
-        [mm],
-        [vv],
-        [],
-        [st],
-        lr = 1e-2,
-        beta1 = 0.9,
-        beta2 = 0.999,
-        weight_decay = 0.0,
-        eps = 1e-8,
-        amsgrad = False,
-        maximize = False,
-    )
-    assert torch.equal(p.detach().cpu(), master)
+    q.grad = g.cpu()
+    ref.step()
+    assert _same(p.cpu(), q)
     engine.close()
 
 
@@ -346,10 +374,10 @@ def test_clip_coefficient_survives_its_caller():
     # reused before the side stream copied it (a stalled copy stream makes a missing record_stream visible).
     m = _load()
     engine = m.CpuStepEngine(threads = 1)
-    p = torch.nn.Parameter(torch.randn(8192, device = "cuda"))
+    p = torch.nn.Parameter(torch.randn(8192, device = "cuda", dtype = torch.bfloat16))
     hp = dict(kind = "adamw", lr = 0.0, beta1 = 0.9, beta2 = 0.999, eps = 1e-8, weight_decay = 0.0)
     engine.slot(p)  # its host buffers first: the first copy of the weight blocks on the copy stream
-    grad = torch.randn(8192, device = "cuda")
+    grad = torch.randn(8192, device = "cuda", dtype = torch.bfloat16)
     # Load these kernels first: lazy module loading on a cold process can outlast the stall below.
     torch.clamp(torch.full((), 3.0, device = "cuda"), max = 1.0).cpu()
     with torch.cuda.stream(engine.d2h):
@@ -369,44 +397,30 @@ def test_clip_coefficient_survives_its_caller():
 
 
 @cuda
-def test_threads_measured_when_not_set(monkeypatch):
+@native_and_eager
+def test_threads_measured_when_not_set(monkeypatch, native):
+    _zoo()
+    monkeypatch.setenv("UNSLOTH_CPU_SR_NATIVE", native)
+    _native_or_skip(native)
     m = _load()
     monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_THREADS", raising = False)
     engine = m.CpuStepEngine()
-    p = torch.nn.Parameter(torch.randn(8192, device = "cuda"))
+    p = torch.nn.Parameter(torch.randn(8192, device = "cuda", dtype = torch.bfloat16))
     hp = dict(kind = "adamw", lr = 1e-3, beta1 = 0.9, beta2 = 0.999, eps = 1e-8, weight_decay = 0.0)
-    engine.step_async([p], [torch.randn(8192, device = "cuda")], hp).wait_into_gpu()
+    engine.step_async(
+        [p], [torch.randn(8192, device = "cuda", dtype = torch.bfloat16)], hp
+    ).wait_into_gpu()
     assert engine.thread_rates and engine.threads in engine.thread_rates
+    route = engine.sr_native_updates if native == "1" else engine.sr_eager_updates
+    assert route == 1
     assert m.CpuStepEngine(threads = 3).threads == 3
-
-
-def _zoo_sr():
-    try:
-        from unsloth_zoo.cpu import stochastic_rounding as zoo
-    except Exception as exc:
-        pytest.skip(f"unsloth_zoo without the CPU stochastic rounding step ({exc})")
-    if not hasattr(zoo, "_slice_size"):
-        pytest.skip("unsloth_zoo older than #3001")
-    return zoo
-
-
-def test_bf16_sr_master_setting(monkeypatch):
-    m = _load()
-    for value, want in (
-        ("bf16_sr", "bf16_sr"),
-        ("sr", "bf16_sr"),
-        ("param", "param"),
-        ("", "fp32"),
-    ):
-        monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MASTER", value)
-        assert m._master_mode() == want
 
 
 def test_native_sr_step_on_a_worker_thread_is_bitwise():
     """The engine calls zoo's native step from its worker thread: the same as on the main thread."""
     import threading
 
-    zoo = _zoo_sr()
+    zoo = _zoo()
     from unsloth_zoo.cpu.stochastic_rounding_native import native_sr_available, native_sr_step
 
     if not native_sr_available():
@@ -446,80 +460,3 @@ def test_native_sr_step_on_a_worker_thread_is_bitwise():
     t.join()
     for a, b in zip(main, out["r"]):
         assert torch.equal(a.view(torch.int16), b.view(torch.int16))
-
-
-@cuda
-@pytest.mark.parametrize("native", ["1", "0"], ids = ["native", "eager"])
-def test_bf16_sr_master_bitwise_vs_zoo_step(monkeypatch, native):
-    """bf16_sr: the worker steps each bfloat16 master with zoo's CPU stochastic rounding AdamW, bit for bit what
-    zoo's own optimizer wrapper does to the same masters stepped after backward."""
-    zoo = _zoo_sr()
-    monkeypatch.setenv("UNSLOTH_CPU_SR_NATIVE", native)
-    from unsloth_zoo.cpu.stochastic_rounding_native import native_sr_available
-
-    if native == "1" and not native_sr_available():
-        pytest.skip("zoo's native CPU step cannot be built here")
-    m = _load()
-    steps, lr = 12, 1e-4
-    model = _model(torch.bfloat16)
-    opt = torch.optim.AdamW(_groups(model), lr = lr, betas = (0.9, 0.99), eps = 1e-8, fused = True)
-    wrapper = m.CpuOptimizerStep(opt, model = model, threads = 2, master = "bf16_sr", seed = 11)
-    ref = _model(torch.bfloat16)
-    ref_opt = torch.optim.AdamW(_groups(ref), lr = lr, betas = (0.9, 0.99), eps = 1e-8, fused = True)
-    big = [(p, g) for g in ref_opt.param_groups for p in g["params"] if p.numel() >= 4096]
-    masters = [torch.nn.Parameter(p.detach().cpu().clone()) for p, _ in big]
-    cpu_opt = torch.optim.AdamW(
-        [dict(params = [q], weight_decay = g["weight_decay"]) for q, (_, g) in zip(masters, big)],
-        lr = lr,
-        betas = (0.9, 0.99),
-        eps = 1e-8,
-        fused = True,
-    )
-    assert zoo.enable_cpu_bf16_stochastic_rounding(cpu_opt, seed = 11)
-    data = _batches(steps, torch.bfloat16)
-    for x, y in data:
-        torch.nn.functional.mse_loss(model(x).float(), y.float()).backward()
-        opt.step()
-        opt.zero_grad(set_to_none = True)
-        torch.nn.functional.mse_loss(ref(x).float(), y.float()).backward()
-        for q, (p, _) in zip(masters, big):
-            q.grad = p.grad.detach().cpu()
-            p.grad = None
-        cpu_opt.step()
-        ref_opt.step()
-        with torch.no_grad():
-            for q, (p, _) in zip(masters, big):
-                p.copy_(q.detach().to("cuda"))
-        ref_opt.zero_grad(set_to_none = True)
-    torch.cuda.synchronize()
-    engine = wrapper.engine
-    route = engine.sr_native_updates if native == "1" else engine.sr_eager_updates
-    assert len(wrapper.owned) == 2 and route == 2 * steps, (
-        engine.sr_native_updates,
-        engine.sr_eager_updates,
-    )
-    for a, b in zip(model.parameters(), ref.parameters()):
-        assert torch.equal(a.view(torch.int16), b.view(torch.int16))
-    for q, (p, _) in zip(masters, big):
-        s = next(s for s in engine.slots.values() if s.master.shape == q.shape)
-        assert torch.equal(s.exp_avg, cpu_opt.state[q]["exp_avg"])
-        assert torch.equal(s.exp_avg_sq, cpu_opt.state[q]["exp_avg_sq"])
-
-
-@cuda
-def test_bf16_sr_threads_measured_on_the_native_op(monkeypatch):
-    zoo = _zoo_sr()
-    from unsloth_zoo.cpu.stochastic_rounding_native import native_sr_available
-
-    if not native_sr_available():
-        pytest.skip("zoo's native CPU step cannot be built here")
-    m = _load()
-    monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_THREADS", raising = False)
-    engine = m.CpuStepEngine(master = "bf16_sr")
-    p = torch.nn.Parameter(torch.randn(8192, device = "cuda", dtype = torch.bfloat16))
-    hp = dict(kind = "adamw", lr = 1e-3, beta1 = 0.9, beta2 = 0.999, eps = 1e-8, weight_decay = 0.0)
-    engine.step_async(
-        [p], [torch.randn(8192, device = "cuda", dtype = torch.bfloat16)], hp
-    ).wait_into_gpu()
-    assert engine.thread_rates and engine.threads in engine.thread_rates
-    assert engine.sr_native_updates == 1 and zoo is not None

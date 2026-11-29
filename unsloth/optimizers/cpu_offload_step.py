@@ -1,32 +1,29 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_CPU_OPTIMIZER_STEP=1: single-GPU full finetuning steps AdamW on the CPU while backward runs.
+"""UNSLOTH_CPU_OPTIMIZER_STEP=1: single-GPU bfloat16 full finetuning steps AdamW on the CPU while backward runs.
 
-Each weight with at least 4096 elements keeps a host master copy and its AdamW moments in pinned memory. As
-soon as its gradient is final (a post-accumulate-grad hook on the micro-batch that steps), the gradient is
-copied to the host on a side stream and freed on the GPU, a CPU worker thread steps it with torch's fused CPU
-AdamW, and the updated weight is copied back on a second side stream, ordered after every use of the weight
-in this backward by a CUDA event. optimizer.step() waits for the worker and makes the compute stream wait on
-those copies (no device synchronize). Smaller weights stay on the GPU and are stepped by the optimizer itself.
+Each bfloat16 weight with at least 4096 elements keeps a host master copy and its AdamW moments in pinned memory,
+all bfloat16 (8 bytes of host RAM per weight with the gradient buffer). As soon as its gradient is final (a
+post-accumulate-grad hook on the micro-batch that steps), the gradient is copied to the host on a side stream and
+freed on the GPU, a CPU worker thread steps it with unsloth_zoo's stochastically rounded CPU AdamW, and the updated
+weight is copied back on a second side stream, ordered after every use of the weight in this backward by a CUDA
+event. optimizer.step() waits for the worker and makes the compute stream wait on those copies (no device
+synchronize). Smaller weights (and float32 ones) stay on the GPU and are stepped by the optimizer itself.
+
+The step is zoo's native single pass (unsloth_zoo #3001: no RNG call, the GIL released, so backward's Python keeps
+running), else zoo's eager table step where it cannot be built. Its noise is a hash of (seed, step, weight index,
+chunk), so updates below half a bfloat16 spacing are kept in expectation, as the GPU stochastic rounding step keeps
+them, and a resume draws alike. UNSLOTH_CPU_OPTIMIZER_STEP_MASTER=bf16_sr is the one master mode (the default).
 
 max_grad_norm clips by the global norm, estimated while gradients arrive as optimizers/auto_fit.py does: this
 step's sum of squares so far times the previous step's total over the previous step's sum for the same
-tensors, never below the norm seen so far. The coefficient reaches the CPU step as the fused kernel's
-grad_scale. The first step keeps every gradient until optimizer.step() and clips with the exact norm; so does
-every weight whose gradient did not pass through a hook.
+tensors, never below the norm seen so far. The coefficient reaches the CPU step as the kernel's grad_scale. The
+first step keeps every gradient until optimizer.step() and clips with the exact norm; so does every weight whose
+gradient did not pass through a hook.
 
-UNSLOTH_CPU_OPTIMIZER_STEP_MASTER = fp32 (default) keeps float32 master weights and moments on the host (a
-bfloat16 model then gets float32 AdamW precision, not the bfloat16 stochastic rounding step), = param keeps
-them in the weight's dtype (half the host memory, round-to-nearest updates), = bf16_sr keeps a bfloat16 weight's
-master and moments in bfloat16 too but steps them with unsloth_zoo's stochastically rounded CPU AdamW (the native
-single pass, which releases the GIL, else zoo's eager table step), so updates below half a bfloat16 spacing are
-kept in expectation as on the GPU path. UNSLOTH_CPU_OPTIMIZER_STEP_THREADS
-sets the worker's torch threads (default: physical cores in this process's affinity minus one).
-
-CpuStepEngine is also the CPU half for UNSLOTH_OFFLOAD_OPTIMIZER_STATE_CPU_FRACTION (optimizers/state_offload.py):
-step_async() hands it weights whose gradients are final, CpuStepHandle.wait_into_gpu() orders their updated
-weights before the next use on a stream.
+UNSLOTH_CPU_OPTIMIZER_STEP_THREADS sets the worker's threads (default: measured once, physical cores minus one
+against every logical CPU minus one).
 """
 
 import os
@@ -44,13 +41,9 @@ __all__ = [
     "CpuStepHandle",
     "CpuOptimizerStep",
     "install_cpu_optimizer_step",
-    "cpu_fraction_setting",
-    "auto_cpu_fraction",
-    "split_for_cpu",
 ]
 
 _ENV = "UNSLOTH_CPU_OPTIMIZER_STEP"
-_FRACTION_ENV = "UNSLOTH_OFFLOAD_OPTIMIZER_STATE_CPU_FRACTION"
 _ON = ("1", "true", "yes", "on")
 MIN_NUMEL = 4096
 _MOMENTS = ("exp_avg", "exp_avg_sq")
@@ -61,10 +54,9 @@ def cpu_optimizer_step_enabled():
 
 
 def _master_mode():
-    value = os.environ.get(_ENV + "_MASTER", "fp32").strip().lower()
-    if value in ("bf16_sr", "sr", "param_sr"):
-        return "bf16_sr"
-    return "param" if value in ("param", "bf16", "same") else "fp32"
+    """bf16_sr, the one master mode (UNSLOTH_CPU_OPTIMIZER_STEP_MASTER, the default), or None for any other value."""
+    value = os.environ.get(_ENV + "_MASTER", "").strip().lower()
+    return "bf16_sr" if value in ("", "bf16_sr", "sr") else None
 
 
 def _zoo_sr():
@@ -169,15 +161,12 @@ class _Slot:
         "param",
         "master",
         "grad",
-        "grad32",
-        "stage",
         "exp_avg",
         "exp_avg_sq",
         "step",
         "coef",
         "h2d_done",
         "busy",
-        "sr",
         "index",
     )
 
@@ -205,7 +194,8 @@ class CpuStepHandle:
 
 
 class CpuStepEngine:
-    """Host-side AdamW for CUDA weights: pinned master / moments per weight, one worker thread, two copy streams.
+    """Host-side stochastically rounded AdamW for bfloat16 CUDA weights: pinned bfloat16 master / moments per weight,
+    one worker thread, two copy streams.
 
     Contract of step_async(params, grads, hparams, coef = None):
     - every gradient is final and every use of its weight on the current stream is already enqueued;
@@ -219,9 +209,13 @@ class CpuStepEngine:
         self,
         device = None,
         threads = None,
-        master = None,
         seed = 3407,
     ):
+        self._zoo = _zoo_sr()
+        if self._zoo is None:
+            raise RuntimeError(
+                "Unsloth: the CPU optimizer step needs unsloth_zoo's CPU stochastic rounding step."
+            )
         self.device = (
             torch.device(device)
             if device is not None
@@ -235,9 +229,8 @@ class CpuStepEngine:
         self.threads = int(threads) if threads else cpu_step_threads()
         self._tune = not fixed
         self.thread_rates = {}
-        self.master_mode = master or _master_mode()
+        self.master_mode = "bf16_sr"
         self.seed = int(seed)
-        self._zoo = _zoo_sr() if self.master_mode == "bf16_sr" else None
         self._zoo_shim = _ZooOptimizer()
         self.sr_native_updates = 0
         self.sr_eager_updates = 0
@@ -249,7 +242,6 @@ class CpuStepEngine:
         self._error = None
         self.updates = 0
         self.cpu_seconds = 0.0
-        self._found_inf = torch.zeros(1, dtype = torch.float32)
         self._thread = threading.Thread(target = self._run, name = "unsloth-cpu-adamw", daemon = True)
         self._thread.start()
         weakref.finalize(self, self._queue.put, None)
@@ -265,22 +257,19 @@ class CpuStepEngine:
             return s
         s = _Slot()
         s.param = weakref.ref(p)
-        # bf16_sr: stochastic rounding needs a bfloat16 weight and zoo's step; anything else keeps a float32 master.
-        sr = self.master_mode == "bf16_sr" and p.dtype == torch.bfloat16 and self._zoo is not None
-        wide = self.master_mode == "fp32" or (self.master_mode == "bf16_sr" and not sr)
-        dtype = torch.float32 if wide and p.dtype.is_floating_point else p.dtype
-        s.master = _pinned(p.shape, dtype)
+        if p.dtype != torch.bfloat16:
+            raise ValueError(
+                f"Unsloth: the CPU optimizer step takes bfloat16 weights, not {p.dtype}."
+            )
+        s.master = _pinned(p.shape, p.dtype)
         s.master.copy_(p.detach())
         s.grad = _pinned(p.shape, p.dtype)
-        s.grad32 = None if dtype == p.dtype else torch.empty(p.shape, dtype = dtype)
-        s.stage = None if dtype == p.dtype else _pinned(p.shape, p.dtype)
-        s.exp_avg = torch.zeros(p.shape, dtype = dtype, pin_memory = s.master.is_pinned())
-        s.exp_avg_sq = torch.zeros(p.shape, dtype = dtype, pin_memory = s.master.is_pinned())
+        s.exp_avg = torch.zeros(p.shape, dtype = p.dtype, pin_memory = s.master.is_pinned())
+        s.exp_avg_sq = torch.zeros(p.shape, dtype = p.dtype, pin_memory = s.master.is_pinned())
         s.step = torch.zeros((), dtype = torch.float32)
         s.coef = _pinned((1,), torch.float32)
         s.h2d_done = None
         s.busy = False
-        s.sr = sr
         # zoo's noise key: slots are made in the optimizer's parameter order, so a resume draws alike.
         s.index = len(self.slots)
         if state:
@@ -355,87 +344,29 @@ class CpuStepEngine:
         except Exception:
             logical = os.cpu_count() or 1
         n = 4 << 20
-        step = torch.zeros(())
-        native = None
-        if self.master_mode == "bf16_sr" and self._zoo is not None:
-            # Time the step this engine runs: zoo's native bfloat16 op scales differently from torch's fp32 kernel
-            # (Colab L4, 6 cores / 12 threads: 11 threads 0.48 s vs 5 threads 0.73 s per optimizer phase at 1.7B).
-            try:
-                from unsloth_zoo.cpu.stochastic_rounding_native import (
-                    native_sr_available,
-                    native_sr_step,
-                )
-                if native_sr_available():
-                    native = native_sr_step
-            except Exception:
-                native = None
-        if native is not None:
-            sr = self._zoo
-            p = (torch.randn(n) * 0.05).to(torch.bfloat16)
-            g = (torch.randn(n) * 1e-3).to(torch.bfloat16)
-            m, v = torch.zeros_like(p), torch.zeros_like(p)
-            group = dict(
-                lr = 1e-5,
-                betas = (0.9, 0.999),
-                eps = 1e-8,
-                weight_decay = 0.0,
-                amsgrad = False,
-                maximize = False,
-            )
+        p = (torch.randn(n) * 0.05).to(torch.bfloat16)
+        g = (torch.randn(n) * 1e-3).to(torch.bfloat16)
+        m, v, step = torch.zeros_like(p), torch.zeros_like(p), torch.zeros(())
+        group = dict(
+            lr = 1e-5, betas = (0.9, 0.999), eps = 1e-8, weight_decay = 0.0, amsgrad = False, maximize = False
+        )
 
-            def one():
-                step.add_(1)
-                native(
-                    [p],
-                    [g],
-                    [m],
-                    [v],
-                    [],
-                    [step],
-                    [0],
-                    group,
-                    None,
-                    0,
-                    sr._CHUNK,
-                    sr._period(),
-                    sr._slice_size(),
-                )
+        def one():
+            self._sr_step(p, g, m, v, step, 0, group, None)
 
-            one()  # loads (or builds) the op outside the timing
-        else:
-            p, g = torch.randn(n), torch.randn(n) * 1e-3
-            m, v = torch.zeros(n), torch.zeros(n)
-
-            def one():
-                step.add_(1)
-                torch._fused_adamw_(
-                    [p],
-                    [g],
-                    [m],
-                    [v],
-                    [],
-                    [step],
-                    lr = 1e-5,
-                    beta1 = 0.9,
-                    beta2 = 0.999,
-                    weight_decay = 0.0,
-                    eps = 1e-8,
-                    amsgrad = False,
-                    maximize = False,
-                )
-
+        one()  # loads (or builds) zoo's native op outside the timing
         for count in sorted({self.threads, max(1, logical - 1)}):
             torch.set_num_threads(count)
             times = []
-            for _ in range(5 if native is not None else 3):
+            for _ in range(5):
                 start = time.perf_counter()
                 one()
                 times.append(time.perf_counter() - start)
             self.thread_rates[count] = n / sorted(times)[len(times) // 2] / 1e9
-        # The smaller count unless the larger one is clearly faster (noise on a shared host). zoo's native op the
-        # other way round: timed during the first backward it competes with the training thread and reads slow
-        # at the larger count, which then wins in the steady state (L4: 11 threads 0.48 s, 5 threads 0.74 s).
-        counts = sorted(self.thread_rates, reverse = native is not None)
+        # The larger count unless the smaller is clearly faster: timed during the first backward, the step competes
+        # with the training thread and reads slow at the larger count, which then wins in the steady state
+        # (Colab L4, 6 cores / 12 threads, Qwen3-1.7B: 11 threads 0.48 s, 5 threads 0.74 s per optimizer phase).
+        counts = sorted(self.thread_rates, reverse = True)
         best = counts[0]
         for count in counts[1:]:
             if self.thread_rates[count] > self.thread_rates[best] * 1.1:
@@ -466,7 +397,7 @@ class CpuStepEngine:
                     for s in slots:
                         p = s.param()
                         if p is not None:
-                            p.copy_(s.stage if s.stage is not None else s.master, non_blocking = True)
+                            p.copy_(s.master, non_blocking = True)
                         done = torch.cuda.Event()
                         done.record(self.h2d)
                         s.h2d_done = done
@@ -480,45 +411,13 @@ class CpuStepEngine:
 
     def _step_one(self, s, hp, has_coef):
         if s.h2d_done is not None:
-            # The previous step's copy back still reads master / stage.
+            # The previous step's copy back still reads the master.
             s.h2d_done.synchronize()
-        grad = s.grad
-        if s.grad32 is not None:
-            s.grad32.copy_(grad)
-            grad = s.grad32
         scale = None
         if has_coef:
             c = float(s.coef[0])
             if c != 1.0:
                 scale = torch.tensor(1.0 / c, dtype = torch.float32)
-        if s.sr and hp["kind"] == "adamw":
-            self._step_sr(s, hp, grad, scale)
-            return
-        s.step.add_(1)
-        fn = torch._fused_adamw_ if hp["kind"] == "adamw" else torch._fused_adam_
-        fn(
-            [s.master],
-            [grad],
-            [s.exp_avg],
-            [s.exp_avg_sq],
-            [],
-            [s.step],
-            lr = hp["lr"],
-            beta1 = hp["beta1"],
-            beta2 = hp["beta2"],
-            weight_decay = hp["weight_decay"],
-            eps = hp["eps"],
-            amsgrad = False,
-            maximize = False,
-            grad_scale = scale,
-            found_inf = self._found_inf if scale is not None else None,
-        )
-        if s.stage is not None:
-            s.stage.copy_(s.master)
-        self.updates += 1
-
-    def _step_sr(self, s, hp, grad, scale):
-        """zoo's stochastically rounded AdamW on the bfloat16 master and moments, bit for bit zoo's CPU trainer."""
         group = dict(
             lr = hp["lr"],
             betas = (hp["beta1"], hp["beta2"]),
@@ -527,26 +426,38 @@ class CpuStepEngine:
             amsgrad = False,
             maximize = False,
         )
-        sr = self._zoo
-        native = False
+        if self._native() is not None:
+            self.sr_native_updates += 1
+        else:
+            self.sr_eager_updates += 1
+        self._sr_step(s.master, s.grad, s.exp_avg, s.exp_avg_sq, s.step, s.index, group, scale)
+        self.updates += 1
+
+    def _native(self):
+        """zoo's native step, or None (Windows, no compiler, UNSLOTH_CPU_SR_NATIVE=0): read per call, as zoo does."""
         try:
             from unsloth_zoo.cpu.stochastic_rounding_native import (
                 native_sr_available,
                 native_sr_step,
             )
-            native = native_sr_available()
         except Exception:
-            pass
-        if native:
-            s.step.add_(1)
-            native_sr_step(
-                [s.master],
+            return None
+        return native_sr_step if native_sr_available() else None
+
+    def _sr_step(self, master, grad, exp_avg, exp_avg_sq, step, index, group, scale):
+        """One stochastically rounded AdamW update of a bfloat16 master, bit for bit zoo's CPU trainer."""
+        sr = self._zoo
+        native = self._native()
+        if native is not None:
+            step.add_(1)
+            native(
+                [master],
                 [grad],
-                [s.exp_avg],
-                [s.exp_avg_sq],
+                [exp_avg],
+                [exp_avg_sq],
                 [],
-                [s.step],
-                [s.index],
+                [step],
+                [index],
                 group,
                 scale,
                 self.seed,
@@ -554,20 +465,15 @@ class CpuStepEngine:
                 sr._period(),
                 sr._slice_size(),
             )
-            self.sr_native_updates += 1
-        else:
-            local = _ZooWeight(s.master, grad)
-            shim = self._zoo_shim
-            shim.grad_scale = scale
-            shim.state = {local: {"step": s.step, "exp_avg": s.exp_avg, "exp_avg_sq": s.exp_avg_sq}}
-            try:
-                sr._step_bf16_weight(
-                    shim, local, s.index, group, self.seed
-                )  # increments the step itself
-            finally:
-                shim.state = {}
-            self.sr_eager_updates += 1
-        self.updates += 1
+            return
+        local = _ZooWeight(master, grad)
+        shim = self._zoo_shim
+        shim.grad_scale = scale
+        shim.state = {local: {"step": step, "exp_avg": exp_avg, "exp_avg_sq": exp_avg_sq}}
+        try:
+            sr._step_bf16_weight(shim, local, index, group, self.seed)  # increments the step itself
+        finally:
+            shim.state = {}
 
     def _wait(self, slots = None):
         with self._cond:
@@ -584,119 +490,6 @@ class CpuStepEngine:
 
     def close(self):
         self._queue.put(None)
-
-
-def cpu_fraction_setting():
-    """UNSLOTH_OFFLOAD_OPTIMIZER_STATE_CPU_FRACTION: None (off), 'auto', or a float in (0, 1]."""
-    value = os.environ.get(_FRACTION_ENV, "").strip().lower()
-    if value in ("", "0", "0.0", "off", "false", "no"):
-        return None
-    if value == "auto":
-        return "auto"
-    try:
-        f = float(value)
-    except ValueError:
-        return None
-    return min(f, 1.0) if f > 0 else None
-
-
-def _measure_rates(
-    device,
-    master = "fp32",
-    threads = None,
-):
-    """(pinned H2D GB/s, CPU fused AdamW Gparam/s) measured once on this host."""
-    n = 16 << 20
-    host = _pinned((n,), torch.float32)
-    dev = torch.empty(n, dtype = torch.float32, device = device)
-    dev.copy_(host, non_blocking = True)
-    torch.cuda.synchronize(device)
-    t = time.perf_counter()
-    for _ in range(3):
-        dev.copy_(host, non_blocking = True)
-    torch.cuda.synchronize(device)
-    pcie = 3 * n * 4 / (time.perf_counter() - t) / 1e9
-    del dev
-    dtype = torch.float32 if master == "fp32" else torch.bfloat16
-    p, g = torch.randn(n, dtype = dtype), torch.randn(n, dtype = dtype) * 1e-3
-    m, v, step = torch.zeros_like(p), torch.zeros_like(p), torch.zeros((), dtype = torch.float32)
-    rates = {}
-
-    def bench():
-        previous = torch.get_num_threads()
-        torch.set_num_threads(threads or cpu_step_threads())
-        try:
-            ts = []
-            for _ in range(3):
-                start = time.perf_counter()
-                step.add_(1)
-                torch._fused_adamw_(
-                    [p],
-                    [g],
-                    [m],
-                    [v],
-                    [],
-                    [step],
-                    lr = 1e-5,
-                    beta1 = 0.9,
-                    beta2 = 0.999,
-                    weight_decay = 0.0,
-                    eps = 1e-8,
-                    amsgrad = False,
-                    maximize = False,
-                )
-                ts.append(time.perf_counter() - start)
-            rates["cpu"] = n / sorted(ts)[1] / 1e9
-        finally:
-            torch.set_num_threads(previous)
-
-    worker = threading.Thread(target = bench)
-    worker.start()
-    worker.join()
-    return pcie, rates["cpu"]
-
-
-def auto_cpu_fraction(
-    device,
-    state_bytes_per_param,
-    param_bytes_per_param = 0,
-    master = "fp32",
-    threads = None,
-    rates = None,
-):
-    """Fraction f of the weights the CPU should step so it finishes with the copies: the GPU stream moves
-    state_bytes_per_param each way per weight, the CPU half moves only its gradient and weight
-    (param_bytes_per_param each way) over the same link, and steps at the measured CPU rate. f solves
-    f / cpu = ((1 - f) * state + f * param) / pcie. Returns (f, {"pcie_GBps", "cpu_Gparam_s"})."""
-    pcie, cpu = rates if rates is not None else _measure_rates(device, master, threads)
-    state, param = float(state_bytes_per_param), float(param_bytes_per_param)
-    if cpu <= 0 or pcie <= 0 or state <= 0:
-        return 0.0, {"pcie_GBps": round(pcie, 2), "cpu_Gparam_s": round(cpu, 3)}
-    fraction = (state / pcie) / (1.0 / cpu + (state - param) / pcie)
-    return min(max(fraction, 0.0), 1.0), {
-        "pcie_GBps": round(pcie, 2),
-        "cpu_Gparam_s": round(cpu, 3),
-    }
-
-
-def split_for_cpu(
-    params,
-    fraction,
-    min_numel = MIN_NUMEL,
-):
-    """The weights (>= min_numel elements) that hold about `fraction` of all elements, largest first."""
-    eligible = sorted((p for p in params if p.numel() >= min_numel), key = lambda p: -p.numel())
-    target = fraction * sum(p.numel() for p in params)
-    chosen, total = [], 0
-    for p in eligible:
-        if total >= target:
-            break
-        if total + p.numel() <= target * 1.25:
-            chosen.append(p)
-            total += p.numel()
-    if not chosen and eligible and target > 0:
-        chosen = [eligible[-1]]
-    return chosen
 
 
 def _innermost(optimizer):
@@ -717,7 +510,6 @@ class CpuOptimizerStep:
         model = None,
         min_numel = MIN_NUMEL,
         threads = None,
-        master = None,
         seed = 3407,
     ):
         optimizer = _innermost(optimizer)
@@ -732,14 +524,16 @@ class CpuOptimizerStep:
             shared = {k for k, v in seen.items() if v > 1}
         owned, devices = [], set()
         for group in optimizer.param_groups:
-            if adam_kind(optimizer, group) is None:
+            if (
+                adam_kind(optimizer, group) != "adamw"
+            ):  # zoo's step is AdamW (or Adam without L2 decay)
                 continue
             for p in group["params"]:
                 if (
                     p.requires_grad
                     and p.device.type == "cuda"
                     and p.numel() >= min_numel
-                    and p.dtype.is_floating_point
+                    and p.dtype == torch.bfloat16
                     and type(p) in (torch.Tensor, torch.nn.Parameter)
                     and id(p) not in shared
                 ):
@@ -751,9 +545,7 @@ class CpuOptimizerStep:
         self._where = None
         self._where_key = None
         self.engine = (
-            CpuStepEngine(next(iter(devices)), threads = threads, master = master, seed = seed)
-            if owned
-            else None
+            CpuStepEngine(next(iter(devices)), threads = threads, seed = seed) if owned else None
         )
         for p, _ in owned:
             # A state the optimizer already holds (resumed before this was installed) moves to the host.
@@ -1017,6 +809,12 @@ def _blocker(trainer, optimizer):
         return f"{type(inner).__name__} is not torch Adam / AdamW"
     if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
         return "no CUDA device"
+    if _master_mode() is None:
+        return (
+            f"{_ENV}_MASTER={os.environ.get(_ENV + '_MASTER')} is not bf16_sr (the one master mode)"
+        )
+    if _zoo_sr() is None:
+        return "this unsloth_zoo has no CPU stochastic rounding step (update unsloth_zoo)"
     return None
 
 
@@ -1063,7 +861,7 @@ def install_cpu_optimizer_step(trainer):
             _PRINTED = True
             print(
                 f"Unsloth: AdamW steps {len(wrapper.owned)} weights on the CPU during backward "
-                f"({wrapper.engine.threads} threads, {wrapper.engine.master_mode} master; {_ENV}=1)."
+                f"({wrapper.engine.threads} threads, bfloat16 masters with stochastic rounding; {_ENV}=1)."
             )
         return scheduler
 
