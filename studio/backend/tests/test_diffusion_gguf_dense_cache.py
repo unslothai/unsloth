@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGUF dense cache: a GGUFLinear keeps the weight its first forward dequantised, later forwards skip the dequant and
-match the per-step layer bit for bit (stock and llama.cpp-exact forwards, bf16 / fp16), auto engages on MPS only,
-the memory reserve and byte cap stop the fill, a swapped weight is re-captured, uninstall restores. Runs on CPU."""
+"""GGUF dense cache tests. Runs on CPU."""
 
 from __future__ import annotations
 
@@ -273,7 +271,7 @@ def test_footprint_multiplier_follows_the_measured_torch_versions(monkeypatch):
 
 
 def test_auto_turns_off_when_the_priced_fill_does_not_fit(monkeypatch):
-    # 1.5x the dense bytes free above the reserve: the old guard kept every layer, the priced one (2.5x) keeps none
+    # 1.5x the dense bytes free above the reserve: priced at 2.5x, none is kept
     _no_footprint_env(monkeypatch)
     monkeypatch.delenv(dc.ENV, raising = False)
     monkeypatch.setattr(dc, "footprint_multiplier", lambda device, torch_version = None: 2.5)
@@ -306,7 +304,7 @@ def test_auto_fills_when_the_priced_fill_fits(monkeypatch):
 
 
 def test_each_layer_admit_prices_the_multiplier(monkeypatch):
-    # forced on, constant free = reserve + 1.5 layers: the old guard (1x) admitted all three, at 2x none fit
+    # forced on, constant free = reserve + 1.5 layers: at 2x none fit
     _no_footprint_env(monkeypatch)
     monkeypatch.setenv(dc.ENV, "1")
     monkeypatch.setenv(dc.FOOTPRINT_ENV, "2")

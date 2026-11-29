@@ -41,7 +41,6 @@ _MPS_FOOTPRINT_OLD = 2.5
 _WATERMARK_ENV = "PYTORCH_MPS_HIGH_WATERMARK_RATIO"
 
 COUNTS = {"installs": 0, "layers": 0, "cached": 0, "hits": 0, "declined": 0, "bytes": 0, "trims": 0}
-# The last install's decision: state on / off / partial, why, and the priced numbers.
 STATUS: dict = {}
 
 
