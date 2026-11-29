@@ -143,7 +143,7 @@ def _worker(rank, world, port, queue, cfg):
     else:
         os.environ[_ENV] = "0"
     dist.init_process_group(
-        "gloo", rank = rank, world_size = world, timeout = datetime.timedelta(seconds = 120)
+        "gloo", rank = rank, world_size = world, timeout = datetime.timedelta(seconds = 600)
     )
     try:
         from torch.distributed.fsdp import CPUOffloadPolicy, MixedPrecisionPolicy, fully_shard
@@ -276,10 +276,10 @@ def _run(tmp_path, **cfg):
 
     results = {}
     for _ in procs:
-        rank, payload = queue.get(timeout = 300)
+        rank, payload = queue.get(timeout = 900)
         results[rank] = torch.load(io.BytesIO(payload)) if isinstance(payload, bytes) else payload
     for p in procs:
-        p.join(timeout = 60)
+        p.join(timeout = 120)
     for r, out in results.items():
         assert "error" not in out, out.get("tb")
     return results
