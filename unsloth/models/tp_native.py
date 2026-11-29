@@ -3746,7 +3746,6 @@ def _shard_vocab_head(model, tp_mesh, rank, tp, chain):
 
 def _check_vocab_rows(local, rows):
     if rows is not None and local.shape[0] != rows[1]:
-        # Under FSDP2 (dp x tp) the head is gathered back to its tp rows only inside the root module's forward.
         raise RuntimeError(
             f"Unsloth: the vocab-parallel lm_head holds {local.shape[0]} of this rank's {rows[1]} vocab rows here; "
             "under FSDP2 x tensor parallel call it (and vocab_parallel_cross_entropy) inside the model's forward."
@@ -4314,9 +4313,6 @@ def check_tp_dp_composition(model, dp_mesh):
         raise ValueError(
             "Unsloth: native FSDP2 over a tensor parallel model takes a 1-D dp mesh (mesh['dp'])."
         )
-    # A vocab-parallel lm_head composes: it stays in the FSDP2 root unit, whose forward gathers it over dp back to
-    # this rank's tp rows (`_vocab_head_local` refuses a call that sees fewer), and its max / sum-exp / target
-    # reductions stay on the tp group.
     dp_ranks, tp_ranks = set(dp_mesh.mesh.tolist()), set(tp_mesh.mesh.tolist())
     me = dist.get_rank()
     # A pipeline parallel model (apply_pipeline_parallel first): every stage is one (dp, tp) slice of the world.

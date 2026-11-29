@@ -1,19 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A vocab-parallel lm_head (TPConfig(vocab_parallel_head = True)) under native FSDP2 over the dp dimension of a
-(dp, tp) = (2, 2) gloo CPU world, fp32, tiny Qwen3 with an untied head, unequal valid tokens per dp rank, vs one
-process on the whole batch: loss, every gradient and two SGD steps, through the whole-logit forward and through
-vocab_parallel_cross_entropy inside the model forward (as models/llama.py calls it), for a trainable, a frozen
-(also replicated off the root unit) and a LoRA head (plus its adapter save)."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -30,7 +24,7 @@ def _labels(ids, dp):
     labels = ids.clone()
     labels[:, :2] = -100
     if dp == 1:
-        labels[0, :5] = -100  # fewer valid tokens on dp rank 1
+        labels[0, :5] = -100
     return labels
 
 
@@ -125,8 +119,7 @@ def _case_dp_tp_vocab(rank, world, tmp, path, head):
         if p.requires_grad
     }
     ref_after = {k: p.detach().clone() for k, p in ref.named_parameters() if p.requires_grad}
-    # Outside the root forward a trainable head (or its LoRA factor) is still sharded over dp: refused, never a
-    # wrong slice; a frozen head FSDP2 keeps whole there gives the one-process loss.
+    # Outside the root forward a trainable (or LoRA) head is dp-sharded: refused. A frozen head matches one process.
     try:
         with torch.no_grad():
             hidden = inner.model(input_ids = mine, use_cache = False).last_hidden_state
@@ -172,9 +165,7 @@ gloo.CASES["dp_tp_vocab"] = _case_dp_tp_vocab
 
 
 def _worker(*args):
-    gloo._worker(
-        *args
-    )  # a spawned rank imports this module (and so registers the case) to find its target
+    gloo._worker(*args)
 
 
 def _spawn(**kwargs):
@@ -197,7 +188,7 @@ def _spawn(**kwargs):
 
 
 def _atol(want):
-    # fp32 sums in another order (dp shards, tp partial sums): elements near zero move by ~1e-6 on some runners.
+    # fp32 sums reorder across dp/tp shards: near-zero elements move ~1e-6.
     return 1e-4 * float(want.abs().max()) + 1e-7
 
 
