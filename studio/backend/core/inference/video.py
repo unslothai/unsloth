@@ -14532,6 +14532,13 @@ class VideoBackend:
             del pipe
             clear_gpu_cache()
             raise RuntimeError("Video load was cancelled or superseded.")
+        # ROCm: patch embed as a matmul (cold MIOpen search fails at 16384+ patches). Install before placement
+        # so offload hooks wrap it; this loader never reaches the conventional path's call.
+        try:
+            from .diffusion_patch_embed import install_patch_embed_linear
+            install_patch_embed_linear(pipe, umem_target, logger = logger, rocm_only = True)
+        except Exception as exc:  # noqa: BLE001 - the stock Conv3d patch embed stays
+            logger.warning("video.patch_embed_linear: not installed: %s", exc)
         # Before placement: the dense pin must know about speed "off" to decline it.
         effective_speed = resolve_speed_mode(speed_mode, is_gguf = False, dense_default = SPEED_DEFAULT)
         h3_vae_speed = effective_speed
@@ -17667,6 +17674,7 @@ class VideoBackend:
                                 previewer.set_render_size(h, w) if previewer is not None else None
                             ),
                             fused_guidance = ltx25_fused,
+                            speed_mode = state.speed_mode,
                         )
 
                 started = time.monotonic()

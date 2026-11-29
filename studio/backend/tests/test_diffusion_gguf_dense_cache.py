@@ -550,3 +550,104 @@ def test_a_dropped_stale_weight_frees_its_cap_bytes(monkeypatch):
     layer.weight, layer.bias = other.weight, other.bias
     assert torch.equal(layer(x), other(x))
     assert dc.kept_bytes(layer) == one, "the swapped-in weight is kept again"
+
+
+def test_rebound_storage_is_recaptured(monkeypatch):
+    # recheck #20170: ``weight.data = ...`` keeps the object and version, so the key must also read the storage
+    monkeypatch.setenv(dc.ENV, "1")
+    layer = _layer("Q8_0", torch.bfloat16, seed = 1)
+    assert dc.install(layer, device = "cpu", free = lambda: _HUGE, reserve = 0) == 1
+    x = _inputs(torch.bfloat16, (3,))[0]
+    layer(x)
+    assert dc.kept_bytes(layer) > 0
+    other = _layer("Q8_0", torch.bfloat16, seed = 2)
+    weight_id, before = id(layer.weight), layer.weight._version
+    layer.weight.data = other.weight.data.clone()
+    layer.bias.data = other.bias.data.clone()
+    assert id(layer.weight) == weight_id and layer.weight._version == before
+    assert torch.equal(layer(x), other(x))
+
+
+def test_untracked_in_place_rewrite_is_dropped_by_invalidate(monkeypatch, counted):
+    # ``.data.copy_`` moves neither version nor storage: an in-place rewrite path must call invalidate()
+    monkeypatch.setenv(dc.ENV, "1")
+    net = _Net(*[_layer("Q8_0", torch.bfloat16, seed = s) for s in range(3)])
+    assert dc.install(net, device = "cpu", free = lambda: _HUGE, reserve = 0) == 3
+    x = _inputs(torch.bfloat16, (4,))[0]
+    net(x)
+    target = net.layers[0]
+    other = _layer("Q8_0", torch.bfloat16, seed = 9)
+    before = target.weight._version
+    target.weight.data.copy_(other.weight.data)
+    target.bias.data.copy_(other.bias.data)
+    assert target.weight._version == before, "the write is invisible to the version counter"
+    assert dc.invalidate(net) == 3 and dc.kept_bytes(net) == 0
+    counted["n"] = 0
+    assert torch.equal(net(x)[0], other(x))
+    assert counted["n"] == 4, "every layer re-captures once (plus the reference forward)"
+    assert dc.kept_bytes(net) > 0 and dc.invalidate(net) == 3
+
+
+def test_invalidate_reopens_a_fill_stopped_at_its_cap(monkeypatch, counted):
+    monkeypatch.setenv(dc.ENV, "1")
+    net = _Net(*[_layer("Q8_0", torch.bfloat16, seed = s) for s in range(2)])
+    x = _inputs(torch.bfloat16, (4,))[0]
+    probe = _Net(*[_layer("Q8_0", torch.bfloat16, seed = s) for s in range(2)])
+    assert dc.install(probe, device = "cpu", free = lambda: _HUGE, reserve = 0) == 2
+    probe(x)
+    one = dc.kept_bytes(probe) // 2
+    monkeypatch.setattr(dc, "_cap_bytes", lambda: one)
+    assert dc.install(net, device = "cpu", free = lambda: _HUGE, reserve = 0) == 2
+    net(x)
+    assert dc.kept_bytes(net) == one, "the cap stops the fill after one layer"
+    assert dc.invalidate(net) == 1 and dc.kept_bytes(net) == 0
+    net(x)
+    assert dc.kept_bytes(net) == one, "the stopped fill captures again after invalidate"
+
+
+def test_inference_created_weight_first_cached_forward(monkeypatch):
+    # recheck #20170: an inference tensor has no version counter; reading it raised on cache admission
+    monkeypatch.setenv(dc.ENV, "1")
+    with torch.inference_mode():
+        layer, ref = _layer("Q8_0", torch.bfloat16, seed = 5), _layer("Q8_0", torch.bfloat16, seed = 5)
+    assert dc.install(layer, device = "cpu", free = lambda: _HUGE, reserve = 0) == 1
+    x = _inputs(torch.bfloat16, (6,))[0]
+    with torch.inference_mode():
+        want = ref(x)
+        assert torch.equal(layer(x), want)
+        assert torch.equal(layer(x), want)
+    assert dc.kept_bytes(layer) > 0
+
+
+def _fake_cuda(
+    monkeypatch,
+    free_gib,
+    total_gib = 16,
+):
+    import types as _types
+
+    import psutil
+
+    gib = 1024**3
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(
+        torch.cuda, "mem_get_info", lambda device = None: (int(free_gib * gib), int(total_gib * gib))
+    )
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: _types.SimpleNamespace(available = 1 << 45, total = 1 << 46)
+    )
+
+
+def test_force_on_discrete_device_admits_against_its_own_free_memory(monkeypatch):
+    # recheck #20170: force-on priced a CUDA / XPU fill against host and Metal headroom
+    monkeypatch.setenv(dc.ENV, "1")
+    _fake_cuda(monkeypatch, free_gib = 1)
+    layer = _layer("Q8_0", torch.bfloat16)
+    assert dc.install(layer, device = "cuda") == 1
+    layer(_inputs(torch.bfloat16, (1,))[0])
+    assert dc.kept_bytes(layer) == 0, "1 GiB free of 16 GiB is under the device reserve"
+    _fake_cuda(monkeypatch, free_gib = 15)
+    roomy = _layer("Q8_0", torch.bfloat16)
+    assert dc.install(roomy, device = "cuda") == 1
+    roomy(_inputs(torch.bfloat16, (1,))[0])
+    assert dc.kept_bytes(roomy) > 0

@@ -488,6 +488,9 @@ def _division_rounding():
 def test_opt_in_compiled_residual_is_bitwise_the_eager_one(scheme, monkeypatch):
     """UNSLOTH_QAT_LORA_MERGED_COMPILE=1 fuses the quantize + residual step; with correctly rounded division it
     is bit for bit the eager residual (and so the export); Triton's default division moved some int4 weights."""
+    monkeypatch.setenv(
+        "UNSLOTH_QAT_LORA_FUSED", "0"
+    )  # int4 otherwise takes the fused kernel, not the compiled tail
     torch.manual_seed(0)
     W = (torch.randn(768, 512, device = "cuda") * 0.03).to(torch.bfloat16)
     A = torch.randn(16, 512, device = "cuda", dtype = torch.bfloat16) * 0.02

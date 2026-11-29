@@ -2055,6 +2055,11 @@ def h3_native_live_fit(
         # check; an unreadable or ambiguous carve-out (several cards, no slot) holds none.
         vram_free = amdgpu_vram_free_bytes(inputs.gtt_pci_slot) or 0
         spill = max(int(compute_bytes) - vram_free, 0)
+    elif inputs.check_gtt and inputs.pageable_offload and compute_bytes:
+        # Discrete card: GTT holds only what free VRAM cannot, so read it. Unreadable VRAM charges none.
+        vram_free = amdgpu_vram_free_bytes(inputs.gtt_pci_slot)
+        if vram_free is not None:
+            spill = max(int(compute_bytes) - int(vram_free), 0)
     return h3_native_memory_fit(
         inputs.base_flags,
         accelerator = inputs.accelerator,

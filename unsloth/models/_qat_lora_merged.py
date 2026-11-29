@@ -31,6 +31,8 @@ checkpoint replays, compiled or not, reuse it until the adapter changes.
 
 The merge is the one save.py's _merge_lora writes (fp32 W^T + s A^T B^T, cast back), shared through
 qat_lora_merged_weight, so the exported 16-bit weights are bitwise the weights fake quantized in training.
+int4 on NVIDIA runs the step after the merge as one bitwise-equal Triton pass (kernels/qat_int4.py) instead of
+about 15 eager fp32 passes; UNSLOTH_QAT_LORA_FUSED=0 turns it off.
 Disabled adapters, merged adapters and disabled quantizers (QAD teacher) fall back to the base-only behaviour.
 Not mergeable: lora_dropout > 0 (the dropped input cannot be merged), DoRA and other LoRA variants, lora_bias,
 fake quantized adapters (UNSLOTH_QAT_FAKE_QUANTIZE_LORA=1), static or learned scales, non-plain base weights and
@@ -58,6 +60,7 @@ __all__ = [
     "nearest_merge_rounding",
     "clear_merged_weight_cache",
     "merged_weight_cache_stats",
+    "fused_stats",
 ]
 
 _ENV = "UNSLOTH_QAT_LORA_MODE"
@@ -192,7 +195,7 @@ def _compiled_tail(key, quantizer):
     """UNSLOTH_QAT_LORA_MERGED_COMPILE=1: the quantize + residual step as one inductor kernel per recipe, about
     3x less memory traffic. Triton's default fp32 division is not correctly rounded (about 1e-4 of the weights
     land one quantization step away from the export), so inductor's correctly rounded division is requested where
-    this torch has it (eager_numerics.division_rounding). Off by default."""
+    this torch has it (eager_numerics.division_rounding). Off by default; int4 takes the fused kernel first."""
     if os.environ.get(_COMPILE_ENV, "0").strip().lower() not in _TRUE:
         return None
     fn = _COMPILED_TAILS.get(key)
@@ -270,6 +273,62 @@ def _drop_qparams(quantizer):
             quantizer.__dict__[name] = None
 
 
+_FUSED_ENV = "UNSLOTH_QAT_LORA_FUSED"
+_FUSED = {"calls": 0, "fallbacks": 0, "off": False}
+
+
+def fused_stats():
+    """Calls of the fused int4 residual kernel, and the residuals that took the eager path instead."""
+    return dict(_FUSED)
+
+
+def _int4_group_size(quantizer):
+    """The group size when `quantizer` runs _int4_export_numerics (the int4 recipe), else None."""
+    forward = quantizer.__dict__.get("forward")
+    if getattr(forward, "__func__", None) is not _int4_export_numerics or not getattr(
+        quantizer, "enabled", True
+    ):
+        return None
+    return getattr(getattr(quantizer, "config", None), "group_size", None)
+
+
+def _fused_tail(merged, W, quantizer):
+    """The int4 quantize + residual step as one Triton pass (kernels/qat_int4.py), bitwise the eager one; None
+    when it does not apply (other recipes, ROCm / CPU, other dtypes) or UNSLOTH_QAT_LORA_FUSED=0."""
+    if _FUSED["off"] or not W.is_cuda:
+        return None
+    group_size = _int4_group_size(quantizer)
+    if group_size is None or os.environ.get(_FUSED_ENV, "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return None
+    try:
+        from ..kernels import qat_int4
+    except Exception:
+        _FUSED["off"] = True
+        return None
+    if not qat_int4.supported(merged, W, group_size):
+        _FUSED["fallbacks"] += 1
+        return None
+    try:
+        out = qat_int4.int4_residual(merged, W, group_size)
+    except torch.OutOfMemoryError:
+        raise
+    except Exception as exc:
+        if type(exc).__module__.startswith("torch._dynamo"):
+            raise
+        _FUSED["off"] = True  # this Triton cannot build it: the eager path from now on
+        warnings.warn(
+            f"Unsloth: the fused int4 QAT-LoRA kernel failed ({exc!r}); using the eager path."
+        )
+        return None
+    _FUSED["calls"] += 1
+    return out
+
+
 def _residual_eager(
     W,
     A,
@@ -279,6 +338,9 @@ def _residual_eager(
     key = None,
 ):
     merged = _merged_fp32(W, A, B, scale)
+    out = _fused_tail(merged, W, quantizer)
+    if out is not None:
+        return out
     fn = _compiled_tail(key, quantizer) if key is not None and W.is_cuda else None
     if fn is not None:
         try:
