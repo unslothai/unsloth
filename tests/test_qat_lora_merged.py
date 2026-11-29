@@ -10,6 +10,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 import transformers
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 pytest.importorskip("torchao.quantization.qat")
 peft = pytest.importorskip("peft")
@@ -479,7 +480,7 @@ def _division_rounding():
 
 
 @pytest.mark.skipif(
-    not (torch.cuda.is_available() and _division_rounding()),
+    not (has_real_cuda() and _division_rounding()),
     reason = "needs CUDA and inductor's eager_numerics.division_rounding",
 )
 @pytest.mark.parametrize("scheme", ["int4", "int8", "cactus"])
