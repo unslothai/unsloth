@@ -224,7 +224,7 @@ def test_patch_is_idempotent_and_skips_trl_without_the_cursor():
 def test_patch_trl_async_grpo_installs_the_resume_patch():
     import ast
 
-    with open(os.path.join(REPO_ROOT, "unsloth", "models", "rl.py")) as f:
+    with open(os.path.join(REPO_ROOT, "unsloth", "models", "rl.py"), encoding = "utf-8") as f:
         tree = ast.parse(f.read())
     patch = next(
         n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "patch_trl_async_grpo"
