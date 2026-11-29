@@ -139,6 +139,17 @@ def set_qat_distill(model, value):
     """Store the QAD config for `value` on `model` and its inner models; returns it (None when off)."""
     config = parse_qat_distill(value)
     if config is None:
+        # Turning it off clears what an earlier call stored, on the same owners, so plain CE comes back.
+        inner = model
+        for _ in range(8):
+            try:
+                if _ATTR in getattr(inner, "__dict__", {}):
+                    delattr(inner, _ATTR)
+            except Exception:
+                pass
+            if not hasattr(inner, "model") or not isinstance(inner.model, torch.nn.Module):
+                break
+            inner = inner.model
         return None
     _refuse_rounded(model)
     for owner in (model, getattr(model, "base_model", None), getattr(model, "model", None)):

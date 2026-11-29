@@ -356,6 +356,19 @@ def test_return_dict_false_config_still_distills(fused, monkeypatch):
     torch.testing.assert_close(tupled, plain)
 
 
+def test_disabling_clears_the_stored_config():
+    student, _ = _student("int8", distill = {"coef": 0.4, "beta": 0.5, "temperature": 1.5})
+    assert qd.qat_distill_config(student) is not None
+    assert qd.set_qat_distill(student, False) is None
+    inner = student
+    for _ in range(8):
+        assert qd._ATTR not in inner.__dict__
+        if not isinstance(getattr(inner, "model", None), torch.nn.Module):
+            break
+        inner = inner.model
+    assert qd.qat_distill_config(student) is None
+
+
 def test_dense_fallback_does_not_transform_logits_twice(monkeypatch):
     """The forward already applied the logit scale / softcapping to the logits it returns (Gemma 2 and the like):
     the dense fallback must score those logits as they are."""
