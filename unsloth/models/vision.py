@@ -297,7 +297,7 @@ from ._custom_dtype import cast_mixed_linear_inputs, resolve_dtype, trusted_cust
 from ._mamba_lora import patch_mamba_fused_lora
 from .remote_code_shims import apply_remote_code_shims
 from .grouped_linear_lora import register_grouped_linear_lora
-from . import _decode_graphs, _generic_decode_graphs, _flex_decode
+from . import _decode_graphs, _generic_decode_graphs, _flex_decode, _decode_row_compaction
 from .inkling2 import inkling2_owns_modelopt_quantization
 from .loader_utils import (
     _bnb_bits_requested,
@@ -1648,9 +1648,21 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
     step replays a captured graph of the step the eager path runs (_generic_decode_graphs), else
     runs as before (inside `unsloth_eager_decode()` for the models that compile their decode)."""
 
-    def __init__(self, model):
+    rows = None
+
+    def __init__(
+        self,
+        model,
+        generate_kwargs = None,
+    ):
         super().__init__(model)
         self.eager_decodes = _eager_decodes(model)
+        # Finished rows leave the decode batch (multiples of 8 rows); only for plain generate() calls.
+        self.rows = (
+            _decode_row_compaction.RowCompactor(model, generate_kwargs)
+            if generate_kwargs is not None
+            else None
+        )
         # Diagnostic: =1 graphs the eager originals of compiled regions (not what eager decode runs).
         self.eager_regions = self.eager_decodes or (
             os.environ.get("UNSLOTH_DECODE_GENERIC_GRAPHS_EAGER_REGIONS", "0") == "1"
@@ -1668,6 +1680,13 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
         return self._graph_forward(*args, **kwargs)
 
     def _graph_forward(self, *args, **kwargs):
+        if self.rows is not None and not args and not torch.compiler.is_compiling():
+            live = self.rows.step(kwargs)
+            if live is not None:
+                return self.rows.expand(self._graph_step(**live))
+        return self._graph_step(*args, **kwargs)
+
+    def _graph_step(self, *args, **kwargs):
         if not args and not torch.compiler.is_compiling():
             # Compiled regions stay compiled unless this model's eager decode leaves them: a
             # different kernel mix rounds differently and greedy tokens drift after a few dozen steps.
@@ -1685,6 +1704,8 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
 
     def __enter__(self):
         _generic_decode_graphs.begin(self.model)
+        if self.rows is not None:
+            self.rows.install()
         self.caches.__enter__()
         # Masks are built in prepare_inputs_for_generation, outside the forward: the call-wide scope covers them.
         self._zoo_scope = _zoo_graph_generate() if _zoo_graph_generate is not None else None
@@ -1696,6 +1717,8 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
             if self._zoo_scope is not None:
                 self._zoo_scope.__exit__(None, None, None)
             self.caches.__exit__(None, None, None)
+            if self.rows is not None:
+                self.rows.finish()
             raise
 
     def __exit__(self, *exc):
@@ -1704,8 +1727,16 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
         finally:
             if self._zoo_scope is not None:
                 self._zoo_scope.__exit__(None, None, None)
-            self.caches.__exit__(*exc)
-            _generic_decode_graphs.end(self.model, keep = self.keep and exc[0] is None)
+            wanted = self.keep and exc[0] is None
+            # Not kept unless row compaction hands every layer its full-batch tensors back.
+            keep = wanted if self.rows is None else False
+            try:
+                if self.rows is not None:
+                    self.rows.finish(keep = wanted)
+                    keep = wanted and self.rows.restorable
+            finally:
+                self.caches.__exit__(*exc)
+                _generic_decode_graphs.end(self.model, keep = keep)
 
 
 # One-token decode on stock flex is slower than SDPA, but prefill must stay on flex (its block mask skips tiles a
@@ -2689,7 +2720,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                 rng = _generic_decode_graphs.rng_state(input_ids.device)
                 out_of_memory = False
                 try:
-                    output = _run(_GraphDecodeSteps(self), "graph")
+                    output = _run(_GraphDecodeSteps(self, kwargs), "graph")
                 except torch.cuda.OutOfMemoryError:
                     if not _generic_decode_graphs.replayable(kwargs):
                         raise
