@@ -8401,6 +8401,7 @@ class VideoBackend:
             accelerator_verdict_keeps_gpu,
             usable_or_recorded_failure,
             ensure_h3_sd_cpp_binary,
+            accelerator_runtime_failed,
             fallback_accelerator_for,
             h3_install_accelerator,
             note_accelerator_runtime_failure,
@@ -8447,9 +8448,13 @@ class VideoBackend:
         torch_accelerator = _install_accelerator_for(target.backend)
         # Windows ROCm: the mirror's Vulkan build carries the H3 patches, the upstream ROCm one does not.
         requested_accelerator = h3_install_accelerator(torch_accelerator, selected_card)
-        # The ROCm build the Vulkan preference replaced: the rung a Vulkan build that cannot run steps back to.
+        # The ROCm build the Vulkan preference replaced: the rung a Vulkan build that cannot run steps back to,
+        # unless ROCm already failed on this card (then the usual ladder, down to the CPU, applies).
         h3_vulkan_replaced = (
-            torch_accelerator if requested_accelerator != torch_accelerator else None
+            torch_accelerator
+            if requested_accelerator != torch_accelerator
+            and not accelerator_runtime_failed(torch_accelerator, selected_card)
+            else None
         )
         accelerator = preferred_accelerator(requested_accelerator, selected_card)
         if accelerator != requested_accelerator:

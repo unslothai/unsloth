@@ -3281,3 +3281,14 @@ def test_a_recorded_vulkan_failure_goes_straight_to_rocm(windows_with_hip_sdk, m
         sd_backend, "accelerator_runtime_failed", lambda klass, card = None: klass == "vulkan"
     )
     assert sd_backend.h3_install_accelerator("rocm") == "rocm"
+
+
+def test_the_h3_vulkan_reverse_rung_skips_a_rocm_build_that_already_failed(fake_settings):
+    """A failed Vulkan probe steps back to the ROCm build it replaced only while ROCm has no runtime-failure record
+    on the selected card; otherwise the usual ladder (down to the CPU) applies."""
+    from core.inference import video as video_mod
+
+    source = inspect.getsource(video_mod)
+    load = source[source.index("allow_install = _install_allowed()") :]
+    rung = load[load.index("h3_vulkan_replaced = (") :][:400]
+    assert "not accelerator_runtime_failed(torch_accelerator, selected_card)" in rung, rung
