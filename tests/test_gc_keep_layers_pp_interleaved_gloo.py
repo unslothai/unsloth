@@ -57,9 +57,11 @@ def _case(
     steps = 3,
     ga = 1,
     bs = 4,
+    planned_rows = None,
 ):
     """counts: per local stage, how many layers the planner path marks at the first forward of step 2 (None: all
-    layers stay checkpointed)."""
+    layers stay checkpointed). planned_rows: the micro-batch rows the plan was sized for (default: the running
+    ones); the per-step hook (_pp_step_pre_hook) then keeps fewer layers on a step holding more rows."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -119,7 +121,13 @@ def _case(
     )
     real = dict(split.owned_layers or {i: layers[i] for i in own})
     planner = _AutoCheckpointSkip(model, layers, None)
-    state = {"profile": None, "marked": None, "stand_ins_at_mark": None, "optimizer_steps": 0}
+    state = {
+        "profile": None,
+        "marked": None,
+        "stand_ins_at_mark": None,
+        "optimizer_steps": 0,
+        "step_hook": 0,
+    }
 
     def mark_once(module, args):
         # Inside a stage forward of the second training step: the other local stage's layers are pass-throughs.
@@ -133,9 +141,22 @@ def _case(
         state["stand_ins_at_mark"] = [
             i for i in own if getattr(layers[i], "_unsloth_pipeline_stand_in", False)
         ]
-        state["marked"] = planner._mark_stage_layers(multi, counts)
+        planned = [min(c, len(e)) for c, e in zip(counts, planner._stage_eligible(multi))]
+        state["marked"] = planner._mark_stage_layers(multi, planned)
+        # What plan() leaves for the per-step hook: the profile, the per-stage counts and the rows they were sized for.
+        planner.kept = list(state["marked"])
+        planner.planned = planner.applied = len(planner.kept)
+        planner.pp_multi = (multi, planned)
+        planner.pp_rows = planned_rows or bs // 4
+
+    def step_hook(module, args):
+        if getattr(planner, "pp_rows", None):
+            state["step_hook"] += 1
+            planner._pp_step_pre_hook(module, args)
+            state["kept_now"] = sorted(planner.kept)
 
     model.register_forward_pre_hook(mark_once)
+    model.register_forward_pre_hook(step_hook)
 
     class StepCount(transformers.TrainerCallback):
         def on_step_end(self, args, st, control, **kwargs):
@@ -277,8 +298,10 @@ def test_interleaved_ranks_keep_layers_of_every_local_stage_and_train_like_1f1b(
         # The planner path ran inside a stage forward while the other local stage's layers were pass-throughs,
         # and still marked real layers of both local stages (the last of the first, all of the second).
         assert st["stand_ins_at_mark"] in (first, second), (st["stand_ins_at_mark"], first, second)
-        assert sorted(st["marked"]) == [first[1], *second], (st["marked"], k["own"])
+        assert sorted(st["marked"]) == [first[-1], *second], (st["marked"], k["own"])
         assert k["kept_own"] == sorted(st["marked"]), (k["kept_own"], st["marked"])
+        # The per-step hook ran on every training forward after the plan and left the marks alone (same rows).
+        assert st["step_hook"] > 0 and st["kept_now"] == sorted(st["marked"]), st
         # Engagement: after marking, a kept layer is never recomputed, a checkpointed one once per forward.
         for i, (fwd, rec) in k["per_layer"].items():
             assert fwd > 0, (i, fwd, rec)
@@ -319,6 +342,47 @@ def test_interleaved_ranks_keep_layers_of_every_local_stage_and_train_like_1f1b(
         assert set(other) == set(reference)
         for key, value in reference.items():
             torch.testing.assert_close(other[key], value, rtol = 1e-4, atol = 1e-5, msg = key)
+
+
+def test_step_with_more_rows_keeps_fewer_layers_of_every_local_stage():
+    """The plan sized for 1-row micro-batches, the steps run 2-row ones: the per-step hook halves each local stage's
+    count and marks the real layers of both stages from inside a stage forward; the run still trains as 1F1B."""
+    if not _needs_pipelining():
+        pytest.skip("torch.distributed.pipelining without ScheduleGPipe.step(return_outputs)")
+    base = _spawn(ONE_F_ONE_B, bs = 8, steps = 2)
+    kept = _spawn(INTERLEAVED, bs = 8, steps = 2, counts = [99, 99], planned_rows = 1)
+    for rank in (0, 1):
+        b, k = base[rank], kept[rank]
+        st = k["state"]
+        stages = [indices for _, indices in st["profile"]["stages"]]
+        want = []
+        for eligible in stages:
+            count = len(eligible) // 2
+            want += (
+                [eligible[(j + 1) * len(eligible) // count - 1] for j in range(count)]
+                if count
+                else []
+            )
+        assert sorted(st["marked"]) == k["own"], (
+            st["marked"],
+            k["own"],
+        )  # the plan: every own layer
+        assert st["kept_now"] == sorted(want) == k["kept_own"], (
+            st["kept_now"],
+            want,
+            k["kept_own"],
+        )
+        assert want and len(want) < len(k["own"]), (want, k["own"])
+        for i, (fwd, rec) in k["per_layer"].items():
+            assert fwd > 0 and rec == (0 if i in want else fwd), (rank, i, fwd, rec)
+        assert k["losses"] == pytest.approx(b["losses"], rel = 1e-5, abs = 1e-6), (
+            k["losses"],
+            b["losses"],
+        )
+        assert k["grad_norms"] == pytest.approx(b["grad_norms"], rel = 1e-4), (
+            k["grad_norms"],
+            b["grad_norms"],
+        )
 
 
 def test_stage_counts_fit_the_joint_peak():

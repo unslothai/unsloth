@@ -12312,6 +12312,8 @@ class _AutoCheckpointSkip:
         self.fresh_grads = None
         self.grad_bytes = None
         self.fsdp_params = {}
+        # Pipeline rank holding several stages: (its _pp_multi_stage profile, planned kept layers per local stage).
+        self.pp_multi = None
 
     @classmethod
     def _no_cuda(cls, quiet = False):
@@ -12730,13 +12732,14 @@ class _AutoCheckpointSkip:
             # Several stages per rank: each stage's count, so that at every forward of the schedule the kept layers
             # of all local stages (each times the micro-batches that stage holds then) fit the one budget.
             counts = self._stage_counts(
-                [len(indices) for _, indices in multi["stages"]],
+                [len(eligible) for eligible in self._stage_eligible(multi)],
                 multi["profile"],
                 budget,
                 self.layer_bytes * scale,
             )
             counts = self._agree_within_stage(counts, device)
             self.kept = self._mark_stage_layers(multi, counts)
+            self.pp_multi = (multi, counts)
         else:
             count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
             if vote_only:
@@ -12937,6 +12940,10 @@ class _AutoCheckpointSkip:
             if not (isinstance(key, tuple) and len(key) >= 5 and key[3]):
                 return None
             mb, m, schedule = int(key[0]), int(key[2]), str(key[4]).lower()
+            if getattr(self, "pp_multi", None) is not None:
+                # Several stages per rank: the plan's profile already counts the in-flight micro-batches of the
+                # one micro-batch count these schedules run, so only the micro-batch rows can grow.
+                return mb
             stages, index = int(stage.num_stages), int(stage.stage_index)
             held = min(m, stages - index) if schedule == "1f1b" and m >= stages else m
             return held * mb
@@ -12949,6 +12956,18 @@ class _AutoCheckpointSkip:
         rows = self._pp_step_rows()
         planned_rows = getattr(self, "pp_rows", None)
         if rows is None or not planned_rows:
+            return
+        multi = getattr(self, "pp_multi", None)
+        if multi is not None:
+            profile, counts = multi
+            if rows > planned_rows:
+                counts = [int(c * planned_rows // rows) for c in counts]
+            if sum(counts) != self.applied:
+                # The real layers of every local stage (this forward has the others swapped for pass-throughs).
+                self.unmark()
+                self.kept = self._mark_stage_layers(profile, counts)
+                self.applied = len(self.kept)
+                self._recount_offload()
             return
         count = self.planned if rows <= planned_rows else int(self.planned * planned_rows // rows)
         if count != self.applied:
@@ -13015,23 +13034,30 @@ class _AutoCheckpointSkip:
     def _mark_stage_layers(self, multi, counts):
         """Mark counts[s] evenly spaced layers of each local stage s (its real modules, also while another local
         stage's forward has them swapped for pass-throughs); returns the marked indices."""
-        stage = self._pp_stage()
-        real = dict(getattr(stage, "owned_layers", None) or {})
-        swapper = getattr(self.model, "_unsloth_block_swap", None)
-        swapped = set(getattr(swapper, "indices", None) or ())
+        real = dict(getattr(self._pp_stage(), "owned_layers", None) or {})
         chosen = []
-        for (_, indices), count in zip(multi["stages"], counts):
-            eligible = [
-                i
-                for i in indices
-                if i in real and i not in swapped and hasattr(real[i], "gradient_checkpointing")
-            ]
+        for eligible, count in zip(self._stage_eligible(multi), counts):
             count = max(0, min(int(count), len(eligible)))
             if count:
                 chosen += [eligible[(k + 1) * len(eligible) // count - 1] for k in range(count)]
         for i in chosen:
             _mark_layer_kept(real[i])
         return chosen
+
+    def _stage_eligible(self, multi):
+        """Per local stage of `multi` (_pp_multi_stage): the decoder layer indices it may keep (real modules with a
+        checkpointing flag, not block-swapped)."""
+        real = dict(getattr(self._pp_stage(), "owned_layers", None) or {})
+        swapper = getattr(self.model, "_unsloth_block_swap", None)
+        swapped = set(getattr(swapper, "indices", None) or ())
+        return [
+            [
+                i
+                for i in indices
+                if i in real and i not in swapped and hasattr(real[i], "gradient_checkpointing")
+            ]
+            for _, indices in multi["stages"]
+        ]
 
     def _layer(self, index):
         """The real module of decoder layer `index` (a pipeline rank with several stages swaps some out)."""
