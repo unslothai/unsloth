@@ -1158,7 +1158,7 @@ def _flux3_split(key: str) -> Optional[tuple[str, str, str]]:
     stem = key[: -len(suffix) - 1]
     for prefix, layout in (
         ("lora_unet_", "kohya"),
-        ("model.diffusion_model.", "bfl"),
+        ("model.diffusion_model.", "bfl-model"),
         ("diffusion_model.", "bfl"),
         ("transformer.", "diffusers"),
     ):
@@ -1195,7 +1195,8 @@ def _flux3_native_lora(pipe: Any, raw: dict, path: str) -> Optional[dict]:
 
     if all(
         suffix in ("lora_A.weight", "lora_B.weight", "lora_B.bias")
-        and (layout == "diffusers" or plain_bfl(module))
+        # diffusers converts only ``diffusion_model.`` keys, so ``model.diffusion_model.`` ones are renamed here
+        and (layout == "diffusers" or (layout == "bfl" and plain_bfl(module)))
         for layout, module, suffix in split.values()
     ):
         return None

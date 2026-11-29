@@ -596,3 +596,21 @@ def test_qwen21_zero_alpha_loads_as_kohya_reads_it(tmp_path, subset):
     assert len(loaded[1]) == len(pairs)
     _assert_same(loaded[0], loaded[1])
     assert all(s != 0 for _, _, s in loaded[0].values())
+
+
+def test_flux3_model_prefixed_bfl_file_attaches(tmp_path):
+    """``model.diffusion_model.`` is a BFL layout too, but diffusers converts only ``diffusion_model.`` keys: a file
+    the delegation probe passed was handed to diffusers, which attached nothing."""
+    pairs = {k: v for k, v in _flux3_adapter().items() if k.startswith("single_blocks.")}
+    state, ref = {}, {}
+    for stem, (a, b) in pairs.items():
+        for out, lead in ((state, "model.diffusion_model."), (ref, "diffusion_model.")):
+            out[f"{lead}{stem}.lora_A.weight"] = a
+            out[f"{lead}{stem}.lora_B.weight"] = b
+    path = _save(tmp_path, state)
+    want = flux3()
+    want.load_lora_weights(_save(tmp_path, ref, "ref.safetensors"), adapter_name = "x")
+    assert len(_adapters(want)) == len(pairs)
+    got = flux3()
+    lf.load_adapter(got, path, "x", FLUX3)
+    _assert_same(_adapters(got), _adapters(want))
