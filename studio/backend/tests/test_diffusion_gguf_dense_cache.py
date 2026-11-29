@@ -633,7 +633,6 @@ def _fake_cuda(
     monkeypatch.setattr(
         torch.cuda, "mem_get_info", lambda device = None: (int(free_gib * gib), int(total_gib * gib))
     )
-    # host RAM is plentiful: only the device reading may decide
     monkeypatch.setattr(
         psutil, "virtual_memory", lambda: _types.SimpleNamespace(available = 1 << 45, total = 1 << 46)
     )

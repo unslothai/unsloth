@@ -296,8 +296,7 @@ class _Replica:
     __slots__ = ("graph", "stream", "static_in", "static_out", "done", "consumed", "bytes", "pool")
 
 
-# Every live TileGraphs: their per-replica private pools stay reserved between renders, so the idle-cache credit
-# (diffusion_memory._graph_held_cache_bytes) must not count those pools' unused bytes as reusable.
+# Live TileGraphs: their private pools stay reserved, so _graph_held_cache_bytes must not credit them as reusable.
 _LIVE_TILE_GRAPHS: "weakref.WeakSet" = weakref.WeakSet()
 
 
@@ -310,9 +309,8 @@ def _device_index(device: Any) -> Optional[int]:
 
 
 def tile_graph_pool_free_bytes(device: Optional[int] = None) -> int:
-    """Unused bytes in the private pools of live tile-graph replicas on ``device`` (every card when None): reserved
-    by the allocator yet only those graphs may reuse them. Over-counts (each replica's recorded growth) when the
-    allocator segments cannot be read, which only makes a guard stricter."""
+    """Unused bytes in live tile-graph private pools on ``device`` (all when None); over-counts if segments are
+    unreadable, which only makes a guard stricter."""
     pools: set = set()
     recorded = 0
     for graphs in tuple(_LIVE_TILE_GRAPHS):

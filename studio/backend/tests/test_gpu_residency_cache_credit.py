@@ -126,8 +126,7 @@ TILE_POOL = 1500  # MiB of unused bytes in one VAE tile-graph replica's private 
 
 
 class TestTileGraphPoolIsNotCredited(_ArbiterResetMixin, unittest.TestCase):
-    """recheck #20205: the VAE tile decoder captures each replica into its own private pool, kept between renders;
-    its unused bytes are reserved but no ordinary allocation can take them."""
+    """recheck #20205: tile-graph private pools are reserved but unusable by ordinary allocations."""
 
     def setUp(self):
         super().setUp()
@@ -180,7 +179,6 @@ class TestTileGraphPoolIsNotCredited(_ArbiterResetMixin, unittest.TestCase):
         self.assertEqual(free, int(TOTAL_GB * 1024 - WEIGHTS_GB * 1024) - HEADROOM - TILE_POOL)
 
     def test_a_dropped_tile_graph_frees_its_credit(self):
-        # what drop() leaves (its synchronize needs a real card)
         self.graphs.replicas = []
         free, unallocated = self._free()
         self.assertEqual(unallocated, 0)

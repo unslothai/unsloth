@@ -115,8 +115,7 @@ def _device_kind(device: Any) -> str:
 
 
 def device_memory(device: Any) -> Optional[tuple[int, int]]:
-    """(free, total) bytes of a discrete CUDA / ROCm / XPU device, read from that device; None for MPS / CPU (the
-    host-memory readings apply there) or when the device cannot be read."""
+    """(free, total) of a discrete CUDA / ROCm / XPU device; None for MPS / CPU or when unreadable."""
     kind = _device_kind(device)
     if kind not in ("cuda", "xpu"):
         return None
@@ -133,10 +132,8 @@ def device_memory(device: Any) -> Optional[tuple[int, int]]:
 
 
 def free_bytes(device: Any = None) -> Optional[int]:
-    """Memory a fill may still use. A discrete CUDA / XPU ``device``: that device's own free memory (dense weights
-    live there, so host RAM says nothing about whether they fit). Otherwise unified memory: available RAM, capped by
-    the Metal working set left and a chat worker's reserved growth. None when nothing can be read (then nothing is
-    kept)."""
+    """Memory a fill may still use: a discrete device's own free memory, else available RAM capped by Metal and
+    chat-worker headroom. None when unreadable (nothing is kept)."""
     if _device_kind(device) in ("cuda", "xpu"):
         reading = device_memory(device)
         return None if reading is None else reading[0]
@@ -371,10 +368,8 @@ def _data_ptr(t: Any) -> Optional[int]:
 
 
 def _key(module: Any) -> tuple:
-    """What the kept weight depends on: the weight / bias objects, storages and versions, the compute dtype, and which
-    class forward and dequant function produced it (a later install or uninstall of another dequant path re-captures).
-    A write the version cannot see (``.data.copy_``, an inference tensor written in inference mode) is not detected:
-    any path that rewrites GGUF weights in place must call ``invalidate``."""
+    """Weight / bias objects, storages, versions, dtype, forward and dequant fn. In-place writes the version cannot see
+    (``.data.copy_``, inference tensors) are not detected: such paths must call ``invalidate``."""
     weight, bias = module.weight, module.bias
     return (
         type(module).__dict__.get(_FORWARD_ATTR),
@@ -390,9 +385,8 @@ def _key(module: Any) -> tuple:
 
 
 def invalidate(model: Any) -> int:
-    """Drops every kept weight (the next forward re-captures it). Returns how many entries it dropped. Any path that
-    rewrites GGUF weights in place (``.data.copy_``, a LoRA bake into the packed weight, a write to an inference
-    tensor) must call this: such writes leave the version and storage the forward key reads unchanged."""
+    """Drops every kept weight; returns the count. Required after any in-place GGUF weight rewrite (``.data.copy_``,
+    LoRA bake, inference-tensor write): the key cannot see those."""
     dropped = 0
     for module in getattr(model, "modules", lambda: ())():
         d = getattr(module, "__dict__", {})
@@ -520,7 +514,7 @@ def install(
     total = _total_ram_bytes()
     reading = device_memory(device)
     if reading is not None:
-        # a discrete device holds the kept weights: admit and reserve against its own memory, not the host's
+        # kept weights live on the discrete device: price against its memory, not the host's
         total = reading[1]
     multiplier = footprint_multiplier(device)
     state = _State(

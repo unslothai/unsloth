@@ -155,8 +155,7 @@ def credit_fits(verdict_kwargs: dict, mib: int) -> bool:
 
 
 def _host_buffer(tensor: Any) -> Any:
-    """A host buffer shaped like ``tensor``: pinned when CUDA is up, pageable when the pinned allocation fails (a
-    pinned-memory limit or host pressure), so a guard that already credited the VAE still parks it."""
+    """Host buffer like ``tensor``: pinned, or pageable if pinning fails, so an already-credited VAE still parks."""
     import torch
 
     if torch.cuda.is_available():

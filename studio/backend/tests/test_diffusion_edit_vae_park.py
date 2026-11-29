@@ -337,5 +337,4 @@ def test_a_failed_host_copy_leaves_the_vae_on_the_card_and_the_edit_runs(monkeyp
     z = pipe.prepare_latents(x)
     assert not _parked(vae)
     assert torch.equal(vae.decode(z), ref)
-    # no credit for this VAE again on this load
     assert vae.__dict__[vp._STATE_ATTR].get("off") is True
