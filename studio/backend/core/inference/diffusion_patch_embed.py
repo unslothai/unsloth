@@ -6,7 +6,9 @@
 torch 2.9.x refuses cuDNN for bf16 / fp16 Conv3d on cuDNN 9.8-9.14 (``use_cudnn`` in
 Convolution.cpp; fixed in 2.10), and the 2.9 wheels ship 9.10.2, so it hits slow_conv3d
 (37 s for 4096 patches on an L4 vs under 1 ms as a matmul).
-``UNSLOTH_PATCH_EMBED_LINEAR=0`` keeps the stock conv, ``=1`` forces it on any CUDA torch.
+ROCm: a cold MIOpen solver search fails at 16384+ patches; the matmul also avoids the slow first call.
+fp32 is allowed on ROCm because MiniMax-H3 runs this tower in float32.
+``UNSLOTH_PATCH_EMBED_LINEAR=0`` keeps the stock conv, ``=1`` forces it on any CUDA / ROCm torch.
 """
 
 from __future__ import annotations
@@ -65,12 +67,17 @@ def _mode() -> str:
     return "auto"
 
 
-def _runtime_affected() -> bool:
+def _rocm_build() -> bool:
     import torch
 
     from .rocm_bf16 import is_rocm_torch
+    return is_rocm_torch(torch)
 
-    if is_rocm_torch(torch) or not torch.cuda.is_available():
+
+def _runtime_affected() -> bool:
+    import torch
+
+    if _rocm_build() or not torch.cuda.is_available():
         return False
     try:
         cudnn = torch.backends.cudnn.version()
@@ -110,16 +117,27 @@ def _is_cuda(x: Any) -> bool:
     return bool(x.is_cuda)
 
 
+def _dtype_ok(x: Any, weight: Any, rocm: bool) -> bool:
+    """CUDA: matching half / bf16. ROCm: also fp32, incl. fp32 pixels on a half / bf16 weight (H3 tower)."""
+    import torch
+
+    half = (torch.bfloat16, torch.float16)
+    if not rocm:
+        return x.dtype in half and x.dtype == weight.dtype
+    if weight.dtype not in (*half, torch.float32):
+        return False
+    return x.dtype == weight.dtype or x.dtype == torch.float32
+
+
 def _linear_patch_conv(module: Any, x: Any) -> Any:
-    """One patch per row ([N, C, kt, kh, kw]) on CUDA in half / bf16: the matmul; anything else: stock."""
+    """One patch per row ([N, C, kt, kh, kw]) on the GPU in a supported dtype: the matmul; anything else: stock."""
     import torch
 
     weight = module.weight
     if (
         x.dim() != 5
         or tuple(x.shape[1:]) != tuple(weight.shape[1:])
-        or x.dtype not in (torch.bfloat16, torch.float16)
-        or x.dtype != weight.dtype
+        or not _dtype_ok(x, weight, getattr(module, "_unsloth_patch_embed_rocm", False))
         or not _is_cuda(x)
     ):
         return torch.nn.Conv3d.forward(module, x)
@@ -132,15 +150,23 @@ def install_patch_embed_linear(
     *,
     logger: Any = None,
     affected: Optional[bool] = None,
+    rocm: Optional[bool] = None,
+    rocm_only: bool = False,
 ) -> int:
-    """Swap every ``*PatchEmbed.proj`` patchify Conv3d in the pipeline for the matmul; returns the count."""
+    """Swap every ``*PatchEmbed.proj`` patchify Conv3d in the pipeline for the matmul; returns the count.
+    ``rocm_only`` keeps CUDA video loads unchanged."""
     mode = _mode()
     if mode == "off" or getattr(target, "device", None) != "cuda":
         return 0
+    if rocm is None:
+        try:
+            rocm = _rocm_build()
+        except Exception:  # noqa: BLE001 - treat as CUDA
+            rocm = False
     if mode == "auto":
         if affected is None:
             try:
-                affected = _runtime_affected()
+                affected = rocm or (not rocm_only and _runtime_affected())
             except Exception:  # noqa: BLE001 - the stock conv stays
                 affected = False
         if not affected:
@@ -163,11 +189,14 @@ def install_patch_embed_linear(
                 continue
             conv.forward = types.MethodType(_linear_patch_conv, conv)
             conv._unsloth_patch_embed_linear = True
+            conv._unsloth_patch_embed_rocm = bool(rocm)
             patched += 1
     if patched and logger is not None:
         logger.info(
-            "diffusion.patch_embed_linear: %d vision patch embed(s) run as a matmul "
-            "(torch 2.9 skips cuDNN for this Conv3d on cuDNN 9.8-9.14)",
+            "diffusion.patch_embed_linear: %d vision patch embed(s) run as a matmul (%s)",
             patched,
+            "ROCm: MIOpen's cold-cache solver search fails at 16384+ patches"
+            if rocm
+            else "torch 2.9 skips cuDNN for this Conv3d on cuDNN 9.8-9.14",
         )
     return patched
