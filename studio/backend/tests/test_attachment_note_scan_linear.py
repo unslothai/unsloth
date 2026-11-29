@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The sandbox note scan finds what the note regex finds, without retrying from every '[' of a long line."""
-
 from __future__ import annotations
 
 import json
@@ -57,20 +55,14 @@ def test_the_key_is_the_literal_the_note_regex_requires():
     "text",
     [
         note() + "\n",
-        note(),  # no newline at the end of the text: never a note
-        note() + "\r\n",  # CRLF: the line does not end in ']'
-        note() + "\n" + note("b.csv") + "\n",  # adjacent notes
-        note()
-        + note("b.csv")
-        + "\n",  # two notes on one line: one match, the lazy name stops at the first key
-        "[[x" + note("[nested] name") + "\n",  # the match starts at the line's first '['
-        "x "
-        + _SANDBOX_ATTACHMENT_NOTE_KEY
-        + " "
-        + note()
-        + "\n",  # a key before the line's first '['
-        note().replace('path = "', 'path = \\"') + "\n",  # JSON-quoted note: no match
-        note()[:-1] + "\n" + note() + "\n",  # unterminated first line
+        note(),
+        note() + "\r\n",
+        note() + "\n" + note("b.csv") + "\n",
+        note() + note("b.csv") + "\n",
+        "[[x" + note("[nested] name") + "\n",
+        "x " + _SANDBOX_ATTACHMENT_NOTE_KEY + " " + note() + "\n",
+        note().replace('path = "', 'path = \\"') + "\n",
+        note()[:-1] + "\n" + note() + "\n",
         "[" * 50 + "\n" + note("ü€.txt", "ü/ñ") + "\n" + "]\n",
         note(reader = None) + "\n<attachment>\nbody\n</attachment>",
         note(path = 'we"ird\\p') + "\n",
@@ -110,7 +102,6 @@ def test_a_large_minified_json_attachment_is_scanned_in_linear_time():
     spans = list(_attachment_spans(text))
     elapsed = time.perf_counter() - started
     assert len(spans) == 1 and spans[0][2] == body
-    # The '[' by '[' retry takes minutes here; a linear scan takes milliseconds.
     assert elapsed < 2.0, elapsed
 
 
@@ -122,7 +113,7 @@ def test_a_minified_json_line_quoting_the_note_stays_fast():
     started = time.perf_counter()
     notes = found(text)
     elapsed = time.perf_counter() - started
-    # The JSON-escaped quotes never match, so only the real note and the last line's first note are found.
+    # JSON-escaped notes never match, so only the first and the last line yield spans.
     last = text.rindex(note() + note())
     assert [span for span, _ in notes] == [
         (0, len(note()) + 1),

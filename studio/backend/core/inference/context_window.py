@@ -1021,11 +1021,7 @@ _MAX_CHARS_PER_TOKEN = 16
 
 
 def _sandbox_attachment_notes(text: str):
-    """Same matches as ``_SANDBOX_ATTACHMENT_NOTE_RE.finditer(text)``, without its cost on long lines.
-
-    A match runs from a line's first ``[`` to the end of that line (which must end in ``]``), so at most one
-    per line, only on a line holding the key. finditer retries from every ``[``: seconds per turn on minified JSON.
-    """
+    """Same matches as ``_SANDBOX_ATTACHMENT_NOTE_RE.finditer``, but linear: finditer retries from every ``[``."""
     found = text.find(_SANDBOX_ATTACHMENT_NOTE_KEY)
     while found >= 0:
         end = text.find("\n", found)
