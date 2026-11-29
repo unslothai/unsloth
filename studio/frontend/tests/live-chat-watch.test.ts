@@ -24,7 +24,6 @@ const { watchChatRevisions } = loadWithStubs<ChatWatchApi>(
       authFetch: (input: RequestInfo | URL, init?: RequestInit) =>
         globalThis.fetch(input, init),
     },
-    "@/lib/api-base": { apiUrl: (path: string) => `http://studio.test${path}` },
     "@/lib/sse-json-events": sseJsonEvents,
   },
 );
@@ -80,11 +79,12 @@ test("forwards each frame in order and asks for every thread id after the cursor
     ]),
   );
   const frames: RemoteHistoryRevision[] = [];
+  const controller = new AbortController();
 
   const result = await watchChatRevisions({
     threadIds: ["a", "b"],
     after: 7,
-    signal: new AbortController().signal,
+    signal: controller.signal,
     onFrame: (frame) => frames.push(frame),
   });
 
@@ -94,12 +94,86 @@ test("forwards each frame in order and asks for every thread id after the cursor
     { revision: 9, threads: { a: 9, b: 3 } },
   ]);
   assert.equal(seen.length, 1);
-  const url = new URL(seen[0].url);
-  assert.equal(url.origin + url.pathname, "http://studio.test/api/chat/watch");
+  const url = new URL(seen[0].url, "http://studio.test");
+  assert.equal(url.pathname, "/api/chat/watch");
   assert.deepEqual(url.searchParams.getAll("threadId"), ["a", "b"]);
   assert.equal(url.searchParams.get("after"), "7");
   assert.equal(seen[0].method, "POST");
   assert.equal(seen[0].headers.get("accept"), "text/event-stream");
+  assert.equal(seen[0].signal, controller.signal);
+});
+
+test("an empty thread list watches globally, without a threadId param", async () => {
+  const seen = installFetch(() =>
+    sseResponse(['data: {"revision":4,"threads":{}}\n\n']),
+  );
+  const frames: RemoteHistoryRevision[] = [];
+
+  const result = await watchChatRevisions({
+    threadIds: [],
+    after: -1,
+    signal: new AbortController().signal,
+    onFrame: (frame) => frames.push(frame),
+  });
+
+  assert.equal(result, "closed");
+  assert.deepEqual(frames, [{ revision: 4, threads: {} }]);
+  assert.equal(seen.length, 1);
+  const url = new URL(seen[0].url, "http://studio.test");
+  assert.equal(url.pathname, "/api/chat/watch");
+  assert.deepEqual(url.searchParams.getAll("threadId"), []);
+  // A negative sentinel cursor must not reach the server, which would 422.
+  assert.equal(url.searchParams.get("after"), "0");
+});
+
+test("a server error resolves closed instead of throwing", async () => {
+  const seen = installFetch(() => new Response(null, { status: 500 }));
+  let frames = 0;
+
+  const result = await watchChatRevisions({
+    threadIds: ["a"],
+    after: 1,
+    signal: new AbortController().signal,
+    onFrame: () => {
+      frames += 1;
+    },
+  });
+
+  assert.equal(result, "closed");
+  assert.equal(frames, 0);
+  assert.equal(seen.length, 1);
+});
+
+test("a transport failure resolves closed instead of throwing", async () => {
+  globalThis.fetch = (async () => {
+    throw new TypeError("fetch failed");
+  }) as typeof fetch;
+
+  const result = await watchChatRevisions({
+    threadIds: ["a"],
+    after: 1,
+    signal: new AbortController().signal,
+    onFrame: () => {},
+  });
+
+  assert.equal(result, "closed");
+});
+
+test("a fetch rejected by an abort resolves closed", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  globalThis.fetch = (async () => {
+    throw new DOMException("Aborted", "AbortError");
+  }) as typeof fetch;
+
+  const result = await watchChatRevisions({
+    threadIds: ["a"],
+    after: 1,
+    signal: controller.signal,
+    onFrame: () => {},
+  });
+
+  assert.equal(result, "closed");
 });
 
 test("an older hub answers 404 or 405, so the watch reports unsupported", async () => {

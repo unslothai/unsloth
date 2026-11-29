@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
-import { apiUrl } from "@/lib/api-base";
 import { readSseJsonEvents } from "@/lib/sse-json-events";
 import type { RemoteHistoryRevision } from "../utils/remote-history-sync";
 
@@ -22,37 +21,45 @@ export async function watchChatRevisions(
 ): Promise<ChatWatchResult> {
   const query = new URLSearchParams();
   for (const threadId of opts.threadIds) query.append("threadId", threadId);
-  query.set("after", String(opts.after));
+  query.set("after", String(Math.max(0, Math.floor(opts.after))));
 
   let response: Response;
   try {
-    response = await authFetch(apiUrl(`/api/chat/watch?${query.toString()}`), {
+    response = await authFetch(`/api/chat/watch?${query.toString()}`, {
       method: "POST",
-      headers: {
-        accept: "text/event-stream",
-        "content-type": "application/json",
-      },
-      body: "{}",
+      headers: { accept: "text/event-stream" },
       signal: opts.signal,
     });
-  } catch (error) {
-    if (opts.signal.aborted) return "closed";
-    throw error;
+  } catch {
+    // A transport failure or an abort ends the watch; the caller reconnects.
+    return "closed";
   }
 
-  if (response.status === 404 || response.status === 405) return "unsupported";
+  if (response.status === 404 || response.status === 405) {
+    await response.body?.cancel().catch(() => undefined);
+    return "unsupported";
+  }
   if (!response.ok || response.body === null) return "closed";
 
+  const iterator = readSseJsonEvents<RemoteHistoryRevision>(
+    response.body,
+  )[Symbol.asyncIterator]();
   try {
-    for await (const frame of readSseJsonEvents<RemoteHistoryRevision>(
-      response.body,
-    )) {
+    while (true) {
+      let step: IteratorResult<RemoteHistoryRevision>;
+      try {
+        step = await iterator.next();
+      } catch {
+        // Aborts and mid-stream failures both end the watch without an error.
+        return "closed";
+      }
+      if (step.done) break;
       if (opts.signal.aborted) break;
-      opts.onFrame(frame);
+      // Outside the guarded read: a throw here is a caller bug and must surface.
+      opts.onFrame(step.value);
     }
-  } catch (error) {
-    // An aborted read rejects, or errors the stream; that is the normal way this loop ends.
-    if (!opts.signal.aborted) throw error;
+  } finally {
+    await iterator.return?.(undefined);
   }
   return "closed";
 }
