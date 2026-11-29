@@ -464,7 +464,10 @@ def qk_norm_rope_impl(q, k, wq, wk, q_cos, q_sin, k_cos, k_sin, heads, eps) -> t
         and verdict(q, heads, q_cos, wq is not None)
     ):
         try:
-            out = _launch(q, k, wq, wk, q_cos, q_sin, k_cos, k_sin, heads, eps)
+            # Triton launches on the current device and its stream: under a layer split the operand can sit on
+            # another card than the current one, so enter its device (as the probe does) for the real launch too.
+            with torch.cuda.device(q.device):
+                out = _launch(q, k, wq, wk, q_cos, q_sin, k_cos, k_sin, heads, eps)
         except torch.OutOfMemoryError:
             raise
         except Exception:  # noqa: BLE001 -- a failed launch keeps the stock math
