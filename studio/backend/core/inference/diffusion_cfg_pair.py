@@ -4,7 +4,7 @@
 """Streamed denoiser: each block runs both guidance branches while its weights are on the card, so a step uploads
 them once instead of once per branch. Every block call keeps its plain inputs and shapes, so outputs are
 bit-identical. UNSLOTH_DIFFUSION_CFG_PAIR=0 streams each branch on its own; UNSLOTH_DIFFUSION_CFG_PAIR_Q21=0 only
-Qwen-Image-2.1's; UNSLOTH_DIFFUSION_CFG_PAIR_WAN=0 only Wan2.2-A14B's experts'."""
+Qwen-Image-2.1's; UNSLOTH_DIFFUSION_CFG_PAIR_WAN=0 only Wan2.2-A14B's experts."""
 
 from __future__ import annotations
 
@@ -15,20 +15,18 @@ CFG_PAIR_ENV = "UNSLOTH_DIFFUSION_CFG_PAIR"
 CFG_PAIR_Q21_ENV = "UNSLOTH_DIFFUSION_CFG_PAIR_Q21"
 CFG_PAIR_WAN_ENV = "UNSLOTH_DIFFUSION_CFG_PAIR_WAN"
 
-# class -> (block list attribute, where the block output goes in the next block's call: a keyword name, or the index of
-# a positional argument)
+# class -> (block list attr, where each block's output goes next: a kwarg name or a positional index)
 PAIRED_CLASSES = {
     "QwenImageTransformer2DModel": (
         "transformer_blocks",
         ("encoder_hidden_states", "hidden_states"),
     ),
     "QwenImage21Transformer2DModel": ("transformer_blocks", ("hidden_states",)),
-    # block(hidden_states, encoder_hidden_states, timestep_proj, rotary_emb), positional in diffusers 0.36 - 0.42
+    # positional block args: index 0 is hidden_states (diffusers 0.36-0.42)
     "WanTransformer3DModel": ("blocks", (0,)),
 }
 
-# Paired only as one expert of a two-expert denoiser (Wan2.2-A14B's transformer / transformer_2): a single streamed
-# Wan keeps the doubled batch it was measured with.
+# Wan pairs only as an expert (Wan2.2-A14B); a single streamed Wan keeps the doubled batch it was measured with.
 EXPERT_ONLY = {"WanTransformer3DModel": CFG_PAIR_WAN_ENV}
 
 # (cache kwarg, block entry kwarg, mode kwarg, pairing mode): decode steps only read their branch's prefix K/V; the
@@ -130,8 +128,6 @@ def pair_decline(
     fallback_forward: Any = None,
     expert: bool = False,
 ) -> Optional[str]:
-    """Why ``module`` cannot pair its guidance branches per streamed block, else None. ``expert``: it is one expert of
-    a two-expert denoiser."""
     if not cfg_pair_enabled():
         return f"{CFG_PAIR_ENV}=0"
     name = type(module).__name__
@@ -210,7 +206,6 @@ class PairedForward:
         self.probe_list = torch.nn.ModuleList([self.probe])
         self.inject_list = torch.nn.ModuleList([self.inject])
         self.blocks_attr, self.carry = _spec(module, expert)
-        # a carry slot given as an index: the block takes its inputs positionally
         self.positional = any(isinstance(key, int) for key in self.carry)
         self.branch_cache = BRANCH_CACHES.get(type(module).__name__)
 

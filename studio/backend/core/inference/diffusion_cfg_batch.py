@@ -322,8 +322,6 @@ def cfg_pair_decline(
     graphs: bool = True,
     expert: Optional[str] = None,
 ) -> Optional[str]:
-    """Why guidance branches cannot pair per streamed block, else None. ``graphs=False`` ignores armed CUDA graphs.
-    ``expert``: the attribute of one expert of a two-expert denoiser (``transformer`` / ``transformer_2``)."""
     from .diffusion_cfg_pair import pair_decline
 
     torch = _torch()
@@ -346,7 +344,6 @@ def cfg_pair_decline(
     return pair_decline(denoiser, denoiser.forward, expert = expert is not None)
 
 
-# A two-expert denoiser (Wan2.2-A14B: ``transformer`` high-noise, ``transformer_2`` low-noise).
 EXPERT_ATTRS = ("transformer", "transformer_2")
 
 
@@ -1458,9 +1455,7 @@ def install_cfg_batch(
 
 
 class CfgExpertRouters:
-    """One pairing :class:`CfgBatchRouter` per streamed expert of a two-expert denoiser. The pipeline calls one expert
-    per step with both branches, so each router only ever sees its own expert's calls: the step that hands over to
-    the low-noise expert is that expert's first (plain, template-recording) pair, and no call spans both experts."""
+    """One pairing CfgBatchRouter per streamed expert; each sees only its own calls, so its first step is plain."""
 
     def __init__(self, routers: dict, declined: dict) -> None:
         self.routers = routers
@@ -1508,7 +1503,6 @@ def _install_expert_pairs(
     offload_policy: str,
     logger: Any = None,
 ) -> Optional[str]:
-    """A pairing router on each streamed expert; the decline reason when neither pairs, else None."""
     from .diffusion_cfg_pair import PairedForward
 
     if getattr(pipe, "transformer", None) is getattr(pipe, "transformer_2", None):
@@ -1559,7 +1553,7 @@ def _install(
             return None
         if logger is not None:
             logger.info("diffusion.cfg_pair: not armed (%s)", expert_reason)
-        # neither expert pairs: the single-denoiser path below declines a two-expert pipeline as before
+        # neither expert pairs: the single-denoiser path below still declines a two-expert pipeline
     if cfg_pair_decline(pipe, offload_policy = offload_policy) is None:
         from .diffusion_cfg_pair import PairedForward
 

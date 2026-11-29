@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wan2.2-A14B (two experts, block-streamed): both guidance branches run each streamed block per step, B=1 shapes."""
-
 from __future__ import annotations
 
 import pytest
@@ -70,8 +68,6 @@ def _loop(
     swap_neg_at = None,
     scales = (4.0, 3.0),
 ):
-    """diffusers' WanPipeline loop: the high-noise expert for the first ``boundary`` steps, then the low-noise one;
-    cond then uncond per step on the same ``latent_model_input`` and ``timestep`` objects."""
     g = torch.Generator().manual_seed(3)
     latents = torch.randn(1, 4, 2, 8, 8, generator = g)
     pos = torch.randn(1, 6, 16, generator = g)
@@ -136,7 +132,7 @@ def test_both_experts_pair_bit_identical_and_upload_each_block_once():
     got, outs = _loop(pipe)
     assert torch.equal(got, ref)
     assert _equal(outs, ref_outs)
-    # per expert: its first step plain (2 calls per block), its 2 later steps paired (1 call per block)
+    # per expert: 1 plain step (2 calls per block), then 2 paired (1 call per block)
     assert high == [2 + 2] * len(high) and low == [2 + 2] * len(low)
     desc = cb.cfg_batch_status(pipe)
     assert desc["mode"] == "expert" and desc["paired_steps"] == 4 and desc["hits"] == 4
@@ -149,8 +145,6 @@ def test_both_experts_pair_bit_identical_and_upload_each_block_once():
 
 
 def test_the_expert_switch_step_starts_the_low_noise_expert_plain():
-    """A boundary on step 1 (one high-noise step) and late (one low-noise step): neither expert pairs a step it has
-    no template for, and every output stays exact."""
     for boundary in (1, 5):
         ref, ref_outs = _loop(_a14b(), boundary = boundary)
         pipe = _a14b()
@@ -163,7 +157,6 @@ def test_the_expert_switch_step_starts_the_low_noise_expert_plain():
 
 
 def _recording_blocks(monkeypatch):
-    """Every WanTransformerBlock call's positional inputs, per block, in call order."""
     stock = tw.WanTransformerBlock.forward
     seen: dict = {}
 
@@ -183,8 +176,6 @@ def _recording_blocks(monkeypatch):
 
 
 def test_each_paired_block_call_gets_its_branch_inputs(monkeypatch):
-    """Per block, the paired path's calls (cond then uncond, per step) carry the serial path's inputs bit for bit:
-    the uncond hidden states, its own text states, timestep projection and rotary embedding."""
     seen = _recording_blocks(monkeypatch)
     serial = _a14b()
     _loop(serial)
@@ -286,7 +277,6 @@ def test_uninstall_restores_both_forwards():
 
 
 def test_a_single_streamed_wan_keeps_the_doubled_batch():
-    """Wan2.1 / Wan2.2-5B (one denoiser): unchanged, the offloaded B=2 batch router."""
     pipe = _Pipe(_offload(_tiny()))
     assert cb.cfg_pair_decline(pipe, offload_policy = "group") is not None
     assert cb.install_cfg_batch(pipe, offload_policy = "group") is None
