@@ -91,9 +91,12 @@ def test_pageable_keeps_the_committed_max_vram_on_a_uma_device():
     assert new.max_vram is None and tuple(new.flags) == AUTO
 
 
-def test_pageable_on_a_discrete_card_charges_no_gtt():
+def test_pageable_on_a_discrete_card_charges_only_the_activation_spill():
     fit = _fit("balanced", gtt = 2 * GIB, pageable = True, uma = False, spill = 0)
     assert fit.refusal is None and tuple(fit.flags) == AUTO
+    # Activations VRAM cannot hold still come from GTT on a discrete card.
+    assert _fit("balanced", gtt = 4 * GIB, pageable = True, uma = False, spill = 5 * GIB).refusal
+    assert _fit("balanced", gtt = 7 * GIB, pageable = True, uma = False, spill = 5 * GIB).refusal is None
 
 
 def test_pageable_weights_count_against_ram_plus_swap():

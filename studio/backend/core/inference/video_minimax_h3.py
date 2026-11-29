@@ -1824,7 +1824,7 @@ def h3_native_memory_fit(
     sd.cpp reads before it pins anything) sets ``--max-vram`` to reserve the pinned weights. ``pageable_offload`` (a
     build that keeps Vulkan-offloaded weights in pageable RAM, ``vulkan_pageable_offload``) charges GTT only for what
     the GPU holds at once: on a UMA device the one module running (the denoiser with its activations, else the text
-    encoder or VAE when they run on the GPU), on a discrete card nothing; the weights then count against RAM plus swap
+    encoder or VAE when they run on the GPU), on a discrete card only the activation spill; the weights then count against RAM plus swap
     and no reserve is taken. ``auto`` may move the text encoder to the CPU; else refuse."""
     flags = tuple(flags)
     if not h3_native_fit_check_enabled(env):
@@ -1855,7 +1855,8 @@ def h3_native_memory_fit(
         te = 0 if te_on_cpu else te_bytes
         vae = 0 if vae_on_cpu else vae_bytes
         if pageable:
-            return max(spill + dit, te, vae) if reserve_pinned else 0
+            # A discrete card holds the running module in VRAM; only the activations it cannot hold spill to GTT.
+            return max(spill + dit, te, vae) if reserve_pinned else spill
         return spill + dit + te + vae
 
     def pinned(te_on_cpu: bool) -> int:
