@@ -25,6 +25,8 @@ NAMES = (
     "_default_checkpoint_skip_allowed",
     "_mark_checkpoint_skips",
     "checkpoint_skip_pending",
+    "_pipeline_stand_in",
+    "_fsdp2_sharded",
 )
 
 
@@ -1073,6 +1075,103 @@ def test_unset_env_under_ddp_votes_zero_when_this_rank_cannot_keep(monkeypatch):
     """A rank that may not keep layers (block swap here) still meets the others in the agreement, with 0."""
     planner, votes = _ddp_planner(monkeypatch, plain_ddp = True, swapped = True)
     assert planner.kept == [] and votes == [0], (planner.kept, votes)
+    monkeypatch.undo()
+
+
+def _layout_planner(
+    monkeypatch,
+    layout,
+    stages_per_rank = 1,
+    stage_index = 0,
+):
+    """The unset default under torchrun with 2 ranks (fake CUDA) in a tensor / pipeline parallel or FSDP2 layout."""
+    import types
+
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 10 * gib)
+    for key in (
+        "UNSLOTH_GC_KEEP_LAYERS",
+        "UNSLOTH_GC_KEEP_LAYERS_DDP",
+        "UNSLOTH_GC_KEEP_LAYERS_TP",
+        "UNSLOTH_GC_KEEP_LAYERS_PP",
+        "UNSLOTH_GC_KEEP_LAYERS_FSDP2",
+        "UNSLOTH_VLLM_STANDBY",
+    ):
+        monkeypatch.delenv(key, raising = False)
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", "2")
+    model = _FakeModel([gib // 16] * 8, memory)
+    assert ns["skip_checkpointing"](model, 0) == []
+    planner = model._unsloth_auto_skip
+    assert planner.quiet
+    votes = []
+    cls = ns["_AutoCheckpointSkip"]
+    stage = types.SimpleNamespace(
+        schedule = "1f1b",
+        n_microbatches = 4,
+        num_stages = 2,
+        stage_index = stage_index,
+        stages_per_rank = stages_per_rank,
+    )
+    monkeypatch.setattr(cls, "_single_process", staticmethod(lambda: False))
+    monkeypatch.setattr(cls, "_plain_ddp", lambda self: False)
+    monkeypatch.setattr(cls, "_distributed_layout", lambda self: layout)
+    monkeypatch.setattr(cls, "_pp_stage", lambda self: stage if layout == "pp" else None)
+    monkeypatch.setattr(
+        cls, "_agree_across_ranks", lambda self, count, device: votes.append(count) or count
+    )
+    return planner, votes, model
+
+
+def _layout_step(planner, model, layout):
+    _fake_step(model, rows = 16)
+    if layout == "pp":
+        model(
+            torch.zeros(1, 16, 4)
+        )  # a later micro-batch of the first step: not planned before the optimizer step
+        assert planner.kept is None
+        planner.stepped = True
+    model(torch.zeros(1, 16, 4))
+
+
+@pytest.mark.parametrize("layout", ["tp", "pp", "fsdp2"])
+def test_unset_env_plans_under_tensor_pipeline_parallel_and_fsdp2(monkeypatch, layout):
+    planner, votes, model = _layout_planner(monkeypatch, layout)
+    _layout_step(planner, model, layout)
+    assert len(planner.kept) == 8 and len(votes) == 1 and votes[0] >= 8, (planner.kept, votes)
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize("layout", ["tp", "pp", "fsdp2"])
+def test_per_layout_kill_switch_keeps_every_layer_and_runs_no_collective(monkeypatch, layout):
+    planner, votes, model = _layout_planner(monkeypatch, layout)
+    monkeypatch.setenv(f"UNSLOTH_GC_KEEP_LAYERS_{layout.upper()}", "0")
+    _layout_step(planner, model, layout)
+    assert planner.kept == [] and votes == [], (planner.kept, votes)
+    monkeypatch.undo()
+
+
+def test_pipeline_stage_sizes_kept_layers_for_its_in_flight_micro_batches(monkeypatch):
+    """1F1B over 2 stages: stage 0 holds 2 micro-batches in flight, the last stage 1. With a budget of 2 GiB:
+    (2 - 0.5) * 0.75 - 1 = 0.125 GiB -> one layer at 2 x 1/16 GiB on stage 0, two on stage 1."""
+    kept = {}
+    for index in (0, 1):
+        planner, votes, model = _layout_planner(monkeypatch, "pp", stage_index = index)
+        monkeypatch.setitem(
+            type(planner).plan.__globals__, "usable_cuda_bytes", lambda device: 2 << 30
+        )
+        _layout_step(planner, model, "pp")
+        kept[index] = list(planner.kept)
+        monkeypatch.undo()
+    assert len(kept[0]) == 1 and len(kept[1]) == 2, kept
+
+
+def test_unset_env_keeps_every_layer_with_several_pipeline_stages_per_rank(monkeypatch):
+    """Interleaved schedules swap a rank's stages in and out per forward: not sized by the default."""
+    planner, votes, model = _layout_planner(monkeypatch, "pp", stages_per_rank = 2)
+    _layout_step(planner, model, "pp")
+    assert planner.kept == [], planner.kept
     monkeypatch.undo()
 
 

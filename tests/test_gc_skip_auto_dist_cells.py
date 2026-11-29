@@ -44,6 +44,18 @@ def _load(
     tp.is_tensor_parallel = lambda model: tensor_parallel
     pp = types.ModuleType("unsloth_s9stub.models.pp_native")
     pp.is_pipeline_parallel = lambda model: pipeline_parallel
+    # A 1F1B stage per rank, 4 micro-batches: stage 0 holds 2 in flight, the last stage 1.
+    pp.pipeline_stage_of = lambda model: (
+        types.SimpleNamespace(
+            schedule = "1f1b",
+            n_microbatches = 4,
+            num_stages = int(os.environ.get("WORLD_SIZE", "1")),
+            stage_index = int(os.environ.get("RANK", "0")),
+            stages_per_rank = 1,
+        )
+        if pipeline_parallel
+        else None
+    )
     for module in (package, models, loader, tp, pp):
         sys.modules[module.__name__] = module
     return T, ns
@@ -73,19 +85,29 @@ def _count_collectives():
 
 
 def _fake_scenario(rank, scenario, usable):
+    default = scenario.endswith("_default")
+    kind = scenario[: -len("_default")] if default else scenario
     T, ns = _load(
-        tensor_parallel = scenario == "tp",
-        pipeline_parallel = scenario == "pp",
+        tensor_parallel = kind == "tp",
+        pipeline_parallel = kind == "pp",
     )
     memory = {"allocated": 0}
     _spoof_cuda(ns, usable, memory)
     calls = _count_collectives()
     model = T._FakeModel([GIB // 16] * 8, memory)
-    ns["skip_checkpointing"](model, "auto")
+    if default:
+        os.environ.pop("UNSLOTH_GC_KEEP_LAYERS", None)
+    ns["skip_checkpointing"](model, 0 if default else "auto")
     planner = model._unsloth_auto_skip
     if scenario == "rank0_pretrain_forward" and rank == 0:
         model(torch.zeros(1, 16, 4))
     T._fake_step(model, rows = 16)
+    waited = None
+    if kind == "pp":
+        # A stage runs every micro-batch forward before its first backward: no plan before the optimizer step.
+        model(torch.zeros(1, 16, 4))
+        waited = planner.kept
+        planner.stepped = True
     if scenario == "rank0_eval_and_generate" and rank == 0:
         model.eval()
         model(torch.zeros(1, 16, 4))
@@ -97,7 +119,7 @@ def _fake_scenario(rank, scenario, usable):
     model(torch.zeros(1, 16, 4))
     T._fake_step(model, rows = 16)
     model(torch.zeros(1, 16, 4))
-    return {"kept": list(planner.kept), "all_reduce": calls["all_reduce"]}
+    return {"kept": list(planner.kept), "all_reduce": calls["all_reduce"], "waited": waited}
 
 
 def _ddp_scenario(rank, scenario, usable):
@@ -326,12 +348,35 @@ def test_rank_local_forwards_do_not_desync_the_collective(scenario):
     assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
 
 
-@pytest.mark.parametrize("scenario", ["tp", "pp"])
-def test_tensor_and_pipeline_parallel_stay_checkpointed_without_a_collective(scenario, capfd):
-    results = _launch("fake", scenario, [4 * GIB, 4 * GIB])
-    for rank in (0, 1):
-        assert results[rank]["kept"] == []
-        assert results[rank]["all_reduce"] == 0
+def test_tensor_parallel_ranks_keep_the_smallest_count_with_one_agreement():
+    # Every tp rank holds the same layers: (4 GiB - 0.5) * 0.75 - 1 = 1.6 GiB -> 8 and (2 - 0.5) * 0.75 - 1 -> 2.
+    results = _launch("fake", "tp", [4 * GIB, 2 * GIB])
+    assert results[0]["kept"] == results[1]["kept"] == [3, 7]
+    assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
+
+
+def test_pipeline_stages_plan_their_own_layers_without_a_collective():
+    """Each stage sizes alone (a collective inside a stage forward would deadlock the schedule), after the first
+    optimizer step, for the micro-batches it holds in flight: stage 0 two under 1F1B, the last stage one.
+    (2 GiB - 0.5) * 0.75 - 1 = 0.125 GiB: one layer at 2 x 1/16 GiB on stage 0, two at 1/16 GiB on stage 1."""
+    results = _launch("fake", "pp", [2 * GIB, 2 * GIB])
+    assert results[0]["waited"] is None and results[1]["waited"] is None
+    assert results[0]["kept"] == [7]
+    assert results[1]["kept"] == [3, 7]
+    assert results[0]["all_reduce"] == results[1]["all_reduce"] == 0
+
+
+@pytest.mark.parametrize("scenario", ["tp_default", "pp_default"])
+def test_unset_default_plans_tensor_and_pipeline_parallel(scenario):
+    """UNSLOTH_GC_KEEP_LAYERS unset: the default plans tp (one agreement) and pipeline stages (each alone)."""
+    results = _launch("fake", scenario, [4 * GIB, 2 * GIB])
+    if scenario == "tp_default":
+        assert results[0]["kept"] == results[1]["kept"] == [3, 7]
+        assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
+    else:
+        # stage 0: 1.625 GiB / (2 x 1/16) -> all 8; stage 1: 0.125 GiB / (1/16) -> 2
+        assert len(results[0]["kept"]) == 8 and results[1]["kept"] == [3, 7]
+        assert results[0]["all_reduce"] == results[1]["all_reduce"] == 0
 
 
 def test_process_group_missing_under_torchrun_keeps_every_layer(monkeypatch, capsys):
