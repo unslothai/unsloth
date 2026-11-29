@@ -18,7 +18,10 @@ every weight whose gradient did not pass through a hook.
 
 UNSLOTH_CPU_OPTIMIZER_STEP_MASTER = fp32 (default) keeps float32 master weights and moments on the host (a
 bfloat16 model then gets float32 AdamW precision, not the bfloat16 stochastic rounding step), = param keeps
-them in the weight's dtype (half the host memory, round-to-nearest updates). UNSLOTH_CPU_OPTIMIZER_STEP_THREADS
+them in the weight's dtype (half the host memory, round-to-nearest updates), = bf16_sr keeps a bfloat16 weight's
+master and moments in bfloat16 too but steps them with unsloth_zoo's stochastically rounded CPU AdamW (the native
+single pass, which releases the GIL, else zoo's eager table step), so updates below half a bfloat16 spacing are
+kept in expectation as on the GPU path. UNSLOTH_CPU_OPTIMIZER_STEP_THREADS
 sets the worker's torch threads (default: physical cores in this process's affinity minus one).
 
 CpuStepEngine is also the CPU half for UNSLOTH_OFFLOAD_OPTIMIZER_STATE_CPU_FRACTION (optimizers/state_offload.py):
@@ -59,7 +62,42 @@ def cpu_optimizer_step_enabled():
 
 def _master_mode():
     value = os.environ.get(_ENV + "_MASTER", "fp32").strip().lower()
+    if value in ("bf16_sr", "sr", "param_sr"):
+        return "bf16_sr"
     return "param" if value in ("param", "bf16", "same") else "fp32"
+
+
+def _zoo_sr():
+    """unsloth_zoo's CPU stochastic rounding AdamW (zoo #2993 eager, #3001 native), or None on an older zoo."""
+    try:
+        from unsloth_zoo.cpu import stochastic_rounding as sr
+    except Exception:
+        return None
+    if not all(
+        hasattr(sr, name) for name in ("_step_bf16_weight", "_CHUNK", "_period", "_slice_size")
+    ):
+        return None
+    return sr
+
+
+class _ZooWeight:
+    """A host master as zoo's eager per-weight step reads it (.detach(), .grad)."""
+
+    __slots__ = ("_weight", "grad")
+
+    def __init__(self, weight, grad):
+        self._weight, self.grad = weight, grad
+
+    def detach(self):
+        return self._weight
+
+
+class _ZooOptimizer:
+    """What zoo's eager per-weight step reads off its optimizer: state by weight, grad_scale, scratch buffers."""
+
+    def __init__(self):
+        self.state = {}
+        self.grad_scale = None
 
 
 def cpu_step_threads():
@@ -139,6 +177,8 @@ class _Slot:
         "coef",
         "h2d_done",
         "busy",
+        "sr",
+        "index",
     )
 
 
@@ -180,6 +220,7 @@ class CpuStepEngine:
         device = None,
         threads = None,
         master = None,
+        seed = 3407,
     ):
         self.device = (
             torch.device(device)
@@ -195,6 +236,11 @@ class CpuStepEngine:
         self._tune = not fixed
         self.thread_rates = {}
         self.master_mode = master or _master_mode()
+        self.seed = int(seed)
+        self._zoo = _zoo_sr() if self.master_mode == "bf16_sr" else None
+        self._zoo_shim = _ZooOptimizer()
+        self.sr_native_updates = 0
+        self.sr_eager_updates = 0
         self.slots = {}
         self.d2h = torch.cuda.Stream(self.device)
         self.h2d = torch.cuda.Stream(self.device)
@@ -219,9 +265,10 @@ class CpuStepEngine:
             return s
         s = _Slot()
         s.param = weakref.ref(p)
-        dtype = (
-            torch.float32 if self.master_mode == "fp32" and p.dtype.is_floating_point else p.dtype
-        )
+        # bf16_sr: stochastic rounding needs a bfloat16 weight and zoo's step; anything else keeps a float32 master.
+        sr = self.master_mode == "bf16_sr" and p.dtype == torch.bfloat16 and self._zoo is not None
+        wide = self.master_mode == "fp32" or (self.master_mode == "bf16_sr" and not sr)
+        dtype = torch.float32 if wide and p.dtype.is_floating_point else p.dtype
         s.master = _pinned(p.shape, dtype)
         s.master.copy_(p.detach())
         s.grad = _pinned(p.shape, p.dtype)
@@ -233,6 +280,9 @@ class CpuStepEngine:
         s.coef = _pinned((1,), torch.float32)
         s.h2d_done = None
         s.busy = False
+        s.sr = sr
+        # zoo's noise key: slots are made in the optimizer's parameter order, so a resume draws alike.
+        s.index = len(self.slots)
         if state:
             self.load_state(s, state)
         self.slots[id(p)] = s
@@ -386,6 +436,9 @@ class CpuStepEngine:
             c = float(s.coef[0])
             if c != 1.0:
                 scale = torch.tensor(1.0 / c, dtype = torch.float32)
+        if s.sr and hp["kind"] == "adamw":
+            self._step_sr(s, hp, grad, scale)
+            return
         s.step.add_(1)
         fn = torch._fused_adamw_ if hp["kind"] == "adamw" else torch._fused_adam_
         fn(
@@ -407,6 +460,58 @@ class CpuStepEngine:
         )
         if s.stage is not None:
             s.stage.copy_(s.master)
+        self.updates += 1
+
+    def _step_sr(self, s, hp, grad, scale):
+        """zoo's stochastically rounded AdamW on the bfloat16 master and moments, bit for bit zoo's CPU trainer."""
+        group = dict(
+            lr = hp["lr"],
+            betas = (hp["beta1"], hp["beta2"]),
+            eps = hp["eps"],
+            weight_decay = hp["weight_decay"],
+            amsgrad = False,
+            maximize = False,
+        )
+        sr = self._zoo
+        native = False
+        try:
+            from unsloth_zoo.cpu.stochastic_rounding_native import (
+                native_sr_available,
+                native_sr_step,
+            )
+            native = native_sr_available()
+        except Exception:
+            pass
+        if native:
+            s.step.add_(1)
+            native_sr_step(
+                [s.master],
+                [grad],
+                [s.exp_avg],
+                [s.exp_avg_sq],
+                [],
+                [s.step],
+                [s.index],
+                group,
+                scale,
+                self.seed,
+                sr._CHUNK,
+                sr._period(),
+                sr._slice_size(),
+            )
+            self.sr_native_updates += 1
+        else:
+            local = _ZooWeight(s.master, grad)
+            shim = self._zoo_shim
+            shim.grad_scale = scale
+            shim.state = {local: {"step": s.step, "exp_avg": s.exp_avg, "exp_avg_sq": s.exp_avg_sq}}
+            try:
+                sr._step_bf16_weight(
+                    shim, local, s.index, group, self.seed
+                )  # increments the step itself
+            finally:
+                shim.state = {}
+            self.sr_eager_updates += 1
         self.updates += 1
 
     def _wait(self, slots = None):
@@ -558,6 +663,7 @@ class CpuOptimizerStep:
         min_numel = MIN_NUMEL,
         threads = None,
         master = None,
+        seed = 3407,
     ):
         optimizer = _innermost(optimizer)
         self.optimizer = optimizer
@@ -590,7 +696,9 @@ class CpuOptimizerStep:
         self._where = None
         self._where_key = None
         self.engine = (
-            CpuStepEngine(next(iter(devices)), threads = threads, master = master) if owned else None
+            CpuStepEngine(next(iter(devices)), threads = threads, master = master, seed = seed)
+            if owned
+            else None
         )
         for p, _ in owned:
             # A state the optimizer already holds (resumed before this was installed) moves to the host.
@@ -892,6 +1000,7 @@ def install_cpu_optimizer_step(trainer):
             max_grad_norm = getattr(trainer.args, "max_grad_norm", 0.0) or 0.0,
             is_final = is_final,
             model = getattr(trainer, "model", None),
+            seed = getattr(trainer.args, "seed", 3407),
         )
         trainer._unsloth_cpu_optimizer_step = wrapper
         _wrap_clip(trainer, wrapper)
