@@ -236,10 +236,7 @@ def _pdeathsig_preexec(owner_pid: Optional[int] = None) -> None:
 
 
 def _exit_when_creator_exits(parent) -> bool:
-    """Exit this multiprocessing worker once its creator is gone, on every OS. The creator's sentinel
-    (a pipe the creator holds open on POSIX, a process handle on Windows) wakes the wait, so a creator
-    that exits through os._exit or a kill, which skips multiprocessing's atexit reap of daemon
-    children, cannot leave the worker blocked on its queue holding inherited stdout/stderr."""
+    """Exit this worker when its creator's sentinel fires; covers os._exit / kill, which skip the atexit reap."""
     sentinel = getattr(parent, "sentinel", None)
     if sentinel is None:
         return False
@@ -260,10 +257,8 @@ def _exit_when_creator_exits(parent) -> bool:
 
 
 def bind_current_process_to_parent_lifetime() -> None:
-    """Bind the CURRENT process to its parent's death. Multiprocessing children cannot take a
-    preexec_fn, so the child does it itself at startup: PR_SET_PDEATHSIG on Linux, plus a
-    creator-sentinel watcher on every OS (the only binding on macOS, where there is no
-    pdeathsig, and on Windows outside Studio's Job Object)."""
+    """Bind the CURRENT process to its parent's death: PDEATHSIG on Linux, plus a sentinel watcher
+    on every OS (the only binding on macOS and on Windows outside Studio's Job Object)."""
     parent = None
     try:
         import multiprocessing

@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A spawned worker (the LTX-2.5 text encoder's launch path) must exit when its creator exits
-through os._exit or a kill, which skip multiprocessing's atexit reap of daemon children. On macOS
-there is no PR_SET_PDEATHSIG, so the orphan kept the driver's captured stdout pipe open and
-subprocess.run never returned. CPU only; a stub replaces the Gemma load."""
+"""A spawned LTX-2.5 text encoder worker must exit when its creator dies via os._exit or a kill.
+CPU only; a stub replaces the Gemma load."""
 
 from __future__ import annotations
 
@@ -74,7 +72,7 @@ def test_text_encoder_worker_exits_with_its_creator(tmp_path, mode, no_pdeathsig
     )
     began = time.monotonic()
     try:
-        # capture_output as the report's driver did: an orphan holding the pipe blocks this call.
+        # capture_output: an orphan holding the pipe blocks this call.
         subprocess.run([sys.executable, str(script)], cwd = BACKEND, capture_output = True, timeout = 90)
     finally:
         pid = int(open(pidfile).read()) if os.path.exists(pidfile) else None
@@ -98,8 +96,7 @@ class _SentinelParent:
 
 
 def _creator_sentinel():
-    """(sentinel, end_creator, cleanup) in the form multiprocessing's own sentinel takes on this OS: a pipe read end
-    on POSIX, a process handle on Windows (where wait() reads integers as native handles, not CRT fds)."""
+    """(sentinel, end_creator, cleanup): a pipe fd on POSIX, a process handle on Windows (wait() treats ints as handles)."""
     if sys.platform == "win32":
         import subprocess
 
