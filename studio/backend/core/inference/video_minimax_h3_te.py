@@ -1282,7 +1282,12 @@ def keep_h3_te_resident(
     load-time host allocation. ``host_ram``: ``(total, available, commit)`` MiB. Returns MiB copied. Never raises."""
     try:
         target = getattr(text_encoder, "model", None)
-        if target is None or not h3_te_resident_enabled():
+        if target is None:
+            return 0
+        _stop_h3_te_prefetch(
+            target
+        )  # the copy reads the rest itself; two readers would split the disk queue
+        if not h3_te_resident_enabled():
             return 0
         undo = _undo_list(target)  # marks the share as managed: later calls top it up
         copied_ids = {id(e[3]) for e in undo}
@@ -1420,6 +1425,203 @@ def _copy_host_tensors_(entries: list, undo: Optional[list] = None) -> int:
                 undo.append((group, tensor, host, new))
             copied += new.numel() * new.element_size()
     return copied
+
+
+# Cold start: the resident copy above reads ~24 GB from disk after the int8 races, which leave the disk idle for
+# ~80 s (L4 Colab, 0.35 GB/s). A reader thread pulls the same file ranges into the page cache inside that window, so
+# the copy becomes a memcpy. Page cache only (reclaimable, no RSS); stopped when the copy starts. =0 disables.
+H3_TE_PREFETCH_ENV = "UNSLOTH_H3_TE_PREFETCH"
+_TE_PREFETCH_ATTR = "_unsloth_te_prefetch"
+_TE_PREFETCH_CHUNK = 8 << 20
+
+
+def h3_te_prefetch_enabled() -> bool:
+    import os
+    return str(os.environ.get(H3_TE_PREFETCH_ENV, "")).strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _file_mappings(maps_path: str = "/proc/self/maps") -> list:
+    """Sorted (start, end, file offset, path) of this process's file-backed mappings; [] where unreadable."""
+    out = []
+    try:
+        with open(maps_path) as fh:
+            for line in fh:
+                parts = line.split(None, 5)
+                if len(parts) < 6 or not parts[5].startswith("/"):
+                    continue
+                lo, hi = parts[0].split("-")
+                out.append((int(lo, 16), int(hi, 16), int(parts[2], 16), parts[5].rstrip("\n")))
+    except (OSError, ValueError):
+        return []
+    out.sort()
+    return out
+
+
+def _host_file_ranges(hosts: list, mappings: list) -> list:
+    """(path, offset, nbytes) per host tensor in ``hosts`` order, adjacent ranges merged; unmapped tensors skipped."""
+    import bisect
+
+    starts = [m[0] for m in mappings]
+    out: list = []
+    for host in hosts:
+        try:
+            ptr = int(host.data_ptr())
+            nbytes = int(host.numel()) * int(host.element_size())
+        except Exception:  # noqa: BLE001
+            continue
+        i = bisect.bisect_right(starts, ptr) - 1
+        if nbytes <= 0 or i < 0:
+            continue
+        lo, hi, off, path = mappings[i]
+        if ptr + nbytes > hi:
+            continue
+        pos = off + (ptr - lo)
+        if out and out[-1][0] == path and out[-1][1] + out[-1][2] == pos:
+            out[-1] = (path, out[-1][1], out[-1][2] + nbytes)
+        else:
+            out.append((path, pos, nbytes))
+    return out
+
+
+class _TEPrefetch:
+    """Reads ``ranges`` (path, offset, nbytes) into the page cache on a daemon thread once ``after`` (a pinner with
+    ``join()``) is done, up to ``budget`` bytes. ``stop()`` ends it at the next chunk."""
+
+    def __init__(
+        self,
+        ranges: list,
+        *,
+        after: Any = None,
+        budget: Optional[int] = None,
+        logger: Any = None,
+    ):
+        import threading
+
+        self.ranges = list(ranges)
+        self.after = after
+        self.budget = budget
+        self.logger = logger
+        self.read = 0
+        self.started_at: Optional[float] = None
+        self.seconds = 0.0
+        self.stopped = False
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target = self._run, name = "h3-te-prefetch", daemon = True)
+
+    def start(self) -> "_TEPrefetch":
+        self._thread.start()
+        return self
+
+    def _run(self) -> None:
+        import os
+        import time
+        try:
+            if self.after is not None:
+                self.after.join()  # never competes with the denoiser slab fill for the disk
+            if self._stop.is_set():
+                return
+            self.started_at = time.monotonic()
+            buf = bytearray(_TE_PREFETCH_CHUNK)
+            view = memoryview(buf)
+            fds: dict = {}
+            try:
+                for path, offset, nbytes in self.ranges:
+                    fd = fds.get(path)
+                    if fd is None:
+                        fd = fds[path] = os.open(path, os.O_RDONLY)
+                    end = offset + nbytes
+                    pos = offset
+                    while pos < end:
+                        if self._stop.is_set() or (
+                            self.budget is not None and self.read >= self.budget
+                        ):
+                            return
+                        n = os.preadv(fd, [view[: min(_TE_PREFETCH_CHUNK, end - pos)]], pos)
+                        if n <= 0:
+                            break
+                        pos += n
+                        self.read += n
+            finally:
+                for fd in fds.values():
+                    os.close(fd)
+                self.seconds = time.monotonic() - self.started_at
+        except Exception as exc:  # noqa: BLE001 -- a read-ahead only: the copy faults the pages itself
+            if self.logger is not None:
+                self.logger.warning("video.h3_te_prefetch: stopped: %s", exc)
+
+    def stop(self, timeout: float = 5.0) -> None:
+        self.stopped = self._thread.is_alive()
+        self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout)
+        if self.logger is not None:
+            self.logger.info(
+                "video.h3_te_prefetch: %d MiB of the conditioner read ahead in %.1f s%s",
+                self.read >> 20,
+                self.seconds,
+                " (stopped by the resident copy)" if self.stopped else "",
+            )
+
+
+def start_h3_te_prefetch(
+    text_encoder: Any,
+    *,
+    after: Any = None,
+    logger: Any = None,
+) -> Optional[_TEPrefetch]:
+    """Read the streamed conditioner's mapped bytes into the page cache in the order ``keep_h3_te_resident`` copies
+    them, after ``after`` (the background denoiser pinner) finishes. Capped at the share that fits now. Never raises."""
+    try:
+        target = getattr(text_encoder, "model", None)
+        if target is None or not h3_te_prefetch_enabled() or not h3_te_resident_enabled():
+            return None
+        _stop_h3_te_prefetch(target)
+        ranges = _host_file_ranges(
+            [h for _g, _t, h in _streamed_host_tensors(target)], _file_mappings()
+        )
+        total = sum(r[2] for r in ranges)
+        if total <= 0:
+            return None
+        from .diffusion_small_host import encoder_resident_keep_mib, host_ram_mib
+
+        host_total, available = host_ram_mib()
+        if available is None:
+            return None
+        budget = min(total, max(0, available - encoder_resident_keep_mib(host_total)) << 20)
+        if budget < (_H3_TE_RESIDENT_MIN_MIB << 20):
+            return None
+        prefetch = _TEPrefetch(ranges, after = after, budget = budget, logger = logger)
+        setattr(target, _TE_PREFETCH_ATTR, prefetch)
+        prefetch.start()
+        if logger is not None:
+            logger.info(
+                "video.h3_te_prefetch: reading %d MiB of the conditioner into the page cache in the background "
+                "(%d mapped ranges, %d MiB available)",
+                budget >> 20,
+                len(ranges),
+                available,
+            )
+        return prefetch
+    except Exception as exc:  # noqa: BLE001
+        if logger is not None:
+            logger.warning("video.h3_te_prefetch: not started: %s", exc)
+        return None
+
+
+def _stop_h3_te_prefetch(target: Any) -> None:
+    prefetch = getattr(target, _TE_PREFETCH_ATTR, None)
+    if prefetch is None:
+        return
+    try:
+        delattr(target, _TE_PREFETCH_ATTR)
+    except Exception:  # noqa: BLE001
+        pass
+    prefetch.stop()
 
 
 # Once every denoiser block is resident, leftover budget keeps conditioner leaf groups on device in read order (48 GB:
