@@ -819,6 +819,25 @@ def archive_turns(
         return _archive_turns(thread_id, evicted, live, branch, cancel_check)
 
 
+def _evicted_groups(evicted: list[dict], branch: Optional[list[dict]]):
+    from core.inference.context_window import group_turns
+    positions = {id(message): index for index, message in enumerate(branch or ())}
+    for group in group_turns(evicted):
+        # A checkpoint can make the request and final answer adjacent by dropping their tool
+        # exchanges. Archive them separately if the source branch still separates them.
+        if (
+            len(group) == 2
+            and group[0].get("role") == "user"
+            and group[1].get("role") == "assistant"
+        ):
+            start, end = (positions.get(id(message)) for message in group)
+            if start is not None and end is not None and end > start + 1:
+                yield group[:1]
+                yield group[1:]
+                continue
+        yield group
+
+
 @_writes
 def _archive_turns(
     thread_id: str,
@@ -827,14 +846,11 @@ def _archive_turns(
     branch: Optional[list[dict]],
     cancel_check: Optional[Callable[[], bool]],
 ) -> int:
-    # Same grouper as the evictor so units match the window; lazy import avoids a cycle.
-    from core.inference.context_window import group_turns
-
     # Track the turn's span separately: _archivable may drop messages, and the branch check needs it.
     groups = [
         (archivable, len(group))
-        for group, archivable in ((group, _archivable(group)) for group in group_turns(evicted))
-        if archivable
+        for group in _evicted_groups(evicted, branch)
+        if (archivable := _archivable(group))
     ]
     if not groups:
         return 0

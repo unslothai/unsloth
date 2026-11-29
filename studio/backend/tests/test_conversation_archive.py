@@ -4831,6 +4831,44 @@ def test_the_branch_seed_scores_an_in_order_run_not_a_set(conn):
     assert conversation_archive._occurrences(positions, branch[2:4]) == [1, 2]
 
 
+def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branch(conn):
+    from core.inference.llama_cpp import _archive_and_recall
+
+    question, answer = _turn(
+        "Inspect the rollout and propose a plan.",
+        "Use rollout identifier ZQX-9915 and drain the queue first.",
+    )
+    call = _assistant_call("terminal", '{"command":"cat rollout.txt"}', id = "rollout-log")
+    result = {"role": "tool", "tool_call_id": "rollout-log", "content": "Deployment log."}
+    followup = {"role": "user", "content": "Implement that plan."}
+    branch = [question, call, result, answer, followup]
+    fitted = [question, answer, followup]
+    _save_thread(THREAD, fitted)
+
+    _archive_and_recall(
+        fitted,
+        branch,
+        branch_messages = branch,
+        thread_id = THREAD,
+        style = "inline",
+        recall_done = True,
+    )
+    before = conversation_archive.recall(THREAD, "ZQX-9915", branch_messages = branch)
+    assert before is None or "ZQX-9915" not in before[0]
+
+    _archive_and_recall(
+        [followup],
+        fitted,
+        branch_messages = branch,
+        thread_id = THREAD,
+        style = "inline",
+        recall_done = True,
+    )
+    recalled = conversation_archive.recall(THREAD, "ZQX-9915", branch_messages = branch)
+    assert recalled is not None
+    assert "ZQX-9915" in recalled[0]
+
+
 def test_a_batch_mixing_a_search_with_an_ordinary_tool_keeps_its_transcript_span(conn):
     """archive_messages must bound the branch check by the transcript span, not the stripped group."""
     group = [
