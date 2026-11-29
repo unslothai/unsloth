@@ -2577,7 +2577,6 @@ class PipelineParallel:
             None  # pp_env: the whole model is in place (for_inference / generate / exports)
         )
         self._tower_adapter = None
-        # Several stages per rank: {decoder layer index: its real module} (_local_stage_modules).
         self.owned_layers = None
 
     # composition with FSDP2 (dp) / tensor parallelism (tp): every other mesh dimension must be applied
@@ -3002,12 +3001,8 @@ class PipelineParallel:
         return m  # GPipe: every forward before any backward; multi-stage schedules: bounded by m
 
     def in_flight_profile(self):
-        """Several stages per rank: what each local stage holds while the training schedules run so far execute,
-        from torch's own per-rank action order (pipeline_order), with no collective. A dict
-        {"stages": [(stage index, [its decoder layer indices])], "profile": [tuple of in-flight micro-batches per
-        local stage, after every forward], "microbatches": the most micro-batches a step ran}, or None (one stage
-        per rank, no training step yet, or an action other than a forward / backward, e.g. DualPipeV's overlapped
-        F + B). A split (zero bubble) backward releases a micro-batch at its weight backward."""
+        """Per local stage, the micro-batches in flight after each forward (torch's pipeline_order, no collective).
+        None if unsized (no step yet, overlapped F + B); a split backward frees at its weight step."""
         if self.stages_per_rank <= 1:
             return None
         try:
@@ -3066,7 +3061,7 @@ class PipelineParallel:
                 ):
                     live.discard((k, a.microbatch_index))
                 elif kind != split_input:
-                    return None  # an overlapped / unknown action: not sized here
+                    return None
         if not profile:
             return None
         return {"stages": stages, "profile": profile, "microbatches": most}
@@ -3503,8 +3498,7 @@ def _default_activation_dtype(model, parts):
 def _local_stage_modules(pp_stage, parts, owned):
     """Per local stage: other stages' layers pass through, the embedding stubs unless first."""
     layers = parts.layers
-    # The real modules of this rank's layers: during one local stage's forward the others are pass-throughs in
-    # `layers` (checkpoint_skip_layers marks them through this map).
+    # Real modules of this rank's layers: `layers` has pass-throughs for other local stages during a forward.
     pp_stage.owned_layers = {i: layers[i] for i in owned}
     stand_ins = {i: _PPPassThrough(i, pp_stage.ctx, layers[i]) for i in owned}
     embed_owner = _owner(parts.decoder, parts.embed) if pp_stage.is_first else None

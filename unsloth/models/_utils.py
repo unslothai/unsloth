@@ -12312,7 +12312,6 @@ class _AutoCheckpointSkip:
         self.fresh_grads = None
         self.grad_bytes = None
         self.fsdp_params = {}
-        # Pipeline rank holding several stages: (its _pp_multi_stage profile, planned kept layers per local stage).
         self.pp_multi = None
 
     @classmethod
@@ -12729,8 +12728,6 @@ class _AutoCheckpointSkip:
         budget = headroom * self.FRACTION - margin
         per_layer = self.layer_bytes * scale * in_flight
         if multi is not None:
-            # Several stages per rank: each stage's count, so that at every forward of the schedule the kept layers
-            # of all local stages (each times the micro-batches that stage holds then) fit the one budget.
             counts = self._stage_counts(
                 [len(eligible) for eligible in self._stage_eligible(multi)],
                 multi["profile"],
@@ -12941,8 +12938,7 @@ class _AutoCheckpointSkip:
                 return None
             mb, m, schedule = int(key[0]), int(key[2]), str(key[4]).lower()
             if getattr(self, "pp_multi", None) is not None:
-                # Several stages per rank: the plan's profile already counts the in-flight micro-batches of the
-                # one micro-batch count these schedules run, so only the micro-batch rows can grow.
+                # Several stages: the profile already counts in-flight micro-batches, so only rows per micro-batch grow.
                 return mb
             stages, index = int(stage.num_stages), int(stage.stage_index)
             held = min(m, stages - index) if schedule == "1f1b" and m >= stages else m
@@ -12963,7 +12959,6 @@ class _AutoCheckpointSkip:
             if rows > planned_rows:
                 counts = [int(c * planned_rows // rows) for c in counts]
             if sum(counts) != self.applied:
-                # The real layers of every local stage (this forward has the others swapped for pass-throughs).
                 self.unmark()
                 self.kept = self._mark_stage_layers(profile, counts)
                 self.applied = len(self.kept)
@@ -12982,9 +12977,7 @@ class _AutoCheckpointSkip:
             return None
 
     def _pp_multi_stage(self):
-        """None: one stage per rank. Several stages per rank: PipelineParallel.in_flight_profile() (the
-        micro-batches each local stage holds at every forward of the schedules run), or False when it cannot be
-        sized (the layers stay checkpointed). UNSLOTH_GC_KEEP_LAYERS_PP_MULTI = 0 keeps those ranks checkpointed."""
+        """None: one stage per rank. False: layers stay checkpointed (opt-out or unsized). Else in_flight_profile()."""
         stage = self._pp_stage()
         if stage is None or int(getattr(stage, "stages_per_rank", 1) or 1) == 1:
             return None
@@ -13007,9 +13000,7 @@ class _AutoCheckpointSkip:
 
     @staticmethod
     def _stage_counts(limits, profile, budget, per_layer):
-        """Kept layers per local stage (at most limits[s] each): the most layers in total such that
-        max over the profile of sum_s count[s] x held[s] x per_layer stays within budget. Greedy: each added layer
-        goes to the stage that raises that peak least (the stage holding fewer micro-batches at the peak)."""
+        """Greedy kept count per local stage (capped at its limit) so the profile's joint peak stays within budget."""
         counts = [0] * len(limits)
         if per_layer <= 0 or budget <= 0 or not profile:
             return counts
@@ -13032,8 +13023,6 @@ class _AutoCheckpointSkip:
             counts[best[1]] += 1
 
     def _mark_stage_layers(self, multi, counts):
-        """Mark counts[s] evenly spaced layers of each local stage s (its real modules, also while another local
-        stage's forward has them swapped for pass-throughs); returns the marked indices."""
         real = dict(getattr(self._pp_stage(), "owned_layers", None) or {})
         chosen = []
         for eligible, count in zip(self._stage_eligible(multi), counts):
@@ -13045,8 +13034,6 @@ class _AutoCheckpointSkip:
         return chosen
 
     def _stage_eligible(self, multi):
-        """Per local stage of `multi` (_pp_multi_stage): the decoder layer indices it may keep (real modules with a
-        checkpointing flag, not block-swapped)."""
         real = dict(getattr(self._pp_stage(), "owned_layers", None) or {})
         swapper = getattr(self.model, "_unsloth_block_swap", None)
         swapped = set(getattr(swapper, "indices", None) or ())
@@ -13099,8 +13086,7 @@ class _AutoCheckpointSkip:
 
     def _agree_within_stage(self, count, device):
         """MIN over this stage's ranks: one all-reduce per tp / dp mesh, entered only by this stage's ranks.
-        0 (no collective) when the meshes do not cover the stage's ranks. A list `count` (one per local stage of a
-        rank holding several) agrees element-wise and returns a list."""
+        0 per count (no collective) when the meshes do not cover the stage's ranks."""
         if isinstance(count, (list, tuple)):
             counts = [int(c) for c in count]
             agreed = self._agree_within_stage_values(counts, device)

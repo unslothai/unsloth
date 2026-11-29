@@ -1,21 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Kept decoder layers on pipeline ranks holding several stages (interleaved 1F1B, pp = 2 x 2 stages per rank) on a
-gloo CPU world, inside the HF Trainer with non-reentrant gradient checkpointing.
-
-The planner's per-stage path (PipelineParallel.in_flight_profile -> _stage_counts -> _mark_stage_layers) runs inside
-a training forward, while the rank's other local stage has its layers swapped for pass-throughs: it still marks the
-real layers of both local stages, a kept layer runs no recompute, and the run trains as the fully checkpointed 1F1B
-run does (losses, grad norms and the adapter after the optimizer steps)."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -32,7 +24,7 @@ from test_tp_native_gloo import (  # noqa: E402
     _trainer_args,
 )
 
-N_LAYERS = 8  # pp 2 x 2 stages per rank (cost-balanced cut: about 2 layers per stage)
+N_LAYERS = 8
 _ENV_KEYS = (
     "UNSLOTH_TP_SIZE",
     "UNSLOTH_PP_SIZE",
@@ -59,9 +51,7 @@ def _case(
     bs = 4,
     planned_rows = None,
 ):
-    """counts: per local stage, how many layers the planner path marks at the first forward of step 2 (None: all
-    layers stay checkpointed). planned_rows: the micro-batch rows the plan was sized for (default: the running
-    ones); the per-step hook (_pp_step_pre_hook) then keeps fewer layers on a step holding more rows."""
+    """counts: layers marked per local stage at step 2 (None: none). planned_rows: rows the plan was sized for."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -130,7 +120,6 @@ def _case(
     }
 
     def mark_once(module, args):
-        # Inside a stage forward of the second training step: the other local stage's layers are pass-throughs.
         if counts is None or state["marked"] is not None or state["optimizer_steps"] < 1:
             return
         if not module.training or not torch.is_grad_enabled():
@@ -143,7 +132,7 @@ def _case(
         ]
         planned = [min(c, len(e)) for c, e in zip(counts, planner._stage_eligible(multi))]
         state["marked"] = planner._mark_stage_layers(multi, planned)
-        # What plan() leaves for the per-step hook: the profile, the per-stage counts and the rows they were sized for.
+        # What plan() leaves for the per-step hook: the profile, per-stage counts and planned rows.
         planner.kept = list(state["marked"])
         planner.planned = planner.applied = len(planner.kept)
         planner.pp_multi = (multi, planned)
@@ -283,8 +272,7 @@ def test_interleaved_ranks_keep_layers_of_every_local_stage_and_train_like_1f1b(
     if not _needs_pipelining():
         pytest.skip("torch.distributed.pipelining without ScheduleGPipe.step(return_outputs)")
     base = _spawn(ONE_F_ONE_B, ga = ga)
-    # Rank 0 holds stages 0 and 2, rank 1 stages 1 and 3: keep the last layer of its first stage and every layer
-    # of its second (a count above a stage's layers is capped).
+    # counts [1, 99]: the last layer of each rank's first stage, all of its second (capped at stage size).
     kept = _spawn(INTERLEAVED, ga = ga, counts = [1, 99])
     full = _spawn(INTERLEAVED, ga = ga)
     for rank in (0, 1):
@@ -295,14 +283,10 @@ def test_interleaved_ranks_keep_layers_of_every_local_stage_and_train_like_1f1b(
         assert st["marked"] is not None, st
         (_, first), (_, second) = st["profile"]["stages"]
         assert first and second and sorted(first + second) == k["own"], (first, second, k["own"])
-        # The planner path ran inside a stage forward while the other local stage's layers were pass-throughs,
-        # and still marked real layers of both local stages (the last of the first, all of the second).
         assert st["stand_ins_at_mark"] in (first, second), (st["stand_ins_at_mark"], first, second)
         assert sorted(st["marked"]) == [first[-1], *second], (st["marked"], k["own"])
         assert k["kept_own"] == sorted(st["marked"]), (k["kept_own"], st["marked"])
-        # The per-step hook ran on every training forward after the plan and left the marks alone (same rows).
         assert st["step_hook"] > 0 and st["kept_now"] == sorted(st["marked"]), st
-        # Engagement: after marking, a kept layer is never recomputed, a checkpointed one once per forward.
         for i, (fwd, rec) in k["per_layer"].items():
             assert fwd > 0, (i, fwd, rec)
             assert rec == (0 if i in st["marked"] else fwd), (rank, i, fwd, rec)
@@ -312,7 +296,6 @@ def test_interleaved_ranks_keep_layers_of_every_local_stage_and_train_like_1f1b(
         assert [k_ for k_, _ in prof["stages"]] == [rank, rank + 2]
         peaks = tuple(max(p[j] for p in prof["profile"]) for j in range(2))
         assert peaks == ((4, 2) if rank == 0 else (3, 1)), (rank, peaks, prof["microbatches"])
-        # Same training as fully checkpointed 1F1B: losses, grad norms, and the adapter after the optimizer steps.
         for other in (f, k):
             assert other["losses"] == pytest.approx(b["losses"], rel = 1e-5, abs = 1e-6), (
                 rank,
@@ -326,7 +309,6 @@ def test_interleaved_ranks_keep_layers_of_every_local_stage_and_train_like_1f1b(
             )
     assert {b["stage"] for b in base} == {0, 1}
 
-    # The adapter after the optimizer steps, over both ranks (the schedules place layers on different ranks).
     def merged(results):
         out = {}
         for res in results:
@@ -345,8 +327,7 @@ def test_interleaved_ranks_keep_layers_of_every_local_stage_and_train_like_1f1b(
 
 
 def test_step_with_more_rows_keeps_fewer_layers_of_every_local_stage():
-    """The plan sized for 1-row micro-batches, the steps run 2-row ones: the per-step hook halves each local stage's
-    count and marks the real layers of both stages from inside a stage forward; the run still trains as 1F1B."""
+    """Plan sized for 1-row micro-batches, steps run 2-row ones: the per-step hook halves each stage's kept count."""
     if not _needs_pipelining():
         pytest.skip("torch.distributed.pipelining without ScheduleGPipe.step(return_outputs)")
     base = _spawn(ONE_F_ONE_B, bs = 8, steps = 2)
@@ -363,10 +344,7 @@ def test_step_with_more_rows_keeps_fewer_layers_of_every_local_stage():
                 if count
                 else []
             )
-        assert sorted(st["marked"]) == k["own"], (
-            st["marked"],
-            k["own"],
-        )  # the plan: every own layer
+        assert sorted(st["marked"]) == k["own"], (st["marked"], k["own"])
         assert st["kept_now"] == sorted(want) == k["kept_own"], (
             st["kept_now"],
             want,
@@ -386,8 +364,6 @@ def test_step_with_more_rows_keeps_fewer_layers_of_every_local_stage():
 
 
 def test_stage_counts_fit_the_joint_peak():
-    """_stage_counts: the kept layers of all local stages fit at every forward of the profile, the stage holding
-    fewer micro-batches gets layers first, and no stage takes more than it has."""
     error = _import_checkout_unsloth()
     if error is not None:
         pytest.skip(f"import unsloth failed on this host: {error}")
@@ -397,10 +373,7 @@ def test_stage_counts_fit_the_joint_peak():
     profile = [(1, 0), (2, 0), (2, 1), (2, 2), (3, 2), (4, 2), (4, 1), (3, 2), (3, 1)]
     # Peak of c0 x held0 + c1 x held1 is max(4 c0 + 2 c1, ...).
     assert counts([9, 9], profile, 10, 1) == [0, 5]
-    assert counts([9, 2], profile, 10, 1) == [
-        1,
-        2,
-    ]  # 4 x 1 + 2 x 2 = 8; one more first-stage layer is 12
+    assert counts([9, 2], profile, 10, 1) == [1, 2]
     assert counts([9, 9], profile, 0, 1) == [0, 0]
     assert counts([3, 3], profile, 10**9, 1) == [3, 3]
     assert counts([3, 3], [], 10**9, 1) == [0, 0]
