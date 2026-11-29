@@ -207,10 +207,14 @@ def test_vocab_parallel_head_under_fsdp2_dp_x_tp_matches_one_process(path, head)
         grads, ref_grads = res["grads"]
         assert set(grads) == set(ref_grads)
         for name, want in ref_grads.items():
-            torch.testing.assert_close(grads[name], want, rtol = 1e-4, atol = 1e-6, msg = name)
+            torch.testing.assert_close(
+                grads[name], want, rtol = 1e-4, atol = 1e-6, msg = lambda m, name = name: f"{name}: {m}"
+            )
         after, ref_after = res["after"]
         for name, want in ref_after.items():
-            torch.testing.assert_close(after[name], want, rtol = 1e-4, atol = 1e-6, msg = name)
+            torch.testing.assert_close(
+                after[name], want, rtol = 1e-4, atol = 1e-6, msg = lambda m, name = name: f"{name}: {m}"
+            )
         if path == "ce":
             assert res["engaged"] == {"gather": 0, "cross_entropy": 1}, res["engaged"]
         else:
@@ -224,4 +228,6 @@ def test_vocab_parallel_head_under_fsdp2_dp_x_tp_matches_one_process(path, head)
         want, got = results[0]["saved"]
         assert sorted(got) == sorted(want)
         for name in want:
-            torch.testing.assert_close(got[name], want[name], rtol = 1e-4, atol = 1e-6, msg = name)
+            torch.testing.assert_close(
+                got[name], want[name], rtol = 1e-4, atol = 1e-6, msg = lambda m, name = name: f"{name}: {m}"
+            )
