@@ -174,8 +174,7 @@ def test_compiled_forward_compiles_once(scale_as_tensor):
 
 
 def test_compiled_forward_reads_no_environment(monkeypatch):
-    # torch 2.4 (the Studio floor) graph-breaks on an os.environ lookup and raises under fullgraph=True; newer torch
-    # traces it. Make any traced call of the env reader break the graph on every torch, so fullgraph proves none runs.
+    # Make any traced env read graph-break on every torch (as on 2.4), so fullgraph proves none runs.
     m = _model()
     x = torch.randn(4, 64)
     real = la.enabled

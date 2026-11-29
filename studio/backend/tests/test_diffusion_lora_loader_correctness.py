@@ -581,8 +581,7 @@ def test_a_zero_alpha_loads_as_kohya_reads_it(tmp_path, family):
 
 @pytest.mark.parametrize("subset", ["musubi_rename", "diffusers_maps"])
 def test_qwen21_zero_alpha_loads_as_kohya_reads_it(tmp_path, subset):
-    """kohya / musubi read alpha 0 as alpha = rank; the Qwen-Image-2.1 loader handed the 0 to diffusers, which
-    registered the adapter at scale 0 (a no-op reported as loaded)."""
+    """kohya / musubi alpha 0 means alpha = rank, not scale 0."""
     pairs = _qwen21_pairs()
     if subset == "diffusers_maps":
         pairs = {k: v for k, v in pairs.items() if ".attn." in k}
@@ -599,8 +598,7 @@ def test_qwen21_zero_alpha_loads_as_kohya_reads_it(tmp_path, subset):
 
 
 def test_flux3_model_prefixed_bfl_file_attaches(tmp_path):
-    """``model.diffusion_model.`` is a BFL layout too, but diffusers converts only ``diffusion_model.`` keys: a file
-    the delegation probe passed was handed to diffusers, which attached nothing."""
+    """``model.diffusion_model.`` keys are renamed since diffusers converts only ``diffusion_model.`` ones."""
     pairs = {k: v for k, v in _flux3_adapter().items() if k.startswith("single_blocks.")}
     state, ref = {}, {}
     for stem, (a, b) in pairs.items():

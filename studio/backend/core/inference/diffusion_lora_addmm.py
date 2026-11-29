@@ -22,8 +22,7 @@ from typing import Any
 LORA_ADDMM_ENV = "UNSLOTH_DIFFUSION_LORA_ADDMM"
 _PATCHED = "_unsloth_lora_addmm"
 CALLS = [0, 0]  # [epilogue path, PEFT path], eager calls only
-# The kill switch as last read in eager code (install, every eager call). Traced code reads this instead of
-# os.environ: an environment lookup graph-breaks dynamo on older torch (2.4 raises under fullgraph=True).
+# Kill switch cached by eager calls; traced code reads it since os.environ graph-breaks dynamo on torch 2.4.
 _ENABLED = [True]
 
 
@@ -105,8 +104,7 @@ def _forward(original: Any) -> Any:
             torch.is_autocast_enabled(device_type)
             and torch.get_autocast_dtype(device_type) != x.dtype
         ):
-            # autocast would run addmm in its own dtype, base output included: a bf16 base under fp16 autocast
-            # overflows where PEFT keeps the base result and casts its own sum back to that dtype
+            # autocast would also recast the base output (a bf16 base overflows under fp16); defer to PEFT
             _count(1)
             return original(self, x, *args, **kwargs)
         active = _plain_adapters(self, x)
