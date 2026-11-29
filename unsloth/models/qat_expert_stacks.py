@@ -416,42 +416,75 @@ class _MergeBaseHook:
         return base
 
 
+def _rounded_stacks_by_adapter(model):
+    """(rounded stacks a LoRA adapter trains on, rounded stacks without one), as "module.attr" names."""
+    modules = getattr(model, "named_modules", None)
+    if not callable(modules):
+        return [], []
+    named = list(modules())
+    adapted = set()
+    for _, m in named:
+        name = getattr(m, "parameter_name", None)
+        if name is None or not hasattr(m, "lora_A") or not len(m.lora_A):
+            continue
+        inner = m
+        while hasattr(inner, "base_layer"):
+            inner = inner.base_layer
+        adapted.add((id(inner), name))
+    with_lora, without = [], []
+    for path, m in named:
+        if _MERGE_BASE_HOOK not in vars(m):
+            continue
+        for attr in m.__dict__.get(_ROUNDED) or {}:
+            label = f"{path.replace('.base_layer', '')}.{attr}"
+            (with_lora if (id(m), attr) in adapted else without).append(label)
+    return with_lora, without
+
+
 def raise_if_export_cannot_use_trained_stacks(model):
-    """Refuse a LoRA merge export of QAT-rounded expert stacks with an unsloth_zoo that would merge the adapter
-    onto the downloaded (unrounded) experts instead of the rounded ones it trained on."""
+    """Before a LoRA merge export of a model with QAT-rounded expert stacks.
+
+    Stacks an adapter trained on are merged onto their rounded values by the unsloth_zoo merge; an unsloth_zoo
+    without that hook would merge onto the downloaded experts, so the export is refused. Rounded stacks without an
+    adapter are copied from the downloaded checkpoint, i.e. written as W, not the Q(W) the model trained with:
+    warned, since re-quantizing the export onto the same grid restores Q(W)."""
     from ._qat_lora_merged_experts import MERGED_WEIGHT_HOOK
 
     modules = getattr(model, "modules", None)
-    if not callable(modules):
-        return
-    present = set()
-    for m in modules():
-        present.update(h for h in (_MERGE_BASE_HOOK, MERGED_WEIGHT_HOOK) if h in vars(m))
-    if not present:
-        return
-    try:
-        import unsloth_zoo.saving_utils as saving_utils
-    except Exception:
-        return
-    if (
-        MERGED_WEIGHT_HOOK in present
-        and getattr(saving_utils, "MERGED_WEIGHT_HOOK", None) != MERGED_WEIGHT_HOOK
-    ):
-        raise RuntimeError(
-            "Unsloth: merged QAT-LoRA trained this model's MoE expert stacks as Q(W + LoRA delta), but the "
-            "installed unsloth_zoo cannot write those trained stacks in the export, so it would not be the trained "
-            "model. Update via `pip install --upgrade --no-cache-dir unsloth_zoo`."
+    if callable(modules) and any(MERGED_WEIGHT_HOOK in vars(m) for m in modules()):
+        try:
+            import unsloth_zoo.saving_utils as saving_utils
+        except Exception:
+            saving_utils = None
+        if getattr(saving_utils, "MERGED_WEIGHT_HOOK", None) != MERGED_WEIGHT_HOOK:
+            raise RuntimeError(
+                "Unsloth: merged QAT-LoRA trained this model's MoE expert stacks as Q(W + LoRA delta), but the "
+                "installed unsloth_zoo cannot write those trained stacks in the export, so it would not be the "
+                "trained model. Update via `pip install --upgrade --no-cache-dir unsloth_zoo`."
+            )
+    with_lora, without = _rounded_stacks_by_adapter(model)
+    if with_lora:
+        try:
+            import unsloth_zoo.saving_utils as saving_utils
+        except Exception:
+            saving_utils = None
+        if getattr(saving_utils, "MERGE_BASE_HOOK", None) != _MERGE_BASE_HOOK:
+            raise RuntimeError(
+                "Unsloth: this model's MoE expert stacks were rounded onto the QAT grid and its LoRA adapter trained "
+                "on them, but the installed unsloth_zoo merges the adapter onto the downloaded experts, so the "
+                "export would not be the trained model. Update via `pip install --upgrade --no-cache-dir unsloth_zoo`."
+            )
+    if without:
+        import warnings
+        preview = ", ".join(without[:4]) + (
+            f", ... ({len(without) - 4} more)" if len(without) > 4 else ""
         )
-    if (
-        _MERGE_BASE_HOOK not in present
-        or getattr(saving_utils, "MERGE_BASE_HOOK", None) == _MERGE_BASE_HOOK
-    ):
-        return
-    raise RuntimeError(
-        "Unsloth: this model's MoE expert stacks were rounded onto the QAT grid and its LoRA adapter trained on "
-        "them, but the installed unsloth_zoo merges the adapter onto the downloaded experts, so the export would "
-        "not be the trained model. Update via `pip install --upgrade --no-cache-dir unsloth_zoo`."
-    )
+        warnings.warn(
+            f"Unsloth: {len(without)} MoE expert stack(s) trained on their QAT-rounded values without a LoRA adapter "
+            f"({preview}). The merged export copies them from the downloaded checkpoint, so they are written as the "
+            "16-bit originals, not the rounded values; quantizing the export with the same scheme restores them.",
+            stacklevel = 3,
+        )
 
 
 def _install_hooks(owner, attr, quantizer, transposed):
