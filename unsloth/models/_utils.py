@@ -12661,9 +12661,9 @@ class _AutoCheckpointSkip:
                 self.kept = []
                 return self.kept
             vote_only = True
-        in_flight = 1
+        in_flight, microbatches = 1, 1
         if layout == "pp":
-            in_flight = self._pp_in_flight()
+            in_flight, microbatches = self._pp_in_flight()
             if in_flight is None:
                 self.kept = []
                 return self.kept
@@ -12679,7 +12679,7 @@ class _AutoCheckpointSkip:
         target = self.target_batch or 0
         if layout == "pp" and target:
             # The trainer's per-device batch is split into the schedule's micro-batches.
-            target = -(-target // max(1, int(getattr(self._pp_stage(), "n_microbatches", 1) or 1)))
+            target = -(-target // max(1, microbatches))
         batch = max(target, self.layer_batch)
         tokens = max(1.0, batch * max_seq / (self.layer_batch * rows))
         # Eager attention keeps a seq x seq matrix per layer: one more length factor (over-estimates the rest).
@@ -12837,20 +12837,38 @@ class _AutoCheckpointSkip:
             return None
 
     def _pp_in_flight(self):
-        """Micro-batches this pipeline stage holds activations for at once: min(m, stages - index) under 1F1B (torch
-        warms up that many, then runs one backward before each forward), m otherwise. None: not sized here."""
+        """(micro-batches this pipeline stage holds activations for at once, micro-batches per step), from the
+        steps the stage actually ran (planning follows the first optimizer step) and the schedule each ran: the
+        default 1F1B falls back to GPipe for m < stages or a whole-batch router aux loss. 1F1B holds
+        min(m, stages - index) (torch warms up that many, then runs one backward before each forward), the
+        others m. (None, None): not sized here."""
         stage = self._pp_stage()
         if stage is None:
-            return None
+            return None, None
         try:
-            m = int(stage.n_microbatches)
             if int(getattr(stage, "stages_per_rank", 1) or 1) != 1:
-                return None  # several stages per rank (interleaved): their layers swap in and out per forward
-            if str(getattr(stage, "schedule", "")).lower() == "1f1b":
-                return max(1, min(m, int(stage.num_stages) - int(stage.stage_index)))
-            return max(1, m)
+                return (
+                    None,
+                    None,
+                )  # several stages per rank (interleaved): layers swap in and out per forward
+            stages, index = int(stage.num_stages), int(stage.stage_index)
+            # Training steps run so far, keyed (micro-batch, seq, m, train, schedule) by PipelineParallel.
+            ran = [
+                (int(key[2]), str(key[4]).lower())
+                for key in (getattr(stage, "_shapes", None) or {})
+                if isinstance(key, tuple) and len(key) >= 5 and key[3]
+            ]
+            if not ran:
+                ran = [(int(stage.n_microbatches), str(getattr(stage, "schedule", "")).lower())]
+            held, most = 1, 1
+            for m, schedule in ran:
+                # 1F1B with m < stages runs as GPipe.
+                one_f_one_b = schedule == "1f1b" and m >= stages
+                held = max(held, min(m, stages - index) if one_f_one_b else m)
+                most = max(most, m)
+            return held, most
         except Exception:
-            return None
+            return None, None
 
     def _distributed_layout(self):
         """'tp', 'pp', 'fsdp2' or 'ddp' (plain DDP) when the planner sizes this launch's layout, else None (context

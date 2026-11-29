@@ -1167,6 +1167,25 @@ def test_pipeline_stage_sizes_kept_layers_for_its_in_flight_micro_batches(monkey
     assert len(kept[0]) == 1 and len(kept[1]) == 2, kept
 
 
+def test_pipeline_stage_sizes_for_the_schedule_its_steps_ran(monkeypatch):
+    """The default 1F1B runs as GPipe (every forward before any backward) for a whole-batch router aux loss or
+    m < stages: the last stage then holds all m micro-batches, not one. Sized from the steps the stage ran:
+    0.125 GiB of budget fits two layers at one micro-batch in flight, none at eight."""
+    planner, votes, model = _layout_planner(monkeypatch, "pp", stage_index = 1)
+    stage = planner._pp_stage()
+    stage._shapes = {(1, 16, 8, True, "gpipe"): None}
+    monkeypatch.setitem(type(planner).plan.__globals__, "usable_cuda_bytes", lambda device: 2 << 30)
+    _layout_step(planner, model, "pp")
+    assert planner.kept == [], planner.kept
+    monkeypatch.undo()
+    planner, votes, model = _layout_planner(monkeypatch, "pp", stage_index = 1)
+    planner._pp_stage()._shapes = {(1, 16, 8, True, "1f1b"): None}
+    monkeypatch.setitem(type(planner).plan.__globals__, "usable_cuda_bytes", lambda device: 2 << 30)
+    _layout_step(planner, model, "pp")
+    assert len(planner.kept) == 2, planner.kept
+    monkeypatch.undo()
+
+
 def test_unset_env_keeps_every_layer_with_several_pipeline_stages_per_rank(monkeypatch):
     """Interleaved schedules swap a rank's stages in and out per forward: not sized by the default."""
     planner, votes, model = _layout_planner(monkeypatch, "pp", stages_per_rank = 2)
