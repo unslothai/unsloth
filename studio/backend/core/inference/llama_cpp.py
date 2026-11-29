@@ -19018,7 +19018,6 @@ class LlamaCppBackend:
             shared = int(getattr(self, "_shared_kv_layers", None) or 0)
             interval = getattr(self, "_full_attention_interval", None)
             if isinstance(heads, (list, tuple)) and len(heads) == n_slots:
-                # Per-layer KV heads (hybrid models), at the widths the total prices.
                 hs = [max(0, int(h or 0)) for h in heads]
                 weights = self._kv_head_layer_widths(hs, **shape)
                 if 0 < shared < n_slots:

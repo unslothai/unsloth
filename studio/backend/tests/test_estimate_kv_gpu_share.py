@@ -117,7 +117,6 @@ class TestKvGpuShare:
         # -ngl 2: the attention layer is on the GPU, all three recurrent layers on the CPU.
         assert probe._kv_gpu_share(2, 4096, kv_bytes = 400) == pytest.approx(0.75)
         assert probe._kv_gpu_share(3, 4096, kv_bytes = 400) == pytest.approx((300 + 100 / 3) / 400)
-        # Without the total, attention cells only.
         assert probe._kv_gpu_share(2, 4096) == 1.0
 
     def test_per_head_widths_pad_v_without_flash_attn(self):
@@ -125,7 +124,6 @@ class TestKvGpuShare:
         probe = _probe(None, n_layers = 2, swa = 0, _n_kv_heads_by_layer = [8, 2])
         assert probe._kv_gpu_share(2, 4096) == pytest.approx(2 / 10)
         assert probe._kv_gpu_share(2, 4096, flash_attn = False) == pytest.approx(10 / 26)
-        # The vector sums to the total the estimator prices.
         widths = probe._kv_head_layer_widths([8, 2], flash_attn = False)
         cells = 4096
         assert sum(widths) * cells == probe._estimate_kv_cache_bytes(4096, flash_attn = False)
