@@ -8401,6 +8401,7 @@ class VideoBackend:
             usable_or_recorded_failure,
             ensure_h3_sd_cpp_binary,
             fallback_accelerator_for,
+            h3_install_accelerator,
             note_accelerator_runtime_failure,
             preferred_accelerator,
             selected_card_identity,
@@ -8442,7 +8443,13 @@ class VideoBackend:
         allow_install = _install_allowed() and not local_files_only
         # Read back per card, as it is recorded, so one card's failure does not divert another.
         selected_card = selected_card_identity(gpu_ordinal)
-        requested_accelerator = _install_accelerator_for(target.backend)
+        torch_accelerator = _install_accelerator_for(target.backend)
+        # Windows ROCm: the mirror's Vulkan build carries the H3 patches, the upstream ROCm one does not.
+        requested_accelerator = h3_install_accelerator(torch_accelerator, selected_card)
+        # The ROCm build the Vulkan preference replaced: the rung a Vulkan build that cannot run steps back to.
+        h3_vulkan_replaced = (
+            torch_accelerator if requested_accelerator != torch_accelerator else None
+        )
         accelerator = preferred_accelerator(requested_accelerator, selected_card)
         if accelerator != requested_accelerator:
             logger.warning(
@@ -8480,7 +8487,11 @@ class VideoBackend:
                 accelerator_probe_ran = bool(binary) and decided_accelerator == accelerator
             listed_accelerator = accelerator_verdict_keeps_gpu(accelerator_verdict)
             if not accelerator_verdict:
-                fallback = fallback_accelerator_for(accelerator)
+                fallback = (
+                    h3_vulkan_replaced
+                    if h3_vulkan_replaced and accelerator == requested_accelerator
+                    else fallback_accelerator_for(accelerator)
+                )
                 # The CPU rung is the branch below, which also releases the GPU placement.
                 if fallback and fallback != "cpu":
                     # Before the fallback ensure replaces the tree and its bundle tag.
