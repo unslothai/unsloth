@@ -1231,15 +1231,19 @@ if _IS_MLX:
             if max_grad_norm is None and max_grad_value is None and max_grad_leaf_norm is None:
                 args.max_grad_norm = 1.0
 
-    def _mlx_has_text_completions(dataset):
+    def _mlx_has_text_completions(args, dataset):
         """True for plain string prompt / completion rows, which no chat template ends."""
         # A one-shot iterator would lose the row read here.
         if dataset is None or iter(dataset) is dataset:
             return False
         row = next(iter(dataset), None)
-        return isinstance(row, dict) and all(
+        if not isinstance(row, dict) or not all(
             isinstance(row.get(key), str) for key in ("prompt", "completion")
-        )
+        ):
+            return False
+        # Full-sequence loss renders a text or chat column first, and that already ends its turns.
+        other_text = (args.dataset_text_field, "text", "messages", "conversations")
+        return args.completion_only_loss is not False or not any(row.get(key) for key in other_text)
 
     def _apply_unsloth_trainer_mlx_defaults(
         args,
@@ -1253,7 +1257,7 @@ if _IS_MLX:
             args, "_unsloth_mlx_append_eos_explicit", False
         ):
             # Templated text already ends its turns; plain completions need the EOS TRL appends.
-            args.append_eos = _mlx_has_text_completions(train_dataset)
+            args.append_eos = _mlx_has_text_completions(args, train_dataset)
 
         _default_mlx_grad_clip(args)
 

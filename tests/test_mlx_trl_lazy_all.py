@@ -378,6 +378,20 @@ assert (append_eos(plain, config), append_eos(text, config)) == (True, False)
 
 
 @_needs_real_mlx
+def test_sft_full_sequence_loss_does_not_end_a_text_column_twice():
+    _run_shim_probe("""
+rows = [{"prompt": "q", "completion": "a", "text": "<|im_start|>user"}]
+def append_eos(**kwargs):
+    config = trl.SFTConfig(output_dir = "o", **kwargs)
+    return trl.SFTTrainer(model = model, args = config, train_dataset = rows).args.append_eos
+# Full-sequence loss renders "text", which ends its own turns.
+assert append_eos(completion_only_loss = False) is False
+# The default loss renders prompt + completion.
+assert append_eos() is True
+""")
+
+
+@_needs_real_mlx
 def test_trl_mappings_refuse_what_zoo_lacks():
     _run_shim_probe("""
 # A TRL field at its inert value is accepted, any other value is refused by name.
