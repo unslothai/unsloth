@@ -909,6 +909,7 @@ function flushPreHydrationSettings(): void {
 }
 
 function persistSetting(key: string, raw: string): void {
+  if (MODEL_PILL_STORAGE_KEYS.has(key)) rememberModelPill(key, raw === "true");
   const mirrored = MIRRORED_SETTING_BY_STORAGE_KEY.get(key);
   const writeGlobal = () => {
     const changed = readStorageValue(key) !== raw;
@@ -1105,6 +1106,56 @@ type ClampedPillKey = (typeof CLAMPED_PILL_KEYS)[number];
 
 function isClampedPillKey(key: string): key is ClampedPillKey {
   return CLAMPED_PILL_KEYS.some((candidate) => candidate === key);
+}
+
+/** Composer pills remembered per model, so a new chat on that model starts the way its last one was set. */
+const MODEL_PILL_KEYS = [...CLAMPED_PILL_KEYS, "mcpEnabledForChat"] as const;
+type ModelPillKey = (typeof MODEL_PILL_KEYS)[number];
+type ModelPills = Partial<Record<ModelPillKey, boolean>>;
+const MODEL_PILLS_KEY = "unsloth_chat_pills_by_model";
+const MODEL_PILLS_LIMIT = 100;
+const MODEL_PILL_BY_STORAGE_KEY: ReadonlyMap<string, ModelPillKey> = new Map(
+  MODEL_PILL_KEYS.map((key) => [MIRRORED_SETTINGS[key].storageKey, key]),
+);
+const MODEL_PILL_STORAGE_KEYS: ReadonlySet<string> = new Set(MODEL_PILL_BY_STORAGE_KEY.keys());
+
+/** The model whose remembered pills the New chat screen shows, so leaving it restores the defaults. */
+let modelPillsAppliedFor: string | null = null;
+
+/** Only the pill saved: a side effect (Full access, incognito) must not record the others. */
+function rememberModelPill(storageKey: string, value: boolean): void {
+  const key = MODEL_PILL_BY_STORAGE_KEY.get(storageKey);
+  const checkpoint = useChatRuntimeStore.getState().params.checkpoint;
+  if (!key || !checkpoint) return;
+  saveModelPills(checkpoint, { ...loadModelPills()[checkpoint], [key]: value });
+}
+
+function loadModelPills(): Record<string, ModelPills> {
+  try {
+    const parsed = JSON.parse(readStorageValue(MODEL_PILLS_KEY) ?? "{}");
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveModelPills(checkpoint: string, pills: ModelPills): void {
+  const all = loadModelPills();
+  delete all[checkpoint];
+  all[checkpoint] = pills;
+  const ids = Object.keys(all);
+  for (const id of ids.slice(0, Math.max(0, ids.length - MODEL_PILLS_LIMIT))) delete all[id];
+  writeStorageValue(MODEL_PILLS_KEY, JSON.stringify(all));
+}
+
+/** What a new chat on a model with nothing remembered starts with. */
+function installationPill(checkpoint: string, key: ModelPillKey): boolean {
+  if (key === "mcpEnabledForChat") return loadOptionalBool(CHAT_MCP_ENABLED_KEY) ?? false;
+  return (
+    npuPillDefault(checkpoint, key) ??
+    loadOptionalBool(MIRRORED_SETTINGS[key].storageKey) ??
+    pillDefault(key)
+  );
 }
 
 function pillOverride(key: ClampedPillKey): boolean | undefined {
@@ -2189,16 +2240,27 @@ export function resolveToolsEnabledOnLoad(
       deepResearchEnabled: false,
     };
   }
+  // On New chat the model's remembered pills outrank the installation's; a chat's own still win.
+  const live = useChatRuntimeStore.getState();
+  const model = checkpoint ?? live.params.checkpoint;
+  const remembered =
+    threadScopedSettingsThreadId === null && pendingPairingThreadId === null && model
+      ? loadModelPills()[model]
+      : undefined;
   const preference = (key: "toolsEnabled" | "codeToolsEnabled") => {
     const npuDefault = npuPillDefault(checkpoint, key);
-    return npuDefault === undefined
-      ? pillPreference(key)
-      : (pillOverride(key) ?? npuDefault);
+    return (
+      pillOverride(key) ??
+      remembered?.[key] ??
+      (npuDefault === undefined ? pillPreference(key) : npuDefault)
+    );
   };
   return {
     deepResearchEnabled:
-      !useChatRuntimeStore.getState().incognito &&
-      pillPreference("deepResearchEnabled"),
+      !live.incognito &&
+      (pillOverride("deepResearchEnabled") ??
+        remembered?.deepResearchEnabled ??
+        pillPreference("deepResearchEnabled")),
     toolsEnabled: preference("toolsEnabled"),
     codeToolsEnabled: preference("codeToolsEnabled"),
   };
@@ -5713,6 +5775,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       };
     });
     if (threadId !== null) restoreSavedChatFullAccess(threadId, savedFullAccess, options?.fromRemote);
+    else applyRememberedModelPills(get());
   },
   setActiveProjectId: (activeProjectId) => set({ activeProjectId }),
   setIncognito: (incognito) => {
@@ -6810,13 +6873,66 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
   });
 }
 
+/** Puts a model's remembered pills on the New chat screen; leaving that model restores the
+ *  installation's. Chats keep their own pills, so this never touches a paired one. */
+function applyRememberedModelPills(state: ChatRuntimeStore): void {
+  const checkpoint = state.params.checkpoint;
+  if (threadScopedSettingsThreadId !== null || pendingPairingThreadId !== null) return;
+  if (state.modelLoading || !checkpoint) return;
+  const remembered = loadModelPills()[checkpoint];
+  const leaving = modelPillsAppliedFor !== null && modelPillsAppliedFor !== checkpoint;
+  if (!remembered && !leaving) return;
+  const patch: Partial<Record<ModelPillKey, boolean>> = {};
+  for (const key of MODEL_PILL_KEYS) {
+    if (isClampedPillKey(key) && isPillClampedOff(state, key)) continue;
+    const value = remembered ? remembered[key] : installationPill(checkpoint, key);
+    if (typeof value === "boolean" && state[key] !== value) patch[key] = value;
+  }
+  modelPillsAppliedFor = remembered ? checkpoint : null;
+  if (hasKeys(patch)) {
+    useChatRuntimeStore.setState({
+      ...patch,
+      queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
+    });
+  }
+}
+
+/** Arriving on New chat is applyThreadScopedSettings(null); here, a model switch or a load or hydration landing. */
+function reconcileModelPills(state: ChatRuntimeStore, prev: ChatRuntimeStore): void {
+  if (threadScopedSettingsThreadId !== null) {
+    // The chat paired with the remembered pills, as it should; the defaults it captured go back
+    // to the installation's so a snapshot-less chat or another model does not inherit them.
+    if (modelPillsAppliedFor !== null && globalThreadScopedDefaults !== null) {
+      const defaults: Record<string, unknown> = { ...globalThreadScopedDefaults };
+      for (const key of MODEL_PILL_KEYS) {
+        defaults[key] = installationPill(modelPillsAppliedFor, key);
+      }
+      globalThreadScopedDefaults = defaults as ThreadScopedSettings;
+    }
+    modelPillsAppliedFor = null;
+    return;
+  }
+  // Hydration writes the installation's pills over the screen, and a model's capabilities can
+  // arrive after its id, unclamping a pill the first pass had to skip.
+  if (
+    state.params.checkpoint !== prev.params.checkpoint ||
+    (prev.modelLoading && !state.modelLoading) ||
+    (state.settingsHydrated && !prev.settingsHydrated) ||
+    CLAMPED_PILL_KEYS.some((key) => isPillClampedOff(state, key) !== isPillClampedOff(prev, key))
+  ) {
+    applyRememberedModelPills(state);
+  }
+}
+
 const unsubscribeHfTokenMirror = mirrorHfTokenInto(useChatRuntimeStore);
 const unsubscribeMcpToolCallCap = useChatRuntimeStore.subscribe(
   reconcileMcpToolCallCap,
 );
+const unsubscribeModelPills = useChatRuntimeStore.subscribe(reconcileModelPills);
 if (import.meta.hot) {
   import.meta.hot.dispose(unsubscribeHfTokenMirror);
   import.meta.hot.dispose(unsubscribeMcpToolCallCap);
+  import.meta.hot.dispose(unsubscribeModelPills);
   import.meta.hot.dispose(() => {
     window.removeEventListener(AUTH_SESSION_CLEARED_EVENT, clearChatFullAccessOnAuthChange);
     window.removeEventListener(AUTH_SESSION_STORED_EVENT, clearChatFullAccessOnAuthChange);
