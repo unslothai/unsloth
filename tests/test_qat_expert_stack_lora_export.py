@@ -232,3 +232,51 @@ def test_the_layout_check_runs_in_bounded_chunks(monkeypatch):
         monkeypatch.setattr(qes, "_GUARD_CHUNK", chunk)
         assert not qes._far_apart(close.to(torch.bfloat16), W)
         assert qes._far_apart(far, W)
+
+
+def test_a_merged_adapter_is_not_added_twice():
+    """After merge_adapter() the stack holds Q(W) + delta, and the export still adds the adapter's delta from its
+    factors: the hook hands back Q(W) (to 16-bit rounding of the merge), so the export is Q(W) + delta, not + 2 delta."""
+    from unsloth_zoo import saving_utils as SU
+    from unsloth.models.qat_expert_stacks import raise_if_export_cannot_use_trained_stacks
+
+    model, wrappers, downloaded = _lora_qat_model()
+    trained = {name: _trained(w) for name, w in wrappers.items()}
+    rounded = {name: getattr(_owner(w), name).detach().clone() for name, w in wrappers.items()}
+    model.merge_adapter()
+    assert all(w.merged for w in wrappers.values())
+    raise_if_export_cannot_use_trained_stacks(model)
+    lora_weights, _ = SU.create_lora_statistics(model, return_state_dict = False)
+    stats = {
+        s.parameter_name: s for s in lora_weights.values() if getattr(s, "parameter_name", None)
+    }
+    merge = {
+        "gate_up_proj": SU._merge_moe_fused_gate_up_expert,
+        "down_proj": SU._merge_moe_fused_down_proj_expert,
+    }
+    for name, wrapper in wrappers.items():
+        hook = _owner(wrapper).__dict__["_unsloth_merge_base"]
+        torch.testing.assert_close(
+            hook(name, downloaded[name], "fused"), rounded[name], atol = 1e-6, rtol = 1e-6
+        )
+        exported = merge[name](
+            downloaded[name].clone(), stats[name], torch.float32, is_transposed = True
+        )
+        torch.testing.assert_close(exported.cpu(), trained[name], atol = 1e-5, rtol = 1e-5)
+        # the model itself is left merged: the export never writes into the live stack
+        torch.testing.assert_close(
+            getattr(_owner(wrapper), name).detach(), trained[name], atol = 1e-6, rtol = 1e-6
+        )
+
+
+def test_the_merged_adapter_cache_holds_one_stack_and_is_released():
+    from unsloth.models import qat_expert_stacks as qes
+
+    model, wrappers, downloaded = _lora_qat_model()
+    model.merge_adapter()
+    qes.raise_if_export_cannot_use_trained_stacks(model)
+    for name, wrapper in wrappers.items():
+        _owner(wrapper).__dict__["_unsloth_merge_base"](name, downloaded[name], "fused")
+        assert len(qes._UNMERGED) == 1 and qes._UNMERGED["stack"][0][1] == name
+    qes.release_export_caches()
+    assert not qes._UNMERGED

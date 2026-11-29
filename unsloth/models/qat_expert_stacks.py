@@ -19,6 +19,7 @@ __all__ = [
     "bake_trainable_expert_stacks",
     "qat_expert_stack_stats",
     "raise_if_export_cannot_use_trained_stacks",
+    "release_export_caches",
     "EXPERT_STACKS_ENV",
 ]
 
@@ -388,6 +389,14 @@ def _layout_mismatch(base, W):
     return tuple(base.shape) != tuple(W.shape) or _far_apart(base, W)
 
 
+_UNMERGED = {}  # the one stack (minus merged adapter deltas) the export is merging now; see _MergeBaseHook
+
+
+def release_export_caches():
+    """Drop the float32 stack copy a merge after `merge_adapter()` holds; called when the export ends."""
+    _UNMERGED.clear()
+
+
 class _MergeBaseHook:
     """The rounded stacks as the base the LoRA export merges onto (unsloth_zoo.saving_utils._trained_merge_base).
 
@@ -399,6 +408,41 @@ class _MergeBaseHook:
 
     def __init__(self, owner):
         self.owner = owner
+        self.wrappers = {}  # parameter name -> PEFT ParamWrappers over this stack (set by _attach_wrappers)
+
+    def _trained_stack(self, parameter_name, live):
+        """The rounded stack the adapter trained on. After `merge_adapter()` the parameter holds Q(W) + delta,
+        while the export still adds every adapter's delta: subtract the merged ones (export time only)."""
+        merged = [
+            (w, a)
+            for w in self.wrappers.get(parameter_name, ())
+            for a in (getattr(w, "merged_adapters", None) or ())
+            if a in w.lora_A
+        ]
+        if not merged:
+            return live
+        key = (
+            id(self),
+            parameter_name,
+            live.data_ptr(),
+            live._version,
+            tuple((id(w), a) for w, a in merged),
+        )
+        cached = _UNMERGED.get("stack")
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        _UNMERGED.clear()  # one stack across the whole export, not one per experts module
+        with torch.no_grad():
+            base = live.to(
+                torch.float32, copy = True
+            )  # never the live tensor: it is updated in place below
+            for w, a in merged:
+                delta = w.get_delta_weight(a).detach().to(base.device, torch.float32)
+                if delta.shape != base.shape:
+                    delta = delta.transpose(-2, -1)
+                base -= delta
+        _UNMERGED["stack"] = (key, base)
+        return base
 
     def __call__(
         self,
@@ -415,7 +459,7 @@ class _MergeBaseHook:
         if live is None or live.dim() != 3:
             return None
         _, transposed, _ = rounded[parameter_name]
-        live = live.detach()
+        live = self._trained_stack(parameter_name, live.detach())
         base = _stack_in_checkpoint_layout(live, transposed, W, role, expert_idx, parameter_name)
         if _layout_mismatch(base, W):
             raise RuntimeError(
@@ -427,6 +471,28 @@ class _MergeBaseHook:
                 "unrounded experts instead."
             )
         return base
+
+
+def _attach_wrappers(model):
+    """Point every rounded stack's merge-base hook at the PEFT ParamWrappers over it (for merged adapters)."""
+    modules = getattr(model, "modules", None)
+    if not callable(modules):
+        return
+    found = {}
+    for m in modules():
+        name = getattr(m, "parameter_name", None)
+        if name is None or not hasattr(m, "lora_A"):
+            continue
+        inner = m
+        while hasattr(inner, "base_layer"):
+            inner = inner.base_layer
+        found.setdefault((id(inner), name), []).append(m)
+    for m in modules():
+        hook = vars(m).get(_MERGE_BASE_HOOK)
+        if isinstance(hook, _MergeBaseHook):
+            hook.wrappers = {
+                attr: found.get((id(m), attr), []) for attr in (m.__dict__.get(_ROUNDED) or {})
+            }
 
 
 def _rounded_stacks_by_adapter(model):
@@ -475,6 +541,7 @@ def raise_if_export_cannot_use_trained_stacks(model):
                 "installed unsloth_zoo cannot write those trained stacks in the export, so it would not be the "
                 "trained model. Update via `pip install --upgrade --no-cache-dir unsloth_zoo`."
             )
+    _attach_wrappers(model)
     with_lora, without = _rounded_stacks_by_adapter(model)
     if with_lora:
         try:
@@ -631,6 +698,7 @@ def prepare_expert_stacks_for_qat(
     if merged_count:
         from ._qat_lora_merged_experts import warn_master_memory
         warn_master_memory(merged_count, merged_bytes)
+    _attach_wrappers(model)
     return covered
 
 

@@ -7998,6 +7998,9 @@ def unsloth_generic_save(
 
         # A packed GGUF base has no 16-bit checkpoint to read: merge onto its dequantized copy.
         _merge_stack = ExitStack()
+        if not in_place:
+            from unsloth.models.qat_expert_stacks import release_export_caches
+            _merge_stack.callback(release_export_caches)  # on success and on failure
         try:
             _gguf_resolver = (
                 None
