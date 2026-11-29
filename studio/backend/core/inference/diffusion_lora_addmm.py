@@ -22,6 +22,9 @@ from typing import Any
 LORA_ADDMM_ENV = "UNSLOTH_DIFFUSION_LORA_ADDMM"
 _PATCHED = "_unsloth_lora_addmm"
 CALLS = [0, 0]  # [epilogue path, PEFT path], eager calls only
+# The kill switch as last read in eager code (install, every eager call). Traced code reads this instead of
+# os.environ: an environment lookup graph-breaks dynamo on older torch (2.4 raises under fullgraph=True).
+_ENABLED = [True]
 
 
 def _count(path: int) -> None:
@@ -33,7 +36,14 @@ def _count(path: int) -> None:
 
 
 def enabled() -> bool:
-    return (os.environ.get(LORA_ADDMM_ENV) or "").strip().lower() not in ("0", "off", "false", "no")
+    on = (os.environ.get(LORA_ADDMM_ENV) or "").strip().lower() not in ("0", "off", "false", "no")
+    _ENABLED[0] = on
+    return on
+
+
+def _enabled_now() -> bool:
+    import torch
+    return _ENABLED[0] if torch.compiler.is_compiling() else enabled()
 
 
 def _hooked(module: Any) -> bool:
@@ -87,7 +97,7 @@ def _forward(original: Any) -> Any:
         import torch
 
         # autograd (training, or a grad-mode call) keeps PEFT's graph
-        if args or kwargs or not enabled() or x.dim() < 2 or torch.is_grad_enabled():
+        if args or kwargs or not _enabled_now() or x.dim() < 2 or torch.is_grad_enabled():
             _count(1)
             return original(self, x, *args, **kwargs)
         active = _plain_adapters(self, x)
@@ -131,6 +141,7 @@ def install() -> bool:
     original = getattr(linear, "forward", None) if linear is not None else None
     if original is None:
         return False
+    enabled()  # refresh the flag traced forwards read
     if getattr(original, _PATCHED, False):
         return True
     linear.forward = _forward(original)

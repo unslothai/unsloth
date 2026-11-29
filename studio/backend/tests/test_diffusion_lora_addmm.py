@@ -171,3 +171,29 @@ def test_compiled_forward_compiles_once(scale_as_tensor):
             torch.testing.assert_close(compiled(x), _stock(m, x))
     assert counter.frame_count == 1
     torch._dynamo.reset()
+
+
+def test_compiled_forward_reads_no_environment(monkeypatch):
+    # torch 2.4 (the Studio floor) graph-breaks on an os.environ lookup and raises under fullgraph=True; newer torch
+    # traces it. Make any traced call of the env reader break the graph on every torch, so fullgraph proves none runs.
+    m = _model()
+    x = torch.randn(4, 64)
+    real = la.enabled
+
+    def env_reader():
+        if torch.compiler.is_compiling():
+            torch._dynamo.graph_break()
+        return real()
+
+    monkeypatch.setattr(la, "enabled", env_reader)
+    torch._dynamo.reset()
+    compiled = torch.compile(m, backend = "eager", fullgraph = True)
+    with torch.no_grad():
+        torch.testing.assert_close(compiled(x), _stock(m, x))
+    torch._dynamo.reset()
+    # the kill switch still applies to eager calls, and to graphs traced after it is set
+    monkeypatch.setenv(la.LORA_ADDMM_ENV, "0")
+    la.CALLS[:] = [0, 0]
+    with torch.no_grad():
+        m(x)
+    assert la.CALLS == [0, 1] and la._ENABLED == [False]
