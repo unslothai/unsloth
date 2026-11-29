@@ -1480,7 +1480,15 @@ _STEP_LOWMEM_TRIES = 3
 _STEP_ROUND_CALLS = 24
 # an edit to the step check re-checks (race verdicts key on ``_RACE_SOURCES`` alone)
 _STEP_SOURCES = {
-    "diffusion_int8_gemm": ("_STEP_ROUND_CALLS", "_step_mix", "_step_operands", "_step_pair"),
+    "diffusion_int8_gemm": (
+        "_STEP_ROUND_CALLS",
+        "_step_mix",
+        "_step_reps",
+        "_step_sig",
+        "_step_operands",
+        "_step_pair",
+        "_step_apply",
+    ),
     "diffusion_int8_cutlass": (
         "_STEP_SETTLE_S",
         "_STEP_MEASURE_S",
@@ -1500,7 +1508,7 @@ def _step_digest() -> str:
 
     from . import diffusion_int8_cutlass as cut
 
-    h = hashlib.sha256(b"step-format=1\n")
+    h = hashlib.sha256(b"step-format=2\n")
     for module in (sys.modules[__name__], cut):
         h.update(_code(module.__file__, _STEP_SOURCES[module.__name__.rsplit(".", 1)[-1]]).encode())
     return h.hexdigest()[:12]
@@ -1550,8 +1558,18 @@ def _step_mix(index: int) -> list:
     return out if any(tile is not None for _, _, tile, _ in out) else []
 
 
+def _step_reps(mix: list) -> list:
+    """Calls per shape in one timed round: the step's call counts scaled to ``_STEP_ROUND_CALLS``."""
+    total = sum(count for _, _, _, count in mix) or 1
+    return [max(1, round(count * _STEP_ROUND_CALLS / total)) for _, _, _, count in mix]
+
+
 def _step_sig(mix: list) -> str:
-    return ";".join(f"{key!r}@{rows}:{tile}" for key, rows, tile, _ in mix)
+    """The workload a verdict was timed on: every shape, its rows, its tile and its share of the round (two steps
+    running the same shapes in other proportions are different workloads)."""
+    return ";".join(
+        f"{key!r}@{rows}:{tile}x{reps}" for (key, rows, tile, _), reps in zip(mix, _step_reps(mix))
+    )
 
 
 def _step_key(index: int) -> Optional[str]:
@@ -1572,31 +1590,22 @@ def _step_stored(index: int, sig: str) -> Optional[dict]:
 
 
 def _step_store(index: int, mix: list, sig: str, verdict: dict) -> None:
-    """The verdict by ``sig``, and per (shape, row bucket) the tile that lost (read back at load: ``_step_apply``)."""
+    """The verdict by ``sig``, with the workload it was timed on: every shape of the step and the (shape, row
+    bucket) tiles it ran (read back at load: ``_step_apply``)."""
     key = _step_key(index)
     if not key:
         return
     table = _cut_cache_read()
     cur = table.get(key) if isinstance(table.get(key), dict) else {}
     sigs = cur.get("sigs") if isinstance(cur.get("sigs"), dict) else {}
-    veto = cur.get("veto") if isinstance(cur.get("veto"), dict) else {}
     sigs.pop(sig, None)
-    sigs[sig] = verdict
-    for k_, b, tile, _ in mix:
-        if tile is None:
-            continue
-        at = veto.get(repr(k_)) if isinstance(veto.get(repr(k_)), dict) else {}
-        if verdict["keep"]:
-            if at.get(str(b)) == tile:
-                at.pop(str(b))
-        else:
-            at[str(b)] = tile
-        if at:
-            veto[repr(k_)] = at
-        else:
-            veto.pop(repr(k_), None)
+    sigs[sig] = dict(
+        verdict,
+        shapes = [repr(k_) for k_, _, _, _ in mix],
+        tiles = [[repr(k_), int(b), tile] for k_, b, tile, _ in mix if tile is not None],
+    )
     table.pop(key, None)
-    table[key] = {"sigs": dict(list(sigs.items())[-_STEP_KEEP:]), "veto": veto}
+    table[key] = {"sigs": dict(list(sigs.items())[-_STEP_KEEP:])}
     _cut_cache_write(table)
 
 
@@ -1654,26 +1663,40 @@ def _step_publish(index: int, mix: list, sig: str, verdict: dict, logger: Any, h
 
 def _step_apply(index: int, logger: Any) -> int:
     """At load: the (shape, row bucket) tiles a stored whole-step check sent back, back again before the first
-    image. Returns how many (shape, bucket) entries it moved."""
+    image, only for a vetoed workload this load's plan runs whole (every shape of it planned, every tile it timed
+    still the plan's tile). A veto timed on another model's step, or on a plan whose tiles moved since, is not this
+    load's workload: its shapes keep their race winners and get their own check after the render (``_queue_step``).
+    Returns how many (shape, bucket) entries it moved."""
     from . import diffusion_int8_cutlass as cut
 
     if not cut.step_check_enabled():
         return 0
-    veto = _step_table(index).get("veto")
-    if not isinstance(veto, dict) or not veto:
+    sigs = _step_table(index).get("sigs")
+    if not isinstance(sigs, dict) or not sigs:
         return 0
     plan = _CUT_PLAN.get(index) or {}
+    by_repr = {repr(k_): k_ for k_ in plan}
     losers = []
-    for key, entry in plan.items():
-        at = veto.get(repr(key))
-        if not isinstance(at, dict):
+    for verdict in sigs.values():
+        if not isinstance(verdict, dict) or verdict.get("keep") is not False:
             continue
-        for b, tile in at.items():
-            try:
-                if cut._LARGE_M <= int(b) < cut._HUGE_M and cut.slot(int(b), entry) == tile:
-                    losers.append((key, int(b)))
-            except (TypeError, ValueError):
-                continue
+        shapes, tiles = verdict.get("shapes"), verdict.get("tiles")
+        if not isinstance(shapes, list) or not isinstance(tiles, list) or not tiles:
+            continue
+        if any(s_ not in by_repr for s_ in shapes):
+            continue
+        moved = []
+        try:
+            for s_, b, tile in tiles:
+                key, b = by_repr[s_], int(b)
+                if not (cut._LARGE_M <= b < cut._HUGE_M) or cut.slot(b, plan[key]) != tile:
+                    moved = None
+                    break
+                moved.append((key, b))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if moved:
+            losers.extend(kb for kb in moved if kb not in losers)
     if losers:
         _step_back(index, losers)
         _CUT_STEP[index] = {
@@ -1710,11 +1733,10 @@ def _step_operands(index: int, mix: list) -> Optional[list]:
         return None
     if free < 2.0 * need:
         return None
-    total = sum(count for _, _, _, count in mix)
     act = torch.bfloat16
     g = torch.Generator(device = dev).manual_seed(13)
     ops = []
-    for key, rows, tile, count in mix:
+    for (key, rows, tile, _count), reps in zip(mix, _step_reps(mix)):
         n, k = int(key[0]), int(key[1])
         xs_dt = getattr(torch, str(key[2]).rsplit(".", 1)[-1])
         ws_dt = getattr(torch, str(key[3]).rsplit(".", 1)[-1])
@@ -1725,7 +1747,7 @@ def _step_operands(index: int, mix: list) -> Optional[list]:
         b = (torch.randn(n, generator = g, device = dev) * 0.1).to(act) if key[4] else None
         if tile is not None and not cut.eligible(a, w, xs, ws, b, act):
             return None
-        ops.append((a, w, xs, ws, b, tile, max(1, round(count * _STEP_ROUND_CALLS / total))))
+        ops.append((a, w, xs, ws, b, tile, reps))
     return ops
 
 
