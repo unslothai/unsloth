@@ -26,6 +26,9 @@ Engages for full finetuning without an fp16 GradScaler, either in one process wi
 plugin, torch 2.5+), where each rank steps its shards right after their reduce-scatter and gradient accumulation
 works too (the hooks run on the synchronized micro-batch only); the planner then budgets one rank. DDP, FSDP1,
 DeepSpeed, tensor / pipeline / context parallelism, HSDP and FSDP2 CPU offload are refused.
+With UNSLOTH_CPU_OPTIMIZER_STEP=1 (optimizers/cpu_offload_step.py) in one process, the planner leaves a step that
+would not fit to that CPU step instead when it is predicted to fit (it keeps no gradient of its weights on the GPU,
+with gradient accumulation too), so the user's AdamW is kept rather than LOMO's update.
 UNSLOTH_AUTO_FIT_OPTIMIZER = 0 turns it off; = in_backward or = lomo forces a tier where it is eligible, = adalomo
 uses lomo-optim's AdaLomo.
 
@@ -1240,6 +1243,18 @@ def plan_auto_fit(
     standard = grads + states + held_standard + resident + max(activations, step_temp) + margin
     in_backward = states + deferred + held + resident + max(activations, live) + margin
     lomo = deferred + held + resident + max(activations, live_lomo) + margin
+    # UNSLOTH_CPU_OPTIMIZER_STEP (one process): reused weights keep their gradient and state on the GPU, the others
+    # only a gradient on its way to the host. Without gradient accumulation offload, the earlier micro-batches'
+    # gradients stay on the GPU, and with max_grad_norm the first step holds every gradient for the exact norm.
+    unowned_states = states * deferred // max(grads, 1)
+    cpu_held = 0
+    if accumulation > 1 and not _cpu_ga_offload():
+        cpu_held = grads
+    elif accumulation == 1 and (getattr(args, "max_grad_norm", 0) or 0) > 0:
+        cpu_held = grads
+    cpu_step = (
+        unowned_states + deferred + max(cpu_held, max(activations, largest_bytes * 2)) + margin
+    )
     if usable_bytes is None:
         usable_bytes = _usable_bytes(params) if world == 1 else _usable_bytes(params, world)
     return dict(
@@ -1247,6 +1262,7 @@ def plan_auto_fit(
         standard = standard,
         in_backward = in_backward,
         lomo = lomo,
+        cpu_step = cpu_step,
         grads = grads,
         states = states,
         deferred = deferred,
@@ -1255,6 +1271,58 @@ def plan_auto_fit(
         params = sum(p.numel() for p in params),
         seq = seq,
         batch = batch,
+    )
+
+
+def _cpu_ga_offload():
+    try:
+        from .cpu_offload_step import ga_offload_enabled
+    except Exception:
+        return False
+    return ga_offload_enabled()
+
+
+def _cpu_step_host_bytes(model):
+    """Host RAM the CPU step pins: bfloat16 master and moments per weight, plus a float32 accumulator only when
+    gradient accumulation offloads (the minimum, bfloat16, counted otherwise)."""
+    numel = sum(p.numel() for p in _trainable(model) if p.dtype == torch.bfloat16)
+    return numel * 8
+
+
+def _cpu_step_tier(trainer, model, blocker):
+    """('cpu_step', message) when UNSLOTH_CPU_OPTIMIZER_STEP=1, one process, full finetuning, the standard step is
+    predicted not to fit and the CPU step is: that step (installed at create_scheduler) keeps the optimizer."""
+    try:
+        from .cpu_offload_step import cpu_optimizer_step_enabled
+    except Exception:
+        return None
+    if not cpu_optimizer_step_enabled() or not _full_finetuning(model):
+        return None
+    if blocker is not None and not str(blocker).startswith("gradient_accumulation"):
+        return None
+    if blocker is not None and _blocker(trainer, model, False, accumulation_ok = True) is not None:
+        return None
+    if _distributed(trainer, model) != (None, None):
+        return None
+    plan = plan_auto_fit(trainer, model)
+    if (
+        plan["usable"] is None
+        or plan["standard"] <= plan["usable"]
+        or plan["cpu_step"] > plan["usable"]
+    ):
+        return None
+    try:
+        import psutil
+        if _cpu_step_host_bytes(model) + (4 << 30) > psutil.virtual_memory().available:
+            return None
+    except Exception:
+        pass
+    args = getattr(trainer, "args", None)
+    optim = _optim_name(args) or "the optimizer"
+    return "cpu_step", (
+        f"Unsloth: full finetuning of {plan['params'] / 1e9:.2f}B weights is predicted to run out of memory "
+        f"({_gb(plan['standard'])} needed, {_gb(plan['usable'])} free), so UNSLOTH_CPU_OPTIMIZER_STEP=1 steps {optim} "
+        f"on the CPU and keeps no gradient of its weights on the GPU (predicted {_gb(plan['cpu_step'])})."
     )
 
 
@@ -1561,13 +1629,22 @@ def _scaler_active(trainer):
     return str(getattr(accelerator, "mixed_precision", "") or "").lower() == "fp16"
 
 
-def _blocker(trainer, model, forced):
-    """Why neither tier may engage for this trainer (None: eligible)."""
+def _blocker(
+    trainer,
+    model,
+    forced,
+    accumulation_ok = False,
+):
+    """Why neither tier may engage for this trainer (None: eligible). accumulation_ok: ignore GA > 1."""
     args = getattr(trainer, "args", None)
     kind, why = _distributed(trainer, model)
     if why is not None:
         return f"distributed training: {why}"
-    if int(getattr(args, "gradient_accumulation_steps", 1) or 1) != 1 and kind != "fsdp2":
+    if (
+        not accumulation_ok
+        and int(getattr(args, "gradient_accumulation_steps", 1) or 1) != 1
+        and kind != "fsdp2"
+    ):
         # Under FSDP2 the hooks run only on the synchronized micro-batch (no_sync) or are gated to it.
         return "gradient_accumulation_steps > 1 (every micro-batch's gradient must be kept until the step)"
     if getattr(args, "fp16", False) or _scaler_active(trainer):
@@ -1653,11 +1730,21 @@ _SGD_NOTE = (
 )
 
 
-def _decide(trainer, model, mode):
-    """(tier, message): tier is None, 'in_backward', 'sgd' (LOMO's update) or 'adalomo'."""
+def _decide(
+    trainer,
+    model,
+    mode,
+    cpu_step = True,
+):
+    """(tier, message): tier is None, 'in_backward', 'sgd' (LOMO's update), 'adalomo' or 'cpu_step' (left to
+    UNSLOTH_CPU_OPTIMIZER_STEP)."""
     forced = mode in _FORCED
     blocker = _blocker(trainer, model, forced)
     args = getattr(trainer, "args", None)
+    if cpu_step and not forced:
+        decided = _cpu_step_tier(trainer, model, blocker)
+        if decided is not None:
+            return decided
     if blocker is not None:
         if not forced:
             if not _full_finetuning(model) or not str(blocker).startswith("gradient_accumulation"):
@@ -2158,11 +2245,21 @@ def install_auto_fit_optimizer(trainer):
         if tier == "adalomo":
             _set_optim(trainer.args, tier)
             setattr(trainer, _MARK, True)
-        if message and tier not in ("in_backward", "sgd"):
+        if message and tier not in ("in_backward", "sgd", "cpu_step"):
             print(message)
         result = original(*args, **kwargs)
         optimizer = getattr(trainer, "optimizer", None) or result
         fix_adalomo_state(optimizer)
+        if tier == "cpu_step":
+            from .cpu_offload_step import _blocker as cpu_step_blocker
+
+            if optimizer is not None and cpu_step_blocker(trainer, optimizer) is None:
+                print(message)
+                return result
+            tier, message = _decide(trainer, model, mode, cpu_step = False)
+            tier, message = _keep_family_on_resume(trainer, model, mode, tier, message)
+            if message and tier not in ("in_backward", "sgd"):
+                print(message)
         if tier not in ("in_backward", "sgd") or optimizer is None:
             return result
         trainer.optimizer = _convert(trainer, optimizer, message, tier)
