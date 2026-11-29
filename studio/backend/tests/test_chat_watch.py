@@ -70,16 +70,6 @@ def _client(*, authenticated = True) -> TestClient:
     return TestClient(_app(authenticated = authenticated))
 
 
-def _take_first(frames, timeout = 5.0) -> str:
-    async def run():
-        try:
-            return await asyncio.wait_for(anext(frames), timeout = timeout)
-        finally:
-            await frames.aclose()
-
-    return asyncio.run(run())
-
-
 async def _assert_quiet(frames, timeout = 0.2) -> None:
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(anext(frames), timeout = timeout)
@@ -134,6 +124,39 @@ def test_watch_rejects_more_than_50_thread_ids(monkeypatch):
     assert watch.json()["detail"] == (
         f"At most {chat_history._REVISION_THREADS_MAX} thread ids per request"
     )
+
+
+@pytest.mark.parametrize("keepalive_ms", [0, -5])
+def test_watch_rejects_nonpositive_keepalive(keepalive_ms, monkeypatch):
+    def started(*args, **kwargs):
+        raise AssertionError("the generator must not start for an invalid keepalive")
+
+    monkeypatch.setattr(chat_watch, "chat_watch_frames", started)
+
+    response = _client().post(f"/api/chat/watch?threadId=a&keepalive_ms={keepalive_ms}")
+
+    assert response.status_code == 422
+
+
+def test_watch_route_streams_a_baseline_frame():
+    # The real generator: a cursor ahead of the database snapshots once, then idles.
+    _seed_thread()
+    _seed_message("message-1", 1)
+    revision, threads = studio_db.get_chat_history_revisions([THREAD_ID])
+
+    frames = []
+    with _client().stream(
+        "POST", f"/api/chat/watch?threadId={THREAD_ID}&after={revision + 1}"
+    ) as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        for line in response.iter_lines():
+            if line.startswith("data: "):
+                frames.append(json.loads(line[len("data: ") :]))
+                break
+    # Leaving the block closes the client, which closes the stream after one frame.
+
+    assert frames == [{"revision": revision, "threads": threads}]
 
 
 def test_watch_emits_a_frame_after_a_write():
@@ -250,6 +273,77 @@ def test_watch_baselines_existing_history_at_after_zero():
     frame = _payload(asyncio.run(run()))
     assert frame["threads"][THREAD_ID] == revision > 0
     assert frame["revision"] >= max(frame["threads"].values(), default = frame["revision"])
+
+
+def test_watch_baseline_then_a_later_write_emits_again():
+    # No quiet-window helper here: cancelling anext would close the generator.
+    scripted = [
+        (50, {THREAD_ID: 50}),
+        (50, {THREAD_ID: 50}),
+        (60, {THREAD_ID: 60}),
+    ]
+    reads = []
+
+    def read_revisions(thread_ids):
+        assert thread_ids == [THREAD_ID]
+        reads.append(thread_ids)
+        return scripted[len(reads) - 1]
+
+    async def run():
+        frames = chat_watch_frames(
+            [THREAD_ID], 100, read_revisions = read_revisions, poll_ms = 1
+        )
+        try:
+            first = _payload(await asyncio.wait_for(anext(frames), timeout = 5))
+            second = _payload(await asyncio.wait_for(anext(frames), timeout = 5))
+            return first, second
+        finally:
+            await frames.aclose()
+
+    first, second = asyncio.run(run())
+    # The ahead cursor snapshots 50 once; the unchanged second read is silent; 60 is a change.
+    assert first == {"revision": 50, "threads": {THREAD_ID: 50}}
+    assert second == {"revision": 60, "threads": {THREAD_ID: 60}}
+    assert len(reads) == 3
+
+
+def test_two_watchers_both_see_one_write():
+    _seed_thread()
+    _seed_message("message-1", 1)
+    revision, _ = studio_db.get_chat_history_revisions([THREAD_ID])
+
+    written = {"done": False}
+
+    def read_revisions(thread_ids):
+        # One scripted write, performed by whichever watcher polls first.
+        if not written["done"]:
+            written["done"] = True
+            _seed_message("message-2", 2)
+        return studio_db.get_chat_history_revisions(thread_ids)
+
+    async def run():
+        watchers = [
+            chat_watch_frames(
+                [THREAD_ID], revision, read_revisions = read_revisions, poll_ms = 1
+            )
+            for _ in range(2)
+        ]
+        try:
+            frames = await asyncio.wait_for(
+                asyncio.gather(*(anext(watcher) for watcher in watchers)), timeout = 5
+            )
+            return [_payload(frame) for frame in frames]
+        finally:
+            for watcher in watchers:
+                await watcher.aclose()
+
+    first, second = asyncio.run(run())
+    updated, _ = studio_db.get_chat_history_revisions([THREAD_ID])
+
+    # A module-level cursor would let the first watcher consume the change for both.
+    assert updated > revision
+    for frame in (first, second):
+        assert frame == {"revision": updated, "threads": {THREAD_ID: updated}}
 
 
 def test_watch_keeps_alive_without_changes():

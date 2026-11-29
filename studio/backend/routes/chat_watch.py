@@ -44,17 +44,15 @@ async def chat_watch_frames(
     last_sent = time.monotonic()
     poll_s = max(poll_ms, 1) / 1000.0
     keepalive_s = max(keepalive_ms, 1) / 1000.0
-    first_read = True
     while True:
         # Blocking SQLite read, so it must not run on the event loop.
         revision, threads = await asyncio.to_thread(read_revisions, thread_ids)
-        # A cursor from a reset or reinstalled database sits ahead of this one; snapshot once
-        # rather than waiting for the counter to catch up.
-        baseline = first_read and revision < after
+        # A cursor from a reset or reinstalled database sits ahead of this one; the
+        # inequality emits that snapshot instead of waiting for the counter to catch up.
         changed = revision != last_revision or (
             last_threads is not None and threads != last_threads
         )
-        if baseline or changed:
+        if changed:
             last_revision = revision
             last_threads = threads
             last_sent = time.monotonic()
@@ -63,7 +61,6 @@ async def chat_watch_frames(
         elif time.monotonic() - last_sent >= keepalive_s:
             last_sent = time.monotonic()
             yield _KEEPALIVE_FRAME
-        first_read = False
         await asyncio.sleep(poll_s)
 
 
