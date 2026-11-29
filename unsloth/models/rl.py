@@ -4670,7 +4670,6 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
     if trainer_file in ("distillation_trainer", "server_distillation_trainer"):
         _wrap_distillation_padding_mask(getattr(created_module, f"Unsloth{RLTrainer_name}"))
     if trainer_file == "server_distillation_trainer":
-        # Score the student at the teacher's support ids from hidden states (_server_distillation.py).
         try:
             from ._server_distillation import wrap_server_distillation
             trainer_cls = getattr(created_module, f"Unsloth{RLTrainer_name}")

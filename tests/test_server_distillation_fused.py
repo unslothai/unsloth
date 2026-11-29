@@ -1,11 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""ServerDistillationTrainer (TRL >= 1.17) student scored from hidden states at its support ids only.
-
-TRL's own ``compute_loss`` (dense student logits + full-vocabulary log_softmax) on the same float64 model is the
-oracle: loss and every gradient must match, for forward / reverse / mixed KL, with and without the tail bucket,
-top_k = 1 and > 1, temperature, softcapping, left-padded prompts, variable completion lengths, sampled tokens that
-coincide with the teacher's top-1, selected probabilities near 1, and batches with almost no valid tokens."""
 
 from __future__ import annotations
 
@@ -26,7 +20,6 @@ H, V = 16, 48
 
 
 def _trl_class():
-    """The class whose compute_loss runs today: TRL's, or Unsloth's generated copy of it."""
     for klass in sd.ServerDistillationTrainer.__mro__:
         if klass.__name__ in usd._TRL_CLASS_NAMES and "compute_loss" in klass.__dict__:
             return klass
@@ -57,7 +50,6 @@ class _Model(torch.nn.Module):
         self.lm_head = torch.nn.Linear(H, V, bias = False, dtype = d)
         self.lm_head.weight.data = torch.randn(V, H, generator = gen, dtype = d)
         if peak:
-            # One id dominates every row: its probability is 1 - O(exp(-peak)).
             self.lm_head.weight.data[3] = self.lm_head.weight.data[3].sign() * peak
             self.mix.weight.data = torch.eye(H, dtype = d) * 4.0
         self.softcap = softcap
@@ -104,7 +96,7 @@ def _batch(
     prompt_ids = torch.randint(0, V, (B, P), generator = gen)
     prompt_mask = torch.ones(B, P, dtype = torch.long)
     for row, pad in enumerate(prompt_pad if prompt_pad is not None else [2, 0, 1][:B]):
-        prompt_mask[row, :pad] = 0  # left padding
+        prompt_mask[row, :pad] = 0
     completion_ids = torch.randint(0, V, (B, C), generator = gen)
     completion_mask = torch.zeros(B, C, dtype = torch.long)
     for row, n in enumerate(lengths if lengths is not None else [C, C - 3, 2][:B]):
@@ -124,13 +116,11 @@ def _teacher(
     overlap,
     seed = 2,
 ):
-    """What the server returns: top-k teacher logprobs / ids and the sampled token's logprob, -inf past each row."""
     gen = torch.Generator().manual_seed(seed)
     completion_ids, completion_mask = inputs["completion_ids"], inputs["completion_mask"]
     B, C = completion_ids.shape
     logits = torch.randn(B, C, V, generator = gen, dtype = torch.float64) * 3
     if overlap:
-        # The sampled token is the teacher's top-1 on every other position.
         logits.view(-1, V)[torch.arange(B * C)[::2], completion_ids.reshape(-1)[::2]] += 50
     logp = torch.log_softmax(logits / temperature, dim = -1)
     top_lp, top_ids = logp.topk(K, dim = -1)
@@ -146,8 +136,7 @@ def _teacher(
 
 
 def _placed(teacher, inputs, prompt_length):
-    """TRL's server helper places each completion at its offset from ``prompt_length`` (the shortest real prompt):
-    every completion starts at column P here, so the offset is ``P - prompt_length``, filled with -inf / id 0."""
+    """Left-pad by ``P - prompt_length`` (-inf / id 0), mirroring TRL's server offset from the shortest real prompt."""
     offset = inputs["prompt_ids"].shape[1] - prompt_length
     if offset == 0:
         return teacher
@@ -216,8 +205,6 @@ def _exact_kernel(
     logit_softcapping = 0.0,
     **kw,
 ):
-    """float64 stand-in for the zoo kernel with its contract (transform, temperature, gather), so the routing
-    (support ids, renumbering, masks, reductions) is checked exactly; the real kernel returns float32."""
     z = hidden @ weight.t()
     if bias is not None:
         z = z + bias
@@ -237,7 +224,7 @@ def kernel(request, monkeypatch):
         import unsloth.models._fused_rl_logprobs as frl
         monkeypatch.setattr(frl, "_kernel", lambda: _exact_kernel)
         return 1e-10
-    # The zoo kernel accumulates and returns float32: float32 rounding of a float64 oracle.
+    # zoo kernel returns float32, so 1e-5 is rounding against the float64 oracle.
     return 1e-5
 
 
@@ -287,8 +274,7 @@ def test_softcap_and_grad_accumulation(kernel, beta, K):
 @pytest.mark.parametrize("peak", [12.0, 30.0])
 @pytest.mark.parametrize("beta,K", [(0.0, 1), (0.0, 3), (0.5, 1), (1.0, 1)])
 def test_selected_probability_near_one(kernel, peak, beta, K):
-    # The student puts 1 - O(exp(-peak)) on id 3; the teacher's top-1 is id 3 too: the tail bucket is ~ log(0)
-    # (clamped at sum 1 - 1e-7 by TRL) and must stay finite with matching gradients.
+    # Teacher top-1 = id 3 with student p ~ 1: the tail bucket is ~log(0), clamped by TRL, must stay finite.
     model = _Model(peak = peak)
     inputs = _batch()
     with torch.no_grad():
@@ -310,7 +296,6 @@ def test_selected_probability_near_one(kernel, peak, beta, K):
 
 @pytest.mark.parametrize("beta,K", [(0.0, 1), (0.5, 1), (1.0, 1)])
 def test_very_few_valid_tokens(kernel, beta, K):
-    # One valid completion token in the whole batch; the other rows are fully masked.
     model = _Model()
     inputs = _batch(lengths = [1, 0, 0], prompt_pad = [0, 2, 4])
     teacher = _teacher(inputs, K, 1.0, True)
@@ -333,7 +318,6 @@ def test_kill_switch_and_logits_fallback(monkeypatch):
     torch.testing.assert_close(out, ref, atol = 0, rtol = 0)
     monkeypatch.delenv("UNSLOTH_SERVER_DISTILLATION_FUSED")
 
-    # A forward that ignores the hidden-state flag returns logits: scored densely in the same forward, then off.
     class _Ignores(_Model):
         def forward(
             self,
@@ -363,7 +347,6 @@ def test_return_outputs_and_source_drift():
     loss, outputs = fused.compute_loss(t, model, dict(inputs), return_outputs = True)
     assert outputs.logits.shape[-1] == V and model.forwards == ["logits"]
 
-    # A TRL whose compute_loss no longer matches is left alone.
     class Drifted(_trl_class()):
         pass
 

@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""ServerDistillationTrainer (TRL >= 1.17) scored from hidden states.
-
-TRL's ``compute_loss`` takes a full-vocabulary ``log_softmax`` of the student logits, although its server losses only
-ever gather the student log-probs of a few ids per token: the teacher's top-k ids (``beta = 0``), or the teacher's
-top-1 id and the sampled token (``beta > 0``, top-1 support). Here the student forward returns its final hidden
-states, unsloth_zoo's fused head kernel scores only those ids, chunk by chunk, and TRL's own loss methods run on the
-resulting ``[B, T, K]`` tensor with the ids renumbered into it. No ``tokens x vocab`` tensor is formed in the forward
-or the backward. ``UNSLOTH_SERVER_DISTILLATION_FUSED=0`` keeps TRL's dense path."""
+"""Score ServerDistillationTrainer's support ids from hidden states, never forming a tokens x vocab tensor."""
 
 import functools
 import inspect
@@ -18,10 +11,8 @@ import torch
 
 __all__ = ["wrap_server_distillation", "SCORING_ROUTES"]
 
-# compute_loss calls per route (an engagement count): "hidden_states" = fused head, "logits" = TRL's dense path.
 SCORING_ROUTES = {"hidden_states": 0, "logits": 0}
 
-# Every name the re-implemented compute_loss relies on, checked against TRL's source once.
 _SOURCE_MARKERS = (
     'inputs["prompt_ids"], inputs["prompt_mask"]',
     'inputs["completion_ids"], inputs["completion_mask"]',
@@ -40,7 +31,6 @@ _TRL_MODULE = "trl.experimental.server_distillation.server_distillation_trainer"
 
 
 def _compute_loss_source(function):
-    """The source of ``function`` (through profiling_decorator's wraps), else TRL's own text of it."""
     try:
         return inspect.getsource(inspect.unwrap(function))
     except (OSError, TypeError):
@@ -71,7 +61,6 @@ def _fallback(trainer, reason):
 
 
 def _route(trainer, model):
-    """``(head, transforms)`` when the student can be scored from hidden states, else ``(None, reason)``."""
     if os.environ.get("UNSLOTH_SERVER_DISTILLATION_FUSED", "1") == "0":
         return None, "UNSLOTH_SERVER_DISTILLATION_FUSED=0"
     if trainer.__dict__.get("_unsloth_server_distillation_fused_off"):
@@ -99,12 +88,10 @@ def _route(trainer, model):
 
 
 def _student_support_logps(trainer, route, hidden, ids):
-    """``log_softmax(head(hidden) / T)`` at ``ids`` ``[B, T, K]`` from hidden states ``[B, T, H]``, float32."""
     from ._fused_rl_logprobs import _kernel
 
     _, head, (multiply, divide, softcap) = route
     B, T, K = ids.shape
-    # Each token's hidden state once per support id; the kernel reads [rows, H] and one target per row.
     rows = (
         hidden.unsqueeze(2).expand(B, T, K, hidden.shape[-1]).reshape(B * T * K, hidden.shape[-1])
     )
@@ -119,12 +106,10 @@ def _student_support_logps(trainer, route, hidden, ids):
         logit_softcapping = softcap,
     )
     logps = logps.to(hidden.device).reshape(B, T, K)
-    # The kernel returns float32; the dense path's log_softmax is float32 under autocast too.
     return logps.float() if logps.dtype in (torch.float16, torch.bfloat16) else logps
 
 
 def _fused_compute_loss(self, model, inputs, route):
-    """TRL's ServerDistillationTrainer.compute_loss with the student scored at its support ids only."""
     from ._fused_rl_logprobs import hidden_states_forward
     from .rl_replacements import _unsloth_pref_returns_hidden_states
 
@@ -150,7 +135,7 @@ def _fused_compute_loss(self, model, inputs, route):
     unwrapped, head, _ = route
     dense = not _unsloth_pref_returns_hidden_states(unwrapped, hidden, head.weight)
     if dense:
-        # The forward ignored the flag: these are logits. Score them as TRL does and stop asking.
+        # Forward ignored the hidden-state flag and returned logits: score densely and stop asking.
         self.__dict__["_unsloth_server_distillation_fused_off"] = True
         _fallback(self, "forward returned logits, not hidden states")
 
@@ -166,8 +151,7 @@ def _fused_compute_loss(self, model, inputs, route):
 
     topk_ids = teacher_result["topk_token_ids"].to(completion_tokens.device)
     if self.beta > 0:
-        # Top-1 support: the teacher's top-1 id and the sampled token. Column 1 is renumbered to 0 where the two ids
-        # coincide, so TRL's ``support[..., 1] != support[..., 0]`` test sees the same equalities as on real ids.
+        # Sampled token is 0 where it equals top-1, else 1: TRL's column-1 != column-0 test is unchanged.
         top1 = topk_ids[..., 0]
         support = torch.stack([top1, completion_tokens], dim = -1)
         local_topk = torch.zeros_like(topk_ids[..., :1])
@@ -211,12 +195,10 @@ def _fused_compute_loss(self, model, inputs, route):
 
 
 def wrap_server_distillation(trainer_cls):
-    """Route ``trainer_cls.compute_loss`` through the hidden-state scorer; False when TRL's source differs."""
     original = getattr(trainer_cls, "compute_loss", None)
     if original is None or getattr(original, "_unsloth_server_distillation", False):
         return False
-    # The compute_loss that runs must be TRL's (or Unsloth's generated copy of it, _UnslothServerDistillationTrainer),
-    # not a user subclass's override.
+    # Only TRL's compute_loss (or Unsloth's generated copy) counts, not a user subclass's override.
     owner = next((k for k in trainer_cls.__mro__ if "compute_loss" in k.__dict__), None)
     if owner is None or owner.__name__ not in _TRL_CLASS_NAMES:
         return False
