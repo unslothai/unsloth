@@ -3341,7 +3341,6 @@ def _unsloth_rollout_scope(trainer):
 
 
 def _unsloth_tail_cut_scope(trainer):
-    """Opt-in GRPO rollout tail cut around a colocated vLLM `_generate` (UNSLOTH_ROLLOUT_TAIL_CUT=<k_min>)."""
     import contextlib
     import os
 
