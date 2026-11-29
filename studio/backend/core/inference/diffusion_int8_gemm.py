@@ -670,6 +670,7 @@ def _cut_forget_card(index: Any) -> None:
         _CUT_STEP_HOOK,
         _CUT_STEP_LOWMEM,
         _CUT_LIVE_LATER,
+        _CUT_INHERITED,
     ):
         d.pop(index, None)
 
@@ -764,6 +765,8 @@ def _note_rows(index: int, key: tuple, m: int) -> None:
 
 # index -> {(shape key, row bucket)} raced live this process (or found unsafe to race): each is tried once
 _CUT_LIVE: dict = {}
+# index -> {(shape key, serving point): buckets ``_persist_inherited`` wrote this load}, undone by a later step veto
+_CUT_INHERITED: dict = {}
 # index -> whether the load's plan raced today's Triton path (True) or cuBLAS / the stock epilogue
 _CUT_TRITON_ON: dict = {}
 
@@ -1523,6 +1526,7 @@ def _step_reset(index: int) -> None:
         _CUT_STEP_HOOK,
         _CUT_STEP_LOWMEM,
         _CUT_LIVE_LATER,
+        _CUT_INHERITED,
     ):
         d.pop(index, None)
 
@@ -1617,6 +1621,13 @@ def _step_back(index: int, losers: list) -> None:
         if entry:
             entry[int(b)] = None  # ``slot`` reads the bucket's own entry first
     _CUT_PLAN[index] = {k_: v for k_, v in plan.items() if any(t is not None for t in v.values())}
+    inherited = _CUT_INHERITED.get(index) or {}
+    dropped = [(key, ib) for key, b in losers for ib in inherited.pop((key, int(b)), ())]
+    if dropped:
+        try:
+            _unpersist_inherited(index, dropped)
+        except Exception:  # noqa: BLE001 - the next load races those buckets, as before
+            pass
 
 
 def _step_publish(index: int, mix: list, sig: str, verdict: dict, logger: Any, how: str) -> int:
@@ -2017,7 +2028,27 @@ def _persist_inherited(index: int, items: list) -> None:
         if not entry or cut.slot(point, entry) is None or cut.slot(point, entry) != hit[str(point)]:
             continue
         hit[str(b)] = hit[str(point)]
+        _CUT_INHERITED.setdefault(index, {}).setdefault((key, int(point)), set()).add(int(b))
         changed = True
+    if changed:
+        table.pop(ckey, None)
+        table[ckey] = cached
+        _cut_cache_write(table)
+
+
+def _unpersist_inherited(index: int, items: list) -> None:
+    """A step veto published after ``_persist_inherited`` wrote [(shape key, bucket)] from its point: drop those
+    cache entries, so the next load does not route the buckets to the vetoed tile (it races them instead)."""
+    ckey = _CUT_CKEY.get(index)
+    if not ckey:
+        return
+    table = _cut_cache_read()
+    cached = table.get(ckey) if isinstance(table.get(ckey), dict) else {}
+    changed = False
+    for key, b in items:
+        hit = cached.get(repr(key))
+        if isinstance(hit, dict) and hit.pop(str(b), None) is not None:
+            changed = True
     if changed:
         table.pop(ckey, None)
         table[ckey] = cached

@@ -905,3 +905,27 @@ def test_a_step_vetoed_point_is_not_inherited_by_the_buckets_a_prompt_moved(monk
     plan = g8._CUT_PLAN.get(0) or {}
     for ids in (82, 222):
         assert cut.slot(cut.row_bucket(_IMAGE_ROWS + ids), plan.get(key) or {}) is None
+
+
+def test_a_step_veto_published_after_inheritance_drops_the_inherited_buckets(monkeypatch):
+    """The deferred scheduler can admit a render between the per-shape race and the sustained step check, so a
+    prompt-moved bucket may inherit its point's tile before the check vetoes that point. The veto then also drops
+    the inherited cache entries, so the next load cannot route those buckets to the vetoed tile."""
+    disk: dict = {}
+    s = _Studio(monkeypatch, "capped_wins", disk)
+    s.load()
+    _prefix_render(s, _QWEN_TE_IDS[0])
+    s.idle()
+    for ids in _QWEN_TE_IDS[1:]:
+        _prefix_render(s, ids)
+    key = g8._cut_key(28672, 5376, torch.float32, torch.bfloat16, False)
+    cached = disk["modelled card|race key"][repr(key)]
+    moved = [cut.row_bucket(_IMAGE_ROWS + ids) for ids in (82, 222)]
+    assert all(str(b) in cached for b in moved)
+    point = cut.slot_point(_IMAGE_ROWS + 82, g8._CUT_PLAN[0][key])
+    g8._step_back(0, [(key, point)])  # a veto published after the inheritance
+    cached = disk["modelled card|race key"][repr(key)]
+    assert all(str(b) not in cached for b in moved), cached
+    assert (
+        str(point) in cached
+    )  # the point's own race verdict stays (the stored step veto covers it)
