@@ -1121,6 +1121,8 @@ const MODEL_PILL_STORAGE_KEYS: ReadonlySet<string> = new Set(MODEL_PILL_BY_STORA
 
 /** The model whose remembered pills the New chat screen shows, so leaving it restores the defaults. */
 let modelPillsAppliedFor: string | null = null;
+/** What the New chat screen showed for each pill before a model's memory replaced it. */
+let modelPillsUnderneath: ModelPills = {};
 
 /** Only the pill saved: a side effect (Full access, incognito) must not record the others. */
 function rememberModelPill(storageKey: string, value: boolean): void {
@@ -1128,6 +1130,10 @@ function rememberModelPill(storageKey: string, value: boolean): void {
   const checkpoint = useChatRuntimeStore.getState().params.checkpoint;
   if (!key || !checkpoint) return;
   saveModelPills(checkpoint, { ...loadModelPills()[checkpoint], [key]: value });
+  // On New chat the same click set the installation default, so nothing underneath remains.
+  if (threadScopedSettingsThreadId === null && pendingPairingThreadId === null) {
+    delete modelPillsUnderneath[key];
+  }
 }
 
 function loadModelPills(): Record<string, ModelPills> {
@@ -6920,9 +6926,15 @@ function applyRememberedModelPills(state: ChatRuntimeStore): void {
     const value =
       remembered?.[key] ??
       (left && (key in left || !remembered) ? installationPill(checkpoint, key) : undefined);
-    if (typeof value === "boolean" && state[key] !== value) patch[key] = value;
+    if (typeof value === "boolean" && state[key] !== value) {
+      patch[key] = value;
+      if (remembered?.[key] !== undefined && !(key in modelPillsUnderneath)) {
+        modelPillsUnderneath[key] = state[key];
+      }
+    }
   }
   modelPillsAppliedFor = remembered ? checkpoint : null;
+  if (!remembered) modelPillsUnderneath = {};
   if (hasKeys(patch)) {
     useChatRuntimeStore.setState({
       ...patch,
@@ -6934,16 +6946,17 @@ function applyRememberedModelPills(state: ChatRuntimeStore): void {
 /** Arriving on New chat is applyThreadScopedSettings(null); here, a model switch or a load or hydration landing. */
 function reconcileModelPills(state: ChatRuntimeStore, prev: ChatRuntimeStore): void {
   if (threadScopedSettingsThreadId !== null) {
-    // The chat paired with the remembered pills, as it should; the defaults it captured go back
-    // to the installation's so a snapshot-less chat or another model does not inherit them.
+    // The chat paired with the remembered pills, as it should; the defaults it captured take back
+    // what memory replaced, so a snapshot-less chat or another model does not inherit them. The
+    // rest stay as captured: provider defaults (Code off for a hosted model) are not the installation's.
     if (modelPillsAppliedFor !== null && globalThreadScopedDefaults !== null) {
-      const defaults: Record<string, unknown> = { ...globalThreadScopedDefaults };
-      for (const key of MODEL_PILL_KEYS) {
-        defaults[key] = installationPill(modelPillsAppliedFor, key);
-      }
-      globalThreadScopedDefaults = defaults as ThreadScopedSettings;
+      globalThreadScopedDefaults = {
+        ...globalThreadScopedDefaults,
+        ...modelPillsUnderneath,
+      } as ThreadScopedSettings;
     }
     modelPillsAppliedFor = null;
+    modelPillsUnderneath = {};
     return;
   }
   // Hydration writes the installation's pills over the screen, and a model's capabilities can

@@ -261,3 +261,57 @@ test("a status refresh under Full access does not re-arm a remembered Research",
     true,
   );
 });
+
+test("starting a chat from remembered pills keeps the screen's other pills as they were", async () => {
+  threadRows.reset();
+  browser.store.delete("unsloth_chat_code_tools_enabled");
+  browser.store.set(
+    "unsloth_chat_pills_by_model",
+    JSON.stringify({ [MODEL_A]: { toolsEnabled: false } }),
+  );
+  threadRows.rows.set("chat-new", {});
+  const state = await load("pills-provider-defaults");
+  state.setModel(MODEL_A);
+  // A provider default with nothing saved, as the external-model effect sets it.
+  state.module.useChatRuntimeStore.setState({ codeToolsEnabled: false });
+  state.open(null);
+  assert.equal(state().toolsEnabled, false);
+  state.open("chat-new");
+  await settle();
+  state.open(null);
+  assert.equal(
+    state().codeToolsEnabled,
+    false,
+    "Code stays off without an opt-in",
+  );
+});
+
+test("a New chat toggle over remembered pills is what later chats on other models get", async () => {
+  threadRows.reset();
+  browser.store.set(WEB_FETCH_KEY, "true");
+  browser.store.set(
+    "unsloth_chat_pills_by_model",
+    JSON.stringify({ [MODEL_A]: { webFetchToolsEnabled: true } }),
+  );
+  threadRows.rows.set("chat-new", {});
+  const state = await load("pills-new-chat-toggle-underneath");
+  state.setModel(MODEL_A);
+  browser.store.set(
+    "unsloth_chat_pills_by_model",
+    JSON.stringify({ [MODEL_A]: { webFetchToolsEnabled: false } }),
+  );
+  state.setModel(MODEL_B);
+  state.setModel(MODEL_A);
+  assert.equal(state().webFetchToolsEnabled, false);
+  state().setWebFetchToolsEnabled(true);
+  state().setWebFetchToolsEnabled(false);
+  state.open("chat-new");
+  await settle();
+  state.setModel(MODEL_B);
+  state.open(null);
+  assert.equal(
+    state().webFetchToolsEnabled,
+    false,
+    "the installation default the toggle set",
+  );
+});
