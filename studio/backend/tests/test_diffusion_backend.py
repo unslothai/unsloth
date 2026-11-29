@@ -8869,11 +8869,19 @@ def _h3_image_download_plan(monkeypatch, tmp_path, encoder_repos, te_request):
     )
 
 
+@pytest.mark.parametrize("no_mirror", [False, True])
 @pytest.mark.parametrize("te_request", [None, "none"])
 def test_download_plan_for_minimax_h3_image_stages_the_encoder_its_loader_opens(
-    monkeypatch, tmp_path, te_request
+    monkeypatch, tmp_path, te_request, no_mirror
 ):
-    """The plan never stages the bundled 66.7 GB text_encoder/ or the *_diffusers/ copy."""
+    """The plan never stages the bundled 66.7 GB text_encoder/ or the *_diffusers/ copy. The encoder files come
+    from the byte-identical unsloth/MiniMax-H3 mirror (#20257), or from MiniMaxAI/MiniMax-H3 under
+    UNSLOTH_DIFFUSION_NO_MIRROR."""
+    if no_mirror:
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
+    else:
+        monkeypatch.delenv("UNSLOTH_DIFFUSION_NO_MIRROR", raising = False)
+    te_repo = "MiniMaxAI/MiniMax-H3" if no_mirror else "unsloth/MiniMax-H3"
     plan = _h3_image_download_plan(monkeypatch, tmp_path, _H3_ENCODER_REPOS, te_request)
     assert plan["plan_failed"] is False
     by_repo = {e["repo_id"]: e["files"] for e in plan["entries"]}
@@ -8884,13 +8892,15 @@ def test_download_plan_for_minimax_h3_image_stages_the_encoder_its_loader_opens(
     if te_request is None:
         assert by_repo["unsloth/MiniMax-H3-FP8"] == [_H3_TE_INT8]
         # int8 encoder is built from the H3 repo's config.
-        assert by_repo["MiniMaxAI/MiniMax-H3"] == ["text_encoder/config.json"]
+        assert by_repo[te_repo] == ["text_encoder/config.json"]
     else:
         assert "unsloth/MiniMax-H3-FP8" not in by_repo
-        assert by_repo["MiniMaxAI/MiniMax-H3"] == [
+        assert by_repo[te_repo] == [
             "text_encoder/config.json",
             "text_encoder/model-00001-of-00002.safetensors",
         ]
+    # One repo stages the encoder: never both the mirror and the upstream.
+    assert not {"MiniMaxAI/MiniMax-H3", "unsloth/MiniMax-H3"} - {te_repo} & set(by_repo)
 
 
 @pytest.mark.parametrize(
