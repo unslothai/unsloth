@@ -18,6 +18,7 @@ import torch
 from typing import Tuple
 from .utils import calculate_settings, long_indexing, norm_num_warps, torch_gpu_device
 from . import triton_launch
+from . import utils as _kernel_utils
 from .triton_launch import launch
 
 
@@ -949,11 +950,12 @@ _SAVE_OUTPUT = os.environ.get("UNSLOTH_RMSNORM_SAVE_OUTPUT", "0") == "1"
 
 
 def _save_output_ok(W, gemma, dtype):
-    # Y / W needs |W| (|1 + W| for Gemma) clear of 0 and fp16 Y not subnormal. Cached per weight version.
+    # Y / W needs |W| (|1 + W| for Gemma) clear of 0 and fp16 Y not subnormal. Cached per weight version and
+    # optimizer step: fused / stand-in optimizer steps write W without bumping _version (kernels/utils.py).
     if torch.is_inference(W):
         # Inference tensors have no version counter to key the cache on: save X.
         return False
-    key = (W._version, W.data_ptr(), gemma, dtype)
+    key = (_kernel_utils._OPTIMIZER_STEPS, W._version, W.data_ptr(), gemma, dtype)
     cached = getattr(W, "_unsloth_save_output", None)
     if cached is not None and cached[0] == key:
         return cached[1]

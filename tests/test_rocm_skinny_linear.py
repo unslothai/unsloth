@@ -246,7 +246,7 @@ def test_decode_gate_refuses_non_decode_shapes_on_cpu():
 
 
 def test_fast_linear_forward_hook_is_rocm_gated():
-    """The hook sits before the 16-bit decode GEMM, only behind _ROCM_SKINNY_LINEAR, which needs torch.version.hip
+    """The hook sits before the 16-bit decode GEMM, only behind _ROCM_SKINNY_LINEAR, which needs a ROCm build
     (or a CUDA build) and the kill switch unset, and returns early only when the kernel took the call."""
     src = UTILS.read_text(encoding = "utf-8")
     tree = ast.parse(src)
@@ -258,7 +258,7 @@ def test_fast_linear_forward_hook_is_rocm_gated():
     assert flag
     guard = ast.unparse(flag[0].test)
     for term in (
-        "torch.version.hip is not None",
+        "_is_rocm_torch(torch)",
         "UNSLOTH_ROCM_SKINNY_LINEAR",
         "torch.version.cuda is not None",
         "UNSLOTH_CUDA_SKINNY_LINEAR",

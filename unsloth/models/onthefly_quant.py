@@ -40,6 +40,20 @@ __all__ = [
     "onthefly_fp4_stats",
 ]
 
+
+def _is_rocm_torch():
+    # Inlined, not imported: this module also loads standalone (tests). rocm_build.is_rocm_torch: torch.version.hip,
+    # else a +rocm tag in torch.__version__ (a build that leaves hip unset).
+    if getattr(torch.version, "hip", None):
+        return True
+    version = torch.__version__
+    if type(version) is not str:
+        version = getattr(torch.version, "__version__", None)
+    if type(version) is not str:
+        version = str(version or "")
+    return "rocm" in version.lower()
+
+
 FP4_ONTHEFLY_FORMATS = ("nvfp4", "mxfp4")
 _NF4_NAMES = ("nf4", "bnb", "bnb_nf4", "bitsandbytes")
 _FP8_NAMES = {
@@ -147,7 +161,7 @@ def _truthy_env(name, default = True):
 
 def _int8_auto_device_reason():
     """None when this process's GPU is one load_in_8bit = True runs the rotated int8 base on, else why not."""
-    if not torch.cuda.is_available() or torch.version.hip is not None:
+    if not torch.cuda.is_available() or _is_rocm_torch():
         return "not an NVIDIA GPU"
     try:
         capability = tuple(torch.cuda.get_device_capability())
@@ -277,7 +291,7 @@ def _fp8_fallback_reason(arguments, extra):
 def _fp8_fallback_device_reason():
     """The frozen_fp8_rowwise recipe gate plus what the on-the-fly load_in_fp8 loader itself requires
     (loader_utils._get_fp8_mode_and_check_settings) and a working row-wise fp8 _scaled_mm."""
-    if not torch.cuda.is_available() or torch.version.hip is not None or not torch.version.cuda:
+    if not torch.cuda.is_available() or _is_rocm_torch() or not torch.version.cuda:
         return "not an NVIDIA CUDA GPU"
     try:
         capability = tuple(torch.cuda.get_device_capability())

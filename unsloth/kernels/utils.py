@@ -30,6 +30,7 @@ from ..device_type import (
     ALLOW_PREQUANTIZED_MODELS,
 )
 from ..bnb_availability import native_kernels_ready
+from ..rocm_build import is_rocm_torch as _is_rocm_torch
 from .indexing import long_indexing
 from .fp8 import weight_dequant, fp8_linear, can_use_fp8_rowwise_gemv, fp8_rowwise_gemv
 from .fp8 import _is_transposed_view as _nvfp4_is_transposed_view
@@ -174,7 +175,7 @@ def _cuda_capability(index):
 
 def norm_num_warps(table, n_cols, num_warps, device):
     """num_warps from table[(capability, n_cols)] for CUDA devices, else the default."""
-    if not _NORM_ARCH_WARPS or device is None or device.type != "cuda" or torch.version.hip:
+    if not _NORM_ARCH_WARPS or device is None or device.type != "cuda" or _is_rocm_torch(torch):
         return num_warps
     index = device.index if device.index is not None else torch.cuda.current_device()
     if torch.compiler.is_compiling():
@@ -741,7 +742,7 @@ _is_compiling = torch.compiler.is_compiling
 _ROCM_SKINNY_LINEAR = False
 if (
     os.environ.get("UNSLOTH_ROCM_SKINNY_LINEAR", "1") != "0"
-    if torch.version.hip is not None
+    if _is_rocm_torch(torch)
     else os.environ.get("UNSLOTH_CUDA_SKINNY_LINEAR", "1") != "0" and torch.version.cuda is not None
 ):
     try:
@@ -1652,7 +1653,7 @@ def _gemv_rows_cap(device):
         else:
             try:
                 # ROCm reports gfx versions here (gfx1200 is (12, 0)), so the table is CUDA only.
-                arch = None if torch.version.hip else torch.cuda.get_device_capability(device)
+                arch = None if _is_rocm_torch(torch) else torch.cuda.get_device_capability(device)
             except Exception:
                 arch = None
             cap = min(_GEMV_MAX_ROWS, _GEMV_ROWS_BY_ARCH.get(arch, 1))
@@ -1703,7 +1704,7 @@ def _bnb_gemm_4bit_ok(X, W, quant_state):
         try:
             _BNB_GEMM_4BIT = (
                 bnb is not None
-                and torch.version.hip is None
+                and not _is_rocm_torch(torch)
                 and os.environ.get("UNSLOTH_BNB_GEMM_4BIT") != "0"
                 and hasattr(torch.ops.bitsandbytes, "gemm_4bit")
                 and any(_bnb_gemm_4bit_arch_ok(i) for i in range(torch.cuda.device_count()))
@@ -1851,11 +1852,9 @@ def _gemv_rows(
 # kernel (sm80+, nf4_gemm_rows.py) or the rows GEMV in programs of up to 8 rows (T4: Triton has no mma on sm75),
 # which reads each 4-bit weight once instead of writing and reading a 16-bit copy. UNSLOTH_SHIM_ROWS=0 turns
 # this off (dequantize, as before).
-from ..rocm_build import is_rocm_torch as _is_rocm_torch  # noqa: E402
 
 _SHIM_ROWS = (
     _USE_NF4_KERNELS
-    and torch.version.hip is None
     and not _is_rocm_torch(torch)
     and bool(getattr(bnb, "__unsloth_shim__", False))
     and os.environ.get("UNSLOTH_SHIM_ROWS", "1") != "0"
