@@ -154,6 +154,37 @@ def _qwen3_5():
     return transformers.Qwen3_5ForCausalLM(cfg)
 
 
+def _inkling2():
+    """Text-only Inkling-2 at tiny widths, residual blocks of 2 layers so the third block boundary is layer 4."""
+    try:
+        from transformers.models.inkling2.configuration_inkling2 import Inkling2TextConfig
+        from transformers.models.inkling2.modeling_inkling2 import Inkling2ForCausalLM
+    except ImportError:
+        pytest.skip("this transformers has no Inkling-2")
+    cfg = Inkling2TextConfig(
+        vocab_size = _VOCAB,
+        unpadded_vocab_size = _VOCAB,
+        hidden_size = 32,
+        num_hidden_layers = 6,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        swa_num_attention_heads = 4,
+        swa_num_key_value_heads = 2,
+        swa_head_dim = 8,
+        d_rel = 4,
+        rel_extent = 8,
+        sliding_window_size = 4,
+        n_routed_experts = 4,
+        num_experts_per_tok = 2,
+        moe_intermediate_size = 32,
+        n_layers_per_attn_res_block = 2,
+        eos_token_id = None,
+        tie_word_embeddings = False,
+    )
+    return Inkling2ForCausalLM(cfg)
+
+
 _BUILD = {
     "llama": lambda: _dense("Llama"),
     "qwen3": lambda: _dense("Qwen3"),
@@ -163,6 +194,7 @@ _BUILD = {
     "gemma4": lambda: _gemma4(0),
     "gemma4_kv_shared": lambda: _gemma4(2),
     "qwen3_5": _qwen3_5,
+    "inkling2": _inkling2,
 }
 
 
@@ -447,6 +479,25 @@ def test_gemma4_per_layer_input_feeding_trained_weights_is_refused(
     _bitwise(base, run)
 
 
+@pytest.mark.parametrize("mode", [None, "1"])
+def test_inkling2_block_attention_residuals_are_refused_up_front(
+    ga, tmp_path, monkeypatch, capsys, mode
+):
+    """Inkling-2 hands every decoder layer `block_states`, the earlier block boundaries' inputs, which carry
+    gradients into trained weights. The step runs the standard way from the first step with one reason, instead of a
+    window that runs the first layers' forwards and then aborts, bitwise."""
+    mod, engine = ga
+    base = _run(mod, tmp_path, monkeypatch, "inkling2", "0", targets = ["linear"])
+    capsys.readouterr()
+    engine.layer_major_stats(reset = True)
+    run = _run(mod, tmp_path, monkeypatch, "inkling2", mode, targets = ["linear"])
+    out = capsys.readouterr().out
+    assert _windows(engine) == 0
+    assert engine.layer_major_stats()["aborts"] == 0, engine.layer_major_stats()["last_abort"]
+    assert out.count("block attention residuals (n_layers_per_attn_res_block = 2)") == 1, out
+    _bitwise(base, run)
+
+
 def test_structural_blocker_reasons(ga):
     mod, _ = ga
     model = _build("llama")
@@ -470,6 +521,13 @@ def test_structural_blocker_reasons(ga):
         assert "num_kv_shared_layers = 2" in mod._structural_blocker(
             shared, _decoder_layers(shared)
         )
+    try:
+        inkling = _build("inkling2", targets = ["linear"])
+    except pytest.skip.Exception:
+        return
+    assert "n_layers_per_attn_res_block = 2" in mod._structural_blocker(
+        inkling, _decoder_layers(inkling)
+    )
 
 
 def test_unsloth_compiled_patches_inside_layers_stay_eligible(ga, monkeypatch):

@@ -34,6 +34,8 @@ def run(
     env["UNSLOTH_BNB_SHIM_QUIET"] = "1"
     env["CUDA_VISIBLE_DEVICES"] = ""
     env.pop("PYTHONPATH", None)
+    # The cross-process probe cache stays off unless a case turns it on (into its own directory).
+    env["UNSLOTH_BNB_SHIM_CACHE"] = "0"
     env.update(extra_env or {})
     code = PRELUDE + textwrap.dedent(body)
     proc = subprocess.run(

@@ -6382,6 +6382,22 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
                 inputs["mm_token_type_ids"] = torch.zeros_like(inputs["input_ids"])
 
     _unsloth_attach_accelerator_scaler(self, model)
+    # QAT distillation: CE mixed with KD from the adapter-off, fake-quantizer-off base (models/_qat_distill.py).
+    _qad = getattr(model, "_unsloth_qat_distill", None) or getattr(
+        getattr(model, "module", None), "_unsloth_qat_distill", None
+    )
+    if (
+        _qad is not None
+        and _qad["coef"] > 0
+        and getattr(model, "training", False)
+        and torch.is_grad_enabled()
+        and "labels" in inputs
+    ):
+        from ._qat_distill import qat_distill_compute_loss
+        return_outputs = kwargs.get("return_outputs", args[0] if args else False)
+        return qat_distill_compute_loss(
+            self, model, inputs, num_items_in_batch, return_outputs = return_outputs, config = _qad
+        )
     outputs = self._old_compute_loss(model, inputs, *args, **kwargs)
     return outputs
 
@@ -10382,10 +10398,12 @@ def _merged_torchao_config_for_peft_qat(model):
     from torchao.quantization import ModuleFqnToConfig
     from torchao.quantization.quant_api import _is_linear
 
+    from ._qat_lora_merged import export_matched_config
+
     _merged_name = _peft_merged_module_name
 
     configs = [
-        (base_config, _guard_grouped_filter(model, filter_fn))
+        (export_matched_config(model, base_config), _guard_grouped_filter(model, filter_fn))
         for base_config, filter_fn in model._torchao_config.base_config_and_filter_fns
     ]
     if len(configs) == 1:
@@ -10865,6 +10883,9 @@ def _mx_autocast_forward(
     # torchao's MX QAT matmul returns bfloat16 under autocast and asserts it matches x, whatever the weight dtype.
     from torchao.prototype.qat import MXFakeQuantizedLinear
 
+    if getattr(self, "_unsloth_qat_teacher", False):  # QAT distillation teacher: the 16-bit weight
+        return torch.nn.functional.linear(x, self.weight, self.bias)
+
     if x.dtype != torch.bfloat16 and torch.is_autocast_enabled(x.device.type):
         x = x.to(torch.bfloat16)
     # torchao flattens the input with .view, which raises on a strided (e.g. transposed) activation.
@@ -11192,6 +11213,8 @@ def _nvfp4_any_rank_forward(
 ):
     # torchao's NVFP4FakeQuantizedLinear flattens only rank-3 inputs (vision layers see rank 4+), and
     # its quantizer asserts contiguous bfloat16 / float32 activations (nvfp4_quantize).
+    if getattr(self, "_unsloth_qat_teacher", False):  # QAT distillation teacher: the 16-bit weight
+        return torch.nn.functional.linear(x, self.weight, self.bias)
     out_dtype = None
     # float16 autocast hands over float16 activations (an earlier Linear / SDPA); prepare only
     # admits bfloat16 / float32 weights, so quantize from the weight dtype and return what an
@@ -11261,6 +11284,8 @@ def _exclude_lora_adapters_from_qat(model, torchao_config) -> None:
 def _prepare_model_for_qat(
     model: torch.nn.Module,
     qat_scheme: Union[str, TorchAOConfig],
+    lora_mode: Optional[str] = None,
+    lora_default: str = "base",
     lora_merged: Optional[bool] = None,
 ) -> torch.nn.Module:
     """Transform a model for Quantization-Aware Training: fake quantize the base (frozen) model during training, simulating quantization numerics in high precision (e.g. bf16) to mitigate post-training quantization degradation. Can be combined with LoRA; see https://dev-discuss.pytorch.org/t/speeding-up-qat-by-1-89x-with-lora/2700"""
@@ -11499,23 +11524,42 @@ def _prepare_model_for_qat(
     _reinstall_input_require_grads(require_grads_owners)
     _reregister_unowned_require_grads_hooks(model, all_embeddings, unowned_require_grads)
     _patch_microscaling_qat_forwards(model)
+    # fp8 fake quant backward: torchao rounds the gradient to float8 (zero / NaN); see _qat_fp8_ste.py.
+    from ._qat_fp8_ste import install_float8_fake_quant_ste
+
+    install_float8_fake_quant_ste(model)
     # torchao swaps only Linear / Embedding: packed 3-D MoE expert stacks get their own weight fake quant.
     from .qat_expert_stacks import prepare_expert_stacks_for_qat
 
-    expert_stacks = prepare_expert_stacks_for_qat(model, torchao_config)
-    from ._qat_lora_merged import install_qat_lora_merged, qat_lora_merged_requested
+    # A distilling model's teacher is its 16-bit base: refuse before the in-place rounding of frozen stacks.
+    expert_stacks = prepare_expert_stacks_for_qat(
+        model,
+        torchao_config,
+        refuse_rounding = "qat_distill"
+        if getattr(model, "_unsloth_qat_distill", None) is not None
+        else None,
+    )
+    from ._qat_lora_merged import (
+        install_qat_lora_merged,
+        qat_lora_mode_from_legacy,
+        resolve_qat_lora_mode,
+    )
 
-    if qat_lora_merged_requested(lora_merged):
+    # get_peft_model defaults to "auto" (merged); direct callers keep base-only QAT unless they ask.
+    lora_mode = qat_lora_mode_from_legacy(lora_mode, lora_merged)
+    lora_mode = resolve_qat_lora_mode(lora_mode, default = lora_default)
+    if lora_mode != "base":
         # Before the memo and the in-place rounding: both treat the base weight as the quantized one.
-        merged = install_qat_lora_merged(model)
+        merged = install_qat_lora_merged(model, strict = lora_mode == "merged")
         if merged:
             print(
-                f"Unsloth: merged QAT-LoRA on {merged} layers: training fake quantizes "
-                "W + s * B @ A, so the exported quantized model is the trained one."
+                f"Unsloth: QAT trains the merged weight Q(W + s * B @ A) on {merged} LoRA layers, so the "
+                "quantized merged export is the trained model. qat_lora_mode = 'base' fake quantizes the "
+                "frozen base only (quantized base + 16-bit adapter serving)."
             )
-        else:
+        elif lora_mode == "merged":
             warnings.warn(
-                "Unsloth: qat_lora_merged = True found no LoRA layer over a fake quantized base; "
+                "Unsloth: qat_lora_mode = 'merged' found no LoRA layer over a fake quantized base; "
                 "QAT trains the base only.",
                 stacklevel = 2,
             )
@@ -11525,7 +11569,9 @@ def _prepare_model_for_qat(
     _record_qat_engagement(model, torchao_config, expert_stacks)
     from ._qat_round import round_frozen_qat_weights
 
-    round_frozen_qat_weights(model)
+    # A distilling model's teacher is its 16-bit base: keep the base weights off the QAT grid.
+    if getattr(model, "_unsloth_qat_distill", None) is None:
+        round_frozen_qat_weights(model)
 
     return model
 
