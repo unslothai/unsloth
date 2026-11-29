@@ -3744,10 +3744,21 @@ def _shard_vocab_head(model, tp_mesh, rank, tp, chain):
     return head
 
 
+def _check_vocab_rows(local, rows):
+    if rows is not None and local.shape[0] != rows[1]:
+        # Under FSDP2 (dp x tp) the head is gathered back to its tp rows only inside the root module's forward.
+        raise RuntimeError(
+            f"Unsloth: the vocab-parallel lm_head holds {local.shape[0]} of this rank's {rows[1]} vocab rows here; "
+            "under FSDP2 x tensor parallel call it (and vocab_parallel_cross_entropy) inside the model's forward."
+        )
+
+
 def _vocab_head_local(head, x):
     """This rank's logits slice [..., vocab / tp] (LoRA included), in the head's dtype."""
     weight, base = _weight(head)
     W = _local(weight)
+    rows = head.__dict__.get("_unsloth_vocab_rows")
+    _check_vocab_rows(W, rows)
     y = F.linear(x.to(W.dtype), W)
     if "lora_A" in head._modules and not getattr(head, "disable_adapters", False):
         for adapter in head.active_adapters:
@@ -3755,6 +3766,7 @@ def _vocab_head_local(head, x):
                 continue
             A = _local(head.lora_A[adapter].weight)
             B = _local(head.lora_B[adapter].weight)
+            _check_vocab_rows(B, rows)
             dropout = head.lora_dropout[adapter]
             z = F.linear(F.linear(dropout(x.to(A.dtype)), A), B)
             y = y + (z * head.scaling[adapter]).to(y.dtype)
@@ -4302,13 +4314,9 @@ def check_tp_dp_composition(model, dp_mesh):
         raise ValueError(
             "Unsloth: native FSDP2 over a tensor parallel model takes a 1-D dp mesh (mesh['dp'])."
         )
-    inner = _unwrap(model)
-    head = inner.get_output_embeddings() if hasattr(inner, "get_output_embeddings") else None
-    if is_vocab_parallel_head(head):
-        raise ValueError(
-            "Unsloth: native FSDP2 over a tensor parallel model with a vocab-parallel lm_head is not supported "
-            f"yet; unset {_VOCAB_PARALLEL_ENV} / TPConfig.vocab_parallel_head for dp x tp."
-        )
+    # A vocab-parallel lm_head composes: it stays in the FSDP2 root unit, whose forward gathers it over dp back to
+    # this rank's tp rows (`_vocab_head_local` refuses a call that sees fewer), and its max / sum-exp / target
+    # reductions stay on the tp group.
     dp_ranks, tp_ranks = set(dp_mesh.mesh.tolist()), set(tp_mesh.mesh.tolist())
     me = dist.get_rank()
     # A pipeline parallel model (apply_pipeline_parallel first): every stage is one (dp, tp) slice of the world.
