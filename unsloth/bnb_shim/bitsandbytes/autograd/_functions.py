@@ -50,6 +50,63 @@ class MatMul4Bit(torch.autograd.Function):
         return grad_A, None, None, grad_bias, None
 
 
+_KERNELS = []
+
+
+def _unsloth_kernels():
+    # unsloth.kernels.utils binds itself here at import; a stand-in loaded without it imports on an eager call.
+    if not _KERNELS:
+        if torch.compiler.is_compiling():
+            return None
+        try:
+            from unsloth.kernels import utils
+        except Exception:
+            utils = None
+        _KERNELS.append(utils)
+    return _KERNELS[0]
+
+
+def _decode_rows(A, B, quant_state, bias):
+    """Inference with up to 16 rows on Unsloth's NF4 GEMV / small batch kernels, where bitsandbytes runs its
+    gemv_4bit (1 row) or fused gemm_4bit; None = dequantize the whole weight."""
+    if (
+        not A.is_cuda
+        or A.dtype not in (torch.float16, torch.bfloat16)
+        or B.device != A.device
+        or getattr(quant_state, "dtype", None) is not A.dtype
+        or getattr(quant_state, "quant_type", None) != "nf4"
+        or len(quant_state.shape) != 2
+    ):
+        return None
+    N, K = (int(x) for x in quant_state.shape)
+    rows = A.numel() // K if A.shape[-1] == K else 0
+    if not 1 <= rows <= 16 or K % quant_state.blocksize:
+        return None
+    U = _unsloth_kernels()
+    if U is None or not U._SHIM_ROWS or not U._USE_NF4_KERNELS:
+        return None
+    # The kernels read the packed rows in memory order, as the dense path's reshape would.
+    if B.numel() * 2 != N * K or not (B.is_contiguous() or B.t().is_contiguous()):
+        return None
+    if rows == 1:
+        compiling = torch.compiler.is_compiling()
+        if (
+            not (compiling or U._TRITON_GEMV_EAGER)
+            or U._shim_autocast_mismatch(A)
+            or (not compiling and U._shim_rows_declined(A))
+        ):
+            return None
+        result = U.fast_gemv(A.reshape(1, 1, K), B, quant_state)
+    else:
+        result = U._shim_rows_linear(A.reshape(rows, K), B, quant_state)
+        if result is None:
+            return None
+    result = result.reshape(*A.shape[:-1], N)
+    if bias is not None:
+        result = result + bias.to(result.dtype)
+    return result
+
+
 def matmul_4bit(
     A: torch.Tensor,
     B: torch.Tensor,
@@ -66,6 +123,12 @@ def matmul_4bit(
     if A.requires_grad or (bias is not None and bias.requires_grad):
         if torch.is_grad_enabled():
             return MatMul4Bit.apply(A, B, out, bias, quant_state)
+    result = _decode_rows(A, B, quant_state, bias)
+    if result is not None:
+        if out is not None:
+            out.copy_(result)
+            return out
+        return result
     W = F._dequantize_4bit_impl(B.reshape(-1, 1), quant_state).to(A.dtype)
     result = F_nn.linear(A, W, bias)
     if out is not None:
