@@ -457,3 +457,37 @@ def test_an_export_with_the_adapter_disabled_follows_adapter_updates():
             again = hook._stack(_state(experts, n))
             assert not torch.equal(again, first[n])
             torch.testing.assert_close(again, qm[n], atol = 1e-6, rtol = 0)
+
+
+def test_an_adapter_named_base_trains_on_q_of_the_merge():
+    """The base-only state must not be keyed by a name an adapter can have."""
+    import peft
+    from unsloth.models._utils import _prepare_model_for_qat
+    from unsloth.models.qat_expert_stacks import _quantize_stack
+
+    model = _gpt_oss()
+    experts = model.model.layers[0].mlp.experts
+    downloaded = {a: getattr(experts, a).detach().clone() for a in STACKS}
+    cfg = peft.LoraConfig(
+        r = 4, lora_alpha = 8, target_modules = ["q_proj"],
+        target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
+    )  # fmt: skip
+    model = peft.get_peft_model(model, cfg, adapter_name = "base")
+    with torch.no_grad():
+        g = torch.Generator().manual_seed(1)
+        for n, p in model.named_parameters():
+            if "lora_B" in n:
+                p.copy_(torch.randn(p.shape, generator = g) * 0.05)
+    model = _prepare_model_for_qat(model, "int4", lora_merged = True)
+    wrappers = {m.parameter_name: m for m in model.modules() if type(m).__name__ == "ParamWrapper"}
+    with torch.no_grad():
+        model.base_model.model.model.layers[0].mlp(_x())
+    for name, w in wrappers.items():
+        st = _state(experts, name)
+        delta = w.get_delta_weight("base").detach()
+        qm = _quantize_stack(
+            (downloaded[name] + delta).to(downloaded[name].dtype), st.quantizer, st.transposed
+        )
+        torch.testing.assert_close(
+            experts._parameters[name].detach() + delta, qm, atol = 1e-6, rtol = 0
+        )

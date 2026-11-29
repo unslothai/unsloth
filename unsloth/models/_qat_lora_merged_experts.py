@@ -199,7 +199,7 @@ class _MergedStack:
         master = self.master
         base = (master.data_ptr(), master._version, master.dtype)
         if adapter is None:
-            return ("base",) + base
+            return (None,) + base  # base only: no adapter name can be None
         A, B = self.wrapper.lora_A[adapter].weight, self.wrapper.lora_B[adapter].weight
         return (
             (adapter, A.data_ptr(), A._version, B.data_ptr(), B._version, _STEPS["count"])
@@ -250,7 +250,7 @@ class _MergedStack:
         key = self.wanted_key()
         if not force and key == self.key:
             return False
-        adapter = key[0] if key[0] != "base" else None
+        adapter = key[0]
         value = self.quantized(adapter, residual = adapter is not None)
         owner._parameters[self.attr] = torch.nn.Parameter(value, requires_grad = False)
         self.key = self.wanted_key()
