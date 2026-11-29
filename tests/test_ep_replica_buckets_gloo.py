@@ -125,7 +125,6 @@ def _case_buckets(rank, world, tmp):
             }
         )
 
-    # A gradient left None on every replica (no token reached it) stays None, so the optimizer skips it.
     trained = [q for _, q in epn._ep_params(models[0]) if q.requires_grad]
     p = trained[0]
     for q in trained:

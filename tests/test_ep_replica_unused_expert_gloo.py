@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel with replicas (gloo CPU, 4 ranks = ep 2 x 2 replicas) on per-expert ModuleList experts (the
-transformers 4.x MoE layout): an expert that no replica routed to keeps a None gradient after
-ep_sync_expert_grads, so an AdamW step with weight decay leaves its weights and optimizer state untouched, as in
-one process. Before, the replica sum zero-filled it and AdamW stepped it (weight decay, moments, step count)."""
 
 import multiprocessing
 import os
@@ -25,7 +21,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "_sh
 
 from test_ep_moe_families_gloo import FAMILIES, _rows, _sum_loss  # noqa: E402
 
-DEAD = 0  # the expert no router may pick (held by ep rank 0 of each replica)
+DEAD = 0
 
 
 def _modules():
@@ -35,8 +31,6 @@ def _modules():
 
 
 def _never_route(tpn, model, expert):
-    """Router logits of `expert` at -1e9 in every MoE block: top-k never picks it."""
-
     def hook(module, args, out):
         if isinstance(out, tuple):
             return (out[0].index_fill(-1, torch.tensor([expert]), -1e9), *out[1:])
@@ -67,7 +61,6 @@ def _adam(model):
 
 
 def _step_report(model, opt, names):
-    """Per named expert parameter: gradient None, unchanged by the step, optimizer state empty."""
     before = {k: p.detach().clone() for k, p in model.named_parameters() if k in names}
     grads = {k: p.grad is None for k, p in model.named_parameters() if k in names}
     opt.step()
@@ -103,7 +96,6 @@ def _case_unused(rank, world, tmp, repo):
             k for k, p in model.named_parameters() if p.requires_grad and f".experts.{e}." in k
         )
 
-    # One process on every rank's rows.
     ref = vocab_model
     for ids, lab in rows:
         (_sum_loss(ref, ids, lab) / n).backward()
@@ -132,8 +124,6 @@ def _case_unused(rank, world, tmp, repo):
 
 
 def _case_partial_mask(rank, world, tmp, repo):
-    """ep_sync_expert_grads on hand-set gradients: None on every replica stays None, None on one replica only is
-    summed as zeros there (both replicas reduce the same buckets)."""
     from torch.distributed.device_mesh import init_device_mesh
 
     build, tpn, epn = _modules()
@@ -212,8 +202,7 @@ def _spawn(
         return out
 
 
-# Families whose 4.x block skips an expert no token hit (OLMoE 4.x calls every expert, so one process gives it
-# a zero gradient there).
+# Families whose 4.x block skips unrouted experts; OLMoE calls them all, so one process gives zero grads, not None.
 @pytest.mark.parametrize("family", ["qwen3_moe", "mixtral"])
 def test_expert_no_replica_routed_is_not_stepped(family):
     results = _spawn("_case_unused", repo = FAMILIES[family])
@@ -224,7 +213,6 @@ def test_expert_no_replica_routed_is_not_stepped(family):
     assert holders and all(r["ep_rank"] == 0 for r in holders), [r["ep_rank"] for r in results]
     for r in results:
         assert r["listed"] >= 1 and r["replicas"], r
-        # One process: the unrouted expert is skipped, a routed one steps.
         assert r["ref_dead"] and all(
             v == {"grad_none": True, "unchanged": True, "no_state": True}
             for v in r["ref_dead"].values()
@@ -236,7 +224,7 @@ def test_expert_no_replica_routed_is_not_stepped(family):
         for k, v in r["dead"].items():
             assert v == {"grad_none": True, "unchanged": True, "no_state": True}, (k, v)
     for r in results:
-        for k, v in r["live"].items():  # the step itself ran
+        for k, v in r["live"].items():
             assert not v["grad_none"] and not v["unchanged"] and not v["no_state"], (k, v)
     assert any(r["live"] for r in results)
 
