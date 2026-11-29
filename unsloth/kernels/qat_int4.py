@@ -18,7 +18,7 @@ _OUT_DTYPES = (torch.bfloat16, torch.float16)
 
 
 @triton.jit
-def _bin(a, b, OP: tl.constexpr):
+def _bin(a, b, OP: tl.constexpr):  # OP: one f32 PTX instruction with an explicit rounding mode
     return tl.inline_asm_elementwise(OP, "=r,r,r", [a, b], dtype = tl.float32, is_pure = True, pack = 1)
 
 
@@ -41,10 +41,10 @@ def _int4_residual_kernel(
     stride_m,
     stride_w,
     stride_o,
-    RCP15: tl.constexpr,
-    BLOCK_ROWS: tl.constexpr,
-    GROUP: tl.constexpr,
-    QUANTIZED: tl.constexpr,
+    RCP15: tl.constexpr,  # float32(1 / 15): PyTorch divides by the scalar 15 as a multiply by its reciprocal
+    BLOCK_ROWS: tl.constexpr,  # rows per program
+    GROUP: tl.constexpr,  # quantization group size (columns per program)
+    QUANTIZED: tl.constexpr,  # True: write Q(M16) itself, False: the residual Q(M16) - (M - W)
 ):
     # BLOCK_ROWS rows x one group per program; int64 offsets (a weight may pass 2**31 elements).
     row = tl.program_id(0).to(tl.int64) * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS).to(tl.int64)
@@ -140,5 +140,6 @@ def int4_residual(
             GROUP = group_size,
             QUANTIZED = quantized,
             num_warps = 4,
+            enable_fp_fusion = False,  # eager PyTorch rounds every multiply and add separately
         )
     return out
