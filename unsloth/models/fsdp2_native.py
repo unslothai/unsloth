@@ -2280,7 +2280,9 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
             and hasattr(model, "_set_unshard_async_op")
         ):
             # FSDP2's own all-gather stream pool cannot reuse compute-stream frees (OOMed a T4): gather on the
-            # current stream and keep overlap via explicit one-ahead prefetch.
+            # current stream and keep overlap via explicit prefetch. Two units ahead: one ahead left the PCIe
+            # all-gathers exposed on 2x T4 (Qwen3-8B 16-bit LoRA sharded: 21.0 -> 19.3 s/step at two, +0.36 GiB).
+            # UNSLOTH_FSDP2_PREFETCH_FWD / _BWD set the depths (1 = the previous one-ahead prefetch).
             model._set_unshard_async_op(True)
             if (
                 len(wrapped) > 1
@@ -2288,8 +2290,11 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 and not config.backward_prefetch
                 and not layout.prefetch
             ):
-                from .fsdp2_perf import apply_fsdp2_prefetch
-                apply_fsdp2_prefetch(wrapped, forward_depth = 1, backward_depth = 1)
+                from .fsdp2_perf import apply_fsdp2_prefetch, sharded_prefetch_depths
+                forward_depth, backward_depth = sharded_prefetch_depths()
+                apply_fsdp2_prefetch(
+                    wrapped, forward_depth = forward_depth, backward_depth = backward_depth
+                )
         model._unsloth_reshard_after_forward = False
     setattr(model, _NATIVE_FLAG, True)
     for param in model.parameters():
