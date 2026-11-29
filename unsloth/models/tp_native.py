@@ -3617,7 +3617,9 @@ _VOCAB_PARALLEL = "_unsloth_vocab_parallel"
 # Bytes of float32 logits per rank per chunk of the vocab-parallel cross entropy.
 _VOCAB_CHUNK_BYTES = 256 * 2**20
 # Engagement counters, read by tests: whole-logit gathers and vocab-parallel cross entropy calls.
-VOCAB_PARALLEL_CALLS = {"gather": 0, "cross_entropy": 0}
+VOCAB_PARALLEL_CALLS = {"gather": 0, "cross_entropy": 0, "rows": 0}
+# Set to 0 to run every row (ignored ones included) through the head and three collectives per chunk.
+_VOCAB_CE_COMPACT_ENV = "UNSLOTH_TP_VOCAB_CE_COMPACT"
 
 
 def _vocab_parallel_requested(config):
@@ -3776,6 +3778,17 @@ def _vocab_head_forward(self, x, *args, **kwargs):
     return _GatherVocabFromTP.apply(y, group, rank, tp)
 
 
+def _vocab_ce_compact():
+    """UNSLOTH_TP_VOCAB_CE_COMPACT=0 restores the uncompacted, three-collective vocab-parallel cross entropy."""
+    import os
+    return os.environ.get(_VOCAB_CE_COMPACT_ENV, "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
 def _vocab_ce_chunk(head, x, labels, softcap, scale, group, lo, width):
     """Summed cross entropy of one chunk of tokens from this rank's vocab slice (every rank gets the same)."""
     logits = _vocab_head_local(head, x).float()
@@ -3785,13 +3798,20 @@ def _vocab_ce_chunk(head, x, labels, softcap, scale, group, lo, width):
         logits = softcap * torch.tanh(logits / softcap)
     with torch.no_grad():
         m = _all_reduce_max(logits.amax(-1), group)
-    sum_exp = reduce_from_tp(torch.exp(logits - m.unsqueeze(-1)).sum(-1), group)
-    lse = m + torch.log(sum_exp)
     valid = labels != -100
     local = labels - lo
     owned = valid & (local >= 0) & (local < width)
     picked = logits.gather(-1, torch.where(owned, local, 0).unsqueeze(-1)).squeeze(-1)
-    target = reduce_from_tp(torch.where(owned, picked, 0.0), group)
+    if _vocab_ce_compact():
+        # Both partial sums go over the same group with SUM: one all-reduce of [2, rows] instead of two.
+        partial = torch.stack(
+            (torch.exp(logits - m.unsqueeze(-1)).sum(-1), torch.where(owned, picked, 0.0))
+        )
+        sum_exp, target = reduce_from_tp(partial, group).unbind(0)
+    else:
+        sum_exp = reduce_from_tp(torch.exp(logits - m.unsqueeze(-1)).sum(-1), group)
+        target = reduce_from_tp(torch.where(owned, picked, 0.0), group)
+    lse = m + torch.log(sum_exp)
     return torch.where(valid, lse - target, 0.0).sum()
 
 
@@ -3841,8 +3861,21 @@ def vocab_parallel_cross_entropy(
         shifted = torch.full_like(labels, -100)
         shifted[..., :-1] = labels[..., 1:]
         labels = shifted
-    x = copy_to_tp(hidden_states.reshape(-1, hidden_states.shape[-1]), group)
+    x = hidden_states.reshape(-1, hidden_states.shape[-1])
     labels = labels.reshape(-1)
+    if n_items is None:
+        n_items = (labels != -100).sum().clamp_min(1)
+    if _vocab_ce_compact() and not torch.compiler.is_compiling():
+        # Ignored rows add 0 to the loss: drop them before the head GEMM. Every tp rank holds the same labels, so
+        # the kept rows agree across ranks. An all-ignored batch keeps one (masked) row, so the head and the
+        # collectives still run and every parameter still gets its (zero) gradient.
+        keep = (labels != -100).nonzero().squeeze(-1)
+        if keep.numel() == 0:
+            keep = keep.new_zeros(1)
+        if keep.numel() < labels.numel():
+            x, labels = x.index_select(0, keep), labels.index_select(0, keep)
+    VOCAB_PARALLEL_CALLS["rows"] += int(labels.numel())
+    x = copy_to_tp(x, group)
     scale = logit_scale_multiply or 0
     if logit_scale_divide:
         scale = (scale or 1.0) / logit_scale_divide
@@ -3864,8 +3897,6 @@ def vocab_parallel_cross_entropy(
             use_reentrant = False,
         )
         total = part if total is None else total + part
-    if n_items is None:
-        n_items = (labels != -100).sum().clamp_min(1)
     if torch.is_tensor(n_items):
         n_items = n_items.to(total.device)
     return total / n_items
