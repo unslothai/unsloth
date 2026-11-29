@@ -81,7 +81,7 @@ def test_reads_after_the_pinner_and_stops_on_budget(mapped, monkeypatch):
     gate.set()
     p._thread.join(5)
     assert events[1] == "pinned"
-    assert [e[1] for e in events[2:]] == [0, 8192, 16384]
+    assert [e[1] for e in events[2:]] == [0, 0, 8192, 8192, 16384, 16384]  # each chunk read twice
     assert p.read == 3 * 8192
 
 

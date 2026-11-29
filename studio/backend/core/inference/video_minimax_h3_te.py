@@ -1544,6 +1544,9 @@ class _TEPrefetch:
                         n = os.preadv(fd, [view[: min(_TE_PREFETCH_CHUNK, end - pos)]], pos)
                         if n <= 0:
                             break
+                        # A second (cached) read marks the pages used twice: read-once pages are the first the
+                        # kernel evicts, ahead of the denoiser file's stale pages (L4: all 24 GB were re-read).
+                        os.preadv(fd, [view[:n]], pos)
                         pos += n
                         self.read += n
             finally:
