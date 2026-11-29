@@ -439,7 +439,7 @@ def test_worker_applies_the_budget_only_where_auto_offload_sizes_to_it():
     src = (Path(__file__).resolve().parents[1] / "core" / "training" / "worker.py").read_text(
         encoding = "utf-8"
     )
-    gate = src[src.index("# ── 2b. Training VRAM budget ──") :][:900]
+    gate = src[src.index("def _configure_training_vram_budget") :][:900]
     for needle in (
         'config.get("offload_layers") == "auto"',
         'config.get("is_decision")',
@@ -448,7 +448,7 @@ def test_worker_applies_the_budget_only_where_auto_offload_sizes_to_it():
     ):
         assert needle in gate
     # The budget lands before the decision / embedding branches return, so the gate has to.
-    assert src.index("# ── 2b. Training VRAM budget ──") < src.index(
+    assert src.index("def _configure_training_vram_budget") < src.index(
         'if config.get("is_decision", False):'
     )
 
