@@ -204,7 +204,6 @@ def _score(
         "mm_token_type_ids": None,
         "B": 1,
         "multiplier": 1,
-        # Whole-batch scoring: no loss micro-batch split (tests/test_grpo_micro_batch_scoring.py).
         "_policy_rows": None,
         "total_rows": ids.shape[0],
         "seq_len": ids.shape[1],

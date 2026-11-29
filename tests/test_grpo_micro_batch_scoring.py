@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The GRPO no-grad old / ref pass must score the same rows, in the same order, as each loss micro-batch.
-
-TRL scores the whole generation batch, then shuffles it with torch.randperm and splits it into
-steps_per_generation micro-batches. Where a forward's result depends on its batch shape (float16 GEMMs on
-sm75), a whole-batch score differs from the loss's micro-batch score, so a fresh adapter starts at KL != 0."""
-
 import ast
 import os
 from pathlib import Path
@@ -47,8 +41,6 @@ def _split_tensor_dict(d, num_chunks):
 
 
 class _Trainer:
-    """Scorer whose result depends on the forward's rows (as a batch-shape dependent GEMM's does)."""
-
     def __init__(
         self,
         rows,
@@ -110,7 +102,6 @@ def test_ref_rows_match_loss_micro_batches(rows, steps):
         )
     assert ent is None and aux is None
     assert trainer.calls == [(rows, 7)] * steps
-    # TRL: shuffle the scored batch, split it; the loss scores each micro-batch alone.
     batches = _split_tensor_dict(_shuffle_sequence_dict({"ids": ids, "ref": ref}), steps)
     trainer._unsloth_grpo_micro_batch_left_pad = 3
     for b in batches:
@@ -120,7 +111,6 @@ def test_ref_rows_match_loss_micro_batches(rows, steps):
 
 
 def test_whole_batch_score_differs_when_off(monkeypatch):
-    # The kill switch restores the whole-batch score, which a row-dependent forward rounds differently.
     monkeypatch.setenv("UNSLOTH_GRPO_MICRO_BATCH_SCORING", "0")
     torch.manual_seed(1234)
     trainer = _Trainer(4, 2)

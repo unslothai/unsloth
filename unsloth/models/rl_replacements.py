@@ -5183,7 +5183,6 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                     *args,
                     **kwargs,
                 )
-            # Rollout old / ref scoring of a whole generation batch: scored below in the loss's micro-batches.
             _policy_rows = _unsloth_grpo_policy_micro_batches(self, input_ids, args, kwargs)
             _batch_input_ids, _batch_attention_mask = input_ids, attention_mask
             _unsloth_grpo_autocast(self)
@@ -5455,7 +5454,6 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                         _eos_rows = None
                 else:
                     max_left_pad = torch.max(left_pad_tokens_per_prompt).item()
-                # A micro-batch of a generation batch keeps the batch's window, as the loss does.
                 _batch_left_pad = getattr(self, "_unsloth_grpo_micro_batch_left_pad", None)
                 if _batch_left_pad is not None:
                     max_left_pad = max(int(max_left_pad), int(_batch_left_pad))
@@ -7057,14 +7055,7 @@ def _unsloth_grpo_old_logps_from_new(trainer):
 def _unsloth_grpo_policy_micro_batches(trainer, input_ids, args, kwargs):
     """The loss's micro-batch rows when a no-grad pass scores a whole training generation batch, else None.
 
-    TRL scores the old / ref logps over the generation batch, then shuffles it with torch.randperm and splits
-    it into steps_per_generation micro-batches for the loss. Batch-shape dependent GEMMs round a whole-batch
-    forward differently from a micro-batch one, so a fresh adapter starts at KL != 0.
-    Seen on T4 float16, L4 and A100 bfloat16 and float16, and B200 bfloat16 (Llama-3.2-1B).
-    Row order matters too, even at steps_per_generation=1: Gemma 3's packed flex attention rounds a
-    document by its offset in the packed row (B200 bfloat16, compile + packing on).
-    Scoring each micro-batch's own rows, in its order, makes the two forwards the same.
-    UNSLOTH_GRPO_MICRO_BATCH_SCORING=0 scores the whole batch at once, in rollout order."""
+    Row order matters even at steps_per_generation=1: Gemma 3's packed flex attention rounds by row offset."""
     import os
     import torch
 
@@ -7085,7 +7076,6 @@ def _unsloth_grpo_policy_micro_batches(trainer, input_ids, args, kwargs):
         return None
     model = getattr(trainer, "model", None)
     if model is None or not getattr(model, "training", False):
-        # Evaluation scores and consumes the batch whole, without a shuffle.
         return None
     try:
         rows = int(trainer.args.per_device_train_batch_size)
@@ -7121,8 +7111,7 @@ def _unsloth_grpo_score_micro_batches(
     kwargs,
     max_left_pad,
 ):
-    """Score each micro-batch alone over the whole batch's logits_to_keep + max_left_pad window (the loss
-    sizes its window from these logps) and lay the rows back in scoring order."""
+    """Score each micro-batch alone over the batch's window, then scatter the rows back into batch order."""
     outputs = []
     trainer._unsloth_grpo_micro_batch_scoring = True
     trainer._unsloth_grpo_micro_batch_left_pad = int(max_left_pad)
