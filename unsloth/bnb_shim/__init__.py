@@ -185,7 +185,8 @@ def _probe_key(torch):
             "python": sys.version,
             "torch": str(torch.__version__),
             "cuda": torch.version.cuda,
-            "hip": getattr(torch.version, "hip", None),
+            # torch.__version__ above carries the +rocm tag; the guarded-file lint keeps hip reads in _is_rocm_torch.
+            "rocm": _is_rocm_torch(torch),
             "driver": driver() if driver is not None else None,
             "capability": [
                 list(torch.cuda.get_device_capability(i)) for i in range(torch.cuda.device_count())

@@ -1878,9 +1878,9 @@ if _SHIM_ROWS:
     try:
         # The stand-in's matmul_4bit routes here; bound now so a first call under torch.compile finds it.
         # The stand-in is imported as the top level bitsandbytes package, not under unsloth.bnb_shim.
-        import importlib
-        _shim_functions = importlib.import_module(bnb.__name__ + ".autograd._functions")
-        _shim_functions._KERNELS[:] = [sys.modules[__name__]]
+        if bnb.__name__ == "bitsandbytes":
+            from bitsandbytes.autograd import _functions as _shim_functions
+            _shim_functions._KERNELS[:] = [sys.modules[__name__]]
     except Exception:
         pass
 
