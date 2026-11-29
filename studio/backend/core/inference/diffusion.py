@@ -265,6 +265,7 @@ from .diffusion_memory import (
     reference_kv_cache_mib,
     image_activation_verdict,
     ACTIVATION_REFUSE,
+    _offload_groups,
     graph_release_fits,
     guard_release_graphs_enabled,
     raise_on_unified_memory_shortfall,
@@ -353,6 +354,7 @@ from .diffusion_speed import (
     family_compiles_regionally,
     fp16_compile_explicit_only,
     fp16_unet_offloaded,
+    unset_speed_on_rocm,
     fused_qkv_added_bytes,
     fresh_compile_count,
     restore_unfused_projections,
@@ -399,6 +401,7 @@ from . import diffusion_prompt_cache as prompt_cache
 from . import diffusion_embeddings
 from . import diffusion_te_release as te_release
 from . import diffusion_te_residency as te_residency
+from . import diffusion_vae_park as vae_park
 from . import diffusion_gguf_compile as gguf_compile
 from . import diffusion_bg_compile as bg_compile
 from . import diffusion_cuda_graph as cuda_graph
@@ -2103,6 +2106,7 @@ class _LoadingState:
     # (repo, filename, declared size, repo bytes when claimed) for one named file; the scan counts only the bytes this load adds.
     asset_files: tuple[tuple[str, str, int, int], ...] = ()
     account_id: Optional[str] = None
+    on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None
     # Only one file read from repo_id counts, so an artifact mirror ignores sibling quants.
     gguf_filename: Optional[str] = None
     # ``(repo, filename, size)`` for every file this load downloads, from ``_planned_progress_files``: the ONE answer
@@ -2118,6 +2122,10 @@ class _LoadingState:
     finalized_scan: Optional[tuple[int, int]] = None
     # The load published its pipeline (status() reads loaded) and only finishes its tail: encoder pins, heap trim.
     committed: bool = False
+    # MiniMax-H3-Image only: re-plans ``planned_files`` when its loader fetches a different DiT than the plan priced.
+    h3_image_dit_source: Optional[Callable[[Optional[str]], None]] = None
+    # ... and re-plans the encoder files when the loader defers the encoder or falls back to bf16.
+    h3_image_te_source: Optional[Callable[[str], None]] = None
 
 
 def _account_owned_load(method):
@@ -3967,6 +3975,26 @@ def _guard_graph_handles(state: Any) -> tuple:
     return tuple(handles.values())
 
 
+def _edit_vae_park_credit(
+    pipe: Any, state_pipe: Any, guard_target: Any, guard_kwargs: dict, short_mib: int
+) -> int:
+    """MiB to credit an edit whose VAE waits on the host through the denoise, else 0: only a hookless resident
+    transformer (hooking it is what the credit avoids), a VAE wholly on the guard's card that covers the live
+    shortfall ``short_mib``, and only when the guard then admits the request."""
+    try:
+        transformer = getattr(state_pipe, "transformer", None)
+        if transformer is None or _offload_groups(transformer):
+            return 0
+        if _vae_on_other_card(pipe, guard_target) is not None:
+            return 0
+        mib = vae_park.parkable_mib(getattr(pipe, "vae", None), guard_target.torch_device)
+        if mib <= 0 or int(short_mib) > mib or not vae_park.credit_fits(guard_kwargs, mib):
+            return 0
+        return mib
+    except Exception:  # noqa: BLE001 - unknown: the transformer streams as before
+        return 0
+
+
 def _release_graphs_for_guard(
     state: Any, guard_kwargs: dict, rebuild: Callable[[], dict], logger: Any
 ) -> dict:
@@ -5311,6 +5339,21 @@ def _measured_sizes(
         }
     except Exception:  # noqa: BLE001 - no verdict: today's rules
         return {}
+
+
+def _seeded_verdict_ok(state: Any, verdict: Optional[dict]) -> bool:
+    """Seeded rows may render at this size: bit-exact replay, or a neighbour-exact win the G2c verdict admits."""
+    from . import diffusion_batch_race
+    from .diffusion_batch_quality import path_of, seeded_quality_ok
+
+    if diffusion_batch_race.seeded_join_ok(verdict):
+        return True
+    return (
+        isinstance(verdict, dict)
+        and bool(verdict.get("promoted"))
+        and bool(verdict.get("neighbour_exact"))
+        and seeded_quality_ok(state, path_of(verdict))
+    )
 
 
 def _note_small_host_hosted_int8(pipe: Any, reason: str, *, picked: bool) -> None:
@@ -6767,6 +6810,7 @@ class DiffusionBackend:
         nvfp4_route: Any = None,
         int8_attention: Optional[str] = None,
         lora_fuse: Optional[str] = None,
+        on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
     ) -> dict[str, Any]:
         """Validate, then run the (slow) load on a daemon thread. Returns at once.
 
@@ -6892,6 +6936,7 @@ class DiffusionBackend:
                 base_repo = fam.base_repo,
                 account_id = current_account_id(),
                 gguf_filename = gguf_filename,
+                on_load_ready = on_load_ready,
             )
 
         account_thread(
@@ -7002,7 +7047,9 @@ class DiffusionBackend:
                     kwargs["_checkpoint_base"] = checkpoint_base
             kwargs["base_repo"] = base
             if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
-                # Its loader fetches only the files it reads, so the generic estimate / prefetch is skipped.
+                # Its loader fetches only the files it reads, so the generic estimate / prefetch is skipped; the
+                # progress plan lists exactly those files instead (an empty plan read "downloading 0/0" throughout).
+                self._claim_h3_image_progress(kwargs, base, fam, token)
                 self.load_pipeline(**kwargs)
                 with self._load_cancel_lock:
                     if self._load_token == token:
@@ -7531,6 +7578,10 @@ class DiffusionBackend:
         self._state = state
         if self._loading is not None:
             self._loading.committed = True
+            callback = self._loading.on_load_ready
+            self._loading.on_load_ready = None
+            if callback is not None:
+                callback(state.family)
 
     def load_tail_pending(self) -> bool:
         """The in-flight load already published its pipeline and only finishes its tail (encoder pins, heap trim):
@@ -7598,10 +7649,17 @@ class DiffusionBackend:
         """H3-Image encoder files (hosted int8 + H3 config, or H3 bf16), never the bundled copy."""
         from huggingface_hub import HfApi
 
-        from .diffusion_minimax_h3_image import H3_IMAGE_TEXT_ENCODER_REPO, h3_image_te_scheme
+        from .diffusion_minimax_h3_image import (
+            H3_IMAGE_TE_CONFIG_FILE,
+            H3_IMAGE_TEXT_ENCODER_REPO,
+            h3_image_te_fetch_repo,
+            h3_image_te_scheme,
+        )
         from .video_minimax_h3_te import h3_te_quant_filename, h3_te_quant_source
 
         scheme = h3_image_te_scheme(text_encoder_quant)
+        # The repo the load reads the encoder from: the unsloth mirror unless the upstream already holds it.
+        te_repo = h3_image_te_fetch_repo(H3_IMAGE_TEXT_ENCODER_REPO, scheme)
         if scheme:
             wanted = {
                 "text_encoder": (
@@ -7609,14 +7667,14 @@ class DiffusionBackend:
                     lambda name: name == h3_te_quant_filename(scheme),
                 ),
                 "text_encoder_config": (
-                    H3_IMAGE_TEXT_ENCODER_REPO,
-                    lambda name: name == "text_encoder/config.json",
+                    te_repo,
+                    lambda name: name == H3_IMAGE_TE_CONFIG_FILE,
                 ),
             }
         else:
             wanted = {
                 "text_encoder": (
-                    H3_IMAGE_TEXT_ENCODER_REPO,
+                    te_repo,
                     lambda name: name.startswith("text_encoder/"),
                 )
             }
@@ -7643,6 +7701,150 @@ class DiffusionBackend:
                 files = []
             planned[component] = (repo, files)
         return planned
+
+    def _h3_image_progress_files(
+        self,
+        fam: Any,
+        base: str,
+        dit_scheme: Optional[str],
+        text_encoder_quant: Optional[str],
+        hf_token: Optional[str],
+        listings: dict[str, dict[str, tuple[int, Optional[str]]]],
+        include_te: bool = True,
+    ) -> tuple[tuple[tuple[str, str, int], ...], dict[tuple[str, str], str]]:
+        """``(planned_files, blob keys)`` for the files the H3-Image loader reads with ``dit_scheme``
+        (None = bf16 shards). Raises on an unlistable base: no plan beats a wrong one."""
+        from fnmatch import fnmatch
+
+        from huggingface_hub import HfApi
+
+        from .diffusion_families import family_prequant_filename, family_prequant_repo
+        from .diffusion_minimax_h3_image import (
+            H3_IMAGE_BASE_PATTERNS,
+            H3_IMAGE_DENSE_DIT_PATTERNS,
+        )
+
+        def listing(repo: str) -> dict[str, tuple[int, Optional[str]]]:
+            if repo not in listings:
+                info = hub_reachability.model_info(
+                    HfApi(token = hf_token or None),
+                    repo,
+                    files_metadata = True,
+                    skip_when_unreachable = False,
+                )
+                listings[repo] = {
+                    s.rfilename: (int(s.size), _sibling_blob_key(s))
+                    for s in getattr(info, "siblings", None) or ()
+                    if getattr(s, "size", None) is not None
+                }
+            return listings[repo]
+
+        planned: dict[tuple[str, str], tuple[str, str, int]] = {}
+        keys: dict[tuple[str, str], str] = {}
+
+        def add(repo: str, name: str, size: int, key: Optional[str]) -> None:
+            planned.setdefault((repo.lower(), name), (repo, name, int(size)))
+            if key:
+                keys[(repo.lower(), name)] = key
+
+        hosted = None
+        if dit_scheme:
+            repo = family_prequant_repo(fam, dit_scheme, base)
+            filename = family_prequant_filename(fam, dit_scheme)
+            if repo and filename and filename in listing(repo):
+                hosted = (repo, filename)
+        patterns = tuple(H3_IMAGE_BASE_PATTERNS) + (
+            () if hosted else tuple(H3_IMAGE_DENSE_DIT_PATTERNS)
+        )
+        for name, (size, key) in listing(base).items():
+            if any(fnmatch(name, pattern) for pattern in patterns):
+                add(base, name, size, key)
+        if hosted:
+            size, key = listing(hosted[0])[hosted[1]]
+            add(hosted[0], hosted[1], size, key)
+        te_plan = self._h3_image_te_plan_files(text_encoder_quant, hf_token) if include_te else {}
+        for repo, files in te_plan.values():
+            try:
+                # Blob keys let a resumed encoder download count its .incomplete bytes, as the base files do.
+                te_listing = listing(repo)
+            except Exception:  # noqa: BLE001 - sizes are known; only the resume keys are missing
+                te_listing = {}
+            for name, size in files:
+                add(repo, name, size, te_listing.get(name, (0, None))[1])
+        return tuple(planned.values()), keys
+
+    def _claim_h3_image_progress(
+        self, kwargs: dict[str, Any], base: str, fam: Any, token: Any
+    ) -> None:
+        """Publishes the files this H3-Image load reads as its progress plan. Best effort: a local folder,
+        an offline load or a failed listing keeps the phase-only report."""
+        if not base or _is_local_path(base) or kwargs.get("local_files_only"):
+            return
+        hf_token = kwargs.get("hf_token")
+        te_quant = kwargs.get("text_encoder_quant")
+        listings: dict[str, dict[str, tuple[int, Optional[str]]]] = {}
+        planned_scheme = (
+            None
+            if _has_active_lora(kwargs.get("loras"))
+            else self._h3_image_planned_dit_scheme(
+                fam, kwargs.get("transformer_quant"), kwargs.get("gpu_ordinal"), None, te_quant
+            )
+        )
+        current = {"scheme": planned_scheme, "te": True, "te_quant": te_quant}
+
+        def publish(
+            scheme: Optional[str],
+            include_te: bool = True,
+            te_files_quant: Any = te_quant,
+        ) -> None:
+            planned, keys = self._h3_image_progress_files(
+                fam, base, scheme, te_files_quant, hf_token, listings, include_te
+            )
+            total = sum(size for _r, _n, size in planned)
+            if not total:
+                return
+            baseline = self._incomplete_blob_sizes({repo for repo, _n, _s in planned})
+            with self._load_cancel_lock:
+                loading = self._loading
+                if self._load_token != token or loading is None:
+                    return
+                loading.base_repo = base
+                loading.fetch_repo = base
+                loading.planned_blob_keys = keys
+                loading.incomplete_baseline = baseline
+                loading.finalized_scan = None
+                loading.asset_repos = tuple(
+                    dict.fromkeys(
+                        loading.asset_repos
+                        + tuple(repo for repo, _n, _s in planned if repo != base)
+                    )
+                )
+                # Last: load_progress reads lock-free and takes the planned path once this is set.
+                loading.planned_files = planned
+                loading.expected_bytes = total
+            current["scheme"] = scheme
+            current["te"] = include_te
+            current["te_quant"] = te_files_quant
+
+        def on_dit_source(scheme: Optional[str]) -> None:
+            if scheme != current["scheme"]:
+                publish(scheme, current["te"], current["te_quant"])
+
+        def on_te_source(source: str) -> None:
+            if source == "deferred" and current["te"]:
+                publish(current["scheme"], False, current["te_quant"])
+            elif source == "bf16" and current["te_quant"] != "bf16":
+                publish(current["scheme"], current["te"], "bf16")
+
+        try:
+            publish(planned_scheme)
+        except Exception as exc:  # noqa: BLE001 - progress only: the load still runs and reports its phase
+            logger.warning("diffusion.h3_image_progress_plan_failed: %s", exc)
+            return
+        with self._load_cancel_lock:
+            if self._load_token == token and self._loading is not None:
+                self._loading.h3_image_dit_source = on_dit_source
+                self._loading.h3_image_te_source = on_te_source
 
     def _h3_image_planned_dit_scheme(
         self,
@@ -12751,6 +12953,20 @@ class DiffusionBackend:
                         and compile_eligible(target, is_gguf = False, family = fam, probe = False)
                         and not fp16_compile_explicit_only(target)
                     )
+                    # Unset speed that will never compile on ROCm: `eager` keeps TunableOp / MIOpen db / weight pitch.
+                    promoted = unset_speed_on_rocm(
+                        speed_mode,
+                        effective_speed,
+                        target,
+                        deferred = speed_deferred,
+                        quantized = transformer_quant_engaged is not None or comfy_compile,
+                    )
+                    if promoted != effective_speed:
+                        logger.info(
+                            "diffusion.speed: speed_mode=%s (unset, and this ROCm load does not compile)",
+                            promoted,
+                        )
+                        effective_speed = promoted
                     # Speed optims run before placement: snapshot the global backend flags for unload restore.
                     backend_flags_before = snapshot_backend_flags()
                     # Pick the attention kernel BEFORE compile: auto upgrades to cuDNN fused attention on NVIDIA (~1.18x)
@@ -12959,6 +13175,19 @@ class DiffusionBackend:
                         install_ref_preprocess(pipe, logger = logger)
                     except Exception as exc:  # noqa: BLE001 - optional: stock CPU path stays
                         logger.warning("diffusion.ref_preprocess: not installed: %s", exc)
+                    # Apple MPS: a GGUF linear keeps the weight its first forward dequantised (bit-identical).
+                    if gguf_transformer:
+                        try:
+                            from . import diffusion_gguf_dense_cache as gguf_dense_cache
+                            gguf_dense_cache.install(
+                                getattr(pipe, "transformer", None),
+                                device = getattr(target, "device", None),
+                                offloaded = plan.offload_policy != OFFLOAD_NONE
+                                or bool(split_expected),
+                                logger = logger,
+                            )
+                        except Exception as exc:  # noqa: BLE001 - optional: per-step dequant stays
+                            logger.warning("diffusion.gguf_dense_cache: not installed: %s", exc)
 
                     self._raise_if_load_cancelled(_load_token)
                     speed_offload = plan.offload_policy != OFFLOAD_NONE and not split_expected
@@ -13792,6 +14021,34 @@ class DiffusionBackend:
         trim_host_heap_after_load(logger)
         return self.status()
 
+    def _h3_image_dit_source_hook(self, load_token: Any) -> Callable[[Optional[str]], None]:
+        """The loader's DiT-source callback for the in-flight load ``load_token`` (a no-op once it is not current)."""
+
+        def hook(scheme: Optional[str]) -> None:
+            with self._load_cancel_lock:
+                loading = self._loading
+                if loading is None or self._load_token != load_token:
+                    return
+                replan = loading.h3_image_dit_source
+            if replan is not None:
+                replan(scheme)
+
+        return hook
+
+    def _h3_image_te_source_hook(self, load_token: Any) -> Callable[[str], None]:
+        """The loader's encoder-source callback for the in-flight load ``load_token`` (a no-op once not current)."""
+
+        def hook(source: str) -> None:
+            with self._load_cancel_lock:
+                loading = self._loading
+                if loading is None or self._load_token != load_token:
+                    return
+                replan = loading.h3_image_te_source
+            if replan is not None:
+                replan(source)
+
+        return hook
+
     def _load_h3_image_locked(
         self,
         *,
@@ -13842,6 +14099,8 @@ class DiffusionBackend:
             check_cancelled = lambda: self._raise_if_load_cancelled(load_token),
             int8_policy = int8_policy,
             attention_backend = attention_backend,
+            on_dit_source = self._h3_image_dit_source_hook(load_token),
+            on_te_source = self._h3_image_te_source_hook(load_token),
         )
         if baked:
             pipe._unsloth_loras = baked
@@ -16987,6 +17246,7 @@ class DiffusionBackend:
             applied_embeddings: Optional[diffusion_embeddings.AppliedEmbeddings] = None
             applied_shift: Optional[float] = None
             restore_vae: Optional[Callable[[], None]] = None
+            restore_vae_park: Optional[Callable[[], None]] = None
             restore_resident: Optional[Callable[[], None]] = None
             bg = None
             # Kicked from the finally below: an offloaded denoiser's placement (restore_resident) must be back first.
@@ -17536,6 +17796,9 @@ class DiffusionBackend:
                 guard_condition_pixels = 0
                 guard_reference_pixels = 0
                 guard_kv_mib = 0
+                guard_vae_park_mib = 0
+                # a VAE return that failed after the last edit: back on the card before anything prices or runs
+                vae_park.finish_pending(getattr(state.pipe, "vae", None))
 
                 try:
                     # Forward dims, not sliders: conditioned workflows size from the input image; same derivation as the compile-cache registration below.
@@ -17644,7 +17907,9 @@ class DiffusionBackend:
                     def _guard_kwargs() -> dict:
                         return dict(
                             # Not the settled snapshot: its empty_cache() is wrong per generation (re-mallocs activations).
-                            device_memory = reclaimable_snapshot_device_memory(guard_target),
+                            device_memory = vae_park.credited_memory(
+                                reclaimable_snapshot_device_memory(guard_target), guard_vae_park_mib
+                            ),
                             width = guard_width,
                             height = guard_height,
                             batch_size = guard_batch,
@@ -17693,6 +17958,19 @@ class DiffusionBackend:
                                 )
                                 if fits.action != ACTIVATION_REFUSE:
                                     extra_mib = short
+                            if short is not None and extra_mib > resident_group_mib(state.pipe):
+                                # Free the idle VAE rather than hook the resident transformer (recompiles text-to-image)
+                                guard_vae_park_mib = _edit_vae_park_credit(
+                                    pipe, state.pipe, guard_target, _guard_kwargs(), short
+                                )
+                                if guard_vae_park_mib:
+                                    restore_vae_park = vae_park.arm(
+                                        pipe, pipe.vae, guard_target.torch_device, logger
+                                    )
+                                    if restore_vae_park is None:
+                                        guard_vae_park_mib = 0
+                                    else:
+                                        extra_mib = 0
                     if (
                         extra_mib > 0
                         and guard_condition_pixels > 0
@@ -18192,6 +18470,11 @@ class DiffusionBackend:
                                 cuda_graph.reset_all(state.cuda_graphs)
                             if len(chunk) < 2 or not oom:
                                 raise
+                            from .diffusion_batched import oom_split_blocked
+
+                            if oom_split_blocked():
+                                # Admitted only at this size (a seeded cohort, a race arm): the caller decides.
+                                raise
                             # OOM backoff: halve the failed chunk and retry; per-image seeds keep every retry reproducible.
                             empty_cache = getattr(getattr(torch, "cuda", None), "empty_cache", None)
                             if callable(empty_cache):
@@ -18425,6 +18708,13 @@ class DiffusionBackend:
                         reset_static_step_skip(static_skip_pipe, None)
                     except Exception as exc:  # noqa: BLE001
                         logger.debug("diffusion.step_skip: reset failed: %s", exc)
+                if restore_vae_park is not None:
+                    try:
+                        restore_vae_park()
+                    except Exception as exc:  # noqa: BLE001 - the decode wrapper already brought it back
+                        logger.warning(
+                            "diffusion.memory: VAE return after the edit failed: %s", exc
+                        )
                 if restore_vae is not None:
                     restore_vae()
                 end_cfg_render(getattr(state, "pipe", None))
@@ -18574,7 +18864,6 @@ class DiffusionBackend:
         state = self._state
         if state is None:
             return False
-        from . import diffusion_batch_race
         from .image_request_batching import batch_max
 
         admitted = self.coalesce_batch_sizes(width, height, guidance, steps, layout)
@@ -18583,20 +18872,30 @@ class DiffusionBackend:
         if not sizes:
             return False
         measured = _measured_sizes(state, width, height, guidance, steps, layout)
-        from .diffusion_batch_quality import path_of, seeded_quality_ok
+        return all(_seeded_verdict_ok(state, measured.get(k)) for k in sizes)
 
-        def ok(verdict: Optional[dict]) -> bool:
-            if diffusion_batch_race.seeded_join_ok(verdict):
-                return True
-            # Seeded rows may join a neighbour-exact win where this card's G2c verdict admits them.
-            return (
-                isinstance(verdict, dict)
-                and bool(verdict.get("promoted"))
-                and bool(verdict.get("neighbour_exact"))
-                and seeded_quality_ok(state, path_of(verdict))
-            )
+    def coalesce_seeded_sizes(
+        self,
+        width: Any,
+        height: Any,
+        guidance: Optional[float],
+        images: int,
+        steps: Optional[int] = None,
+        layout: Any = None,
+    ) -> frozenset:
+        """Call sizes a seeded request may render at (same per-size rule as coalesce_seeded_ok)."""
+        state = self._state
+        if state is None:
+            return frozenset()
+        from .image_request_batching import batch_max
 
-        return all(ok(measured.get(k)) for k in sizes)
+        admitted = self.coalesce_batch_sizes(width, height, guidance, steps, layout)
+        sizes = set(range(2, batch_max() + 1)) if admitted is None else set(admitted)
+        sizes = {k for k in sizes if k > int(images or 1)}
+        if not sizes:
+            return frozenset()
+        measured = _measured_sizes(state, width, height, guidance, steps, layout)
+        return frozenset(k for k in sizes if _seeded_verdict_ok(state, measured.get(k)))
 
     def batch_race(
         self,
@@ -18605,7 +18904,7 @@ class DiffusionBackend:
         height: int,
         steps: Optional[int] = None,
         guidance: Optional[float] = None,
-        sizes: tuple = (2, 4),
+        sizes: Optional[tuple] = None,
         repeats: int = 5,
         accuracy: bool = True,
     ) -> dict:
@@ -18614,6 +18913,8 @@ class DiffusionBackend:
         from . import diffusion_batch_race
         from .image_request_batching import collecting
 
+        if sizes is None:
+            sizes = diffusion_batch_race.RACE_SIZES
         state = self._state
         if state is None:
             raise diffusion_batch_race.RaceRefused("no image model is loaded")

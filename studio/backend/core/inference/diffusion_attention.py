@@ -4196,6 +4196,7 @@ def apply_attention_backend(
     speed_unset_only: bool = False,
     int8_policy: Any = None,
     fallback: Any = None,
+    strided_processors: bool = False,
 ) -> Optional[str]:
     """Sets the backend on every DiT (None means native, set explicitly so an earlier pin cannot leak).
 
@@ -4212,11 +4213,17 @@ def apply_attention_backend(
     (``on``, the name, the env switch ``1``) layers INT8 on top of it.
 
     ``fallback`` (``explicit_pick_fallback``): what runs when ``backend`` ends on native SDPA, i.e. an explicit kernel
-    that could not engage; the decline record keeps the kernel that was asked for and names what runs instead."""
-    engaged = _apply_attention_backend(pipe, backend, logger = logger, target = target)
+    that could not engage.
+
+    ``strided_processors``: callers whose processors call SDPA themselves; ``auto`` names native's kernel instead."""
+    engaged = _apply_attention_backend(
+        pipe, backend, logger = logger, target = target, strided_processors = strided_processors
+    )
     if fallback is not None and _status_name(engaged) == ATTN_NATIVE:
         first = attention_decline(pipe)
-        engaged = _apply_attention_backend(pipe, fallback, logger = logger, target = target)
+        engaged = _apply_attention_backend(
+            pipe, fallback, logger = logger, target = target, strided_processors = strided_processors
+        )
         if isinstance(first, dict):
             _stamp_decline(pipe, {**first, "engaged": _status_name(engaged)})
         if logger is not None:
@@ -4297,12 +4304,15 @@ def _apply_attention_backend(
     *,
     logger: Any = None,
     target: Any = None,
+    strided_processors: bool = False,
 ) -> Optional[str]:
     """Sets ``backend`` (or native) on every DiT and returns what engaged; a decline is recorded in ``ATTENTION_DECLINE_ATTR``."""
     _APPLY_NOTES.why = None
     tried = None if backend in (None, ROCM_FLASH_CANDIDATE) else str(backend)
     try:
-        engaged = _apply_attention_backend_impl(pipe, backend, logger = logger, target = target)
+        engaged = _apply_attention_backend_impl(
+            pipe, backend, logger = logger, target = target, strided_processors = strided_processors
+        )
     finally:
         why = getattr(_APPLY_NOTES, "why", None)
         _APPLY_NOTES.why = None
@@ -4319,7 +4329,9 @@ def _apply_attention_backend_impl(
     *,
     logger: Any = None,
     target: Any = None,
+    strided_processors: bool = False,
 ) -> Optional[str]:
+    native_kernel = False
     if target is not None:
         try:
             guard_rocm_fused_sdpa(target, logger)
@@ -4429,25 +4441,44 @@ def _apply_attention_backend_impl(
             and target is not None
             and _native_dispatches_cudnn(pipe, target)
         ):
-            if logger is not None:
-                logger.info(
-                    "diffusion.attention: auto keeps native SDPA (it already dispatches cuDNN on this Blackwell card; "
-                    "%s=0 pins cuDNN)",
-                    BLACKWELL_NATIVE_ATTN_ENV,
-                )
-            backend = None
+            if strided_processors:
+                native_kernel = True
+                if logger is not None:
+                    logger.info(
+                        "diffusion.attention: auto names cuDNN for the strided attention processors (native SDPA "
+                        "already dispatches it on this Blackwell card, so they call it unwrapped)"
+                    )
+            else:
+                if logger is not None:
+                    logger.info(
+                        "diffusion.attention: auto keeps native SDPA (it already dispatches cuDNN on this Blackwell "
+                        "card; %s=0 pins cuDNN)",
+                        BLACKWELL_NATIVE_ATTN_ENV,
+                    )
+                backend = None
         if (
             isinstance(backend, _AutoCudnn)
+            and not native_kernel
             and target is not None
             and _native_flash_measured_faster(pipe, target)
         ):
-            if logger is not None:
-                logger.info(
-                    "diffusion.attention: auto keeps native SDPA (flash attention measured faster than the cuDNN "
-                    "pin on this card; %s=0 pins cuDNN)",
-                    NATIVE_FLASH_ATTN_ENV,
-                )
-            backend = None
+            if strided_processors:
+                # native runs flash at every head dim here: naming it runs the same kernel, unwrapped
+                native_kernel = True
+                if logger is not None:
+                    logger.info(
+                        "diffusion.attention: auto names flash SDPA for the strided attention processors (native "
+                        "SDPA already dispatches it on this card, so they call it unwrapped)"
+                    )
+                backend = "_native_flash"
+            else:
+                if logger is not None:
+                    logger.info(
+                        "diffusion.attention: auto keeps native SDPA (flash attention measured faster than the "
+                        "cuDNN pin on this card; %s=0 pins cuDNN)",
+                        NATIVE_FLASH_ATTN_ENV,
+                    )
+                backend = None
         auto_pick = isinstance(backend, _AutoCudnn)
         if backend is not None:
             backend = str(backend)
@@ -4486,7 +4517,7 @@ def _apply_attention_backend_impl(
                     _warn(logger, ATTN_NATIVE, exc)
             engaged = False
         if engaged:
-            _tag_dits(pipe, backend, auto_pick = auto_pick)
+            _tag_dits(pipe, backend, auto_pick = auto_pick, native_kernel = native_kernel)
             if backend == "_native_cudnn" and target is not None and _is_cuda_nvidia(target):
                 from .diffusion_flux3_attn import install as install_flux3_strided
                 from .diffusion_qwenimage21_attn import install as install_q21_strided
@@ -4517,17 +4548,21 @@ def _apply_attention_backend_impl(
 ATTENTION_BACKEND_ATTR = "_unsloth_attention_backend"
 # auto's cuDNN pick, not explicit: diffusion_krea2_prefix_kv may swap it for flash on mask-free calls
 ATTENTION_AUTO_PICK_ATTR = "_unsloth_attention_auto_pick"
+# the pin is the kernel native SDPA dispatches at every head dim: strided processors may skip the sdpa_kernel wrapper
+NATIVE_KERNEL_ATTR = "_unsloth_attention_native_kernel"
 
 
 def _tag_dits(
     pipe: Any,
     backend: Optional[str],
     auto_pick: bool = False,
+    native_kernel: bool = False,
 ) -> None:
     for dit in _attention_dits(pipe):
         try:
             setattr(dit, ATTENTION_BACKEND_ATTR, backend)
             setattr(dit, ATTENTION_AUTO_PICK_ATTR, bool(auto_pick and backend is not None))
+            setattr(dit, NATIVE_KERNEL_ATTR, bool(native_kernel and backend is not None))
         except Exception:  # noqa: BLE001
             pass
 

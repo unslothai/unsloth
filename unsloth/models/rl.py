@@ -48,6 +48,7 @@ except ImportError:  # unsloth_zoo predates the scope
 from ..device_type import DEVICE_COUNT, DEVICE_TYPE, clean_gpu_cache
 from . import _decode_graphs
 from .rl_replacements import (
+    _EXPERIMENTAL_FAST_GENERATE,
     _class_source,
     _unsloth_forward_returns_hidden_states,
     _unsloth_get_model_config,
@@ -533,10 +534,30 @@ def PatchRL(FastLanguageModel):
                 setattr(current_trainer, unwrap, unsloth_unwrap_model_for_generation)
             except:
                 continue
-    # TRL >= 0.29 keeps PPO only under trl.experimental, which the trl.trainer walk above never sees.
-    ppo_module = _import_trl_experimental_trainers().get("ppo")
-    if ppo_module is not None and hasattr(ppo_module, unwrap):
-        setattr(ppo_module, unwrap, unsloth_unwrap_model_for_generation)
+
+    @contextmanager
+    def unsloth_unwrap_model_for_generation_experimental(model, *args, **kwargs):
+        # Only training rollouts: an eval-mode model (GKD's frozen teacher, SDFT evaluation) keeps TRL's context, since
+        # Unsloth's exits into for_training() with the cache off.
+        context = (
+            unsloth_unwrap_model_for_generation if model.training else unwrap_model_for_generation
+        )
+        with context(model, *args, **kwargs) as unwrapped_model:
+            yield unwrapped_model
+
+    # TRL >= 0.29 trainers under trl.experimental (Online DPO, GKD, PPO, ...) would otherwise roll out in the
+    # training forward. UNSLOTH_RL_EXPERIMENTAL_FAST_GENERATE=0 (read at import) swaps only PPO's.
+    for name, experimental_module in _import_trl_experimental_trainers().items():
+        if (_EXPERIMENTAL_FAST_GENERATE or name == "ppo") and hasattr(experimental_module, unwrap):
+            wrapper = (
+                unsloth_unwrap_model_for_generation
+                if name == "ppo"
+                else unsloth_unwrap_model_for_generation_experimental
+            )
+            try:
+                setattr(experimental_module, unwrap, wrapper)
+            except Exception:
+                continue
     Trainer.prediction_step = unsloth_prediction_step
     _patch_loss_only_eval_flush(Trainer)
 
@@ -1666,7 +1687,8 @@ _DENSE_ROUTER_AUX_LOSS_OFF = (
 
 # Reentrant checkpointing runs each layer's first forward under no_grad, so the router logits transformers
 # records there carry no graph: the aux loss is logged but adds no gradient. FastModel MoE loads already
-# checkpoint non-reentrantly (vision.py, _router_aux_loss_on); a model from a plain from_pretrained still gets
+# checkpoint non-reentrantly (vision.py: at load with output_router_logits on, else from here or from the first
+# forward asking for router logits, ensure_router_aux_non_reentrant); a model from a plain from_pretrained still gets
 # the config's use_reentrant pin, so undo it when the aux loss is on. Gemma 3n / 4 keep reentrant, as in vision.py.
 # TRL (SFT / DPO / GRPO / KTO / RLOO / reward / distillation) forces reentrant under DeepSpeed ZeRO-3 on DeepSpeed
 # < 0.19.3 for correct training (deepspeedai/DeepSpeed#8148), so that case keeps it too. ZeRO-3 is read as TRL
@@ -1689,6 +1711,12 @@ _ROUTER_AUX_LOSS_NON_REENTRANT_GC = (
     "        return _V(_ds_version('deepspeed')) < _V('0.19.3')\n"
     "    except Exception:\n"
     "        return True\n"
+    "_unsloth_vision = __import__('sys').modules.get('unsloth.models.vision')\n"
+    "if getattr(self, 'aux_loss_enabled', False) and hasattr(_unsloth_vision, 'ensure_router_aux_non_reentrant'):\n"
+    "    if _unsloth_zero3_needs_reentrant(getattr(self, 'args', None)):\n"
+    "        _unsloth_vision.keep_router_aux_reentrant(getattr(self, 'model', None))\n"
+    "    else:\n"
+    "        _unsloth_vision.ensure_router_aux_non_reentrant(getattr(self, 'model', None))\n"
     "if getattr(self, 'aux_loss_enabled', False) and getattr(getattr(self, 'args', None), 'gradient_checkpointing', False):\n"
     "    _gc_kwargs = getattr(self.args, 'gradient_checkpointing_kwargs', None)\n"
     "    _gc_type = str(getattr(getattr(getattr(self, 'model', None), 'config', None), 'model_type', '') or '').lower()\n"
@@ -4664,6 +4692,14 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             _wrap_grpo_hidden_states_fallback(getattr(created_module, f"Unsloth{RLTrainer_name}"))
         except Exception as e:
             logger.info(f"Unsloth: Could not wrap hidden-state fallback for {RLTrainer_name}: {e}")
+    if trainer_file == "dpo_trainer":
+        try:
+            from .dpo import wrap_dpo_label_smoothing_warning
+            wrap_dpo_label_smoothing_warning(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+        except Exception as e:
+            logger.info(
+                f"Unsloth: Could not add the label_smoothing check to {RLTrainer_name}: {e}"
+            )
     if trainer_file in ("dpo_trainer", "orpo_trainer", "cpo_trainer"):
         # Chosen and rejected share the prompt: run it once (UNSLOTH_DPO_PREFIX_SHARE, dpo_prefix_share.py).
         try:

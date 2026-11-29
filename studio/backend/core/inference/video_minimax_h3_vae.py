@@ -37,8 +37,10 @@ LEVER_TILE_BATCH = "tile_batch"
 LEVER_CANVAS = "canvas"
 LEVER_INT8_DECODER = "int8_decoder"
 LEVER_FP16_ACCUM = "fp16_accum"
-# not taken on ROCm (apply_h3_vae_speedups): no libdevice.rint for INT8; encode keeps the single-frame lowering
-_HIP_SKIPPED_LEVERS = frozenset({LEVER_INT8_DECODER, LEVER_FUSED_ENCODER, LEVER_FP16_ENCODER})
+# skipped on ROCm: no libdevice.rint; single-frame encoder instead; fp16 accum unmeasured on hipBLAS(Lt)
+_HIP_SKIPPED_LEVERS = frozenset(
+    {LEVER_INT8_DECODER, LEVER_FUSED_ENCODER, LEVER_FP16_ENCODER, LEVER_FP16_ACCUM}
+)
 # ROCm: T = 1 causal Conv3d runs as Conv2d of its last tap (other taps see only zero pad; exact, not bitwise).
 LEVER_ROCM_SINGLE_FRAME_ENCODER = "rocm_single_frame_encoder"
 H3_ROCM_SINGLE_FRAME_ENV = "UNSLOTH_H3_ROCM_SINGLE_FRAME_ENCODER"
@@ -1725,8 +1727,6 @@ def apply_h3_vae_speedups(
     engaged: list[str] = []
     on_rocm = _on_rocm()
     if planned and on_rocm:
-        # ROCm: decoder levers only. No libdevice.rint for the INT8 decoder, and the encoder keeps the exact
-        # single-frame lowering (#19849) rather than the fused encoder.
         planned = tuple(l for l in planned if l not in _HIP_SKIPPED_LEVERS)
         try:
             lever, wrapped = _install_single_frame_encoder(vae)

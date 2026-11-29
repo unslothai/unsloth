@@ -183,7 +183,7 @@ def verdict_of(reports: list[dict], expect: int) -> tuple[str, str]:
         )
     failing = [r for r in reports if not r.get("passed")]
     if failing:
-        names = ", ".join(str(r.get("payload") or "?") for r in failing)
+        names = launch.failed_payload_names(failing)
         return (
             "fail",
             f"{len(failing)} of {len(reports)} payload(s) failed their assertions: {names}",
