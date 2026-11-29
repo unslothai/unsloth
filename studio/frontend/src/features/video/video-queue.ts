@@ -54,7 +54,6 @@ export async function recoverVideoJob(
     const progress = await getProgress(id);
     return (progress.video_id ?? progress.video?.id) === id ? progress : null;
   };
-  // A failed progress read still leaves the queue entry to find.
   const progress = await readOwnProgress().catch(() => null);
   if (progress) return { kind: "progress", progress };
   const next = queuedVideoNext(await getQueue(), id);
