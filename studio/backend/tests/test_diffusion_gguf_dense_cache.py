@@ -588,6 +588,23 @@ def test_untracked_in_place_rewrite_is_dropped_by_invalidate(monkeypatch, counte
     assert dc.kept_bytes(net) > 0 and dc.invalidate(net) == 3
 
 
+def test_invalidate_reopens_a_fill_stopped_at_its_cap(monkeypatch, counted):
+    monkeypatch.setenv(dc.ENV, "1")
+    net = _Net(*[_layer("Q8_0", torch.bfloat16, seed = s) for s in range(2)])
+    x = _inputs(torch.bfloat16, (4,))[0]
+    probe = _Net(*[_layer("Q8_0", torch.bfloat16, seed = s) for s in range(2)])
+    assert dc.install(probe, device = "cpu", free = lambda: _HUGE, reserve = 0) == 2
+    probe(x)
+    one = dc.kept_bytes(probe) // 2
+    monkeypatch.setattr(dc, "_cap_bytes", lambda: one)
+    assert dc.install(net, device = "cpu", free = lambda: _HUGE, reserve = 0) == 2
+    net(x)
+    assert dc.kept_bytes(net) == one, "the cap stops the fill after one layer"
+    assert dc.invalidate(net) == 1 and dc.kept_bytes(net) == 0
+    net(x)
+    assert dc.kept_bytes(net) == one, "the stopped fill captures again after invalidate"
+
+
 def test_inference_created_weight_first_cached_forward(monkeypatch):
     # recheck #20170: an inference tensor has no version counter; reading it raised on cache admission
     monkeypatch.setenv(dc.ENV, "1")

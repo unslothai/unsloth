@@ -302,6 +302,21 @@ def arm(
     if not callable(getattr(vae, "decode", None)):
         return None
     finish_pending(vae)
+    import torch
+
+    try:
+        # the host copies before the guard keeps this request's credit: with no host room the edit is priced unparked
+        with torch.no_grad():
+            _host_copies(vae)
+    except Exception as exc:  # noqa: BLE001 - no host room even pageable: no park, no credit
+        STATS["park_failures"] += 1
+        _state(vae, create = True)["off"] = True
+        if logger is not None:
+            logger.warning(
+                "diffusion.memory: the VAE stays on the card through this edit (host copy failed: %s)",
+                exc,
+            )
+        return None
     state = _Park(vae, device, logger)
 
     def make_prepare(inner: Callable, _layer: Any) -> Callable:

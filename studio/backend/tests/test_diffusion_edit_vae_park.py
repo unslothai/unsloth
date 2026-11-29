@@ -332,10 +332,10 @@ def test_a_failed_host_copy_leaves_the_vae_on_the_card_and_the_edit_runs(monkeyp
         return real(*a, **k)
 
     monkeypatch.setattr(torch, "empty_strided", no_host)
-    restore = vp.arm(pipe, vae, "cpu")
+    # no host room is found at arm, before the guard keeps the credit: nothing is armed, the edit is priced unparked
+    assert vp.arm(pipe, vae, "cpu") is None
     z = pipe.prepare_latents(x)
     assert not _parked(vae)
     assert torch.equal(vae.decode(z), ref)
-    restore()
     # no credit for this VAE again on this load
     assert vae.__dict__[vp._STATE_ATTR].get("off") is True

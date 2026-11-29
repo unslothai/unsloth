@@ -233,6 +233,9 @@ class _State:
         self.logger = logger
         self.kept = 0
         self.full = False
+        self.refused = (
+            False  # the auto plan said off: nothing is kept on this load, invalidate() included
+        )
         self.lock = threading.Lock()
 
     def _plan_once(self) -> bool:
@@ -264,7 +267,7 @@ class _State:
             if self.full:
                 return False
             if not self._plan_once():
-                self.full = True
+                self.full = self.refused = True
                 return False
             if self.cap is not None and self.kept + nbytes > self.cap:
                 return self._stop("byte cap")
@@ -401,6 +404,8 @@ def invalidate(model: Any) -> int:
         if state is not None:
             with state.lock:
                 state.kept = max(0, state.kept - _storage_bytes(entry[1]))
+                # a fill stopped at its cap or reserve admits again; a load the plan refused stays off
+                state.full = state.refused
     return dropped
 
 
