@@ -103,6 +103,16 @@ test("a tab refresh keeps its own queued clip while another clip is rendering", 
   });
 });
 
+test("a failed progress read still finds the saved clip in the queue", async () => {
+  const recovered = await recoverVideoJob("tab-B", async () => {
+    throw new Error("503");
+  }, async () => [job("tab-B", "queued", { queue_position: 2 })]);
+  assert.deepEqual(recovered, {
+    kind: "queued",
+    job: { videoId: "tab-B", position: 2, etaSeconds: null },
+  });
+});
+
 test("a batch member resumes its own progress without adopting the parent", async () => {
   const progress = { active: true, phase: "running", step: 3, total: 10, video_id: "member" };
   let probe = 0;
