@@ -8,9 +8,15 @@ import json
 import os
 import sys
 
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
 _backend = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, _backend)
 
+from auth.authentication import get_current_subject
+from routes import chat_history, chat_watch
 from routes.chat_watch import chat_watch_frames
 from storage import studio_db
 
@@ -50,6 +56,86 @@ def _payload(frame: str) -> dict:
     return json.loads(frame[len("data: ") :])
 
 
+def _app(*, authenticated = True) -> FastAPI:
+    app = FastAPI()
+    app.include_router(chat_watch.router, prefix = "/api/chat")
+    # Also the revision route, so the 400 bodies can be compared directly.
+    app.include_router(chat_history.router, prefix = "/api/chat")
+    if authenticated:
+        app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    return app
+
+
+def _client(*, authenticated = True) -> TestClient:
+    return TestClient(_app(authenticated = authenticated))
+
+
+def _take_first(frames, timeout = 5.0) -> str:
+    async def run():
+        try:
+            return await asyncio.wait_for(anext(frames), timeout = timeout)
+        finally:
+            await frames.aclose()
+
+    return asyncio.run(run())
+
+
+async def _assert_quiet(frames, timeout = 0.2) -> None:
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(anext(frames), timeout = timeout)
+
+
+def test_watch_is_post_only(monkeypatch):
+    seen = {}
+
+    async def finite(thread_ids, after, *, read_revisions = None, keepalive_ms = 15_000):
+        seen.update(thread_ids = thread_ids, after = after, keepalive_ms = keepalive_ms)
+        yield 'data: {"revision":1,"threads":{"watch-thread":1}}\n\n'
+
+    monkeypatch.setattr(chat_watch, "chat_watch_frames", finite)
+    client = _client()
+
+    assert client.get("/api/chat/watch?threadId=a").status_code == 405
+
+    response = client.post("/api/chat/watch?threadId=a&after=3&keepalive_ms=5")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.headers["cache-control"] == "no-cache"
+    assert response.headers["x-accel-buffering"] == "no"
+    assert _payload(response.text) == {"revision": 1, "threads": {"watch-thread": 1}}
+    assert seen == {"thread_ids": ["a"], "after": 3, "keepalive_ms": 5}
+
+
+def test_watch_rejects_unauthenticated(monkeypatch):
+    def started(*args, **kwargs):
+        raise AssertionError("the generator must not start without a session")
+
+    monkeypatch.setattr(chat_watch, "chat_watch_frames", started)
+
+    response = _client(authenticated = False).post("/api/chat/watch?threadId=a")
+
+    assert response.status_code == 401
+    assert not response.text.startswith("data:")
+
+
+def test_watch_rejects_more_than_50_thread_ids(monkeypatch):
+    def started(*args, **kwargs):
+        raise AssertionError("a stream started for more ids than the revision route accepts")
+
+    monkeypatch.setattr(chat_watch, "chat_watch_frames", started)
+    client = _client()
+    query = "&".join(f"threadId=t{i}" for i in range(chat_history._REVISION_THREADS_MAX + 1))
+
+    watch = client.post(f"/api/chat/watch?{query}")
+    revision = client.get(f"/api/chat/revision?{query}")
+
+    assert watch.status_code == revision.status_code == 400
+    assert watch.json() == revision.json()
+    assert watch.json()["detail"] == (
+        f"At most {chat_history._REVISION_THREADS_MAX} thread ids per request"
+    )
+
+
 def test_watch_emits_a_frame_after_a_write():
     # conftest's autouse _isolate_studio_home gives each test its own studio.db.
     _seed_thread()
@@ -81,4 +167,103 @@ def test_watch_emits_a_frame_after_a_write():
     frame = _payload(asyncio.run(first_frame()))
     # An unchanged first poll must stay silent, or this frame would still carry `revision`.
     assert frame["threads"][THREAD_ID] > revision
-    assert frame["revision"] == max(frame["threads"].values(), default = frame["revision"])
+    # The counter covers every thread, so it is never below a per-thread value.
+    assert frame["revision"] >= max(frame["threads"].values(), default = frame["revision"])
+
+
+def test_watch_emits_one_frame_per_change():
+    _seed_thread()
+    _seed_message("message-1", 1)
+    revision, _ = studio_db.get_chat_history_revisions([THREAD_ID])
+
+    reads = {"count": 0}
+
+    def read_revisions(thread_ids):
+        reads["count"] += 1
+        if reads["count"] == 2:
+            _seed_message("message-2", 2)
+        return studio_db.get_chat_history_revisions(thread_ids)
+
+    async def run():
+        frames = chat_watch_frames(
+            [THREAD_ID], revision, read_revisions = read_revisions, poll_ms = 1
+        )
+        try:
+            frame = _payload(await asyncio.wait_for(anext(frames), timeout = 5))
+            await _assert_quiet(frames)
+            return frame
+        finally:
+            await frames.aclose()
+
+    frame = asyncio.run(run())
+    assert frame["threads"][THREAD_ID] > revision
+
+
+def test_watch_unchanged_start_emits_nothing():
+    _seed_thread()
+    _seed_message("message-1", 1)
+    revision, _ = studio_db.get_chat_history_revisions([THREAD_ID])
+
+    async def run():
+        frames = chat_watch_frames([THREAD_ID], revision, poll_ms = 1)
+        try:
+            await _assert_quiet(frames)
+        finally:
+            await frames.aclose()
+
+    # The default 15 s keepalive is well past the 0.2 s window, so silence means no frame.
+    asyncio.run(run())
+
+
+def test_watch_emits_a_baseline_when_after_is_ahead():
+    _seed_thread()
+    _seed_message("message-1", 1)
+    revision, threads = studio_db.get_chat_history_revisions([THREAD_ID])
+
+    async def run():
+        frames = chat_watch_frames([THREAD_ID], revision + 1_000, poll_ms = 1)
+        try:
+            frame = _payload(await asyncio.wait_for(anext(frames), timeout = 5))
+            await _assert_quiet(frames)
+            return frame
+        finally:
+            await frames.aclose()
+
+    # A cursor from a reset or reinstalled database snapshots once instead of stalling.
+    frame = asyncio.run(run())
+    assert frame == {"revision": revision, "threads": threads}
+    assert frame["revision"] >= max(frame["threads"].values(), default = frame["revision"])
+
+
+def test_watch_baselines_existing_history_at_after_zero():
+    _seed_thread()
+    _seed_message("message-1", 1)
+    revision, _ = studio_db.get_chat_history_revisions([THREAD_ID])
+
+    async def run():
+        frames = chat_watch_frames([THREAD_ID], 0, poll_ms = 1)
+        try:
+            return await asyncio.wait_for(anext(frames), timeout = 5)
+        finally:
+            await frames.aclose()
+
+    frame = _payload(asyncio.run(run()))
+    assert frame["threads"][THREAD_ID] == revision > 0
+    assert frame["revision"] >= max(frame["threads"].values(), default = frame["revision"])
+
+
+def test_watch_keeps_alive_without_changes():
+    _seed_thread()
+    _seed_message("message-1", 1)
+    revision, _ = studio_db.get_chat_history_revisions([THREAD_ID])
+
+    async def run():
+        frames = chat_watch_frames([THREAD_ID], revision, poll_ms = 1, keepalive_ms = 20)
+        try:
+            return await asyncio.wait_for(anext(frames), timeout = 5)
+        finally:
+            await frames.aclose()
+
+    frame = asyncio.run(run())
+    assert frame == ": keep-alive\n\n"
+    assert not frame.startswith("data:")
