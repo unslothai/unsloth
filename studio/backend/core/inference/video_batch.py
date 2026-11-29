@@ -45,9 +45,13 @@ BATCH_FAMILIES = WAN_FAMILIES | {LTX25_FAMILY}
 # Families whose first-frame render batches too: Wan 2.2 TI2V-5B's image-to-video pipeline (expand_timesteps) keeps
 # the first frame as a clean latent frame and has no image encoder, so a row's conditioning is only its own frame's
 # VAE latent, which ``per_row_first_frame`` encodes one clip at a time exactly as that clip's solo render does.
-# Low VRAM, eager, 960x544x33, 12 steps, CFG 5: A100-80 27.9 s per clip one at a time, 18.1 batched by 2 (1.54x),
-# 16.2 by 4 (1.72x), every batched clip byte-identical to its solo render; an L4 measured 1.01x at both sizes.
 FIRST_FRAME_FAMILIES = frozenset({"wan2.2-ti2v-5b"})
+# Cards (CUDA compute capability) Auto batches first-frame clips on; elsewhere they batch only under force.
+# Low VRAM, eager, 960x544x33, 12 steps, CFG 5, 8 clips: on an A100-80 (8.0) 27.9 s per clip one at a time, 18.2
+# batched by 2 (1.54x), 16.3 by 4 (1.71x), every batched clip byte-identical to its solo render. On an L4 (8.9) 71.9 s,
+# 69.4 by 2 and 68.9 by 4 (1.04x), and the batched clips drift from their solo renders (mean-frame LPIPS +0.06, paired
+# upper bound 0.11 against the 0.01 bar), though a neighbour still never changes a clip.
+FIRST_FRAME_AUTO_CAPABILITIES = frozenset({(8, 0)})
 # Families Auto may batch (on the Low VRAM placement, ``streamed_load``); the rest batch only under
 # UNSLOTH_VIDEO_BATCH=force. LTX-2.5 under Low VRAM, two stages, eager (A100-80, 768x512x49): 39.6 s per clip one
 # at a time, 21.7 batched by 2, 12.7 by 4, and both sizes pass the paired quality gate against the solo renders
@@ -162,6 +166,28 @@ def load_decline_reason(state: Any) -> Optional[str]:
         # Measured: a denoiser kept on the card is compute bound, so a batch is no faster than serial.
         return "only a Low VRAM load is measured faster batched"
     return None
+
+
+def first_frame_auto_decline(state: Any) -> Optional[str]:
+    """Why Auto renders this load's first-frame clips one at a time (a card not measured to gain at no quality
+    cost, ``FIRST_FRAME_AUTO_CAPABILITIES``), else None. ``force`` batches them on any card."""
+    if mode() != "auto":
+        return None
+    try:
+        import torch
+
+        device = torch.device(getattr(state, "device", None) or "cpu")
+        if device.type != "cuda" or getattr(torch.version, "hip", None):
+            return "first-frame clips batch on Auto only on a measured CUDA card"
+        capability = tuple(torch.cuda.get_device_capability(device))
+    except Exception:  # noqa: BLE001 -- no card to read: keep the serial path
+        return "first-frame clips batch on Auto only on a measured CUDA card"
+    if capability in FIRST_FRAME_AUTO_CAPABILITIES:
+        return None
+    return (
+        "first-frame clips batch on Auto only on the cards measured faster at no quality cost, "
+        f"not compute capability {capability[0]}.{capability[1]}"
+    )
 
 
 def auto_size_decline(state: Any, rows: int) -> Optional[str]:

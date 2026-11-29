@@ -279,3 +279,42 @@ def test_auto_keeps_wan_a14b_serial_and_force_still_batches_it(monkeypatch):
     assert video_batch.load_decline_reason(base._state()) is None
     monkeypatch.setenv(video_batch.ENV, "force")
     assert video_batch.load_decline_reason(a14b) is None
+
+
+def test_auto_batches_first_frames_only_on_the_measured_card_class(monkeypatch):
+    import torch
+
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    cuda = base._state(device = "cuda:0")
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 0))
+    assert video_batch.first_frame_auto_decline(cuda) is None
+    # An L4 (8.9): measured no faster, and its batched clips drift from their solo renders.
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 9))
+    assert "8.9" in video_batch.first_frame_auto_decline(cuda)
+    assert video_batch.first_frame_auto_decline(base._state(device = "cpu")) is not None
+    monkeypatch.setattr(torch.version, "hip", "6.4", raising = False)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 0))
+    assert video_batch.first_frame_auto_decline(cuda) is not None
+    # Force batches them anywhere.
+    monkeypatch.setenv(video_batch.ENV, "force")
+    assert video_batch.first_frame_auto_decline(base._state(device = "cpu")) is None
+
+
+def test_auto_keeps_a_first_frame_clip_alone_on_an_unmeasured_card(monkeypatch, saved):
+    backend = _backend(monkeypatch)
+    # The tiny load is otherwise one Auto batches (Low VRAM, eager); only the card is unmeasured (the CPU here).
+    object.__setattr__(backend._state, "memory_mode", "low_vram")
+    object.__setattr__(backend._state, "offload_policy", "group")
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    assert video_batch.load_decline_reason(backend._state) is None
+    backend.begin_generate(
+        prompt = "a cat", seed = 1, video_id = "h", batch_open = True, first_frame = RED, **_SHAPE
+    )
+    assert backend._forming is None
+    with pytest.raises(RuntimeError, match = VIDEO_GENERATION_BUSY_MSG):
+        backend.begin_generate(
+            prompt = "a dog", seed = 2, video_id = "i", join = True, first_frame = BLUE, **_SHAPE
+        )
+    base._wait_idle(backend)
+    assert set(saved) == {"h"}
