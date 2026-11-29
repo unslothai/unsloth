@@ -12735,6 +12735,12 @@ class _AutoCheckpointSkip:
         if self.kept:
             self._recount_offload()
         self.applied = self.planned = self.forward_count = len(self.kept)
+        if layout == "pp" and self.kept:
+            # Rows of activations each kept layer was sized to hold at once. A later step that holds more (a short
+            # batch falling back to GPipe, fewer and larger micro-batches) keeps proportionally fewer layers for
+            # that step only: decided from the step's own shape, so the ranks of a stage stay on the same layers.
+            self.pp_rows = in_flight * batch
+            self.handles.append(self.model.register_forward_pre_hook(self._pp_step_pre_hook))
         if single and self.dynamic:
             self.sizing = dict(
                 usable = usable,
@@ -12909,6 +12915,36 @@ class _AutoCheckpointSkip:
             and hasattr(layer, "gradient_checkpointing")
             and not _pipeline_stand_in(layer)
         ]
+
+    def _pp_step_rows(self):
+        """Activation rows this pipeline stage holds at once in the step it is running (its most recent schedule
+        key: micro-batch rows, m, schedule), None when unknown."""
+        stage = self._pp_stage()
+        shapes = getattr(stage, "_shapes", None)
+        if not shapes:
+            return None
+        try:
+            key = next(reversed(shapes))
+            if not (isinstance(key, tuple) and len(key) >= 5 and key[3]):
+                return None
+            mb, m, schedule = int(key[0]), int(key[2]), str(key[4]).lower()
+            stages, index = int(stage.num_stages), int(stage.stage_index)
+            held = min(m, stages - index) if schedule == "1f1b" and m >= stages else m
+            return held * mb
+        except Exception:
+            return None
+
+    def _pp_step_pre_hook(self, module, args):
+        if torch.compiler.is_compiling() or not module.training or not torch.is_grad_enabled():
+            return
+        rows = self._pp_step_rows()
+        planned_rows = getattr(self, "pp_rows", None)
+        if rows is None or not planned_rows:
+            return
+        count = self.planned if rows <= planned_rows else int(self.planned * planned_rows // rows)
+        if count != self.applied:
+            self._apply(count)
+            self._recount_offload()
 
     def _pp_stage(self):
         try:

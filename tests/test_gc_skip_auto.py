@@ -1209,6 +1209,28 @@ def test_card_margin_applies_under_tensor_pipeline_parallel_and_fsdp2(monkeypatc
     assert len(kept[8 << 30]) >= 1 and kept[40 << 30] == [], kept
 
 
+def test_pipeline_step_that_holds_more_rows_keeps_fewer_layers_for_that_step(monkeypatch):
+    """A short last batch can make the default 1F1B fall back to GPipe (m < stages), holding all m micro-batches:
+    that step keeps planned x planned_rows // rows layers, and the next full step gets the planned count back."""
+    import collections
+
+    planner, votes, model = _layout_planner(monkeypatch, "pp", stage_index = 1)
+    stage = planner._pp_stage()
+    stage._shapes = collections.OrderedDict({(1, 16, 8, True, "1f1b"): None})
+    monkeypatch.setitem(type(planner).plan.__globals__, "usable_cuda_bytes", lambda device: 2 << 30)
+    _layout_step(planner, model, "pp")
+    assert len(planner.kept) == 2 and planner.pp_rows == 1, (planner.kept, planner.pp_rows)
+    stage._shapes[(1, 16, 3, True, "gpipe")] = (
+        None  # 3 one-row micro-batches, all held before the backward
+    )
+    model(torch.zeros(1, 16, 4))
+    assert planner.kept == [] and planner.applied == 0, planner.kept
+    stage._shapes.move_to_end((1, 16, 8, True, "1f1b"))
+    model(torch.zeros(1, 16, 4))
+    assert len(planner.kept) == 2, planner.kept
+    monkeypatch.undo()
+
+
 def test_unset_env_keeps_every_layer_with_several_pipeline_stages_per_rank(monkeypatch):
     """Interleaved schedules swap a rank's stages in and out per forward: not sized by the default."""
     planner, votes, model = _layout_planner(monkeypatch, "pp", stages_per_rank = 2)
