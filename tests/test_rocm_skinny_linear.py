@@ -70,7 +70,9 @@ def test_cuda_build_loads_triton_kernel_unless_disabled():
     [
         ("1", (8, 9), True),
         ("1", (7, 5), False),
-        ("1", (8, 0), False),
+        ("1", (8, 0), True),
+        ("1", (8, 6), False),
+        ("0", (8, 0), False),
         ("1", (9, 0), False),
         ("1", (10, 0), False),
         ("all", (8, 0), True),
