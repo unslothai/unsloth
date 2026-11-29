@@ -559,6 +559,7 @@ def _load_skip():
         "_skip_aware_flag",
         "skip_checkpointing",
         "_mark_checkpoint_skips",
+        "_mark_layer_kept",
         "_gc_keep_layers_env",
         "_default_checkpoint_skip_allowed",
         "_pipeline_stand_in",
