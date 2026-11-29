@@ -7600,8 +7600,7 @@ html.dark[data-glass] {
   --glass-hover: rgb(255 255 255 / .1);
   --glass-hover-rim: inset 0 0 0 1px rgb(255 255 255 / .06);
 }
-/* Frosted over a wallpaper, the pickers' section labels, quant chips and icons wash out. Lifted short
-   of the model names' foreground so the hierarchy still reads; same contrast curve as the root. */
+/* Dark glass: lift the pickers' muted ink, still below the model names. */
 html[data-glass][data-glass-menus].dark :is(.unsloth-model-selector-menu, [data-composer-model-picker]) {
   --panel-surface-fg-muted: #d6d6d9;
   --muted-foreground: color-mix(
