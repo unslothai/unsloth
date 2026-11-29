@@ -377,11 +377,17 @@ async def list_registry(
     it saw before and cannot render them as duplicate dropdown options.
     OAuth rows need ``include_hidden`` or ``include_oauth``.
     """
-    return list_available_providers(
+    entries = list_available_providers(
         include_hidden = include_hidden,
         include_oauth = include_oauth,
         catalog_models = cached_catalog_models(),
     )
+    # Hide Copilot sign-in in builds with no OAuth app, unless a connection already exists.
+    if not github_copilot_auth._client_id() and not any(
+        row["provider_type"] == "github_copilot" for row in providers_db.list_providers()
+    ):
+        entries = [e for e in entries if e["provider_type"] != "github_copilot"]
+    return entries
 
 
 @router.get("/pricing")

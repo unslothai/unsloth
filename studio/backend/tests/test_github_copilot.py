@@ -596,3 +596,24 @@ def test_subscription_rejects_key_edits_sharing_and_output_overrides():
         providers._validate_share_request(True, "github_copilot", copilot.BASE_URL)
     with pytest.raises(HTTPException):
         providers._validate_max_output_tokens_contract("github_copilot", True, 1024)
+
+
+def test_registry_hides_copilot_until_an_oauth_app_is_configured(monkeypatch):
+    from routes import providers
+
+    monkeypatch.delenv(auth.CLIENT_ID_ENV, raising = False)
+    monkeypatch.setattr(auth, "GITHUB_COPILOT_CLIENT_ID", None)
+    rows = []
+    monkeypatch.setattr(providers.providers_db, "list_providers", lambda: rows)
+
+    def types():
+        found = asyncio.run(providers.list_registry(include_oauth = True, current_subject = "u"))
+        return {entry["provider_type"] for entry in found}
+
+    assert "github_copilot" not in types()
+    assert "openai_codex" in types()
+    rows.append({"provider_type": "github_copilot"})
+    assert "github_copilot" in types()
+    rows.clear()
+    monkeypatch.setenv(auth.CLIENT_ID_ENV, "our-oauth-app")
+    assert "github_copilot" in types()
