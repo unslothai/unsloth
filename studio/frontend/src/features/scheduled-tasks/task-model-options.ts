@@ -7,12 +7,13 @@ import type { CachedGgufRepo, LocalModelInfo } from "../hub/inventory/api";
 
 function isTaskTextModel(row: {
   audio_type?: string | null;
+  partial?: boolean;
   task?: string | null;
   pipeline_tag?: string | null;
   capabilities?: { can_chat?: boolean | null } | null;
 }): boolean {
   const task = row.task ?? row.pipeline_tag;
-  if (isDiffusionTask(task) || row.capabilities?.can_chat === false) return false;
+  if (isDiffusionTask(task) || (!row.partial && row.capabilities?.can_chat === false)) return false;
   if (row.audio_type) return row.audio_type === "audio_vlm";
   return !task || ![
     "automatic-speech-recognition", "speech-recognition-unsupported", "text-to-speech",
