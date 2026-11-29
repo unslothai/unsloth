@@ -197,9 +197,7 @@ def test_weights_are_walked_once_per_epoch_change_and_only_after_a_graph_recorde
 
 
 def test_a_failed_hook_install_that_moved_the_weights_re_records(stub_torch, monkeypatch):
-    """hook_resident_denoiser's failure branch: apply_group_offloading moved the weights to the host, a group did not
-    stay resident, _unhook_and_return removed the hooks, copied the weights back to new storage and bumped the epoch.
-    The graph never sees the hooks, yet its recorded addresses are freed: it must re-record."""
+    """A failed hook install moved the weights without the graph seeing hooks: it must re-record."""
     module = _HookedDiT()
     handle = _graphed(module)
     first = next(iter(handle.cache.values())).graph

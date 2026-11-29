@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A race verdict that is a capacity failure (out of memory) is never persisted, in both races:
-
-- ``diffusion_batch_race.run_race`` (request sharing) and ``diffusion_minimax_h3_image_batch_race.run_race`` (the
-  H3-Image batched forward) report the failed size but do not store it, so one transient OOM (a foreign process
-  holding VRAM for a moment) cannot keep Auto off that size until someone races again;
-- a genuine losing measurement is still stored, and so is a win.
-
-CPU only: the generate callables are fakes and the store is a dict."""
+"""An OOM race verdict is never persisted in either batch race; real losses and wins still are. CPU only."""
 
 from __future__ import annotations
 

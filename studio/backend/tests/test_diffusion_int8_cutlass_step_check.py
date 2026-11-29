@@ -653,9 +653,7 @@ def test_a_live_unit_allocates_nothing_while_a_capture_records(monkeypatch):
 
 
 def test_low_driver_free_memory_backs_off_instead_of_requeueing_every_render(monkeypatch):
-    """Driver-free memory below twice the operands (allocator-cached blocks do not count): the step check cannot run.
-    It is retried after a few renders at most and logged once, not re-queued and logged after every render; the race
-    winners keep serving (origin/main: 6 renders, 6 queues, 6 queue log lines)."""
+    """Low driver-free memory: the step check is retried a few times and logged once, not every render."""
     s = _Studio(monkeypatch, "ada_droop", {})
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *a, **k: (1 << 20, 48 << 30))
     lines: list = []

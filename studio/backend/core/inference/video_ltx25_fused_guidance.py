@@ -557,8 +557,7 @@ def load_key(state: Any) -> str:
         "streamed" if getattr(state, "denoiser_streamed", False) else "resident",
         str(getattr(state, "transformer_cache", None) or ""),
         f"cards{cards}",
-        # The separate path the race beat: STG-prefix reuse (#20219) makes it faster, so a verdict raced without the
-        # reuse (an older build, UNSLOTH_LTX25_STG_PREFIX=0, Auto without its card verdict) must not serve with it.
+        # The verdict depends on whether STG-prefix reuse is the incumbent.
         f"stgprefix-{_stg_prefix_token(pipe)}",
     )
     return "|".join(parts)

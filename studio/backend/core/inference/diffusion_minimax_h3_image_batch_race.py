@@ -303,7 +303,7 @@ def run_race(
             )
         verdict["serves"] = serves(verdict)
         if persist and not verdict.get("failed"):
-            # A capacity failure is not a measurement: it never persists, so a transient OOM cannot keep Auto off.
+            # A capacity failure is not a measurement, so it is never stored.
             verdict["persisted"] = record(state, width, height, steps, size, verdict)
         elif persist:
             verdict["persisted"] = False

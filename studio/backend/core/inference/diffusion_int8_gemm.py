@@ -1474,7 +1474,7 @@ _CUT_STEP: dict = {}
 _CUT_STEP_QUEUED: dict = {}
 # a merged Q/K/V plan comes back through ``_step_after_plan``
 _CUT_STEP_HOOK: dict = {}
-# index -> step checks skipped for want of driver-free memory this load; past ``_STEP_LOWMEM_TRIES`` none is queued
+# index -> step checks skipped for low driver-free memory this load
 _CUT_STEP_LOWMEM: dict = {}
 _STEP_LOWMEM_TRIES = 3
 _STEP_ROUND_CALLS = 24
@@ -1789,8 +1789,7 @@ def _step_unit(index: int, state: dict, logger: Any) -> Any:
             with torch.cuda.device(index), _empty_cache_outside_capture():
                 got = _step_pair(index, mix, cutlass_first = len(state["pairs"]) % 2 == 0)
         if got is None:
-            # No room for the operands: the race verdicts stand. Retried after a later render at most
-            # _STEP_LOWMEM_TRIES times this load (allocator-cached blocks are not driver-free), logged once.
+            # Back off instead of re-queueing every render; the race verdicts stand.
             state["done"] = True
             skips = _CUT_STEP_LOWMEM[index] = _CUT_STEP_LOWMEM.get(index, 0) + 1
             if skips == 1 and logger is not None:

@@ -642,8 +642,7 @@ def run_race(
                 "the load's execution configuration changed during the race; race it again"
             )
         if persist and not verdict.get("failed"):
-            # A capacity failure (OOM, maybe a foreign process holding VRAM for a moment) is not a measurement: storing
-            # it would keep Auto off this size until someone raced again. A real loss still persists.
+            # A capacity failure is not a measurement, so it is never stored.
             verdict["persisted"] = record(state, width, height, guidance, size, verdict, steps)
         elif persist:
             verdict["persisted"] = False
