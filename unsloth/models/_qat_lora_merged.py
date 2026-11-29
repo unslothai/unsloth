@@ -217,7 +217,8 @@ def _int4_export_numerics(self, w):
     the group scale and zero point rounded to the weight dtype (Int4Tensor.from_hp keeps them in w.dtype). torchao's
     fake quantizer dequantizes with fp32 scales, about a third of the bf16 weights one rounding away from the
     checkpoint; this is bitwise its dequantized codes."""
-    if not self.enabled:
+    # torchao 0.17's Int4WeightFakeQuantizer has no `enabled` (0.18 added it, default True).
+    if not getattr(self, "enabled", True):
         return w
     group_size = self.config.group_size
     grouped = w.to(torch.float32).view(w.shape[0], -1, group_size)

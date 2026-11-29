@@ -247,6 +247,33 @@ def test_disabled_adapters_and_quantizers_fall_back(monkeypatch):
         torch.testing.assert_close(plain, ref, rtol = 1e-6, atol = 1e-6)
 
 
+def test_int4_quantizer_without_enabled_attribute(monkeypatch):
+    """torchao 0.17's Int4WeightFakeQuantizer has no `enabled` (0.18 sets it in __init__): the bf16 int4 export
+    numerics must treat it as enabled instead of raising AttributeError on the first forward."""
+    from torchao.quantization.qat.fake_quantizer import Int4WeightFakeQuantizer
+
+    x = _x(torch.bfloat16)
+    monkeypatch.setattr(qlm, "_QUANTIZERS", {})
+    monkeypatch.setattr(qlm, "_QUANTIZER_KEYS", {})
+    with torch.no_grad():
+        expected = _model("int4", monkeypatch, dtype = torch.bfloat16)(x)
+    init = Int4WeightFakeQuantizer.__init__
+
+    def init_without_enabled(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        vars(self).pop("enabled", None)
+
+    monkeypatch.setattr(Int4WeightFakeQuantizer, "__init__", init_without_enabled)
+    monkeypatch.setattr(qlm, "_QUANTIZERS", {})
+    monkeypatch.setattr(qlm, "_QUANTIZER_KEYS", {})
+    model = _model("int4", monkeypatch, dtype = torch.bfloat16)
+    inner = [m for m in model.modules() if isinstance(m, Int4WeightFakeQuantizer)]
+    assert inner and not any(hasattr(q, "enabled") for q in inner)
+    with torch.no_grad():
+        got = model(x)
+    assert torch.equal(got, expected)
+
+
 def test_activation_quantized_layers_are_bitwise_the_export(monkeypatch):
     """With an activation quantizer the merged layer is exactly F.linear(fq(x), Q(W + s B A)): no 16-bit
     residual rounding, which the activation quantizer of the next layer would amplify."""
