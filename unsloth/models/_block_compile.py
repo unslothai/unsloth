@@ -3175,7 +3175,17 @@ def _wrap(
         nonreentrant = (
             bit == 2 and not checked & 2 and not _IN_TRIAL[0] and _in_nonreentrant_checkpoint()
         )
-        if (bit == 1 or nonreentrant) and not checked & trial_bit:
+        trial_due = (bit == 1 or nonreentrant) and not checked & trial_bit
+        if bit == 1 and _packed_kwargs(kwargs):
+            # The trial compiles the graph a checkpoint replay of this call runs in backward. Once per layer
+            # left a packed call that first came after another input set (a one-row padded batch, SFT before
+            # GRPO, a PrefixGrouper step's packed reference) to compile its replay graph in a later backward,
+            # mid-run. Each packed kwargs set gets its own trial.
+            packed_sig = tuple(sorted(k for k, v in kwargs.items() if v is not None))
+            trials = self.__dict__.setdefault("_unsloth_block_packed_trials", set())
+            trial_due = trial_due or packed_sig not in trials
+            trials.add(packed_sig)
+        if trial_due:
             # Grad-mode trial runs first (RNG forked); recomputes must not demote below it;
             # detaching hooks (_detached) keep the trial out of non-reentrant checkpoint frames.
             devices = [hidden_states.device.index] if hidden_states.is_cuda else []
@@ -3616,6 +3626,7 @@ def patch_block_compile(model):
         if getattr(layer.forward, "__func__", None) is not precise:
             layer.forward = types.MethodType(precise, layer)
             layer.__dict__.pop("_unsloth_block_checked", None)
+            layer.__dict__.pop("_unsloth_block_packed_trials", None)
     if _COMPILE_OPTIONS.get("triton.cudagraphs") or (
         _CUDAGRAPH_MODE == "auto" and _auto_platform_reason() is None
     ):
