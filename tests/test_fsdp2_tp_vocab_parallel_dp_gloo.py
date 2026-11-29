@@ -196,6 +196,11 @@ def _spawn(**kwargs):
         ]
 
 
+def _atol(want):
+    # fp32 sums in another order (dp shards, tp partial sums): elements near zero move by ~1e-6 on some runners.
+    return 1e-4 * float(want.abs().max()) + 1e-7
+
+
 @pytest.mark.parametrize("head", ["full", "frozen", "frozen_replicated", "lora"])
 @pytest.mark.parametrize("path", ["hf", "ce"])
 def test_vocab_parallel_head_under_fsdp2_dp_x_tp_matches_one_process(path, head):
@@ -208,12 +213,20 @@ def test_vocab_parallel_head_under_fsdp2_dp_x_tp_matches_one_process(path, head)
         assert set(grads) == set(ref_grads)
         for name, want in ref_grads.items():
             torch.testing.assert_close(
-                grads[name], want, rtol = 1e-4, atol = 1e-6, msg = lambda m, name = name: f"{name}: {m}"
+                grads[name],
+                want,
+                rtol = 1e-4,
+                atol = _atol(want),
+                msg = lambda m, name = name: f"{name}: {m}",
             )
         after, ref_after = res["after"]
         for name, want in ref_after.items():
             torch.testing.assert_close(
-                after[name], want, rtol = 1e-4, atol = 1e-6, msg = lambda m, name = name: f"{name}: {m}"
+                after[name],
+                want,
+                rtol = 1e-4,
+                atol = _atol(want),
+                msg = lambda m, name = name: f"{name}: {m}",
             )
         if path == "ce":
             assert res["engaged"] == {"gather": 0, "cross_entropy": 1}, res["engaged"]
@@ -229,5 +242,9 @@ def test_vocab_parallel_head_under_fsdp2_dp_x_tp_matches_one_process(path, head)
         assert sorted(got) == sorted(want)
         for name in want:
             torch.testing.assert_close(
-                got[name], want[name], rtol = 1e-4, atol = 1e-6, msg = lambda m, name = name: f"{name}: {m}"
+                got[name],
+                want[name],
+                rtol = 1e-4,
+                atol = _atol(want[name]),
+                msg = lambda m, name = name: f"{name}: {m}",
             )
