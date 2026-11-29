@@ -15,7 +15,7 @@ from typing import Any, Awaitable, Callable, ContextManager, Hashable, Optional
 from loggers import get_logger
 
 from . import diffusion_batch_trace as trace
-from .diffusion_batched import SEED_MASK
+from .diffusion_batched import SEED_MASK, no_oom_split
 
 logger = get_logger(__name__)
 
@@ -165,12 +165,18 @@ async def _render_group(
     prompts = [member.prompt for member in group for _ in member.seeds]
     seeds = [s for member in group for s in member.seeds]
     owners = [member.owner for member in group]
+    # A seeded row is admitted only at the sizes its verdict holds exact: the engine must not halve this call on OOM
+    # (into a size never admitted for it). The OOM comes back here, and the split below re-applies ``seeded_fits``.
+    pinned = seeded_fits is not None and any(member.seeded for member in group)
     try:
+        with no_oom_split() if pinned else nullcontext():
+            if adapter is not None:
+                result = await adapter.denoise_batched(run_batch, prompts, seeds, owners)
+            else:
+                result = await run_batch(prompts, seeds, owners = owners)
         if adapter is not None:
-            result = await adapter.denoise_batched(run_batch, prompts, seeds, owners)
             parts = adapter.split(result, group)
         else:
-            result = await run_batch(prompts, seeds, owners = owners)
             parts = _split(result, group)
         trace.coalesced_call(len(group), len(seeds))
         return {id(m): part for m, part in zip(group, parts)}

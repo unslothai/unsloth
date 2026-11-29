@@ -6,12 +6,17 @@ seeded-size rule through the engine's OOM backoff and the race."""
 
 from __future__ import annotations
 
+import sys
 import types
+from pathlib import Path
 
 import pytest
 import torch
 
 from core.inference import diffusion_batch_quality as quality
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_image_concurrency import studio  # noqa: E402,F401  (fixture)
 
 G4 = "NVIDIA RTX PRO 6000 Blackwell Server Edition"
 L4 = "NVIDIA L4"
@@ -178,3 +183,149 @@ def test_an_h3_verdict_never_serves_a_load_with_active_adapters(monkeypatch):
     # Attached at zero weight: no adapter runs, the adapter-free verdict holds.
     state.pipe._unsloth_loras = (("adapted", "adapted.safetensors", 0.0),)
     assert h3r.measured_size(state.pipe, 1024, 1024, 20, 3) == 3
+
+
+# ------------------------------------------------------------------ seeded rows through OOM backoff and the race
+
+
+def _backend_tests():
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import test_diffusion_backend as backend_tests
+
+    return backend_tests
+
+
+@pytest.fixture
+def zimage(monkeypatch, tmp_path):
+    """A loaded fake Z-Image backend whose pipe OOMs above two images in one forward."""
+    from contextlib import contextmanager
+
+    tests = _backend_tests()
+    with contextmanager(tests.fake_runtime.__wrapped__)(monkeypatch):
+        backend = tests._load_zimage_backend(tmp_path)
+        pipe = tests._CountingPipe(max_images = 2)
+        object.__setattr__(backend._state, "pipe", pipe)
+        from core.inference import diffusion
+
+        monkeypatch.setattr(diffusion, "_record_peak_probe", lambda *a, **k: None)
+        yield backend, pipe, tests
+
+
+def test_a_seeded_cohort_is_never_split_by_the_engine_into_an_unadmitted_size(zimage):
+    import asyncio
+
+    from core.inference import image_request_batching as batching
+
+    backend, pipe, _ = zimage
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        group = [
+            batching._Member(prompt, [seed], loop.create_future(), seeded = seed == 42)
+            for seed, prompt in ((42, "seeded"), (43, "other"), (44, "third"))
+        ]
+
+        async def render(
+            prompts,
+            seeds,
+            owners = None,
+        ):
+            return backend.generate(
+                prompt = prompts[0], prompts = prompts, seeds = seeds, batch_size = len(seeds)
+            )
+
+        from core.inference.diffusion_batched import is_oom_error
+
+        return await batching._render_group(
+            group, render, lambda exc: False, is_oom_error, None, seeded_fits = {3}.__contains__
+        )
+
+    parts = asyncio.run(run())
+    # Admitted only at 3: the OOM at 3 comes back to the coalescer, whose halves (2 + 1) are not seeded sizes, so
+    # every row renders alone instead of the seeded one riding a size-2 chunk.
+    assert pipe.batch_attempts == [3]
+    assert parts == {}
+
+
+def test_an_unseeded_cohort_keeps_the_engines_oom_backoff(zimage):
+    backend, pipe, _ = zimage
+    out = backend.generate(prompt = "p", prompts = ["a", "b", "c"], seeds = [1, 2, 3], batch_size = 3)
+    assert pipe.batch_attempts == [3, 2, 1]
+    assert out["seeds"] == [1, 2, 3]
+
+
+def test_the_race_does_not_promote_a_size_the_engine_had_to_split(zimage, monkeypatch):
+    from core.inference import diffusion_batch_race as race
+
+    backend, pipe, tests = zimage
+    clock = [0.0]
+    original = tests._CountingPipe.__call__
+
+    def timed(
+        self,
+        *,
+        prompt = None,
+        **kwargs,
+    ):
+        rows = kwargs.get("num_images_per_prompt", 1) * (
+            len(prompt) if isinstance(prompt, list) else 1
+        )
+        clock[0] += {1: 1.0, 2: 1.2, 3: 0.01}[rows]
+        return original(self, prompt = prompt, **kwargs)
+
+    recorded = []
+    monkeypatch.setattr(tests._CountingPipe, "__call__", timed)
+    monkeypatch.setattr(race, "record", lambda *a, **k: recorded.append(a) or True)
+    verdict = race.run_race(
+        backend.generate,
+        backend._state,
+        idle = lambda: True,
+        width = 512,
+        height = 512,
+        steps = 4,
+        sizes = (3,),
+        repeats = 3,
+        clock = lambda: clock[0],
+    )["sizes"]["3"]
+    assert verdict["promoted"] is False and "out of memory" in verdict["failed"]
+    # A capacity failure is not a measurement: nothing is stored.
+    assert verdict["persisted"] is False and recorded == []
+    assert 2 not in pipe.batch_attempts
+
+
+def test_a_seeded_request_with_a_sampler_override_renders_alone(studio):
+    from test_image_concurrency import _create, _post_while_rendering
+
+    app, backend, _saved = studio
+    backend.coalesce_seeded_sizes = lambda w, h, g, images, steps = None, layout = None: frozenset({2})
+    stock = backend.generate
+
+    def generate(
+        *,
+        prompt,
+        sampler = None,
+        schedule_type = None,
+        **kwargs,
+    ):
+        return stock(prompt = prompt, sampler = sampler, schedule_type = schedule_type, **kwargs)
+
+    backend.generate = generate
+
+    def run(**override):
+        backend.calls.clear()
+        posts = [
+            ("/api/inference/images/generate", "alice", _create("alice prompt", **override)),
+            ("/api/inference/images/generate", "bob", _create("bob prompt", seed = 22, **override)),
+        ]
+        responses = _post_while_rendering(app, backend, posts, 2 if not override else 1)
+        assert all(r.status_code == 200 for r in responses), [r.text for r in responses]
+        [bob] = [c for c in backend.calls if 22 in (c["seeds"] or [c["seed"]])]
+        return bob
+
+    # The race's own default sampler: the seeded verdict applies and bob joins at size 2.
+    assert run()["prompts"] == ["alice prompt", "bob prompt"]
+    for override in ({"sampler": "euler"}, {"schedule_type": "karras"}):
+        assert run(**override)["prompts"] is None, override

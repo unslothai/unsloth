@@ -504,6 +504,7 @@ def run_race(
     aborts the race (nothing is persisted for the size under way). ``allowed_sizes`` (static compile) skips a size
     that would compile."""
     from . import diffusion_cuda_graph as cuda_graph
+    from .diffusion_batched import no_oom_split
 
     bad = invalid_race_sizes(list(sizes))
     if bad:
@@ -552,6 +553,8 @@ def run_race(
             raise _Aborted()
         start = clock()
         with (
+            # The engine's OOM backoff would time a split call as this size: let the OOM reach the capacity rule.
+            no_oom_split(),
             cuda_graph.batch_rows(len(prompts), capture = capture, canvas = canvas),
             _graphs_bypassed(handles) if eager else _nullctx(),
             # generate() re-arms the graphs before every chunk; this scope keeps them bypassed through it.
