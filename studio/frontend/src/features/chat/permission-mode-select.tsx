@@ -406,9 +406,10 @@ export function useActivePermissionMode() {
   return permissionModeOption(useAccountPermissionMode().permissionMode);
 }
 
+/** Settings > Sandbox: a pick there is also the default for new chats and the next launch. */
 export function usePermissionModeChoice() {
   const { permissionMode, fullAccessAllowed } = useAccountPermissionMode();
-  const setPermissionMode = useChatRuntimeStore((s) => s.setPermissionMode);
+  const setPermissionMode = useChatRuntimeStore((s) => s.setDefaultPermissionMode);
   const [confirmOpen, setConfirmOpen] = useState(false);
   return {
     permissionMode,

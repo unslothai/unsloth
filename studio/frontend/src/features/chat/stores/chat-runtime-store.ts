@@ -908,18 +908,21 @@ function flushPreHydrationSettings(): void {
   saveSettingsPatch(patch);
 }
 
+/** The installation's value, whether or not a chat is open. */
+function persistGlobalSetting(key: string, raw: string): void {
+  const changed = readStorageValue(key) !== raw;
+  if (!mirroredSettingsHydrated || changed) {
+    mirrorSettingToBackend(key, raw);
+  }
+  writeStorageValue(key, raw);
+  if (changed && CROSS_WINDOW_SETTINGS.some(([crossKey]) => crossKey === key)) {
+    writeStorageValue(CROSS_WINDOW_EDIT_KEY, JSON.stringify({ key, raw, nonce: Math.random() }));
+  }
+}
+
 function persistSetting(key: string, raw: string): void {
   const mirrored = MIRRORED_SETTING_BY_STORAGE_KEY.get(key);
-  const writeGlobal = () => {
-    const changed = readStorageValue(key) !== raw;
-    if (!mirroredSettingsHydrated || changed) {
-      mirrorSettingToBackend(key, raw);
-    }
-    writeStorageValue(key, raw);
-    if (changed && CROSS_WINDOW_SETTINGS.some(([crossKey]) => crossKey === key)) {
-      writeStorageValue(CROSS_WINDOW_EDIT_KEY, JSON.stringify({ key, raw, nonce: Math.random() }));
-    }
-  };
+  const writeGlobal = () => persistGlobalSetting(key, raw);
   if (
     mirrored &&
     captureThreadScopedEdit(
@@ -3033,6 +3036,8 @@ type ChatRuntimeStore = {
   setConfirmToolCalls: (enabled: boolean) => void;
   setBypassPermissions: (enabled: boolean) => void;
   setPermissionMode: (mode: PermissionMode) => void;
+  /** Settings > Sandbox: the open chat and the default for new chats; "full" stays session-only. */
+  setDefaultPermissionMode: (mode: PermissionMode) => void;
   grantChatFullAccess: (grant: ChatFullAccessGrant) => void;
   adoptChatFullAccessRun: (runId: string, threadId: string) => void;
   clearUnadoptedChatFullAccessRun: (runId: string) => void;
@@ -6170,6 +6175,19 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
       };
     }),
+  setDefaultPermissionMode: (permissionMode) => {
+    get().setPermissionMode(permissionMode);
+    if (permissionMode === "full") return;
+    // setPermissionMode only reaches the open chat, which left the default at an old pick.
+    persistGlobalSetting(CHAT_PERMISSION_MODE_KEY, permissionMode);
+    persistGlobalSetting(
+      CHAT_CONFIRM_TOOL_CALLS_KEY,
+      String(permissionMode === "ask" || permissionMode === "auto"),
+    );
+    if (globalThreadScopedDefaults !== null) {
+      globalThreadScopedDefaults = { ...globalThreadScopedDefaults, permissionMode };
+    }
+  },
   setBypassPermissions: (bypassPermissions) =>
     // Not persisted: a reload must not keep the bypass unaccepted.
     set((state) => {
