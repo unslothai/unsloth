@@ -382,7 +382,6 @@ async def list_registry(
         include_oauth = include_oauth,
         catalog_models = cached_catalog_models(),
     )
-    # Hide Copilot sign-in in builds with no OAuth app, unless a connection already exists.
     if not github_copilot_auth._client_id() and not any(
         row["provider_type"] == "github_copilot" for row in providers_db.list_providers()
     ):
@@ -406,7 +405,6 @@ def list_provider_configs(
     """List all saved provider configurations."""
     rows = providers_db.list_providers()
     responses = [_provider_response(row, hide_headers = via_api_key) for row in rows]
-    # Earlier versions created an empty Copilot row before sign-in completed.
     return [
         response
         for response in responses

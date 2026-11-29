@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Official SDK transport and account-scoped OAuth device lifecycle, without a paid subscription."""
-
 import asyncio
 import json
 import sqlite3
@@ -87,7 +85,6 @@ def test_device_token_stays_server_side_and_polling_is_throttled(monkeypatch, fl
         flow = await begin(monkeypatch)
         assert "private-device-code" not in json.dumps(flow)
         assert flow["verification_uri"] == "https://github.com/login/device"
-        # The initial poll must not hit GitHub.
         assert (await auth.poll("connection", flow["flow_id"], ("user", None), False))[
             "status"
         ] == "pending"

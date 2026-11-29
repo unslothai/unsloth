@@ -488,7 +488,6 @@ export function ChatProvidersSettings({
     providerType,
     editingProviderId ? editingBackendProviderType : null,
   ) && !decisionsOnly;
-  // The subscription routes do not use Studio's auto-compaction settings.
   const supportsAutoCompactTokens =
     Boolean(providerType) &&
     providerType !== "openai_codex" &&
@@ -967,7 +966,6 @@ export function ChatProvidersSettings({
       checkpoint: buildExternalModelId(editingProviderId, copilotModel),
       newChat,
     });
-    // Close after the route transition so Settings can finish its exit on the new chat.
     await navigate({ to: "/chat", search: { new: newChat } });
     if (onClose) onClose();
     else useSettingsDialogStore.getState().closeDialog();
@@ -2936,7 +2934,6 @@ export function ChatProvidersSettings({
                   const disabled = useExternalProvidersStore
                     .getState()
                     .disabledProviders.find((provider) => provider.id === id);
-                  // Model listings are unavailable while the connection is switched off.
                   if (disabled) {
                     setAvailableModels(
                       withSavedModelIds(disabled.availableModels ?? [], disabled.models),

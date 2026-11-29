@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Copilot subscription transport through the official SDK, never private HTTP endpoints."""
+"""Copilot transport via the official SDK only: no private HTTP endpoints or host login."""
 
 import asyncio
 import contextlib
@@ -28,8 +28,6 @@ async def sdk_client(token: str):
             "Copilot requires Python 3.11+ and microsoft-copilot-sdk==2.0.3. "
             "Install the Studio dependencies and restart Studio."
         ) from None
-    # Separate runtime state for every request/account. Never fall back to the host's login,
-    # instructions, plugins, or workspace. Empty mode also disables environment discovery.
     try:
         with tempfile.TemporaryDirectory(prefix = "unsloth-copilot-") as directory:
             async with CopilotClient(
@@ -42,7 +40,7 @@ async def sdk_client(token: str):
             ) as client:
                 yield client
     except Exception:
-        # Runtime/transport errors may quote request credentials. Only return a curated error.
+        # Errors can quote request credentials; raise only this curated message, without chaining.
         raise RuntimeError(
             "GitHub Copilot is unavailable. Check your subscription, usage allowance and "
             "organization policies, or reconnect GitHub. The Copilot runtime also requires "
@@ -55,8 +53,6 @@ async def list_models(token: str) -> list[dict[str, Any]]:
         async with asyncio.timeout(60):
             models = await client.list_models()
             if not models:
-                # Some accounts can use Copilot Auto even when the SDK returns no named models.
-                # Confirm Auto in the authenticated session without sending a prompt.
                 from copilot.rpc import PermissionDecisionReject
                 async with await client.create_session(
                     model = "auto",
@@ -95,9 +91,7 @@ def _prompts(messages: list[dict]) -> tuple[str, str]:
     if len(conversation) == 1:
         prompt = conversation[0]["content"]
     else:
-        # The SDK owns its conversation engine and accepts prompts, not Chat Completions
-        # messages. Recreate a request from Studio's authoritative, editable transcript;
-        # replaying old user turns would generate and bill for their answers again.
+        # Don't replay old user turns as separate SDK sends: each would regenerate and re-bill its answer.
         prompt = (
             "Continue the following conversation. Reply only to the final user message.\n"
             + json.dumps(conversation, ensure_ascii = False)
@@ -179,7 +173,6 @@ async def stream_chat(
                             "total_tokens": inputs + outputs,
                         }
                     elif kind == "session.error":
-                        # SDK error messages can contain request details or credentials.
                         raise RuntimeError(
                             "Copilot could not complete this request. Check your subscription, "
                             "usage allowance and organization policies, or reconnect GitHub."

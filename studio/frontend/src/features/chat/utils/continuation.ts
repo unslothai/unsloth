@@ -334,7 +334,6 @@ export function readTextThoughtSignature(
   return undefined;
 }
 
-/** These providers need a final user instruction to continue a reply. */
 const PREFILL_REJECTING_PROVIDERS = new Set([
   "anthropic",
   "gemini",

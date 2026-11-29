@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GitHub OAuth App device authorization, scoped to an authenticated Studio account."""
-
 import hashlib
 import json
 import os
@@ -37,9 +35,7 @@ from utils.paths import studio_db_path
 router = APIRouter(dependencies = [Depends(get_current_subject)])
 FLOW_KIND = "github_copilot_oauth_flow"
 OAUTH_KIND = "github_copilot_oauth"
-# A pending first sign-in uses this account-scoped vault slot until GitHub approves it.
 _NEW_CONNECTION = "new"
-# Set this to the public Client ID of the unslothai OAuth app with Device Flow enabled.
 GITHUB_COPILOT_CLIENT_ID: str | None = None
 CLIENT_ID_ENV = "UNSLOTH_GITHUB_COPILOT_CLIENT_ID"
 _TOKEN_PATH = "login/oauth/access_token"
@@ -53,7 +49,7 @@ def _client_id() -> str:
 
 @asynccontextmanager
 async def provider_write_guard(provider_id: str, *, poll: bool = False):
-    # The vault path is account-scoped. Workers must take turns exchanging a rotating refresh token.
+    # Refresh tokens rotate: exchanges for one provider must not run concurrently.
     key = hashlib.sha256(provider_id.encode()).hexdigest()[:24]
     suffix = "-poll" if poll else ""
     lock_path = studio_db_path().parent / f".github-copilot-{key}{suffix}.lock"
@@ -110,7 +106,7 @@ def _can_refresh(bundle: dict, now: float) -> bool:
 def auth_status(provider_id: str) -> str:
     bundle = _load_bundle(provider_id)
     if bundle is None:
-        # Preserve connections made before refresh support: they stored the access token alone.
+        # Connections from before refresh support stored only the access token.
         return (
             "connected"
             if credential_secrets.provider_api_key_saved(provider_id)
@@ -155,7 +151,7 @@ async def resolve_access(
         return access
 
     async with provider_write_guard(provider_id):
-        # A concurrent request may have refreshed, reconnected, or disconnected.
+        # Re-check under the lock: a concurrent request may have refreshed or disconnected.
         bundle = _load_bundle(provider_id)
         if bundle is None:
             raise HTTPException(401, _RECONNECT)
@@ -255,8 +251,7 @@ async def start(
         "interval": interval,
         "next_poll": time.time() + interval,
     }
-    # The first-use encryption key lives in auth.db. Initialize it before taking that database's
-    # credential-generation write lock, since creating the key also needs a write transaction.
+    # Create the key before the credential write lock; it needs its own auth.db write transaction.
     credential_secrets.get_or_create_credential_encryption_key()
     with current_credential_write(credential):
         credential_secrets.upsert_secret(FLOW_KIND, provider_id, json.dumps(flow))
@@ -285,8 +280,6 @@ async def poll(
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     _require_provider(provider_id, via_api_key, allow_new = True)
-    # Serialize polls across workers while letting cancel or disconnect take the write lock
-    # during the GitHub request. Recheck the flow before applying any response.
     async with provider_write_guard(provider_id, poll = True):
         async with provider_write_guard(provider_id):
             flow = _matching_flow(provider_id, flow_id)
@@ -299,7 +292,6 @@ async def poll(
                 return {"status": "expired"}
             if now < flow["next_poll"]:
                 return {"status": "pending", "interval": flow["interval"]}
-            # Persist before network I/O, including on failures, to honor GitHub's polling limit.
             flow["next_poll"] = now + flow["interval"]
             with current_credential_write(credential):
                 credential_secrets.upsert_secret(FLOW_KIND, provider_id, json.dumps(flow))
@@ -329,7 +321,6 @@ def _apply_poll_result(provider_id: str, flow: dict, result: dict, credential: t
     token = result.get("access_token")
     if not error and isinstance(token, str) and token:
         bundle = _token_bundle(result, flow["client_id"])
-        # Retain just the outcome so a late cancel can report that approval already finished.
         if provider_id == _NEW_CONNECTION:
             new_id = uuid.uuid4().hex[:16]
             info = PROVIDER_REGISTRY["github_copilot"]
