@@ -266,3 +266,17 @@ def test_kill_switch_keeps_tp_regions_untiled():
     for res in _spawn("skip", 2):
         assert res["off_tiled"] == 0 and res["reasons"], res
         assert res["on_tiled"] > 0, res
+
+
+def test_source_check_reads_the_tiled_mlps_own_forward():
+    """unsloth_tiled_mlp tiles at from_pretrained, before tensor parallel shards at get_peft_model: the MLP source
+    check must read the per-tile forward, not zoo's tiled wrapper (its math.prod(lead) used to be refused as a
+    reduction over the features)."""
+    model = build(QWEN3, {})
+    assert R.install(model, _TILES, verbose = False).tiled
+    mlps = _mlps(model)
+    assert mlps and all(R.is_tiled(m) for m in mlps)
+    for i, mlp in enumerate(mlps):
+        tpn._check_mlp_source(
+            mlp, f"model.layers.{i}.mlp"
+        )  # raised "reduces over its features (.prod(" before
