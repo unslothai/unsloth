@@ -8095,8 +8095,7 @@ def grpo_trainer_compute_loss(function_name, function):
         else:
             _unsloth_grpo_defer_metric(self, self._metrics["completion_length"], completion_length)
             _unsloth_grpo_defer_metric(self, self._metrics["kl"], mean_kl)
-        # TRL's `entropy` metric: unsloth_zoo leaves the masked mean here only when the loss already
-        # scored the entropies (entropy bonus / top_entropy_quantile), so logging it adds no vocab pass.
+        # Reuses the loss's entropy mean (set only if it scored entropies); no extra vocab pass.
         _entropy_mean = self.__dict__.pop("_unsloth_grpo_entropy_mean", None)
         if _entropy_mean is not None:
             _entropy_target = (

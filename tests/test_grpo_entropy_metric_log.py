@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL logs the policy entropy as `entropy`. unsloth_zoo's loss leaves its masked mean on the trainer
-only when the entropies were already scored (entropy bonus / top_entropy_quantile); compute_loss logs it
-into the same train / eval bucket as kl, and logs nothing when the loss left none (the default path)."""
-
 from __future__ import annotations
 
 import ast
@@ -49,7 +45,6 @@ def _compute_loss(
     source = namespace["grpo_trainer_compute_loss"]("compute_loss", "")
 
     def grpo_compute_loss_slow(*args, **kwargs):
-        # Stands in for unsloth_zoo's loss; returns the tuple compute_loss unpacks.
         ones = torch.ones(BATCH, COMPLETION)
         if on_loss is not None:
             on_loss()
@@ -124,7 +119,7 @@ def test_entropy_left_by_the_loss_is_logged(training, bucket):
     trainer.log({})
     assert trainer._metrics[bucket]["entropy"] == [1.5]
     assert "entropy" not in trainer._metrics["eval" if bucket == "train" else "train"]
-    # Popped: a later micro-batch whose loss scored no entropies must not log this one again.
+    # Popped so a later micro-batch that scored no entropies can't re-log this one.
     assert "_unsloth_grpo_entropy_mean" not in trainer.__dict__
 
 
