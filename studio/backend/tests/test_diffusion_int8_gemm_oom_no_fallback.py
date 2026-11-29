@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A fused int8 GEMM launch that runs out of memory must surface the OOM: the eager fallback needs ~4x the output
-(int32 + fp32 [M, N] before the bf16 cast), and dropping the probed tile / CUTLASS plan on a transient OOM keeps the
-slow path for the rest of the process. Seen on an L4 (MiniMax-H3 1344x768x124): a 2 GiB fused output OOM became a
-4 GiB eager allocation."""
+"""An OOM in the fused int8 GEMM launch must surface, not fall back to the eager path (~4x the output in memory)."""
 
 import torch
 
@@ -53,7 +50,7 @@ def test_triton_oom_raises_and_keeps_tile(monkeypatch):
     else:
         raise AssertionError("an OOM in the fused launch fell through to the eager epilogue")
     assert calls["ref"] == 0
-    assert G._DEVICE_CFG[idx] == cfg  # the probed tile survives a transient OOM
+    assert G._DEVICE_CFG[idx] == cfg
 
 
 def test_triton_non_oom_failure_still_falls_back(monkeypatch):

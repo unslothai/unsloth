@@ -617,9 +617,9 @@ def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
         from . import diffusion_int8_cutlass as cut
         try:
             return cut.launch(a, w, xs, ws, bias, _CUT_FAMILY[index], tile, torch.bfloat16)
-        except Exception as exc:  # noqa: BLE001 - drops the prebuilt kernel on this card
+        except Exception as exc:  # noqa: BLE001
             if _is_oom(exc):
-                raise  # the fallbacks need as much (Triton) or ~4x (eager int32 + fp32): keep the kernel, surface the OOM
+                raise  # the fallbacks need as much memory or ~4x: keep the kernel
             _CUT_PLAN.pop(index, None)
     cfg = tile_for(index, a.shape[0], w.shape[0], a.shape[1])
     if cfg is not None and w.stride(-1) == 1 and w.device == a.device and _aligned(a, w):
@@ -629,13 +629,13 @@ def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
                 out = _launch_tma(a, w, xs, ws, bias, tma)
                 _TMA_CALLS[0] += 1
                 return out
-            except Exception as exc:  # noqa: BLE001 - pointer loads, same math
+            except Exception as exc:  # noqa: BLE001
                 if _is_oom(exc):
                     raise
                 _DEVICE_TMA[index] = None
         try:
             return _launch(a, w, xs, ws, bias, cfg)
-        except Exception as exc:  # noqa: BLE001 - a failed launch keeps the stock math
+        except Exception as exc:  # noqa: BLE001
             if _is_oom(exc):
                 raise
             if cfg != _DEVICE_CFG.get(index) and _DEVICE_TILES.get(index):
