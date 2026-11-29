@@ -170,3 +170,75 @@ def test_load_starts_it_after_placement_before_the_races():
         < src.index("# Speed layer applied here after offload")
         < src.index("keep_h3_te_resident(getattr(pipe")
     )
+
+
+def _smaps_rss_kib(path):
+    rss, inside = 0, False
+    for line in open("/proc/self/smaps"):
+        head = line.split()
+        if head and "-" in head[0] and len(head) >= 5 and ":" not in head[0]:
+            inside = line.rstrip().endswith(path)
+        elif inside and line.startswith("Rss:"):
+            rss += int(head[1])
+    return rss
+
+
+@pytest.fixture
+def ro_mapped(tmp_path):
+    import warnings
+
+    path = tmp_path / "ro.bin"
+    data = torch.arange(64 * 4096, dtype = torch.float32)  # 1 MiB, page aligned
+    path.write_bytes(data.numpy().tobytes())
+    fh = open(path, "rb")
+    mm = mmap.mmap(fh.fileno(), 0, access = mmap.ACCESS_READ)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # read-only buffer
+        flat = torch.frombuffer(mm, dtype = torch.float32)
+    yield str(path), flat, data
+    del flat
+    fh.close()
+
+
+def test_release_drops_the_mapped_pages_and_keeps_the_data(ro_mapped):
+    path, flat, data = ro_mapped
+    assert torch.equal(flat.clone(), data)  # faults every page in
+    assert _smaps_rss_kib(path) >= 1024
+    release = te._mapped_page_release(te._file_mappings(writable = False))
+    assert release is not None
+    release(flat)
+    assert _smaps_rss_kib(path) == 0
+    assert torch.equal(flat.clone(), data)  # re-faulted from the page cache
+
+
+def test_release_never_touches_anonymous_or_writable_memory(mapped):
+    _, tensors = mapped  # ACCESS_COPY: a private writable mapping
+    tensors[0].fill_(7.0)  # a private copy-on-write change MADV_DONTNEED would discard
+    anon = torch.full((1 << 18,), 3.0)
+    release = te._mapped_page_release(te._file_mappings(writable = False))
+    release(tensors[0])
+    release(anon)
+    assert bool((tensors[0] == 7.0).all()) and bool((anon == 3.0).all())
+
+
+@pytest.mark.parametrize("started", [True, False])
+def test_resident_copy_releases_mapped_pages_only_after_a_read_ahead(mapped, monkeypatch, started):
+    _, tensors = mapped
+    enc, groups = _text_encoder(tensors)
+    entries = [(groups[0], t, t) for t in tensors]
+    monkeypatch.setattr(te, "_streamed_host_tensors", lambda target, groups_ = None: list(entries))
+    seen = {}
+
+    def fake_copy(
+        chosen,
+        undo = None,
+        release_mapped = False,
+    ):
+        seen["release"] = release_mapped
+        return 0
+
+    monkeypatch.setattr(te, "_copy_host_tensors_", fake_copy)
+    if started:
+        setattr(enc.model, te._TE_PREFETCH_ATTR, SimpleNamespace(stop = lambda: None))
+    te.keep_h3_te_resident(enc, groups = groups, host_ram = (53 * 1024, 40 * 1024, None))
+    assert seen["release"] is started

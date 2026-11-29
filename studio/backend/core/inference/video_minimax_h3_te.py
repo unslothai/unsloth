@@ -1284,9 +1284,8 @@ def keep_h3_te_resident(
         target = getattr(text_encoder, "model", None)
         if target is None:
             return 0
-        _stop_h3_te_prefetch(
-            target
-        )  # the copy reads the rest itself; two readers would split the disk queue
+        # the copy reads the rest itself; two readers would split the disk queue
+        prefetched = _stop_h3_te_prefetch(target)
         if not h3_te_resident_enabled():
             return 0
         undo = _undo_list(target)  # marks the share as managed: later calls top it up
@@ -1324,7 +1323,7 @@ def keep_h3_te_resident(
             if nbytes <= budget:
                 chosen.append(entry)
                 budget -= nbytes
-        copied = _copy_host_tensors_(chosen, undo = undo)
+        copied = _copy_host_tensors_(chosen, undo = undo, release_mapped = prefetched)
         mib = copied >> 20
         if logger is not None:
             logger.info(
@@ -1402,13 +1401,21 @@ def yield_h3_te_resident(
         return 0
 
 
-def _copy_host_tensors_(entries: list, undo: Optional[list] = None) -> int:
+def _copy_host_tensors_(
+    entries: list,
+    undo: Optional[list] = None,
+    release_mapped: bool = False,
+) -> int:
     import torch
     from concurrent.futures import ThreadPoolExecutor
+
+    release = _mapped_page_release(_file_mappings(writable = False)) if release_mapped else None
 
     def _fresh(host: Any) -> Any:
         out = torch.empty_like(host, memory_format = torch.contiguous_format)
         out.copy_(host)  # releases the GIL: parallel page faults keep the disk queue full
+        if release is not None:
+            release(host)
         return out
 
     with torch.no_grad(), ThreadPoolExecutor(_H3_TE_COPY_THREADS) as pool:
@@ -1432,7 +1439,9 @@ def _copy_host_tensors_(entries: list, undo: Optional[list] = None) -> int:
 # the copy becomes a memcpy. Page cache only (reclaimable, no RSS); stopped when the copy starts. =0 disables.
 H3_TE_PREFETCH_ENV = "UNSLOTH_H3_TE_PREFETCH"
 _TE_PREFETCH_ATTR = "_unsloth_te_prefetch"
-_TE_PREFETCH_CHUNK = 8 << 20
+# 64 MiB per read: few GIL hand-offs against the races on the load thread (8 MiB slowed them ~10 s on L4)
+_TE_PREFETCH_CHUNK = 64 << 20
+_MADV_DONTNEED = 4
 
 
 def h3_te_prefetch_enabled() -> bool:
@@ -1445,14 +1454,17 @@ def h3_te_prefetch_enabled() -> bool:
     )
 
 
-def _file_mappings(maps_path: str = "/proc/self/maps") -> list:
-    """Sorted (start, end, file offset, path) of this process's file-backed mappings; [] where unreadable."""
+def _file_mappings(maps_path: str = "/proc/self/maps", writable: bool = True) -> list:
+    """Sorted (start, end, file offset, path) of this process's file-backed mappings (``writable=False``: only the
+    ones mapped without write permission); [] where unreadable."""
     out = []
     try:
         with open(maps_path) as fh:
             for line in fh:
                 parts = line.split(None, 5)
                 if len(parts) < 6 or not parts[5].startswith("/"):
+                    continue
+                if not writable and "w" in parts[1]:
                     continue
                 lo, hi = parts[0].split("-")
                 out.append((int(lo, 16), int(hi, 16), int(parts[2], 16), parts[5].rstrip("\n")))
@@ -1616,15 +1628,54 @@ def start_h3_te_prefetch(
         return None
 
 
-def _stop_h3_te_prefetch(target: Any) -> None:
+def _stop_h3_te_prefetch(target: Any) -> bool:
+    """Stop a running read-ahead; True when one was started for ``target``."""
     prefetch = getattr(target, _TE_PREFETCH_ATTR, None)
     if prefetch is None:
-        return
+        return False
     try:
         delattr(target, _TE_PREFETCH_ATTR)
     except Exception:  # noqa: BLE001
         pass
     prefetch.stop()
+    return True
+
+
+def _mapped_page_release(mappings: list) -> Any:
+    """``release(host)``: drop this process's page-table entries for the whole pages of a tensor on a read-only file
+    mapping once it is copied (MADV_DONTNEED; the page cache keeps the data, a later read re-faults it). Without it a
+    read-ahead copy leaves ~4.5 GB of the mapping counted in VmRSS (the slow copy had the kernel unmap them as it
+    went). None where madvise is unavailable."""
+    import bisect
+    import ctypes
+    import ctypes.util
+    import mmap as _mmap
+
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno = True)
+        madvise = libc.madvise
+        madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+        madvise.restype = ctypes.c_int
+    except (OSError, AttributeError):
+        return None
+    page = _mmap.PAGESIZE
+    starts = [m[0] for m in mappings]
+
+    def release(host: Any) -> None:
+        try:
+            ptr = int(host.data_ptr())
+            end = ptr + int(host.numel()) * int(host.element_size())
+            i = bisect.bisect_right(starts, ptr) - 1
+            if i < 0 or end > mappings[i][1]:
+                return  # not (wholly) on a read-only file mapping: never zap anonymous or writable memory
+            lo = -(-ptr // page) * page
+            hi = end // page * page
+            if hi > lo:
+                madvise(lo, hi - lo, _MADV_DONTNEED)
+        except Exception:  # noqa: BLE001 -- accounting only
+            pass
+
+    return release
 
 
 # Once every denoiser block is resident, leftover budget keeps conditioner leaf groups on device in read order (48 GB:
