@@ -196,6 +196,10 @@ def test_device_rule(monkeypatch, capability, hip, ok):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
     monkeypatch.setattr(torch.version, "hip", hip)
+    if hip is None:  # a ROCm host also names itself in the version tag (is_rocm_torch's fallback)
+        monkeypatch.setattr(
+            torch.version, "__version__", str(torch.version.__version__).split("+")[0] + "+cu128"
+        )
     monkeypatch.setattr(IL, "int8_lora_supported", lambda device: None)
     assert (oq._int8_auto_device_reason() is None) is ok
 
@@ -206,6 +210,10 @@ def test_device_rule_reads_the_recipe_gate(monkeypatch):
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.version, "hip", None)
+    # A ROCm host also names itself in the version tag (is_rocm_torch's fallback): drop it too.
+    monkeypatch.setattr(
+        torch.version, "__version__", str(torch.version.__version__).split("+")[0] + "+cu128"
+    )
     monkeypatch.setattr(IL, "int8_lora_supported", lambda device: None)
     gates = P.get_recipe("int8_lora_rotated").gates
     monkeypatch.setitem(gates, "sm90", P.Gate("explicit", evidence = "test"))
