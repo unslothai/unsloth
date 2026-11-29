@@ -374,6 +374,38 @@ class _MergeBaseHook:
 
     def __init__(self, owner):
         self.owner = owner
+        self.wrappers = {}  # parameter name -> PEFT ParamWrappers over this stack (set by _attach_wrappers)
+        self._unmerged = {}  # parameter name -> (key, stack minus the adapter deltas merged into it)
+
+    def _trained_stack(self, parameter_name, live):
+        """The rounded stack the adapter trained on. After `merge_adapter()` the parameter holds Q(W) + delta,
+        while the export still adds every adapter's delta: subtract the merged ones (export time only)."""
+        merged = [
+            (w, a)
+            for w in self.wrappers.get(parameter_name, ())
+            for a in (getattr(w, "merged_adapters", None) or ())
+            if a in w.lora_A
+        ]
+        if not merged:
+            self._unmerged.pop(parameter_name, None)
+            return live
+        key = (live.data_ptr(), live._version, tuple((id(w), a) for w, a in merged))
+        cached = self._unmerged.get(parameter_name)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        with torch.no_grad():
+            base = live.to(
+                torch.float32, copy = True
+            )  # never the live tensor: it is updated in place below
+            for w, a in merged:
+                delta = w.get_delta_weight(a).detach().to(base.device, torch.float32)
+                if delta.shape != base.shape:
+                    delta = delta.transpose(-2, -1)
+                base -= delta
+        self._unmerged = {
+            parameter_name: (key, base)
+        }  # one stack at a time: the export walks them in turn
+        return base
 
     def __call__(
         self,
@@ -390,7 +422,7 @@ class _MergeBaseHook:
         if live is None or live.dim() != 3:
             return None
         _, transposed, _ = rounded[parameter_name]
-        live = live.detach()
+        live = self._trained_stack(parameter_name, live.detach())
         if W.dim() == 3:
             base = live
         else:
@@ -422,6 +454,29 @@ class _MergeBaseHook:
                 "unrounded experts instead."
             )
         return base
+
+
+def _attach_wrappers(model):
+    """Point every rounded stack's merge-base hook at the PEFT ParamWrappers over it (for merged adapters)."""
+    modules = getattr(model, "modules", None)
+    if not callable(modules):
+        return
+    found = {}
+    for m in modules():
+        name = getattr(m, "parameter_name", None)
+        if name is None or not hasattr(m, "lora_A"):
+            continue
+        inner = m
+        while hasattr(inner, "base_layer"):
+            inner = inner.base_layer
+        found.setdefault((id(inner), name), []).append(m)
+    for m in modules():
+        hook = vars(m).get(_MERGE_BASE_HOOK)
+        if isinstance(hook, _MergeBaseHook):
+            hook.wrappers = {
+                attr: found.get((id(m), attr), []) for attr in (m.__dict__.get(_ROUNDED) or {})
+            }
+            hook._unmerged = {}
 
 
 def _rounded_stacks_by_adapter(model):
@@ -456,6 +511,7 @@ def raise_if_export_cannot_use_trained_stacks(model):
     without that hook would merge onto the downloaded experts, so the export is refused. Rounded stacks without an
     adapter are copied from the downloaded checkpoint, i.e. written as W, not the Q(W) the model trained with:
     warned, since re-quantizing the export onto the same grid restores Q(W)."""
+    _attach_wrappers(model)
     with_lora, without = _rounded_stacks_by_adapter(model)
     if with_lora:
         try:
@@ -575,6 +631,7 @@ def prepare_expert_stacks_for_qat(model, torchao_config):
             "stay in 16 bit.",
             stacklevel = 3,
         )
+    _attach_wrappers(model)
     return covered
 
 
