@@ -345,6 +345,24 @@ def _round_stack(owner, attr, quantizer, transposed):
 _LAYOUT_GUARD = 0.5
 
 
+_GUARD_CHUNK = (
+    1 << 22
+)  # elements per step of the layout check: bounded float32 temporaries on the stack's device
+
+
+def _far_apart(base, W):
+    """True when ||base - W|| > _LAYOUT_GUARD * ||W||. Computed in bounded chunks on base's device, so a fused
+    stack on the GPU never needs full-stack float32 copies of the checkpoint tensor and of the difference."""
+    a, b = base.detach().reshape(-1), W.detach().reshape(-1)
+    diff = ref = 0.0
+    for start in range(0, a.numel(), _GUARD_CHUNK):
+        x = a[start : start + _GUARD_CHUNK].float()
+        y = b[start : start + _GUARD_CHUNK].to(x.device, torch.float32)
+        diff += float(torch.sum((x - y) ** 2))
+        ref += float(torch.sum(y * y))
+    return diff > (_LAYOUT_GUARD**2) * ref
+
+
 def _stack_in_checkpoint_layout(stack, transposed, W, role, expert_idx, parameter_name):
     """`stack` (E, ., .) in the layout of the checkpoint tensor `W`: the fused stack itself, or one expert's
     (out, in) gate / up / down weight, like nn.Linear."""
@@ -367,12 +385,7 @@ def _stack_in_checkpoint_layout(stack, transposed, W, role, expert_idx, paramete
 def _layout_mismatch(base, W):
     """True when `base` cannot stand in for the checkpoint tensor `W`: another shape, or further from it than
     rounding moves a weight."""
-    if tuple(base.shape) != tuple(W.shape):
-        return True
-    w = W.detach().to(base.device, torch.float32)
-    return bool(
-        torch.linalg.vector_norm(base.float() - w) > _LAYOUT_GUARD * torch.linalg.vector_norm(w)
-    )
+    return tuple(base.shape) != tuple(W.shape) or _far_apart(base, W)
 
 
 class _MergeBaseHook:
