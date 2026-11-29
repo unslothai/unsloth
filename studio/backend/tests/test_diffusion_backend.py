@@ -8327,6 +8327,13 @@ _FLUX_BASE_SIBLINGS = [
 _FLUX_BASE_SIBLINGS_BY_NAME = {s.rfilename: s.size for s in _FLUX_BASE_SIBLINGS}
 
 
+def _api_class(api):
+    """A class standing in for ``huggingface_hub.HfApi``, not a lambda: transformers evaluates ``HfApi | None`` at
+    import, which a function cannot take, so a test that first imports transformers under the patch would fail."""
+
+    return type("HfApi", (api,), {"__init__": lambda self, *a, **k: None})
+
+
 def _fake_hf_api(
     monkeypatch,
     repos,
@@ -8346,7 +8353,7 @@ def _fake_hf_api(
             key = repo_id if repo_id in repos else canonical_base(repo_id)
             return _FakeInfo(repos[key], (shas or {}).get(key))
 
-    monkeypatch.setattr("huggingface_hub.HfApi", lambda *a, **k: _Api())
+    monkeypatch.setattr("huggingface_hub.HfApi", _api_class(_Api))
     # Never let a developer's real Unsloth cache leak into these hermetic plan tests.
     monkeypatch.setattr(
         DiffusionBackend,
@@ -10910,7 +10917,7 @@ def _fake_hf_api_with_shas(monkeypatch, repos):
             siblings, sha = repos[repo_id]
             return _ShaInfo(siblings, sha)
 
-    monkeypatch.setattr("huggingface_hub.HfApi", lambda *a, **k: _Api())
+    monkeypatch.setattr("huggingface_hub.HfApi", _api_class(_Api))
 
 
 def test_download_plan_pins_each_probe_to_the_commit_it_just_read(monkeypatch):
@@ -13061,7 +13068,7 @@ def _nvfp4_install_probe(
             return _FakeInfo(list(listing or []))
 
     monkeypatch.setattr(inst, "ensure_flashinfer_for_nvfp4", _ensure)
-    monkeypatch.setattr("huggingface_hub.HfApi", lambda *a, **k: _Api())
+    monkeypatch.setattr("huggingface_hub.HfApi", _api_class(_Api))
     monkeypatch.setattr(
         prequant_mod, "restricted_prequant_load_supported", lambda scheme = None, filename = None: True
     )
