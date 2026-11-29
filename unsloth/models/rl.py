@@ -4669,6 +4669,15 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             logger.info(f"Unsloth: Could not wrap PPO rollouts for {RLTrainer_name}: {e}")
     if trainer_file in ("distillation_trainer", "server_distillation_trainer"):
         _wrap_distillation_padding_mask(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+    if trainer_file == "server_distillation_trainer":
+        # Score the student at the teacher's support ids from hidden states (_server_distillation.py).
+        try:
+            from ._server_distillation import wrap_server_distillation
+            trainer_cls = getattr(created_module, f"Unsloth{RLTrainer_name}")
+            if wrap_server_distillation(trainer_cls):
+                _wrap_grpo_hidden_states_fallback(trainer_cls, attributes = ("model",))
+        except Exception as e:
+            logger.info(f"Unsloth: Could not route {RLTrainer_name} through hidden states: {e}")
     if trainer_file == "grpo_trainer":
         try:
             from ._on_policy_distillation import wrap_grpo_on_policy_distillation
