@@ -746,6 +746,10 @@ def layer_major_ineligible(
         why = fsdp2_layer_major_blocker(model, layers)
         if why is not None:
             return why
+        tied = getattr(_engine_module(), "_tied_trainable_io", None)
+        if callable(tied) and tied(model):
+            # unsloth_zoo refuses it inside the window, where every rank would first drain its forward gathers.
+            return "the input embedding and the output head share a trainable weight"
     elif run_layer_major is None or not hasattr(swapper, "hold"):
         return "unsloth_zoo is too old for layer-major windows"
     elif not getattr(swapper, "indices", None):
@@ -1250,6 +1254,7 @@ def _plan(trainer, model, ddp, samples, mode):
 
 
 _FSDP2_PREFIX = "Unsloth: FSDP2 runs micro-batches one after another"
+_FSDP2_NOT_STARTED = "the FSDP2 root has not run a forward yet"
 
 
 def _auto_ready_fsdp2(trainer, model):
@@ -1285,6 +1290,12 @@ def _plan_fsdp2(trainer, model, samples, mode):
         layers = fsdp2_decoder_units(model)
         trainer._unsloth_layer_major_fsdp2 = (id(model), layers)
     why = layer_major_ineligible(trainer, model, layers, None, fsdp = True)
+    if why == _FSDP2_NOT_STARTED:
+        return (
+            None,
+            None,
+            None,
+        )  # the first step: FSDP2 initialises in its forward (said once would hide the rest)
     if why is not None:
         return None, "why", f"{_FSDP2_PREFIX}: {why}."
     blocker = _window_blocker(trainer, model, layers, grad_hook_ok = fsdp2_replicated_grad_hook)

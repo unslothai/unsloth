@@ -108,9 +108,10 @@ def train(
     max_steps = STEPS,
     save = False,
     resume = None,
+    kind = "lora",
 ):
     os.environ["UNSLOTH_FSDP2_LAYER_MAJOR"] = mode
-    model = W.build(native, "lora")
+    model = W.build(native, kind)
     trainer = transformers.Trainer(
         model = model,
         args = args_for(out, max_steps, save),
@@ -175,6 +176,14 @@ def main(tmp, zoo_dir):
             "printed_on": "layer by layer" in on["printed"],
         }
     report["off"] = {"windows": off["windows"], "gathers": off["gathers"], "fsdp2": off["fsdp2"]}
+    # Full fine-tuning with a tied input embedding / output head: refused before any window (no drain gathers).
+    tied = train(engine, native, lmf, ga_mod, os.path.join(tmp, "tied"), "1", kind = "full_tied")
+    report["tied"] = {
+        "windows": tied["windows"],
+        "aborts": tied["aborts"],
+        "fsdp2": tied["fsdp2"],
+        "printed": "share a trainable weight" in tied["printed"],
+    }
     # Resume: a windowed run that checkpoints at step 2; a fresh model resumes from it, windows on.
     full = train(engine, native, lmf, ga_mod, os.path.join(tmp, "resume_full"), "1", save = True)
     dist.barrier()

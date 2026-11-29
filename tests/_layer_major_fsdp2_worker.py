@@ -76,7 +76,7 @@ def build(
         head_dim = 16,
         vocab_size = 256,
         max_position_embeddings = 128,
-        tie_word_embeddings = False,
+        tie_word_embeddings = kind == "full_tied",
         attention_dropout = dropout,
     )
     if kind == "moe":
@@ -103,7 +103,7 @@ def build(
         for name, module in model.named_modules():
             if "norm" in type(module).__name__.lower():
                 module.float()
-    if kind not in ("full", "full_mixed"):
+    if kind not in ("full", "full_mixed", "full_tied"):
         import peft
 
         targets = ["q_proj", "k_proj", "v_proj", "o_proj"]

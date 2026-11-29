@@ -192,3 +192,11 @@ def test_trainer_resume_from_a_windowed_checkpoint(trainer_reports):
         assert a["windows_full"] > 0 and a["windows_resumed"] > 0, (rank, a)
         assert a["weights_bitwise_vs_uninterrupted"] and a["resumed_grads_bitwise"], (rank, a)
         assert a["weights_bitwise_vs_off"], (rank, a)
+
+
+def test_trainer_refuses_a_tied_trainable_embedding_before_any_window(trainer_reports):
+    for rank, r in trainer_reports.items():
+        a = r["tied"]
+        assert a["windows"] == 0 and a["aborts"] == 0, (rank, a)
+        assert a["fsdp2"]["drains"] == 0 and a["fsdp2"]["rollbacks"] == 0, (rank, a)
+    assert trainer_reports[0]["tied"]["printed"]
