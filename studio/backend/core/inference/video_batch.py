@@ -45,6 +45,8 @@ BATCH_FAMILIES = WAN_FAMILIES | {LTX25_FAMILY}
 # Families whose first-frame render batches too: Wan 2.2 TI2V-5B's image-to-video pipeline (expand_timesteps) keeps
 # the first frame as a clean latent frame and has no image encoder, so a row's conditioning is only its own frame's
 # VAE latent, which ``per_row_first_frame`` encodes one clip at a time exactly as that clip's solo render does.
+# Low VRAM, eager, 960x544x33, 12 steps, CFG 5: A100-80 27.9 s per clip one at a time, 18.1 batched by 2 (1.54x),
+# 16.2 by 4 (1.72x), every batched clip byte-identical to its solo render; an L4 measured 1.01x at both sizes.
 FIRST_FRAME_FAMILIES = frozenset({"wan2.2-ti2v-5b"})
 # Families Auto may batch (on the Low VRAM placement, ``streamed_load``); the rest batch only under
 # UNSLOTH_VIDEO_BATCH=force. LTX-2.5 under Low VRAM, two stages, eager (A100-80, 768x512x49): 39.6 s per clip one
