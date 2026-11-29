@@ -2863,6 +2863,7 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "loadedMlxAnePrefillRequested",
   "mlxFastVerify",
   "mlxPreserveDtype",
+  "loadedMlxPreserveDtype",
   "loadedMlxFastVerifyRequested",
   "npuPowerMode",
   "npuPrefillChunkLen",

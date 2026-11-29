@@ -8883,6 +8883,7 @@ async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
     # A sent 4-bit choice is the engine precision (_managed_engine_request maps it only when none is set).
     if "load_in_4bit" in sent:
         fill.pop("engine_precision", None)
+        fill.pop("mlx_preserve_dtype", None)
     # Placement is one choice: saved layers or split would contradict the sent mode or GPUs.
     if any(name in sent for name in _PLACEMENT_FIELDS):
         for name in _PLACEMENT_FIELDS:
@@ -17047,6 +17048,14 @@ def _mlx_load_identifier(identifier: str) -> str:
 
 def _mlx_estimate_load_in_4bit(config, request) -> bool:
     """The 4-bit setting the load resolves, not the one the panel sent."""
+    if (
+        getattr(request, "mlx_preserve_dtype", False)
+        and getattr(config, "is_local", False)
+        and not (getattr(config, "is_gguf", False) or getattr(config, "is_lora", False))
+        and not getattr(config, "audio_type", None)
+        and getattr(request, "engine", "auto") == "auto"
+    ):
+        return False
     # Same order as the load route: a full-finetune output loads 16-bit before any tier check.
     if not _effective_load_in_4bit(config, request.load_in_4bit):
         return False

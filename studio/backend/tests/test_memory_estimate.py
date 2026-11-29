@@ -5863,6 +5863,25 @@ class TestShardsTheLoaderReads:
         config.write_text('{"quantization": {"bits": 4}}')
         assert mm.mlx_saved_16bit_dtype(str(tmp_path), vision = False) is None
 
+    def test_stray_fp32_tensors_do_not_hide_the_saved_16bit_dtype(self, tmp_path):
+        header = json.dumps(
+            {"a.weight": {"dtype": "F16"}, "norm.weight": {"dtype": "F32"}}
+        ).encode()
+        (tmp_path / "model.safetensors").write_bytes(len(header).to_bytes(8, "little") + header)
+        (tmp_path / "config.json").write_text("{}")
+        assert mm.mlx_saved_16bit_dtype(str(tmp_path), vision = False) == "float16"
+
+    def test_the_priced_load_follows_the_saved_dtype_opt_in(self):
+        from types import SimpleNamespace
+
+        import routes.inference as ri
+
+        request = SimpleNamespace(
+            load_in_4bit = True, mlx_preserve_dtype = True, engine = "auto", hf_token = None
+        )
+        local = SimpleNamespace(is_local = True, is_lora = False, is_gguf = False, audio_type = None)
+        assert ri._mlx_estimate_load_in_4bit(local, request) is False
+
     def test_the_vision_loader_reads_the_index_before_the_directory(self, tmp_path):
         assert self._spread(tmp_path, self._VISION) == [
             "adapter_model.safetensors",

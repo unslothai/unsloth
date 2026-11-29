@@ -3810,6 +3810,22 @@ def test_saved_settings_are_found_under_the_on_disk_copy(monkeypatch, named):
     assert filled.gguf_variant == "q4_k_m"
 
 
+def test_a_sent_4bit_choice_beats_a_saved_dtype_opt_in(monkeypatch):
+    _saved(monkeypatch, {"mlx_preserve_dtype": True})
+    monkeypatch.setattr(resolver, "local_target_is_gguf", lambda *a, **k: False)
+    kept = asyncio.run(
+        inference_route._with_saved_settings(
+            LoadRequest(model_path = "org/A", use_saved_settings = True)
+        )
+    )
+    sent = asyncio.run(
+        inference_route._with_saved_settings(
+            LoadRequest(model_path = "org/A", use_saved_settings = True, load_in_4bit = True)
+        )
+    )
+    assert (kept.mlx_preserve_dtype, sent.mlx_preserve_dtype) == (True, False)
+
+
 def test_a_bare_id_reads_no_quant_the_load_may_not_pick(monkeypatch):
     asked = _saved(
         monkeypatch, {"kv_cache_dtype": "q8_0"}, local = ("/cache/snap/A", "Q8_0", "org/A-GGUF")
