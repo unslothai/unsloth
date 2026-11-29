@@ -1631,6 +1631,7 @@ def h3_native_render_flags(
 
 # --offload-to-cpu pins GPU-run weights in the device host buffer (GTT on Vulkan/radv, capped by TTM pages_limit,
 # overflow = "device lost"); --clip-on-cpu modules use plain RAM. Measured Q4_K, 864x480x124: 31.35 vs 15.49 GiB pinned.
+# Prebuilts in sd_cpp_args.VULKAN_PAGEABLE_OFFLOAD_TAGS keep them in pageable RAM instead (pageable_offload below).
 H3_NATIVE_PINNED_MARGIN_BYTES = 1 << 30
 # sd-cli's own host use beyond the weights (CPU compute buffers, decoded frames, audio), and Studio itself.
 H3_NATIVE_HOST_OVERHEAD_BYTES = 3 << 30
@@ -1814,13 +1815,17 @@ def h3_native_memory_fit(
     pinned_used_unknown: bool = False,
     device_spill_bytes: int = 0,
     reserve_pinned: bool = False,
+    pageable_offload: bool = False,
     env: Optional[dict] = None,
 ) -> H3NativeFit:
     """Fit offloaded sd-cli flags to the host: pinned weights must fit RAM alone (swap covers only CPU-run modules)
     and ``pinned_free_bytes`` (free GTT, None skips). ``device_spill_bytes`` is the part of the render's device memory
     that VRAM cannot hold, which a Vulkan build takes from GTT too. ``reserve_pinned`` (a UMA device, whose free memory
-    sd.cpp reads before it pins anything) sets ``--max-vram`` to reserve the pinned weights. ``auto`` may move the text
-    encoder to the CPU; else refuse."""
+    sd.cpp reads before it pins anything) sets ``--max-vram`` to reserve the pinned weights. ``pageable_offload`` (a
+    build that keeps Vulkan-offloaded weights in pageable RAM, ``vulkan_pageable_offload``) charges GTT only for what
+    the GPU holds at once: on a UMA device the one module running (the denoiser with its activations, else the text
+    encoder or VAE when they run on the GPU), on a discrete card only the activation spill; the weights then count against RAM plus swap
+    and no reserve is taken. ``auto`` may move the text encoder to the CPU; else refuse."""
     flags = tuple(flags)
     if not h3_native_fit_check_enabled(env):
         return H3NativeFit(flags)
@@ -1835,6 +1840,9 @@ def h3_native_memory_fit(
     vulkan_gtt = (accelerator or "").strip().lower() == "vulkan" and pinned_free_bytes is not None
     budget = int(pinned_free_bytes) - H3_NATIVE_PINNED_MARGIN_BYTES if vulkan_gtt else None
     spill = max(int(device_spill_bytes or 0), 0) if vulkan_gtt else 0
+    # Weights in pageable RAM: GTT holds only the device copy of the module that is running (a UMA device's VRAM is
+    # GTT); they are evicted between modules, so the largest one, not the sum, is what has to fit.
+    pageable = bool(pageable_offload) and vulkan_gtt
     activations = (
         f" That includes about {_gib(spill)} of activations, which this GPU keeps in the same memory as the "
         f"weights; they grow with resolution and length."
@@ -1843,15 +1851,24 @@ def h3_native_memory_fit(
     )
     mapped = "weights and activations" if spill else "weights"
 
+    def mapped_for(dit: int, te_on_cpu: bool) -> int:
+        te = 0 if te_on_cpu else te_bytes
+        vae = 0 if vae_on_cpu else vae_bytes
+        if pageable:
+            # A discrete card holds the running module in VRAM; only the activations it cannot hold spill to GTT.
+            return max(spill + dit, te, vae) if reserve_pinned else spill
+        return spill + dit + te + vae
+
     def pinned(te_on_cpu: bool) -> int:
-        return spill + dit_bytes + (0 if te_on_cpu else te_bytes) + (0 if vae_on_cpu else vae_bytes)
+        return mapped_for(dit_bytes, te_on_cpu)
 
     def host_problem(te_on_cpu: bool) -> Optional[str]:
         if host_ram_bytes is None:
             return None
         if pinned(te_on_cpu) + overhead > host_ram_bytes:
             return "pinned"
-        if total + spill + overhead > host_ram_bytes + swap:
+        # Pageable weights sit in RAM beside the GPU's own copy (on UMA that copy is RAM too).
+        if total + (pinned(te_on_cpu) if pageable else spill) + overhead > host_ram_bytes + swap:
             return "total"
         return None
 
@@ -1869,8 +1886,8 @@ def h3_native_memory_fit(
         te_on_cpu: bool,
         note: Optional[str] = None,
     ) -> H3NativeFit:
-        # Only where GTT was read: without sysfs (Windows) nothing measured the pool the reserve is taken from.
-        if not (reserve_pinned and vulkan_gtt and "--max-vram" in fitted):
+        # Only where GTT was read (no sysfs on Windows). A pageable build pins nothing there, so --max-vram stands.
+        if pageable or not (reserve_pinned and vulkan_gtt and "--max-vram" in fitted):
             return H3NativeFit(fitted, note = note)
         # A negative --max-vram reserves that much of the free memory sd.cpp reads at startup.
         reserve = pinned(te_on_cpu) - spill + H3_NATIVE_PINNED_MARGIN_BYTES
@@ -1924,20 +1941,21 @@ def h3_native_memory_fit(
             return admit(flags + ("--clip-on-cpu",), True, note)
         return H3NativeFit(flags, refusal = refusal)
     q2_dit, q2_te = H3_NATIVE_Q2_PAIR_BYTES
-    q2_pinned = spill + q2_dit + (0 if vae_on_cpu else vae_bytes)
-    q2_total = spill + q2_dit + q2_te + vae_bytes + overhead
+    q2_pinned = mapped_for(q2_dit, True)
+    gpu_copy = pinned(True) if pageable else spill
+    q2_total = (q2_pinned if pageable else spill) + q2_dit + q2_te + vae_bytes + overhead
     problem = host_problem(True)
     if problem == "total":
         smaller = (
             f" The Q2_K denoiser (with its Q2_K_M encoder) needs about {_gib(q2_total)}."
-            if q2_total < total + spill + overhead
+            if q2_total < total + gpu_copy + overhead
             else ""
         )
         return H3NativeFit(
             flags,
             refusal = (
                 f"MiniMax-H3 GGUF keeps its denoiser, text encoder and VAEs in system RAM while it renders: about "
-                f"{_gib(total + spill + overhead)} for this quant, and {ram} of RAM plus {_gib(swap)} of swap is "
+                f"{_gib(total + gpu_copy + overhead)} for this quant, and {ram} of RAM plus {_gib(swap)} of swap is "
                 f"available. Close other applications or load a smaller quant.{smaller}{activations}"
             ),
         )
@@ -1986,6 +2004,8 @@ class H3NativeFitInputs:
     device_name: Optional[str]
     # ggml-vulkan's "uma: 1": device memory and the pinned weights come from one pool.
     uma: bool = False
+    # The build keeps Vulkan-offloaded weights in pageable RAM (sd_cpp_args.vulkan_pageable_offload).
+    pageable_offload: bool = False
 
 
 def h3_native_host_budgets() -> "tuple[Optional[int], int]":
@@ -2035,6 +2055,11 @@ def h3_native_live_fit(
         # check; an unreadable or ambiguous carve-out (several cards, no slot) holds none.
         vram_free = amdgpu_vram_free_bytes(inputs.gtt_pci_slot) or 0
         spill = max(int(compute_bytes) - vram_free, 0)
+    elif inputs.check_gtt and inputs.pageable_offload and compute_bytes:
+        # Discrete card: GTT holds only what free VRAM cannot, so read it. Unreadable VRAM charges none.
+        vram_free = amdgpu_vram_free_bytes(inputs.gtt_pci_slot)
+        if vram_free is not None:
+            spill = max(int(compute_bytes) - int(vram_free), 0)
     return h3_native_memory_fit(
         inputs.base_flags,
         accelerator = inputs.accelerator,
@@ -2048,6 +2073,7 @@ def h3_native_live_fit(
         host_swap_bytes = swap,
         device_spill_bytes = spill,
         reserve_pinned = inputs.check_gtt and inputs.uma,
+        pageable_offload = inputs.check_gtt and inputs.pageable_offload,
     )
 
 

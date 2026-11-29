@@ -168,22 +168,68 @@ def test_a_sealed_prompt_length_re_records_after_the_weights_move(stub_torch, mo
     assert next(iter(handle.cache.values())).graph.replays == 2
 
 
-def test_weights_are_walked_only_on_an_epoch_change_of_a_hooked_module(stub_torch, monkeypatch):
+def test_weights_are_walked_once_per_epoch_change_and_only_after_a_graph_recorded(
+    stub_torch, monkeypatch
+):
     module = _HookedDiT()
-    handle = _graphed(module)
+    handle = cg.GraphedForward(module).enable()
     reads = []
     real = cg._weights_token
     monkeypatch.setattr(cg, "_weights_token", lambda m: reads.append(1) or real(m))
-    op.bump_placement_epoch()  # another component moved (a streamed text encoder): no walk while unhooked
+    op.bump_placement_epoch()  # nothing recorded yet and no hooks: an epoch change walks nothing
+    assert handle._resident_weights_streamed() is False
+    assert reads == []
+    _step(handle)
+    _step(handle)
+    assert handle.stats["captures"] == 1
+    reads.clear()
+    op.bump_placement_epoch()  # another component moved (a streamed text encoder): one walk, weights unmoved
     for _ in range(5):
         _step(handle)
-    assert reads == []
+    assert reads == [1]
     module.take_offload_hooks(monkeypatch)
     op.bump_placement_epoch()
     for _ in range(5):
         _step(handle)
-    assert reads == [1]
+    assert reads == [1, 1]
+    assert handle.stats["captures"] == 1
     assert next(iter(handle.cache.values())).graph.replays == 12
+
+
+def test_a_failed_hook_install_that_moved_the_weights_re_records(stub_torch, monkeypatch):
+    """A failed hook install moved the weights without the graph seeing hooks: it must re-record."""
+    module = _HookedDiT()
+    handle = _graphed(module)
+    first = next(iter(handle.cache.values())).graph
+
+    module.weights = [
+        _Weight(0x9000),
+        _Weight(0xA000),
+    ]  # back on the card, at new addresses, no hooks left
+    op.bump_placement_epoch()
+    _step(handle)
+
+    assert first.replays == 2, "replayed a graph over the freed weight addresses"
+    assert handle.stats["captures"] == 2
+    assert handle.stats["invalidations"] == 1
+    _step(handle)
+    assert next(iter(handle.cache.values())).graph.replays == 2
+
+
+def test_a_failed_hook_install_that_left_the_weights_in_place_keeps_replaying(
+    stub_torch, monkeypatch
+):
+    module = _HookedDiT()
+    handle = _graphed(module)
+    first = next(iter(handle.cache.values())).graph
+
+    op.bump_placement_epoch()  # unhooked again, every weight at the address the graph recorded
+    _step(handle)
+    _step(handle)
+
+    assert first.replays == 4
+    assert handle.stats["captures"] == 1, "re-recorded a graph whose weights did not move"
+    assert handle.stats["invalidations"] == 0
 
 
 def test_resident_graph_over_names_only_a_resident_wrapper(stub_torch):

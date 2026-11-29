@@ -1548,7 +1548,7 @@ class GraphedForward:
         self._weights_epoch: Any = None
         self._weights_at: Any = None
         self._weights_streamed = False
-        # Set once the module has offload hooks; until then an epoch change costs no weight walk.
+        # Set once the module has offload hooks.
         self._weights_hooked = False
         # Keys dropped because the weights moved: they re-record (same shapes) instead of running length-eager.
         self._moved_keys: set = set()
@@ -1687,7 +1687,8 @@ class GraphedForward:
                 self._weights_hooked = _offload_hooked(self.module)
             except Exception:  # noqa: BLE001 - unreadable: the graphs keep replaying as before
                 return False
-            if not self._weights_hooked:
+            # A failed resident hook install moves the weights without the hooks ever being seen.
+            if not self._weights_hooked and self._weights_at is None:
                 return False
         token = _weights_token(self.module)
         self._weights_streamed = token is _STREAMED

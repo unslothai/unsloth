@@ -357,3 +357,38 @@ def test_processor_fused_path_triton_interpreter():
         )  # bf16 rounding of the normed value only (eager rounds, the op does not)
         assert compiled_diff == 0.0, (key, res[key])
         assert launches == 2, (key, res[key])  # eager call + compiled call, one launch each
+
+
+def test_fused_launch_enters_the_operand_device(monkeypatch):
+    """The launch runs inside ``torch.cuda.device(q.device)``, checked via a fake device context."""
+    import contextlib
+    import types
+
+    entered: list = []
+    seen: list = []
+
+    @contextlib.contextmanager
+    def fake_device(dev):
+        entered.append(torch.device(dev))
+        try:
+            yield
+        finally:
+            entered.pop()
+
+    q = types.SimpleNamespace(is_cuda = True, device = torch.device("cuda", 1))
+    sentinel = (object(), object())
+
+    def fake_launch(*args, **kwargs):
+        seen.append(list(entered))
+        return sentinel
+
+    monkeypatch.setattr(torch.cuda, "device", fake_device)
+    monkeypatch.setattr(Q, "is_rocm_torch", lambda t: False)
+    monkeypatch.setattr(Q, "_triton_available", lambda: True)
+    monkeypatch.setattr(Q, "verdict", lambda *a, **k: True)
+    monkeypatch.setattr(Q, "_launch", fake_launch)
+    before = dict(Q.STATS)
+    out = Q.qk_norm_rope_impl(q, q, None, None, None, None, None, None, 2, 1e-6)
+    assert out is sentinel
+    assert seen == [[torch.device("cuda", 1)]], seen
+    assert Q.STATS["fused"] == before["fused"] + 1

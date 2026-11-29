@@ -251,38 +251,42 @@ class FusedGuidanceState:
         extra = int(stg) + int(mod)
         parts: dict = {}
         fused_kwargs: dict = {}
-        for key, value in kwargs.items():
-            if key in _GUIDANCE_KEYS:
-                continue
-            if isinstance(value, torch.Tensor) and value.ndim >= 1 and int(value.shape[0]) == rows:
-                part = value[first] if (cfg and key in _FIRST_HALF) else value[cond]
-                parts[key] = part
-                fused_kwargs[key] = torch.cat([value] + [part] * extra, dim = 0)
-            else:
-                parts[key] = value
-                fused_kwargs[key] = value
         total = rows + extra * n
         stg_rows = slice(rows, rows + n) if stg else None
         mod_rows = slice(rows + n * int(stg), total) if mod else None
         procs: list = []
-        keep = None
         if mod:
             procs = ensure_row_keep_processors(module)
             if not procs:
                 self.disabled = "the denoiser has no a2v / v2a attention processors to mask per row"
                 return None
-            keep = self._mask("keep", total, mod_rows, hs.device, torch.bool)
-        fused_kwargs["isolate_modalities"] = False
-        if stg:
-            fused_kwargs["spatio_temporal_guidance_blocks"] = list(self.stg_blocks)
-            fused_kwargs["perturbation_mask"] = self._mask(
-                "stg", total, stg_rows, hs.device, hs.dtype
-            )
-        else:
-            fused_kwargs["spatio_temporal_guidance_blocks"] = None
-            fused_kwargs["perturbation_mask"] = None
-        _set_keep(procs, keep)
         try:
+            # Build inputs inside the try so an OOM here also falls back to the separate calls.
+            for key, value in kwargs.items():
+                if key in _GUIDANCE_KEYS:
+                    continue
+                if (
+                    isinstance(value, torch.Tensor)
+                    and value.ndim >= 1
+                    and int(value.shape[0]) == rows
+                ):
+                    part = value[first] if (cfg and key in _FIRST_HALF) else value[cond]
+                    parts[key] = part
+                    fused_kwargs[key] = torch.cat([value] + [part] * extra, dim = 0)
+                else:
+                    parts[key] = value
+                    fused_kwargs[key] = value
+            keep = self._mask("keep", total, mod_rows, hs.device, torch.bool) if mod else None
+            fused_kwargs["isolate_modalities"] = False
+            if stg:
+                fused_kwargs["spatio_temporal_guidance_blocks"] = list(self.stg_blocks)
+                fused_kwargs["perturbation_mask"] = self._mask(
+                    "stg", total, stg_rows, hs.device, hs.dtype
+                )
+            else:
+                fused_kwargs["spatio_temporal_guidance_blocks"] = None
+                fused_kwargs["perturbation_mask"] = None
+            _set_keep(procs, keep)
             out = base_call(module, **fused_kwargs)
         except Exception as exc:  # noqa: BLE001 -- the separate calls still run: a lever, never a failure
             self.disabled = f"{type(exc).__name__}: {exc}"
@@ -557,8 +561,18 @@ def load_key(state: Any) -> str:
         "streamed" if getattr(state, "denoiser_streamed", False) else "resident",
         str(getattr(state, "transformer_cache", None) or ""),
         f"cards{cards}",
+        # The verdict depends on whether STG-prefix reuse is the incumbent.
+        f"stgprefix-{_stg_prefix_token(pipe)}",
     )
     return "|".join(parts)
+
+
+def _stg_prefix_token(pipe: Any) -> str:
+    try:
+        from .video_ltx25_stg_prefix import incumbent_token
+        return incumbent_token(pipe)
+    except Exception:  # noqa: BLE001 - a key field never fails a lookup
+        return "unknown"
 
 
 def canvas_key(width: Any, height: Any, frames: Any, steps: Any, guidance: Any) -> str:
@@ -935,7 +949,10 @@ def run_race(
     )
     if not idle():
         raise RaceRefused("a request arrived during the last render; the race recorded nothing")
-    recorded = record_speed(state, width, height, frames, steps, guidance, verdict)
+    # A fused arm that fell back is not a measurement: never persist it, so one transient OOM cannot disable Auto.
+    recorded = (
+        False if fell_back else record_speed(state, width, height, frames, steps, guidance, verdict)
+    )
     served = gated(verdict, state) or {}
     return {
         "kind": RACE_KIND,
