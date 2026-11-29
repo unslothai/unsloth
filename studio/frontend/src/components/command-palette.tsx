@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/command";
 import { useIsAccountOwner } from "@/features/auth";
 import { useChatSearchStore } from "@/features/chat/stores/chat-search-store";
+import { requestFind } from "@/features/find-in-page";
 import { DIALOG_SETTINGS_SEARCH_INDEX } from "@/features/settings/dialog-search-index";
 import {
   SETTINGS_TABS,
@@ -249,9 +250,7 @@ function PaletteContent() {
   const newChatLabel = useShortcutLabel("newChat");
   const newTempChatAvailable = useShortcutAvailable("newTemporaryChat", false);
   const newTempChatLabel = useShortcutLabel("newTemporaryChat");
-  const toggleSidebarAvailable = useShortcutAvailable("toggleSidebar", false);
   const toggleSidebarLabel = useShortcutLabel("toggleSidebar");
-  const findInPageAvailable = useShortcutAvailable("findInPage", false);
   const findInPageLabel = useShortcutLabel("findInPage");
   const searchLabel = useShortcutLabel("searchChats");
   const settingsLabel = useShortcutLabel("openSettings");
@@ -260,6 +259,12 @@ function PaletteContent() {
   const runAndClose = (action: () => void) => () => {
     close();
     action();
+  };
+
+  // Defer actions whose handlers refuse an open modal until the palette dialog commits closed.
+  const runAfterClose = (action: () => void) => () => {
+    close();
+    requestAnimationFrame(action);
   };
 
   const openSettings = (tab?: SettingsTab) =>
@@ -391,32 +396,26 @@ function PaletteContent() {
             <span>{t("shell.commandPalette.searchChats")}</span>
             {searchLabel && <PaletteShortcut>{searchLabel}</PaletteShortcut>}
           </PaletteItem>
-          {findInPageAvailable && (
-            <PaletteItem
-              onSelect={runAndClose(() => void triggerShortcut("findInPage"))}
-              keywords={["find", "search", "page"]}
-            >
-              <HugeiconsIcon icon={Search01Icon} strokeWidth={1.75} />
-              <span>{t("shell.commandPalette.findInPage")}</span>
-              {findInPageLabel && (
-                <PaletteShortcut>{findInPageLabel}</PaletteShortcut>
-              )}
-            </PaletteItem>
-          )}
-          {toggleSidebarAvailable && (
-            <PaletteItem
-              onSelect={runAndClose(
-                () => void triggerShortcut("toggleSidebar"),
-              )}
-              keywords={["sidebar", "collapse", "expand", "panel"]}
-            >
-              <HugeiconsIcon icon={DashboardCircleIcon} strokeWidth={1.75} />
-              <span>{t("shell.commandPalette.toggleSidebar")}</span>
-              {toggleSidebarLabel && (
-                <PaletteShortcut>{toggleSidebarLabel}</PaletteShortcut>
-              )}
-            </PaletteItem>
-          )}
+          <PaletteItem
+            onSelect={runAfterClose(() => requestFind(null))}
+            keywords={["find", "search", "page"]}
+          >
+            <HugeiconsIcon icon={Search01Icon} strokeWidth={1.75} />
+            <span>{t("shell.commandPalette.findInPage")}</span>
+            {findInPageLabel && (
+              <PaletteShortcut>{findInPageLabel}</PaletteShortcut>
+            )}
+          </PaletteItem>
+          <PaletteItem
+            onSelect={runAfterClose(() => void triggerShortcut("toggleSidebar"))}
+            keywords={["sidebar", "collapse", "expand", "panel"]}
+          >
+            <HugeiconsIcon icon={DashboardCircleIcon} strokeWidth={1.75} />
+            <span>{t("shell.commandPalette.toggleSidebar")}</span>
+            {toggleSidebarLabel && (
+              <PaletteShortcut>{toggleSidebarLabel}</PaletteShortcut>
+            )}
+          </PaletteItem>
           <PaletteItem
             onSelect={openSettings("keyboard-shortcuts")}
             keywords={["shortcuts", "hotkeys", "keybindings", "keyboard"]}

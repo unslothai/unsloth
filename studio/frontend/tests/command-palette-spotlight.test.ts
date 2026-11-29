@@ -302,12 +302,31 @@ test("command palette lazy-loads Spotlight sections to keep startup bundle lean"
 });
 
 test("Spotlight component wires loaded models, MCP, skills, safe permissions, and scheduled tasks", async () => {
+  const paletteSource = await readFile(
+    new URL("../src/components/command-palette.tsx", import.meta.url),
+    "utf8",
+  );
   const spotlightSource = await readFile(
     new URL("../src/components/command-palette-spotlight.tsx", import.meta.url),
     "utf8",
   );
-  // Polls loaded models only while open, with background tracking disabled.
-  assert.match(spotlightSource, /useLoadedModels\(\s*isOpen,\s*false,?\s*\)/);
+  // Polls loaded models while open (never disables tracking with a constant false).
+  assert.match(spotlightSource, /useLoadedModels\(\s*isOpen,?\s*\)/);
+  assert.doesNotMatch(spotlightSource, /useLoadedModels\(\s*isOpen,\s*false/);
+  // Direct onSelect handlers must not be double-curried (() => runAndClose(...)).
+  assert.doesNotMatch(
+    spotlightSource,
+    /const handle(?:UnloadAll|ManageMcpServers|SwitchModel|ToggleMcp|ToggleSkills) = \(\) =>\s*runAndClose\(/,
+  );
+  // Sidebar and Find-in-page actions must not be gated by modal-refusing shortcut availability
+  // while the palette itself is open, and must defer until after close().
+  assert.doesNotMatch(paletteSource, /useShortcutAvailable\("toggleSidebar"/);
+  assert.doesNotMatch(paletteSource, /useShortcutAvailable\("findInPage"/);
+  assert.match(paletteSource, /runAfterClose\(\(\) => requestFind\(null\)\)/);
+  assert.match(
+    paletteSource,
+    /runAfterClose\(\(\) => void triggerShortcut\("toggleSidebar"\)\)/,
+  );
   // Batch unload calls ejectLoadedModel directly (avoiding per-row toast spam) and refreshes.
   assert.match(spotlightSource, /unloadAllLoadedModels\(entries,\s*ejectLoadedModel\)/);
   assert.match(spotlightSource, /refreshLoadedModels\(\)/);

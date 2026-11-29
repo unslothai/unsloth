@@ -159,10 +159,9 @@ export function CommandPaletteSpotlight({
   const t = useT();
   const navigate = useNavigate();
 
-  // Loaded models: only poll while the palette is open; track=false avoids extra background work.
+  // Loaded models: poll and read status only while the palette is open.
   const { entries, ejecting, eject, refresh: refreshLoadedModels } = useLoadedModels(
     isOpen,
-    false,
   );
   const ejectable = useMemo(() => ejectableLoadedModels(entries), [entries]);
 
@@ -202,75 +201,70 @@ export function CommandPaletteSpotlight({
       void eject(entry);
     });
 
-  const handleUnloadAll = () =>
-    runAndClose(() => {
-      void unloadAllLoadedModels(entries, ejectLoadedModel).then((result) => {
-        refreshLoadedModels();
-        if (result.attempted === 0) return;
-        if (result.failed === 0) {
-          toast.success(
-            t("shell.commandPalette.unloadAllSuccess", {
-              count: String(result.succeeded),
-            }),
-          );
-        } else if (result.succeeded > 0) {
-          toast.warning(
-            t("shell.commandPalette.unloadAllPartial", {
-              succeeded: String(result.succeeded),
-              attempted: String(result.attempted),
-            }),
-          );
-        } else {
-          toast.error(t("shell.commandPalette.unloadAllFailed"));
-        }
-      });
+  const handleUnloadAll = runAndClose(() => {
+    void unloadAllLoadedModels(entries, ejectLoadedModel).then((result) => {
+      refreshLoadedModels();
+      if (result.attempted === 0) return;
+      if (result.failed === 0) {
+        toast.success(
+          t("shell.commandPalette.unloadAllSuccess", {
+            count: String(result.succeeded),
+          }),
+        );
+      } else if (result.succeeded > 0) {
+        toast.warning(
+          t("shell.commandPalette.unloadAllPartial", {
+            succeeded: String(result.succeeded),
+            attempted: String(result.attempted),
+          }),
+        );
+      } else {
+        toast.error(t("shell.commandPalette.unloadAllFailed"));
+      }
     });
+  });
 
-  const handleManageMcpServers = () =>
-    runAndClose(() => {
-      if (mcpServersAvailable) {
+  const handleManageMcpServers = runAndClose(() => {
+    if (mcpServersAvailable) {
+      useMcpServersDialogStore.getState().setOpen(true);
+    } else {
+      void navigate({ to: "/chat" }).then(() => {
         useMcpServersDialogStore.getState().setOpen(true);
-      } else {
-        void navigate({ to: "/chat" }).then(() => {
-          useMcpServersDialogStore.getState().setOpen(true);
-        });
-      }
-    });
+      });
+    }
+  });
 
-  const handleSwitchModel = () =>
-    runAndClose(() => {
-      if (modelPickerAvailable) {
-        void triggerShortcut("openModelPicker");
-      } else {
-        void navigate({ to: "/chat" });
-      }
-    });
+  const handleSwitchModel = runAndClose(() => {
+    if (modelPickerAvailable) {
+      void triggerShortcut("openModelPicker");
+    } else {
+      void navigate({ to: "/chat" });
+    }
+  });
 
-  const handleToggleMcp = () =>
-    runAndClose(() => {
-      const next = !mcpEnabledForChat;
-      setMcpEnabledForChat(next);
-      toast.success(
-        t(
-          next
-            ? "shell.commandPalette.mcpEnabledToast"
-            : "shell.commandPalette.mcpDisabledToast",
-        ),
-      );
-    });
+  const handleToggleMcp = runAndClose(() => {
+    const next = !mcpEnabledForChat;
+    setMcpEnabledForChat(next);
+    toast.success(
+      t(
+        next
+          ? "shell.commandPalette.mcpEnabledToast"
+          : "shell.commandPalette.mcpDisabledToast",
+      ),
+    );
+  });
 
-  const handleToggleSkills = () =>
-    runAndClose(() => {
-      const next = !skillsOn;
-      setSkillsOn(next);
-      toast.success(
-        t(
-          next
-            ? "shell.commandPalette.skillsEnabledToast"
-            : "shell.commandPalette.skillsDisabledToast",
-        ),
-      );
-    });
+  const handleToggleSkills = runAndClose(() => {
+    const next = !skillsOn;
+    setSkillsOn(next);
+    toast.success(
+      t(
+        next
+          ? "shell.commandPalette.skillsEnabledToast"
+          : "shell.commandPalette.skillsDisabledToast",
+      ),
+    );
+  });
 
   const handlePermissionSelect = (mode: DirectPermissionMode) =>
     runAndClose(() => {
