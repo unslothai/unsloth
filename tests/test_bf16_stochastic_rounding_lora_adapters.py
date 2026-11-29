@@ -125,12 +125,13 @@ def _train(
     optimizer = torch.optim.AdamW,
     state = None,
     start = 0,
+    seed = 3407,
 ):
     """The Trainer's order: build the optimizer, create_scheduler (the hook), load a checkpoint, train."""
     steps = STEPS if steps is None else steps
     trainer = _trainer_class(sr)()
     trainer.model, trainer.lr_scheduler = model, None
-    trainer.args = type("Args", (), {"seed": 3407})()
+    trainer.args = type("Args", (), {"seed": seed})()
     trainer.optimizer = _optimizer(model, optimizer)
     trainer.create_scheduler(steps)
     if state is not None:
@@ -165,9 +166,11 @@ def _kept(
     kind,
     device = "cpu",
     optimizer = torch.optim.AdamW,
+    seeds = (3407,),
 ):
     """Per adapter kind (lora_A / lora_B / lora_magnitude_vector): the projection of the bfloat16 adapters'
-    update onto the float32 adapters' update (1 = the expected update kept), and the optimizer."""
+    update onto the float32 adapters' update (1 = the expected update kept), averaged over the rounding seeds,
+    and the optimizer."""
     key = (kind, device, optimizer, STEPS, LR)
     if (
         key not in _REFERENCE
@@ -178,16 +181,17 @@ def _kept(
         _REFERENCE[key] = {n: w - ref_start[n] for n, w in _trained(ref).items()}
     ref_delta = _REFERENCE[key]
 
-    model = _model(kind, torch.bfloat16, device)
-    start = _trained(model)
-    opt = _train(sr, model, optimizer = optimizer)
-    delta = {n: w - start[n] for n, w in _trained(model).items()}
     kept = {}
-    for part in sorted({_part(n) for n in delta}):
-        names = [n for n in delta if _part(n) == part]
-        x = torch.cat([delta[n].flatten() for n in names])
-        r = torch.cat([ref_delta[n].flatten() for n in names])
-        kept[part] = (x @ r / (r @ r)).item()
+    for seed in seeds:
+        model = _model(kind, torch.bfloat16, device)
+        start = _trained(model)
+        opt = _train(sr, model, optimizer = optimizer, seed = seed)
+        delta = {n: w - start[n] for n, w in _trained(model).items()}
+        for part in sorted({_part(n) for n in delta}):
+            names = [n for n in delta if _part(n) == part]
+            x = torch.cat([delta[n].flatten() for n in names])
+            r = torch.cat([ref_delta[n].flatten() for n in names])
+            kept[part] = kept.get(part, 0.0) + (x @ r / (r @ r)).item() / len(seeds)
     return kept, opt, len(start)
 
 
@@ -201,7 +205,9 @@ def _close(kept, tol):
 
 @pytest.mark.parametrize("kind", ["lora", "dora", "experts"])
 def test_bf16_adapters_keep_the_float32_update(sr, kind):
-    kept, optimizer, trained = _kept(sr, kind)
+    # lora_A holds 1024 elements moving about LR / spacing = 1 / 40 of a step each: one seed's projection spreads
+    # by about 0.1, so three seeds are averaged (CPU weights take unsloth_zoo's table noise, CUDA Philox).
+    kept, optimizer, trained = _kept(sr, kind, seeds = (3407, 1, 2))
     assert _close(kept, 0.15), kept
     # Every trained adapter tensor is covered: A, B (and DoRA's magnitude vectors).
     assert getattr(optimizer, "_unsloth_bf16_stochastic_rounding", 0) == trained

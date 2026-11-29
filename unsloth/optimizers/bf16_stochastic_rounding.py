@@ -10,6 +10,8 @@ On CUDA with Triton, torch AdamW weights take one kernel per weight: read the bf
 moments, do AdamW's float32 arithmetic in registers, write all three back with stochastic rounding (Philox
 seeded by (param index, step), so resumes and DDP replicas draw alike). bitsandbytes Adam / AdamW takes one
 kernel too; other bitsandbytes optimizers step a float32 copy, rounded back in one pass.
+CPU-resident torch AdamW weights (FSDP2 CPU offload shards, a CPU mesh) take unsloth_zoo's CPU step: native single
+pass (no RNG call, GIL released), or its eager table step where the native one cannot be built.
 UNSLOTH_BF16_SR_FUSED_BNB=0 keeps bitsandbytes on the float32-copy route; UNSLOTH_BF16_SR_FUSED=0 keeps the float32-copy route with torch.randint draws everywhere.
 """
 
@@ -837,6 +839,8 @@ def _wrap_torch(optimizer, tracked, seed):
             left = {id(p) for p in _fused_adamw_step(self, group, fused, seed)} if fused else set()
             done = {id(p) for p in fused if id(p) not in left}
             params = [p for p in params if id(p) not in done]
+        if params and _cpu_group(self, group):
+            params = _cpu_adamw_step(self, group, params, seed)
         try:
             for p in params:
                 state = self.state.get(p)
@@ -1002,6 +1006,212 @@ def _fused_param(optimizer, p):
         ):
             return False  # e.g. float32 moments from a checkpoint: the float32 route converts them
     return torch.is_tensor(state.get("step")) and state["step"].numel() == 1
+
+
+def _cpu_sr_enabled():
+    """UNSLOTH_BF16_SR_FUSED=0 keeps CPU weights on the float32-copy route too (read here, not via _fused_enabled:
+    the CPU step needs no Triton)."""
+    value = os.environ.get("UNSLOTH_BF16_SR_FUSED", "1").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
+def _zoo_cpu_sr():
+    """unsloth_zoo's CPU stochastic rounding AdamW step (zoo #2993 eager, #3001 native), or None on an older zoo."""
+    try:
+        from unsloth_zoo.cpu import stochastic_rounding as sr
+    except Exception:
+        return None
+    if not all(
+        hasattr(sr, name) for name in ("_step_bf16_weight", "_CHUNK", "_period", "_slice_size")
+    ):
+        return None
+    return sr
+
+
+def _cpu_group(optimizer, group):
+    """Groups zoo's CPU step reproduces: torch's fused AdamW on a zero update, then decoupled decay."""
+    if not _cpu_sr_enabled() or not hasattr(torch, "_fused_adamw_"):
+        return False
+    if group.get("differentiable") or group.get("capturable"):
+        return False
+    # GradScaler's overflow skip stays torch's (the float32 route steps with its found_inf).
+    if getattr(optimizer, "found_inf", None) is not None:
+        return False
+    betas = group.get("betas", (0.9, 0.999))
+    values = [
+        _float(group.get("lr")),
+        _float(group.get("eps")),
+        _float(group.get("weight_decay", 0)),
+    ]
+    values += [_float(b) for b in betas]
+    if len(betas) != 2 or any(v is None for v in values):
+        return False
+    decoupled = group.get("decoupled_weight_decay", None)
+    if decoupled is None:  # torch < 2.7: AdamW groups carry no flag, the class decides
+        decoupled = isinstance(optimizer, torch.optim.AdamW)
+    return bool(decoupled) or values[2] == 0
+
+
+def _cpu_param(optimizer, group, p):
+    """A CPU bfloat16 weight (or DTensor shard, e.g. FSDP2 CPU offload) with a bfloat16 gradient and moments laid
+    out like it: zoo's step takes the local tensors."""
+    if not _dtensor_steppable(p):
+        return False
+    w, g = _local(p), _local(p.grad)
+    if w.device.type != "cpu" or w.dtype != torch.bfloat16 or not w.is_contiguous():
+        return False
+    if (
+        g is None
+        or g.is_sparse
+        or g.layout != torch.strided
+        or g.dtype != torch.bfloat16
+        or g.device.type != "cpu"
+        or g.shape != w.shape
+        or not g.is_contiguous()
+    ):
+        return False
+    state = optimizer.state.get(p)
+    if not state:
+        return True
+    step = state.get("step")
+    if (
+        not torch.is_tensor(step)
+        or step.numel() != 1
+        or step.device.type != "cpu"
+        or _is_dtensor(step)
+    ):
+        return False
+    keys = ("exp_avg", "exp_avg_sq") + (("max_exp_avg_sq",) if group.get("amsgrad") else ())
+    for key in keys:
+        value = state.get(key)
+        if (
+            not torch.is_tensor(value)
+            or value.dtype != torch.bfloat16
+            or _is_dtensor(value) != _is_dtensor(p)
+            or _local(value).shape != w.shape
+            or _local(value).device.type != "cpu"
+            or not _local(value).is_contiguous()
+        ):
+            return False  # e.g. float32 moments from a checkpoint: the float32 route converts them
+    return True
+
+
+def _cpu_noise_index(optimizer, p):
+    """zoo's noise stream key: the weight's index, with a DTensor shard's start mixed in (0 for plain weights, the
+    same on every replica of one shard), so replicas round alike and shards draw apart."""
+    index = optimizer._unsloth_sr_index[id(p)]
+    offset = _shard_offset(optimizer, p)
+    return index if offset == 0 else (index + offset * 0x9E3779B97F4A7C15) & 0x7FFFFFFFFFFFFFFF
+
+
+class _ZooLocal:
+    """A weight as zoo's eager per-weight step reads it: .detach() and .grad, here the local tensors."""
+
+    __slots__ = ("_weight", "grad")
+
+    def __init__(self, weight, grad):
+        self._weight, self.grad = weight, grad
+
+    def detach(self):
+        return self._weight
+
+
+class _ZooOptimizer:
+    """What zoo's eager per-weight step reads off its optimizer: state by weight, grad_scale, scratch buffers."""
+
+    def __init__(self):
+        self.state = {}
+        self.grad_scale = None
+
+
+def _cpu_adamw_step(optimizer, group, params, seed):
+    """CPU bfloat16 weights through unsloth_zoo's stochastically rounded AdamW: the native single-pass op (zoo #3001,
+    GIL released, no RNG call), else zoo's eager table step (Windows, no compiler), each bit for bit what zoo's own
+    CPU trainer steps. Noise is a hash of (seed, step, weight index, chunk), so DDP replicas, FSDP2 shard replicas and
+    resumed runs round alike, and torch's RNG streams are never touched. Returns the weights it did not step."""
+    sr = _zoo_cpu_sr()
+    if sr is None:
+        return params
+    cpu = [p for p in params if _cpu_param(optimizer, group, p)]
+    if not cpu:
+        return params
+    amsgrad = bool(group.get("amsgrad", False))
+    on_device = bool(group.get("fused") or group.get("capturable"))
+    states = []
+    for p in cpu:
+        state = optimizer.state[p]
+        if not state:  # what torch.optim.AdamW creates on a first step
+            state["step"] = (
+                torch.zeros((), dtype = _scalar_dtype(), device = "cpu")
+                if on_device
+                else torch.tensor(0.0, dtype = _scalar_dtype())
+            )
+            state["exp_avg"] = torch.zeros_like(p, memory_format = torch.preserve_format)
+            state["exp_avg_sq"] = torch.zeros_like(p, memory_format = torch.preserve_format)
+            if amsgrad:
+                state["max_exp_avg_sq"] = torch.zeros_like(p, memory_format = torch.preserve_format)
+        states.append(state)
+    weights = [_local(p).detach() for p in cpu]
+    grads = [_local(p.grad) for p in cpu]
+    exp_avgs = [_local(s["exp_avg"]) for s in states]
+    exp_avg_sqs = [_local(s["exp_avg_sq"]) for s in states]
+    max_sqs = [_local(s["max_exp_avg_sq"]) for s in states] if amsgrad else []
+    indices = [_cpu_noise_index(optimizer, p) for p in cpu]
+    grad_scale = getattr(optimizer, "grad_scale", None)
+    native = False
+    try:
+        from unsloth_zoo.cpu.stochastic_rounding_native import native_sr_available, native_sr_step
+        native = native_sr_available()
+    except Exception:
+        pass
+    if native:
+        steps = [s["step"] for s in states]
+        torch._foreach_add_(steps, 1)
+        native_sr_step(
+            weights,
+            grads,
+            exp_avgs,
+            exp_avg_sqs,
+            max_sqs,
+            steps,
+            indices,
+            group,
+            grad_scale,
+            seed,
+            sr._CHUNK,
+            sr._period(),
+            sr._slice_size(),
+        )
+        _count(optimizer, "_unsloth_sr_cpu_native_weights", len(cpu))
+    else:
+        shim = optimizer.__dict__.get("_unsloth_sr_zoo_shim")
+        if shim is None:
+            shim = optimizer.__dict__["_unsloth_sr_zoo_shim"] = _ZooOptimizer()
+        shim.grad_scale = grad_scale
+        try:
+            for i, state in enumerate(states):
+                local = _ZooLocal(weights[i], grads[i])
+                shim.state = {
+                    local: {
+                        "step": state["step"],
+                        "exp_avg": exp_avgs[i],
+                        "exp_avg_sq": exp_avg_sqs[i],
+                        **({"max_exp_avg_sq": max_sqs[i]} if amsgrad else {}),
+                    }
+                }
+                sr._step_bf16_weight(shim, local, indices[i], group, seed)
+        finally:
+            shim.state = {}
+        _count(optimizer, "_unsloth_sr_cpu_eager_weights", len(cpu))
+    increment = getattr(torch.autograd.graph, "increment_version", None)
+    for p in cpu:
+        if _is_dtensor(p):
+            # The step wrote the local shard: bump the DTensor's own version counter, as for a plain weight.
+            if increment is not None:
+                increment(p)
+            _count(optimizer, "_unsloth_sr_dtensor_rounds")
+    done = {id(p) for p in cpu}
+    return [p for p in params if id(p) not in done]
 
 
 def _segmentable(optimizer, group, p):
