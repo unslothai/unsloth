@@ -4,7 +4,7 @@
 """Streamed denoiser: each block runs both guidance branches while its weights are on the card, so a step uploads
 them once instead of once per branch. Every block call keeps its plain inputs and shapes, so outputs are
 bit-identical. UNSLOTH_DIFFUSION_CFG_PAIR=0 streams each branch on its own; UNSLOTH_DIFFUSION_CFG_PAIR_Q21=0 only
-Qwen-Image-2.1's."""
+Qwen-Image-2.1's; UNSLOTH_DIFFUSION_CFG_PAIR_WAN=0 only Wan2.2-A14B's experts'."""
 
 from __future__ import annotations
 
@@ -13,15 +13,23 @@ from typing import Any, Optional
 
 CFG_PAIR_ENV = "UNSLOTH_DIFFUSION_CFG_PAIR"
 CFG_PAIR_Q21_ENV = "UNSLOTH_DIFFUSION_CFG_PAIR_Q21"
+CFG_PAIR_WAN_ENV = "UNSLOTH_DIFFUSION_CFG_PAIR_WAN"
 
-# class -> (block list attribute, the block output's names in the next block's keyword arguments)
+# class -> (block list attribute, where the block output goes in the next block's call: a keyword name, or the index of
+# a positional argument)
 PAIRED_CLASSES = {
     "QwenImageTransformer2DModel": (
         "transformer_blocks",
         ("encoder_hidden_states", "hidden_states"),
     ),
     "QwenImage21Transformer2DModel": ("transformer_blocks", ("hidden_states",)),
+    # block(hidden_states, encoder_hidden_states, timestep_proj, rotary_emb), positional in diffusers 0.36 - 0.42
+    "WanTransformer3DModel": ("blocks", (0,)),
 }
+
+# Paired only as one expert of a two-expert denoiser (Wan2.2-A14B's transformer / transformer_2): a single streamed
+# Wan keeps the doubled batch it was measured with.
+EXPERT_ONLY = {"WanTransformer3DModel": CFG_PAIR_WAN_ENV}
 
 # (cache kwarg, block entry kwarg, mode kwarg, pairing mode): decode steps only read their branch's prefix K/V; the
 # prefill writes it and walks every block's processor, so it stays plain.
@@ -90,14 +98,17 @@ def root_forward(module: Any, fallback: Any = None) -> Any:
     return None
 
 
-def _spec(module: Any) -> Optional[tuple]:
+def _off(env: str) -> bool:
+    return (os.environ.get(env) or "").strip().lower() in _OFF
+
+
+def _spec(module: Any, expert: bool = False) -> Optional[tuple]:
     cls = type(module)
     if not cls.__module__.startswith("diffusers."):
         return None
-    if (
-        cls.__name__ in BRANCH_CACHES
-        and (os.environ.get(CFG_PAIR_Q21_ENV) or "").strip().lower() in _OFF
-    ):
+    if cls.__name__ in BRANCH_CACHES and _off(CFG_PAIR_Q21_ENV):
+        return None
+    if cls.__name__ in EXPERT_ONLY and (not expert or _off(EXPERT_ONLY[cls.__name__])):
         return None
     return PAIRED_CLASSES.get(cls.__name__)
 
@@ -114,12 +125,23 @@ def _streams_a_block(module: Any) -> bool:
         return True
 
 
-def pair_decline(module: Any, fallback_forward: Any = None) -> Optional[str]:
+def pair_decline(
+    module: Any,
+    fallback_forward: Any = None,
+    expert: bool = False,
+) -> Optional[str]:
+    """Why ``module`` cannot pair its guidance branches per streamed block, else None. ``expert``: it is one expert of
+    a two-expert denoiser."""
     if not cfg_pair_enabled():
         return f"{CFG_PAIR_ENV}=0"
-    spec = _spec(module)
+    name = type(module).__name__
+    if name in EXPERT_ONLY and expert and _off(EXPERT_ONLY[name]):
+        return f"{EXPERT_ONLY[name]}=0"
+    spec = _spec(module, expert)
     if spec is None:
-        return f"{type(module).__name__} has no paired block loop"
+        if name in EXPERT_ONLY and not expert:
+            return f"a single {name} keeps the doubled batch (paired only as an expert)"
+        return f"{name} has no paired block loop"
     import torch
 
     blocks = getattr(module, "_modules", {}).get(spec[0])
@@ -176,14 +198,20 @@ def _replay(out: Any) -> Any:
 class PairedForward:
     """Second branch rides the first's block calls; its prologue/epilogue run the stock forward on a one-block list."""
 
-    def __init__(self, module: Any) -> None:
+    def __init__(
+        self,
+        module: Any,
+        expert: bool = False,
+    ) -> None:
         import torch
 
         probe_cls, inject_cls = _modules()
         self.probe, self.inject = probe_cls(), inject_cls()
         self.probe_list = torch.nn.ModuleList([self.probe])
         self.inject_list = torch.nn.ModuleList([self.inject])
-        self.blocks_attr, self.carry = _spec(module)
+        self.blocks_attr, self.carry = _spec(module, expert)
+        # a carry slot given as an index: the block takes its inputs positionally
+        self.positional = any(isinstance(key, int) for key in self.carry)
         self.branch_cache = BRANCH_CACHES.get(type(module).__name__)
 
     def align(self, first: tuple, second: tuple) -> tuple:
@@ -253,16 +281,25 @@ class PairedForward:
                         pass
                     p_args, p_kwargs = self.probe.call
                     self.probe.call = None
-                    if p_args:
+                    if p_args and not self.positional:
                         raise NotPairable("positional block arguments")
+                    if self.positional and len(p_args) <= max(
+                        k for k in self.carry if isinstance(k, int)
+                    ):
+                        raise NotPairable("a block call lacks its positional hidden states")
+                    state["args"] = list(p_args)
                     state["kwargs"] = dict(p_kwargs)
                     if second_cache is not None and self.branch_cache[1] not in p_kwargs:
                         raise NotPairable("a block call carries no cache entry")
                 if second_cache is not None:
                     state["kwargs"][self.branch_cache[1]] = second_cache.get_layer(index)
-                second_out = compute(**state["kwargs"])
+                second_out = compute(*state["args"], **state["kwargs"])
                 carried = (second_out,) if isinstance(second_out, torch.Tensor) else second_out
-                state["kwargs"].update(zip(self.carry, carried))
+                for key, value in zip(self.carry, carried):
+                    if isinstance(key, int):
+                        state["args"][key] = value
+                    else:
+                        state["kwargs"][key] = value
                 if index == last:
                     self.inject.out = second_out
                     try:
