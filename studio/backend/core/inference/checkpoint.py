@@ -515,12 +515,25 @@ def _with_completed_tool_answer(
 ) -> tuple[list[dict], str]:
     """Rejoin the question and answer immediately before the surviving history."""
     positions = {id(message): index for index, message in enumerate(kept)}
+    original_turns = source or []
+    source_users = {id(message) for message in original_turns if message.get("role") == "user"}
+    source_answers = {
+        id(answer)
+        for answer, followup in zip(original_turns, original_turns[1:])
+        if answer.get("role") == "assistant" and id(followup) in source_users
+    }
+    source_turns = source_users | source_answers
+    known_request = any(id(message) in source_turns for message in messages)
     expected_pair = expected_key.partition(":")[0] if expected_key is not None else None
     for index in range(len(messages) - 1, 0, -1):
         followup = messages[index]
         if followup.get("role") != "user" or id(followup) not in positions:
             continue
         answer = messages[index - 1]
+        # Tool-loop notices also use role=user. Inline recall can copy a genuine follow-up,
+        # so its preceding answer is a second way to identify that request.
+        if known_request and id(followup) not in source_users and id(answer) not in source_answers:
+            continue
         if id(answer) in positions:
             continue  # A later turn of an already compacted epoch.
         pair = _tool_answer_before(messages, index, source)

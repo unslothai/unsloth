@@ -414,9 +414,11 @@ def test_saved_tool_answer_distinguishes_repeated_tool_turns(monkeypatch, second
     assert not replay["checkpoint_started"]
 
 
-def test_a_second_tool_loop_reset_keeps_the_completed_tool_answer():
+@pytest.mark.parametrize("deferred_nudge", [False, True])
+def test_a_second_tool_loop_reset_keeps_the_completed_tool_answer(deferred_nudge):
     from core.inference import llama_cpp
     from core.inference.context_window import prompt_budget, tool_result_budget, turn_is_servable
+    from core.inference.tool_loop_controller import append_deferred_nudges
 
     def price(messages):
         return count(messages) + sum(
@@ -450,6 +452,9 @@ def test_a_second_tool_loop_reset_keeps_the_completed_tool_answer():
     assert turn_is_servable(**limits, prompt_tokens = price(before))
     assert tool_result_budget(**limits, prompt_tokens = price(before)) == 0
 
+    if deferred_nudge:
+        append_deferred_nudges(before, [{"content": "Finish with a final answer."}])
+
     fitted, second = _fit(
         before,
         **limits,
@@ -458,7 +463,12 @@ def test_a_second_tool_loop_reset_keeps_the_completed_tool_answer():
         protected_message_ids = {id(followup)},
     )
     assert second["checkpoint_started"]
-    assert fitted[-5:] == [request, answer, followup, call, result]
+    if deferred_nudge:
+        assert fitted[-1] is before[-1]
+        at = next(index for index, message in enumerate(fitted) if message is followup)
+        assert fitted[at - 2 : at] == [request, answer]
+    else:
+        assert fitted[-5:] == [request, answer, followup, call, result]
     assert second["boundary_tool_answer"] == first["boundary_tool_answer"]
     assert llama_cpp._boundary_metadata(fitted, branch)["boundary_messages"] == 2
 
