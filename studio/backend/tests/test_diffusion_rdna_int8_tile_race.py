@@ -414,3 +414,48 @@ def test_race_tiles_match_today_in_interpreter(tmp_path):
         # Triton 3.6's interpreter rejects today's large tile too (gfx1151 Studio venv); 3.8's runs every tile
         pytest.skip(proc.stdout.strip()[-300:])
     assert "INTERP_OK" in proc.stdout, proc.stderr[-3000:]
+
+
+def test_this_suite_imports_its_own_tree():
+    for module in (rdna, race):
+        assert Path(module.__file__).resolve().is_relative_to(BACKEND), module.__file__
+
+
+_HIP_OOM = "Triton Error [HIP]: Code: 2, Messsage: out of memory"
+
+
+def test_wrapped_hip_oom_on_the_serving_tile_reaches_the_oom_path(monkeypatch):
+    """HIP OOM on a raced tile surfaces as OutOfMemoryError: no reject, no fallback launch."""
+    seen, rejected = [], []
+
+    def launch(cfg, *a):
+        seen.append(tuple(cfg))
+        raise RuntimeError(_HIP_OOM)
+
+    monkeypatch.setattr(rdna, "_launch_tile", launch)
+    race.reset()
+    monkeypatch.setattr(race, "pick", lambda *a, **k: FAST)
+    monkeypatch.setattr(race, "reject", lambda index, tile, *a: rejected.append(tile))
+    xq = torch.zeros(4118, 4096, dtype = torch.int8)
+    out = torch.empty(4118, 64, dtype = torch.bfloat16)
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        rdna._launch_mm(xq, None, None, None, None, out, 4118, 64, 4096)
+    assert seen == [FAST] and rejected == []
+    race.reset()
+
+
+def test_wrapped_hip_oom_does_not_mark_the_int8_gemm_broken(monkeypatch):
+    """The same OOM on today's tile must not switch the process to stock int8 maths for good."""
+
+    def launch(*a):
+        raise RuntimeError(_HIP_OOM)
+
+    monkeypatch.setattr(rdna, "_launch_mm", launch)
+    monkeypatch.setitem(rdna._STATE, "broken", None)
+    xq = torch.zeros(8, 16, dtype = torch.int8)
+    xs = torch.ones(8, 1)
+    wq = torch.zeros(4, 16, dtype = torch.int8)
+    ws = torch.ones(4)
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        rdna._mm_launch(xq, xs, wq, ws, None, torch.bfloat16)
+    assert rdna._STATE["broken"] is None

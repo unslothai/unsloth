@@ -492,6 +492,9 @@ def test_auto_batches_a_guided_clip_on_a_low_vram_load(monkeypatch, saved):
     monkeypatch.delenv(video_batch.ENV)
     # The tiny load renders on the CPU; this is the measured card's path.
     monkeypatch.setattr(video_batch, "auto_card_decline", lambda state: None)
+    # ... and its measured shape (the tiny one stands in for 960x544x33 at 12 steps).
+    tiny = (_SHAPE["width"], _SHAPE["height"], _SHAPE["num_frames"], _SHAPE["steps"])
+    monkeypatch.setitem(video_batch.AUTO_SHAPES, "wan2.2-ti2v-5b", frozenset({tiny}))
     object.__setattr__(backend._state, "memory_mode", "low_vram")
     object.__setattr__(backend._state, "offload_policy", "group")
     backend.begin_generate(prompt = "a cat", seed = 1, video_id = "l2", batch_open = True, **_SHAPE)

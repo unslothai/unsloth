@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -76,10 +77,41 @@ def _inputs() -> np.ndarray:
     )
 
 
+def _msvc_env() -> dict | None:
+    """vcvars64.bat environment as Studio's Windows build loads it, else None."""
+    if sys.platform != "win32":
+        return None
+    try:
+        from core import _xpu_triton_toolchain as toolchain
+        vcvars = toolchain._vcvars_path()
+        env = toolchain._vcvars_environment(vcvars) if vcvars else None
+    except Exception:  # noqa: BLE001 -- no Visual Studio found: the caller skips
+        return None
+    return {**os.environ, **env} if env else None
+
+
+def _host_compiler() -> tuple[str, str, dict | None] | None:
+    """(compiler, flavour, env): gcc-style on PATH, else MSVC cl (PATH or vcvars64), else None."""
+    for name in ("cc", "gcc", "clang"):
+        found = shutil.which(name)
+        if found:
+            return found, "gcc", None
+    found = shutil.which("cl")
+    if found:
+        return found, "msvc", None
+    env = _msvc_env()
+    if env is not None:
+        found = shutil.which("cl", path = env.get("PATH"))
+        if found:
+            return found, "msvc", env
+    return None
+
+
 def _run_helper(helper: str, tmp_path, bits: np.ndarray) -> np.ndarray:
-    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
-    if cc is None:
-        pytest.fail("a host C compiler is needed to run the device helper")
+    compiler = _host_compiler()
+    if compiler is None:
+        pytest.skip("no host C compiler (cc, gcc, clang or MSVC cl) to run the device helper")
+    cc, flavour, env = compiler
     src = tmp_path / "f2bf16.c"
     src.write_text(
         "#include <stdio.h>\n#include <string.h>\n#include <stdint.h>\n#include <stdbool.h>\n"
@@ -91,8 +123,12 @@ def _run_helper(helper: str, tmp_path, bits: np.ndarray) -> np.ndarray:
         "  while (fread(&u, 4, 1, in) == 1) { float f; memcpy(&f, &u, 4); unsigned short h = (unsigned short)f2bf16(f);"
         " fwrite(&h, 2, 1, out); }\n  fclose(in); fclose(out); return 0;\n}\n"
     )
-    exe = tmp_path / "f2bf16"
-    subprocess.run([cc, "-O2", "-std=c99", "-o", str(exe), str(src)], check = True)
+    exe = tmp_path / ("f2bf16.exe" if sys.platform == "win32" else "f2bf16")
+    if flavour == "msvc":
+        argv = [cc, "/nologo", "/O2", "/TC", f"/Fe{exe}", f"/Fo{tmp_path}{os.sep}", str(src)]
+    else:
+        argv = [cc, "-O2", "-std=c99", "-o", str(exe), str(src)]
+    subprocess.run(argv, check = True, cwd = str(tmp_path), env = env)
     (tmp_path / "in.bin").write_bytes(bits.astype("<u4").tobytes())
     subprocess.run([str(exe), str(tmp_path / "in.bin"), str(tmp_path / "out.bin")], check = True)
     return np.frombuffer((tmp_path / "out.bin").read_bytes(), dtype = "<u2")
@@ -138,3 +174,48 @@ def test_reference_matches_torch_on_finite_and_specials():
     assert np.array_equal(np.isnan(f), np.isnan(t.float().numpy()))
     inf = np.isinf(f)
     assert np.array_equal(t.float().numpy()[inf], f[inf])
+
+
+_CL_SHIM = """import os, subprocess, sys
+args = sys.argv[1:]
+with open(LOG, "a") as fh:
+    fh.write(" ".join(args) + "\\n")
+out = [a[3:] for a in args if a.startswith("/Fe")][0]
+srcs = [a for a in args if a.endswith(".c")]
+env = dict(os.environ, PATH = HOST_PATH)
+sys.exit(subprocess.call([GCC, "-O2", "-std=c99", "-o", out] + srcs, env = env))
+"""
+
+
+def _cl_shim(directory, log) -> None:
+    gcc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    shim = directory / "cl"
+    head = f"#!{sys.executable}\nLOG = {str(log)!r}\nGCC = {gcc!r}\nHOST_PATH = {os.environ.get('PATH', '')!r}\n"
+    shim.write_text(head + _CL_SHIM)
+    shim.chmod(0o755)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "the shim stands in for cl on a POSIX host")
+def test_the_helper_builds_with_msvc_cl_alone(tmp_path, monkeypatch):
+    if not (shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")):
+        pytest.skip("no compiler to back the cl shim")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    log = tmp_path / "cl.log"
+    _cl_shim(bindir, log)
+    monkeypatch.setenv("PATH", str(bindir))
+    assert _host_compiler()[1] == "msvc"
+    helper = _helpers(K.KERNEL_SOURCE)[0]
+    bits = _inputs()[:4096]
+    work = tmp_path / "work"
+    work.mkdir()
+    got = _run_helper(helper, work, bits)
+    assert np.array_equal(got, _reference(bits))
+    assert "/nologo" in log.read_text()
+
+
+def test_no_host_compiler_skips_instead_of_failing(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys.modules[__name__], "_msvc_env", lambda: None)
+    with pytest.raises(pytest.skip.Exception, match = "no host C compiler"):
+        _run_helper(_helpers(K.KERNEL_SOURCE)[0], tmp_path, _inputs()[:16])

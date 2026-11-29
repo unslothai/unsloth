@@ -25,6 +25,10 @@ def _no_local_file(monkeypatch, tmp_path):
 
 def _on_card(monkeypatch, name):
     monkeypatch.setattr(quality, "pipe_device_class", lambda pipe: name)
+    # The load the shipped Anima verdicts were measured on: Auto, bf16.
+    monkeypatch.setattr(
+        quality, "pipe_config", lambda pipe: {"precision": "dense", "memory_mode": "auto"}
+    )
     # A word-count tokenizer: "a" and "b" condition to one token, "b c d" to three.
     return types.SimpleNamespace(
         transformer = object(),
@@ -135,6 +139,9 @@ def test_a_verdict_lookup_reads_the_pipes_card(monkeypatch):
         return A100_40
 
     monkeypatch.setattr(quality, "pipe_device_class", fake)
+    monkeypatch.setattr(
+        quality, "pipe_config", lambda pipe: {"precision": "dense", "memory_mode": "auto"}
+    )
     pipe = types.SimpleNamespace(transformer = object())
     assert quality.family_card_ok("anima", pipe) is True
     assert calls == [pipe]
@@ -149,7 +156,10 @@ def _sdxl_engine(monkeypatch, card, verdict):
     from test_image_batch_infra import _engine, _verdicts
 
     _verdicts(monkeypatch, {2: verdict})
-    return _engine(device_name = card, family = types.SimpleNamespace(name = "sdxl"))
+    # The load the shipped SDXL verdict was measured on: Low VRAM, unquantized.
+    return _engine(
+        device_name = card, family = types.SimpleNamespace(name = "sdxl"), memory_mode = "low_vram"
+    )
 
 
 NEIGHBOUR_EXACT_WIN = {

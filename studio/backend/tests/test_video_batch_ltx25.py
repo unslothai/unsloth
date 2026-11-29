@@ -551,6 +551,36 @@ def test_auto_batches_the_one_stage_recipe_too(monkeypatch):
     )
 
 
+@pytest.mark.parametrize("two_stage", ["0", "1"])
+@pytest.mark.parametrize("backend", ["mps", "cpu"])
+def test_auto_keeps_a_low_vram_request_that_planned_resident_serial(
+    two_stage, backend, monkeypatch
+):
+    """Low VRAM on MPS / CPU plans no offload (resident, unmeasured): Auto stays serial, force batches."""
+    from core.inference import video_ltx25
+    from core.inference.diffusion_memory import DeviceMemory, plan_diffusion_memory
+
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.setenv(video_ltx25.TWO_STAGE_ENV, two_stage)
+    kind = "unified_memory" if backend == "mps" else "system_memory"
+    plan = plan_diffusion_memory(
+        target = types.SimpleNamespace(supports_model_cpu_offload = backend == "mps"),
+        device_memory = DeviceMemory(backend, backend, kind, 48 * 1024, 64 * 1024),
+        model_dense_mib = 40 * 1024,
+        runtime_headroom_mib = 4 * 1024,
+        companion_dense_mib = 20 * 1024,
+        text_encoder_dense_mib = 18 * 1024,
+        requested_mode = "low_vram",
+    )
+    assert plan.requested_mode == "low_vram" and plan.offload_policy == "none"
+    state = _state(memory_mode = plan.requested_mode, offload_policy = plan.offload_policy)
+    assert not video_batch.streamed_load(state)
+    assert "Low VRAM" in video_batch.load_decline_reason(state)
+    assert video_batch.load_decline_reason(_state()) is None
+    monkeypatch.setenv(video_batch.ENV, "force")
+    assert video_batch.load_decline_reason(state) is None
+
+
 def test_the_batch_key_carries_the_audio_shift():
     common = dict(width = 64, height = 64, num_frames = 9, fps = 24, steps = 8, guidance = 1.0, guidance_2 = None)
     assert video_batch.request_key(flow_shift = None, audio_flow_shift = 2.0, **common) != (
@@ -600,7 +630,10 @@ def test_auto_renders_an_ungated_batch_size_one_clip_at_a_time(monkeypatch, save
     backend = _backend(monkeypatch, calls)
     import dataclasses
 
-    backend._state = dataclasses.replace(backend._state, memory_mode = "low_vram")
+    # The measured placement: Low VRAM asked for, and the denoiser actually streamed.
+    backend._state = dataclasses.replace(
+        backend._state, memory_mode = "low_vram", offload_policy = "streaming"
+    )
     monkeypatch.delenv(video_batch.ENV)
     rows = [
         ("a cat on a sofa", 11, "t-0"),
