@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""save_pretrained_torchao of a base-only QAT-LoRA model warns that its merged export is not the trained model;
-merged QAT-LoRA (whose export is the trained model) and plain LoRA stay silent."""
+"""Base-only QAT-LoRA warns at save_pretrained_torchao; merged QAT-LoRA and plain LoRA do not."""
 
 import warnings
 
@@ -43,7 +42,6 @@ def _model(mode, monkeypatch):
 
 
 def _export_warnings(model, monkeypatch):
-    # Only the warning is under test: the real quantization and save are stubbed out.
     for name in ("_unsloth_save_torchao_with_given_config", "_strip_torchao_fake_quantization"):
         monkeypatch.setattr(unsloth_save, name, lambda *a, **k: None)
     monkeypatch.setattr(unsloth_save, "_merged_torchao_config_for_peft_qat", lambda m: None)

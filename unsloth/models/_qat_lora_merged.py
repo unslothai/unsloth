@@ -683,8 +683,7 @@ def _refusal(layer, name):
 
 
 def base_only_qat_lora_layers(model):
-    """LoRA Linears over a torchao QAT base that train base-only, Q(W) x + s B A x (qat_lora_mode = "base", or
-    "auto" falling back): their merged quantized export is not the trained layer."""
+    """LoRA Linears over a torchao QAT base that train base-only, Q(W) x + s B A x."""
     try:
         from peft.tuners.lora import Linear as LoraLinear
     except Exception:
@@ -703,9 +702,7 @@ def base_only_qat_lora_layers(model):
 
 
 def warn_base_only_qat_export(model):
-    """save_pretrained_torchao of a base-only QAT-LoRA model: say the export differs from the trained model.
-    Qwen3-0.6B int4, 60 steps: KLD(trained || export) 0.083 per token against 0.0018 before training; the
-    scale rounding in the fake quantizer accounts for 0.0001 of it, the rest is the merge training never saw."""
+    """Qwen3-0.6B int4, 60 steps: KLD(trained || export) 0.083 vs 0.0018 untrained; scale dtype is 0.0001 of it."""
     count = base_only_qat_lora_layers(model)
     if count:
         warnings.warn(
