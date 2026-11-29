@@ -147,6 +147,10 @@ H3_IMAGE_BASE_PATTERNS = (
     "processor/*",
 )
 H3_IMAGE_DENSE_DIT_PATTERNS = (PDD_HEADS_FILE, "transformer/*")
+# What the encoder load reads from the text-encoder repo: the config alone beside the hosted int8 file, or the
+# released bf16 subfolder (config + index name the shards).
+H3_IMAGE_TE_CONFIG_FILE = "text_encoder/config.json"
+H3_IMAGE_TE_INDEX_FILE = "text_encoder/model.safetensors.index.json"
 
 # "0" keeps the dense AdaLN projections (diagnostic: the table is the default and exact to the dense math).
 ADALN_TABLE_ENV = "UNSLOTH_H3_IMAGE_ADALN_TABLE"
@@ -4154,6 +4158,30 @@ def h3_image_te_scheme(requested: Optional[str]) -> Optional[str]:
     return None if str(requested or "").strip().lower() in DENSE_TE_REQUESTS else "int8"
 
 
+def h3_image_te_fetch_repo(
+    text_encoder_repo: str,
+    scheme: Optional[str],
+    cache_dir: Optional[str] = None,
+) -> str:
+    """The repo the encoder's files are fetched from: the byte-identical unsloth mirror of ``text_encoder_repo``,
+    unless the path is local, the upstream is already cached, or ``UNSLOTH_DIFFUSION_NO_MIRROR`` is set."""
+    from .diffusion_families import _root_holds_upstream, prefer_ungated_mirror
+
+    files = (
+        (H3_IMAGE_TE_CONFIG_FILE,)
+        if scheme == "int8"
+        else (H3_IMAGE_TE_CONFIG_FILE, H3_IMAGE_TE_INDEX_FILE)
+    )
+    # The loader reads the caller's cache_dir, not only the active hub cache: an upstream copy there keeps the upstream.
+    if cache_dir and not os.environ.get("UNSLOTH_DIFFUSION_NO_MIRROR", "").strip():
+        try:
+            if _root_holds_upstream(Path(cache_dir), text_encoder_repo, files):
+                return text_encoder_repo
+        except Exception:  # noqa: BLE001 - an unreadable cache_dir just means "not cached"
+            pass
+    return prefer_ungated_mirror(text_encoder_repo, files = files)
+
+
 def planned_dit_scheme(
     transformer_quant: Optional[str],
     device: Any,
@@ -5095,12 +5123,14 @@ def load_h3_image_text_encoder(
     if scheme == "int8":
         from .video_minimax_h3_te import load_h3_quantized_text_encoder
 
+        # The config comes from the unsloth mirror of the H3 release (h3_image_te_fetch_repo), never MiniMaxAI.
+        int8_repo = h3_image_te_fetch_repo(text_encoder_repo, "int8", cache_dir)
         # __wrapped__: this backend owns the encoder's lifetime (the low-host tier frees it after each prompt).
         loader = getattr(
             load_h3_quantized_text_encoder, "__wrapped__", load_h3_quantized_text_encoder
         )
         encoder = loader(
-            text_encoder_repo,
+            int8_repo,
             "int8",
             dtype = dtype,
             hf_token = hf_token,
@@ -5118,16 +5148,17 @@ def load_h3_image_text_encoder(
     from .diffusion_families import pinned_revision_kwargs
     from .video_minimax_h3_te import h3_read_layers_text_encoder_class
 
+    bf16_repo = h3_image_te_fetch_repo(text_encoder_repo, None, cache_dir)
     # Only the 50 layers hidden_states[50] reads, as the hosted int8 one: layers 50+, norm and head are never read.
     encoder = h3_read_layers_text_encoder_class().from_pretrained(
-        text_encoder_repo,
+        bf16_repo,
         subfolder = "text_encoder",
         torch_dtype = dtype,
         token = hf_token,
         cache_dir = cache_dir,
         local_files_only = local_files_only,
         low_cpu_mem_usage = True,
-        **pinned_revision_kwargs(text_encoder_repo),
+        **pinned_revision_kwargs(bf16_repo),
     )
     encoder.eval()
     return encoder, None
@@ -6141,6 +6172,8 @@ def load_minimax_h3_image_pipeline(
     loras: Sequence[tuple] = (),
     int8_policy: Any = None,
     attention_backend: Optional[str] = None,
+    on_dit_source: Optional[Callable[[Optional[str]], None]] = None,
+    on_te_source: Optional[Callable[[str], None]] = None,
 ) -> Any:
     """A ready ``MiniMaxH3ImagePipeline`` for ``repo_id`` (Hub id or local folder) placed for ``device``.
 
@@ -6154,10 +6187,23 @@ def load_minimax_h3_image_pipeline(
 
     ``transformer_quant``: None/"auto" (int8, then fp8, then bf16), "int8", "fp8", "bf16". ``text_encoder_quant``:
     "int8" (Studio's hosted ConvRot conditioner) or None (bf16). ``text_encoder`` / ``transformer`` hand in prebuilt
-    components (tests, a hosted prequant DiT)."""
+    components (tests, a hosted prequant DiT).
+
+    ``on_dit_source(scheme)`` announces the DiT files before they are fetched (None = bf16 shards);
+    ``on_te_source(source)`` announces an encoder that is "deferred" or falls back to "bf16". Both let the
+    progress plan follow the files really read; their errors never fail the load."""
     import torch
 
     t0 = time.perf_counter()
+
+    def _announce_dit(source: Optional[str]) -> None:
+        if on_dit_source is None:
+            return
+        try:
+            on_dit_source(source)
+        except Exception as exc:  # noqa: BLE001 - progress bookkeeping only
+            logger.debug("diffusion.minimax_h3_image: DiT source hook failed: %r", exc)
+
     # What release() may empty in place: never a component the caller handed in.
     owned = (
         {"vae"}
@@ -6221,6 +6267,17 @@ def load_minimax_h3_image_pipeline(
         plan.placement,
         "; ".join(plan.reasons),
     )
+
+    def _announce_te(source: str) -> None:
+        if on_te_source is None:
+            return
+        try:
+            on_te_source(source)
+        except Exception as exc:  # noqa: BLE001 - progress bookkeeping only
+            logger.debug("diffusion.minimax_h3_image: encoder source hook failed: %r", exc)
+
+    if text_encoder is None and not plan.te_kept_on_host:
+        _announce_te("deferred")
     stats: dict = {"layout": "supplied", "quantized_linears": 0, "bytes_read": 0}
     # Any selection (a weight-0 one included) loads the release DiT, so weights 0 and 1 run the same base weights.
     lora_deltas = read_lora_deltas(list(loras)) if loras else None
@@ -6234,6 +6291,7 @@ def load_minimax_h3_image_pipeline(
         and not os.path.isdir(str(repo_id))
         and not loras
     ):
+        _announce_dit(scheme)
         transformer = load_hosted_prequant_transformer(
             scheme,
             base = repo_id,
@@ -6260,6 +6318,7 @@ def load_minimax_h3_image_pipeline(
                 "dense_conditioning_linears": densified,
             }
     if transformer is None:
+        _announce_dit(None)
         root = _hub_files(repo_id, H3_IMAGE_DENSE_DIT_PATTERNS, **hub)
         transformer, stats = load_h3_image_transformer(
             root,
@@ -6345,6 +6404,7 @@ def load_minimax_h3_image_pipeline(
                 "Studio's hosted int8 text encoder could not be loaded (check the network or the Hugging Face "
                 "cache), and the bf16 encoder it would fall back to",
             )
+            _announce_te("bf16")
 
         text_encoder, engaged_te = load_h3_image_text_encoder(
             te_scheme, fallback_check = _bf16_fits, **te_kwargs
