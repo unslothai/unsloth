@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A pill toggled inside a chat stays with that chat, and new chats on the same model start with
-// it; other models keep the installation's defaults.
-
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
@@ -114,7 +111,6 @@ test("a chat started from a model's remembered pills does not move the installat
 
   state.open(null);
   assert.equal(state().webFetchToolsEnabled, true);
-  // The first send gives the new chat a row.
   state.open("chat-new");
   await settle();
   assert.equal(

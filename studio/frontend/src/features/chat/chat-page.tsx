@@ -3412,8 +3412,7 @@ export function ChatPage({
       supportsBuiltinWebSearch &&
       (provider?.providerType === "anthropic" ||
         provider?.providerType === "openai");
-    // the open chat's own pills win, then on New chat the model's remembered ones, or selecting a
-    // model would revert them to the global ones.
+    // the open chat's pills win, then New chat's remembered ones, or a model switch reverts to global.
     const storedToolsEnabled =
       threadScopedOverride("toolsEnabled") ??
       rememberedModelPill("toolsEnabled", inferenceCheckpoint) ??
