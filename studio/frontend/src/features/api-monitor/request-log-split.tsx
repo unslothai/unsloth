@@ -7,10 +7,9 @@ import { PanelResizeHandle } from "@/components/ui/panel-resize-handle";
 import { createPanelWidthStore } from "@/hooks/use-panel-width";
 
 const LIST_MIN = 260;
-/** The detail pane keeps at least this much, so its timing grid stays readable. */
 const DETAIL_MIN = 420;
 
-// The former fixed widths: 380px, 480px from the 4xl breakpoint (160rem).
+// 480px from the 4xl breakpoint (160rem), as before.
 const fallback =
   typeof window !== "undefined" &&
   window.matchMedia?.("(min-width: 160rem)").matches
@@ -25,7 +24,6 @@ const store = createPanelWidthStore({
   maxViewportFraction: 0.75,
 });
 
-/** Drag the divider between the request list and its detail to give either side more room. */
 export function useRequestLogSplit() {
   const pane = store.useWidth();
   // State, not a ref: the grid mounts only once there are requests.
@@ -64,7 +62,7 @@ export function useRequestLogSplit() {
         clamp={(px) => Math.min(store.clamp(px), max)}
         setWidth={(px) => pane.setWidth(Math.min(px, max))}
         resetWidth={pane.resetWidth}
-        // The list does not collapse: click does nothing, drag and arrow keys resize, Home resets.
+        // Never collapses: click is a no-op.
         onToggle={() => {}}
         target={() => grid}
         cssVar="--api-log-list-width"
