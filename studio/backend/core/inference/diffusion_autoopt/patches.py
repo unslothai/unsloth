@@ -468,6 +468,20 @@ def _builtin_specs() -> list[PatchSpec]:
         from ..diffusion_rocm_fused import uninstall
         uninstall()
 
+    def mps_glue(ctx: PatchContext) -> dict:
+        from ..diffusion_mps_glue import install_for_pipe
+        return install_for_pipe(
+            ctx.pipe,
+            ctx.device if ctx.device is not None else getattr(ctx.target, "device", None),
+            ctx.speed_mode,
+            ctx.logger,
+            explicit_off = ctx.explicit_off,
+        )
+
+    def mps_glue_uninstall() -> None:
+        from ..diffusion_mps_glue import uninstall
+        uninstall()
+
     def wan_fused(ctx: PatchContext) -> bool:
         from ..video_wan_fused import install_for_pipe
         return install_for_pipe(ctx.pipe, ctx.dtype, ctx.device, logger = ctx.logger)
@@ -631,6 +645,16 @@ def _builtin_specs() -> list[PatchSpec]:
             group = GROUP_FUSED_DIT,
             backends = ("image",),
             env = "UNSLOTH_DIFFUSION_FUSED_ROPE",
+        ),
+        # MPS only, one rounding instead of eager's several (not bit-identical): every tier but an explicit off.
+        PatchSpec(
+            "mps_glue",
+            STAGE_LOAD,
+            mps_glue,
+            mps_glue_uninstall,
+            group = GROUP_FUSED_DIT,
+            backends = ("image",),
+            env = "UNSLOTH_DIFFUSION_MPS_GLUE",
         ),
         PatchSpec(
             "wan_fused",

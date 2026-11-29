@@ -208,6 +208,7 @@ def test_builtin_specs_cover_every_former_install_site():
         "qwenimage21_dense_fused",
         "flux_convrot_fused",
         "moss_fused",
+        "mps_glue",
     }
     # the former hand-kept teardown list is now a registry group
     assert {s.name for s in ap.specs(group = ap.GROUP_FUSED_DIT)} == {
@@ -216,6 +217,7 @@ def test_builtin_specs_cover_every_former_install_site():
         "flux3_fp16_attn",
         "flux3_qk_rope",
         "rocm_fused",
+        "mps_glue",
         "qwenimage_real_rope",
         "zimage_fused",
         "qwenimage21_fused",
