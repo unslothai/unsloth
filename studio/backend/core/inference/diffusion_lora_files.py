@@ -542,8 +542,13 @@ def _load_qwen21(pipe: Any, path: str, name: str) -> None:
     with it loads rewritten. Either is refused if nothing lands."""
     raw = read_lora_file(path)
     if not any(_QWEN21_GATE_UP_KEY.search(k) for k in raw):
+        # a zero alpha is kohya's alpha = rank, as on every other family; diffusers would scale by 0
+        filled = _fill_missing_alphas(path)
+        if filled is not None:
+            raw = filled
         renamed = _qwen21_kohya_rename(pipe, raw)
-        _load_lora_weights(pipe, path if renamed is None else renamed, name)
+        source = renamed if renamed is not None else (path if filled is None else raw)
+        _load_lora_weights(pipe, source, name)
         _require_loaded(pipe, name)
         return
     metadata = None
