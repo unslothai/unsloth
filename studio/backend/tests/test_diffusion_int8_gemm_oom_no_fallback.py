@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
 """A fused int8 GEMM launch that runs out of memory must surface the OOM: the eager fallback needs ~4x the output
 (int32 + fp32 [M, N] before the bf16 cast), and dropping the probed tile / CUTLASS plan on a transient OOM keeps the
 slow path for the rest of the process. Seen on an L4 (MiniMax-H3 1344x768x124): a 2 GiB fused output OOM became a
