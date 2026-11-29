@@ -500,8 +500,9 @@ class _Engine:
     def begin_sync(self):
         # TRL pauses before saving the adapter and resumes after loading it. The load is already an engine-thread
         # command between steps with rollback (`_reload_slot`), so decoding goes on through the save and barrier on
-        # the previous adapter. TRL stamps a group's version at dispatch and bumps it only after the load, so those
-        # tokens carry the version that sampled them.
+        # the previous adapter. TRL stamps a group's version when its first rollout is dispatched and bumps it only
+        # after the load, so the stamp is never newer than any adapter that sampled the group's tokens (a request
+        # running across a reload continues under the newer adapter): its staleness is an upper bound, never under.
         self.syncing = True
         self.stats["syncs"] += 1
         if self.pause_on_sync:

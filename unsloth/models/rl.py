@@ -6907,6 +6907,11 @@ def patch_trl_async_grpo():
 
         trainer_class.train = train
     try:
+        from ._async_grpo_resume import patch_async_grpo_resume
+        patch_async_grpo_resume(trainer_class)
+    except Exception as e:
+        logger.info(f"Unsloth: Could not patch the AsyncGRPOTrainer resume cursor: {e}")
+    try:
         # Every rollout comes from vLLM, so score the LoRA term in its rounding order.
         _wrap_grpo_vllm_lora_rounding(trainer_class, always = True)
     except Exception as e:
