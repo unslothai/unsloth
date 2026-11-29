@@ -7176,6 +7176,18 @@ def patch_gradient_accumulation_fix(Trainer):
                     install_flat_adamw8bit_hook(self)
                 except Exception as e:
                     logger.warning_once(f"Unsloth: fused 8-bit AdamW step not installed ({e})")
+            # The auto-fit installer always runs: its AdaLomo 3-D repair is the fallback when the CPU step declines.
+            if os.environ.get("UNSLOTH_CPU_OPTIMIZER_STEP", "0").strip().lower() in (
+                "1",
+                "true",
+                "yes",
+                "on",
+            ):
+                try:
+                    from ..optimizers.cpu_offload_step import install_cpu_optimizer_step
+                    install_cpu_optimizer_step(self)
+                except Exception as e:
+                    logger.warning_once(f"Unsloth: CPU optimizer step not installed ({e})")
             try:
                 # Full finetuning predicted to run out of memory: step the optimizer inside backward
                 # (UNSLOTH_AUTO_FIT_OPTIMIZER); also repairs AdaLomo's state for 3-D weights.
@@ -12707,8 +12719,12 @@ class _AutoCheckpointSkip:
         self.optimizers = []
         self.fsdp_params.clear()
         usable = usable_cuda_bytes(device)
+        margin = self._card_margin(device)
         headroom = usable - activation_peak - optimizer
-        budget = headroom * self.FRACTION - self.MARGIN
+        # Every layout leaves its own card's margin; under torchrun the ranks then agree (DDP / TP / FSDP2: MIN over
+        # the world, PP: MIN over each stage's ranks). Re-planning from the measured peak (_fit_to_peak) stays
+        # one-process only: under torchrun a per-forward re-plan would need a collective at every forward.
+        budget = headroom * self.FRACTION - margin
         # A pipeline stage keeps a kept layer's activations for every micro-batch in flight.
         per_layer = self.layer_bytes * scale * in_flight
         count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
@@ -12729,7 +12745,12 @@ class _AutoCheckpointSkip:
                 batch = self.layer_batch,
                 exponent = self._seq_exponent(),
                 eligible = len(self._eligible()),
+                margin = margin,
+                target = (batch, max_seq),
             )
+            self.peak_seen = self._reserved_peak(device)
+            # Record the planning forward too, or a count that kept every eligible layer would survive its own peak.
+            self.last_forward = ((self.layer_batch, rows), len(self.kept))
             self.handles.append(
                 self.model.register_forward_pre_hook(self._resize_pre_hook, with_kwargs = True)
             )
@@ -12807,6 +12828,65 @@ class _AutoCheckpointSkip:
         handle = register_optimizer_step_post_hook(_step)
         self.handles.append(handle)
         weakref.finalize(self, handle.remove)
+
+    def _card_margin(self, device):
+        """5% of the card, at least MARGIN: allocator fragmentation and one-layer measurement error grow with batch."""
+        try:
+            total = torch.cuda.get_device_properties(device).total_memory
+        except Exception:
+            return self.MARGIN
+        return max(self.MARGIN, int(total) // 20)
+
+    @staticmethod
+    def _reserved_peak(device):
+        try:
+            return int(torch.cuda.max_memory_reserved(device))
+        except Exception:
+            return None
+
+    def _fit_to_peak(self):
+        """Cut the budget on a new peak leaving under the margin free; peaks are never reset, so only new ones count."""
+        s = self.sizing
+        device = getattr(self, "device", None)
+        seen = getattr(self, "peak_seen", None)
+        if s is None or device is None or seen is None:
+            return
+        peak = self._reserved_peak(device)
+        if peak is None or peak <= seen:
+            return
+        self.peak_seen = peak
+        try:
+            free, total = torch.cuda.mem_get_info(device)
+            other = max(0, int(total) - int(free) - int(torch.cuda.memory_reserved(device)))
+        except Exception:
+            return
+        shortfall = s["margin"] - (int(total) - other - peak)
+        if shortfall <= 0:
+            return
+        usable = s["usable"] - shortfall / self.FRACTION
+        last = getattr(self, "last_forward", None)
+        if last is not None:
+            # The forward that peaked must give back the shortfall, even when it kept every eligible layer.
+            shape, kept = last
+            activation_peak, per_layer = self._terms(*shape)
+            if per_layer > 0:
+                fit = max(0, kept - int(math.ceil(shortfall / per_layer)))
+                cap = (
+                    ((fit + 1) * per_layer + s["margin"]) / self.FRACTION
+                    + activation_peak
+                    + s["optimizer"]
+                    - 1
+                )
+                usable = min(usable, cap)
+        s["usable"] = max(0, int(usable))
+        planned = self.count_for(*s["target"])
+        if planned < self.planned:
+            self.planned = planned
+            if not self.quiet:
+                print(
+                    f'Unsloth: checkpoint_skip_layers = "auto": training peaked {shortfall / 2**30:.2f} GB inside the '
+                    f"{s['margin'] / 2**30:.1f} GB margin, so it now keeps at most {planned} layers."
+                )
 
     def _apply(self, count):
         self.unmark()
@@ -13000,16 +13080,21 @@ class _AutoCheckpointSkip:
         except Exception:
             pass
 
-    def count_for(self, batch, seq):
-        """Layers that fit for a training forward of batch x seq tokens (never sized below the measured shape)."""
+    def _terms(self, batch, seq):
         s = self.sizing
         rows, measured_batch = s["rows"], s["batch"]
         seq = max(rows, int(seq))
         batch = max(measured_batch, int(batch))
         scale = batch * seq / (measured_batch * rows) * max(1.0, seq / rows) ** (s["exponent"] - 1)
-        activation_peak = s["step"] * scale + s["persistent"]
-        budget = (s["usable"] - activation_peak - s["optimizer"]) * self.FRACTION - self.MARGIN
-        per_layer = self.layer_bytes * scale
+        return s["step"] * scale + s["persistent"], self.layer_bytes * scale
+
+    def count_for(self, batch, seq):
+        """Layers that fit a batch x seq training forward (never sized below the measured shape)."""
+        s = self.sizing
+        activation_peak, per_layer = self._terms(batch, seq)
+        budget = (s["usable"] - activation_peak - s["optimizer"]) * self.FRACTION - s.get(
+            "margin", self.MARGIN
+        )
         count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
         return min(count, s["eligible"])
 
@@ -13040,6 +13125,7 @@ class _AutoCheckpointSkip:
             return
         self.backward_seen = False
         self.forwards += 1
+        self._fit_to_peak()
         shape = None
         for key in ("input_ids", "inputs_embeds"):
             value = kwargs.get(key)
@@ -13049,6 +13135,10 @@ class _AutoCheckpointSkip:
         if shape is None and args and torch.is_tensor(args[0]) and args[0].dim() >= 2:
             shape = args[0].shape
         count = self.planned if shape is None else self.count_for(shape[0], shape[1])
+        self.last_forward = (
+            (self.sizing["target"] if shape is None else (shape[0], shape[1])),
+            count,
+        )
         if count != self.applied:
             self._apply(count)
         if count != self.forward_count:
