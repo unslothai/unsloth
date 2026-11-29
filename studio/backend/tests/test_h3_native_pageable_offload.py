@@ -69,9 +69,8 @@ def test_a_pool_the_old_pin_refuses_runs_on_a_pageable_pin():
 
 
 def test_the_gfx1151_hold_that_main_refused_is_admitted_with_the_encoder_on_the_gpu():
-    # AMD CI gfx1151 run 46227758632: 21815332864 bytes of GTT free under a hold, 5.1 GiB of activations past the
-    # 0.5 GiB carve-out. The old pin needs 21.1 GiB and failed there; the new pin rendered with a 15.75 GiB GTT peak
-    # (frames identical to the unheld renders), under the 16.97 GiB this fit charges.
+    # AMD CI gfx1151 run 46227758632: 21815332864 bytes GTT free under a hold. The old pin (21.1 GiB) failed; the
+    # new pin peaked at 15.75 GiB GTT, under the 16.97 GiB charged.
     gtt, spill = 21815332864, int(5.09 * GIB)
     assert "GTT" in _fit("auto", gtt = gtt, spill = spill, pageable = False).refusal
     fit = _fit("auto", gtt = gtt, spill = spill, pageable = True)

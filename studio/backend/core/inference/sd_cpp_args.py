@@ -355,8 +355,8 @@ def metal_implicit_gemm_conv(binary: Optional[str]) -> bool:
     return build is not None and build >= METAL_IMPLICIT_GEMM_CONV_MIN_BUILD
 
 
-# Unsloth prebuilts whose Vulkan --offload-to-cpu keeps the offloaded weights in pageable RAM (unslothai/stable-diffusion.cpp
-# #106, upstream #2450) instead of the device host buffer type, which on radv is GTT. Older pins still pin them in GTT.
+# Unsloth prebuilts whose Vulkan --offload-to-cpu keeps offloaded weights in pageable RAM, not GTT
+# (unslothai/stable-diffusion.cpp#106, upstream #2450). Older pins keep them in GTT.
 VULKAN_PAGEABLE_OFFLOAD_TAGS = frozenset({"master-982-0518b34-u6bc0f39"})
 
 

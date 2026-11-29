@@ -1886,8 +1886,7 @@ def h3_native_memory_fit(
         te_on_cpu: bool,
         note: Optional[str] = None,
     ) -> H3NativeFit:
-        # Only where GTT was read: without sysfs (Windows) nothing measured the pool the reserve is taken from. A pageable
-        # build pins nothing in that pool, so the committed --max-vram stands.
+        # Only where GTT was read (no sysfs on Windows). A pageable build pins nothing there, so --max-vram stands.
         if pageable or not (reserve_pinned and vulkan_gtt and "--max-vram" in fitted):
             return H3NativeFit(fitted, note = note)
         # A negative --max-vram reserves that much of the free memory sd.cpp reads at startup.
