@@ -1559,7 +1559,10 @@ def test_ga_offload_kill_switch_and_accumulator_dtype(monkeypatch):
     assert m.ga_accumulator_dtype(10) == torch.bfloat16
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE", "float32")
     assert m.ga_accumulator_dtype(10) == torch.float32
-    assert m.ga_accumulator_dtype(1 << 60) == torch.bfloat16  # float32 would not fit the host's RAM
+    if importlib.util.find_spec("psutil") is not None:
+        assert (
+            m.ga_accumulator_dtype(1 << 60) == torch.bfloat16
+        )  # float32 would not fit the host's RAM
     monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE")
     assert (
         m.ga_accumulator_dtype(10) == torch.bfloat16

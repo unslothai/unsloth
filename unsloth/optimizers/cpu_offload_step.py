@@ -220,10 +220,14 @@ def hyperparameters(optimizer, group):
 
 
 def _pinned(shape, dtype):
-    try:
-        return torch.empty(shape, dtype = dtype, device = "cpu", pin_memory = True)
-    except RuntimeError:
-        return torch.empty(shape, dtype = dtype, device = "cpu")
+    if (
+        torch.cuda.is_available()
+    ):  # pinning without a CUDA runtime can crash (macOS), and buys nothing
+        try:
+            return torch.empty(shape, dtype = dtype, device = "cpu", pin_memory = True)
+        except RuntimeError:
+            pass
+    return torch.empty(shape, dtype = dtype, device = "cpu")
 
 
 def _host_zeros(shape, dtype):
