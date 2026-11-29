@@ -355,13 +355,58 @@ class CpuStepEngine:
         except Exception:
             logical = os.cpu_count() or 1
         n = 4 << 20
-        p, g = torch.randn(n), torch.randn(n) * 1e-3
-        m, v, step = torch.zeros(n), torch.zeros(n), torch.zeros(())
-        for count in sorted({self.threads, max(1, logical - 1)}):
-            torch.set_num_threads(count)
-            times = []
-            for _ in range(3):
-                start = time.perf_counter()
+        step = torch.zeros(())
+        native = None
+        if self.master_mode == "bf16_sr" and self._zoo is not None:
+            # Time the step this engine runs: zoo's native bfloat16 op scales differently from torch's fp32 kernel
+            # (Colab L4, 6 cores / 12 threads: 11 threads 0.48 s vs 5 threads 0.73 s per optimizer phase at 1.7B).
+            try:
+                from unsloth_zoo.cpu.stochastic_rounding_native import (
+                    native_sr_available,
+                    native_sr_step,
+                )
+                if native_sr_available():
+                    native = native_sr_step
+            except Exception:
+                native = None
+        if native is not None:
+            sr = self._zoo
+            p = (torch.randn(n) * 0.05).to(torch.bfloat16)
+            g = (torch.randn(n) * 1e-3).to(torch.bfloat16)
+            m, v = torch.zeros_like(p), torch.zeros_like(p)
+            group = dict(
+                lr = 1e-5,
+                betas = (0.9, 0.999),
+                eps = 1e-8,
+                weight_decay = 0.0,
+                amsgrad = False,
+                maximize = False,
+            )
+
+            def one():
+                step.add_(1)
+                native(
+                    [p],
+                    [g],
+                    [m],
+                    [v],
+                    [],
+                    [step],
+                    [0],
+                    group,
+                    None,
+                    0,
+                    sr._CHUNK,
+                    sr._period(),
+                    sr._slice_size(),
+                )
+
+            one()  # loads (or builds) the op outside the timing
+        else:
+            p, g = torch.randn(n), torch.randn(n) * 1e-3
+            m, v = torch.zeros(n), torch.zeros(n)
+
+            def one():
                 step.add_(1)
                 torch._fused_adamw_(
                     [p],
@@ -378,8 +423,15 @@ class CpuStepEngine:
                     amsgrad = False,
                     maximize = False,
                 )
+
+        for count in sorted({self.threads, max(1, logical - 1)}):
+            torch.set_num_threads(count)
+            times = []
+            for _ in range(5 if native is not None else 3):
+                start = time.perf_counter()
+                one()
                 times.append(time.perf_counter() - start)
-            self.thread_rates[count] = n / sorted(times)[1] / 1e9
+            self.thread_rates[count] = n / sorted(times)[len(times) // 2] / 1e9
         # The smaller count unless the larger one is clearly faster (noise on a shared host).
         best = min(self.thread_rates)
         for count, rate in self.thread_rates.items():
