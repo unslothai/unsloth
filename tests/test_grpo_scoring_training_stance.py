@@ -14,16 +14,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""The GRPO old / ref scoring forward must not run under the eager_on_recompile stance Unsloth's
-inference forwards leave on.
-
-The packing leak probe (two eval, no-grad logits forwards) runs inside the first scoring call and is
-counted as inference, so Dynamo switched to eager_on_recompile right before the reference forward.
-Every frame that forward had to compile then ran eagerly, while the policy forward (grad, training)
-restored the default stance and compiled it. On gemma-3-1b-it flex attention ran its dense eager
-reference for the reference logps and the fused kernel for the policy: a fresh adapter with
-learning_rate 0 logged a step-1 KL of 6.1e-4 instead of 0."""
-
 import ast
 import re
 from pathlib import Path
@@ -86,7 +76,6 @@ def test_releases_unsloth_eager_stance(zoo_stance):
 
 
 def test_eager_frame_compiles_after_release(zoo_stance):
-    """The defect itself: under the left-over stance a new frame runs eagerly, after the reset it compiles."""
     frames = []
 
     def backend(gm, example_inputs):
@@ -100,7 +89,7 @@ def test_eager_frame_compiles_after_release(zoo_stance):
     scale(torch.ones(3))
     assert len(frames) == 1
     _claim_eager(zoo_stance)
-    scale(torch.ones(5))  # a new shape needs a recompile: eager_on_recompile runs it eagerly
+    scale(torch.ones(5))  # a new shape recompiles, and eager_on_recompile runs it eagerly
     assert len(frames) == 1
     _helper()()
     scale(torch.ones(7))
@@ -117,7 +106,6 @@ def test_keeps_a_user_stance(zoo_stance):
 
 
 def test_scoring_resets_after_the_leak_probe():
-    """Called in the scoring function after the packing checks, and mirrored into the generated trainer."""
     start = SRC.index("def grpo_trainer__get_per_token_logps_and_entropies(")
     end = SRC.index("\ndef ", start + 1)
     body = SRC[start:end]

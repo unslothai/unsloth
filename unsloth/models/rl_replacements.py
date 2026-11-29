@@ -2486,13 +2486,10 @@ def _unsloth_grpo_autocast(self):
 
 
 def _unsloth_grpo_training_stance():
-    """Undo the eager_on_recompile stance before the old / ref scoring forward, as a training forward does.
+    """Reset the eager_on_recompile stance Unsloth's inference forwards leave on, as a training forward does.
 
-    Unsloth's no-grad inference forwards (generate(), the packing leak probe) switch Dynamo to
-    eager_on_recompile, and only a grad training forward switches it back. The no-grad scoring forward runs
-    in between, so any frame it has to (re)compile runs eagerly while the policy forward compiles it: on
-    Gemma 3 flex attention ran its dense eager reference for the reference logps and the fused kernel for
-    the policy, a step-1 KL of 6e-4 with a fresh adapter."""
+    Without it the no-grad ref forward runs eagerly where the policy forward compiles: a fresh adapter
+    (lr 0) logged step-1 KL 6e-4 instead of 0 on gemma-3."""
     if torch.compiler.is_compiling():
         return
     try:
@@ -5231,7 +5228,7 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
             # A hooked output head must run as a module: score the real logits its own call returns.
             _unsloth_head_hooked = _unsloth_grpo_head_hooked(unwrapped_model)
             _unsloth_grpo_refuse_boundary_blind_packing(self, model)
-            # The packing leak probe just above runs eval forwards, which leave eager_on_recompile on.
+            # Must stay after the leak probe: its eval forwards leave eager_on_recompile on.
             _unsloth_grpo_training_stance()
             _grpo_collective_forwards = _unsloth_grpo_refuse_rank_local_forwards(self, model)
 
