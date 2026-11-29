@@ -99,7 +99,7 @@ def _batch(n, cols = 9):
     return ids, torch.ones_like(ids)
 
 
-@pytest.mark.parametrize("rows, steps", [(4, 2), (2, 4), (3, 3)])
+@pytest.mark.parametrize("rows, steps", [(4, 1), (4, 2), (2, 4), (3, 3)])
 def test_ref_rows_match_loss_micro_batches(rows, steps):
     torch.manual_seed(1234)
     trainer = _Trainer(rows, steps)
@@ -146,10 +146,10 @@ def test_generator_not_advanced():
 
 @pytest.mark.parametrize(
     "case",
-    ["grad", "eval", "one_step", "not_generation_batch", "vision", "reentrant", "positional"],
+    ["grad", "eval", "not_generation_batch", "vision", "reentrant", "positional"],
 )
 def test_whole_batch_paths_unchanged(case):
-    trainer = _Trainer(4, 1 if case == "one_step" else 2, training = case != "eval")
+    trainer = _Trainer(4, 2, training = case != "eval")
     ids = _batch(6 if case == "not_generation_batch" else 8)[0]
     kwargs = {"pixel_values": torch.zeros(2, 3)} if case == "vision" else {"num_images": None}
     args = (1,) if case == "positional" else ()

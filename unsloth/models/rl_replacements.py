@@ -7060,9 +7060,11 @@ def _unsloth_grpo_policy_micro_batches(trainer, input_ids, args, kwargs):
     TRL scores the old / ref logps over the generation batch, then shuffles it with torch.randperm and splits
     it into steps_per_generation micro-batches for the loss. Batch-shape dependent GEMMs round a whole-batch
     forward differently from a micro-batch one, so a fresh adapter starts at KL != 0.
-    Scoring each micro-batch's own rows, in its order, makes the two forwards the same.
     Seen on T4 float16, L4 and A100 bfloat16 and float16, and B200 bfloat16 (Llama-3.2-1B).
-    UNSLOTH_GRPO_MICRO_BATCH_SCORING=0 scores the whole batch at once."""
+    Row order matters too, even at steps_per_generation=1: Gemma 3's packed flex attention rounds a
+    document by its offset in the packed row (B200 bfloat16, compile + packing on).
+    Scoring each micro-batch's own rows, in its order, makes the two forwards the same.
+    UNSLOTH_GRPO_MICRO_BATCH_SCORING=0 scores the whole batch at once, in rollout order."""
     import os
     import torch
 
@@ -7091,7 +7093,7 @@ def _unsloth_grpo_policy_micro_batches(trainer, input_ids, args, kwargs):
     except Exception:
         return None
     total = int(input_ids.shape[0])
-    if rows < 1 or steps <= 1 or total != rows * steps:
+    if rows < 1 or steps < 1 or total != rows * steps:
         return None
     # Image / per-sample extras would need slicing by sample: those batches are scored whole.
     for value in kwargs.values():
