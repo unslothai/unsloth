@@ -369,6 +369,11 @@ def test_rows_or_dequantize_is_fixed_per_architecture(monkeypatch, arch, env, wi
         monkeypatch.setenv("UNSLOTH_GEMV_MAX_ROWS", env)
         monkeypatch.setattr(utils, "_GEMV_MAX_ROWS", int(env))
     monkeypatch.setattr(torch.version, "hip", None)
+    # A ROCm build also names itself in its version tag (is_rocm_torch's fallback): drop it too, or a ROCm host
+    # still reads as ROCm and never sees the faked CUDA architecture.
+    monkeypatch.setattr(
+        torch.version, "__version__", str(torch.version.__version__).split("+")[0] + "+cu128"
+    )
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: arch)
     proj = _linear4bit(1024, 4096)
     W, W_quant = utils.get_lora_parameters_bias(proj)[:2]
@@ -549,6 +554,11 @@ def test_a_bnb_handoff_at_4_rows_leaves_the_gemv_only_for_a_bnb_gemm_that_runs(c
     # Only the routing cache sees the faked architecture; Triton must still compile for the real GPU.
     with monkeypatch.context() as routing:
         routing.setattr(torch.version, "hip", None)
+        # A ROCm build also names itself in its version tag (is_rocm_torch's fallback): drop it too, or a ROCm host
+        # still reads as ROCm and never sees the faked CUDA architecture.
+        routing.setattr(
+            torch.version, "__version__", str(torch.version.__version__).split("+")[0] + "+cu128"
+        )
         arch = (8, 0) if case == "other_arch" else (7, 5)
         routing.setattr(torch.cuda, "get_device_capability", lambda *a: arch)
         utils._gemv_rows_cap(torch.device("cuda", torch.cuda.current_device()))
