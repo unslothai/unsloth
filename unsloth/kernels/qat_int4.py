@@ -1,25 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One Triton pass for the int4 tail of merged QAT-LoRA (models/_qat_lora_merged.py).
-
-Given the fp32 merge M = W + s * B @ A (computed by the same cuBLAS addmm as save.py's _merge_lora, so the
-export stays bitwise the trained weight) and the 16-bit base W, it writes the residual
-
-    R = (Q(M16) - (M - W)) rounded to W.dtype,    M16 = M rounded to W.dtype,
-
-where Q is _int4_export_numerics (torchao's Int4WeightOnlyConfig as the checkpoint stores it: asymmetric
-groups along the input dim, scale and zero point rounded to W.dtype). Eager PyTorch makes about 15 full fp32
-passes over the weight for this; here each element is read once in fp32 and once in 16 bits and written once.
-
-The result is bitwise the eager one on CUDA: every fp32 step is the PTX of PyTorch's CUDA kernel for that op,
-pinned through inline asm so Triton cannot contract it into an fma or flush subnormals:
-- scale = clamp(max - min, 1e-6) / 15: PyTorch divides by a CPU scalar as a multiply by its fp32 reciprocal;
-- (x - min) / scale: correctly rounded division (div.rn.f32, nvcc's default -prec-div=true);
-- torch.round: round half to even (cvt.rni);
-- codes * scale16 + zero16: two roundings, no fma;
-- max / min / clamp propagate NaN like torch.amax / torch.clamp.
-NVIDIA only (inline PTX); other devices keep the eager path."""
+"""Merged QAT-LoRA int4 tail in one Triton pass: from the fp32 merge M = W + s B A (save.py's own addmm) write
+R = Q(M16) - (M - W) in W.dtype, Q = _int4_export_numerics. Bitwise the eager result: each fp32 step is pinned
+by inline PTX to what PyTorch's CUDA kernel issues (scalar division as a multiply by the fp32 reciprocal, div.rn,
+cvt.rni, no fma, no flush to zero, NaN propagating max / min). NVIDIA only."""
 
 import torch
 import triton
@@ -61,7 +46,7 @@ def _int4_residual_kernel(
     GROUP: tl.constexpr,
     QUANTIZED: tl.constexpr,
 ):
-    # One program: BLOCK_ROWS rows x one quantization group. int64 offsets: a weight may pass 2**31 elements.
+    # BLOCK_ROWS rows x one group per program; int64 offsets (a weight may pass 2**31 elements).
     row = tl.program_id(0).to(tl.int64) * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS).to(tl.int64)
     col = tl.program_id(1).to(tl.int64) * GROUP + tl.arange(0, GROUP).to(tl.int64)
     mask = (row < rows)[:, None]
@@ -89,11 +74,11 @@ def _int4_residual_kernel(
     zero16 = zero.to(OUT.dtype.element_ty).to(tl.float32)
     q = _bin(q, tl.broadcast_to(scale16[:, None], x.shape), "mul.rn.f32 $0, $1, $2;")
     q = _bin(q, tl.broadcast_to(zero16[:, None], x.shape), "add.rn.f32 $0, $1, $2;")
-    q = q.to(OUT.dtype.element_ty).to(tl.float32)  # the quantizer returns W.dtype
+    q = q.to(OUT.dtype.element_ty).to(tl.float32)
     if QUANTIZED:
         out = q
     else:
-        # merged.sub_(W).neg_().add_(quantized): -(M - W) + Q, one rounding each.
+        # as merged.sub_(W).neg_().add_(quantized)
         out = _bin(q, _bin(m, w, "sub.rn.f32 $0, $1, $2;"), "sub.rn.f32 $0, $1, $2;")
     tl.store(OUT + row[:, None] * stride_o + col[None, :], out.to(OUT.dtype.element_ty), mask = mask)
 

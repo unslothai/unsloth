@@ -31,9 +31,8 @@ checkpoint replays, compiled or not, reuse it until the adapter changes.
 
 The merge is the one save.py's _merge_lora writes (fp32 W^T + s A^T B^T, cast back), shared through
 qat_lora_merged_weight, so the exported 16-bit weights are bitwise the weights fake quantized in training.
-For the int4 recipe on NVIDIA GPUs, the step after that merge (16-bit cast, group scales, fake quantization and
-the residual) runs as one Triton pass (kernels/qat_int4.py) instead of about 15 eager fp32 passes over the
-weight, bitwise the eager result; UNSLOTH_QAT_LORA_FUSED=0 turns it off.
+int4 on NVIDIA runs the step after the merge as one bitwise-equal Triton pass (kernels/qat_int4.py) instead of
+about 15 eager fp32 passes; UNSLOTH_QAT_LORA_FUSED=0 turns it off.
 Disabled adapters, merged adapters and disabled quantizers (QAD teacher) fall back to the base-only behaviour.
 Not mergeable: lora_dropout > 0 (the dropped input cannot be merged), DoRA and other LoRA variants, lora_bias,
 fake quantized adapters (UNSLOTH_QAT_FAKE_QUANTIZE_LORA=1), static or learned scales, non-plain base weights and
