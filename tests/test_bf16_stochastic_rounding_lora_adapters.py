@@ -417,3 +417,82 @@ def test_fast_language_model_lora_dtype_bfloat16(monkeypatch, tmp_path):
 
     with pytest.raises(ValueError, match = "lora_dtype"):
         run(lora_dtype = torch.float16)
+
+
+@pytest.mark.parametrize("kind", ["lora", "experts"])
+def test_cast_lora_adapters_keeps_float32_on_a_float16_model(sr, kind):
+    """A float16 model (T4 / V100, or dtype = torch.float16) trains under a float16 GradScaler, which has no
+    bfloat16 unscale kernel, or for forced float32 families with no loss scaling at all, where bfloat16 lora_A
+    gradients underflow to 0. lora_dtype = torch.bfloat16 keeps the float32 adapters there."""
+    model = _model(kind, torch.float32)
+    for p in model.parameters():
+        if not p.requires_grad:
+            p.data = p.data.to(torch.float16)
+    params = [p for p in model.parameters() if p.requires_grad]
+    assert sr.cast_lora_adapters_(model) == 0
+    assert {p.dtype for p in params} == {torch.float32}
+    # The same model in bfloat16 still casts.
+    for p in model.parameters():
+        if not p.requires_grad:
+            p.data = p.data.to(torch.bfloat16)
+    assert sr.cast_lora_adapters_(model) == len(params)
+    assert {p.dtype for p in params} == {torch.bfloat16}
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not has_real_cuda(), reason = "requires CUDA")
+def test_float16_grad_scaler_cannot_unscale_bfloat16_gradients():
+    """Why the float16 guard exists: GradScaler.unscale_ raises on a bfloat16 gradient. If torch adds the kernel,
+    this test fails and the guard in cast_lora_adapters_ can be revisited."""
+    w = torch.nn.Parameter(torch.ones(4, device = "cuda", dtype = torch.bfloat16))
+    opt = torch.optim.AdamW([w], lr = 1e-3)
+    scaler = torch.amp.GradScaler("cuda")
+    scaler.scale((w.float() * 2).sum()).backward()
+    with pytest.raises(NotImplementedError, match = "BFloat16"):
+        scaler.unscale_(opt)
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not has_real_cuda(), reason = "requires CUDA")
+def test_fast_language_model_lora_dtype_bfloat16_float16_model(tmp_path):
+    """get_peft_model(lora_dtype = torch.bfloat16) on a float16 tiny Qwen3 trains with fp16 = True: the adapters
+    stay float32, so the GradScaler unscales them and lora_A moves (bfloat16 adapters raised in unscale_)."""
+    unsloth = pytest.importorskip("unsloth")
+    from transformers import Trainer, TrainingArguments
+
+    model, _ = unsloth.FastLanguageModel.from_pretrained(
+        "trl-internal-testing/tiny-Qwen3ForCausalLM",
+        max_seq_length = 64,
+        dtype = torch.float16,
+        load_in_4bit = False,
+    )
+    model = unsloth.FastLanguageModel.get_peft_model(
+        model, r = 8, target_modules = ["q_proj", "v_proj", "down_proj"], lora_dtype = torch.bfloat16
+    )
+    adapters = {n: p for n, p in model.named_parameters() if p.requires_grad}
+    assert {p.dtype for p in adapters.values()} == {torch.float32}
+    before = {n: p.detach().clone() for n, p in adapters.items() if "lora_A" in n}
+    ids = torch.randint(0, 100, (8, 32), generator = torch.Generator().manual_seed(0)).tolist()
+    rows = [{"input_ids": x, "labels": x} for x in ids]
+    trainer = Trainer(
+        model = model,
+        args = TrainingArguments(
+            output_dir = str(tmp_path),
+            per_device_train_batch_size = 4,
+            max_steps = 4,
+            learning_rate = 1e-4,
+            fp16 = True,
+            report_to = [],
+            save_strategy = "no",
+            logging_steps = 1,
+            remove_unused_columns = False,
+        ),
+        train_dataset = rows,
+        data_collator = lambda b: {k: torch.tensor([r[k] for r in b]) for k in b[0]},
+    )
+    trainer.train()
+    assert all(
+        torch.isfinite(torch.tensor(h["loss"])) for h in trainer.state.log_history if "loss" in h
+    )
+    moved = sum(bool((adapters[n] != b).any()) for n, b in before.items())
+    assert moved == len(before), f"{moved} of {len(before)} lora_A moved"
