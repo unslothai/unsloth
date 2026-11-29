@@ -407,12 +407,15 @@ def test_threads_measured_when_not_set(monkeypatch, native):
     engine = m.CpuStepEngine()
     p = torch.nn.Parameter(torch.randn(8192, device = "cuda", dtype = torch.bfloat16))
     hp = dict(kind = "adamw", lr = 1e-3, beta1 = 0.9, beta2 = 0.999, eps = 1e-8, weight_decay = 0.0)
-    engine.step_async(
-        [p], [torch.randn(8192, device = "cuda", dtype = torch.bfloat16)], hp
-    ).wait_into_gpu()
-    assert engine.thread_rates and engine.threads in engine.thread_rates
+    counts = engine._trial_counts()
+    # One warm-up step, then one step per count (a step is one update here: one weight).
+    for _ in range(1 + len(counts)):
+        grad = torch.randn(8192, device = "cuda", dtype = torch.bfloat16)
+        engine.step_async([p], [grad], hp).wait_into_gpu()
+    assert sorted(engine.thread_rates) == sorted(counts), engine.thread_rates
+    assert engine.threads in engine.thread_rates
     route = engine.sr_native_updates if native == "1" else engine.sr_eager_updates
-    assert route == 1
+    assert route == 1 + len(counts)
     assert m.CpuStepEngine(threads = 3).threads == 3
 
 

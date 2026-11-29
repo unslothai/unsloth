@@ -22,8 +22,8 @@ tensors, never below the norm seen so far. The coefficient reaches the CPU step 
 first step keeps every gradient until optimizer.step() and clips with the exact norm; so does every weight whose
 gradient did not pass through a hook.
 
-UNSLOTH_CPU_OPTIMIZER_STEP_THREADS sets the worker's threads (default: measured once, physical cores minus one
-against every logical CPU minus one).
+UNSLOTH_CPU_OPTIMIZER_STEP_THREADS sets the worker's threads (default: measured on the first optimizer steps,
+physical cores minus one against every logical CPU minus one).
 """
 
 import os
@@ -338,48 +338,23 @@ class CpuStepEngine:
         self._queue.put((slots, list(hparams), copied, ready, coef is not None))
         return CpuStepHandle(self, slots)
 
-    def _pick_threads(self):
+    def _trial_counts(self):
+        """Thread counts tried on the real steps: physical cores - 1 and every logical CPU - 1, larger first."""
         try:
             logical = len(os.sched_getaffinity(0))
         except Exception:
             logical = os.cpu_count() or 1
-        n = 4 << 20
-        p = (torch.randn(n) * 0.05).to(torch.bfloat16)
-        g = (torch.randn(n) * 1e-3).to(torch.bfloat16)
-        m, v, step = torch.zeros_like(p), torch.zeros_like(p), torch.zeros(())
-        group = dict(
-            lr = 1e-5, betas = (0.9, 0.999), eps = 1e-8, weight_decay = 0.0, amsgrad = False, maximize = False
-        )
-
-        def one():
-            self._sr_step(p, g, m, v, step, 0, group, None)
-
-        one()  # loads (or builds) zoo's native op outside the timing
-        for count in sorted({self.threads, max(1, logical - 1)}):
-            torch.set_num_threads(count)
-            times = []
-            for _ in range(5):
-                start = time.perf_counter()
-                one()
-                times.append(time.perf_counter() - start)
-            self.thread_rates[count] = n / sorted(times)[len(times) // 2] / 1e9
-        # The larger count unless the smaller is clearly faster: timed during the first backward, the step competes
-        # with the training thread and reads slow at the larger count, which then wins in the steady state
-        # (Colab L4, 6 cores / 12 threads, Qwen3-1.7B: 11 threads 0.48 s, 5 threads 0.74 s per optimizer phase).
-        counts = sorted(self.thread_rates, reverse = True)
-        best = counts[0]
-        for count in counts[1:]:
-            if self.thread_rates[count] > self.thread_rates[best] * 1.1:
-                best = count
-        self.threads = best
+        return sorted({self.threads, max(1, logical - 1)}, reverse = True)
 
     def _run(self):
-        if self._tune:
-            try:
-                self._pick_threads()
-            except Exception:
-                pass
-        torch.set_num_threads(self.threads)
+        # Unless set, the thread count is measured on the training's own updates, one optimizer step's worth of
+        # weights per count after a warm-up step (zoo's op loading, first-touch pages). A microbenchmark timed during
+        # the first backward competes with the training thread and read the larger count as slow: on Colab L4
+        # (6 cores / 12 threads, Qwen3-1.7B) it picked 5 threads in some runs, 0.74 s per optimizer phase against
+        # 0.48 s at 11. The larger count is kept unless the smaller is clearly faster.
+        trials = self._trial_counts() if self._tune else []
+        trial, window, seen, elements, busy = -1, None, 0, 0, 0.0
+        torch.set_num_threads(trials[0] if trials else self.threads)
         while True:
             item = self._queue.get()
             if item is None:
@@ -391,7 +366,8 @@ class CpuStepEngine:
                 with torch.no_grad():
                     for s, hp in zip(slots, hparams):
                         self._step_one(s, hp, has_coef)
-                self.cpu_seconds += time.perf_counter() - start
+                elapsed = time.perf_counter() - start
+                self.cpu_seconds += elapsed
                 self.h2d.wait_event(ready)
                 with torch.cuda.device(self.device), torch.cuda.stream(self.h2d), torch.no_grad():
                     for s in slots:
@@ -401,6 +377,26 @@ class CpuStepEngine:
                         done = torch.cuda.Event()
                         done.record(self.h2d)
                         s.h2d_done = done
+                if trials:
+                    window = window or max(1, len(self.slots))
+                    seen += len(slots)
+                    if trial >= 0:
+                        elements += sum(s.master.numel() for s in slots)
+                        busy += elapsed
+                    if seen >= window:
+                        if trial >= 0:
+                            self.thread_rates[trials[trial]] = elements / max(busy, 1e-9) / 1e9
+                        trial, seen, elements, busy = trial + 1, 0, 0, 0.0
+                        if trial < len(trials):
+                            torch.set_num_threads(trials[trial])
+                        else:
+                            best = trials[0]
+                            for count in trials[1:]:
+                                if self.thread_rates[count] > self.thread_rates[best] * 1.1:
+                                    best = count
+                            self.threads = best
+                            torch.set_num_threads(best)
+                            trials = []
             except BaseException as exc:  # surfaced by the next wait
                 self._error = exc
             finally:
