@@ -271,8 +271,14 @@ def streamed_load(state: Any) -> bool:
     """Low VRAM: the denoiser streams its weights for every call. The one placement measured faster batched, on
     Wan 2.2 5B (A100-40, 960x544x33, 12 steps, eager, CFG 5): a batch of 4 ran 1.65x to 1.72x the clips per
     minute of serial, every batched clip byte-identical to its solo render. The default group offload (its groups
-    mostly stay on the card) measured 1.00x on the A100-40 and 0.78x to 0.92x on a T4; other tiers are unmeasured."""
-    return str(getattr(state, "memory_mode", "") or "") == "low_vram"
+    mostly stay on the card) measured 1.00x on the A100-40 and 0.78x to 0.92x on a T4; other tiers are unmeasured.
+
+    The requested mode alone is not the placement: on unified memory (Apple MPS) or the CPU a Low VRAM request
+    plans ``offload_policy="none"`` and the denoiser stays resident, which no batch was measured on. Both must
+    hold: Low VRAM asked for, and an offload policy that actually moves the denoiser's weights."""
+    if str(getattr(state, "memory_mode", "") or "") != "low_vram":
+        return False
+    return str(getattr(state, "offload_policy", "") or "none") != "none"
 
 
 def request_decline_reason(
