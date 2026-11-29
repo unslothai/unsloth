@@ -170,8 +170,10 @@ def auto_card_decline(state: Any) -> Optional[str]:
     try:
         import torch
 
+        from .rocm_bf16 import is_rocm_torch
+
         device = torch.device(getattr(state, "device", None) or "cpu")
-        if device.type != "cuda" or getattr(torch.version, "hip", None):
+        if device.type != "cuda" or is_rocm_torch(torch):
             return "Wan clips batch on Auto only on a measured CUDA card"
         capability = tuple(torch.cuda.get_device_capability(device))
     except Exception:  # noqa: BLE001 -- no card to read: keep the serial path
