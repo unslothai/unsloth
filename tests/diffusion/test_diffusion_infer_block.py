@@ -226,6 +226,33 @@ def test_select_matches_per_row_reference(count, threshold):
     assert torch.equal(transfer, ref_transfer)
 
 
+@pytest.mark.parametrize("device", ["cpu", pytest.param("npu", marks = pytest.mark.gpu)])
+def test_sdar_top_p_keeps_the_same_tokens_in_vocabulary_order(device, monkeypatch):
+    if device == "npu" and not (hasattr(torch, "npu") and torch.npu.is_available()):
+        pytest.skip("Ascend NPU is unavailable")
+
+    vocab = 151936
+    logits = torch.arange(4 * vocab, device = device).reshape(1, 4, vocab).remainder(19).float()
+    logits[..., ::17] = -math.inf  # Ties at the nucleus boundary and prefiltered tokens.
+    values, order = logits.sort(descending = True)
+    drop = values.softmax(-1).cumsum(-1) > 0.9
+    drop[..., 1:] = drop[..., :-1].clone()
+    drop[..., 0] = False
+    expected = logits.masked_fill(drop.scatter(-1, order, drop), -math.inf).softmax(-1)
+
+    sampled = []
+
+    def sample(probs, num_samples):
+        assert num_samples == 1
+        sampled.append(probs)
+        return probs.argmax(-1, keepdim = True)
+
+    monkeypatch.setattr(torch, "multinomial", sample)
+    mask = torch.ones((1, 4), device = device, dtype = torch.bool)
+    _select(logits, mask, 1.0, 0, 0.9, torch.tensor(2, device = device), 0.85)
+    assert len(sampled) == 1 and torch.equal(sampled[0], expected.flatten(0, 1))
+
+
 def test_prefix_cache_reads_without_writing():
     cache = _PrefixCache()
     k = torch.ones(1, 1, 2, 4)
