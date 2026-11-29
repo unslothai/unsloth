@@ -54,11 +54,20 @@ WAN_AUTO_CAPABILITIES = frozenset({(8, 0)})
 # 10.3 by 4 (2.89x); against a bf16 eager reference with fp32 attention, the paired upper bound of batched minus
 # solo LPIPS is 0.0085 by 2 and 0.0080 by 4 over 72 clips each (audio 0.0029 / 0.0086), and a clip's frames and
 # audio are bit-identical when only its neighbour changes.
-# A14B stays serial on Auto: batch of 2 is only 1.02x (A100), its 14B experts are compute bound.
-AUTO_FAMILIES = (WAN_FAMILIES - {"wan2.2-t2v-a14b"}) | {LTX25_FAMILY}
+# A14B stays serial on Auto: batch of 2 is only 1.02x (A100), its 14B experts are compute bound. Wan 2.1 (1.3B, 14B)
+# was never measured batched on any card, so it stays serial on Auto too. The Wan clips Auto batches are TI2V-5B's,
+# text only (#19831, A100-40) and first frame (#20249, A100-80).
+WAN_AUTO_FAMILIES = frozenset({"wan2.2-ti2v-5b"})
+AUTO_FAMILIES = WAN_AUTO_FAMILIES | {LTX25_FAMILY}
 # Batch sizes Auto may run, per family: the sizes whose quality gate passed. Another size renders its clips one at
-# a time (force runs any size).
-AUTO_SIZES = {LTX25_FAMILY: frozenset({2, 4})}
+# a time (force runs any size). TI2V-5B: 2 and 4 passed, text only and first frame; 3 was never run.
+AUTO_SIZES = {LTX25_FAMILY: frozenset({2, 4}), "wan2.2-ti2v-5b": frozenset({2, 4})}
+# Render shapes Auto may batch, per family, as (width, height, frames, steps): the shapes the speed and quality gates
+# ran at. A batch's win depends on how compute bound one clip already is (an L4 at the same shape gained nothing),
+# and its byte-identity on the kernels that shape picks, so another canvas, length or step count renders one clip at
+# a time on Auto (force batches any). TI2V-5B: 960x544, 33 frames, 12 steps, in both PRs. A family not listed has no
+# shape gate (LTX-2.5 is gated by its sizes and placement).
+AUTO_SHAPES = {"wan2.2-ti2v-5b": frozenset({(960, 544, 33, 12)})}
 
 _OFF = frozenset({"0", "off", "false", "no", "disable", "disabled"})
 _FORCE = frozenset({"force", "always", "on", "1", "true", "yes"})
@@ -195,6 +204,32 @@ def auto_size_decline(state: Any, rows: int) -> Optional[str]:
     if sizes is not None and int(rows) not in sizes:
         return f"Auto batches this family {sorted(sizes)} clips at a time, not {int(rows)}"
     return None
+
+
+def auto_shape_decline(
+    family: Any, *, width: Any, height: Any, num_frames: Any, steps: Any
+) -> Optional[str]:
+    """Why Auto renders a clip of this shape one at a time (a shape its gates never ran at, see ``AUTO_SHAPES``),
+    else None. ``steps=None`` is the family's default. ``force`` batches any shape."""
+    if mode() != "auto":
+        return None
+    name = getattr(family, "name", None)
+    shapes = AUTO_SHAPES.get(name)
+    if shapes is None:
+        return None
+    if steps is None:
+        steps = getattr(family, "default_steps", None)
+    try:
+        shape = (int(width), int(height), int(num_frames), int(steps))
+    except (TypeError, ValueError):
+        return f"Auto batches {name} clips only at a measured shape, and this one is unreadable"
+    if shape in shapes:
+        return None
+    measured = ", ".join(f"{w}x{h} {f} frames {s} steps" for w, h, f, s in sorted(shapes))
+    return (
+        f"Auto batches {name} clips only at the measured shape ({measured}), not "
+        f"{shape[0]}x{shape[1]} {shape[2]} frames {shape[3]} steps"
+    )
 
 
 def stochastic_sampler(scheduler: Any) -> Optional[str]:
