@@ -240,3 +240,24 @@ test("Full access and incognito turning Research off do not rewrite the model's 
     "back once Full access is off",
   );
 });
+
+test("a status refresh under Full access does not re-arm a remembered Research", async () => {
+  threadRows.reset();
+  browser.store.set(
+    "unsloth_chat_pills_by_model",
+    JSON.stringify({ [MODEL_A]: { deepResearchEnabled: true } }),
+  );
+  const state = await load("pills-full-access-load");
+  state.setModel(MODEL_A);
+  state.open(null);
+  state().setPermissionMode("full");
+  assert.equal(
+    state.module.resolveToolsEnabledOnLoad(true, MODEL_A).deepResearchEnabled,
+    false,
+  );
+  state().setPermissionMode("auto");
+  assert.equal(
+    state.module.resolveToolsEnabledOnLoad(true, MODEL_A).deepResearchEnabled,
+    true,
+  );
+});

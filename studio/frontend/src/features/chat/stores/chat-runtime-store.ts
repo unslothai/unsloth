@@ -2270,7 +2270,8 @@ export function resolveToolsEnabledOnLoad(
     deepResearchEnabled:
       !live.incognito &&
       (pillOverride("deepResearchEnabled") ??
-        remembered?.deepResearchEnabled ??
+        // Full access and Research exclude each other, so the model's pick waits until it is off.
+        (live.permissionMode === "full" ? undefined : remembered?.deepResearchEnabled) ??
         pillPreference("deepResearchEnabled")),
     toolsEnabled: preference("toolsEnabled"),
     codeToolsEnabled: preference("codeToolsEnabled"),
