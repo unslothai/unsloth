@@ -765,7 +765,7 @@ def _note_rows(index: int, key: tuple, m: int) -> None:
 
 # index -> {(shape key, row bucket)} raced live this process (or found unsafe to race): each is tried once
 _CUT_LIVE: dict = {}
-# index -> {(shape key, serving point): buckets ``_persist_inherited`` wrote this load}, undone by a later step veto
+# index -> {(shape key, serving point): buckets ``_persist_inherited`` wrote this load}; a step veto undoes them
 _CUT_INHERITED: dict = {}
 # index -> whether the load's plan raced today's Triton path (True) or cuBLAS / the stock epilogue
 _CUT_TRITON_ON: dict = {}
@@ -1538,7 +1538,7 @@ def _count_step_call(mix: dict, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> 
     if m < cut._LARGE_M or m >= cut._HUGE_M:
         return
     key = _cut_key(w.shape[0], w.shape[1], xs.dtype, ws.dtype, bias is not None)
-    # rows the prompt moved within a decided point's band are that point's workload: no new step signature
+    # prompt-moved rows in a decided band are that point's workload: no new step signature
     entry = (_CUT_PLAN.get(a.device.index) or {}).get(key)
     point = cut.decided_point(m, entry) if entry else None
     b = point if point is not None else cut.row_bucket(m)
@@ -1626,7 +1626,7 @@ def _step_back(index: int, losers: list) -> None:
     if dropped:
         try:
             _unpersist_inherited(index, dropped)
-        except Exception:  # noqa: BLE001 - the next load races those buckets, as before
+        except Exception:  # noqa: BLE001
             pass
 
 
@@ -1948,15 +1948,11 @@ def _arm_step_watch(index: int, logger: Any, owner: Any) -> None:
     defer.after_render(watch, owner)
 
 
-# index -> {"want": [(shape key, row bucket)], "hooked", "logger", "owner", "inherit", "inherited"}: live races run
-# after the render; "inherit" = in-band buckets whose serving point's verdict is persisted then (``_inherit_later``)
 _CUT_LIVE_LATER: dict = {}
 
 
 def _live_race_later(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> None:
-    """Image load: a new row bucket keeps the nearest slot now and races after the render (``_live_units``), unless
-    it is within ``cut.decided_rows`` of the point serving it (``cut.decided_point``: a prompt length change, not
-    another resolution), which decides it for the load."""
+    """Image load: a new row bucket races after the render, unless ``cut.decided_point`` decides it for the load."""
     from . import diffusion_int8_cutlass as cut
 
     m = int(a.shape[0])
@@ -1970,7 +1966,6 @@ def _live_race_later(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) ->
         return
     point = cut.decided_point(m, entry)
     if point is not None:
-        # rows a prompt length moved: the serving point's verdict stands, no race, check or graph re-record
         _inherit_later(index, later, key, b, point)
         return
     tried = _CUT_LIVE.get(index) or set()
@@ -1993,8 +1988,6 @@ def _hook_live_units(index: int, later: dict) -> None:
 
 
 def _inherit_later(index: int, later: dict, key: tuple, b: int, point: int) -> None:
-    """A row bucket ``cut.decided_point`` serves from ``point``: at the render's end its race cache entry takes
-    ``point``'s verdict (``_persist_inherited``), once per load."""
     seen = later.setdefault("inherited", set())
     if (key, b) in seen:
         return
@@ -2004,14 +1997,12 @@ def _inherit_later(index: int, later: dict, key: tuple, b: int, point: int) -> N
 
 
 def _persist_inherited(index: int, items: list) -> None:
-    """Write each in-band bucket's serving point's race verdict under the bucket too. The bucket is recorded as a
-    row of this load (``_note_rows``), so the next load would race it; this way it reads back the tile this load
-    served it with. Never overwrites a bucket's own verdict."""
+    """Cache each in-band bucket under its point's verdict, so the next load does not race it; never overwrites."""
     from . import diffusion_int8_cutlass as cut
 
     ckey = _CUT_CKEY.get(index)
     if not ckey or not cut.row_race_enabled():
-        return  # without row races the next load races the 4096-row point only
+        return
     table = _cut_cache_read()
     cached = table.get(ckey) if isinstance(table.get(ckey), dict) else {}
     plan = _CUT_PLAN.get(index) or {}
@@ -2022,8 +2013,7 @@ def _persist_inherited(index: int, items: list) -> None:
             continue
         if hit[str(point)] == _CUT_SKIPPED:
             continue
-        # a sustained step veto sends the point back to today's path in the plan only, not in the race cache:
-        # inherit only the tile the point serves now, else the next load would route the bucket to the vetoed tile
+        # a step veto unsets the point in the plan only: inherit just the tile it serves now, not the vetoed one
         entry = plan.get(key)
         if not entry or cut.slot(point, entry) is None or cut.slot(point, entry) != hit[str(point)]:
             continue
@@ -2037,8 +2027,7 @@ def _persist_inherited(index: int, items: list) -> None:
 
 
 def _unpersist_inherited(index: int, items: list) -> None:
-    """A step veto published after ``_persist_inherited`` wrote [(shape key, bucket)] from its point: drop those
-    cache entries, so the next load does not route the buckets to the vetoed tile (it races them instead)."""
+    """Undo ``_persist_inherited`` for a step veto: the next load races those buckets rather than the vetoed tile."""
     ckey = _CUT_CKEY.get(index)
     if not ckey:
         return
@@ -2056,8 +2045,7 @@ def _unpersist_inherited(index: int, items: list) -> None:
 
 
 def _live_units(index: int) -> None:
-    """At the end of the render that met new row buckets: queue one deferred race unit per (shape, bucket), and
-    persist the verdicts in-band buckets inherited (``_inherit_later``)."""
+    """Render end: persist the inherited verdicts, then queue one deferred race per new (shape, bucket)."""
     from functools import partial
 
     from . import diffusion_int8_cutlass_defer as defer

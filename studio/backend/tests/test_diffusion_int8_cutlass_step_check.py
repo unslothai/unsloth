@@ -757,7 +757,6 @@ def test_other_call_proportions_are_another_workload():
     assert g8._step_sig(a) == g8._step_sig([(k_, r, t, c * 2) for k_, r, t, c in a])
 
 
-# Qwen-Image-2.1 1024^2 text encoder ids per request in the L4 round-14 sequence (prompt lengths 5 .. 200, then 25, 90)
 _QWEN_TE_IDS = (27, 34, 47, 62, 82, 112, 142, 222, 47, 112)
 _IMAGE_ROWS = 4096
 
@@ -767,7 +766,6 @@ def _prefix_render(
     text_rows: int,
     steps: int = 3,
 ) -> dict:
-    """One Qwen-Image-2.1 render with prefix KV: the first step runs text + image rows, the cached steps image rows."""
     studio.sim.launches = {"cutlass": 0, "today": 0}
     defer.render_begin()
     studio.rendering = True
@@ -781,7 +779,6 @@ def _prefix_render(
 
 
 def _decided_session(monkeypatch, render) -> tuple:
-    """Load, the first image, idle (its deferred race and step check): the studio and its refresh log."""
     s = _Studio(monkeypatch, "capped_wins", {})
     refreshed: list = []
     monkeypatch.setattr(defer, "request_refresh", lambda: refreshed.append(1))
@@ -795,9 +792,6 @@ def _decided_session(monkeypatch, render) -> tuple:
 
 
 def test_prompt_length_changes_race_nothing_once_the_shapes_are_decided(monkeypatch):
-    """L4 round 14: one process, prompt lengths 5 .. 200. The prefix step's rows move with the prompt (4123 .. 4318);
-    each new 64-row bucket queued a live race the next render waited on (7.9 s) and re-recorded its CUDA graphs on.
-    The shapes were decided at the first image: no later request races, re-checks or re-records anything."""
     s, refreshed = _decided_session(monkeypatch, lambda s_: _prefix_render(s_, _QWEN_TE_IDS[0]))
     races, sig = s.races["outside"], g8._CUT_STEP[0]["sig"]
     for ids in _QWEN_TE_IDS[1:]:
@@ -809,8 +803,6 @@ def test_prompt_length_changes_race_nothing_once_the_shapes_are_decided(monkeypa
 
 
 def test_joint_rows_moving_with_the_prompt_keep_the_step_verdict(monkeypatch):
-    """A joint model with no prefix cache (every step text + image rows): another prompt length moves every large
-    call's bucket. The step check's workload is the decided race point, so neither a race nor a check re-fires."""
     s, refreshed = _decided_session(monkeypatch, lambda s_: s_.render())
     races, sig = s.races["outside"], g8._CUT_STEP[0]["sig"]
     first = s.render()["cutlass"]
@@ -822,7 +814,6 @@ def test_joint_rows_moving_with_the_prompt_keep_the_step_verdict(monkeypatch):
 
 
 def test_another_resolution_still_races_its_rows(monkeypatch):
-    """Rows further than ``cut.DECIDED_ROWS`` from every decided point (another resolution) still race once."""
     s, _ = _decided_session(monkeypatch, lambda s_: s_.render())
     s.render(rows_at = 4100 + cut.DECIDED_ROWS + 64)
     assert s.jobs
@@ -858,8 +849,6 @@ def test_slot_point_is_the_point_slot_reads():
 
 
 def test_the_next_load_reads_back_the_buckets_a_prompt_moved(monkeypatch):
-    """The prompt-moved buckets are recorded as rows of the load, so the next load's race points name them: they are
-    cached with the verdict of the point that served them, and the next process races nothing for them."""
     disk: dict = {}
     s = _Studio(monkeypatch, "capped_wins", disk)
     s.load()
@@ -885,9 +874,6 @@ def test_the_next_load_reads_back_the_buckets_a_prompt_moved(monkeypatch):
 
 
 def test_a_step_vetoed_point_is_not_inherited_by_the_buckets_a_prompt_moved(monkeypatch):
-    """On a card whose sustained whole-step check sends the CUTLASS winners back to Triton, the veto lives in the
-    plan, not in the race cache. A prompt-moved bucket must not inherit the cached (vetoed) tile, or the next load
-    would route it to the known-slower CUTLASS path while the veto only covers the original bucket."""
     disk: dict = {}
     s = _Studio(monkeypatch, "ada_droop", disk)
     s.load()
@@ -908,9 +894,6 @@ def test_a_step_vetoed_point_is_not_inherited_by_the_buckets_a_prompt_moved(monk
 
 
 def test_a_step_veto_published_after_inheritance_drops_the_inherited_buckets(monkeypatch):
-    """The deferred scheduler can admit a render between the per-shape race and the sustained step check, so a
-    prompt-moved bucket may inherit its point's tile before the check vetoes that point. The veto then also drops
-    the inherited cache entries, so the next load cannot route those buckets to the vetoed tile."""
     disk: dict = {}
     s = _Studio(monkeypatch, "capped_wins", disk)
     s.load()
@@ -923,9 +906,7 @@ def test_a_step_veto_published_after_inheritance_drops_the_inherited_buckets(mon
     moved = [cut.row_bucket(_IMAGE_ROWS + ids) for ids in (82, 222)]
     assert all(str(b) in cached for b in moved)
     point = cut.slot_point(_IMAGE_ROWS + 82, g8._CUT_PLAN[0][key])
-    g8._step_back(0, [(key, point)])  # a veto published after the inheritance
+    g8._step_back(0, [(key, point)])
     cached = disk["modelled card|race key"][repr(key)]
     assert all(str(b) not in cached for b in moved), cached
-    assert (
-        str(point) in cached
-    )  # the point's own race verdict stays (the stored step veto covers it)
+    assert str(point) in cached  # the point's own verdict stays; the step veto covers it

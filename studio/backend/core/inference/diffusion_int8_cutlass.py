@@ -151,7 +151,7 @@ def slot(m: int, entry: dict) -> Optional[int]:
 
 
 def slot_point(m: int, entry: dict) -> Optional[int]:
-    """The race point ``slot`` reads for an m-row call (``slot(m, entry) == entry[slot_point(m, entry)]``), or None."""
+    """The race point ``slot`` reads for an m-row call: ``slot(m, entry) == entry[slot_point(m, entry)]``."""
     if m < _LARGE_M:
         return min(_RACE_M) if min(_RACE_M) in entry else None
     if m >= _HUGE_M and _RACE_M_HUGE in entry:
@@ -166,13 +166,11 @@ def slot_point(m: int, entry: dict) -> Optional[int]:
 
 
 DECIDED_ROWS_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DECIDED_ROWS"
-# A prompt's text tokens move a joint call's rows (Qwen-Image-2.1's prefix step: 4096 image + 27 .. 222 text rows on
-# 1024^2); racing each new 64-row bucket cost the next render 7.9 s on an L4 plus a CUDA graph re-record.
+# Prompt text rows (27..222, Qwen-Image-2.1 1024^2) move joint-call rows; a new 64-row bucket race cost 7.9 s on L4.
 DECIDED_ROWS = 1024
 
 
 def decided_rows() -> int:
-    """Rows within which a large race point already serving a call decides it for the load; 0 = every new bucket."""
     raw = (os.environ.get(DECIDED_ROWS_ENV) or "").strip()
     try:
         return max(0, int(raw)) if raw else DECIDED_ROWS
@@ -181,9 +179,7 @@ def decided_rows() -> int:
 
 
 def decided_point(m: int, entry: dict) -> Optional[int]:
-    """The large race point that serves an m-row call (``slot_point``) when its row bucket is within ``decided_rows``
-    of it: that verdict stands for the load, no live race and no step check of its own. None = its own race wants to
-    run (another resolution, or nothing decided). The bucket is still recorded, so the next load races it."""
+    """The large point serving an m-row call within ``decided_rows`` of its bucket; None = race its own bucket."""
     if not (_LARGE_M <= m < _HUGE_M):
         return None
     band = decided_rows()
