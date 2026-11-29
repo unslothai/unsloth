@@ -211,9 +211,18 @@ def test_auto_without_cuda_says_so_once(monkeypatch, capsys):
     assert not hasattr(model, "_unsloth_auto_skip")
 
 
+def _small_card_margin(ns):
+    """Tests that fake a few GB of usable memory on a real GPU keep the 1 GB floor margin. Without it the 5% card
+    margin (test_auto_margin_is_five_percent_of_the_card) exceeds the faked headroom on any card over ~60 GB
+    (B200, H100 80 GB, gfx1151's 107 GB), so every count is 0 and the assertions fail or pass vacuously."""
+    cls = ns["_AutoCheckpointSkip"]
+    cls._card_margin = lambda self, device: self.MARGIN
+
+
 @pytest.mark.skipif(not has_real_cuda(), reason = "the auto planner sizes CUDA memory")
 def test_auto_ignores_allocation_spike_before_first_step():
     ns, found = _load()
+    _small_card_margin(ns)
     ids = torch.randint(0, 128, (2, 64), generator = torch.Generator().manual_seed(1)).cuda()
     model = _model(device = "cuda")
     ns["skip_checkpointing"](model, "auto")
@@ -249,6 +258,7 @@ def _big_model():
 @pytest.mark.parametrize("optimizer_stepped", [True, False])
 def test_auto_reserves_optimizer_state_only_when_not_allocated(optimizer_stepped):
     ns, found = _load()
+    _small_card_margin(ns)
     ids = torch.randint(0, 32000, (2, 64), generator = torch.Generator().manual_seed(1)).cuda()
     model = _big_model()
     numel = sum(p.numel() for p in model.parameters())
@@ -292,6 +302,7 @@ def test_auto_with_model_off_cuda_on_a_cuda_host_installs_nothing(monkeypatch, c
 @pytest.mark.skipif(not has_real_cuda(), reason = "the auto planner sizes CUDA memory")
 def test_auto_reserves_state_for_params_the_optimizer_has_not_seen():
     ns, found = _load()
+    _small_card_margin(ns)
     ids = torch.randint(0, 32000, (2, 64), generator = torch.Generator().manual_seed(1)).cuda()
     model = _big_model()
     numel = sum(p.numel() for p in model.parameters())
@@ -317,6 +328,7 @@ def test_auto_reserves_state_for_params_the_optimizer_has_not_seen():
 @pytest.mark.skipif(not has_real_cuda(), reason = "the auto planner sizes CUDA memory")
 def test_auto_does_not_scale_persistent_grads_by_sequence_length():
     ns, found = _load()
+    _small_card_margin(ns)
     model = _big_model()
     numel = sum(p.numel() for p in model.parameters())
     model.max_seq_length = 1024
