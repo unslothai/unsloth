@@ -432,10 +432,13 @@ class CpuStepEngine:
                 one()
                 times.append(time.perf_counter() - start)
             self.thread_rates[count] = n / sorted(times)[len(times) // 2] / 1e9
-        # The smaller count unless the larger one is clearly faster (noise on a shared host).
-        best = min(self.thread_rates)
-        for count, rate in self.thread_rates.items():
-            if rate > self.thread_rates[best] * 1.1:
+        # The smaller count unless the larger one is clearly faster (noise on a shared host). zoo's native op the
+        # other way round: timed during the first backward it competes with the training thread and reads slow
+        # at the larger count, which then wins in the steady state (L4: 11 threads 0.48 s, 5 threads 0.74 s).
+        counts = sorted(self.thread_rates, reverse = native is not None)
+        best = counts[0]
+        for count in counts[1:]:
+            if self.thread_rates[count] > self.thread_rates[best] * 1.1:
                 best = count
         self.threads = best
 
