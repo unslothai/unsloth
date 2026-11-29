@@ -1181,6 +1181,7 @@ def plan_auto_fit(
     model,
     usable_bytes = None,
     optimizer_cls = None,
+    cpu_owned = None,
 ):
     """Memory prediction for one training step (bytes beyond what is allocated now).
 
@@ -1247,7 +1248,12 @@ def plan_auto_fit(
     # not reused) keep only a gradient on its way to the host; every other weight keeps its gradient and state on the
     # GPU. Without gradient accumulation offload the owned gradients of the earlier micro-batches stay on the GPU
     # beside the activations; with max_grad_norm at GA 1 the first step holds them for the exact norm.
-    owned = _cpu_step_owned(model, params) if world == 1 else []
+    # cpu_owned: the weights the CPU step selected once the optimizer exists (its groups' options decide too).
+    owned = (
+        list(cpu_owned)
+        if cpu_owned is not None
+        else (_cpu_step_owned(model, params) if world == 1 else [])
+    )
     owned_bytes = sum(p.numel() * p.element_size() for p in owned)
     owned_ids = {id(p) for p in owned}
     unowned = [p for p in params if id(p) not in owned_ids]
@@ -1308,15 +1314,22 @@ def _cpu_step_owned(model, params):
     ]
 
 
-def _cpu_step_host_bytes(model):
+def _cpu_step_host_bytes(model, owned = None):
     """Host RAM the CPU step pins: bfloat16 master, moments and gradient accumulator per owned weight (the float32
     accumulator falls back to bfloat16 when RAM is short)."""
-    return sum(p.numel() for p in _cpu_step_owned(model, _trainable(model))) * 8
+    owned = owned if owned is not None else _cpu_step_owned(model, _trainable(model))
+    return sum(p.numel() for p in owned) * 8
 
 
-def _cpu_step_tier(trainer, model, blocker):
+def _cpu_step_tier(
+    trainer,
+    model,
+    blocker,
+    owned = None,
+):
     """('cpu_step', message) when UNSLOTH_CPU_OPTIMIZER_STEP=1, one process, full finetuning, the standard step is
-    predicted not to fit and the CPU step is: that step (installed at create_scheduler) keeps the optimizer."""
+    predicted not to fit and the CPU step is: that step (installed at create_scheduler) keeps the optimizer. owned:
+    the weights it actually selected, to check the plan again once the optimizer exists."""
     try:
         from .cpu_offload_step import cpu_optimizer_step_enabled
     except Exception:
@@ -1333,7 +1346,7 @@ def _cpu_step_tier(trainer, model, blocker):
         return None
     if _distributed(trainer, model) != (None, None):
         return None
-    plan = plan_auto_fit(trainer, model)
+    plan = plan_auto_fit(trainer, model, cpu_owned = owned)
     if plan["usable"] is None or plan["standard"] <= plan["usable"] or plan["cpu_step"] is None:
         return None
     accumulation = int(
@@ -1349,7 +1362,7 @@ def _cpu_step_tier(trainer, model, blocker):
         return None
     try:
         import psutil
-        if _cpu_step_host_bytes(model) + (4 << 30) > psutil.virtual_memory().available:
+        if _cpu_step_host_bytes(model, owned) + (4 << 30) > psutil.virtual_memory().available:
             return None
     except Exception:
         pass
@@ -2295,12 +2308,19 @@ def install_auto_fit_optimizer(trainer):
         if tier == "cpu_step":
             from .cpu_offload_step import _blocker as cpu_step_blocker, _innermost, _select_owned
 
-            if (
-                optimizer is not None
-                and cpu_step_blocker(trainer, optimizer) is None
-                and _select_owned(_innermost(optimizer), model)
-            ):
-                print(message)
+            owned = (
+                [p for p, _ in _select_owned(_innermost(optimizer), model)]
+                if optimizer is not None and cpu_step_blocker(trainer, optimizer) is None
+                else []
+            )
+            # Planned on the weights' shapes; the optimizer's groups decide what it really owns: plan again on that.
+            checked = (
+                _cpu_step_tier(trainer, model, _blocker(trainer, model, False), owned = owned)
+                if owned
+                else None
+            )
+            if checked is not None:
+                print(checked[1])
                 return result
             tier, message = _decide(trainer, model, mode, cpu_step = False)
             tier, message = _keep_family_on_resume(trainer, model, mode, tier, message)

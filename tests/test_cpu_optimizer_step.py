@@ -1558,11 +1558,11 @@ def test_ga_offload_kill_switch_and_accumulator_dtype(monkeypatch):
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE", "bf16")
     assert m.ga_accumulator_dtype(10) == torch.bfloat16
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE", "float32")
+    fake = types.SimpleNamespace(virtual_memory = lambda: types.SimpleNamespace(available = 64 << 30))
+    monkeypatch.setitem(sys.modules, "psutil", fake)
     assert m.ga_accumulator_dtype(10) == torch.float32
-    if importlib.util.find_spec("psutil") is not None:
-        assert (
-            m.ga_accumulator_dtype(1 << 60) == torch.bfloat16
-        )  # float32 would not fit the host's RAM
+    # float32 would not fit the host's RAM:
+    assert m.ga_accumulator_dtype(1 << 60) == torch.bfloat16
     monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE")
     assert (
         m.ga_accumulator_dtype(10) == torch.bfloat16
@@ -1679,11 +1679,19 @@ def _plan_model():
     return model
 
 
+def _fake_psutil(monkeypatch, available):
+    fake = types.SimpleNamespace(virtual_memory = lambda: types.SimpleNamespace(available = available))
+    monkeypatch.setitem(sys.modules, "psutil", fake)
+
+
 def test_auto_fit_leaves_gradient_accumulation_to_the_cpu_step(monkeypatch):
     """GA > 1 in one process and a step predicted not to fit: without the CPU step auto-fit can only say "use GA 1"
     (and at GA 1 it falls back to LOMO's update, or to nothing); with UNSLOTH_CPU_OPTIMIZER_STEP=1 it leaves the step
     to the CPU step, which keeps the user's AdamW and no GPU gradient of its weights."""
     m, af = _load_auto_fit()
+    _fake_psutil(
+        monkeypatch, 64 << 30
+    )  # host RAM for the CPU step's buffers (refusal checked below)
     for name in (
         "UNSLOTH_AUTO_FIT_OPTIMIZER",
         "UNSLOTH_OFFLOAD_OPTIMIZER_STATE",
@@ -1748,6 +1756,15 @@ def test_auto_fit_leaves_gradient_accumulation_to_the_cpu_step(monkeypatch):
     model = _plan_model()
     model._unsloth_full_finetuning = False
     assert af._decide(_PlanTrainer(), model, "auto")[0] != "cpu_step"
+    # Host RAM too small for the CPU step's buffers: no CPU tier.
+    _fake_psutil(monkeypatch, 1 << 30)
+    assert af._decide(_PlanTrainer(), _plan_model(), "auto")[0] != "cpu_step"
+    _fake_psutil(monkeypatch, 64 << 30)
+    # Planned again on the weights the optimizer's groups let it own (L2-decay Adam groups stay on the GPU).
+    model = _plan_model()
+    half = list(model.parameters())[:12]
+    plan_half = af.plan_auto_fit(_PlanTrainer(), model, usable_bytes = 0, cpu_owned = half)
+    assert plan_half["cpu_step"] > plan["cpu_step"] + plan["grads"] // 2
     # Weights it would not step (float32) keep their gradient and state on the GPU: no CPU tier for them.
     model = _plan_model().float()
     model._unsloth_full_finetuning = True
@@ -1778,22 +1795,37 @@ def test_auto_fit_create_optimizer_falls_back_when_the_cpu_step_declines(monkeyp
             self.optimizer = torch.optim.AdamW(model.parameters(), lr = 1e-3)
             return self.optimizer
 
-    for why, owned, want in (
-        (None, True, [True]),
-        ("no CUDA device", True, [True, False]),
+    seen = []
+    for why, owned, fits, want in (
+        (None, True, True, [True]),
+        ("no CUDA device", True, True, [True, False]),
         (
             None,
             False,
+            True,
             [True, False],
         ),  # nothing it would step (float32 weights, L2-decay Adam groups)
+        (None, True, False, [True, False]),  # what it really owns does not fit once planned again
     ):
         calls.clear()
         monkeypatch.setattr(m, "_blocker", lambda trainer, optimizer, why = why: why)
         monkeypatch.setattr(
-            m, "_select_owned", lambda optimizer, model, owned = owned: [1] if owned else []
+            m,
+            "_select_owned",
+            lambda optimizer, model, owned = owned: [(p, None) for p in model.parameters()][:3]
+            if owned
+            else [],
+        )
+        monkeypatch.setattr(
+            af,
+            "_cpu_step_tier",
+            lambda trainer, model, blocker, owned = None, fits = fits: (
+                seen.append(len(owned or [])) or (("cpu_step", "checked") if fits else None)
+            ),
         )
         trainer = Trainer()
         af.install_auto_fit_optimizer(trainer)
         optimizer = trainer.create_optimizer()
         assert calls == want and type(optimizer) is torch.optim.AdamW
         assert getattr(trainer, "_unsloth_auto_fit_tier", None) == "standard"
+    assert seen == [3, 3]  # planned again on exactly the selected weights
