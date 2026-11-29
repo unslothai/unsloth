@@ -2254,7 +2254,7 @@ def _flatten_result(result: Any, ui_resource_uri: Optional[str] = None) -> str:
     payloads = set()
     omitted = 0
     structured = getattr(result, "structured_content", None)
-    # FastMCP wraps non-object results under "result"; the text block repeats the value.
+    # FastMCP wraps non-object results under "result".
     wrapped = (
         structured.get("result", _MIRRORED)
         if isinstance(structured, dict) and len(structured) == 1
@@ -2303,7 +2303,7 @@ def _flatten_result(result: Any, ui_resource_uri: Optional[str] = None) -> str:
     ):
         structured = None
     payloads.update(data for data, _ in lifted)
-    # The filesystem server mirrors binary blocks in structured_content; keep everything else.
+    # The filesystem server mirrors binary blocks in structured_content.
     if structured is not None and payloads:
         structured = _strip_payloads(structured, payloads)
     if structured is not None and structured is not _MIRRORED:
