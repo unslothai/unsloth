@@ -211,3 +211,32 @@ test("the external-model pill reads see a model's pills on New chat only", async
     "a chat's own pills win",
   );
 });
+
+test("Full access and incognito turning Research off do not rewrite the model's pick", async () => {
+  threadRows.reset();
+  browser.store.set(
+    "unsloth_chat_pills_by_model",
+    JSON.stringify({ [MODEL_A]: { deepResearchEnabled: true } }),
+  );
+  threadRows.rows.set("chat-a", {});
+  const state = await load("pills-side-effects");
+  state.setModel(MODEL_A);
+  state.open("chat-a");
+  state().setPermissionMode("full");
+  state.open(null);
+  assert.equal(state().deepResearchEnabled, false, "not on under Full access");
+  state().setPermissionMode("auto");
+  state().setIncognito(true);
+  state().setIncognito(false);
+  const remembered = JSON.parse(
+    browser.store.get("unsloth_chat_pills_by_model") ?? "{}",
+  );
+  assert.equal(remembered[MODEL_A]?.deepResearchEnabled, true);
+  state.setModel(MODEL_B);
+  state.setModel(MODEL_A);
+  assert.equal(
+    state().deepResearchEnabled,
+    true,
+    "back once Full access is off",
+  );
+});

@@ -909,7 +909,7 @@ function flushPreHydrationSettings(): void {
 }
 
 function persistSetting(key: string, raw: string): void {
-  if (MODEL_PILL_STORAGE_KEYS.has(key)) rememberModelPill(key, raw === "true");
+  if (MODEL_PILL_STORAGE_KEYS.has(key) && !savingSideEffect) rememberModelPill(key, raw === "true");
   const mirrored = MIRRORED_SETTING_BY_STORAGE_KEY.get(key);
   const writeGlobal = () => {
     const changed = readStorageValue(key) !== raw;
@@ -2279,6 +2279,18 @@ export function resolveToolsEnabledOnLoad(
 
 function saveBool(key: string, value: boolean): void {
   persistSetting(key, value ? "true" : "false");
+}
+
+let savingSideEffect = false;
+
+/** A pill turned off by another choice (Full access, incognito), not picked: the model keeps its own. */
+function saveSideEffectBool(key: string, value: boolean): void {
+  savingSideEffect = true;
+  try {
+    saveBool(key, value);
+  } finally {
+    savingSideEffect = false;
+  }
 }
 
 let storedPreserveThinking: boolean | null = null;
@@ -5790,7 +5802,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   },
   setActiveProjectId: (activeProjectId) => set({ activeProjectId }),
   setIncognito: (incognito) => {
-    if (incognito) saveBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
+    if (incognito) saveSideEffectBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
     set(
       incognito
         ? { incognito, deepResearchEnabled: false }
@@ -6217,7 +6229,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       savePermissionMode(permissionMode);
       if (permissionMode === "full") {
         // Full access sends confirm_tool_calls=false; keep the store flag in sync.
-        saveBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
+        saveSideEffectBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
         return {
           permissionMode,
           chatFullAccessPreviousMode: null,
@@ -6248,7 +6260,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     // Not persisted: a reload must not keep the bypass unaccepted.
     set((state) => {
       if (bypassPermissions) {
-        saveBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
+        saveSideEffectBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
         return {
           bypassPermissions,
           permissionMode: "full" as PermissionMode,
@@ -6902,6 +6914,8 @@ function applyRememberedModelPills(state: ChatRuntimeStore): void {
   const patch: Partial<Record<ModelPillKey, boolean>> = {};
   for (const key of MODEL_PILL_KEYS) {
     if (isClampedPillKey(key) && isPillClampedOff(state, key)) continue;
+    // Full access and Research exclude each other; leaving Full access brings it back.
+    if (key === "deepResearchEnabled" && state.permissionMode === "full") continue;
     const value =
       remembered?.[key] ??
       (left && (key in left || !remembered) ? installationPill(checkpoint, key) : undefined);
