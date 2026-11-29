@@ -235,18 +235,45 @@ def _pdeathsig_preexec(owner_pid: Optional[int] = None) -> None:
         pass
 
 
+def _exit_when_creator_exits(parent) -> bool:
+    """Exit this multiprocessing worker once its creator is gone, on every OS. The creator's sentinel
+    (a pipe the creator holds open on POSIX, a process handle on Windows) wakes the wait, so a creator
+    that exits through os._exit or a kill, which skips multiprocessing's atexit reap of daemon
+    children, cannot leave the worker blocked on its queue holding inherited stdout/stderr."""
+    sentinel = getattr(parent, "sentinel", None)
+    if sentinel is None:
+        return False
+
+    def _watch() -> None:
+        try:
+            from multiprocessing.connection import wait
+            wait([sentinel])
+        except Exception:
+            return
+        os._exit(1)
+
+    try:
+        threading.Thread(target = _watch, name = "unsloth-creator-watch", daemon = True).start()
+    except Exception:
+        return False
+    return True
+
+
 def bind_current_process_to_parent_lifetime() -> None:
-    """Bind the CURRENT process to its parent's death (Linux). For multiprocessing
-    children, which cannot take a preexec_fn, so the parent cannot set
-    PR_SET_PDEATHSIG for them -- the child must do it itself at startup."""
-    if not _is_linux():
-        return
+    """Bind the CURRENT process to its parent's death. Multiprocessing children cannot take a
+    preexec_fn, so the child does it itself at startup: PR_SET_PDEATHSIG on Linux, plus a
+    creator-sentinel watcher on every OS (the only binding on macOS, where there is no
+    pdeathsig, and on Windows outside Studio's Job Object)."""
     parent = None
     try:
         import multiprocessing
         parent = multiprocessing.parent_process()
     except Exception:
         pass
+    if parent is not None:
+        _exit_when_creator_exits(parent)
+    if not _is_linux():
+        return
     if parent is None:
         # Only arm PDEATHSIG: a getppid() == 1 test would kill a parent-is-pid-1 process.
         _pdeathsig_preexec(os.getppid())
