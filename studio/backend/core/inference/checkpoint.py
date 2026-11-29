@@ -367,31 +367,28 @@ def _live_turn_groups(messages: list[dict]) -> list[list[dict]]:
     return [] if newest is None else groups[newest + 1 : -1]
 
 
-def _tool_answer_key(question: dict, answer: dict) -> str:
-    # Metadata identifies the kept pair without copying its text into the event or storage.
-    text = json.dumps([_text_of(question), _text_of(answer)]).encode()
-    return hashlib.sha256(text).hexdigest()
+def _tool_answer_key(
+    question: dict,
+    answer: dict,
+    call_id: str = "",
+) -> str:
+    # The call ID distinguishes identical questions and answers in different turns.
+    parts = [_text_of(question), _text_of(answer)]
+    if call_id:
+        parts.append(call_id)
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
-def _was_tool_answer(question: dict, answer: dict, source: list[dict]) -> bool:
-    """The same messages can reach a refit after their tool exchanges have been evicted."""
-    has_result = False
-    found_answer = False
-    for message in reversed(source):
-        if message is answer:
-            found_answer = True
-        elif found_answer:
-            if message.get("role") in ("user", "system", "developer"):
-                return message is question and has_result
-            has_result |= message.get("role") == "tool"
-    return False
+def _matches_tool_answer(saved: str, key: str, question: dict, answer: dict) -> bool:
+    # Older checkpoints hashed only the text of the pair.
+    return saved == key or saved == _tool_answer_key(question, answer)
 
 
 def _tool_answer_before(
     messages: list[dict],
     followup: int,
     source: Optional[list[dict]] = None,
-) -> Optional[int]:
+) -> Optional[tuple[int, str]]:
     if followup < 2:
         return None
     answer = messages[followup - 1]
@@ -403,18 +400,38 @@ def _tool_answer_before(
     ):
         return None
     has_result = False
+    call_id = ""
     for index in range(followup - 2, -1, -1):
-        question = messages[index]
-        role = question.get("role")
+        message = messages[index]
+        role = message.get("role")
         if role == "user":
-            if not _has_non_text_part(question) and (
-                has_result or (source is not None and _was_tool_answer(question, answer, source))
-            ):
-                return index
+            if _has_non_text_part(message):
+                return None
+            if has_result:
+                return index, _tool_answer_key(message, answer, call_id)
+            # A refit can see the same pair after its tool exchanges were removed.
+            if source is not None:
+                for original in range(len(source) - 1, 0, -1):
+                    if source[original] is answer:
+                        previous = _tool_answer_before(source, original + 1)
+                        if previous is not None and source[previous[0]] is message:
+                            return index, previous[1]
+                        break
             break
         if role not in ("assistant", "tool"):
             break
-        has_result |= role == "tool"
+        if role == "tool":
+            has_result = True
+        elif has_result and not call_id:
+            # The branch normalizer retains call IDs on assistant messages.
+            call_id = next(
+                (
+                    str(call["id"])
+                    for call in reversed(message.get("tool_calls") or [])
+                    if isinstance(call, dict) and call.get("id")
+                ),
+                "",
+            )
     return None
 
 
@@ -426,12 +443,13 @@ def saved_tool_answer_boundary(messages: list[dict], key: str) -> Optional[int]:
         if role in ("system", "developer"):
             continue
         if role == "user":
-            question = _tool_answer_before(messages, index)
-            if (
-                question is not None
-                and _tool_answer_key(messages[question], messages[index - 1]) == key
-            ):
-                return position
+            pair = _tool_answer_before(messages, index)
+            if pair is not None:
+                question, candidate_key = pair
+                if _matches_tool_answer(
+                    key, candidate_key, messages[question], messages[index - 1]
+                ):
+                    return position
         position += 1
     return None
 
@@ -452,12 +470,13 @@ def _with_completed_tool_answer(
         answer = messages[index - 1]
         if id(answer) in positions:
             continue  # A later turn of an already compacted epoch.
-        question = _tool_answer_before(messages, index, source)
-        if question is not None and all(
-            id(message) not in positions for message in messages[question : index - 1]
-        ):
-            key = _tool_answer_key(messages[question], answer)
-            if expected_key is None or key == expected_key:
+        pair = _tool_answer_before(messages, index, source)
+        if pair is not None:
+            question, key = pair
+            if all(id(message) not in positions for message in messages[question : index - 1]) and (
+                expected_key is None
+                or _matches_tool_answer(expected_key, key, messages[question], answer)
+            ):
                 at = positions[id(followup)]
                 return [*kept[:at], messages[question], answer, *kept[at:]], key
         break

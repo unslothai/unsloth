@@ -346,6 +346,43 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
         assert tool_answer and report["boundary_tool_answer"] == tool_answer
 
 
+def test_saved_tool_answer_distinguishes_repeated_tool_turns(monkeypatch):
+    from core.inference import llama_cpp
+
+    question = {"role": "user", "content": "Check the rollout status."}
+    answer = {"role": "assistant", "content": "The rollout is ready."}
+    followup = {"role": "user", "content": "Continue."}
+    request_branch = [
+        dict(question),
+        *_exchange(1, "Ready."),
+        dict(answer),
+        dict(followup),
+        {"role": "assistant", "content": "Standing by."},
+        question,
+        *_exchange(2, "Deployment log " * 1000),
+        answer,
+        followup,
+    ]
+    fitted, report = _fit(request_branch)
+    assert fitted[-3:] == [question, answer, followup]
+    assert fitted[-2] is answer
+    metadata = {**report, **llama_cpp._boundary_metadata(fitted, request_branch)}
+    reply = {"role": "assistant", "content": "Proceeding."}
+    next_user = {"role": "user", "content": "Check the rollout again."}
+    branch = [*request_branch, reply, next_user]
+    _stub_studio_db(
+        monkeypatch,
+        [{**reply, "metadata": {"contextTruncation": metadata}}],
+    )
+    depth, _, _, tool_answer = llama_cpp._sticky_compaction_details(
+        "t1", branch, context_policy = "checkpoint"
+    )
+    replayed, replay = _fit(branch, sticky_dropped = depth, sticky_tool_answer = tool_answer)
+    assert replayed == [*fitted, reply, next_user]
+    assert replayed[-4] is answer
+    assert not replay["checkpoint_started"]
+
+
 def test_a_second_tool_loop_reset_keeps_the_completed_tool_answer():
     from core.inference import llama_cpp
     from core.inference.context_window import prompt_budget, tool_result_budget, turn_is_servable
