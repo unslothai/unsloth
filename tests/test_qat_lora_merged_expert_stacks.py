@@ -491,3 +491,33 @@ def test_an_adapter_named_base_trains_on_q_of_the_merge():
         torch.testing.assert_close(
             experts._parameters[name].detach() + delta, qm, atol = 1e-6, rtol = 0
         )
+
+
+def test_merging_while_the_adapter_is_disabled_still_merges_q_of_the_merge():
+    model, wrappers, downloaded, experts = _merged_model()
+    qm = _q_of_merge(experts, wrappers, downloaded)
+    with model.disable_adapter():
+        with torch.no_grad():
+            model.base_model.model.model.layers[0].mlp(
+                _x()
+            )  # the forward installs Q(W) for the disabled adapter
+        model.merge_and_unload()
+    for name in wrappers:
+        torch.testing.assert_close(experts._parameters[name].detach(), qm[name], atol = 1e-6, rtol = 0)
+
+
+def test_unloading_without_merging_restores_the_rounded_base():
+    from unsloth.models._qat_lora_merged_experts import MERGED_WEIGHT_HOOK, _MASTER
+    from unsloth.models.qat_expert_stacks import _quantize_stack
+
+    model, wrappers, downloaded, experts = _merged_model()
+    states = {name: _state(experts, name) for name in wrappers}
+    plain = model.unload()
+    for name, st in states.items():
+        qw = _quantize_stack(downloaded[name], st.quantizer, st.transposed)
+        assert torch.equal(experts._parameters[name].detach(), qw)
+        assert _MASTER + name not in experts._buffers
+    assert MERGED_WEIGHT_HOOK not in experts.__dict__
+    sd = {k: v for k, v in plain.state_dict().items() if k.endswith(STACKS)}
+    for k, v in sd.items():
+        assert torch.equal(v, experts._parameters[k.rsplit(".", 1)[1]].detach())

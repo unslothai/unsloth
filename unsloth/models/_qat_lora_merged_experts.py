@@ -235,6 +235,30 @@ class _MergedStack:
                 out[s : s + per] = (q.float() - d).to(W.dtype) if residual else q
         return out
 
+    def install_for(self, adapter):
+        """Put R for `adapter` (or Q(W) for None) in the slot now, whatever the forward-time adapter state: PEFT's
+        merge merges the adapters it is given even while they are disabled."""
+        if self.attr not in self.owner._parameters:
+            return
+        value = self.quantized(adapter, residual = adapter is not None)
+        self.owner._parameters[self.attr] = torch.nn.Parameter(value, requires_grad = False)
+        self.key = self.key_for(adapter)
+        _STATS["refreshes"] += 1
+
+    def detach_to_base(self):
+        """PEFT unload without merging: the plain model keeps Q(W), the base-only QAT weights, and this stack
+        leaves merged QAT-LoRA (no master, no export hook, state dicts write the live Q(W))."""
+        owner = self.owner
+        if self.attr in owner._parameters:
+            owner._parameters[self.attr] = torch.nn.Parameter(
+                self.quantized(None), requires_grad = False
+            )
+        plan = owner.__dict__.get(_PLAN) or {}
+        plan.pop(self.attr, None)
+        owner._buffers.pop(_MASTER + self.attr, None)
+        if not plan:
+            owner.__dict__.pop(MERGED_WEIGHT_HOOK, None)
+
     def refresh(self, force = False):
         """Swap a fresh R (or Q(W)) into _parameters when the adapter or the master changed."""
         owner = self.owner
@@ -338,9 +362,38 @@ class _RefreshThenMerge:
         self.states = []
 
     def __call__(self, *args, **kwargs):
+        w = self.wrapper
+        names = kwargs.get("adapter_names", args[1] if len(args) > 1 else None)
+        names = [a for a in (names if names is not None else w.active_adapters) if a in w.lora_A]
         for state in self.states:
-            state.refresh()
-        return type(self.wrapper).merge(self.wrapper, *args, **kwargs)
+            if w.merged:
+                continue  # already merged: PEFT skips it too
+            if len(names) == 1:
+                state.install_for(names[0])
+            else:
+                state.refresh()
+        return type(w).merge(w, *args, **kwargs)
+
+
+class _UnloadKeepsBase:
+    """The wrapper's `unload_and_optionally_merge_module`. With merge, the patched `merge` already put R in place.
+    Without merge (`model.unload()`), the stacks under this wrapper chain return to Q(W) and leave merged QAT-LoRA,
+    instead of keeping an adapter-dependent R with no hook left to refresh it."""
+
+    def __init__(self, wrapper):
+        self.wrapper = wrapper
+
+    def __call__(self, merge, *args, **kwargs):
+        if not merge:
+            m = self.wrapper
+            while hasattr(m, "base_layer"):
+                hook = m.__dict__.get("merge")
+                for state in list(getattr(hook, "states", ())):
+                    state.detach_to_base()
+                m = m.base_layer
+        return type(self.wrapper).unload_and_optionally_merge_module(
+            self.wrapper, merge, *args, **kwargs
+        )
 
 
 def install_merged_expert_stack(owner, attr, wrapper, outermost, quantizer, transposed):
@@ -357,6 +410,10 @@ def install_merged_expert_stack(owner, attr, wrapper, outermost, quantizer, tran
     if not isinstance(merge, _RefreshThenMerge):
         merge = wrapper.__dict__["merge"] = _RefreshThenMerge(wrapper)
     merge.states.append(state)
+    outer_unload = outermost if outermost is not None else wrapper
+    for w in (wrapper, outer_unload):
+        if not isinstance(w.__dict__.get("unload_and_optionally_merge_module"), _UnloadKeepsBase):
+            w.__dict__["unload_and_optionally_merge_module"] = _UnloadKeepsBase(w)
     _STATS["stacks"] += 1
     nbytes = p.numel() * p.element_size()
     _STATS["master_bytes"] += nbytes
