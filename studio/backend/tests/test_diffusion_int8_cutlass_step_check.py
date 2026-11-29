@@ -734,6 +734,22 @@ def test_the_same_vetoed_workload_is_sent_back_at_load(monkeypatch):
     assert g8._CUT_PLAN[0] == {}
 
 
+def test_a_vetoed_workload_with_a_triton_shape_is_sent_back_at_load(monkeypatch):
+    """A shape whose races all chose Triton is part of the timed workload but has no plan entry: the veto still
+    applies before the first image when this load raced that shape too."""
+    _veto_disk(monkeypatch)
+    mix_a = [(_K_A, 4096, 0, 150), (_K_B, 4096, None, 50)]
+    g8._step_store(0, mix_a, g8._step_sig(mix_a), {"keep": False, "ratio": 1.08})
+    g8._CUT_PLAN[0] = {_K_A: {4096: 0}}
+    g8._CUT_DONE[0] = {_K_A, _K_B}
+    assert g8._step_apply(0, None) == 1
+    assert g8._CUT_PLAN[0] == {}
+    # a load that never raced shape B is another workload
+    g8._CUT_PLAN[0] = {_K_A: {4096: 0}}
+    g8._CUT_DONE[0] = {_K_A}
+    assert g8._step_apply(0, None) == 0
+
+
 def test_other_call_proportions_are_another_workload():
     """The timed round weights each shape by its calls: the same shapes in reversed proportions time a different
     round, so they must not share a stored verdict."""

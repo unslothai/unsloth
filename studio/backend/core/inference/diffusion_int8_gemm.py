@@ -1676,6 +1676,8 @@ def _step_apply(index: int, logger: Any) -> int:
         return 0
     plan = _CUT_PLAN.get(index) or {}
     by_repr = {repr(k_): k_ for k_ in plan}
+    # every shape raced on this card, Triton winners included: the plan keeps only shapes with a CUTLASS tile
+    raced = {repr(k_) for k_ in (_CUT_DONE.get(index) or ())} | set(by_repr)
     losers = []
     for verdict in sigs.values():
         if not isinstance(verdict, dict) or verdict.get("keep") is not False:
@@ -1683,7 +1685,7 @@ def _step_apply(index: int, logger: Any) -> int:
         shapes, tiles = verdict.get("shapes"), verdict.get("tiles")
         if not isinstance(shapes, list) or not isinstance(tiles, list) or not tiles:
             continue
-        if any(s_ not in by_repr for s_ in shapes):
+        if any(s_ not in raced for s_ in shapes):
             continue
         moved = []
         try:
