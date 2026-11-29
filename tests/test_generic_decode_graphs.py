@@ -574,6 +574,38 @@ def test_capture_setup_failure_runs_eagerly(host, llama, monkeypatch):
     assert s["replays"] == 0 and any("capture setup failed" in r for r in s["refusals"]), s
 
 
+def test_out_of_memory_capture_setup_stops_the_call_not_the_key(host, llama, monkeypatch):
+    # An OOM allocating the static buffers is as transient as one in the capture: the next call may fit,
+    # so the key is not refused for the rest of the run.
+    real = GG._buffer_like
+    fail = [True]
+
+    def buffer_like(leaf):
+        if fail[0]:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 MiB")
+        return real(leaf)
+
+    monkeypatch.setattr(GG, "_buffer_like", buffer_like)
+    ids, mask = _ids(llama)
+    s = _both(llama, ids, mask)
+    assert s["captures"] == 0 and s["refused_keys"] == 0, s
+    assert s["refusals"] == {"capture setup failed: out of memory": 9}, s
+    fail[0] = False
+    assert torch.equal(_generate(llama, ids, mask, False), _generate(llama, ids, mask, True))
+    s = GG.stats(llama)
+    assert s["captures"] == 1 and s["replays"] == 8, s
+
+
+def test_other_capture_setup_failures_still_refuse_the_key(host, llama, monkeypatch):
+    def buffer_like(leaf):
+        raise RuntimeError("unsupported leaf")
+
+    monkeypatch.setattr(GG, "_buffer_like", buffer_like)
+    s = _both(llama, *_ids(llama))
+    assert s["captures"] == 0 and s["refused_keys"] == 1, s
+    assert s["refusals"] == {"capture setup failed: RuntimeError": 9}, s
+
+
 def test_fingerprint_invalidation(host, llama, monkeypatch):
     from unsloth.kernels import utils as K
 

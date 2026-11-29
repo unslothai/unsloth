@@ -1819,11 +1819,27 @@ def _torch_version():
     return (v.major, v.minor)
 
 
-def _sm():
+def _model_cuda_device(model):
+    """The card the model's first CUDA parameter lives on, or None (no model, CPU / meta only)."""
+    parameters = getattr(model, "parameters", None)
+    if not callable(parameters):
+        return None
+    try:
+        for p in parameters():
+            if p.device.type == "cuda":
+                return p.device
+    except Exception:
+        pass
+    return None
+
+
+def _sm(model = None):
+    """Major compute capability of the model's card (the operand), else the current device's."""
     try:
         import torch
         if torch.cuda.is_available() and getattr(torch.version, "cuda", None):
-            return torch.cuda.get_device_capability()[0]
+            device = _model_cuda_device(model)
+            return torch.cuda.get_device_capability(device)[0]
     except Exception:
         pass
     return None
@@ -2263,7 +2279,7 @@ def query_from(
         packing = packing,
         cp_backend = backend,
         torch = _torch_version(),
-        sm = _sm(),
+        sm = _sm(model),
         dp = getattr(layout, "dp", 1),
         tp = getattr(layout, "tp", 1),
         pp = getattr(layout, "pp", 1),
