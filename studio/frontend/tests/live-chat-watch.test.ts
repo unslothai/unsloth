@@ -242,7 +242,7 @@ const originalWindow = (globalThis as unknown as Record<string, unknown>)
 const originalDocument = (globalThis as unknown as Record<string, unknown>)
   .document;
 
-let watchCleanups: (() => void)[] = [];
+const watchCleanups: (() => void)[] = [];
 
 afterEach(() => {
   for (const cleanup of watchCleanups.splice(0)) cleanup();
@@ -754,4 +754,146 @@ test("the reconnect backoff doubles to a minute and resets on a frame", async ()
     1,
     "a frame did not reset the backoff",
   );
+});
+
+test("a superseded stream settling later leaves the new stall armed", async () => {
+  const env = installDom();
+  const { mod, attaches } = loadRemoteWatch();
+  let open = "a";
+  watch(mod, { threadId: () => open });
+
+  open = "b";
+  env.interval?.();
+  await settle();
+
+  assert.equal(attaches.length, 2);
+  const [stall] = pendingTimeouts(env, 45_000);
+  assert.ok(stall, "the new attach armed no stall");
+
+  // The superseded promise settles only now, after the new stream is attached.
+  attaches[0].resolve("closed");
+  await settle();
+
+  assert.equal(
+    stall.cleared,
+    false,
+    "the stale stream cleared the new stream's stall",
+  );
+  assert.equal(
+    pendingTimeouts(env, 45_000).length,
+    1,
+    "a dead resumed stream would never reconnect",
+  );
+});
+
+test("detaching clears a pending retry, so it never reattaches", async () => {
+  const env = installDom();
+  const { mod, attaches } = loadRemoteWatch();
+  const unwatch = watch(mod, { threadId: () => "a" });
+
+  attaches[0].resolve("closed");
+  await settle();
+  const [retry] = pendingTimeouts(env, 15_000);
+  assert.ok(retry, "the closed stream armed no retry");
+
+  unwatch();
+  assert.equal(retry.cleared, true, "detach left the retry armed");
+
+  // A real clock only fires a timer that is still armed.
+  if (!retry.cleared) fireTimeout(retry);
+  await settle();
+  assert.equal(attaches.length, 1, "a detached retry attached a stream");
+});
+
+test("a changed id set clears a pending retry and attaches immediately", async () => {
+  const env = installDom();
+  const { mod, attaches } = loadRemoteWatch();
+  let open = "a";
+  watch(mod, { threadId: () => open });
+
+  attaches[0].resolve("closed");
+  await settle();
+  const [retry] = pendingTimeouts(env, 15_000);
+  assert.ok(retry, "the closed stream armed no retry");
+
+  open = "b";
+  env.interval?.();
+  await settle();
+
+  assert.equal(retry.cleared, true, "the new id set kept the pending retry");
+  assert.equal(attaches.length, 2, "the new id set waited out the retry");
+  assert.deepEqual(attaches[1].threadIds, ["b"]);
+  assert.equal(attaches[1].after, 0);
+});
+
+test("a visible resume restarts the backoff instead of keeping the hidden ceiling", async () => {
+  const env = installDom();
+  const { mod, attaches } = loadRemoteWatch();
+  watch(mod, { threadId: () => "a" });
+
+  // Climb to a 30 s delay, then let the next close arm a 60 s retry.
+  for (const ms of [15_000, 30_000]) {
+    const attach = attaches.at(-1);
+    assert.ok(attach);
+    attach.resolve("closed");
+    await settle();
+    const [timer] = pendingTimeouts(env, ms);
+    assert.ok(timer, `no ${ms} ms retry`);
+    fireTimeout(timer);
+    await settle();
+  }
+  const climbed = attaches.at(-1);
+  assert.ok(climbed);
+  climbed.resolve("closed");
+  await settle();
+  assert.equal(pendingTimeouts(env, 60_000).length, 1);
+
+  env.setVisibility("hidden");
+  assert.equal(pendingTimeouts(env, 60_000).length, 0, "hide kept the retry");
+  env.setVisibility("visible");
+  await settle();
+  assert.equal(attaches.length, 4);
+
+  const resumed = attaches.at(-1);
+  assert.ok(resumed);
+  resumed.resolve("closed");
+  await settle();
+  assert.equal(
+    pendingTimeouts(env, 15_000).length,
+    1,
+    "the resume carried the hidden 60 s ceiling",
+  );
+  assert.equal(pendingTimeouts(env, 60_000).length, 0);
+});
+
+test("a fresh id set on a retained ceiling retries at the base delay", async () => {
+  const env = installDom();
+  const { mod, attaches } = loadRemoteWatch();
+  let open = "a";
+  watch(mod, { threadId: () => open });
+
+  for (const ms of [15_000, 30_000, 60_000]) {
+    const attach = attaches.at(-1);
+    assert.ok(attach);
+    attach.resolve("closed");
+    await settle();
+    const [timer] = pendingTimeouts(env, ms);
+    assert.ok(timer, `no ${ms} ms retry`);
+    fireTimeout(timer);
+    await settle();
+  }
+  // The live stream reattached from a 60 s retry, so its ceiling is retained.
+  open = "b";
+  env.interval?.();
+  await settle();
+  assert.equal(attaches.length, 5);
+
+  attaches[4].resolve("closed");
+  await settle();
+  assert.equal(
+    pendingTimeouts(env, 15_000).length,
+    1,
+    "the new id set inherited the 60 s ceiling",
+  );
+  assert.equal(pendingTimeouts(env, 60_000).length, 0);
 });

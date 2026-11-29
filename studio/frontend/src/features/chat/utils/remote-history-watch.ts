@@ -24,13 +24,6 @@ const WATCH_STALL_TIMEOUT_MS = 45_000;
 const WATCH_RECONNECT_MIN_MS = 15_000;
 const WATCH_RECONNECT_MAX_MS = 60_000;
 
-type StopReason = "hidden" | "detach" | "ids";
-
-type AttachCause = {
-  abortedByUs: boolean;
-  stopReason: StopReason | null;
-};
-
 let sync: RemoteHistorySync | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
 let detach: (() => void) | null = null;
@@ -73,9 +66,8 @@ function start(current: RemoteHistorySync): void {
   let generation = 0;
   let stall: ReturnType<typeof setTimeout> | null = null;
   let reconnect: ReturnType<typeof setTimeout> | null = null;
+  // 0 means the next retry starts at WATCH_RECONNECT_MIN_MS; each retry doubles this.
   let reconnectDelayMs = 0;
-  // Per generation: a stream this module aborted is not a dead stream to retry.
-  let cause: AttachCause = { abortedByUs: false, stopReason: null };
 
   const hidden = () => document.visibilityState === "hidden";
 
@@ -93,12 +85,13 @@ function start(current: RemoteHistorySync): void {
     }
   };
 
-  /** The one teardown path: hide, detach and an id change all stop here. */
-  const stopWatch = (reason: StopReason) => {
+  /**
+   * The one teardown path: hide, detach and an id change all stop here. The generation
+   * bump marks the stream as ours to ignore, so no caller has to name a reason.
+   */
+  const stopWatch = () => {
     clearStall();
     clearReconnect();
-    cause.abortedByUs = true;
-    cause.stopReason = reason;
     generation += 1;
     const abort = controller;
     controller = null;
@@ -131,14 +124,14 @@ function start(current: RemoteHistorySync): void {
     }
     if (controller !== null) {
       if (key === attachedKey) return;
-      stopWatch("ids");
+      stopWatch();
+      // A fresh id set starts the backoff over instead of inheriting a retry ceiling.
+      reconnectDelayMs = 0;
     }
     attachedKey = key;
     const abort = new AbortController();
     controller = abort;
     const mine = ++generation;
-    const mineCause: AttachCause = { abortedByUs: false, stopReason: null };
-    cause = mineCause;
     const alive = () => generation === mine && !abort.signal.aborted;
     const armStall = () => {
       clearStall();
@@ -163,7 +156,7 @@ function start(current: RemoteHistorySync): void {
     })
       .then(
         (result) => {
-          if (generation !== mine || mineCause.abortedByUs) return;
+          if (generation !== mine) return;
           if (result === "unsupported") {
             watchUnsupported = true;
             return;
@@ -171,7 +164,7 @@ function start(current: RemoteHistorySync): void {
           scheduleReconnect();
         },
         () => {
-          if (generation !== mine || mineCause.abortedByUs) return;
+          if (generation !== mine) return;
           scheduleReconnect();
         },
       )
@@ -189,9 +182,11 @@ function start(current: RemoteHistorySync): void {
   };
   const onVisible = () => {
     if (hidden()) {
-      stopWatch("hidden");
+      stopWatch();
       return;
     }
+    // A visible resume starts the backoff over: the hidden stretch must not leave a 60 s ceiling.
+    reconnectDelayMs = 0;
     poll();
   };
   const onLocal = () => {
@@ -205,7 +200,7 @@ function start(current: RemoteHistorySync): void {
   const unsubscribeOwn = subscribeOwnChatHistoryWrites(current.noteOwnWrite);
   timer = setInterval(poll, REMOTE_HISTORY_POLL_MS);
   detach = () => {
-    stopWatch("detach");
+    stopWatch();
     unsubscribeOwn();
     window.removeEventListener("focus", poll);
     window.removeEventListener("online", poll);
