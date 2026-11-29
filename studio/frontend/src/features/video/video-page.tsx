@@ -3057,7 +3057,7 @@ function VideoGenerator({
       if (id) sessionStorage.setItem(videoJobKey, id);
       else sessionStorage.removeItem(videoJobKey);
     } catch {
-      // Session storage can be disabled; this tab can still follow a live submit.
+      // Session storage can be disabled.
     }
   }, [videoJobKey]);
 
@@ -3208,7 +3208,6 @@ function VideoGenerator({
       }
       if (signal.aborted) return;
       setLoadProbed(true);
-      // Reconcile the old job before a new submit can take over this tab. Keep recovery best-effort.
       timeout = setTimeout(() => recoveryController.abort(), 5_000);
       const getProgress = (id?: string) => getVideoGenerateProgress(id, signal);
       const getQueue = () => getVideoQueue(signal);
@@ -4445,7 +4444,6 @@ function VideoGenerator({
         }
       }
     }
-    // Only a submit acknowledged to this tab gets a tab-local recovery ID.
     if (accepted.video_id) storeVideoJob(accepted.video_id);
     // A busy engine queues it server-side (FIFO, round-robin across accounts) instead of refusing.
     if (accepted.status === "queued" && accepted.video_id) {

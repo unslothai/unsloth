@@ -58,12 +58,11 @@ export async function recoverVideoJob(
   if (progress) return { kind: "progress", progress };
   const next = queuedVideoNext(await getQueue(), id);
   if (next.kind !== "started") return next;
-  // The job can start after the first progress read and disappear from the queue.
+  // Started after the first read, so its progress may exist now.
   const admitted = await readOwnProgress();
   return admitted ? { kind: "progress", progress: admitted } : { kind: "missing" };
 }
 
-/** An account-wide fallback for pages without a submitted job ID. */
 export function oldestQueuedVideo(jobs: VideoQueueJob[]): QueuedVideo | null {
   let oldest: VideoQueueJob | null = null;
   for (const job of jobs) {
