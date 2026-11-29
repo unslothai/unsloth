@@ -42,16 +42,10 @@ WAN_FAMILIES = frozenset(
 # video and audio latents are per row, and the upsampler runs one clip at a time.
 LTX25_FAMILY = "ltx-2.5"
 BATCH_FAMILIES = WAN_FAMILIES | {LTX25_FAMILY}
-# Families whose first-frame render batches too: Wan 2.2 TI2V-5B's image-to-video pipeline (expand_timesteps) keeps
-# the first frame as a clean latent frame and has no image encoder, so a row's conditioning is only its own frame's
-# VAE latent, which ``per_row_first_frame`` encodes one clip at a time exactly as that clip's solo render does.
+# TI2V-5B has no image encoder: a row's only conditioning is its own first-frame latent (see per_row_first_frame).
 FIRST_FRAME_FAMILIES = frozenset({"wan2.2-ti2v-5b"})
-# Cards (CUDA compute capability) Auto batches Wan clips on; elsewhere they batch only under force. Wan 2.2 TI2V-5B,
-# Low VRAM, eager, 960x544x33, 12 steps, CFG 5, 8 clips. A100-80 (8.0), first frames: 27.9 s per clip one at a time,
-# 18.2 batched by 2 (1.54x), 16.3 by 4 (1.71x), every batched clip byte-identical to its solo render (A100-40, text
-# only: 1.56x / 1.70x, also byte-identical). L4 (8.9): first frames 71.9 s, 69.4 by 2, 68.9 by 4 (1.04x); text only
-# 70.8 s, 70.1 by 2 (1.01x); and the batched clips drift from their solo renders (mean-frame LPIPS +0.06 first frames,
-# +0.04 text only; paired upper bounds 0.11 and 0.05 against the 0.01 bar), though a neighbour never changes a clip.
+# Compute capabilities Auto batches Wan on (TI2V-5B, Low VRAM): A100 1.54x by 2, 1.71x by 4, byte-identical to solo.
+# L4 only 1.01-1.04x and batched clips drift from solo renders, so it stays serial unless forced.
 WAN_AUTO_CAPABILITIES = frozenset({(8, 0)})
 # Families Auto may batch (on the Low VRAM placement, ``streamed_load``); the rest batch only under
 # UNSLOTH_VIDEO_BATCH=force. LTX-2.5 under Low VRAM, two stages, eager (A100-80, 768x512x49): 39.6 s per clip one
@@ -60,9 +54,7 @@ WAN_AUTO_CAPABILITIES = frozenset({(8, 0)})
 # 10.3 by 4 (2.89x); against a bf16 eager reference with fp32 attention, the paired upper bound of batched minus
 # solo LPIPS is 0.0085 by 2 and 0.0080 by 4 over 72 clips each (audio 0.0029 / 0.0086), and a clip's frames and
 # audio are bit-identical when only its neighbour changes.
-# Wan 2.2 A14B stays serial on Auto: under Low VRAM, eager (A100-80, 960x544x33, 12 steps) one clip takes 102 s and a
-# batch of 2 takes 199.6 s (1.02x). Its two 14B experts are compute bound per call, so the streamed weights have
-# nothing left to amortise. ``force`` still batches it (both experts switch at the same step for every row).
+# A14B stays serial on Auto: batch of 2 is only 1.02x (A100), its 14B experts are compute bound.
 AUTO_FAMILIES = (WAN_FAMILIES - {"wan2.2-t2v-a14b"}) | {LTX25_FAMILY}
 # Batch sizes Auto may run, per family: the sizes whose quality gate passed. Another size renders its clips one at
 # a time (force runs any size).
@@ -172,8 +164,7 @@ def load_decline_reason(state: Any) -> Optional[str]:
 
 
 def auto_card_decline(state: Any) -> Optional[str]:
-    """Why Auto renders this Wan load's clips one at a time on its card (not one measured faster batched at no
-    quality cost, ``WAN_AUTO_CAPABILITIES``), else None. ``force`` batches them on any card."""
+    """Why Auto keeps this Wan load serial on its card (see ``WAN_AUTO_CAPABILITIES``), else None."""
     if mode() != "auto":
         return None
     try:
@@ -493,10 +484,8 @@ def per_row_encode(pipe: Any):
 
 
 def per_row_first_frame(pipe: Any, images: list):
-    """While active, the image-to-video ``pipe.prepare_latents`` of a batch builds each row alone: row i's noise from
-    its own generator and row i's first-frame latent from its own image, each through a one-clip call, exactly as
-    that clip's solo render calls it (one image, one generator, batch 1). Without it Diffusers encodes the whole
-    image batch once per generator. ``images`` are the members' resolved first frames, in row order."""
+    """Build each row's noise and first-frame latent through its own one-clip ``prepare_latents`` call.
+    Diffusers would otherwise encode the whole image batch once per generator."""
     import contextlib
 
     @contextlib.contextmanager

@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Queued Wan 2.2 TI2V-5B first-frame clips that share one denoise (video_batch.per_row_first_frame): each
-clip's noise and first-frame latent come from its own one-clip ``prepare_latents`` call, so every batched clip
-is its own solo render, a neighbour's image, prompt or seed never changes it, a text-only clip never joins a
-first-frame batch, and a batch that runs out of memory renders each clip one at a time with its own frame.
-
-The numeric tests run a tiny real Diffusers Wan pipeline (``expand_timesteps``, as the 5B config sets it) on the
-CPU through the real VideoBackend and its image-to-video pipeline swap."""
+"""Batched Wan 2.2 TI2V-5B first-frame clips match their solo renders (tiny real pipeline on CPU)."""
 
 from __future__ import annotations
 
