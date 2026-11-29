@@ -668,6 +668,7 @@ def _cut_forget_card(index: Any) -> None:
         _CUT_STEP,
         _CUT_STEP_QUEUED,
         _CUT_STEP_HOOK,
+        _CUT_STEP_LOWMEM,
         _CUT_LIVE_LATER,
     ):
         d.pop(index, None)
@@ -1473,6 +1474,9 @@ _CUT_STEP: dict = {}
 _CUT_STEP_QUEUED: dict = {}
 # a merged Q/K/V plan comes back through ``_step_after_plan``
 _CUT_STEP_HOOK: dict = {}
+# index -> step checks skipped for want of driver-free memory this load; past ``_STEP_LOWMEM_TRIES`` none is queued
+_CUT_STEP_LOWMEM: dict = {}
+_STEP_LOWMEM_TRIES = 3
 _STEP_ROUND_CALLS = 24
 # an edit to the step check re-checks (race verdicts key on ``_RACE_SOURCES`` alone)
 _STEP_SOURCES = {
@@ -1504,7 +1508,14 @@ def _step_digest() -> str:
 
 def _step_reset(index: int) -> None:
     """A new load on card ``index``: drop step check state."""
-    for d in (_CUT_MIX, _CUT_STEP, _CUT_STEP_QUEUED, _CUT_STEP_HOOK, _CUT_LIVE_LATER):
+    for d in (
+        _CUT_MIX,
+        _CUT_STEP,
+        _CUT_STEP_QUEUED,
+        _CUT_STEP_HOOK,
+        _CUT_STEP_LOWMEM,
+        _CUT_LIVE_LATER,
+    ):
         d.pop(index, None)
 
 
@@ -1778,9 +1789,17 @@ def _step_unit(index: int, state: dict, logger: Any) -> Any:
             with torch.cuda.device(index), _empty_cache_outside_capture():
                 got = _step_pair(index, mix, cutlass_first = len(state["pairs"]) % 2 == 0)
         if got is None:
-            state["done"] = (
-                True  # no room for the operands: the race verdicts stand, checked again next load
-            )
+            # No room for the operands: the race verdicts stand. Retried after a later render at most
+            # _STEP_LOWMEM_TRIES times this load (allocator-cached blocks are not driver-free), logged once.
+            state["done"] = True
+            skips = _CUT_STEP_LOWMEM[index] = _CUT_STEP_LOWMEM.get(index, 0) + 1
+            if skips == 1 and logger is not None:
+                logger.info(
+                    "diffusion.int8_gemm: sustained whole-step check on cuda:%d skipped: not enough free memory "
+                    "for its operands; the race winners stand (tried again at most %d times this load)",
+                    index,
+                    _STEP_LOWMEM_TRIES - 1,
+                )
             return 0
         c, t = got["cutlass"], got["triton"]
         state["pairs"].append((c["us"], t["us"]))
@@ -1828,6 +1847,9 @@ def _queue_step(
     _arm_step_watch(index, logger, owner if owner is not None else (defer.current_owner() or 0))
     if _CUT_STEP_QUEUED.get(index):
         return False
+    retry = _CUT_STEP_LOWMEM.get(index, 0)
+    if retry >= _STEP_LOWMEM_TRIES:
+        return False  # never had room this load: the race verdicts stand, checked again next load
     mix = _step_mix(index)
     if not mix:
         return False
@@ -1847,7 +1869,7 @@ def _queue_step(
         after = partial(_step_done, index, state),
         owner = owner if owner is not None else (defer.current_owner() or 0),
     )
-    if logger is not None:
+    if logger is not None and not retry:
         logger.info(
             "diffusion.int8_gemm: sustained whole-step check of the CUTLASS winners on cuda:%d runs after this "
             "image (%s=0 skips it)",

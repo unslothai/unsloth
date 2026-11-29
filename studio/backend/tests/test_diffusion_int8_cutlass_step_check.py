@@ -650,3 +650,37 @@ def test_a_live_unit_allocates_nothing_while_a_capture_records(monkeypatch):
     key = g8._cut_key(28672, 5376, torch.float32, torch.bfloat16, False)
     monkeypatch.setitem(g8._CUT_PLAN, 0, {key: {4160: 0}})
     assert g8._live_unit(0, key, 2112) is False
+
+
+def test_low_driver_free_memory_backs_off_instead_of_requeueing_every_render(monkeypatch):
+    """Driver-free memory below twice the operands (allocator-cached blocks do not count): the step check cannot run.
+    It is retried after a few renders at most and logged once, not re-queued and logged after every render; the race
+    winners keep serving (origin/main: 6 renders, 6 queues, 6 queue log lines)."""
+    s = _Studio(monkeypatch, "ada_droop", {})
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *a, **k: (1 << 20, 48 << 30))
+    lines: list = []
+    log = types.SimpleNamespace(
+        info = lambda msg, *a: lines.append(msg % a), debug = lambda *a, **k: None
+    )
+    queued: list = []
+    real = g8._queue_step
+
+    def spy(index, logger, *a, **k):
+        got = real(index, log, *a, **k)
+        queued.append(got)
+        return got
+
+    monkeypatch.setattr(g8, "_queue_step", spy)
+    s.load()
+    cutlass = []
+    for _ in range(6):
+        cutlass.append(s.render()["cutlass"])
+        s.idle()
+    queue_lines = [x for x in lines if "runs after this image" in x]
+    skip_lines = [x for x in lines if "not enough free memory" in x]
+    assert len(queue_lines) <= 1, queue_lines
+    assert len(skip_lines) <= 1, skip_lines
+    assert sum(1 for q in queued if q) <= g8._STEP_LOWMEM_TRIES, queued
+    assert s.sim.rounds == 0  # never timed: no verdict, the race winners stand
+    assert 0 not in g8._CUT_STEP
+    assert cutlass[-1] > 0 and cutlass[-1] == max(cutlass[1:])  # CUTLASS winners keep serving
