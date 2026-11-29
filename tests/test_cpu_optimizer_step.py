@@ -504,3 +504,22 @@ def test_bf16_sr_master_bitwise_vs_zoo_step(monkeypatch, native):
         s = next(s for s in engine.slots.values() if s.master.shape == q.shape)
         assert torch.equal(s.exp_avg, cpu_opt.state[q]["exp_avg"])
         assert torch.equal(s.exp_avg_sq, cpu_opt.state[q]["exp_avg_sq"])
+
+
+@cuda
+def test_bf16_sr_threads_measured_on_the_native_op(monkeypatch):
+    zoo = _zoo_sr()
+    from unsloth_zoo.cpu.stochastic_rounding_native import native_sr_available
+
+    if not native_sr_available():
+        pytest.skip("zoo's native CPU step cannot be built here")
+    m = _load()
+    monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_THREADS", raising = False)
+    engine = m.CpuStepEngine(master = "bf16_sr")
+    p = torch.nn.Parameter(torch.randn(8192, device = "cuda", dtype = torch.bfloat16))
+    hp = dict(kind = "adamw", lr = 1e-3, beta1 = 0.9, beta2 = 0.999, eps = 1e-8, weight_decay = 0.0)
+    engine.step_async(
+        [p], [torch.randn(8192, device = "cuda", dtype = torch.bfloat16)], hp
+    ).wait_into_gpu()
+    assert engine.thread_rates and engine.threads in engine.thread_rates
+    assert engine.sr_native_updates == 1 and zoo is not None
