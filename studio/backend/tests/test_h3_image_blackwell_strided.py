@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image on Blackwell (SM100 / SM120): native SDPA already dispatches cuDNN there, so ``auto`` used to
-leave native and the H3-Image strided processor plus the fused q/k norm + RoPE never installed. ``auto`` now names
-the cuDNN kernel for the strided processors (they call SDPA unwrapped, the kernel native picks), the status reports
-it, and the kill switches and an explicit pick keep their precedence. CPU only: the capability and SDPA dispatch
-probe are faked."""
+"""Blackwell ``auto`` names cuDNN for the H3-Image strided processors. CPU only: capability and SDPA probes faked."""
 
 from __future__ import annotations
 
@@ -50,7 +46,6 @@ def _restore_backend():
 
 
 def _fake_card(monkeypatch, cap):
-    """An NVIDIA card of capability ``cap`` whose native SDPA picks cuDNN at head_dim <= 128 (torch 2.13 / B200)."""
     att._NATIVE_DISPATCH_CACHE.clear()
     att._NATIVE_FLASH_CACHE.clear()
     for env in (
@@ -139,15 +134,13 @@ def _install(attention_backend = None):
 
 
 def _census(monkeypatch, model, inputs):
-    """Run one forward; count the strided processor's own SDPA calls (and whether each ran under a pin), the stock
-    q/k RMSNorm module calls, and the fused q/k norm + RoPE op calls."""
     sdpa_calls = []
     real_sdpa = torch.nn.functional.scaled_dot_product_attention
 
     def counting_sdpa(*args, **kwargs):
         caller = sys._getframe(1).f_locals.get("self")
         if type(caller).__name__ == "UnslothH3StridedAttnProcessor":
-            # an sdpa_kernel(CUDNN) pin turns the flash and math flags off for the call
+            # a cuDNN pin turns the flash and math flags off, so both on means unwrapped
             sdpa_calls.append(
                 torch.backends.cuda.flash_sdp_enabled() and torch.backends.cuda.math_sdp_enabled()
             )
@@ -174,9 +167,6 @@ def _census(monkeypatch, model, inputs):
         "stock_norm": len(norm_calls),
         "qk_rope_op": sum(Q.STATS.values()) - before,
     }
-
-
-# ---------------------------------------------------------------- the attention decision
 
 
 @pytest.mark.parametrize("cap", [(10, 0), (12, 0)])
@@ -221,7 +211,6 @@ def test_a_real_pin_is_never_marked_native(monkeypatch, case):
         types.SimpleNamespace(transformer = dit), pick, target = _target(), strided_processors = True
     )
     assert engaged == "_native_cudnn" and dit.set_to == "_native_cudnn"
-    # a pin that may differ from native's choice (or was asked for) keeps the sdpa_kernel wrapper
     assert getattr(dit, att.NATIVE_KERNEL_ATTR) is False
 
 
@@ -237,9 +226,6 @@ def test_auto_names_flash_where_native_flash_is_measured_faster(monkeypatch):
     assert getattr(dit, att.NATIVE_KERNEL_ATTR) is True
 
 
-# ---------------------------------------------------------------- the H3-Image install end to end (tiny DiT)
-
-
 @pytest.mark.parametrize("cap", [(10, 0), (12, 0)])
 def test_blackwell_installs_strided_attention_and_fused_qk_rope(monkeypatch, cap):
     _fake_card(monkeypatch, cap)
@@ -252,9 +238,6 @@ def test_blackwell_installs_strided_attention_and_fused_qk_rope(monkeypatch, cap
     assert all(p._unsloth_qk_rope and p._unsloth_native_kernel for p in procs)
     assert all(A._backend_value(p._attention_backend) == "_native_cudnn" for p in procs)
 
-    # engagement: every attention call takes the strided path unwrapped; the 2 DiT blocks (the rotary ones) take the
-    # fused q/k norm + RoPE op, the 2 token-refiner blocks (no RoPE) their stock norms; the output equals the stock
-    # processors' (same SDPA, bit-exact q/k norm + RoPE)
     stock = _model()
     inputs = _inputs(model)
     out, census = _census(monkeypatch, model, inputs)
@@ -297,5 +280,4 @@ def test_an_explicit_cudnn_pick_keeps_its_pinned_kernel_on_blackwell(monkeypatch
     pipe, levers = _install(attention_backend = "cudnn")
     assert "attention=_native_cudnn" in levers and "h3_qk_rope" in levers
     procs = [m.processor for m in A._h3_attention_modules(pipe.transformer)]
-    # the asked-for kernel stays pinned through sdpa_kernel (CPU has no cuDNN kernel, so no forward here)
     assert len(procs) == 4 and not any(p._unsloth_native_kernel for p in procs)

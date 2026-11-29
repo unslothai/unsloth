@@ -4213,12 +4213,9 @@ def apply_attention_backend(
     (``on``, the name, the env switch ``1``) layers INT8 on top of it.
 
     ``fallback`` (``explicit_pick_fallback``): what runs when ``backend`` ends on native SDPA, i.e. an explicit kernel
-    that could not engage; the decline record keeps the kernel that was asked for and names what runs instead.
+    that could not engage.
 
-    ``strided_processors``: the caller then swaps in processors that call SDPA themselves and only take their fast
-    path under a named kernel (MiniMax-H3's strided processor). Where ``auto`` would leave native SDPA because native
-    already dispatches the kernel (Blackwell cuDNN, flash on ``FLASH_FASTER_CAPABILITIES``), it names that kernel
-    instead and tags the DiTs ``NATIVE_KERNEL_ATTR``, so those processors call SDPA without the pin's wrapper."""
+    ``strided_processors``: callers whose processors call SDPA themselves; ``auto`` names native's kernel instead."""
     engaged = _apply_attention_backend(
         pipe, backend, logger = logger, target = target, strided_processors = strided_processors
     )
@@ -4334,7 +4331,6 @@ def _apply_attention_backend_impl(
     target: Any = None,
     strided_processors: bool = False,
 ) -> Optional[str]:
-    # the pin names the kernel native SDPA already dispatches, kept for the strided processors (NATIVE_KERNEL_ATTR)
     native_kernel = False
     if target is not None:
         try:
@@ -4446,8 +4442,6 @@ def _apply_attention_backend_impl(
             and _native_dispatches_cudnn(pipe, target)
         ):
             if strided_processors:
-                # the strided processors run their fused q/k norm + RoPE only under a named kernel: name the cuDNN
-                # kernel native already runs, they call SDPA without the pin's per-call wrapper
                 native_kernel = True
                 if logger is not None:
                     logger.info(
@@ -4469,7 +4463,7 @@ def _apply_attention_backend_impl(
             and _native_flash_measured_faster(pipe, target)
         ):
             if strided_processors:
-                # native runs flash here at every head dim: name it for the strided processors (same kernel, unwrapped)
+                # native runs flash at every head dim here: naming it runs the same kernel, unwrapped
                 native_kernel = True
                 if logger is not None:
                     logger.info(
@@ -4554,8 +4548,7 @@ def _apply_attention_backend_impl(
 ATTENTION_BACKEND_ATTR = "_unsloth_attention_backend"
 # auto's cuDNN pick, not explicit: diffusion_krea2_prefix_kv may swap it for flash on mask-free calls
 ATTENTION_AUTO_PICK_ATTR = "_unsloth_attention_auto_pick"
-# True when the pinned kernel is the one native SDPA already dispatches at every head dim, named only for processors
-# that call SDPA themselves (apply_attention_backend's strided_processors): they may skip the sdpa_kernel wrapper
+# the pin is the kernel native SDPA dispatches at every head dim: strided processors may skip the sdpa_kernel wrapper
 NATIVE_KERNEL_ATTR = "_unsloth_attention_native_kernel"
 
 

@@ -261,8 +261,7 @@ def _strided_processor_for(base: Any) -> Any:
         # True: the reference kernel's single-rounding rotation (torch.ops.unsloth_h3.qk_norm_rope_once)
         _unsloth_qk_rope_once = False
         _unsloth_shared_qkv = False
-        # set from the DiT's NATIVE_KERNEL_ATTR at install: the pinned kernel is the one native SDPA already dispatches,
-        # so the call skips the sdpa_kernel wrapper (no per-call cost, no Dynamo graph break)
+        # a native pin skips the sdpa_kernel wrapper: no per-call cost, no Dynamo graph break
         _unsloth_native_kernel = False
         # set from UNSLOTH_H3_STRIDED_SAGE at install: a sage backend runs here, not in the stock processor
         _unsloth_sage = False

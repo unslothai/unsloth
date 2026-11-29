@@ -8,8 +8,7 @@ Exact: h3_int8_gemm, h3_fused_qkv, h3_strided_attn, h3_shared_qkv_quant, h3_row_
 row index instead of gathered, eager roundings kept, checked per device; every tier unless the opt-in compile is on,
 UNSLOTH_H3_ROW_MOD=0 turns it off),
 h3_qk_rope (bit-identical to the eager norm + rope, checked per device; on for every tier, UNSLOTH_H3_IMAGE_QK_ROPE=0
-turns it off), the _native_flash pin on sm80 / sm89, and on Blackwell the cuDNN kernel native SDPA already dispatches
-(named for the strided processors, which call it without the pin's wrapper; UNSLOTH_H3_STRIDED_ATTN=0 leaves native).
+turns it off), the _native_flash pin on sm80 / sm89, and on Blackwell cuDNN (UNSLOTH_H3_STRIDED_ATTN=0 leaves native).
 Tolerance-level: h3_int8_gemm_streamed (the streamed tier's int8 Linears take the int8 GEMM while their weight is on
 the card; not byte-identical to the stock streamed path, the same GEMM the resident tiers run;
 UNSLOTH_H3_IMAGE_INT8_GEMM_STREAMED=0 keeps the stock path), h3_fused_swiglu, h3_compiled (opt-in via UNSLOTH_H3_IMAGE_COMPILE=1: workspace
@@ -251,8 +250,6 @@ def _install(
             fallback = h3_attention_backend(fallback, requested = None, target = target)
         except Exception:  # noqa: BLE001 - keep the generic pick
             pass
-    # the strided processors (fused q/k norm + RoPE) need a named kernel: on Blackwell, where native SDPA already runs
-    # cuDNN, auto names it for them instead of leaving native (which would skip both levers)
     strided = not fp16_contract and _enabled(STRIDED_ATTN_ENV)
     engaged = apply_attention_backend(
         pipe,
