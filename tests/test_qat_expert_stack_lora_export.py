@@ -267,3 +267,16 @@ def test_a_merged_adapter_is_not_added_twice():
         torch.testing.assert_close(
             getattr(_owner(wrapper), name).detach(), trained[name], atol = 1e-6, rtol = 1e-6
         )
+
+
+def test_the_merged_adapter_cache_holds_one_stack_and_is_released():
+    from unsloth.models import qat_expert_stacks as qes
+
+    model, wrappers, downloaded = _lora_qat_model()
+    model.merge_adapter()
+    qes.raise_if_export_cannot_use_trained_stacks(model)
+    for name, wrapper in wrappers.items():
+        _owner(wrapper).__dict__["_unsloth_merge_base"](name, downloaded[name], "fused")
+        assert len(qes._UNMERGED) == 1 and qes._UNMERGED["stack"][0][1] == name
+    qes.release_export_caches()
+    assert not qes._UNMERGED

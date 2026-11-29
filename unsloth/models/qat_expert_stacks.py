@@ -19,6 +19,7 @@ __all__ = [
     "bake_trainable_expert_stacks",
     "qat_expert_stack_stats",
     "raise_if_export_cannot_use_trained_stacks",
+    "release_export_caches",
     "EXPERT_STACKS_ENV",
 ]
 
@@ -363,6 +364,14 @@ def _far_apart(base, W):
     return diff > (_LAYOUT_GUARD**2) * ref
 
 
+_UNMERGED = {}  # the one stack (minus merged adapter deltas) the export is merging now; see _MergeBaseHook
+
+
+def release_export_caches():
+    """Drop the float32 stack copy a merge after `merge_adapter()` holds; called when the export ends."""
+    _UNMERGED.clear()
+
+
 class _MergeBaseHook:
     """The rounded stacks as the base the LoRA export merges onto (unsloth_zoo.saving_utils._trained_merge_base).
 
@@ -375,7 +384,6 @@ class _MergeBaseHook:
     def __init__(self, owner):
         self.owner = owner
         self.wrappers = {}  # parameter name -> PEFT ParamWrappers over this stack (set by _attach_wrappers)
-        self._unmerged = {}  # parameter name -> (key, stack minus the adapter deltas merged into it)
 
     def _trained_stack(self, parameter_name, live):
         """The rounded stack the adapter trained on. After `merge_adapter()` the parameter holds Q(W) + delta,
@@ -387,12 +395,18 @@ class _MergeBaseHook:
             if a in w.lora_A
         ]
         if not merged:
-            self._unmerged.pop(parameter_name, None)
             return live
-        key = (live.data_ptr(), live._version, tuple((id(w), a) for w, a in merged))
-        cached = self._unmerged.get(parameter_name)
+        key = (
+            id(self),
+            parameter_name,
+            live.data_ptr(),
+            live._version,
+            tuple((id(w), a) for w, a in merged),
+        )
+        cached = _UNMERGED.get("stack")
         if cached is not None and cached[0] == key:
             return cached[1]
+        _UNMERGED.clear()  # one stack across the whole export, not one per experts module
         with torch.no_grad():
             base = live.to(
                 torch.float32, copy = True
@@ -402,9 +416,7 @@ class _MergeBaseHook:
                 if delta.shape != base.shape:
                     delta = delta.transpose(-2, -1)
                 base -= delta
-        self._unmerged = {
-            parameter_name: (key, base)
-        }  # one stack at a time: the export walks them in turn
+        _UNMERGED["stack"] = (key, base)
         return base
 
     def __call__(
@@ -476,7 +488,6 @@ def _attach_wrappers(model):
             hook.wrappers = {
                 attr: found.get((id(m), attr), []) for attr in (m.__dict__.get(_ROUNDED) or {})
             }
-            hook._unmerged = {}
 
 
 def _rounded_stacks_by_adapter(model):
