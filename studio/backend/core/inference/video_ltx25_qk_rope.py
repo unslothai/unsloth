@@ -464,7 +464,9 @@ def qk_norm_rope_impl(q, k, wq, wk, q_cos, q_sin, k_cos, k_sin, heads, eps) -> t
         and verdict(q, heads, q_cos, wq is not None)
     ):
         try:
-            out = _launch(q, k, wq, wk, q_cos, q_sin, k_cos, k_sin, heads, eps)
+            # Triton launches on the current device; under a layer split q may live on another card.
+            with torch.cuda.device(q.device):
+                out = _launch(q, k, wq, wk, q_cos, q_sin, k_cos, k_sin, heads, eps)
         except torch.OutOfMemoryError:
             raise
         except Exception:  # noqa: BLE001 -- a failed launch keeps the stock math

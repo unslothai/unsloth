@@ -17,7 +17,9 @@ GIB = 1024**3
 # The published unsloth/MiniMax-H3-GGUF sizes: Q4_K denoiser, Q4_K_M encoder, video + audio VAE.
 Q4 = dict(dit_bytes = int(10.64 * GIB), te_bytes = int(16.97 * GIB), vae_bytes = int(5.41 * GIB))
 AUTO = ("--offload-to-cpu", "--diffusion-fa", "--max-vram", "-1")
-NEW_PIN = "master-982-0518b34-u6bc0f39"
+NEW_PIN = "master-982-0518b34-ub6ed0ee"
+# The first pin carrying #106; it stays allowlisted.
+FIRST_PIN = "master-982-0518b34-u6bc0f39"
 OLD_PIN = "master-982-0518b34-u9455ee1"
 
 
@@ -139,6 +141,7 @@ def test_only_the_allowlisted_prebuilt_is_pageable(tmp_path):
     assert NEW_PIN in sd_cpp_args.VULKAN_PAGEABLE_OFFLOAD_TAGS
     vulkan_pageable_offload = sd_cpp_args.vulkan_pageable_offload
     assert vulkan_pageable_offload(_install(tmp_path, NEW_PIN)) is True
+    assert vulkan_pageable_offload(_install(tmp_path, FIRST_PIN)) is True
     assert vulkan_pageable_offload(_install(tmp_path, OLD_PIN)) is False
     bare = tmp_path / "bare"
     bare.mkdir()
@@ -173,3 +176,56 @@ def test_live_fit_passes_the_pageable_flag(monkeypatch):
     assert "--clip-on-cpu" in h3_native_live_fit(inputs(False), "auto", compute).flags
     fit = h3_native_live_fit(inputs(True), "auto", compute)
     assert fit.refusal is None and "--clip-on-cpu" not in fit.flags and fit.max_vram is None
+
+
+def _discrete_inputs(pageable):
+    from core.inference.video_minimax_h3 import H3NativeFitInputs
+    return H3NativeFitInputs(
+        base_flags = AUTO,
+        accelerator = "vulkan",
+        check_gtt = True,
+        gtt_pci_slot = "0000:03:00.0",
+        dit_bytes = Q4["dit_bytes"],
+        te_bytes = Q4["te_bytes"],
+        vae_bytes = Q4["vae_bytes"],
+        device_name = "Vulkan0",
+        uma = False,
+        pageable_offload = pageable,
+    )
+
+
+def test_live_fit_charges_the_activation_spill_on_a_discrete_pageable_card(monkeypatch):
+    # 5 GiB of compute on a discrete card with 1 GiB of VRAM free spills 4 GiB to GTT; 2 GiB of GTT cannot take it.
+    from core.inference import video_minimax_h3
+    from core.inference.video_minimax_h3 import h3_native_live_fit
+
+    reads = []
+
+    def vram(*a, **k):
+        reads.append(a)
+        return GIB
+
+    monkeypatch.setattr(video_minimax_h3, "amdgpu_gtt_reading", lambda *a, **k: (2 * GIB, True))
+    monkeypatch.setattr(video_minimax_h3, "amdgpu_vram_free_bytes", vram)
+    monkeypatch.setattr(video_minimax_h3, "h3_native_host_budgets", lambda: (120 * GIB, 0))
+
+    fit = h3_native_live_fit(_discrete_inputs(True), "balanced", 5 * GIB)
+    assert reads, "the discrete pageable fit never read free VRAM"
+    assert fit.refusal
+    # Enough GTT for the 4 GiB spill plus the margin admits it.
+    monkeypatch.setattr(video_minimax_h3, "amdgpu_gtt_reading", lambda *a, **k: (7 * GIB, True))
+    assert h3_native_live_fit(_discrete_inputs(True), "balanced", 5 * GIB).refusal is None
+    # Activations that fit in free VRAM charge nothing.
+    monkeypatch.setattr(video_minimax_h3, "amdgpu_gtt_reading", lambda *a, **k: (2 * GIB, True))
+    monkeypatch.setattr(video_minimax_h3, "amdgpu_vram_free_bytes", lambda *a, **k: 8 * GIB)
+    assert h3_native_live_fit(_discrete_inputs(True), "balanced", 5 * GIB).refusal is None
+
+
+def test_live_fit_discrete_unreadable_vram_charges_no_spill(monkeypatch):
+    from core.inference import video_minimax_h3
+    from core.inference.video_minimax_h3 import h3_native_live_fit
+
+    monkeypatch.setattr(video_minimax_h3, "amdgpu_gtt_reading", lambda *a, **k: (2 * GIB, True))
+    monkeypatch.setattr(video_minimax_h3, "amdgpu_vram_free_bytes", lambda *a, **k: None)
+    monkeypatch.setattr(video_minimax_h3, "h3_native_host_budgets", lambda: (120 * GIB, 0))
+    assert h3_native_live_fit(_discrete_inputs(True), "balanced", 5 * GIB).refusal is None

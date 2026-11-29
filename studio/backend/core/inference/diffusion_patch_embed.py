@@ -144,6 +144,38 @@ def _linear_patch_conv(module: Any, x: Any) -> Any:
     return patch_conv_as_linear(x, weight, module.bias)
 
 
+def _linear_conv_forward(module: Any, x: Any, weight: Any, bias: Any) -> Any:
+    """``Conv3d._conv_forward`` replacement for a hook-owned forward; same rules as ``_linear_patch_conv``."""
+    import torch
+
+    if (
+        x.dim() != 5
+        or tuple(x.shape[1:]) != tuple(weight.shape[1:])
+        or not _dtype_ok(x, weight, getattr(module, "_unsloth_patch_embed_rocm", False))
+        or not _is_cuda(x)
+    ):
+        return torch.nn.Conv3d._conv_forward(module, x, weight, bias)
+    return patch_conv_as_linear(x, weight, bias)
+
+
+def _hook_wraps_conv3d_forward(conv: Any) -> bool:
+    """True when the instance ``forward`` is a hook chain (``__wrapped__`` links, as diffusers and accelerate set)
+    ending at the stock ``Conv3d.forward`` bound to this module; any other replaced forward is left alone."""
+    import torch
+
+    fn = conv.__dict__.get("forward")
+    for _ in range(32):
+        if (
+            getattr(fn, "__func__", None) is torch.nn.Conv3d.forward
+            and getattr(fn, "__self__", None) is conv
+        ):
+            return True
+        fn = getattr(fn, "__wrapped__", None)
+        if fn is None:
+            return False
+    return False
+
+
 def install_patch_embed_linear(
     pipe: Any,
     target: Any,
@@ -183,11 +215,17 @@ def install_patch_embed_linear(
             if (
                 conv is None
                 or getattr(conv, "_unsloth_patch_embed_linear", False)
-                or "forward" in conv.__dict__
                 or not is_patchify_conv3d(conv)
             ):
                 continue
-            conv.forward = types.MethodType(_linear_patch_conv, conv)
+            if "forward" not in conv.__dict__:
+                conv.forward = types.MethodType(_linear_patch_conv, conv)
+            elif _hook_wraps_conv3d_forward(conv) and "_conv_forward" not in conv.__dict__:
+                # An offload hook owns ``forward``: swap ``_conv_forward`` instead so the hook's onload runs
+                # first and the matmul sees the onloaded weight.
+                conv._conv_forward = types.MethodType(_linear_conv_forward, conv)
+            else:
+                continue
             conv._unsloth_patch_embed_linear = True
             conv._unsloth_patch_embed_rocm = bool(rocm)
             patched += 1
