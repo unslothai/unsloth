@@ -1081,3 +1081,86 @@ def test_unset_env_outside_plain_ddp_keeps_every_layer_and_runs_no_collective(mo
     planner, votes = _ddp_planner(monkeypatch, plain_ddp = False)
     assert planner.kept == [] and votes == [], (planner.kept, votes)
     monkeypatch.undo()
+
+
+def _fake_card(
+    monkeypatch,
+    total,
+    peak,
+    other = 0,
+):
+    """A card of `total` bytes: `other` held outside torch (context, other processes), `peak` = the allocator's
+    max_memory_reserved, nothing reserved now."""
+    props = type("Props", (), {"total_memory": total})()
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device = None: props)
+    monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda device = None: peak[0])
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: 0)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (total - other, total))
+
+
+@pytest.mark.parametrize("total_gib, kept", [(20, 2), (40, 0)])
+def test_auto_margin_is_five_percent_of_the_card(monkeypatch, total_gib, kept):
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 2 * gib + (1 << 20))
+    _fake_card(monkeypatch, total_gib * gib, [0])
+    model = _FakeModel([gib // 16] * 8, memory, trainable = True)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    _fake_step(model, rows = 16)
+    model(torch.zeros(1, 16, 4))
+    # (2 GiB - 0.5 GiB of activations) * 0.75 - margin: 1 GiB on a 20 GiB card keeps 2 layers, 2 GiB on 40 keeps none
+    assert planner.sizing["margin"] == max(gib, total_gib * gib // 20)
+    assert len(planner.kept) == kept
+    monkeypatch.undo()
+
+
+def test_auto_keeps_fewer_layers_when_training_peaks_inside_the_margin(monkeypatch):
+    ns, found = _load()
+    gib = 1 << 30
+    total, other = 20 * gib, gib // 2
+    memory = _fake_cuda(monkeypatch, ns, usable = 4 * gib + (1 << 20))
+    peak = [6 * gib]
+    _fake_card(monkeypatch, total, peak, other = other)
+    model = _FakeModel([gib // 16] * 8, memory, trainable = True)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    planner.target_batch = 4
+    _fake_step(model, rows = 16)
+    model(torch.zeros(1, 16, 4))
+    assert len(planner.kept) == 2 and planner.planned == 2
+    _backward(model)
+    model(torch.zeros(1, 16, 4))
+    assert len(planner.kept) == 8  # a short batch keeps every layer
+    # That forward and backward peaked 0.25 GiB short of the card, inside the 1 GiB margin.
+    peak[0] = total - other - gib // 4
+    _backward(model)
+    model(torch.zeros(1, 16, 4))
+    assert planner.planned == 0 and len(planner.kept) < 8
+    kept = len(planner.kept)
+    # No new peak: nothing changes again.
+    _backward(model)
+    model(torch.zeros(1, 16, 4))
+    assert len(planner.kept) == kept
+    flags = [bool(layer.gradient_checkpointing) for layer in model.model.layers]
+    assert flags.count(False) == kept
+    monkeypatch.undo()
+
+
+def test_auto_ignores_a_peak_from_before_the_plan(monkeypatch):
+    ns, found = _load()
+    gib = 1 << 30
+    total = 20 * gib
+    memory = _fake_cuda(monkeypatch, ns, usable = 4 * gib + (1 << 20))
+    peak = [total - gib // 4]  # loading the model peaked near the card
+    _fake_card(monkeypatch, total, peak)
+    model = _FakeModel([gib // 16] * 8, memory, trainable = True)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    _fake_step(model, rows = 16)
+    model(torch.zeros(1, 16, 4))
+    for _ in range(2):
+        _backward(model)
+        model(torch.zeros(1, 16, 4))
+        assert len(planner.kept) == 8 and planner.planned == 8
+    monkeypatch.undo()
