@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Online DPO / GKD rollouts on TRL >= 0.29 (trainers under trl.experimental) go through Unsloth's generation path:
-PatchRL swaps their module's unwrap_model_for_generation, and their GenerationConfig keeps the KV cache under
-gradient checkpointing. CPU only."""
+"""Online DPO / GKD rollouts on TRL >= 0.29 use Unsloth's unwrap and keep the KV cache under checkpointing. CPU only."""
 
 import ast
 import importlib.util
@@ -43,7 +41,6 @@ def test_use_cache_rewrite_registered_for_online_dpo_and_gkd():
         assert f'RL_FUNCTIONS["{trainer}"].append(rl_generation_config_use_cache)' in text
 
 
-# The three spellings TRL has used: Online DPO (dict), GKD >= 1.x (dict), GKD / Online DPO 0.x (keyword).
 SPELLINGS = (
     '"use_cache": True if not self.args.gradient_checkpointing else False,',
     '"use_cache": False if args.gradient_checkpointing else True,',
@@ -76,7 +73,6 @@ def test_use_cache_kept_under_gradient_checkpointing(monkeypatch, line, env, wan
 
     on, off = Args(True), Args(False)
     assert namespace["__init__"](Self(on), on)["use_cache"] is want
-    # Without checkpointing TRL already kept the cache, and so does the rewrite.
     assert namespace["__init__"](Self(off), off)["use_cache"] is True
 
 
@@ -99,7 +95,7 @@ def test_rewrite_matches_installed_trl(trainer):
             module = __import__(f"trl.trainer.{trainer}_trainer", fromlist = ["x"])
     except Exception as e:
         pytest.skip(f"cannot import TRL's {trainer} trainer: {e}")
-    # TRL's own file: a conftest may already have swapped the class for Unsloth's.
+    # The file, not the class: a conftest may already have swapped the class.
     source = Path(module.__file__).read_text(encoding = "utf-8")
     if "gradient_checkpointing else" not in source:
         pytest.skip("this TRL does not gate use_cache on gradient checkpointing")
@@ -136,7 +132,7 @@ def test_patch_rl_swaps_experimental_unwrap(env, swapped):
     environment = dict(os.environ)
     environment["PYTHONPATH"] = os.pathsep.join([str(ROOT), environment.get("PYTHONPATH", "")])
     environment.pop("UNSLOTH_RL_EXPERIMENTAL_FAST_GENERATE", None)
-    # conftest refuses `import unsloth` on GPU-less runners; the probe needs only the CPU backend's import.
+    # conftest refuses `import unsloth` on GPU-less runners.
     environment.pop("UNSLOTH_DISABLE_CPU_FALLBACK", None)
     if env is not None:
         environment["UNSLOTH_RL_EXPERIMENTAL_FAST_GENERATE"] = env

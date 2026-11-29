@@ -533,9 +533,8 @@ def PatchRL(FastLanguageModel):
                 setattr(current_trainer, unwrap, unsloth_unwrap_model_for_generation)
             except:
                 continue
-    # TRL >= 0.29 keeps Online DPO, GKD, GOLD, SDFT, PPO, ... only under trl.experimental, which the trl.trainer
-    # walk above never sees. Without the swap their rollouts skip for_inference: no KV cache under gradient
-    # checkpointing, the training forward and no decode graphs. UNSLOTH_RL_EXPERIMENTAL_FAST_GENERATE=0 swaps PPO's only.
+    # TRL >= 0.29 trainers under trl.experimental (Online DPO, GKD, PPO, ...) would otherwise roll out in the
+    # training forward. UNSLOTH_RL_EXPERIMENTAL_FAST_GENERATE=0 swaps only PPO's.
     fast_generate = os.environ.get("UNSLOTH_RL_EXPERIMENTAL_FAST_GENERATE", "1") != "0"
     for name, experimental_module in _import_trl_experimental_trainers().items():
         if (fast_generate or name == "ppo") and hasattr(experimental_module, unwrap):

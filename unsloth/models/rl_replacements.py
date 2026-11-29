@@ -1296,10 +1296,8 @@ def online_dpo_trainer__forward(function_name, function):
 RL_FUNCTIONS["online_dpo_trainer"].append(online_dpo_trainer__forward)
 
 
-# Online DPO and GKD build their rollout GenerationConfig with use_cache = not gradient_checkpointing, so every
-# Unsloth run (checkpointing on) decoded without a KV cache: each new token re-ran the whole sequence. Rollouts run
-# under no_grad inside unsloth_unwrap_model_for_generation, which turns checkpointing off for the call, so the cache
-# is safe there. UNSLOTH_RL_EXPERIMENTAL_FAST_GENERATE=0 keeps TRL's setting.
+# Online DPO / GKD rollouts set use_cache = not gradient_checkpointing; Unsloth's unwrap turns checkpointing off for
+# generate, so keep the cache. UNSLOTH_RL_EXPERIMENTAL_FAST_GENERATE=0 keeps TRL's setting.
 _GC_GATED_USE_CACHE = re.compile(
     r"(?P<key>[\"']use_cache[\"']\s*:\s*|use_cache\s*=\s*)"
     r"(?:True if not (?:self\.)?args\.gradient_checkpointing else False"
