@@ -177,6 +177,10 @@ def _probe_key(torch):
         except Exception:
             version = None
         driver = getattr(torch._C, "_cuda_getDriverVersion", None)
+        # Without a driver identity a driver upgrade that fixes the native library would keep the old verdict.
+        driver = driver() if driver is not None else None
+        if not driver:
+            return None
         return {
             "format": _PROBE_CACHE_FORMAT,
             "bitsandbytes": version,
@@ -187,7 +191,7 @@ def _probe_key(torch):
             "cuda": torch.version.cuda,
             # torch.__version__ above carries the +rocm tag; the guarded-file lint keeps hip reads in _is_rocm_torch.
             "rocm": _is_rocm_torch(torch),
-            "driver": driver() if driver is not None else None,
+            "driver": driver,
             "capability": [
                 list(torch.cuda.get_device_capability(i)) for i in range(torch.cuda.device_count())
             ],

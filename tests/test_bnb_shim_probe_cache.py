@@ -24,6 +24,12 @@ sys.path = [p for p in sys.path if not os.path.isdir(os.path.join(p or ".", "bit
 torch.cuda.is_available = lambda: True
 torch.cuda.device_count = lambda: 1
 torch.cuda.get_device_capability = lambda index = None: (8, 9)
+# The cache key needs a driver identity; UNSLOTH_TEST_DRIVER = "none" models a torch without the private API.
+if os.environ.get("UNSLOTH_TEST_DRIVER") == "none":
+    if hasattr(torch._C, "_cuda_getDriverVersion"):
+        delattr(torch._C, "_cuda_getDriverVersion")
+else:
+    torch._C._cuda_getDriverVersion = lambda: int(os.environ.get("UNSLOTH_TEST_DRIVER", "13000"))
 sys.modules["unsloth"] = types.ModuleType("unsloth")
 fixes = types.ModuleType("unsloth.import_fixes")
 fixes.maybe_set_windows_rocm_bnb_version = lambda: None
@@ -254,3 +260,12 @@ def test_native_kernels_ready_checks_a_module_once():
     assert again == first
     # A new library object (a reload) is checked again.
     assert swapped[0] is True and swapped[1] == 2 * first[1]
+
+
+def test_no_driver_identity_writes_nothing(tmp_path):
+    # Without a driver version a driver upgrade that fixes the library could not change the key, so no verdict
+    # is stored and every process probes the install itself.
+    site = fake_install(tmp_path, BROKEN)
+    run(tmp_path, INSTALL, site, UNSLOTH_TEST_DRIVER = "none")
+    run(tmp_path, INSTALL, site, UNSLOTH_TEST_DRIVER = "none")
+    assert imports(tmp_path) == 2 and cache_files(tmp_path) == []
