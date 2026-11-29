@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The INT8 attention kernels round fp32 to bf16 like __float2bfloat16_rn: a NaN stays a quiet NaN (adding the
-rounding bias to a NaN payload used to carry it into +-Inf or wrap it to -0), +-Inf stays +-Inf, and every finite
-value rounds to nearest even exactly as before.
-
-The device helper is plain C apart from __float_as_uint, so it is compiled for the host here and run over every
-special payload class plus random finite values; no card is needed."""
+"""The INT8 attention f2bf16 helpers match __float2bfloat16_rn, including NaN and Inf.
+They are compiled as host C, so no GPU is needed."""
 
 from __future__ import annotations
 
@@ -30,11 +26,9 @@ def _helpers(source: str) -> list:
 
 
 def test_every_bf16_rounding_goes_through_the_nan_safe_helper():
-    """The rounding bias appears only inside an f2bf16 helper, so no store rounds a NaN payload inline."""
     for name, source in _SOURCES.items():
         rest = _HELPER.sub("", source)
         assert _BIAS not in rest, f"{name} rounds fp32 to bf16 outside f2bf16"
-    # the attention kernel's epilogue and unsloth_i8resid's bf16 store both have a helper to call
     assert _helpers(K.KERNEL_SOURCE) and "f2bf16(x00)" in K.KERNEL_SOURCE
     assert _helpers(K.QUANT_SOURCE) and "f2bf16(y)" in K.QUANT_SOURCE
 
@@ -105,7 +99,6 @@ def _run_helper(helper: str, tmp_path, bits: np.ndarray) -> np.ndarray:
 
 
 def _reference(bits: np.ndarray) -> np.ndarray:
-    """__float2bfloat16_rn: NaN -> 0x7fff, everything else round to nearest even on the bits."""
     b = bits.astype(np.uint64)
     rounded = ((b + 0x7FFF + ((b >> 16) & 1)) >> 16).astype(np.uint16)
     nan = (bits & 0x7FFFFFFF) > 0x7F800000
@@ -126,7 +119,6 @@ def test_f2bf16_matches_float2bfloat16_rn(name, tmp_path):
         assert bad.size == 0, [
             f"{bits[j]:#010x} -> {got[j]:#06x}, want {want[j]:#06x}" for j in bad[:8]
         ]
-        # specials, as torch sees them: NaN stays NaN, +-Inf stays +-Inf
         f = np.frombuffer(bits.astype("<u4").tobytes(), dtype = "<f4")
         g = np.frombuffer((got.astype(np.uint32) << 16).astype("<u4").tobytes(), dtype = "<f4")
         assert np.array_equal(np.isnan(f), np.isnan(g))
@@ -135,7 +127,6 @@ def test_f2bf16_matches_float2bfloat16_rn(name, tmp_path):
 
 
 def test_reference_matches_torch_on_finite_and_specials():
-    """The reference above is torch's own conversion on every finite input, and agrees on what is NaN / Inf."""
     torch = pytest.importorskip("torch")
     bits = _inputs()
     t = torch.from_numpy(bits.view(np.int32).copy()).view(torch.float32).to(torch.bfloat16)

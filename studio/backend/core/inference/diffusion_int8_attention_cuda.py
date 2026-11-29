@@ -322,9 +322,7 @@ __device__ __forceinline__ u32 bytesum(u32 w, u32 acc) {
   return y;
 }
 
-// fp32 -> bf16 bits, round to nearest even, as __float2bfloat16_rn: a NaN becomes the canonical quiet NaN 0x7fff
-// (adding the rounding bias to a NaN payload could carry it into +-Inf or wrap it to -0), +-Inf stays +-Inf, and every
-// finite value rounds exactly as before.
+// fp32 -> bf16, round to nearest even. NaN -> 0x7fff: the rounding bias can carry a NaN payload into Inf or wrap it to -0.
 __device__ __forceinline__ u32 f2bf16(float x) {
   u32 u = __float_as_uint(x);
   const bool nan = (u & 0x7fffffffu) > 0x7f800000u;
@@ -1565,7 +1563,7 @@ extern "C" __global__ void unsloth_i8quant_kv(
 #define RMAGIC_I 0x4b400000
 #define RMAGIC_F 12582912.0f
 
-// fp32 -> bf16 bits as the attention kernel's f2bf16 (round to nearest even; NaN -> 0x7fff, +-Inf kept).
+// Same as the attention kernel's f2bf16.
 __device__ __forceinline__ u32 f2bf16(float x) {
   u32 u = __float_as_uint(x);
   const bool nan = (u & 0x7fffffffu) > 0x7f800000u;
