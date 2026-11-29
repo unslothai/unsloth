@@ -294,7 +294,10 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay():
     from core.inference import llama_cpp
 
     request = {"role": "user", "content": "Inspect the repository and propose a migration plan."}
-    answer = {"role": "assistant", "content": "Migrate the pending jobs before switching the reader."}
+    answer = {
+        "role": "assistant",
+        "content": "Migrate the pending jobs before switching the reader.",
+    }
     followup = {"role": "user", "content": "Implement that plan."}
     messages = [
         {"role": "user", "content": "What is the migration order?"},
@@ -367,9 +370,7 @@ def test_checkpoint_keeps_its_whole_turn_boundary_when_no_tool_answer_should_sur
             raise ValueError("Template rejects the shortened exchange")
         return count(candidate)
 
-    fitted, reset = _fit(
-        [*messages, followup], force_reset = case == "manual", count_tokens = render
-    )
+    fitted, reset = _fit([*messages, followup], force_reset = case == "manual", count_tokens = render)
     assert reset["checkpoint_started"]
     assert [m for m in fitted if m["role"] != "system"] == [followup]
 
