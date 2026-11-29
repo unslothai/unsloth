@@ -406,7 +406,6 @@ def _s3_dataset_has_audio(dataset, audio_paths: frozenset[str], custom_format_ma
     if isinstance(features.get(audio_col), Audio):
         return True
 
-    # A filename in a metadata field is insufficient; the audio column must refer to a downloaded object.
     for row in islice(dataset.select_columns([audio_col]), _AUDIO_SNIFF_ROWS):
         value = row[audio_col]
         path = value.get("path") if isinstance(value, dict) else value
@@ -2424,8 +2423,7 @@ class UnslothTrainer:
             )
 
         if temporary_audio_paths:
-            # Native torchcodec maps can retain the source path in Arrow. Keep the bytes available to the
-            # collator after the S3 download directory is cleaned up.
+            # Embed bytes: torchcodec maps can keep the source path, which is removed with the S3 temp dir.
             dataset = dataset.cast_column(audio_col, Audio(decode = False))
 
             def embed_temporary_audio(audio):
@@ -3767,7 +3765,6 @@ class UnslothTrainer:
                 and not raw_text_mode
                 and _s3_dataset_has_audio(dataset, s3_download.audio_paths, custom_format_mapping)
             ):
-                # The S3 picker has no local rows to inspect. Resolve modality from its loaded manifest.
                 self._is_dataset_audio = True
                 if self._model_accepts_audio_input:
                     self.is_audio_vlm = True
