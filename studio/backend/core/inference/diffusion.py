@@ -2527,19 +2527,6 @@ def _refuse_lora_without_loader(fam: Any, loras: Any) -> None:
         )
 
 
-def _revalidate_gguf_dense_cache(pipe: Any) -> int:
-    """Drops kept GGUF dense weights whose packed content changed since capture (no-op when none are kept)."""
-    transformer = getattr(pipe, "transformer", None)
-    if transformer is None:
-        return 0
-    try:
-        from . import diffusion_gguf_dense_cache as gguf_dense_cache
-        return gguf_dense_cache.revalidate(transformer)
-    except Exception as exc:  # noqa: BLE001 - never blocks a render; the forward key still guards swaps
-        logger.warning("diffusion.gguf_dense_cache: revalidate failed: %s", exc)
-        return 0
-
-
 _WHOLE_PIPELINE_GGUF_LORA_MSG = (
     "LoRA is not available on a whole-pipeline GGUF: its UNet runs as the stored GGUF weights, which cannot carry "
     "adapters. Load the .safetensors checkpoint to use a LoRA, or clear the LoRA selection."
@@ -17266,8 +17253,6 @@ class DiffusionBackend:
             try:
                 self._state_device_target(state)
                 apply_cpu_render_threads(state.device)
-                # A GGUF weight rewritten in place since the last render (a write its version misses) re-dequantises.
-                _revalidate_gguf_dense_cache(getattr(state, "pipe", None))
                 # Local `state` keeps the pipe alive past unload() nulling _state; resolve (prompt, seed) jobs first.
                 jobs, seed = resolve_batch_jobs(
                     prompt = prompt,

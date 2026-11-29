@@ -552,8 +552,8 @@ def test_a_dropped_stale_weight_frees_its_cap_bytes(monkeypatch):
     assert dc.kept_bytes(layer) == one, "the swapped-in weight is kept again"
 
 
-def test_untracked_in_place_rewrite_is_dropped_before_the_next_render(monkeypatch):
-    # recheck #20170: ``.data.copy_`` does not bump the version the forward key reads
+def test_rebound_storage_is_recaptured(monkeypatch):
+    # recheck #20170: ``weight.data = ...`` keeps the object and version, so the key must also read the storage
     monkeypatch.setenv(dc.ENV, "1")
     layer = _layer("Q8_0", torch.bfloat16, seed = 1)
     assert dc.install(layer, device = "cpu", free = lambda: _HUGE, reserve = 0) == 1
@@ -561,28 +561,31 @@ def test_untracked_in_place_rewrite_is_dropped_before_the_next_render(monkeypatc
     layer(x)
     assert dc.kept_bytes(layer) > 0
     other = _layer("Q8_0", torch.bfloat16, seed = 2)
-    before = layer.weight._version
-    layer.weight.data.copy_(other.weight.data)
-    layer.bias.data.copy_(other.bias.data)
-    assert layer.weight._version == before, "the write is invisible to the version counter"
-    assert dc.revalidate(layer) == 1
+    weight_id, before = id(layer.weight), layer.weight._version
+    layer.weight.data = other.weight.data.clone()
+    layer.bias.data = other.bias.data.clone()
+    assert id(layer.weight) == weight_id and layer.weight._version == before
     assert torch.equal(layer(x), other(x))
-    # unchanged content keeps the entry
-    assert dc.kept_bytes(layer) > 0 and dc.revalidate(layer) == 0
 
 
-def test_revalidate_keeps_unchanged_layers(monkeypatch, counted):
+def test_untracked_in_place_rewrite_is_dropped_by_invalidate(monkeypatch, counted):
+    # ``.data.copy_`` moves neither version nor storage: an in-place rewrite path must call invalidate()
     monkeypatch.setenv(dc.ENV, "1")
-    net = _Net(*[_layer("Q4_K", torch.bfloat16, seed = s) for s in range(3)])
-    dc.install(net, device = "cpu", free = lambda: _HUGE, reserve = 0)
+    net = _Net(*[_layer("Q8_0", torch.bfloat16, seed = s) for s in range(3)])
+    assert dc.install(net, device = "cpu", free = lambda: _HUGE, reserve = 0) == 3
     x = _inputs(torch.bfloat16, (4,))[0]
     net(x)
-    kept = dc.kept_bytes(net)
-    assert dc.revalidate(net) == 0 and dc.kept_bytes(net) == kept
-    counted["n"] = 0
-    net(x)
-    assert counted["n"] == 0
+    target = net.layers[0]
+    other = _layer("Q8_0", torch.bfloat16, seed = 9)
+    before = target.weight._version
+    target.weight.data.copy_(other.weight.data)
+    target.bias.data.copy_(other.bias.data)
+    assert target.weight._version == before, "the write is invisible to the version counter"
     assert dc.invalidate(net) == 3 and dc.kept_bytes(net) == 0
+    counted["n"] = 0
+    assert torch.equal(net(x)[0], other(x))
+    assert counted["n"] == 4, "every layer re-captures once (plus the reference forward)"
+    assert dc.kept_bytes(net) > 0 and dc.invalidate(net) == 3
 
 
 def test_inference_created_weight_first_cached_forward(monkeypatch):

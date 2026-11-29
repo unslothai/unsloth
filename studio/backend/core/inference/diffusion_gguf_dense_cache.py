@@ -370,8 +370,8 @@ def _data_ptr(t: Any) -> Optional[int]:
 def _key(module: Any) -> tuple:
     """What the kept weight depends on: the weight / bias objects, storages and versions, the compute dtype, and which
     class forward and dequant function produced it (a later install or uninstall of another dequant path re-captures).
-    A write the version cannot see (``.data.copy_``, an inference tensor written in inference mode) is caught by the
-    content signature ``revalidate`` checks before each render."""
+    A write the version cannot see (``.data.copy_``, an inference tensor written in inference mode) is not detected:
+    any path that rewrites GGUF weights in place must call ``invalidate``."""
     weight, bias = module.weight, module.bias
     return (
         type(module).__dict__.get(_FORWARD_ATTR),
@@ -386,37 +386,10 @@ def _key(module: Any) -> tuple:
     )
 
 
-def _signature(t: Any) -> Any:
-    """Device-side content signature of a packed weight or a bias: the byte total plus a row-position-weighted sum of
-    the row byte sums, so a rewrite, a row swap or a changed scale moves it. Returned as a 2-element int32 tensor so a
-    whole model is read with one host sync."""
-    import torch
-
-    raw = t.detach()
-    if type(raw) is not torch.Tensor:
-        # GGUFParameter re-wraps every op result (and fails on a 0-d one): read the plain tensor
-        raw = raw.as_subclass(torch.Tensor)
-    if raw.dtype != torch.uint8:
-        raw = raw.contiguous().view(torch.uint8)
-    raw = raw.reshape(raw.shape[0], -1) if raw.dim() >= 2 else raw.reshape(1, -1)
-    # int32 everywhere (MPS-safe); overflow wraps, which is order-independent, so equal content gives equal bits
-    rows = raw.sum(dim = 1, dtype = torch.int32)
-    weights = torch.arange(1, rows.numel() + 1, device = rows.device, dtype = torch.int32)
-    return torch.stack((rows.sum(dtype = torch.int32), (rows * weights).sum(dtype = torch.int32)))
-
-
-def _entry_signature(module: Any) -> Any:
-    import torch
-
-    sig = _signature(module.weight)
-    if module.bias is not None:
-        sig = torch.cat((sig, _signature(module.bias)))
-    return sig
-
-
 def invalidate(model: Any) -> int:
-    """Drops every kept weight (the next forward re-captures it). For a path that rewrites GGUF weights in place.
-    Returns how many entries it dropped."""
+    """Drops every kept weight (the next forward re-captures it). Returns how many entries it dropped. Any path that
+    rewrites GGUF weights in place (``.data.copy_``, a LoRA bake into the packed weight, a write to an inference
+    tensor) must call this: such writes leave the version and storage the forward key reads unchanged."""
     dropped = 0
     for module in getattr(model, "modules", lambda: ())():
         d = getattr(module, "__dict__", {})
@@ -431,50 +404,6 @@ def invalidate(model: Any) -> int:
     return dropped
 
 
-def revalidate(model: Any) -> int:
-    """Drops every kept weight whose packed weight or bias content changed since it was captured; returns how many.
-    Called before each render: one content read of the kept layers and one host sync, so a write the version counter
-    misses (``.data.copy_``, an inference tensor) is never served. Any failure drops everything (safe, re-captures)."""
-    held = []
-    for module in getattr(model, "modules", lambda: ())():
-        entry = getattr(module, "__dict__", {}).get(_ENTRY)
-        if entry is not None:
-            held.append((module, entry))
-    if not held:
-        return 0
-    try:
-        import torch
-        with torch.no_grad():
-            stale: list = [True] * len(held)
-            checks, where = [], []
-            for i, (module, entry) in enumerate(held):
-                was = entry[3] if len(entry) > 3 else None
-                if was is None:
-                    continue
-                sig = _entry_signature(module)
-                if sig.shape != was.shape or sig.device != was.device:
-                    continue
-                checks.append(torch.ne(sig, was).any())
-                where.append(i)
-            if checks:
-                for i, bad in zip(where, torch.stack(checks).tolist()):
-                    stale[i] = bool(bad)
-    except Exception:  # noqa: BLE001
-        return invalidate(model)
-    dropped = 0
-    for (module, entry), bad in zip(held, stale):
-        if not bad:
-            continue
-        module.__dict__.pop(_ENTRY, None)
-        dropped += 1
-        state = module.__dict__.get(_STATE_ATTR)
-        if state is not None:
-            with state.lock:
-                state.kept = max(0, state.kept - _storage_bytes(entry[1]))
-    COUNTS["revalidated"] = COUNTS.get("revalidated", 0) + dropped
-    return dropped
-
-
 def _forward_native(self: Any, inputs: Any) -> Any:
     import torch
 
@@ -484,7 +413,7 @@ def _forward_native(self: Any, inputs: Any) -> Any:
         # compiled: the graph fuses the dequant itself; autograd: a kept inference tensor cannot be saved for backward
         return stock(self, inputs)
     if entry is not None:
-        key, dense, bias = entry[:3]
+        key, dense, bias = entry
         if key == _key(self) and dense.device == inputs.device:
             COUNTS["hits"] += 1
             return torch.nn.functional.linear(inputs, dense, bias)
@@ -514,11 +443,7 @@ def _forward_native(self: Any, inputs: Any) -> Any:
         ):
             nbytes = _storage_bytes(dense)
             if state.admit(nbytes):
-                try:
-                    sig = _entry_signature(self)
-                except Exception:  # noqa: BLE001 - no signature: revalidate drops it before the next render
-                    sig = None
-                self.__dict__[_ENTRY] = (_key(self), dense, bias, sig)
+                self.__dict__[_ENTRY] = (_key(self), dense, bias)
                 COUNTS["cached"] += 1
                 COUNTS["bytes"] += nbytes
                 kept = True
