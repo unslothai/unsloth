@@ -31,29 +31,30 @@ def _fsdp_module_class():
 
 
 def _training_state_cls():
-    for name in (
-        "torch.distributed.fsdp._fully_shard._fsdp_common",
-        "torch.distributed._composable.fsdp._fsdp_common",
-    ):
-        try:
-            module = __import__(name, fromlist = ["TrainingState"])
-            return module.TrainingState
-        except Exception:
-            continue
-    return None
+    # The current module path first, then the older _composable one.
+    try:
+        from torch.distributed.fsdp._fully_shard._fsdp_common import TrainingState
+        return TrainingState
+    except Exception:
+        pass
+    try:
+        from torch.distributed._composable.fsdp._fsdp_common import TrainingState
+        return TrainingState
+    except Exception:
+        return None
 
 
 def _state_class():
-    for name in (
-        "torch.distributed.fsdp._fully_shard._fsdp_state",
-        "torch.distributed._composable.fsdp._fsdp_state",
-    ):
-        try:
-            module = __import__(name, fromlist = ["FSDPState"])
-            return module.FSDPState
-        except Exception:
-            continue
-    return None
+    try:
+        from torch.distributed.fsdp._fully_shard._fsdp_state import FSDPState
+        return FSDPState
+    except Exception:
+        pass
+    try:
+        from torch.distributed._composable.fsdp._fsdp_state import FSDPState
+        return FSDPState
+    except Exception:
+        return None
 
 
 def _groups(state):
