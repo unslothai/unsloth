@@ -5,6 +5,7 @@
 
 import os
 import sys
+import types
 import unittest
 from contextlib import ExitStack
 from unittest.mock import patch
@@ -119,3 +120,88 @@ class TestIdleCacheCredit(_ArbiterResetMixin, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+TILE_POOL = 1500  # MiB of unused bytes in one VAE tile-graph replica's private pool
+
+
+class TestTileGraphPoolIsNotCredited(_ArbiterResetMixin, unittest.TestCase):
+    """recheck #20205: tile-graph private pools are reserved but unusable by ordinary allocations."""
+
+    def setUp(self):
+        super().setUp()
+        self._resident(
+            arb.DIFFUSION,
+            {0},
+            _need({0: 12 * 1024 + HEADROOM}, weights = 12 * 1024, headroom = HEADROOM, kind = "image"),
+        )
+        from core.inference import diffusion_vae_canvas as canvas
+
+        self.graphs = canvas.TileGraphs(
+            lambda x: x, (1, 4, 8, 8), torch.float16, torch.device("cuda", 0)
+        )
+        # a captured replica as TileGraphs.grow leaves it: its private pool handle and recorded growth
+        self.graphs.replicas.append(types.SimpleNamespace(pool = (0, 77), bytes = TILE_POOL * MIB))
+
+    def _free(self):
+        alloc = int(WEIGHTS_GB * 1024)
+        segments = [
+            {
+                "device": 0,
+                "segment_pool_id": (0, 77),
+                "total_size": TILE_POOL * MIB,
+                "allocated_size": 0,
+            },
+            {
+                "device": 0,
+                "segment_pool_id": (0, 0),
+                "total_size": (HEADROOM - TILE_POOL) * MIB,
+                "allocated_size": 0,
+            },
+        ]
+        with (
+            _cuda(),
+            _parent_ids((0,)),
+            _util((0, TOTAL_GB, WEIGHTS_GB + HEADROOM / 1024)),
+            patch.object(torch.cuda, "is_initialized", return_value = True),
+            patch.object(torch.cuda, "current_device", return_value = 0),
+            patch.object(torch.cuda, "memory_reserved", return_value = (alloc + HEADROOM) * MIB),
+            patch.object(torch.cuda, "memory_allocated", return_value = alloc * MIB),
+            patch("core.inference.diffusion_cuda_graph._allocator_segments", return_value = segments),
+        ):
+            _, info = gr.can_load_alongside(arb.CHAT, gr.ChatNeed({0: 6144}))
+            unallocated = gr.media_unallocated_mib()
+        return info["free_mib"][0], unallocated[0]
+
+    def test_tile_graph_private_pool_is_not_credited(self):
+        free, unallocated = self._free()
+        self.assertEqual(unallocated, TILE_POOL)
+        self.assertEqual(free, int(TOTAL_GB * 1024 - WEIGHTS_GB * 1024) - HEADROOM - TILE_POOL)
+
+    def test_a_dropped_tile_graph_frees_its_credit(self):
+        self.graphs.replicas = []
+        free, unallocated = self._free()
+        self.assertEqual(unallocated, 0)
+        self.assertEqual(free, int(TOTAL_GB * 1024 - WEIGHTS_GB * 1024) - HEADROOM)
+
+    def test_pool_on_another_card_is_not_counted_here(self):
+        from core.inference import diffusion_vae_canvas as canvas
+
+        segments = [
+            {
+                "device": 1,
+                "segment_pool_id": (0, 77),
+                "total_size": TILE_POOL * MIB,
+                "allocated_size": 0,
+            }
+        ]
+        with patch(
+            "core.inference.diffusion_cuda_graph._allocator_segments", return_value = segments
+        ):
+            self.assertEqual(canvas.tile_graph_pool_free_bytes(1), 0)
+            self.assertEqual(canvas.tile_graph_pool_free_bytes(0), 0)
+        segments[0]["device"] = 0
+        with patch(
+            "core.inference.diffusion_cuda_graph._allocator_segments", return_value = segments
+        ):
+            self.assertEqual(canvas.tile_graph_pool_free_bytes(0), TILE_POOL * MIB)

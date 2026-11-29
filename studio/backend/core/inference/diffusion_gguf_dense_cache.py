@@ -110,9 +110,33 @@ def _total_ram_bytes() -> int:
         return 0
 
 
-def free_bytes() -> Optional[int]:
-    """Unified memory a fill may still use: available RAM, capped by the Metal working set left and a chat
-    worker's reserved growth. None when nothing can be read (then nothing is kept)."""
+def _device_kind(device: Any) -> str:
+    return str(getattr(device, "type", device) or "").split(":", 1)[0]
+
+
+def device_memory(device: Any) -> Optional[tuple[int, int]]:
+    """(free, total) of a discrete CUDA / ROCm / XPU device; None for MPS / CPU or when unreadable."""
+    kind = _device_kind(device)
+    if kind not in ("cuda", "xpu"):
+        return None
+    try:
+        import torch
+
+        backend = getattr(torch, kind, None)
+        if backend is None or not backend.is_available():
+            return None
+        free, total = backend.mem_get_info(device)
+        return int(free), int(total)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def free_bytes(device: Any = None) -> Optional[int]:
+    """Memory a fill may still use: a discrete device's own free memory, else available RAM capped by Metal and
+    chat-worker headroom. None when unreadable (nothing is kept)."""
+    if _device_kind(device) in ("cuda", "xpu"):
+        reading = device_memory(device)
+        return None if reading is None else reading[0]
     readings = []
     try:
         import psutil
@@ -206,6 +230,9 @@ class _State:
         self.logger = logger
         self.kept = 0
         self.full = False
+        self.refused = (
+            False  # the auto plan said off: nothing is kept on this load, invalidate() included
+        )
         self.lock = threading.Lock()
 
     def _plan_once(self) -> bool:
@@ -237,7 +264,7 @@ class _State:
             if self.full:
                 return False
             if not self._plan_once():
-                self.full = True
+                self.full = self.refused = True
                 return False
             if self.cap is not None and self.kept + nbytes > self.cap:
                 return self._stop("byte cap")
@@ -321,19 +348,59 @@ def _dequant_table() -> Any:
     return table
 
 
+def _version(t: Any) -> Optional[int]:
+    """The autograd version, or None for an inference tensor (it has no version counter and raises on read)."""
+    if t is None:
+        return None
+    try:
+        return int(t._version)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _data_ptr(t: Any) -> Optional[int]:
+    if t is None:
+        return None
+    try:
+        return int(t.data_ptr())
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _key(module: Any) -> tuple:
-    """What the kept weight depends on: the weight / bias objects and versions, the compute dtype, and which class
-    forward and dequant function produced it (a later install or uninstall of another dequant path re-captures)."""
+    """Weight / bias objects, storages, versions, dtype, forward and dequant fn. In-place writes the version cannot see
+    (``.data.copy_``, inference tensors) are not detected: such paths must call ``invalidate``."""
     weight, bias = module.weight, module.bias
     return (
         type(module).__dict__.get(_FORWARD_ATTR),
         _dequant_table().get(getattr(weight, "quant_type", None)),
         id(weight),
-        getattr(weight, "_version", None),
+        _data_ptr(weight),
+        _version(weight),
         id(bias) if bias is not None else None,
-        getattr(bias, "_version", None) if bias is not None else None,
+        _data_ptr(bias),
+        _version(bias),
         module.compute_dtype,
     )
+
+
+def invalidate(model: Any) -> int:
+    """Drops every kept weight; returns the count. Required after any in-place GGUF weight rewrite (``.data.copy_``,
+    LoRA bake, inference-tensor write): the key cannot see those."""
+    dropped = 0
+    for module in getattr(model, "modules", lambda: ())():
+        d = getattr(module, "__dict__", {})
+        entry = d.pop(_ENTRY, None)
+        if entry is None:
+            continue
+        dropped += 1
+        state = d.get(_STATE_ATTR)
+        if state is not None:
+            with state.lock:
+                state.kept = max(0, state.kept - _storage_bytes(entry[1]))
+                # a fill stopped at its cap or reserve admits again; a load the plan refused stays off
+                state.full = state.refused
+    return dropped
 
 
 def _forward_native(self: Any, inputs: Any) -> Any:
@@ -445,10 +512,14 @@ def install(
     if not layers:
         return 0
     total = _total_ram_bytes()
+    reading = device_memory(device)
+    if reading is not None:
+        # kept weights live on the discrete device: price against its memory, not the host's
+        total = reading[1]
     multiplier = footprint_multiplier(device)
     state = _State(
         cap = _cap_bytes(),
-        free = free or free_bytes,
+        free = free or (lambda: free_bytes(device)),
         reserve = reserve_bytes(total) if reserve is None else int(reserve),
         multiplier = multiplier,
         # auto prices the whole fill at the first forward (the pipeline is placed by then)
