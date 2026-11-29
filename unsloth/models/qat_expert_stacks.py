@@ -345,6 +345,24 @@ def _round_stack(owner, attr, quantizer, transposed):
 _LAYOUT_GUARD = 0.5
 
 
+_GUARD_CHUNK = (
+    1 << 22
+)  # elements per step of the layout check: bounded float32 temporaries on the stack's device
+
+
+def _far_apart(base, W):
+    """True when ||base - W|| > _LAYOUT_GUARD * ||W||. Computed in bounded chunks on base's device, so a fused
+    stack on the GPU never needs full-stack float32 copies of the checkpoint tensor and of the difference."""
+    a, b = base.detach().reshape(-1), W.detach().reshape(-1)
+    diff = ref = 0.0
+    for start in range(0, a.numel(), _GUARD_CHUNK):
+        x = a[start : start + _GUARD_CHUNK].float()
+        y = b[start : start + _GUARD_CHUNK].to(x.device, torch.float32)
+        diff += float(torch.sum((x - y) ** 2))
+        ref += float(torch.sum(y * y))
+    return diff > (_LAYOUT_GUARD**2) * ref
+
+
 class _MergeBaseHook:
     """The rounded stacks as the base the LoRA export merges onto (unsloth_zoo.saving_utils._trained_merge_base).
 
@@ -393,13 +411,7 @@ class _MergeBaseHook:
                 ]  # gate_up holds gate then up; ungated: up alone
             else:
                 base = linear
-        mismatch = tuple(base.shape) != tuple(W.shape)
-        if not mismatch:
-            w = W.detach().to(base.device, torch.float32)
-            mismatch = bool(
-                torch.linalg.vector_norm(base.float() - w)
-                > _LAYOUT_GUARD * torch.linalg.vector_norm(w)
-            )
+        mismatch = tuple(base.shape) != tuple(W.shape) or _far_apart(base, W)
         if mismatch:
             raise RuntimeError(
                 f"Unsloth: QAT rounded the frozen {parameter_name} expert stack onto the quantization grid and "

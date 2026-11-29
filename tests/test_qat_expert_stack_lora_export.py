@@ -219,3 +219,16 @@ def test_rounded_stacks_without_an_adapter_warn_and_do_not_need_the_new_zoo(monk
         raise_if_export_cannot_use_trained_stacks(model)
     with pytest.warns(UserWarning, match = r"2 MoE expert stack\(s\)"):
         raise_if_export_cannot_use_trained_stacks(attention_only)
+
+
+def test_the_layout_check_runs_in_bounded_chunks(monkeypatch):
+    """The norm comparison walks the stack in chunks (no full-stack float32 temporaries) and decides as before."""
+    from unsloth.models import qat_expert_stacks as qes
+
+    torch.manual_seed(5)
+    W = torch.randn(4, 64, 32)
+    close, far = W + 0.01 * torch.randn_like(W), W[:, :, torch.randperm(32)]
+    for chunk in (1 << 22, 100):  # one chunk, and many (100 does not divide the stack)
+        monkeypatch.setattr(qes, "_GUARD_CHUNK", chunk)
+        assert not qes._far_apart(close.to(torch.bfloat16), W)
+        assert qes._far_apart(far, W)
