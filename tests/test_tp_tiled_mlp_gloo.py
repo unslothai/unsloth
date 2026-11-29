@@ -1,20 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tiled MLP (unsloth_zoo tiling_registry) on tensor parallel regions (apply_tensor_parallel) on a gloo CPU world
-(2 and 4 ranks), fp32: the region's copy_to_tp / reduce_from_tp hooks wrap the whole tile loop, so the MLP runs
-one all-reduce forward and one backward per call whatever the tile count; loss and every gradient match the
-untiled tp model and one process. Both orders: tiling installed before apply_tensor_parallel, and after it
-(the trainer's revalidate)."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
-    os.environ.setdefault("UNSLOTH_ZOO_DISABLE_GPU_INIT", "1")  # unsloth_zoo on the CPU ranks
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    os.environ.setdefault("UNSLOTH_ZOO_DISABLE_GPU_INIT", "1")
 
 import functools  # noqa: E402
 import sys  # noqa: E402
@@ -30,9 +24,9 @@ R = pytest.importorskip("unsloth_zoo.tiling_registry")
 if not hasattr(R, "_tp_region"):
     pytest.skip("unsloth_zoo without tiling on tensor parallel regions", allow_module_level = True)
 
-# tp = 4 needs 4 query / 4 key-value heads and an intermediate size divisible by 4 (tiny Qwen3: 4 / 2).
+# tp = 4 needs head counts and intermediate size divisible by 4 (tiny Qwen3 has 4 query / 2 kv heads).
 _QWEN3_TP4 = {"num_attention_heads": 8, "num_key_value_heads": 4, "intermediate_size": 64}
-_TILES = "rows:3"  # 2 x 7 = 14 rows per MLP call: 5 tiles
+_TILES = "rows:3"
 
 
 def _grads(model):
@@ -86,14 +80,13 @@ def _case_parity(
     tiled = build(QWEN3, overrides, **kw)
     ids = _batch(ref)
     if mlp_dropout:
-        # A dropout module in the MLP makes apply_tensor_parallel wrap the region in its dropout mode (unused by
-        # Qwen3MLP.forward, so the losses still match exactly): the mode must cover every tile and its recompute.
+        # Unused extra_dropout still wraps the region in a dropout mode, which must cover every tile and recompute.
         for m in (ref, plain, tiled):
             for mlp in _mlps(m):
                 mlp.extra_dropout = torch.nn.Dropout(0.1)
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
     if dropout:
-        # Tiles draw their own dropout masks: with dropout the one-process reference is tiled the same way.
+        # Tiles draw their own dropout masks, so the dropout reference is tiled too.
         assert R.install(ref, _TILES, verbose = False).tiled
     if order == "before":
         assert R.install(tiled, _TILES, verbose = False).tiled
@@ -102,19 +95,18 @@ def _case_parity(
     if order == "after":
         R.install(tiled, _TILES, verbose = False)
     else:
-        R.revalidate(tiled, verbose = False)  # the trainer's revalidate on the tp model
+        R.revalidate(tiled, verbose = False)
     n_mlp = len(_mlps(tiled))
     assert n_mlp and all(R.is_tiled(m) for m in _mlps(tiled)), R.tiled_modules(tiled)
     assert not any(R.is_tiled(m) for m in _mlps(plain))
     for m in (ref, plain, tiled):
         m.train(bool(dropout or mlp_dropout))
 
-    # Tile count: the MLP's inner forward runs once per tile.
     tile_calls = []
     mlp0 = _mlps(tiled)[0]
     inner = mlp0.__dict__["_unsloth_forward"]
     bound = R._bind(mlp0, inner)
-    # A partial (not a function), so the registry calls it with the tile only, as it calls `inner`.
+    # A partial, not a plain function: the registry calls it with the tile only, like `inner`.
     mlp0.__dict__["_unsloth_forward"] = functools.partial(
         lambda *a, **k: tile_calls.append(1) or bound(*a, **k)
     )
@@ -151,7 +143,6 @@ def _case_parity(
 
 
 def _case_skip(rank, world, tmp):
-    """UNSLOTH_TILED_MLP_TP=0 keeps tensor parallel regions untiled (today's skip)."""
     from torch.distributed.device_mesh import init_device_mesh
 
     model = build(QWEN3, {})
@@ -240,11 +231,9 @@ def test_tiled_mlp_on_tp_regions_matches_untiled_and_one_process(world, order, d
     )
     for res in results:
         if mlp_dropout:
-            # One dropout mode per tile call (forward and recompute), none of them around the whole tile loop only.
             assert res["mlp0_modes"] == res["tiles"], (res["mlp0_modes"], res["tiles"])
-        # 14 rows in tiles of at most 3: the tile loop really ran (forward and the backward's recompute).
+        # 5 tiles, run again in the backward recompute: >= 10 means the tile loop really ran.
         assert res["tiles"] >= 10, res["tiles"]
-        # One forward and one backward all-reduce per region call, tiled or not.
         assert res["tiled_calls"] == res["plain_calls"], (res["tiled_calls"], res["plain_calls"])
         plain_loss, plain_grads = res["plain"]
         tiled_loss, tiled_grads = res["tiled"]
@@ -252,13 +241,11 @@ def test_tiled_mlp_on_tp_regions_matches_untiled_and_one_process(world, order, d
         assert tiled_grads.keys() == plain_grads.keys() == want_grads.keys()
         assert abs(tiled_loss - want_loss) < 1e-5, (tiled_loss, want_loss)
         if not dropout:
-            # Without dropout tiling changes nothing: the untiled tp model gives the same loss and grads.
             assert abs(tiled_loss - plain_loss) < 1e-5, (tiled_loss, plain_loss)
         for name, g in tiled_grads.items():
             torch.testing.assert_close(g, want_grads[name], rtol = 1e-4, atol = 1e-5, msg = name)
             if not dropout:
                 torch.testing.assert_close(g, plain_grads[name], rtol = 1e-5, atol = 1e-6, msg = name)
-    # Every rank sees the same loss.
     assert len({round(r["tiled"][0], 6) for r in results}) == 1
 
 
@@ -269,14 +256,10 @@ def test_kill_switch_keeps_tp_regions_untiled():
 
 
 def test_source_check_reads_the_tiled_mlps_own_forward():
-    """unsloth_tiled_mlp tiles at from_pretrained, before tensor parallel shards at get_peft_model: the MLP source
-    check must read the per-tile forward, not zoo's tiled wrapper (its math.prod(lead) used to be refused as a
-    reduction over the features)."""
+    """Source check reads the per-tile forward, not zoo's wrapper: its math.prod(lead) reads as a reduction."""
     model = build(QWEN3, {})
     assert R.install(model, _TILES, verbose = False).tiled
     mlps = _mlps(model)
     assert mlps and all(R.is_tiled(m) for m in mlps)
     for i, mlp in enumerate(mlps):
-        tpn._check_mlp_source(
-            mlp, f"model.layers.{i}.mlp"
-        )  # raised "reduces over its features (.prod(" before
+        tpn._check_mlp_source(mlp, f"model.layers.{i}.mlp")
