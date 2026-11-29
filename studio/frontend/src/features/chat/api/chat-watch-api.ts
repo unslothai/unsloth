@@ -43,7 +43,10 @@ export async function watchChatRevisions(
   const abort = () => controller.abort();
   if (opts.signal.aborted) abort();
   else opts.signal.addEventListener("abort", abort, { once: true });
-  const connectTimeout = setTimeout(abort, WATCH_CONNECT_TIMEOUT_MS);
+  // A caller that already detached has nothing to time out.
+  const connectTimeout = opts.signal.aborted
+    ? undefined
+    : setTimeout(abort, WATCH_CONNECT_TIMEOUT_MS);
 
   try {
     let response: Response;
@@ -59,7 +62,7 @@ export async function watchChatRevisions(
       return "closed";
     } finally {
       // Headers arrived or the fetch failed: the connect deadline is over either way.
-      clearTimeout(connectTimeout);
+      if (connectTimeout !== undefined) clearTimeout(connectTimeout);
     }
 
     if (!response.ok) {

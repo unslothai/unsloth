@@ -772,16 +772,18 @@ test("the caller's signal aborts an unresponsive connect immediately", async () 
   );
 });
 
-test("detaching after headers aborts the open body instead of waiting out the stall", async () => {
+test("detaching after headers aborts the open body instead of waiting out the stall", { timeout: 5_000 }, async () => {
   const clock = installClock();
   const controller = new AbortController();
   let pending!: ReadableStreamDefaultController<Uint8Array>;
+  let requestSignal: AbortSignal | undefined;
   const body = new ReadableStream<Uint8Array>({
     start(stream) {
       pending = stream;
     },
   });
   installFetch((request) => {
+    requestSignal = request.signal ?? undefined;
     // A real fetch errors an open body when its request signal aborts.
     request.signal?.addEventListener(
       "abort",
@@ -809,6 +811,9 @@ test("detaching after headers aborts the open body instead of waiting out the st
   );
 
   controller.abort();
+  // Fails fast if the caller link were released with the connect timer: without it
+  // the request signal never aborts and the stream never settles.
+  assert.equal(requestSignal?.aborted, true);
   assert.equal(await done, "closed");
   assert.deepEqual(clock.pending(), [], "the read stall outlived the aborted body");
 });
