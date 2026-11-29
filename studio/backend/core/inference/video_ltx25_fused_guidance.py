@@ -557,8 +557,18 @@ def load_key(state: Any) -> str:
         "streamed" if getattr(state, "denoiser_streamed", False) else "resident",
         str(getattr(state, "transformer_cache", None) or ""),
         f"cards{cards}",
+        # The verdict depends on whether STG-prefix reuse is the incumbent.
+        f"stgprefix-{_stg_prefix_token(pipe)}",
     )
     return "|".join(parts)
+
+
+def _stg_prefix_token(pipe: Any) -> str:
+    try:
+        from .video_ltx25_stg_prefix import incumbent_token
+        return incumbent_token(pipe)
+    except Exception:  # noqa: BLE001 - a key field never fails a lookup
+        return "unknown"
 
 
 def canvas_key(width: Any, height: Any, frames: Any, steps: Any, guidance: Any) -> str:

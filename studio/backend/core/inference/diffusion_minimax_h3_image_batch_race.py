@@ -302,7 +302,10 @@ def run_race(
                 "the load's execution configuration changed during the race; race it again"
             )
         verdict["serves"] = serves(verdict)
-        if persist:
+        if persist and not verdict.get("failed"):
+            # A capacity failure is not a measurement, so it is never stored.
             verdict["persisted"] = record(state, width, height, steps, size, verdict)
+        elif persist:
+            verdict["persisted"] = False
         report["sizes"][str(size)] = verdict
     return report
