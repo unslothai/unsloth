@@ -856,15 +856,23 @@ def ep_sync_expert_grads(model):
     rep = _replicas(model)
     if rep is None:
         return
-    grads = [p.grad for _, p in _ep_params(model) if p.requires_grad]
-    if any(g is None for g in grads):
-        grads = []
-        for _, p in _ep_params(model):
-            if p.requires_grad:
-                if p.grad is None:
-                    p.grad = torch.zeros_like(p)
-                grads.append(p.grad)
+    params = [p for _, p in _ep_params(model) if p.requires_grad]
     group = rep.get_group()
+    # Experts no replica routed stay None (AdamW skips them, as in one process). Partly routed ones are zero-filled
+    # on the others so every replica reduces the same buckets; this needs the same expert params on each replica.
+    if not params:
+        return
+    used = torch.tensor(
+        [p.grad is not None for p in params], dtype = torch.int32, device = params[0].device
+    )
+    dist.all_reduce(used, op = dist.ReduceOp.MAX, group = group)
+    grads = []
+    for p, u in zip(params, used.tolist()):
+        if not u:
+            continue
+        if p.grad is None:
+            p.grad = torch.zeros_like(p)
+        grads.append(p.grad)
     with torch.no_grad():
         for tensors in _replica_buckets(grads, _REPLICA_BUCKET_BYTES):
             if len(tensors) == 1 and tensors[0].is_contiguous():
