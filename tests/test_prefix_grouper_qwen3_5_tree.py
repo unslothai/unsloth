@@ -496,3 +496,21 @@ def test_instance_forward_override_still_routes(exact_ops):
             for c, r in zip(cs, rows)
         )
     assert worst < 1e-10
+
+
+@pytest.mark.skipif(not CUDA, reason = "flex tiles are a CUDA compile option")
+@pytest.mark.parametrize("level", [2, 3])
+def test_cuda_smaller_flex_tiles_match_default_tiles(monkeypatch, level):
+    # Qwen3.5's head_dim 256 needs the smaller one-stage tiles on 101376 B parts (L4); same mask, same result.
+    torch.manual_seed(0)
+    seg, _ = pgk.build_seg_info_multigroup([(300, [70, 129, 5]), (40, [64, 1])], DEVICE)
+    T = seg.T
+    q = torch.randn(1, T, 8, 256, device = DEVICE, dtype = torch.bfloat16)
+    k = torch.randn(1, T, 2, 256, device = DEVICE, dtype = torch.bfloat16)
+    v = torch.randn(1, T, 2, 256, device = DEVICE, dtype = torch.bfloat16)
+    ref = pgk.flex_shared_prefix_attention(q, k, v, seg, scale = 0.0625).float()
+    key = (str(q.device), q.dtype, 8, 2, 256, 0.0625)
+    monkeypatch.setitem(pgk._TILE_LEVELS, key, level)
+    monkeypatch.setattr(pgk, "_ONE_STAGE_KEYS", pgk._ONE_STAGE_KEYS | {key})
+    out = pgk.flex_shared_prefix_attention(q, k, v, seg, scale = 0.0625).float()
+    assert float((out - ref).abs().max()) < 2e-2
