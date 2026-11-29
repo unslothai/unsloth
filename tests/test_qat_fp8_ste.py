@@ -115,6 +115,20 @@ def test_disabled_quantizer_is_identity(ste):
     assert quantizer(x) is x
 
 
+def test_quantizer_without_enabled_attribute(ste):
+    # torchao 0.17's Float8FakeQuantizer never sets `enabled` (0.18 does): the forward must not read it.
+    quantizer = fq.Float8FakeQuantizer(
+        Float8FakeQuantizeConfig(dtype = torch.float8_e4m3fn, granularity = PerRow())
+    )
+    quantizer.__dict__.pop("enabled", None)
+    assert not hasattr(quantizer, "enabled")
+    x = _inputs(torch.float32, (4, DIM)).requires_grad_(True)
+    out = quantizer(x)
+    assert torch.equal(out, _torchao_reference(quantizer.config, x.detach()))
+    out.backward(torch.ones_like(out))
+    assert torch.equal(x.grad, torch.ones_like(x))
+
+
 def test_compiled_matches_eager(ste):
     quantizer = fq.Float8FakeQuantizer(
         Float8FakeQuantizeConfig(dtype = torch.float8_e4m3fn, granularity = PerRow())
@@ -141,7 +155,7 @@ def test_weight_memo_wraps_straight_through_forward(ste):
     _prepare_model_for_qat(_Head(torch.float32), "fp8-fp8")
     assert ste._already_installed(fq.Float8FakeQuantizer.__dict__["forward"])
     assert getattr(_qat_weight_memo, "install_qat_weight_memo", None) is not None
-    assert model.lm_head.activation_fake_quantizer.enabled
+    assert getattr(model.lm_head.activation_fake_quantizer, "enabled", True)
 
 
 def test_kill_switch_keeps_torchao_backward(monkeypatch):
