@@ -382,6 +382,48 @@ function watch(
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
+type ClockTimer = {
+  id: number;
+  due: number;
+  ms: number;
+  listener: () => void;
+  cleared: boolean;
+};
+
+/** A controllable clock for the reader's per-read deadline, so 45 s passes instantly. */
+function installClock() {
+  let now = 0;
+  let nextId = 1;
+  const timers: ClockTimer[] = [];
+  globalThis.setTimeout = ((listener: () => void, ms?: number) => {
+    const msNumber = Number(ms ?? 0);
+    const timer = {
+      id: nextId++,
+      due: now + msNumber,
+      ms: msNumber,
+      listener,
+      cleared: false,
+    };
+    timers.push(timer);
+    return timer.id as unknown as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id: unknown) => {
+    const timer = timers.find((entry) => entry.id === id);
+    if (timer) timer.cleared = true;
+  }) as typeof clearTimeout;
+  return {
+    pending: () => timers.filter((timer) => !timer.cleared),
+    advance: (ms: number) => {
+      now += ms;
+      for (const timer of timers) {
+        if (timer.cleared || timer.due > now) continue;
+        timer.cleared = true;
+        timer.listener();
+      }
+    },
+  };
+}
+
 test("each pushed frame runs the existing poll exactly once", () => {
   installDom();
   const { mod, attaches, polls } = loadRemoteWatch();
@@ -498,12 +540,40 @@ test("a watcher with no thread id opens the global watch with no ids", () => {
   assert.equal(polls.count, 1);
 });
 
-test("the stall timeout sits well above the server's keepalive", () => {
-  const env = installDom();
-  const { mod } = loadRemoteWatch();
-  watch(mod, { threadId: () => "a" });
+test("the watch hands the reader a 45 s read stall instead of timing liveness itself", async () => {
+  const stalls: (number | undefined)[] = [];
+  const api = loadWithStubs<ChatWatchApi>(
+    new URL("../src/features/chat/api/chat-watch-api.ts", import.meta.url),
+    {
+      "@/features/auth": {
+        authFetch: (input: RequestInfo | URL, init?: RequestInit) =>
+          globalThis.fetch(input, init),
+      },
+      "@/lib/sse-json-events": {
+        // Inspect the argument: the reader must see raw chunks (keepalive comments
+        // included), which a watch-level timer above the parser could never do.
+        readSseJsonEvents: (_body: unknown, stallMs?: number) => {
+          stalls.push(stallMs);
+          return (async function* () {})();
+        },
+      },
+    },
+  );
+  installFetch(() => sseResponse([]));
 
-  assert.deepEqual(env.timeoutDelays, [45_000]);
+  const result = await api.watchChatRevisions({
+    threadIds: ["a"],
+    after: 0,
+    signal: new AbortController().signal,
+    onFrame: () => {},
+  });
+
+  assert.equal(result, "closed");
+  assert.deepEqual(
+    stalls,
+    [45_000],
+    "the reader did not receive the 45 s stall, so a dead socket has no deadline",
+  );
 });
 
 test("detaching aborts the open stream, clears the interval, and never retries", async () => {
@@ -566,6 +636,61 @@ test("aborting stops the read and resolves without throwing", async () => {
   assert.deepEqual(frames, [{ revision: 2, threads: { a: 2 } }]);
 });
 
+test(
+  "a keepalive-only chunk stream stays alive, and only real silence ends the watch",
+  { timeout: 5_000 },
+  async () => {
+    const clock = installClock();
+    let pending!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(stream) {
+        pending = stream;
+      },
+    });
+    installFetch(
+      () =>
+        new Response(body, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        }),
+    );
+    const encoder = new TextEncoder();
+    const frames: RemoteHistoryRevision[] = [];
+    let settledWith: "closed" | "unsupported" | null = null;
+    const watchDone = watchChatRevisions({
+      threadIds: ["a"],
+      after: 0,
+      signal: new AbortController().signal,
+      onFrame: (frame) => frames.push(frame),
+    }).then((result) => {
+      settledWith = result;
+      return result;
+    });
+
+    // 160 s of keepalives, each one well inside the 45 s deadline: no stall may fire.
+    for (let i = 0; i < 4; i += 1) {
+      await settle();
+      clock.advance(40_000);
+      pending.enqueue(encoder.encode(": keep-alive\n\n"));
+      await settle();
+    }
+    assert.equal(settledWith, null, "an idle but live stream was ended");
+    assert.deepEqual(frames, [], "a keepalive comment became a data frame");
+    const armed = clock.pending();
+    assert.equal(armed.length, 1, "the read left no fresh stall armed");
+    assert.equal(armed[0].ms, 45_000);
+
+    // Real silence: the reader's own deadline ends the stream, which drives the reconnect.
+    clock.advance(45_000);
+    assert.equal(await watchDone, "closed");
+    assert.equal(
+      frames.length,
+      0,
+      "ending a keepalive-only stream fabricated a frame",
+    );
+  },
+);
+
 test("a non-ok response has its body cancelled, not just 404 and 405", async () => {
   let cancelled = false;
   const body = new ReadableStream<Uint8Array>({
@@ -613,41 +738,22 @@ test("an interval tick with a live stream does not attach again", async () => {
   assert.equal(attaches.length, 1);
 });
 
-test("the stall timer is re-armed per frame and cleared on detach", () => {
-  const env = installDom();
-  const { mod, attaches } = loadRemoteWatch();
-  const unwatch = watch(mod, { threadId: () => "a" });
-
-  assert.equal(pendingTimeouts(env, 45_000).length, 1);
-  attaches[0].onFrame({ revision: 2, threads: { a: 2 } });
-
-  const stalls = pendingTimeouts(env, 45_000);
-  assert.equal(stalls.length, 1, "the frame did not arm a fresh stall");
-  const [fresh] = stalls;
-  const earlier = env.timeouts.filter(
-    (timer) => timer.ms === 45_000 && timer !== fresh,
-  );
-  assert.equal(earlier.length, 1);
-  assert.equal(
-    earlier[0].cleared,
-    true,
-    "the frame did not clear the old stall",
-  );
-
-  unwatch();
-  assert.equal(fresh.cleared, true, "detach did not clear the stall");
-});
-
-test("a closed stream clears the stall timer", async () => {
+test("the watch itself arms no liveness timer, even across frames", () => {
   const env = installDom();
   const { mod, attaches } = loadRemoteWatch();
   watch(mod, { threadId: () => "a" });
-  const [stall] = pendingTimeouts(env, 45_000);
 
-  attaches[0].resolve("closed");
-  await settle();
-
-  assert.equal(stall.cleared, true);
+  assert.deepEqual(
+    env.timeoutDelays,
+    [],
+    "a watch-level stall timer is back above the parser",
+  );
+  attaches[0].onFrame({ revision: 2, threads: { a: 2 } });
+  assert.deepEqual(
+    env.timeoutDelays,
+    [],
+    "a frame armed a watch-level stall, which keepalives cannot reset",
+  );
 });
 
 test("the own-write subscription receives the sync's noteOwnWrite", () => {
@@ -664,32 +770,24 @@ test("the own-write subscription receives the sync's noteOwnWrite", () => {
   assert.equal(ownWrites.handler, sync.noteOwnWrite);
 });
 
-test("a stall abort clears the stream state and reconnects after the backoff", async () => {
+test("a watch started while the tab is hidden attaches nothing until it shows", async () => {
   const env = installDom();
-  const { mod, attaches } = loadRemoteWatch();
+  // The tab is already hidden when the component mounts and registers its watcher.
+  env.setVisibility("hidden");
+  const { mod, attaches, polls } = loadRemoteWatch();
   watch(mod, { threadId: () => "a" });
 
-  const [stall] = pendingTimeouts(env, 45_000);
-  fireTimeout(stall);
-  assert.equal(attaches[0].signal.aborted, true);
-
-  attaches[0].resolve("closed");
-  await settle();
+  assert.equal(attaches.length, 0, "a hidden start attached a stream");
+  assert.equal(polls.count, 1, "the hidden start still took its baseline poll");
 
   env.interval?.();
   await settle();
-  assert.equal(attaches.length, 1, "the reconnect raced the fallback interval");
+  assert.equal(attaches.length, 0, "an interval tick attached while hidden");
 
-  const retries = pendingTimeouts(env, 15_000);
-  assert.equal(
-    retries.length,
-    1,
-    "the stalled stream did not schedule a retry",
-  );
-  fireTimeout(retries[0]);
+  env.setVisibility("visible");
   await settle();
-  assert.equal(attaches.length, 2);
-  assert.equal(attaches[1].after, 0);
+  assert.equal(attaches.length, 1, "showing the tab did not attach the stream");
+  assert.deepEqual(attaches[0].threadIds, ["a"]);
 });
 
 test("hiding the tab stops the stream; showing it resumes from the last frame", async () => {
@@ -697,11 +795,9 @@ test("hiding the tab stops the stream; showing it resumes from the last frame", 
   const { mod, attaches, polls } = loadRemoteWatch();
   watch(mod, { threadId: () => "a" });
   attaches[0].onFrame({ revision: 5, threads: { a: 5 } });
-  const [stall] = pendingTimeouts(env, 45_000);
 
   env.setVisibility("hidden");
   assert.equal(attaches[0].signal.aborted, true);
-  assert.equal(stall.cleared, true, "hide did not clear the stall");
   assert.equal(pendingTimeouts(env, 15_000).length, 0);
 
   // A real aborted stream still settles; it must not schedule a reconnect.
@@ -756,7 +852,7 @@ test("the reconnect backoff doubles to a minute and resets on a frame", async ()
   );
 });
 
-test("a superseded stream settling later leaves the new stall armed", async () => {
+test("a superseded stream settling later leaves the new stream attached", async () => {
   const env = installDom();
   const { mod, attaches } = loadRemoteWatch();
   let open = "a";
@@ -767,23 +863,23 @@ test("a superseded stream settling later leaves the new stall armed", async () =
   await settle();
 
   assert.equal(attaches.length, 2);
-  const [stall] = pendingTimeouts(env, 45_000);
-  assert.ok(stall, "the new attach armed no stall");
+  assert.ok(attaches[0].signal.aborted, "the old stream outlived its ids");
 
   // The superseded promise settles only now, after the new stream is attached.
   attaches[0].resolve("closed");
   await settle();
 
   assert.equal(
-    stall.cleared,
+    attaches[1].signal.aborted,
     false,
-    "the stale stream cleared the new stream's stall",
+    "the stale settle aborted the new stream",
   );
   assert.equal(
-    pendingTimeouts(env, 45_000).length,
-    1,
-    "a dead resumed stream would never reconnect",
+    pendingTimeouts(env, 15_000).length,
+    0,
+    "the stale settle scheduled a reconnect",
   );
+  assert.equal(attaches.length, 2, "the stale settle attached another stream");
 });
 
 test("detaching clears a pending retry, so it never reattaches", async () => {

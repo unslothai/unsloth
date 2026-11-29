@@ -18,8 +18,6 @@ import {
 
 /** The watch route rejects more ids than this with 400, which is not an "unsupported" server. */
 const WATCH_THREAD_LIMIT = 50;
-/** The server's keepalive comment is 15 s; a dead socket must resolve well after a live idle one. */
-const WATCH_STALL_TIMEOUT_MS = 45_000;
 /** A stream we did not stop gets retried, backing off from this delay. */
 const WATCH_RECONNECT_MIN_MS = 15_000;
 const WATCH_RECONNECT_MAX_MS = 60_000;
@@ -64,19 +62,11 @@ function start(current: RemoteHistorySync): void {
   let controller: AbortController | null = null;
   let attachedKey: string | null = null;
   let generation = 0;
-  let stall: ReturnType<typeof setTimeout> | null = null;
   let reconnect: ReturnType<typeof setTimeout> | null = null;
   // 0 means the next retry starts at WATCH_RECONNECT_MIN_MS; each retry doubles this.
   let reconnectDelayMs = 0;
 
   const hidden = () => document.visibilityState === "hidden";
-
-  const clearStall = () => {
-    if (stall !== null) {
-      clearTimeout(stall);
-      stall = null;
-    }
-  };
 
   const clearReconnect = () => {
     if (reconnect !== null) {
@@ -90,7 +80,6 @@ function start(current: RemoteHistorySync): void {
    * bump marks the stream as ours to ignore, so no caller has to name a reason.
    */
   const stopWatch = () => {
-    clearStall();
     clearReconnect();
     generation += 1;
     const abort = controller;
@@ -133,14 +122,6 @@ function start(current: RemoteHistorySync): void {
     controller = abort;
     const mine = ++generation;
     const alive = () => generation === mine && !abort.signal.aborted;
-    const armStall = () => {
-      clearStall();
-      stall = setTimeout(() => {
-        stall = null;
-        if (generation === mine) abort.abort();
-      }, WATCH_STALL_TIMEOUT_MS);
-    };
-    armStall();
     void watchChatRevisions({
       threadIds: ids,
       after: watchCursor,
@@ -150,7 +131,6 @@ function start(current: RemoteHistorySync): void {
         // The stream is a trigger only: the existing engine still owns fetching and suppression.
         watchCursor = frame.revision;
         reconnectDelayMs = 0;
-        armStall();
         void current.poll();
       },
     })
@@ -169,9 +149,8 @@ function start(current: RemoteHistorySync): void {
         },
       )
       .finally(() => {
-        // A stall abort makes alive() false; its state must still be cleared.
+        // A stall abort in the reader makes alive() false; its state must still be cleared.
         if (generation !== mine) return;
-        clearStall();
         if (controller === abort) controller = null;
       });
   };

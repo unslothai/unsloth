@@ -5,6 +5,13 @@ import { authFetch } from "@/features/auth";
 import { readSseJsonEvents } from "@/lib/sse-json-events";
 import type { RemoteHistoryRevision } from "../utils/remote-history-sync";
 
+/**
+ * Liveness is a read deadline, not a data-frame deadline: every chunk the server sends
+ * (its 15 s keepalive comment included) resets it, so an idle chat stays connected while
+ * a truly dead socket ends in "closed" and the caller reconnects with backoff.
+ */
+const WATCH_STALL_TIMEOUT_MS = 45_000;
+
 /** "unsupported" only when the server predates the route, so the caller stops retrying. */
 export type ChatWatchResult = "closed" | "unsupported";
 
@@ -46,6 +53,7 @@ export async function watchChatRevisions(
 
   const iterator = readSseJsonEvents<RemoteHistoryRevision>(
     response.body,
+    WATCH_STALL_TIMEOUT_MS,
   )[Symbol.asyncIterator]();
   try {
     while (true) {
