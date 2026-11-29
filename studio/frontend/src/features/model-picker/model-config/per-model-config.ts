@@ -499,7 +499,7 @@ const LEGACY_MIGRATION_FLAG = "unsloth_model_configs_migrated";
 // (loadMode / specDraftCacheDtype / ctxCheckpoints / cacheRam), v6 the reasoning budget pair,
 // v7 mlxKvQuant, v9 mlxInt8Prefill, v10 the per-GPU split, v11 the MLX drafter, v12 the MLX offload pair, v13 mlxAnePrefill, v14 mlxFastVerify, v15 engramPrecision, v16 the NPU trio. v8 is skipped: nightly builds stamped it for the reverted custom
 // llama.cpp config (#12725), so a v8 client must not claim to understand an int8 prefill record.
-const STORAGE_SCHEMA_VERSION = 17; // MLX saved precision
+const STORAGE_SCHEMA_VERSION = 17;
 const PRE_MLX_PRESERVE_DTYPE_SCHEMA_VERSION = 16;
 const PRE_NPU_FLM_SCHEMA_VERSION = 15;
 const PRE_ENGRAM_SCHEMA_VERSION = 14;

@@ -349,7 +349,6 @@ def _safetensors_header(shard: str) -> dict:
 
 
 def mlx_saved_16bit_dtype(model_dir: str, *, vision: bool) -> Optional[str]:
-    """Find a dense checkpoint's uniform 16-bit dtype without reading tensor data."""
     try:
         with open(os.path.join(model_dir, "config.json"), encoding = "utf-8") as handle:
             config = json.load(handle)

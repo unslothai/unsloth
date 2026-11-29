@@ -19113,7 +19113,6 @@ def _mlx_runtime_settings_match(backend, request) -> bool:
 
 
 def _inherit_resident_load_in_4bit(backend, request, model_identifier: str) -> None:
-    """An omitted precision choice keeps the resident precision."""
     fields_set = getattr(request, "model_fields_set", set()) or set()
     if "load_in_4bit" in fields_set:
         return
