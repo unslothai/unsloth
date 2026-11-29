@@ -748,6 +748,9 @@ def _load_named(
         )
     # UNSLOTH_OFFLOAD_OPTIMIZER_STATE: loaded as its own load_state_dict override loads (optimizers/state_offload.py).
     on_host = getattr(getattr(inner, "_unsloth_state_offloader", None), "load_on_host", None)
+    if not callable(on_host):
+        # UNSLOTH_CPU_OPTIMIZER_STEP: the CPU weights' moments go into its pinned host slots (optimizers/cpu_offload_step.py).
+        on_host = getattr(inner.__dict__.get("_unsloth_cpu_optimizer_step"), "load_on_host", None)
     # Each moment stays on the host until loaded: a bitsandbytes import quantizes it onto the device chunk by
     # chunk, and an offloaded optimizer keeps it on the host. Moving every moment first would hold all of them
     # (8 bytes per parameter) on the device at once.

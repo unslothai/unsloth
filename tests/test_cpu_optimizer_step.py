@@ -1108,3 +1108,46 @@ def test_reinstall_retires_the_previous_step(monkeypatch):
     second.step()
     assert w1.hook_steps == 0 and w2.hook_steps == 2
     w2.close()
+
+
+@cuda
+@pytest.mark.gpu
+def test_portable_resume_loads_cpu_moments_on_the_host():
+    """A name-keyed (portable) resume keeps the CPU weights' moments on the host and puts them straight into their
+    slots, instead of allocating them on the GPU until the first backward adopts them (Codex review on 083ee73d8)."""
+    m = _load()
+    sys.path.insert(0, str(ROOT / "tests" / "_shared"))
+    from unsloth_models_loader import load_models_module
+
+    portable = load_models_module("portable_resume")
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(*[torch.nn.Linear(1024, 1024, bias = False) for _ in range(4)]).to(
+        "cuda", torch.bfloat16
+    )
+    source = torch.optim.AdamW(model.parameters(), lr = 1e-3)
+    for p in model.parameters():
+        p.grad = torch.randn_like(p)
+    source.step()
+    named = portable.as_named_state(model, source, source.state_dict())
+    cpu = lambda v: v.cpu().clone() if torch.is_tensor(v) else v
+    saved = {
+        "state": {n: {k: cpu(v) for k, v in e.items()} for n, e in named["state"].items()},
+        "param_groups": named["param_groups"],
+    }
+    for p in model.parameters():
+        p.grad = None
+    optimizer = torch.optim.AdamW(model.parameters(), lr = 1e-3)
+    w = m.CpuOptimizerStep(optimizer, model = model, threads = 1)
+    assert len(w.owned) == 4
+    torch.cuda.synchronize()
+    base = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    portable.portable_load_optimizer(model, optimizer, saved)
+    torch.cuda.synchronize()
+    # Every moment on the device first would be 4 x 2 x 2 MiB.
+    assert torch.cuda.max_memory_allocated() - base < 1 << 20
+    assert all(not optimizer.state.get(p) for p in model.parameters())
+    name, p = next(iter(model.named_parameters()))
+    s = w.engine.slots[id(p)]
+    assert torch.equal(s.exp_avg, saved["state"][name]["exp_avg"]) and float(s.step) == 1
+    w.close()

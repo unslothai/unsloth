@@ -932,30 +932,42 @@ class CpuOptimizerStep:
             this = ref()
             if this is None or this.engine is None or not isinstance(state_dict, dict):
                 return original_load(state_dict, *args, **kwargs)
-            this.engine.wait_all()
-            ids = this._saved_ids(state_dict.get("param_groups"))
-            mine = {ids[k]: k for k in this.owned if k in ids}
-            state = dict(state_dict.get("state", {}))
-            taken = {i: state.pop(i) for i in list(state) if i in mine}
-            result = original_load(dict(state_dict, state = state), *args, **kwargs)
-            for key, p in this.owned.items():
-                if adam_kind(this.optimizer, this._group(p)) != "adamw":
-                    raise RuntimeError(
-                        "Unsloth: the loaded optimizer groups use options the CPU optimizer step does not reproduce "
-                        "(amsgrad, maximize, L2 decay or device hyperparameters). Set UNSLOTH_CPU_OPTIMIZER_STEP=0."
-                    )
-            for saved_id, key in mine.items():
-                p = this.owned[key]
-                s = this.engine.slot(p)
-                this.engine.resync_master(p)
-                this.engine.reset_state(s)
-                if saved_id in taken:
-                    this.engine.load_state(s, taken[saved_id])
-            this._prev_total = None  # the next step measures its norm exactly again
-            return result
+            return this._load(original_load, state_dict, *args, **kwargs)
 
         self._override("state_dict", state_dict)
         self._override("load_state_dict", load_state_dict)
+
+    def _load(self, load, state_dict, *args, **kwargs):
+        """The CPU weights' entries go to their slots; `load` (the optimizer's own load) takes the rest."""
+        self.engine.wait_all()
+        ids = self._saved_ids(state_dict.get("param_groups"))
+        mine = {ids[k]: k for k in self.owned if k in ids}
+        state = dict(state_dict.get("state", {}))
+        taken = {i: state.pop(i) for i in list(state) if i in mine}
+        result = load(dict(state_dict, state = state), *args, **kwargs)
+        for key, p in self.owned.items():
+            if adam_kind(self.optimizer, self._group(p)) != "adamw":
+                raise RuntimeError(
+                    "Unsloth: the loaded optimizer groups use options the CPU optimizer step does not reproduce "
+                    "(amsgrad, maximize, L2 decay or device hyperparameters). Set UNSLOTH_CPU_OPTIMIZER_STEP=0."
+                )
+        for saved_id, key in mine.items():
+            p = self.owned[key]
+            s = self.engine.slot(p)
+            self.engine.resync_master(p)
+            self.engine.reset_state(s)
+            if saved_id in taken:
+                self.engine.load_state(s, taken[saved_id])
+        self._prev_total = None  # the next step measures its norm exactly again
+        return result
+
+    def load_on_host(self, load, state_dict):
+        """models/portable_resume.py: a name-keyed resume loads through the optimizer class (bypassing the instance
+        load_state_dict) with every moment kept on the host; the CPU weights' moments go straight into their pinned
+        slots instead of through the GPU."""
+        if self.engine is None:
+            return load(state_dict)
+        return self._load(load, state_dict)
 
     def close(self):
         for handle in self._handles:
