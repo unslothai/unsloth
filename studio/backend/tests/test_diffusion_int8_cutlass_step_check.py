@@ -682,3 +682,76 @@ def test_low_driver_free_memory_backs_off_instead_of_requeueing_every_render(mon
     assert s.sim.rounds == 0  # never timed: no verdict, the race winners stand
     assert 0 not in g8._CUT_STEP
     assert cutlass[-1] > 0 and cutlass[-1] == max(cutlass[1:])  # CUTLASS winners keep serving
+
+
+def test_this_suite_imports_its_own_tree():
+    import os
+    here = os.path.realpath(os.path.join(os.path.dirname(__file__), ".."))
+    for module in (g8, cut, defer):
+        assert os.path.realpath(module.__file__).startswith(here + os.sep), module.__file__
+
+
+_K_A = (7168, 5376, "torch.float32", "torch.float32", False)
+_K_B = (5376, 7168, "torch.float32", "torch.float32", False)
+_K_C = (3072, 3072, "torch.float32", "torch.float32", False)
+
+
+def _veto_disk(monkeypatch):
+    disk: dict = {}
+    monkeypatch.setattr(g8, "_cut_cache_read", lambda: json.loads(json.dumps(disk.get("t", {}))))
+    monkeypatch.setattr(g8, "_cut_cache_write", lambda table: disk.__setitem__("t", table))
+    g8._CUT_CKEY[0] = "card"
+    return disk
+
+
+def test_a_vetoed_workload_does_not_veto_another_workload_sharing_a_shape(monkeypatch):
+    """Another model's step veto does not apply to a different workload sharing shape A."""
+    _veto_disk(monkeypatch)
+    mix_a = [(_K_A, 4096, 0, 150), (_K_B, 4096, 1, 50)]
+    g8._step_store(0, mix_a, g8._step_sig(mix_a), {"keep": False, "ratio": 1.08})
+    g8._CUT_PLAN[0] = {_K_A: {4096: 0}, _K_C: {4096: 2}}
+    assert g8._step_apply(0, None) == 0
+    assert g8._CUT_PLAN[0][_K_A][4096] == 0
+
+
+def test_a_vetoed_workload_whose_tiles_moved_is_not_applied(monkeypatch):
+    """The same shapes, but one of them races to another tile since: a different step, so no stored veto."""
+    _veto_disk(monkeypatch)
+    mix_a = [(_K_A, 4096, 0, 150), (_K_B, 4096, 1, 50)]
+    g8._step_store(0, mix_a, g8._step_sig(mix_a), {"keep": False, "ratio": 1.08})
+    g8._CUT_PLAN[0] = {_K_A: {4096: 0}, _K_B: {4096: 2}}
+    assert g8._step_apply(0, None) == 0
+    assert g8._CUT_PLAN[0] == {_K_A: {4096: 0}, _K_B: {4096: 2}}
+
+
+def test_the_same_vetoed_workload_is_sent_back_at_load(monkeypatch):
+    _veto_disk(monkeypatch)
+    mix_a = [(_K_A, 4096, 0, 150), (_K_B, 4096, 1, 50)]
+    g8._step_store(0, mix_a, g8._step_sig(mix_a), {"keep": False, "ratio": 1.08})
+    g8._CUT_PLAN[0] = {_K_A: {4096: 0}, _K_B: {4096: 1}}
+    assert g8._step_apply(0, None) == 2
+    assert g8._CUT_PLAN[0] == {}
+
+
+def test_a_vetoed_workload_with_a_triton_shape_is_sent_back_at_load(monkeypatch):
+    """A Triton-won shape (no plan entry) still counts toward the workload match."""
+    _veto_disk(monkeypatch)
+    mix_a = [(_K_A, 4096, 0, 150), (_K_B, 4096, None, 50)]
+    g8._step_store(0, mix_a, g8._step_sig(mix_a), {"keep": False, "ratio": 1.08})
+    g8._CUT_PLAN[0] = {_K_A: {4096: 0}}
+    g8._CUT_DONE[0] = {_K_A, _K_B}
+    assert g8._step_apply(0, None) == 1
+    assert g8._CUT_PLAN[0] == {}
+    # a load that never raced shape B is another workload
+    g8._CUT_PLAN[0] = {_K_A: {4096: 0}}
+    g8._CUT_DONE[0] = {_K_A}
+    assert g8._step_apply(0, None) == 0
+
+
+def test_other_call_proportions_are_another_workload():
+    """Reversed call proportions are a different workload."""
+    a = [(_K_A, 4096, 0, 150), (_K_B, 4096, 1, 50)]
+    b = [(_K_A, 4096, 0, 50), (_K_B, 4096, 1, 150)]
+    assert g8._step_sig(a) != g8._step_sig(b)
+    # one more render of the same step (counts double) is the same workload
+    assert g8._step_sig(a) == g8._step_sig([(k_, r, t, c * 2) for k_, r, t, c in a])

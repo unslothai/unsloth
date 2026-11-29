@@ -140,7 +140,12 @@ def _validate(torch, launch, tile, ref, scratch, xq, xs, wq, ws, bias, m, n, k) 
 
 def _is_oom(torch, exc: BaseException) -> bool:
     # Triton's HIP launcher reports hipErrorOutOfMemory as a RuntimeError
-    return isinstance(exc, torch.cuda.OutOfMemoryError) or "out of memory" in str(exc).lower()
+    text = str(exc).lower()
+    return (
+        isinstance(exc, torch.cuda.OutOfMemoryError)
+        or "out of memory" in text
+        or "hiperroroutofmemory" in text
+    )
 
 
 def _capturing(torch) -> bool:
