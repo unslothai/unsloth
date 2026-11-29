@@ -138,6 +138,9 @@ _MARKED = 14
 
 def _worker(rank, world, port, queue, cfg):
     os.environ.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port))
+    if sys.platform == "darwin":
+        # gloo otherwise binds the hostname's interface on macOS runners and the rendezvous never completes.
+        os.environ.setdefault("GLOO_SOCKET_IFNAME", "lo0")
     if cfg["enabled"]:
         os.environ.pop(_ENV, None)
     else:
