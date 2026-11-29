@@ -5,9 +5,10 @@
 members that ride along with the clip that started it, and the per-clip VAE decode.
 
 The fair queue stays the only order. When the clip at its head starts and the clips right behind
-it ask for the same render (same canvas, frames, steps, guidance and shift, text-to-video only),
-the engine takes them as riders of that one denoise: one prompt, negative prompt and seeded
-``torch.Generator`` per row, so row i draws the noise its own solo render draws. Each clip is still
+it ask for the same render (same canvas, frames, steps, guidance and shift, and the same conditioning:
+text only, or a first frame on Wan 2.2 TI2V-5B), the engine takes them as riders of that one denoise: one
+prompt, negative prompt, first frame and seeded ``torch.Generator`` per row, so row i draws the noise and
+encodes the first frame its own solo render does. Each clip is still
 decoded, encoded and saved on its own, and a Stop settles its own clip at once. A clip with nobody
 waiting behind it starts exactly as before, with no wait.
 """
@@ -41,6 +42,10 @@ WAN_FAMILIES = frozenset(
 # video and audio latents are per row, and the upsampler runs one clip at a time.
 LTX25_FAMILY = "ltx-2.5"
 BATCH_FAMILIES = WAN_FAMILIES | {LTX25_FAMILY}
+# Families whose first-frame render batches too: Wan 2.2 TI2V-5B's image-to-video pipeline (expand_timesteps) keeps
+# the first frame as a clean latent frame and has no image encoder, so a row's conditioning is only its own frame's
+# VAE latent, which ``per_row_first_frame`` encodes one clip at a time exactly as that clip's solo render does.
+FIRST_FRAME_FAMILIES = frozenset({"wan2.2-ti2v-5b"})
 # Families Auto may batch (on the Low VRAM placement, ``streamed_load``); the rest batch only under
 # UNSLOTH_VIDEO_BATCH=force. LTX-2.5 under Low VRAM, two stages, eager (A100-80, 768x512x49): 39.6 s per clip one
 # at a time, 21.7 batched by 2, 12.7 by 4, and both sizes pass the paired quality gate against the solo renders
@@ -250,9 +255,12 @@ def request_decline_reason(
     references: Any = None,
     continuation: Any = None,
     draft_decode: Optional[bool] = None,
+    family: Optional[str] = None,
 ) -> Optional[str]:
-    """Why this request renders alone, else None."""
-    if first_frame is not None or last_frame is not None:
+    """Why this request renders alone, else None. A first frame alone batches on ``FIRST_FRAME_FAMILIES``."""
+    if last_frame is not None:
+        return "image-conditioned clips render alone"
+    if first_frame is not None and family not in FIRST_FRAME_FAMILIES:
         return "image-conditioned clips render alone"
     if references:
         return "reference-conditioned clips render alone"
@@ -278,9 +286,11 @@ def request_key(
     guidance_2: Any,
     flow_shift: Any,
     audio_flow_shift: Any = None,
+    first_frame: bool = False,
 ) -> tuple:
     """What every row of one denoise shares: the latent shape, the timestep grid and the guidance scale
-    (and an audio stream's shift: LTX-2.5 steps its audio latents on their own grid)."""
+    (and an audio stream's shift: LTX-2.5 steps its audio latents on their own grid), and the conditioning: a
+    first-frame clip runs the image-to-video pipeline, so it never shares a denoise with a text-only one."""
 
     def _f(value: Any) -> Any:
         return None if value is None else float(value)
@@ -298,7 +308,7 @@ def request_key(
         _f(guidance_2),
         _f(flow_shift),
         _f(audio_flow_shift),
-    )
+    ) + (("first_frame",) if first_frame else ())
 
 
 class BatchDoesNotFit(RuntimeError):
@@ -324,6 +334,8 @@ class Rider:
     account: Any = None
     # Its outcome is in its job store; a batch that ends records each rider not yet recorded.
     recorded: bool = False
+    # Its own resolved first frame (PIL, on the batch's canvas) when the batch is image-to-video.
+    first_frame: Any = None
 
 
 @dataclass
@@ -440,6 +452,86 @@ def per_row_encode(pipe: Any):
                     pipe.encode_prompt = original
                 else:
                     del pipe.encode_prompt
+            except Exception:  # noqa: BLE001 -- cleanup is best-effort
+                pass
+
+    return _ctx()
+
+
+def per_row_first_frame(pipe: Any, images: list):
+    """While active, the image-to-video ``pipe.prepare_latents`` of a batch builds each row alone: row i's noise from
+    its own generator and row i's first-frame latent from its own image, each through a one-clip call, exactly as
+    that clip's solo render calls it (one image, one generator, batch 1). Without it Diffusers encodes the whole
+    image batch once per generator. ``images`` are the members' resolved first frames, in row order."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def _ctx():
+        original = getattr(pipe, "prepare_latents", None)
+        if not callable(original) or len(images) <= 1:
+            yield
+            return
+        had_own = "prepare_latents" in getattr(pipe, "__dict__", {})
+        expand = bool(getattr(getattr(pipe, "config", None), "expand_timesteps", False))
+
+        def prepare_latents(image: Any, batch_size: int, *args: Any, **kwargs: Any) -> Any:
+            names = (
+                "num_channels_latents",
+                "height",
+                "width",
+                "num_frames",
+                "dtype",
+                "device",
+                "generator",
+                "latents",
+                "last_image",
+            )
+            bound = dict(zip(names, args))
+            bound.update(kwargs)
+            generator = bound.get("generator")
+            if (
+                int(batch_size) != len(images)
+                or not isinstance(generator, (list, tuple))
+                or len(generator) != len(images)
+                or bound.get("last_image") is not None
+            ):
+                return original(image, batch_size, *args, **kwargs)
+            import torch
+
+            height, width = bound.get("height"), bound.get("width")
+            latents = bound.get("latents")
+            rows = []
+            for i, picture in enumerate(images):
+                # The same preprocessing the pipeline's __call__ gave the job's own image.
+                one = pipe.video_processor.preprocess(picture, height = height, width = width).to(
+                    image.device, dtype = image.dtype
+                )
+                call = dict(bound)
+                call["generator"] = generator[i]
+                call["latents"] = None if latents is None else latents[i : i + 1]
+                rows.append(original(one, 1, **call))
+            if expand:
+                # (noise, first-frame latent, first-frame mask): the mask is one (1, ...) map for every row.
+                return (
+                    torch.cat([row[0] for row in rows], dim = 0),
+                    torch.cat([row[1] for row in rows], dim = 0),
+                    rows[0][2],
+                )
+            return tuple(torch.cat([row[j] for row in rows], dim = 0) for j in range(len(rows[0])))
+
+        prepare_latents.__wrapped__ = original
+        try:
+            pipe.prepare_latents = prepare_latents
+        except Exception:  # noqa: BLE001 -- a pipe that refuses assignment: the caller renders alone
+            raise BatchDoesNotFit("this pipeline cannot take one first frame per clip")
+        try:
+            yield
+        finally:
+            try:
+                if had_own:
+                    pipe.prepare_latents = original
+                else:
+                    del pipe.prepare_latents
             except Exception:  # noqa: BLE001 -- cleanup is best-effort
                 pass
 
