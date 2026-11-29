@@ -3310,13 +3310,22 @@ def test_an_unpacked_eval_split_beside_a_packed_train_split_is_truncated(tmp_pat
     assert trainer.args.max_length == _MODEL_MAX_SEQ_LENGTH
 
 
-def test_padded_vision_rows_keep_their_image_tokens(tmp_path, trl_has_guard):
+@pytest.mark.parametrize("column", ["pixel_values", "input_features", "input_values"])
+def test_padded_media_rows_keep_their_tokens(tmp_path, trl_has_guard, column):
+    """A cut drops placeholder tokens the media features still expect, at construction and at evaluate."""
+    from datasets import Dataset
+
     ids = list(range(3, 3 + 2 * _MODEL_MAX_SEQ_LENGTH))
+    rows = Dataset.from_list([{"input_ids": ids, column: [[0.0]]}] * 4)
 
-    def _vision(tok):
-        from datasets import Dataset
-        return Dataset.from_list([{"input_ids": ids, "pixel_values": [[0.0]]}] * 4)
-
-    trainer = _build(tmp_path, dataset = _vision, padding_free = False)
+    trainer = _build(
+        tmp_path,
+        dataset = lambda tok: rows,
+        eval_dataset = rows,
+        padding_free = False,
+        remove_unused_columns = False,
+    )
 
     assert trainer.train_dataset[0]["input_ids"] == ids
+    assert trainer.eval_dataset[0]["input_ids"] == ids
+    assert trainer.get_eval_dataloader().dataset[0]["input_ids"] == ids
