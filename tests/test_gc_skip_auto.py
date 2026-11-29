@@ -1164,3 +1164,24 @@ def test_auto_ignores_a_peak_from_before_the_plan(monkeypatch):
         model(torch.zeros(1, 16, 4))
         assert len(planner.kept) == 8 and planner.planned == 8
     monkeypatch.undo()
+
+
+def test_auto_caps_a_saturated_planning_forward_that_peaks_inside_the_margin(monkeypatch):
+    ns, found = _load()
+    gib = 1 << 30
+    total, other = 20 * gib, gib // 2
+    memory = _fake_cuda(monkeypatch, ns, usable = 8 * gib + (1 << 20))
+    peak = [6 * gib]
+    _fake_card(monkeypatch, total, peak, other = other)
+    model = _FakeModel([gib // 16] * 8, memory, trainable = True)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    _fake_step(model, rows = 16)
+    model(torch.zeros(1, 16, 4))
+    assert len(planner.kept) == 8  # every eligible layer, with budget to spare
+    # The planning forward and its backward peaked 0.25 GiB short of the card, inside the 1 GiB margin.
+    peak[0] = total - other - gib // 4
+    _backward(model)
+    model(torch.zeros(1, 16, 4))
+    assert len(planner.kept) < 8, planner.kept
+    monkeypatch.undo()

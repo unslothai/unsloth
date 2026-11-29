@@ -12700,6 +12700,9 @@ class _AutoCheckpointSkip:
                 target = (batch, max_seq),
             )
             self.peak_seen = self._reserved_peak(device)
+            # The planning forward is the first one whose peak gets checked: record what it kept, or a saturated count
+            # (every eligible layer, budget to spare) would survive its own peak inside the margin.
+            self.last_forward = ((self.layer_batch, rows), len(self.kept))
             self.handles.append(
                 self.model.register_forward_pre_hook(self._resize_pre_hook, with_kwargs = True)
             )
