@@ -1,20 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Kept decoder layers (checkpoint_skip_layers / UNSLOTH_GC_KEEP_LAYERS) under tensor parallel, pipeline parallel and
-FSDP2 on a gloo CPU world, inside the HF Trainer with non-reentrant gradient checkpointing.
-
-A kept layer runs no recompute in backward, and the run trains exactly as the fully checkpointed one: same losses,
-grad norms and adapter weights. Pipeline stages mark only their own layers (another stage's pass-throughs never
-take a kept slot)."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -241,10 +234,8 @@ def test_kept_layers_skip_the_recompute_and_train_like_full_checkpointing(layout
     kept = _spawn(2, env, layout = name, keep = "max")
     for rank in (0, 1):
         f, k = full[rank], kept[rank]
-        assert f["counts"]["recompute"] > 0, f["counts"]  # checkpointing ran
-        assert k["counts"]["recompute"] == 0, k[
-            "counts"
-        ]  # every own layer kept: no recompute at all
+        assert f["counts"]["recompute"] > 0, f["counts"]
+        assert k["counts"]["recompute"] == 0, k["counts"]
         assert k["counts"]["fwd"] == f["counts"]["fwd"], (k["counts"], f["counts"])
         assert k["kept_own"] == k["own"] and f["kept_own"] == [], (k["kept_own"], f["kept_own"])
         assert k["losses"] == pytest.approx(f["losses"], rel = 1e-6, abs = 1e-7), (
@@ -265,8 +256,7 @@ def test_kept_layers_skip_the_recompute_and_train_like_full_checkpointing(layout
 
 
 def test_pipeline_stage_keeps_its_own_layers_not_pass_throughs():
-    """K = 1 after the split: each stage marks the last of its own layers. Counted over all four decoder slots
-    (pass-throughs included), stage 0's single pick would land on the last stage's layer 3 and keep nothing."""
+    """K = 1: each stage keeps its last own layer. Counting pass-throughs too would pick layer 3 and keep nothing."""
     if not _needs_pipelining():
         pytest.skip("torch.distributed.pipelining without ScheduleGPipe.step(return_outputs)")
     results = _spawn(2, LAYOUTS["pp2"], layout = "pp", keep = 1, after_split = True)

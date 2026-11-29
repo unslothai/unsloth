@@ -44,7 +44,6 @@ def _load(
     tp.is_tensor_parallel = lambda model: tensor_parallel
     pp = types.ModuleType("unsloth_s9stub.models.pp_native")
     pp.is_pipeline_parallel = lambda model: pipeline_parallel
-    # A 1F1B stage per rank, 4 micro-batches: stage 0 holds 2 in flight, the last stage 1.
     # pipeline_parallel == "tp": one stage over both ranks, which are its tp peers.
     import torch.distributed as dist
 
@@ -120,7 +119,7 @@ def _fake_scenario(rank, scenario, usable):
     T._fake_step(model, rows = 16)
     waited = None
     if kind in ("pp", "pp_tp"):
-        # A stage runs every micro-batch forward before its first backward: no plan before the optimizer step.
+        # Pipeline stages plan only after the first optimizer step.
         model(torch.zeros(1, 16, 4))
         waited = planner.kept
         planner.stepped = True
@@ -365,16 +364,14 @@ def test_rank_local_forwards_do_not_desync_the_collective(scenario):
 
 
 def test_tensor_parallel_ranks_keep_the_smallest_count_with_one_agreement():
-    # Every tp rank holds the same layers: (4 GiB - 0.5) * 0.75 - 1 = 1.6 GiB -> 8 and (2 - 0.5) * 0.75 - 1 -> 2.
+    # Both tp ranks keep the MIN: the 2 GiB card fits 2 layers (0.125 GiB), the 4 GiB card 8 (1.625 GiB).
     results = _launch("fake", "tp", [4 * GIB, 2 * GIB])
     assert results[0]["kept"] == results[1]["kept"] == [3, 7]
     assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
 
 
 def test_pipeline_stages_plan_their_own_layers_without_a_collective():
-    """Each stage sizes alone (a collective inside a stage forward would deadlock the schedule), after the first
-    optimizer step, for the micro-batches it holds in flight: stage 0 two under 1F1B, the last stage one.
-    (2 GiB - 0.5) * 0.75 - 1 = 0.125 GiB: one layer at 2 x 1/16 GiB on stage 0, two at 1/16 GiB on stage 1."""
+    """Stages size alone (a collective in a forward would deadlock); stage 0 holds 2 in flight, the last 1."""
     results = _launch("fake", "pp", [2 * GIB, 2 * GIB])
     assert results[0]["waited"] is None and results[1]["waited"] is None
     assert results[0]["kept"] == [7]
@@ -384,20 +381,18 @@ def test_pipeline_stages_plan_their_own_layers_without_a_collective():
 
 @pytest.mark.parametrize("scenario", ["tp_default", "pp_default"])
 def test_unset_default_plans_tensor_and_pipeline_parallel(scenario):
-    """UNSLOTH_GC_KEEP_LAYERS unset: the default plans tp (one agreement) and pipeline stages (each alone)."""
     results = _launch("fake", scenario, [4 * GIB, 2 * GIB])
     if scenario == "tp_default":
         assert results[0]["kept"] == results[1]["kept"] == [3, 7]
         assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
     else:
-        # stage 0: 1.625 GiB / (2 x 1/16) -> all 8; stage 1: 0.125 GiB / (1/16) -> 2
+        # stage 0 (2 in flight): 1.625 GiB fits all 8; stage 1 (1 in flight): 0.125 GiB fits 2.
         assert len(results[0]["kept"]) == 8 and results[1]["kept"] == [3, 7]
         assert results[0]["all_reduce"] == results[1]["all_reduce"] == 0
 
 
 def test_tensor_parallel_peers_of_a_pipeline_stage_agree():
-    """pp x tp: the tp peers of one stage keep the same layers (a recompute re-runs tp collectives), with one
-    all-reduce over the stage's tp group; 4 / 2 GiB -> both keep the 2 that fit the smaller."""
+    """Tp peers of a stage keep the same layers: a recompute re-runs tp collectives, so they must match."""
     results = _launch("fake", "pp_tp", [4 * GIB, 2 * GIB])
     assert results[0]["kept"] == results[1]["kept"] == [3, 7]
     assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1

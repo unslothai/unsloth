@@ -1084,7 +1084,6 @@ def _layout_planner(
     stages_per_rank = 1,
     stage_index = 0,
 ):
-    """The unset default under torchrun with 2 ranks (fake CUDA) in a tensor / pipeline parallel or FSDP2 layout."""
     import types
 
     ns, found = _load()
@@ -1127,9 +1126,7 @@ def _layout_planner(
 def _layout_step(planner, model, layout):
     _fake_step(model, rows = 16)
     if layout == "pp":
-        model(
-            torch.zeros(1, 16, 4)
-        )  # a later micro-batch of the first step: not planned before the optimizer step
+        model(torch.zeros(1, 16, 4))  # a later micro-batch: no plan before the optimizer step
         assert planner.kept is None
         planner.stepped = True
     model(torch.zeros(1, 16, 4))
@@ -1153,8 +1150,8 @@ def test_per_layout_kill_switch_keeps_every_layer_and_runs_no_collective(monkeyp
 
 
 def test_pipeline_stage_sizes_kept_layers_for_its_in_flight_micro_batches(monkeypatch):
-    """1F1B over 2 stages: stage 0 holds 2 micro-batches in flight, the last stage 1. With a budget of 2 GiB:
-    (2 - 0.5) * 0.75 - 1 = 0.125 GiB -> one layer at 2 x 1/16 GiB on stage 0, two on stage 1."""
+    """1F1B over 2 stages: stage 0 holds 2 micro-batches in flight, the last stage 1.
+    (2 - 0.5) * 0.75 - 1 = 0.125 GiB keeps 1 layer on stage 0 and 2 on stage 1."""
     kept = {}
     for index in (0, 1):
         planner, votes, model = _layout_planner(monkeypatch, "pp", stage_index = index)
@@ -1168,9 +1165,8 @@ def test_pipeline_stage_sizes_kept_layers_for_its_in_flight_micro_batches(monkey
 
 
 def test_pipeline_stage_sizes_for_the_schedule_its_steps_ran(monkeypatch):
-    """The default 1F1B runs as GPipe (every forward before any backward) for a whole-batch router aux loss or
-    m < stages: the last stage then holds all m micro-batches, not one. Sized from the steps the stage ran:
-    0.125 GiB of budget fits two layers at one micro-batch in flight, none at eight."""
+    """1F1B falls back to GPipe for a whole-batch router aux loss or m < stages: the last stage then holds all m
+    micro-batches. Sized from the schedule the stage ran: 0.125 GiB fits 2 layers at one in flight, none at eight."""
     planner, votes, model = _layout_planner(monkeypatch, "pp", stage_index = 1)
     stage = planner._pp_stage()
     stage._shapes = {(1, 16, 8, True, "gpipe"): None}
@@ -1188,8 +1184,8 @@ def test_pipeline_stage_sizes_for_the_schedule_its_steps_ran(monkeypatch):
 
 @pytest.mark.parametrize("layout", ["tp", "pp", "fsdp2"])
 def test_card_margin_applies_under_tensor_pipeline_parallel_and_fsdp2(monkeypatch, layout):
-    """5% of the card (#20298) is left free on every rank of these layouts too: with 2 GiB usable a 1 GiB margin
-    keeps 1-2 layers, the 2 GiB margin of a 40 GiB card keeps none."""
+    """Margin is max(1 GiB, 5% of the card) (#20298): 2 GiB usable keeps layers on the 8 GiB card,
+    none on the 40 GiB one."""
     import types
 
     kept = {}
@@ -1210,8 +1206,8 @@ def test_card_margin_applies_under_tensor_pipeline_parallel_and_fsdp2(monkeypatc
 
 
 def test_pipeline_step_that_holds_more_rows_keeps_fewer_layers_for_that_step(monkeypatch):
-    """A short last batch can make the default 1F1B fall back to GPipe (m < stages), holding all m micro-batches:
-    that step keeps planned x planned_rows // rows layers, and the next full step gets the planned count back."""
+    """A short last batch can make 1F1B run as GPipe (m < stages). That step keeps
+    planned * planned_rows // rows layers; the next full step gets the planned count back."""
     import collections
 
     planner, votes, model = _layout_planner(monkeypatch, "pp", stage_index = 1)
@@ -1220,9 +1216,7 @@ def test_pipeline_step_that_holds_more_rows_keeps_fewer_layers_for_that_step(mon
     monkeypatch.setitem(type(planner).plan.__globals__, "usable_cuda_bytes", lambda device: 2 << 30)
     _layout_step(planner, model, "pp")
     assert len(planner.kept) == 2 and planner.pp_rows == 1, (planner.kept, planner.pp_rows)
-    stage._shapes[(1, 16, 3, True, "gpipe")] = (
-        None  # 3 one-row micro-batches, all held before the backward
-    )
+    stage._shapes[(1, 16, 3, True, "gpipe")] = None
     model(torch.zeros(1, 16, 4))
     assert planner.kept == [] and planner.applied == 0, planner.kept
     stage._shapes.move_to_end((1, 16, 8, True, "1f1b"))
@@ -1232,7 +1226,6 @@ def test_pipeline_step_that_holds_more_rows_keeps_fewer_layers_for_that_step(mon
 
 
 def test_unset_env_keeps_every_layer_with_several_pipeline_stages_per_rank(monkeypatch):
-    """Interleaved schedules swap a rank's stages in and out per forward: not sized by the default."""
     planner, votes, model = _layout_planner(monkeypatch, "pp", stages_per_rank = 2)
     _layout_step(planner, model, "pp")
     assert planner.kept == [], planner.kept
@@ -1240,7 +1233,6 @@ def test_unset_env_keeps_every_layer_with_several_pipeline_stages_per_rank(monke
 
 
 def test_unset_env_outside_plain_ddp_keeps_every_layer_and_runs_no_collective(monkeypatch):
-    """FSDP2 / tensor / pipeline / context / expert parallel, or DDP.join(): fully checkpointed, no collective."""
     planner, votes = _ddp_planner(monkeypatch, plain_ddp = False)
     assert planner.kept == [] and votes == [], (planner.kept, votes)
     monkeypatch.undo()
