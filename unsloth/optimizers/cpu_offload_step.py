@@ -1,32 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_CPU_OPTIMIZER_STEP=1: single-GPU bfloat16 full finetuning steps AdamW on the CPU while backward runs.
+"""UNSLOTH_CPU_OPTIMIZER_STEP=1: AdamW of the large bfloat16 CUDA weights runs on the CPU during backward.
 
-Each contiguous bfloat16 weight with at least 4096 elements keeps a host master copy and its AdamW moments in
-pinned memory, all bfloat16 (8 bytes of host RAM per weight with the gradient buffer). As soon as its gradient is
-final (a post-accumulate-grad hook on the micro-batch that steps), the gradient is copied to the host on a side
-stream and freed on the GPU, a CPU worker thread steps it with unsloth_zoo's stochastically rounded CPU AdamW, and
-the updated weight is copied back on a second side stream, ordered after every use of the weight in this backward
-by a CUDA event. optimizer.step() (wrapped outermost) hands over the remaining gradients, waits for the worker and
-makes the compute stream wait on the copies back (no device synchronize). Smaller weights (and float32 ones) stay on
-the GPU and are stepped by the optimizer itself.
-
-The step is zoo's native single pass (unsloth_zoo #3001: no RNG call, the GIL released, so backward's Python keeps
-running), else zoo's eager table step where it cannot be built. Its noise is a hash of (seed, step, weight index,
-chunk), so updates below half a bfloat16 spacing are kept in expectation, as the GPU stochastic rounding step keeps
-them, and a resume draws alike. UNSLOTH_CPU_OPTIMIZER_STEP_MASTER=bf16_sr is the one master mode (the default);
-UNSLOTH_BF16_STOCHASTIC_ROUNDING=0 turns the CPU step off with the rest of stochastic rounding.
-
-max_grad_norm clips by the global norm, estimated while gradients arrive as optimizers/auto_fit.py does: this
-step's sum of squares so far times the previous step's total over the previous step's sum for the same
-tensors, never below the norm seen so far. The coefficient reaches the CPU step as the kernel's grad_scale. The
-first step (and the first after a checkpoint load) keeps every gradient until optimizer.step() and clips with the
-exact norm; so does every weight whose gradient did not pass through a hook.
-
-UNSLOTH_CPU_OPTIMIZER_STEP_THREADS sets the worker's threads (default: measured on the first optimizer steps,
-physical cores minus one against every logical CPU minus one).
-"""
+Weights of at least 4096 elements keep a pinned bfloat16 master and moments on the host. Each gradient is stepped there
+(zoo's stochastically rounded AdamW) once final, then the weight is copied back. Noise hashes (seed, step, weight
+index, chunk), so a resumed run draws the same noise. Clipping: the global-norm estimate of optimizers/auto_fit.py."""
 
 import math
 import os
@@ -52,7 +31,7 @@ _ON = ("1", "true", "yes", "on")
 _OFF = ("0", "false", "no", "off")
 MIN_NUMEL = 4096
 _MOMENTS = ("exp_avg", "exp_avg_sq")
-_MARK = "_unsloth_updates_in_backward"  # read by the GA planners (utils/token_budget.py, models/_layer_major_ga.py)
+_MARK = "_unsloth_updates_in_backward"
 
 
 def cpu_optimizer_step_enabled():
@@ -60,13 +39,11 @@ def cpu_optimizer_step_enabled():
 
 
 def _master_mode():
-    """bf16_sr, the one master mode (UNSLOTH_CPU_OPTIMIZER_STEP_MASTER, the default), or None for any other value."""
     value = os.environ.get(_ENV + "_MASTER", "").strip().lower()
     return "bf16_sr" if value in ("", "bf16_sr", "sr") else None
 
 
 def _zoo_sr():
-    """unsloth_zoo's CPU stochastic rounding AdamW (zoo #2993 eager, #3001 native), or None on an older zoo."""
     try:
         from unsloth_zoo.cpu import stochastic_rounding as sr
     except Exception:
@@ -79,7 +56,6 @@ def _zoo_sr():
 
 
 def _native():
-    """zoo's native step, or None (Windows, no compiler, UNSLOTH_CPU_SR_NATIVE=0): read per call, as zoo does."""
     try:
         from unsloth_zoo.cpu.stochastic_rounding_native import native_sr_available, native_sr_step
     except Exception:
@@ -88,8 +64,6 @@ def _native():
 
 
 class _ZooWeight:
-    """A host master as zoo's eager per-weight step reads it (.detach(), .grad)."""
-
     __slots__ = ("_weight", "grad")
 
     def __init__(self, weight, grad):
@@ -100,15 +74,12 @@ class _ZooWeight:
 
 
 class _ZooOptimizer:
-    """What zoo's eager per-weight step reads off its optimizer: state by weight, grad_scale, scratch buffers."""
-
     def __init__(self):
         self.state = {}
         self.grad_scale = None
 
 
 def _thread_override():
-    """UNSLOTH_CPU_OPTIMIZER_STEP_THREADS as a positive count, else None (unset, 0 or not a plain number)."""
     value = os.environ.get(_ENV + "_THREADS", "").strip()
     if not (value.isascii() and value.isdigit()):
         return None
@@ -116,7 +87,6 @@ def _thread_override():
 
 
 def cpu_step_threads():
-    """Physical cores this process may run on, minus one for the training loop's own thread."""
     override = _thread_override()
     if override is not None:
         return override
@@ -140,7 +110,7 @@ def _float(x):
 
 
 def _host_number(x):
-    """x as a Python float when reading it costs no device sync (a number or a one-element CPU tensor), else None."""
+    """x as a float when reading it costs no device sync (a number or a 1-element CPU tensor), else None."""
     if torch.is_tensor(x):
         if x.device.type != "cpu" or x.numel() != 1:
             return None
@@ -152,8 +122,7 @@ def _host_number(x):
 
 
 def adam_kind(optimizer, group):
-    """'adamw' (decoupled decay, or no decay: zoo's step), 'adam' (L2 decay) or None. Exactly torch's Adam / AdamW:
-    a subclass may change the update."""
+    """'adamw' (decoupled or no decay), 'adam' (L2 decay), or None for anything else (e.g. a subclass, amsgrad)."""
     if type(optimizer) not in (torch.optim.Adam, torch.optim.AdamW):
         return None
     if (
@@ -171,7 +140,7 @@ def adam_kind(optimizer, group):
         return None
     values = [group.get("lr"), group.get("eps", 1e-8), group.get("weight_decay", 0) or 0, *betas]
     if any(_host_number(v) is None for v in values):
-        return None  # a CUDA tensor hyperparameter would synchronize on every weight
+        return None
     decoupled = group.get("decoupled_weight_decay", None)
     if decoupled is None:  # torch < 2.7: the class decides
         decoupled = isinstance(optimizer, torch.optim.AdamW)
@@ -221,18 +190,13 @@ class _Slot:
 
 
 class CpuStepHandle:
-    """The weights one step_async() call handed to the CPU worker."""
-
     def __init__(self, engine, slots):
         self.engine, self.slots = engine, slots
 
     def wait(self):
-        """Block until the worker has stepped and enqueued the copy back of every weight of this handle."""
         self.engine._wait(self.slots)
 
     def wait_into_gpu(self, stream = None):
-        """wait(), then make `stream` (default: the current stream) wait for the copies back, without blocking
-        the host on the GPU."""
         self.wait()
         events = [s.h2d_done for s in self.slots if s.h2d_done is not None]
         if not events:
@@ -243,17 +207,8 @@ class CpuStepHandle:
 
 
 class CpuStepEngine:
-    """Host-side stochastically rounded AdamW for bfloat16 CUDA weights: pinned bfloat16 master / moments per weight,
-    one worker thread, two copy streams.
-
-    Contract of step_async(params, grads, hparams, coef = None):
-    - every gradient is final and every use of its weight on the current stream is already enqueued;
-    - the caller may drop its references to the gradients right after (their memory is kept for the copy);
-    - a weight may not be handed in again before the previous handle holding it was waited on;
-    - coef (a 0-d float32 CUDA tensor or None) scales the gradients of this call (clipping).
-    The weights' GPU storage is written on the engine's h2d stream; wait_into_gpu() orders that before the next
-    use. hparams are hyperparameters() of the weight's group, read at the call (LR schedules apply). A weight
-    written on the GPU since its last copy back (a model checkpoint load) is copied into its master first."""
+    """Host-side stochastically rounded AdamW for bfloat16 CUDA weights, with one worker thread.
+    step_async() takes final gradients; a weight is not handed in again until its previous step finished."""
 
     def __init__(
         self,
@@ -273,7 +228,6 @@ class CpuStepEngine:
         )
         if self.device.index is None:
             self.device = torch.device("cuda", torch.cuda.current_device())
-        # Explicit (argument or UNSLOTH_CPU_OPTIMIZER_STEP_THREADS): used as is. Else measured on the first steps.
         override = int(threads) if threads else _thread_override()
         self.threads = override or cpu_step_threads()
         self._tune = override is None
@@ -294,8 +248,7 @@ class CpuStepEngine:
         self._error = None
         self.updates = 0
         self.cpu_seconds = 0.0
-        # The worker holds only a weak reference between jobs: an engine nobody uses is collected and its
-        # finalizer stops the worker, releasing the pinned buffers.
+        # Weak reference between jobs: an unused engine gets collected, and its finalizer stops the worker.
         self._thread = threading.Thread(
             target = CpuStepEngine._worker,
             args = (weakref.ref(self), self._queue),
@@ -305,7 +258,6 @@ class CpuStepEngine:
         self._thread.start()
         self._finalizer = weakref.finalize(self, self._queue.put, None)
 
-    # ---- per-weight host buffers
     def slot(
         self,
         p,
@@ -349,7 +301,6 @@ class CpuStepEngine:
         s.step.zero_()
 
     def load_state(self, s, state):
-        """Adopt a stock torch Adam / AdamW state entry (any device, any float dtype)."""
         self._wait([s])
         for key in _MOMENTS:
             value = state.get(key)
@@ -360,7 +311,6 @@ class CpuStepEngine:
             s.step.fill_(_float(step))
 
     def state_of(self, s):
-        """The stock torch AdamW entry for this weight (host tensors)."""
         return {
             "step": s.step.clone(),
             "exp_avg": s.exp_avg.clone(),
@@ -375,7 +325,6 @@ class CpuStepEngine:
             s.master.copy_(p.detach())
             s.version = p._version
 
-    # ---- stepping
     def step_async(
         self,
         params,
@@ -392,7 +341,6 @@ class CpuStepEngine:
             raise RuntimeError(
                 "Unsloth: a weight was handed to the CPU optimizer step twice in one step."
             )
-        # Dense bfloat16 gradients, made on the compute stream before the copy stream starts reading.
         grads = [g.detach() for g in grads]
         grads = [g if g.dtype == torch.bfloat16 else g.to(torch.bfloat16) for g in grads]
         grads = [g if g.is_contiguous() else g.contiguous() for g in grads]
@@ -418,7 +366,7 @@ class CpuStepEngine:
                 if coef is not None:
                     s.coef.copy_(coef.detach().reshape(1), non_blocking = True)
         if coef is not None:
-            # Made on the compute stream and dropped by the caller: keep its memory until this copy ran.
+            # Dropped by the caller after this call: keep its memory until the copy ran.
             coef.record_stream(self.d2h)
         copied = torch.cuda.Event()
         copied.record(self.d2h)
@@ -431,7 +379,6 @@ class CpuStepEngine:
         return CpuStepHandle(self, slots)
 
     def _trial_counts(self):
-        """Thread counts tried on the real steps: physical cores - 1 and every logical CPU - 1, larger first."""
         try:
             logical = len(os.sched_getaffinity(0))
         except Exception:
@@ -458,11 +405,7 @@ class CpuStepEngine:
                 del engine
 
     def _process(self, item):
-        # Unless set, the thread count is measured on the training's own updates, one optimizer step's worth of
-        # weights per count after a warm-up step (zoo's op loading, first-touch pages). A microbenchmark timed during
-        # the first backward competes with the training thread and read the larger count as slow: on Colab L4
-        # (6 cores / 12 threads, Qwen3-1.7B) it picked 5 threads in some runs, 0.74 s per optimizer phase against
-        # 0.48 s at 11. The larger count is kept unless the smaller is clearly faster.
+        # Measured on real updates (a microbenchmark raced the training thread; Colab L4 sometimes picked 5 over 11).
         slots, hparams, copied, ready, has_coef = item
         try:
             copied.synchronize()
@@ -484,7 +427,7 @@ class CpuStepEngine:
                     done.record(self.h2d)
                     s.h2d_done = done
             self._tune_threads(slots, elapsed)
-        except BaseException as exc:  # surfaced by the next wait
+        except BaseException as exc:
             self._error = exc
         finally:
             with self._cond:
@@ -523,9 +466,7 @@ class CpuStepEngine:
         if has_coef:
             c = float(s.coef[0])
             if c < 1.0 / torch.finfo(torch.float32).max:
-                s.grad.mul_(
-                    c
-                )  # 1 / c overflows (a zero coefficient from an overflowing norm): scale directly
+                s.grad.mul_(c)  # 1 / c overflows for a zero coefficient: scale directly
             elif c != 1.0:
                 scale = torch.tensor(1.0 / c, dtype = torch.float32, device = "cpu")
         group = dict(
@@ -546,7 +487,6 @@ class CpuStepEngine:
         self.updates += 1
 
     def _sr_step(self, master, grad, exp_avg, exp_avg_sq, step, index, group, scale, native):
-        """One stochastically rounded AdamW update of a bfloat16 master, bit for bit zoo's CPU trainer."""
         sr = self._zoo
         if native is not None:
             step.add_(1)
@@ -589,7 +529,6 @@ class CpuStepEngine:
             stream.wait_stream(self.h2d)
 
     def close(self, timeout = 60):
-        """Stop the worker after the queued jobs and wait for it and for the last copies back."""
         self._queue.put(None)
         if self._thread is not threading.current_thread():
             self._thread.join(timeout)
@@ -604,8 +543,7 @@ def _innermost(optimizer):
 
 
 def _shared_params(model):
-    """Weights that may receive more than one gradient callback per backward: tied (one tensor under two names) or
-    in a module registered twice (one layer run in two places, e.g. two reentrant checkpoints)."""
+    """Weights that may get more than one gradient per backward: tied, or in a module registered twice."""
     if model is None:
         return set()
     seen = {}
@@ -628,12 +566,10 @@ def _select_owned(
     model = None,
     min_numel = MIN_NUMEL,
 ):
-    """(weight, group) pairs the CPU step takes: contiguous bfloat16 CUDA weights of at least min_numel elements in
-    an AdamW-shaped group of exactly torch's Adam / AdamW, used once in the model."""
     shared = _shared_params(model)
     owned = []
     for group in optimizer.param_groups:
-        if adam_kind(optimizer, group) != "adamw":  # zoo's step is AdamW (or Adam without L2 decay)
+        if adam_kind(optimizer, group) != "adamw":
             continue
         for p in group["params"]:
             if (
@@ -650,7 +586,6 @@ def _select_owned(
 
 
 def _norms(grads):
-    """float32 norms of the gradients, each on its own device."""
     try:
         return list(torch._foreach_norm(grads, 2, dtype = torch.float32))
     except (TypeError, RuntimeError):
@@ -658,8 +593,7 @@ def _norms(grads):
 
 
 class CpuOptimizerStep:
-    """Moves the AdamW step of `optimizer`'s large bfloat16 CUDA weights to the CPU, overlapped with backward (see the
-    module docstring). `is_final()` says whether this backward's gradients step (gradient accumulation)."""
+    """Moves the AdamW step of the owned weights to the CPU. is_final() says whether this backward's gradients step."""
 
     def __init__(
         self,
@@ -686,7 +620,6 @@ class CpuOptimizerStep:
             CpuStepEngine(next(iter(devices)), threads = threads, seed = seed) if owned else None
         )
         for p, _ in owned:
-            # A state the optimizer already holds (resumed before this was installed) moves to the host.
             self.engine.slot(p, optimizer.state.pop(p, None))
         self._dispatched = set()
         self._flushed = False
@@ -723,9 +656,7 @@ class CpuOptimizerStep:
         setattr(optimizer, name, types.MethodType(function, optimizer))
 
     def _wrap_step(self):
-        """Outermost step: hands over the remaining gradients and waits for the copies back before the optimizer's
-        own step (and Unsloth's GPU rounding wrapper, which steps groups of the remaining weights) runs, then starts
-        the next step's bookkeeping. Every public step finalizes, whichever weights still have a gradient."""
+        """Outermost step: hands over the remaining gradients, waits for the copies, then runs the inner step."""
         optimizer = self.optimizer
         original_step = optimizer.step
         original_zero_grad = optimizer.zero_grad
@@ -743,24 +674,21 @@ class CpuOptimizerStep:
             result = original_step()
             total = this._total
             this._new_step()
-            this._total = (
-                total  # the step's norm stays readable (logging) until the next gradients arrive
-            )
+            this._total = total  # the norm stays readable (logging) until the next gradients arrive
             return loss if closure is not None else result
 
         def zero_grad(_optimizer, *args, **kwargs):
             result = original_zero_grad(*args, **kwargs)
             this = ref()
             if this is not None and this._dispatched and not this._flushed:
-                this._new_step()  # an abandoned backward: the next one starts a fresh step
+                this._new_step()  # abandoned backward: the next step starts fresh
             return result
 
         self._override("step", step)
         self._override("zero_grad", zero_grad)
 
     def _group(self, p):
-        """p's group as the optimizer holds it now: trainers and wrappers may rebuild param_groups after this was
-        installed, and the LR scheduler writes the live dicts."""
+        """p's live group: trainers may rebuild param_groups after install, and the LR scheduler writes the dicts."""
         groups = self.optimizer.param_groups
         key = (id(groups), tuple(id(g) for g in groups))
         if self._where is None or self._where_key != key:
@@ -768,7 +696,6 @@ class CpuOptimizerStep:
             self._where_key = key
         return self._where[id(p)]
 
-    # ---- clipping (the estimate of optimizers/auto_fit.py, one weight at a time)
     def _new_step(self):
         self._dispatched = set()
         self._flushed = False
@@ -801,8 +728,7 @@ class CpuOptimizerStep:
         return torch.where(usable, torch.maximum(seen, seen * ratio), seen)
 
     def _adopt(self, p):
-        """A state the optimizer received for an owned weight by a route other than its load_state_dict (a stock
-        Optimizer.load_state_dict call, portable resume) moves into the weight's slot."""
+        """A state set on an owned weight by another route (stock load, portable resume) moves into its slot."""
         state = self.optimizer.state.get(p)
         if state:
             s = self.engine.slot(p)
@@ -813,7 +739,6 @@ class CpuOptimizerStep:
             self._prev_total = None
             self.adopted_states += 1
 
-    # ---- hooks
     def _ready(self, p):
         if self.engine is None or p.grad is None or not self.is_final():
             return
@@ -840,9 +765,7 @@ class CpuOptimizerStep:
         p.grad = None
 
     def flush(self, max_norm = None):
-        """Hand every remaining large gradient to the CPU, clipped by the exact global norm, clip the GPU-stepped
-        gradients the same way, and return the step's total norm. Idempotent within a step. max_norm = inf (a
-        norm-only query) measures without clipping and keeps the configured limit."""
+        """Hands the rest to the CPU, clipped by the exact norm; max_norm = inf measures only and keeps the limit."""
         if self.engine is None:
             return None
         if self._flushed:
@@ -898,7 +821,6 @@ class CpuOptimizerStep:
     def total_norm(self):
         return self._total.sqrt() if self._total is not None else torch.tensor(0.0)
 
-    # ---- checkpoints in the stock torch AdamW format
     def _saved_ids(self, saved_groups):
         """id(live weight) -> its id in a state dict's param_groups (torch pairs them by position)."""
         out = {}
@@ -938,7 +860,6 @@ class CpuOptimizerStep:
         self._override("load_state_dict", load_state_dict)
 
     def _load(self, load, state_dict, *args, **kwargs):
-        """The CPU weights' entries go to their slots; `load` (the optimizer's own load) takes the rest."""
         self.engine.wait_all()
         ids = self._saved_ids(state_dict.get("param_groups"))
         mine = {ids[k]: k for k in self.owned if k in ids}
@@ -958,13 +879,11 @@ class CpuOptimizerStep:
             self.engine.reset_state(s)
             if saved_id in taken:
                 self.engine.load_state(s, taken[saved_id])
-        self._prev_total = None  # the next step measures its norm exactly again
+        self._prev_total = None
         return result
 
     def load_on_host(self, load, state_dict):
-        """models/portable_resume.py: a name-keyed resume loads through the optimizer class (bypassing the instance
-        load_state_dict) with every moment kept on the host; the CPU weights' moments go straight into their pinned
-        slots instead of through the GPU."""
+        """Portable resume (models/portable_resume.py): the CPU weights' moments go straight to their host slots."""
         if self.engine is None:
             return load(state_dict)
         return self._load(load, state_dict)
@@ -991,8 +910,7 @@ _MISSING = object()
 
 
 def _wrap_clip(trainer):
-    """accelerator.clip_grad_norm_ routes to the trainer's current CPU step (looked up per call: a new optimizer
-    replaces it), installed once."""
+    """Route accelerator.clip_grad_norm_ to the trainer's current CPU step, looked up per call; installed once."""
     accelerator = getattr(trainer, "accelerator", None)
     if accelerator is None or getattr(accelerator.clip_grad_norm_, "_unsloth_cpu_step", False):
         return
@@ -1038,7 +956,6 @@ def _rocm():
 
 
 def _blocker(trainer, optimizer):
-    """Why the CPU step may not engage for this trainer (None: it may)."""
     args = getattr(trainer, "args", None)
     from .state_offload import optimizer_state_offload_enabled
 
@@ -1116,7 +1033,7 @@ def install_cpu_optimizer_step(trainer):
         if previous is not None:
             if previous.optimizer is _innermost(optimizer):
                 return scheduler
-            previous.close()  # a new optimizer (another train() / model_init): retire the old step's hooks
+            previous.close()
             trainer._unsloth_cpu_optimizer_step = None
         reason = _blocker(trainer, optimizer)
         if reason is not None:
@@ -1124,8 +1041,7 @@ def install_cpu_optimizer_step(trainer):
             return scheduler
 
         def is_final():
-            # Read per call: accelerate's sync flag, and a token-budget batch split into chunks (several backwards
-            # under one sync) steps only after its last chunk.
+            # Read per call: accelerate's sync flag, and no step until a token-budget batch's last chunk.
             accelerator = getattr(trainer, "accelerator", None)
             state = getattr(accelerator, "gradient_state", None)
             return bool(getattr(state, "sync_gradients", True)) and not trainer.__dict__.get(
@@ -1142,7 +1058,7 @@ def install_cpu_optimizer_step(trainer):
         trainer._unsloth_cpu_optimizer_step = wrapper
         if wrapper.engine is None:
             return scheduler
-        # The GA planners treat updates during backward as a reason to keep micro-batches whole.
+        # GA planners keep micro-batches whole when updates run during backward.
         setattr(trainer, _MARK, True)
         trainer._unsloth_cpu_step_marked = True
         _wrap_clip(trainer)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_CPU_OPTIMIZER_STEP: AdamW of the large weights on the CPU during backward (optimizers/cpu_offload_step.py)."""
-
 import importlib.util
 import math
 import os
@@ -18,8 +16,7 @@ PATH = ROOT / "unsloth" / "optimizers" / "cpu_offload_step.py"
 
 
 def _load():
-    # Loaded by path so the test does not import unsloth (which needs a GPU stack); its one relative import
-    # (state_offload) resolves through a stub package.
+    # Load by path: importing unsloth needs a GPU stack; its relative import resolves via the stub package.
     pkg = types.ModuleType("_g163_opt")
     pkg.__path__ = [str(PATH.parent)]
     sys.modules.setdefault("_g163_opt", pkg)
@@ -60,7 +57,6 @@ native_and_eager = pytest.mark.parametrize("native", ["1", "0"], ids = ["native"
 
 
 def test_env_installs_on_trainer(monkeypatch):
-    # Flip test: absent on main.
     assert PATH.exists(), "optimizers/cpu_offload_step.py is missing"
     m = _load()
     trainer = types.SimpleNamespace(create_scheduler = lambda *a, **k: "sched")
@@ -69,7 +65,7 @@ def test_env_installs_on_trainer(monkeypatch):
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP", "1")
     assert m.install_cpu_optimizer_step(trainer) is True
     assert getattr(trainer.create_scheduler, "_unsloth_cpu_step", False)
-    assert m.install_cpu_optimizer_step(trainer) is True  # idempotent
+    assert m.install_cpu_optimizer_step(trainer) is True
     src = (ROOT / "unsloth" / "models" / "_utils.py").read_text()
     assert "install_cpu_optimizer_step" in src
 
@@ -82,7 +78,7 @@ def test_kinds_and_settings(monkeypatch):
         == "adamw"
     )
     adam = torch.optim.Adam([w], weight_decay = 0.1)
-    assert m.adam_kind(adam, adam.param_groups[0]) == "adam"  # L2 decay: not zoo's step, not owned
+    assert m.adam_kind(adam, adam.param_groups[0]) == "adam"
     assert m.adam_kind(adam, dict(adam.param_groups[0], amsgrad = True)) is None
     assert m.adam_kind(torch.optim.SGD([w], lr = 0.1), {}) is None
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_THREADS", "3")
@@ -128,9 +124,7 @@ def _gate(
 def test_other_master_modes_are_refused(monkeypatch):
     m = _load()
     trainer, optimizer = _gate(monkeypatch, m)
-    assert (
-        m._blocker(trainer, optimizer) is None
-    )  # the gate is open: the refusal below is the master mode's
+    assert m._blocker(trainer, optimizer) is None
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MASTER", "fp32")
     reason = m._blocker(trainer, optimizer)
     assert reason is not None and "bf16_sr" in reason, reason
@@ -152,8 +146,6 @@ def test_other_master_modes_are_refused(monkeypatch):
     ],
 )
 def test_blocker_refuses(monkeypatch, case):
-    """Configurations the CPU step cannot run correctly under refuse it with a reason (review #1, #2, #7, #17,
-    #21, #36, #40, #41, #45)."""
     m = _load()
     trainer, optimizer = _gate(monkeypatch, m)
     assert m._blocker(trainer, optimizer) is None
@@ -193,15 +185,14 @@ def test_blocker_refuses(monkeypatch, case):
 def test_malformed_world_size_and_thread_override(monkeypatch):
     m = _load()
     monkeypatch.setenv("WORLD_SIZE", "x")
-    assert m._world_size() == 1  # not a ValueError (review #47)
+    assert m._world_size() == 1
     for value, want in (("0", None), ("\u00b2", None), ("3", 3), ("", None), ("-2", None)):
         monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_THREADS", value)
-        assert m._thread_override() == want, value  # review #26
-        m.cpu_step_threads()  # never raises
+        assert m._thread_override() == want, value
+        m.cpu_step_threads()
 
 
 def test_device_hyperparameters_are_not_owned():
-    """A CUDA tensor lr would synchronize on every weight (review #46); capturable groups too."""
     m = _load()
     w = torch.nn.Parameter(torch.zeros(4))
     opt = torch.optim.AdamW([w])
@@ -211,8 +202,6 @@ def test_device_hyperparameters_are_not_owned():
 
 
 def test_auto_fit_installer_always_runs():
-    """The CPU step no longer skips the auto-fit installer (AdaLomo's 3-D repair, its fallback when the CPU step
-    declines; review #9, #13)."""
     src = (ROOT / "unsloth" / "models" / "_utils.py").read_text()
     assert "if not cpu_step or auto_fit_forced" not in src
     i = src.index("install_cpu_optimizer_step(self)")
@@ -299,8 +288,7 @@ def _run_reference(
     clip,
     ga = 1,
 ):
-    """The same updates stepped after backward by hand: the large bfloat16 weights' masters through unsloth_zoo's own
-    CPU stochastic rounding AdamW (indexed in the engine's order), the small ones by the GPU optimizer."""
+    """Reference: the same updates by hand, large masters via zoo's CPU SR AdamW, the rest on the GPU optimizer."""
     zoo = _zoo()
     model = _model()
     opt = _optimizer(model)
@@ -361,7 +349,7 @@ def test_unclipped_bitwise_vs_zoo_step(monkeypatch, native):
     model, opt, wrapper, _ = _run_cpu_step(m, 20, clip = 0.0)
     ref, _, masters, cpu_opt, _ = _run_reference(m, 20, clip = 0.0)
     engine = wrapper.engine
-    assert len(wrapper.owned) == 2  # the two weights with >= 4096 elements
+    assert len(wrapper.owned) == 2
     assert wrapper.hook_steps == 20 * 2 and engine.updates == 40
     route = engine.sr_native_updates if native == "1" else engine.sr_eager_updates
     assert route == 40, (engine.sr_native_updates, engine.sr_eager_updates)
@@ -391,7 +379,7 @@ def test_clipped_first_step_exact_then_estimate():
     ref, *_, ref_norms = _run_reference(m, 1, clip = 0.05)
     one, *_ = _run_cpu_step(m, 1, clip = 0.05)
     for a, b in zip(one.parameters(), ref.parameters()):
-        assert _same(a, b)  # step 1: exact norm, same step
+        assert _same(a, b)
     assert wrapper.late_steps == 2 and wrapper.hook_steps == 5 * 2
     assert abs(norms[0] - ref_norms[0]) <= 1e-6 * ref_norms[0]
     assert all(torch.isfinite(p).all() for p in model.parameters())
@@ -423,7 +411,6 @@ def test_state_dict_round_trip_matches_uninterrupted():
     assert all(
         i in saved["state"] and saved["state"][i]["exp_avg"].dtype == torch.bfloat16 for i in big
     )
-    # A stock AdamW can read it.
     plain = torch.optim.AdamW(_groups(_model()), lr = LR)
     plain.load_state_dict(saved)
     weights = [p.detach().clone() for p in model.parameters()]
@@ -440,7 +427,6 @@ def test_state_dict_round_trip_matches_uninterrupted():
         opt2.step()
         opt2.zero_grad(set_to_none = True)
     torch.cuda.synchronize()
-    # The noise is a hash of (seed, step, weight index, chunk): the resumed run draws what the whole one drew.
     for a, b in zip(resumed.parameters(), full.parameters()):
         assert _same(a, b)
     assert w2.hook_steps == 6
@@ -449,7 +435,7 @@ def test_state_dict_round_trip_matches_uninterrupted():
 @cuda
 @pytest.mark.gpu
 def test_reads_live_groups_after_rebuild():
-    # The LR scheduler writes the dicts the optimizer holds when it steps, which a trainer may have rebuilt.
+    # A trainer may rebuild param_groups: the wrapper must read the live dicts the LR scheduler writes.
     m = _load()
     model = _model()
     opt = torch.optim.AdamW(_groups(model), lr = 0.0, fused = True)
@@ -501,13 +487,12 @@ def test_engine_step_async_contract():
 @cuda
 @pytest.mark.gpu
 def test_clip_coefficient_survives_its_caller():
-    # The coefficient is made on the compute stream and dropped right after step_async: its memory must not be
-    # reused before the side stream copied it (a stalled copy stream makes a missing record_stream visible).
+    # Dropped after step_async: its memory must outlive the copy (a stalled copy exposes a missing record_stream).
     m = _load()
     engine = m.CpuStepEngine(threads = 1)
     p = torch.nn.Parameter(torch.randn(8192, device = "cuda", dtype = torch.bfloat16))
     hp = dict(kind = "adamw", lr = 0.0, beta1 = 0.9, beta2 = 0.999, eps = 1e-8, weight_decay = 0.0)
-    engine.slot(p)  # its host buffers first: the first copy of the weight blocks on the copy stream
+    engine.slot(p)
     grad = torch.randn(8192, device = "cuda", dtype = torch.bfloat16)
     # Load these kernels first: lazy module loading on a cold process can outlast the stall below.
     torch.clamp(torch.full((), 3.0, device = "cuda"), max = 1.0).cpu()
@@ -540,7 +525,6 @@ def test_threads_measured_when_not_set(monkeypatch, native):
     p = torch.nn.Parameter(torch.randn(8192, device = "cuda", dtype = torch.bfloat16))
     hp = dict(kind = "adamw", lr = 1e-3, beta1 = 0.9, beta2 = 0.999, eps = 1e-8, weight_decay = 0.0)
     counts = engine._trial_counts()
-    # One warm-up step, then one step per count (a step is one update here: one weight).
     for _ in range(1 + len(counts)):
         grad = torch.randn(8192, device = "cuda", dtype = torch.bfloat16)
         engine.step_async([p], [grad], hp).wait_into_gpu()
@@ -552,7 +536,6 @@ def test_threads_measured_when_not_set(monkeypatch, native):
 
 
 def test_native_sr_step_on_a_worker_thread_is_bitwise():
-    """The engine calls zoo's native step from its worker thread: the same as on the main thread."""
     import threading
 
     zoo = _zoo()
@@ -597,9 +580,6 @@ def test_native_sr_step_on_a_worker_thread_is_bitwise():
         assert torch.equal(a.view(torch.int16), b.view(torch.int16))
 
 
-# ---- review findings on the engine and wrapper (each fails on the reviewed head a533408b5)
-
-
 def _small_engine(m, **kw):
     return m.CpuStepEngine(threads = 1, **kw)
 
@@ -617,9 +597,6 @@ def _bf16(*shape):
 @pytest.mark.parametrize("clip", [0.0, 1.0])
 @pytest.mark.parametrize("mixed", [False, True])
 def test_scheduler_cpu_step_composes_with_gpu_rounding(monkeypatch, clip, mixed):
-    """The production composition: Unsloth's GPU stochastic rounding wrapper installed by create_scheduler, the CPU
-    step outermost. Every weight owned (both GPU batches empty) and a mixed model, clipped and not (review #11, #12,
-    #19, #55)."""
     _zoo()
     m = _load()
     sr_path = ROOT / "unsloth" / "optimizers" / "bf16_stochastic_rounding.py"
@@ -656,9 +633,7 @@ def test_scheduler_cpu_step_composes_with_gpu_rounding(monkeypatch, clip, mixed)
     wrapper = trainer._unsloth_cpu_optimizer_step
     try:
         assert wrapper is not None and wrapper.engine is not None
-        assert (
-            not trainer.optimizer._optimizer_step_pre_hooks
-        )  # no pre hook forcing one-weight GPU batches
+        assert not trainer.optimizer._optimizer_step_pre_hooks
         for _ in range(3):
             before = model.large.detach().clone()
             sum(p.float().sum() for p in model.parameters()).backward()
@@ -677,8 +652,7 @@ def test_scheduler_cpu_step_composes_with_gpu_rounding(monkeypatch, clip, mixed)
 @cuda
 @pytest.mark.gpu
 def test_no_forward_hook_and_close_restores_the_optimizer():
-    """No forward pre hook (whole-model compile reached its lock; review #10), and close() undoes every override,
-    the marker and the worker (review #34, #63, #64)."""
+    """No forward pre hook (whole-model compile reached its lock); close() undoes every override and the worker."""
     m = _load()
     model = _model()
     opt = _optimizer(model)
@@ -700,7 +674,6 @@ def test_no_forward_hook_and_close_restores_the_optimizer():
 @cuda
 @pytest.mark.gpu
 def test_unused_engine_is_collected():
-    """The worker holds only a weak reference between jobs: dropping the engine stops it (review #5)."""
     import gc
 
     m = _load()
@@ -717,22 +690,19 @@ def test_unused_engine_is_collected():
 @cuda
 @pytest.mark.gpu
 def test_zero_clip_coefficient_is_applied_not_divided():
-    """A zero coefficient (an overflowing norm) multiplies the gradient instead of dividing by zero (review #6)."""
     m = _load()
     engine = _small_engine(m)
     p = torch.nn.Parameter(_bf16(4096))
     before = p.detach().clone()
     engine.step_async([p], [_bf16(4096)], _hp(), torch.zeros((), device = "cuda")).wait_into_gpu()
     engine.wait_all()
-    assert _same(p, before)  # a zero gradient: Adam's first update is 0 / (0 + eps) = 0
+    assert _same(p, before)
     engine.close()
 
 
 @cuda
 @pytest.mark.gpu
 def test_gpu_only_step_measures_its_own_norm():
-    """A step whose gradients are all GPU-stepped measures and clips with its own norm, not the previous step's
-    (review #3)."""
     m = _load()
     model, opt, wrapper, _ = _run_cpu_step(m, 1, clip = 1.0)
     small = [p for p in model.parameters() if p.numel() < 4096]
@@ -748,7 +718,6 @@ def test_gpu_only_step_measures_its_own_norm():
 @cuda
 @pytest.mark.gpu
 def test_checkpoint_without_owned_entries_resets_them():
-    """A state dict without entries for the CPU weights starts them fresh, like stock AdamW (review #4)."""
     m = _load()
     model, opt, wrapper, _ = _run_cpu_step(m, 3, clip = 0.0)
     saved = opt.state_dict()
@@ -774,14 +743,13 @@ def test_load_with_unsupported_group_options_refuses():
     for g in saved["param_groups"]:
         g["amsgrad"] = True
     with pytest.raises(RuntimeError, match = "does not reproduce"):
-        opt.load_state_dict(saved)  # review #14
+        opt.load_state_dict(saved)
     wrapper.close()
 
 
 @cuda
 @pytest.mark.gpu
 def test_resync_waits_for_the_copy_back():
-    """Writing a master waits for the copy back still reading it (review #15, #18)."""
     m = _load()
     engine = _small_engine(m)
     p = torch.nn.Parameter(_bf16(4096))
@@ -799,7 +767,7 @@ def test_resync_waits_for_the_copy_back():
 @cuda
 @pytest.mark.gpu
 def test_module_used_twice_is_not_owned():
-    """A layer registered in two places gets two gradient callbacks per backward (review #16)."""
+    """A layer registered in two places gets two gradient callbacks per backward."""
     m = _load()
     layer = torch.nn.Linear(128, 128).to("cuda", torch.bfloat16)
     model = torch.nn.Sequential(layer, torch.nn.GELU(), layer)
@@ -811,8 +779,6 @@ def test_module_used_twice_is_not_owned():
 @cuda
 @pytest.mark.gpu
 def test_clip_with_a_host_weight_in_the_optimizer():
-    """An unowned CPU weight in the optimizer: norms meet on one device and its gradient is clipped on its own
-    (review #20, #53)."""
     m = _load()
     model = _model()
     extra = torch.nn.Parameter(torch.ones(16, dtype = torch.bfloat16))
@@ -832,7 +798,6 @@ def test_clip_with_a_host_weight_in_the_optimizer():
 @cuda
 @pytest.mark.gpu
 def test_norm_only_query_keeps_the_limit():
-    """max_norm = inf (a norm-only query) measures without clipping and keeps the configured limit (review #22)."""
     m = _load()
     model = _model()
     opt = _optimizer(model)
@@ -851,7 +816,7 @@ def test_norm_only_query_keeps_the_limit():
 @cuda
 @pytest.mark.gpu
 def test_saved_ids_follow_the_state_dict():
-    """CPU entries use the ids of the dictionary being loaded or saved, not positions (review #23, #31)."""
+    """CPU entries use the ids of the dictionary being loaded or saved, not positions."""
     m = _load()
     model, opt, wrapper, _ = _run_cpu_step(m, 2, clip = 0.0)
     saved = opt.state_dict()
@@ -863,9 +828,7 @@ def test_saved_ids_follow_the_state_dict():
         s.step.zero_()
     opt.load_state_dict(saved)
     assert all(float(s.step) == 2 for s in wrapper.engine.slots.values())
-    assert all(
-        not opt.state.get(p) for p in wrapper.owned.values()
-    )  # nothing left on the GPU optimizer
+    assert all(not opt.state.get(p) for p in wrapper.owned.values())
     again = opt.state_dict()
     assert set(again["state"]) == set(range(len(again["state"])))
     wrapper.close()
@@ -874,7 +837,6 @@ def test_saved_ids_follow_the_state_dict():
 @cuda
 @pytest.mark.gpu
 def test_weight_written_on_the_gpu_reaches_the_master():
-    """A model checkpoint load between steps is not undone by the next CPU update (review #25)."""
     m = _load()
     model = _model()
     opt = torch.optim.AdamW(_groups(model), lr = 0.0, fused = True)
@@ -890,7 +852,7 @@ def test_weight_written_on_the_gpu_reaches_the_master():
     _loss(model, x, y).backward()
     opt.step()
     torch.cuda.synchronize()
-    assert all(bool((p == 0.5).all()) for p in big)  # lr 0: the weight stays what was loaded
+    assert all(bool((p == 0.5).all()) for p in big)
     assert w.engine.master_resyncs == len(big)
     w.close()
 
@@ -898,7 +860,6 @@ def test_weight_written_on_the_gpu_reaches_the_master():
 @cuda
 @pytest.mark.gpu
 def test_host_buffers_ignore_the_default_device():
-    """Moments and step are host tensors whatever the default device (review #27, #28, #37, #38, #39)."""
     m = _load()
     engine = _small_engine(m)
     p = torch.nn.Parameter(_bf16(4096))
@@ -916,7 +877,7 @@ def test_flush_without_gradients_returns_a_norm():
     opt = _optimizer(model)
     w = m.CpuOptimizerStep(opt, max_grad_norm = 1.0, model = model, threads = 1)
     norm = w.flush(1.0)
-    assert torch.is_tensor(norm) and float(norm) == 0.0  # review #29
+    assert torch.is_tensor(norm) and float(norm) == 0.0
     w.close()
 
 
@@ -930,15 +891,14 @@ def test_nonfinite_previous_norm_is_not_used():
     w._prev_total = torch.tensor(float("inf"), device = "cuda")
     w._prev_seen = torch.tensor(1.0, device = "cuda")
     w._seen = torch.tensor(4.0, device = "cuda")
-    assert float(w._estimate()) == 4.0  # review #30
+    assert float(w._estimate()) == 4.0
     w.close()
 
 
 @cuda
 @pytest.mark.gpu
 def test_stock_load_bypass_is_adopted():
-    """A state loaded through torch's Optimizer.load_state_dict directly (portable resume) moves into the CPU
-    slots at the next step instead of being ignored (review #33)."""
+    """Portable resume loads state through torch's Optimizer.load_state_dict: the next step adopts it."""
     m = _load()
     model, opt, wrapper, _ = _run_cpu_step(m, 2, clip = 0.0)
     saved = opt.state_dict()
@@ -958,7 +918,6 @@ def test_stock_load_bypass_is_adopted():
 @cuda
 @pytest.mark.gpu
 def test_abandoned_backward_is_reset_by_zero_grad():
-    """A backward that raised after some weights were dispatched: zero_grad starts a fresh step (review #35)."""
     m = _load()
     model = _model()
     opt = _optimizer(model)
@@ -984,7 +943,7 @@ def test_strided_weights_are_not_owned():
     )  # same shape, transposed strides
     opt = _optimizer(model)
     w = m.CpuOptimizerStep(opt, model = model, threads = 1)
-    assert id(model[0].weight) not in w.owned  # review #42
+    assert id(model[0].weight) not in w.owned
     w.close()
 
 
@@ -995,14 +954,14 @@ def test_step_async_rejects_bad_inputs_before_copying():
     engine = _small_engine(m)
     a, b = torch.nn.Parameter(_bf16(4096)), torch.nn.Parameter(_bf16(4096))
     with pytest.raises(ValueError):
-        engine.step_async([a], [], _hp())  # review #65
+        engine.step_async([a], [], _hp())
     sa, sb = engine.slot(a), engine.slot(b)
     before = sa.grad.clone()
     sb.busy = True
     with pytest.raises(RuntimeError, match = "twice"):
         engine.step_async([a, b], [_bf16(4096), _bf16(4096)], _hp())
     torch.cuda.synchronize()
-    assert torch.equal(sa.grad, before) and not sa.busy  # review #72
+    assert torch.equal(sa.grad, before) and not sa.busy
     sb.busy = False
     engine.close()
 
@@ -1017,7 +976,7 @@ def test_sparse_gradient_refused():
     p = next(iter(w.owned.values()))
     p.grad = torch.zeros_like(p).to_sparse()
     with pytest.raises(RuntimeError, match = "sparse"):
-        w._ready(p)  # review #66
+        w._ready(p)
     p.grad = None
     w.close()
 
@@ -1032,7 +991,7 @@ def test_norm_accumulates_in_float32():
     g = torch.full((4097,), 98.5, device = "cuda", dtype = torch.bfloat16)
     w._account([g], ["k"])
     want = float(g.float().norm()) ** 2
-    assert abs(float(w._seen) - want) <= 1e-6 * want  # review #67: no bfloat16 norm
+    assert abs(float(w._seen) - want) <= 1e-6 * want
     w.close()
 
 
@@ -1041,7 +1000,7 @@ def test_norm_accumulates_in_float32():
 def test_unset_seed_defaults():
     m = _load()
     engine = m.CpuStepEngine(threads = 1, seed = None)
-    assert engine.seed == 3407  # review #68
+    assert engine.seed == 3407
     engine.close()
 
 
@@ -1052,23 +1011,17 @@ def test_engine_leaves_the_training_rng_alone():
     torch.manual_seed(5)
     want = torch.rand(3)
     torch.manual_seed(5)
-    engine = (
-        m.CpuStepEngine()
-    )  # thread tuning on: measured on real steps, no random benchmark (review #54)
+    engine = m.CpuStepEngine()  # thread tuning on: measured on real steps, no random benchmark
     p = torch.nn.Parameter(_bf16(4096))
     for _ in range(3):
         engine.step_async([p], [_bf16(4096)], _hp()).wait_into_gpu()
-    assert torch.equal(
-        torch.rand(3), want
-    )  # the first draw after seeding: nothing else drew from the generator
+    assert torch.equal(torch.rand(3), want)
     engine.close()
 
 
 @cuda
 @pytest.mark.gpu
 def test_reinstall_retires_the_previous_step(monkeypatch):
-    """A new optimizer (another train()) replaces the previous CPU step: its hooks go, one clip wrapper stays
-    (review #8, #32, #51, #52)."""
     _zoo()
     m = _load()
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP", "1")
@@ -1113,8 +1066,6 @@ def test_reinstall_retires_the_previous_step(monkeypatch):
 @cuda
 @pytest.mark.gpu
 def test_portable_resume_loads_cpu_moments_on_the_host():
-    """A name-keyed (portable) resume keeps the CPU weights' moments on the host and puts them straight into their
-    slots, instead of allocating them on the GPU until the first backward adopts them (Codex review on 083ee73d8)."""
     m = _load()
     sys.path.insert(0, str(ROOT / "tests" / "_shared"))
     from unsloth_models_loader import load_models_module
