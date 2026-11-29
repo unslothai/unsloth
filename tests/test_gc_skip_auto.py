@@ -24,6 +24,7 @@ NAMES = (
     "_foreign_cuda_bytes",
     "_default_checkpoint_skip_allowed",
     "_mark_checkpoint_skips",
+    "_mark_layer_kept",
     "checkpoint_skip_pending",
     "_pipeline_stand_in",
     "_fsdp2_sharded",
