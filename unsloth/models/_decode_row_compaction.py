@@ -16,7 +16,10 @@ live rows and the logits are scattered back (finished rows get zeros, which tran
 pad id). Which rows are finished is read from the stopping criteria themselves, so sampling consumes the
 same random numbers and every live row sees exactly its own logits. Only plain text decoders over full
 attention StaticCache layers take part; anything else (beams, returned scores or cache, VLMs, sliding or
-linear layers) decodes as before. UNSLOTH_DECODE_COMPACT_ROWS=0 turns it off."""
+linear layers) decodes as before. UNSLOTH_DECODE_COMPACT_ROWS=0 turns it off.
+
+Inside an opt-in GRPO rollout tail cut scope (UNSLOTH_ROLLOUT_TAIL_CUT, _rollout_tail_cut), the same stopping
+criteria also report the rows that rule stops as finished, so the call ends when only those rows are left."""
 
 import collections
 import os
@@ -147,6 +150,8 @@ class RowCompactor:
         self.steps = 0
         self.last = None
         self._previous = None
+        # Opt-in GRPO tail cut of this call (None outside a non-vLLM rollout tail cut scope).
+        self.tail = None
 
     # Finished rows, from transformers' own stopping criteria.
 
@@ -182,6 +187,9 @@ class RowCompactor:
 
         self._previous = model.__dict__.get("_get_stopping_criteria", _MISSING)
         model._get_stopping_criteria = get_stopping_criteria
+        from ._rollout_tail_cut import hf_tail_cut_for_call
+
+        self.tail = hf_tail_cut_for_call()
         return self
 
     def _record(self, is_done):
@@ -194,6 +202,17 @@ class RowCompactor:
             self.done |= is_done
         else:
             self.refusal = "stopping criteria shape"
+
+    def _tail_cut(self, input_ids, is_done):
+        """is_done plus the rows the opt-in tail cut stops at this step."""
+        if self.tail is None or self.done is None or self.done.shape != is_done.shape:
+            return is_done
+        cut = self.tail.check(input_ids, self.done)
+        if cut is None:
+            return is_done
+        STATS["tail cut rows"] += int(cut.sum())
+        self.done |= cut
+        return is_done | cut.to(is_done.device)
 
     # Per step.
 
@@ -401,6 +420,7 @@ def _recording_class():
                 compactor = self._unsloth_owner()
                 if compactor is not None:
                     compactor._record(is_done)
+                    is_done = compactor._tail_cut(input_ids, is_done)
                 return is_done
 
         _RECORDING.append(_Recording)

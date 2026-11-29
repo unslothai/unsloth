@@ -14,13 +14,19 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Opt-in GRPO rollout tail cut for colocated vLLM generation.
+"""Opt-in GRPO rollout tail cut for colocated vLLM generation and the non-vLLM generate() decode loop.
 
 A colocated `llm.generate` call decodes until its longest row ends. Once every row still running belongs to a
 group that already has `k_min` finished siblings, the remaining rows are stopped and returned as partial
 completions (sufficiency-gated termination, TailRoll, arXiv 2611.22206). Cut rows are handled exactly like
 length-truncated rows: they keep their reward in the group statistics and `mask_truncated_completions = True`
 removes them from the loss. The cut only engages when that masking is on, so the objective never changes silently.
+
+Without vLLM (fast_inference = False), the same rule runs inside the graphed generate() decode loop
+(_decode_row_compaction): the transformers stopping criteria see the cut rows as finished, so the call ends once only
+expendable rows are left. Rows stop at the step the rule first holds, keep every token sampled so far, and the random
+numbers drawn for the other rows are unchanged. Eager decode (UNSLOTH_DECODE_GENERIC_GRAPHS=0) and calls row
+compaction refuses (beams, streamers, returned scores, multimodal) are not cut.
 
 Off unless UNSLOTH_ROLLOUT_TAIL_CUT=<k_min> is set:
   UNSLOTH_ROLLOUT_TAIL_CUT_MAX_FRAC   most rows cut per generate call, as a fraction of its rows (default 0.125)
@@ -37,6 +43,8 @@ __all__ = [
     "cut_row_flags",
     "CutRows",
     "TailCutEngine",
+    "HFTailCut",
+    "hf_tail_cut_for_call",
 ]
 
 _WARNED = set()
@@ -293,6 +301,89 @@ class TailCutEngine:
         return cut_outputs
 
 
+class HFTailCut:
+    """One rollout scope of the non-vLLM decode loop: per-generate-call cut decisions share its CutRows."""
+
+    def __init__(self, group_size, k_min, max_frac, min_tokens):
+        self.group_size = int(group_size)
+        self.k_min = int(k_min)
+        self.max_frac = float(max_frac)
+        self.min_tokens = int(min_tokens)
+        self.cut_rows = CutRows()
+        self.num_rows = 0
+        self.num_cut = 0
+        self.calls = 0
+
+
+class _HFCall:
+    """One generate() call. `check(input_ids, done)` runs after every decode step's stopping criteria and returns
+    the rows to stop now (a bool tensor), or None."""
+
+    def __init__(self, scope):
+        self.scope = scope
+        self.prompt_len = None
+        self.offset = 0
+        self.ok = True
+        self.cut = False
+
+    def _first(self, input_ids, done):
+        scope = self.scope
+        rows = int(done.shape[0])
+        # The stopping criteria first run after one sampled token.
+        self.prompt_len = int(input_ids.shape[1]) - 1
+        self.offset = scope.num_rows
+        scope.num_rows += rows
+        scope.cut_rows.num_rows = scope.num_rows
+        scope.calls += 1
+        g = scope.group_size
+        if rows < g or rows % g != 0 or input_ids.shape[0] != rows or self.prompt_len < 1:
+            self.ok = False
+            return
+        # TRL lists the num_generations copies of a prompt consecutively; trust a group only when its rows share it.
+        prompts = input_ids[:, : self.prompt_len].reshape(rows // g, g, self.prompt_len)
+        if not bool((prompts == prompts[:, :1]).all()):
+            self.ok = False
+
+    def check(self, input_ids, done):
+        import torch
+
+        if not isinstance(done, torch.Tensor) or done.dim() != 1:
+            self.ok = False
+            return None
+        if self.prompt_len is None:
+            self._first(input_ids, done)
+        if not self.ok or self.cut:
+            return None
+        scope = self.scope
+        if int(input_ids.shape[1]) - self.prompt_len < scope.min_tokens:
+            return None
+        rows = int(done.shape[0])
+        running = ~done
+        groups = done.reshape(-1, scope.group_size)
+        short = running.reshape(-1, scope.group_size).any(1) & (groups.sum(1) < scope.k_min)
+        # One host sync per step (transformers' loop syncs on its own finished check every step too).
+        n_running, blocked = (int(x) for x in torch.stack((running.sum(), short.sum())).tolist())
+        if n_running == 0 or blocked or n_running > int(scope.max_frac * rows):
+            return None
+        index = torch.nonzero(running).flatten()
+        tokens = input_ids.index_select(0, index)[:, self.prompt_len :].tolist()
+        for row, ids in zip(index.tolist(), tokens):
+            scope.cut_rows.append((self.offset + row, _key(ids)))
+        scope.num_cut += n_running
+        self.cut = True
+        return running.clone()
+
+
+_HF_ACTIVE = []
+
+
+def hf_tail_cut_for_call():
+    """The per-call cut of the innermost active non-vLLM rollout scope, or None (no scope: decode is unchanged)."""
+    if not _HF_ACTIVE:
+        return None
+    return _HFCall(_HF_ACTIVE[-1])
+
+
 def _engine_of(trainer):
     llm = getattr(getattr(trainer, "vllm_generation", None), "llm", None)
     if llm is None:
@@ -301,9 +392,8 @@ def _engine_of(trainer):
 
 
 def _unsupported_reason(trainer):
-    if not getattr(trainer, "use_vllm", False):
-        return "needs use_vllm / fast_inference."
-    if getattr(trainer, "vllm_mode", "colocate") != "colocate":
+    use_vllm = bool(getattr(trainer, "use_vllm", False))
+    if use_vllm and getattr(trainer, "vllm_mode", "colocate") != "colocate":
         return "needs vllm_mode='colocate'."
     if not getattr(trainer, "mask_truncated_completions", False):
         return "needs mask_truncated_completions=True so cut rows are masked out of the loss."
@@ -312,13 +402,16 @@ def _unsupported_reason(trainer):
     accelerator = getattr(trainer, "accelerator", None)
     if accelerator is not None and getattr(accelerator, "num_processes", 1) != 1:
         return "a GRPO group can span processes; single process only."
-    if int(getattr(getattr(trainer, "args", None), "vllm_tensor_parallel_size", 1) or 1) != 1:
+    if (
+        use_vllm
+        and int(getattr(getattr(trainer, "args", None), "vllm_tensor_parallel_size", 1) or 1) != 1
+    ):
         return "vllm_tensor_parallel_size must be 1."
     if os.environ.get("UNSLOTH_GRPO_ROUTING_REPLAY", "0") == "1":
         return "routing replay needs the full routed experts of every row."
     if not _masking_site_patched(type(trainer)):
         return "this TRL version's truncation mask is not routed through Unsloth."
-    if _engine_of(trainer) is None:
+    if use_vllm and _engine_of(trainer) is None:
         return "no vLLM LLMEngine found."
     return None
 
@@ -343,6 +436,17 @@ def rollout_tail_cut_scope(trainer):
         _warn_once("k_min", f"k_min = {k_min} must be below num_generations = {group_size}.")
         yield
         return
+    if not getattr(trainer, "use_vllm", False):
+        # Non-vLLM generate(): the graphed decode loop asks hf_tail_cut_for_call() for the active scope.
+        scope = HFTailCut(group_size, k_min, max_frac, min_tokens)
+        trainer._unsloth_tail_cut_rows = scope.cut_rows
+        _HF_ACTIVE.append(scope)
+        try:
+            yield
+        finally:
+            _HF_ACTIVE.remove(scope)
+            _log_cut_ratio(trainer, scope.num_cut, scope.num_rows)
+        return
     engine = _engine_of(trainer)
     state = TailCutEngine(engine, group_size, k_min, max_frac, min_tokens)
     # The same list grows as rows are cut, so the truncation check inside `_generate` (clipped_ratio) sees them too.
@@ -364,11 +468,13 @@ def rollout_tail_cut_scope(trainer):
             engine.step = original_step
         else:
             del engine.step
-        metrics = getattr(trainer, "_metrics", None)
-        if state.num_rows and isinstance(metrics, dict) and "train" in metrics:
-            try:
-                metrics["train"]["completions/tail_cut_ratio"].append(
-                    state.num_cut / state.num_rows
-                )
-            except Exception:
-                pass
+        _log_cut_ratio(trainer, state.num_cut, state.num_rows)
+
+
+def _log_cut_ratio(trainer, num_cut, num_rows):
+    metrics = getattr(trainer, "_metrics", None)
+    if num_rows and isinstance(metrics, dict) and "train" in metrics:
+        try:
+            metrics["train"]["completions/tail_cut_ratio"].append(num_cut / num_rows)
+        except Exception:
+            pass
