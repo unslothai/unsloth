@@ -27,7 +27,7 @@ def _gpt_oss():
     return transformers.AutoModelForCausalLM.from_config(cfg, torch_dtype = torch.float32)
 
 
-def _lora_qat_model():
+def _lora_qat_model(targets = ("mlp.experts.gate_up_proj", "mlp.experts.down_proj")):
     import peft
     from unsloth.models._utils import _prepare_model_for_qat
 
@@ -36,7 +36,7 @@ def _lora_qat_model():
     downloaded = {a: getattr(experts, a).detach().clone() for a in ("gate_up_proj", "down_proj")}
     cfg = peft.LoraConfig(
         r = 4, lora_alpha = 8, target_modules = ["q_proj"],
-        target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
+        **({"target_parameters": list(targets)} if targets else {}),
     )  # fmt: skip
     model = peft.get_peft_model(model, cfg)
     with torch.no_grad():
@@ -202,3 +202,20 @@ def test_every_training_forward_path_computes_the_rounded_base_plus_delta(monkey
                 owner._parameters[name].data.copy_(saved[name])
     torch.testing.assert_close(default, reference, atol = 1e-5, rtol = 1e-5)
     torch.testing.assert_close(peft_fold, reference, atol = 1e-5, rtol = 1e-5)
+
+
+def test_rounded_stacks_without_an_adapter_warn_and_do_not_need_the_new_zoo(monkeypatch):
+    """LoRA on gate_up_proj only: down_proj trained rounded but no merge touches it, so the export copies the
+    checkpoint W; that is warned. LoRA on attention only: nothing merges onto a stack, so an old unsloth_zoo is fine."""
+    from unsloth_zoo import saving_utils as SU
+    from unsloth.models.qat_expert_stacks import raise_if_export_cannot_use_trained_stacks
+
+    model, _, _ = _lora_qat_model(targets = ("mlp.experts.gate_up_proj",))
+    with pytest.warns(UserWarning, match = r"1 MoE expert stack\(s\).*experts\.down_proj"):
+        raise_if_export_cannot_use_trained_stacks(model)
+    attention_only, _, _ = _lora_qat_model(targets = ())
+    monkeypatch.delattr(SU, "MERGE_BASE_HOOK", raising = False)
+    with pytest.raises(RuntimeError, match = "unsloth_zoo"):
+        raise_if_export_cannot_use_trained_stacks(model)
+    with pytest.warns(UserWarning, match = r"2 MoE expert stack\(s\)"):
+        raise_if_export_cannot_use_trained_stacks(attention_only)
