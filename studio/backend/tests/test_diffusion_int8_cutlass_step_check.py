@@ -755,3 +755,103 @@ def test_other_call_proportions_are_another_workload():
     assert g8._step_sig(a) != g8._step_sig(b)
     # one more render of the same step (counts double) is the same workload
     assert g8._step_sig(a) == g8._step_sig([(k_, r, t, c * 2) for k_, r, t, c in a])
+
+
+# Qwen-Image-2.1 1024^2 text encoder ids per request in the L4 round-14 sequence (prompt lengths 5 .. 200, then 25, 90)
+_QWEN_TE_IDS = (27, 34, 47, 62, 82, 112, 142, 222, 47, 112)
+_IMAGE_ROWS = 4096
+
+
+def _prefix_render(
+    studio: _Studio,
+    text_rows: int,
+    steps: int = 3,
+) -> dict:
+    """One Qwen-Image-2.1 render with prefix KV: the first step runs text + image rows, the cached steps image rows."""
+    studio.sim.launches = {"cutlass": 0, "today": 0}
+    defer.render_begin()
+    studio.rendering = True
+    try:
+        studio._steps(1, _IMAGE_ROWS + text_rows)
+        studio._steps(steps - 1, _IMAGE_ROWS)
+    finally:
+        studio.rendering = False
+        defer.render_end()
+    return dict(studio.sim.launches)
+
+
+def _decided_session(monkeypatch, render) -> tuple:
+    """Load, the first image, idle (its deferred race and step check): the studio and its refresh log."""
+    s = _Studio(monkeypatch, "capped_wins", {})
+    refreshed: list = []
+    monkeypatch.setattr(defer, "request_refresh", lambda: refreshed.append(1))
+    s.load()
+    render(s)
+    assert s.jobs, "the first image queues the deferred race"
+    s.idle()
+    assert g8._CUT_STEP.get(0), "and its sustained whole-step check"
+    refreshed.clear()
+    return s, refreshed
+
+
+def test_prompt_length_changes_race_nothing_once_the_shapes_are_decided(monkeypatch):
+    """L4 round 14: one process, prompt lengths 5 .. 200. The prefix step's rows move with the prompt (4123 .. 4318);
+    each new 64-row bucket queued a live race the next render waited on (7.9 s) and re-recorded its CUDA graphs on.
+    The shapes were decided at the first image: no later request races, re-checks or re-records anything."""
+    s, refreshed = _decided_session(monkeypatch, lambda s_: _prefix_render(s_, _QWEN_TE_IDS[0]))
+    races, sig = s.races["outside"], g8._CUT_STEP[0]["sig"]
+    for ids in _QWEN_TE_IDS[1:]:
+        _prefix_render(s, ids)
+        assert not s.jobs, f"{ids} text rows queued a race / step check"
+    assert s.races == {"in_render": 0, "outside": races}
+    assert not refreshed, "a later render was told to re-record its graphs"
+    assert g8._CUT_STEP[0]["sig"] == sig
+
+
+def test_joint_rows_moving_with_the_prompt_keep_the_step_verdict(monkeypatch):
+    """A joint model with no prefix cache (every step text + image rows): another prompt length moves every large
+    call's bucket. The step check's workload is the decided race point, so neither a race nor a check re-fires."""
+    s, refreshed = _decided_session(monkeypatch, lambda s_: s_.render())
+    races, sig = s.races["outside"], g8._CUT_STEP[0]["sig"]
+    first = s.render()["cutlass"]
+    for extra in (60, 120, 200, 400, 900):
+        assert s.render(rows_at = 4100 + extra)["cutlass"] == first
+        assert not s.jobs, f"+{extra} text rows queued a race / step check"
+    assert s.races["outside"] == races and not refreshed
+    assert g8._CUT_STEP[0]["sig"] == sig
+
+
+def test_another_resolution_still_races_its_rows(monkeypatch):
+    """Rows further than ``cut.DECIDED_ROWS`` from every decided point (another resolution) still race once."""
+    s, _ = _decided_session(monkeypatch, lambda s_: s_.render())
+    s.render(rows_at = 4100 + cut.DECIDED_ROWS + 64)
+    assert s.jobs
+    s.idle()
+    key = g8._cut_key(28672, 5376, torch.float32, torch.bfloat16, False)
+    assert cut.row_bucket(4100 + cut.DECIDED_ROWS + 64) in g8._CUT_PLAN[0][key]
+
+
+def test_decided_rows_zero_races_every_new_bucket_as_before(monkeypatch):
+    monkeypatch.setenv(cut.DECIDED_ROWS_ENV, "0")
+    s, _ = _decided_session(monkeypatch, lambda s_: _prefix_render(s_, _QWEN_TE_IDS[0]))
+    _prefix_render(s, 82)
+    assert s.jobs
+
+
+def test_slot_point_is_the_point_slot_reads():
+    entries = (
+        {512: 0, 4096: 1, 16384: 2},
+        {512: 0, 4096: 1, 4160: 2, 16384: None},
+        {512: 0, 4160: 2, 16384: 1},
+        {512: 1, 2112: 0, 4160: 2},
+        {4224: 0},
+        {512: 0},
+        {},
+    )
+    for entry in entries:
+        for m in range(1, 20000, 37):
+            p = cut.slot_point(m, entry)
+            assert cut.slot(m, entry) == (entry.get(p) if p is not None else None), (m, entry)
+            d = cut.decided_point(m, entry)
+            if d is not None:
+                assert d == p and cut.slot(d, entry) == cut.slot(m, entry), (m, entry)

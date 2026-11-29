@@ -1534,12 +1534,16 @@ def _count_step_call(mix: dict, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> 
     if m < cut._LARGE_M or m >= cut._HUGE_M:
         return
     key = _cut_key(w.shape[0], w.shape[1], xs.dtype, ws.dtype, bias is not None)
+    # rows the prompt moved within a decided point's band are that point's workload: no new step signature
+    entry = (_CUT_PLAN.get(a.device.index) or {}).get(key)
+    point = cut.decided_point(m, entry) if entry else None
+    b = point if point is not None else cut.row_bucket(m)
     rec = mix.get(key)
     if rec is None:
-        mix[key] = [1, cut.row_bucket(m)]
+        mix[key] = [1, b]
     else:
         rec[0] += 1
-        rec[1] = cut.row_bucket(m)
+        rec[1] = b
 
 
 def _step_mix(index: int) -> list:
@@ -1950,6 +1954,8 @@ def _live_race_later(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) ->
     b = cut.row_bucket(m)
     if later is None or not entry or b in entry or (key, b) in later["want"]:
         return
+    if cut.decided_point(m, entry) is not None:
+        return  # rows a prompt length moved: the serving point's verdict stands, no race, check or graph re-record
     tried = _CUT_LIVE.get(index) or set()
     if (key, b) in tried or sum(1 for k_, _b in tried if k_ == key) >= cut._MAX_ROW_RACES:
         return
