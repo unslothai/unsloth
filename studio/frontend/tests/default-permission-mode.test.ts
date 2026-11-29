@@ -24,9 +24,8 @@ const STORE = new URL(
 const { sanitizeThreadScopedSettings } = await import(
   "../src/features/chat/utils/thread-scoped-settings.ts"
 );
-type Runtime = typeof import(
-  "../src/features/chat/stores/chat-runtime-store.ts",
-);
+// biome-ignore format: a trailing comma inside typeof import() does not parse.
+type Runtime = typeof import("../src/features/chat/stores/chat-runtime-store.ts");
 
 const MODE_KEY = "unsloth_chat_permission_mode";
 const CHAT = "chat-open-in-settings";
