@@ -11530,15 +11530,6 @@ def _prepare_model_for_qat(
     install_float8_fake_quant_ste(model)
     # torchao swaps only Linear / Embedding: packed 3-D MoE expert stacks get their own weight fake quant.
     from .qat_expert_stacks import prepare_expert_stacks_for_qat
-
-    # A distilling model's teacher is its 16-bit base: refuse before the in-place rounding of frozen stacks.
-    expert_stacks = prepare_expert_stacks_for_qat(
-        model,
-        torchao_config,
-        refuse_rounding = "qat_distill"
-        if getattr(model, "_unsloth_qat_distill", None) is not None
-        else None,
-    )
     from ._qat_lora_merged import (
         install_qat_lora_merged,
         qat_lora_mode_from_legacy,
@@ -11548,9 +11539,34 @@ def _prepare_model_for_qat(
     # get_peft_model defaults to "auto" (merged); direct callers keep base-only QAT unless they ask.
     lora_mode = qat_lora_mode_from_legacy(lora_mode, lora_merged)
     lora_mode = resolve_qat_lora_mode(lora_mode, default = lora_default)
+    if lora_mode == "auto":
+        from .qat_expert_stacks import merged_expert_stacks_refusal
+
+        # "auto" falls back to base-only QAT where merged training cannot apply; "merged" raises below.
+        refusal = merged_expert_stacks_refusal(model, torchao_config)
+        if refusal is not None:
+            warnings.warn(
+                "Unsloth: QAT trains the base only (qat_lora_mode = 'base'), since merged QAT-LoRA cannot "
+                f"train this model's MoE expert stacks: {refusal}.",
+                stacklevel = 2,
+            )
+            lora_mode = "base"
+    # Merged QAT-LoRA: LoRA-adapted frozen stacks train on Q(W + delta) (models/_qat_lora_merged_experts.py).
+    # A distilling model's teacher is its 16-bit base: refuse before the in-place rounding of frozen stacks.
+    expert_stacks = prepare_expert_stacks_for_qat(
+        model,
+        torchao_config,
+        lora_merged = lora_mode != "base",
+        refuse_rounding = "qat_distill"
+        if getattr(model, "_unsloth_qat_distill", None) is not None
+        else None,
+    )
     if lora_mode != "base":
         # Before the memo and the in-place rounding: both treat the base weight as the quantized one.
-        merged = install_qat_lora_merged(model, strict = lora_mode == "merged")
+        from ._qat_lora_merged_experts import lora_merged_expert_stack_count
+        merged = install_qat_lora_merged(
+            model, strict = lora_mode == "merged"
+        ) + lora_merged_expert_stack_count(model)
         if merged:
             print(
                 f"Unsloth: QAT trains the merged weight Q(W + s * B @ A) on {merged} LoRA layers, so the "
