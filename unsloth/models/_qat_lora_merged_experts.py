@@ -294,6 +294,16 @@ except Exception:
     pass
 
 
+_EXPORT_CACHE = (
+    OrderedDict()
+)  # (experts module, attr, key) -> Q(M): at most 2 stacks for the whole export
+
+
+def release_export_cache():
+    """Drop the Q(M) stacks the export cached; qat_expert_stacks.release_export_caches calls it when an export ends."""
+    _EXPORT_CACHE.clear()
+
+
 class _MergedWeightHook:
     """unsloth_zoo.saving_utils.MERGED_WEIGHT_HOOK: the trained Q(M) in place of a merged expert tensor.
 
@@ -303,9 +313,6 @@ class _MergedWeightHook:
 
     def __init__(self, owner):
         self.owner = owner
-        self._cache = (
-            OrderedDict()
-        )  # (attr, key) -> Q(M) stack: per-expert merges ask once per expert and role
 
     def _stack(self, state):
         adapter = next(
@@ -315,16 +322,19 @@ class _MergedWeightHook:
             state.attr,
             state.key_for(adapter),
         )  # the merged adapter's own key, even while it is disabled
-        stack = self._cache.get(key)
+        key = (id(self.owner),) + key
+        stack = _EXPORT_CACHE.get(key)
         if stack is None:
             stack = state.quantized(adapter)
-            self._cache[key] = stack
-            while len(self._cache) > 2:
-                self._cache.popitem(last = False)
+            _EXPORT_CACHE[key] = stack
+            while (
+                len(_EXPORT_CACHE) > 2
+            ):  # across the whole model: the export walks the stacks in turn
+                _EXPORT_CACHE.popitem(last = False)
         return stack
 
     def release(self):
-        self._cache.clear()
+        release_export_cache()
 
     def __call__(
         self,

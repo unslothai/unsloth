@@ -395,6 +395,11 @@ _UNMERGED = {}  # the one stack (minus merged adapter deltas) the export is merg
 def release_export_caches():
     """Drop the float32 stack copy a merge after `merge_adapter()` holds; called when the export ends."""
     _UNMERGED.clear()
+    import sys
+
+    merged = sys.modules.get(__name__.rpartition(".")[0] + "._qat_lora_merged_experts")
+    if merged is not None:
+        merged.release_export_cache()
 
 
 class _MergeBaseHook:

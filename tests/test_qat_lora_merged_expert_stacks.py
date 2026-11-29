@@ -521,3 +521,18 @@ def test_unloading_without_merging_restores_the_rounded_base():
     sd = {k: v for k, v in plain.state_dict().items() if k.endswith(STACKS)}
     for k, v in sd.items():
         assert torch.equal(v, experts._parameters[k.rsplit(".", 1)[1]].detach())
+
+
+def test_the_export_cache_is_bounded_across_the_model_and_released():
+    from unsloth.models import _qat_lora_merged_experts as M
+    from unsloth.models.qat_expert_stacks import release_export_caches
+
+    model, wrappers, downloaded, experts = _merged_model()
+    other_model, other_wrappers, _, other_experts = _merged_model()
+    for owner, ws in ((experts, wrappers), (other_experts, other_wrappers)):
+        hook = owner.__dict__[M.MERGED_WEIGHT_HOOK]
+        for name in ws:
+            hook._stack(_state(owner, name))
+    assert len(M._EXPORT_CACHE) == 2  # four stacks asked for, two kept in total
+    release_export_caches()
+    assert not M._EXPORT_CACHE
