@@ -48,6 +48,7 @@ except ImportError:  # unsloth_zoo predates the scope
 from ..device_type import DEVICE_COUNT, DEVICE_TYPE, clean_gpu_cache
 from . import _decode_graphs
 from .rl_replacements import (
+    _EXPERIMENTAL_FAST_GENERATE,
     _class_source,
     _unsloth_forward_returns_hidden_states,
     _unsloth_get_model_config,
@@ -533,13 +534,28 @@ def PatchRL(FastLanguageModel):
                 setattr(current_trainer, unwrap, unsloth_unwrap_model_for_generation)
             except:
                 continue
+
+    @contextmanager
+    def unsloth_unwrap_model_for_generation_experimental(model, *args, **kwargs):
+        # Only training rollouts: an eval-mode model (GKD's frozen teacher, SDFT evaluation) keeps TRL's context, since
+        # Unsloth's exits into for_training() with the cache off.
+        context = (
+            unsloth_unwrap_model_for_generation if model.training else unwrap_model_for_generation
+        )
+        with context(model, *args, **kwargs) as unwrapped_model:
+            yield unwrapped_model
+
     # TRL >= 0.29 trainers under trl.experimental (Online DPO, GKD, PPO, ...) would otherwise roll out in the
-    # training forward. UNSLOTH_RL_EXPERIMENTAL_FAST_GENERATE=0 swaps only PPO's.
-    fast_generate = os.environ.get("UNSLOTH_RL_EXPERIMENTAL_FAST_GENERATE", "1") != "0"
+    # training forward. UNSLOTH_RL_EXPERIMENTAL_FAST_GENERATE=0 (read at import) swaps only PPO's.
     for name, experimental_module in _import_trl_experimental_trainers().items():
-        if (fast_generate or name == "ppo") and hasattr(experimental_module, unwrap):
+        if (_EXPERIMENTAL_FAST_GENERATE or name == "ppo") and hasattr(experimental_module, unwrap):
+            wrapper = (
+                unsloth_unwrap_model_for_generation
+                if name == "ppo"
+                else unsloth_unwrap_model_for_generation_experimental
+            )
             try:
-                setattr(experimental_module, unwrap, unsloth_unwrap_model_for_generation)
+                setattr(experimental_module, unwrap, wrapper)
             except Exception:
                 continue
     Trainer.prediction_step = unsloth_prediction_step
