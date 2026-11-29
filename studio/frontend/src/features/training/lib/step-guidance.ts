@@ -54,8 +54,7 @@ export function rowsAfterAutomaticEvalHoldout(
   >,
   isMlx: boolean,
 ): number {
-  // Raw text can drop blank rows before deciding whether any holdout is possible.
-  // The preview only knows the unfiltered count, so keep the existing estimate.
+  // Raw text can drop blank rows before the holdout decision; the unfiltered count is an estimate.
   if (config.trainingMethod === "cpt" || isRawTextDatasetFormat(config.datasetFormat)) return rows;
   const standaloneAudio = config.isAudioModel && !config.isVisionModel;
   const torchAudioVlm = !isMlx && config.isAudioModel && config.isDatasetAudio;
