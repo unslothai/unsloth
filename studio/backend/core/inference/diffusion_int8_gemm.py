@@ -2003,12 +2003,18 @@ def _persist_inherited(index: int, items: list) -> None:
         return  # without row races the next load races the 4096-row point only
     table = _cut_cache_read()
     cached = table.get(ckey) if isinstance(table.get(ckey), dict) else {}
+    plan = _CUT_PLAN.get(index) or {}
     changed = False
     for key, b, point in items:
         hit = cached.get(repr(key))
         if not isinstance(hit, dict) or str(point) not in hit or str(b) in hit:
             continue
         if hit[str(point)] == _CUT_SKIPPED:
+            continue
+        # a sustained step veto sends the point back to today's path in the plan only, not in the race cache:
+        # inherit only the tile the point serves now, else the next load would route the bucket to the vetoed tile
+        entry = plan.get(key)
+        if not entry or cut.slot(point, entry) is None or cut.slot(point, entry) != hit[str(point)]:
             continue
         hit[str(b)] = hit[str(point)]
         changed = True

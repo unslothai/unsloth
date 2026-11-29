@@ -882,3 +882,26 @@ def test_the_next_load_reads_back_the_buckets_a_prompt_moved(monkeypatch):
         _prefix_render(s2, ids)
         s2.idle()
     assert s2.races == {"in_render": 0, "outside": 0}
+
+
+def test_a_step_vetoed_point_is_not_inherited_by_the_buckets_a_prompt_moved(monkeypatch):
+    """On a card whose sustained whole-step check sends the CUTLASS winners back to Triton, the veto lives in the
+    plan, not in the race cache. A prompt-moved bucket must not inherit the cached (vetoed) tile, or the next load
+    would route it to the known-slower CUTLASS path while the veto only covers the original bucket."""
+    disk: dict = {}
+    s = _Studio(monkeypatch, "ada_droop", disk)
+    s.load()
+    _prefix_render(s, _QWEN_TE_IDS[0])
+    s.idle()
+    assert g8._CUT_STEP[0]["keep"] is False
+    for ids in _QWEN_TE_IDS[1:]:
+        _prefix_render(s, ids)
+    key = g8._cut_key(28672, 5376, torch.float32, torch.bfloat16, False)
+    cached = disk["modelled card|race key"][repr(key)]
+    for ids in (82, 222):
+        assert str(cut.row_bucket(_IMAGE_ROWS + ids)) not in cached, cached
+    s2 = _Studio(monkeypatch, "ada_droop", disk)
+    s2.load()
+    plan = g8._CUT_PLAN.get(0) or {}
+    for ids in (82, 222):
+        assert cut.slot(cut.row_bucket(_IMAGE_ROWS + ids), plan.get(key) or {}) is None
