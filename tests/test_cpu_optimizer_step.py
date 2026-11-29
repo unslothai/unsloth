@@ -66,7 +66,7 @@ def test_env_installs_on_trainer(monkeypatch):
     assert m.install_cpu_optimizer_step(trainer) is True
     assert getattr(trainer.create_scheduler, "_unsloth_cpu_step", False)
     assert m.install_cpu_optimizer_step(trainer) is True
-    src = (ROOT / "unsloth" / "models" / "_utils.py").read_text()
+    src = (ROOT / "unsloth" / "models" / "_utils.py").read_text(encoding = "utf-8")
     assert "install_cpu_optimizer_step" in src
 
 
@@ -202,7 +202,7 @@ def test_device_hyperparameters_are_not_owned():
 
 
 def test_auto_fit_installer_always_runs():
-    src = (ROOT / "unsloth" / "models" / "_utils.py").read_text()
+    src = (ROOT / "unsloth" / "models" / "_utils.py").read_text(encoding = "utf-8")
     assert "if not cpu_step or auto_fit_forced" not in src
     i = src.index("install_cpu_optimizer_step(self)")
     block = src[i : i + 900]
