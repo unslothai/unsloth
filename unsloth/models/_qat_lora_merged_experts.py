@@ -208,7 +208,10 @@ class _MergedStack:
         )
 
     def _delta(self, adapter):
-        with torch.no_grad():
+        """The adapter's delta outside any autocast region, so the refresh inside a mixed-precision forward and the
+        export (outside it) form the same delta and so the same Q(W + delta)."""
+        device = self.wrapper.lora_A[adapter].weight.device.type
+        with torch.no_grad(), torch.autocast(device_type = device, enabled = False):
             return self.wrapper.get_delta_weight(adapter).detach()
 
     def quantized(

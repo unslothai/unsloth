@@ -536,3 +536,19 @@ def test_the_export_cache_is_bounded_across_the_model_and_released():
     assert len(M._EXPORT_CACHE) == 2  # four stacks asked for, two kept in total
     release_export_caches()
     assert not M._EXPORT_CACHE
+
+
+def test_a_refresh_inside_autocast_builds_the_same_residual():
+    """A mixed-precision forward refreshes R inside autocast; the export forms Q(W + delta) outside it. Both must use
+    the same delta."""
+    model, wrappers, downloaded, experts = _merged_model()
+    mlp = model.base_model.model.model.layers[0].mlp
+    with torch.no_grad():
+        for w in wrappers.values():
+            w.lora_B["default"].weight.add_(0.01)
+        with torch.autocast("cpu", dtype = torch.bfloat16):
+            mlp(_x())
+    inside = {n: experts._parameters[n].detach().clone() for n in wrappers}
+    for n in wrappers:
+        _state(experts, n).refresh(force = True)
+        assert torch.equal(experts._parameters[n].detach(), inside[n])
