@@ -165,8 +165,7 @@ async def _render_group(
     prompts = [member.prompt for member in group for _ in member.seeds]
     seeds = [s for member in group for s in member.seeds]
     owners = [member.owner for member in group]
-    # A seeded row is admitted only at the sizes its verdict holds exact: the engine must not halve this call on OOM
-    # (into a size never admitted for it). The OOM comes back here, and the split below re-applies ``seeded_fits``.
+    # Seeded rows are exact only at admitted sizes: let the OOM reach the split below, which re-applies ``seeded_fits``.
     pinned = seeded_fits is not None and any(member.seeded for member in group)
     try:
         with no_oom_split() if pinned else nullcontext():

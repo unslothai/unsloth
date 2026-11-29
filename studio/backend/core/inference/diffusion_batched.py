@@ -70,8 +70,7 @@ def chunk_jobs(jobs: list[tuple[str, int]], batch_size: int) -> list[list[tuple[
     return [jobs[i : i + per_forward] for i in range(0, len(jobs), per_forward)]
 
 
-# Set where a batch is only valid at the size it was admitted at (a seeded cohort, a race arm): an OOM then raises
-# to the caller instead of halving the chunk inside generate().
+# Set where a batch is valid only at its admitted size: an OOM raises instead of halving inside generate().
 _OOM_SPLIT_BLOCKED: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "unsloth_diffusion_oom_split_blocked", default = False
 )

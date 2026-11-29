@@ -208,9 +208,7 @@ def device_class(state: Any) -> Optional[str]:
 
 
 def pipe_device_class(pipe: Any) -> Optional[str]:
-    """The card a pipe's denoiser runs on: its first CUDA weight (a leading weight left on host does not decide it),
-    else the pipe's execution device, else the current CUDA device for a load whose weights all stream from host.
-    None without CUDA."""
+    """Card of the pipe's first CUDA weight, else its execution device, else the current device; None without CUDA."""
     try:
         import torch
 
@@ -279,7 +277,6 @@ LOAD_FIELDS = ("precision", "memory_mode")
 
 
 def load_config(state: Any) -> Optional[dict]:
-    """The load fields a verdict is matched on (``LOAD_FIELDS``), None without a state."""
     if state is None:
         return None
     quant = getattr(state, "transformer_quant", None)
@@ -323,13 +320,11 @@ def _state_of_pipe(pipe: Any) -> Optional[Any]:
 
 
 def pipe_config(pipe: Any) -> Optional[dict]:
-    """``load_config`` of the state serving ``pipe``; None (no verdict that records its load applies) without one."""
     return load_config(_state_of_pipe(pipe))
 
 
 def covers(verdict: Any, config: Optional[dict]) -> bool:
-    """Whether ``verdict`` was measured on a load like ``config``: every ``LOAD_FIELDS`` entry it records matches
-    (a verdict that records none, a video verdict or an older local one, keeps its family / card / path scope)."""
+    """Every ``LOAD_FIELDS`` entry the verdict records matches ``config``; a verdict recording none keeps its scope."""
     if not isinstance(verdict, dict):
         return False
     for name in LOAD_FIELDS:
@@ -345,8 +340,7 @@ def lookup(
     path: str,
     config: Any = _UNSET,
 ) -> Optional[dict]:
-    """The verdict that applies (this path's own, else ``any``); local entries over shipped ones. Given ``config``
-    (``load_config``), only a verdict that ``covers`` that load applies."""
+    """This path's verdict, else ``any``; local over shipped; with ``config`` only one that ``covers`` it."""
     if not family or not device:
         return None
     local = _read()
@@ -370,21 +364,16 @@ def quality_ok(state: Any, path: str) -> bool:
 
 
 def seeded_quality_ok(state: Any, path: str) -> bool:
-    """Whether this family's PASS verdict on this card, path and load also admits explicitly seeded rows
-    (``seeded``)."""
     found = _lookup_state(state, path)
     return passes(found) and found.get("seeded") is True and found.get("neighbour_exact") is True
 
 
 def any_quality_ok(state: Any) -> bool:
-    """Whether some path of this family on this card and load has a PASS verdict (status may report the measured
-    mode)."""
     return any(passes(_lookup_state(state, p)) for p in ("eager", "graph"))
 
 
 def gate(verdict: Any, state: Any) -> Any:
-    """``verdict`` as it may serve: a promoted one without a PASS for its family, card, path and load is not
-    promoted."""
+    """Demote a promoted verdict lacking a PASS for its family, card, path and load."""
     if not isinstance(verdict, dict) or not verdict.get("promoted"):
         return verdict
     path = path_of(verdict)

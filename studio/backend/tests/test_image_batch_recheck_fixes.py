@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Image request batching recheck: the card a verdict is read for, the configuration it was measured on, and the
-seeded-size rule through the engine's OOM backoff and the race."""
+"""Image batching recheck: verdict card, measured load, and seeded sizes through OOM backoff and the race."""
 
 from __future__ import annotations
 
@@ -127,7 +126,6 @@ def test_anima_row_fusion_reads_the_serving_load(monkeypatch, no_local_verdicts)
         pipe = pipe, transformer_quant = None, memory_mode = "auto", gguf_filename = None
     )
     assert quality.family_card_ok("anima", pipe)
-    # A workflow pipe sharing the denoiser reads the same load.
     assert quality.family_card_ok("anima", types.SimpleNamespace(transformer = denoiser))
     backend._state.transformer_quant = "int8"
     assert not quality.family_card_ok("anima", pipe)
@@ -244,8 +242,7 @@ def test_a_seeded_cohort_is_never_split_by_the_engine_into_an_unadmitted_size(zi
         )
 
     parts = asyncio.run(run())
-    # Admitted only at 3: the OOM at 3 comes back to the coalescer, whose halves (2 + 1) are not seeded sizes, so
-    # every row renders alone instead of the seeded one riding a size-2 chunk.
+    # Halves (2 + 1) of the OOM at 3 are not seeded sizes, so every row renders alone.
     assert pipe.batch_attempts == [3]
     assert parts == {}
 
@@ -291,7 +288,6 @@ def test_the_race_does_not_promote_a_size_the_engine_had_to_split(zimage, monkey
         clock = lambda: clock[0],
     )["sizes"]["3"]
     assert verdict["promoted"] is False and "out of memory" in verdict["failed"]
-    # A capacity failure is not a measurement: nothing is stored.
     assert verdict["persisted"] is False and recorded == []
     assert 2 not in pipe.batch_attempts
 
