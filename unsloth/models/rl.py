@@ -6631,9 +6631,7 @@ def _async_grpo_sampler_kl_compute_loss(compute_loss, masked = False):
     return functools.wraps(compute_loss)(namespace[compute_loss.__name__])
 
 
-# TOPR (Tapered Off-Policy REINFORCE, arXiv 2503.14286 Eq. 6): a completion with advantage >= 0 is trained on
-# as on-policy REINFORCE (no importance weight); one with advantage < 0 is weighted by its sequence ratio
-# pi_theta(y) / pi_rollout(y) truncated to [0, 1], held constant. AsyncGRPO's old_log_probs are the sampler's.
+# TOPR (arXiv 2503.14286 Eq. 6): weight 1 if A >= 0, else min(1, seq pi_theta / pi_rollout); old_log_probs = sampler's.
 _ASYNC_GRPO_TOPR = (
     "{i}with torch.no_grad():\n"
     "{i}    _unsloth_seq_log_ratio = torch.zeros("

@@ -1056,8 +1056,6 @@ def test_tensor_save_wraps_once():
 
 
 def _topr_oracle(log_probs, old_log_probs, advantages, segment_id, n_tokens):
-    # TOPR (arXiv 2503.14286 Eq. 6) in fp64 on Python floats: A >= 0 -> weight 1, A < 0 -> min(1, pi(y) / mu(y)),
-    # the weight held constant; TRL's AsyncGRPO normaliser 1 / global_n_tokens. Returns the loss and d loss / d logp.
     seq = {}
     for lp, old, s in zip(log_probs, old_log_probs, segment_id):
         seq[s] = seq.get(s, 0.0) + (lp - old)
@@ -1084,9 +1082,7 @@ def _trl_async_grpo_trainer():
 
 
 def _topr_case():
-    # Three completions of a packed row plus one row-padding target (token_index -1). Segment 0: positive
-    # advantage and a sequence ratio far above 1 (still weight 1); segment 1: negative advantage, sequence
-    # log ratio -2.5 (weight e^-2.5); segment 2: negative advantage, sequence log ratio +88 (truncated to 1).
+    # Seg 0: A>0, ratio >> 1 (w 1); seg 1: A<0, log ratio -2.5 (w e^-2.5); seg 2: A<0, log ratio +88 (w 1).
     log_probs = [-0.5, -1.0, -2.0, -0.25, -3.0, -0.1, -0.7]
     log_ratio = [20.0, 1e-8, -2.0, -0.5, 1e-4, 87.9999, -1e-4]
     segment_id = [0, 0, 1, 1, 2, 2, 2]
@@ -1119,7 +1115,7 @@ def _real_trl_inputs(
         "global_n_tokens": torch.tensor([float(n)], **f64),
         "global_n_forward_tokens": torch.tensor([float(n)]),
         "mean_seq_len": torch.tensor([float(n) / 3]),
-        # TRL 1.16 / 1.17 read the tree sizes straight from inputs (1.18+ through unpad_tree, stubbed below).
+        # TRL 1.16/1.17 read tree sizes from inputs; 1.18+ use unpad_tree, which is stubbed in _run_real_topr.
         "tree_kv_index": torch.full((1, 1), -1),
         "tree_cu_seqlens_q": torch.full((1, 1), -1),
         "tree_cu_seqlens_k": torch.full((1, 1), -1),
@@ -1162,7 +1158,6 @@ def _run_real_topr(
     module, AsyncGRPOTrainer = _trl_async_grpo_trainer()
     ns = _load()
     if "segment_id" not in inspect.getsource(AsyncGRPOTrainer.compute_loss):
-        # TRL 1.13 - 1.15: no per-sample segment ids, so TOPR is refused rather than mis-applied.
         with pytest.raises(ValueError, match = "TOPR cannot be applied"):
             ns["_async_grpo_topr_compute_loss"](AsyncGRPOTrainer.compute_loss)
         pytest.skip(reason = "installed TRL predates the per-token-sum AsyncGRPO loss (1.16)")
@@ -1187,16 +1182,13 @@ def test_topr_matches_the_fp64_oracle_on_the_installed_trl_loss(monkeypatch):
     want_loss, want_grad = _topr_oracle(log_probs, old, advantages, segment_id, len(log_probs))
     assert loss.item() == pytest.approx(want_loss, rel = 1e-12, abs = 1e-15)
     assert lp.grad.tolist() == pytest.approx(want_grad, rel = 1e-12, abs = 1e-15)
-    # The padding target (token_index -1) never enters, and the +88 log ratio is truncated, not overflowed.
     assert torch.isfinite(lp.grad).all()
-    # Gradient accumulation: TRL's 1 / current_gradient_accumulation_steps applies unchanged.
     lp2 = lp.detach().clone().requires_grad_(True)
     _run_real_topr(monkeypatch, lp2, old, segment_id, advantages, ga = 4).backward()
     assert lp2.grad.tolist() == pytest.approx([g / 4 for g in want_grad], rel = 1e-12)
 
 
 def test_topr_is_reinforce_when_on_policy(monkeypatch):
-    # pi_theta = pi_rollout: every weight is 1, so the loss is -sum(A log p) / N for either advantage sign.
     log_probs, _, segment_id, advantages = _topr_case()
     lp = torch.tensor(log_probs, dtype = torch.float64, requires_grad = True)
     loss = _run_real_topr(monkeypatch, lp, list(log_probs), segment_id, advantages)
@@ -1210,14 +1202,12 @@ def test_topr_is_reinforce_when_on_policy(monkeypatch):
 
 def test_topr_gradcheck_and_bf16(monkeypatch):
     log_probs, old, segment_id, advantages = _topr_case()
-    # The weight is held constant (stop-gradient), so finite differences match autograd only where it is locally
-    # constant: shift segment 1 to a positive sequence log ratio (weight truncated at 1) for the gradcheck.
+    # Weight is stop-gradient, so gradcheck only agrees where it is locally constant: seg 1 gets a positive log ratio.
     shifted = [o - 2.0 if s == 1 else o for o, s in zip(old, segment_id)]
     lp = torch.tensor(log_probs, dtype = torch.float64, requires_grad = True)
     assert torch.autograd.gradcheck(
         lambda x: _run_real_topr(monkeypatch, x, shifted, segment_id, advantages), (lp,)
     )
-    # bf16 log probs (the trainer's real dtype): the sequence ratio is summed in fp32, error stays at bf16 rounding.
     lpb = torch.tensor(log_probs, dtype = torch.bfloat16, requires_grad = True)
     oldb = torch.tensor(old, dtype = torch.bfloat16).tolist()
     _run_real_topr(monkeypatch, lpb, oldb, segment_id, advantages).backward()
@@ -1229,9 +1219,7 @@ def test_topr_gradcheck_and_bf16(monkeypatch):
 
 def test_topr_refusals(fake_trl):
     mod, calls = fake_trl
-    mod.AsyncGRPOTrainer.compute_loss = (
-        _ppo_compute_loss  # TRL 1.13-1.15 shape: no per-sample segment_id
-    )
+    mod.AsyncGRPOTrainer.compute_loss = _ppo_compute_loss  # TRL 1.13-1.15 shape (no segment_id)
     _load(fast_backbone_types = (FastBackbone,))["patch_trl_async_grpo"]()
     peft = Peft(CausalLM(FastBackbone()))
     cfg = mod.AsyncGRPOConfig("o")
@@ -1247,7 +1235,6 @@ def test_topr_refusals(fake_trl):
         mod.AsyncGRPOTrainer(peft, None, args = cfg, unsloth_topr = True, unsloth_sampler_kl_coef = 0.1)
     with pytest.raises(ValueError, match = "TOPR cannot be applied"):
         mod.AsyncGRPOTrainer(peft, None, args = cfg, unsloth_topr = True)
-    assert calls["init"] == []  # every refusal lands before TRL's init
-    # Off by default: TRL's own method, no instance override.
+    assert calls["init"] == []
     plain = mod.AsyncGRPOTrainer(peft, None, args = cfg)
     assert "compute_loss" not in vars(plain)
