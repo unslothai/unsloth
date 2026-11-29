@@ -4163,10 +4163,8 @@ def h3_image_te_fetch_repo(
     scheme: Optional[str],
     cache_dir: Optional[str] = None,
 ) -> str:
-    """The repo the encoder's files are fetched from: the byte-identical unsloth mirror of ``text_encoder_repo``
-    (``MiniMaxAI/MiniMax-H3`` -> ``unsloth/MiniMax-H3``, the video family's mirror pair) through the same
-    ``prefer_ungated_mirror`` every base fetch uses. Its opt-outs hold: a local folder, an upstream whose cached
-    snapshot already holds the files this scheme reads, and ``UNSLOTH_DIFFUSION_NO_MIRROR``. No network."""
+    """The repo the encoder's files are fetched from: the byte-identical unsloth mirror of ``text_encoder_repo``,
+    unless the path is local, the upstream is already cached, or ``UNSLOTH_DIFFUSION_NO_MIRROR`` is set."""
     from .diffusion_families import _root_holds_upstream, prefer_ungated_mirror
 
     files = (
@@ -6191,11 +6189,9 @@ def load_minimax_h3_image_pipeline(
     "int8" (Studio's hosted ConvRot conditioner) or None (bf16). ``text_encoder`` / ``transformer`` hand in prebuilt
     components (tests, a hosted prequant DiT).
 
-    ``on_dit_source(scheme)`` is told which DiT files the load is about to fetch, before it fetches them: the hosted
-    ``scheme`` checkpoint, or None for the released bf16 shards (also after a hosted file turned out missing), so
-    the load-progress plan counts the files this load really reads. ``on_te_source(source)`` is told when the encoder
-    files differ from the requested scheme's: "deferred" (short host memory, fetched per prompt) or "bf16" (the
-    hosted int8 encoder failed and the released bf16 one is fetched instead). Their errors never fail the load."""
+    ``on_dit_source(scheme)`` announces the DiT files before they are fetched (None = bf16 shards);
+    ``on_te_source(source)`` announces an encoder that is "deferred" or falls back to "bf16". Both let the
+    progress plan follow the files really read; their errors never fail the load."""
     import torch
 
     t0 = time.perf_counter()

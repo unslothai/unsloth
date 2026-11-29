@@ -7705,10 +7705,8 @@ class DiffusionBackend:
         listings: dict[str, dict[str, tuple[int, Optional[str]]]],
         include_te: bool = True,
     ) -> tuple[tuple[tuple[str, str, int], ...], dict[tuple[str, str], str]]:
-        """``(planned_files, blob keys)`` for an H3-Image load reading ``dit_scheme`` (None = the released bf16
-        shards): the same patterns its loader fetches (``H3_IMAGE_BASE_PATTERNS`` / ``H3_IMAGE_DENSE_DIT_PATTERNS``),
-        the hosted DiT file, and the encoder files ``_h3_image_te_plan_files`` lists. ``listings`` caches each repo's
-        ``{name: (size, blob key)}`` across re-plans. Raises on an unlistable base: no plan beats a wrong one."""
+        """``(planned_files, blob keys)`` for the files the H3-Image loader reads with ``dit_scheme``
+        (None = bf16 shards). Raises on an unlistable base: no plan beats a wrong one."""
         from fnmatch import fnmatch
 
         from huggingface_hub import HfApi
@@ -7771,9 +7769,8 @@ class DiffusionBackend:
     def _claim_h3_image_progress(
         self, kwargs: dict[str, Any], base: str, fam: Any, token: Any
     ) -> None:
-        """Publishes the files this H3-Image load reads as its progress plan, so the bar counts their bytes and turns
-        to finalizing once they are on disk, as the generic plan does. Best effort: a local folder, an offline load
-        or a failed listing keeps the old phase-only report."""
+        """Publishes the files this H3-Image load reads as its progress plan. Best effort: a local folder,
+        an offline load or a failed listing keeps the phase-only report."""
         if not base or _is_local_path(base) or kwargs.get("local_files_only"):
             return
         hf_token = kwargs.get("hf_token")

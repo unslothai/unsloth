@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image load progress and fetch sources, CPU only with stubbed Hub listings and loaders (no weights).
+"""MiniMax-H3-Image load progress and fetch sources, CPU only with stubbed Hub listings and loaders.
 
-The H3-Image branch of ``_run_load`` skipped the generic size estimate, so ``load_progress`` reported
-``downloading 0/0`` for the whole load. It now publishes the files the H3 loader reads as the progress plan. The
-encoder files come from the unsloth mirror of MiniMax-H3, never ``MiniMaxAI/*``, unless the upstream is cached."""
+The old empty plan read ``downloading 0/0``; the plan now lists the files the H3 loader reads."""
 
 from __future__ import annotations
 
