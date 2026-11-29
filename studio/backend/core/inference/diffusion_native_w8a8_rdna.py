@@ -260,6 +260,7 @@ def _rotq_launch(x2: Any, group: int) -> tuple:
     except torch.cuda.OutOfMemoryError:
         raise
     except Exception as exc:  # noqa: BLE001 - a kernel that cannot build here: stock maths from now on
+        _raise_if_oom(exc)
         _mark_broken("rotate+quant", exc)
         return reference_rotq(x2, group)
     return q, s
@@ -287,6 +288,16 @@ def _launch_rotq(kern, x2, h, q, s, m, ng, g, bm, bk, rows, group, warps, stages
             num_stages = stages,
             enable_fp_fusion = False,
         )
+
+
+def _raise_if_oom(exc: BaseException) -> None:
+    """HIP reports OOM as a plain RuntimeError: re-raise as OutOfMemoryError, not a failed tile."""
+    from . import diffusion_rdna_int8_tile_race as race
+
+    import torch
+
+    if race._is_oom(torch, exc):
+        raise torch.cuda.OutOfMemoryError(str(exc)[:500]) from exc
 
 
 def _mark_broken(what: str, exc: BaseException) -> None:
@@ -320,6 +331,7 @@ def _mm_launch(xq: Any, xs: Any, wq: Any, ws: Any, bias: Any, out_dtype: Any) ->
     except torch.cuda.OutOfMemoryError:
         raise
     except Exception as exc:  # noqa: BLE001
+        _raise_if_oom(exc)
         _mark_broken("int8 GEMM", exc)
         return reference_mm_stock(xq, xs, wq, ws, bias, out_dtype)
     return out
@@ -345,7 +357,8 @@ def _launch_mm(xq, xs, wq, ws, bias, out, m, n, k) -> None:
             return
         except torch.cuda.OutOfMemoryError:
             raise
-        except Exception:  # noqa: BLE001 - a raced tile that fails keeps its key on today's tile, not the stock path
+        except Exception as exc:  # noqa: BLE001
+            _raise_if_oom(exc)
             race.reject(xq.device.index, tile, out, m, n, k, bias)
     _launch_tile(cfg, xq, xs, wq, ws, bias, out, m, n, k)
     race.count(None)
