@@ -908,7 +908,6 @@ function flushPreHydrationSettings(): void {
   saveSettingsPatch(patch);
 }
 
-/** The installation's value, whether or not a chat is open. */
 function persistGlobalSetting(key: string, raw: string): void {
   const changed = readStorageValue(key) !== raw;
   if (!mirroredSettingsHydrated || changed) {
@@ -3036,7 +3035,7 @@ type ChatRuntimeStore = {
   setConfirmToolCalls: (enabled: boolean) => void;
   setBypassPermissions: (enabled: boolean) => void;
   setPermissionMode: (mode: PermissionMode) => void;
-  /** Settings > Sandbox: the open chat and the default for new chats; "full" stays session-only. */
+  /** Settings: also the new-chat default; "full" is never saved. */
   setDefaultPermissionMode: (mode: PermissionMode) => void;
   grantChatFullAccess: (grant: ChatFullAccessGrant) => void;
   adoptChatFullAccessRun: (runId: string, threadId: string) => void;
@@ -6178,7 +6177,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   setDefaultPermissionMode: (permissionMode) => {
     get().setPermissionMode(permissionMode);
     if (permissionMode === "full") return;
-    // setPermissionMode only reaches the open chat, which left the default at an old pick.
     persistGlobalSetting(CHAT_PERMISSION_MODE_KEY, permissionMode);
     persistGlobalSetting(
       CHAT_CONFIRM_TOOL_CALLS_KEY,
@@ -6187,8 +6185,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     if (globalThreadScopedDefaults !== null) {
       globalThreadScopedDefaults = { ...globalThreadScopedDefaults, permissionMode };
     }
-    // A chat still loading holds this pick as its edit and restores the pre-window default when it
-    // pairs, so the window's copy has to move too.
+    // A loading chat restores the pre-window default on pairing, so move that copy too.
     if (pairingWindowDefaults !== null) {
       pairingWindowDefaults = { ...pairingWindowDefaults, permissionMode };
     }

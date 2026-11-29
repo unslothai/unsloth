@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Settings > Sandbox > Permissions is the installation default: picking a level there with a
-// chat open must still reach new chats and the next launch, not only that chat.
-
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
