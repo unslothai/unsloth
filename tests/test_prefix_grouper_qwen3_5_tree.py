@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO PrefixGrouper on Qwen3.5 (gated DeltaNet hybrid): each prompt's gated DeltaNet state and conv tail
-are computed once and forked into its completions (a depth-2 tree), the full-attention layers keep the
-shared-prefix mask. Per-completion log-probs and LoRA grads must equal the unshared rows.
-
-CPU / fp64: the stock delta rule is swapped for an exact fp64 recurrence and flex for a dense-mask SDPA
-in both arms, so the two differ only by fp64 rounding. CUDA / fp32 also runs TRL's Triton tree kernels."""
+"""PrefixGrouper on Qwen3.5 (gated DeltaNet hybrid) must match unshared rows; in fp64 both arms use exact stand-in kernels."""
 
 import os
 
@@ -50,9 +45,8 @@ def recurrent_gated_delta_rule(
     use_qk_l2norm_in_kernel = False,
     **kwargs,
 ):
-    """Token-by-token gated delta rule in the input dtype (the exact recurrence the chunked form factors)."""
     dtype = query.dtype
-    q, k, v, b, d = (x.transpose(1, 2) for x in (query, key, value, beta, g))  # [B, H, T, ...]
+    q, k, v, b, d = (x.transpose(1, 2) for x in (query, key, value, beta, g))
     if use_qk_l2norm_in_kernel:
         q = q * torch.rsqrt((q * q).sum(-1, keepdim = True) + 1e-6)
         k = k * torch.rsqrt((k * k).sum(-1, keepdim = True) + 1e-6)
@@ -201,13 +195,11 @@ def _dense_reference_kernel(groups):
 
 @pytest.fixture
 def exact_ops(monkeypatch):
-    """fp64-exact stock ops in both arms: the recurrence for the delta rule, dense SDPA for flex."""
     monkeypatch.setattr(
         qwen3_5_modeling, "torch_chunk_gated_delta_rule", recurrent_gated_delta_rule
     )
     monkeypatch.setattr(pgk, "_COMPILE_CHECK_ON", False)
-    # Qwen3.5 upcasts gates, norms and rotary tables to fp32 (.float() / .to(torch.float32)); that would
-    # round both arms to fp32, so in this test every such upcast stays fp64.
+    # Qwen3.5 upcasts gates, norms and rotary tables to fp32; keep them fp64 or both arms round to fp32.
     to_float, to = torch.Tensor.float, torch.Tensor.to
 
     def as_fp64(self, *args, **kwargs):
@@ -322,12 +314,12 @@ def test_main_gate_marks_qwen3_5_and_counts_dispatches(exact_ops):
         (
             (70, (7, 12, 5)),
             (14, (9, 3, 66)),
-        ),  # completions crossing the 64-token chunk, a prompt over it
+        ),
         (
             (1, (1, 2)),
             (3, (1,)),
-        ),  # one-token prompt and completions (conv tail shorter than its window)
-        ((129, (130, 1, 64)),),  # chunk-boundary lengths
+        ),  # one-token prompt: conv tail is shorter than its window
+        ((129, (130, 1, 64)),),
     ],
 )
 def test_fp64_logps_and_lora_grads_match_unshared_rows(exact_ops, spec):
@@ -372,7 +364,6 @@ def test_kill_switch_keeps_hybrids_off(monkeypatch):
 
 
 def test_instance_bound_kernels_stay_off():
-    # transformers < 5.16 binds its kernels on the instance, where the namespace wrapper cannot see the tree.
     model = _model(torch.float64)
     for layer in model.model.layers:
         if hasattr(layer, "linear_attn"):
@@ -401,7 +392,6 @@ def _cuda_parity(monkeypatch, dtype):
     before = counts["torch_chunk_gated_delta_rule"]
     worst_lp, worst_grad, g_pg = _parity(model, groups)
     assert counts["torch_chunk_gated_delta_rule"] > before
-    # A/A: the same PG rows through the torch tree (the stock kernel once per segment), vs the same rows.
     monkeypatch.setattr(pghf, "_use_trl_kernel", lambda tensor: False)
     aa_lp, aa_grad, g_aa = _parity(model, groups)
     monkeypatch.undo()
@@ -429,7 +419,6 @@ def test_cuda_bf16_trl_tree_kernels_within_aa(monkeypatch):
 
 
 def test_fp64_image_text_checkpoint_runs_text_only(exact_ops):
-    # Released Qwen3.5 checkpoints are Qwen3_5ForConditionalGeneration; GRPO feeds them text only.
     from transformers import Qwen3_5Config, Qwen3_5ForConditionalGeneration
 
     text = _config().to_dict()
@@ -469,7 +458,6 @@ def test_fp64_image_text_checkpoint_runs_text_only(exact_ops):
 
 
 def test_instance_forward_override_still_routes(exact_ops):
-    # GRPO packing's kwargs-mode wrapper sets an instance-level forward over the class one.
     model = _model(torch.float64)
     for layer in model.model.layers:
         if hasattr(layer, "linear_attn"):
@@ -501,7 +489,6 @@ def test_instance_forward_override_still_routes(exact_ops):
 @pytest.mark.skipif(not CUDA, reason = "flex tiles are a CUDA compile option")
 @pytest.mark.parametrize("level", [2, 3])
 def test_cuda_smaller_flex_tiles_match_default_tiles(monkeypatch, level):
-    # Qwen3.5's head_dim 256 needs the smaller one-stage tiles on 101376 B parts (L4); same mask, same result.
     torch.manual_seed(0)
     seg, _ = pgk.build_seg_info_multigroup([(300, [70, 129, 5]), (40, [64, 1])], DEVICE)
     T = seg.T

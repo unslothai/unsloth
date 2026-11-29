@@ -23,7 +23,6 @@ _WRAPPED = "_unsloth_pg_hf_wrapper"
 _ORIGINAL = "_unsloth_pg_hf_original_forward"
 
 
-# Gated DeltaNet hybrids (Qwen3.5) through TRL's tree kernels; UNSLOTH_GRPO_PREFIX_GROUPER_GDN=0 turns it off.
 GDN_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_GDN"
 
 # Opt-in until a GRPO step-time A/B shows a win: UNSLOTH_GRPO_PREFIX_GROUPER_MOE=1.
@@ -55,7 +54,6 @@ def _qwen3_moe_text_ok(module) -> bool:
 
 
 def _gdn_hybrid_attention_ok(module) -> bool:
-    # The full-attention layers of a gated DeltaNet hybrid; its linear-attention layers need the tree route.
     config = getattr(module, "config", None)
     return (
         getattr(config, "model_type", None) in _GDN_HYBRID_TEXT_TYPES
@@ -64,8 +62,7 @@ def _gdn_hybrid_attention_ok(module) -> bool:
     )
 
 
-# Attention class name -> per-module eligibility. Verified: Qwen3-MoE text (transformers 4.57 / 5.x),
-# Qwen3.5 dense text (transformers 5.18, its gated DeltaNet layers through TRL's tree kernels).
+# Attention class -> per-module eligibility. Verified: Qwen3-MoE text (transformers 4.57 / 5.x), Qwen3.5 text (5.18).
 # Gemma-3 (head_dim 256) is correct but about 2x slower on L4, so it is not listed.
 _FAMILIES = {
     "Qwen3MoeAttention": _qwen3_moe_text_ok,
@@ -74,13 +71,10 @@ _FAMILIES = {
 _MOE_FAMILIES = frozenset(("Qwen3MoeAttention",))
 _REQUIRED_ATTRS = ("q_proj", "k_proj", "v_proj", "o_proj", "scaling", "config", "layer_idx")
 
-# Gated DeltaNet hybrids: text model_type of the decoder config.
 _GDN_HYBRID_TEXT_TYPES = frozenset(("qwen3_5_text",))
-# Gated DeltaNet mixer classes whose PrefixGrouper row runs as a depth-2 tree (each prompt once, its
-# completions forked from the prompt's final recurrent state and conv tail).
+# GDN mixers run a PrefixGrouper row as a depth-2 tree: completions fork from the prompt's final state and conv tail.
 _GDN_FAMILIES = frozenset(("Qwen3_5GatedDeltaNet",))
 _GDN_REQUIRED_ATTRS = ("conv1d", "A_log", "dt_bias", "layer_idx", "in_proj_qkv")
-# The module-level functions a GatedDeltaNet forward runs through (transformers >= 5.16).
 _GDN_OP_NAMES = ("causal_conv1d_fn", "torch_chunk_gated_delta_rule")
 _GDN_WRAPPED = "_unsloth_pg_gdn_wrapper"
 _TREE_KEY = "_unsloth_pg_tree_kwargs"
@@ -196,9 +190,7 @@ def _wrap_forward(original):
 
 
 def _tree_kwargs(seg, device):
-    """The depth-2 tree of a PrefixGrouper row as TRL's tree-kernel kwargs, from the host signature (no sync).
-
-    Each group's prompt is a root segment and each completion a child of it, in stream order."""
+    """Depth-2 tree of a PrefixGrouper row as TRL tree-kernel kwargs, from the host signature (no sync)."""
     cached = getattr(seg, _TREE_KEY, None)
     if cached is not None and cached[0] == device:
         return cached[1]
@@ -218,7 +210,7 @@ def _tree_kwargs(seg, device):
             parents.append(-1)
             depths.append(0)
         for r in Rs:
-            if r > 0:  # an empty completion holds no tokens and no state
+            if r > 0:
                 lengths.append(r)
                 parents.append(root)
                 depths.append(0 if root < 0 else 1)
@@ -226,7 +218,6 @@ def _tree_kwargs(seg, device):
         raise RuntimeError(
             f"PrefixGrouper: tree covers {sum(lengths)} tokens, the stream has {seg.T}."
         )
-    # Segments per depth (the kernels sort segments by depth themselves).
     level_sizes = [depths.count(0)] + ([depths.count(1)] if depths.count(1) else [])
     offsets = [0]
     for n in lengths:
@@ -268,8 +259,7 @@ def torch_tree_causal_conv1d(
     activation = None,
     **tree,
 ):
-    """Depthwise causal conv over a tree-packed row [1, C, T]: each token's window runs back along its own
-    root path (a completion's first tokens read the tail of its prompt). Any dtype, differentiable."""
+    """Depthwise causal conv over a tree-packed [1, C, T] row: a completion's first tokens read their prompt's tail."""
     offsets, parents = _tree_segments(tree)
     T, width = hidden_states.shape[-1], weight.shape[-1]
     previous = list(range(-1, T - 1))
@@ -302,7 +292,6 @@ def torch_tree_chunk_gated_delta_rule(
     use_qk_l2norm_in_kernel = False,
     **tree,
 ):
-    """The stock chunked delta rule once per segment, each segment started from its parent's final state."""
     offsets, parents = _tree_segments(tree)
     outs, states = [], []
     for s, p in enumerate(parents):
@@ -334,9 +323,7 @@ def _trl_tree_ops():
 
 
 def _use_trl_kernel(tensor):
-    # TRL's Triton tree kernels on 16-bit CUDA / ROCm inputs. In fp32 its delta rule is about 1e-3 off the
-    # exact recurrence where fla is 4e-6 (B200, TRL 1.19), so fp32, fp64 and CPU run the torch tree, which
-    # calls the stock kernel once per segment.
+    # TRL's Triton kernels only for 16-bit CUDA: its fp32 delta rule is ~1e-3 off the exact recurrence (fla: 4e-6; B200, TRL 1.19).
     return tensor.is_cuda and tensor.dtype in (torch.float16, torch.bfloat16)
 
 
@@ -355,8 +342,6 @@ def tree_chunk_op(chunk, query, *args, **kwargs):
 
 
 def _gdn_tree_ready(model, gdns) -> bool:
-    """Point every namespace the gated DeltaNet forwards read at a tree-following wrapper of their
-    conv and chunked delta rule (Unsloth's AsyncGRPO wrapper, which counts tree dispatches)."""
     if not gdns:
         return False
     if any(
@@ -384,7 +369,6 @@ def _gdn_tree_ready(model, gdns) -> bool:
 
 
 def _gdn_kwargs_mode(module) -> bool:
-    # Packing's kwargs-mode mixer wrapper forwards keyword arguments unchanged.
     return bool(getattr(module, "_unsloth_varlen_kwargs_mode", False))
 
 
@@ -398,9 +382,7 @@ def _tree_counts():
 
 @torch.compiler.disable
 def _gdn_pre_hook(module, args, kwargs):
-    """A PrefixGrouper row (prefix_seg_info) runs the mixer as a tree: prefix_seg_info is swapped for the
-    tree kwargs its conv and delta rule follow. A hook, not a forward wrapper, so an instance-level
-    forward (packing's kwargs-mode wrapper) cannot bypass it."""
+    """Pre-hook, not a forward wrapper: an instance-level forward (packing's kwargs-mode wrapper) cannot bypass it."""
     seg = kwargs.get("prefix_seg_info", None)
     if seg is None:
         return None
@@ -454,7 +436,7 @@ def _register_interface() -> bool:
 
 
 # Composite configs verified text-only (the GRPO gate excludes pixel_values / token_type_ids).
-# Qwen3.5 checkpoints ship as image-text models; GRPO runs them text-only (its gate refuses pixel_values).
+# Qwen3.5 checkpoints ship image-text; GRPO runs them text-only.
 _COMPOSITE_MODEL_TYPES = ("qwen3_5",)
 
 

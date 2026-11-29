@@ -196,8 +196,7 @@ def _small_smem(device) -> bool:
     return limit is not None and limit < _SMALL_SMEM_BELOW_BYTES
 
 
-# Further one-stage tiles after an out-of-resource 128 / 64 one-stage compile: head_dim 256 (Qwen3.5) needs
-# 114688 B there, over the 101376 B of sm86 / sm89 / sm120 (A10, L4, RTX 4090 / 5090).
+# Fallback after a one-stage compile runs out of resources: head_dim 256 (Qwen3.5) needs 114688 B, over sm86/89/120's 101376 B.
 _SMALLER_TILES = {
     2: {"BLOCK_M": 64, "BLOCK_N": 32},
     3: {"BLOCK_M": 32, "BLOCK_N": 32},
@@ -537,7 +536,6 @@ class PrefixGrouperCompileError(RuntimeError):
 _COMPILE_CHECKED: Dict[Tuple, bool] = {}
 # Setups whose 3-stage tiles overflow shared memory (sm86 / sm89 / sm120 on torch 2.7 / 2.8).
 _ONE_STAGE_KEYS: set = set()
-# One-stage setups that also needed smaller tiles (a _SMALLER_TILES level), by key and by setup.
 _TILE_LEVELS: Dict[Tuple, int] = {}
 # Setup (key without the padded length) -> one stage, for setups that passed any check: an enclosing graph
 # reuses that verdict for an unseen ROCm padded length, since the eager check cannot run inside it.
