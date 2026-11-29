@@ -809,7 +809,7 @@ async def generate_answer(
             mcp_server_ids = frozenset(task.get("mcpServerIds", ()))
             tool_fields = _tool_fields(bool(task.get("webSearch")), bool(mcp_server_ids))
             if history and history[-1]["role"] == "user":
-                # Keep the pending turn evictable and alternate roles for strict chat templates.
+                # Strict chat templates need alternating roles; the task prompt is a user turn.
                 history.append(
                     {
                         "role": "assistant",
