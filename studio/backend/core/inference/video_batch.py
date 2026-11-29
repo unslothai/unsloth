@@ -54,20 +54,14 @@ WAN_AUTO_CAPABILITIES = frozenset({(8, 0)})
 # 10.3 by 4 (2.89x); against a bf16 eager reference with fp32 attention, the paired upper bound of batched minus
 # solo LPIPS is 0.0085 by 2 and 0.0080 by 4 over 72 clips each (audio 0.0029 / 0.0086), and a clip's frames and
 # audio are bit-identical when only its neighbour changes.
-# A14B stays serial on Auto: batch of 2 is only 1.02x (A100), its 14B experts are compute bound. Wan 2.1 (1.3B, 14B)
-# was never measured batched on any card, so it stays serial on Auto too. The Wan clips Auto batches are TI2V-5B's,
-# text only (#19831, A100-40) and first frame (#20249, A100-80).
+# A14B stays serial on Auto: batch of 2 is only 1.02x (A100). Wan 2.1 was never measured batched.
 WAN_AUTO_FAMILIES = frozenset({"wan2.2-ti2v-5b"})
 AUTO_FAMILIES = WAN_AUTO_FAMILIES | {LTX25_FAMILY}
 # Batch sizes Auto may run, per family: the sizes whose quality gate passed. Another size renders its clips one at
-# a time (force runs any size). TI2V-5B: 2 and 4 passed, text only and first frame; 3 was never run.
+# a time (force runs any size).
 AUTO_SIZES = {LTX25_FAMILY: frozenset({2, 4}), "wan2.2-ti2v-5b": frozenset({2, 4})}
-# Render shapes Auto may batch, per family, as (width, height, frames, fewest steps): the canvas and length the speed
-# and quality gates ran at. A batch's win depends on how compute bound one clip's step already is (an L4 at the same
-# shape gained nothing) and its byte-identity on the kernels that shape picks, so another canvas or length renders
-# one clip at a time on Auto (force batches any). More steps only repeat the measured step (the serial encode and
-# decode weigh less), fewer were never run. TI2V-5B: 960x544, 33 frames, 12 steps, in both PRs. A family not listed
-# has no shape gate (LTX-2.5 is gated by its sizes and placement).
+# (width, height, frames, fewest steps) the gates ran at; other shapes stay serial on Auto (speedup and
+# byte-identity are shape dependent). Unlisted families have no shape gate.
 AUTO_SHAPES = {"wan2.2-ti2v-5b": frozenset({(960, 544, 33, 12)})}
 
 _OFF = frozenset({"0", "off", "false", "no", "disable", "disabled"})
@@ -210,8 +204,7 @@ def auto_size_decline(state: Any, rows: int) -> Optional[str]:
 def auto_shape_decline(
     family: Any, *, width: Any, height: Any, num_frames: Any, steps: Any
 ) -> Optional[str]:
-    """Why Auto renders a clip of this shape one at a time (a shape its gates never ran at, see ``AUTO_SHAPES``),
-    else None. ``steps=None`` is the family's default. ``force`` batches any shape."""
+    """Why Auto renders this shape serially (not in ``AUTO_SHAPES``), else None. ``steps=None`` = family default."""
     if mode() != "auto":
         return None
     name = getattr(family, "name", None)
@@ -307,11 +300,8 @@ def streamed_load(state: Any) -> bool:
     """Low VRAM: the denoiser streams its weights for every call. The one placement measured faster batched, on
     Wan 2.2 5B (A100-40, 960x544x33, 12 steps, eager, CFG 5): a batch of 4 ran 1.65x to 1.72x the clips per
     minute of serial, every batched clip byte-identical to its solo render. The default group offload (its groups
-    mostly stay on the card) measured 1.00x on the A100-40 and 0.78x to 0.92x on a T4; other tiers are unmeasured.
-
-    The requested mode alone is not the placement: on unified memory (Apple MPS) or the CPU a Low VRAM request
-    plans ``offload_policy="none"`` and the denoiser stays resident, which no batch was measured on. Both must
-    hold: Low VRAM asked for, and an offload policy that actually moves the denoiser's weights."""
+    mostly stay on the card) measured 1.00x on the A100-40 and 0.78x to 0.92x on a T4; other tiers are unmeasured. On MPS / CPU Low VRAM plans
+    ``offload_policy="none"`` (resident, unmeasured), so the policy must also move weights."""
     if str(getattr(state, "memory_mode", "") or "") != "low_vram":
         return False
     return str(getattr(state, "offload_policy", "") or "none") != "none"

@@ -902,10 +902,7 @@ def test_image_prefix_under_inference_mode(monkeypatch):
 
 def _block_offloaded_resident(cls, keep_all = True):
     """Block offload whose groups the placement then kept resident (a VRAM budget that fits the whole denoiser).
-
-    Prepared before the offload is attached, the production order (diffusion_flux3 prepares at load, before the
-    pipeline's placement): Diffusers' hooks capture the forward they wrap, so a model offloaded first keeps the stock
-    forward and refuses Studio's ``unsloth_cond`` in a fresh process, unless an earlier test patched the class."""
+    Prepared before offload, as in production: Diffusers' hooks capture the forward they wrap."""
     from diffusers.hooks import apply_group_offloading
 
     from core.inference import diffusion_memory as dm

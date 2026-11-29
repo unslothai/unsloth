@@ -556,8 +556,7 @@ def test_auto_batches_the_one_stage_recipe_too(monkeypatch):
 def test_auto_keeps_a_low_vram_request_that_planned_resident_serial(
     two_stage, backend, monkeypatch
 ):
-    """Low VRAM asked for on unified memory (Apple MPS) or the CPU plans no offload: the denoiser stays resident,
-    a placement no batch was measured on, so Auto keeps it serial whatever the label says. force still batches."""
+    """Low VRAM on MPS / CPU plans no offload (resident, unmeasured): Auto stays serial, force batches."""
     from core.inference import video_ltx25
     from core.inference.diffusion_memory import DeviceMemory, plan_diffusion_memory
 
@@ -574,11 +573,9 @@ def test_auto_keeps_a_low_vram_request_that_planned_resident_serial(
         requested_mode = "low_vram",
     )
     assert plan.requested_mode == "low_vram" and plan.offload_policy == "none"
-    # The fields begin_load stores: the requested label and the placement it got.
     state = _state(memory_mode = plan.requested_mode, offload_policy = plan.offload_policy)
     assert not video_batch.streamed_load(state)
     assert "Low VRAM" in video_batch.load_decline_reason(state)
-    # The measured placement (streamed on a discrete card) still batches on Auto.
     assert video_batch.load_decline_reason(_state()) is None
     monkeypatch.setenv(video_batch.ENV, "force")
     assert video_batch.load_decline_reason(state) is None

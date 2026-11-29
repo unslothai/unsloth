@@ -328,7 +328,6 @@ def test_auto_keeps_unmeasured_wan_2_1_serial_and_force_still_batches_it(repo, m
     from core.inference.video_families import detect_video_family
 
     monkeypatch.delenv(video_batch.ENV, raising = False)
-    # Even on the measured card class: Wan 2.1 was never measured batched anywhere.
     monkeypatch.setattr(video_batch, "auto_card_decline", lambda state: None)
     wan21 = base._state(family = detect_video_family(repo))
     assert wan21.family.name in video_batch.WAN_FAMILIES
@@ -367,7 +366,6 @@ def test_auto_batches_ti2v_5b_only_at_the_measured_shape(monkeypatch):
     assert video_batch.auto_shape_decline(fam, **dict(measured, steps = 20)) is None
     assert fam.default_steps >= 12
     assert video_batch.auto_shape_decline(fam, **dict(measured, steps = None)) is None
-    # LTX-2.5 has no shape gate here (its own sizes and placement gate it).
     ltx = detect_video_family("Lightricks/LTX-2.5-Diffusers")
     assert video_batch.auto_shape_decline(ltx, width = 64, height = 64, num_frames = 9, steps = 8) is None
     monkeypatch.setenv(video_batch.ENV, "force")

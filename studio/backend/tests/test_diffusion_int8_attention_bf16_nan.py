@@ -78,8 +78,7 @@ def _inputs() -> np.ndarray:
 
 
 def _msvc_env() -> dict | None:
-    """The environment Studio's own Windows build loads (vcvars64.bat via vswhere), or None outside Windows or
-    without Visual Studio."""
+    """vcvars64.bat environment as Studio's Windows build loads it, else None."""
     if sys.platform != "win32":
         return None
     try:
@@ -92,8 +91,7 @@ def _msvc_env() -> dict | None:
 
 
 def _host_compiler() -> tuple[str, str, dict | None] | None:
-    """(compiler, flavour, env): a gcc-style ``cc`` / ``gcc`` / ``clang`` on PATH, else MSVC ``cl`` (on PATH, as in a
-    Developer Prompt, or through vcvars64.bat as Studio's Windows build finds it). None when there is no compiler."""
+    """(compiler, flavour, env): gcc-style on PATH, else MSVC cl (PATH or vcvars64), else None."""
     for name in ("cc", "gcc", "clang"):
         found = shutil.which(name)
         if found:
@@ -190,7 +188,6 @@ sys.exit(subprocess.call([GCC, "-O2", "-std=c99", "-o", out] + srcs, env = env))
 
 
 def _cl_shim(directory, log) -> None:
-    """A ``cl`` on PATH that takes MSVC's spelling and builds with the gcc beside it (no cc / gcc / clang on PATH)."""
     gcc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
     shim = directory / "cl"
     head = f"#!{sys.executable}\nLOG = {str(log)!r}\nGCC = {gcc!r}\nHOST_PATH = {os.environ.get('PATH', '')!r}\n"
@@ -200,7 +197,6 @@ def _cl_shim(directory, log) -> None:
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "the shim stands in for cl on a POSIX host")
 def test_the_helper_builds_with_msvc_cl_alone(tmp_path, monkeypatch):
-    """A Windows runner with only Visual Studio's cl: the helper is still built and checked, not failed."""
     if not (shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")):
         pytest.skip("no compiler to back the cl shim")
     bindir = tmp_path / "bin"
@@ -219,8 +215,6 @@ def test_the_helper_builds_with_msvc_cl_alone(tmp_path, monkeypatch):
 
 
 def test_no_host_compiler_skips_instead_of_failing(tmp_path, monkeypatch):
-    """No compiler at all (no cc / gcc / clang, no cl, no Visual Studio): skip, as a missing toolchain is not a
-    rounding failure."""
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setattr(sys.modules[__name__], "_msvc_env", lambda: None)
     with pytest.raises(pytest.skip.Exception, match = "no host C compiler"):
