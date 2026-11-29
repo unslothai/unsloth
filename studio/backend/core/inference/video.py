@@ -8387,6 +8387,7 @@ class VideoBackend:
             SdCppModelFiles,
             device_backend_flags,
             offload_flags,
+            vulkan_pageable_offload,
             with_h3_vae_tile_overlap,
         )
         from .diffusion_engine_router import _install_accelerator_for
@@ -8808,6 +8809,7 @@ class VideoBackend:
                 device_name = native_device_name,
                 uma = check_gtt
                 and sd_cpp_vulkan_device_is_uma(binary, native_device_name, probe = False) is True,
+                pageable_offload = check_gtt and vulkan_pageable_offload(binary),
             )
             # The smallest clip's estimate: a load is refused only when even that is not expected to fit.
             fam_presets = [p for p in (fam.resolution_presets or ()) if len(p) == 2]
@@ -15749,6 +15751,7 @@ class VideoBackend:
                     references = references,
                     continuation = continuation,
                     draft_decode = draft_decode,
+                    family = getattr(state.family, "name", None),
                 ) or video_batch.load_decline_reason(state)
                 if declined is None:
                     declined = self._batch_engine_decline(state)
@@ -15769,6 +15772,7 @@ class VideoBackend:
                         guidance_2 = guidance_2,
                         flow_shift = shift,
                         audio_flow_shift = audio_shift,
+                        first_frame = first_pil is not None,
                     )
                 else:
                     logger.info("video.batch: renders alone (%s)", declined)
@@ -15809,6 +15813,7 @@ class VideoBackend:
                             cancel = cancel,
                             record_outcome = record_outcome,
                             gen_kwargs = {"guidance_2": guidance_2},
+                            first_frame = first_pil,
                         )
                     )
                     fam = state.family
@@ -16151,11 +16156,21 @@ class VideoBackend:
         for rider in riders:
             if rider.outcome is not None or rider.cancel.is_set():
                 continue
+            rider_solo = solo
+            resolved = solo.get("_resolved_inputs")
+            if rider.first_frame is not None and resolved is not None:
+                # Its own first frame, on the canvas the batch resolved for every clip.
+                rider_solo = {
+                    **solo,
+                    "_resolved_inputs": dataclasses.replace(
+                        resolved, first_frame = rider.first_frame
+                    ),
+                }
             try:
                 one = self.generate(
                     cancel_event = rider.cancel,
                     **{
-                        **solo,
+                        **rider_solo,
                         "prompt": rider.prompt,
                         "negative_prompt": rider.negative_prompt,
                         "seed": rider.seed,
@@ -17804,7 +17819,12 @@ class VideoBackend:
                         # NaN / inf pixels are refused at the decode, before a clamp or PIL / uint8 cast hides them.
                         stack.enter_context(finite_video_decode(pipe))
                         if riders:
-                            from .video_batch import eager_render, per_row_decode, per_row_encode
+                            from .video_batch import (
+                                eager_render,
+                                per_row_decode,
+                                per_row_encode,
+                                per_row_first_frame,
+                            )
 
                             # Outermost: each clip decodes alone, through every layer above.
                             stack.enter_context(per_row_decode(pipe, lambda: batch_rows))
@@ -17812,6 +17832,13 @@ class VideoBackend:
                             stack.enter_context(eager_render(pipe))
                             # Each clip's prompt is encoded alone, as in its own render.
                             stack.enter_context(per_row_encode(pipe))
+                            if i2v_active:
+                                # Each clip's first frame is encoded alone, with its own noise, as in its own render.
+                                stack.enter_context(
+                                    per_row_first_frame(
+                                        pipe, [first_pil] + [rider.first_frame for rider in riders]
+                                    )
+                                )
                         # The decoded clip becomes uint8 on the GPU, bit-identical to the np / pil export (video_frames).
                         stack.enter_context(uint8_video_frames(pipe))
                         if stream_session is not None:

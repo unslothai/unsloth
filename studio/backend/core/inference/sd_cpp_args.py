@@ -334,7 +334,9 @@ def rejected_conv_direct_mode(
 METAL_VAE_CONV_DIRECT_ENV = "UNSLOTH_SD_CPP_METAL_VAE_CONV_DIRECT"
 METAL_VAE_CONV_DIRECT_MODE = "off,vae=on"
 # Unsloth prebuilts carrying the implicit GEMM Metal CONV_2D. Every later sd.cpp master build (> 982) does too.
-METAL_IMPLICIT_GEMM_CONV_TAGS = frozenset({"master-982-0518b34-u9455ee1"})
+METAL_IMPLICIT_GEMM_CONV_TAGS = frozenset(
+    {"master-982-0518b34-u9455ee1", "master-982-0518b34-u6bc0f39"}
+)
 METAL_IMPLICIT_GEMM_CONV_MIN_BUILD = 983
 
 
@@ -351,6 +353,18 @@ def metal_implicit_gemm_conv(binary: Optional[str]) -> bool:
         return True
     build = sd_cpp_build_number(tag)
     return build is not None and build >= METAL_IMPLICIT_GEMM_CONV_MIN_BUILD
+
+
+# Unsloth prebuilts whose Vulkan --offload-to-cpu keeps offloaded weights in pageable RAM, not GTT
+# (unslothai/stable-diffusion.cpp#106, upstream #2450). Older pins keep them in GTT.
+VULKAN_PAGEABLE_OFFLOAD_TAGS = frozenset({"master-982-0518b34-u6bc0f39"})
+
+
+def vulkan_pageable_offload(binary: Optional[str]) -> bool:
+    """True when ``binary`` is an allowlisted Unsloth prebuilt that keeps Vulkan-offloaded weights in pageable RAM.
+    Fails closed on an unrecorded binary (``SD_CLI_PATH``, PATH, a source build) or any other tag."""
+    tag = _installed_sd_cpp_tag(str(binary)) if binary else None
+    return bool(tag) and tag in VULKAN_PAGEABLE_OFFLOAD_TAGS
 
 
 def metal_vae_conv_direct_decision(
