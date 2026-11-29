@@ -1062,9 +1062,9 @@ def _all_builders(binary, extra_args = None):
 @pytest.mark.parametrize(
     "tag, expected",
     [
-        ("master-982-0518b34-u9213d05", True),  # the pinned bundle
-        ("master-982-0518b34-ub6ed0ee", True),  # the previous pin
-        ("master-982-0518b34-u6bc0f39", True),  # an older pin
+        ("master-982-0518b34-u9213d05", True),
+        ("master-982-0518b34-ub6ed0ee", True),
+        ("master-982-0518b34-u6bc0f39", True),
         ("master-982-0518b34-u9455ee1", True),  # an older pin
         ("master-982-0518b34-u27b9ddc", True),  # an older pin
         ("master-982-0518b34-u67cba2c", True),  # an older pin

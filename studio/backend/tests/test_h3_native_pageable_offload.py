@@ -18,7 +18,6 @@ GIB = 1024**3
 Q4 = dict(dit_bytes = int(10.64 * GIB), te_bytes = int(16.97 * GIB), vae_bytes = int(5.41 * GIB))
 AUTO = ("--offload-to-cpu", "--diffusion-fa", "--max-vram", "-1")
 NEW_PIN = "master-982-0518b34-u9213d05"
-# The previous pin; it stays allowlisted.
 PREV_PIN = "master-982-0518b34-ub6ed0ee"
 # The first pin carrying #106; it stays allowlisted.
 FIRST_PIN = "master-982-0518b34-u6bc0f39"
