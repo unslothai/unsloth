@@ -72,13 +72,9 @@ def apply_windows_rocm_copy_serialize_default(
     torch_version: Optional[Callable[[], Optional[str]]] = None,
 ) -> Optional[str]:
     """Set ``AMD_SERIALIZE_COPY=3`` for a Windows process that runs a ROCm build of torch, unless already set.
-
-    On a gfx1151 Windows runner (torch 2.11.0+rocm7.14.0, HIP 7.14.60850) a Qwen-Image-2.1 render of one seed
-    changed from call to call inside one process: the denoiser's latents differed while the text encoder and the VAE
-    were bit-stable, and a few renders came out visibly broken (a grid over the image, a washed-out one). With
-    ``AMD_SERIALIZE_COPY=3`` every render of the seed was identical, at the same wall time per render. Linux renders
-    were already byte-identical. Same contract as :func:`apply_windows_rocm_pal_defaults`: before HIP initialises,
-    inherited by children, an explicit value (including ``0``) wins, never raises.
+    On Windows ROCm one seed rendered different images call to call, sometimes visibly broken; 3 made every
+    render identical at the same speed. Same contract as :func:`apply_windows_rocm_pal_defaults`: before HIP
+    initialises, inherited by children, an explicit value (including ``0``) wins, never raises.
     """
     env = os.environ if environ is None else environ
     try:
