@@ -115,23 +115,36 @@ def wrap_generate_loop(original):
         self.environment_factories = {name: tracked(factory) for name, factory in factories.items()}
         generate_one = self.generate_one
 
-        async def graded(rollout_coro, get_reward, reward):
-            try:
-                rollout = await rollout_coro
-                t0 = time.monotonic()
-                if inspect.iscoroutinefunction(get_reward):
-                    async with semaphore:
-                        value = await get_reward()
-                else:
-                    value = await event_loop.run_in_executor(self._tool_pool, get_reward)
-                self._rates["env/reward_s"][0] += time.monotonic() - t0
-                reward.set_result(value)
-                return rollout
-            except BaseException as e:
-                if not reward.done():
-                    reward.set_exception(e)
-                    reward.exception()  # retrieved: the task's own exception is what TRL raises
-                raise
+        _missing = object()
+
+        def restore(env, previous):
+            # Put back exactly what the instance had: its own get_reward override, or nothing (the class method).
+            if previous is _missing:
+                env.__dict__.pop("get_reward", None)
+            else:
+                env.get_reward = previous
+
+        async def graded(rollout_coro, env, get_reward, previous):
+            rollout = await rollout_coro
+            t0 = time.monotonic()
+            if inspect.iscoroutinefunction(get_reward):
+                async with semaphore:
+                    value = await get_reward()
+            else:
+                value = await event_loop.run_in_executor(self._tool_pool, get_reward)
+            self._rates["env/reward_s"][0] += time.monotonic() - t0
+
+            async def read_reward():
+                # TRL's loop calls this once, after the task finished, in place of grading.
+                restore(env, previous)
+                counters = getattr(self, "_counters", None)
+                if counters is not None:
+                    counters[METRIC] = counters.get(METRIC, 0) + 1
+                return value
+
+            # Shadowed only now, after generation: tools calling self.get_reward() see the real one.
+            env.get_reward = read_reward
+            return rollout
 
         def generate_one_graded(prompt, tools, *args, **kwargs):
             env, drawn["env"] = drawn["env"], None
@@ -139,27 +152,15 @@ def wrap_generate_loop(original):
             if env is None or type(env) not in reward_types:
                 return rollout_coro
             get_reward = env.get_reward
-            reward = event_loop.create_future()
-
-            async def read_reward():
-                # TRL's loop calls this once, after the task finished, in place of grading.
-                try:
-                    del env.get_reward
-                except AttributeError:
-                    pass
-                counters = getattr(self, "_counters", None)
-                if counters is not None:
-                    counters[METRIC] = counters.get(METRIC, 0) + 1
-                return await reward
-
+            previous = getattr(env, "__dict__", {}).get("get_reward", _missing)
+            # The reward is shadowed on the instance after grading; check that works before grading here,
+            # or TRL would grade it a second time. A __slots__ / frozen environment is graded by TRL as before.
             try:
-                env.get_reward = read_reward
-            except (
-                AttributeError,
-                TypeError,
-            ):  # __slots__ / frozen environment: TRL grades it as before
+                env.get_reward = get_reward
+                restore(env, previous)
+            except (AttributeError, TypeError):
                 return rollout_coro
-            return graded(rollout_coro, get_reward, reward)
+            return graded(rollout_coro, env, get_reward, previous)
 
         self.generate_one = generate_one_graded
         try:

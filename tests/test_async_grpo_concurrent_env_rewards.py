@@ -75,16 +75,25 @@ def _expected(rid):
     return float(sum(map(ord, rid)))
 
 
-def _run(generate_loop):
+def _run(
+    generate_loop,
+    scale = 1.0,
+    tool_peeks = False,
+):
     lock = threading.Lock()
     stats = collections.Counter()
-    gen_end, dispatch = [], []
+    gen_end, dispatch, peeked = [], [], []
 
     class Env:
         def __init__(self):
             stats["created"] += 1
             self.busy = False
             self.rid = None
+            if (
+                scale != 1.0
+            ):  # an instance-level override of the class's get_reward, kept across reuse
+                plain = self.get_reward
+                self.get_reward = lambda: scale * plain()
 
         def reset(self, **row):
             with lock:
@@ -102,6 +111,9 @@ def _run(generate_loop):
             with lock:
                 stats["graders"] -= 1
             return _expected(self.rid)
+
+        def peek(self):  # a tool that reads the reward mid-rollout
+            return self.get_reward()
 
     class Pool(list):
         def append(self, env):
@@ -147,6 +159,10 @@ def _run(generate_loop):
     ):
         rid = prompt[-1]["content"].split("[")[-1].rstrip("]")
         dispatch.append(time.monotonic())
+        if tool_peeks:
+            (peek,) = [t for t in tools if t.__name__ == "peek"]
+            value = await asyncio.get_running_loop().run_in_executor(None, peek)
+            peeked.append(value == scale * _expected(rid))
         await asyncio.sleep(GEN_S)
         gen_end.append(time.monotonic())
         return async_module.Rollout(
@@ -176,7 +192,9 @@ def _run(generate_loop):
         if later:
             delays.append(later[0] - end)
     wrong = sum(
-        reward is None or reward[0] is not Env or reward[1] != _expected(completion[0]["content"])
+        reward is None
+        or reward[0] is not Env
+        or reward[1] != scale * _expected(completion[0]["content"])
         for group in groups
         for completion, reward in zip(group.completions, group.env_rewards, strict = True)
     )
@@ -187,6 +205,7 @@ def _run(generate_loop):
         admission_delay = sum(delays) / len(delays),
         metric = loop._counters.get(rollout.METRIC, 0),
         pool_is_original = type(loop._environment_pool[None]) is Pool,
+        peeked = peeked,
         **stats,
     )
 
@@ -217,6 +236,16 @@ def test_patched_loop_grades_concurrently(monkeypatch):
     assert patched["metric"] >= GROUPS * GENERATIONS
     assert patched["admission_delay"] < stock["admission_delay"] / 3, (stock, patched)
     assert patched["wall"] < stock["wall"] / 2, (stock, patched)
+
+
+def test_instance_override_and_tool_reads(monkeypatch):
+    # An environment that overrides get_reward on the instance keeps that override on every reuse, and a tool
+    # calling self.get_reward() during generation gets the real reward, not the shadow.
+    monkeypatch.delenv(rollout.SWITCH, raising = False)
+    patched = _run(rollout.wrap_generate_loop(_stock_generate_loop()), scale = 10.0, tool_peeks = True)
+    _check_bookkeeping(patched)
+    assert patched["peeked"] and all(patched["peeked"])
+    assert patched["peak_graders"] > 1
 
 
 def test_kill_switch(monkeypatch):
