@@ -8105,6 +8105,7 @@ def _drive_vlm_generation(
     session = None,
     videos = None,
     on_stream = None,
+    messages = None,
     **request,
 ):
     import sys
@@ -8139,7 +8140,7 @@ def _drive_vlm_generation(
     monkeypatch.setattr(backend, "_vlm_prompt_cache_session", lambda *_a, **_k: session)
     list(
         backend.generate_chat_response(
-            messages = [{"role": "user", "content": "hi"}],
+            messages = messages or [{"role": "user", "content": "hi"}],
             image = image,
             videos = videos,
             max_new_tokens = max_new_tokens,
@@ -13693,6 +13694,40 @@ def test_a_reasoning_budget_reads_no_token_until_it_can_act(settles):
     assert reads == [4, 1]
 
 
+# The opener absorbs the partial's newline, leaving two tokens charged, and only on a resumed turn.
+@pytest.mark.parametrize(
+    "budget,resumed,expected",
+    [
+        (4, True, [9, 9, 2, 9]),
+        (2, True, [2, 9, 9, 9]),
+        (1, True, [2, 9, 9, 9]),
+        (1, False, [9] * 4),
+    ],
+)
+@pytest.mark.parametrize("settles", [False, True])
+def test_a_reasoning_budget_charges_a_resumed_thought_for_its_partial(
+    monkeypatch, budget, resumed, expected, settles
+):
+    mx = pytest.importorskip("mlx.core")
+    from core.inference.mlx_reasoning_budget import make_reasoning_budget_processor
+
+    monkeypatch.setitem(_BudgetTokenizer.VOCAB, "\nso far", [9, 9, 9])
+    monkeypatch.setitem(_BudgetTokenizer.VOCAB, "<think>\nso far", [1, 9, 9])
+    # History holds an earlier, closed thought; only the last opener starts the partial.
+    prompt = "user<think>old</think>u<think>\nso far"
+    processor = make_reasoning_budget_processor(
+        _BudgetTokenizer(), budget, "", None, prompt, resumed = resumed
+    )
+    tokens = [10, 11, 12]
+    for _ in expected:
+        logits = mx.zeros((1, 16))
+        logits[:, 9] = 1.0
+        tokens.append(int(mx.argmax(processor(mx.array(tokens), logits), axis = -1).item()))
+        if settles:
+            processor.settle(mx.array(tokens))
+    assert tokens[3:] == expected
+
+
 @pytest.mark.parametrize("prompt_len", [3, 60])
 def test_a_thinking_reply_closes_its_thought_with_room_left_to_answer(monkeypatch, prompt_len):
     from core.inference import mlx_reasoning_budget
@@ -13763,14 +13798,24 @@ def test_batched_rows_size_the_thinking_budget_from_their_own_prompt(
     vision = _vlm_backend(monkeypatch, markers = None)
     vision._reasoning_budget_processor = record
     vision._media_sized_generation = lambda _p, n, *_a: (40, 7) if n is None else (n, 11)
-    for request in ({"max_new_tokens": None}, {"max_new_tokens": 9, "enable_thinking": False}):
+    # Rendering is faked, so the turn's own messages decide whether it resumes a thought.
+    monkeypatch.setattr(mlx_inference, "_think_prefix", lambda *_a, **_k: "")
+    resumed = [
+        {"role": "user", "content": "p"},
+        {"role": "assistant", "content": "", "reasoning_content": "so far"},
+    ]
+    for request in (
+        {"max_new_tokens": None},
+        {"max_new_tokens": 9, "enable_thinking": False, "continue_final_message": True},
+    ):
         row = mlx_inference._row_kwargs({"temperature": 0.7, **request})
-        plan = vision._plan_vlm_row([{"role": "user", "content": "hi"}], None, **row)
+        plan = vision._plan_vlm_row(resumed, None, **row)
         assert plan.processors[-1] == "B"
     expected = [
         dict(prompt_n = 7, limit = 40, max_tokens = None, enable_thinking = None),
         dict(prompt_n = 11, limit = 9, max_tokens = 9, enable_thinking = False),
     ]
+    expected[0]["resumes_thought"], expected[1]["resumes_thought"] = False, True
     assert seen == (expected if rows_take_processors else [{}, {}])
 
     seen.clear()
@@ -13779,7 +13824,14 @@ def test_batched_rows_size_the_thinking_budget_from_their_own_prompt(
     row = mlx_inference._row_kwargs({"prompt_ids": [1, 2, 3], "max_new_tokens": 9})
     plan = text._plan_text_row([], **row)
     assert mlx_inference._with_budget(plan, list(range(30)))[-1] == "B"
-    assert seen == [dict(prompt_n = 30, limit = 9, max_tokens = 9, enable_thinking = None)]
+    expected = dict(prompt_n = 30, limit = 9, max_tokens = 9, enable_thinking = None)
+    assert seen == [dict(expected, resumes_thought = False)]
+    seen.clear()
+    row = mlx_inference._row_kwargs({"max_new_tokens": 9, "continue_final_message": True})
+    mlx_inference._with_budget(text._plan_text_row(resumed, **row), list(range(30)))
+    request = dict(messages = resumed, max_new_tokens = 9, continue_final_message = True)
+    list(text.generate_chat_response(**request))
+    assert [kw["resumes_thought"] for kw in seen] == [True, True]
 
 
 @pytest.mark.parametrize("keeps_slots", [True, False])
@@ -13816,10 +13868,18 @@ def test_a_single_vision_reply_sizes_its_budget_from_the_limit_it_runs_with(monk
     backend._reasoning_budget_processor = lambda _p, _m, _c = None, **kw: seen.append(kw) or budget
     kwargs = _drive_vlm_generation(backend, monkeypatch, max_new_tokens = None, enable_thinking = True)
     assert kwargs["logits_processors"][-1] is budget
-    assert seen == [dict(prompt_n = 5, limit = 2048, max_tokens = None, enable_thinking = True)]
+    expected = dict(prompt_n = 5, limit = 2048, max_tokens = None, enable_thinking = True)
+    assert seen == [dict(expected, resumes_thought = False)]
     pytest.importorskip("mlx.core")
     assert list(backend.generate_completion([1, 2, 3], max_new_tokens = 4))
     assert seen[1]["prompt_n"] is None
+    monkeypatch.setattr("core.inference.mlx_inference._think_prefix", lambda *_a, **_k: "")
+    resumed = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "", "reasoning_content": "so far"},
+    ]
+    _drive_vlm_generation(backend, monkeypatch, messages = resumed, continue_final_message = True)
+    assert seen[-1]["resumes_thought"] is True
 
 
 def test_a_template_that_thinks_is_told_apart_and_a_row_keeps_settling():
@@ -13869,13 +13929,14 @@ def test_a_spent_budget_forces_what_the_template_writes_after_a_thought(monkeypa
     made = []
     monkeypatch.setattr(
         "core.inference.mlx_reasoning_budget.make_reasoning_budget_processor",
-        lambda *_a, close: made.append(close),
+        lambda *_a, close, resumed: made.append((close, resumed)),
     )
     backend = mlx_inference.MLXInferenceBackend()
     backend._tokenizer, backend._reasoning_budget, backend._thought_close = None, 0, close
     backend._reasoning_budget_processor("user", None)
     backend._reasoning_budget_processor("", None)
-    assert made == [close, ""]
+    backend._reasoning_budget_processor("user<think>so far", None, resumes_thought = True)
+    assert made == [(close, False), ("", False), (close, True)]
 
 
 def test_a_reasoning_budget_runs_last_on_a_text_reply_and_a_change_reloads(monkeypatch):
