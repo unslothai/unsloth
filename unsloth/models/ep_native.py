@@ -334,7 +334,7 @@ def _ep_expert_rows():
 
 
 def _ep_expert_chunk(shard, prior, dense, got_x, row, ic, wc):
-    xc = got_x.index_select(0, row)
+    xc = _tpn()._rows_gather(got_x, row)
     if dense:
         # 4.x gpt-oss experts take E from routing_weights' width: rebuild it dense over the local experts.
         wc = wc.new_zeros((wc.shape[0], shard.per_rank)).scatter(1, ic, wc)
@@ -357,7 +357,8 @@ def _ep_experts_chunked(shard, prior, dense, got_x, row, ic, wc, rows):
             yc = _ep_expert_chunk(*args)
         if y_got is None:
             y_got = yc.new_zeros((got_x.shape[0], yc.shape[-1]))
-        y_got.index_add_(0, row[part], yc)
+        # Not index_add_: CUDA atomics make the per-row sum order-dependent.
+        y_got.index_put_((row[part],), yc, accumulate = True)
     shard.chunked_calls = getattr(shard, "chunked_calls", 0) + 1
     return y_got
 
@@ -396,7 +397,7 @@ def _ep_experts(shard, prior, hidden, index, weights):
     send, recv = send.tolist(), counts.tolist()
     (got_index,) = _Exchange.apply(send, recv, group, index.index_select(0, token))
     got_x, got_w = _Exchange.apply(
-        send, recv, group, x.index_select(0, token), weights.index_select(0, token)
+        send, recv, group, tpn._rows_gather(x, token), tpn._rows_gather(weights, token)
     )
     lo, hi = shard.lo, shard.hi
     row, slot = ((got_index >= lo) & (got_index < hi)).nonzero(as_tuple = True)
@@ -413,7 +414,7 @@ def _ep_experts(shard, prior, hidden, index, weights):
             chunk,
         )
         (y_back,) = _Exchange.apply(recv, send, group, y_got)
-        y = y_back.new_zeros((tokens, y_back.shape[-1])).index_add(0, token, y_back)
+        y = tpn._rows_sum(tokens, token, y_back)
         return y.reshape(*shape[:-1], y.shape[-1])
     if row.numel() == 0:
         # Nothing routed: zero row keeps expert grads defined; ranks run the exchange backward.
@@ -421,7 +422,7 @@ def _ep_experts(shard, prior, hidden, index, weights):
         ic = got_index.new_zeros((1, 1))
         wc = got_w.new_zeros((1, 1)) + got_w[:0].sum()
     else:
-        xc = got_x.index_select(0, row)
+        xc = tpn._rows_gather(got_x, row)
         ic = (got_index[row, slot] - lo).unsqueeze(1)
         wc = got_w[row, slot].unsqueeze(1)
     if dense:
@@ -432,11 +433,11 @@ def _ep_experts(shard, prior, hidden, index, weights):
     yc = yc.reshape(-1, yc.shape[-1])  # transformers 4.x gpt-oss returns [rows, 1, hidden]
     y_got = yc.new_zeros((got_x.shape[0], yc.shape[-1]))
     if row.numel():
-        y_got = y_got.index_add(0, row, yc)
+        y_got = y_got.index_put((row,), yc, accumulate = True)
     else:
         y_got = y_got + yc[:0].sum()
     (y_back,) = _Exchange.apply(recv, send, group, y_got)
-    y = y_back.new_zeros((tokens, y_back.shape[-1])).index_add(0, token, y_back)
+    y = tpn._rows_sum(tokens, token, y_back)
     return y.reshape(*shape[:-1], y.shape[-1])
 
 
