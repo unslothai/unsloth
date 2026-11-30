@@ -352,7 +352,9 @@ curl -fsSL https://unsloth.ai/install.sh | UNSLOTH_NO_TORCH=1 sh
 $env:UNSLOTH_NO_TORCH=1; irm https://unsloth.ai/install.ps1 | iex
 ```
 
-Use `bash install.sh --torch-index URL` or set `UNSLOTH_TORCH_INDEX_URL` to choose a PyTorch and TorchVision wheel index. `--no-torch` takes precedence. `--no-torch-mps-amd` (or `UNSLOTH_NO_TORCH_MPS_AMD=1`) opts out of automatic AMD MPS wheel selection.
+Use `bash install.sh --torch-index URL` or set `UNSLOTH_TORCH_INDEX_URL` to choose a PyTorch and TorchVision wheel index. `--no-torch` takes precedence.
+
+Intel Macs with AMD Radeon graphics and Python 3.12 use the [torch-mps-amd wheel index](https://paperniuk.github.io/torch-mps-amd/whl/) automatically. macOS 15 and newer use torch 2.15.0 with torchvision 0.29.2. macOS 14 uses torch 2.14.1 with torchvision 0.28.0. `--no-torch-mps-amd` (or `UNSLOTH_NO_TORCH_MPS_AMD=1`) opts out of automatic AMD MPS wheel selection. Unsupported systems and wheel failures continue in GGUF-only mode. The AMD MPS route skips bitsandbytes, which has no supported Intel macOS wheel.
 
 Skip the post-install prompt that starts Unsloth (useful for automated installs):
 ```bash
