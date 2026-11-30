@@ -128,6 +128,29 @@ test("unloadAllLoadedModels unloads all ejectable models and reports full succes
   });
 });
 
+test("unloadAllLoadedModels does not count a declined stop-chats prompt as a failure", async () => {
+  const entries = [
+    makeLoadedModel({ id: "chat:1" }),
+    makeLoadedModel({ id: "image:2", kind: "image", source: "image" }),
+  ];
+  const outcomes: Record<string, { status: string }> = {
+    "chat:1": { status: "declined" },
+    "image:2": { status: "ejected" },
+  };
+  const eject = async (entry: LoadedModelEntry) => outcomes[entry.id];
+
+  assert.deepEqual(await unloadAllLoadedModels(entries, eject), {
+    attempted: 1,
+    succeeded: 1,
+    failed: 0,
+    errors: [],
+  });
+  assert.deepEqual(
+    await unloadAllLoadedModels([entries[0]], eject),
+    { attempted: 0, succeeded: 0, failed: 0, errors: [] },
+  );
+});
+
 test("unloadAllLoadedModels serializes ejects so chat-stop confirmations cannot cancel each other", async () => {
   const entries = [
     makeLoadedModel({ id: "chat:1" }),

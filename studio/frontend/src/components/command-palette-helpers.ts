@@ -60,11 +60,15 @@ export async function unloadAllLoadedModels(
   }
   let succeeded = 0;
   let failed = 0;
+  let declined = 0;
   const errors: string[] = [];
   for (const entry of targets) {
     try {
       const outcome = await eject(entry);
-      if (isEjectFreed(outcome)) {
+      // The user cancelled the stop-running-chats prompt: not a failure, so no error toast.
+      if (outcome && outcome.status === "declined") {
+        declined += 1;
+      } else if (isEjectFreed(outcome)) {
         succeeded += 1;
       } else {
         failed += 1;
@@ -79,7 +83,7 @@ export async function unloadAllLoadedModels(
       errors.push(reason instanceof Error ? reason.message : String(reason));
     }
   }
-  return { attempted: targets.length, succeeded, failed, errors };
+  return { attempted: targets.length - declined, succeeded, failed, errors };
 }
 
 export interface LoadedModelSubtitleLabels {
