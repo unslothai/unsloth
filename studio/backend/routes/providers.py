@@ -1585,9 +1585,7 @@ async def read_remote_unsloth_capabilities(
 
     # Per credential: what one key may read is not another caller's, and an API-key caller
     # never gets the interactive session's stored key.
-    api_key = resolve_provider_api_key_or_400(
-        provider_id, None, allow_saved_key = not via_api_key
-    )
+    api_key = resolve_provider_api_key_or_400(provider_id, None, allow_saved_key = not via_api_key)
     cache_key = "{0}\n{1}\n{2}".format(
         provider_id, base_url, hashlib.sha256((api_key or "").encode("utf-8")).hexdigest()[:16]
     )

@@ -294,7 +294,12 @@ def test_probe_status_reports_an_advertised_peer():
     assert handshake is not None and handshake["protocol_version"] == PROTOCOL_VERSION
 
 
-def _saved_connection_probe(monkeypatch, provider_row, status, handshake = None):
+def _saved_connection_probe(
+    monkeypatch,
+    provider_row,
+    status,
+    handshake = None,
+):
     """Drives the saved-connection route directly: the point is its contract, not its wiring."""
     from fastapi import HTTPException
 
@@ -308,7 +313,11 @@ def _saved_connection_probe(monkeypatch, provider_row, status, handshake = None)
     )
     calls = {"count": 0}
 
-    async def _probe(base_url, api_key = None, timeout = 8.0):
+    async def _probe(
+        base_url,
+        api_key = None,
+        timeout = 8.0,
+    ):
         calls["count"] += 1
         return status, handshake
 
@@ -322,7 +331,11 @@ def _saved_connection_probe(monkeypatch, provider_row, status, handshake = None)
     return 200, body, calls
 
 
-_REMOTE_ROW = {"id": "conn-1", "provider_type": REMOTE_UNSLOTH_PROVIDER_TYPE, "base_url": "http://peer.local/v1"}
+_REMOTE_ROW = {
+    "id": "conn-1",
+    "provider_type": REMOTE_UNSLOTH_PROVIDER_TYPE,
+    "base_url": "http://peer.local/v1",
+}
 
 
 def test_only_a_remote_unsloth_connection_can_be_probed(monkeypatch):
@@ -365,9 +378,7 @@ def test_one_peer_answer_is_reused_across_a_picker_open(monkeypatch):
     assert status_code == 200
     from routes import providers as providers_routes
 
-    asyncio.run(
-        providers_routes.read_remote_unsloth_capabilities("conn-1", "subject", False)
-    )
+    asyncio.run(providers_routes.read_remote_unsloth_capabilities("conn-1", "subject", False))
     assert calls["count"] == 1
 
 
