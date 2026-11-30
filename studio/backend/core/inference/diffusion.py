@@ -2197,11 +2197,8 @@ def _release_render_on_unload(method):
 def _is_warmup_render(
     count_before: int, deferred_engaged: bool, compiled_inline: bool, waited_for_bg: bool
 ) -> bool:
-    """True when this render's elapsed time includes one-time compile, kernel tuning and graph capture rather than
-    the steady-state render time: it waited for a background compile to finish, or it ran the compiled denoiser
-    inline (not eager beside a pending background compile) on the load's first generation or on the generation
-    where the deferred speed profile engaged. An eager render (speed off, declined or failed deferred profile, or
-    eager while a background compile runs) is never a warm-up."""
+    """Elapsed time includes one-time compile / tuning / graph capture: it waited for a background compile, or ran
+    the compiled denoiser inline on the load's first generation or the one engaging the deferred profile."""
     if waited_for_bg:
         return True
     return bool(compiled_inline) and (count_before == 0 or bool(deferred_engaged))
@@ -16861,7 +16858,7 @@ class DiffusionBackend:
 
     def _engage_deferred_speed(self, state: _LoadState) -> bool:
         """The deferred `default` profile plus its auto static skip; a failed profile takes the skip back off.
-        True only when the profile engaged (this render compiles inline); False when it was skipped or declined."""
+        False when skipped or declined."""
         object.__setattr__(state, "speed_deferred", False)
         if getattr(getattr(state, "pipe", None), "_unsloth_unet_streamed", False):
             logger.info(
@@ -17269,7 +17266,6 @@ class DiffusionBackend:
             pending_bg = getattr(self._state, "bg_compile", None)
             bg_was_compiling = bool(pending_bg is not None and pending_bg.compiling())
             paused_bg = _wait_or_pause_bg_compile(pending_bg, self._state, loras, cancel)
-            # Not parked: this render waited for the in-flight compile, so its time includes it.
             waited_for_bg = bg_was_compiling and paused_bg is None
             try:
                 with self._lock:
@@ -17338,7 +17334,6 @@ class DiffusionBackend:
                     )
                     variation_seed_list = sd_controls_mod.variation_seeds(base_variation, len(jobs))
 
-                # First render of a load (or the one engaging the deferred compile) pays one-time warm-up.
                 warmup_count_before = state.generation_count
                 deferred_engaged = False
                 # Deferred speed auto compiles on the 3rd image, but never with LoRA (compile rejects LoRA).

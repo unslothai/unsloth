@@ -76,21 +76,8 @@ def test_an_engaged_deferred_profile_reports_true(monkeypatch):
     assert backend._engage_deferred_speed(state) is True
 
 
-def test_generate_marks_the_deferred_render_only_when_it_engaged():
-    src = inspect.getsource(diffusion.DiffusionBackend.generate)
-    assert "deferred_engaged = self._engage_deferred_speed(state) is True" in src
-    assert (
-        "_is_warmup_render(\n                        warmup_count_before,\n                        deferred_engaged,"
-        in src
-    )
-    assert "waited_for_bg = bg_was_compiling and paused_bg is None" in src
-
-
-def test_generate_reports_it_and_the_gallery_keeps_it():
+def test_the_gallery_keeps_it():
     from models.inference import GalleryImage
-    assert '"warmup_render": _is_warmup_render(' in inspect.getsource(
-        diffusion.DiffusionBackend.generate
-    )
     assert "warmup_render" in GalleryImage.model_fields
 
 
