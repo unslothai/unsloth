@@ -4797,7 +4797,7 @@ export function createOpenAIStreamAdapter(
         if (queuedRunSettings) {
           runtime = { ...runtime, deepResearchEnabled: false };
         } else {
-          runtime.setDeepResearchEnabled(false);
+          runtime.setDeepResearchEnabled(false, { remember: false });
           runtime = useChatRuntimeStore.getState();
         }
       }
@@ -5337,7 +5337,7 @@ export function createOpenAIStreamAdapter(
       ) {
         deepResearchArmed = false;
         if (!queuedRunSettings) {
-          runtime.setDeepResearchEnabled(false);
+          runtime.setDeepResearchEnabled(false, { remember: false });
         }
         runtime = { ...runtime, deepResearchEnabled: false };
         toast.info("Deep Research needs a model that supports tools");

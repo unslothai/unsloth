@@ -3112,7 +3112,8 @@ type ChatRuntimeStore = {
   setLocalMediaModelsReady: (ready: { image: boolean; video: boolean }) => void;
   setCodeToolsEnabled: (enabled: boolean) => void;
   setImageToolsEnabled: (enabled: boolean) => void;
-  setDeepResearchEnabled: (enabled: boolean) => void;
+  /** `remember: false` for automatic switch-offs, which are not the user's pick for the model. */
+  setDeepResearchEnabled: (enabled: boolean, options?: { remember?: boolean }) => void;
   setResearchWebsitePolicy: (policy: ResearchWebsitePolicy) => void;
   setResearchModelTimeoutSeconds: (seconds: number) => void;
   setResearchMcpSources: (sources: ResearchMcpSource[]) => void;
@@ -6104,7 +6105,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
       };
     }),
-  setDeepResearchEnabled: (deepResearchEnabled) =>
+  setDeepResearchEnabled: (deepResearchEnabled, options) =>
     set((state) => {
       if (
         deepResearchEnabled &&
@@ -6112,7 +6113,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       ) {
         return state;
       }
-      saveBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, deepResearchEnabled);
+      (options?.remember === false ? saveSideEffectBool : saveBool)(
+        CHAT_DEEP_RESEARCH_ENABLED_KEY,
+        deepResearchEnabled,
+      );
       const permissionMode =
         threadScopedOverride("permissionMode") ?? loadPermissionMode();
       if (deepResearchEnabled) {

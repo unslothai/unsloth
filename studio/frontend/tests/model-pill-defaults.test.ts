@@ -341,3 +341,20 @@ test("memory applied by the load-time resolver still leaves the defaults alone",
     "model B gets the installation's Search",
   );
 });
+
+test("Research switching itself off after a run does not rewrite the model's pick", async () => {
+  threadRows.reset();
+  browser.store.set(
+    "unsloth_chat_pills_by_model",
+    JSON.stringify({ [MODEL_A]: { deepResearchEnabled: true } }),
+  );
+  threadRows.rows.set("chat-a", { deepResearchEnabled: true });
+  const state = await load("pills-research-spent");
+  state.setModel(MODEL_A);
+  state.open("chat-a");
+  state().setDeepResearchEnabled(false, { remember: false });
+  await settle();
+  assert.equal(threadRows.rows.get("chat-a")?.deepResearchEnabled, false);
+  state.open(null);
+  assert.equal(state().deepResearchEnabled, true, "New chat keeps the pick");
+});
