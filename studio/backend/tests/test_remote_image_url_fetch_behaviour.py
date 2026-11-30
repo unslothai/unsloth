@@ -479,6 +479,13 @@ class TestSafetensorsAndMlxFetchToo:
         assert r.status_code == 200, r.text
         assert len(backend.calls) == 1
 
+    def test_a_bare_base64_image_reaches_a_safetensors_model(self, monkeypatch):
+        self._forbid_fetch(monkeypatch)
+        backend, r = self._post(monkeypatch, _chat_body(_webp_b64(), model = "sf-model"))
+
+        assert r.status_code == 200, r.text
+        assert backend.calls[0]["image"] is not None
+
     def test_a_text_only_model_refuses_before_any_fetch(self, monkeypatch):
         self._forbid_fetch(monkeypatch)
         backend, r = self._post(monkeypatch, is_vision = False)
