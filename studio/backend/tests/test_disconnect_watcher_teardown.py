@@ -200,6 +200,36 @@ def test_real_disconnect_watcher_can_survive_cancel_inside_is_disconnected():
         pytest.skip("is_disconnected() delivered cancel() at every tick on this runtime")
 
 
+@pytest.mark.parametrize("close", [True, False], ids = ["then_close", "then_cancel"])
+def test_disconnect_watcher_ends_on_cancel_while_client_is_connected(close):
+    """/cancel during prefill must close the upstream stream, not wait for a keepalive tick."""
+
+    class _Connected:
+        async def is_disconnected(self):
+            return False
+
+    async def _run():
+        resp = _Closeable()
+        cancel_event = threading.Event()
+        if close:
+            coro = inference_route._await_disconnect_then_close(_Connected(), resp, cancel_event)
+        else:
+            coro = inference_route._await_disconnect_then_cancel(_Connected(), cancel_event)
+        watcher = asyncio.create_task(coro)
+        try:
+            await asyncio.sleep(0.15)
+            assert not watcher.done()
+            threading.Thread(target = cancel_event.set).start()
+            done, _pending = await asyncio.wait({watcher}, timeout = 1.0)
+            assert done, "watcher kept polling after cancel_event was set"
+            assert watcher.result() is None
+            assert resp.closed is close
+        finally:
+            watcher.cancel()
+
+    asyncio.run(_run())
+
+
 @pytest.mark.parametrize(
     "make_watcher",
     [

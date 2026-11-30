@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import {
+  createHaystackCache,
+  haystackHasTerms,
+  searchTerms,
+} from "../../lib/search-match.ts";
 import { TRANSLATE_LANGUAGES } from "./languages.ts";
 
 export type TranslateHistoryEntry = {
@@ -15,8 +20,6 @@ export type TranslateHistoryEntry = {
 };
 
 export const TRANSLATE_HISTORY_MAX_ENTRIES = 100;
-/** A longer translation is not kept: the list lives in localStorage, a few megabytes in all. */
-export const TRANSLATE_HISTORY_MAX_CHARS = 20_000;
 export const TRANSLATE_HISTORY_TOTAL_CHARS = 1_000_000;
 export const TRANSLATE_HISTORY_FILE_NAME = "UnslothTranslateFullHistory.txt";
 
@@ -67,12 +70,7 @@ export function addHistoryEntry(
   entry: Omit<TranslateHistoryEntry, "id" | "at">,
   now: number = Date.now(),
 ): TranslateHistoryEntry[] {
-  if (
-    entry.output.trim() === "" ||
-    entry.source.length + entry.output.length > TRANSLATE_HISTORY_MAX_CHARS
-  ) {
-    return [...history];
-  }
+  if (entry.output.trim() === "") return [...history];
   const rest = history.filter(
     (item) => !(item.source === entry.source && item.target === entry.target),
   );
@@ -86,16 +84,19 @@ export function addHistoryEntry(
   ]);
 }
 
+const historyHaystack = createHaystackCache<TranslateHistoryEntry>((entry) => [
+  entry.source,
+  entry.output,
+]);
+
 export function searchHistory(
   history: readonly TranslateHistoryEntry[],
   query: string,
 ): TranslateHistoryEntry[] {
-  const needle = query.trim().toLocaleLowerCase();
-  if (!needle) return [...history];
-  return history.filter(
-    (entry) =>
-      entry.source.toLocaleLowerCase().includes(needle) ||
-      entry.output.toLocaleLowerCase().includes(needle),
+  const terms = searchTerms(query);
+  if (terms.length === 0) return [...history];
+  return history.filter((entry) =>
+    haystackHasTerms(historyHaystack(entry), terms),
   );
 }
 
@@ -104,6 +105,24 @@ const englishName = (code: string | null): string =>
     ? "Detected language"
     : (TRANSLATE_LANGUAGES.find((language) => language.code === code)?.name ??
       code);
+
+const CHAT_RECENT_ENTRIES = 5;
+/** Five entries at the former 20,000-character entry cap: older entries stop being added past it. */
+const CHAT_RECENT_CHARS = 100_000;
+
+/** The newest entries that fit the chat budget; the newest is always included. */
+export function recentForChat(
+  history: readonly TranslateHistoryEntry[],
+): TranslateHistoryEntry[] {
+  let chars = 0;
+  let keep = 0;
+  for (const entry of history.slice(0, CHAT_RECENT_ENTRIES)) {
+    chars += entry.source.length + entry.output.length;
+    if (chars > CHAT_RECENT_CHARS && keep > 0) break;
+    keep += 1;
+  }
+  return history.slice(0, keep);
+}
 
 export function buildChatHandoff(
   entries: readonly Pick<

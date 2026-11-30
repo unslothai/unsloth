@@ -38,6 +38,7 @@ import {
   ChevronRightStandardIcon,
 } from "@/lib/chevron-icons";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
+import { matchesSearch, searchTerms } from "@/lib/search-match";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -185,18 +186,14 @@ export function ChatSkillsDialog({
         ? t("skills.sourceClaude")
         : t("skills.sourceBundled");
 
-  const query = searchQuery.trim().toLowerCase();
+  const query = searchQuery.trim();
   const narrowed = query !== "";
-  const filtered = useMemo(
-    () =>
-      skills.filter(
-        (skill) =>
-          !query ||
-          skill.name.toLowerCase().includes(query) ||
-          skill.description.toLowerCase().includes(query),
-      ),
-    [skills, query],
-  );
+  const filtered = useMemo(() => {
+    const terms = searchTerms(query);
+    return skills.filter((skill) =>
+      matchesSearch(terms, skill.name, skill.description),
+    );
+  }, [skills, query]);
   const sections = SECTIONS.map((source) => ({
     source,
     skills: filtered.filter((skill) => skill.source === source),
