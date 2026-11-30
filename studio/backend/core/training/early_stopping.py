@@ -386,28 +386,9 @@ def create_early_stopping_callback(
                     self.restore_failed = needs_restore
                     return
 
-                import torch
-
-                parameters = self._trainable_parameters(model)
-                saved = None
-                try:
-                    saved = best.load() if isinstance(best, _DiskBestWeights) else best
-                    pairs = [
-                        (_local_tensor(param) if sharded else param, saved[name])
-                        for name, param in parameters.items()
-                        if name in saved
-                    ]
-                    fits = len(pairs) == len(saved) and all(
-                        param.shape == weight.shape for param, weight in pairs
-                    )
-                except Exception as exc:
-                    logger.warning(f"Could not read the best weights: {exc}")
-                    fits = False
-                if not (_agree(fits) if sharded else fits):
-                    raise ValueError("saved weights are unavailable or do not match the model")
-                with torch.no_grad():
-                    for param, weight in pairs:
-                        param.copy_(weight)
+                # A helper frame drops the mapped tensors before the snapshot is deleted; Windows
+                # refuses to delete a mapped file.
+                self._copy_best_weights(model, best)
                 self.restored = True
                 logger.info(
                     f"Restored the weights from step {self.best_step} (eval loss {self.best_loss:.4f})\n"
@@ -417,6 +398,29 @@ def create_early_stopping_callback(
                 logger.warning(f"Could not restore the best weights: {exc}")
             finally:
                 self.release_best_weights()
+
+        def _copy_best_weights(self, model, best):
+            import torch
+
+            parameters = self._trainable_parameters(model)
+            try:
+                saved = best.load() if isinstance(best, _DiskBestWeights) else best
+                pairs = [
+                    (_local_tensor(param) if sharded else param, saved[name])
+                    for name, param in parameters.items()
+                    if name in saved
+                ]
+                fits = len(pairs) == len(saved) and all(
+                    param.shape == weight.shape for param, weight in pairs
+                )
+            except Exception as exc:
+                logger.warning(f"Could not read the best weights: {exc}")
+                fits = False
+            if not (_agree(fits) if sharded else fits):
+                raise ValueError("saved weights are unavailable or do not match the model")
+            with torch.no_grad():
+                for param, weight in pairs:
+                    param.copy_(weight)
 
         def release_best_weights(self):
             best, self._best_weights = self._best_weights, None

@@ -218,6 +218,33 @@ def test_large_best_weights_are_saved_to_disk_and_restored(tmp_path, monkeypatch
     assert not list(tmp_path.glob(".studio-early-stopping-*"))
 
 
+def test_mapped_best_weights_are_released_before_the_snapshot_is_deleted(tmp_path, monkeypatch):
+    # Windows cannot delete a file while a tensor still maps it.
+    import weakref
+
+    monkeypatch.setattr(es, "MAX_BEST_WEIGHTS_BYTES", 0)
+    mapped = []
+    load, close = es._DiskBestWeights.load, es._DiskBestWeights.close
+
+    def tracked_load(self):
+        weights = load(self)
+        mapped.extend(weakref.ref(value) for value in weights.values())
+        return weights
+
+    def checked_close(self):
+        assert all(ref() is None for ref in mapped)
+        close(self)
+
+    monkeypatch.setattr(es._DiskBestWeights, "load", tracked_load)
+    monkeypatch.setattr(es._DiskBestWeights, "close", checked_close)
+    trainer = _trainer(tmp_path)
+    callback = attach_early_stopping(trainer, 2)
+    trainer.train()
+
+    assert mapped and callback.restored and not callback.restore_failed
+    assert not list(tmp_path.glob(".studio-early-stopping-*"))
+
+
 def test_request_model_accepts_and_validates_patience():
     from pydantic import ValidationError
 
