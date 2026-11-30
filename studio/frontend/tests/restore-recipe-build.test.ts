@@ -28,7 +28,6 @@ test("another GGUF file or build kind of the resident repo is still named", () =
   const repo = "QuantStack/Wan2.2-TI2V-5B-GGUF";
   const q8 = { model: repo, model_kind: "gguf", gguf_filename: "Wan2.2-TI2V-5B-Q8_0.gguf" };
   const label = (f: string) => f.replace(/\.gguf$/i, "").split("-").pop() ?? "";
-  // Images status names the file, Video status only the quant.
   const q4File = { loaded: true, repo_id: repo, model_kind: "gguf", gguf_filename: "Wan2.2-TI2V-5B-Q4_K_M.gguf" };
   assert.equal(recipeModelToReload(q8, q4File), repo);
   assert.equal(recipeModelToReload(q8, { ...q4File, gguf_filename: "sub/Wan2.2-TI2V-5B-Q8_0.gguf" }), null);

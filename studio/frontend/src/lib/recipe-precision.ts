@@ -25,7 +25,6 @@ function basename(path: string): string {
   return norm(p.slice(p.lastIndexOf("/") + 1));
 }
 
-/** Same repo, same build kind, and for a GGUF recipe the same file (or quant, when the status names only that). */
 function residentRunsRecipe(
   model: string,
   recipe: RecipeBuild,
@@ -44,10 +43,7 @@ function residentRunsRecipe(
   return true;
 }
 
-/**
- * The recipe's model when the resident build does not run its checkpoint (another repo, another GGUF file of the same
- * repo, or nothing loaded), else null. Restore names it for the user to load; it never loads it.
- */
+/** The recipe's model when the resident build does not run it. Restore only names it; never loads it. */
 export function recipeModelToReload(
   recipe: RecipeBuild,
   status: ResidentBuild | null | undefined,
