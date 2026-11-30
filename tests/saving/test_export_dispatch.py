@@ -264,7 +264,6 @@ def test_reused_gemma_checkpoint_hands_the_live_rope_to_the_converter(
 
 @pytest.mark.parametrize("unload", ["merge_and_unload", "merge_adapter_then_unload"])
 def test_gguf_converts_a_merged_model_not_its_source_checkpoint(monkeypatch, tmp_path, unload):
-    """A LoRA merged into the live model is not in the folder the base was loaded from."""
     from peft import LoraConfig, get_peft_model
     from safetensors.torch import load_file
     from transformers import LlamaConfig, LlamaForCausalLM
@@ -284,10 +283,9 @@ def test_gguf_converts_a_merged_model_not_its_source_checkpoint(monkeypatch, tmp
     )
     LlamaForCausalLM(config).save_pretrained(checkpoint)
     base = LlamaForCausalLM.from_pretrained(checkpoint)
-    base._unsloth_full_finetuning = False  # as an Unsloth load for LoRA stamps it
+    base._unsloth_full_finetuning = False
     assert save_mod._gguf_reuses_loaded_checkpoint(base)
 
-    # init_lora_weights = False gives a non-zero adapter, standing in for a trained one.
     peft_model = get_peft_model(
         base, LoraConfig(r = 2, target_modules = ["q_proj"], init_lora_weights = False)
     )

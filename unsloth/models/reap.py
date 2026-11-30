@@ -1078,7 +1078,6 @@ def reap_prune(
                 module.name_or_path = save_directory
         if getattr(model, "_unsloth_modelscope_snapshot", None):
             model._unsloth_modelscope_snapshot = save_directory
-        # That folder holds these weights, merged adapters included, so a GGUF export may read it.
         model._unsloth_peft_unloaded = False
     model._unsloth_reap_saved = save_directory
     if report_path is not None:
