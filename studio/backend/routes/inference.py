@@ -16116,7 +16116,7 @@ def _gguf_memory_breakdown(
     nextn_unloaded = 0
     from core.inference.llama_cpp import _draft_file_may_infer_mtp
 
-    if not mtp_engages and not _draft_file_may_infer_mtp(extras, os.environ):
+    if not mtp_engages and not _draft_file_may_infer_mtp(extras):
         try:
             nextn_unloaded = min(gpu_files_bytes, int(probe._unloaded_nextn_bytes(gguf_path) or 0))
         except Exception as exc:  # noqa: BLE001

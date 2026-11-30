@@ -6569,12 +6569,10 @@ def _extra_args_mtp_draft_path(
     return _extra_args_mtp_draft_source(extra_args, env)[0]
 
 
-def _draft_file_may_infer_mtp(
-    extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
-) -> bool:
-    """Local --model-draft, no --spec-type: llama.cpp may infer draft-mtp and load NextN (common/arg.cpp)."""
-    return bool(_extra_args_mtp_draft_path(extra_args, env)) and not _extra_args_set_spec_type(
-        extra_args
+def _draft_file_may_infer_mtp(extra_args: Optional[Iterable[str]]) -> bool:
+    """A --model-draft with no --spec-type: llama.cpp may infer draft-mtp and load NextN (common/arg.cpp). Argv only: launch scrubs LLAMA_ARG_SPEC_* here."""
+    return not _extra_args_set_spec_type(extra_args) and bool(
+        _extra_args_mtp_draft_path(extra_args, env = {})
     )
 
 
@@ -27543,9 +27541,7 @@ class LlamaCppBackend:
                         or (_auto_studio_mtp and _mtp_effective not in ("dspark", "dflash"))
                     )
                     # No draft-mtp: the embedded head never loads, so its blocks leave the fit.
-                    if not _engaged_is_mtp and not _draft_file_may_infer_mtp(
-                        extra_args, env = _spec_env
-                    ):
+                    if not _engaged_is_mtp and not _draft_file_may_infer_mtp(extra_args):
                         _nextn_unloaded = self._unloaded_nextn_bytes(model_path)
                         gguf_size -= _nextn_unloaded
                         model_size -= _nextn_unloaded
