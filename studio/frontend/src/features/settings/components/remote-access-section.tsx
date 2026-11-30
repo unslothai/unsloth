@@ -15,6 +15,7 @@ import { usePlatformStore } from "@/config/env";
 import { useLoginMode } from "@/features/auth/account-session";
 import {
   loadRemoteAccess,
+  restartRemoteAccess,
   startRemoteAccess,
   stopRemoteAccess,
   updateRemoteAccessAutoStart,
@@ -38,7 +39,7 @@ import { ChangePasswordDialog } from "./change-password-dialog";
 import { SettingsRow } from "./settings-row";
 import { UrlPill } from "./url-pill";
 
-type RemoteAccessOperation = "start" | "stop" | "auto";
+type RemoteAccessOperation = "start" | "stop" | "restart" | "auto";
 
 const STATE_LABEL: Record<RemoteAccessStatus["state"], string> = {
   off: "Off",
@@ -132,7 +133,13 @@ function StatusMessage({
   );
 }
 
-function RemoteUrlPanel({ url }: { url: string | null }) {
+function RemoteUrlPanel({
+  url,
+  highlight = false,
+}: {
+  url: string | null;
+  highlight?: boolean;
+}) {
   const multi = useLoginMode() === "multi";
   if (!url) {
     return null;
@@ -140,7 +147,9 @@ function RemoteUrlPanel({ url }: { url: string | null }) {
   return (
     <div className="flex flex-col gap-1.5 border-t border-border/60 p-4">
       <div className="flex items-center justify-between gap-3">
-        <span className="text-sm font-medium text-foreground">Remote URL</span>
+        <span className="text-sm font-medium text-foreground">
+          {highlight ? "New remote URL" : "Remote URL"}
+        </span>
         <RemoteUrlQrButton url={url} />
       </div>
       <UrlPill url={url} />
@@ -191,6 +200,7 @@ export function RemoteAccessSection() {
   const mutationEpoch = useRef(0);
   const pollSuppressed = useRef(false);
   const selfStopDisconnectExpected = useRef(false);
+  const [highlightNewUrl, setHighlightNewUrl] = useState(false);
 
   const applyStatus = useCallback((next: RemoteAccessStatus) => {
     setStatus(next);
@@ -288,15 +298,25 @@ export function RemoteAccessSection() {
   };
 
   const start = () => perform("start", startRemoteAccess);
-  const stop = () =>
-    perform(
-      "stop",
-      stopRemoteAccess,
-      remoteAccessStopDisconnectsOrigin(
-        status?.url ?? null,
-        typeof window === "undefined" ? "" : window.location.origin,
-      ),
+  const disconnectsThisOrigin = remoteAccessStopDisconnectsOrigin(
+    status?.url ?? null,
+    typeof window === "undefined" ? "" : window.location.origin,
+  );
+  const stop = () => perform("stop", stopRemoteAccess, disconnectsThisOrigin);
+  const restart = () => {
+    setHighlightNewUrl(false);
+    return perform(
+      "restart",
+      async () => {
+        const next = await restartRemoteAccess();
+        if (next.url) {
+          setHighlightNewUrl(true);
+        }
+        return next;
+      },
+      disconnectsThisOrigin,
     );
+  };
   const setAutoStart = (enabled: boolean) =>
     perform("auto", () => updateRemoteAccessAutoStart(enabled));
 
@@ -346,17 +366,28 @@ export function RemoteAccessSection() {
             </p>
           </div>
         </div>
-        <Button
-          type="button"
-          size="sm"
-          variant={stopAction ? "outline" : "dark"}
-          // Top edge on the h2's cap top (text-base at leading 1.5; Hellix: 0.372em).
-          className="mt-[calc(var(--text-base)*0.372)] shrink-0"
-          onClick={stopAction ? stop : start}
-          disabled={actionDisabled}
-        >
-          {actionLabel}
-        </Button>
+        <div className="mt-[calc(var(--text-base)*0.372)] flex shrink-0 items-center gap-2">
+          {stopAction ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={restart}
+              disabled={actionDisabled}
+            >
+              {busy === "restart" ? "Restarting…" : "Restart"}
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            size="sm"
+            variant={stopAction ? "outline" : "dark"}
+            onClick={stopAction ? stop : start}
+            disabled={actionDisabled}
+          >
+            {actionLabel}
+          </Button>
+        </div>
       </div>
 
       <StatusMessage
@@ -364,7 +395,7 @@ export function RemoteAccessSection() {
         destructive={true}
       />
       <StatusMessage message={blockMessage} />
-      <RemoteUrlPanel url={status?.url ?? null} />
+      <RemoteUrlPanel url={status?.url ?? null} highlight={highlightNewUrl} />
 
       <div className="border-t border-border/60 px-4 py-1">
         <RemotePasswordRow status={status} onDone={refreshStatus} />

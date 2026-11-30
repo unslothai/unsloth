@@ -292,7 +292,7 @@ def test_management_rejects_api_keys():
             continue
         args = node.args.args + node.args.kwonlyargs
         gated[node.name] = any(a.arg == "_ui_session" for a in args)
-    assert len(gated) == 4, f"expected 4 remote-access handlers, found {sorted(gated)}"
+    assert len(gated) == 5, f"expected 5 remote-access handlers, found {sorted(gated)}"
     assert all(
         gated.values()
     ), f"ungated remote-access handlers: {sorted(k for k, v in gated.items() if not v)}"
@@ -509,3 +509,53 @@ def test_streaming_is_not_advertised_while_a_quick_tunnel_carries_the_traffic(mo
         lambda: _status("https://live.trycloudflare.com"),
     )
     assert remote_access.remote_access_status(_state())["streaming_supported"] is False
+
+
+def test_restart_remote_access_stops_then_starts_and_returns_the_new_url(monkeypatch):
+    states = {
+        "current": "online",
+        "can_stop": True,
+        "can_start": False,
+        "url": "https://old.example.trycloudflare.com",
+    }
+    calls = []
+
+    def status(_app_state):
+        return {
+            "state": states["current"],
+            "can_stop": states["can_stop"],
+            "can_start": states["can_start"],
+            "url": states["url"],
+            "block_reason": None,
+            "error": None,
+            "managed_by": "settings" if states["current"] != "off" else None,
+            "auto_start": False,
+            "available": True,
+            "password_pending": False,
+            "streaming_supported": states["url"] is None,
+        }
+
+    def stop(_app_state):
+        calls.append("stop")
+        states.update(current = "off", can_stop = False, can_start = True, url = None)
+        return status(_app_state)
+
+    def start(_app_state):
+        calls.append("start")
+        states.update(
+            current = "online",
+            can_stop = True,
+            can_start = False,
+            url = "https://new.example.trycloudflare.com",
+        )
+        return status(_app_state)
+
+    monkeypatch.setattr(remote_access, "remote_access_status", status)
+    monkeypatch.setattr(remote_access, "stop_remote_access", stop)
+    monkeypatch.setattr(remote_access, "start_remote_access", start)
+
+    result = remote_access.restart_remote_access(_state())
+    assert calls == ["stop", "start"]
+    assert result["state"] == "online"
+    assert result["url"] == "https://new.example.trycloudflare.com"
+

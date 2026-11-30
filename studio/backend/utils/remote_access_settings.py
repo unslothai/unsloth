@@ -366,3 +366,36 @@ def maybe_auto_start_remote_access(app_state) -> bool:
     except RuntimeError:
         return False
     return True
+
+
+def restart_remote_access(app_state) -> dict:
+    """Stop then start the tunnel so a remote session can cycle it in one step.
+
+    Waits for the new Cloudflare URL when possible, so the settings page can show
+    it after the previous session drops.
+    """
+    status = remote_access_status(app_state)
+    if status["can_stop"]:
+        stop_remote_access(app_state)
+        _wait_until_remote_access(app_state, "off", "error")
+        status = remote_access_status(app_state)
+    if not status["can_start"]:
+        # still starting/stopping, or a block appeared
+        if status["state"] in {"starting", "online"}:
+            return status
+        raise RuntimeError(status["block_reason"] or "operation_in_progress")
+    start_remote_access(app_state)
+    _wait_until_remote_access(app_state, "online", "error")
+    return remote_access_status(app_state)
+
+
+def _wait_until_remote_access(app_state, *states: str, timeout: float = 20.0) -> dict:
+    """Poll until the tunnel reports one of ``states``, or ``timeout`` elapses."""
+    deadline = time.monotonic() + timeout
+    status = remote_access_status(app_state)
+    while time.monotonic() < deadline:
+        if status["state"] in states:
+            return status
+        time.sleep(0.05)
+        status = remote_access_status(app_state)
+    return status
