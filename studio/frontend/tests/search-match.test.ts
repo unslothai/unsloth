@@ -97,3 +97,23 @@ test("model search keeps owner searches and model sizes apart", () => {
   assert.deepEqual(find("qwen34b"), ["unsloth/Qwen3-4B-GGUF", "Qwen/Qwen3-4B"]);
   assert.deepEqual(find("llama 3.1 8b"), ["unsloth/Llama-3.1-8B"]);
 });
+
+test("decimal model sizes and versions match as whole numbers", () => {
+  const ids = [
+    "unsloth/Qwen3-0.6B",
+    "unsloth/Qwen2.5-1.5B-Instruct",
+    "unsloth/Qwen3-14B",
+    "unsloth/Llama-3.1-8B",
+  ];
+  const find = (query: string) =>
+    ids.filter((id) =>
+      compactHaystackHasTerms(
+        compactSearchHaystack(id),
+        compactSearchTerms(query),
+      ),
+    );
+  assert.deepEqual(find("0.6b"), ["unsloth/Qwen3-0.6B"]);
+  assert.deepEqual(find("qwen2.5 1.5b"), ["unsloth/Qwen2.5-1.5B-Instruct"]);
+  assert.deepEqual(find("3.1"), ["unsloth/Llama-3.1-8B"]);
+  assert.deepEqual(find("5b"), []);
+});

@@ -8,6 +8,7 @@ const ACCENTS = /[\u0300-\u036f]/g;
 const WHITESPACE = /\s+/;
 // "/" stays: it anchors an owner search ("Qwen/" lists Qwen's repos, not every repo naming Qwen).
 const SEPARATORS = /[\s_.\-:]+/g;
+const DOTS = /\./g;
 
 /** Case-, accent- and width-insensitive: "cafe" finds "Café", "ｑｗｅｎ" finds "qwen". */
 export function foldSearchText(text: string): string {
@@ -86,16 +87,20 @@ export function compactSearchTerms(query: string): string[] {
 }
 
 /**
- * Each field compacted, plus a copy with separators as spaces that keeps where numbers start,
- * so compactHaystackHasTerms can tell the "4b" of "Qwen3-4B" from the one inside "Qwen3-14B".
+ * Each field compacted; then (after a newline) a copy that keeps where words and numbers start,
+ * dots dropped so a decimal stays one number ("Qwen3-0.6B" -> "qwen3 06b"); then (after another)
+ * the compacted rest of each field from every word start ("82mgguf" for "Kokoro-82M-GGUF").
  * Fields are kept apart, so a word never matches across the seam of two fields.
  */
 export function compactSearchHaystack(...fields: Field[]): string {
   const present = fields.filter((field): field is string => Boolean(field));
-  return [
-    ...present.map(compactSearchText),
-    ...present.map((field) => foldSearchText(field).replace(SEPARATORS, " ")),
-  ].join(" ");
+  const words = present.map((field) =>
+    foldSearchText(field).replace(DOTS, "").split(SEPARATORS).filter(Boolean),
+  );
+  const tails = words.flatMap((list) =>
+    list.map((_, start) => list.slice(start).join("")),
+  );
+  return `${present.map(compactSearchText).join(" ")}\n${words.map((list) => list.join(" ")).join(" ")}\n ${tails.join(" ")}`;
 }
 
 function isDigitAt(text: string, index: number): boolean {
@@ -103,11 +108,16 @@ function isDigitAt(text: string, index: number): boolean {
   return code >= 48 && code <= 57;
 }
 
-/** Like haystackHasTerms, but a word starting with a digit must start a number, never sit inside one. */
+/**
+ * Like haystackHasTerms, but a word starting with a digit is a size or version: it must start a
+ * number in the bounded copy or begin a word's tail, so "4b" finds Qwen3-4B but not Qwen3-14B, and "0.6b" finds Qwen3-0.6B.
+ */
 export function compactHaystackHasTerms(
   haystack: string,
   terms: readonly string[],
 ): boolean {
+  const boundedFrom = haystack.indexOf("\n") + 1;
+  const tailsFrom = haystack.indexOf("\n", boundedFrom) + 1;
   for (const term of terms) {
     if (!isDigitAt(term, 0)) {
       if (!haystack.includes(term)) {
@@ -115,11 +125,14 @@ export function compactHaystackHasTerms(
       }
       continue;
     }
-    let at = haystack.indexOf(term);
-    while (at !== -1 && isDigitAt(haystack, at - 1)) {
+    if (haystack.includes(` ${term}`, tailsFrom)) {
+      continue;
+    }
+    let at = haystack.indexOf(term, boundedFrom);
+    while (at !== -1 && at < tailsFrom && isDigitAt(haystack, at - 1)) {
       at = haystack.indexOf(term, at + 1);
     }
-    if (at === -1) {
+    if (at === -1 || at >= tailsFrom) {
       return false;
     }
   }
