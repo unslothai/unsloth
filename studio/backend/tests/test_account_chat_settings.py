@@ -968,7 +968,12 @@ def test_sidebar_sections_promote_concurrent_children_and_preserve_filings(clien
         return {"name": name, "sort": "manual", **fields}
 
     base = save(
-        {"sections": {"fiction": section("Fiction"), "genre": section("Genre", parentId = "fiction")}},
+        {
+            "sections": {
+                "fiction": section("Fiction"),
+                "genre": section("Genre", parentId = "fiction"),
+            }
+        },
         None,
     )
     # A legacy client does not know parentId and can still rename a nested section.
