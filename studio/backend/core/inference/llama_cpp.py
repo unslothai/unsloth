@@ -6572,8 +6572,7 @@ def _extra_args_mtp_draft_path(
 def _draft_file_may_infer_mtp(
     extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> bool:
-    """A local --model-draft with no --spec-type: llama.cpp infers draft-mtp from a NextN-bearing
-    draft (common/arg.cpp), which also loads the target's NextN block, so keep it priced."""
+    """Local --model-draft, no --spec-type: llama.cpp may infer draft-mtp and load NextN (common/arg.cpp)."""
     return bool(_extra_args_mtp_draft_path(extra_args, env)) and not _extra_args_set_spec_type(
         extra_args
     )
@@ -7915,9 +7914,7 @@ _LAZY_READ_TENSORS = _LOOKUP_LAZY_READ_TENSORS
 _LAZY_READ_AUTO_MIN_BYTES = _LOOKUP_LAZY_READ_AUTO_MIN_BYTES
 _LAZY_RESIDENT_MARGIN_FRAC = 0.10
 # Embedded NextN/MTP heads llama.cpp skips at load unless --spec-type draft-mtp, measured:
-# Nemotron 3.5 Super loads 2987 MiB less with MTP off (b11642 + ggml-org#30520). qwen35,
-# qwen35moe and glm5-next (fork: glm5next) load the whole NextN block under mtp flags (b12776);
-# Qwen3.5-9B-MTP UD-Q4_K_XL, MTP off: CUDA0 holds 147.6 MiB (the block) under its tensor table.
+# Nemotron 3.5 Super (b11642 + ggml-org#30520); qwen35, qwen35moe, glm5-next/glm5next (b12776).
 _NEXTN_SKIPPED_WITHOUT_MTP_ARCHS = frozenset(
     {"nemotron_h_moe", "qwen35", "qwen35moe", "glm5-next", "glm5next"}
 )
@@ -12108,7 +12105,7 @@ class LlamaCppBackend:
         if min_build:
             try:
                 build = self.probe_build_number()
-            except Exception:  # noqa: BLE001 -- unknown build: treated as current
+            except Exception:  # noqa: BLE001
                 build = None
             if build is not None and build < min_build:
                 return 0
@@ -27029,7 +27026,7 @@ class LlamaCppBackend:
                 total_by_idx: dict[int, int] = {}
                 _gpu_mem: list[tuple[int, int, int]] = []
                 model_size = None  # set in the fit try; used by the APU RAM guard
-                _nextn_unloaded = 0  # NextN bytes the fit already took out of model_size
+                _nextn_unloaded = 0
                 _mtp_will_engage = False
                 _separate_draft_launches = False  # a sidecar displaces an embedded head
                 # none" once the fit proves no demand paging is needed, else None for llama.cpp's

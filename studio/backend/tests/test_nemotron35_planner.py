@@ -240,7 +240,6 @@ def _nextn_gguf(tmp_path, arch, nextn):
     return str(path)
 
 
-# b12776 loads these archs' whole NextN block under nextn_flags' mtp flags (TENSOR_SKIP without load_mtp).
 @pytest.mark.parametrize("arch", ["nemotron_h_moe", "qwen35", "qwen35moe", "glm5-next", "glm5next"])
 def test_unloaded_nextn_bytes_are_the_head_block_only(tmp_path, arch):
     from core.inference.llama_cpp import LlamaCppBackend
@@ -260,7 +259,6 @@ def test_builds_before_the_nextn_skip_keep_the_block(tmp_path, monkeypatch, arch
     path = _nextn_gguf(tmp_path, arch, 1)
     b = LlamaCppBackend(manages_processes = False)
     b._read_gguf_metadata(path)
-    # Qwen3.5 skips the block from b10212; GLM-5.3 skipped it from its first loader.
     monkeypatch.setattr(LlamaCppBackend, "probe_build_number", classmethod(lambda cls, *a: 10211))
     assert b._unloaded_nextn_bytes(path) == (0 if kept else 4 * (1024 + 2048))
     monkeypatch.setattr(LlamaCppBackend, "probe_build_number", classmethod(lambda cls, *a: 10212))
@@ -292,7 +290,6 @@ def test_estimate_drops_the_nextn_block_unless_mtp_engages(tmp_path, monkeypatch
     monkeypatch.setattr(ri, "_embedded_mtp_engages", lambda *a, **k: engages)
     ri._estimate_files_cache.clear()
     b = ri._gguf_memory_breakdown(config, path, n_ctx = 512, speculative_type = "off")
-    # The head block is 4 * (1024 + 2048) bytes; draft-mtp loads it, so it stays charged.
     assert b.weights_bytes == file_bytes - (0 if engages else 4 * (1024 + 2048))
 
 
