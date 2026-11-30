@@ -119,7 +119,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     records: list[tuple[dict[str, Any], int | None, int | None]] = []
     parents: list[int | None] = []
     latest: dict[str, int] = {}
-    # attachment runs can be written child first; those wait for their parent's line.
+    # a line can be written before its parent; it waits for the parent's line.
     waiting: dict[str, list[int]] = {}
     previous_node = None
     expanded = set()
