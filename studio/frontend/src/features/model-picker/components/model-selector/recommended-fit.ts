@@ -8,7 +8,7 @@ import {
 import {
   compactSearchHaystack,
   compactSearchTerms,
-  haystackHasTerms,
+  compactHaystackHasTerms,
 } from "../../../../lib/search-match.ts";
 import {
   LOADING_OVERHEAD_GB,
@@ -146,12 +146,12 @@ export function pickerSearchMatches(
     const shown = "gguf".includes(terms.join(""))
       ? name.replace(GGUF_SUFFIX, "")
       : name;
-    return haystackHasTerms(
+    return compactHaystackHasTerms(
       compactSearchHaystack(shown, ...(audioCppModelFor(id)?.keywords ?? [])),
       terms,
     );
   }
-  return haystackHasTerms(compactSearchHaystack(...aliases, label), terms);
+  return compactHaystackHasTerms(compactSearchHaystack(...aliases, label), terms);
 }
 
 // First "<n>B" token in a repo id, e.g. "Qwen3-30B-A3B" -> 30. Digits must be

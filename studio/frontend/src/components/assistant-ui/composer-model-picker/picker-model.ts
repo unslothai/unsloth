@@ -4,9 +4,9 @@
 // No path aliases here, so node:test can import it directly.
 
 import {
+  compactHaystackHasTerms,
+  compactSearchHaystack,
   compactSearchTerms,
-  compactSearchText,
-  haystackHasTerms,
 } from "../../../lib/search-match.ts";
 
 export const FAVORITES_TAB = "favorites";
@@ -287,9 +287,7 @@ const rowHaystacks = new WeakMap<PickerRow, string>();
 function rowHaystack(row: PickerRow): string {
   let haystack = rowHaystacks.get(row);
   if (haystack === undefined) {
-    haystack = [row.label, row.id, row.providerName ?? ""]
-      .map(compactSearchText)
-      .join(" ");
+    haystack = compactSearchHaystack(row.label, row.id, row.providerName);
     rowHaystacks.set(row, haystack);
   }
   return haystack;
@@ -317,7 +315,7 @@ export function filterRows<T extends PickerRow>(
     return (
       terms.length === 0 ||
       matched?.(row) === true ||
-      haystackHasTerms(rowHaystack(row), terms)
+      compactHaystackHasTerms(rowHaystack(row), terms)
     );
   });
 }

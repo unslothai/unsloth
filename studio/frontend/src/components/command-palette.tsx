@@ -29,7 +29,11 @@ import {
   useShortcutLabel,
 } from "@/features/settings/hooks/use-shortcut";
 import { useT, type TranslationKey } from "@/i18n";
-import { matchesSearch, searchTerms } from "@/lib/search-match";
+import {
+  haystackHasTerms,
+  searchHaystack,
+  searchTerms,
+} from "@/lib/search-match";
 import { cn } from "@/lib/utils";
 import { useCommandPaletteStore } from "@/stores/command-palette";
 import {
@@ -225,12 +229,27 @@ function WorkspaceItem({
 
 // Every word must appear in the row or its keywords; letters-in-order typos ("nwcht") match only the
 // row's own name, since over a settings tab's long keyword list they hit nearly every tab.
+// Folded once per item text: a settings tab's keywords are every label in that tab.
+const paletteHaystacks = new Map<string, string>();
+function paletteHaystack(value: string, keywords: readonly string[]): string {
+  const key = `${value}\n${keywords.join("\n")}`;
+  let haystack = paletteHaystacks.get(key);
+  if (haystack === undefined) {
+    if (paletteHaystacks.size > 500) {
+      paletteHaystacks.clear();
+    }
+    haystack = searchHaystack(value, ...keywords);
+    paletteHaystacks.set(key, haystack);
+  }
+  return haystack;
+}
+
 function paletteFilter(value: string, search: string, keywords?: string[]) {
   const terms = searchTerms(search);
   if (terms.length === 0) {
     return 1;
   }
-  if (matchesSearch(terms, value, ...(keywords ?? []))) {
+  if (haystackHasTerms(paletteHaystack(value, keywords ?? []), terms)) {
     return defaultFilter(value, search, keywords) || 0.001;
   }
   return defaultFilter(value, search);

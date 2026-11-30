@@ -1141,7 +1141,7 @@ export function ChatsLibrary({
   function renderSections() {
     if (!loaded) return null;
     if (visibleSections.length === 0) {
-      return query.trim() ? (
+      return listQuery.trim() ? (
         <EmptyState
           icon={LayerIcon}
           title={t("library.empty.noMatchesTitle")}

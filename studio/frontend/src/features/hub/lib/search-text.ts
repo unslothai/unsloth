@@ -2,9 +2,10 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  compactHaystackHasTerms,
+  compactSearchHaystack,
   compactSearchTerms,
   compactSearchText,
-  haystackHasTerms,
 } from "../../../lib/search-match.ts";
 
 export const normalizeForSearch = compactSearchText;
@@ -29,6 +30,7 @@ export function matchTokens(
   tokens: readonly string[],
 ): boolean {
   return (
-    tokens.length === 0 || haystackHasTerms(compactSearchText(haystack), tokens)
+    tokens.length === 0 ||
+    compactHaystackHasTerms(compactSearchHaystack(haystack), tokens)
   );
 }

@@ -528,7 +528,8 @@ function HistoryPage({ tabId }: { tabId: string }) {
   const [clearOpen, setClearOpen] = useState(false);
   const deferredQuery = useDeferredValue(query);
   const listTerms = useMemo(() => searchTerms(deferredQuery), [deferredQuery]);
-  const needle = query.trim() !== "";
+  // The deferred query, like the list, so clearing a search never flashes "no history".
+  const needle = deferredQuery.trim() !== "";
   const [limit, setLimit] = useState(HISTORY_PAGE_ROWS);
   const matches = useCallback(
     (item: HistoryItem) => listTerms.length === 0 || haystackHasTerms(titleUrlHaystack(item), listTerms),

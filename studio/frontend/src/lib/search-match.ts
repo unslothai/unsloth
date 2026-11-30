@@ -1,13 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-const MARKS = /\p{M}/gu;
+// Latin, Greek and Cyrillic accents only: all of \p{M} would also strip Japanese voicing marks,
+// Devanagari vowel signs and Thai tone marks, which make different words there.
+// biome-ignore lint/suspicious/noMisleadingCharacterClass: an escaped range of combining accents, not a glyph.
+const ACCENTS = /[\u0300-\u036f]/g;
 const WHITESPACE = /\s+/;
-const SEPARATORS = /[\s_.\-/:]+/g;
+// "/" stays: it anchors an owner search ("Qwen/" lists Qwen's repos, not every repo naming Qwen).
+const SEPARATORS = /[\s_.\-:]+/g;
 
 /** Case-, accent- and width-insensitive: "cafe" finds "Café", "ｑｗｅｎ" finds "qwen". */
 export function foldSearchText(text: string): string {
-  return text.normalize("NFKD").replace(MARKS, "").toLowerCase();
+  return text
+    .normalize("NFKD")
+    .replace(ACCENTS, "")
+    .normalize("NFC")
+    .toLowerCase();
 }
 
 /** The query's words, folded. Every matcher here takes them in any order. */
@@ -77,10 +85,43 @@ export function compactSearchTerms(query: string): string[] {
     .filter(Boolean);
 }
 
-/** Fields compacted one by one, so a word never matches across the seam of two fields. */
+/**
+ * Each field compacted, plus a copy with separators as spaces that keeps where numbers start,
+ * so compactHaystackHasTerms can tell the "4b" of "Qwen3-4B" from the one inside "Qwen3-14B".
+ * Fields are kept apart, so a word never matches across the seam of two fields.
+ */
 export function compactSearchHaystack(...fields: Field[]): string {
-  return fields
-    .filter((field): field is string => Boolean(field))
-    .map(compactSearchText)
-    .join(" ");
+  const present = fields.filter((field): field is string => Boolean(field));
+  return [
+    ...present.map(compactSearchText),
+    ...present.map((field) => foldSearchText(field).replace(SEPARATORS, " ")),
+  ].join(" ");
+}
+
+function isDigitAt(text: string, index: number): boolean {
+  const code = text.charCodeAt(index);
+  return code >= 48 && code <= 57;
+}
+
+/** Like haystackHasTerms, but a word starting with a digit must start a number, never sit inside one. */
+export function compactHaystackHasTerms(
+  haystack: string,
+  terms: readonly string[],
+): boolean {
+  for (const term of terms) {
+    if (!isDigitAt(term, 0)) {
+      if (!haystack.includes(term)) {
+        return false;
+      }
+      continue;
+    }
+    let at = haystack.indexOf(term);
+    while (at !== -1 && isDigitAt(haystack, at - 1)) {
+      at = haystack.indexOf(term, at + 1);
+    }
+    if (at === -1) {
+      return false;
+    }
+  }
+  return true;
 }

@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  compactHaystackHasTerms,
+  compactSearchHaystack,
   compactSearchTerms,
   compactSearchText,
   createHaystackCache,
@@ -62,4 +64,36 @@ test("the haystack cache folds each item once", () => {
   assert.equal(haystack(item), "cafe");
   assert.equal(haystack(item), "cafe");
   assert.equal(calls, 1);
+});
+
+test("only Latin, Greek and Cyrillic accents fold; other scripts keep their marks", () => {
+  assert.notEqual(foldSearchText("パス"), foldSearchText("バス"));
+  assert.notEqual(foldSearchText("काम"), foldSearchText("कम"));
+  assert.equal(foldSearchText("ตั้งค่า"), "ตั้งค่า");
+  assert.equal(foldSearchText("한국어").length, 3);
+  assert.equal(foldSearchText("İSTANBUL Ёлка"), "istanbul елка");
+});
+
+test("model search keeps owner searches and model sizes apart", () => {
+  const ids = [
+    "unsloth/Qwen3-4B-GGUF",
+    "unsloth/Qwen3-14B-GGUF",
+    "Qwen/Qwen3-4B",
+    "unsloth/Llama-3.1-8B",
+  ];
+  const find = (query: string) =>
+    ids.filter((id) =>
+      compactHaystackHasTerms(
+        compactSearchHaystack(id),
+        compactSearchTerms(query),
+      ),
+    );
+  assert.deepEqual(find("Qwen/"), ["Qwen/Qwen3-4B"]);
+  assert.deepEqual(find("qwen3 4b"), [
+    "unsloth/Qwen3-4B-GGUF",
+    "Qwen/Qwen3-4B",
+  ]);
+  assert.deepEqual(find("14b"), ["unsloth/Qwen3-14B-GGUF"]);
+  assert.deepEqual(find("qwen34b"), ["unsloth/Qwen3-4B-GGUF", "Qwen/Qwen3-4B"]);
+  assert.deepEqual(find("llama 3.1 8b"), ["unsloth/Llama-3.1-8B"]);
 });

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { haystackHasTerms } from "../../../lib/search-match.ts";
+import {
+  compactHaystackHasTerms,
+  compactSearchHaystack,
+} from "../../../lib/search-match.ts";
 import type { CachedInventoryRow, LocalInventoryRow } from "../types";
 import { normalizeForSearch, tokenizeQuery } from "./search-text.ts";
 
@@ -46,7 +49,7 @@ function compactRow(row: InventoryRow): { name: string; haystack: string } {
   if (compact === undefined) {
     compact = {
       name: normalizeForSearch(inventoryRowName(row)),
-      haystack: normalizeForSearch(inventoryRowHaystack(row)),
+      haystack: compactSearchHaystack(inventoryRowHaystack(row)),
     };
     compactRows.set(row, compact);
   }
@@ -58,7 +61,8 @@ export function inventoryRowMatches(
   tokens: readonly string[],
 ): boolean {
   return (
-    tokens.length === 0 || haystackHasTerms(compactRow(row).haystack, tokens)
+    tokens.length === 0 ||
+    compactHaystackHasTerms(compactRow(row).haystack, tokens)
   );
 }
 

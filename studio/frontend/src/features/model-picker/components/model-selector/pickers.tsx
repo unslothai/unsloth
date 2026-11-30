@@ -6,7 +6,7 @@ import {
   compactSearchHaystack,
   compactSearchTerms,
   createHaystackCache,
-  haystackHasTerms,
+  compactHaystackHasTerms,
 } from "@/lib/search-match";
 import {
   isChatGgufTask,
@@ -3956,7 +3956,7 @@ export function HubModelPicker({
     if (!isChatPicker || section !== "recommended") return [];
     const terms = compactSearchTerms(debouncedQuery);
     return loadedModels.filter((m) =>
-      haystackHasTerms(compactSearchHaystack(m.id), terms),
+      compactHaystackHasTerms(compactSearchHaystack(m.id), terms),
     );
   }, [isChatPicker, section, debouncedQuery, loadedModels]);
   const loadedRowIds = useMemo(
@@ -5338,7 +5338,7 @@ export function HubModelPicker({
     [debouncedQuery],
   );
   const matchesLocalQuery = (m: LocalModelInfo) =>
-    haystackHasTerms(localModelHaystack(m), localTerms);
+    compactHaystackHasTerms(localModelHaystack(m), localTerms);
   const sortedLmStudio = useMemo(
     () =>
       sortLocalModels(
@@ -5607,7 +5607,7 @@ export function HubModelPicker({
         nativeAudioCheckpointIsLoadable(m.audioType, m.exportType),
       )
       .filter((m) =>
-        haystackHasTerms(compactSearchHaystack(m.name, m.baseModel, m.id), terms),
+        compactHaystackHasTerms(compactSearchHaystack(m.name, m.baseModel, m.id), terms),
       )
       .slice()
       .sort((a, b) => {
@@ -5627,7 +5627,7 @@ export function HubModelPicker({
     return sortedCachedGguf.filter(
       (c) =>
         matchesFormatFilter(c.repo_id, true, formatFilter) &&
-        haystackHasTerms(repoIdHaystack(c), terms),
+        compactHaystackHasTerms(repoIdHaystack(c), terms),
     );
   }, [sortedCachedGguf, showHfSection, debouncedQuery, formatFilter]);
   const visibleCachedModels = useMemo(() => {
@@ -5641,7 +5641,7 @@ export function HubModelPicker({
     if (!showHfSection) return sortedCachedModels.filter(matches);
     const terms = compactSearchTerms(debouncedQuery);
     return sortedCachedModels.filter(
-      (c) => matches(c) && haystackHasTerms(repoIdHaystack(c), terms),
+      (c) => matches(c) && compactHaystackHasTerms(repoIdHaystack(c), terms),
     );
   }, [sortedCachedModels, showHfSection, debouncedQuery, formatFilter]);
 
@@ -5972,7 +5972,7 @@ export function HubModelPicker({
     return pinnedQuantCandidates.filter(
       (entry) =>
         downloadedPinnedQuantPaths.has(pinKey(entry.repoId, entry.quant)) &&
-        haystackHasTerms(compactSearchHaystack(entry.repoId, entry.quant), terms),
+        compactHaystackHasTerms(compactSearchHaystack(entry.repoId, entry.quant), terms),
     );
   }, [debouncedQuery, downloadedPinnedQuantPaths, pinnedQuantCandidates]);
 
@@ -6313,7 +6313,7 @@ export function HubModelPicker({
     const terms = compactSearchTerms(debouncedQuery);
     return externalModels.filter((model) => {
       if (
-        !haystackHasTerms(
+        !compactHaystackHasTerms(
           compactSearchHaystack(model.name, model.providerName, model.id),
           terms,
         )

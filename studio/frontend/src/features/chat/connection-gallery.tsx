@@ -5,9 +5,9 @@ import { Input } from "@/components/ui/input";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import {
+  compactHaystackHasTerms,
+  compactSearchHaystack,
   compactSearchTerms,
-  compactSearchText,
-  haystackHasTerms,
 } from "@/lib/search-match";
 import { cn } from "@/lib/utils";
 import { PlusSignIcon, Search01Icon } from "@hugeicons/core-free-icons";
@@ -103,8 +103,8 @@ export function buildConnectionGallery(
   // Words in any order, punctuation ignored: "llamacpp" finds llama.cpp, "ai open" finds OpenAI.
   const terms = compactSearchTerms(query);
   const matches = (item: ConnectionGalleryItem) =>
-    haystackHasTerms(
-      `${compactSearchText(item.name)} ${compactSearchText(item.providerType)}`,
+    compactHaystackHasTerms(
+      compactSearchHaystack(item.name, item.providerType),
       terms,
     );
   const folded = (item: ConnectionGalleryItem) =>

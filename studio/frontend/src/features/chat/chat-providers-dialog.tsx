@@ -177,9 +177,9 @@ import {
 } from "./utils/auto-compaction";
 import { SettingsSection } from "@/features/settings/components/settings-section";
 import {
+  compactHaystackHasTerms,
+  compactSearchHaystack,
   compactSearchTerms,
-  compactSearchText,
-  haystackHasTerms,
 } from "@/lib/search-match";
 import {
   learnModelDisplayNames,
@@ -699,8 +699,8 @@ export function ChatProvidersSettings({
     if (terms.length > 0) {
       // A search reaches the folded older models too.
       return availableModels.filter((model) =>
-        haystackHasTerms(
-          `${compactSearchText(model)} ${compactSearchText(providerModelDisplayName(providerType, model))}`,
+        compactHaystackHasTerms(
+          compactSearchHaystack(model, providerModelDisplayName(providerType, model)),
           terms,
         ),
       );

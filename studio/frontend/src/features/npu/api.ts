@@ -6,7 +6,7 @@ import { readFastApiError } from "@/lib/format-fastapi-error";
 import {
   compactSearchHaystack,
   compactSearchTerms,
-  haystackHasTerms,
+  compactHaystackHasTerms,
 } from "@/lib/search-match";
 import { readSseJsonEvents } from "@/lib/sse-json-events";
 import type { NpuCompat } from "./compat";
@@ -98,7 +98,7 @@ export function npuRowsFor(
       (model) =>
         (!onDevice || model.downloaded) &&
         (terms.length === 0 ||
-          haystackHasTerms(
+          compactHaystackHasTerms(
             compactSearchHaystack(npuSearchText(model), model.local?.folder),
             terms,
           )),
