@@ -558,4 +558,3 @@ def test_restart_remote_access_stops_then_starts_and_returns_the_new_url(monkeyp
     assert calls == ["stop", "start"]
     assert result["state"] == "online"
     assert result["url"] == "https://new.example.trycloudflare.com"
-

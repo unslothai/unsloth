@@ -4564,7 +4564,9 @@ def restart_remote_access_route(
         response = RemoteAccessResponse(**restart_remote_access(request.app.state))
     except RuntimeError as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from exc
-    logger.info("settings.remote_access_restart_requested subject=%s url=%s", current_subject, response.url)
+    logger.info(
+        "settings.remote_access_restart_requested subject=%s url=%s", current_subject, response.url
+    )
     return response
 
 

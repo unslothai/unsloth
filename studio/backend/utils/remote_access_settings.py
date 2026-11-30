@@ -389,7 +389,11 @@ def restart_remote_access(app_state) -> dict:
     return remote_access_status(app_state)
 
 
-def _wait_until_remote_access(app_state, *states: str, timeout: float = 20.0) -> dict:
+def _wait_until_remote_access(
+    app_state,
+    *states: str,
+    timeout: float = 20.0,
+) -> dict:
     """Poll until the tunnel reports one of ``states``, or ``timeout`` elapses."""
     deadline = time.monotonic() + timeout
     status = remote_access_status(app_state)

@@ -633,6 +633,7 @@ def start_lan_access(app) -> dict:
 def _start_lan_access_locked(app) -> dict:
     """Start the listener. The caller holds ``_management_lock``."""
     from lan_access import start_lan_listener
+
     status = lan_access_status(app)
     if status["state"] == "online":
         return status

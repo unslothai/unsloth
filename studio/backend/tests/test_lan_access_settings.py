@@ -1861,10 +1861,9 @@ def test_run_py_wires_the_listener_into_the_server_lifecycle():
     ready = source.index("app.state.lan_access_ready = True")
     assert ready < source.index("maybe_auto_start_lan_access(app)")
 
+
 def test_restart_lan_access_stops_then_starts(monkeypatch):
-    app = _app(
-        lan_access_loop = SimpleNamespace(is_closed = lambda: False, is_running = lambda: True)
-    )
+    app = _app(lan_access_loop = SimpleNamespace(is_closed = lambda: False, is_running = lambda: True))
     events = []
     running = {"value": False}
 
@@ -1922,7 +1921,9 @@ def test_automatic_refresh_restarts_only_when_a_new_address_appears(monkeypatch)
         lambda _app: {"state": "online", "managed_by": "settings"},
     )
     monkeypatch.setattr(
-        lan_settings, "restart_lan_access", lambda _app: restarts.append(True) or {"state": "online"}
+        lan_settings,
+        "restart_lan_access",
+        lambda _app: restarts.append(True) or {"state": "online"},
     )
 
     assert lan_settings.refresh_automatic_lan_access(app) is False
@@ -1955,7 +1956,9 @@ def test_automatic_refresh_leaves_chosen_addresses_and_wildcard_launches_alone(
         lambda _app: {"state": "online", "managed_by": "settings"},
     )
     monkeypatch.setattr(
-        lan_settings, "restart_lan_access", lambda _app: restarts.append(True) or {"state": "online"}
+        lan_settings,
+        "restart_lan_access",
+        lambda _app: restarts.append(True) or {"state": "online"},
     )
 
     lan_settings.set_lan_access_addresses(["10.0.0.7"])
