@@ -204,9 +204,11 @@ export const MODELS_FIT_ON_DEVICE_ONLY_KEY =
   "unsloth_models_fit_on_device_only";
 export const CHAT_BYPASS_PERMISSIONS_KEY = "unsloth_chat_bypass_permissions";
 export const CHAT_PERMISSION_MODE_KEY = "unsloth_chat_permission_mode";
+/** Browser-only flag: the server mirror holds ask/auto/off, never full. */
+export const CHAT_FULL_ACCESS_SAVED_KEY = "unsloth_chat_full_access_saved";
+export const FULL_ACCESS_BANNER_HIDDEN_KEY = "unsloth_full_access_banner_hidden";
 export const CHAT_SANDBOX_LEVEL_KEY = "unsloth_chat_sandbox_level";
 
-/** "ask" every call, "auto" high-risk only, "off" never, "full" no sandbox (session-only). */
 export type PermissionMode = "ask" | "auto" | "off" | "full";
 /** "high" adds the OS sandbox (bubblewrap, Seatbelt, MXC) to the software safeguards; "low" uses only those. */
 export type SandboxLevel = "high" | "low";
@@ -908,18 +910,20 @@ function flushPreHydrationSettings(): void {
   saveSettingsPatch(patch);
 }
 
+function persistGlobalSetting(key: string, raw: string): void {
+  const changed = readStorageValue(key) !== raw;
+  if (!mirroredSettingsHydrated || changed) {
+    mirrorSettingToBackend(key, raw);
+  }
+  writeStorageValue(key, raw);
+  if (changed && CROSS_WINDOW_SETTINGS.some(([crossKey]) => crossKey === key)) {
+    writeStorageValue(CROSS_WINDOW_EDIT_KEY, JSON.stringify({ key, raw, nonce: Math.random() }));
+  }
+}
+
 function persistSetting(key: string, raw: string): void {
   const mirrored = MIRRORED_SETTING_BY_STORAGE_KEY.get(key);
-  const writeGlobal = () => {
-    const changed = readStorageValue(key) !== raw;
-    if (!mirroredSettingsHydrated || changed) {
-      mirrorSettingToBackend(key, raw);
-    }
-    writeStorageValue(key, raw);
-    if (changed && CROSS_WINDOW_SETTINGS.some(([crossKey]) => crossKey === key)) {
-      writeStorageValue(CROSS_WINDOW_EDIT_KEY, JSON.stringify({ key, raw, nonce: Math.random() }));
-    }
-  };
+  const writeGlobal = () => persistGlobalSetting(key, raw);
   if (
     mirrored &&
     captureThreadScopedEdit(
@@ -2223,8 +2227,6 @@ export function resolvePreserveThinkingOnLoad(resp: {
 }
 
 
-/** "full" is never restored: it disables the sandbox and every confirmation gate, so it needs
- *  the warning dialog each session. First run derives from the legacy confirm toggle. */
 /** Anything but an explicit "low" (missing, garbled, a newer value) reads as the default, "high". */
 export function normalizeSandboxLevel(raw: unknown): SandboxLevel {
   return raw === "low" ? "low" : "high";
@@ -2242,11 +2244,48 @@ function loadPermissionMode(): PermissionMode {
 }
 
 function savePermissionMode(mode: PermissionMode): void {
+  rememberFullAccess(mode === "full");
   if (mode === "full") return;
   persistSetting(CHAT_PERMISSION_MODE_KEY, mode);
 }
 
-const INITIAL_PERMISSION_MODE: PermissionMode = loadPermissionMode();
+function rememberFullAccess(on: boolean): void {
+  if (on) {
+    writeStorageValue(CHAT_FULL_ACCESS_SAVED_KEY, "true");
+  } else if (readStorageValue(CHAT_FULL_ACCESS_SAVED_KEY) !== null) {
+    try {
+      localStorage.removeItem(CHAT_FULL_ACCESS_SAVED_KEY);
+    } catch {
+      // Storage unavailable: nothing was saved either.
+    }
+  }
+}
+
+/** Spelled out: login-client's LOGIN_MODE_HINT_KEY must not be read while this module loads. */
+export const FULL_ACCESS_LOGIN_HINT_KEY = "unsloth.auth-login-mode.v1";
+
+export function loadSavedFullAccess(): boolean {
+  return (
+    readStorageValue(CHAT_FULL_ACCESS_SAVED_KEY) === "true" &&
+    readStorageValue(FULL_ACCESS_LOGIN_HINT_KEY) === null
+  );
+}
+
+export function loadDefaultPermissionMode(): PermissionMode {
+  return loadSavedFullAccess() ? "full" : loadPermissionMode();
+}
+
+export function settingsPermissionMode(
+  live: PermissionMode,
+  saved: PermissionMode,
+  fullAccessAllowed: boolean,
+): PermissionMode {
+  const shown = live === "full" ? live : saved;
+  return !fullAccessAllowed && shown === "full" ? "auto" : shown;
+}
+
+const INITIAL_FULL_ACCESS = loadSavedFullAccess();
+const INITIAL_PERMISSION_MODE: PermissionMode = INITIAL_FULL_ACCESS ? "full" : loadPermissionMode();
 
 /** Re-picking the level already in force is not a fresh grant, so a manual Tools-off stands. */
 function codeDeclinedOnEnteringFullAccess(state: ChatRuntimeStore): boolean {
@@ -2822,6 +2861,8 @@ type ChatRuntimeStore = {
   loadedMlxAnePrefillRequested: boolean;
   mlxFastVerify: boolean;
   loadedMlxFastVerifyRequested: boolean;
+  mlxPreserveDtype: boolean;
+  loadedMlxPreserveDtype: boolean;
   /** FastFlowLM settings the resident NPU load asked for; the panel edits the per-model config. */
   npuPowerMode: NpuPowerMode | null;
   npuPrefillChunkLen: number | null;
@@ -3004,7 +3045,7 @@ type ChatRuntimeStore = {
   setIncognito: (incognito: boolean) => void;
   setSettingsPanelOpen: (open: boolean) => void;
   setEditingMessageId: (id: string | null) => void;
-  clearCheckpoint: () => void;
+  clearCheckpoint: (options?: { persist?: boolean; preserveChatRuns?: boolean }) => void;
   setReasoningEnabled: (
     enabled: boolean,
     options?: { persist?: boolean },
@@ -3033,6 +3074,7 @@ type ChatRuntimeStore = {
   setConfirmToolCalls: (enabled: boolean) => void;
   setBypassPermissions: (enabled: boolean) => void;
   setPermissionMode: (mode: PermissionMode) => void;
+  setDefaultPermissionMode: (mode: PermissionMode) => void;
   grantChatFullAccess: (grant: ChatFullAccessGrant) => void;
   adoptChatFullAccessRun: (runId: string, threadId: string) => void;
   clearUnadoptedChatFullAccessRun: (runId: string) => void;
@@ -3943,7 +3985,7 @@ function getHydratedSettingsState(
   }
   for (const key of SCALAR_SETTING_KEYS) {
     const value = settings[key];
-    // Full access is session-only; a stored level must not drop the accepted bypass.
+    // The mirror never holds "full"; don't let its level override an accepted bypass.
     if (
       state.permissionMode === "full" &&
       (key === "permissionMode" || key === "confirmToolCalls")
@@ -4693,7 +4735,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   codeToolsEnabled: loadBool(CHAT_CODE_TOOLS_ENABLED_KEY, pillDefault("codeToolsEnabled")),
   codeToolsDeclinedUnderFullAccess: false,
   imageToolsEnabled: loadBool(CHAT_IMAGE_TOOLS_ENABLED_KEY, false),
-  deepResearchEnabled: loadBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false),
+  deepResearchEnabled: !INITIAL_FULL_ACCESS && loadBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false),
   researchWebsitePolicy: loadResearchWebsitePolicy(),
   researchModelTimeoutSeconds: loadResearchModelTimeoutSeconds(),
   researchMcpSources: loadResearchMcpSources(),
@@ -4707,8 +4749,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   // mirrors permissionMode so both controls agree on load.
   confirmToolCalls:
     INITIAL_PERMISSION_MODE === "ask" || INITIAL_PERMISSION_MODE === "auto",
-  // no stored bypass: sandbox and gate removal needs a warning each session.
-  bypassPermissions: false,
+  bypassPermissions: INITIAL_FULL_ACCESS,
   permissionMode: INITIAL_PERMISSION_MODE,
   chatPermissionChoiceVersion: 0,
   chatFullAccessPreviousMode: null,
@@ -4761,6 +4802,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   loadedMlxAnePrefillRequested: false,
   mlxFastVerify: false,
   loadedMlxFastVerifyRequested: false,
+  mlxPreserveDtype: false,
+  loadedMlxPreserveDtype: false,
   npuPowerMode: null,
   npuPrefillChunkLen: null,
   npuImgPreResize: null,
@@ -5725,8 +5768,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   },
   setSettingsPanelOpen: (settingsPanelOpen) => set({ settingsPanelOpen }),
   setEditingMessageId: (id) => set({ editingMessageId: id }),
-  clearCheckpoint: () => {
-    saveLastExternalCheckpoint(null);
+  clearCheckpoint: (options) => {
+    if (options?.persist !== false) saveLastExternalCheckpoint(null);
     const restoredEffort = pinHoldsLiveEffort()
       ? takeEffortDisplacedByPin()
       : null;
@@ -5750,7 +5793,14 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       ...loadedContextFields(null),
       modelRequiresTrustRemoteCode: false,
       contextUsage: null,
-      contextUsageByThreadId: {},
+      ...(options?.preserveChatRuns ? {} : {
+        contextUsageByThreadId: {},
+        toolStatusByThreadId: {},
+        toolLiveOutput: {},
+        toolFullOutput: {},
+        activeDiffusionCanvasByThreadId: {},
+        liveGenerationByThreadId: {},
+      }),
       supportsReasoning: false,
       reasoningAlwaysOn: false,
       reasoningEnabled: true,
@@ -5770,11 +5820,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       webFetchToolsEnabled: pillPreference("webFetchToolsEnabled"),
       deepResearchEnabled:
         !state.incognito && pillPreference("deepResearchEnabled"),
-      toolStatusByThreadId: {},
-      toolLiveOutput: {},
-      toolFullOutput: {},
-      activeDiffusionCanvasByThreadId: {},
-      liveGenerationByThreadId: {},
       kvCacheDtype: null,
       mlxKvQuant: null,
       loadedMlxKvQuantRequested: null,
@@ -5787,6 +5832,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       loadedMlxAnePrefillRequested: false,
       mlxFastVerify: false,
       loadedMlxFastVerifyRequested: false,
+      mlxPreserveDtype: false,
+      loadedMlxPreserveDtype: false,
       npuPowerMode: null,
       npuPrefillChunkLen: null,
       npuImgPreResize: null,
@@ -6019,6 +6066,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       const permissionMode =
         threadScopedOverride("permissionMode") ?? loadPermissionMode();
       if (deepResearchEnabled) {
+        rememberFullAccess(false);
         saveBool(CHAT_TOOLS_ENABLED_KEY, false);
         saveBool(CHAT_IMAGE_TOOLS_ENABLED_KEY, false);
         saveBool(CHAT_CODE_TOOLS_ENABLED_KEY, false);
@@ -6170,9 +6218,33 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
       };
     }),
+  setDefaultPermissionMode: (permissionMode) => {
+    // Saved first: Settings reads the default back when the store notifies.
+    if (permissionMode === "full") {
+      get().setPermissionMode(permissionMode);
+      return;
+    }
+    rememberFullAccess(false);
+    persistGlobalSetting(CHAT_PERMISSION_MODE_KEY, permissionMode);
+    persistGlobalSetting(
+      CHAT_CONFIRM_TOOL_CALLS_KEY,
+      String(permissionMode === "ask" || permissionMode === "auto"),
+    );
+    if (globalThreadScopedDefaults !== null) {
+      globalThreadScopedDefaults = { ...globalThreadScopedDefaults, permissionMode };
+    }
+    // A loading chat restores this copy on pairing, so update it too.
+    if (pairingWindowDefaults !== null) {
+      pairingWindowDefaults = { ...pairingWindowDefaults, permissionMode };
+    }
+    if (isHeldThreadScopedField("permissionMode")) {
+      hydratedDefaultsByHeldField.set("permissionMode", permissionMode);
+    }
+    get().setPermissionMode(permissionMode);
+  },
   setBypassPermissions: (bypassPermissions) =>
-    // Not persisted: a reload must not keep the bypass unaccepted.
     set((state) => {
+      rememberFullAccess(bypassPermissions);
       if (bypassPermissions) {
         saveBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
         return {
@@ -6852,5 +6924,17 @@ export function syncKeepModelsLoaded(mode: unknown): void {
   const keep = mode !== "off";
   if (useChatRuntimeStore.getState().keepModelsLoaded !== keep) {
     useChatRuntimeStore.getState().setKeepModelsLoaded(keep);
+  }
+}
+
+/** Forget the live and remembered picker selections when their connection was removed. */
+export function clearDeletedProviderSelection(providerId: string): void {
+  const saved = parseExternalModelId(loadLastExternalCheckpoint());
+  if (saved?.providerId === providerId) {
+    saveLastExternalCheckpoint(null);
+  }
+  const runtime = useChatRuntimeStore.getState();
+  if (parseExternalModelId(runtime.params.checkpoint)?.providerId === providerId) {
+    runtime.clearCheckpoint({ persist: false, preserveChatRuns: true });
   }
 }

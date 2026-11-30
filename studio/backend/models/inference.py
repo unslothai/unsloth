@@ -174,6 +174,9 @@ class LoadRequest(BaseModel):
         description = "max_seq_length is the previous load's fitted context, not a user choice",
     )
     load_in_4bit: bool = Field(True, description = "Load model in 4-bit quantization")
+    mlx_preserve_dtype: bool = Field(
+        False, description = "Use the saved dtype of a dense local MLX checkpoint"
+    )
     is_lora: bool = Field(False, description = "Whether this is a LoRA adapter")
     gguf_variant: Optional[str] = Field(
         None, description = "GGUF quantization variant (e.g. 'Q4_K_M')"
@@ -806,6 +809,7 @@ class ValidateModelRequest(BaseModel):
     # Intended load settings so the coexistence check matches the follow-up /load.
     max_seq_length: int = Field(0, ge = 0, le = MAX_REQUESTABLE_CONTEXT)
     load_in_4bit: bool = Field(True)
+    mlx_preserve_dtype: bool = False
     cache_type_kv: Optional[str] = Field(None)
     tensor_parallel: bool = Field(False)
     # Follow-up /load opens no projector when set, so do not charge for one.
@@ -1257,6 +1261,12 @@ class EstimateMemoryRequest(BaseModel):
         description = "GPUs the load is pinned to. Tensor mode replicates its compute "
         "buffers per device, so the pinned count changes the footprint.",
     )
+    tensor_split: Optional[List[float]] = Field(
+        None, description = "Relative shares in launch device order for a fixed manual layer split."
+    )
+    _reject_degenerate_tensor_split = field_validator("tensor_split")(
+        LoadRequest._reject_degenerate_tensor_split.__func__
+    )
     llama_extra_args: Optional[List[str]] = Field(
         None,
         description = "Pass-through llama-server flags. Read, not just carried: -c, "
@@ -1402,6 +1412,21 @@ class MlxOffloadEstimate(BaseModel):
     )
 
 
+GpuSplitBasis = Literal["free_memory", "tensor_split"]
+
+
+class GpuLayerEstimate(BaseModel):
+    """Target model tensors and live cache for one card in a manual layer split."""
+
+    gpu_id: int
+    layer_count: int = Field(description = "Number of transformer blocks on this GPU.")
+    output_layer: bool = Field(description = "Whether the output layer is on this GPU.")
+    weights_bytes: int
+    cache_bytes: Optional[int] = Field(
+        description = "Resident KV and recurrent state, or null if their placement is unknown."
+    )
+
+
 class EstimateMemoryResponse(BaseModel):
     """Itemized memory an inference load would occupy, or why it could not be sized."""
 
@@ -1461,6 +1486,13 @@ class EstimateMemoryResponse(BaseModel):
     total_bytes: int = Field(0, description = "Weights + KV + compute, wherever they land")
     gpu_bytes: int = Field(
         0, description = "The share of total_bytes that lands on the GPU under this offload"
+    )
+    per_gpu: Optional[list[GpuLayerEstimate]] = Field(
+        None,
+        description = "Target weights and live cache by GPU when layer placement can be estimated.",
+    )
+    per_gpu_basis: Optional[GpuSplitBasis] = Field(
+        None, description = "Whether this split uses a free-memory snapshot or an explicit ratio."
     )
     kv_estimable: bool = Field(
         True,
@@ -1595,6 +1627,8 @@ class MemoryEstimate(BaseModel):
         "back to summing segments and drawing VRAM pressure for a load that touches no "
         "card at all.",
     )
+    per_gpu: Optional[list[GpuLayerEstimate]] = None
+    per_gpu_basis: Optional[GpuSplitBasis] = None
     gpu_floor_bytes: Optional[int] = Field(
         None,
         description = "gpu_bytes at the shortest context the route prices: the Hub's 256, "
@@ -2067,6 +2101,9 @@ class _InferenceRuntimeFields(BaseModel):
         None,
         description = "Why requested Neural Engine prefill is not active, as unsloth_zoo reports it "
         "(for example no_neural_engine, no_eligible_mlps, no_gain, not_enough_memory or released)",
+    )
+    mlx_preserve_dtype: Optional[bool] = Field(
+        None, description = "Whether the MLX load requested saved precision"
     )
     mlx_fast_verify: Optional[bool] = Field(
         None, description = "Whether MLX Fast Verify is active for the loaded model"
@@ -2808,6 +2845,9 @@ class InputAudio(BaseModel):
 class InputAudioContentPart(BaseModel):
     type: Literal["input_audio"]
     input_audio: InputAudio
+    studio_replay: Optional[Literal[True]] = Field(
+        None, description = "[x-unsloth] Replay audio on its original user turn for GGUF chat."
+    )
 
 
 class UnknownContentPart(BaseModel):
@@ -3103,7 +3143,10 @@ class ChatCompletionRequest(BaseModel):
         description = (
             "OpenAI function-tool definitions. When provided without `enable_tools=true`, "
             "Unsloth forwards the tools to the backend so the model returns structured "
-            "tool_calls for the client to execute (standard OpenAI function calling)."
+            "tool_calls for the client to execute (standard OpenAI function calling). "
+            "With `enable_tools=true` on a GGUF model they are offered beside Unsloth's "
+            "tools: Unsloth runs its own tools, and a call to one of these ends the turn as "
+            "tool_calls with finish_reason `tool_calls`."
         ),
     )
     tool_choice: Optional[Union[str, dict]] = Field(
@@ -3368,9 +3411,8 @@ class ChatCompletionRequest(BaseModel):
             "archived and searchable, and the model keeps the newest turn plus standing "
             "instructions until the chat outgrows the window again. Needs "
             "context_overflow=truncate_oldest and a saved thread; otherwise ignored. "
-            "On a cloud connection the turns before the newest one are summarised: "
-            "by the provider where it compacts server-side (Anthropic, OpenAI "
-            "Responses), otherwise by a summary call to the same model."
+            "On a cloud connection the turns before the newest one are summarised "
+            "by a summary call to the same model."
         ),
     )
     studio_tool_history: Optional[bool] = Field(
@@ -3532,34 +3574,20 @@ class ChatCompletionRequest(BaseModel):
         ge = 1,
         le = 2_000_000,
         description = (
-            "[x-unsloth] Server-side context compaction trigger, in tokens. "
-            "Per-provider routing:\n"
-            "  - Anthropic (Opus 4.6+, Sonnet 4.6, Mythos preview): attaches "
-            "the `compact_20260112` edit and the `compact-2026-01-12` beta "
-            "header. The upstream floor is 50k; `_stream_anthropic` clamps "
-            "lower values up.\n"
-            "  - OpenAI cloud (api.openai.com) and Azure OpenAI Foundry "
-            "(*.openai.azure.com, *.services.ai.azure.com): attaches "
-            "`context_management:[{type:'compaction', compact_threshold:N}]` "
-            "to /v1/responses. A deployment that answers `compact_threshold "
-            "is not enabled` is retried without it.\n"
-            "Both cap the trigger at 200k unless compaction_uncapped is set.\n"
-            "Every other provider and model ignores it unless context_overflow "
+            "[x-unsloth] External provider context compaction trigger, in tokens. "
+            "Ignored unless context_overflow "
             "is truncate_oldest, in which case Unsloth asks the same model to "
             "summarise the oldest turns, keeps the recent ones verbatim and "
             "reuses the summary on later turns of a saved thread, so the prompt "
             "and the reply fit within it before forwarding. If the summary call "
-            "fails the oldest turns are evicted instead, archived for recall on a saved thread. "
-            "Per-provider floors are enforced in the corresponding stream helpers."
+            "fails the oldest turns are evicted instead, archived for recall on a saved thread."
         ),
     )
     compaction_uncapped: Optional[bool] = Field(
         None,
         description = (
             "[x-unsloth] compaction_threshold is the connection's own \"Auto-compact "
-            'after" setting rather than the default. Anthropic and OpenAI server-side '
-            "compaction then use it as given instead of capping it at 200k: it is still "
-            "raised to the provider's floor and never exceeds context_window."
+            'after" setting rather than the default. It never exceeds context_window.'
         ),
     )
     compaction_percent: Optional[int] = Field(
@@ -3575,14 +3603,14 @@ class ChatCompletionRequest(BaseModel):
     compaction_mode: Optional[Literal["summary", "rolling", "checkpoint"]] = Field(
         None,
         description = (
-            "[x-unsloth] How a cloud connection that does not compact server-side "
-            "compacts once compaction_threshold is passed, and on compact_context. "
+            "[x-unsloth] How a cloud connection compacts once compaction_threshold is "
+            "passed, and on compact_context. "
             "'summary' (the default) asks the same model to summarise the older turns. "
             "'rolling' and 'checkpoint' make no summary call and drop whole oldest turns "
             "into the thread's archive, where search_conversation and inline recall find "
             "them: 'rolling' drops just enough on each request, 'checkpoint' resets to the "
             "latest turn as a local model does, and only it honours compact_context. "
-            "Ignored by local engines and by Anthropic and OpenAI server-side compaction."
+            "Ignored by local engines."
         ),
     )
     context_window: Optional[int] = Field(
@@ -6574,8 +6602,15 @@ class DiffusionStatusResponse(BaseModel):
     request_batching: Optional[Dict[str, str]] = Field(
         None,
         description = "How concurrent text-to-image requests share pipeline calls on this load: mode 'any', "
-        "'compiled_sizes' (static compile, only batch sizes already compiled) or 'serial' (CUDA graphs, every request "
-        "renders alone), with the reason; null when nothing is loaded.",
+        "'compiled_sizes' (static compile, only batch sizes already compiled), 'measured' (an idle race measured a faster "
+        "shared call on this card: only the winning batch sizes and shapes) or 'serial' (every request renders alone), "
+        "with the reason; null when nothing is loaded.",
+    )
+    batch_trace: Optional[Dict[str, Any]] = Field(
+        None,
+        description = "Process counters for request batching: requests admitted, idle direct dispatches, joins, "
+        "realized call sizes, why requests rendered alone, rows per pipeline call, and (with "
+        "UNSLOTH_STUDIO_IMAGE_BATCH_TRACE=1) denoiser invocations, rows and block executions.",
     )
     fp8_gemm: Optional[Dict[str, Any]] = Field(
         None,
@@ -6915,6 +6950,19 @@ class ImageGenerationRequest(BaseModel):
     response_format: Literal["url", "b64_json"] = Field(
         "url", description = "Return each image as a URL or a base64-encoded PNG."
     )
+    output_format: Literal["png", "jpeg", "webp"] = Field(
+        "png",
+        description = "Encoding of the returned images: 'png' (default, lossless), 'jpeg' or "
+        "'webp' (lossy, smaller and faster). jpeg and webp come back as b64_json; the gallery "
+        "copy is always a lossless PNG.",
+    )
+    output_compression: Optional[int] = Field(
+        None,
+        ge = 0,
+        le = 100,
+        description = "Compression level (0-100) for jpeg and webp, used as the encoder quality; "
+        "100 when omitted. Ignored for png.",
+    )
     user: Optional[str] = Field(None, description = "End-user identifier (accepted, unused).")
     # gpt-image-only; declared so we can reject it clearly instead of returning JSON to a client that asked for an SSE stream.
     stream: Optional[bool] = Field(
@@ -6960,7 +7008,15 @@ class ImageGenerationRequest(BaseModel):
         "none on the native sd.cpp and MLX engines. An empty list renders without any.",
     )
 
-    @field_validator("n", "size", "response_format", mode = "before")
+    @model_validator(mode = "before")
+    @classmethod
+    def _null_response_format_is_omitted(cls, data):
+        # An explicit null response_format is the default, so it counts as omitted: jpeg/webp then answer inline.
+        if isinstance(data, dict) and data.get("response_format", ...) is None:
+            data = {k: v for k, v in data.items() if k != "response_format"}
+        return data
+
+    @field_validator("n", "size", "response_format", "output_format", mode = "before")
     @classmethod
     def _null_means_default(cls, value, info):
         # OpenAI marks these nullable WITH a default, so an explicit null means "use the default": coalesce rather than 400.
@@ -6989,18 +7045,25 @@ class ImageGenerationData(BaseModel):
     route serializes with ``exclude_none`` so the unused key is omitted."""
 
     b64_json: Optional[str] = Field(
-        None, description = "Base64-encoded PNG (response_format=b64_json)."
+        None,
+        description = "Base64-encoded image (response_format=b64_json), PNG unless "
+        "output_format asked for jpeg or webp.",
     )
     url: Optional[str] = Field(None, description = "URL to the PNG bytes (response_format=url).")
 
 
 class ImageGenerationResponse(BaseModel):
     """OpenAI ``ImagesResponse``. dall-e-shaped: the GPT-image-only top-level
-    fields (background/output_format/size/quality/usage) are omitted, since our
-    sizes wouldn't satisfy their fixed enums and we report no token usage."""
+    fields (background/size/quality/usage) are omitted, since our sizes wouldn't
+    satisfy their fixed enums and we report no token usage. ``output_format`` is
+    echoed only when the request set it, so a default response is unchanged."""
 
     created: int = Field(..., description = "Unix timestamp (seconds) the images were created.")
     data: list[ImageGenerationData] = Field(..., description = "The generated images.")
+    output_format: Optional[Literal["png", "jpeg", "webp"]] = Field(
+        None,
+        description = "Encoding of data[].b64_json; present only when the request sent output_format.",
+    )
 
 
 class AudioSpeechRequest(BaseModel):
@@ -8560,6 +8623,13 @@ class VideoStatusResponse(BaseModel):
         description = "Static step skip only: the schedule (mode, head, tail, every, "
         "planned_skips) and the denoiser call counts (calls, computed, skipped) of the clip in "
         "flight, else of the last one. null for any other step cache.",
+    )
+    ltx25_fused_guidance: Optional[dict] = Field(
+        None,
+        description = "LTX-2.5 dev only: mode (auto | on | off from UNSLOTH_LTX25_FUSED_GUIDANCE), engaged (the "
+        "last clip ran the uncond, cond, STG and modality rows in one DiT call per step), decision (that request's "
+        "on / reason), quality (this card's G2c verdict) and stats (fused_calls, fused_rows, served_stg, "
+        "served_modality, misses, fallbacks, oom_fallbacks). null for any other load.",
     )
     render_engagement: Optional[dict] = Field(
         None,

@@ -131,6 +131,14 @@ def _check_labels_range(flat_labels, vocab_size) -> None:
         _raise_bad_label(bad, vocab_size)
 
 
+def _raise_bad_token(bad, vocab_size):
+    raise ValueError(
+        f"Pre-tokenized dataset: token id {bad} is outside this model's vocabulary "
+        f"(size {vocab_size}). The dataset was likely "
+        "tokenized for a different model; re-tokenize it with this model's tokenizer."
+    )
+
+
 def _raise_bad_label(bad, vocab_size):
     limit = f"in [0, {vocab_size})" if vocab_size else "non-negative"
     raise ValueError(
@@ -181,8 +189,7 @@ def _check_arrow_table(
     others = [c for c in ("attention_mask", "token_type_ids") if c in table.column_names]
     if labels and "labels" in table.column_names:
         others.append("labels")
-    # Arrow reductions (any, all, min_max) skip nulls, so a mask such as [None, 1] or a label hole would pass every
-    # check below and reach the trainer; refuse null elements first.
+    # Arrow reductions skip nulls, so refuse null elements before the checks below.
     for column in ["input_ids", *masks, *others]:
         if pc.list_flatten(table.column(column)).null_count:
             values = table.column(column).combine_chunks()
@@ -210,11 +217,7 @@ def _check_arrow_table(
         bounds = pc.min_max(flat).as_py() if len(flat) else {"min": 0, "max": 0}
         if bounds["min"] < 0 or bounds["max"] >= vocab_size:
             bad = bounds["min"] if bounds["min"] < 0 else bounds["max"]
-            raise ValueError(
-                f"Pre-tokenized dataset: token id {bad} is outside this model's vocabulary "
-                f"(size {vocab_size}). The dataset was likely "
-                "tokenized for a different model; re-tokenize it with this model's tokenizer."
-            )
+            _raise_bad_token(bad, vocab_size)
     if "labels" in others:
         _check_labels_range(pc.list_flatten(table.column("labels")), vocab_size)
     longest = pc.max(lengths).as_py() or 0
@@ -285,8 +288,7 @@ def prepare_pretokenized_dataset(
     names = _column_names(dataset)
     if not mlx:
         completion_only_loss = resolve_completion_only_loss(dataset, completion_only_loss)
-    # Masks are checked even when set_format hides them: TRL 0.22-0.26 re-exposes every column through
-    # with_transform, and 1.7+ reads dataset.column_names and builds labels with map(), which sees them all.
+    # Masks checked even when set_format hides them: TRL 0.22-0.26 and 1.7+ see every column.
     masks = _checked_masks(
         getattr(dataset, "column_names", None) or names, completion_only_loss, mlx = mlx
     )
@@ -305,6 +307,11 @@ def prepare_pretokenized_dataset(
                 for c in columns:
                     if isinstance(out[c][i], (list, tuple)) and None in out[c][i]:
                         _raise_null_values(c, row_index)
+                ids = out["input_ids"][i]
+                if vocab_size and ids:
+                    low, high = min(ids), max(ids)
+                    if low < 0 or high >= vocab_size:
+                        _raise_bad_token(low if low < 0 else high, vocab_size)
                 labels = out["labels"][i] if "labels" in out else None
                 if labels is not None and len(labels) != len(out["input_ids"][i]):
                     raise _mask_error("labels")

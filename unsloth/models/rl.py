@@ -48,6 +48,7 @@ except ImportError:  # unsloth_zoo predates the scope
 from ..device_type import DEVICE_COUNT, DEVICE_TYPE, clean_gpu_cache
 from . import _decode_graphs
 from .rl_replacements import (
+    _EXPERIMENTAL_FAST_GENERATE,
     _class_source,
     _unsloth_forward_returns_hidden_states,
     _unsloth_get_model_config,
@@ -533,10 +534,30 @@ def PatchRL(FastLanguageModel):
                 setattr(current_trainer, unwrap, unsloth_unwrap_model_for_generation)
             except:
                 continue
-    # TRL >= 0.29 keeps PPO only under trl.experimental, which the trl.trainer walk above never sees.
-    ppo_module = _import_trl_experimental_trainers().get("ppo")
-    if ppo_module is not None and hasattr(ppo_module, unwrap):
-        setattr(ppo_module, unwrap, unsloth_unwrap_model_for_generation)
+
+    @contextmanager
+    def unsloth_unwrap_model_for_generation_experimental(model, *args, **kwargs):
+        # Only training rollouts: an eval-mode model (GKD's frozen teacher, SDFT evaluation) keeps TRL's context, since
+        # Unsloth's exits into for_training() with the cache off.
+        context = (
+            unsloth_unwrap_model_for_generation if model.training else unwrap_model_for_generation
+        )
+        with context(model, *args, **kwargs) as unwrapped_model:
+            yield unwrapped_model
+
+    # TRL >= 0.29 trainers under trl.experimental (Online DPO, GKD, PPO, ...) would otherwise roll out in the
+    # training forward. UNSLOTH_RL_EXPERIMENTAL_FAST_GENERATE=0 (read at import) swaps only PPO's.
+    for name, experimental_module in _import_trl_experimental_trainers().items():
+        if (_EXPERIMENTAL_FAST_GENERATE or name == "ppo") and hasattr(experimental_module, unwrap):
+            wrapper = (
+                unsloth_unwrap_model_for_generation
+                if name == "ppo"
+                else unsloth_unwrap_model_for_generation_experimental
+            )
+            try:
+                setattr(experimental_module, unwrap, wrapper)
+            except Exception:
+                continue
     Trainer.prediction_step = unsloth_prediction_step
     _patch_loss_only_eval_flush(Trainer)
 
@@ -675,6 +696,21 @@ def prepare_for_training_mode(f):
         self._unsloth_training_completed = True
         return output
     return wrapper
+pass
+
+def _unsloth_train_to_wrap(self):
+    # The train() prepare_for_training_mode wraps. An instance-level train is kept: the context parallel
+    # wrapper (bound with MethodType) or a closure an __init__ hook set over it (optimizers/auto_fit.py),
+    # which still calls the context parallel one. Falling back to the class method would drop both.
+    train = self.__dict__.get('train')
+    if train is None:
+        return self.__class__.train
+    if getattr(train, '__self__', None) is self and hasattr(train, '__func__'):
+        return train.__func__
+    @functools.wraps(train)
+    def instance_train(self, *args, **kwargs):
+        return train(*args, **kwargs)
+    return instance_train
 pass
 
 torch_compile_options = {{
@@ -1367,6 +1403,15 @@ def _is_stream(dataset):
 
 _SCAN_ROWS = 1024
 
+# Placeholder tokens live in input_ids, so media splits are never cut. Substring match also covers Phi-4's image_pixel_values / audio_input_features.
+_MEDIA_COLUMN_MARKERS = (
+    "pixel_values",
+    "input_features",
+    "input_values",
+    "audio_values",
+    "input_audio_embeds",
+)
+
 # Believe a producer's own truncation claim: scanning a with_transform split tokenizes every row in __init__, the eager pass it avoids. Only a cap at or below the enforced one counts.
 _TRUNCATION_ATTESTATION_ATTR = "_unsloth_truncated_to"
 
@@ -1651,7 +1696,8 @@ _DENSE_ROUTER_AUX_LOSS_OFF = (
 
 # Reentrant checkpointing runs each layer's first forward under no_grad, so the router logits transformers
 # records there carry no graph: the aux loss is logged but adds no gradient. FastModel MoE loads already
-# checkpoint non-reentrantly (vision.py, _router_aux_loss_on); a model from a plain from_pretrained still gets
+# checkpoint non-reentrantly (vision.py: at load with output_router_logits on, else from here or from the first
+# forward asking for router logits, ensure_router_aux_non_reentrant); a model from a plain from_pretrained still gets
 # the config's use_reentrant pin, so undo it when the aux loss is on. Gemma 3n / 4 keep reentrant, as in vision.py.
 # TRL (SFT / DPO / GRPO / KTO / RLOO / reward / distillation) forces reentrant under DeepSpeed ZeRO-3 on DeepSpeed
 # < 0.19.3 for correct training (deepspeedai/DeepSpeed#8148), so that case keeps it too. ZeRO-3 is read as TRL
@@ -1674,6 +1720,12 @@ _ROUTER_AUX_LOSS_NON_REENTRANT_GC = (
     "        return _V(_ds_version('deepspeed')) < _V('0.19.3')\n"
     "    except Exception:\n"
     "        return True\n"
+    "_unsloth_vision = __import__('sys').modules.get('unsloth.models.vision')\n"
+    "if getattr(self, 'aux_loss_enabled', False) and hasattr(_unsloth_vision, 'ensure_router_aux_non_reentrant'):\n"
+    "    if _unsloth_zero3_needs_reentrant(getattr(self, 'args', None)):\n"
+    "        _unsloth_vision.keep_router_aux_reentrant(getattr(self, 'model', None))\n"
+    "    else:\n"
+    "        _unsloth_vision.ensure_router_aux_non_reentrant(getattr(self, 'model', None))\n"
     "if getattr(self, 'aux_loss_enabled', False) and getattr(getattr(self, 'args', None), 'gradient_checkpointing', False):\n"
     "    _gc_kwargs = getattr(self.args, 'gradient_checkpointing_kwargs', None)\n"
     "    _gc_type = str(getattr(getattr(getattr(self, 'model', None), 'config', None), 'model_type', '') or '').lower()\n"
@@ -1871,6 +1923,7 @@ def _wrap_sft_evaluate_cap(trainer_cls):
         if packs_late and _eval_packing_on(args):
             # Left FOR the packer, so it is not capped and must not be marked as if it were. TRL only prepares a split PASSED to evaluate, so a stored split or string key arrives here untouched; where it really packs, it hands back a NEW object.
             return dataset
+        media = any(m in str(name) for name in names for m in _MEDIA_COLUMN_MARKERS)
         # A packed split carries document lengths, not tokens: slicing input_ids under a seq_lengths that still describes the longer row builds position ids for tokens the row no longer has.
         if "seq_lengths" in names:
             return _mark_capped(dataset, cap, drop_unsupervised)
@@ -1884,13 +1937,19 @@ def _wrap_sft_evaluate_cap(trainer_cls):
                     "keep_start / keep_end, so this split is left uncapped."
                 )
                 return dataset
-            cut = slice(-cap, None) if mode == "keep_end" else slice(None, cap)
+            cut = (
+                slice(None)
+                if media
+                else slice(-cap, None)
+                if mode == "keep_end"
+                else slice(None, cap)
+            )
             per_token = _sliceable_per_token(dataset, names, cap, probed)
             # Never on the predict path: dropping rows is right for a loss and wrong for predict, whose contract is one prediction per row IN ORDER.
             supervision = _supervision_columns(args, names) if drop_unsupervised else []
             # A stream has no length, cannot be rewound, and on datasets 4.x dataset[0] reads 0 as a COLUMN name rather than failing. Use map(), which is lazy over every row it will yield.
-            overlength = True
-            if not _is_stream(dataset):
+            overlength = not media
+            if not media and not _is_stream(dataset):
                 try:
                     overlength = max(len(r) for r in dataset["input_ids"]) > cap
                 except Exception:
@@ -3261,8 +3320,8 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 "1.18.0"
             ):
                 max_length_check += (
-                    "if getattr(args, 'padding_free', False) is True and not getattr(args, 'packing', False) "
-                    "and getattr(args, 'max_length', None) is not None:\n"
+                    "if getattr(args, 'max_length', None) is not None and not ("
+                    "getattr(args, 'packing', False) and getattr(args, 'eval_packing', None) is not False):\n"
                     "    _unsloth_prep_truncates = True\n"
                     "    _unsloth_skip_prepare = False\n"
                     "    try:\n"
@@ -3296,6 +3355,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "    except Exception:\n"
                     "        _unsloth_prep_truncates = False\n"
                     # Already-tokenized rows are not a dead end: TRL's _prepare_dataset truncates them and its LM collator passes no max_length, so that truncation is the only thing enforcing the cap (skip_prepare_dataset is the exception). Only a MATERIALISED tokenized dataset, judged per DATASET since splits differ: with_transform yields input_ids while column_names still says ["text"], raw conversational rows would be sliced into corrupted turns, and a transform's rows are rebuilt on every read.
+                    "    if getattr(args, 'packing', False): _unsloth_prep_truncates = True\n"
                     "    def _unsloth_truncatable(_ds):\n"
                     "        if _ds is None or not hasattr(_ds, 'map'): return False\n"
                     "        try:\n"
@@ -3309,6 +3369,9 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "                _cols = [_c for _v in _cols.values() for _c in (_v or [])]\n"
                     # A packed split is out: TRL skips truncation when packing (`if args.max_length is not None and not packing`), and cutting input_ids under a seq_lengths that still describes the old row is worse than not cutting.
                     "            if 'seq_lengths' in (_cols or ()): return False\n"
+                    "            if any(_m in str(_c) for _c in (_cols or ()) for _m in "
+                    + repr(_MEDIA_COLUMN_MARKERS)
+                    + "): return False\n"
                     "            return bool(_cols) and 'input_ids' in _cols\n"
                     "        except Exception:\n"
                     "            return False\n"
@@ -3514,7 +3577,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "                    _unsloth_capped = _unsloth_capped and _unsloth_split_ok\n"
                     "            _unsloth_prep_truncates = _unsloth_capped\n"
                     # Splits that WERE rewritten keep their truncation: it is the cap the caller asked for, as TRL's truncate_dataset would apply it. Rolling them back for a sibling that cannot be rewritten put an overlength train set back; only the claim of enforcement is dropped.
-                    "            if not _unsloth_capped:\n"
+                    "            if not _unsloth_capped and getattr(args, 'padding_free', False) is True and not getattr(args, 'packing', False):\n"
                     "                print('Unsloth: `max_length` cannot be enforced for every split here, so padding-free batching is being turned off instead.')\n"
                     "        except Exception as _unsloth_truncate_error:\n"
                     "            train_dataset = _unsloth_orig_train\n"
@@ -3539,7 +3602,9 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "        _unsloth_attest_splits = list(_unsloth_attest_eval.values()) if isinstance(_unsloth_attest_eval, dict) else [_unsloth_attest_eval]\n"
                     "        if _unsloth_attests(train_dataset) and all(_unsloth_attests(_s) for _s in _unsloth_attest_splits):\n"
                     "            _unsloth_prep_truncates = True\n"
-                    "    if _unsloth_prep_truncates:\n"
+                    "    if getattr(args, 'padding_free', False) is not True or getattr(args, 'packing', False):\n"
+                    "        pass\n"
+                    "    elif _unsloth_prep_truncates:\n"
                     "        args.max_seq_length = args.max_length\n"
                     "        args.max_length = None\n"
                     "        max_length = None\n"
@@ -3661,7 +3726,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         training_check = (
             "if hasattr(self, 'train'):\n"
             # A context parallel trainer binds its train wrapper on the instance (context_parallel.py).
-            "    self.train = MethodType(prepare_for_training_mode(getattr(self.__dict__.get('train'), '__func__', None) or self.__class__.train), self)\n"
+            "    self.train = MethodType(prepare_for_training_mode(_unsloth_train_to_wrap(self)), self)\n"
             "pass\n"
         )
         RLTrainer_post += training_check
@@ -3712,6 +3777,16 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "try:\n"
             "    from unsloth.models._vllm_batch_cap import grpo_check_max_num_seqs as _unsloth_check_max_num_seqs\n"
             "    _unsloth_check_max_num_seqs(self)\n"
+            "except ImportError:\n"
+            "    pass\n"
+        )
+
+    # Model-based rewards: score in length-sorted micro-batches instead of one batch padded to its longest row.
+    if trainer_file in ("grpo_trainer", "rloo_trainer"):
+        RLTrainer_post += (
+            "try:\n"
+            "    from unsloth.models._reward_model_batching import wrap_reward_models as _unsloth_wrap_reward_models\n"
+            "    _unsloth_wrap_reward_models(self)\n"
             "except ImportError:\n"
             "    pass\n"
         )
@@ -3958,6 +4033,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         default = 'base',
         metadata = {'help': "Teacher for unsloth_distillation_coef: 'base' is the LoRA student's base model with the adapter disabled. Pass any other teacher as GRPOTrainer(teacher_model = model)."},
     )
+    unsloth_distillation_terminal_tokens : Optional[str] = field(
+        default = None,
+        metadata = {'help': "Opt-in for unsloth_distillation_coef: comma separated stop tokens (e.g. '<|im_end|>,<|endoftext|>') scored as one stop action, their summed probability, for both student and teacher. None scores every token as itself."},
+    )
     unsloth_sampler_kl_coef : Optional[float] = field(
         default = 0.0,
         metadata = {'help': 'StableReinforce: adds coef * KL(sampler || policy) per sampled token (Tinker uses 0.01). 0 disables it.'},
@@ -3969,12 +4048,14 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         max_seq_length_call += (
             "unsloth_distillation_coef = 0.0,"
             "unsloth_distillation_teacher = 'base',"
+            "unsloth_distillation_terminal_tokens = None,"
             "unsloth_sampler_kl_coef = 0.0,"
             "unsloth_sampler_kl_estimator = 'k1',"
         )
         max_seq_length_post += (
             "\n        self.unsloth_distillation_coef = unsloth_distillation_coef"
             "\n        self.unsloth_distillation_teacher = unsloth_distillation_teacher"
+            "\n        self.unsloth_distillation_terminal_tokens = unsloth_distillation_terminal_tokens"
             "\n        self.unsloth_sampler_kl_coef = unsloth_sampler_kl_coef"
             "\n        self.unsloth_sampler_kl_estimator = unsloth_sampler_kl_estimator"
         )
@@ -4620,6 +4701,14 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             logger.info(f"Unsloth: Could not wrap PPO rollouts for {RLTrainer_name}: {e}")
     if trainer_file in ("distillation_trainer", "server_distillation_trainer"):
         _wrap_distillation_padding_mask(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+    if trainer_file == "server_distillation_trainer":
+        try:
+            from ._server_distillation import wrap_server_distillation
+            trainer_cls = getattr(created_module, f"Unsloth{RLTrainer_name}")
+            if wrap_server_distillation(trainer_cls):
+                _wrap_grpo_hidden_states_fallback(trainer_cls, attributes = ("model",))
+        except Exception as e:
+            logger.info(f"Unsloth: Could not route {RLTrainer_name} through hidden states: {e}")
     if trainer_file == "grpo_trainer":
         try:
             from ._on_policy_distillation import wrap_grpo_on_policy_distillation
@@ -4643,6 +4732,14 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             _wrap_grpo_hidden_states_fallback(getattr(created_module, f"Unsloth{RLTrainer_name}"))
         except Exception as e:
             logger.info(f"Unsloth: Could not wrap hidden-state fallback for {RLTrainer_name}: {e}")
+    if trainer_file == "dpo_trainer":
+        try:
+            from .dpo import wrap_dpo_label_smoothing_warning
+            wrap_dpo_label_smoothing_warning(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+        except Exception as e:
+            logger.info(
+                f"Unsloth: Could not add the label_smoothing check to {RLTrainer_name}: {e}"
+            )
     if trainer_file in ("dpo_trainer", "orpo_trainer", "cpo_trainer"):
         # Chosen and rejected share the prompt: run it once (UNSLOTH_DPO_PREFIX_SHARE, dpo_prefix_share.py).
         try:
@@ -6574,6 +6671,46 @@ def _async_grpo_sampler_kl_compute_loss(compute_loss, masked = False):
     return functools.wraps(compute_loss)(namespace[compute_loss.__name__])
 
 
+# TOPR (arXiv 2503.14286 Eq. 6): weight 1 if A >= 0, else min(1, seq pi_theta / pi_rollout); old_log_probs = sampler's.
+_ASYNC_GRPO_TOPR = (
+    "{i}with torch.no_grad():\n"
+    "{i}    _unsloth_seq_log_ratio = torch.zeros("
+    "int(segment_id.max()) + 1 if segment_id.numel() else 0,"
+    " dtype = torch.promote_types(log_ratio.dtype, torch.float32), device = log_probs.device)"
+    ".index_add_(0, segment_id, torch.nan_to_num(log_ratio.detach(), nan = 0.0).to("
+    "torch.promote_types(log_ratio.dtype, torch.float32)))\n"
+    "{i}    _unsloth_topr_weight = torch.where("
+    "advantages >= 0, 1.0, torch.exp(_unsloth_seq_log_ratio.clamp(max = 0.0))[segment_id])\n"
+    "{i}per_token_loss = -advantages * _unsloth_topr_weight.to(log_probs.dtype) * log_probs\n"
+)
+
+
+@functools.lru_cache(maxsize = None)
+def _async_grpo_topr_compute_loss(compute_loss):
+    source = textwrap.dedent(inspect.getsource(compute_loss))
+    lines = source.splitlines(keepends = True)
+    hits = [
+        n for n, line in enumerate(lines) if line.lstrip().startswith("loss = per_token_loss.sum()")
+    ]
+    if len(hits) != 1 or not all(
+        name in source for name in ("segment_id", "log_ratio", "advantages", "log_probs")
+    ):
+        raise ValueError(
+            "Unsloth: unsloth_topr = True could not find where "
+            f"{compute_loss.__qualname__} reduces its per-token loss (TRL >= 1.16), so TOPR cannot be applied."
+        )
+    line = lines[hits[0]]
+    indent = line[: len(line) - len(line.lstrip())]
+    lines.insert(hits[0], _ASYNC_GRPO_TOPR.format(i = indent))
+    namespace = {}
+    exec(
+        compile("".join(lines), f"<unsloth topr {compute_loss.__qualname__}>", "exec"),
+        compute_loss.__globals__,
+        namespace,
+    )
+    return functools.wraps(compute_loss)(namespace[compute_loss.__name__])
+
+
 def _import_trl_async_grpo_module():
     # TRL >= 1.18: stable module (experimental is a subclassing shim, so both are covered); 1.13-1.17: experimental.
     errors = []
@@ -6658,6 +6795,7 @@ def patch_trl_async_grpo():
         importance_sampling_mask = False,
         unsloth_sampler_kl_coef = 0.0,
         unsloth_sampler_kl_estimator = "k1",
+        unsloth_topr = False,
         **kwargs,
     ):
         sampler_kl_coef = float(unsloth_sampler_kl_coef or 0.0)
@@ -6669,7 +6807,20 @@ def patch_trl_async_grpo():
             raise ValueError(
                 f"Unsloth: unsloth_sampler_kl_estimator must be 'k1' or 'k3', not {unsloth_sampler_kl_estimator!r}."
             )
-        if sampler_kl_coef != 0.0:
+        if unsloth_topr:
+            if importance_sampling_mask or sampler_kl_coef != 0.0:
+                raise ValueError(
+                    "Unsloth: unsloth_topr = True replaces the policy loss, so it cannot be combined with "
+                    "importance_sampling_mask or unsloth_sampler_kl_coef."
+                )
+            topr_config = args[1] if len(args) >= 2 else kwargs.get("args")
+            if topr_config is None or getattr(topr_config, "score_centering", False):
+                raise ValueError(
+                    "Unsloth: unsloth_topr = True replaces the policy loss; set score_centering = False in "
+                    "AsyncGRPOConfig so the forward does not compute the unused centering terms."
+                )
+            masked_loss = _async_grpo_topr_compute_loss(type(self).compute_loss)
+        elif sampler_kl_coef != 0.0:
             masked_loss = _async_grpo_sampler_kl_compute_loss(
                 type(self).compute_loss, bool(importance_sampling_mask)
             )
@@ -6786,6 +6937,11 @@ def patch_trl_async_grpo():
 
         trainer_class.train = train
     try:
+        from ._async_grpo_resume import patch_async_grpo_resume
+        patch_async_grpo_resume(trainer_class)
+    except Exception as e:
+        logger.info(f"Unsloth: Could not patch the AsyncGRPOTrainer resume cursor: {e}")
+    try:
         # Every rollout comes from vLLM, so score the LoRA term in its rounding order.
         _wrap_grpo_vllm_lora_rounding(trainer_class, always = True)
     except Exception as e:
@@ -6816,6 +6972,15 @@ def patch_trl_async_grpo():
                     kwargs["processing_class"] = processing_class
                 args, kwargs = _pin_async_grpo_server_url(args, kwargs)
                 super().__init__(*args, **kwargs)
+                # Environment rewards are graded serially in the spawned rollout process: start it in
+                # an Unsloth entry point (importable there without Unsloth) that grades them concurrently.
+                try:
+                    from ._async_grpo_rollout import load_rollout_module
+                    load_rollout_module().install(self, async_module)
+                except Exception as e:
+                    logger.info(
+                        f"Unsloth: Could not patch the AsyncGRPO rollout process entry: {e}"
+                    )
 
         async_module.AsyncRolloutWorker = AsyncRolloutWorker
     return

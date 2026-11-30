@@ -3810,6 +3810,22 @@ def test_saved_settings_are_found_under_the_on_disk_copy(monkeypatch, named):
     assert filled.gguf_variant == "q4_k_m"
 
 
+def test_a_sent_4bit_choice_beats_a_saved_dtype_opt_in(monkeypatch):
+    _saved(monkeypatch, {"mlx_preserve_dtype": True})
+    monkeypatch.setattr(resolver, "local_target_is_gguf", lambda *a, **k: False)
+    kept = asyncio.run(
+        inference_route._with_saved_settings(
+            LoadRequest(model_path = "org/A", use_saved_settings = True)
+        )
+    )
+    sent = asyncio.run(
+        inference_route._with_saved_settings(
+            LoadRequest(model_path = "org/A", use_saved_settings = True, load_in_4bit = True)
+        )
+    )
+    assert (kept.mlx_preserve_dtype, sent.mlx_preserve_dtype) == (True, False)
+
+
 def test_a_bare_id_reads_no_quant_the_load_may_not_pick(monkeypatch):
     asked = _saved(
         monkeypatch, {"kv_cache_dtype": "q8_0"}, local = ("/cache/snap/A", "Q8_0", "org/A-GGUF")
@@ -5266,6 +5282,7 @@ def test_chat_audio_input_guards_target_before_switch(monkeypatch):
         require_audio_input = False,
         require_video = False,
         gguf_only = False,
+        gguf_only_reason = None,
         audio_preflight = None,
         image_preflight = None,
         tool_images_only = False,
@@ -7323,6 +7340,59 @@ def test_a_busy_server_is_not_taken_for_a_refusal(refusing_client):
         backend.count_chat_tokens([], None, None, strict = True)
     assert [m for _, m in refusing_client.sent] == [[]], "a busy server is not retried"
     assert backend._empty_chat_render_refused is False
+
+
+class _NoUserQueryClient(_RefusingEmptyRenderClient):
+    """llama-server with the stock Qwen3.5 template: 'No user query found' without a user turn."""
+
+    def post(
+        self,
+        url,
+        json = None,
+    ):
+        messages = (json or {}).get("messages")
+        if url.endswith("/apply-template") and not any(
+            m.get("role") == "user" for m in messages or []
+        ):
+            type(self).sent.append(("apply-template", messages))
+            return _CountResponse(
+                {"error": {"code": 500, "message": "No user query found in messages."}},
+                status_code = 500,
+            )
+        return super().post(url, json = json)
+
+
+_RULES = {"role": "system", "content": "rules"}
+_USER = {"role": "user", "content": ""}
+_CALL = {"role": "assistant", "content": '{"name": "terminal"}'}
+
+
+@pytest.mark.parametrize("remembered", [False, True])
+@pytest.mark.parametrize(
+    "messages, retried",
+    [([_RULES], [_RULES, _USER]), ([_RULES, _CALL], [_RULES, _USER, _CALL])],
+    ids = ["instructions_alone", "instructions_and_pending_call"],
+)
+def test_instructions_a_template_will_not_render_alone_are_priced_behind_an_empty_user_turn(
+    monkeypatch, remembered, messages, retried
+):
+    _NoUserQueryClient.sent = []
+    _NoUserQueryClient.down = False
+    _NoUserQueryClient.empty_status = 500
+    monkeypatch.setattr(llama_cpp_mod.httpx, "Client", _NoUserQueryClient)
+    backend = _CountBackend()
+    backend._empty_chat_render_refused = remembered
+    assert backend.count_chat_tokens(messages, None, None, strict = True) > 0
+    assert [m for _, m in _NoUserQueryClient.sent] == [messages, retried]
+    assert backend._empty_chat_render_refused is remembered, "only an empty chat's refusal is kept"
+
+
+def test_instructions_a_template_renders_alone_are_priced_as_sent(refusing_client):
+    """A remembered empty-chat refusal says nothing of instructions alone, which this template renders."""
+    backend = _CountBackend()
+    backend._empty_chat_render_refused = True
+    backend.count_chat_tokens([_RULES], None, None, strict = True)
+    assert refusing_client.sent == [("apply-template", [_RULES])]
 
 
 def test_a_count_never_spawns_mcp_servers():
@@ -10952,6 +11022,8 @@ def test_a_video_request_labels_the_switch_refusal_video(monkeypatch):
         claim_resident = True,
         require_audio_input = False,
         require_video = False,
+        gguf_only = False,
+        gguf_only_reason = None,
         audio_preflight = None,
         image_preflight = None,
         tool_images_only = False,

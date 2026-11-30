@@ -27,7 +27,11 @@ import {
   pinnedReasoningEffort,
   useModelReasoningEffortStore,
 } from "@/features/model-picker";
-import { ProjectComposer, Thread } from "@/components/assistant-ui/thread";
+import {
+  ProjectComposer,
+  ReplyReloadUnavailableContext,
+  Thread,
+} from "@/components/assistant-ui/thread";
 import {
   type ComposerModelPickerSource,
   ComposerModelPickerContext,
@@ -1313,6 +1317,7 @@ function ComparePane({
   header,
   borderClassName,
   onInitialHistoryReady,
+  reloadUnavailableReason,
 }: {
   modelType: "base" | "lora" | "model1" | "model2";
   pairId: string;
@@ -1322,6 +1327,7 @@ function ComparePane({
   header: ReactElement;
   borderClassName?: string;
   onInitialHistoryReady?: (pane: string) => void;
+  reloadUnavailableReason?: string;
 }): ReactElement {
   const signalInitialHistoryReady = useMemo(
     () =>
@@ -1355,7 +1361,9 @@ function ComparePane({
           onInitialHistoryReady={signalInitialHistoryReady}
         >
           <RegisterCompareHandle name={handleName} />
-          <Thread hideComposer={true} hideWelcome={true} />
+          <ReplyReloadUnavailableContext.Provider value={reloadUnavailableReason}>
+            <Thread hideComposer={true} hideWelcome={true} />
+          </ReplyReloadUnavailableContext.Provider>
         </ChatRuntimeProvider>
       </div>
     </div>
@@ -1502,6 +1510,29 @@ const LoraCompareContent = memo(function LoraCompareContent({
         ? "Load the LoRA saved with this comparison before sending."
         : undefined;
 
+  useEffect(
+    () =>
+      registerComparePaneRunPreparer(pairId, async () => {
+        if (!threadsSettled) throw new Error("Loading comparison history.");
+        const store = useChatRuntimeStore.getState();
+        const current = store.params.checkpoint;
+        if (
+          (pairLoraModelId && !modelIdsMatch(pairLoraModelId, current)) ||
+          checkpointCompareClass({
+            checkpoint: current,
+            isExternal: isExternalModelId(current),
+            residentUnknown: store.residentCheckpoint === undefined,
+            models: store.models,
+            loras: store.loras,
+            inventorySettled: store.loraInventorySettled,
+          }) !== true
+        ) {
+          throw new Error("Load the LoRA saved with this comparison before running it.");
+        }
+      }, true),
+    [pairId, pairLoraModelId, threadsSettled],
+  );
+
   return (
     <CompareShell
       handlesRef={handlesRef}
@@ -1531,6 +1562,7 @@ const LoraCompareContent = memo(function LoraCompareContent({
           projectId={projectId}
           initialThreadId={baseThreadId}
           handleName="base"
+          reloadUnavailableReason={sendUnavailableReason}
           onInitialHistoryReady={
             threadsSettled ? markInitialHistoryReady : undefined
           }
@@ -1548,6 +1580,7 @@ const LoraCompareContent = memo(function LoraCompareContent({
           projectId={projectId}
           initialThreadId={loraThreadId}
           handleName="lora"
+          reloadUnavailableReason={sendUnavailableReason}
           onInitialHistoryReady={
             threadsSettled ? markInitialHistoryReady : undefined
           }
@@ -2948,6 +2981,7 @@ export function ChatPage({
   );
   const settingsHydrated = useChatRuntimeStore((s) => s.settingsHydrated);
   const externalProviders = useExternalProvidersStore((s) => s.providers);
+  const chatModelRequest = useExternalProvidersStore((s) => s.chatModelRequest);
   const connectionsEnabled = useExternalProvidersStore(
     (s) => s.connectionsEnabled,
   );
@@ -3302,7 +3336,6 @@ export function ChatPage({
   const cloudCompactAt =
     isExternalModel && autoCompactEnabled && activeExternalProviderType !== "openai_codex"
       ? cloudCompactionTrigger({
-          providerType: activeExternalProviderType,
           contextLength: cloudContextWindow,
           autoCompactTokens: activeExternalProvider?.autoCompactTokens,
           autoCompactPercent: autoCompactPercentForModel(
@@ -4415,6 +4448,14 @@ export function ChatPage({
       isModelSelectionIntentCurrent,
     ],
   );
+  useEffect(() => {
+    if (!active || !settingsHydrated || !chatModelRequest || search.new !== chatModelRequest.newChat) return;
+    const store = useExternalProvidersStore.getState();
+    if (store.chatModelRequest !== chatModelRequest) return;
+    store.setChatModelRequest(null);
+    handleCheckpointChange(chatModelRequest.checkpoint, { source: "external" });
+  }, [active, chatModelRequest, handleCheckpointChange, search.new, settingsHydrated]);
+
   const handleReloadActiveModel = useCallback(
     (config: PerModelConfig) => {
       const checkpoint = inferenceCheckpoint;
@@ -5191,7 +5232,10 @@ export function ChatPage({
                 onDiscard={toggleIncognito}
               />
             ) : null}
-            {view.mode === "single" ? <ChatFilesMenu /> : null}
+            {view.mode === "single" ||
+            (view.mode === "project" && projectChatShownId != null) ? (
+              <ChatFilesMenu />
+            ) : null}
             {view.mode === "single" && (
               <ChatHeaderMenu temporary={incognito} onToggleTemporary={toggleIncognito} />
             )}
@@ -5313,6 +5357,7 @@ export function ChatPage({
                     <NativeAttachmentOwnerScopeContext.Provider
                       value={baseAttachmentOwnerScope}
                     >
+                      <ChatFilesBridge />
                       {baseView.mode === "project" ? (
                         <ProjectLanding
                           key={baseView.projectId}
@@ -5327,7 +5372,6 @@ export function ChatPage({
                       ) : (
                         <>
                           <TemporaryChatSaveBridge />
-                          <ChatFilesBridge />
                           <SingleContent threadId={baseView.threadId} />
                         </>
                       )}

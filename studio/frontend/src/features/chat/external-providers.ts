@@ -147,6 +147,7 @@ export function connectionApiFields(
 }
 
 const NON_VISION_PROVIDER_TYPES = new Set<string>([
+  "github_copilot",
   "cohere",
   "deepseek",
   "mistral",
@@ -460,7 +461,9 @@ export function supportsProviderMaxOutputTokens(
   if (!uiProviderType) return false;
   return (
     uiProviderType !== OPENAI_CODEX_PROVIDER_TYPE &&
-    backendProviderType !== OPENAI_CODEX_PROVIDER_TYPE
+    backendProviderType !== OPENAI_CODEX_PROVIDER_TYPE &&
+    uiProviderType !== "github_copilot" &&
+    backendProviderType !== "github_copilot"
   );
 }
 
@@ -640,13 +643,6 @@ export function supportsRemoteModelCatalog(
     providerType != null &&
     REMOTE_MODEL_CATALOG_CUSTOM_PROVIDER_TYPES.has(providerType)
   );
-}
-
-/** Presets that hide the API-key field. Not Ollama: Ollama cloud requires a key. */
-export function customPresetSkipsApiKeyField(
-  providerType: string | null | undefined,
-): boolean {
-  return providerType === "llama_cpp";
 }
 
 export function allowsManualModelIdsWithCatalog(

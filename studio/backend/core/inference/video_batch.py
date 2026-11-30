@@ -5,9 +5,10 @@
 members that ride along with the clip that started it, and the per-clip VAE decode.
 
 The fair queue stays the only order. When the clip at its head starts and the clips right behind
-it ask for the same render (same canvas, frames, steps, guidance and shift, text-to-video only),
-the engine takes them as riders of that one denoise: one prompt, negative prompt and seeded
-``torch.Generator`` per row, so row i draws the noise its own solo render draws. Each clip is still
+it ask for the same render (same canvas, frames, steps, guidance and shift, and the same conditioning:
+text only, or a first frame on Wan 2.2 TI2V-5B), the engine takes them as riders of that one denoise: one
+prompt, negative prompt, first frame and seeded ``torch.Generator`` per row, so row i draws the noise and
+encodes the first frame its own solo render does. Each clip is still
 decoded, encoded and saved on its own, and a Stop settles its own clip at once. A clip with nobody
 waiting behind it starts exactly as before, with no wait.
 """
@@ -28,7 +29,7 @@ DECODE_LAYER = "video_batch_per_row"
 
 # Families whose Diffusers pipeline denoises any batch with one generator per row and no per-row state
 # outside the latents: the Wan text-to-video pipelines (5B TI2V, A14B two-expert, 2.1).
-BATCH_FAMILIES = frozenset(
+WAN_FAMILIES = frozenset(
     {
         "wan2.2-ti2v-5b",
         "wan2.2-t2v-a14b",
@@ -36,6 +37,32 @@ BATCH_FAMILIES = frozenset(
         "wan2.1-t2v-14b",
     }
 )
+# LTX-2.5 text-to-video on the distilled DiT (one stage, or two through the latent upsampler): its
+# euler-ancestral sampler draws each row's renoise from that row's own generator (``per_row_noise``),
+# video and audio latents are per row, and the upsampler runs one clip at a time.
+LTX25_FAMILY = "ltx-2.5"
+BATCH_FAMILIES = WAN_FAMILIES | {LTX25_FAMILY}
+# TI2V-5B has no image encoder: a row's only conditioning is its own first-frame latent (see per_row_first_frame).
+FIRST_FRAME_FAMILIES = frozenset({"wan2.2-ti2v-5b"})
+# Compute capabilities Auto batches Wan on (TI2V-5B, Low VRAM): A100 1.54x by 2, 1.71x by 4, byte-identical to solo.
+# L4 only 1.01-1.04x and batched clips drift from solo renders, so it stays serial unless forced.
+WAN_AUTO_CAPABILITIES = frozenset({(8, 0)})
+# Families Auto may batch (on the Low VRAM placement, ``streamed_load``); the rest batch only under
+# UNSLOTH_VIDEO_BATCH=force. LTX-2.5 under Low VRAM, two stages, eager (A100-80, 768x512x49): 39.6 s per clip one
+# at a time, 21.7 batched by 2, 12.7 by 4, and both sizes pass the paired quality gate against the solo renders
+# (72 clips by 2, 24 by 4). One stage, same placement: 29.5 s per clip one at a time, 16.8 batched by 2 (1.77x),
+# 10.3 by 4 (2.89x); against a bf16 eager reference with fp32 attention, the paired upper bound of batched minus
+# solo LPIPS is 0.0085 by 2 and 0.0080 by 4 over 72 clips each (audio 0.0029 / 0.0086), and a clip's frames and
+# audio are bit-identical when only its neighbour changes.
+# A14B stays serial on Auto: batch of 2 is only 1.02x (A100). Wan 2.1 was never measured batched.
+WAN_AUTO_FAMILIES = frozenset({"wan2.2-ti2v-5b"})
+AUTO_FAMILIES = WAN_AUTO_FAMILIES | {LTX25_FAMILY}
+# Batch sizes Auto may run, per family: the sizes whose quality gate passed. Another size renders its clips one at
+# a time (force runs any size).
+AUTO_SIZES = {LTX25_FAMILY: frozenset({2, 4}), "wan2.2-ti2v-5b": frozenset({2, 4})}
+# (width, height, frames, fewest steps) the gates ran at; other shapes stay serial on Auto (speedup and
+# byte-identity are shape dependent). Unlisted families have no shape gate.
+AUTO_SHAPES = {"wan2.2-ti2v-5b": frozenset({(960, 544, 33, 12)})}
 
 _OFF = frozenset({"0", "off", "false", "no", "disable", "disabled"})
 _FORCE = frozenset({"force", "always", "on", "1", "true", "yes"})
@@ -92,6 +119,14 @@ def load_decline_reason(state: Any) -> Optional[str]:
         return "this family keeps one clip per denoise"
     if getattr(fam, "modular_workflow", False):
         return "a modular workflow renders one clip per call"
+    if fam.name == LTX25_FAMILY and getattr(
+        getattr(state, "pipe", None), "_unsloth_ltx25_dev", False
+    ):
+        # Unmeasured: the dev DiT runs CFG plus STG over 30+ steps, a different cost and guidance path.
+        return "the LTX-2.5 dev DiT renders one clip per denoise"
+    if chosen == "auto" and fam.name not in AUTO_FAMILIES:
+        # Not yet shown to batch at no quality cost on a measured-faster placement: serial unless forced.
+        return "this family batches only when forced (UNSLOTH_VIDEO_BATCH=force)"
     if getattr(state, "transformer_cache", None):
         # A step cache decides on the whole batch's residual, so one clip could change another's skips.
         return "a step cache is on"
@@ -127,13 +162,77 @@ def load_decline_reason(state: Any) -> Optional[str]:
     if chosen == "auto" and not streamed_load(state):
         # Measured: a denoiser kept on the card is compute bound, so a batch is no faster than serial.
         return "only a Low VRAM load is measured faster batched"
+    if fam.name in WAN_FAMILIES:
+        return auto_card_decline(state)
     return None
+
+
+def auto_card_decline(state: Any) -> Optional[str]:
+    """Why Auto keeps this Wan load serial on its card (see ``WAN_AUTO_CAPABILITIES``), else None."""
+    if mode() != "auto":
+        return None
+    try:
+        import torch
+
+        from .rocm_bf16 import is_rocm_torch
+
+        device = torch.device(getattr(state, "device", None) or "cpu")
+        if device.type != "cuda" or is_rocm_torch(torch):
+            return "Wan clips batch on Auto only on a measured CUDA card"
+        capability = tuple(torch.cuda.get_device_capability(device))
+    except Exception:  # noqa: BLE001 -- no card to read: keep the serial path
+        return "Wan clips batch on Auto only on a measured CUDA card"
+    if capability in WAN_AUTO_CAPABILITIES:
+        return None
+    return (
+        "Wan clips batch on Auto only on the cards measured faster at no quality cost, "
+        f"not compute capability {capability[0]}.{capability[1]}"
+    )
+
+
+def auto_size_decline(state: Any, rows: int) -> Optional[str]:
+    """Why Auto renders a sealed batch of ``rows`` clips one at a time (a size its quality gate did not pass),
+    else None. ``force`` runs any size."""
+    if rows <= 1 or mode() != "auto":
+        return None
+    sizes = AUTO_SIZES.get(getattr(getattr(state, "family", None), "name", None))
+    if sizes is not None and int(rows) not in sizes:
+        return f"Auto batches this family {sorted(sizes)} clips at a time, not {int(rows)}"
+    return None
+
+
+def auto_shape_decline(
+    family: Any, *, width: Any, height: Any, num_frames: Any, steps: Any
+) -> Optional[str]:
+    """Why Auto renders this shape serially (not in ``AUTO_SHAPES``), else None. ``steps=None`` = family default."""
+    if mode() != "auto":
+        return None
+    name = getattr(family, "name", None)
+    shapes = AUTO_SHAPES.get(name)
+    if shapes is None:
+        return None
+    if steps is None:
+        steps = getattr(family, "default_steps", None)
+    try:
+        shape = (int(width), int(height), int(num_frames), int(steps))
+    except (TypeError, ValueError):
+        return f"Auto batches {name} clips only at a measured shape, and this one is unreadable"
+    if any(shape[:3] == (w, h, f) and shape[3] >= s for w, h, f, s in shapes):
+        return None
+    measured = ", ".join(f"{w}x{h} {f} frames, {s}+ steps" for w, h, f, s in sorted(shapes))
+    return (
+        f"Auto batches {name} clips only at the measured shape ({measured}), not "
+        f"{shape[0]}x{shape[1]} {shape[2]} frames {shape[3]} steps"
+    )
 
 
 def stochastic_sampler(scheduler: Any) -> Optional[str]:
     """Why ``scheduler.step`` draws noise each step, else None. Only the initial noise is per row (one generator
     each); a sampler that renoises every step from a shared stream would shift a clip's draws with the batch."""
     if scheduler is None:
+        return None
+    if getattr(scheduler, "per_row_noise", False):
+        # Draws each row's step noise from that row's generator (a generator list): its solo draws.
         return None
     name = type(scheduler).__name__
     if any(tag in name for tag in ("Ancestral", "SDE", "LCM", "DDPM", "Stochastic")):
@@ -201,8 +300,11 @@ def streamed_load(state: Any) -> bool:
     """Low VRAM: the denoiser streams its weights for every call. The one placement measured faster batched, on
     Wan 2.2 5B (A100-40, 960x544x33, 12 steps, eager, CFG 5): a batch of 4 ran 1.65x to 1.72x the clips per
     minute of serial, every batched clip byte-identical to its solo render. The default group offload (its groups
-    mostly stay on the card) measured 1.00x on the A100-40 and 0.78x to 0.92x on a T4; other tiers are unmeasured."""
-    return str(getattr(state, "memory_mode", "") or "") == "low_vram"
+    mostly stay on the card) measured 1.00x on the A100-40 and 0.78x to 0.92x on a T4; other tiers are unmeasured. On MPS / CPU Low VRAM plans
+    ``offload_policy="none"`` (resident, unmeasured), so the policy must also move weights."""
+    if str(getattr(state, "memory_mode", "") or "") != "low_vram":
+        return False
+    return str(getattr(state, "offload_policy", "") or "none") != "none"
 
 
 def request_decline_reason(
@@ -212,9 +314,12 @@ def request_decline_reason(
     references: Any = None,
     continuation: Any = None,
     draft_decode: Optional[bool] = None,
+    family: Optional[str] = None,
 ) -> Optional[str]:
-    """Why this request renders alone, else None."""
-    if first_frame is not None or last_frame is not None:
+    """Why this request renders alone, else None. A first frame alone batches on ``FIRST_FRAME_FAMILIES``."""
+    if last_frame is not None:
+        return "image-conditioned clips render alone"
+    if first_frame is not None and family not in FIRST_FRAME_FAMILIES:
         return "image-conditioned clips render alone"
     if references:
         return "reference-conditioned clips render alone"
@@ -239,8 +344,12 @@ def request_key(
     guidance: Any,
     guidance_2: Any,
     flow_shift: Any,
+    audio_flow_shift: Any = None,
+    first_frame: bool = False,
 ) -> tuple:
-    """What every row of one denoise shares: the latent shape, the timestep grid and the guidance scale."""
+    """What every row of one denoise shares: the latent shape, the timestep grid and the guidance scale
+    (and an audio stream's shift: LTX-2.5 steps its audio latents on their own grid), and the conditioning: a
+    first-frame clip runs the image-to-video pipeline, so it never shares a denoise with a text-only one."""
 
     def _f(value: Any) -> Any:
         return None if value is None else float(value)
@@ -257,7 +366,8 @@ def request_key(
         _f(guidance),
         _f(guidance_2),
         _f(flow_shift),
-    )
+        _f(audio_flow_shift),
+    ) + (("first_frame",) if first_frame else ())
 
 
 class BatchDoesNotFit(RuntimeError):
@@ -283,6 +393,8 @@ class Rider:
     account: Any = None
     # Its outcome is in its job store; a batch that ends records each rider not yet recorded.
     recorded: bool = False
+    # Its own resolved first frame (PIL, on the batch's canvas) when the batch is image-to-video.
+    first_frame: Any = None
 
 
 @dataclass
@@ -379,9 +491,11 @@ def per_row_encode(pipe: Any):
                 original(prompt = text, negative_prompt = negative, **kwargs)
                 for text, negative in zip(prompt, negatives)
             ]
-            positive = torch.cat([row[0] for row in rows], dim = 0)
-            negative = None if rows[0][1] is None else torch.cat([row[1] for row in rows], dim = 0)
-            return positive, negative
+            # Wan returns (embeds, negative embeds); LTX-2.5 adds each one's attention mask.
+            return tuple(
+                None if rows[0][i] is None else torch.cat([row[i] for row in rows], dim = 0)
+                for i in range(len(rows[0]))
+            )
 
         encode_prompt.__wrapped__ = original
         try:
@@ -403,9 +517,123 @@ def per_row_encode(pipe: Any):
     return _ctx()
 
 
+def per_row_first_frame(pipe: Any, images: list):
+    """Build each row's noise and first-frame latent through its own one-clip ``prepare_latents`` call.
+    Diffusers would otherwise encode the whole image batch once per generator."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def _ctx():
+        original = getattr(pipe, "prepare_latents", None)
+        if not callable(original) or len(images) <= 1:
+            yield
+            return
+        had_own = "prepare_latents" in getattr(pipe, "__dict__", {})
+        expand = bool(getattr(getattr(pipe, "config", None), "expand_timesteps", False))
+
+        def prepare_latents(image: Any, batch_size: int, *args: Any, **kwargs: Any) -> Any:
+            names = (
+                "num_channels_latents",
+                "height",
+                "width",
+                "num_frames",
+                "dtype",
+                "device",
+                "generator",
+                "latents",
+                "last_image",
+            )
+            bound = dict(zip(names, args))
+            bound.update(kwargs)
+            generator = bound.get("generator")
+            if (
+                int(batch_size) != len(images)
+                or not isinstance(generator, (list, tuple))
+                or len(generator) != len(images)
+                or bound.get("last_image") is not None
+            ):
+                return original(image, batch_size, *args, **kwargs)
+            import torch
+
+            height, width = bound.get("height"), bound.get("width")
+            latents = bound.get("latents")
+            rows = []
+            for i, picture in enumerate(images):
+                # The same preprocessing the pipeline's __call__ gave the job's own image.
+                one = pipe.video_processor.preprocess(picture, height = height, width = width).to(
+                    image.device, dtype = image.dtype
+                )
+                call = dict(bound)
+                call["generator"] = generator[i]
+                call["latents"] = None if latents is None else latents[i : i + 1]
+                rows.append(original(one, 1, **call))
+            if expand:
+                # (noise, first-frame latent, first-frame mask): the mask is one (1, ...) map for every row.
+                return (
+                    torch.cat([row[0] for row in rows], dim = 0),
+                    torch.cat([row[1] for row in rows], dim = 0),
+                    rows[0][2],
+                )
+            return tuple(torch.cat([row[j] for row in rows], dim = 0) for j in range(len(rows[0])))
+
+        prepare_latents.__wrapped__ = original
+        try:
+            pipe.prepare_latents = prepare_latents
+        except Exception:  # noqa: BLE001 -- a pipe that refuses assignment: the caller renders alone
+            raise BatchDoesNotFit("this pipeline cannot take one first frame per clip")
+        try:
+            yield
+        finally:
+            try:
+                if had_own:
+                    pipe.prepare_latents = original
+                else:
+                    del pipe.prepare_latents
+            except Exception:  # noqa: BLE001 -- cleanup is best-effort
+                pass
+
+    return _ctx()
+
+
+def _row_split(inner: Any) -> Callable[..., Any]:
+    """``inner`` called one row at a time on a batch (tensor arguments with the batch's leading size are sliced
+    with it, e.g. a per-row decode timestep), the results joined along the batch."""
+
+    def call(z: Any, *args: Any, **kwargs: Any) -> Any:
+        count = int(getattr(z, "shape", (1,))[0] or 1)
+        if count <= 1:
+            return inner(z, *args, **kwargs)
+        import torch
+
+        def row(value: Any, i: int) -> Any:
+            if isinstance(value, torch.Tensor) and value.ndim > 0 and value.shape[0] == count:
+                return value[i : i + 1]
+            return value
+
+        outputs = [
+            inner(
+                z[i : i + 1],
+                *(row(arg, i) for arg in args),
+                **{key: row(value, i) for key, value in kwargs.items()},
+            )
+            for i in range(count)
+        ]
+        first = outputs[0]
+        if isinstance(first, tuple):
+            return (torch.cat([out[0] for out in outputs], dim = 0),) + tuple(first[1:])
+        sample = getattr(first, "sample", None)
+        if sample is not None:
+            first.sample = torch.cat([out.sample for out in outputs], dim = 0)
+            return first
+        return torch.cat(outputs, dim = 0)
+
+    return call
+
+
 def per_row_decode(pipe: Any, rows: Callable[[], int]):
     """While active, a ``vae.decode`` of a batch decodes one clip at a time and joins the results, so the
-    decode peak stays one clip's (decode is per request) and each clip's pixels come from a one-clip decode."""
+    decode peak stays one clip's (decode is per request) and each clip's pixels come from a one-clip decode.
+    A soundtrack's decoders (LTX-2.5's ``audio_vae.decode`` and ``vocoder``) run one clip at a time too."""
     import contextlib
 
     @contextlib.contextmanager
@@ -416,26 +644,20 @@ def per_row_decode(pipe: Any, rows: Callable[[], int]):
             return
         from . import decode_layers
 
-        def make(inner: Any, _layer: Any) -> Any:
-            def decode(z: Any, *args: Any, **kwargs: Any) -> Any:
-                count = int(getattr(z, "shape", (1,))[0] or 1)
-                if count <= 1:
-                    return inner(z, *args, **kwargs)
-                import torch
-
-                outputs = [inner(z[i : i + 1], *args, **kwargs) for i in range(count)]
-                first = outputs[0]
-                if isinstance(first, tuple):
-                    return (torch.cat([out[0] for out in outputs], dim = 0),) + tuple(first[1:])
-                sample = getattr(first, "sample", None)
-                if sample is not None:
-                    first.sample = torch.cat([out.sample for out in outputs], dim = 0)
-                    return first
-                return torch.cat(outputs, dim = 0)
-
-            return decode
-
-        layer = decode_layers.wrap(vae, "decode", DECODE_LAYER, make)
+        layer = decode_layers.wrap(
+            vae, "decode", DECODE_LAYER, lambda inner, _layer: _row_split(inner)
+        )
+        audio_layers = []
+        for owner, attr in (
+            (getattr(pipe, "audio_vae", None), "decode"),
+            (getattr(pipe, "vocoder", None), "forward"),
+        ):
+            if owner is not None and callable(getattr(owner, attr, None)):
+                audio_layers.append(
+                    decode_layers.wrap(
+                        owner, attr, DECODE_LAYER, lambda inner, _layer: _row_split(inner)
+                    )
+                )
         try:
             from .diffusion_vae_oom import ensure_outermost
             ensure_outermost(vae)
@@ -444,6 +666,8 @@ def per_row_decode(pipe: Any, rows: Callable[[], int]):
         try:
             yield
         finally:
+            for audio_layer in reversed(audio_layers):
+                decode_layers.unwrap(audio_layer)
             decode_layers.unwrap(layer)
             try:
                 from .diffusion_vae_oom import ensure_outermost
