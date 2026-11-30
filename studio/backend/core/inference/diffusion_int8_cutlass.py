@@ -91,9 +91,7 @@ def row_bucket(m: int) -> int:
 
 
 FILL_TIE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_FILL_TIES"
-# Race timings this close to the fastest winner are a tie. L4, 3072x9216 at 4224 rows: the same tile's sustained race
-# timing moved 1.7-5.7% between loads, and a 256-row tile won by 2.1% while it runs 2.4% slower sustained at 4176 rows
-# (2252 vs 1779 us in the pipeline) than the 128-row tile it beat.
+# Timings within 3% of the fastest winner are a tie; sustained timings moved 1.7-5.7% between loads.
 _FILL_TIE = 0.03
 
 
@@ -152,8 +150,46 @@ def slot(m: int, entry: dict) -> Optional[int]:
     return entry[min(large, key = lambda r: abs(r - m))] if large else None
 
 
+def slot_point(m: int, entry: dict) -> Optional[int]:
+    """The race point ``slot`` reads for an m-row call: ``slot(m, entry) == entry[slot_point(m, entry)]``."""
+    if m < _LARGE_M:
+        return min(_RACE_M) if min(_RACE_M) in entry else None
+    if m >= _HUGE_M and _RACE_M_HUGE in entry:
+        return _RACE_M_HUGE
+    b = row_bucket(m)
+    if b in entry:
+        return b
+    if max(_RACE_M) in entry:
+        return max(_RACE_M)
+    large = [r for r in entry if _LARGE_M <= r < _HUGE_M]
+    return min(large, key = lambda r: abs(r - m)) if large else None
+
+
+DECIDED_ROWS_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DECIDED_ROWS"
+# Prompt text rows (27..222, Qwen-Image-2.1 1024^2) move joint-call rows; a new 64-row bucket race cost 7.9 s on L4.
+DECIDED_ROWS = 1024
+
+
+def decided_rows() -> int:
+    raw = (os.environ.get(DECIDED_ROWS_ENV) or "").strip()
+    try:
+        return max(0, int(raw)) if raw else DECIDED_ROWS
+    except ValueError:
+        return DECIDED_ROWS
+
+
+def decided_point(m: int, entry: dict) -> Optional[int]:
+    """The large point serving an m-row call within ``decided_rows`` of its bucket; None = race its own bucket."""
+    if not (_LARGE_M <= m < _HUGE_M):
+        return None
+    band = decided_rows()
+    p = slot_point(m, entry)
+    if not band or p is None or not (_LARGE_M <= p < _HUGE_M) or row_bucket(p) != p:
+        return None
+    return p if abs(p - row_bucket(m)) < band else None
+
+
 def large_slots(entry: dict) -> tuple:
-    """Tiles of the entry's slots that serve M >= ``_LARGE_M``."""
     return tuple(v for r, v in entry.items() if r >= _LARGE_M)
 
 
@@ -483,8 +519,7 @@ def _is_oom(exc: BaseException) -> bool:
     return "out of memory" in str(exc).lower()
 
 
-# Out-of-memory failures inside ``_probe_tile``, counted here: the allocator's num_ooms stays 0 under
-# PYTORCH_CUDA_ALLOC_CONF=backend:cudaMallocAsync, which never fills the native allocator's stats.
+# OOMs counted here: num_ooms stays 0 under PYTORCH_CUDA_ALLOC_CONF=backend:cudaMallocAsync.
 _PROBE_OOMS: list = [0]
 _PROBED: dict = {}
 # The tile verdicts persist per card (uuid), driver, torch / CUDA / Triton / torchao, this module's source, and
@@ -530,8 +565,7 @@ def _stored_tiles(index: int, fam: int) -> Optional[tuple]:
 
 
 def _alloc_failures(index: int) -> Optional[int]:
-    """The caching allocator's out-of-memory count on ``index`` after a sync; None when the context cannot answer
-    (a sticky launch error). Never raises."""
+    """OOM count after sync; None if context cannot answer (sticky launch error); never raises."""
     try:
         import torch
         torch.cuda.synchronize(index)
@@ -566,8 +600,7 @@ def probed_tiles(index: int) -> tuple:
                 probe_ooms = _PROBE_OOMS[0]
                 ok = tuple(t for t in range(len(tiles(fam))) if _probe_tile(index, fam, t, pairs))
                 failed = [t for t in range(len(tiles(fam))) if t not in ok]
-                # a failure persists only when it repeats and nothing around it failed: one transient error, an
-                # out-of-memory on a full card or a broken context must not drop a tile for good
+                # Drop a tile for good only if its failure repeats and nothing else failed.
                 repeated = not any(_probe_tile(index, fam, t, pairs) for t in failed)
                 after = _alloc_failures(index)
                 if _PROBE_OOMS[0] != probe_ooms or (
@@ -620,7 +653,6 @@ _CLOCK_DRIFT = 0.05
 
 
 def sustained_decides(m: int, short: dict, sustained: dict, base_name: str) -> tuple:
-    """(decide on the sustained timings, today's sustained / short - 1)."""
     try:
         drift = float(sustained[base_name]) / float(short[base_name]) - 1.0
     except (KeyError, TypeError, ZeroDivisionError):
@@ -671,12 +703,27 @@ def paired_enabled() -> bool:
     return raw not in ("0", "off", "false", "no")
 
 
-def paired_for(m: int) -> bool:
-    """Whether an ``m``-row race re-times its sustained winners with each call followed by one of today's
-    (``paired_cost_us``): the 16384-row race only, whose verdict video row counts take (``slot``). At image row counts
-    (4096 to 4608 rows) on L4 it vetoed FLUX.2 klein / Qwen-Image-2.1 winners and cost up to 3% a render, so those
-    races keep their winners. ``UNSLOTH_DIFFUSION_INT8_CUTLASS_PAIRED=0`` keeps every sustained winner."""
-    return paired_enabled() and sustained_for(m) and m >= _HUGE_M
+# DiT classes whose large-row races (1024 to 8191 rows) also take the pair check: H3-Image (~4100 rows) lost ~5% on Ada.
+PAIRED_ROW_FAMILIES = ("MiniMaxH3ImageTransformer2DModel",)
+_PAIRED_ROWS: dict = {}
+
+
+def set_paired_rows(index: Any, transformer: Any) -> bool:
+    on = type(transformer).__name__ in PAIRED_ROW_FAMILIES
+    _PAIRED_ROWS[index] = on
+    return on
+
+
+def paired_rows(index: Any) -> bool:
+    return bool(_PAIRED_ROWS.get(index))
+
+
+def paired_for(m: int, index: Any = None) -> bool:
+    """Pair-check the 16384-row race, plus large-row races on a ``PAIRED_ROW_FAMILIES`` card. Not other image
+    families: on L4 it vetoed FLUX.2 klein / Qwen-Image-2.1 winners, costing up to 3% a render."""
+    if not (paired_enabled() and sustained_for(m)):
+        return False
+    return m >= _HUGE_M or (m >= _LARGE_M and index is not None and paired_rows(index))
 
 
 def paired_cost_us(fns: dict, base_name: str) -> dict:
@@ -693,6 +740,89 @@ def paired_cost_us(fns: dict, base_name: str) -> dict:
     t = time_sustained_us(pairs)
     half = t[base_name] / 2.0
     return {name: (half if name == base_name else us - half) for name, us in t.items()}
+
+
+STEP_CHECK_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_STEP_CHECK"
+# Whole-step check, per arm: settle untimed, then measure (seconds)
+_STEP_SETTLE_S = 1.0
+_STEP_MEASURE_S = 1.0
+_STEP_PAIRS = 3
+# CUTLASS keeps its tiles unless its median round is this much slower than Triton
+_STEP_VETO = 0.01
+
+
+def step_check_enabled() -> bool:
+    raw = (os.environ.get(STEP_CHECK_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def _clock_power(index: Any) -> tuple:
+    """(SM MHz, board W) now, or (None, None) without NVML."""
+    import torch
+
+    try:
+        mhz = float(torch.cuda.clock_rate(index))
+    except Exception:  # noqa: BLE001 - no pynvml / amdsmi
+        mhz = None
+    try:
+        w = float(torch.cuda.power_draw(index)) / 1000.0
+    except Exception:  # noqa: BLE001
+        w = None
+    return mhz, w
+
+
+def time_round_us(
+    fn: Callable,
+    index: Any = None,
+    settle_s: float = _STEP_SETTLE_S,
+    measure_s: float = _STEP_MEASURE_S,
+) -> dict:
+    """``{"us", "mhz", "w"}`` per round of ``fn`` (one step's int8 GEMMs), ``settle_s`` untimed then ~``measure_s`` timed.
+
+    Per-shape races (0.25 s) miss power-cap droop: RTX 6000 Ada, MiniMax-H3-Image 2048^2, tiles won every race yet the
+    render ran 8% slower (SM 1480 -> 1340 MHz)."""
+    import time
+
+    import torch
+
+    start, end = torch.cuda.Event(enable_timing = True), torch.cuda.Event(enable_timing = True)
+    rounds, t0 = 0, time.perf_counter()
+    while True:
+        fn()
+        torch.cuda.synchronize()
+        rounds += 1
+        if time.perf_counter() - t0 >= settle_s and rounds >= 2:
+            break
+    per_round = (time.perf_counter() - t0) / rounds
+    n = max(2, int(measure_s / max(per_round, 1e-6)))
+    start.record()
+    for _ in range(n):
+        fn()
+    end.record()
+    mhz, w = [], []
+    while not end.query():
+        c, p = _clock_power(index)
+        if c is not None:
+            mhz.append(c)
+        if p is not None:
+            w.append(p)
+        time.sleep(0.02)
+    end.synchronize()
+    return {
+        "us": start.elapsed_time(end) * 1000.0 / n,
+        "mhz": round(sum(mhz) / len(mhz)) if mhz else None,
+        "w": round(sum(w) / len(w), 1) if w else None,
+    }
+
+
+def step_verdict(pairs: list) -> dict:
+    """``pairs``: [(CUTLASS us, Triton us)]; keep unless the median ratio exceeds ``1 + _STEP_VETO``."""
+    ratios = sorted(float(c) / float(t) for c, t in pairs if c and t)
+    if not ratios:
+        return {"keep": True, "ratio": None}
+    mid = len(ratios) // 2
+    med = ratios[mid] if len(ratios) % 2 else (ratios[mid - 1] + ratios[mid]) / 2.0
+    return {"keep": med <= 1.0 + _STEP_VETO, "ratio": round(med, 4)}
 
 
 def time_us(
@@ -789,9 +919,9 @@ def race(
     dims = tiles(fam)
     rows = {t: int(dims[t][0]) for t in top if 0 <= t < len(dims)}
     best, fastest = pick(timing, top, base_name, m, rows)
-    if best is not None and info.get("sustained") and paired_for(m):
-        # sustained winners of the video-row race must also win where the clock is shared with today's path
-        # (``paired_cost_us``)
+    if best is not None and paired_for(m, index) and (m >= _HUGE_M or info.get("sustained")):
+        # winners must also win where the clock is shared with today's path; below video rows only when the
+        # sustained timings decided (a clock-stable card keeps its short-timing winners)
         wins = [t for t in top if timing[t] < timing[base_name] * (1.0 - _MARGIN)]
         with torch.cuda.device(dev):
             paired = paired_cost_us(

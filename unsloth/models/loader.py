@@ -22,6 +22,7 @@ from ._utils import (
     DISABLE_SDPA_MODEL_NAMES,
 )
 from ._custom_dtype import register_custom_dtype
+from ..bnb_shim import refuse_int8 as bnb_shim_refuse_int8, vllm_blocked as bnb_shim_vllm_blocked
 from .granite import FastGraniteModel
 from .llama import FastLlamaModel, logger, _vllm_will_load_weights, restore_transformers_family
 from .mistral import FastMistralModel
@@ -35,12 +36,14 @@ from transformers import __version__ as transformers_version
 from peft import PeftConfig, PeftModel
 from .grouped_linear_lora import register_grouped_linear_lora_for_adapter
 from .fp8_to_nf4 import track_explicit_4bit_request
+from .onthefly_quant import onthefly_lowbit_load
 from .fsdp2_load import sharded_load_env as fsdp2_sharded_load_env
 from .float8_training import (
     convert_model_to_float8_training,
     mark_fp8_lora,
     resolve_float8_training,
     resolve_fp8_lora,
+    int8_lora_from_env,
 )
 from .mistral_format import (
     MistralFormatRedirect,
@@ -52,6 +55,7 @@ from .mistral_format import (
 from .lora_init import adapter_used_fast_pissa, fast_lora_init, record_fast_pissa
 from ..tokenizers_v1 import tokenizers_v1_on_return
 from .mapper import bf16_repo_loads_16bit
+from .gguf_packed import gguf_packed_config_scope
 from .loader_utils import (
     DEFAULT_DEVICE_MAP,
     deepspeed_zero3_device_map,
@@ -79,6 +83,7 @@ from .loader_utils import (
     _load_probe_memo_scope,
     _memo_config_probe,
     _resolved_revision,
+    _cached_missing_adapter_error,
     _restore_load_scoped_env,
     _resolve_checkpoint_tokenizer_name,
     _is_offline_related_error,
@@ -197,6 +202,7 @@ from ._utils import (
     _drop_float16_overflowing_attention_dropout,
     _ignore_block_swap_params_for_ddp,
     block_swap_shaped,
+    snapshot_residual_lora_load,
     _mark_full_finetuning,
     _get_text_only_config,
     resolve_model_class,
@@ -644,7 +650,11 @@ def _adapter_vocab_rows(adapter_name, **hub_kwargs):
     for key, shape in (_adapter_weight_shapes(adapter_name, **hub_kwargs) or {}).items():
         if len(shape) != 2:
             continue
-        key = key.replace(".base_layer.", ".").replace(".lora_B.", ".")
+        key = (
+            key.replace(".base_layer.", ".")
+            .replace(".token_adapter.", ".")
+            .replace(".lora_B.", ".")
+        )
         if key.endswith(_ADAPTER_VOCAB_SUFFIXES):
             rows.append(shape[0])
         elif key.endswith("lora_embedding_A") or ".lora_embedding_A." in key:
@@ -1262,6 +1272,31 @@ def _reattach_saved_mtp_head(
         )
 
 
+def _lora_dtype_peft(fn):
+    """get_peft_model(..., lora_dtype = torch.bfloat16): keep the LoRA / DoRA adapters in bfloat16 instead of
+    Unsloth's float32. The trainer then steps them with stochastic rounding (optimizers/bf16_stochastic_rounding.py),
+    which keeps the float32 adapters' expected update, for half the adapter, gradient and AdamW state memory. Default
+    None: float32 adapters, unchanged. Cast before tensor parallel shards the adapters."""
+
+    @functools.wraps(fn)
+    def get_peft_model(
+        model,
+        *args,
+        lora_dtype = None,
+        **kwargs,
+    ):
+        from ..optimizers.bf16_stochastic_rounding import cast_lora_adapters_, resolve_lora_dtype
+
+        dtype = resolve_lora_dtype(lora_dtype)  # a bad value raises before PEFT changes the model
+        out = fn(model, *args, **kwargs)
+        model_out = out[0] if isinstance(out, (tuple, list)) and out else out
+        if dtype is not None and isinstance(model_out, torch.nn.Module):
+            cast_lora_adapters_(model_out, dtype)
+        return out
+
+    return get_peft_model
+
+
 def _diffusion_peft_kwargs(
     model,
     args,
@@ -1333,6 +1368,7 @@ class FastLanguageModel(FastLlamaModel):
     # Text-diffusion models load through FastModel's slow path; these route them there for the PEFT / mode helpers.
     @staticmethod
     @tensor_parallel_env_peft
+    @_lora_dtype_peft
     @functools.wraps(FastLlamaModel.get_peft_model)
     def get_peft_model(model, *args, **kwargs):
         raise_if_unsaved_reap(model)
@@ -1364,6 +1400,7 @@ class FastLanguageModel(FastLlamaModel):
         return get_mtp_head(model, *args, **kwargs)
 
     @staticmethod
+    @onthefly_lowbit_load
     @tensor_parallel_env_load
     @fsdp2_sharded_load_env
     @tokenizers_v1_on_return
@@ -1371,6 +1408,7 @@ class FastLanguageModel(FastLlamaModel):
     @mistral_format_redirect
     @track_explicit_4bit_request
     @_load_probe_memo_scope
+    @gguf_packed_config_scope
     def from_pretrained(
         model_name = "unsloth/Llama-3.2-1B-Instruct",
         max_seq_length = 2048,
@@ -1406,10 +1444,24 @@ class FastLanguageModel(FastLlamaModel):
         on_model_resolved = None,
         **kwargs,
     ):
-        from ._utils import _unsloth_load_begins
+        from ._utils import _unsloth_load_begins, gguf_drop_bitsandbytes
+        from .._gguf_load import require_gguf_package, refuse_gguf_fast_inference
+        from .gguf_packed import check_gguf_packed_request
 
         _unsloth_load_begins()
+        require_gguf_package(kwargs.get("gguf_file"))
         rope_scaling = _fold_rope_parameters(rope_scaling, kwargs)
+        _gguf_packed = check_gguf_packed_request(
+            kwargs,
+            full_finetuning = full_finetuning,
+            fast_inference = fast_inference,
+            load_in_fp8 = load_in_fp8,
+            qat_scheme = qat_scheme,
+        )
+        refuse_gguf_fast_inference(model_name, kwargs.get("gguf_file"), fast_inference)
+        load_in_4bit, load_in_8bit = gguf_drop_bitsandbytes(
+            kwargs.get("gguf_file"), load_in_4bit, load_in_8bit, gguf_packed = _gguf_packed
+        )
         quantization_config = kwargs.get("quantization_config", None)
         if quantization_config is not None:
             if isinstance(quantization_config, dict):
@@ -1426,6 +1478,7 @@ class FastLanguageModel(FastLlamaModel):
                 load_in_4bit = False
 
         # Fail before any weights load.
+        bnb_shim_refuse_int8(load_in_8bit)
         check_tiling_available(unsloth_tiled_mlp)
         # Login to allow private models. Before normalization: dtype is also derived below from a 4bit config's compute dtype, which is not a request for the whole model.
         user_float32 = _requested_float32(dtype)
@@ -1523,6 +1576,20 @@ class FastLanguageModel(FastLlamaModel):
         # Same fallback as FastModel, before requiring vLLM: it cannot run below compute capability 7.
         if fast_inference and DEVICE_TYPE == "cuda" and torch.cuda.get_device_capability()[0] < 7:
             print("Unsloth: vLLM does not work on older GPUs - will switch to Unsloth inference!")
+            fast_inference = False
+            _drop_vllm_engine_kwargs(kwargs)
+        if fast_inference and bnb_shim_vllm_blocked(
+            model_name,
+            load_in_4bit,
+            load_in_8bit,
+            load_in_16bit,
+            full_finetuning,
+            kwargs.get("quantization_config"),
+        ):
+            print(
+                "Unsloth: vLLM loads bitsandbytes 4-bit weights with its native library, which is "
+                "unavailable - will switch to Unsloth inference!"
+            )
             fast_inference = False
             _drop_vllm_engine_kwargs(kwargs)
         if fast_inference:
@@ -1742,6 +1809,15 @@ class FastLanguageModel(FastLlamaModel):
                 )
             is_model = False
         try:
+            _missing = _cached_missing_adapter_error(
+                model_name,
+                model_config if adapter_revision is base_revision else None,
+                adapter_revision,
+                token,
+                local_files_only,
+            )
+            if _missing is not None:
+                raise _missing
             peft_config = _memo_config_probe(
                 PeftConfig.from_pretrained,
                 model_name,
@@ -2255,6 +2331,7 @@ class FastLanguageModel(FastLlamaModel):
                     lora_config = load_config,
                     loading_adapter = True,
                 ),
+                snapshot_residual_lora_load(load_config),
             ):
                 model = PeftModel.from_pretrained(
                     model,
@@ -2301,6 +2378,8 @@ class FastLanguageModel(FastLlamaModel):
         model = _mark_forced_float32(model, False)
         # Full finetuning delegates to FastModel above, so this path is always LoRA.
         model = _mark_full_finetuning(model, False)
+        if fp8_lora is None and fp8_request in (None, False):
+            fp8_lora = int8_lora_from_env(model, qat_scheme = qat_scheme)
         model = mark_fp8_lora(model, fp8_lora)
         return _mark_requested_float32(model, user_float32), tokenizer
 
@@ -2338,6 +2417,7 @@ class FastModel(FastBaseModel):
 
     @staticmethod
     @tensor_parallel_env_peft
+    @_lora_dtype_peft
     def get_peft_model(model, *args, **kwargs):
         raise_if_unsaved_reap(model)
         # Route text-diffusion models (slow path) to the transformers-only PEFT helper.
@@ -2363,6 +2443,7 @@ class FastModel(FastBaseModel):
         return FastBaseModel.for_training(model, use_gradient_checkpointing)
 
     @staticmethod
+    @onthefly_lowbit_load
     @tensor_parallel_env_load
     @fsdp2_sharded_load_env
     @tokenizers_v1_on_return
@@ -2371,6 +2452,7 @@ class FastModel(FastBaseModel):
     @mistral_format_redirect
     @track_explicit_4bit_request
     @_load_probe_memo_scope
+    @gguf_packed_config_scope
     def from_pretrained(
         model_name = "unsloth/Llama-3.2-11B-Vision-Instruct-bnb-4bit",
         max_seq_length = 2048,
@@ -2413,10 +2495,24 @@ class FastModel(FastBaseModel):
         on_model_resolved = None,
         **kwargs,
     ):
-        from ._utils import _unsloth_load_begins
+        from ._utils import _unsloth_load_begins, gguf_drop_bitsandbytes
+        from .._gguf_load import require_gguf_package, refuse_gguf_fast_inference
+        from .gguf_packed import check_gguf_packed_request
 
         _unsloth_load_begins()
+        require_gguf_package(kwargs.get("gguf_file"))
         rope_scaling = _fold_rope_parameters(rope_scaling, kwargs)
+        _gguf_packed = check_gguf_packed_request(
+            kwargs,
+            full_finetuning = full_finetuning,
+            fast_inference = fast_inference,
+            load_in_fp8 = load_in_fp8,
+            qat_scheme = qat_scheme,
+        )
+        refuse_gguf_fast_inference(model_name, kwargs.get("gguf_file"), fast_inference)
+        load_in_4bit, load_in_8bit = gguf_drop_bitsandbytes(
+            kwargs.get("gguf_file"), load_in_4bit, load_in_8bit, gguf_packed = _gguf_packed
+        )
         user_config = kwargs.pop("config", None)
         fp8_lora = None
         if not full_finetuning and kwargs.get("float8_training", None) not in (None, False):
@@ -2450,6 +2546,7 @@ class FastModel(FastBaseModel):
                 load_in_4bit = False
 
         # Fail before any weights load.
+        bnb_shim_refuse_int8(load_in_8bit)
         check_tiling_available(unsloth_tiled_mlp)
         # Login to allow private models. Before normalization: dtype is also derived below from a 4bit config's compute dtype, which is not a request for the whole model.
         user_float32 = _requested_float32(dtype)
@@ -2559,6 +2656,20 @@ class FastModel(FastBaseModel):
         # Same fallback as FastLanguageModel, before requiring vLLM: zoo's vLLM loader raises on compute capability < 7.
         if fast_inference and DEVICE_TYPE == "cuda" and torch.cuda.get_device_capability()[0] < 7:
             print("Unsloth: vLLM does not work on older GPUs - will switch to Unsloth inference!")
+            fast_inference = False
+            _drop_vllm_engine_kwargs(kwargs)
+        if fast_inference and bnb_shim_vllm_blocked(
+            model_name,
+            load_in_4bit,
+            load_in_8bit,
+            load_in_16bit,
+            full_finetuning,
+            kwargs.get("quantization_config"),
+        ):
+            print(
+                "Unsloth: vLLM loads bitsandbytes 4-bit weights with its native library, which is "
+                "unavailable - will switch to Unsloth inference!"
+            )
             fast_inference = False
             _drop_vllm_engine_kwargs(kwargs)
         if fast_inference:
@@ -2726,6 +2837,9 @@ class FastModel(FastBaseModel):
             if float8_training is not None:
                 converted = convert_model_to_float8_training(model, float8_training)
                 print(f"Unsloth: float8 training on {len(converted)} Linear layers.")
+            if qat_scheme is not None:
+                print("Unsloth: Applying QAT to mitigate quantization degradation")
+                model = FastModel._prepare_for_qat(model, qat_scheme)
             # Returns before the FORCE_FLOAT32 scan and no diffusion type is on that list, so False. Stamped, not left unset, or the trainer reads whatever an earlier load wrote.
             model = _mark_forced_float32(model, False)
             model = _mark_full_finetuning(model, full_finetuning)
@@ -2768,6 +2882,15 @@ class FastModel(FastBaseModel):
                 )
             is_model = False
         try:
+            _missing = _cached_missing_adapter_error(
+                model_name,
+                model_config if user_config is None and adapter_revision is base_revision else None,
+                adapter_revision,
+                token,
+                local_files_only,
+            )
+            if _missing is not None:
+                raise _missing
             peft_config = _memo_config_probe(
                 PeftConfig.from_pretrained,
                 model_name,
@@ -3067,16 +3190,21 @@ class FastModel(FastBaseModel):
                     ";"
                 )
             elif not (load_in_4bit and _bnb_compatible_quant):
-                # Only upcast MoE biases for MXFP4, not BnB.
+                # Only upcast MoE biases for MXFP4, not BnB. In place: a bias expert parallel loading already cut to
+                # this rank keeps its Parameter and the cut's mark (a new Parameter would leave the block unshardable).
                 register_custom_dtype(
                     "all;None;None;"
                     "x = 'gate_up_proj_bias'\n"
-                    "if hasattr(module, x): "
-                    "setattr(module, x, torch.nn.Parameter(getattr(module, x).to(torch.float32)) if isinstance(getattr(module, x), torch.nn.Parameter) else getattr(module, x).to(torch.float32))\n"
+                    "if hasattr(module, x) and isinstance(getattr(module, x), torch.nn.Parameter): "
+                    "getattr(module, x).data = getattr(module, x).data.to(torch.float32)\n"
+                    "elif hasattr(module, x): "
+                    "setattr(module, x, getattr(module, x).to(torch.float32))\n"
                     ""
                     "x = 'down_proj_bias'\n"
-                    "if hasattr(module, x): "
-                    "setattr(module, x, torch.nn.Parameter(getattr(module, x).to(torch.float32)) if isinstance(getattr(module, x), torch.nn.Parameter) else getattr(module, x).to(torch.float32))\n"
+                    "if hasattr(module, x) and isinstance(getattr(module, x), torch.nn.Parameter): "
+                    "getattr(module, x).data = getattr(module, x).data.to(torch.float32)\n"
+                    "elif hasattr(module, x): "
+                    "setattr(module, x, getattr(module, x).to(torch.float32))\n"
                     ""
                     ";"
                 )
@@ -3815,6 +3943,7 @@ class FastModel(FastBaseModel):
                         lora_config = load_config,
                         loading_adapter = True,
                     ),
+                    snapshot_residual_lora_load(load_config),
                 ):
                     model = PeftModel.from_pretrained(
                         model,
@@ -3874,6 +4003,10 @@ class FastModel(FastBaseModel):
             print(f"Unsloth: float8 training on {len(converted)} Linear layers.")
         model = _mark_forced_float32(model, do_forced_float32)
         model = _mark_full_finetuning(model, full_finetuning)
+        if fp8_lora is None and float8_training is None:
+            fp8_lora = int8_lora_from_env(
+                model, full_finetuning = full_finetuning, qat_scheme = qat_scheme
+            )
         model = mark_fp8_lora(model, fp8_lora)
         return _mark_requested_float32(model, user_float32), tokenizer
 

@@ -28,6 +28,7 @@ from pydantic import (
 from auth.authentication import get_current_subject
 from core import chat_originals
 from auth import policy
+from routes.sidebar_sections import router as sidebar_sections_router
 from routes.chat_generation_runs import cancel_account_run
 from core.inference.llama_server_args import (
     BATCH_MAX,
@@ -107,6 +108,7 @@ from storage.studio_db import (
 )
 
 router = APIRouter()
+router.include_router(sidebar_sections_router)
 
 logger = get_logger(__name__)
 
@@ -263,6 +265,7 @@ def _settings_write_from_patch(patch: dict) -> Optional[dict]:
     merge = "settingsPatch" in patch
     seq = patch.pop("settingsSeq", None)
     writer = patch.pop("settingsWriter", None)
+    defaults = patch.pop("settingsDefaults", None)
     if not (replace or merge):
         return None
     incoming = patch.pop("settingsPatch", None)
@@ -278,6 +281,7 @@ def _settings_write_from_patch(patch: dict) -> Optional[dict]:
         return None
     return {
         "merge": incoming if merge else None,
+        "defaults": defaults if merge else None,
         "replace": None if merge else incoming,
         "seq": seq,
         "writer": writer,
@@ -305,8 +309,9 @@ class ChatThreadPatch(BaseModel):
     anthropicCodeExecContainerId: Optional[str] = None
     # Replaces the whole snapshot, except for anything the client could not read.
     settings: Optional[ChatThreadSettings] = None
-    # settingsPatch applies only the fields it names, for writers that have not read the row yet.
+    # Apply explicit edits, with fallback values for fields this chat has never saved.
     settingsPatch: Optional[ChatThreadSettings] = None
+    settingsDefaults: Optional[ChatThreadSettings] = None
     # Orders this writer's own snapshot writes; never compared across writers.
     settingsSeq: Optional[int] = None
     settingsWriter: Optional[str] = None

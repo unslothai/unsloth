@@ -145,7 +145,18 @@ def _case_list_family(
     want_adapter = {k: v.detach().clone() for k, v in get_peft_model_state_dict(ref).items()}
 
     model = _build(build, repo, overrides, gc, experts_and_router_only)
-    epn.apply_expert_parallel(model, mesh)
+    import contextlib
+    import io
+
+    printed, device_bytes = io.StringIO(), epn._device_total_bytes
+    epn._device_total_bytes = (
+        lambda: 2**40
+    )  # a GPU the tiny model fits: the rank-0 hint toward data parallel
+    try:
+        with contextlib.redirect_stdout(printed):
+            epn.apply_expert_parallel(model, mesh)
+    finally:
+        epn._device_total_bytes = device_bytes
     listed = lists.list_blocks(model)
     group = epn._mesh(model).get_group()
     count_shared(model, "ep")
@@ -202,6 +213,7 @@ def _case_list_family(
         "calls": shard.calls,
         "shared_calls": (ep_calls, ref_calls / world),
         "pass1_skips": {k: [n for n, _ in v] for k, v in getattr(shard, "skip", {}).items()},
+        "hint": "transformers 4.x per-expert modules" in printed.getvalue(),
     }
 
 
@@ -628,7 +640,44 @@ def _check(results, world):
 
 @pytest.mark.parametrize("family", LIST_FAMILIES)
 def test_ep_expert_lists_match_one_process(family):
-    _check(_spawn("_case_list_family", **_spec(family)), 2)
+    results = _spawn("_case_list_family", **_spec(family))
+    _check(results, 2)
+    # rank 0 alone points a model that fits one GPU to data parallel / transformers 5
+    assert [r["hint"] for r in results] == [True, False], [r["hint"] for r in results]
+
+
+def test_list_exchange_hint_only_when_the_whole_model_fits_one_gpu(monkeypatch):
+    _, _, epn = _modules()
+    model = torch.nn.Linear(4, 4)  # 80 bytes of fp32 parameters
+    monkeypatch.setattr(epn, "_device_total_bytes", lambda: 1000)
+    hint = epn._list_exchange_hint(model, 2, 2)
+    assert "2 mixture-of-experts blocks" in hint and "UNSLOTH_EP_SIZE" in hint, hint
+    assert (
+        epn._list_exchange_hint(model, 0, 2) is None
+    )  # fused experts only: no per-expert exchange
+    setattr(
+        model.weight, epn._EP, ("list", 4, 2)
+    )  # a sharded expert tensor counts ep times: 64 * 8 + 16 bytes
+    monkeypatch.setattr(epn, "_device_total_bytes", lambda: 800)
+    assert epn._list_exchange_hint(model, 2, 8) is None
+    assert epn._list_exchange_hint(model, 2, 2) is not None
+    monkeypatch.setattr(epn, "_device_total_bytes", lambda: None)  # no GPU to compare with
+    assert epn._list_exchange_hint(model, 2, 2) is None
+
+
+def test_list_exchange_hint_survives_an_unreadable_current_device(monkeypatch):
+    # gfx1151 Windows: a CPU-mesh rank whose current device is not a real card raised "Invalid device id" out of
+    # apply_expert_parallel; the advisory hint must give none instead.
+    _, _, epn = _modules()
+
+    def _invalid(*args, **kwargs):
+        raise AssertionError("Invalid device id")
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", _invalid)
+    assert epn._device_total_bytes() is None
+    assert epn._list_exchange_hint(torch.nn.Linear(4, 4), 2, 2) is None
 
 
 @pytest.mark.parametrize("family", ("mixtral", "qwen2_moe"))
@@ -773,3 +822,53 @@ def test_ep_env_load_keeps_the_zoo_per_expert_paths(monkeypatch):
     assert epn.ep_env_load(lambda: "loaded", (), {}, False) == "loaded"
     assert os.environ["UNSLOTH_MOE_STACKED_LORA"] == "0"
     assert os.environ["UNSLOTH_MOE_GROUPED"] == "1"
+
+
+def test_ep_expert_lists_grouped_experts_only_for_standard_expert_mlps():
+    """The grouped local experts take only the 4.x expert MLPs whose forward is down(act(gate(x)) * up(x)), untouched;
+    off the GPU (or fp32) every block keeps the per-expert loop and says why."""
+    import types
+
+    import transformers.models.qwen3_moe.modeling_qwen3_moe as qwen3_moe
+    from transformers import Qwen3MoeConfig
+    from unsloth.models import ep_expert_lists as lists
+
+    config = Qwen3MoeConfig(hidden_size = 16, moe_intermediate_size = 8, intermediate_size = 8)
+    lst = torch.nn.Module()
+    for e in range(4):
+        lst.add_module(str(e), qwen3_moe.Qwen3MoeMLP(config, intermediate_size = 8))
+    saved = os.environ.pop(lists._GROUPED_ENV, None)  # the caller's kill switch must not leak in
+    try:
+        shard = types.SimpleNamespace(lo = 2, hi = 4)
+        experts, names = lists._grouped_spec(shard, lst, [3, 1])
+        assert list(experts) == [lst._modules["2"], lst._modules["3"]]
+        assert names == ("gate_proj", "up_proj", "down_proj")
+        assert lists._grouped_spec(shard, lst, [3, 1])[0] is experts  # the ModuleList is reused
+        # Only experts that received rows: one with none keeps unset gradients, as in the loop.
+        assert list(lists._grouped_spec(shard, lst, [0, 2])[0]) == [lst._modules["3"]]
+        rows = torch.randn(3, 16)
+        assert lists._grouped_locals(shard, lst, rows, torch.arange(3), [2, 1]) is None
+        assert shard.grouped_declined == "cpu torch.float32 rows", shard.grouped_declined
+        lst._modules["3"].register_forward_hook(lambda *a: None)
+        assert "hooks" in lists._grouped_spec(shard, lst, [3, 1])
+        lst._modules["0"].forward = lambda x: x
+        assert "hooks" in lists._grouped_spec(types.SimpleNamespace(lo = 0, hi = 2), lst, [1, 1])
+        fresh = torch.nn.Module()
+        for e in range(2):
+            fresh.add_module(str(e), qwen3_moe.Qwen3MoeMLP(config, intermediate_size = 8))
+        fresh._modules["1"].down_proj.weight_fake_quantizer = torch.nn.Identity()
+        assert "QAT" in lists._grouped_spec(types.SimpleNamespace(lo = 0, hi = 2), fresh, [1, 1])
+        del fresh._modules["1"].down_proj.weight_fake_quantizer
+        fresh._modules["1"].down_proj.register_forward_hook(lambda m, a, out: out * 2)
+        assert "projections" in lists._grouped_spec(
+            types.SimpleNamespace(lo = 0, hi = 2), fresh, [1, 1]
+        )
+        os.environ[lists._GROUPED_ENV] = "0"
+        assert (
+            lists._grouped_spec(types.SimpleNamespace(lo = 2, hi = 4), lst, [1, 1])
+            == f"{lists._GROUPED_ENV}=0"
+        )
+    finally:
+        os.environ.pop(lists._GROUPED_ENV, None)
+        if saved is not None:
+            os.environ[lists._GROUPED_ENV] = saved

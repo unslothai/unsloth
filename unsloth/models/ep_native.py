@@ -50,6 +50,7 @@ __all__ = [
     "ep_env_mesh",
     "ep_env_load",
     "ep_refuse_fast_inference",
+    "ep_refuse_offload_layers",
     "ep_refuse_composition",
     "ep_refuse_per_expert_lists",
     "ep_refuse_trainer_fsdp",
@@ -93,7 +94,8 @@ def ep_env_mesh():
             torch.cuda.set_device(int(os.environ.get("LOCAL_RANK", "0")))
         if not dist.is_initialized():
             # As parallel_env.ParallelLayout.mesh (torchrun's environment); the Trainer's accelerate reuses it.
-            dist.init_process_group("nccl" if cuda else "gloo")
+            from ..nccl_env import init_default_process_group
+            init_default_process_group("nccl" if cuda else "gloo")
         ep, world = ep_env_size(), dist.get_world_size()
         if world % ep:
             raise ValueError(f"Unsloth: {_EP_ENV}={ep} must divide WORLD_SIZE = {world}.")
@@ -152,12 +154,38 @@ def ep_refuse_composition(model):
             "Unsloth: expert parallel cannot be applied to a tensor parallel model (apply_tensor_parallel): "
             "ep with tensor parallel is not supported."
         )
+    if _block_swapped(model):
+        raise NotImplementedError(_EP_BLOCK_SWAP_REFUSAL)
     if any(getattr(m, "vllm_engine", None) is not None for m in levels):
         raise NotImplementedError(
             "Unsloth: expert parallel cannot be applied to a model with a live vLLM engine (fast_inference = "
             "True): each rank would hold only its own experts' LoRA, and the vLLM LoRA sync would send one "
             "rank's slice. Load with fast_inference = False."
         )
+
+
+_EP_BLOCK_SWAP_REFUSAL = (
+    "Unsloth: expert parallel cannot be combined with offload_layers (block swap): block swap keeps decoder "
+    "layers in host RAM behind placeholders it rebinds every step, while expert parallel replaces each rank's "
+    "expert parameters by its own slice, and no run proves the two compose. Load with offload_layers = 0 (and "
+    "get_peft_model(offload_layers = 0)), or unset UNSLOTH_EP_SIZE (ep in UNSLOTH_PARALLEL) to train with DDP and "
+    "offload_layers."
+)
+
+
+def _block_swapped(model):
+    """Block swap installed (or an "auto" plan made, even one that swapped nothing here: every rank must agree)."""
+    from ..parallel_capabilities import _block_swap
+    return _block_swap(model)
+
+
+def ep_refuse_offload_layers(values):
+    """from_pretrained / get_peft_model under UNSLOTH_EP_SIZE, before anything loads or moves: offload_layers (or
+    its old name block_swap_layers) asks for block swap."""
+    for key in ("offload_layers", "block_swap_layers"):
+        value = values.get(key)
+        if value not in (None, 0, False):
+            raise NotImplementedError(_EP_BLOCK_SWAP_REFUSAL + f" (got {key} = {value!r})")
 
 
 _PER_EXPERT_LISTS = "per-expert Linear lists"
@@ -229,7 +257,8 @@ def _tpn():
 
 @contextlib.contextmanager
 def expert_parallel_loading(ep_mesh = None):
-    """16-bit, bitsandbytes 4-bit or block-FP8 loads (transformers 5) keep only this rank's routed expert stacks; others load whole."""
+    """16-bit, bitsandbytes 4-bit or block-FP8 loads (transformers 5) keep only this rank's routed expert stacks, and
+    pre-quantized packed NVFP4 / MXFP8 per-expert checkpoints read only this rank's experts; others load whole."""
     tpn = _tpn()
     with tpn._sharded_from_pretrained(
         {
@@ -305,7 +334,7 @@ def _ep_expert_rows():
 
 
 def _ep_expert_chunk(shard, prior, dense, got_x, row, ic, wc):
-    xc = got_x.index_select(0, row)
+    xc = _tpn()._rows_gather(got_x, row)
     if dense:
         # 4.x gpt-oss experts take E from routing_weights' width: rebuild it dense over the local experts.
         wc = wc.new_zeros((wc.shape[0], shard.per_rank)).scatter(1, ic, wc)
@@ -315,7 +344,8 @@ def _ep_expert_chunk(shard, prior, dense, got_x, row, ic, wc):
 
 
 def _ep_experts_chunked(shard, prior, dense, got_x, row, ic, wc, rows):
-    from torch.utils.checkpoint import checkpoint
+    # torch's own: smart GC's replacement would offload each chunk and drop closed-over expert LoRA grads.
+    checkpoint = _tpn()._torch_checkpoint()
 
     y_got = None
     for start in range(0, row.numel(), rows):
@@ -327,7 +357,8 @@ def _ep_experts_chunked(shard, prior, dense, got_x, row, ic, wc, rows):
             yc = _ep_expert_chunk(*args)
         if y_got is None:
             y_got = yc.new_zeros((got_x.shape[0], yc.shape[-1]))
-        y_got.index_add_(0, row[part], yc)
+        # Not index_add_: CUDA atomics make the per-row sum order-dependent.
+        y_got.index_put_((row[part],), yc, accumulate = True)
     shard.chunked_calls = getattr(shard, "chunked_calls", 0) + 1
     return y_got
 
@@ -366,7 +397,7 @@ def _ep_experts(shard, prior, hidden, index, weights):
     send, recv = send.tolist(), counts.tolist()
     (got_index,) = _Exchange.apply(send, recv, group, index.index_select(0, token))
     got_x, got_w = _Exchange.apply(
-        send, recv, group, x.index_select(0, token), weights.index_select(0, token)
+        send, recv, group, tpn._rows_gather(x, token), tpn._rows_gather(weights, token)
     )
     lo, hi = shard.lo, shard.hi
     row, slot = ((got_index >= lo) & (got_index < hi)).nonzero(as_tuple = True)
@@ -383,16 +414,15 @@ def _ep_experts(shard, prior, hidden, index, weights):
             chunk,
         )
         (y_back,) = _Exchange.apply(recv, send, group, y_got)
-        y = y_back.new_zeros((tokens, y_back.shape[-1])).index_add(0, token, y_back)
+        y = tpn._rows_sum(tokens, token, y_back)
         return y.reshape(*shape[:-1], y.shape[-1])
     if row.numel() == 0:
-        # Nothing routed here: one zero row through the experts keeps their gradients defined (zeros). It is tied
-        # to the received tensors so this rank still runs the exchange's backward that every other rank runs.
+        # Nothing routed: zero row keeps expert grads defined; ranks run the exchange backward.
         xc = got_x.new_zeros((1, x.shape[-1])) + got_x[:0].sum()
         ic = got_index.new_zeros((1, 1))
         wc = got_w.new_zeros((1, 1)) + got_w[:0].sum()
     else:
-        xc = got_x.index_select(0, row)
+        xc = tpn._rows_gather(got_x, row)
         ic = (got_index[row, slot] - lo).unsqueeze(1)
         wc = got_w[row, slot].unsqueeze(1)
     if dense:
@@ -403,11 +433,11 @@ def _ep_experts(shard, prior, hidden, index, weights):
     yc = yc.reshape(-1, yc.shape[-1])  # transformers 4.x gpt-oss returns [rows, 1, hidden]
     y_got = yc.new_zeros((got_x.shape[0], yc.shape[-1]))
     if row.numel():
-        y_got = y_got.index_add(0, row, yc)
+        y_got = y_got.index_put((row,), yc, accumulate = True)
     else:
         y_got = y_got + yc[:0].sum()
     (y_back,) = _Exchange.apply(recv, send, group, y_got)
-    y = y_back.new_zeros((tokens, y_back.shape[-1])).index_add(0, token, y_back)
+    y = tpn._rows_sum(tokens, token, y_back)
     return y.reshape(*shape[:-1], y.shape[-1])
 
 
@@ -428,8 +458,7 @@ def _ep_experts_forward(shard, prior):
 
 
 def _localize(shard, ep):
-    """The DTensor shards tp_native made -> plain local parameters (DDP-ignored, any optimizer steps them),
-    each tagged with how to gather it back: (dim, groups, per, E, E_pad)."""
+    """DDP-ignored local params from DTensor shards; each tagged (dim, groups, per, E, E_pad)."""
     tpn = _tpn()
     for owner, name in shard.swaps:
         dt = owner._parameters[name]
@@ -473,10 +502,9 @@ def _split_mesh(mesh):
 
 
 def apply_expert_parallel(model, mesh = None):
-    """Shard every MoE block's routed experts by index over the ep ranks once LoRA is attached. `mesh`: a 1-D ep
-    mesh over every rank, or a 2-D (replicas, "ep") mesh: each group of ep ranks holds all experts once and the
-    groups are replicas (experts' gradients summed over them). Every rank is data parallel. Blocks whose experts
-    cannot be cut exactly stay whole."""
+    """Shard MoE blocks' routed experts by index over the ep ranks once LoRA is attached; mesh is
+    1-D ep over all ranks or 2-D (replicas, ep), whose groups are replicas (expert grads summed);
+    every rank is data parallel; blocks whose experts cannot be cut exactly stay whole."""
     import torch.distributed as dist
 
     tpn = _tpn()
@@ -599,7 +627,106 @@ def apply_expert_parallel(model, mesh = None):
             + (f", {len(kept)} kept whole" if kept else "")
             + "."
         )
+        hint = _list_exchange_hint(model, len(listed), ep)
+        if hint is not None:
+            print(hint)
+        note = ep_layout_note(first.experts, ep, world, first.per_rank)
+        if note is not None and dist.get_rank() == 0:
+            print(note)
     return model
+
+
+def ep_size_for(experts, world):
+    """The expert parallel size for `experts` routed experts on `world` ranks: the largest ep dividing the world
+    and the expert count with at least 2 experts per rank (world / ep replica groups), so no rank holds a
+    padding expert. None when no ep > 1 does."""
+    if not isinstance(experts, int) or not isinstance(world, int):
+        return None
+    sizes = [
+        ep
+        for ep in range(2, world + 1)
+        if world % ep == 0 and experts % ep == 0 and experts // ep >= 2
+    ]
+    return max(sizes) if sizes else None
+
+
+def ep_layout_note(
+    experts,
+    ep,
+    world = None,
+    per_rank = None,
+):
+    """The rank-0 warning when ep leaves ranks holding only zero padding experts (fewer experts than 2 per rank
+    allows: Mixtral's 8 at ep=8 keep 2 per rank on 4 ranks); those ranks compute nothing in the MoE blocks
+    while the rest run every routed row. Names ep_size_for's layout. None when every rank holds a real expert.
+    per_rank: the shard's experts per rank (default the fused stacks' max(2, ceil(E / ep)); per-expert lists
+    keep ceil(E / ep))."""
+    if not isinstance(experts, int) or experts < 1 or not isinstance(ep, int) or ep <= 1:
+        return None
+    if not isinstance(per_rank, int) or per_rank < 1:
+        per_rank = max(2, -(-experts // ep))  # as tp_native._shard_moe_experts
+    idle = ep - -(-experts // per_rank)
+    if idle <= 0:
+        return None
+    world = world if isinstance(world, int) and world >= ep else ep
+    best = ep_size_for(experts, world)
+    if best is None:
+        better = "No expert parallel size divides both the world size and the expert count; data parallel avoids it."
+    else:
+        per = experts // best
+        memory = (
+            "the same expert bytes per rank"
+            if per == per_rank
+            else f"{per} instead of {per_rank} expert slots per rank"
+        )
+        better = (
+            f'UNSLOTH_PARALLEL="ep={best}" ({world // best} replicas of {best} ranks, {per} experts each) spreads '
+            f"the expert rows over every rank, with {memory}."
+        )
+    return (
+        f"Unsloth: warning: expert parallel ep={ep} on {experts} routed experts keeps {per_rank} per rank, so "
+        f"{idle} of {ep} ranks hold only zero padding experts and compute nothing in the mixture-of-experts "
+        f"blocks while the others run every routed row. {better}"
+    )
+
+
+# The whole model's parameters within this share of one GPU: data parallel holds it per GPU with room for training.
+_DDP_FIT_FRACTION = 0.6
+
+
+def _device_total_bytes():
+    if not torch.cuda.is_available():
+        return None
+    # Advisory hint only: a CPU-mesh rank whose current device cannot be read gives none.
+    try:
+        return torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory
+    except Exception:
+        return None
+
+
+def _list_exchange_hint(model, listed, ep):
+    """The rank-0 note when transformers 4.x per-expert ModuleList blocks were sharded and the whole model would fit
+    one GPU: their exchange runs one small all-to-all and matmul per expert from the host (OLMoE on 2x T4: 3.4x
+    slower per step than data parallel), so data parallel or transformers 5's fused experts is faster."""
+    if not listed:
+        return None
+    device = _device_total_bytes()
+    if not device:
+        return None
+    whole = 0
+    for _, p in model.named_parameters():
+        nbytes = p.numel() * p.element_size()
+        whole += (
+            nbytes * ep if getattr(p, _EP, None) is not None else nbytes
+        )  # each rank holds 1 / ep of them
+    if whole > _DDP_FIT_FRACTION * device:
+        return None
+    return (
+        f"Unsloth: {listed} mixture-of-experts blocks are transformers 4.x per-expert modules, whose expert "
+        "parallel exchange is bound by the host (one small exchange and matmul per expert). The whole model "
+        f"({whole / 2**30:.1f} GiB of parameters) fits one GPU ({device / 2**30:.0f} GiB): data parallel (unset "
+        "UNSLOTH_EP_SIZE) is usually faster, as is transformers 5, whose fused experts shard without it."
+    )
 
 
 def _lists():
@@ -708,9 +835,8 @@ def _ep_save_entrypoints(level):
         @functools.wraps(prior_save)
         def save_pretrained(*args, **kwargs):
             if _SAVING or kwargs.get("state_dict") is not None:
-                with _lists().remote_experts_for_save(
-                    level
-                ):  # a gathered state dict keeps every expert
+                # a gathered state dict keeps every expert
+                with _lists().remote_experts_for_save(level), _whole_expert_counts(level):
                     return prior_save(*args, **kwargs)
             if kwargs.get("push_to_hub"):
                 raise NotImplementedError(_EP_PUSH_REFUSAL)
@@ -724,8 +850,7 @@ def _ep_save_entrypoints(level):
                     "rank's quantized (4-bit or packed) expert stacks. Save the adapter (the PEFT model's save_pretrained or "
                     "trainer.save_model), or save from one process."
                 )
-            # Only global rank 0 writes: only it receives the gathered tensors (the adapter's alone for a PEFT
-            # model), so no rank holds the whole expert set.
+            # Only global rank 0 receives the tensors, so no rank holds the whole expert set.
             state = ep_full_adapter_state_dict(level, dst = 0)
 
             def write():
@@ -733,7 +858,7 @@ def _ep_save_entrypoints(level):
                     return None
                 _SAVING.append(True)
                 try:
-                    with _lists().remote_experts_for_save(level):
+                    with _lists().remote_experts_for_save(level), _whole_expert_counts(level):
                         return prior_save(*args, state_dict = state, **kwargs)
                 finally:
                     _SAVING.pop()
@@ -748,6 +873,26 @@ def _ep_save_entrypoints(level):
             raise NotImplementedError(_EP_PUSH_REFUSAL)
 
         level.push_to_hub = push_to_hub
+
+
+@contextlib.contextmanager
+def _whole_expert_counts(model):
+    """While the writing rank saves the gathered state dict: the experts modules and their PEFT wrappers report
+    the whole expert count (num_experts, LoRA factor sizes) again. unsloth_zoo's save rewrite of swapped expert
+    LoRA factors (Llama 4, Qwen3-VL-MoE) and of the legacy grouped lora_B packing reshapes by num_experts, which
+    the shard set to this rank's count."""
+    restore = []
+    try:
+        for block in _tpn().moe_blocks_with_experts(model):
+            shard = block.__dict__.get("_unsloth_tp_expert_shard")
+            for module, key, value in getattr(shard, "full_attrs", None) or ():
+                if key in module.__dict__:
+                    restore.append((module, key, module.__dict__[key]))
+                    module.__dict__[key] = value
+        yield
+    finally:
+        for module, key, value in reversed(restore):
+            module.__dict__[key] = value
 
 
 _EP_PUSH_REFUSAL = (
@@ -796,15 +941,23 @@ def ep_sync_expert_grads(model):
     rep = _replicas(model)
     if rep is None:
         return
-    grads = [p.grad for _, p in _ep_params(model) if p.requires_grad]
-    if any(g is None for g in grads):
-        grads = []
-        for _, p in _ep_params(model):
-            if p.requires_grad:
-                if p.grad is None:
-                    p.grad = torch.zeros_like(p)
-                grads.append(p.grad)
+    params = [p for _, p in _ep_params(model) if p.requires_grad]
     group = rep.get_group()
+    # Experts no replica routed stay None (AdamW skips them, as in one process). Partly routed ones are zero-filled
+    # on the others so every replica reduces the same buckets; this needs the same expert params on each replica.
+    if not params:
+        return
+    used = torch.tensor(
+        [p.grad is not None for p in params], dtype = torch.int32, device = params[0].device
+    )
+    dist.all_reduce(used, op = dist.ReduceOp.MAX, group = group)
+    grads = []
+    for p, u in zip(params, used.tolist()):
+        if not u:
+            continue
+        if p.grad is None:
+            p.grad = torch.zeros_like(p)
+        grads.append(p.grad)
     with torch.no_grad():
         for tensors in _replica_buckets(grads, _REPLICA_BUCKET_BYTES):
             if len(tensors) == 1 and tensors[0].is_contiguous():
@@ -880,12 +1033,9 @@ def ep_full_adapter_state_dict(
     adapter = None,
     dst = None,
 ):
-    """Collective over the ep ranks: the model's state dict with its expert tensors gathered to the 1-GPU shape.
-    `adapter` (default: `model` is a PEFT model): only the expert tensors an adapter keeps (the LoRA factors and
-    any trainable stack) are gathered; the frozen base stacks PEFT drops stay this rank's (gathering them would
-    put every expert on every rank). `dst` (a global rank, the one that writes): only it receives the gathered
-    tensors, each moved to the CPU as it arrives (one stack on the GPU at a time); every other rank gets None,
-    and the ranks of other replica groups (they hold the same experts) take no part."""
+    """Collective over ep ranks returning the state dict, experts gathered to the 1-GPU shape; with
+    an adapter only expert tensors are gathered (frozen base stays local, else every rank holds
+    all experts); dst alone gets them on CPU, others None; other replica groups skip it."""
     import torch.distributed as dist
 
     if adapter is None:
@@ -1139,8 +1289,7 @@ _EP_EXPORTS = (
 
 
 def _ep_refuse_exports(level):
-    """Merged / GGUF / torchao exports read every weight in this process, and each rank holds only its experts:
-    refused (also by unsloth/save.py's model parallel export guard)."""
+    """Merged, GGUF and torchao exports read all weights, which no EP rank holds; refused."""
     for attr in _EP_EXPORTS:
         prior = getattr(level, attr, None)
         if callable(prior) and not getattr(prior, "_unsloth_ep_refused", False):
@@ -1181,9 +1330,8 @@ def ep_trainer_setup(trainer):
         evaluation_mode = False,
         **kwargs,
     ):
-        # Expert-only LoRA: every trainable tensor is DDP-ignored (expert shards), and DDP refuses a module
-        # with nothing to reduce. Not wrapped: the expert gradients never went through DDP (ep_backward syncs
-        # the replicas, the hooks average), and placement / autocast / compile still apply.
+        # Expert-only LoRA is not DDP-wrapped (DDP refuses a module with nothing to reduce); expert
+        # grads never go through DDP, but placement, autocast and compile still apply.
         if not evaluation_mode and is_expert_parallel(target) and not _ddp_reduces_any(target):
             evaluation_mode = True
         return prepare_model(target, device_placement, evaluation_mode, **kwargs)
