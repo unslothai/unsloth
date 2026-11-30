@@ -164,13 +164,14 @@ export function ComposerFormatRows() {
   return (
     <>
       <SettingsRow
-        label={t("composerSettings.plainText")}
-        description={t("composerSettings.plainTextDescription")}
+        label={t("composerSettings.draftPreview")}
+        description={t("composerSettings.draftPreviewDescription")}
       >
+        {/* Shown as the preview it turns on; the stored preference stays plainTextComposer. */}
         <Switch
-          aria-label={t("composerSettings.plainText")}
-          checked={prefs.plainTextComposer}
-          onCheckedChange={prefs.setPlainTextComposer}
+          aria-label={t("composerSettings.draftPreview")}
+          checked={!prefs.plainTextComposer}
+          onCheckedChange={(on) => prefs.setPlainTextComposer(!on)}
         />
       </SettingsRow>
     </>
