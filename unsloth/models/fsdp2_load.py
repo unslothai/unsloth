@@ -2,8 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """Inside fsdp2_sharded_loading() or UNSLOTH_FSDP2_SHARDED_LOAD=1, each rank reads only its dim-0
-chunk of nn.Linear / nn.Embedding weights (output head included); others whole. 16-bit and pre-quantized bitsandbytes 4-bit
-checkpoints: a 4-bit weight's chunk is its byte range of the packed storage (the QuantState stays whole),
+chunk of nn.Linear / nn.Embedding weights (output head included) and 3-D MoE expert stacks; others whole. 16-bit
+and pre-quantized bitsandbytes 4-bit checkpoints: a 4-bit weight's chunk is its byte range of the packed storage (the QuantState stays whole),
 which FSDP2 shards the same way whatever float dtype later holds the packed bytes.
 
 Quantizing on load (bitsandbytes 4-bit of a 16-bit or transformers-converted checkpoint, transformers 5): transformers
@@ -43,14 +43,17 @@ _PREQUANTIZED_HINT = (
     "Load it without fsdp2_sharded_loading / UNSLOTH_FSDP2_SHARDED_LOAD (the full model on every rank), or "
     "load a 16-bit or pre-quantized bnb-4bit checkpoint."
 )
+_GGUF_HINT = (
+    "Drop fsdp2_sharded_loading / UNSLOTH_FSDP2_SHARDED_LOAD: native FSDP2 then shards the model after a full "
+    "load (gguf_packed = True blocks stay replicated on every rank)."
+)
 # A 4-bit chunk is a byte range: equal for every float storage FSDP2 may view the packed bytes in (up to
 # 4-byte float32) when the packed size divides by this many bytes per rank.
 _PACKED_UNIT = 4
 
 
 def _chunk_rows(rows, world, rank):
-    """Rows [start, stop) of dim-0 chunk `rank` as fully_shard cuts it (torch.chunk: ceil(rows / world) per
-    chunk, so the last ranks may hold fewer rows or none)."""
+    """Rows [start, stop) of rank's torch.chunk piece; last ranks may hold fewer rows or none."""
     size = math.ceil(rows / world) if rows else 0
     start = min(rank * size, rows)
     return start, min(start + size, rows)
@@ -104,8 +107,30 @@ def _refuse_unsharded_forward(
     )
 
 
+def _guard_expert_lora_shape():
+    """PEFT sizes expert LoRA from the parameter's dim 0: give it the whole stack's expert count."""
+    try:
+        from peft.tuners.lora.layer import ParamWrapper
+    except ImportError:
+        return
+
+    update = ParamWrapper.update_layer
+    if getattr(update, _GUARD, False):
+        return
+
+    @functools.wraps(update)
+    def full_shape(self, *args, **kwargs):
+        info = _preload(self.get_param())
+        if info is not None and len(info["shape"]) == 3:
+            self.num_experts = info["shape"][0]
+        return update(self, *args, **kwargs)
+
+    setattr(full_shape, _GUARD, True)
+    ParamWrapper.update_layer = full_shape
+
+
 def _materialize(model, name, kwargs, mesh, plan, device):
-    """Fill a meta model: nn.Linear / nn.Embedding weights as this rank's dim-0 chunk, the rest whole."""
+    """Fill a meta model: Linear / Embedding weights and 3-D expert stacks as this rank's dim-0 chunk, the rest whole."""
     from .tp_native import _fill_from_checkpoint
 
     world, rank = mesh.size(), mesh.get_local_rank()
@@ -116,10 +141,17 @@ def _materialize(model, name, kwargs, mesh, plan, device):
         if isinstance(m, (nn.Linear, nn.Embedding))
         and isinstance(getattr(m, "weight", None), torch.Tensor)
     }
+    experts = {
+        id(p)
+        for module_name, module in model.named_modules()
+        if module_name.rsplit(".", 1)[-1] == "experts"
+        for p in module.parameters(recurse = False)
+        if p.ndim == 3
+    }
     owners = {}
 
     def read_local(old, reader, key):
-        if id(old) not in linear or old.ndim < 2:
+        if (id(old) not in linear and id(old) not in experts) or old.ndim < 2:
             return None
         module = reader.quant.module(old) if reader.quant is not None else None
         if module is not None:
@@ -161,6 +193,7 @@ def _materialize(model, name, kwargs, mesh, plan, device):
         read_local,
         label = "native FSDP2",
         fallback = "a full load, then shard_model",
+        stacked_experts = True,
     )
     guards = [model.register_forward_pre_hook(_refuse_unsharded_forward)]
     for module in model.modules():
@@ -179,13 +212,15 @@ def _materialize(model, name, kwargs, mesh, plan, device):
     model.__dict__[_STATS] = stats
     if owners and world > 1:
         _guard_dora_init()
+    if experts:
+        _guard_expert_lora_shape()
     return stats
 
 
 @contextlib.contextmanager
 def fsdp2_sharded_loading(mesh = None):
     """Every transformers `from_pretrained` inside reads only this rank's native FSDP2 shard of the linear
-    weights (see the module docstring). `mesh`: the 1-D DeviceMesh shard_model will use (default: the
+    and expert weights (see the module docstring). `mesh`: the 1-D DeviceMesh shard_model will use (default: the
     world, which is shard_model's default too)."""
     with _fsdp2_loading(mesh) as live:
         yield live
@@ -205,6 +240,7 @@ def _fsdp2_loading(mesh, auto = False):
         "label": "native FSDP2",
         "quantized_hint": _QUANTIZED_HINT,
         "prequantized_hint": _PREQUANTIZED_HINT,
+        "gguf_hint": _GGUF_HINT,
         "mesh_hint": "Unsloth: native FSDP2 sharded loading takes a 1-D mesh (HSDP / 2-D meshes load in full).",
         "auto": auto,
         "quantize_on_load": _load_quantizing,
@@ -288,9 +324,8 @@ def quantized_load_bytes(index, kwargs):
 
 
 def _keep_chunk(module, p, world, rank, ranks):
-    """This rank's dim-0 chunk of a just-loaded parameter, tagged like a sharded-loaded one, or None (kept
-    whole): a quantized Params4bit (packed [n, 1] bytes, the QuantState whole) or a 16-bit nn.Linear /
-    nn.Embedding weight."""
+    """This rank's dim-0 chunk of a just-loaded param, tagged as sharded, for quantized Params4bit
+    (packed [n, 1] bytes, QuantState whole) or 16-bit Linear/Embedding; else None."""
     if not isinstance(p, torch.Tensor) or p.is_meta or _preload(p) is not None:
         return None
     is4 = any(c.__name__ == "Params4bit" for c in type(p).__mro__)
@@ -342,11 +377,36 @@ def _keep_chunk(module, p, world, rank, ranks):
 _ASYNC_LOAD_ENV = "HF_DEACTIVATE_ASYNC_LOAD"
 
 
-def _shard_allocator_warmup(world):
+def _kept_byte_count(
+    model,
+    device_map,
+    hf_quantizer = None,
+):
+    """Bytes each device holds for the parameters in device_map, counted whole: what a pipeline stage retains.
+    transformers' own get_total_byte_count (5.0-5.18) divides every parameter its tp_plan names by the world size
+    once a process group is up, which undercounts a stage that keeps those weights unsplit. Tied weights count
+    once and a DTensor counts its local shard, as upstream does."""
+    tied = getattr(model, "all_tied_weights_keys", None) or {}
+    counts = collections.defaultdict(int)
+    for name, device in device_map.items():
+        if name in tied:
+            continue
+        param = model.get_parameter_or_buffer(name)
+        if hf_quantizer is not None:
+            size = hf_quantizer.param_element_size(model, name, param)
+        else:
+            size = param.element_size()
+        local = getattr(param, "_local_tensor", None)
+        numel = local.numel() if isinstance(local, torch.Tensor) else param.numel()
+        counts[device] += numel * size
+    return counts
+
+
+def _shard_allocator_warmup(world, keep = None):
     """transformers 5 reserves the whole (quantized) model on each GPU before loading (caching_allocator_warmup,
-    capped by total, not free, memory), which can OOM a rank that only keeps 1/world of it. For the chunked load
-    size it to this rank's share (get_total_byte_count / world), or skip it when that helper is missing. Returns
-    the restore callable."""
+    capped by total, not free, memory), which can OOM a rank that only keeps part of it. For a sharded load size it
+    to this rank's share: the parameters `keep(model, name)` accepts when given (a pipeline stage), else
+    get_total_byte_count / world; skip it when that helper is missing. Returns the restore callable."""
     try:
         from transformers import modeling_utils as mu
     except Exception:
@@ -357,8 +417,15 @@ def _shard_allocator_warmup(world):
     counter = mu.__dict__.get("get_total_byte_count")
     if callable(counter):
 
-        def per_rank(*args, **kwargs):
-            counts = counter(*args, **kwargs)
+        def per_rank(model, device_map, *args, **kwargs):
+            if keep is not None:
+                try:
+                    kept = {n: d for n, d in device_map.items() if keep(model, n)}
+                except Exception:
+                    kept = None  # no stage plan for this model: the 1/world floor below
+                if kept is not None:
+                    return _kept_byte_count(model, kept, *args, **kwargs)
+            counts = counter(model, device_map, *args, **kwargs)
             for device in list(counts):
                 counts[device] = -(-int(counts[device]) // world)
             return counts
@@ -376,6 +443,24 @@ def _shard_allocator_warmup(world):
         mu.caching_allocator_warmup = warmup
 
     return restore
+
+
+@contextlib.contextmanager
+def sharded_load_memory(world, keep = None):
+    """Around a sharded quantize-on-load (FSDP2, TP, PP): the allocator warmup sized to this rank's share
+    (_shard_allocator_warmup) and synchronous materialization. transformers 5.0-5.3 materializes tensors on worker
+    threads ahead of the setter loop even when quantizing on the fly, so the Futures hold whole full-precision
+    tensors on the card; HF_DEACTIVATE_ASYNC_LOAD=1 unless the user set it. Both restored on exit."""
+    restore_warmup = _shard_allocator_warmup(world, keep)
+    forced_sync = _ASYNC_LOAD_ENV not in os.environ
+    if forced_sync:
+        os.environ[_ASYNC_LOAD_ENV] = "1"
+    try:
+        yield
+    finally:
+        if forced_sync:
+            os.environ.pop(_ASYNC_LOAD_ENV, None)
+        restore_warmup()
 
 
 def _load_quantizing(original, cls, name, args, kwargs, mesh, state):
@@ -416,19 +501,11 @@ def _load_quantizing(original, cls, name, args, kwargs, mesh, state):
 
     loading.set_param_for_module = set_and_chunk
     state["active"] = True
-    restore_warmup = _shard_allocator_warmup(world)
-    # transformers 5.0-5.3 materializes tensors on worker threads ahead of the setter loop even when quantizing
-    # on the fly, so the Futures hold whole full-precision tensors on the card; load synchronously instead.
-    forced_sync = _ASYNC_LOAD_ENV not in os.environ
-    if forced_sync:
-        os.environ[_ASYNC_LOAD_ENV] = "1"
     try:
-        loaded = original(cls, name, *args, **kwargs)
+        with sharded_load_memory(world):
+            loaded = original(cls, name, *args, **kwargs)
     finally:
-        if forced_sync:
-            os.environ.pop(_ASYNC_LOAD_ENV, None)
         loading.set_param_for_module = set_param
-        restore_warmup()
         state["active"] = False
     model = loaded[0] if isinstance(loaded, tuple) else loaded
     live = {

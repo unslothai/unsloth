@@ -10,6 +10,7 @@
 # limitations under the License.
 
 from .loader_utils import DEFAULT_DEVICE_MAP
+from ._cache_kwarg import pop_cache_kwarg
 from .llama import *
 import os
 from ._utils import __version__, config_return_dict
@@ -203,6 +204,9 @@ def MistralForCausalLM_fast_forward(
     **kwargs,
 ) -> Union[Tuple, CausalLMOutputWithPast]:
     shift_labels = kwargs.pop("shift_labels", None)
+    # transformers 5.24 callers pass the cache as `cache`, which would otherwise ride along in kwargs.
+    if "cache" in kwargs:
+        past_key_values = pop_cache_kwarg(kwargs, past_key_values)
     # Training may resume without for_training() (trainer callback sampling): free kept graphs here.
     if _decode_graphs.HELD in self.__dict__ and self.training and torch.is_grad_enabled():
         _decode_graphs.release_if_training(self)
@@ -242,7 +246,6 @@ def MistralForCausalLM_fast_forward(
         sliding_window = getattr(self.config, "sliding_window", None)
 
         if HAS_XFORMERS:
-            # Always create a causal mask for xformers.
             if sliding_window is None or sliding_window == "null" or sliding_window <= 0:
                 causal_mask = xformers.attn_bias.LowerTriangularMask()
             elif q_len <= sliding_window:
@@ -267,13 +270,11 @@ def MistralForCausalLM_fast_forward(
                 or sliding_window <= 0
                 or q_len <= sliding_window
             ):
-                # Fully causal mask.
                 causal_mask_values = torch.triu(
                     torch.full((q_len, q_len), -torch.inf, device = input_ids.device),
                     diagonal = 1,
                 )
             else:
-                # Sliding window attention.
                 q_indices = torch.arange(q_len, device = input_ids.device).view(-1, 1)
                 k_indices = torch.arange(q_len, device = input_ids.device).view(1, -1)
 
@@ -289,7 +290,6 @@ def MistralForCausalLM_fast_forward(
                 attention_mask = causal_mask_values[None, None, :, :].expand(bsz, 1, q_len, q_len)
             else:
                 if attention_mask.dim() == 2:
-                    # Convert the 0/1 padding mask to additive form: 1 -> 0 (keep), 0 -> -inf (mask).
                     padding_mask = torch.where(
                         attention_mask[:, None, None, :].bool(),
                         0.0,
@@ -349,7 +349,6 @@ def MistralForCausalLM_fast_forward(
     lm_head = self.lm_head.weight
     lm_head_device = lm_head.device
 
-    # Move items to same device as lm_head
     hidden_states = hidden_states.to(lm_head_device)
     if labels is not None:
         labels = labels.to(lm_head_device)
@@ -359,8 +358,14 @@ def MistralForCausalLM_fast_forward(
     keep = logits_to_keep_tensor(num_logits_to_keep, logits_to_keep)
     if keep is not None and (labels is not None or shift_labels is not None):
         keep = None
-    # Merge spellings first so the decode last-token slice hits the normal path; no int max() on tensors
-    if isinstance(num_logits_to_keep, torch.Tensor) or isinstance(logits_to_keep, torch.Tensor):
+    # Merge spellings first so the decode last-token slice hits the normal path; no int max() on tensors.
+    # Labels span the whole sequence, so a suffix slice would misalign the loss.
+    if (
+        isinstance(num_logits_to_keep, torch.Tensor)
+        or isinstance(logits_to_keep, torch.Tensor)
+        or labels is not None
+        or shift_labels is not None
+    ):
         num_logits_to_keep = 0
     else:
         num_logits_to_keep = max(num_logits_to_keep or 0, logits_to_keep or 0)
@@ -382,7 +387,12 @@ def MistralForCausalLM_fast_forward(
 
     if keep is not None:
         logits = self.lm_head(slice_hidden_to_keep(hidden_states, keep).to(lm_head.dtype))
-    elif bsz == 1 and q_len == 1 and type(self.lm_head) is torch.nn.Linear:
+    elif (
+        bsz == 1
+        and q_len == 1
+        and type(self.lm_head) is torch.nn.Linear
+        and self.lm_head.bias is None
+    ):
         logits = torch.mv(lm_head, hidden_states.ravel().to(lm_head.dtype))
         logits = logits.unsqueeze(0).unsqueeze(0)
     elif num_logits_to_keep != 0:
@@ -528,7 +538,6 @@ class FastMistralModel(FastLlamaModel):
             scaled_rope_module = LlamaLinearScalingRotaryEmbedding,
             attention_module = MistralAttention,
         )
-        # Just for Mistral Nemo models.
         if function is not None and init_name is not None:
             function = patch_mistral_nemo_attention(function)
             exec(function, globals())

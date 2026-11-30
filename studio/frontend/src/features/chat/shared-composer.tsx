@@ -8,6 +8,7 @@ import {
   engineLaunchFieldsFromParams,
 } from "./lib/engine-launch-fields";
 import { useChatArtifactsStore } from "./artifacts/store";
+import { MemoryMenuItem } from "./memory-menu-item";
 import { mlxRuntimeStateFrom } from "./lib/mlx-runtime-state";
 import { offloadCountsFrom, offloadWarning } from "./lib/partial-offload";
 import { llamaServerLoadFields } from "./lib/load-request";
@@ -188,6 +189,7 @@ import {
   type PerModelConfig,
   loadedContextFields,
 } from "@/features/model-picker";
+import { managedEngineFailureLogsAction } from "@/features/settings/lib/view-logs-action";
 import { loadManagedLlamaFlags } from "@/features/model-picker/api/llama-flags";
 import { fetchLoadExtraArgs } from "@/features/model-picker/api/model-overrides";
 import { sanitizeStoredExtraArgs } from "@/features/model-picker/model-config/llama-extra-args";
@@ -200,6 +202,7 @@ import { prepareHfTokenForUse } from "@/features/hf-auth";
 import {
   fetchGgufStagedMetadata,
   getInferenceStatus,
+  LoadModelError,
   loadModel,
   unloadModel,
   validateModel,
@@ -1920,6 +1923,7 @@ export function SharedComposer({
           mlx_int8_prefill: ownConfig.mlxInt8Prefill ?? false,
           mlx_ane_prefill: ownConfig.mlxAnePrefill ?? false,
           mlx_fast_verify: ownConfig.mlxFastVerify ?? false,
+          mlx_preserve_dtype: ownConfig.mlxPreserveDtype ?? false,
           mlx_ple_offload: ownConfig.mlxPleOffload ?? null,
           mlx_expert_offload: ownConfig.mlxExpertOffload ?? null,
           speculative_type: effectiveSpeculativeType,
@@ -2354,6 +2358,9 @@ export function SharedComposer({
             id: toastId,
             description:
               failure instanceof Error ? failure.message : "Unknown error",
+            action: failure instanceof LoadModelError
+              ? managedEngineFailureLogsAction(failure.detail)
+              : undefined,
             duration: cancelled ? 5000 : 4000,
           },
         );
@@ -2671,6 +2678,8 @@ export function SharedComposer({
         ) : null}
       </DropdownMenuItem>
     ),
+    // Two chats at once, so this is the account-wide switch only.
+    memory: <MemoryMenuItem />,
     savedPrompts: (
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>

@@ -182,7 +182,7 @@
   ],
   "flux.3-klein-base": [
    50,
-   3.5
+   4.0
   ],
   "hidream-i1": [
    50,
@@ -453,8 +453,8 @@
    "vae_fused_encoder": true
   },
   "krea-2": {
-   "cudnn_benchmark": true,
-   "filter_reduction_configs": false,
+   "cudnn_benchmark": false,
+   "filter_reduction_configs": true,
    "filter_reduction_configs_archs": [],
    "vae_fused_encoder": true
   },
@@ -477,7 +477,7 @@
    "vae_fused_encoder": true
   },
   "minimax-h3": {
-   "cudnn_benchmark": true,
+   "cudnn_benchmark": false,
    "filter_reduction_configs": true,
    "filter_reduction_configs_archs": [],
    "vae_fused_encoder": true
@@ -596,7 +596,9 @@
   "wan2.2-ti2v-5b": {
    "cudnn_benchmark": false,
    "filter_reduction_configs": false,
-   "filter_reduction_configs_archs": [],
+   "filter_reduction_configs_archs": [
+    "gfx1151"
+   ],
    "vae_fused_encoder": true
   },
   "z-image": {
@@ -3148,7 +3150,7 @@
     "zero_row": []
    },
    "page": "video",
-   "preview_key": null,
+   "preview_key": "minimax_h3",
    "te_int8_effective": "fp8"
   },
   "minimax-h3-image": {
@@ -4975,6 +4977,7 @@
    "hunyuanvideo-1.5-720p": "hv15",
    "ltx-2": "ltx2",
    "ltx-2.5": "ltx2",
+   "minimax-h3": "minimax_h3",
    "moss-image": "flux2",
    "qwen-image": "qwen_image",
    "qwen-image-2.1": "qwen_image_21",
