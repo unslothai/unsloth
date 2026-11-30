@@ -41128,7 +41128,6 @@ def _unsloth_advertised_rows(rows: list) -> list:
     """
     try:
         from routes.unsloth_instance import decorate_catalog_rows
-
         return decorate_catalog_rows(rows)
     except Exception as exc:  # noqa: BLE001 - degrade to an unlabelled catalog
         logger.debug("model catalog capability stamping skipped: %s", exc)

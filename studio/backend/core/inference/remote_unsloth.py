@@ -264,5 +264,4 @@ async def probe_remote_instance(
 
 def _new_async_client(timeout: float):
     import httpx
-
     return httpx.AsyncClient(timeout = timeout, follow_redirects = False)

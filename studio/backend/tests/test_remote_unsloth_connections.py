@@ -59,7 +59,8 @@ LEGACY_REGISTRY_KEYS = frozenset(
 
 def _registry_row() -> dict:
     entry = next(
-        row for row in list_available_providers(include_hidden = True)
+        row
+        for row in list_available_providers(include_hidden = True)
         if row["provider_type"] == REMOTE_UNSLOTH_PROVIDER_TYPE
     )
     return entry
@@ -148,7 +149,13 @@ def test_normalize_handshake_reports_flags_it_does_not_know():
 
 
 def test_decorating_model_rows_is_additive_only():
-    row = {"id": "qwen3-14b", "object": "model", "created": 1, "owned_by": "unsloth", "loaded": True}
+    row = {
+        "id": "qwen3-14b",
+        "object": "model",
+        "created": 1,
+        "owned_by": "unsloth",
+        "loaded": True,
+    }
     stamped = decorate_model_rows([row, "junk"], capabilities = {"tools": True, "rag": False})[0]
     for key, value in row.items():
         assert stamped[key] == value, "OpenAI fields must not change"
@@ -260,9 +267,9 @@ def test_probe_closes_a_client_it_opened(monkeypatch):
     opened = {}
 
     def _client(timeout: float):
-        opened["client"] = httpx.AsyncClient(transport = httpx.MockTransport(
-            lambda request: httpx.Response(200, json = body)
-        ))
+        opened["client"] = httpx.AsyncClient(
+            transport = httpx.MockTransport(lambda request: httpx.Response(200, json = body))
+        )
         return opened["client"]
 
     monkeypatch.setattr("core.inference.remote_unsloth._new_async_client", _client)

@@ -119,11 +119,15 @@ def instance_capability_flags(
         ),
         "thinking_controls": _probe(
             "thinking_controls",
-            lambda: _request_has_field(("models.inference", "ChatCompletionRequest"), "enable_thinking"),
+            lambda: _request_has_field(
+                ("models.inference", "ChatCompletionRequest"), "enable_thinking"
+            ),
         ),
         "structured_output": _probe(
             "structured_output",
-            lambda: _request_has_field(("models.inference", "ChatCompletionRequest"), "response_format"),
+            lambda: _request_has_field(
+                ("models.inference", "ChatCompletionRequest"), "response_format"
+            ),
         ),
     }
     flags = {name: bool(value) for name, value in probed.items()}
@@ -137,7 +141,6 @@ def instance_capability_flags(
             flags["sandbox"] = False
         try:
             from storage import mcp_servers_db
-
             rows = mcp_servers_db.list_servers()
             details["mcp_server_count"] = len(rows) if isinstance(rows, list) else 0
         except Exception as exc:  # noqa: BLE001 - detail only
@@ -227,7 +230,6 @@ def decorate_catalog_rows(rows: Iterable[Any]) -> list[Any]:
 def _api_key_prefix() -> str:
     try:
         from auth.storage import API_KEY_PREFIX
-
         return API_KEY_PREFIX
     except Exception:  # noqa: BLE001 - the prefix is a hint, never a gate
         return "sk-unsloth-"
@@ -236,12 +238,10 @@ def _api_key_prefix() -> str:
 @router.get(CAPABILITIES_ROUTE_PATH)
 @router.get("")
 async def read_instance_capabilities(
-    request: Request,
-    current_subject: str = Depends(get_current_subject),
+    request: Request, current_subject: str = Depends(get_current_subject)
 ):
     """Advertise this instance's identity and feature surface to a peer Unsloth."""
     from main import STUDIO_VERSION  # noqa: PLC0415 - keeps this module importable standalone
-
     return build_handshake(
         route_paths = [getattr(route, "path", "") for route in request.app.routes],
         studio_version = str(STUDIO_VERSION),
@@ -260,7 +260,6 @@ def _instance_id() -> str:
     """
     try:
         from utils.paths import studio_root
-
         token = (studio_root() / "share" / "studio_install_id").read_text(encoding = "utf-8").strip()
     except Exception:  # noqa: BLE001 - no installer token is the common case
         return ""
