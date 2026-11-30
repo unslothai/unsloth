@@ -1,35 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""All-gather float32 decoder Linear shards as float16 under float16 autocast, and widen them on arrival.
+"""All-gather float32 decoder Linear shards as float16 under float16 autocast, widened to float32 on arrival.
 
-Native FSDP2 full fine-tuning on float16 GPUs (T4, V100) keeps float32 masters and gathers them in float32
-(param_dtype None: a float16 gather would make float16 gradients that overflow under the loss scale), so every
-forward and backward all-gather moves 4 bytes per element. A decoder `nn.Linear` weight is only read by its own
-`F.linear`, which float16 autocast rounds to float16 before the matmul. This sends that float16 rounding instead
-(2 bytes per element over NCCL; with CPU offload also over PCIe, from a pinned float16 host copy) and widens it
-back to float32 before FSDP2 copies the gather out, so the unsharded parameter is float32 as before and holds
-values that autocast rounds to the same float16 the float32 master gives. Forward, the float32 gradients, the
-float32 reduce-scatter and the optimizer step are bitwise unchanged.
-
-Used only where that holds, else the shard takes FSDP2's own path:
-- a float32 shard gathered in float32 (param_dtype None), on an accelerator;
-- the weight of a plain `nn.Linear` (stock forward) inside a decoder layer, not shared with another module and
-  not inside a PEFT tuner layer (embeddings, norms, lm_head, router / gate / score heads and LoRA / DoRA
-  adapters never qualify);
-- a forward gather under float16 autocast for that device (also under no_grad: reentrant checkpointing runs the
-  block forward that way); a backward re-gather follows the forward gather it repeats (gradient checkpointing
-  recomputes under the saved autocast state). Every rank takes the same decision (same module, same autocast /
-  backward state), so the collective sizes match.
-A unit kept gathered after a float16-autocast forward (reshard_after_forward False, or a forward with no backward)
-holds float16-rounded float32 weights; a later unshard outside float16 autocast (a float32 forward, generate)
-reshards it first, so it re-gathers the float32 masters.
-With CPU offload the float16 host copy is made on the first such gather (2 bytes per element of those shards),
-re-rounded after every optimizer step (a global post-step hook installed here, so a custom loop too; unconditionally: a fused step moves no
-version counter) and lazily before a gather whenever the float32 shard moved since (a version counter or its
-storage: load_state_dict, DCP resume, in-place writes). Without offload the shard is cast on the gather stream.
-UNSLOTH_FSDP2_HALF_GATHER=0 (read when the model is sharded, agreed over the ranks) turns it off.
-"""
+Training stays bitwise equal to FSDP2's float32 gather. Needs param_dtype None: a float16 gather would make
+float16 gradients overflow under the loss scale. Ranks and backward re-gathers repeat the forward choice, so
+collective sizes match."""
 
 from __future__ import annotations
 
@@ -50,25 +26,24 @@ __all__ = [
 _ENV = "UNSLOTH_FSDP2_HALF_GATHER"
 _DECODER_LAYER = re.compile(r"(^|\.)(layers|h|blocks|layer)\.\d+\.")
 _EXCLUDED_NAMES = ("lm_head", "embed", "wte", "wpe")
-# Leaf names of Linear heads that some models read in float32 outside autocast (MoE routers, scores).
+# Heads that some models read in float32 outside autocast (MoE routers, scores).
 _EXCLUDED_LEAVES = ("gate", "router", "score", "classifier", "shared_expert_gate")
 
-# id(sharded nn.Parameter) -> weakref(FSDPParam), for the post-step refresh (tensors compare by value, so
-# they cannot key a WeakKeyDictionary).
+# id(sharded nn.Parameter) -> weakref(FSDPParam): tensor __eq__ is elementwise, so no WeakKeyDictionary.
 _REGISTRY = {}
 _STATS = {
-    "half_gathers": 0,  # candidate shards sent as float16
-    "fp32_gathers": 0,  # candidate shards sent as float32 (outside float16 autocast)
-    "widened_groups": 0,  # all-gather outputs widened before the copy-out
-    "rounded_resharded": 0,  # gathered units resharded before a float32 unshard
-    "saved_bytes": 0,  # bytes this rank did not send (2 per element of each float16 shard)
+    "half_gathers": 0,
+    "fp32_gathers": 0,
+    "widened_groups": 0,
+    "rounded_resharded": 0,
+    "saved_bytes": 0,
     "post_step_calls": 0,
     "refreshes": 0,
     "lazy_refreshes": 0,
     "shadow_bytes": 0,
 }
 _PATCH = {"inputs": None, "copy_out": None, "unshard": None, "step_hook": None}
-# Shards whose compute device is one of these keep FSDP2's path; tests clear it to run on a gloo CPU mesh.
+# Devices that keep FSDP2's gather; tests clear this to run on a gloo CPU mesh.
 _SKIP_DEVICE_TYPES = ("cpu",)
 
 
@@ -106,8 +81,7 @@ def _shard_data(fsdp_param):
 
 
 def _key(fsdp_param):
-    # What a write to the float32 shard moves: the sharded DTensor's version (optimizer steps, load_state_dict,
-    # DCP), its local tensor's and the padded buffer's (direct local writes), and their storage.
+    # A float32 shard write moves one of these: version or storage of the padded buffer, DTensor or local tensor.
     data = _shard_data(fsdp_param)
     param = getattr(fsdp_param, "sharded_param", None)
     local = getattr(param, "_local_tensor", None)
@@ -130,9 +104,7 @@ def _fresh(fsdp_param):
 
 
 def refresh_offload_half_shadows(params = None):
-    """Re-round the float16 host copies of `params` (an optimizer's sharded parameters; default every
-    registered one) from their float32 shards. Called after every optimizer step: unconditional, since a fused
-    step writes the shards without moving any version counter. Returns the count."""
+    """Re-round float16 host copies of `params` (default: all registered) from the float32 shards."""
     _STATS["post_step_calls"] += 1
     if params is None:
         targets = [ref() for ref in list(_REGISTRY.values())]
@@ -161,16 +133,14 @@ def _refresh_after_step(optimizer, args, kwargs):
 
 
 def _install_step_hook():
-    """One global optimizer post-step hook re-rounds the float16 host copies after every step of any
-    optimizer (Trainer or a custom loop): a fused step moves no version counter, so nothing else would."""
+    """Post-step hook: re-round float16 host copies after each step, unconditionally (fused steps bump no version)."""
     if _PATCH["step_hook"] is None:
         from torch.optim.optimizer import register_optimizer_step_post_hook
         _PATCH["step_hook"] = register_optimizer_step_post_hook(_refresh_after_step)
 
 
 def _eligible_modules(model):
-    """id(module) of each plain nn.Linear inside a decoder layer whose weight no other module holds, outside
-    any PEFT tuner layer (adapter weights are read raw: merges, DoRA norms, full-precision eval paths)."""
+    """ids of plain decoder Linears with unshared weights, outside PEFT tuner layers (adapters are read raw)."""
     owners = {}
     tuners = []
     for name, module in model.named_modules():
@@ -233,10 +203,8 @@ def _half_input(fsdp_param):
     _STATS["half_gathers"] += 1
     _STATS["saved_bytes"] += data.numel() * 2
     if not getattr(fsdp_param, "offload_to_cpu", False):
-        # On the all-gather copy-in stream (foreach_all_gather's context), like FSDP2's own copy-in.
         return [data.to(torch.float16)]
     if getattr(fsdp_param, "_unsloth_half_shadow", None) is None:
-        # Allocated on the first float16-autocast gather: a model never trained that way pays no host RAM.
         fsdp_param._unsloth_half_shadow = torch.empty(
             data.shape, dtype = torch.float16, pin_memory = torch.cuda.is_available()
         )
@@ -253,14 +221,12 @@ def _typed(t, dtype):
         return t
     try:
         return t.view(dtype)
-    except RuntimeError:  # unaligned slice of a byte buffer
+    except RuntimeError:
         return t.contiguous().view(dtype)
 
 
 def _widen(result, fsdp_params, group):
-    """`result` with every float16-gathered candidate widened to float32, laid out as FSDP2's float32 gather
-    would have left it (per rank, each input's elements in order), and which parameters were sent as float16;
-    (None, None) when none was."""
+    """Widen float16-gathered candidates to float32 in FSDP2's float32 layout; (None, None) if there are none."""
     dtypes = result.param_all_gather_input_dtypes
     half = [
         getattr(fp, "_unsloth_half_candidate", False)
@@ -303,8 +269,7 @@ def _widen(result, fsdp_params, group):
             if dst.dtype == torch.float32:
                 dst.copy_(_typed(src, torch.float16))
             else:
-                # A byte buffer (another input of the unit is neither float32 nor a candidate): the slice may sit
-                # at an offset no float32 view can take, so widen first and copy the bytes into place.
+                # Byte-buffer dst with no float32 view at this offset: widen first, then copy the bytes.
                 dst.copy_(_typed(src, torch.float16).to(torch.float32).view(torch.uint8))
         elif src.dtype == dst.dtype:
             dst.copy_(src)
@@ -379,8 +344,7 @@ def _patch_collectives():
         return out
 
     def unshard(self, *args, **kwargs):
-        # A unit still gathered from a float16-autocast forward holds float16-rounded weights: outside float16
-        # autocast (and outside backward) reshard it so this unshard gathers the float32 masters.
+        # A unit still gathered from a float16 forward holds rounded weights: reshard it before a float32 unshard.
         if (
             getattr(self, "_all_gather_result", None) is None
             and getattr(self, "is_unsharded", False)
@@ -423,10 +387,7 @@ def install_half_gather(
     param_dtype,
     agree = None,
 ):
-    """Mark every qualifying float32 decoder Linear shard for the float16 all-gather (CPU-offloaded ones get
-    their pinned float16 host copy on their first float16-autocast gather). `agree(flag) -> flag` ANDs the
-    switch over the ranks (every rank must send the same dtype). Returns the number of shards marked (0:
-    nothing qualifies, switched off on some rank, or this torch lacks the hooks)."""
+    """Mark qualifying float32 decoder Linear shards. `agree` ANDs the switch over ranks (dtypes must match)."""
     enabled = half_gather_enabled() and param_dtype is None
     chosen = []
     if enabled:
@@ -445,8 +406,7 @@ def install_half_gather(
                 or getattr(info, "param_name", None) != "weight"
                 or hasattr(getattr(fp, "_sharded_local_tensor", None), "fsdp_pre_all_gather")
                 or not getattr(fp.sharded_param, "requires_grad", False)
-                # An int reshard_after_forward keeps the rounded weights as post-forward shards, which a
-                # float32 forward would then gather: those units keep the float32 gather.
+                # Int reshard_after_forward keeps post-forward shards a float32 forward would gather: skip.
                 or getattr(fp, "post_forward_mesh_info", None)
                 not in (None, getattr(fp, "mesh_info", None))
             ):

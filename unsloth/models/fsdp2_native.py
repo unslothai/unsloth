@@ -2350,9 +2350,6 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     _post_shard(model, units, device, root_only = layout.root_only)
     if device.type != "cpu":
         from .fsdp2_half_gather import install_half_gather
-
-        # float16 autocast over float32 shards: decoder Linear weights are all-gathered (and with CPU offload
-        # copied host to device) as float16, widened to float32 on arrival. The switch is agreed over ranks.
         model._unsloth_fsdp2_half_gather = install_half_gather(
             model,
             param_dtype,

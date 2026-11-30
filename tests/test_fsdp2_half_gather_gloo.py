@@ -1,17 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Float16 all-gather of float32 decoder Linear shards under float16 autocast (fsdp2_half_gather), on two gloo
-ranks, with and without CPU offload.
-
-Float16 autocast rounds a Linear weight to float16 before its matmul, so gathering the float16 rounding (widened
-back to float32 before FSDP2's copy-out) must leave the losses, every gradient and every optimizer step bitwise
-equal to FSDP2's own float32 gather (the switch off, which installs nothing: main's path): with gradient
-accumulation, activation checkpointing (backward re-gathers), blocks kept gathered after forward, a fused
-optimizer, a DCP save / load mid-run, mixed float16 / float32 buffers with unaligned offsets, and all-float16
-units. The gradient reduce-scatter stays float32, the all-gather sends fewer bytes, norms / biases / embeddings /
-the head keep the float32 gather, and a gather outside float16 autocast or without grad does too.
-"""
+"""Float16 all-gather (fsdp2_half_gather) is bitwise equal to FSDP2's float32 gather, on two gloo ranks."""
 
 from __future__ import annotations
 
@@ -24,7 +14,7 @@ import sys
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import pytest  # noqa: E402
 
@@ -37,14 +27,14 @@ if not dist.is_available() or not dist.is_gloo_available():
 if not hasattr(fsdp_pkg, "CPUOffloadPolicy"):
     pytest.skip("torch without FSDP2 CPUOffloadPolicy", allow_module_level = True)
 if not hasattr(torch.cpu.current_stream(), "record_event"):
-    # torch 2.6's FSDP2 all-gather records events on a CPU stream that has no record_event.
+    # torch 2.6's FSDP2 all-gather records events on a CPU stream without record_event.
     pytest.skip("this torch has no CPU FSDP2 path", allow_module_level = True)
 
 _ENV = "UNSLOTH_FSDP2_HALF_GATHER"
 
 
 def _half_module():
-    # Loaded by path: the module needs only torch, and importing the unsloth package wants an accelerator.
+    # Loaded by path: importing the unsloth package wants an accelerator.
     name = "_unsloth_fsdp2_half_gather_under_test"
     if name not in sys.modules:
         path = os.path.join(
@@ -70,8 +60,7 @@ class _Norm(torch.nn.Module):
 
 
 class _Block(torch.nn.Module):
-    # norm (float32 gather), q / up / down / odd_a / odd_b / odd_c weights (float16 gather), up / odd_b biases
-    # (float32 gather). odd_b's 13 x 25 rows per rank leave the next float32 input at an unaligned byte offset.
+    # odd_b's 13 x 25 shard rows leave the next float32 input at an unaligned byte offset: keep the shape.
     def __init__(self, d):
         super().__init__()
         self.input_layernorm = _Norm(d)
@@ -89,9 +78,7 @@ class _Block(torch.nn.Module):
 
 
 class _PlainBlock(torch.nn.Module):
-    # Only bias-free Linear weights: the whole unit goes out as one float16 buffer. With `frozen16`, a frozen
-    # float16 parameter of one element per rank comes first, so the unit is a byte buffer and every widened
-    # weight after it lands 2 bytes off float32 alignment.
+    # frozen16's leading float16 param makes the unit a byte buffer: widened weights land 2 bytes off alignment.
     def __init__(
         self,
         d,
@@ -141,7 +128,6 @@ class _Model(torch.nn.Module):
         h = self.model.embed_tokens(ids)
         for block in self.model.layers:
             if self.checkpoint:
-                # Reentrant checkpointing runs the block forward (and its gathers) under no_grad.
                 h = torch.utils.checkpoint.checkpoint(
                     block, h, use_reentrant = self.checkpoint == "reentrant"
                 )
@@ -150,19 +136,18 @@ class _Model(torch.nn.Module):
         return self.lm_head(self.model.norm(h)).float()
 
 
-# 2 blocks x 6 weights + the plain block's 2.
 _MARKED = 14
 
 
 def _worker(rank, world, queue, cfg):
     if sys.platform == "darwin":
-        # gloo otherwise binds the hostname's interface on macOS runners and the rendezvous never completes.
+        # Else gloo binds the hostname's interface on macOS runners and the rendezvous hangs.
         os.environ.setdefault("GLOO_SOCKET_IFNAME", "lo0")
     if cfg["enabled"]:
         os.environ.pop(_ENV, None)
     else:
         os.environ[_ENV] = "0"
-    # A file rendezvous: no TCP port another process on a busy host can take between pick and bind.
+    # File rendezvous: no TCP port to race for between picking and binding.
     dist.init_process_group(
         "gloo",
         init_method = "file://" + cfg["store"],
@@ -175,7 +160,7 @@ def _worker(rank, world, queue, cfg):
         from torch.distributed.fsdp._fully_shard import _fsdp_param_group
 
         half = _half_module()
-        half._SKIP_DEVICE_TYPES = ()  # a CPU mesh stands in for the accelerator
+        half._SKIP_DEVICE_TYPES = ()
         torch.manual_seed(0)
         model = _Model(checkpoint = cfg["checkpoint"], frozen16 = cfg["frozen16"])
         mp = MixedPrecisionPolicy(param_dtype = None, reduce_dtype = torch.float32)
@@ -186,7 +171,6 @@ def _worker(rank, world, queue, cfg):
             fully_shard(block, **kw)
         fully_shard(model, **kw)
         marked = half.install_half_gather(model, None, agree = lambda flag: flag)
-        # What crosses the wire: every all-gather's dtype and bytes, every reduce-scatter's gradient dtypes.
         wire = {"ag_bytes": 0, "ag_dtypes": set(), "rs_dtypes": set()}
 
         def _count(real):
@@ -197,7 +181,6 @@ def _worker(rank, world, queue, cfg):
 
             return collective
 
-        # FSDP2's default all-gather: all_gather_into_tensor, all_gather_single on newer torch.
         for name in ("all_gather_into_tensor", "all_gather_single"):
             if hasattr(dist, name):
                 setattr(dist, name, _count(getattr(dist, name)))
@@ -208,7 +191,6 @@ def _worker(rank, world, queue, cfg):
             return real_reduce(fsdp_params, unsharded_grads, *a, **k)
 
         _fsdp_param_group.foreach_reduce = foreach_reduce
-        # A plain loop: the post-step re-rounding of the float16 host copies comes from the install itself.
         opt = torch.optim.AdamW(
             [p for p in model.parameters() if p.requires_grad],
             lr = 1e-2,
@@ -219,7 +201,6 @@ def _worker(rank, world, queue, cfg):
         out = {"marked": marked, "losses": [], "grads": [], "params": []}
         for step in range(cfg["steps"]):
             if cfg["dcp_at"] == step:
-                # Save, scramble the live shards, load back (a resume): every float16 host copy is stale.
                 from torch.distributed.checkpoint.state_dict import (
                     get_model_state_dict,
                     set_model_state_dict,
@@ -249,8 +230,7 @@ def _worker(rank, world, queue, cfg):
             opt.step()
             opt.zero_grad()
             out["params"].append([p.to_local().detach().clone() for p in model.parameters()])
-        # A no-grad float16-autocast forward (eval) leaves blocks kept gathered holding float16-rounded weights;
-        # a float32 forward after it (generate / eval in float32) must still see the float32 masters.
+        # A float32 forward after a no-grad float16 forward must still see the float32 masters.
         with torch.no_grad():
             with torch.autocast("cpu", dtype = torch.float16):
                 nograd = model(torch.arange(7).view(1, 7))
@@ -264,7 +244,7 @@ def _worker(rank, world, queue, cfg):
         import io
 
         buffer = io.BytesIO()
-        torch.save(out, buffer)  # bytes, not shared-memory handles that die with this process
+        torch.save(out, buffer)  # bytes: shared-memory tensor handles die with this process
         queue.put((rank, buffer.getvalue()))
     except BaseException as error:  # noqa: BLE001
         import traceback
@@ -327,16 +307,11 @@ def _bitwise(a, b):
         (True, True, False, False),
         (True, True, "nonreentrant", False),
         (True, True, "reentrant", False),
-        (
-            True,
-            True,
-            False,
-            True,
-        ),  # the fused step writes the shards without moving a version counter
+        (True, True, False, True),
         (False, True, False, False),
         (False, True, "nonreentrant", False),
         (False, True, "reentrant", False),
-        (False, False, False, True),  # blocks kept gathered after forward (the fit layout)
+        (False, False, False, True),
         (False, False, "reentrant", False),
     ],
 )
@@ -349,19 +324,16 @@ def test_half_gather_bitwise_vs_float32_gather(tmp_path, offload, reshard, check
         assert on[rank]["marked"] == _MARKED
         assert off[rank]["marked"] == 0
         stats = on[rank]["stats"]
-        # forward + backward re-gather per micro step when blocks reshard after forward, else forward only.
+        # Forward + backward re-gather per micro step if resharded, else forward only; +1 for the no-grad eval.
         gathers = 2 if reshard else 1
-        # + the no-grad float16-autocast forward after training.
         assert stats["half_gathers"] == _MARKED * (gathers * 3 * 2 + 1)
         assert stats["widened_groups"] == 3 * (gathers * 3 * 2 + 1)
-        # Kept gathered after it: the float32 forward reshards the 3 rounded blocks first.
         assert stats["rounded_resharded"] == (0 if reshard else 3)
         assert stats["lazy_refreshes"] == 0
         assert (stats["shadow_bytes"] > 0) == offload
         assert stats["refreshes"] == (_MARKED * 3 if offload else 0)
         assert on[rank]["plain_half_gathers"] == 0
         assert off[rank]["stats"]["half_gathers"] == 0
-        # Fewer all-gather bytes, float16 on the wire only in the head arm, and float32 reduce-scatters in both.
         assert on[rank]["wire"]["ag_bytes"] < 0.8 * off[rank]["wire"]["ag_bytes"]
         assert "torch.float16" in on[rank]["wire"]["ag_dtypes"]
         assert "torch.uint8" in on[rank]["wire"]["ag_dtypes"]  # mixed float16 / float32 units
@@ -375,26 +347,23 @@ def test_half_gather_dcp_resume(tmp_path, offload):
     off = _run(tmp_path, enabled = False, offload = offload, dcp_at = 2, steps = 4)
     for rank in (0, 1):
         _bitwise(on[rank], off[rank])
-        # The scrambled + reloaded host shards changed after the last refresh: the next gather re-rounds them.
+        # Reloaded shards moved after the last refresh: the next gather re-rounds them.
         assert on[rank]["stats"]["lazy_refreshes"] == (_MARKED if offload else 0)
 
 
 def test_half_gather_stays_float32_outside_float16_autocast(tmp_path):
-    # bfloat16 autocast would round the float16-rounded weight a second time: FSDP2's float32 gather stays.
+    # bfloat16 would re-round float16-rounded weights, so only the trailing float16 eval forward gathers float16.
     for offload in (True, False):
         on = _run(tmp_path, enabled = True, offload = offload, autocast = "bfloat16", steps = 2)
         off = _run(tmp_path, enabled = False, offload = offload, autocast = "bfloat16", steps = 2)
         for rank in (0, 1):
             _bitwise(on[rank], off[rank])
             assert on[rank]["marked"] == _MARKED
-            # Only the trailing float16-autocast eval forward gathers float16.
             assert on[rank]["stats"]["half_gathers"] == _MARKED
             assert on[rank]["stats"]["widened_groups"] == 3
 
 
 def test_half_gather_skips_int_reshard_after_forward(tmp_path):
-    # reshard_after_forward = 2 on 4 ranks keeps post-forward shards: a float32 forward would gather them, so
-    # those units keep FSDP2's float32 gather (nothing marked) and training is unchanged.
     on = _run(tmp_path, enabled = True, offload = False, reshard = 2, world = 4, steps = 2)
     off = _run(tmp_path, enabled = False, offload = False, reshard = 2, world = 4, steps = 2)
     for rank in range(4):
@@ -404,8 +373,6 @@ def test_half_gather_skips_int_reshard_after_forward(tmp_path):
 
 
 def test_half_gather_skips_peft_adapter_linears():
-    # Adapter Linears are read raw by merges / DoRA norms / full-precision eval paths: never marked. The tuner
-    # layer here mimics PEFT's (base_layer + lora_A / lora_B ModuleDicts of plain Linears).
     half = _half_module()
 
     class _Tuner(torch.nn.Module):
@@ -426,8 +393,6 @@ def test_half_gather_skips_peft_adapter_linears():
 
 @pytest.mark.parametrize("offload", [True, False])
 def test_half_gather_unaligned_byte_buffer(tmp_path, offload):
-    # A frozen float16 parameter in the plain unit: its widened weights are written into a byte buffer at
-    # offsets no float32 view can take.
     on = _run(tmp_path, enabled = True, offload = offload, frozen16 = True, steps = 2)
     off = _run(tmp_path, enabled = False, offload = offload, frozen16 = True, steps = 2)
     for rank in (0, 1):
