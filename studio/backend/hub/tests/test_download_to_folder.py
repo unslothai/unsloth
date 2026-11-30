@@ -151,6 +151,7 @@ def _body(**over):
         "scope_id": None,
         "files": None,
         "download_dir": None,
+        "engram_precision": None,
     }
     body.update(over)
     return SimpleNamespace(**body)
@@ -201,3 +202,67 @@ def test_managed_account_cannot_choose_a_download_folder(settings_store, monkeyp
     with pytest.raises(HTTPException) as exc:
         downloads._download_cache_paths(str(tmp_path))
     assert exc.value.status_code == 403
+
+
+@pytest.mark.parametrize("update_models_folder", [False, True])
+def test_gguf_update_targets_the_selected_cache_copy(
+    settings_store, monkeypatch, tmp_path, update_models_folder
+):
+    from hub.utils.host_paths import cache_reference
+
+    active = hf_cache_settings.get_hf_cache_paths()
+    other = hf_cache_settings.download_cache_paths(str(tmp_path / "other"))
+    hf_cache_settings.remember_cache_home(other.cache_home)
+    selected, different = (active, other) if update_models_folder else (other, active)
+    repo = selected.hub_cache / "models--Org--Model"
+    snapshot = repo / "snapshots" / ("a" * 40)
+    snapshot.mkdir(parents = True)
+    (snapshot / "old-Q4_K_M-00002-of-00002.gguf").write_bytes(b"old shard")
+    unchanged = "b" * 64
+    (repo / "blobs").mkdir()
+    (repo / "blobs" / unchanged).write_bytes(b"unchanged shard")
+    alternate_repo = different.hub_cache / repo.name
+    alternate_repo.mkdir(parents = True)
+
+    async def fake_audio_target(repo_id, variant, *_args, **kwargs):
+        assert kwargs["hub_cache"] == selected.hub_cache
+        return repo_id, variant
+
+    monkeypatch.setattr(downloads, "_audio_cpp_target", fake_audio_target)
+    monkeypatch.setattr(
+        downloads.gguf_variants, "gguf_variant_blob_hashes", lambda *a, **k: frozenset({unchanged})
+    )
+    result, calls = _start(
+        monkeypatch,
+        _body(
+            gguf_variant = "Q4_K_M",
+            update_cache_path = cache_reference(str(snapshot)),
+            download_dir = str(different.cache_home),
+        ),
+    )
+
+    assert result["accepted"] is True
+    assert calls["claim"][0]["completed_baseline_bytes"] == len(b"unchanged shard")
+    assert calls["claim"][0]["hub_cache"] == str(selected.hub_cache)
+    assert calls["spawn"][0]["HF_HUB_CACHE"] == str(selected.hub_cache)
+    assert calls["scan_folders"] == []
+    assert not list(alternate_repo.iterdir())
+
+    def transport_status(_repo, _variant, _token, *, hub_cache):
+        assert hub_cache == selected.hub_cache
+        return {"has_partial": False, "last_transport": None, "resumable": False}
+
+    monkeypatch.setattr(downloads, "_variant_transport_status", transport_status)
+    asyncio.run(
+        downloads.get_model_transport_status_response(
+            "Org/Model", "Q4_K_M", update_cache_path = cache_reference(str(snapshot))
+        )
+    )
+
+
+def test_gguf_update_rejects_a_copy_outside_known_caches(settings_store, monkeypatch, tmp_path):
+    unlisted = tmp_path / "unlisted" / "hub" / "models--Org--Model"
+    unlisted.mkdir(parents = True)
+    with pytest.raises(HTTPException, match = "selected GGUF copy") as exc:
+        _start(monkeypatch, _body(gguf_variant = "Q4_K_M", update_cache_path = str(unlisted)))
+    assert exc.value.status_code == 400

@@ -462,12 +462,15 @@ export function LocalOnDeviceCard({
   const handleConfirmUpdate = () => {
     if (!repoId || !updateTargetVariant) return;
     setUpdateOpen(false);
+    const updateCachePath =
+      selectedVariant?.cache_ref ?? selectedVariant?.cache_path ?? path;
     void downloadManager
       .requestStart({
         kind: "model",
         repoId,
         variant: updateTargetVariant,
         expectedBytes: updateExpectedBytes,
+        ...(updateCachePath ? { updateCachePath } : { downloadDir: null }),
       })
       .then((outcome) => {
         if (outcome === "conflict") {

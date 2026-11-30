@@ -795,6 +795,11 @@ export async function startJob(
       : opts.adopt && existing?.downloadDir !== undefined
         ? { downloadDir: existing.downloadDir }
         : {}),
+    ...(req.updateCachePath
+      ? { updateCachePath: req.updateCachePath }
+      : opts.adopt && existing?.updateCachePath
+        ? { updateCachePath: existing.updateCachePath }
+        : {}),
     ...(req.engramPrecision
       ? { engramPrecision: req.engramPrecision }
       : req.engramPrecision === undefined && opts.adopt && existing?.engramPrecision

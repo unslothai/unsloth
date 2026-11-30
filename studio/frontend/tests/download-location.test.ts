@@ -17,15 +17,17 @@ after(() => {
 });
 
 const bodies: Record<string, unknown>[] = [];
-globalThis.fetch = (async (_input: string, init?: RequestInit) => {
-  bodies.push(JSON.parse(String(init?.body)));
+const paths: string[] = [];
+globalThis.fetch = (async (input: string, init?: RequestInit) => {
+  paths.push(input);
+  if (init?.body) bodies.push(JSON.parse(String(init.body)));
   return new Response(JSON.stringify({ job_key: "k", state: "running" }), {
     status: 202,
     headers: { "Content-Type": "application/json" },
   });
 }) as typeof fetch;
 
-const { apiStart } =
+const { apiStart, apiTransportStatusWithRetry } =
   await import("../src/features/hub/download-manager/download-api-adapter.ts");
 const { DOWNLOAD_DIR_STORAGE_KEY } =
   await import("../src/features/hub/download-manager/download-location.ts");
@@ -102,4 +104,27 @@ test("Resume after a cancel keeps the folder; a failed start takes the new choic
     error: "The parent folder does not exist.",
   });
   assert.equal(withDownloadDir(model).downloadDir, "/mnt/b/Models");
+});
+
+
+test("a GGUF update and its preflight keep the selected copy on retry", async () => {
+  const { withDownloadDir } =
+    await import("../src/features/hub/download-manager/transport-conflict.ts");
+  const { retryRequestFor } =
+    await import("../src/features/hub/download-manager/retry-download.ts");
+  const updateCachePath = "cache:installed-copy";
+  storage.setItem(DOWNLOAD_DIR_STORAGE_KEY, "/mnt/other/Models");
+  bodies.length = 0;
+
+  const retry = withDownloadDir(
+    retryRequestFor({ ...model, state: "error", updateCachePath }),
+  );
+  assert.equal(retry.downloadDir, undefined);
+  await apiTransportStatusWithRetry(retry);
+  const preflight = new URL(paths.at(-1) ?? "", "http://localhost");
+  assert.equal(preflight.searchParams.get("update_cache_path"), updateCachePath);
+
+  await apiStart(retry, false, null);
+  assert.equal(bodies[0].update_cache_path, updateCachePath);
+  assert.equal("download_dir" in bodies[0], false);
 });

@@ -167,6 +167,9 @@ function sanitizePersistedJob(
     ...(typeof value.downloadDir === "string" || value.downloadDir === null
       ? { downloadDir: value.downloadDir }
       : {}),
+    ...(typeof value.updateCachePath === "string" && value.updateCachePath
+      ? { updateCachePath: value.updateCachePath }
+      : {}),
     ...(typeof value.engramPrecision === "string" && value.engramPrecision
       ? { engramPrecision: value.engramPrecision }
       : {}),
@@ -229,6 +232,7 @@ function toPersistedJob(
       ? { cancelTransport: job.cancelTransport }
       : {}),
     ...(job.downloadDir !== undefined ? { downloadDir: job.downloadDir } : {}),
+    ...(job.updateCachePath ? { updateCachePath: job.updateCachePath } : {}),
     ...(job.engramPrecision ? { engramPrecision: job.engramPrecision } : {}),
   };
 }

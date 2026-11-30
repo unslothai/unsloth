@@ -165,7 +165,11 @@ async function runWithPendingStartGuard(
 
 /** Pin the destination before the preflight awaits, and resume a stopped job where it started. */
 export function withDownloadDir(req: DownloadRequest): DownloadRequest {
-  if (req.kind !== DOWNLOAD_KIND.MODEL || req.downloadDir !== undefined) {
+  if (
+    req.kind !== DOWNLOAD_KIND.MODEL ||
+    req.downloadDir !== undefined ||
+    req.updateCachePath
+  ) {
     return req;
   }
   const previous = getState().jobs[jobKeyOf(req.kind, req.repoId, req.variant)];
