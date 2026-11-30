@@ -25,7 +25,9 @@ _DOCUMENT_OVERVIEW_EXCLUSION = re.compile(
     r"|\b(?:except|excluding|other than)\b",
     re.IGNORECASE,
 )
-_KNOWLEDGE_BASE_TARGET = re.compile(r"\s*in\s+(?:the |my |this )?knowledge[- ]?base\b", re.IGNORECASE)
+_KNOWLEDGE_BASE_TARGET = re.compile(
+    r"\s*in\s+(?:the |my |this )?knowledge[- ]?base\b", re.IGNORECASE
+)
 
 
 def requested_document_set_size(query: str, *, project: bool = False) -> int | None:
