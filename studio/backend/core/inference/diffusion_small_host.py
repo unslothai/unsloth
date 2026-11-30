@@ -66,7 +66,9 @@ SPILL_DIR_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST_SPILL_DIR"
 _SPILL_DISK_MARGIN_MIB = 2048
 # host bytes quantisation holds at once (bias, scale, D2H staging)
 _SPILL_TRANSIENT_MIB = 256
-# Same-width dense encoder: encode RAM ~2x its table; in-RAM route OOM-killed on 12.7 GB T4.
+# Same-width dense encoder: host room the mapped encoder needs to stay in the page cache, and for pinned DiT groups.
+# Its cast keeps the mapping (``_mapped_cast_hook_class``), so this is not anon growth. Colab T4 12.7 GB, Qwen-Image-2.1
+# offline: int8 DiT in RAM left 2.5 GB MemAvailable, 0 MiB pinnable (+5-6 s/image); spilled: 3.4 GB, 4.7 GiB pinned.
 _DENSE_TE_EMBED_FACTOR = 2
 _SPILL_ALIGN = 64
 _SPILL_PREFIX = "unsloth-int8-spill-"
@@ -949,12 +951,69 @@ def cast_resident_(module: Any, device: Any, compute_dtype: Any) -> None:
                 sub._buffers[bname] = b.to(dev).to(dt)
 
 
-def prepare_streamed_encoder_(module: Any, compute_dtype: Any) -> int:
+def _mapped_cast_hook_class() -> Any:
+    """Layerwise cast that never replaces the stored tensor. diffusers' hook casts back with ``module.to(storage)``,
+    so one host forward (the dead-tail probe) swaps each mapped weight for an anonymous copy: 1187 MiB token embedding
+    + 372 MiB layer 0 on Qwen-Image-2.1's bf16 encoder, plus a full float16 table while it runs. Here the cast copy
+    lives for one call and the mapping is put back; an Embedding gathers its rows, then casts (bit-identical)."""
+    import torch
+    from diffusers.hooks.layerwise_casting import LayerwiseCastingHook
+
+    class MappedCastHook(LayerwiseCastingHook):
+        def initialize_hook(self, module: Any) -> Any:
+            return module  # already at its storage dtype; no copy
+
+        def pre_forward(self, module: Any, *args: Any, **kwargs: Any) -> Any:
+            return args, kwargs
+
+        def post_forward(self, module: Any, output: Any) -> Any:
+            return output
+
+        def new_forward(self, module: Any, *args: Any, **kwargs: Any) -> Any:
+            if (
+                type(module) is torch.nn.Embedding
+                and module.max_norm is None
+                and module.weight.dtype == self.storage_dtype
+                and len(args) + len(kwargs) == 1
+            ):
+                ids = args[0] if args else next(iter(kwargs.values()))
+                rows = torch.nn.functional.embedding(
+                    ids,
+                    module.weight,
+                    module.padding_idx,
+                    None,
+                    module.norm_type,
+                    module.scale_grad_by_freq,
+                    module.sparse,
+                )
+                return rows.to(self.compute_dtype)
+            stored = [
+                (p, p.data)
+                for p in module.parameters(recurse = False)
+                if p.dtype == self.storage_dtype
+            ]
+            try:
+                for p, data in stored:
+                    p.data = data.to(self.compute_dtype, non_blocking = self.non_blocking)
+                return self.fn_ref.original_forward(*args, **kwargs)
+            finally:
+                for p, data in stored:
+                    p.data = data
+
+    return MappedCastHook
+
+
+def prepare_streamed_encoder_(
+    module: Any,
+    compute_dtype: Any,
+    keep_mapping: bool = True,
+) -> int:
     """Layerwise-cast a memory-mapped bf16 encoder (or a denoiser kept dense, ``dense_denoiser``): Linear / Embedding
     weights keep their stored dtype, everything else converts now, including the owner of the first float parameter
-    (``module.dtype`` sets the prompt-embedding dtype). Returns the MiB left memory-mapped."""
+    (``module.dtype`` sets the prompt-embedding dtype). ``keep_mapping``: the cast never replaces the stored tensor
+    (``_mapped_cast_hook_class``); False keeps diffusers' stock hook. Returns the MiB left memory-mapped."""
     import torch
-    from diffusers.hooks import apply_layerwise_casting
+    from diffusers.hooks import HookRegistry, apply_layerwise_casting
 
     keep = _keep_fp32_patterns(module)
     streamable = (torch.nn.Linear, torch.nn.Embedding)
@@ -974,6 +1033,7 @@ def prepare_streamed_encoder_(module: Any, compute_dtype: Any) -> int:
             if b is not None and b.dtype == torch.bfloat16 and b.dtype != want:
                 sub._buffers[bname] = b.to(want)
 
+    hook_cls = _mapped_cast_hook_class() if keep_mapping else None
     first_owner = None
     for pname, p in module.named_parameters():
         if p.is_floating_point():
@@ -992,13 +1052,18 @@ def prepare_streamed_encoder_(module: Any, compute_dtype: Any) -> int:
             ):
                 storage = sub.weight.dtype
                 streamed += sub.weight.numel() * sub.weight.element_size()
-                apply_layerwise_casting(
-                    sub,
-                    storage_dtype = storage,
-                    compute_dtype = want,
-                    skip_modules_pattern = None,
-                    skip_modules_classes = None,
-                )
+                if hook_cls is not None:
+                    HookRegistry.check_if_exists_or_initialize(sub).register_hook(
+                        hook_cls(storage, want, False), "layerwise_casting"
+                    )
+                else:
+                    apply_layerwise_casting(
+                        sub,
+                        storage_dtype = storage,
+                        compute_dtype = want,
+                        skip_modules_pattern = None,
+                        skip_modules_classes = None,
+                    )
                 sub._unsloth_mmap_streamed = True
                 continue
             _convert(sub, want)
