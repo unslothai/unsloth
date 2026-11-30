@@ -264,3 +264,18 @@ test("Settings shows a live Full access even where it is not saved, and never wh
     "not offered where it is not allowed",
   );
 });
+
+test("the Full access banner shows above the composer of a conversation, not on the new chat page", async () => {
+  const { readSrcAsync } = await import("./helpers/kit.ts");
+  const source = await readSrcAsync("components/assistant-ui/thread.tsx");
+  const uses = [...source.matchAll(/<FullAccessBanner\b/g)].map((m) => m.index);
+  assert.equal(uses.length, 1);
+  const dock = source.indexOf("const ThreadComposerDock");
+  const welcome = source.indexOf("const ThreadWelcome");
+  assert.ok(uses[0] > dock && uses[0] < welcome, "inside the composer dock");
+  assert.match(
+    source.slice(uses[0] - 300, uses[0]),
+    /\{!threadIsEmpty && \(/,
+    "only once the chat has messages",
+  );
+});

@@ -2816,6 +2816,11 @@ const ThreadComposerDock: FC<{
         ref={dockInnerRef}
         className="unsloth-composer-dock-inner relative pb-[calc(1rem*var(--ui-space-scale,1))]"
       >
+        {!threadIsEmpty && (
+          <div className="pointer-events-auto mx-auto w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))]">
+            <FullAccessBanner className="mb-[calc(8px*var(--ui-space-scale,1))]" />
+          </div>
+        )}
         <div
           ref={composerColumnRef}
           className="pointer-events-auto mx-auto w-full max-w-(--thread-max-width)"
@@ -3017,7 +3022,6 @@ const ThreadWelcome: FC<{
         {composerAtBottom ? (
           <div className="aui-thread-welcome-message flex w-full flex-col justify-center">
             {greetingRow}
-            {!hideComposer && <FullAccessBanner className="mt-[calc(28px*var(--ui-space-scale,1))]" />}
             {!hideComposer && !incognito && (
               <ModelPickerAnnouncement className="mt-[calc(28px*var(--ui-space-scale,1))]" />
             )}
@@ -3031,7 +3035,6 @@ const ThreadWelcome: FC<{
             >
               {/* Padding here, not on the spacer, where it would count toward the spacer's share. */}
               <div className="flex flex-col pb-[calc(22px*var(--ui-space-scale,1))]">{greetingRow}</div>
-              {!hideComposer && <FullAccessBanner className="mb-[calc(22px*var(--ui-space-scale,1))]" />}
             </div>
             <div className="aui-thread-welcome-message relative flex w-full flex-col">
               {!hideComposer && <ComposerAnimated threadId={threadId} />}

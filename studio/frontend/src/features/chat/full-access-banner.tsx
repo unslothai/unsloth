@@ -26,7 +26,7 @@ function hiddenForGood(): boolean {
   }
 }
 
-/** New-chat reminder that a saved Full access is in force. */
+/** In-conversation reminder that Full access is in force. */
 export function FullAccessBanner({
   className,
 }: { className?: string }): ReactElement | null {
@@ -46,12 +46,12 @@ export function FullAccessBanner({
       aria-label="Full access is on"
       data-full-access-banner=""
       className={cn(
-        "glass-float-surface flex w-full items-center gap-4 rounded-[calc(22px*var(--ui-space-scale,1))] bg-white py-4 pr-3 pl-5 shadow-[var(--composer-shadow)] fade-in animate-in duration-300 dark:bg-card",
+        "glass-float-surface flex w-full items-center gap-4 rounded-[calc(22px*var(--ui-space-scale,1))] bg-white py-3.5 pr-3 pl-4 shadow-[var(--composer-shadow)] fade-in animate-in duration-300 dark:bg-card",
         className,
       )}
     >
       <ShieldAlertGlyph
-        className="size-5 shrink-0 text-muted-foreground"
+        className="mx-2.5 size-6 shrink-0 text-muted-foreground"
         strokeWidth={2}
       />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -59,9 +59,7 @@ export function FullAccessBanner({
           Full access is on
         </span>
         <span className="text-pretty text-muted-foreground text-xs leading-relaxed">
-          Tools can edit any file and run commands with internet access, outside
-          the sandbox and without asking. This raises the risk of data loss,
-          exposed secrets and prompt injection.{" "}
+          Tools run without asking and outside the sandbox.{" "}
           <button
             type="button"
             className="cursor-pointer text-foreground underline underline-offset-2"
