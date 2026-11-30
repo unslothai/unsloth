@@ -2279,6 +2279,16 @@ export function loadDefaultPermissionMode(): PermissionMode {
   return loadSavedFullAccess() ? "full" : loadPermissionMode();
 }
 
+/** Settings' level: Full access covers the whole session, saved or not (a multi-user owner's never is). */
+export function settingsPermissionMode(
+  live: PermissionMode,
+  saved: PermissionMode,
+  fullAccessAllowed: boolean,
+): PermissionMode {
+  const shown = live === "full" ? live : saved;
+  return !fullAccessAllowed && shown === "full" ? "auto" : shown;
+}
+
 const INITIAL_FULL_ACCESS = loadSavedFullAccess();
 const INITIAL_PERMISSION_MODE: PermissionMode = INITIAL_FULL_ACCESS ? "full" : loadPermissionMode();
 

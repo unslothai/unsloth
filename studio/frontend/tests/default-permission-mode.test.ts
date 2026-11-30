@@ -240,3 +240,27 @@ test("Settings shows the saved default, and can save the open chat's own level a
   open(state, null);
   assert.equal(state().permissionMode, "off", "a new chat starts with it");
 });
+
+test("Settings shows a live Full access even where it is not saved, and never where it is not allowed", async () => {
+  const { settingsPermissionMode } = (await load("settings-shown")).module;
+  assert.equal(
+    settingsPermissionMode("full", "ask", true),
+    "full",
+    "a multi-user owner's unsaved Full access",
+  );
+  assert.equal(
+    settingsPermissionMode("off", "ask", true),
+    "ask",
+    "otherwise the saved default",
+  );
+  assert.equal(
+    settingsPermissionMode("ask", "full", true),
+    "full",
+    "a saved Full access",
+  );
+  assert.equal(
+    settingsPermissionMode("full", "full", false),
+    "auto",
+    "not offered where it is not allowed",
+  );
+});

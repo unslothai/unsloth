@@ -56,6 +56,7 @@ import {
 import {
   loadDefaultPermissionMode,
   type PermissionMode,
+  settingsPermissionMode,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
 
@@ -415,7 +416,8 @@ export function usePermissionModeChoice() {
     loadDefaultPermissionMode,
     loadDefaultPermissionMode,
   );
-  const permissionMode = !fullAccessAllowed && saved === "full" ? "auto" : saved;
+  const live = useChatRuntimeStore((s) => s.permissionMode);
+  const permissionMode = settingsPermissionMode(live, saved, fullAccessAllowed);
   const setPermissionMode = useChatRuntimeStore((s) => s.setDefaultPermissionMode);
   const [confirmOpen, setConfirmOpen] = useState(false);
   return {
