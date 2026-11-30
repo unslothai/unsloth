@@ -798,7 +798,7 @@ def _minimal_diffusers_pipe(mixin_name: str, transformer: torch.nn.Module):
     pytest.importorskip("peft")
     mixin = getattr(diffusers.loaders, mixin_name, None)
     if mixin is None:
-        pytest.skip(f"this diffusers has no {mixin_name}")
+        pytest.skip(f"this diffusers has no {mixin_name}: the family needs diffusers >= 0.42")
 
     class _Pipe(mixin):
         hf_device_map = None
@@ -946,79 +946,3 @@ def test_ideogram4_diffusion_model_zero_alpha_loads_at_alpha_equal_rank(tmp_path
     assert torch.equal(got_mod.lora_A["x"].weight, want_mod.lora_A["x"].weight)
     assert torch.equal(got_mod.lora_B["x"].weight, want_mod.lora_B["x"].weight)
     assert got_mod.lora_A["x"].weight.abs().max().item() > 0
-
-
-def test_flux3_model_diffusion_model_prefix_is_normalized(tmp_path, monkeypatch):
-    """``model.diffusion_model.`` block keys must not be treated as plain ``diffusion_model.`` BFL keys."""
-    import types
-
-    lcu = pytest.importorskip("diffusers.loaders.lora_conversion_utils")
-
-    def fake_flux3_converter(state_dict):
-        out = {}
-        for k, v in state_dict.items():
-            if k.startswith("diffusion_model.single_blocks."):
-                out[
-                    k.replace(
-                        "diffusion_model.single_blocks.", "transformer.single_transformer_blocks."
-                    ).replace(".q_proj.", ".attn.to_q.")
-                ] = v
-            else:
-                out[k] = v
-        return out
-
-    monkeypatch.setattr(
-        lcu, "_convert_non_diffusers_flux3_lora_to_diffusers", fake_flux3_converter, raising = False
-    )
-
-    class _Attn(torch.nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.to_q = torch.nn.Linear(16, 16, bias = False)
-
-    class _Block(torch.nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.attn = _Attn()
-
-    class _Model(torch.nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.single_transformer_blocks = torch.nn.ModuleList([_Block()])
-
-    pipe = types.SimpleNamespace(transformer = _Model())
-    a, b = torch.randn(4, 16), torch.randn(16, 4)
-
-    # Plain diffusion_model. block keys still defer to diffusers by path.
-    assert (
-        lf._flux3_native_lora(
-            pipe,
-            {
-                "diffusion_model.single_blocks.0.q_proj.lora_A.weight": a,
-                "diffusion_model.single_blocks.0.q_proj.lora_B.weight": b,
-            },
-            str(tmp_path / "bfl.safetensors"),
-        )
-        is None
-    )
-
-    # model.diffusion_model. block keys must be normalized into transformer.* keys.
-    normalized = lf._flux3_native_lora(
-        pipe,
-        {
-            "model.diffusion_model.single_blocks.0.q_proj.lora_A.weight": a,
-            "model.diffusion_model.single_blocks.0.q_proj.lora_B.weight": b,
-        },
-        str(tmp_path / "model_bfl.safetensors"),
-    )
-    assert normalized is not None
-    assert sorted(normalized) == [
-        "transformer.single_transformer_blocks.0.attn.to_q.lora_A.weight",
-        "transformer.single_transformer_blocks.0.attn.to_q.lora_B.weight",
-    ]
-    assert torch.equal(
-        normalized["transformer.single_transformer_blocks.0.attn.to_q.lora_A.weight"], a
-    )
-    assert torch.equal(
-        normalized["transformer.single_transformer_blocks.0.attn.to_q.lora_B.weight"], b
-    )

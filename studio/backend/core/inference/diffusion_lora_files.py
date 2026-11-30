@@ -551,15 +551,7 @@ def _load_qwen21(pipe: Any, path: str, name: str) -> None:
         _load_lora_weights(pipe, source, name)
         _require_loaded(pipe, name)
         return
-    metadata = None
-    if (os.environ.get(REWRITE_METADATA_ENV) or "").strip().lower() not in (
-        "0",
-        "off",
-        "false",
-        "no",
-    ):
-        metadata = read_lora_metadata(path)
-    normalized = normalize_lora(raw, QWEN21_FAMILY, metadata)
+    normalized = normalize_lora(raw, QWEN21_FAMILY, _rewrite_metadata(path))
     fused = sum(1 for k in normalized if k.endswith(".img_mlp.gate_up.lora_A.weight"))
     _load_lora_weights(pipe, _qwen21_split_gate_up(normalized), name)
     if not _adapter_loaded(pipe, name):
@@ -1037,10 +1029,9 @@ def check_alphas(path: str, name: str) -> None:
 
 
 def _fill_missing_alphas(path: str) -> Optional[dict]:
-    """The file with ``alpha = rank`` (scale 1, the kohya default) on every ``lora_down`` module that has none and on
-    every module carrying a zero ``.alpha`` (kohya reads 0 as the rank), else None. Some diffusers converters (FLUX.1's
-    mixture layout, Qwen's converter) index ``.alpha`` and raise KeyError without it, and their halving loops zero out
-    an adapter whose ``.alpha`` is 0."""
+    """The file with ``alpha = rank`` (scale 1, the kohya default) on every ``lora_down`` module without one and on
+    every module with a zero ``.alpha`` (kohya reads 0 as the rank), else None. Some diffusers converters (FLUX.1's
+    mixture layout, Qwen) raise KeyError on a missing ``.alpha``; their halving loops zero an adapter whose alpha is 0."""
     import torch
 
     from safetensors import safe_open
@@ -1052,33 +1043,24 @@ def _fill_missing_alphas(path: str) -> Optional[dict]:
             zero = {
                 k
                 for k in keys
-                if k.endswith(".alpha")
-                and (tensor := handle.get_tensor(k)).numel()
-                and not tensor.float().abs().max().item() > 0
+                if k.endswith(".alpha") and not handle.get_tensor(k).float().abs().max().item() > 0
             }
     except Exception:  # noqa: BLE001 - not a safetensors file: diffusers' loader reports it as before
         return None
-    key_set = set(keys)
-    present = key_set - zero
-    missing_down = [
-        k[: -len(".lora_down.weight")]
-        for k in keys
-        if k.endswith(".lora_down.weight")
-        and k[: -len(".lora_down.weight")] + ".alpha" not in present
-    ]
-    zero_peft = [
-        stem
-        for k in zero
-        if (stem := k[: -len(".alpha")]) + ".lora_down.weight" not in key_set
-        and stem + ".lora_A.weight" in key_set
-    ]
-    if (not missing_down and not zero_peft) or has_metadata:
+    present = set(keys) - zero
+    fill = {}
+    for k in keys:
+        for down in (".lora_down.weight", ".lora_A.weight"):
+            stem = k[: -len(down)]
+            # a PEFT-style module with no alpha is left to its metadata / the converter default
+            if k.endswith(down) and stem + ".alpha" not in present:
+                if down == ".lora_down.weight" or stem + ".alpha" in zero:
+                    fill[stem] = k
+    if not fill or has_metadata:
         return None
     state = read_lora_file(path)
-    for stem in missing_down:
-        state[stem + ".alpha"] = torch.tensor(float(state[stem + ".lora_down.weight"].shape[0]))
-    for stem in zero_peft:
-        state[stem + ".alpha"] = torch.tensor(float(state[stem + ".lora_A.weight"].shape[0]))
+    for stem, down in fill.items():
+        state[stem + ".alpha"] = torch.tensor(float(state[down].shape[0]))
     return state
 
 
