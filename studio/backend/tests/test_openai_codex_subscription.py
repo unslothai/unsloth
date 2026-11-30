@@ -1147,7 +1147,12 @@ def _release_client(response = None, error = None):
         def __init__(self):
             self.calls = []
 
-        async def get(self, url, headers = None, timeout = None):
+        async def get(
+            self,
+            url,
+            headers = None,
+            timeout = None,
+        ):
             self.calls.append(url)
             if error is not None:
                 raise error
@@ -1193,7 +1198,9 @@ def test_client_version_falls_back_to_the_bundled_floor(
     fake = _release_client(response, error)
     monkeypatch.setattr(codex_client, "_create_http_client", lambda: fake)
 
-    assert asyncio.run(codex_client.codex_client_version()) == codex_auth.OPENAI_CODEX_CLIENT_VERSION
+    assert (
+        asyncio.run(codex_client.codex_client_version()) == codex_auth.OPENAI_CODEX_CLIENT_VERSION
+    )
 
 
 def test_client_version_retries_a_failed_lookup_within_the_hour(monkeypatch, live_release_lookup):
@@ -1201,7 +1208,9 @@ def test_client_version_retries_a_failed_lookup_within_the_hour(monkeypatch, liv
     monkeypatch.setattr(codex_client, "_create_http_client", lambda: offline)
     now = time.time()
     monkeypatch.setattr(codex_client.time, "time", lambda: now)
-    assert asyncio.run(codex_client.codex_client_version()) == codex_auth.OPENAI_CODEX_CLIENT_VERSION
+    assert (
+        asyncio.run(codex_client.codex_client_version()) == codex_auth.OPENAI_CODEX_CLIENT_VERSION
+    )
 
     online = _release_client(httpx.Response(200, json = {"version": "9.1.0"}))
     monkeypatch.setattr(codex_client, "_create_http_client", lambda: online)
