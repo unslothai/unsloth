@@ -29,6 +29,19 @@ class _FakeTokenizer:
         self.saved_to.append(path)
 
 
+def _tiny_llama():
+    from transformers import LlamaConfig, LlamaForCausalLM
+    return LlamaForCausalLM(
+        LlamaConfig(
+            vocab_size = 32,
+            hidden_size = 16,
+            intermediate_size = 16,
+            num_hidden_layers = 1,
+            num_attention_heads = 2,
+        )
+    )
+
+
 def test_merged_fp8_routes_to_compressed(monkeypatch, tmp_path):
     seen = {}
     monkeypatch.setattr(save_mod, "_unsloth_save_compressed_tensors", lambda **kw: seen.update(kw))
@@ -79,6 +92,41 @@ def test_merged_16bit_does_not_route_compressed(monkeypatch, tmp_path):
     )
     assert calls["compressed"] == 0, "merged_16bit must not hit the compressed export"
     assert calls["generic"] == 1, "merged_16bit must go through the normal merge path"
+
+
+@pytest.mark.parametrize("unload", ["merge_and_unload", "unload"])
+def test_merge_refuses_a_peft_wrapper_whose_adapter_was_unloaded(monkeypatch, tmp_path, unload):
+    from peft import LoraConfig, get_peft_model
+    from unsloth_zoo import saving_utils
+
+    merges = []
+    monkeypatch.setattr(
+        saving_utils, "merge_and_overwrite_lora", lambda *_a, **kw: merges.append(kw)
+    )
+    model = get_peft_model(
+        _tiny_llama(), LoraConfig(r = 2, target_modules = ["q_proj"], init_lora_weights = False)
+    )
+
+    def save(save_method):
+        save_mod.unsloth_generic_save(
+            model, None, str(tmp_path / save_method), save_method = save_method
+        )
+
+    save("merged_16bit")
+    getattr(model, unload)()
+    with pytest.raises(RuntimeError, match = "no adapter layers left"):
+        save("merged_16bit")
+    assert len(merges) == 1
+    save("merged_4bit_forced")
+    assert [m["save_method"] for m in merges] == ["merged_16bit", "merged_4bit"]
+
+
+def test_merge_check_ignores_prompt_learning():
+    from peft import PromptTuningConfig, get_peft_model
+    model = get_peft_model(
+        _tiny_llama(), PromptTuningConfig(task_type = "CAUSAL_LM", num_virtual_tokens = 4)
+    )
+    save_mod._assert_merge_has_adapter_layers(model)
 
 
 def test_gguf_lora_passes_valid_outtype(monkeypatch, tmp_path):
