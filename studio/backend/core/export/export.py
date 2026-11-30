@@ -1784,9 +1784,14 @@ class ExportBackend:
                 )
                 if is_compressed:
                     destination = Path(final_dir)
-                    with tempfile.TemporaryDirectory(
-                        prefix = "unsloth-compressed-", dir = destination.parent
-                    ) as work_dir:
+                    try:
+                        staging = tempfile.TemporaryDirectory(
+                            prefix = "unsloth-compressed-", dir = destination.parent
+                        )
+                    except OSError:
+                        # A pre-created output under a read-only parent still worked before staging.
+                        staging = _staging_dir(destination.parent)
+                    with staging as work_dir:
                         staged = Path(work_dir) / Path(save_directory).name
                         self.current_model.save_pretrained_merged(
                             str(staged),
@@ -1815,7 +1820,7 @@ class ExportBackend:
                                     stale.unlink()
                             _write_replacing_links(compressed, destination, move = True)
                         else:
-                            os.replace(compressed, destination)
+                            shutil.move(compressed, destination)
                 elif _IS_MLX:
                     self.current_model.save_pretrained_merged(
                         save_directory,
