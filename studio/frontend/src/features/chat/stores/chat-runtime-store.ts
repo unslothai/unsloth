@@ -1119,7 +1119,6 @@ const MODEL_PILL_BY_STORAGE_KEY: ReadonlyMap<string, ModelPillKey> = new Map(
 const MODEL_PILL_STORAGE_KEYS: ReadonlySet<string> = new Set(MODEL_PILL_BY_STORAGE_KEY.keys());
 
 let modelPillsAppliedFor: string | null = null;
-/** Pre-memory values of the pills memory replaced. */
 let modelPillsUnderneath: ModelPills = {};
 let pillsUnpairedOn: string | null = null;
 
@@ -1152,7 +1151,6 @@ function saveModelPills(checkpoint: string, pills: ModelPills): void {
   writeStorageValue(MODEL_PILLS_KEY, JSON.stringify(all));
 }
 
-/** Only while no chat is paired. */
 export function rememberedModelPill(
   key: ModelPillKey,
   checkpoint: string | null | undefined,
@@ -2272,7 +2270,6 @@ export function resolveToolsEnabledOnLoad(
     deepResearchEnabled:
       !live.incognito &&
       (pillOverride("deepResearchEnabled") ??
-        // Full access excludes Research.
         (live.permissionMode === "full" ? undefined : remembered?.deepResearchEnabled) ??
         pillPreference("deepResearchEnabled")),
     toolsEnabled: preference("toolsEnabled"),
@@ -2286,7 +2283,6 @@ function saveBool(key: string, value: boolean): void {
 
 let savingSideEffect = false;
 
-/** Not a pick (Full access, incognito turning Research off), so model memory skips it. */
 function saveSideEffectBool(key: string, value: boolean): void {
   savingSideEffect = true;
   try {
@@ -3112,7 +3108,7 @@ type ChatRuntimeStore = {
   setLocalMediaModelsReady: (ready: { image: boolean; video: boolean }) => void;
   setCodeToolsEnabled: (enabled: boolean) => void;
   setImageToolsEnabled: (enabled: boolean) => void;
-  /** `remember: false` for automatic switch-offs, which are not the user's pick for the model. */
+  /** `remember: false` for automatic switch-offs, not the user's pick for the model. */
   setDeepResearchEnabled: (enabled: boolean, options?: { remember?: boolean }) => void;
   setResearchWebsitePolicy: (policy: ResearchWebsitePolicy) => void;
   setResearchModelTimeoutSeconds: (seconds: number) => void;
@@ -6926,7 +6922,6 @@ function applyRememberedModelPills(state: ChatRuntimeStore): void {
   const patch: Partial<Record<ModelPillKey, boolean>> = {};
   for (const key of MODEL_PILL_KEYS) {
     if (isClampedPillKey(key) && isPillClampedOff(state, key)) continue;
-    // Full access excludes Research.
     if (key === "deepResearchEnabled" && state.permissionMode === "full") continue;
     const value =
       remembered?.[key] ??
@@ -6948,7 +6943,7 @@ function applyRememberedModelPills(state: ChatRuntimeStore): void {
   }
 }
 
-/** Hosted models keep what was captured: their defaults are the provider's. */
+/** Hosted models get no installation fallback: their defaults are the provider's. */
 function pillsUnderMemory(checkpoint: string): ModelPills {
   const keys = new Set<string>([
     ...Object.keys(loadModelPills()[checkpoint] ?? {}),
@@ -6980,7 +6975,6 @@ function reconcileModelPills(state: ChatRuntimeStore, prev: ChatRuntimeStore): v
     return;
   }
   if (pendingPairingThreadId === null) pillsUnpairedOn = state.params.checkpoint || null;
-  // Hydration and late capabilities (an unclamped pill) both rewrite the screen.
   if (
     state.params.checkpoint !== prev.params.checkpoint ||
     (prev.modelLoading && !state.modelLoading) ||
