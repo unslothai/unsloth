@@ -853,9 +853,9 @@ export const pl = {
     shareDraft: "Udostępniaj szkice między czatami",
     shareDraftDescription: "Używaj jednego szkicu w czatach i porównaniach. Domyślnie wyłączone; każdy czat zachowuje własny szkic.",
     title: "Pole wiadomości",
-    plainText: "Pole wiadomości z czystym tekstem",
-    plainTextDescription:
-      "Zachowuj kod, Markdown i linki jako zwykły tekst. Wyłącz, aby pokazywać sformatowany podgląd.",
+    draftPreview: "Sformatowany podgląd podczas pisania",
+    draftPreviewDescription:
+      "Pokazuje szkic nad polem wiadomości z wyrenderowanym Markdownem, kodem i tabelami. Wysyłana treść się nie zmienia.",
     richPaste: "Wklejanie sformatowanego tekstu",
     richPasteDescription: "Wkleja linki, tabele i formatowanie jako Markdown. {shortcut} wkleja zwykły tekst. Pełny edytor tekstu sformatowanego wkrótce.",
     showContext: "Użycie okna kontekstu",
@@ -1506,10 +1506,11 @@ export const pl = {
       sandbox: "Bezpieczeństwo",
       accounts: "Konta",
       general: "Ogólne",
-      profile: "Profil",
+      profile: "Konto",
       appearance: "Wygląd",
       resources: "System",
       chat: "Czat",
+      personalization: "Personalizacja",
       voice: "Głos",
       connections: "Połączenia",
       data: "Dane",
@@ -1843,6 +1844,9 @@ export const pl = {
       memoryAuto: "Automatycznie",
       memoryLocked: "Ustawione przez UNSLOTH_STUDIO_SANDBOX_AS_GB",
       memoryInvalid: "Wpisz liczbę całkowitą od {min} do {max}.",
+      fileSizeLabel: "Limit rozmiaru pliku",
+      fileSizeDescription: "Największy plik, jaki może zapisać jedno wywołanie Pythona lub Terminala w piaskownicy. Zwiększ go dla kompilacji zapisujących duże pliki binarne. Obowiązuje od następnego wywołania. Domyślnie {defaultSize} MB.",
+      fileSizeLocked: "Ustawione przez UNSLOTH_STUDIO_SANDBOX_FSIZE_MB",
       restored: "Odebrano dostęp do folderów (liczba: {count}).",
       hostPrepLabel: "Konfiguracja administratora",
       prepPrepared: "Gotowe",
@@ -1889,6 +1893,7 @@ export const pl = {
       levelHigh: "Wysoki",
       levelLow: "Niski",
       levelHighShort: "Dodaje izolację systemową do Python i Terminal",
+      editorMcpWarning: "{name} MCP uruchamia kod z uprawnieniami tej aplikacji poza piaskownicą Unsloth, nawet przy wysokim poziomie izolacji. Kod może uzyskać dostęp do plików spoza projektu.",
       levelLowShort: "Tylko programowa. Ryzykowny kod najpierw pyta o zgodę",
       levelFullAccessNote:
         "Pełny dostęp wyłącza piaskownicę. To ustawienie zacznie znów obowiązywać po wybraniu innego poziomu.",
@@ -2400,7 +2405,7 @@ export const pl = {
         details: {
           ask: "Pyta przed każdym wywołaniem narzędzia, w tym kodu w terminalu i Pythonie, wyszukiwań w sieci, edycji plików i narzędzi MCP. Narzędzia uruchamiane przez zewnętrznego dostawcę nie są wstrzymywane.",
           auto: "Samodzielnie wykonuje rutynowe wywołania narzędzi i pyta tylko wtedy, gdy działanie wygląda na ryzykowne, np. odczyt poświadczeń, podnoszenie uprawnień lub uruchamianie destrukcyjnych poleceń.",
-          off: "Wykonuje każde wywołanie narzędzia bez pytania. Kod w Pythonie i terminalu nadal działa w piaskownicy, która ogranicza dostęp do plików na komputerze. Bez działającej piaskownicy systemu ryzykowne wywołania najpierw pytają o zgodę.",
+          off: "Włączone narzędzia MCP używają uprawnień serwera i mogą działać bez pytania o zgodę. Python i Terminal korzystają z wybranego poziomu piaskownicy. Ryzykowne wywołania tych narzędzi nadal wymagają zgody, gdy izolacja systemowa jest niedostępna lub wybrano niski poziom piaskownicy.",
           full: "Wykonuje każde wywołanie narzędzia bez pytania i wyłącza piaskownicę kodu, więc kod w Pythonie i terminalu może odczytywać i zmieniać każdy plik dostępny dla Twojego konta.",
         },
       },
@@ -2603,18 +2608,6 @@ export const pl = {
         deviceGpu: "GPU",
         deviceLocked: "Ustawione przez {name}.",
         deviceSaveError: "Nie udało się zmienić urządzenia osadzeń",
-        offlineDocs: {
-          folderLabel: "Dokumentacja Unsloth offline",
-          folderDescription: "Zapisz pełną dokumentację Unsloth w folderze, aby działała bez internetu.",
-          folderHint: "Unsloth pobiera unsloth.ai/docs/llms-full.txt do tego folderu jako \"Unsloth Docs LLMs Full Text [Documentation] (date).md\", zastępując poprzednią kopię. Połącz folder z bazą wiedzy, aby przeszukiwać dokumentację w czacie offline. Folder jest zachowywany przy aktualizacjach.",
-          choose: "Wybierz",
-          autoUpdateLabel: "Aktualizuj dokumentację z każdym wydaniem",
-          autoUpdateDescription: "Pobiera nową kopię przy pierwszym uruchomieniu nowej wersji Unsloth.",
-          downloadNow: "Pobierz teraz",
-          downloading: "Pobieranie dokumentacji…",
-          notDownloaded: "Jeszcze nie pobrano",
-          lastUpdated: "Zaktualizowano {date} dla {release}",
-        },
       },
       storage: {
         sectionTitle: "Miejsce na dysku",
@@ -2675,7 +2668,7 @@ export const pl = {
       },
     },
     profile: {
-      title: "Profil",
+      title: "Konto",
       description: "Jak Twój profil wygląda w Unsloth.",
       changePicture: "Zmień zdjęcie profilowe",
       uploadPhoto: "Prześlij zdjęcie",
@@ -4152,6 +4145,9 @@ export const pl = {
         backendNone: "niedostępne",
         mediaImages: "Odczytuje tekst i obrazy.",
         mediaText: "Odczytuje tylko tekst.",
+        connectionImages: "Wysyłaj obrazy",
+        connectionImagesDescription:
+          "Przekazuj obrazy do tego połączenia. Tylko jeśli zdalny model je czyta: serwer obsługujący tylko tekst odrzuci żądanie.",
         checking: "Sprawdzanie…",
         notDownloaded: "Niepobrany · {size}",
         downloading: "Pobieranie…",
@@ -5469,6 +5465,9 @@ export const pl = {
       saveHistoryDescription: "Przechowywana tylko w tej przeglądarce.",
       showPrompt: "Pokaż prompt",
       showPromptDescription: "Zobacz dokładne instrukcje wysyłane do modelu.",
+      keepNames: "Zachowaj oryginalne nazwy",
+      keepNamesDescription:
+        "Pokazuj oryginalną pisownię po każdym imieniu, np. डेविन वे (Devin Way).",
     },
     history: {
       notSaved: "Nie zapisano w historii: pamięć przeglądarki jest pełna.",
@@ -5589,6 +5588,7 @@ export const pl = {
       modelEmpty:
         "Pobierz model w Centrum modeli lub dodaj połączenie, aby wybrać inny.",
       modelMissing: "{model} (brak na tym urządzeniu)",
+      modelIncompatible: "{model} (nie obsługuje wyjścia tekstowego)",
       allowLoad: "Przełączaj automatycznie podczas mojej nieobecności",
       allowLoadHint:
         "Gdy nadejdzie termin zadania, a Unsloth nie był używany przez 5 minut, zadanie wczytuje ten model bez pytania, wykonuje się, a następnie przełącza z powrotem na poprzedni model. Jeśli w tym czasie korzystasz z Unsloth lub trwa trenowanie, uruchomienie jest pomijane, a Twój model pozostaje nietknięty. Po wyłączeniu Unsloth pyta przed wczytaniem.",

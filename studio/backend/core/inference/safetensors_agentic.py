@@ -866,7 +866,12 @@ def run_safetensors_tool_loop(
 
         # Conversation as the prompt renders it, so later appends are charged alone against the count.
         prompt_dense_tokens = _dense_message_tokens(conversation)
-        gen = _call_single_turn(single_turn, conversation, active_tools, tool_protocol_active)
+        gen = _call_single_turn(
+            single_turn,
+            tool_controller.messages_to_send(conversation),
+            active_tools,
+            tool_protocol_active,
+        )
         prev_cumulative = ""
 
         _gen_iter = iter(gen)

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { LazyImportBoundary } from "@/components/lazy-import-boundary";
 import { SegmentedPill } from "@/components/segmented-control";
 import { Button } from "@/components/ui/button";
 import { ArrowRightIcon } from "lucide-react";
@@ -45,7 +44,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { CursorInWindowIcon } from "@/lib/browser-use-icon";
 import { useNavigate } from "@tanstack/react-router";
-import { Suspense, lazy, useEffect, useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { ReactNode } from "react";
 import {
   type CurrentDatePromptSettings,
@@ -71,6 +70,7 @@ import { SettingsRow } from "../components/settings-row";
 import {
   ComposerFormatRows,
   RichTextPasteRow,
+  ShareDraftRow,
   ComposerSettings,
   ContextWindowUsageRow,
 } from "../components/composer-settings";
@@ -78,11 +78,6 @@ import { SettingsSection } from "../components/settings-section";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 
 // Off the startup bundle: the settings chunk loads eagerly, this section only when the Chat tab opens.
-const ChatMemorySection = lazy(() =>
-  import("../components/chat-memory-section").then((module) => ({
-    default: module.ChatMemorySection,
-  })),
-);
 
 // Adjustable "+" menu items shown in settings; the list shows them in the user's order. Icons mirror
 // the ones used in the composer + menu itself.
@@ -545,7 +540,6 @@ export function ChatTab() {
       {/* Chat owns composer preferences; the in-composer popovers are shortcuts. */}
       <SettingsSection title={t("composerSettings.title")}>
         <ComposerSettings embedded={true} />
-        <ComposerFormatRows />
         <SettingsRow
           label={t("settings.chat.autoScroll")}
           description={t("settings.chat.autoScrollDescription")}
@@ -658,13 +652,9 @@ export function ChatTab() {
           <SentAttachmentsSelect />
         </SettingsRow>
         <RichTextPasteRow />
+        <ShareDraftRow />
+        <ComposerFormatRows />
       </SettingsSection>
-
-      <LazyImportBoundary fallback={null}>
-        <Suspense fallback={null}>
-          <ChatMemorySection />
-        </Suspense>
-      </LazyImportBoundary>
 
       <SettingsSection title={t("settings.chat.groups.conversations.title")}>
         <SettingsRow

@@ -807,9 +807,9 @@ export const sv = {
     shareDraft: "Dela utkast mellan chattar",
     shareDraftDescription: "Använd ett utkast för chattar och jämförelser. Av som standard; varje chatt behåller sitt eget utkast.",
     title: "Skrivfält",
-    plainText: "Skrivfält med oformaterad text",
-    plainTextDescription:
-      "Behåll kod, Markdown och länkar som ren text. Stäng av för att visa en formaterad förhandsvisning.",
+    draftPreview: "Formaterad förhandsvisning medan du skriver",
+    draftPreviewDescription:
+      "Visar ditt utkast ovanför meddelanderutan med Markdown, kod och tabeller formaterade. Det du skickar ändras inte.",
     richPaste: "Klistra in formaterad text",
     richPasteDescription: "Klistrar in länkar, tabeller och formatering som Markdown. {shortcut} klistrar in oformaterad text. Fullständig redigerare för formaterad text kommer snart.",
     showContext: "Användning av kontextfönstret",
@@ -1441,10 +1441,11 @@ export const sv = {
       sandbox: "Säkerhet",
       accounts: "Konton",
       general: "Allmänt",
-      profile: "Profil",
+      profile: "Konto",
       appearance: "Utseende",
       resources: "System",
       chat: "Chatt",
+      personalization: "Anpassning",
       voice: "Röst",
       connections: "Anslutningar",
       data: "Data",
@@ -1769,6 +1770,9 @@ export const sv = {
       memoryAuto: "Automatiskt",
       memoryLocked: "Inställt av UNSLOTH_STUDIO_SANDBOX_AS_GB",
       memoryInvalid: "Ange ett heltal från {min} till {max}.",
+      fileSizeLabel: "Gräns för filstorlek",
+      fileSizeDescription: "Största fil som ett Python- eller Terminal-anrop i sandlådan kan skriva. Höj den för byggen som skriver stora binärfiler. Gäller från nästa anrop. Standard {defaultSize} MB.",
+      fileSizeLocked: "Inställt av UNSLOTH_STUDIO_SANDBOX_FSIZE_MB",
       restored: "Tog bort åtkomst från {count} mappar.",
       hostPrepLabel: "Administratörskonfiguration",
       prepPrepared: "Klar",
@@ -1814,6 +1818,7 @@ export const sv = {
       levelHigh: "Hög",
       levelLow: "Låg",
       levelHighShort: "Lägger till OS-isolering för Python och Terminal",
+      editorMcpWarning: "{name} MCP kör kod med appens behörigheter utanför Unsloths sandlåda, även när sandlådenivån Hög är vald. Koden kan komma åt filer utanför ditt projekt.",
       levelLowShort: "Endast programvara. Riskabel kod frågar först",
       levelFullAccessNote:
         "Fullständig åtkomst stänger av sandlådan. Den här inställningen gäller igen när du väljer en annan nivå.",
@@ -2310,7 +2315,7 @@ export const sv = {
         details: {
           ask: "Frågar före varje verktygsanrop, inklusive terminal- och Python-kod, webbsökningar, filredigeringar och MCP-verktyg. Verktyg som körs av en extern leverantör pausas inte.",
           auto: "Kör rutinmässiga verktygsanrop på egen hand och frågar bara när en åtgärd ser riskabel ut, till exempel att läsa inloggningsuppgifter, höja behörigheter eller köra destruktiva kommandon.",
-          off: "Kör varje verktygsanrop utan att fråga. Python- och terminalkod körs fortfarande i sandlådan, som begränsar vilka filer de kan nå på din dator. Utan en fungerande OS-sandlåda frågar riskabla anrop först.",
+          off: "Aktiverade MCP-verktyg använder serverns behörigheter och kan köras utan godkännande. Python och Terminal använder den valda sandlådenivån. Riskabla anrop till de verktygen kräver fortfarande godkännande om OS-isolering saknas eller sandlådenivån Låg är vald.",
           full: "Kör varje verktygsanrop utan att fråga och stänger av kodsandlådan, så att Python- och terminalkod kan läsa och ändra alla filer som ditt konto har åtkomst till.",
         },
       },
@@ -2505,18 +2510,6 @@ export const sv = {
         deviceGpu: "GPU",
         deviceLocked: "Anges av {name}.",
         deviceSaveError: "Det gick inte att ändra enheten för inbäddning",
-        offlineDocs: {
-          folderLabel: "Unsloth-dokumentation offline",
-          folderDescription: "Sparar hela Unsloth-dokumentationen i en mapp så att den fungerar utan internet.",
-          folderHint: "Unsloth laddar ner unsloth.ai/docs/llms-full.txt till den här mappen som \"Unsloth Docs LLMs Full Text [Documentation] (date).md\" och ersätter den tidigare kopian. Länka mappen till en kunskapsbas för att söka i dokumentationen i chatten offline. Mappen behålls vid uppdateringar.",
-          choose: "Välj",
-          autoUpdateLabel: "Uppdatera dokumentationen vid varje version",
-          autoUpdateDescription: "Laddar ner en ny kopia första gången en ny Unsloth-version startar.",
-          downloadNow: "Ladda ner nu",
-          downloading: "Laddar ner dokumentationen…",
-          notDownloaded: "Inte nedladdad än",
-          lastUpdated: "Uppdaterad {date} för {release}",
-        },
       },
       storage: {
         sectionTitle: "Lagring",
@@ -2577,7 +2570,7 @@ export const sv = {
       },
     },
     profile: {
-      title: "Profil",
+      title: "Konto",
       description: "Hur din profil visas i Unsloth.",
       changePicture: "Byt profilbild",
       uploadPhoto: "Ladda upp foto",
@@ -4082,6 +4075,9 @@ export const sv = {
         backendNone: "inte tillgänglig",
         mediaImages: "Läser text och bilder.",
         mediaText: "Läser bara text.",
+        connectionImages: "Skicka bilder",
+        connectionImagesDescription:
+          "Vidarebefordra bilder till den här anslutningen. Bara om fjärrmodellen läser dem: en server som bara hanterar text avvisar förfrågan.",
         checking: "Kontrollerar …",
         notDownloaded: "Inte hämtad · {size}",
         downloading: "Hämtar …",
@@ -5293,6 +5289,9 @@ export const sv = {
       saveHistoryDescription: "Sparas bara i den här webbläsaren.",
       showPrompt: "Visa prompt",
       showPromptDescription: "Se exakta instruktioner som skickas till modellen.",
+      keepNames: "Behåll ursprungliga namn",
+      keepNamesDescription:
+        "Visa varje namns ursprungliga stavning efter det, till exempel डेविन वे (Devin Way).",
     },
     history: {
       notSaved: "Inte sparad i historiken: webbläsarens lagring är full.",
@@ -5407,6 +5406,7 @@ export const sv = {
       modelNoteAllowed: "Byter till den här modellen bara när du inte använder Unsloth och sedan tillbaka.",
       modelEmpty: "Ladda ner en modell i Model Hub eller lägg till en anslutning för att välja en annan.",
       modelMissing: "{model} (finns inte på den här enheten)",
+      modelIncompatible: "{model} (stöder inte textutdata)",
       allowLoad: "Byt automatiskt när jag är borta",
       allowLoadHint:
         "När uppgiften ska köras och du inte har använt Unsloth på 5 minuter läser den in den här modellen utan att fråga, kör uppgiften och byter sedan tillbaka till modellen du hade. Om du använder Unsloth eller tränar just då hoppas körningen över och din modell lämnas orörd. Avstängt frågar Unsloth innan modellen läses in.",

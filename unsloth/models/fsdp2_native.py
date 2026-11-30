@@ -732,6 +732,24 @@ def _int8_params(model):
     return found
 
 
+def _integer_coded_params(model):
+    """Frozen integer-coded weights (zoo packed expert stacks, GGUF blocks) stay replicated: fully_shard
+    cannot shard integer tensors, and gathering would drop the subclass and its block scales."""
+    found = {
+        p
+        for p in model.parameters()
+        if not (p.is_floating_point() or p.is_complex())
+        and not _is_params4bit(p)
+        and not _is_int8_param(p)
+    }
+    if found:
+        _print_rank0(
+            f"Unsloth: native FSDP2 keeps {len(found)} frozen packed (integer-coded) weights replicated: "
+            "FSDP2 cannot shard them or keep their block scales."
+        )
+    return found
+
+
 def _placed_cuda_device(model, tensors, device):
     """A model already (partly) on CUDA shards onto this rank's GPU, cuda:LOCAL_RANK, not wherever its
     first weight sits: device_map = {"": 0} on every rank would put every rank's mesh on GPU 0 (NCCL
@@ -787,10 +805,12 @@ def _ensure_process_group(
         backend = "nccl" if device.type == "cuda" and dist.is_nccl_available() else "gloo"
     if device.type == "cuda":
         torch.cuda.set_device(device)
-    kwargs = {"backend": backend}
+    kwargs = {}
     if timeout is not None:
         kwargs["timeout"] = timeout
-    dist.init_process_group(**kwargs)
+    from ..nccl_env import init_default_process_group
+
+    init_default_process_group(backend, device = device, **kwargs)
     return dist
 
 
@@ -799,14 +819,18 @@ _NCCL2_WARNED = False
 _NCCL2_WARN_MAX_BYTES = 24 * 2**30
 
 
-def _torch_nccl2_is_default():
-    """torch 2.15 builds backend "nccl" as ProcessGroupNCCL2 unless TORCH_DIST_USE_NCCL2=0; 2.14 only
-    with TORCH_DIST_USE_NCCL2=1."""
+def _torch_minor():
     try:
         major, minor = (int(x) for x in torch.__version__.split(".")[:2])
     except Exception:
-        return False
-    return (major, minor) >= (2, 15)
+        return (0, 0)
+    return (major, minor)
+
+
+def _torch_nccl2_is_default():
+    """torch 2.15 builds backend "nccl" as ProcessGroupNCCL2 unless TORCH_DIST_USE_NCCL2=0; 2.14 only
+    with TORCH_DIST_USE_NCCL2=1."""
+    return _torch_minor() >= (2, 15)
 
 
 def _uses_nccl2(dist, device):
@@ -825,9 +849,10 @@ def _uses_nccl2(dist, device):
         return True
     if name != "nccl":
         return False
-    # Mirrors torch's _register_builtin_nccl_backend.
+    # Mirrors torch's _register_builtin_nccl_backend. torch 2.16 OSS builds no legacy ProcessGroupNCCL
+    # (the name is an alias of ProcessGroupNCCL2), so TORCH_DIST_USE_NCCL2=0 no longer selects it.
     if _torch_nccl2_is_default():
-        return os.environ.get("TORCH_DIST_USE_NCCL2") != "0"
+        return _torch_minor() >= (2, 16) or os.environ.get("TORCH_DIST_USE_NCCL2") != "0"
     return os.environ.get("TORCH_DIST_USE_NCCL2", "").strip() == "1"
 
 
@@ -1419,6 +1444,35 @@ def _patch_accumulated_grad_guard():
     return True
 
 
+def _patch_mixed_dtype_accumulation_guard():
+    """Upcast fresh grads to accumulated float32 before reducing: torch asserts on dtype mixes (pytorch#196996)."""
+    try:
+        FSDPParamGroup = _fsdp_private("_fsdp_param_group").FSDPParamGroup
+    except Exception:
+        return False
+    original = getattr(FSDPParamGroup, "post_backward", None)
+    if original is None or getattr(original, _PATCHED, False):
+        return original is not None
+
+    @functools.wraps(original)
+    def post_backward(self, *args, **kwargs):
+        if getattr(self, "reduce_grads", False):
+            params = [
+                p
+                for p in getattr(self, "fsdp_params", ())
+                if getattr(p, "_unsharded_param", None) is not None
+            ]
+            if any(getattr(p, "unsharded_accumulated_grad", None) is not None for p in params):
+                for p in params:
+                    if p.unsharded_accumulated_grad is None and p._unsharded_param.grad is not None:
+                        p.to_accumulated_grad_if_needed()
+        return original(self, *args, **kwargs)
+
+    setattr(post_backward, _PATCHED, True)
+    FSDPParamGroup.post_backward = post_backward
+    return True
+
+
 def _recompute_skips_input_cast(original):
     """torch < 2.13: FSDPState._pre_forward returns early for an activation-checkpoint recompute (training
     state PRE_BACKWARD) without the mixed precision cast of the forward inputs."""
@@ -1890,6 +1944,10 @@ def _place_replicated(params, device):
                 f"{p.device}, not {device}. Load the model onto each rank's device first."
             )
         p.data = p.data.to(device)
+        if not (p.is_floating_point() or p.is_complex()):
+            for key, value in list(p.__dict__.items()):
+                if isinstance(value, torch.Tensor) and value.device != device:
+                    setattr(p, key, value.to(device))
         moved += 1
     return moved
 
@@ -2015,6 +2073,8 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     if config.cpu_offload:
         CPUOffloadPolicy = _fsdp_attr("CPUOffloadPolicy")
         offload_policy = CPUOffloadPolicy(pin_memory = device.type == "cuda")
+        if device.type == "cuda":
+            _install_offload_step_threads(None, True)  # also an optimizer built outside the Trainer
     from .fsdp2_perf import (
         _env_tristate,
         plan_fsdp2_layout,
@@ -2179,6 +2239,14 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 "Upgrade torch, or load the model in 4-bit or 16-bit."
             )
         ignored.update(int8)
+        packed = _integer_coded_params(model)
+        if packed and not _supports_ignored_params(fully_shard):
+            raise RuntimeError(
+                "Unsloth: native FSDP2 keeps packed (NVFP4 / MXFP8 / MXFP4 / GGUF) weights replicated, "
+                f"which needs torch with fully_shard(ignored_params) (2.7+); this is torch {torch.__version__}. "
+                "Upgrade torch, or load the model in 16-bit or bitsandbytes 4-bit."
+            )
+        ignored.update(packed)
         ignored.update(
             tables
         )  # frozen lookup tables: whole on every rank, never sharded / gathered / reduced
@@ -2246,7 +2314,9 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
             and hasattr(model, "_set_unshard_async_op")
         ):
             # FSDP2's own all-gather stream pool cannot reuse compute-stream frees (OOMed a T4): gather on the
-            # current stream and keep overlap via explicit one-ahead prefetch.
+            # current stream and keep overlap via explicit prefetch. Two units ahead: one ahead left the PCIe
+            # all-gathers exposed on 2x T4 (Qwen3-8B 16-bit LoRA sharded: 21.0 -> 19.3 s/step at two, +0.36 GiB).
+            # UNSLOTH_FSDP2_PREFETCH_FWD / _BWD set the depths (1 = the previous one-ahead prefetch).
             model._set_unshard_async_op(True)
             if (
                 len(wrapped) > 1
@@ -2254,8 +2324,11 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 and not config.backward_prefetch
                 and not layout.prefetch
             ):
-                from .fsdp2_perf import apply_fsdp2_prefetch
-                apply_fsdp2_prefetch(wrapped, forward_depth = 1, backward_depth = 1)
+                from .fsdp2_perf import apply_fsdp2_prefetch, sharded_prefetch_depths
+                forward_depth, backward_depth = sharded_prefetch_depths()
+                apply_fsdp2_prefetch(
+                    wrapped, forward_depth = forward_depth, backward_depth = backward_depth
+                )
         model._unsloth_reshard_after_forward = False
     setattr(model, _NATIVE_FLAG, True)
     for param in model.parameters():
@@ -2275,6 +2348,19 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     # The replicated-gradient average and the media agreement run over this mesh's ranks only.
     model.__dict__["_unsloth_fsdp2_mesh"] = mesh
     _post_shard(model, units, device, root_only = layout.root_only)
+    if device.type != "cpu":
+        from .fsdp2_half_gather import install_half_gather
+        model._unsloth_fsdp2_half_gather = install_half_gather(
+            model,
+            param_dtype,
+            agree = lambda flag: _agree_over_ranks(dist, device, [flag], config.mesh)[0],
+        )
+        if model._unsloth_fsdp2_half_gather:
+            _print_rank0(
+                f"Unsloth: native FSDP2 all-gathers {model._unsloth_fsdp2_half_gather} float32 decoder Linear "
+                "weights as float16 under float16 autocast (half the bytes, bitwise the same training); "
+                "UNSLOTH_FSDP2_HALF_GATHER=0 turns it off."
+            )
     from .fsdp2_reduce import install_half_transport_reduce
 
     # Opt-in: 16-bit grads cross the wire and add in float32 (half the bytes); off by default.
@@ -2285,6 +2371,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
 
     install_vision_dummy(model)  # mixed image / text ranks
     _patch_accumulated_grad_guard()
+    _patch_mixed_dtype_accumulation_guard()
     from .fsdp2_save import install_dcp_frozen_table_state_dict
 
     install_dcp_frozen_table_state_dict()  # Trainer / DCP checkpoints never hold a frozen lookup table
@@ -3613,10 +3700,9 @@ def native_save_optimizer(
     from .fsdp2_save import _dist, _wait_for_writer, mesh_writer_rank
 
     writer_rank = mesh_writer_rank(model)
-    export = contextlib.nullcontext()
-    if writer_rank == 0:
-        from .fsdp2_bnb_optim import full_cpu_state_export
-        export = full_cpu_state_export(optimizer)
+    from .fsdp2_bnb_optim import full_cpu_state_export
+
+    export = full_cpu_state_export(optimizer, writer_rank)
     with export, _host_state_gatherable(optimizer):
         state = get_optimizer_state_dict(
             model,
@@ -3653,6 +3739,15 @@ def native_save_optimizer(
     return state
 
 
+def _has_shardable_optimizer_state(state):
+    """True if any per-parameter tensor is non-scalar (Adam moments, SGD momentum); `step` stays whole."""
+    for entry in (state.get("state") or {}).values():
+        values = entry.values() if isinstance(entry, dict) else (entry,)
+        if any(isinstance(v, torch.Tensor) and v.dim() > 0 for v in values):
+            return True
+    return False
+
+
 def native_load_optimizer(model, optimizer, path_or_state):
     """Collective: every rank reads the full optimizer state (CPU) and keeps only its own shards. A
     directory written by native_save_optimizer_sharded is read sharded instead (each rank its slice)."""
@@ -3676,6 +3771,8 @@ def native_load_optimizer(model, optimizer, path_or_state):
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
     rename_optimizer_state_for(inner, state)
     unstepped = _unstepped_optimizer_params(root, inner, state)
+    # Nothing to shard: torch's full-state load raises "Expected device to be set"; load it as local state.
+    full = _has_shardable_optimizer_state(state)
     # Torch refuses trainable params without state; requires_grad off keeps them stateless.
     try:
         for param in unstepped:
@@ -3684,7 +3781,7 @@ def native_load_optimizer(model, optimizer, path_or_state):
             root,
             inner,
             state,
-            options = StateDictOptions(full_state_dict = True),
+            options = StateDictOptions(full_state_dict = full),
         )
     finally:
         for param in unstepped:
@@ -5183,7 +5280,9 @@ _BNB_UNSUPPORTED = (
 def _swap_bnb_optimizer(training_args, cpu_shards = False):
     """bitsandbytes' optimizers step plain CUDA tensors; native FSDP2 parameters are DTensors. Adam /
     AdamW step the local shards instead, unless the shards sit on the CPU (CPU offload, a CPU mesh)
-    and this bitsandbytes cannot step CPU tensors: then the switch to torch's AdamW stays."""
+    and this bitsandbytes cannot step CPU tensors: then the switch to torch's AdamW stays. CPU-offloaded
+    shards also get their step's thread count sized (_install_offload_step_threads)."""
+    _install_offload_step_threads(training_args, cpu_shards)
     optim = getattr(training_args, "optim", None)
     if optim is None:
         return False
@@ -5251,6 +5350,127 @@ def _fused_cpu_adamw(
         training_args.optim = OptimizerNames("adamw_torch_fused")
     except Exception:
         training_args.optim = "adamw_torch_fused"
+    return True
+
+
+# torchrun (nproc > 1) and accelerate launch export OMP_NUM_THREADS=1, so the optimizer step over
+# CPU-offloaded shards runs on one core per rank. These hooks raise torch's intra-op threads for that
+# step only. The cap matches unsloth_zoo's CPU trainer.
+_OFFLOAD_STEP_HOOKS = None
+_OFFLOAD_THREAD_CAP = 16
+
+
+def _launcher_set_one_thread():
+    """OMP_NUM_THREADS=1 next to torchrun's (nproc > 1) or accelerate launch's markers is the launcher's
+    default, not the user's."""
+    if os.environ.get("OMP_NUM_THREADS", "").strip() != "1":
+        return False
+    if os.environ.get("MKL_NUM_THREADS", "").strip():
+        return False
+    try:
+        local = int(os.environ.get("LOCAL_WORLD_SIZE", "1"))
+    except ValueError:
+        local = 1
+    if os.environ.get("TORCHELASTIC_RUN_ID") and local > 1:
+        return True
+    return "ACCELERATE_MIXED_PRECISION" in os.environ
+
+
+def _offload_step_threads():
+    """Intra-op threads for an optimizer step over CPU-offloaded shards, or None to leave torch's pool
+    alone. UNSLOTH_CPU_THREADS sets the count. Otherwise only a launcher's OMP_NUM_THREADS=1 is
+    undone: a rank gets its share of the process's physical cores (split over the node's local ranks
+    unless the launcher bound each rank to its own CPUs), at most 16."""
+    explicit = os.environ.get("UNSLOTH_CPU_THREADS", "").strip()
+    if explicit:
+        try:
+            return max(1, int(explicit))
+        except ValueError:
+            return None
+    if not _launcher_set_one_thread():
+        return None
+    try:
+        local = max(1, int(os.environ.get("LOCAL_WORLD_SIZE", "1")))
+    except ValueError:
+        local = 1
+    cores, split = None, False
+    try:
+        from unsloth_zoo.cpu.runtime import cpu_compute_cores, _affinity_split_per_rank
+        cores = cpu_compute_cores()
+        split = bool(_affinity_split_per_rank(local))
+    except Exception:
+        pass
+    if cores is None:
+        try:
+            cores = len(os.sched_getaffinity(0))
+        except (AttributeError, OSError):
+            cores = os.cpu_count() or 1
+        try:
+            # Logical CPUs: count one per physical core when SMT is on.
+            with open("/sys/devices/system/cpu/smt/active", encoding = "utf-8") as f:
+                if f.read().strip() == "1":
+                    cores = max(1, cores // 2)
+        except OSError:
+            pass
+    threads = min(_OFFLOAD_THREAD_CAP, cores if split else cores // local)
+    return threads if threads > 1 else None
+
+
+def _offload_step_pre_hook(optimizer, args, kwargs):
+    state = optimizer.__dict__
+    on_cpu = state.get("_unsloth_offload_on_cpu")
+    if on_cpu is None:
+        on_cpu = state["_unsloth_offload_on_cpu"] = _optimizer_on_cpu(optimizer)
+    if not on_cpu or state.get("_unsloth_offload_threads_prev") is not None:
+        return None
+    target = state.get("_unsloth_offload_threads")
+    if target is None:
+        target = state["_unsloth_offload_threads"] = _offload_step_threads() or 0
+    current = torch.get_num_threads()
+    # Only a launcher's single thread is raised; a user's torch.set_num_threads(n > 1) is kept.
+    if (
+        not target
+        or target == current
+        or (current != 1 and "UNSLOTH_CPU_THREADS" not in os.environ)
+    ):
+        return None
+    torch.set_num_threads(target)
+    state["_unsloth_offload_threads_prev"] = current
+    if not state.get("_unsloth_offload_threads_said"):
+        state["_unsloth_offload_threads_said"] = True
+        _print_rank0(
+            f"Unsloth: native FSDP2 steps the CPU-offloaded optimizer on {target} threads per rank "
+            f"(was {current}: torchrun / accelerate launch set OMP_NUM_THREADS=1); UNSLOTH_CPU_THREADS "
+            "sets the count."
+        )
+    return None
+
+
+def _offload_step_post_hook(optimizer, args, kwargs):
+    previous = optimizer.__dict__.pop("_unsloth_offload_threads_prev", None)
+    if previous is not None:
+        torch.set_num_threads(previous)
+
+
+def _install_offload_step_threads(training_args, cpu_shards):
+    """Size torch's thread pool around optimizer steps over CPU-offloaded shards (CPUOffloadPolicy on a
+    GPU mesh; a CPU Trainer sizes its own pool). Global optimizer hooks, installed once."""
+    global _OFFLOAD_STEP_HOOKS
+    if not cpu_shards or _OFFLOAD_STEP_HOOKS is not None:
+        return False
+    if _trainer_uses_cpu(training_args) or not torch.cuda.is_available():
+        return False
+    try:
+        from torch.optim.optimizer import (
+            register_optimizer_step_post_hook,
+            register_optimizer_step_pre_hook,
+        )
+    except ImportError:
+        return False
+    _OFFLOAD_STEP_HOOKS = (
+        register_optimizer_step_pre_hook(_offload_step_pre_hook),
+        register_optimizer_step_post_hook(_offload_step_post_hook),
+    )
     return True
 
 

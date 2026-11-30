@@ -19,12 +19,41 @@ import torch
 __all__ = ["patch_block_compile"]
 
 _MARK = "_unsloth_block_compiled"
+
+
+def _deferred_compile(error):
+    """torch's fail_on_recompile stance (a layer-major window) refusing a compile: the caller retries the standard
+    way, so the block keeps its mode and the toolchain is not marked broken."""
+    return isinstance(error, RuntimeError) and "torch.compile stance is 'fail_on_recompile'" in str(
+        error
+    )
+
+
 # No max_autotune: it multiplies first-step compile time for every block.
 _COMPILE_OPTIONS = {
     "epilogue_fusion": True,
     "shape_padding": True,
     "triton.cudagraphs": False,
 }
+
+
+def _emulate_precision_casts_supported():
+    try:
+        import torch._inductor.config as inductor_config
+    except Exception:
+        return False
+    return hasattr(inductor_config, "emulate_precision_casts")
+
+
+# Keep eager's bf16 / fp16 rounding between fused ops. Without it a no-grad block (the DPO / KTO reference,
+# GRPO old-policy and reference logps, the first pass of a checkpointed layer) fused the two residual adds in
+# fp32 while the grad block rounds the first one to bf16 like eager: a fresh LoRA scored a DPO loss of 0.6954
+# on Qwen3-0.6B instead of log 2. UNSLOTH_BLOCK_EMULATE_PRECISION_CASTS=0 lets Inductor elide them again.
+if (
+    os.environ.get("UNSLOTH_BLOCK_EMULATE_PRECISION_CASTS", "1").strip() != "0"
+    and _emulate_precision_casts_supported()
+):
+    _COMPILE_OPTIONS["emulate_precision_casts"] = True
 
 
 def _strict_dynamo():
@@ -144,6 +173,10 @@ CPP_WRAPPER_STATS = {"regions": 0, "fallbacks": 0}
 # Non-empty once the C++ wrapper probe failed: no block of the process uses the C++ wrapper after that.
 _CPP_WRAPPER_BROKEN = []
 _CPP_WRAPPER_PROBED = {}
+# A probe whose build ran out of memory says nothing about the toolchain: the block class probes again after
+# another threshold's worth of calls, and only this many times before it keeps the Python wrapper.
+_CPP_WRAPPER_PROBE_OOM = "out of memory while building"
+_CPP_WRAPPER_PROBE_OOM_RETRIES = 3
 
 
 def _install_cpp_wrapper_param_fix():
@@ -234,8 +267,10 @@ def _cpp_wrapper_probe(device):
         except torch.OutOfMemoryError:
             raise
         except Exception as e:
+            if _deferred_compile(e):
+                raise  # a layer-major window may not compile: not a broken toolchain
             if isinstance(getattr(e, "inner_exception", None), torch.OutOfMemoryError):
-                return "out of memory while building"  # not a broken toolchain: not cached
+                return _CPP_WRAPPER_PROBE_OOM  # not a broken toolchain: not cached
             why = (str(e).strip().splitlines() or [type(e).__name__])[0][:200]
         _CPP_WRAPPER_PROBED[key] = why
         if why is not None:
@@ -268,6 +303,7 @@ def _new_cudagraph_state():
         "managers": {},
         "notes": set(),
         "auto": _new_auto_state(),
+        "kept": weakref.WeakSet(),
     }
 
 
@@ -386,6 +422,44 @@ def _graphed_call(compiled, device, *args, **kwargs):
 
 
 _BLOCK_NODE = "_unsloth_graphed_block"
+
+
+def _note_kept_backward(out):
+    """Track a grad-mode graphed call outside backward (a layer that keeps its activations) until its
+    backward starts: its saved tensors live in the pool until then."""
+    import torch.utils._pytree as pytree
+
+    for x in pytree.tree_leaves(out):
+        node = x.grad_fn if torch.is_tensor(x) else None
+        if node is None:
+            continue
+        kept = _CUDAGRAPH_STATE["kept"]
+        try:
+            kept.add(node)
+        except TypeError:
+            return out
+        ref = weakref.ref(node)
+
+        def started(grad_outputs):
+            n = ref()
+            if n is not None:
+                kept.discard(n)
+
+        node.register_prehook(started)
+        return out
+    return out
+
+
+def _kept_backward_manager(hidden_states):
+    """Manager to hold during a checkpoint recompute while kept layers await backward: every backward
+    graph clears the tree's one pending flag, so the recompute would free their saved activations."""
+    if not _CUDAGRAPH_STATE["kept"] or torch._C._current_graph_task_id() == -1:
+        return None
+    device = hidden_states.device.index if hidden_states.is_cuda else None
+    manager = _CUDAGRAPH_STATE["managers"].get(device)
+    if manager is None or not hasattr(manager, "running_forwards_with_pending_backwards"):
+        return None
+    return manager
 
 
 def _mark_block_outputs(out):
@@ -535,7 +609,9 @@ def _no_output_capture(layer):
     """Hide the trial forward from transformers output recording (an extra router_logits entry skews the aux loss)."""
     swapped = []
     for module in layer.modules():
-        fn = module.__dict__.get("forward")
+        # Through attribute lookup: inside a layer-major window transformers 4.x's capture wrappers are kept per
+        # thread by a class-level forward, not in the instance dict.
+        fn = getattr(module, "forward", None)
         # functools.wraps copies __qualname__, not the code object's.
         code = getattr(fn, "__code__", None)
         qual = getattr(code, "co_qualname", None)  # Python >= 3.11
@@ -1592,8 +1668,20 @@ def _relax_strict_dynamic(obj):
     return obj
 
 
-def _mark_seq_dynamic(seq_len, obj):
+def _mark_seq_dynamic(
+    seq_len,
+    obj,
+    batch = None,
+):
     if isinstance(obj, torch.Tensor):
+        # A 2-D float tensor not batch-first (batch given) is a RoPE cos/sin lookup table: never mark it.
+        if (
+            obj.dim() == 2
+            and obj.is_floating_point()
+            and batch is not None
+            and obj.shape[0] != batch
+        ):
+            return
         # A float tensor's last dim is a width even when it equals seq_len (mrope ids are int).
         last = obj.dim() - 1 if obj.dim() == 3 and obj.is_floating_point() else None
         for dim, size in enumerate(obj.shape):
@@ -1601,10 +1689,10 @@ def _mark_seq_dynamic(seq_len, obj):
                 torch._dynamo.maybe_mark_dynamic(obj, dim)
     elif isinstance(obj, (tuple, list)):
         for o in obj:
-            _mark_seq_dynamic(seq_len, o)
+            _mark_seq_dynamic(seq_len, o, batch)
     elif isinstance(obj, dict):
         for o in obj.values():
-            _mark_seq_dynamic(seq_len, o)
+            _mark_seq_dynamic(seq_len, o, batch)
 
 
 def _mark_batch_dynamic(batch, obj):
@@ -2782,6 +2870,7 @@ def _wrap(
         "region": None,
         "layers": set(),
         "calls": 0,
+        "probe_ooms": 0,
     }
 
     def cpp_wanted(kwargs):
@@ -2817,6 +2906,11 @@ def _wrap(
                     )
                     return False
             why = _cpp_wrapper_probe(hidden_states.device)
+            if why == _CPP_WRAPPER_PROBE_OOM and cpp["probe_ooms"] < _CPP_WRAPPER_PROBE_OOM_RETRIES:
+                # Memory pressure, not a broken toolchain: count the calls again and probe later.
+                cpp["probe_ooms"] += 1
+                cpp["calls"] = 0
+                return False
             if why is not None:
                 cpp["on"] = False
                 _rank0_note(
@@ -2894,7 +2988,13 @@ def _wrap(
         if skip_down:
             # Call scoped: only this call's tagged layer forward and fused MLP see it (no global, no thread).
             kwargs = {**kwargs, "_unsloth_skip_down": True}
+        held = _kept_backward_manager(hidden_states)
+        if held is not None:
+            held.running_forwards_with_pending_backwards = True
         out = _run(self, hidden_states, args, kwargs, mode)
+        if held is not None and hasattr(held, "update_generation"):
+            # A call outside the tree still started a dynamo generation.
+            held.update_generation()
         if skip_down and not trial:
             _fast_lora().MLP_DOWN_SKIP_STATS["skipped"] += 1
         if shared is not None:
@@ -2997,7 +3097,9 @@ def _wrap(
             if _input_grad_must_leave_pool(hidden_states):
                 # Leaf .grad outlives the generation; checkpoint backward recomputes first.
                 hidden_states = _CloneGrad.apply(hidden_states)
-            return _graphed_call(graphed(), device, self, hidden_states, *args, **kwargs)
+            return _note_kept_backward(
+                _graphed_call(graphed(), device, self, hidden_states, *args, **kwargs)
+            )
         if hidden_states.requires_grad and torch.is_grad_enabled():
             hidden_states = _CloneGrad.apply(hidden_states)
         return _clone_outputs(
@@ -3085,7 +3187,9 @@ def _wrap(
         if hidden_states.dim() == 3 and hidden_states.shape[1] > 1:
             kwargs = _normalise_mask(self, hidden_states, kwargs)
             hidden_states, args, kwargs = _relax_strict_dynamic((hidden_states, args, kwargs))
-            _mark_seq_dynamic(hidden_states.shape[1], (hidden_states, args, kwargs))
+            _mark_seq_dynamic(
+                hidden_states.shape[1], (hidden_states, args, kwargs), hidden_states.shape[0]
+            )
             if _DYNAMIC_BATCH and hidden_states.shape[0] > 1:
                 _mark_batch_dynamic(hidden_states.shape[0], (hidden_states, args, kwargs))
             _mark_packed_dynamic(kwargs)
@@ -3104,7 +3208,14 @@ def _wrap(
         nonreentrant = (
             bit == 2 and not checked & 2 and not _IN_TRIAL[0] and _in_nonreentrant_checkpoint()
         )
-        if (bit == 1 or nonreentrant) and not checked & trial_bit:
+        trial_due = (bit == 1 or nonreentrant) and not checked & trial_bit
+        if bit == 1 and _packed_kwargs(kwargs):
+            # Each packed kwargs set needs its own trial, or its replay graph compiles mid-backward.
+            packed_sig = tuple(sorted(k for k, v in kwargs.items() if v is not None))
+            trials = self.__dict__.setdefault("_unsloth_block_packed_trials", set())
+            trial_due = trial_due or packed_sig not in trials
+            trials.add(packed_sig)
+        if trial_due:
             # Grad-mode trial runs first (RNG forked); recomputes must not demote below it;
             # detaching hooks (_detached) keep the trial out of non-reentrant checkpoint frames.
             devices = [hidden_states.device.index] if hidden_states.is_cuda else []
@@ -3155,6 +3266,10 @@ def _wrap(
                 # flow, not a compile failure (demoting on it left the stock forward in every block).
                 # CheckpointError (forward / recompute mismatch) too: demoting would hide it.
                 if type(e).__name__ in ("_StopRecomputationError", "CheckpointError"):
+                    raise
+                # A layer-major window may not compile (torch's fail_on_recompile stance): it rolls back
+                # and the standard step compiles; not a broken block.
+                if _deferred_compile(e):
                     raise
                 # An OOM while Inductor compiles or autotunes is transient, not a compile failure.
                 if _backend_compile_failed(e) and isinstance(
@@ -3524,7 +3639,8 @@ def patch_block_compile(model):
         installed._unsloth_block_before = before
         wrapped.append(cls.__name__)
         _rebind_hooked_instances(model, cls, before)
-    for layer in compiled_layers:
+    # FP8 layers need eager's casts; the class region already keeps them unless they were opted out.
+    for layer in [] if _COMPILE_OPTIONS.get("emulate_precision_casts") else compiled_layers:
         if not any(m.__dict__.get("_unsloth_fp8_lora") is not None for m in layer.modules()):
             continue
         default = type(layer).forward
@@ -3541,6 +3657,7 @@ def patch_block_compile(model):
         if getattr(layer.forward, "__func__", None) is not precise:
             layer.forward = types.MethodType(precise, layer)
             layer.__dict__.pop("_unsloth_block_checked", None)
+            layer.__dict__.pop("_unsloth_block_packed_trials", None)
     if _COMPILE_OPTIONS.get("triton.cudagraphs") or (
         _CUDAGRAPH_MODE == "auto" and _auto_platform_reason() is None
     ):

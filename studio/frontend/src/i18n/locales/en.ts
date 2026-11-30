@@ -763,8 +763,9 @@ export const en = {
     shareDraft: "Share drafts across chats",
     shareDraftDescription: "Use one draft across chats and Compare. Off by default; each chat keeps its own draft.",
     title: "Composer",
-    plainText: "Plain text composer",
-    plainTextDescription: "Keep code, Markdown, and links as literal text. Turn off to show a formatted preview.",
+    draftPreview: "Formatted preview while typing",
+    draftPreviewDescription:
+      "Shows your draft above the message box with Markdown, code and tables rendered. What you send doesn't change.",
     richPaste: "Rich text paste",
     richPasteDescription: "Pastes links, tables and formatting as Markdown. {shortcut} pastes plain text. Full rich text composer coming soon.",
     showContext: "Context window usage",
@@ -1375,10 +1376,11 @@ export const en = {
       sandbox: "Security",
       accounts: "Accounts",
       general: "General",
-      profile: "Profile",
+      profile: "Account",
       appearance: "Appearance",
       resources: "System",
       chat: "Chat",
+      personalization: "Personalization",
       voice: "Voice",
       connections: "Connections",
       data: "Data",
@@ -1691,6 +1693,9 @@ export const en = {
       memoryAuto: "Auto",
       memoryLocked: "Set by UNSLOTH_STUDIO_SANDBOX_AS_GB",
       memoryInvalid: "Enter a whole number from {min} to {max}.",
+      fileSizeLabel: "File size limit",
+      fileSizeDescription: "Largest file one sandboxed Python or Terminal call can write. Raise it for builds that write large binaries. Applies from the next call. Default {defaultSize} MB.",
+      fileSizeLocked: "Set by UNSLOTH_STUDIO_SANDBOX_FSIZE_MB",
       restored: "Removed access from {count} folders.",
       hostPrepLabel: "Administrator setup",
       prepPrepared: "Done",
@@ -1727,6 +1732,7 @@ export const en = {
       levelHigh: "High",
       levelLow: "Low",
       levelHighShort: "Adds OS isolation to Python and Terminal",
+      editorMcpWarning: "{name} MCP runs code outside Unsloth’s sandbox, even with Sandbox High on. That code can access any file the app can, including files outside your project.",
       levelLowShort: "Software only. Risky code asks first",
       levelFullAccessNote: "Full access turns the sandbox off. This setting applies again when you pick another level.",
       learnMore: "Learn more",
@@ -2216,7 +2222,7 @@ export const en = {
           auto:
             "Runs routine tool calls on its own and only asks when an action looks risky, such as reading credentials, escalating privileges or running destructive commands.",
           off:
-            "Runs every tool call without asking. Python and terminal code still run in the sandbox, which limits which files they can reach on your computer. Without a working OS sandbox, risky calls ask first.",
+            "Enabled MCP tools use the server’s permissions and can run without asking. Python and Terminal use the selected sandbox level. Risky calls to those tools still ask when OS isolation is unavailable or Sandbox Low is selected.",
           full:
             "Runs every tool call without asking and turns off the code sandbox, so Python and terminal code can read and change any file your account can access.",
         },
@@ -2400,18 +2406,6 @@ export const en = {
         deviceGpu: "GPU",
         deviceLocked: "Set by {name}.",
         deviceSaveError: "Couldn't change the embedding device",
-        offlineDocs: {
-          folderLabel: "Offline Unsloth docs",
-          folderDescription: "Save the full Unsloth docs to a folder so they work without internet.",
-          folderHint: "Unsloth downloads unsloth.ai/docs/llms-full.txt into this folder as \"Unsloth Docs LLMs Full Text [Documentation] (date).md\", replacing the previous copy. Link the folder to a knowledge base to search the docs in chat while offline. The folder is kept across updates.",
-          choose: "Choose",
-          autoUpdateLabel: "Update docs with each release",
-          autoUpdateDescription: "Download a fresh copy the first time a new Unsloth version starts.",
-          downloadNow: "Download now",
-          downloading: "Downloading the docs…",
-          notDownloaded: "Not downloaded yet",
-          lastUpdated: "Updated {date} for {release}",
-        },
       },
       storage: {
         sectionTitle: "Storage",
@@ -2472,7 +2466,7 @@ export const en = {
       },
     },
     profile: {
-      title: "Profile",
+      title: "Account",
       description: "How your profile appears in Unsloth.",
       changePicture: "Change profile picture",
       uploadPhoto: "Upload photo",
@@ -3836,6 +3830,9 @@ export const en = {
         backendNone: "unavailable",
         mediaImages: "Reads text and images.",
         mediaText: "Reads text only.",
+        connectionImages: "Send images",
+        connectionImagesDescription:
+          "Forward images to this connection. Only when the remote model reads them: a text-only server refuses the request.",
         checking: "Checking…",
         notDownloaded: "Not downloaded · {size}",
         downloading: "Downloading…",
@@ -5103,6 +5100,9 @@ export const en = {
       saveHistoryDescription: "Kept in this browser only.",
       showPrompt: "Show prompt",
       showPromptDescription: "See exact instructions sent to the model.",
+      keepNames: "Keep original names",
+      keepNamesDescription:
+        "Show each name's original spelling after it, like डेविन वे (Devin Way).",
     },
     history: {
       notSaved: "Not saved to History: the browser's storage is full.",
@@ -5229,6 +5229,7 @@ export const en = {
       modelNoteAllowed: "Loads this model only while you're away from Unsloth, then puts back what you had.",
       modelEmpty: "Download a model in Model hub or add a connection to choose another.",
       modelMissing: "{model} (not on this device)",
+      modelIncompatible: "{model} requires a text-capable replacement",
       allowLoad: "Switch automatically when I'm away",
       allowLoadHint:
         "When this task is due and you haven't used Unsloth for 5 minutes, it loads this model without asking, runs the task, then switches back to the model you had. If you're using Unsloth or training at that time, the run is skipped and your model is left alone. Off, Unsloth asks before loading.",

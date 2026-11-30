@@ -316,11 +316,27 @@ def test_ltx2_decoder_end_to_end(monkeypatch, engage_on_cpu):
 
 
 def test_video_backend_installs_after_frame_pad_fix():
+    """The per-tap rewrite runs after the frame pad fix, in the same load path. Checked by call site, not by
+    character distance: #20254 put the patch embed install between them, which changed nothing about the VAE."""
     src = (_BACKEND / "core" / "inference" / "video.py").read_text(encoding = "utf-8")
-    ast.parse(src)
-    pad = src.index("install_frame_pad_fix(pipe, target, logger = logger)")
-    pertap = src.index("install_vae_rocm_pertap(pipe, target, logger = logger)")
-    assert 0 < pertap - pad < 600
+    tree = ast.parse(src)
+
+    def sites(name):
+        return [
+            (func, call.lineno)
+            for func in ast.walk(tree)
+            if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef))
+            for call in ast.walk(func)
+            if isinstance(call, ast.Call) and getattr(call.func, "id", None) == name
+        ]
+
+    pads, pertaps = sites("install_frame_pad_fix"), sites("install_vae_rocm_pertap")
+    assert pertaps, "video.py no longer installs the VAE per-tap rewrite"
+    for func, line in pertaps:
+        before = [p for f, p in pads if f is func and p < line]
+        assert (
+            before
+        ), f"{func.name}: install_vae_rocm_pertap (line {line}) runs before install_frame_pad_fix"
     assert '"vae_rocm_pertap_conv"' in src
 
 

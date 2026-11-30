@@ -798,9 +798,9 @@ export const he = {
     shareDraft: "שיתוף טיוטות בין שיחות",
     shareDraftDescription: "שימוש בטיוטה אחת בשיחות ובהשוואה. כבוי כברירת מחדל; כל שיחה שומרת טיוטה משלה.",
     title: "עורך ההודעות",
-    plainText: "עורך טקסט פשוט",
-    plainTextDescription:
-      "שמור קוד, Markdown וקישורים כטקסט מילולי. כבה כדי להציג תצוגה מקדימה מעוצבת.",
+    draftPreview: "תצוגה מקדימה מעוצבת בזמן ההקלדה",
+    draftPreviewDescription:
+      "מציג את הטיוטה מעל תיבת ההודעה עם Markdown, קוד וטבלאות מעוצבים. מה שנשלח לא משתנה.",
     richPaste: "הדבקת טקסט מעוצב",
     richPasteDescription: "מדביק קישורים, טבלאות ועיצוב כ-Markdown. {shortcut} מדביק טקסט פשוט. עורך טקסט עשיר מלא בקרוב.",
     showContext: "שימוש בחלון ההקשר",
@@ -1415,10 +1415,11 @@ export const he = {
       sandbox: "אבטחה",
       accounts: "חשבונות",
       general: "כללי",
-      profile: "פרופיל",
+      profile: "חשבון",
       appearance: "מראה",
       resources: "מערכת",
       chat: "צ'אט",
+      personalization: "התאמה אישית",
       voice: "קול",
       connections: "חיבורים",
       data: "נתונים",
@@ -1741,6 +1742,9 @@ export const he = {
       memoryAuto: "אוטומטי",
       memoryLocked: "הוגדר על ידי UNSLOTH_STUDIO_SANDBOX_AS_GB",
       memoryInvalid: "יש להזין מספר שלם מ-{min} עד {max}.",
+      fileSizeLabel: "מגבלת גודל קובץ",
+      fileSizeDescription: "הקובץ הגדול ביותר שקריאה אחת של Python או Terminal בארגז החול יכולה לכתוב. הגדילו אותה לבניות שכותבות קבצים בינאריים גדולים. חל מהקריאה הבאה. ברירת מחדל {defaultSize} MB.",
+      fileSizeLocked: "הוגדר על ידי UNSLOTH_STUDIO_SANDBOX_FSIZE_MB",
       restored: "הגישה הוסרה מ-{count} תיקיות.",
       hostPrepLabel: "הגדרת מנהל מערכת",
       prepPrepared: "בוצע",
@@ -1781,6 +1785,7 @@ export const he = {
       levelHigh: "גבוהה",
       levelLow: "נמוכה",
       levelHighShort: "מוסיף בידוד מערכת הפעלה ל-Python ולטרמינל",
+      editorMcpWarning: "{name} MCP מריץ קוד עם ההרשאות של האפליקציה מחוץ לארגז החול של Unsloth, גם כאשר רמת ארגז החול גבוהה. הקוד יכול לגשת לקבצים מחוץ לפרויקט שלך.",
       levelLowShort: "תוכנה בלבד. קוד מסוכן שואל קודם",
       levelFullAccessNote:
         "גישה מלאה מכבה את ארגז החול. הגדרה זו חלה שוב כאשר תבחר רמה אחרת.",
@@ -2250,7 +2255,7 @@ export const he = {
         details: {
           ask: "שואל לפני כל קריאה לכלי, כולל קוד Terminal ו-Python, חיפושים באינטרנט, עריכת קבצים וכלי MCP. כלים שמורצים על ידי ספק חיצוני אינם מושהים.",
           auto: "מריץ קריאות שגרתיות לכלים בעצמו ושואל רק כשפעולה נראית מסוכנת, כגון קריאת פרטי התחברות, הסלמת הרשאות או הרצת פקודות הרסניות.",
-          off: "מריץ כל קריאה לכלי בלי לשאול. קוד Python ו-Terminal עדיין רץ בארגז החול, שמגביל לאילו קבצים במחשב שלך הוא יכול לגשת. ללא ארגז חול פעיל של מערכת ההפעלה, קריאות מסוכנות ישאלו קודם.",
+          off: "כלי MCP שהופעלו משתמשים בהרשאות השרת ויכולים לפעול בלי לבקש אישור. Python והטרמינל משתמשים ברמת ארגז החול שנבחרה. קריאות מסוכנות לכלים האלה עדיין דורשות אישור כאשר בידוד מערכת ההפעלה אינו זמין או כאשר נבחרה רמת ארגז חול נמוכה.",
           full: "מריץ כל קריאה לכלי בלי לשאול ומכבה את ארגז החול של הקוד, כך שקוד Python ו-Terminal יכול לקרוא ולשנות כל קובץ שהחשבון שלך יכול לגשת אליו.",
         },
       },
@@ -2435,18 +2440,6 @@ export const he = {
         deviceGpu: "GPU",
         deviceLocked: "מוגדר על ידי {name}.",
         deviceSaveError: "לא ניתן היה לשנות את התקן ההטמעה",
-        offlineDocs: {
-          folderLabel: "תיעוד Unsloth במצב לא מקוון",
-          folderDescription: "שומר את התיעוד המלא של Unsloth בתיקייה כדי שיעבוד בלי אינטרנט.",
-          folderHint: "Unsloth מוריד את unsloth.ai/docs/llms-full.txt לתיקייה הזו בשם \"Unsloth Docs LLMs Full Text [Documentation] (date).md\" ומחליף את העותק הקודם. קשרו את התיקייה למאגר ידע כדי לחפש בתיעוד מהצ׳אט גם בלי חיבור. התיקייה נשמרת בין עדכונים.",
-          choose: "בחירה",
-          autoUpdateLabel: "עדכון התיעוד בכל גרסה",
-          autoUpdateDescription: "הורדת עותק חדש בהפעלה הראשונה של גרסת Unsloth חדשה.",
-          downloadNow: "הורדה עכשיו",
-          downloading: "מוריד את התיעוד…",
-          notDownloaded: "עדיין לא הורד",
-          lastUpdated: "עודכן ב-{date} עבור {release}",
-        },
       },
       storage: {
         sectionTitle: "אחסון",
@@ -2507,7 +2500,7 @@ export const he = {
       },
     },
     profile: {
-      title: "פרופיל",
+      title: "חשבון",
       description: "כיצד הפרופיל שלך מופיע ב-Unsloth.",
       changePicture: "שנה תמונת פרופיל",
       uploadPhoto: "העלה תמונה",
@@ -3983,6 +3976,9 @@ export const he = {
         backendNone: "לא זמין",
         mediaImages: "קורא טקסט ותמונות.",
         mediaText: "קורא טקסט בלבד.",
+        connectionImages: "שליחת תמונות",
+        connectionImagesDescription:
+          "העברת תמונות לחיבור הזה. רק אם המודל המרוחק קורא אותן: שרת טקסט בלבד ידחה את הבקשה.",
         checking: "בודק…",
         notDownloaded: "לא הורד · {size}",
         downloading: "מוריד…",
@@ -5160,6 +5156,9 @@ export const he = {
       saveHistoryDescription: "נשמרת בדפדפן הזה בלבד.",
       showPrompt: "הצג פרומפט",
       showPromptDescription: "הצגת ההוראות המדויקות שנשלחות למודל.",
+      keepNames: "שמירת שמות מקוריים",
+      keepNamesDescription:
+        "הצגת האיות המקורי של כל שם אחריו, למשל डेविन वे (Devin Way).",
     },
     history: {
       notSaved: "לא נשמר בהיסטוריה: האחסון של הדפדפן מלא.",
@@ -5274,6 +5273,7 @@ export const he = {
       modelNoteAllowed: "עובר למודל הזה רק כשאינך משתמש ב-Unsloth, ואז חוזר למה שהיה.",
       modelEmpty: "הורד מודל ממרכז המודלים או הוסף חיבור כדי לבחור מודל אחר.",
       modelMissing: "{model} (לא במכשיר הזה)",
+      modelIncompatible: "{model} (לא תומך בפלט טקסט)",
       allowLoad: "להחליף אוטומטית כשאני לא כאן",
       allowLoadHint:
         "כשמגיע זמן המשימה ולא השתמשת ב-Unsloth במשך 5 דקות, היא טוענת את המודל הזה בלי לשאול, מריצה את המשימה ואז חוזרת למודל שהיה לך. אם באותו זמן אתה משתמש ב-Unsloth או שמתבצע אימון, ההרצה מדולגת והמודל שלך נשאר כמו שהוא. כשהאפשרות כבויה, Unsloth שואל לפני הטעינה.",

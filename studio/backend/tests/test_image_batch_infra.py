@@ -191,7 +191,11 @@ def test_a_flux3_load_without_the_capability_renders_alone_and_says_why(studio):
     assert all(r.status_code == 200 for r in responses)
     assert _alone(backend) == ["a fox", "a cat"]
     assert _batched_calls(backend) == []
-    assert trace.snapshot()["fallbacks"].get("family renders one image per forward") == 2
+    # The route admits FLUX.3; this load's family (no batched_forward) is refused by the engine plan.
+    from core.inference.diffusion_families import detect_family
+
+    assert adapters.batched_forward(detect_family("", name))
+    assert trace.snapshot()["fallbacks"].get("engine policy or prompt layout") == 2
 
 
 # ------------------------------------------------------------------------------------------- policy
@@ -452,6 +456,50 @@ def _fake_generate(cost, *, leak = False):
         return {"images": [_Image(hash((p, s)) + noise) for p, s in zip(rows, row_seeds)]}
 
     return generate, clock, calls
+
+
+def test_the_race_warms_its_batches_inside_the_off_request_scope(monkeypatch):
+    """Qwen-Image-2.1 compiles a mixed-length batch only off-request: the race's warm-ups must open that scope,
+    or it splits the prompts by length and races separate forwards instead of the shared one."""
+    import contextlib
+
+    from core.inference import diffusion_qwenimage21 as q21
+
+    monkeypatch.setattr(race, "record", lambda *a, **k: True)
+    scoped: list = []
+    inside = {"on": False}
+
+    @contextlib.contextmanager
+    def warming():
+        inside["on"] = True
+        try:
+            yield
+        finally:
+            inside["on"] = False
+
+    monkeypatch.setattr(q21, "warming_mixed_lengths", warming)
+    generate, clock, _calls = _fake_generate(lambda rows: 1.0 + 0.5 * (rows - 1))
+
+    def watched(*args, **kwargs):
+        scoped.append((len(kwargs.get("prompts") or [None]), inside["on"]))
+        return generate(*args, **kwargs)
+
+    race.run_race(
+        watched,
+        types.SimpleNamespace(cuda_graphs = ()),
+        idle = lambda: True,
+        width = 512,
+        height = 512,
+        sizes = (2,),
+        repeats = 1,
+        clock = lambda: clock["t"],
+    )
+    batched = [on for rows, on in scoped if rows > 1]
+    assert (
+        batched and batched[0] is True
+    ), "the untimed batched warm-up runs in the off-request scope"
+    assert not any(on for rows, on in scoped if rows == 1), "solo renders never open it"
+    assert batched[1:] and not any(batched[1:]), "timed arms run as a request would"
 
 
 def test_the_race_promotes_a_real_win_and_reports_an_exact_path(monkeypatch):
@@ -1157,7 +1205,7 @@ def test_the_race_records_the_layout_of_its_prompts(monkeypatch):
     assert report["sizes"]["2"]["layout"] == race.layout_token(("t5", 256))
 
 
-def test_an_out_of_memory_size_is_a_persisted_loss_and_the_race_goes_on(monkeypatch):
+def test_an_out_of_memory_size_is_a_reported_loss_not_persisted_and_the_race_goes_on(monkeypatch):
     stored = {}
     monkeypatch.setattr(
         race,
@@ -1188,7 +1236,7 @@ def test_an_out_of_memory_size_is_a_persisted_loss_and_the_race_goes_on(monkeypa
     )
     four = report["sizes"]["4"]
     assert four["promoted"] is False and "out of memory" in four["failed"]
-    assert stored[4]["promoted"] is False and 4 in dropped
+    assert 4 not in stored and four["persisted"] is False and 4 in dropped
     assert "2" in report["sizes"] and stored[2]["promoted"] is True
 
 
@@ -1323,3 +1371,11 @@ def test_the_race_labels_its_batched_calls_and_verdicts_with_its_canvas(monkeypa
     assert report["sizes"]["2"]["graph_canvas"] == want
     assert want in seen and None in seen  # solo renders carry no canvas label
     assert cg._BATCH_CANVAS.get() is None
+
+
+def test_hidream_requests_batch_across_users():
+    # G2a on L4 (int8, streamed, compiled): a target row is bit-identical whatever its neighbour is; the batched-vs-solo
+    # move equals a one-rounding nudge of a solo run, so it is batch-size numerics, not cross-row coupling.
+    from core.inference import diffusion_families as families
+    for name in ("hidream-i1-full", "hidream-i1-dev", "hidream-i1-fast"):
+        assert adapters.batched_forward(families.detect_family("", name)) is True

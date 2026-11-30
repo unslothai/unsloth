@@ -9006,6 +9006,46 @@ _DECISION_ONLY_GGUF_TYPES = frozenset(
 )
 
 
+def client_tool_calls_in(
+    tool_calls,
+    client_tool_names,
+    resolve_name = None,
+) -> list[dict]:
+    """A turn's calls to caller-run tools, as OpenAI tool_calls with string arguments."""
+    if not tool_calls or not client_tool_names:
+        return []
+    calls = []
+    for call in tool_calls:
+        function = call.get("function") or {}
+        name = str(function.get("name") or "").strip()
+        # Heal like the executor would, or a near spelling of a client tool runs server-side.
+        if resolve_name is not None:
+            name = resolve_name(name)
+        if name not in client_tool_names:
+            continue
+        arguments = function.get("arguments")
+        if arguments is None:
+            arguments = "{}"
+        elif not isinstance(arguments, str):
+            arguments = json.dumps(arguments, ensure_ascii = False)
+        call_id = call.get("id")
+        # The text parser numbers calls per turn (call_0, call_1, ...); those repeat across turns.
+        if (
+            not isinstance(call_id, str)
+            or not call_id.strip()
+            or re.fullmatch(r"call_\d+", call_id)
+        ):
+            call_id = f"call_{uuid.uuid4().hex[:24]}"
+        calls.append(
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {"name": name, "arguments": arguments},
+            }
+        )
+    return calls
+
+
 class LlamaCppBackend:
     """Held across the teardown check and publish, never a health wait; class-level for __new__ doubles."""
 
@@ -40957,6 +40997,7 @@ class LlamaCppBackend:
         chat_template_kwargs: Optional[dict] = None,
         mcp_match_exchange: Optional[dict] = None,
         record_cut_thought: bool = True,
+        client_tool_names: Optional[frozenset] = None,
     ) -> Generator[dict, None, None]:
         """
         Agentic loop: let the model call tools, execute them, and continue.
@@ -41374,6 +41415,7 @@ class LlamaCppBackend:
             session_id = session_id,
             thread_id = thread_id,
             loaded_mcp_tools = (mcp_match_exchange or {}).get("names", ()),
+            client_tool_names = client_tool_names or (),
         )
 
         def _tool_succeeded(tool_name: str) -> bool:
@@ -41424,6 +41466,11 @@ class LlamaCppBackend:
         from core.inference.chat_template_helpers import sweep_cache as _sweep_cache
 
         _markup_cache = _sweep_cache()
+
+        def _sendable(messages, markup_cache):
+            return neutralize_control_markup_in_messages(
+                tool_controller.messages_to_send(messages), markup_cache, self.markup_profile
+            )
 
         def _evict_until_it_fits(
             candidate,
@@ -41869,9 +41916,7 @@ class LlamaCppBackend:
             yield from _initial_search_events()
             payload = {
                 # Re-run each iteration: tool results may contain forged turns.
-                "messages": neutralize_control_markup_in_messages(
-                    conversation, _markup_cache, self.markup_profile
-                ),
+                "messages": _sendable(conversation, _markup_cache),
                 "stream": True,
                 "stream_options": {"include_usage": True},
                 "temperature": temperature,
@@ -42006,9 +42051,7 @@ class LlamaCppBackend:
                                 background = True,
                             )["counts"]
                         )
-                    payload["messages"] = neutralize_control_markup_in_messages(
-                        conversation, _markup_cache, self.markup_profile
-                    )
+                    payload["messages"] = _sendable(conversation, _markup_cache)
                     if truncation:
                         if _records_boundary(truncation):
                             truncation.update(
@@ -42098,9 +42141,7 @@ class LlamaCppBackend:
                             )
                             if _n_roomy:
                                 conversation[:] = _roomy
-                                payload["messages"] = neutralize_control_markup_in_messages(
-                                    conversation, _markup_cache, self.markup_profile
-                                )
+                                payload["messages"] = _sendable(conversation, _markup_cache)
                                 logger.info(
                                     "Compacted %d completed tool call(s) for reply room: "
                                     "prompt was %d tokens against a %d-token budget",
@@ -43219,25 +43260,6 @@ class LlamaCppBackend:
                     yield _build_metadata_event(_iter_usage, _iter_timings, _iter_finish_reason)
                     return
 
-                # ── Execute tool calls ──
-                # Progress made: reset stall counters and restore thinking.
-                _length_continuations = 0
-                _thought_before_retries = ""
-                _effective_enable_thinking = enable_thinking
-                _effective_reasoning_effort = reasoning_effort
-                # Captured before the reset: later records must merge into a resumed partial.
-                _merge_into_partial = continue_final_message
-                continue_final_message = _caller_continue_final_message
-                _accumulated_completion_tokens += (
-                    _backfill_usage_from_timings(_iter_usage, _iter_timings) or {}
-                ).get("completion_tokens", 0)
-                _it = _iter_timings or {}
-                _accumulated_predicted_ms += _it.get("predicted_ms", 0)
-                _accumulated_predicted_n += _it.get("predicted_n", 0)
-                # Refreshes the context meter from the usage llama-server already reported (no
-                # recount). Sent once the first tool is running, so it never delays a tool.
-                _pending_context_usage = _context_usage_event(_iter_usage, _iter_timings)
-
                 _over_cap: list = []
                 if tool_calls and not has_structured_tc and len(tool_calls) > 1:
                     _seen_keys: set = set()
@@ -43299,6 +43321,53 @@ class LlamaCppBackend:
                 if disable_parallel_tool_use and tool_calls and len(tool_calls) > 1:
                     tool_calls = tool_calls[:1]
                     _over_cap = []
+
+                # After dedupe and the parallel cut; batched Unsloth calls do not run.
+                _client_calls = client_tool_calls_in(
+                    tool_calls,
+                    (client_tool_names or frozenset()) & _enabled_tool_names,
+                    tool_controller.resolved_tool_name,
+                )
+                if _client_calls:
+                    for _pid, _pname in provisional_started_tool_calls.items():
+                        if _pid not in resolved_provisional_tool_call_ids:
+                            resolved_provisional_tool_call_ids.add(_pid)
+                            yield {
+                                "type": "tool_end",
+                                "tool_name": _pname,
+                                "tool_call_id": _pid,
+                                "result": "",
+                                "provenance": provisional_tool_provenance(_pname),
+                            }
+                    logger.info(
+                        f"Returning {len(_client_calls)} client tool call(s) to the caller: "
+                        + ", ".join(call["function"]["name"] for call in _client_calls)
+                    )
+                    yield {"type": "status", "text": ""}
+                    yield {
+                        "type": "client_tool_calls",
+                        "tool_calls": _client_calls,
+                        "content": content_text or "",
+                    }
+                    yield _build_metadata_event(_iter_usage, _iter_timings, "tool_calls")
+                    return
+
+                # Progress made: reset stall counters and restore thinking.
+                _length_continuations = 0
+                _thought_before_retries = ""
+                _effective_enable_thinking = enable_thinking
+                _effective_reasoning_effort = reasoning_effort
+                # Captured before the reset: later records must merge into a resumed partial.
+                _merge_into_partial = continue_final_message
+                continue_final_message = _caller_continue_final_message
+                _accumulated_completion_tokens += (
+                    _backfill_usage_from_timings(_iter_usage, _iter_timings) or {}
+                ).get("completion_tokens", 0)
+                _it = _iter_timings or {}
+                _accumulated_predicted_ms += _it.get("predicted_ms", 0)
+                _accumulated_predicted_n += _it.get("predicted_n", 0)
+                # Reuses llama-server's reported usage (no recount); sent after the first tool starts.
+                _pending_context_usage = _context_usage_event(_iter_usage, _iter_timings)
 
                 assistant_msg: dict = {"role": "assistant", "content": content_text}
                 if reasoning_accum.strip():
@@ -44504,9 +44573,7 @@ class LlamaCppBackend:
                 logger.debug("tool loop final recost failed", exc_info = True)
 
         stream_payload = {
-            "messages": neutralize_control_markup_in_messages(
-                conversation, None, self.markup_profile
-            ),
+            "messages": _sendable(conversation, None),
             "stream": True,
             "temperature": temperature,
             "top_p": top_p,
@@ -44630,9 +44697,7 @@ class LlamaCppBackend:
 
                 context_refusal.record_fit(truncation)
                 # Copy because neutralization may return `conversation` itself.
-                _refit_messages = list(
-                    neutralize_control_markup_in_messages(conversation, None, self.markup_profile)
-                )
+                _refit_messages = list(_sendable(conversation, None))
                 if _refit_tail:
                     if _refit_tail_merged and trailing_assistant_text(_refit_messages) is not None:
                         _refit_messages[-1:] = _refit_tail
@@ -44661,7 +44726,9 @@ class LlamaCppBackend:
                         )
                         if _refit_evicted is not None:
                             # Nothing else is safe to evict.
-                            stream_payload["messages"] = _refit_evicted
+                            stream_payload["messages"] = tool_controller.messages_to_send(
+                                _refit_evicted
+                            )
                 if truncation:
                     if _records_boundary(truncation):
                         truncation.update(
@@ -44963,7 +45030,9 @@ class LlamaCppBackend:
                                 _candidate_messages = _evicted_f
                                 _served = True
                         if _served:
-                            stream_payload["messages"] = _candidate_messages
+                            stream_payload["messages"] = tool_controller.messages_to_send(
+                                _candidate_messages
+                            )
                             _record_refit_tail(_candidate_messages, _continuation_tail, _merged_f)
                             _final_replayed_chars = len(_last_emitted)
                             stream_payload["continue_final_message"] = True
@@ -45066,7 +45135,9 @@ class LlamaCppBackend:
                                     _candidate_r = _evicted_r
                                     _served_r = True
                             if _served_r:
-                                stream_payload["messages"] = _candidate_r
+                                stream_payload["messages"] = tool_controller.messages_to_send(
+                                    _candidate_r
+                                )
                                 # Preserve both recovery messages across a respawn.
                                 _record_refit_tail(_candidate_r, _recovery_tail, _merged_r)
                                 # User-ended recovery invalidates continuation flags.
