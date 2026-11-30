@@ -3660,7 +3660,12 @@ def test_a_boundary_saved_without_a_screenshot_replays_without_evicting_live_tur
 
     image = _image_turn("The depot sign.", payload = 2)
     question = {"role": "user", "content": "What changed in the last section?"}
-    messages = [image, {"role": "assistant", "content": "Image received."}, *_thread()[1:], question]
+    messages = [
+        image,
+        {"role": "assistant", "content": "Image received."},
+        *_thread()[1:],
+        question,
+    ]
 
     def priced_count(messages):
         return count(messages_with_priced_images(messages, lambda _part: 35))

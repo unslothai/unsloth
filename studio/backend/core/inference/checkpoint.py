@@ -364,8 +364,7 @@ def _with_evicted_image_turn(messages: list[dict], kept: list[dict]) -> Optional
             or id(user) in alive
             or not isinstance(content, list)
             or not any(
-                isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES
-                for part in content
+                isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES for part in content
             )
         ):
             continue
@@ -577,10 +576,7 @@ def fit_checkpoint_context(
         if replayed:
             if keep_image:
                 retained = _with_evicted_image_turn(messages, candidate)
-                if (
-                    retained is not None
-                    and count_tokens(_project(retained)[0]) <= prompt_target
-                ):
+                if retained is not None and count_tokens(_project(retained)[0]) <= prompt_target:
                     candidate = retained
             fitted = candidate
             dropped = replayed
