@@ -350,11 +350,8 @@ def tiled_apply(
     if image.device.type == "mps":
         try:
             from core.inference.diffusion_device import mps_is_discrete
-
             sync_mps = bool(
-                mps_is_discrete()
-                and hasattr(torch, "mps")
-                and hasattr(torch.mps, "synchronize")
+                mps_is_discrete() and hasattr(torch, "mps") and hasattr(torch.mps, "synchronize")
             )
         except Exception:  # noqa: BLE001
             pass
@@ -393,9 +390,11 @@ def _empty_device_cache(torch: Any, device: Any = None) -> None:
     try:
         if (not dev_type or dev_type == "cuda") and torch.cuda.is_available():
             torch.cuda.empty_cache()
-        if (not dev_type or dev_type == "mps") and getattr(
-            getattr(torch, "backends", None), "mps", None
-        ) is not None and torch.backends.mps.is_available():
+        if (
+            (not dev_type or dev_type == "mps")
+            and getattr(getattr(torch, "backends", None), "mps", None) is not None
+            and torch.backends.mps.is_available()
+        ):
             sync = getattr(getattr(torch, "mps", None), "synchronize", None)
             if callable(sync):
                 sync()
@@ -539,7 +538,6 @@ def upscale_with_model(
     if dev.type == "mps":
         try:
             from core.inference.diffusion_device import mps_is_discrete
-
             if mps_is_discrete():
                 # 4 GB discrete AMD MPS runs FP32 4x ESRGAN; 512/256 px tiles OOM before retrying 128 px.
                 tile = min(tile, OOM_MIN_TILE)
@@ -607,7 +605,6 @@ def upscale_with_model(
     released = not keep_resident
     if released and dev.type in ("cuda", "mps"):
         import gc
-
         gc.collect()
         _empty_device_cache(torch, dev)
     return UpscaleOutcome(

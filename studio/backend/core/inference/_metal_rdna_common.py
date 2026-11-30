@@ -124,9 +124,7 @@ class MetalLibrary:
 @functools.lru_cache(maxsize = 1)
 def dummy_bias_mps() -> Any:
     import torch
-
     return torch.zeros(1, dtype = torch.float32, device = "mps")
-
 
 
 def scale_activations_to_half(lib: Any, x2: Any, target_max: float) -> tuple[Any, Any]:

@@ -49,7 +49,8 @@ def _splitk_superblocks() -> int:
     return _DEFAULT_SPLITK_SB
 
 
-_K64_LOW = Template(r"""
+_K64_LOW = Template(
+    r"""
 kernel void gemm_${format}_64x128_h2(
     device const half *A [[buffer(0)]],
     device const float *A_scale [[buffer(1)]],
@@ -118,9 +119,11 @@ $decode
         }
     }
 $epilogue
-""".strip("\n"))
+""".strip("\n")
+)
 
-_K64_HIGH = Template(r"""
+_K64_HIGH = Template(
+    r"""
 kernel void gemm_${format}_64x128_h2(
     device const half *A [[buffer(0)]],
     device const float *A_scale [[buffer(1)]],
@@ -191,7 +194,8 @@ $decode
         }
     }
 $epilogue
-""".strip("\n"))
+""".strip("\n")
+)
 
 _K64_HIGH_Q4K = (
     r"""
@@ -279,7 +283,8 @@ _K64_HIGH_Q5K = (
 """.strip("\n"),
 )
 
-_K128 = Template(r"""
+_K128 = Template(
+    r"""
 kernel void gemm_${format}_128x128_db_splitk(
     device const half *A [[buffer(0)]],
     device const float *A_scale [[buffer(1)]],
@@ -406,7 +411,8 @@ $decode
         }
     }
 }
-""".strip("\n"))
+""".strip("\n")
+)
 
 _K128_Q4K = (
     r"""
@@ -599,9 +605,7 @@ def _k_low_fragments(fragments: tuple[str, str], *, split: bool) -> tuple[str, s
 
 def _k_quant_kernel(template: Template, quant: str, fragments: tuple[str, str]) -> str:
     block, decode = (Template(fragment).substitute(format = quant) for fragment in fragments)
-    return template.substitute(
-        format = quant, block = block, decode = decode, epilogue = K64_EPILOGUE
-    )
+    return template.substitute(format = quant, block = block, decode = decode, epilogue = K64_EPILOGUE)
 
 
 _K_QUANT_KERNELS = "\n\n".join(
@@ -797,7 +801,6 @@ _get_lib = _LIBRARY.get
 @functools.lru_cache(maxsize = 64)
 def _kslice_tensor(s0: int, s1: int, is_first: bool, is_last: bool) -> Any:
     import torch
-
     return torch.tensor(
         [s0, s1, 1 if is_first else 0, 1 if is_last else 0],
         dtype = torch.uint32,
@@ -819,14 +822,15 @@ def _gguf_torch_linear_eligible(torch: Any, qname: str, m: int, n: int, k: int) 
         and mps_amd_gemm_enabled(torch)
         and (
             qname == "Q8_0"
-            or (has_mps_fp16_accumulation(torch) and torch.backends.mps.matmul.allow_fp16_accumulation)
+            or (
+                has_mps_fp16_accumulation(torch)
+                and torch.backends.mps.matmul.allow_fp16_accumulation
+            )
         )
     )
 
 
-def _gguf_torch_linear(
-    lib: Any, x: Any, raw: Any, bias: Any, qname: str, n: int, k: int
-) -> Any:
+def _gguf_torch_linear(lib: Any, x: Any, raw: Any, bias: Any, qname: str, n: int, k: int) -> Any:
     """Dequantize once for all activation chunks, with FP32 row/column rescaling."""
     import torch
     from torch.nn.functional import linear
@@ -838,9 +842,7 @@ def _gguf_torch_linear(
     dims = torch.tensor(
         [k, k // (256 if q2 else 32), int(q2), 0], dtype = torch.uint32, device = x.device
     )
-    lib.dequant_gguf_rows_half(
-        raw, scratch, weight_scales, dims, threads = n * 64, group_size = 64
-    )
+    lib.dequant_gguf_rows_half(raw, scratch, weight_scales, dims, threads = n * 64, group_size = 64)
 
     def run_chunk(rows: Any) -> Any:
         x_half, activation_scales = scale_activations_to_half(lib, rows, target_max = 2.0)
@@ -910,7 +912,6 @@ def gguf_linear_mps(
         budget = 0.8 * torch.mps.recommended_max_memory()
         if torch.mps.current_allocated_memory() + staged_bytes <= budget:
             from .diffusion_batched import is_oom_error
-
             try:
                 out = _gguf_torch_linear(lib, x2, raw, b_f32 if has_bias else None, qname, N, K)
             except RuntimeError as error:
@@ -943,7 +944,17 @@ def gguf_linear_mps(
             for s0 in range(0, sb_total, chunk_sb):
                 s1 = min(s0 + chunk_sb, sb_total)
                 kslice = _kslice_tensor(s0, s1, s0 == 0, s1 == sb_total)
-                fn(x_h, a_sc, raw, out_buf, dims, b_f32, kslice, threads = grid, group_size = (16, 16, 1))
+                fn(
+                    x_h,
+                    a_sc,
+                    raw,
+                    out_buf,
+                    dims,
+                    b_f32,
+                    kslice,
+                    threads = grid,
+                    group_size = (16, 16, 1),
+                )
         else:
             x_h, a_sc = scale_activations_to_half(lib, x_slice, target_max = 2.0)
             grid = (((N + 127) // 128) * 16, ((cm + 63) // 64) * 16, 1)
@@ -995,7 +1006,9 @@ def install_metal_rdna_gguf(logger: Any = None) -> bool:
         return False
     if _get_lib() is None:
         if logger is not None and _LIBRARY.error:
-            logger.warning("diffusion.metal_rdna: Metal shaders failed to compile (%s)", _LIBRARY.error)
+            logger.warning(
+                "diffusion.metal_rdna: Metal shaders failed to compile (%s)", _LIBRARY.error
+            )
         return False
     if _GGUF_PATCHED:
         return True
