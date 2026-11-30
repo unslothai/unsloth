@@ -836,7 +836,7 @@ for ordinal in range(count.value):
 """
 
 
-# cuMemGetInfo per ordinal in a child, so this process never holds a CUDA context.
+# Read in a child: this process must never hold a CUDA context.
 _CUDA_FREE_MIB_SCRIPT = r"""
 import ctypes, sys
 try:

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows integrated CUDA (RTX Spark N1X): the driver counts the carve-out plus shared RAM
-(112,350 MiB on a 64 GB part) and every GPU byte is charged to Windows commit, so llama.cpp rows
-are capped at commit available less the iGPU reserve. Discrete cards and Linux are unchanged."""
-
 from __future__ import annotations
 
 import sys

@@ -8420,8 +8420,7 @@ def _apply_igpu_host_reserve_mib(free_mib: int, is_igpu: bool) -> int:
 
 
 def _windows_integrated_cuda_commit_mib(free_mib: int, total_mib: int) -> Optional[tuple[int, int]]:
-    """(free, total) for a Windows integrated CUDA device (N1X): its driver reading counts the carve-out
-    plus shared RAM, and every byte is charged to commit, so cap at commit. None off Windows or unread."""
+    """(free, total) capped at Windows commit for an iGPU; None off Windows or unread."""
     if sys.platform != "win32":
         return None
     try:
