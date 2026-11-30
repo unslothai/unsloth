@@ -151,7 +151,10 @@ test("history keeps the same text translated with different models and settings"
   state().setSource("Hello");
   await state().translate();
 
-  runner = async ({ text }) => ({ output: `Second: ${text}`, model: "Another model" });
+  runner = async ({ text }) => ({
+    output: `Second: ${text}`,
+    model: "Another model",
+  });
   await state().translate();
   state().setPrefs({ keepNames: true });
   await state().translate();
@@ -160,11 +163,10 @@ test("history keeps the same text translated with different models and settings"
   const entries = history.parseHistory(
     JSON.parse(storage.get("unsloth_translate_history") ?? "[]"),
   );
-  assert.deepEqual(entries.map((entry) => entry.model), [
-    "Another model",
-    "Another model",
-    "Hy-MT2 1.8B",
-  ]);
+  assert.deepEqual(
+    entries.map((entry) => entry.model),
+    ["Another model", "Another model", "Hy-MT2 1.8B"],
+  );
   assert.match(history.exportHistory(entries), /FR:Hello/);
 });
 

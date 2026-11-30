@@ -30,7 +30,8 @@ export function capHistory(
   let chars = 0;
   let keep = 0;
   for (const entry of history.slice(0, TRANSLATE_HISTORY_MAX_ENTRIES)) {
-    chars += entry.source.length + entry.output.length + (entry.settings?.length ?? 0);
+    chars +=
+      entry.source.length + entry.output.length + (entry.settings?.length ?? 0);
     if (chars > TRANSLATE_HISTORY_TOTAL_CHARS && keep > 0) break;
     keep += 1;
   }
@@ -60,7 +61,9 @@ export function parseHistory(value: unknown): TranslateHistoryEntry[] {
       target: entry.target,
       from: typeof entry.from === "string" ? entry.from : null,
       model: typeof entry.model === "string" ? entry.model : null,
-      ...(typeof entry.settings === "string" ? { settings: entry.settings } : {}),
+      ...(typeof entry.settings === "string"
+        ? { settings: entry.settings }
+        : {}),
     });
   }
   return capHistory(entries);
