@@ -299,6 +299,26 @@ _IMAGE_GENERATE_EXECUTOR = ThreadPoolExecutor(max_workers = 32, thread_name_pref
 _IMAGE_BATCH_EXECUTOR = ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "image-batch")
 
 
+_PERSIST_YIELD_ENV = "UNSLOTH_IMAGE_PERSIST_YIELD_S"
+_PERSIST_YIELD_DEFAULT_S = 1.0
+
+
+def _yield_to_next_render(backend: Any) -> None:
+    """Yield to the next render's first denoise step (bounded) before GIL-holding persist work."""
+    wait = getattr(backend, "wait_render_host", None)
+    if wait is None:
+        return
+    try:
+        limit = float(os.environ.get(_PERSIST_YIELD_ENV, _PERSIST_YIELD_DEFAULT_S))
+    except ValueError:
+        limit = _PERSIST_YIELD_DEFAULT_S
+    if limit > 0:
+        try:
+            wait(min(limit, 10.0))
+        except Exception:  # noqa: BLE001 - never fail a finished image over the wait
+            pass
+
+
 async def _image_generate_in_thread(func, /, *args, **kwargs):
     """``asyncio.to_thread`` (same context copy) on the image-generation pool."""
     if (os.environ.get(_IMAGE_GENERATE_EXECUTOR_ENV) or "").strip().lower() in (
@@ -5536,7 +5556,7 @@ async def _await_cancel_then_close(cancel_event, resp) -> None:
 async def _await_disconnect_then_close(request, resp, cancel_event) -> None:
     """Sets cancel_event first so the streamer's RemoteProtocolError handler sees cancellation."""
     try:
-        while not await request.is_disconnected():
+        while not cancel_event.is_set() and not await request.is_disconnected():
             await asyncio.sleep(0.1)
         cancel_event.set()
         try:
@@ -5550,7 +5570,7 @@ async def _await_disconnect_then_close(request, resp, cancel_event) -> None:
 async def _await_disconnect_then_cancel(request, cancel_event) -> None:
     """Set ``cancel_event`` when a same-task local stream disconnects."""
     try:
-        while not await request.is_disconnected():
+        while not cancel_event.is_set() and not await request.is_disconnected():
             await asyncio.sleep(0.1)
         cancel_event.set()
     except asyncio.CancelledError:
@@ -8907,6 +8927,7 @@ async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
     # A sent 4-bit choice is the engine precision (_managed_engine_request maps it only when none is set).
     if "load_in_4bit" in sent:
         fill.pop("engine_precision", None)
+        fill.pop("mlx_preserve_dtype", None)
     # Placement is one choice: saved layers or split would contradict the sent mode or GPUs.
     if any(name in sent for name in _PLACEMENT_FIELDS):
         for name in _PLACEMENT_FIELDS:
@@ -9257,6 +9278,7 @@ def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
         mlx_ane_prefill = None,
         mlx_ane_prefill_requested = None,
         mlx_ane_prefill_reason = None,
+        mlx_preserve_dtype = None,
         mlx_fast_verify = None,
         mlx_fast_verify_requested = None,
         mlx_fast_verify_reason = None,
@@ -13997,6 +14019,20 @@ async def load_model_for_preview(
             _auto_switch_process_lock.release()
 
 
+async def _preserves_local_mlx_dtype(config: ModelConfig, request) -> bool:
+    if (
+        not getattr(request, "mlx_preserve_dtype", False)
+        or not getattr(config, "is_local", False)
+        or getattr(config, "is_gguf", False)
+        or getattr(config, "is_lora", False)
+        or getattr(config, "audio_type", None)
+        or getattr(request, "engine", "auto") != "auto"
+    ):
+        return False
+    from utils.hardware import DeviceType, get_device
+    return await asyncio.to_thread(get_device) == DeviceType.MLX
+
+
 def _effective_load_in_4bit(config: ModelConfig, requested: bool) -> bool:
     """Effective quantization the loader will use: a LoRA adapter can flip 4-bit to
     16-bit via adapter_config.json, so the guard sizes this, not the raw request."""
@@ -14273,6 +14309,8 @@ class _GgufRuntimeBytes(NamedTuple):
     n_ubatch: Optional[int] = None
     # Host-heap checkpoint share of kv_bytes (bounded by --cache-ram); never reaches the GPU.
     kv_checkpoint_bytes: int = 0
+    # Must match the flash-attn state the total was priced with (FA off pads V).
+    flash_attn: Optional[bool] = True
 
 
 _GGUF_RUNTIME_UNKNOWN = _GgufRuntimeBytes(0, 0, False, 0, None, 1)
@@ -14630,6 +14668,7 @@ def _gguf_runtime_bytes(
             swa_full = swa_full,
             kv_unified = kv_unified,
             n_ubatch = effective_ubatch,
+            flash_attn = flash_attn,
         )
         # the load reserves ubatch-scaled compute buffers, so they count against training too
         if is_diffusion:
@@ -14907,6 +14946,9 @@ def _estimate_gguf_required_gb(
                 )
             except Exception:
                 pass
+        # Auto alone also needs the loader's build gate, or the guard charges a sidecar it skips.
+        if _auto_dspark and not _forced_dspark and _dspark_capable:
+            _dspark_capable = LlamaCppBackend._dspark_auto_build_allowed()
         dspark_requested = bool(
             _dspark_capable
             and (_forced_dspark or (_auto_dspark and getattr(config, "gguf_dspark_file", None)))
@@ -15217,6 +15259,7 @@ class _GgufMemoryBreakdown(NamedTuple):
     kv_checkpoint_bytes: int = 0
     lookup_table_bytes: int = 0
     lookup_table_on_disk: bool = False
+    placement_unmodelled: bool = False
     per_gpu: Optional[list[GpuLayerEstimate]] = None
     per_gpu_basis: Optional[GpuSplitBasis] = None
 
@@ -15229,15 +15272,33 @@ def _gguf_offloaded_layer_fraction(
     *,
     device_pin_governs: bool = False,
 ) -> float:
-    """Share of weights kept on GPU in [0,1]: Auto 1.0; Manual --gpu-layers over block_count+1; an extras -ngl wins; --n-cpu-moe not modelled, reads high."""
+    """Share of layers kept on GPU in [0,1]: Auto 1.0; Manual --gpu-layers over block_count+1; an extras -ngl wins."""
     from core.inference.llama_cpp import _device_selection_is_cpu
-    from core.inference.llama_server_args import parse_gpu_layers_override
 
     # A --device naming no GPU beats every layer count; same predicate as the loader.
     if not device_pin_governs and (
         _device_selection_is_cpu(extras, os.environ) or _estimate_host_has_no_gpu()
     ):
         return 0.0
+    gpu_layers = _gguf_requested_gpu_layers(gpu_memory_mode, gpu_layers, extras)
+    if gpu_layers is None:
+        return 1.0
+    if gpu_layers == 0:
+        # Before the layer count: zero needs none, and an unreadable header must not mean 1.0 here.
+        return 0.0
+    if not layer_count or layer_count <= 0:
+        # No dims to scale against; 1.0 keeps it consistent with Auto.
+        return 1.0
+    return max(0.0, min(1.0, gpu_layers / float(layer_count + 1)))
+
+
+def _gguf_requested_gpu_layers(
+    gpu_memory_mode: Optional[str],
+    gpu_layers: Optional[int],
+    extras: Optional[list[str]] = None,
+) -> Optional[int]:
+    """The --gpu-layers the launch runs, None for every layer: an extras -ngl wins, and Auto offloads every layer unless an inherited LLAMA_ARG_N_GPU_LAYERS fixes a count."""
+    from core.inference.llama_server_args import parse_gpu_layers_override
 
     try:
         override = parse_gpu_layers_override(extras)
@@ -15250,21 +15311,40 @@ def _gguf_offloaded_layer_fraction(
         # Auto emits no -ngl, so an inherited LLAMA_ARG_N_GPU_LAYERS fixes layers and fit.cpp won't override.
         from core.inference.llama_cpp import _env_fixes_gpu_layers
         if not _env_fixes_gpu_layers(os.environ):
-            return 1.0
+            return None
         try:
             gpu_layers = int(str(os.environ.get("LLAMA_ARG_N_GPU_LAYERS", "")).strip())
         except ValueError:
             # llama.cpp's std::stoi would throw and the child never starts.
-            return 1.0
+            return None
     if gpu_layers is None or gpu_layers < 0:
-        return 1.0
-    if gpu_layers == 0:
-        # Before the layer count: zero needs none, and an unreadable header must not mean 1.0 here.
-        return 0.0
-    if not layer_count or layer_count <= 0:
-        # No dims to scale against; 1.0 keeps it consistent with Auto.
-        return 1.0
-    return max(0.0, min(1.0, gpu_layers / float(layer_count + 1)))
+        return None
+    return gpu_layers
+
+
+def _gguf_gpu_kv_share(
+    probe, gpu_fraction: float, layer_count: Optional[int], runtime, kv_bytes: int
+) -> float:
+    if not (0.0 < gpu_fraction < 1.0) or not layer_count:
+        return gpu_fraction
+    # Exact inverse of _gguf_offloaded_layer_fraction's ngl / (layers + 1).
+    gpu_layers = round(gpu_fraction * (layer_count + 1))
+    try:
+        share = probe._kv_gpu_share(
+            gpu_layers,
+            runtime.n_ctx,
+            swa_full = runtime.swa_full,
+            n_parallel = runtime.n_parallel,
+            kv_unified = runtime.kv_unified,
+            n_ubatch = runtime.n_ubatch,
+            flash_attn = runtime.flash_attn,
+            cache_type_kv = runtime.cache_type_kv,
+            kv_bytes = kv_bytes,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("KV GPU share fell back to the layer fraction: %s", exc)
+        share = None
+    return gpu_fraction if share is None else share
 
 
 def _probe_backend():
@@ -15566,6 +15646,36 @@ class _ManualLayerSplit(NamedTuple):
     ids: list[int]
     shares: list[float]
     basis: GpuSplitBasis
+
+
+def _moe_cache_single_gpu(
+    selected_gpu_ids: Optional[list[int]], extras: Optional[list[str]]
+) -> bool:
+    """The loader's single-device test for the MoE cache: the picked GPU, else /api/system's last
+    inventory, must be one discrete CUDA / ROCm card. Unknown reads False."""
+    from core.inference.llama_cpp import _extra_args_main_device
+
+    # Unpinned, --device / LLAMA_ARG_DEVICE can change which of the cards the child keeps.
+    if not selected_gpu_ids and (
+        _extra_args_main_device(extras) is not None or os.environ.get("LLAMA_ARG_DEVICE")
+    ):
+        return False
+    cached = getattr(sys.modules.get("main"), "_system_gpu_cache", None)
+    if not cached:
+        return False
+    _sampled_at, (_, inventory) = cached
+    if not inventory or not inventory.get("available") or inventory.get("stale"):
+        return False
+    if inventory.get("backend") not in {"cuda", "rocm"}:
+        return False
+    by_id = {
+        d["index"]: d for d in inventory.get("devices") or [] if isinstance(d.get("index"), int)
+    }
+    ids = set(selected_gpu_ids or by_id)
+    if len(ids) != 1:
+        return False
+    device = by_id.get(next(iter(ids)))
+    return bool(device) and not (device.get("shared_memory") or device.get("unified_memory"))
 
 
 def _manual_estimate_split(
@@ -15911,12 +16021,19 @@ def _estimate_draft_n_max(
     return 2 if gpus else 3
 
 
-def _embedded_mtp_engages(probe, config, speculative_type, extras) -> bool:
+def _embedded_mtp_engages(
+    probe,
+    config,
+    speculative_type,
+    extras,
+    gguf_path = None,
+) -> bool:
     """Mirrors each no-MTP outcome of _build_speculative_flags; an embedded head has no file to weigh."""
     if not getattr(probe, "_nextn_predict_layers", None):
         return False
     from core.inference.llama_cpp import (
         _MTP_MIN_SIZE_B,
+        _arch_has_fast_mla_mtp,
         _canonicalize_spec_mode,
         _extra_args_set_spec_type,
         _extract_model_size_b,
@@ -15943,10 +16060,18 @@ def _embedded_mtp_engages(probe, config, speculative_type, extras) -> bool:
     if mode != "auto":
         # Remaining drops are Auto-only; an explicit request is charged as asked.
         return True
+    from core.inference.llama_cpp import _trained_drafter_sidecar
+
+    if _trained_drafter_sidecar(gguf_path or getattr(config, "gguf_file", None))[1]:
+        return True
     size_b = _extract_model_size_b(getattr(config, "identifier", None))
     if size_b is not None and size_b < _MTP_MIN_SIZE_B:
         return False
-    if getattr(probe, "_kv_lora_rank", None) is not None and not _mla_mtp_auto_enabled():
+    if (
+        getattr(probe, "_kv_lora_rank", None) is not None
+        and not _mla_mtp_auto_enabled()
+        and not _arch_has_fast_mla_mtp(getattr(probe, "_architecture", None))
+    ):
         return False
     return True
 
@@ -15971,6 +16096,10 @@ def _tensor_latches_allow_a_split(
     except Exception as exc:
         logger.debug("Tensor-split latch lookup failed while pricing: %s", exc)
         return True
+
+
+# GGUF header bytes outside the tensor table: measured 6 to 15 MiB on real quants.
+_TENSOR_TABLE_HEADER_SLACK = 64 * 1024 * 1024
 
 
 def _gguf_memory_breakdown(
@@ -15998,6 +16127,7 @@ def _gguf_memory_breakdown(
     # A GPU pin owns placement: load_model strips device flags and env before launch.
     device_pin_governs: bool = False,
     selected_gpu_ids: Optional[list[int]] = None,
+    n_cpu_moe: Optional[int] = None,
     layer_split: Optional[_ManualLayerSplit] = None,
 ) -> Optional[_GgufMemoryBreakdown]:
     """None if nothing sizes. Files are cached; the KV and compute buffers are re-derived per call."""
@@ -16134,9 +16264,20 @@ def _gguf_memory_breakdown(
     # Embedded NextN head has no file but still allocates draft KV; safe to price unconditionally.
     probe = _probe_backend()
     probe._read_gguf_metadata(gguf_path)
-    embedded_mtp = bool(
-        not charged_drafter and _embedded_mtp_engages(probe, config, speculative_type, extras)
+    mtp_engages = _embedded_mtp_engages(
+        probe, config, speculative_type, extras, gguf_path = gguf_path
     )
+    embedded_mtp = bool(not charged_drafter and mtp_engages)
+    nextn_unloaded = 0
+    from core.inference.llama_cpp import _draft_file_may_infer_mtp
+
+    if not mtp_engages and not _draft_file_may_infer_mtp(extras):
+        try:
+            nextn_unloaded = min(gpu_files_bytes, int(probe._unloaded_nextn_bytes(gguf_path) or 0))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("NextN block scan failed while pricing the estimate: %s", exc)
+    gpu_files_bytes -= nextn_unloaded
+    weights_bytes -= nextn_unloaded
     # Not re-placed by draft-only pins: an embedded head keeps the target's placement.
     if charged_drafter or embedded_mtp:
         drafter_path, drafter_kind = charged_drafter or (None, "mtp")
@@ -16162,8 +16303,7 @@ def _gguf_memory_breakdown(
             drafter_kind,
             extras,
             # Asked of the header: the predicate that engages an embedded head also gates draft-mtp emission.
-            studio_emits_mtp = embedded_mtp
-            or _embedded_mtp_engages(probe, config, speculative_type, extras),
+            studio_emits_mtp = embedded_mtp or mtp_engages,
         )
         # Use the target's layout, not helper defaults, or the drafter cache is under-priced.
         _draft_v_type = draft_v or _field_draft_cache or env_draft_v
@@ -16212,7 +16352,9 @@ def _gguf_memory_breakdown(
     )
 
     # Only the main weight is split by --gpu-layers; companions have their own placement flags.
-    main_bytes = min(gpu_files_bytes, LlamaCppBackend._get_gguf_size_bytes(gguf_path))
+    main_bytes = min(
+        gpu_files_bytes, LlamaCppBackend._get_gguf_size_bytes(gguf_path) - nextn_unloaded
+    )
     companion_bytes = max(0, gpu_files_bytes - main_bytes)
     from core.inference.llama_cpp import (
         _effective_lazy_mode,
@@ -16444,13 +16586,134 @@ def _gguf_memory_breakdown(
         projector_runtime_bytes = int(mmproj_bytes * (LlamaCppBackend._MMPROJ_VRAM_SAFETY - 1.0))
         if _resolved_mmproj_offload(llama_extra_args) is False:
             host_companion_bytes = min(companion_bytes, mmproj_bytes)
+    # A device -ot places weights even at 0 layers if the child sees a GPU: Manual zero layers hides
+    # CUDA/ROCm cards unless a --device pin, tensor mode or GPU projector keeps them; Vulkan never.
+    placement = None
+    placement_unmodelled = False
+    _pl_gpu_visible = device_pin_governs or not (
+        _device_selection_is_cpu(extras, os.environ) or _estimate_host_has_no_gpu()
+    )
+    if _pl_gpu_visible and gpu_fraction == 0.0 and gpu_memory_mode == "manual":
+        _pl_gpu_visible = bool(
+            LlamaCppBackend._is_vulkan_backend()
+            or LlamaCppBackend._cmd_has_gpu_device_pin(_lt_extras, _lt_env)
+            or tensor_parallel
+            or companion_bytes > host_companion_bytes
+        )
+    if _pl_gpu_visible:
+        from core.inference.llama_cpp import _main_tensor_overrides
+        from core.inference.offload_layout import place_weights
+
+        _pl_env = dict(os.environ)
+        _pl_n_cpu_moe = None
+        if gpu_memory_mode == "manual":
+            LlamaCppBackend._clear_manual_placement_env(_pl_env)
+            if n_cpu_moe and gpu_layers is not None and gpu_layers >= 0:
+                _pl_n_cpu_moe = LlamaCppBackend._resolve_cpu_moe_flag(
+                    int(n_cpu_moe), probe.n_moe_layers, probe._leading_dense_block_count or 0
+                )
+        _pl_overrides = _main_tensor_overrides(extras, _pl_env, n_cpu_moe = _pl_n_cpu_moe)
+        try:
+            _pl_table = _lt_backend._gguf_tensor_table(gguf_path)
+        except Exception:  # noqa: BLE001 -- unread header: the layer share below
+            _pl_table = None
+        # A table further off the priced bytes than the header is not this load: use the layer share.
+        if _pl_table and abs(main_bytes - sum(_pl_table.values())) > _TENSOR_TABLE_HEADER_SLACK:
+            _pl_table = None
+        placement = place_weights(
+            _pl_table or {},
+            _gguf_requested_gpu_layers(gpu_memory_mode, gpu_layers, extras),
+            _pl_overrides,
+            architecture = getattr(probe, "_architecture", None),
+        )
+        # Without a tensor table the share below ignores every override.
+        placement_unmodelled = (
+            not placement.resolved if placement is not None else bool(_pl_overrides)
+        )
+    moe_cache_bytes = 0
+    if placement is not None and gpu_fraction > 0.0:
+        from core.inference.llama_server_args import _last_flag_value, fit_is_effectively_on
+        from core.inference.offload_layout import FFN_EXPS_OVERRIDE
+
+        try:
+            _mc_raw = _last_flag_value(extras, frozenset({"--moe-cache-mib"}))
+        except ValueError:
+            _mc_raw = None
+        if _mc_raw is None:
+            _mc_raw = os.environ.get("LLAMA_ARG_MOE_CACHE_MIB")
+        _mc_text = str(_mc_raw).strip().lower() if _mc_raw is not None else ""
+        try:
+            _mc_mib = int(_mc_text)
+        except ValueError:
+            _mc_mib = 0
+        if _mc_text in {"auto", "-1"}:
+            # llama.cpp's fitter (common/fit.cpp) runs this only with --fit on, one GPU and no -ot: it moves
+            # every routed expert to host RAM and gives the VRAM left over to the cache, so the GPU must hold
+            # the dense weights only. The cache is sized to whatever is left, so it is not a fixed cost here.
+            # Manual launches --fit off (and /load drops a --fit in extras). Auto picks --fit off for a model
+            # that fits and --fit on otherwise, from free VRAM this cannot see, so only an explicit --fit on
+            # (extras come after Studio's own flags) settles that the fitter runs; otherwise keep the placement.
+            from core.inference.llama_cpp import _env_fixes_gpu_layers
+            from core.inference.llama_server_args import _FIT_FLAGS
+
+            _mc_fit = False
+            if gpu_memory_mode != "manual" and not _env_fixes_gpu_layers(os.environ):
+                try:
+                    _mc_fit_raw = _last_flag_value(extras, _FIT_FLAGS)
+                    if _mc_fit_raw is None:
+                        _mc_fit_raw = os.environ.get("LLAMA_ARG_FIT")
+                    _mc_fit = _mc_fit_raw is not None and fit_is_effectively_on(extras, os.environ)
+                except ValueError:
+                    _mc_fit = False
+            if (
+                _mc_fit
+                and not _pl_overrides
+                and _pl_table
+                and _moe_cache_single_gpu(selected_gpu_ids, extras)
+            ):
+                _mc_placement = place_weights(
+                    _pl_table,
+                    None,
+                    [(FFN_EXPS_OVERRIDE, True)],
+                    architecture = getattr(probe, "_architecture", None),
+                )
+                if _mc_placement is not None and _mc_placement.host_expert_bytes:
+                    placement = _mc_placement
+        elif _mc_mib > 0 and placement.host_expert_bytes:
+            moe_cache_bytes = min(_mc_mib * 1024 * 1024, placement.host_expert_bytes)
+    if placement is not None:
+        main_gpu_bytes = placement.device_bytes + moe_cache_bytes
+        weights_bytes += placement.duplicate_bytes + moe_cache_bytes
+    else:
+        main_gpu_bytes = int((main_bytes - lookup_table_bytes - _lt_device_bytes) * gpu_fraction)
     gpu_weights = (
-        int((main_bytes - lookup_table_bytes - _lt_device_bytes) * gpu_fraction)
+        main_gpu_bytes
         + _lt_device_bytes
         + int(adapter_bytes * gpu_fraction)
         + companion_bytes
         - host_companion_bytes
     )
+    # Op offload copies host weights into the compute buffer, reused split by split.
+    host_staging_bytes = 0
+    if placement is not None and gpu_fraction > 0.0:
+        from core.inference.llama_server_args import _flag_name
+
+        try:
+            _op_min_batch = int(os.environ.get("GGML_OP_OFFLOAD_MIN_BATCH") or 32)
+        except ValueError:
+            _op_min_batch = 32
+        _op_offload = True
+        for _token in extras:
+            _flag = _flag_name(str(_token))
+            if _flag in {"--op-offload", "--no-op-offload"}:
+                _op_offload = _flag == "--op-offload"
+        _ubatch = runtime.n_ubatch or 512
+        if _op_offload and _ubatch >= _op_min_batch:
+            host_staging_bytes = placement.host_staging_bytes
+        # A CPU-held head stages once slots x (draft + 1) output rows reach the threshold; the draft
+        # depth is unknown here, so charge it as an upper bound. Pooled embeddings never run it.
+        if _op_offload and _ubatch >= _op_min_batch and not probe.is_embedding_gguf:
+            host_staging_bytes = max(host_staging_bytes, placement.host_head_bytes)
     # --spec-draft-hf drafter: cache unsized without a local header, so the total is a floor.
     drafter_kv_unsized = bool(
         ((host_drafter_bytes or gpu_drafter_bytes) and not charged_drafter)
@@ -16459,8 +16722,9 @@ def _gguf_memory_breakdown(
         # Extras' --spec-draft-hf repo is uncharged; listing it per settings change would hit the network.
         or bool(_extra_args_mtp_draft_source(extras)[1])
     )
+    compute_bytes = runtime.compute_bytes + host_staging_bytes
     runtime_bytes = (
-        runtime.kv_bytes + runtime.compute_bytes + drafter_runtime_bytes + projector_runtime_bytes
+        runtime.kv_bytes + compute_bytes + drafter_runtime_bytes + projector_runtime_bytes
     )
 
     # -nkvo puts the cache in host RAM.
@@ -16500,10 +16764,17 @@ def _gguf_memory_breakdown(
     if per_gpu and all(row.cache_bytes is not None for row in per_gpu):
         gpu_bytes = sum(row.weights_bytes + row.cache_bytes for row in per_gpu)
     else:
-        gpu_bytes = gpu_weights + (int(gpu_kv_bytes * gpu_fraction) if kv_on_gpu else 0)
+        gpu_bytes = gpu_weights + (
+            int(
+                gpu_kv_bytes
+                * _gguf_gpu_kv_share(probe, gpu_fraction, layer_count, runtime, gpu_kv_bytes)
+            )
+            if kv_on_gpu
+            else 0
+        )
     if gpu_fraction > 0.0:
         # Compute buffers land on the devices running layers.
-        gpu_bytes += runtime.compute_bytes
+        gpu_bytes += compute_bytes
     # A separate drafter ignores --gpu-layers; an embedded head goes where the target goes.
     _drafter_on_gpu = (gpu_fraction > 0.0) if embedded_mtp else drafter_on_gpu
     drafter_runtime_gpu_bytes = (
@@ -16529,7 +16800,7 @@ def _gguf_memory_breakdown(
     return _GgufMemoryBreakdown(
         weights_bytes = weights_bytes,
         kv_bytes = runtime.kv_bytes,
-        compute_bytes = runtime.compute_bytes,
+        compute_bytes = compute_bytes,
         drafter_runtime_bytes = drafter_runtime_bytes,
         drafter_runtime_gpu_bytes = drafter_runtime_gpu_bytes,
         projector_runtime_bytes = projector_runtime_bytes,
@@ -16547,6 +16818,7 @@ def _gguf_memory_breakdown(
         kv_checkpoint_bytes = runtime.kv_checkpoint_bytes,
         lookup_table_bytes = lookup_table_bytes,
         lookup_table_on_disk = lookup_table_on_disk,
+        placement_unmodelled = placement_unmodelled,
         per_gpu = per_gpu,
         per_gpu_basis = layer_split.basis if per_gpu else None,
     )
@@ -17056,6 +17328,14 @@ def _mlx_load_identifier(identifier: str) -> str:
 
 def _mlx_estimate_load_in_4bit(config, request) -> bool:
     """The 4-bit setting the load resolves, not the one the panel sent."""
+    if (
+        getattr(request, "mlx_preserve_dtype", False)
+        and getattr(config, "is_local", False)
+        and not (getattr(config, "is_gguf", False) or getattr(config, "is_lora", False))
+        and not getattr(config, "audio_type", None)
+        and getattr(request, "engine", "auto") == "auto"
+    ):
+        return False
     # Same order as the load route: a full-finetune output loads 16-bit before any tier check.
     if not _effective_load_in_4bit(config, request.load_in_4bit):
         return False
@@ -19113,14 +19393,16 @@ def _mlx_runtime_settings_match(backend, request) -> bool:
 
 
 def _inherit_resident_load_in_4bit(backend, request, model_identifier: str) -> None:
-    """An omitted load_in_4bit keeps the resident precision, not the 4-bit default."""
-    if "load_in_4bit" in (getattr(request, "model_fields_set", set()) or set()):
+    fields_set = getattr(request, "model_fields_set", set()) or set()
+    if "load_in_4bit" in fields_set:
         return
     if not _same_loaded_identifier(backend.active_model_name, model_identifier):
         return
     entry = backend.models.get(backend.active_model_name, {}) or {}
     if entry.get("engine", "auto") != getattr(request, "engine", "auto"):
         return
+    if "mlx_preserve_dtype" not in fields_set and entry.get("mlx_preserve_dtype"):
+        request.mlx_preserve_dtype = True
     resident = entry.get("load_in_4bit_requested")
     if resident is not None:
         request.load_in_4bit = bool(resident)
@@ -19165,6 +19447,15 @@ def _non_gguf_runtime_settings_match(backend, request) -> bool:
     if "max_seq_length" in fields_set and int(request.max_seq_length or 0) > 0:
         resident = entry.get("max_seq_length_requested")
         if resident is not None and int(resident) != int(request.max_seq_length):
+            return False
+    if (
+        entry.get("is_mlx")
+        and not (entry.get("is_lora") or entry.get("audio_type"))
+        and bool(entry.get("mlx_preserve_dtype"))
+        != bool(getattr(request, "mlx_preserve_dtype", False))
+    ):
+        from utils.paths import is_local_path
+        if is_local_path(backend.active_model_name):
             return False
     if "load_in_4bit" in fields_set:
         # As REQUESTED, not resolved: _effective_load_in_4bit rewrites it (LoRA, latest tier), so comparing resolved values would never match.
@@ -21104,6 +21395,7 @@ async def _load_model_impl(
                     mlx_ane_prefill = _model_info.get("mlx_ane_prefill"),
                     mlx_ane_prefill_requested = _model_info.get("mlx_ane_prefill_requested"),
                     mlx_ane_prefill_reason = _model_info.get("mlx_ane_prefill_reason"),
+                    mlx_preserve_dtype = _model_info.get("mlx_preserve_dtype"),
                     mlx_fast_verify = _model_info.get("mlx_fast_verify"),
                     mlx_fast_verify_requested = _model_info.get("mlx_fast_verify_requested"),
                     mlx_fast_verify_reason = _model_info.get("mlx_fast_verify_reason"),
@@ -21287,8 +21579,11 @@ async def _load_model_impl(
             )
 
         # Effective quantization (LoRA can flip 4-bit -> 16-bit); guard + load reuse it.
-        effective_load_in_4bit = _effective_load_in_4bit(config, request.load_in_4bit)
-        if effective_load_in_4bit != request.load_in_4bit:
+        preserve_mlx_dtype = await _preserves_local_mlx_dtype(config, request)
+        effective_load_in_4bit = _effective_load_in_4bit(
+            config, request.load_in_4bit and not preserve_mlx_dtype
+        )
+        if not preserve_mlx_dtype and effective_load_in_4bit != request.load_in_4bit:
             logger.info(
                 f"Resolved load_in_4bit={effective_load_in_4bit} for '{model_log_label}' "
                 f"from adapter_config.json / base model (requested {request.load_in_4bit})"
@@ -21771,6 +22066,7 @@ async def _load_model_impl(
         speech_codec_kw = (
             {"audio_codec_path": speech_codec_path} if speech_codec_path is not None else {}
         )
+        mlx_dtype_kw = {"preserve_mlx_dtype": True} if preserve_mlx_dtype else {}
         # The inference worker is not bound to the account, so refuse here.
         if request.trust_remote_code and managed_remote_code_refused():
             raise HTTPException(status_code = 403, detail = MANAGED_REMOTE_CODE_REFUSAL)
@@ -21785,6 +22081,7 @@ async def _load_model_impl(
                 config = config,
                 max_seq_length = request.max_seq_length,
                 load_in_4bit = load_in_4bit,
+                **mlx_dtype_kw,
                 hf_token = request.hf_token,
                 trust_remote_code = request.trust_remote_code,
                 approved_remote_code_fingerprint = request.approved_remote_code_fingerprint,
@@ -21871,6 +22168,8 @@ async def _load_model_impl(
         if isinstance(_resident_entry, dict):
             _resident_entry["max_seq_length_requested"] = int(request.max_seq_length or 0)
             _resident_entry["load_in_4bit_requested"] = bool(request.load_in_4bit)
+            if _resident_entry.get("is_mlx"):
+                _resident_entry["mlx_preserve_dtype"] = preserve_mlx_dtype
             # Persist placement so a reload doesn't land on a different GPU.
             _resident_entry["gpu_ids_requested"] = (
                 list(request.gpu_ids) if request.gpu_ids else None
@@ -22005,6 +22304,7 @@ async def _load_model_impl(
             mlx_ane_prefill = _model_info.get("mlx_ane_prefill"),
             mlx_ane_prefill_requested = _model_info.get("mlx_ane_prefill_requested"),
             mlx_ane_prefill_reason = _model_info.get("mlx_ane_prefill_reason"),
+            mlx_preserve_dtype = _model_info.get("mlx_preserve_dtype"),
             mlx_fast_verify = _model_info.get("mlx_fast_verify"),
             mlx_fast_verify_requested = _model_info.get("mlx_fast_verify_requested"),
             mlx_fast_verify_reason = _model_info.get("mlx_fast_verify_reason"),
@@ -22461,7 +22761,10 @@ async def validate_model(
                     diffusion_kind = placement.diffusion_kind,
                 ):
                     raise HTTPException(status_code = 400, detail = str(exc)) from exc
-        effective_load_in_4bit = _effective_load_in_4bit(config, request.load_in_4bit)
+        preserve_mlx_dtype = await _preserves_local_mlx_dtype(config, request)
+        effective_load_in_4bit = _effective_load_in_4bit(
+            config, request.load_in_4bit and not preserve_mlx_dtype
+        )
         placement = await _preflight_native_audio_placement(config, request, placement)
 
         # Cover [adapter, base]: either repo can ship auto_map code or a poisoned pickle.
@@ -23314,7 +23617,6 @@ async def estimate_memory(
     if account_access.managed_account() and not native_access_deferred:
         await asyncio.to_thread(account_access.require_model_access, request.model_path)
     await _require_drafter_access(request)
-    from core.inference.llama_cpp import _args_place_tensors_on_cpu
     from core.inference.llama_server_args import (
         _effective_tensor_parallel,
         strip_split_mode_only,
@@ -23428,6 +23730,7 @@ async def estimate_memory(
             tensor_split_possible = _tensor_split_possible(request.selected_gpu_ids or None),
             # A pin names the cards; the launch strips conflicting device flags.
             device_pin_governs = bool(request.selected_gpu_ids),
+            n_cpu_moe = request.n_cpu_moe,
             selected_gpu_ids = pinned_gpu_ids,
             layer_split = _manual_estimate_split(request, gguf_path),
         )
@@ -23471,14 +23774,7 @@ async def estimate_memory(
             ),
             floor_can_offload = context_floor is not None and context_floor.can_offload,
             context_is_pinned = context_floor is None,
-            moe_offload_unmodelled = bool(
-                (request.gpu_memory_mode == "manual" and (request.n_cpu_moe or 0) > 0)
-                # Outside Manual extras keep expert-placement flags (-ncmoe, -cmoe, -ot); /load strips them only on Manual, where the field owns them.
-                or (
-                    request.gpu_memory_mode != "manual"
-                    and _args_place_tensors_on_cpu(request.llama_extra_args)
-                )
-            ),
+            moe_offload_unmodelled = breakdown.placement_unmodelled,
         )
         return EstimateMemoryResponse(**project_estimate_memory_response(estimate))
 
@@ -24759,6 +25055,7 @@ async def _slot_status(current_subject: str):
             mlx_ane_prefill = model_info.get("mlx_ane_prefill"),
             mlx_ane_prefill_requested = model_info.get("mlx_ane_prefill_requested"),
             mlx_ane_prefill_reason = model_info.get("mlx_ane_prefill_reason"),
+            mlx_preserve_dtype = model_info.get("mlx_preserve_dtype"),
             mlx_fast_verify = model_info.get("mlx_fast_verify"),
             mlx_fast_verify_requested = model_info.get("mlx_fast_verify_requested"),
             mlx_fast_verify_reason = model_info.get("mlx_fast_verify_reason"),
@@ -29478,8 +29775,53 @@ def _prepare_audio_for_llama(b64: str) -> tuple[str, str]:
     return _prepare_audio_clips_for_llama([b64])[0]
 
 
+# Single entry: follow-up turns replay the same recording.
+_PREPARED_AUDIO_CACHE: dict = {}
+_PREPARED_AUDIO_CACHE_LOCK = threading.Lock()
+_PREPARED_AUDIO_CACHE_MAX_CHARS = 4 * math.ceil(STT_AUDIO_RAW_MAX_BYTES / 3) + 4096
+
+
+def _clear_prepared_audio_cache() -> None:
+    with _PREPARED_AUDIO_CACHE_LOCK:
+        _PREPARED_AUDIO_CACHE.clear()
+
+
+def _prepared_audio_key(clips: list[str]) -> tuple:
+    digest = _hashlib.sha256()
+    for clip in clips:
+        data = clip.encode("utf-8", "surrogatepass")
+        digest.update(len(data).to_bytes(8, "little"))
+        digest.update(data)
+    limits = (
+        _MAX_AUDIO_RAW_BYTES,
+        _MAX_AUDIO_SECONDS,
+        _MAX_DECODED_SAMPLES,
+        _MAX_DECODE_BLOCK_SAMPLES,
+        _RESAMPLE_SLICE_SAMPLES,
+        _MIN_TRANSCODE_AUDIO_SAMPLE_RATE,
+        _MIN_AUDIO_SECONDS,
+    )
+    return (digest.digest(), _AUDIO_BUDGET_LEFT.get(), limits)
+
+
 def _prepare_audio_clips_for_llama(clips: list[str]) -> list[tuple[str, str]]:
     """Clips share one byte and duration budget, so the result ignores attachment order. Blocking: call via a thread from async paths."""
+    lengths = tuple(len(clip) for clip in clips)
+    with _PREPARED_AUDIO_CACHE_LOCK:
+        entry = _PREPARED_AUDIO_CACHE.get(lengths)
+    key = _prepared_audio_key(clips) if entry is not None else None
+    if entry is not None and entry[0] == key:
+        return list(entry[1])
+    prepared, transcoded = _prepare_audio_clips_for_llama_uncached(clips)
+    if transcoded and sum(len(clip) for clip, _ in prepared) <= _PREPARED_AUDIO_CACHE_MAX_CHARS:
+        key = key or _prepared_audio_key(clips)
+        with _PREPARED_AUDIO_CACHE_LOCK:
+            _PREPARED_AUDIO_CACHE.clear()
+            _PREPARED_AUDIO_CACHE[lengths] = (key, tuple(prepared))
+    return prepared
+
+
+def _prepare_audio_clips_for_llama_uncached(clips: list[str]) -> tuple[list[tuple[str, str]], bool]:
     stripped = [_strip_audio_data_uri(clip) for clip in clips]
     raws = [base64.b64decode(clip) for clip in stripped]
     passthrough = [_llama_passthrough_audio(raw) for raw in raws]
@@ -29526,7 +29868,7 @@ def _prepare_audio_clips_for_llama(clips: list[str]) -> list[tuple[str, str]]:
                 raise ValueError("decoded audio exceeds the transcoded WAV size limit")
             arr, sr = _resample_mono_linear(arr, sr, shared_rate), shared_rate
         prepared.append((base64.b64encode(_mono_f32_to_wav_bytes(arr, sr)).decode("ascii"), "wav"))
-    return prepared
+    return prepared, len(passthrough) != sum(kept is not None for kept in passthrough)
 
 
 def _shared_wav_rate(clips: list[tuple[int, int]], budget: int) -> int:
@@ -31206,7 +31548,6 @@ def _fit_external_context(
         _keeps_compaction_boundary,
         _records_boundary,
         _sticky_compaction_details,
-        _sticky_compaction_state,
     )
 
     _count = count_tokens or _external_token_counter(payload, tools)
@@ -31221,14 +31562,17 @@ def _fit_external_context(
     force_reset = first_pass and can_reset and getattr(payload, "compact_context", None) is True
     sticky, sticky_is_checkpoint = (None, None) if first_pass else (0, True)
     sticky_manual = False
+    sticky_tool_answer = False
     if (can_reset or replays_manual) and first_pass:
         # Read before the fits check: a /compact epoch replays while the chat still fits.
-        sticky, sticky_is_checkpoint, sticky_manual = _sticky_compaction_details(
-            thread_id,
-            messages,
-            context_policy = policy,
-            can_reset = can_reset,
-            compaction_headroom_ratio = ratio,
+        sticky, sticky_is_checkpoint, sticky_manual, sticky_tool_answer = (
+            _sticky_compaction_details(
+                thread_id,
+                messages,
+                context_policy = policy,
+                can_reset = can_reset,
+                compaction_headroom_ratio = ratio,
+            )
         )
     if (
         prompt_tokens <= prompt_budget(context_length, max_tokens)
@@ -31238,7 +31582,7 @@ def _fit_external_context(
         return messages, None, max_tokens
     if not (can_reset or replays_manual) and first_pass:
         # Recall below is inline and rolling (every evicting fit), so a checkpoint reset may not start.
-        sticky, sticky_is_checkpoint = _sticky_compaction_state(
+        sticky, sticky_is_checkpoint, _, sticky_tool_answer = _sticky_compaction_details(
             thread_id,
             messages,
             context_policy = policy,
@@ -31277,6 +31621,8 @@ def _fit_external_context(
         sticky_dropped = sticky,
         sticky_is_checkpoint = sticky_is_checkpoint,
         sticky_manual = sticky_manual,
+        sticky_tool_answer = sticky_tool_answer,
+        checkpoint_source = branch,
         force_reset = force_reset,
         can_reset = can_reset,
         estimate_message = estimate_message_tokens_without_unpriced_media,
@@ -31474,14 +31820,6 @@ async def _finish_external_compaction(
             if plan.summary
             else 0
         )
-        chunks = cloud_compaction.summary_chunks(
-            plan.to_summarise,
-            estimate_message_tokens_without_unpriced_media,
-            # Room for the instructions, the summary so far and the reply.
-            max(1_000, room - 2 * reply_tokens - max(0, carried - reply_tokens) - 1_000)
-            if room
-            else None,
-        )
         summary = plan.summary
 
         async def _summarise(request: list[dict], limit: int, first_line_timeout: float) -> str:
@@ -31507,6 +31845,14 @@ async def _finish_external_compaction(
             )
 
         try:
+            chunks = cloud_compaction.summary_chunks(
+                plan.to_summarise,
+                estimate_message_tokens_without_unpriced_media,
+                # Room for the instructions, the summary so far and the reply.
+                max(1_000, room - 2 * reply_tokens - max(0, carried - reply_tokens) - 1_000)
+                if room
+                else None,
+            )
             for index, chunk in enumerate(chunks):
                 request = cloud_compaction.summary_request_messages(summary, chunk)
                 request_tokens = sum(
@@ -32205,12 +32551,20 @@ async def _proxy_to_external_provider(
                 current, payload.external_model or payload.model
             )
             may_use_saved = _request_may_use_saved_provider_key(request)
-            api_key = await asyncio.to_thread(
-                resolve_provider_api_key_or_400,
-                payload.provider_id,
-                payload.encrypted_api_key,
-                allow_saved_key = may_use_saved,
-            )
+            if provider_type == "github_copilot":
+                from routes.github_copilot_auth import resolve_access
+                api_key = await resolve_access(
+                    payload.provider_id,
+                    payload.encrypted_api_key,
+                    allow_saved_key = may_use_saved,
+                )
+            else:
+                api_key = await asyncio.to_thread(
+                    resolve_provider_api_key_or_400,
+                    payload.provider_id,
+                    payload.encrypted_api_key,
+                    allow_saved_key = may_use_saved,
+                )
             if not payload.encrypted_api_key:
                 # Saved headers can carry credentials: same gate as the saved key.
                 extra_headers = current.get("extra_headers") if may_use_saved else None
@@ -46466,6 +46820,7 @@ def _count_chat_context_tokens(backend, payload, messages, tools, template_kwarg
     from core.inference.llama_cpp import (
         _can_reset_epoch,
         _compaction_fit_kwargs,
+        _conversation_recall_reserve,
         _fit_with_instruction_pins,
         _memory_tool_withheld,
         _sticky_compaction_details,
@@ -46502,7 +46857,7 @@ def _count_chat_context_tokens(backend, payload, messages, tools, template_kwarg
             backend.supports_tools,
             tools_withheld = _memory_tool_withheld(thread_id, tools),
         )
-        sticky, checkpoint, manual = _sticky_compaction_details(
+        sticky, checkpoint, manual, tool_answer = _sticky_compaction_details(
             thread_id,
             messages,
             context_policy = policy,
@@ -46518,6 +46873,8 @@ def _count_chat_context_tokens(backend, payload, messages, tools, template_kwarg
                 sticky_dropped = sticky,
                 sticky_is_checkpoint = checkpoint,
                 sticky_manual = manual,
+                sticky_tool_answer = tool_answer,
+                reserve_tokens = _conversation_recall_reserve(thread_id),
                 can_reset = can_reset,
                 keeps_boundary = True,
                 recall_offered = any(
@@ -52897,8 +53254,6 @@ async def load_diffusion_model(
     try:
         with preparing_load("image", request.load_token):
             loaded = await load_diffusion_model_gated(request, current_subject, user_initiated = True)
-        from core.inference.chat_media_swap import remember_image_model
-        remember_image_model(request.display_repo_id or request.model_path)
     except HTTPException as exc:
         # A raising load skips both wrappers, and the inner loader doesn't know inventory handles.
         exc.detail = raised_inventory_detail(exc.detail, via_api_key = via_api_key)
@@ -53358,6 +53713,15 @@ async def load_diffusion_model_gated(
         ):
             needs_gpu = False
 
+        owner = current_account_id()
+        generator_pick = request.display_repo_id or request.model_path
+
+        def _remember_loaded_generator(family):
+            from core.inference.chat_media_swap import remember_image_model
+            from core.inference.diffusion import _family_workflows
+            if "txt2img" in _family_workflows(family):
+                remember_image_model(generator_pick, account_id = owner)
+
         def _start_engine_load():
             # Recorded here: past the busy guard, arbiter and retirement check, before the worker gets the token.
             for _ref in _media_repos_to_record:
@@ -53405,6 +53769,7 @@ async def load_diffusion_model_gated(
                     _mlx_fallback_load_gate(request, gpu_ordinal, multi_model_mode),
                 ),
                 **_nvfp4_route_kwarg(engine.begin_load, nvfp4_route),
+                **({"on_load_ready": _remember_loaded_generator} if user_initiated else {}),
             )
             media_load_ids.admitted("diffusion", engine, request.load_token, prior_load)
             # A warm start that took the generation slot between the stop above and begin_load publishing the load would
@@ -53558,6 +53923,13 @@ def _live_preview_kwarg(generate: Any, requested: Optional[bool]) -> dict:
     except (TypeError, ValueError):
         pass
     return {}
+
+
+def _default_sampler_call(generate_kwargs: dict) -> bool:
+    """Whether a call runs the load's default sampler and schedule (what the batch race measured)."""
+    return generate_kwargs.get("sampler") in (None, "default") and generate_kwargs.get(
+        "schedule_type"
+    ) in (None, "automatic")
 
 
 def _sampler_kwargs(generate: Any, sampler: Optional[str], schedule_type: Optional[str]) -> dict:
@@ -54570,6 +54942,7 @@ async def _generate_diffusion_image_run(
     list_driven = bool(request.prompts or request.seeds)
 
     def _persist() -> list[dict]:
+        _yield_to_next_render(backend)
         items = []
         for index, image in enumerate(result["images"]):
             seed = (
@@ -57037,11 +57410,37 @@ async def _coalesced_image_generate(
             return None
 
     seeded_of = getattr(backend, "coalesce_seeded_ok", None)
+    seeded_sizes_of = getattr(backend, "coalesce_seeded_sizes", None)
+    if seeded_sizes_of is not None:
+        seeded_of = seeded_sizes_of
     seeded_steps = seeded_of is not None and _callable_takes(seeded_of, "steps")
     seeded_layout = seeded_of is not None and _callable_takes(seeded_of, "layout")
 
+    # The race renders with the load's default sampler and schedule; its seeded verdict says nothing about another.
+    seeded_default_sampler = _default_sampler_call(generate_kwargs)
+
+    def seeded_sizes() -> frozenset:
+        if not seeded_default_sampler:
+            return frozenset()
+        try:
+            return frozenset(
+                seeded_sizes_of(
+                    generate_kwargs.get("width"),
+                    generate_kwargs.get("height"),
+                    generate_kwargs.get("guidance"),
+                    n,
+                    **({"steps": generate_kwargs.get("steps")} if seeded_steps else {}),
+                    **({"layout": prompt_key} if seeded_layout else {}),
+                )
+                or ()
+            )
+        except Exception:  # noqa: BLE001 -- unknown: a seeded request renders alone
+            return frozenset()
+
     def seeded_ok() -> bool:
-        if seeded_of is None:
+        if seeded_sizes_of is not None:
+            return bool(seeded_sizes())
+        if seeded_of is None or not seeded_default_sampler:
             return False
         try:
             return bool(
@@ -57078,6 +57477,9 @@ async def _coalesced_image_generate(
             on_lead = on_lead,
             wait = wait,
             seeded_ok = seeded_ok,
+            seeded_fits = (
+                (lambda total: total in seeded_sizes()) if seeded_sizes_of is not None else None
+            ),
             # Left out of a fired batch: coalesce again behind the generation running now.
             on_rejoin = arrived_behind.clear,
         )
@@ -57416,6 +57818,7 @@ async def _generate_openai_images(
 
     def _persist() -> list[ImageGenerationData]:
         items: list[ImageGenerationData] = []
+        _yield_to_next_render(backend)
         # Base64 the gallery bytes just written, not a re-read.
         with image_gallery.keep_written_bytes() as written:
             for record in image_gallery.save_many(_gallery_saves()):
@@ -57455,8 +57858,10 @@ async def _generate_openai_images(
         _diffusion_persist_active += 1
         try:
             try:
-                data = await asyncio.to_thread(
-                    lambda: [
+
+                def _encode_lossy() -> list[ImageGenerationData]:
+                    _yield_to_next_render(backend)
+                    return [
                         ImageGenerationData(
                             b64_json = base64.b64encode(
                                 image_gallery.encode_lossy(image, body.output_format, quality)
@@ -57464,7 +57869,8 @@ async def _generate_openai_images(
                         )
                         for image in result["images"]
                     ]
-                )
+
+                data = await asyncio.to_thread(_encode_lossy)
             except Exception as exc:  # noqa: BLE001
                 logger.error("openai_images.encode_failed: %s", exc)
                 raise HTTPException(status_code = 500, detail = "Failed to encode the generated image.")

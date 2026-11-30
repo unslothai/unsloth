@@ -1193,6 +1193,53 @@ async def cancel_video_generation(
     return {"cancelled": cancelled}
 
 
+class VideoFusedGuidanceRaceRequest(BaseModel):
+    width: Optional[int] = None
+    height: Optional[int] = None
+    num_frames: Optional[int] = None
+    steps: Optional[int] = None
+    guidance: Optional[float] = None
+    repeats: int = 3
+
+
+@router.post("/video/fused-guidance/race")
+async def video_fused_guidance_race(
+    body: Optional[VideoFusedGuidanceRaceRequest] = None,
+    current_subject: str = Depends(get_current_subject),
+):
+    """Owner only: race LTX-2.5 dev unfused vs fused guidance on an idle engine and persist the verdict Auto reads.
+    409 when the load cannot be raced or the engine is busy."""
+    import functools
+
+    from core.inference.diffusion_batch_race import RaceRefused
+
+    if account_access.managed_account():
+        raise HTTPException(
+            status_code = 403, detail = "Only the owner can run the fused-guidance race."
+        )
+    body = body or VideoFusedGuidanceRaceRequest()
+    backend = await asyncio.to_thread(_video_backend)
+    race = getattr(backend, "fused_guidance_race", None)
+    if race is None:
+        raise HTTPException(status_code = 409, detail = "The video engine has no fused-guidance race.")
+    try:
+        report = await asyncio.to_thread(
+            functools.partial(
+                race,
+                width = body.width,
+                height = body.height,
+                num_frames = body.num_frames,
+                steps = body.steps,
+                guidance = body.guidance,
+                repeats = max(3, min(int(body.repeats), 10)),
+            )
+        )
+    except RaceRefused as exc:
+        raise HTTPException(status_code = 409, detail = str(exc))
+    status = await asyncio.to_thread(backend.status)
+    return {"race": report, "ltx25_fused_guidance": (status or {}).get("ltx25_fused_guidance")}
+
+
 @router.get("/video/status", response_model = VideoStatusResponse)
 async def video_status(
     current_subject: str = Depends(get_current_subject),
@@ -3590,17 +3637,21 @@ def _batch_kwargs(batch: Optional[str]) -> dict:
 def _batch_shape(entry: _QueuedVideo) -> Optional[tuple]:
     """What a queued clip must share with its neighbours to ride one denoise, read off the request; None
     when it renders alone (image, reference, soundtrack or continuation inputs, or a family that never
-    batches). The engine checks again against the resolved request before it takes the clip."""
+    batches). A first frame alone rides with other first-frame clips on the families that batch them.
+    The engine checks again against the resolved request before it takes the clip."""
     from core.inference import video_batch
 
     family = entry.clip_key[0] if entry.clip_key else None
     if family not in video_batch.BATCH_FAMILIES:
         return None
+    first_frame_ok = family in video_batch.FIRST_FRAME_FAMILIES
     if entry.kind == "page":
         request = entry.page
-        if request is None or any(
+        if request is None or (request.first_frame and not first_frame_ok):
+            return None
+        first_frame = bool(request.first_frame)
+        if any(
             (
-                request.first_frame,
                 request.last_frame,
                 request.reference_images,
                 request.reference_videos,
@@ -3621,17 +3672,19 @@ def _batch_shape(entry: _QueuedVideo) -> Optional[tuple]:
     else:
         body = entry.body
         inputs = entry.inputs
+        first_frame = entry.reference is not None
         if (
             body is None
-            or entry.reference is not None
+            or (first_frame and not first_frame_ok)
             or body.last_frame
             or body.reference_images
             or getattr(inputs, "reference_audios", None)
-            or getattr(inputs, "decoded_images", None) is not None
+            # The decoded images are the request's own: here only its input_reference can be one.
+            or (getattr(inputs, "decoded_images", None) is not None and not first_frame)
         ):
             return None
         controls = (body.guidance, None, None, body.fps, body.model, None)
-    return (tuple(entry.clip_key), entry.steps, controls)
+    return (tuple(entry.clip_key), entry.steps, controls, first_frame)
 
 
 def _batch_mates(head: _QueuedVideo, ordered: list) -> list:

@@ -6622,6 +6622,46 @@ def video_offload_shortfall_message(
     )
 
 
+def _ltx25_fused_budget(
+    decision: dict,
+    *,
+    family: str,
+    floor_mib: int,
+    available_mib: int,
+    placement: str,
+    width: Optional[int],
+    height: Optional[int],
+    frames: Optional[int],
+    decode_floor_mib: Optional[int],
+    measured_extra_mib: Optional[int],
+    denoise_mib: Optional[int],
+    decode_mib: Optional[int] = None,
+) -> tuple[dict, Optional[int]]:
+    """LTX-2.5 dev fused guidance decision + denoise headroom. If the 4-row call does not fit, fall back to the
+    separate calls, so this never refuses a request main would admit."""
+    from .video_ltx25_fused_guidance import decline_for_budget, extra_rows_mib
+
+    fused_mib = (
+        DEFAULT_BASE_OVERHEAD_MIB if denoise_mib is None else int(denoise_mib)
+    ) + extra_rows_mib(width, height, frames)
+    shortfall = video_offload_shortfall_message(
+        family = family,
+        floor_mib = floor_mib,
+        available_mib = available_mib,
+        placement = placement,
+        width = width,
+        height = height,
+        frames = frames,
+        decode_floor_mib = decode_floor_mib,
+        measured_extra_mib = measured_extra_mib,
+        decode_mib = decode_mib,
+        denoise_mib = fused_mib,
+    )
+    if shortfall is None:
+        return decision, fused_mib
+    return decline_for_budget(decision, shortfall), denoise_mib
+
+
 def _progress(phase: Optional[str], **extra: Any) -> dict[str, Any]:
     return {"phase": phase, **extra}
 
@@ -8347,6 +8387,7 @@ class VideoBackend:
             SdCppModelFiles,
             device_backend_flags,
             offload_flags,
+            vulkan_pageable_offload,
             with_h3_vae_tile_overlap,
         )
         from .diffusion_engine_router import _install_accelerator_for
@@ -8360,7 +8401,10 @@ class VideoBackend:
             accelerator_verdict_keeps_gpu,
             usable_or_recorded_failure,
             ensure_h3_sd_cpp_binary,
+            accelerator_runtime_failed,
             fallback_accelerator_for,
+            h3_install_accelerator,
+            windows_rocm_build_skipped,
             note_accelerator_runtime_failure,
             preferred_accelerator,
             selected_card_identity,
@@ -8402,7 +8446,18 @@ class VideoBackend:
         allow_install = _install_allowed() and not local_files_only
         # Read back per card, as it is recorded, so one card's failure does not divert another.
         selected_card = selected_card_identity(gpu_ordinal)
-        requested_accelerator = _install_accelerator_for(target.backend)
+        torch_accelerator = _install_accelerator_for(target.backend)
+        # Windows ROCm: the mirror's Vulkan build carries the H3 patches, the upstream ROCm one does not.
+        requested_accelerator = h3_install_accelerator(torch_accelerator, selected_card)
+        # Rung back to the replaced ROCm build, skipped when the Windows ROCm skip policy or a recorded
+        # ROCm failure on this card says so.
+        h3_vulkan_replaced = (
+            torch_accelerator
+            if requested_accelerator != torch_accelerator
+            and not windows_rocm_build_skipped()
+            and not accelerator_runtime_failed(torch_accelerator, selected_card)
+            else None
+        )
         accelerator = preferred_accelerator(requested_accelerator, selected_card)
         if accelerator != requested_accelerator:
             logger.warning(
@@ -8440,7 +8495,11 @@ class VideoBackend:
                 accelerator_probe_ran = bool(binary) and decided_accelerator == accelerator
             listed_accelerator = accelerator_verdict_keeps_gpu(accelerator_verdict)
             if not accelerator_verdict:
-                fallback = fallback_accelerator_for(accelerator)
+                fallback = (
+                    h3_vulkan_replaced
+                    if h3_vulkan_replaced and accelerator == requested_accelerator
+                    else fallback_accelerator_for(accelerator)
+                )
                 # The CPU rung is the branch below, which also releases the GPU placement.
                 if fallback and fallback != "cpu":
                     # Before the fallback ensure replaces the tree and its bundle tag.
@@ -8768,6 +8827,7 @@ class VideoBackend:
                 device_name = native_device_name,
                 uma = check_gtt
                 and sd_cpp_vulkan_device_is_uma(binary, native_device_name, probe = False) is True,
+                pageable_offload = check_gtt and vulkan_pageable_offload(binary),
             )
             # The smallest clip's estimate: a load is refused only when even that is not expected to fit.
             fam_presets = [p for p in (fam.resolution_presets or ()) if len(p) == 2]
@@ -13250,6 +13310,16 @@ class VideoBackend:
         if effective_speed != SPEED_OFF:
             from .video_ltx2 import install_ltx2_full_mask_drop
             ltx2_mask_engaged = install_ltx2_full_mask_drop(pipe, logger = logger) > 0
+        # LTX-2.x: fused q/k RMSNorm + split RoPE processors (UNSLOTH_LTX25_QK_ROPE=0 keeps diffusers'); before the
+        # attention backend and the compile, which both read the processors.
+        ltx2_qk_rope_engaged = False
+        if effective_speed != SPEED_OFF:
+            from .video_ltx25_qk_rope import install_ltx2_fused_qk_rope
+            ltx2_qk_rope_engaged = install_ltx2_fused_qk_rope(pipe, logger = logger) > 0
+        # LTX-2.x STG gate order is fidelity, so also on SPEED_OFF; UNSLOTH_LTX25_STG_GATES=0 = diffusers'.
+        from .video_ltx25_stg_gates import install_ltx2_stg_gates
+
+        install_ltx2_stg_gates(pipe, logger = logger)
         # LTX-2.3 / 2.5 connectors: same maths, two fewer prompt-sized copies; before any offload hook wraps them.
         from .video_ltx2 import install_ltx2_lean_connector_features
 
@@ -13318,6 +13388,8 @@ class VideoBackend:
                     speed_optims += ("hv15_vae_vector_mask",)
                 if ltx2_mask_engaged:
                     speed_optims += ("ltx2_full_mask_drop",)
+                if ltx2_qk_rope_engaged:
+                    speed_optims += ("ltx2_fused_qk_rope",)
                 if wan_fused_engaged:
                     speed_optims += ("wan_fused_adaln",)
                 if lowram_target is not None:
@@ -13439,6 +13511,12 @@ class VideoBackend:
                 if install_untiled_decode(pipe, fam.name, logger = logger):
                     speed_optims += ("vae_untiled_when_fits",)
             install_frame_pad_fix(pipe, target, logger = logger)
+            # ROCm: H3's Qwen3-VL patch embed as a matmul (cold MIOpen search fails at 16384+ patches).
+            try:
+                from .diffusion_patch_embed import install_patch_embed_linear
+                install_patch_embed_linear(pipe, target, logger = logger, rocm_only = True)
+            except Exception as exc:  # noqa: BLE001 - the stock Conv3d patch embed stays
+                logger.warning("video.patch_embed_linear: not installed: %s", exc)
             from .diffusion_vae_noclone import install_on_pipe as install_vae_noclone
 
             install_vae_noclone(pipe, logger)
@@ -14454,6 +14532,13 @@ class VideoBackend:
             del pipe
             clear_gpu_cache()
             raise RuntimeError("Video load was cancelled or superseded.")
+        # ROCm: patch embed as a matmul (cold MIOpen search fails at 16384+ patches). Install before placement
+        # so offload hooks wrap it; this loader never reaches the conventional path's call.
+        try:
+            from .diffusion_patch_embed import install_patch_embed_linear
+            install_patch_embed_linear(pipe, umem_target, logger = logger, rocm_only = True)
+        except Exception as exc:  # noqa: BLE001 - the stock Conv3d patch embed stays
+            logger.warning("video.patch_embed_linear: not installed: %s", exc)
         # Before placement: the dense pin must know about speed "off" to decline it.
         effective_speed = resolve_speed_mode(speed_mode, is_gguf = False, dense_default = SPEED_DEFAULT)
         h3_vae_speed = effective_speed
@@ -14828,6 +14913,11 @@ class VideoBackend:
                                 (denoiser_bytes + others_bytes) / 1e9,
                             )
 
+        if te_streamed == "stream_lazy":
+            from .video_minimax_h3_te import start_h3_te_prefetch
+            start_h3_te_prefetch(
+                getattr(pipe, "text_encoder", None), after = block_pinner, logger = logger
+            )
         # Speed layer applied here after offload (compile needs denoiser_pinned); not in load_pipeline.
         if effective_speed in (SPEED_DEFAULT, SPEED_MAX) and dense_compile_held:
             logger.info(
@@ -15697,7 +15787,16 @@ class VideoBackend:
                     references = references,
                     continuation = continuation,
                     draft_decode = draft_decode,
+                    family = getattr(state.family, "name", None),
                 ) or video_batch.load_decline_reason(state)
+                if declined is None:
+                    declined = video_batch.auto_shape_decline(
+                        state.family,
+                        width = canvas_w,
+                        height = canvas_h,
+                        num_frames = run_num_frames,
+                        steps = steps,
+                    )
                 if declined is None:
                     declined = self._batch_engine_decline(state)
                 if declined is None and getattr(state, "cache_auto", False):
@@ -15717,6 +15816,7 @@ class VideoBackend:
                         guidance_2 = guidance_2,
                         flow_shift = shift,
                         audio_flow_shift = audio_shift,
+                        first_frame = first_pil is not None,
                     )
                 else:
                     logger.info("video.batch: renders alone (%s)", declined)
@@ -15757,6 +15857,7 @@ class VideoBackend:
                             cancel = cancel,
                             record_outcome = record_outcome,
                             gen_kwargs = {"guidance_2": guidance_2},
+                            first_frame = first_pil,
                         )
                     )
                     fam = state.family
@@ -16099,11 +16200,21 @@ class VideoBackend:
         for rider in riders:
             if rider.outcome is not None or rider.cancel.is_set():
                 continue
+            rider_solo = solo
+            resolved = solo.get("_resolved_inputs")
+            if rider.first_frame is not None and resolved is not None:
+                # Its own first frame, on the canvas the batch resolved for every clip.
+                rider_solo = {
+                    **solo,
+                    "_resolved_inputs": dataclasses.replace(
+                        resolved, first_frame = rider.first_frame
+                    ),
+                }
             try:
                 one = self.generate(
                     cancel_event = rider.cancel,
                     **{
-                        **solo,
+                        **rider_solo,
                         "prompt": rider.prompt,
                         "negative_prompt": rider.negative_prompt,
                         "seed": rider.seed,
@@ -16690,6 +16801,50 @@ class VideoBackend:
             accounts.discard(None)
             return frozenset(accounts)
 
+    def fused_guidance_race(
+        self,
+        *,
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+        num_frames: Optional[int] = None,
+        steps: Optional[int] = None,
+        guidance: Optional[float] = None,
+        repeats: int = 3,
+    ) -> dict:
+        """LTX-2.5 dev: race unfused vs fused guidance on the idle engine and persist the verdict Auto reads. None
+        fields resolve as generate's defaults, so the verdict lands on the key a default request reads."""
+        from .diffusion_batch_race import RaceRefused
+        from .video_ltx25_fused_guidance import race_refusal, run_race
+
+        state = self._state
+        refusal = race_refusal(state)
+        if refusal is not None:
+            raise RaceRefused(refusal)
+
+        def idle() -> bool:
+            with self._lock:
+                return (
+                    self._state is state
+                    and not self._generate_job_active
+                    and self._forming is None
+                    and not self._teardown_waiters
+                    and self._encode_tail is None
+                )
+
+        def render(prompt: str, seed: int, n: Optional[int]) -> None:
+            self.generate(
+                prompt = prompt,
+                width = width,
+                height = height,
+                num_frames = num_frames,
+                steps = n,
+                guidance = guidance,
+                seed = seed,
+                live_preview = False,
+            )
+
+        return run_race(render, state, idle = idle, steps = steps, repeats = repeats)
+
     @keeps_system_awake
     @holds_inference
     @vram_budget_scope("video")
@@ -16924,6 +17079,25 @@ class VideoBackend:
                     if unmeasured is not None:
                         # Before any denoise: the clips render one at a time, none lost or rendered twice.
                         raise BatchDoesNotFit(unmeasured)
+                ltx25_fused = None
+                ltx25_fused_priced = False
+                if fam.name == "ltx-2.5" and getattr(state.pipe, "_unsloth_ltx25_dev", False):
+                    from .video_ltx25_fused_guidance import (
+                        decide as ltx25_fused_decide,
+                        extra_rows_mib as ltx25_fused_extra_mib,
+                    )
+                    ltx25_fused = ltx25_fused_decide(
+                        state,
+                        width = width,
+                        height = height,
+                        frames = frames,
+                        steps = steps,
+                        guidance = guidance,
+                        conditioned = first_pil is not None
+                        or last_pil is not None
+                        or bool(references),
+                        rows = batch_rows,
+                    )
 
                 if state.engine == "diffusers" and fam.modular_workflow and state.device != "cpu":
                     from .video_minimax_h3 import (
@@ -17133,6 +17307,11 @@ class VideoBackend:
                         calibration = video_stream_residency.with_extra(
                             calibration, "batch", batch_rows
                         )
+                    unfused_calibration = calibration
+                    if ltx25_fused is not None and ltx25_fused.get("on"):
+                        calibration = video_stream_residency.with_extra(
+                            calibration, "fused_guidance", 4
+                        )
                     # Tag BEFORE the residency fit: after a reload the fit reads process-wide peaks through this key.
                     video_stream_residency.arm_request(
                         state.pipe,
@@ -17162,7 +17341,12 @@ class VideoBackend:
                         video_stream_residency.fit_for_request(
                             state.pipe,
                             device = device_obj,
-                            floor_mib = request_floor_mib,
+                            floor_mib = request_floor_mib
+                            + (
+                                ltx25_fused_extra_mib(width, height, frames)
+                                if ltx25_fused is not None and ltx25_fused.get("on")
+                                else 0
+                            ),
                             width = width,
                             height = height,
                             frames = denoise_frames,
@@ -17207,6 +17391,48 @@ class VideoBackend:
                             fps = out_fps,
                         )
                     )
+                    request_decode_mib = _video_tiled_decode_mib(
+                        state,
+                        width = width,
+                        height = height,
+                        frames = frames,
+                        available_mib = int(available_bytes // (1024 * 1024)),
+                        device = device_obj,
+                        decode_floor_mib = request_decode_floor_mib,
+                    )
+                    if ltx25_fused is not None and ltx25_fused.get("on"):
+                        ltx25_fused_priced = True
+                        ltx25_fused, fused_denoise_mib = _ltx25_fused_budget(
+                            ltx25_fused,
+                            family = fam.name,
+                            floor_mib = request_floor_mib,
+                            available_mib = int(available_bytes // (1024 * 1024)),
+                            placement = f"'{state.offload_policy}' offload",
+                            width = width,
+                            height = height,
+                            frames = frames,
+                            decode_floor_mib = request_decode_floor_mib,
+                            measured_extra_mib = request_measured_mib,
+                            denoise_mib = request_denoise_mib,
+                            decode_mib = request_decode_mib,
+                        )
+                        if ltx25_fused.get("on"):
+                            request_denoise_mib = fused_denoise_mib
+                        else:
+                            calibration = unfused_calibration
+                            video_stream_residency.arm_request(
+                                state.pipe,
+                                key = calibration,
+                                width = width,
+                                height = height,
+                                frames = denoise_frames,
+                                device = device_obj,
+                                rearm = False,
+                            )
+                            request_measured_mib = video_stream_residency.measured_extra_mib(
+                                calibration, int(width) * int(height) * int(frames) * batch_rows
+                            )
+                            logger.info("ltx25.fused_guidance: %s", ltx25_fused.get("reason"))
                     apply_request_prefetch_depth(
                         state.pipe,
                         floor_mib = request_floor_mib,
@@ -17225,15 +17451,7 @@ class VideoBackend:
                         frames = frames,
                         decode_floor_mib = request_decode_floor_mib,
                         measured_extra_mib = request_measured_mib,
-                        decode_mib = _video_tiled_decode_mib(
-                            state,
-                            width = width,
-                            height = height,
-                            frames = frames,
-                            available_mib = int(available_bytes // (1024 * 1024)),
-                            device = device_obj,
-                            decode_floor_mib = request_decode_floor_mib,
-                        ),
+                        decode_mib = request_decode_mib,
                         denoise_mib = request_denoise_mib,
                     )
                     if shortfall is not None:
@@ -17241,6 +17459,20 @@ class VideoBackend:
                             from .video_batch import BatchDoesNotFit
                             raise BatchDoesNotFit(shortfall)
                         raise RuntimeError(shortfall)
+                if (
+                    ltx25_fused is not None
+                    and ltx25_fused.get("on")
+                    and ltx25_fused.get("mode") != "forced"
+                    and not ltx25_fused_priced
+                    and getattr(state, "vram_split_cards", None)
+                ):
+                    # A split placement's planner does not price the 4-row call: Auto stays off.
+                    from .video_ltx25_fused_guidance import (
+                        decline_for_budget as ltx25_fused_decline,
+                    )
+                    ltx25_fused = ltx25_fused_decline(
+                        ltx25_fused, "the split placement's planner does not price the 4-row call"
+                    )
 
                 # diffusers reproduces a Metal seed only with a CPU generator.
                 generator_device = (
@@ -17454,6 +17686,8 @@ class VideoBackend:
                             on_stage = lambda w, h: (
                                 previewer.set_render_size(h, w) if previewer is not None else None
                             ),
+                            fused_guidance = ltx25_fused,
+                            speed_mode = state.speed_mode,
                         )
 
                 started = time.monotonic()
@@ -17630,7 +17864,12 @@ class VideoBackend:
                         # NaN / inf pixels are refused at the decode, before a clamp or PIL / uint8 cast hides them.
                         stack.enter_context(finite_video_decode(pipe))
                         if riders:
-                            from .video_batch import eager_render, per_row_decode, per_row_encode
+                            from .video_batch import (
+                                eager_render,
+                                per_row_decode,
+                                per_row_encode,
+                                per_row_first_frame,
+                            )
 
                             # Outermost: each clip decodes alone, through every layer above.
                             stack.enter_context(per_row_decode(pipe, lambda: batch_rows))
@@ -17638,6 +17877,13 @@ class VideoBackend:
                             stack.enter_context(eager_render(pipe))
                             # Each clip's prompt is encoded alone, as in its own render.
                             stack.enter_context(per_row_encode(pipe))
+                            if i2v_active:
+                                # Each clip's first frame is encoded alone, with its own noise, as in its own render.
+                                stack.enter_context(
+                                    per_row_first_frame(
+                                        pipe, [first_pil] + [rider.first_frame for rider in riders]
+                                    )
+                                )
                         # The decoded clip becomes uint8 on the GPU, bit-identical to the np / pil export (video_frames).
                         stack.enter_context(uint8_video_frames(pipe))
                         if stream_session is not None:
@@ -17915,7 +18161,8 @@ class VideoBackend:
                 report_attention_run(state)
                 if len(video_frames) and not fam.modular_workflow:
                     from . import video_stream_residency
-
+                    if ltx25_fused is not None and ltx25_fused.get("fell_back"):
+                        video_stream_residency.discard_request(pipe)
                     # after decode and export: this peak sizes the next request of its size
                     video_stream_residency.record_request_peak(pipe, logger = logger)
                 duration_s = len(video_frames) / float(out_fps) if out_fps else 0.0
@@ -19021,6 +19268,11 @@ class VideoBackend:
                 reset_nvfp4_state()
             except Exception:  # noqa: BLE001 - teardown is best effort
                 pass
+            # Last: a load replacing this model tears it down while a reference to the old pipe can survive, which
+            # kept its pinned / host copies and VRAM held through the new load's sizing.
+            from .video_teardown import release_pipe_references
+
+            release_pipe_references(getattr(state, "pipe", None))
             del state
             try:
                 clear_gpu_cache()
@@ -19108,6 +19360,7 @@ class VideoBackend:
                 "memory_mode": None,
                 "speed_mode": None,
                 "speed_optims": [],
+                "ltx25_fused_guidance": None,
                 "attention_backend": None,
                 "sd_cpp_cudnn_attention": None,
                 "sd_cpp_cudnn_reason": None,
@@ -19143,6 +19396,13 @@ class VideoBackend:
             getattr(getattr(state, "pipe", None), "_unsloth_cuda_graphs", ()) or (),
         )
         fam = state.family
+        ltx25_fused = None
+        if fam.name == "ltx-2.5":
+            from .video_ltx25_fused_guidance import status as ltx25_fused_status
+            ltx25_fused = ltx25_fused_status(state)
+            if ltx25_fused is not None and ltx25_fused.get("engaged"):
+                # Per request: never part of a calibration key.
+                speed_optims = [*speed_optims, "ltx25_fused_guidance"]
         default_steps, default_guidance = default_video_generation_params(
             state.variant_id,
             state.gguf_filename,
@@ -19180,6 +19440,7 @@ class VideoBackend:
             "memory_mode": state.memory_mode,
             "speed_mode": state.speed_mode,
             "speed_optims": speed_optims,
+            "ltx25_fused_guidance": ltx25_fused,
             "bg_compile": state.bg_compile.describe()
             if getattr(state, "bg_compile", None) is not None
             else None,

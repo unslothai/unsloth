@@ -14,6 +14,10 @@ def _fresh(monkeypatch, arch):
     monkeypatch.setattr(U, "_GEMV_ROWS_BNB_FROM", {})
     monkeypatch.setattr(U, "_GEMV_MAX_ROWS", 4)
     monkeypatch.setattr(torch.version, "hip", None)
+    # Also drop the ROCm version tag: is_rocm_torch falls back to it.
+    monkeypatch.setattr(
+        torch.version, "__version__", str(torch.version.__version__).split("+")[0] + "+cu128"
+    )
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: arch)
 
 

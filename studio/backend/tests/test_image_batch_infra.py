@@ -1205,7 +1205,7 @@ def test_the_race_records_the_layout_of_its_prompts(monkeypatch):
     assert report["sizes"]["2"]["layout"] == race.layout_token(("t5", 256))
 
 
-def test_an_out_of_memory_size_is_a_persisted_loss_and_the_race_goes_on(monkeypatch):
+def test_an_out_of_memory_size_is_a_reported_loss_not_persisted_and_the_race_goes_on(monkeypatch):
     stored = {}
     monkeypatch.setattr(
         race,
@@ -1236,7 +1236,7 @@ def test_an_out_of_memory_size_is_a_persisted_loss_and_the_race_goes_on(monkeypa
     )
     four = report["sizes"]["4"]
     assert four["promoted"] is False and "out of memory" in four["failed"]
-    assert stored[4]["promoted"] is False and 4 in dropped
+    assert 4 not in stored and four["persisted"] is False and 4 in dropped
     assert "2" in report["sizes"] and stored[2]["promoted"] is True
 
 

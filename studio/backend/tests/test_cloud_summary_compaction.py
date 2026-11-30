@@ -248,6 +248,23 @@ def test_a_backlog_too_long_for_one_summary_call_is_folded_in_oldest_first():
     assert _SUMMARY in _system_text(sent)
 
 
+def test_a_backlog_beyond_the_call_limit_does_not_save_partial_coverage(monkeypatch):
+    monkeypatch.setattr(cloud_compaction, "SUMMARY_MAX_CALLS", 1)
+    chunks, summaries, [sent] = _bodies(
+        _SummarisingHandler,
+        context_overflow = "truncate_oldest",
+        compaction_threshold = 6_000,
+        thread_id = _saved_thread("beyond-summary-call-limit"),
+    )
+    assert not summaries
+    assert "[Conversation summary]" not in _system_text(sent)
+    assert sent["messages"][-1]["content"] == "latest question"
+    [truncation] = _truncations(chunks)
+    assert truncation["summary_failed"] is True
+    assert not truncation.get("summarized")
+    assert not cloud_compaction._memory_summaries
+
+
 def test_a_chat_within_the_threshold_asks_for_no_summary():
     chunks, summaries, [sent] = _bodies(
         _SummarisingHandler,
@@ -1250,14 +1267,27 @@ def test_turns_trimmed_after_a_summary_are_archived_before_the_summarised_backlo
     assert "4417" in str(sent["messages"][-1]["content"])
 
 
-# Every chat connection: native Anthropic and OpenAI have their own tests, the ChatGPT
-# subscription needs a saved login, Lemonade is a managed engine.
+# Every chat connection: native Anthropic and OpenAI have their own tests, Lemonade is a managed
+# engine. Subscription logins (an `auth_kind`: the ChatGPT and GitHub Copilot subscriptions) need a
+# saved login and route to a fixed host, so this proxy cannot point them at the fake server.
 _SUMMARISED_PROVIDERS = sorted(
     name
     for name, info in PROVIDER_REGISTRY.items()
     if not info.get("decisions_only")
-    and name not in {"anthropic", "openai", "openai_codex", "lemonade"}
+    and not info.get("auth_kind")
+    and name not in {"anthropic", "openai", "lemonade"}
 )
+
+
+def test_the_summarised_set_skips_only_subscription_logins_and_native_paths():
+    skipped = {name for name, info in PROVIDER_REGISTRY.items() if not info.get("decisions_only")}
+    skipped -= set(_SUMMARISED_PROVIDERS)
+    assert {"openai_codex", "github_copilot"} <= skipped
+    assert all(
+        PROVIDER_REGISTRY[name].get("auth_kind") or name in {"anthropic", "openai", "lemonade"}
+        for name in skipped
+    ), skipped
+    assert "openrouter" in _SUMMARISED_PROVIDERS and "custom" in _SUMMARISED_PROVIDERS
 
 
 @pytest.mark.parametrize("provider_type", _SUMMARISED_PROVIDERS)

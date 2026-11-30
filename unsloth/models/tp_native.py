@@ -1246,8 +1246,24 @@ def _logical_shape(weight, base):
     return tuple(weight.shape)
 
 
+def _zoo_tiled(module):
+    forward = module.__dict__.get("forward")
+    return bool(getattr(getattr(forward, "__func__", None), "_unsloth_tiled_forward", False))
+
+
+def _zoo_tiled_inner(module):
+    inner = module.__dict__.get("_unsloth_forward")
+    if inner is None:
+        inner = type(module).forward
+    return functools.partial(inner, module) if isinstance(inner, types.FunctionType) else inner
+
+
 def _forward_source(module):
     forward = module.forward
+    if _zoo_tiled(module):
+        forward = _zoo_tiled_inner(module)
+        while isinstance(forward, functools.partial):
+            forward = forward.func
     for _ in range(4):
         forward = getattr(forward, "__func__", forward)
         forward = inspect.unwrap(forward)
@@ -1827,29 +1843,31 @@ class _ReduceFromTP(torch.autograd.Function):
         return grad, None
 
 
-class _MeanFromTP(torch.autograd.Function):
-    """All-reduce mean forward, identity backward: a replicated block's output made bitwise equal on every tp
-    rank (CUDA scatter / index_add kernels are not deterministic), its gradient already the same everywhere."""
+class _BroadcastFromTP(torch.autograd.Function):
+    """Broadcast forward from the group's first rank, identity backward: a replicated block's output made bitwise
+    equal on every tp rank (CUDA scatter / index_add kernels are not deterministic), its gradient already the same
+    everywhere. In the output's own dtype: one copy of its bytes, not a float32 all-reduce of them."""
 
     @staticmethod
-    def forward(ctx, x, group, size):
-        if x.element_size() >= 4:
-            return _all_reduce(x, group) / size
-        # fp16 / bf16: sum in float32, or tp copies of a large finite value overflow to inf before the divide
-        return (_all_reduce(x.float(), group) / size).to(x.dtype)
+    def forward(ctx, x, group):
+        import torch.distributed._functional_collectives as funcol
+
+        out = funcol.broadcast(x.contiguous(), 0, group)  # src: the rank within the group
+        wait = getattr(out, "wait", None)
+        return wait() if callable(wait) else out
 
     @staticmethod
     def backward(ctx, grad):
-        return grad, None, None
+        return grad, None
 
 
 def _moe_post_hook(module, args, output):
     if module.__dict__.get("_unsloth_tp_gathered"):
         return None  # tp_replica: one rank may run alone
-    group, size = module._unsloth_tp_group, module._unsloth_tp_size
+    group = module._unsloth_tp_group
 
     def sync(y):
-        return _MeanFromTP.apply(y, group, size) if y.is_floating_point() else y
+        return _BroadcastFromTP.apply(y, group) if y.is_floating_point() else y
 
     if isinstance(output, torch.Tensor):
         return sync(output)
@@ -1922,7 +1940,8 @@ def _is_packed_expert(t):
 
 def _packed_expert_problem(p, E, tp):
     """Why the packed stack `p` cannot be cut by expert index over tp, or None. Its codes and every companion
-    tensor (block scales, per-expert global scales) are expert-major; a companion with one leading row is shared."""
+    tensor (block scales, per-expert global scales) are expert-major; a companion with one leading row is shared,
+    and an empty one (a GGUF stack without the file's per-expert scale) has nothing to cut."""
     if p.requires_grad:
         return "a trainable packed expert stack"
     if p.dim() < 3 or p.shape[0] != E or not callable(getattr(p, "_init_kwargs", None)):
@@ -1930,7 +1949,12 @@ def _packed_expert_problem(p, E, tp):
     if tp is not None and (E % tp or E // tp < 2):
         return f"packed experts: {E} experts do not split into at least 2 per rank over {tp}"
     for key, value in p._init_kwargs().items():
-        if isinstance(value, torch.Tensor) and value.dim() and value.shape[0] not in (E, 1):
+        if (
+            isinstance(value, torch.Tensor)
+            and value.dim()
+            and value.numel()
+            and value.shape[0] not in (E, 1)
+        ):
             return f"packed experts: {key} {tuple(value.shape)} is not stacked by expert"
     return None
 
@@ -2426,6 +2450,17 @@ def _experts_reduce(y, group):
     return _ReduceFromTP.apply(y, group)
 
 
+def _rows_gather(x, index):
+    """x[index] whose backward is a sorted accumulate; index_select's atomic index_add is not bitwise repeatable."""
+    return x[index]
+
+
+def _rows_sum(rows, index, src):
+    """index_add(0, index, src) into zeros, without atomics: sorted index_put_ accumulate, bitwise repeatable."""
+    out = src.new_zeros((rows, *src.shape[1:]))
+    return out.index_put_((index,), src, accumulate = True)
+
+
 def _sharded_experts(shard, prior, hidden, index, weights):
     routing = _moe_checkpoint_routing()
     if routing is not None:
@@ -2456,10 +2491,10 @@ def _sharded_experts(shard, prior, hidden, index, weights):
     x = _experts_copy(x, group)  # the experts' share of the input gradient is a partial sum over tp
     if weights.requires_grad:
         weights = _experts_copy(weights, group)
-    xc = x.index_select(0, token)
+    xc = _rows_gather(x, token)
     ic = index.new_zeros((1, 1)) if empty else (index[token, slot] - lo).unsqueeze(1)
     if dense:
-        wc = weights.index_select(0, token)[:, lo:hi]
+        wc = _rows_gather(weights, token)[:, lo:hi]
         wc = F.pad(wc, (0, shard.per_rank - wc.shape[1]))
     else:
         wc = weights.reshape(rows, -1)[token, slot].unsqueeze(1)
@@ -2467,7 +2502,7 @@ def _sharded_experts(shard, prior, hidden, index, weights):
         wc = wc * 0
     with _expert_locals(shard):
         yc = prior(xc, ic, wc)
-    y = yc.new_zeros((rows, yc.shape[-1])).index_add(0, token, yc)
+    y = _rows_sum(rows, token, yc)
     y = _experts_reduce(y, group)[:tokens]
     return y.reshape(*shape[:-1], y.shape[-1])
 
@@ -2846,6 +2881,30 @@ def _tp_projection_forward(self, x, *args, **kwargs):
     return out
 
 
+class _FrozenUpcastLinear(torch.autograd.Function):
+    """F.linear with a frozen weight of another dtype upcast per call; saves the stored weight, not the copy."""
+
+    @staticmethod
+    def forward(ctx, x, weight, bias):
+        ctx.save_for_backward(weight)
+        return F.linear(x, weight.to(x.dtype), bias)
+
+    @staticmethod
+    def backward(ctx, grad):
+        (weight,) = ctx.saved_tensors
+        return grad @ weight.to(grad.dtype), None, None
+
+
+def _mixed_dtype_linear(x, W, bias):
+    """The CPU route keeps frozen projections of a bfloat16 checkpoint in bfloat16 for float32 training (zoo's
+    Bf16StoredLinear upcasts them per call); the sharded forward replaces that module forward, so it upcasts the
+    same way instead of failing on a float32 x bfloat16 matmul."""
+    bias = None if bias is None else bias.to(x.dtype)
+    if W.requires_grad or (bias is not None and bias.requires_grad):
+        return F.linear(x, W.to(x.dtype), bias)
+    return _FrozenUpcastLinear.apply(x, W, bias)
+
+
 def _tp_projection_compute(self, x):
     weight, base = _weight(self)
     W = _fake_quantized(base, _local(weight))
@@ -2870,6 +2929,8 @@ def _tp_projection_compute(self, x):
         if bias is not None:
             out = out + bias.to(out.dtype)
         out = out.to(input_dtype)
+    elif W.dtype != x.dtype and W.is_floating_point() and not torch.is_autocast_enabled():
+        out = _mixed_dtype_linear(x, W, bias)
     else:
         out = F.linear(x, W, bias)
     lora_A = self._modules.get("lora_A")
@@ -3583,7 +3644,8 @@ _VOCAB_PARALLEL = "_unsloth_vocab_parallel"
 # Bytes of float32 logits per rank per chunk of the vocab-parallel cross entropy.
 _VOCAB_CHUNK_BYTES = 256 * 2**20
 # Engagement counters, read by tests: whole-logit gathers and vocab-parallel cross entropy calls.
-VOCAB_PARALLEL_CALLS = {"gather": 0, "cross_entropy": 0}
+VOCAB_PARALLEL_CALLS = {"gather": 0, "cross_entropy": 0, "rows": 0}
+_VOCAB_CE_COMPACT_ENV = "UNSLOTH_TP_VOCAB_CE_COMPACT"
 
 
 def _vocab_parallel_requested(config):
@@ -3710,10 +3772,20 @@ def _shard_vocab_head(model, tp_mesh, rank, tp, chain):
     return head
 
 
+def _check_vocab_rows(local, rows):
+    if rows is not None and local.shape[0] != rows[1]:
+        raise RuntimeError(
+            f"Unsloth: the vocab-parallel lm_head holds {local.shape[0]} of this rank's {rows[1]} vocab rows here; "
+            "under FSDP2 x tensor parallel call it (and vocab_parallel_cross_entropy) inside the model's forward."
+        )
+
+
 def _vocab_head_local(head, x):
     """This rank's logits slice [..., vocab / tp] (LoRA included), in the head's dtype."""
     weight, base = _weight(head)
     W = _local(weight)
+    rows = head.__dict__.get("_unsloth_vocab_rows")
+    _check_vocab_rows(W, rows)
     y = F.linear(x.to(W.dtype), W)
     if "lora_A" in head._modules and not getattr(head, "disable_adapters", False):
         for adapter in head.active_adapters:
@@ -3721,6 +3793,7 @@ def _vocab_head_local(head, x):
                 continue
             A = _local(head.lora_A[adapter].weight)
             B = _local(head.lora_B[adapter].weight)
+            _check_vocab_rows(B, rows)
             dropout = head.lora_dropout[adapter]
             z = F.linear(F.linear(dropout(x.to(A.dtype)), A), B)
             y = y + (z * head.scaling[adapter]).to(y.dtype)
@@ -3742,6 +3815,16 @@ def _vocab_head_forward(self, x, *args, **kwargs):
     return _GatherVocabFromTP.apply(y, group, rank, tp)
 
 
+def _vocab_ce_compact():
+    import os
+    return os.environ.get(_VOCAB_CE_COMPACT_ENV, "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
 def _vocab_ce_chunk(head, x, labels, softcap, scale, group, lo, width):
     """Summed cross entropy of one chunk of tokens from this rank's vocab slice (every rank gets the same)."""
     logits = _vocab_head_local(head, x).float()
@@ -3751,13 +3834,20 @@ def _vocab_ce_chunk(head, x, labels, softcap, scale, group, lo, width):
         logits = softcap * torch.tanh(logits / softcap)
     with torch.no_grad():
         m = _all_reduce_max(logits.amax(-1), group)
-    sum_exp = reduce_from_tp(torch.exp(logits - m.unsqueeze(-1)).sum(-1), group)
-    lse = m + torch.log(sum_exp)
     valid = labels != -100
     local = labels - lo
     owned = valid & (local >= 0) & (local < width)
     picked = logits.gather(-1, torch.where(owned, local, 0).unsqueeze(-1)).squeeze(-1)
-    target = reduce_from_tp(torch.where(owned, picked, 0.0), group)
+    if _vocab_ce_compact():
+        # Both partials are SUM over one group: stack them into a single all-reduce.
+        partial = torch.stack(
+            (torch.exp(logits - m.unsqueeze(-1)).sum(-1), torch.where(owned, picked, 0.0))
+        )
+        sum_exp, target = reduce_from_tp(partial, group).unbind(0)
+    else:
+        sum_exp = reduce_from_tp(torch.exp(logits - m.unsqueeze(-1)).sum(-1), group)
+        target = reduce_from_tp(torch.where(owned, picked, 0.0), group)
+    lse = m + torch.log(sum_exp)
     return torch.where(valid, lse - target, 0.0).sum()
 
 
@@ -3807,8 +3897,19 @@ def vocab_parallel_cross_entropy(
         shifted = torch.full_like(labels, -100)
         shifted[..., :-1] = labels[..., 1:]
         labels = shifted
-    x = copy_to_tp(hidden_states.reshape(-1, hidden_states.shape[-1]), group)
+    x = hidden_states.reshape(-1, hidden_states.shape[-1])
     labels = labels.reshape(-1)
+    if n_items is None:
+        n_items = (labels != -100).sum().clamp_min(1)
+    if _vocab_ce_compact() and not torch.compiler.is_compiling():
+        # Ranks share labels, so they drop the same rows; all-ignored keeps 1 masked row for collectives and grads.
+        keep = (labels != -100).nonzero().squeeze(-1)
+        if keep.numel() == 0:
+            keep = keep.new_zeros(1)
+        if keep.numel() < labels.numel():
+            x, labels = x.index_select(0, keep), labels.index_select(0, keep)
+    VOCAB_PARALLEL_CALLS["rows"] += int(labels.numel())
+    x = copy_to_tp(x, group)
     scale = logit_scale_multiply or 0
     if logit_scale_divide:
         scale = (scale or 1.0) / logit_scale_divide
@@ -3830,8 +3931,6 @@ def vocab_parallel_cross_entropy(
             use_reentrant = False,
         )
         total = part if total is None else total + part
-    if n_items is None:
-        n_items = (labels != -100).sum().clamp_min(1)
     if torch.is_tensor(n_items):
         n_items = n_items.to(total.device)
     return total / n_items
@@ -4018,7 +4117,14 @@ def apply_tensor_parallel(
             proj.module._unsloth_tp_coord = (rank, tp)
         if _region_dropout_p(module, model):
             dropout_regions += 1
-            module.__dict__["forward"] = _dropout_region_forward(module, module.forward)
+            if _zoo_tiled(module):
+                # Zoo replays the inner forward per tile in backward: wrap that so each tile's masks use dropout mode.
+                inner = _zoo_tiled_inner(module)
+                module.__dict__["_unsloth_forward"] = functools.partial(
+                    _dropout_region_forward(module, inner)
+                )
+            else:
+                module.__dict__["forward"] = _dropout_region_forward(module, module.forward)
         module.register_forward_pre_hook(_region_pre_hook, with_kwargs = True)
         module.register_forward_hook(_region_post_hook)
     if tp > 1 and (dropout_regions or _has_lora_dropout(model)):
@@ -4267,13 +4373,6 @@ def check_tp_dp_composition(model, dp_mesh):
     if dp_mesh.ndim != 1:
         raise ValueError(
             "Unsloth: native FSDP2 over a tensor parallel model takes a 1-D dp mesh (mesh['dp'])."
-        )
-    inner = _unwrap(model)
-    head = inner.get_output_embeddings() if hasattr(inner, "get_output_embeddings") else None
-    if is_vocab_parallel_head(head):
-        raise ValueError(
-            "Unsloth: native FSDP2 over a tensor parallel model with a vocab-parallel lm_head is not supported "
-            f"yet; unset {_VOCAB_PARALLEL_ENV} / TPConfig.vocab_parallel_head for dp x tp."
         )
     dp_ranks, tp_ranks = set(dp_mesh.mesh.tolist()), set(tp_mesh.mesh.tolist())
     me = dist.get_rank()
@@ -5569,6 +5668,15 @@ def ep_packed_load_cut(model, experts):
     return None
 
 
+def ep_gguf_load_cut(model, experts):
+    """ep_packed_load_cut for a gguf_packed load's expert stacks (gguf_packed reads rows [lo, hi) of each), or None
+    outside a gguf_packed expert parallel load or when its device map offloads."""
+    info = _EP_PACKED_LOAD.get()
+    if info is None or not info.get("gguf_cut"):
+        return None
+    return ep_packed_load_cut(model, experts)
+
+
 def ep_packed_load_count(loaded_bytes, kept_bytes):
     """packed_expert_loader read one packed expert stack for this rank's experts only."""
     info = _EP_PACKED_LOAD.get()
@@ -5712,12 +5820,22 @@ def _guard_preloaded_save(model):
     model.save_pretrained = save_pretrained
 
 
-def _ep_packed_load(original, cls, name, args, kwargs, mesh, state):
+def _ep_packed_load(
+    original,
+    cls,
+    name,
+    args,
+    kwargs,
+    mesh,
+    state,
+    gguf = False,
+):
     """transformers' own load of an otherwise quantized checkpoint under expert parallel loading:
     packed_expert_loader reads each packed expert stack for this rank's experts only (ep_packed_load_cut), and a
     routed expert stack transformers' converters build and set (gpt-oss MXFP4 kept packed by unsloth_zoo or
     dequantized) is cut to this rank's experts as soon as it is set (transformers 5), unless the device map
-    offloads (its dispatch expects the whole stacks)."""
+    offloads (its dispatch expects the whole stacks). `gguf`: a gguf_packed load, whose GGUF expert stacks are
+    read for this rank's experts only (ep_gguf_load_cut); nothing is cut after it is set."""
     from .fsdp2_load import sharded_load_memory
 
     owner = object()
@@ -5730,8 +5848,10 @@ def _ep_packed_load(original, cls, name, args, kwargs, mesh, state):
         "sharded_expert_stacks": 0,
         "loaded_bytes": 0,
         "kept_bytes": 0,
-        "converter_cut": _keeps_experts_on_device(kwargs.get("device_map"))
+        "converter_cut": not gguf
+        and _keeps_experts_on_device(kwargs.get("device_map"))
         and _install_converter_cut_setter(),
+        "gguf_cut": gguf and _keeps_experts_on_device(kwargs.get("device_map")),
     }
     # As _tp_load_quantizing: an enclosing sharded_loading passes this load through, a nested one is ordinary.
     state["active"] = True
@@ -6116,9 +6236,13 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
             finally:
                 state.pop("on_load", None)
         if chunked is None or on_load or mesh.ndim != 1:
-            if other and not fp8 and mesh.ndim == 1 and mesh.size() > 1:
-                # A pre-quantized packed checkpoint: packed_expert_loader reads this rank's experts only.
-                return _ep_packed_load(original, cls, name, args, original_kwargs, mesh, state)
+            gguf = bool(original_kwargs.get("gguf_file")) and _is_gguf_packed_load(original_kwargs)
+            if (other and not fp8 or gguf) and mesh.ndim == 1 and mesh.size() > 1:
+                # A pre-quantized packed checkpoint: packed_expert_loader reads this rank's experts only; a
+                # gguf_packed load reads only this rank's rows of every GGUF expert stack (gguf_packed).
+                return _ep_packed_load(
+                    original, cls, name, args, original_kwargs, mesh, state, gguf = gguf
+                )
             return original(cls, name, *args, **original_kwargs)
         state["on_load"] = False
         try:
@@ -7175,6 +7299,57 @@ def _has_peft_config(model):
     return any(getattr(level, "peft_config", None) for level in _tp_chain(model))
 
 
+def _router_aux_module(model):
+    """The module that owns router_aux_loss_coef (the MoE CausalLM), else None."""
+    if not isinstance(model, torch.nn.Module):
+        return None
+    for module in model.modules():
+        if "router_aux_loss_coef" in vars(module):
+            return module
+    return None
+
+
+def _forward_weights_router_aux(owner):
+    """Does owner's forward (or a module-level `<Class>_forward` it calls, as zoo's compiled forwards do) weight the
+    aux term with zoo's unsloth_ga_scale_aux_loss? Read from the code objects only: this module imports nothing that
+    needs an accelerator (tests load tp_native without the unsloth package)."""
+    todo = [(owner.__dict__.get("forward"), 1), (getattr(type(owner), "forward", None), 1)]
+    seen = []
+    while todo:
+        fn, depth = todo.pop(0)
+        for _ in range(8):
+            fn = getattr(fn, "__func__", fn)
+            code = getattr(fn, "__code__", None)
+            if code is None:
+                break
+            if fn not in seen:
+                seen.append(fn)
+                if "unsloth_ga_scale_aux_loss" in code.co_names:
+                    return True
+                scope = getattr(fn, "__globals__", None) or {}
+                if depth > 0:
+                    todo.extend(
+                        (scope[name], depth - 1)
+                        for name in code.co_names
+                        if name.endswith("_forward") and callable(scope.get(name))
+                    )
+            fn = getattr(fn, "__wrapped__", None)
+    return False
+
+
+def _compute_loss_adds_router_aux(compute_loss):
+    """TRL >= 1.15 SFTTrainer.compute_loss adds router_aux_loss_coef x aux itself, after the loss scale (same test
+    as models/pp_env._compute_loss_adds_router_aux)."""
+    for _ in range(8):
+        names = getattr(getattr(compute_loss, "__code__", None), "co_names", ())
+        if "router_aux_loss_coef" in names and "current_gradient_accumulation_steps" in names:
+            return True
+        compute_loss = getattr(compute_loss, "__wrapped__", None)
+        if compute_loss is None:
+            return False
+    return False
+
+
 def _tp_router_aux_scale(trainer, tp):
     """1 / tp for a MoE forward that adds router_aux_loss_coef x aux_loss unweighted (the stock transformers
     forward, zoo's GA scaler absent, a Trainer that does not add the aux loss itself), else 1.0.
@@ -7183,17 +7358,14 @@ def _tp_router_aux_scale(trainer, tp):
     tokens tp times, so the token-normalised cross entropy comes out as on dp GPUs. An unweighted aux loss is
     the same on every tp rank (replicated router inputs) and would be carried tp times. Zoo's scaler weights
     it by local / num_items_in_batch, which already divides by tp; TRL >= 1.15 adds it after the scaling."""
-    from ..context_parallel import _causal_lm, _forward_functions
-    from .pp_env import _compute_loss_adds_router_aux
-
-    inner = _causal_lm(getattr(trainer, "model", None))
+    inner = _router_aux_module(getattr(trainer, "model", None))
     if inner is None or tp <= 1:
         return 1.0
     # Without cross-device token averaging the Trainer neither gathers the count nor multiplies the loss by
     # the world size: nothing is carried tp times.
     if not getattr(getattr(trainer, "args", None), "average_tokens_across_devices", False):
         return 1.0
-    if any("unsloth_ga_scale_aux_loss" in fn.__code__.co_names for fn in _forward_functions(inner)):
+    if _forward_weights_router_aux(inner):
         return 1.0
     if _compute_loss_adds_router_aux(getattr(type(trainer), "compute_loss", None)):
         return 1.0
@@ -7203,12 +7375,10 @@ def _tp_router_aux_scale(trainer, tp):
 def _tp_router_aux(trainer, tp):
     """Inside a training step whose loss the Trainer multiplies by the world size (evaluation is not),
     run the CausalLM with router_aux_loss_coef x _tp_router_aux_scale. outputs.aux_loss stays unscaled."""
-    from ..context_parallel import _causal_lm
-
     scale = _tp_router_aux_scale(trainer, tp)
     if scale == 1.0:
         return
-    inner = _causal_lm(trainer.model)
+    inner = _router_aux_module(trainer.model)
     original = trainer.training_step
 
     def training_step(self, *args, **kwargs):

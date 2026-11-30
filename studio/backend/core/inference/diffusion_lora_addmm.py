@@ -11,8 +11,8 @@ at 1024 px, rank-32 adapter on 100 layers, s/step over no adapter: Q8_0 GGUF +20
 (group policy, unfolded) +23.6% -> +9.9%, bf16 streamed (low_vram) +70% -> +51%.
 
 Only the plain case is taken: one or more vanilla adapters (no dropout, DoRA, LoRA bias, variant), float scales,
-no mixed batch, nothing merged or disabled, adapters, input and base output in one dtype, no autograd. Anything
-else runs PEFT's own forward. UNSLOTH_DIFFUSION_LORA_ADDMM=0 disables."""
+no mixed batch, nothing merged or disabled, adapters, input, base output and any autocast dtype all one dtype, no
+autograd. Anything else runs PEFT's own forward. UNSLOTH_DIFFUSION_LORA_ADDMM=0 disables."""
 
 from __future__ import annotations
 
@@ -22,6 +22,8 @@ from typing import Any
 LORA_ADDMM_ENV = "UNSLOTH_DIFFUSION_LORA_ADDMM"
 _PATCHED = "_unsloth_lora_addmm"
 CALLS = [0, 0]  # [epilogue path, PEFT path], eager calls only
+# Kill switch cached by eager calls; traced code reads it since os.environ graph-breaks dynamo on torch 2.4.
+_ENABLED = [True]
 
 
 def _count(path: int) -> None:
@@ -33,7 +35,14 @@ def _count(path: int) -> None:
 
 
 def enabled() -> bool:
-    return (os.environ.get(LORA_ADDMM_ENV) or "").strip().lower() not in ("0", "off", "false", "no")
+    on = (os.environ.get(LORA_ADDMM_ENV) or "").strip().lower() not in ("0", "off", "false", "no")
+    _ENABLED[0] = on
+    return on
+
+
+def _enabled_now() -> bool:
+    import torch
+    return _ENABLED[0] if torch.compiler.is_compiling() else enabled()
 
 
 def _hooked(module: Any) -> bool:
@@ -87,7 +96,15 @@ def _forward(original: Any) -> Any:
         import torch
 
         # autograd (training, or a grad-mode call) keeps PEFT's graph
-        if args or kwargs or not enabled() or x.dim() < 2 or torch.is_grad_enabled():
+        if args or kwargs or not _enabled_now() or x.dim() < 2 or torch.is_grad_enabled():
+            _count(1)
+            return original(self, x, *args, **kwargs)
+        device_type = x.device.type
+        if (
+            torch.is_autocast_enabled(device_type)
+            and torch.get_autocast_dtype(device_type) != x.dtype
+        ):
+            # autocast would also recast the base output (a bf16 base overflows under fp16); defer to PEFT
             _count(1)
             return original(self, x, *args, **kwargs)
         active = _plain_adapters(self, x)
@@ -104,10 +121,12 @@ def _forward(original: Any) -> Any:
             or result.shape[:-1] != x.shape[:-1]
         ):
             # Rare base layers (a subclass output, another dtype): PEFT's own sum on the output already computed.
+            # PEFT casts its sum back to the base output's dtype.
             _count(1)
+            result_dtype = result.dtype
             for a in active:
                 result = result + self.lora_B[a](self.lora_A[a](x)) * self.scaling[a]
-            return result
+            return result.to(result_dtype)
         _count(0)
         x2 = x.reshape(-1, x.shape[-1])
         out = result.reshape(-1, result.shape[-1])
@@ -131,6 +150,7 @@ def install() -> bool:
     original = getattr(linear, "forward", None) if linear is not None else None
     if original is None:
         return False
+    enabled()  # refresh the flag traced forwards read
     if getattr(original, _PATCHED, False):
         return True
     linear.forward = _forward(original)
