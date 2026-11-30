@@ -14,18 +14,26 @@
 @source "../node_modules/streamdown/dist/*.js";
 
 @custom-variant dark (&:is(.dark *));
+/* Disabled controls keep pointer events (a click must not fall through and select the text behind), so hover skips them. */
+@custom-variant hover {
+	@media (hover: hover) {
+		&:hover:where(:not(:disabled)) {
+			@slot;
+		}
+	}
+}
 
 /* A clickable button's fill: the segmented toggles' track (.hub-tab-toggle in hub.css), so a filled
    button and a toggle are the same grey in both themes, panels included. No border. */
 @utility btn-fill {
 	background-color: color-mix(in srgb, var(--foreground) calc(5% * var(--contrast-wash-gain, 1)), transparent);
-	&:hover {
+	&:hover:where(:not(:disabled)) {
 		background-color: color-mix(in srgb, var(--foreground) calc(8% * var(--contrast-wash-gain, 1)), transparent);
 	}
 	&:where(.dark *) {
 		background-color: var(--hub-tab-track);
 	}
-	&:where(.dark *):hover {
+	&:where(.dark *):hover:where(:not(:disabled)) {
 		background-color: color-mix(in srgb, var(--foreground) calc(10% * var(--contrast-wash-gain, 1)), transparent);
 	}
 }
