@@ -534,6 +534,20 @@ def _builtin_specs() -> list[PatchSpec]:
             else bool(ctx.denoiser_offloaded),
         )
 
+    def q21_qkrope(ctx: PatchContext) -> Any:
+        from ..diffusion_qwenimage21_qkrope import install
+        return install(
+            ctx.transformer,
+            ctx.logger,
+            offload_active = ctx.offload_active
+            if ctx.denoiser_offloaded is None
+            else bool(ctx.denoiser_offloaded),
+        )
+
+    def q21_qkrope_uninstall() -> None:
+        from ..diffusion_qwenimage21_qkrope import uninstall
+        uninstall()
+
     def flux_convrot_fused(ctx: PatchContext) -> Any:
         from ..diffusion_flux_convrot_fused import install
         return install(ctx.transformer, ctx.logger)
@@ -715,6 +729,16 @@ def _builtin_specs() -> list[PatchSpec]:
             classes = ("QwenImage21Transformer2DModel",),
             warn = "qwen-image-2.1 dense gate/value GEMM",
             env = "UNSLOTH_DIFFUSION_Q21_DENSE_FUSED",
+        ),
+        PatchSpec(
+            "qwenimage21_qkrope",
+            STAGE_PRE_COMPILE,
+            q21_qkrope,
+            q21_qkrope_uninstall,
+            group = GROUP_FUSED_DIT,
+            classes = ("QwenImage21Transformer2DModel",),
+            warn = "qwen-image-2.1 fused q/k norm + rope",
+            env = "UNSLOTH_QWEN21_FUSED_QKROPE",
         ),
         PatchSpec(
             "flux_convrot_fused",

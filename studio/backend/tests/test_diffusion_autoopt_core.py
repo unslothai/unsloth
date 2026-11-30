@@ -206,6 +206,7 @@ def test_builtin_specs_cover_every_former_install_site():
         "zimage_fused",
         "qwenimage21_fused",
         "qwenimage21_dense_fused",
+        "qwenimage21_qkrope",
         "flux_convrot_fused",
         "moss_fused",
         "mps_glue",
@@ -222,6 +223,7 @@ def test_builtin_specs_cover_every_former_install_site():
         "zimage_fused",
         "qwenimage21_fused",
         "qwenimage21_dense_fused",
+        "qwenimage21_qkrope",
         "flux_convrot_fused",
         "moss_fused",
     }
@@ -238,6 +240,7 @@ def test_builtin_specs_cover_every_former_install_site():
         "zimage_fused",
         "qwenimage21_fused",
         "qwenimage21_dense_fused",
+        "qwenimage21_qkrope",
         "flux_convrot_fused",
         "moss_fused",
     ]
