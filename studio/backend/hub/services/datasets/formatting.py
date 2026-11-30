@@ -634,8 +634,8 @@ def _start_hub_rows_lookup(request: CheckFormatRequest, hf_token):
             request.dataset_name
         ):
             return None
-        from hub.services.datasets.row_counts import start_hub_split_rows
-        return start_hub_split_rows(
+        from hub.services.datasets.row_counts import start_hub_split_size
+        return start_hub_split_size(
             request.dataset_name, request.subset, request.train_split, hf_token
         )
     except Exception:
@@ -666,8 +666,9 @@ def check_format_response(
             PREVIEW_SIZE,
             allow_unlabeled_tier1_fallback = allow_unlabeled_tier1_fallback,
         )
-        if total_rows is None and hub_rows is not None:
-            total_rows = hub_rows()
+        hub_size = hub_rows() if hub_rows is not None else None
+        if total_rows is None and hub_size is not None:
+            total_rows = hub_size.total_rows
         preview_slice = _decode_preview_rows_once(preview_slice)
 
         result = check_dataset_format(preview_slice, is_vlm = request.is_vlm)
@@ -721,6 +722,7 @@ def check_format_response(
             chat_column = result.get("chat_column"),
             preview_samples = preview_samples,
             total_rows = total_rows,
+            has_separate_eval_split = hub_size.has_separate_eval_split if hub_size else None,
             warning = warning,
         )
 

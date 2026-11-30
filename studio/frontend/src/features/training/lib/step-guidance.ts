@@ -65,6 +65,27 @@ export function rowsAfterAutomaticEvalHoldout(
   );
 }
 
+export function rowsForStepGuidance(
+  rows: number | null,
+  config: Parameters<typeof rowsAfterAutomaticEvalHoldout>[1] & Pick<
+    TrainingConfigState,
+    "datasetSource" | "datasetSplit" | "datasetEvalSplit" | "datasetStreaming" |
+    "datasetHasSeparateEvalSplit" | "uploadedEvalFile" | "evalSteps"
+  >,
+  isMlx: boolean,
+): number | null {
+  if (rows === null || config.evalSteps <= 0 || config.datasetStreaming) return rows;
+  const afterHoldout = rowsAfterAutomaticEvalHoldout(rows, config, isMlx);
+  if (afterHoldout === rows) return rows;
+  if (config.datasetSource === "upload") return config.uploadedEvalFile ? rows : afterHoldout;
+  if (config.datasetSource !== "huggingface") return rows;
+  if (config.datasetEvalSplit) {
+    return config.datasetEvalSplit === (config.datasetSplit || "train") ? afterHoldout : rows;
+  }
+  if (config.datasetHasSeparateEvalSplit === null) return null;
+  return config.datasetHasSeparateEvalSplit ? rows : afterHoldout;
+}
+
 type PlanLayout = {
   mode: ParallelMode;
   worldSize: number;

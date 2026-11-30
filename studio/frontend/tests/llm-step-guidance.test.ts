@@ -11,6 +11,7 @@ import {
   llmStepGuidance,
   planDataParallelSize,
   rowsAfterAutomaticEvalHoldout,
+  rowsForStepGuidance,
   runDataParallelSize,
   trainedRowCount,
 } from "../src/features/training/lib/step-guidance.ts";
@@ -112,10 +113,36 @@ test("the row count comes from the dataset check and is never persisted", () => 
   assert.match(persistence, /"datasetTotalRows",/);
 });
 
+test("Hub steps use the active holdout plan and training slice", () => {
+  const hub = {
+    datasetSource: "huggingface",
+    datasetSplit: null,
+    datasetEvalSplit: null,
+    datasetStreaming: false,
+    datasetHasSeparateEvalSplit: false,
+    uploadedEvalFile: null,
+    evalSteps: 10,
+    isAudioModel: false,
+    isVisionModel: false,
+    isDatasetAudio: false,
+    trainingMethod: "lora",
+    datasetFormat: "auto",
+  } as const;
+  const rows = trainedRowCount(100, "10", "57");
+  const suggested = (patch: Partial<Parameters<typeof rowsForStepGuidance>[1]>) =>
+    llmStepGuidance(rowsForStepGuidance(rows, { ...hub, ...patch }, false), 1, 1)?.suggestedSteps;
+  assert.equal(suggested({}), 32);
+  assert.equal(suggested({ datasetEvalSplit: "train", datasetHasSeparateEvalSplit: true }), 32);
+  assert.equal(suggested({ datasetHasSeparateEvalSplit: true }), 48);
+  assert.equal(suggested({ datasetEvalSplit: "test" }), 48);
+  assert.equal(suggested({ evalSteps: 0 }), 48);
+  assert.equal(suggested({ datasetHasSeparateEvalSplit: null }), undefined);
+});
+
 test("the Max Steps field shows the hint and applies it only on click", () => {
   const params = readSrc("features/studio/sections/params-section.tsx");
   assert.match(params, /data-testid="llm-step-guidance"/);
-  assert.match(params, /store.evalSteps > 0\s*\? rowsAfterAutomaticEvalHoldout\(slicedRows, store, isMlx\)/);
+  assert.match(params, /rowsForStepGuidance\(slicedRows, store, isMlx\)/);
   assert.match(params, /llmStepGuidance\(\s*trainingRows,/);
   assert.match(
     params,

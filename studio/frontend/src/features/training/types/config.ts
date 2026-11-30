@@ -172,6 +172,7 @@ export interface TrainingConfigState {
   isDatasetImage: boolean | null;
   /** Train split row count from the dataset check; null until checked or when unknown. */
   datasetTotalRows: number | null;
+  datasetHasSeparateEvalSplit: boolean | null;
   isDatasetAudio: boolean;
   datasetCheckFailed: boolean;
   trustRemoteCode: boolean;

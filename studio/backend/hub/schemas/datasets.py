@@ -41,6 +41,7 @@ class CheckFormatResponse(BaseModel):
     chat_column: Optional[str] = None
     preview_samples: Optional[List[Dict]] = None
     total_rows: Optional[int] = None
+    has_separate_eval_split: Optional[bool] = None
     warning: Optional[str] = None
 
 

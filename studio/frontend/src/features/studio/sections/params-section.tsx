@@ -25,7 +25,7 @@ import {
 } from "@/features/training";
 import {
   llmStepGuidance,
-  rowsAfterAutomaticEvalHoldout,
+  rowsForStepGuidance,
   runDataParallelSize,
   trainedRowCount,
 } from "@/features/training/lib/step-guidance";
@@ -77,6 +77,10 @@ export function ParamsSection({
       packing: state.packing,
       datasetTotalRows: state.datasetTotalRows,
       datasetSource: state.datasetSource,
+      datasetSplit: state.datasetSplit,
+      datasetEvalSplit: state.datasetEvalSplit,
+      datasetStreaming: state.datasetStreaming,
+      datasetHasSeparateEvalSplit: state.datasetHasSeparateEvalSplit,
       datasetFormat: state.datasetFormat,
       isAudioModel: state.isAudioModel,
       isVisionModel: state.isVisionModel,
@@ -167,13 +171,7 @@ export function ParamsSection({
     store.datasetSliceStart,
     store.datasetSliceEnd,
   );
-  const trainingRows =
-    slicedRows !== null &&
-    store.datasetSource === "upload" &&
-    !store.uploadedEvalFile &&
-    store.evalSteps > 0
-      ? rowsAfterAutomaticEvalHoldout(slicedRows, store, isMlx)
-      : slicedRows;
+  const trainingRows = rowsForStepGuidance(slicedRows, store, isMlx);
   const stepGuidance = store.isDecision
     ? null
     : llmStepGuidance(

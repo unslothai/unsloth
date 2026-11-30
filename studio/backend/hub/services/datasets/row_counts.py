@@ -12,6 +12,7 @@ import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -22,7 +23,7 @@ logger = get_logger(__name__)
 HUB_ROWS_TIMEOUT_S = 3.0
 _HUB_ROWS_TTL_S = 15 * 60
 _HUB_ROWS_CACHE_MAX = 256
-_hub_rows_cache: "OrderedDict[tuple, tuple[float, int]]" = OrderedDict()
+_hub_rows_cache: "OrderedDict[tuple, tuple[float, HubSplitSize]]" = OrderedDict()
 _hub_rows_lock = threading.Lock()
 _hub_rows_pool = ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "hub-rows")
 
@@ -49,34 +50,47 @@ def _hub_rows_source() -> Optional[str]:
     return get_hf_datasets_server()
 
 
-def _split_rows_from_size(body: dict, subset: Optional[str], split: str) -> Optional[int]:
-    """``num_rows`` of the one (config, split) the loader would read; None when ambiguous or partial."""
+@dataclass(frozen = True)
+class HubSplitSize:
+    total_rows: int
+    has_separate_eval_split: Optional[bool]
+
+
+def _split_size_from_response(
+    body: dict, subset: Optional[str], split: str
+) -> Optional[HubSplitSize]:
+    from core.training.eval_dataset import EVAL_SPLIT_CANDIDATES, MIN_EVAL_ROWS
+
     size = body.get("size") or {}
-    splits = [
-        entry
-        for entry in (size.get("splits") or [])
-        if isinstance(entry, dict) and entry.get("split") == split
-    ]
+    splits = [entry for entry in size.get("splits", []) if isinstance(entry, dict)]
+    selected = [entry for entry in splits if entry.get("split") == split]
     if subset:
-        splits = [entry for entry in splits if entry.get("config") == subset]
-    elif len(splits) > 1:
-        # load_dataset with no name reads the "default" config; several named ones would raise.
-        splits = [entry for entry in splits if entry.get("config") == "default"]
-    if len(splits) != 1:
+        selected = [entry for entry in selected if entry.get("config") == subset]
+    elif len(selected) > 1:
+        selected = [entry for entry in selected if entry.get("config") == "default"]
+    if len(selected) != 1:
         return None
-    entry = splits[0]
-    rows = entry.get("num_rows")
-    if body.get("partial"):
-        # A partial conversion counts only the converted part; the server's full-split estimate stands in.
-        rows = entry.get("estimated_num_rows")
+    entry = selected[0]
+    partial = body.get("partial")
+    rows = entry.get("estimated_num_rows" if partial else "num_rows")
     if isinstance(rows, bool) or not isinstance(rows, int) or rows <= 0:
         return None
-    return rows
+    has_eval = None
+    if not (partial or body.get("pending") or body.get("failed")):
+        has_eval = any(
+            candidate.get("config") == entry.get("config")
+            and candidate.get("split") in EVAL_SPLIT_CANDIDATES
+            and candidate.get("split") != split
+            and type(candidate.get("num_rows")) is int
+            and candidate["num_rows"] >= MIN_EVAL_ROWS
+            for candidate in splits
+        )
+    return HubSplitSize(rows, has_eval)
 
 
-def _fetch_hub_split_rows(
+def _fetch_hub_split_size(
     server: str, dataset: str, subset: Optional[str], split: str, hf_token, timeout: float
-) -> Optional[int]:
+) -> Optional[HubSplitSize]:
     import httpx
 
     params = {"dataset": dataset}
@@ -99,14 +113,14 @@ def _fetch_hub_split_rows(
             download_registry.scrub_secrets(str(e), hf_token = hf_token),
         )
         return None
-    return _split_rows_from_size(body, subset, split) if isinstance(body, dict) else None
+    return _split_size_from_response(body, subset, split) if isinstance(body, dict) else None
 
 
 def _cache_key(server: str, dataset: str, subset: Optional[str], split: str) -> tuple:
     return (server, dataset, subset or "", split)
 
 
-def _cached_rows(key: tuple) -> Optional[int]:
+def _cached_rows(key: tuple) -> Optional[HubSplitSize]:
     with _hub_rows_lock:
         hit = _hub_rows_cache.get(key)
         if hit is None:
@@ -119,7 +133,7 @@ def _cached_rows(key: tuple) -> Optional[int]:
         return rows
 
 
-def _store_rows(key: tuple, rows: Optional[int]) -> Optional[int]:
+def _store_rows(key: tuple, rows: Optional[HubSplitSize]) -> Optional[HubSplitSize]:
     # Only answers are kept: a miss or an outage is retried on the next check.
     if rows is not None:
         with _hub_rows_lock:
@@ -130,14 +144,14 @@ def _store_rows(key: tuple, rows: Optional[int]) -> Optional[int]:
     return rows
 
 
-def start_hub_split_rows(
+def start_hub_split_size(
     dataset: str,
     subset: Optional[str],
     split: Optional[str],
     hf_token,
     *,
     timeout: float = HUB_ROWS_TIMEOUT_S,
-) -> Callable[[], Optional[int]]:
+) -> Callable[[], Optional[HubSplitSize]]:
     """Begin looking up a Hub split's row count in the background and return a getter for it. The getter
     waits only for what is left of ``timeout`` since the start, so a preview slower than that pays nothing.
     The caller uses the answer only once its own (gated) preview read succeeded."""
@@ -156,13 +170,13 @@ def start_hub_split_rows(
     try:
         future: Future = _hub_rows_pool.submit(
             lambda: _store_rows(
-                key, _fetch_hub_split_rows(server, dataset, subset, split, hf_token, timeout)
+                key, _fetch_hub_split_size(server, dataset, subset, split, hf_token, timeout)
             )
         )
     except Exception:
         return lambda: None
 
-    def result() -> Optional[int]:
+    def result() -> Optional[HubSplitSize]:
         remaining = max(0.0, timeout - (time.monotonic() - started))
         try:
             return future.result(timeout = remaining)

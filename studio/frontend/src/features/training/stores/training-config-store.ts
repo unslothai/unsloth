@@ -860,6 +860,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 typeof res.total_rows === "number" && res.total_rows > 0
                   ? res.total_rows
                   : null,
+              datasetHasSeparateEvalSplit: res.has_separate_eval_split ?? null,
               isCheckingDataset: false,
               datasetCheckFailed: false,
               ...(streamingDisabled ? { datasetStreaming: false } : {}),

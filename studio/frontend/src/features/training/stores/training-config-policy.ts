@@ -109,6 +109,7 @@ export const initialTrainingConfigState: TrainingConfigState = {
   isCheckingDataset: false,
   isDatasetImage: null,
   datasetTotalRows: null,
+  datasetHasSeparateEvalSplit: null,
   isDatasetAudio: false,
   datasetCheckFailed: false,
   maxPositionEmbeddings: null,

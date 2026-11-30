@@ -74,8 +74,18 @@ def hub(monkeypatch):
     row_counts._hub_rows_cache.clear()
 
 
+def _start_hub_split_rows(*args, **kwargs):
+    result = row_counts.start_hub_split_size(*args, **kwargs)
+
+    def read():
+        size = result()
+        return size.total_rows if size else None
+
+    return read
+
+
 def test_hub_rows_reads_split_num_rows(hub):
-    assert row_counts.start_hub_split_rows("org/ds", None, "train", "hf_tok")() == 1000
+    assert _start_hub_split_rows("org/ds", None, "train", "hf_tok")() == 1000
     call = hub["calls"][0]
     assert call["url"] == f"{SERVER}/size"
     assert call["params"] == {"dataset": "org/ds"}
@@ -91,20 +101,20 @@ def test_hub_rows_picks_subset_and_split(hub):
             _split("fr", "train", 60),
         ]
     )
-    assert row_counts.start_hub_split_rows("org/ds", "fr", "train", None)() == 60
+    assert _start_hub_split_rows("org/ds", "fr", "train", None)() == 60
     assert hub["calls"][0]["params"] == {"dataset": "org/ds", "config": "fr"}
     assert hub["calls"][0]["headers"] is None
-    assert row_counts.start_hub_split_rows("org/ds", "en", "test", None)() == 7
+    assert _start_hub_split_rows("org/ds", "en", "test", None)() == 7
     # No subset and several named configs: load_dataset would refuse, so no count.
-    assert row_counts.start_hub_split_rows("org/ds2", None, "train", None)() is None
-    assert row_counts.start_hub_split_rows("org/ds2", None, "validation", None)() is None
+    assert _start_hub_split_rows("org/ds2", None, "train", None)() is None
+    assert _start_hub_split_rows("org/ds2", None, "validation", None)() is None
 
 
 def test_hub_rows_partial_uses_estimate_or_none(hub):
     hub["body"] = _size_body([_split("default", "train", 100, estimated = 5_000_000)], partial = True)
-    assert row_counts.start_hub_split_rows("org/big", None, "train", None)() == 5_000_000
+    assert _start_hub_split_rows("org/big", None, "train", None)() == 5_000_000
     hub["body"] = _size_body([_split("default", "train", 100)], partial = True)
-    assert row_counts.start_hub_split_rows("org/big2", None, "train", None)() is None
+    assert _start_hub_split_rows("org/big2", None, "train", None)() is None
 
 
 @pytest.mark.parametrize(
@@ -120,41 +130,41 @@ def test_hub_rows_partial_uses_estimate_or_none(hub):
 )
 def test_hub_rows_failure_is_none(hub, body):
     hub["body"] = body
-    assert row_counts.start_hub_split_rows("org/ds", None, "train", None)() is None
+    assert _start_hub_split_rows("org/ds", None, "train", None)() is None
     assert row_counts._hub_rows_cache == {}
 
 
 def test_hub_rows_http_error_is_none(hub):
     hub["status"] = 401
-    assert row_counts.start_hub_split_rows("org/private", None, "train", None)() is None
+    assert _start_hub_split_rows("org/private", None, "train", None)() is None
 
 
 def test_hub_rows_slow_server_does_not_block(hub):
     hub["delay"] = 1.0
     started = time.monotonic()
-    assert row_counts.start_hub_split_rows("org/ds", None, "train", None, timeout = 0.1)() is None
+    assert _start_hub_split_rows("org/ds", None, "train", None, timeout = 0.1)() is None
     assert time.monotonic() - started < 0.5
 
 
 def test_hub_rows_cache_hit_skips_request(hub):
-    assert row_counts.start_hub_split_rows("org/ds", None, "train", None)() == 1000
-    assert row_counts.start_hub_split_rows("org/ds", None, "train", "other")() == 1000
+    assert _start_hub_split_rows("org/ds", None, "train", None)() == 1000
+    assert _start_hub_split_rows("org/ds", None, "train", "other")() == 1000
     assert len(hub["calls"]) == 1
-    assert row_counts.start_hub_split_rows("org/ds", "default", "train", None)() == 1000
+    assert _start_hub_split_rows("org/ds", "default", "train", None)() == 1000
     assert len(hub["calls"]) == 2
 
 
 def test_hub_rows_cache_is_bounded(hub, monkeypatch):
     monkeypatch.setattr(row_counts, "_HUB_ROWS_CACHE_MAX", 3)
     for index in range(5):
-        row_counts.start_hub_split_rows(f"org/ds{index}", None, "train", None)()
+        _start_hub_split_rows(f"org/ds{index}", None, "train", None)()
     assert len(row_counts._hub_rows_cache) == 3
 
 
 def test_hub_rows_unusable_split_or_source_skips_network(hub, monkeypatch):
-    assert row_counts.start_hub_split_rows("org/ds", None, "train[:10]", None)() is None
+    assert _start_hub_split_rows("org/ds", None, "train[:10]", None)() is None
     monkeypatch.setattr(row_counts, "_hub_rows_source", lambda: None)
-    assert row_counts.start_hub_split_rows("org/ds", None, "train", None)() is None
+    assert _start_hub_split_rows("org/ds", None, "train", None)() is None
     assert hub["calls"] == []
 
 
@@ -166,6 +176,24 @@ def test_check_format_fills_total_rows_for_hub_id(hub, monkeypatch):
         CheckFormatRequest(dataset_name = "mlabonne/guanaco-llama2-1k")
     )
     assert response.total_rows == 1000
+
+
+@pytest.mark.parametrize("validation_rows,expected", [(15, False), (16, True)])
+def test_check_format_reports_eligible_eval_split(hub, monkeypatch, validation_rows, expected):
+    hub["body"] = _size_body(
+        [
+            _split("default", "train", 48),
+            _split("default", "validation", validation_rows),
+            _split("other", "test", 30),
+        ]
+    )
+    preview = Dataset.from_list([{"text": f"row {i}"} for i in range(10)])
+    monkeypatch.setattr(formatting, "load_preview_slice", lambda *a, **k: (preview, None))
+    monkeypatch.setattr(formatting, "account_hf_token", lambda token: token)
+    response = formatting.check_format_response(CheckFormatRequest(dataset_name = "org/ds"))
+    assert response.total_rows == 48
+    assert response.has_separate_eval_split is expected
+    assert len(hub["calls"]) == 1
 
 
 def test_check_format_keeps_preview_total_and_skips_local(hub, monkeypatch):

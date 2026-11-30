@@ -38,6 +38,7 @@ const NON_PERSISTED_STATE_KEYS: ReadonlySet<keyof TrainingConfigState> =
     "isCheckingDataset",
     "isDatasetImage",
     "datasetTotalRows",
+    "datasetHasSeparateEvalSplit",
     "isDatasetAudio",
     "datasetCheckFailed",
     "manualDatasetOptionsValid",

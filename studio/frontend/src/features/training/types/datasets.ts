@@ -13,6 +13,7 @@ export type CheckFormatResponse = {
   chat_column?: string | null;
   preview_samples?: Record<string, unknown>[] | null;
   total_rows?: number | null;
+  has_separate_eval_split?: boolean | null;
   is_image?: boolean;
   is_audio?: boolean;
   multimodal_columns?: string[] | null;
