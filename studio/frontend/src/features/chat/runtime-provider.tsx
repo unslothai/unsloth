@@ -2597,7 +2597,7 @@ function useStudioRuntimeAdapters(
                   thread.stopSpeaking();
                 }
               } catch {
-                // Playback ended between reading the state and stopping it.
+                // Playback already ended.
               }
             }
             if (!applied && backendMessages && parentsAtRead) {
