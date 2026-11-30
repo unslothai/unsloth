@@ -83,8 +83,7 @@ def test_colab_t4_spills_the_int8_dit_or_refuses_cleanly():
 
 
 def test_same_width_embedding_keeps_the_fp16_route_size():
-    """float16 compute copies the embedding at its stored width: the route size is unchanged, but the dense encoder's
-    encode-time host RAM (``_DENSE_TE_EMBED_FACTOR``) leaves a 12.7 GB T4 short in RAM, so the int8 DiT spills."""
+    """Same-width embedding keeps the route size, yet the dense encoder's encode RAM makes the int8 DiT spill."""
     d = sh.decide_small_host(
         MOSS_SFT,
         torch.float16,

@@ -66,11 +66,7 @@ SPILL_DIR_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST_SPILL_DIR"
 _SPILL_DISK_MARGIN_MIB = 2048
 # host bytes quantisation holds at once (bias, scale, D2H staging)
 _SPILL_TRANSIENT_MIB = 256
-# A dense (non-hosted) text encoder at storage width takes anonymous host RAM after placement that the in-RAM
-# route does not count: its streamed encode (the load's dead-tail probe, then each prompt) casts the token
-# embedding to compute width and holds activations / retained buffers about as large again. Measured on a 12.7 GB
-# Colab T4 with Qwen-Image-2.1's dense Qwen3-VL encoder (1187 MiB table): +2.7-3.0 GiB over placement, OOM-killed
-# in RAM, 4.4 GB peak when spilled. Only the spill choice counts it; the refusal check is unchanged.
+# Dense same-width encoder's encode RAM (~2x its table; in-RAM route OOM-killed on a 12.7 GB T4) counts only for spill.
 _DENSE_TE_EMBED_FACTOR = 2
 _SPILL_ALIGN = 64
 _SPILL_PREFIX = "unsloth-int8-spill-"
@@ -672,9 +668,7 @@ def _spill_choice(
     available: Optional[int],
     spill_free_mib: Optional[int],
 ) -> tuple[bool, int]:
-    """(spill, host MiB of the spilled route). Auto only when the in-RAM route does not fit, counting a dense
-    same-width text encoder's encode-time host RAM (``_DENSE_TE_EMBED_FACTOR``); a hosted / pre-built encoder is not
-    in ``converted`` and adds nothing."""
+    """(spill, host MiB of the spilled route). Auto only when the in-RAM route does not fit."""
     dit = sum(c.mib // 2 for n, c in converted.items() if n in INT8_DENOISER_NAMES)
     if not dit or spill_free_mib is None or spill_disabled():
         return False, route

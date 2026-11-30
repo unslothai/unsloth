@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Small-host spill with a dense (non-hosted) text encoder: Qwen-Image-2.1 on a 12.7 GB Colab T4 with the hosted
-int8 ConvRot encoder unavailable (offline, base repo only). The in-RAM int8 route was OOM-killed there (anonymous
-RSS ~11.2 GB); the spill choice now counts the dense encoder's encode-time host RAM. CPU only."""
-
 from __future__ import annotations
 
 import pytest
@@ -16,7 +12,6 @@ TRANSFORMER = sh.StoredComponent("transformer", 13573, "bfloat16", 0, "diffusers
 DENSE_TE = sh.StoredComponent("text_encoder", 16718, "bfloat16", 0, "transformers", embed_mib = 1187)
 VAE = sh.StoredComponent("vae", 484, "bfloat16", 0, "diffusers")
 DENSE = {"transformer": TRANSFORMER, "text_encoder": DENSE_TE, "vae": VAE}
-# hosted int8 encoder supplied as a pipe kwarg: the decision never sees the dense encoder
 HOSTED = sh.small_host_components(DENSE, ("text_encoder",))
 COLAB_TOTAL = 12977
 ROOMY_DISK = 200 * 1024
@@ -44,7 +39,6 @@ def _decide(
     )
 
 
-# MemAvailable at the decision in the five offline T4 arms (3 OOM-killed, 2 survived at ~11.2 GB anon)
 @pytest.mark.parametrize("available", [10918, 10946, 10987, 10992, 11019, 11025])
 def test_dense_encoder_on_colab_t4_spills(available):
     d = _decide(DENSE, available)
@@ -56,7 +50,7 @@ def test_dense_encoder_on_colab_t4_spills(available):
 
 @pytest.mark.parametrize("available", [8309, 8699, 8739, 10900, 11500, 20000])
 def test_hosted_encoder_decision_unchanged(available, monkeypatch):
-    # factor 0 = the rule before the fix; the hosted path has no dense encoder, so nothing moves
+    # factor 0 is the pre-fix rule
     head = _decide(HOSTED, available)
     monkeypatch.setattr(sh, "_DENSE_TE_EMBED_FACTOR", 0, raising = False)
     base = _decide(HOSTED, available)
