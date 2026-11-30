@@ -21,7 +21,7 @@ test("composer searches route to Chat, with no stale Appearance results", () => 
     "composerSettings.sendShortcut",
     "composerSettings.followUp",
     "composerSettings.shareDraft",
-    "composerSettings.plainText",
+    "composerSettings.draftPreview",
     "composerSettings.richPaste",
     "settings.chat.pastedTextThreshold",
     "composerSettings.showContext",
