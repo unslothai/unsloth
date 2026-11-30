@@ -87,3 +87,49 @@ def test_windows_pipes_read_through_the_console_codec():
     raw = "naïve\n".encode("utf-8") + "café\r\n".encode(child_stdio._oem_codec())
     pipe = io.TextIOWrapper(io.BytesIO(raw), encoding = name, errors = "replace")
     assert pipe.read() == "naïve\ncafé\n"
+
+
+@pytest.fixture
+def non_ascii_word():
+    """A word the OEM code page holds, so cmd itself does not turn it into '?'."""
+    codec = child_stdio._oem_codec()
+    for word in ("café", "Каталог", "表示"):
+        try:
+            word.encode(codec)
+        except (UnicodeEncodeError, TypeError):
+            continue
+        return word
+    pytest.skip(f"no test word fits {codec}")
+
+
+@_WINDOWS
+def test_terminal_without_git_bash_reads_cmd_output(monkeypatch, non_ascii_word):
+    from core.inference import tools
+
+    # A PC without Git for Windows: every command runs through cmd.
+    monkeypatch.setattr(tools, "_windows_bash", lambda: None)
+    assert tools._terminal_profile() == "cmd_fallback"
+    result = tools._bash_exec(f"echo {non_ascii_word}", timeout = 60)
+    assert non_ascii_word in result, result
+    assert "\ufffd" not in result
+
+
+@_WINDOWS
+def test_terminal_reads_a_native_program_run_from_git_bash(non_ascii_word):
+    from core.inference import tools
+
+    if tools._windows_bash() is None:
+        pytest.skip("needs Git Bash")
+    result = tools._bash_exec(f"cmd //d //c echo {non_ascii_word}", timeout = 60)
+    assert non_ascii_word in result, result
+    assert "\ufffd" not in result
+
+
+@_WINDOWS
+def test_python_tool_reads_a_native_program_it_starts(non_ascii_word):
+    from core.inference import tools
+
+    code = f"import os\nos.system('echo {non_ascii_word}')\nprint('{non_ascii_word}')\n"
+    result = tools._python_exec(code, timeout = 60)
+    assert result.count(non_ascii_word) == 2, result
+    assert "\ufffd" not in result
