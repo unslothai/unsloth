@@ -24,3 +24,11 @@ test("every onboarding step shares one grid cell, so the card keeps the tallest 
   assert.match(sizer, /invisible/);
   assert.match(sizer, /renderStep\(id\)/);
 });
+
+test("the hidden copies get their own layout namespace, so a shared layoutId stays with the live step", () => {
+  const sizers = DIALOG.indexOf("{pages.map((id) => (");
+  assert.match(
+    DIALOG.slice(sizers - 200, sizers),
+    /<LayoutGroup id="onboarding-sizer">/,
+  );
+});

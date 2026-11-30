@@ -21,7 +21,7 @@ import { cn } from "@/lib/utils";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { saveOnboarding } from "../api";
 import {
@@ -301,17 +301,20 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
               {renderStep(page)}
             </motion.div>
           </AnimatePresence>
-          {/* After the live step, so its ids win getElementById; inert keeps autofocus and readers off. */}
-          {pages.map((id) => (
-            <div
-              key={id}
-              aria-hidden={true}
-              inert={true}
-              className="pointer-events-none invisible col-start-1 row-start-1 flex flex-col"
-            >
-              {renderStep(id)}
-            </div>
-          ))}
+          {/* After the live step, so its ids win getElementById; inert keeps autofocus and readers off.
+              Own LayoutGroup id: a copy sharing the live step's layoutIds would take over its animations. */}
+          <LayoutGroup id="onboarding-sizer">
+            {pages.map((id) => (
+              <div
+                key={id}
+                aria-hidden={true}
+                inert={true}
+                className="pointer-events-none invisible col-start-1 row-start-1 flex flex-col"
+              >
+                {renderStep(id)}
+              </div>
+            ))}
+          </LayoutGroup>
           </div>
         </div>
         <div className="relative flex shrink-0 items-center justify-between gap-3 px-6 pt-1 pb-6 sm:px-8 sm:pb-6">
