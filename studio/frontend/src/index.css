@@ -14,18 +14,26 @@
 @source "../node_modules/streamdown/dist/*.js";
 
 @custom-variant dark (&:is(.dark *));
+/* Disabled controls keep pointer events (a click must not fall through and select the text behind), so hover skips them. */
+@custom-variant hover {
+	@media (hover: hover) {
+		&:hover:where(:not(:disabled)) {
+			@slot;
+		}
+	}
+}
 
 /* A clickable button's fill: the segmented toggles' track (.hub-tab-toggle in hub.css), so a filled
    button and a toggle are the same grey in both themes, panels included. No border. */
 @utility btn-fill {
 	background-color: color-mix(in srgb, var(--foreground) calc(5% * var(--contrast-wash-gain, 1)), transparent);
-	&:hover {
+	&:hover:where(:not(:disabled)) {
 		background-color: color-mix(in srgb, var(--foreground) calc(8% * var(--contrast-wash-gain, 1)), transparent);
 	}
 	&:where(.dark *) {
 		background-color: var(--hub-tab-track);
 	}
-	&:where(.dark *):hover {
+	&:where(.dark *):hover:where(:not(:disabled)) {
 		background-color: color-mix(in srgb, var(--foreground) calc(10% * var(--contrast-wash-gain, 1)), transparent);
 	}
 }
@@ -1814,6 +1822,11 @@ html.pointer-cursors
 		label[for]
 	) {
 	cursor: pointer;
+}
+
+/* Radix Presence pins fill-mode forwards only until a setTimeout(0): an unmount committed later flashes the surface back. */
+:is([data-state="closed"], [data-closed]:not([data-closed="false"])):is([class*="animate-out"], [class*="animate-collapsible-up"], [class*="animate-accordion-up"]) {
+	animation-fill-mode: forwards;
 }
 
 /* JS-driven springs are handled via MotionConfig in the provider.
@@ -6984,14 +6997,37 @@ html[data-glass="macos"] .aui-thread-viewport:not(.chat-full-view-dock *) {
   mask-position: 0 0, right;
   mask-repeat: no-repeat;
 }
+/* Non-inheriting so per-frame dock writes restyle only the viewport, not every message. */
+@property --thread-composer-clip {
+	syntax: "*";
+	inherits: false;
+}
+@property --thread-composer-bottom {
+	syntax: "*";
+	inherits: false;
+}
+@property --thread-composer-left {
+	syntax: "*";
+	inherits: false;
+}
+@property --thread-composer-right {
+	syntax: "*";
+	inherits: false;
+}
+@property --thread-composer-radius {
+	syntax: "*";
+	inherits: false;
+}
+@property --thread-composer-fade {
+	syntax: "*";
+	inherits: false;
+}
 /* Masks the thread only inside the composer's rounded box; side strips and top-corner layers keep text beside it. */
 :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:not(.chat-full-view-dock *) {
-  --clip: var(--thread-composer-clip, 0px);
   --fade: var(--thread-composer-fade, 0px);
   --radius: var(--thread-composer-radius, 0px);
-  --below: var(--thread-composer-bottom, 0px);
   mask-image:
-    linear-gradient(to bottom, transparent var(--thread-header-offset, -1.5rem), #000 calc(var(--thread-header-offset, -1.5rem) + 1.5rem), #000 calc(100% - var(--clip)), transparent calc(100% - var(--clip) + var(--fade))),
+    linear-gradient(to bottom, transparent var(--thread-header-offset, -1.5rem), #000 calc(var(--thread-header-offset, -1.5rem) + 1.5rem), #000 calc(100% - var(--thread-composer-clip, 0px)), transparent calc(100% - var(--thread-composer-clip, 0px) + var(--fade))),
     linear-gradient(#000, #000),
     linear-gradient(#000, #000),
     linear-gradient(#000, #000),
@@ -7000,17 +7036,17 @@ html[data-glass="macos"] .aui-thread-viewport:not(.chat-full-view-dock *) {
   mask-size:
     100% 100%,
     min(var(--thread-scrollbar-gutter, 10px), var(--classic-scrollbar-width, 0px)) 100%,
-    var(--thread-composer-left, 0px) calc(var(--clip) - var(--below)),
-    var(--thread-composer-right, 0px) calc(var(--clip) - var(--below)),
+    var(--thread-composer-left, 0px) calc(var(--thread-composer-clip, 0px) - var(--thread-composer-bottom, 0px)),
+    var(--thread-composer-right, 0px) calc(var(--thread-composer-clip, 0px) - var(--thread-composer-bottom, 0px)),
     var(--radius) var(--radius),
     var(--radius) var(--radius);
   mask-position:
     0 0,
     right,
-    left 0 bottom var(--below),
-    right 0 bottom var(--below),
-    left var(--thread-composer-left, 0px) bottom calc(var(--clip) - var(--radius)),
-    right var(--thread-composer-right, 0px) bottom calc(var(--clip) - var(--radius));
+    left 0 bottom var(--thread-composer-bottom, 0px),
+    right 0 bottom var(--thread-composer-bottom, 0px),
+    left var(--thread-composer-left, 0px) bottom calc(var(--thread-composer-clip, 0px) - var(--radius)),
+    right var(--thread-composer-right, 0px) bottom calc(var(--thread-composer-clip, 0px) - var(--radius));
 }
 /* Compare's model bars take the wash; the page-colour pane fade would read as a band. */
 :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .compare-pane-header {
@@ -7599,6 +7635,15 @@ html[data-glass] {
 html.dark[data-glass] {
   --glass-hover: rgb(255 255 255 / .1);
   --glass-hover-rim: inset 0 0 0 1px rgb(255 255 255 / .06);
+}
+/* Dark glass: lift the pickers' muted ink, still below the model names. */
+html[data-glass][data-glass-menus].dark :is(.unsloth-model-selector-menu, [data-composer-model-picker]) {
+  --panel-surface-fg-muted: #d6d6d9;
+  --muted-foreground: color-mix(
+    in oklab,
+    var(--panel-surface-fg-muted),
+    var(--contrast-target, transparent) var(--contrast-text-mix, 0%)
+  );
 }
 html[data-glass] { --glass-field: color-mix(in srgb, var(--background) 55%, transparent); }
 html.dark[data-glass] { --glass-field: rgb(255 255 255 / .07); }

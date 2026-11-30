@@ -845,9 +845,9 @@ export const fa = {
     shareDraft: "اشتراک‌گذاری پیش‌نویس‌ها بین گفتگوها",
     shareDraftDescription: "از یک پیش‌نویس برای گفتگوها و مقایسه استفاده کنید. به‌طور پیش‌فرض خاموش است؛ هر گفتگو پیش‌نویس خودش را نگه می‌دارد.",
     title: "کادر نوشتن",
-    plainText: "کادر نوشتن متن ساده",
-    plainTextDescription:
-      "کد، Markdown و پیوندها به‌صورت متن خام نگه داشته شوند. برای نمایش پیش‌نمایش قالب‌بندی‌شده، خاموش کنید.",
+    draftPreview: "پیش‌نمایش قالب‌بندی‌شده هنگام تایپ",
+    draftPreviewDescription:
+      "پیش‌نویس شما را بالای کادر پیام با Markdown، کد و جدول‌های قالب‌بندی‌شده نشان می‌دهد. آنچه می‌فرستید تغییر نمی‌کند.",
     richPaste: "چسباندن متن قالب‌دار",
     richPasteDescription: "پیوندها، جدول‌ها و قالب‌بندی را به‌صورت Markdown می‌چسباند. {shortcut} متن ساده می‌چسباند. ویرایشگر کامل متن غنی به‌زودی.",
     showContext: "میزان استفاده از پنجرهٔ زمینه",
@@ -1487,10 +1487,11 @@ export const fa = {
       sandbox: "امنیت",
       accounts: "حساب‌ها",
       general: "عمومی",
-      profile: "نمایه",
+      profile: "حساب",
       appearance: "ظاهر",
       resources: "سیستم",
       chat: "گفتگو",
+      personalization: "شخصی‌سازی",
       voice: "صدا",
       connections: "اتصال‌ها",
       data: "داده",
@@ -2564,18 +2565,6 @@ export const fa = {
         deviceGpu: "GPU",
         deviceLocked: "با {name} تنظیم شده است.",
         deviceSaveError: "تغییر دستگاه جاسازی ممکن نشد",
-        offlineDocs: {
-          folderLabel: "مستندات آفلاین Unsloth",
-          folderDescription: "مستندات کامل Unsloth را در یک پوشه ذخیره کنید تا بدون اینترنت در دسترس باشد.",
-          folderHint: "Unsloth فایل unsloth.ai/docs/llms-full.txt را با نام \"Unsloth Docs LLMs Full Text [Documentation] (date).md\" در این پوشه دانلود می‌کند و جایگزین نسخهٔ قبلی می‌شود. پوشه را به یک پایگاه دانش وصل کنید تا در حالت آفلاین در گفتگو در مستندات جستجو کنید. پوشه پس از به‌روزرسانی‌ها حفظ می‌شود.",
-          choose: "انتخاب",
-          autoUpdateLabel: "به‌روزرسانی مستندات با هر انتشار",
-          autoUpdateDescription: "نخستین بار که نسخهٔ جدید Unsloth اجرا شود، نسخهٔ تازه دانلود می‌شود.",
-          downloadNow: "اکنون دانلود کن",
-          downloading: "در حال دانلود مستندات…",
-          notDownloaded: "هنوز دانلود نشده",
-          lastUpdated: "به‌روزشده در {date} برای {release}",
-        },
       },
       storage: {
         sectionTitle: "فضای ذخیره‌سازی",
@@ -2636,7 +2625,7 @@ export const fa = {
       },
     },
     profile: {
-      title: "نمایه",
+      title: "حساب",
       description: "نحوهٔ نمایش نمایهٔ شما در Unsloth.",
       changePicture: "تغییر تصویر نمایه",
       uploadPhoto: "آپلود عکس",
@@ -5526,6 +5515,7 @@ export const fa = {
       modelEmpty:
         "برای انتخاب مدل دیگر، یک مدل را در Model hub دانلود کنید یا یک اتصال اضافه کنید.",
       modelMissing: "{model} (روی این دستگاه نیست)",
+      modelIncompatible: "{model} (از خروجی متنی پشتیبانی نمی‌کند)",
       allowLoad: "وقتی دور هستم به‌طور خودکار جابه‌جا شود",
       allowLoadHint:
         "وقتی زمان این وظیفه برسد و 5 دقیقه از Unsloth استفاده نکرده باشید، این مدل را بدون پرسیدن بارگذاری می‌کند، وظیفه را اجرا می‌کند و سپس به مدل قبلی شما برمی‌گردد. اگر در آن زمان از Unsloth استفاده می‌کنید یا در حال آموزش هستید، اجرا رد می‌شود و مدل شما دست‌نخورده می‌ماند. در حالت خاموش، Unsloth پیش از بارگذاری می‌پرسد.",

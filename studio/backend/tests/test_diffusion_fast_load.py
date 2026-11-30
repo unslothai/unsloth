@@ -34,6 +34,7 @@ def test_kill_switches(monkeypatch):
     for env, probe in (
         (fl.PREFETCH_ENV, fl.prefetch_enabled),
         (fl.FAST_UPLOAD_ENV, fl.fast_upload_enabled),
+        (fl.FAST_UPLOAD_GGUF_ENV, lambda: fl._switch_on(fl.FAST_UPLOAD_GGUF_ENV)),
     ):
         monkeypatch.delenv(env, raising = False)
         assert probe()
@@ -531,3 +532,334 @@ def test_the_read_buffers_count_against_the_ram_check(tmp_path, monkeypatch):
     _join_prefetch(handle)
     monkeypatch.setattr(fl, "_available_host_mib", lambda: 34)  # 17 MiB: not even one buffer
     assert fl.start_prefetch([str(path)], min_bytes = 0, threads = 8) is None
+
+
+def _gguf_module(torch):
+    gguf_utils = pytest.importorskip("diffusers.quantizers.gguf.utils")
+    gguf = pytest.importorskip("gguf")
+    torch.manual_seed(0)
+    q8 = gguf.GGMLQuantizationType.Q8_0
+    module = torch.nn.Module()
+    module.weight = gguf_utils.GGUFParameter(
+        torch.randint(0, 256, (1024, 34 * 32), dtype = torch.uint8), quant_type = q8
+    )
+    module.bias = torch.nn.Parameter(torch.randn(1024).to(torch.bfloat16), requires_grad = False)
+    return module, gguf_utils.GGUFParameter, q8
+
+
+def test_gguf_weights_are_ring_sources_unless_switched_off(monkeypatch):
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(fl, "_UPLOAD_MIN_TENSOR_BYTES", 1)
+    module, cls, _q8 = _gguf_module(torch)
+    monkeypatch.delenv(fl.FAST_UPLOAD_GGUF_ENV, raising = False)
+    got = fl._upload_candidates([module], "cuda")
+    assert any(t is module.weight for t in got) and any(t is module.bias for t in got)
+    assert fl._subclass_candidates([module], {id(t) for t in got}) == []
+    monkeypatch.setenv(fl.FAST_UPLOAD_GGUF_ENV, "0")
+    got = fl._upload_candidates([module], "cuda")
+    assert not any(type(t) is cls for t in got) and any(t is module.bias for t in got)
+
+
+def test_a_staged_gguf_hit_is_what_ggufparameter_to_returns():
+    torch = pytest.importorskip("torch")
+    module, cls, q8 = _gguf_module(torch)
+    src = module.weight
+    stock = src.to("cpu", dtype = torch.uint8)
+    dst = torch.Tensor._make_subclass(torch.Tensor, src, False).clone()
+    shape, quant_shape = tuple(src.shape), tuple(src.quant_shape)
+    mode = fl._StagedTo({id(src): (src, dst)}, torch.device("cpu"))
+    with mode:
+        out = src.to("cpu")
+        module.to("cpu")
+    assert type(out) is cls is type(stock)
+    assert out.quant_type == q8 == stock.quant_type and not out.requires_grad
+    assert tuple(out.quant_shape) == quant_shape == tuple(stock.quant_shape)
+    assert out.data_ptr() == dst.data_ptr() and tuple(out.shape) == shape
+    assert torch.equal(out.as_tensor(), src.as_tensor())
+    assert module.weight is src and type(module.weight) is cls and module.weight.quant_type == q8
+    assert module.weight.data_ptr() == dst.data_ptr()
+
+
+def test_fast_upload_stages_gguf_and_both_switches_keep_the_stock_path(monkeypatch):
+    torch = pytest.importorskip("torch")
+    import core.inference.host_pinning as hp
+
+    _gguf_module(torch)  # imports diffusers before torch.cuda is faked
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(hp, "host_pinning_allowed", lambda device = None: True)
+    monkeypatch.setattr(fl, "_UPLOAD_MIN_TOTAL_BYTES", 0)
+    monkeypatch.setattr(fl, "_UPLOAD_MIN_TENSOR_BYTES", 1)
+    rings = []
+
+    def _fake_ring(sources, device):
+        rings.append([type(t).__name__ for t in sources])
+        return [
+            torch.Tensor._make_subclass(torch.Tensor, t.detach(), False).clone() for t in sources
+        ]
+
+    monkeypatch.setattr(fl, "_ring_copy", _fake_ring)
+
+    def _staged(**env):
+        for k in (fl.FAST_UPLOAD_ENV, fl.FAST_UPLOAD_GGUF_ENV):
+            monkeypatch.delenv(k, raising = False)
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        module, cls, q8 = _gguf_module(torch)
+        before = module.weight
+        with fl.fast_upload([module], "cuda") as staged:
+            hit = staged == 2
+            out = module.weight.to("cuda") if hit else None
+        if hit:
+            assert type(out) is cls and out.quant_type == q8
+            assert torch.equal(out.as_tensor(), before.as_tensor())
+        return staged
+
+    assert _staged() == 2 and rings.pop() == ["GGUFParameter", "Parameter"]
+    assert _staged(**{fl.FAST_UPLOAD_GGUF_ENV: "0"}) == 1 and rings.pop() == ["Parameter"]
+    assert _staged(**{fl.FAST_UPLOAD_ENV: "0"}) == 0 and not rings
+
+
+def _te_prefetch_env(monkeypatch):
+    monkeypatch.setattr(fl, "_uncached_bytes", lambda path: __import__("os").path.getsize(path))
+    monkeypatch.setattr(fl, "_residency_map", lambda path: None, raising = False)
+    monkeypatch.delenv(fl.PREFETCH_ENV, raising = False)
+    monkeypatch.delenv(fl.PREFETCH_TE_ENV, raising = False)
+
+
+def test_te_prefetch_kill_switches(monkeypatch):
+    monkeypatch.delenv(fl.PREFETCH_ENV, raising = False)
+    monkeypatch.delenv(fl.PREFETCH_TE_ENV, raising = False)
+    assert fl.te_prefetch_enabled()
+    for off in ("0", "off", "false", "no", " OFF "):
+        monkeypatch.setenv(fl.PREFETCH_TE_ENV, off)
+        assert not fl.te_prefetch_enabled()
+        assert fl.prefetch_enabled()
+    monkeypatch.delenv(fl.PREFETCH_TE_ENV)
+    monkeypatch.setenv(fl.PREFETCH_ENV, "0")
+    assert not fl.te_prefetch_enabled()
+
+
+def test_te_prefetch_reads_only_after_the_load_prefetch_ends(tmp_path, monkeypatch):
+    _te_prefetch_env(monkeypatch)
+    monkeypatch.setattr(fl, "_available_host_mib", lambda: 1 << 20)
+    te = tmp_path / "te.safetensors"
+    te.write_bytes(b"t" * (3 << 20))
+    gate = threading.Event()
+    dit_thread = threading.Thread(
+        target = gate.wait, name = fl._PREFETCH_THREAD_PREFIX + "-0", daemon = True
+    )
+    dit_thread.start()
+    dit = fl.LoadPrefetch(["dit"], 1 << 20, [dit_thread], threading.Event())
+    opened: list = []
+    real_open = open
+
+    def _spy(path, *args, **kwargs):
+        if str(path) == str(te):
+            opened.append(dit_thread.is_alive())
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", _spy)
+    handle = fl.start_te_prefetch([str(te)], after = dit, min_bytes = 0)
+    assert handle is not None and handle.files == [str(te)]
+    assert all(t.name.startswith(fl._PREFETCH_TE_THREAD_PREFIX) for t in handle.threads)
+    assert not handle.join(0.5) and opened == []
+    gate.set()
+    _join_prefetch(handle)
+    assert opened and not any(opened)
+
+
+def test_te_prefetch_stopped_while_waiting_reads_nothing(tmp_path, monkeypatch):
+    _te_prefetch_env(monkeypatch)
+    monkeypatch.setattr(fl, "_available_host_mib", lambda: 1 << 20)
+    te = tmp_path / "te.safetensors"
+    te.write_bytes(b"t" * (3 << 20))
+    gate = threading.Event()
+    dit_thread = threading.Thread(target = gate.wait, daemon = True)
+    dit_thread.start()
+    dit = fl.LoadPrefetch(["dit"], 0, [dit_thread], threading.Event())
+    opened: list = []
+    real_open = open
+    monkeypatch.setattr(
+        "builtins.open", lambda p, *a, **k: (opened.append(p), real_open(p, *a, **k))[1]
+    )
+    handle = fl.start_te_prefetch([str(te)], after = dit, min_bytes = 0)
+    fl.stop_prefetch(handle)
+    _join_prefetch(handle)
+    gate.set()
+    assert str(te) not in [str(p) for p in opened]
+
+
+def test_te_prefetch_needs_a_load_prefetch_a_switch_and_ram_for_both(tmp_path, monkeypatch):
+    _te_prefetch_env(monkeypatch)
+    te = tmp_path / "te.safetensors"
+    te.write_bytes(b"t" * (2 << 20))
+    done = fl.LoadPrefetch(["dit"], 4 << 20, [], threading.Event())
+    monkeypatch.setattr(fl, "_available_host_mib", lambda: 1 << 20)
+    assert fl.start_te_prefetch([str(te)], after = None, min_bytes = 0) is None
+    assert fl.start_te_prefetch([], after = done, min_bytes = 0) is None
+    monkeypatch.setenv(fl.PREFETCH_TE_ENV, "0")
+    assert fl.start_te_prefetch([str(te)], after = done, min_bytes = 0) is None
+    monkeypatch.setenv(fl.PREFETCH_TE_ENV, "1")
+    monkeypatch.setenv(fl.PREFETCH_ENV, "0")
+    assert fl.start_te_prefetch([str(te)], after = done, min_bytes = 0) is None
+    monkeypatch.delenv(fl.PREFETCH_ENV)
+    monkeypatch.delenv(fl.PREFETCH_TE_ENV)
+    monkeypatch.setattr(fl, "_available_host_mib", lambda: 10)
+    _join_prefetch(fl.start_prefetch([str(te)], min_bytes = 0, threads = 1))
+    assert fl.start_te_prefetch([str(te)], after = done, min_bytes = 0) is None
+    monkeypatch.setattr(fl, "_available_host_mib", lambda: 1 << 20)
+    _join_prefetch(fl.start_te_prefetch([str(te)], after = done, min_bytes = 0))
+
+
+def test_te_precast_files_name_the_cached_hosted_checkpoint(tmp_path, monkeypatch):
+    import core.inference.diffusion_comfy_components as cc
+    import core.inference.diffusion_te_prequant as tp
+
+    hosted = tmp_path / "hub" / "Fam-text_encoder-INT8-ConvRot.safetensors"
+    hosted.parent.mkdir()
+    hosted.write_bytes(b"i")
+    local = tmp_path / "local_te.safetensors"
+    local.write_bytes(b"l")
+    sources = {
+        "text_encoder": tp.TePrequantSource(
+            kind = "repo",
+            location = "unsloth/Fam-FP8",
+            filename = hosted.name,
+            fallback_filenames = ("Fam-text_encoder-FP8.safetensors",),
+        ),
+        "text_encoder_2": tp.TePrequantSource(kind = "path", location = str(local)),
+        "text_encoder_3": tp.TePrequantSource(kind = "path", location = str(tmp_path / "gone")),
+    }
+    monkeypatch.setattr(tp, "te_prequant_sources_for_base", lambda *a, **k: dict(sources))
+    asked: list = []
+
+    def _cache(
+        repo,
+        name,
+        cache_dir = None,
+    ):
+        asked.append(name)
+        return str(hosted) if name == hosted.name else None
+
+    import huggingface_hub
+
+    monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", _cache)
+    got = fl.te_precast_files(object(), "unsloth/Fam", "int8", object())
+    assert got == [str(hosted), str(local)]
+    assert set(asked) == {hosted.name}
+    sources["text_encoder"] = tp.TePrequantSource(
+        kind = "repo",
+        location = "unsloth/Fam-FP8",
+        filename = "absent.safetensors",
+        fallback_filenames = (hosted.name,),
+    )
+    assert fl.te_precast_files(object(), "unsloth/Fam", "int8", object()) == [str(local)]
+    monkeypatch.setattr(
+        cc,
+        "active_component_overrides",
+        lambda: types.SimpleNamespace(files = {"text_encoder_2": object()}),
+    )
+    assert fl.te_precast_files(object(), "unsloth/Fam", "int8", object()) == []
+    assert fl.te_precast_files(object(), None, "int8", object()) == []
+
+    def _boom(*a, **k):
+        raise RuntimeError("registry down")
+
+    monkeypatch.setattr(tp, "te_prequant_sources_for_base", _boom)
+    assert fl.te_precast_files(object(), "unsloth/Fam", "int8", object()) == []
+
+
+@pytest.mark.parametrize(
+    "repo, filename",
+    [
+        ("unsloth/Qwen-Image-2.1", "Qwen-Image-2.1-text_encoder-INT8-ConvRot.safetensors"),
+        (
+            "unsloth/flux-3-image-klein-FP8",
+            "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors",
+        ),
+        ("unsloth/Krea-2-Turbo", "Krea-2-Turbo-text_encoder-INT8-ConvRot.safetensors"),
+    ],
+)
+def test_te_precast_files_for_the_image_families_auto_int8(repo, filename, tmp_path, monkeypatch):
+    import torch
+    import huggingface_hub
+    import core.inference.diffusion_precision as prec
+    from core.inference.diffusion_families import detect_family
+    from core.inference.diffusion_te_prequant import auto_te_request
+
+    monkeypatch.setattr(prec, "te_quant_supported", lambda target, mode: True)
+    hosted = tmp_path / filename
+    hosted.write_bytes(b"i")
+    monkeypatch.setattr(
+        huggingface_hub,
+        "try_to_load_from_cache",
+        lambda r, n, cache_dir = None: str(hosted) if n == filename else None,
+    )
+    target = types.SimpleNamespace(device = "cuda", backend = "cuda", dtype = torch.bfloat16)
+    fam = detect_family(repo)
+    with auto_te_request(True):
+        assert fl.te_precast_files(fam, repo, "int8", target) == [str(hosted)]
+    assert fl.te_precast_files(fam, repo, None, target) == []
+
+
+def test_image_load_starts_the_te_prefetch_after_the_load_prefetch_and_stops_it_at_load_end():
+    import ast
+    import inspect
+
+    from core.inference import diffusion as d
+
+    src = inspect.getsource(d.DiffusionBackend)
+    start_load = src.index("self._load_prefetch = start_load_prefetch(")
+    start_te = src.index("self._load_te_prefetch = start_te_prefetch(")
+    te_kwargs = src.index("te_prequant_pipe_kwargs(", start_load)
+    assert start_load < start_te < te_kwargs
+    assert "after = self._load_prefetch" in src[start_te:te_kwargs]
+    assert "te_precast_files(" in src[start_te:te_kwargs]
+    tree = ast.parse(__import__("textwrap").dedent(src))
+    finals = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Try)
+        and any(
+            isinstance(s, ast.Expr)
+            and isinstance(s.value, ast.Call)
+            and getattr(s.value.func, "attr", "") == "_stop_te_prefetch"
+            for s in node.finalbody
+        )
+    ]
+    assert finals, "no finally ends the text-encoder prefetch"
+    assert any(n.lineno < src[:start_te].count("\n") + 1 < n.end_lineno for n in finals)
+
+
+def test_te_prefetch_keeps_a_shallow_queue(tmp_path, monkeypatch):
+    _te_prefetch_env(monkeypatch)
+    monkeypatch.setattr(fl, "_available_host_mib", lambda: 1 << 20)
+    te = tmp_path / "te.safetensors"
+    te.write_bytes(b"t" * ((5 << 20) + 7))
+    sizes: list = []
+    real_open = open
+
+    class _Spy:
+        def __init__(self, path, *args, **kwargs):
+            self._handle = real_open(path, *args, **kwargs)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._handle.close()
+
+        def seek(self, at):
+            return self._handle.seek(at)
+
+        def readinto(self, view):
+            sizes.append(len(view))
+            return self._handle.readinto(view)
+
+    monkeypatch.setattr("builtins.open", _Spy)
+    done = fl.LoadPrefetch(["dit"], 0, [], threading.Event())
+    handle = fl.start_te_prefetch([str(te)], after = done, min_bytes = 0)
+    assert handle is not None and len(handle.threads) == 1
+    _join_prefetch(handle)
+    assert sizes and max(sizes) <= 1 << 20 and sum(sizes) >= (5 << 20) + 7

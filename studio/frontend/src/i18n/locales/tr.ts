@@ -847,9 +847,9 @@ export const tr = {
     shareDraft: "Taslakları sohbetler arasında paylaş",
     shareDraftDescription: "Sohbetler ve karşılaştırmalar için tek bir taslak kullan. Varsayılan olarak kapalıdır; her sohbet kendi taslağını tutar.",
     title: "Yazma alanı",
-    plainText: "Düz metin yazma alanı",
-    plainTextDescription:
-      "Kod, Markdown ve bağlantılar olduğu gibi metin olarak kalır. Biçimlendirilmiş önizleme göstermek için kapatın.",
+    draftPreview: "Yazarken biçimli önizleme",
+    draftPreviewDescription:
+      "Taslağınızı mesaj kutusunun üstünde Markdown, kod ve tablolar biçimlendirilmiş olarak gösterir. Gönderdiğiniz metin değişmez.",
     richPaste: "Biçimli metin yapıştırma",
     richPasteDescription: "Bağlantıları, tabloları ve biçimlendirmeyi Markdown olarak yapıştırır. {shortcut} düz metin yapıştırır. Tam zengin metin düzenleyicisi yakında.",
     showContext: "Bağlam penceresi kullanımı",
@@ -1492,10 +1492,11 @@ export const tr = {
       sandbox: "Güvenlik",
       accounts: "Hesaplar",
       general: "Genel",
-      profile: "Profil",
+      profile: "Hesap",
       appearance: "Görünüm",
       resources: "Sistem",
       chat: "Sohbet",
+      personalization: "Kişiselleştirme",
       voice: "Ses",
       connections: "Bağlantılar",
       data: "Veriler",
@@ -2569,18 +2570,6 @@ export const tr = {
         deviceGpu: "GPU",
         deviceLocked: "Şunun tarafından ayarlandı: {name}",
         deviceSaveError: "Gömme aygıtı değiştirilemedi",
-        offlineDocs: {
-          folderLabel: "Çevrimdışı Unsloth belgeleri",
-          folderDescription: "Unsloth belgelerinin tamamını bir klasöre kaydedin, internet olmadan da kullanın.",
-          folderHint: "Unsloth, unsloth.ai/docs/llms-full.txt dosyasını bu klasöre \"Unsloth Docs LLMs Full Text [Documentation] (date).md\" adıyla indirir ve önceki kopyanın yerine koyar. Belgelerde çevrimdışıyken sohbette arama yapmak için klasörü bir bilgi tabanına bağlayın. Klasör güncellemelerde korunur.",
-          choose: "Seç",
-          autoUpdateLabel: "Belgeleri her sürümde güncelle",
-          autoUpdateDescription: "Yeni bir Unsloth sürümü ilk kez başladığında yeni bir kopya indirir.",
-          downloadNow: "Şimdi indir",
-          downloading: "Belgeler indiriliyor…",
-          notDownloaded: "Henüz indirilmedi",
-          lastUpdated: "{release} için {date} tarihinde güncellendi",
-        },
       },
       storage: {
         sectionTitle: "Depolama",
@@ -2641,7 +2630,7 @@ export const tr = {
       },
     },
     profile: {
-      title: "Profil",
+      title: "Hesap",
       description: "Profilinizin Unsloth'ta nasıl göründüğü.",
       changePicture: "Profil resmini değiştir",
       uploadPhoto: "Fotoğraf yükle",
@@ -5547,6 +5536,7 @@ export const tr = {
       modelEmpty:
         "Başka bir model seçmek için Model merkezinden bir model indirin veya bir bağlantı ekleyin.",
       modelMissing: "{model} (bu cihazda değil)",
+      modelIncompatible: "{model} (metin çıktısını desteklemiyor)",
       allowLoad: "Uzaktayken otomatik olarak geçiş yap",
       allowLoadHint:
         "Bu görevin zamanı geldiğinde ve Unsloth'u 5 dakikadır kullanmadıysanız, bu modeli sormadan yükler, görevi çalıştırır ve ardından önceki modelinize geri döner. O sırada Unsloth'u kullanıyor veya eğitim yapıyorsanız çalıştırma atlanır ve modelinize dokunulmaz. Kapalıyken Unsloth yüklemeden önce sorar.",

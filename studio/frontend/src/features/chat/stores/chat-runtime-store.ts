@@ -2910,6 +2910,8 @@ type ChatRuntimeStore = {
   loadedMlxAnePrefillRequested: boolean;
   mlxFastVerify: boolean;
   loadedMlxFastVerifyRequested: boolean;
+  mlxPreserveDtype: boolean;
+  loadedMlxPreserveDtype: boolean;
   /** FastFlowLM settings the resident NPU load asked for; the panel edits the per-model config. */
   npuPowerMode: NpuPowerMode | null;
   npuPrefillChunkLen: number | null;
@@ -3092,7 +3094,7 @@ type ChatRuntimeStore = {
   setIncognito: (incognito: boolean) => void;
   setSettingsPanelOpen: (open: boolean) => void;
   setEditingMessageId: (id: string | null) => void;
-  clearCheckpoint: () => void;
+  clearCheckpoint: (options?: { persist?: boolean; preserveChatRuns?: boolean }) => void;
   setReasoningEnabled: (
     enabled: boolean,
     options?: { persist?: boolean },
@@ -4849,6 +4851,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   loadedMlxAnePrefillRequested: false,
   mlxFastVerify: false,
   loadedMlxFastVerifyRequested: false,
+  mlxPreserveDtype: false,
+  loadedMlxPreserveDtype: false,
   npuPowerMode: null,
   npuPrefillChunkLen: null,
   npuImgPreResize: null,
@@ -5814,8 +5818,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   },
   setSettingsPanelOpen: (settingsPanelOpen) => set({ settingsPanelOpen }),
   setEditingMessageId: (id) => set({ editingMessageId: id }),
-  clearCheckpoint: () => {
-    saveLastExternalCheckpoint(null);
+  clearCheckpoint: (options) => {
+    if (options?.persist !== false) saveLastExternalCheckpoint(null);
     const restoredEffort = pinHoldsLiveEffort()
       ? takeEffortDisplacedByPin()
       : null;
@@ -5839,7 +5843,14 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       ...loadedContextFields(null),
       modelRequiresTrustRemoteCode: false,
       contextUsage: null,
-      contextUsageByThreadId: {},
+      ...(options?.preserveChatRuns ? {} : {
+        contextUsageByThreadId: {},
+        toolStatusByThreadId: {},
+        toolLiveOutput: {},
+        toolFullOutput: {},
+        activeDiffusionCanvasByThreadId: {},
+        liveGenerationByThreadId: {},
+      }),
       supportsReasoning: false,
       reasoningAlwaysOn: false,
       reasoningEnabled: true,
@@ -5859,11 +5870,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       webFetchToolsEnabled: pillPreference("webFetchToolsEnabled"),
       deepResearchEnabled:
         !state.incognito && pillPreference("deepResearchEnabled"),
-      toolStatusByThreadId: {},
-      toolLiveOutput: {},
-      toolFullOutput: {},
-      activeDiffusionCanvasByThreadId: {},
-      liveGenerationByThreadId: {},
       kvCacheDtype: null,
       mlxKvQuant: null,
       loadedMlxKvQuantRequested: null,
@@ -5876,6 +5882,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       loadedMlxAnePrefillRequested: false,
       mlxFastVerify: false,
       loadedMlxFastVerifyRequested: false,
+      mlxPreserveDtype: false,
+      loadedMlxPreserveDtype: false,
       npuPowerMode: null,
       npuPrefillChunkLen: null,
       npuImgPreResize: null,
@@ -7023,5 +7031,17 @@ export function syncKeepModelsLoaded(mode: unknown): void {
   const keep = mode !== "off";
   if (useChatRuntimeStore.getState().keepModelsLoaded !== keep) {
     useChatRuntimeStore.getState().setKeepModelsLoaded(keep);
+  }
+}
+
+/** Forget the live and remembered picker selections when their connection was removed. */
+export function clearDeletedProviderSelection(providerId: string): void {
+  const saved = parseExternalModelId(loadLastExternalCheckpoint());
+  if (saved?.providerId === providerId) {
+    saveLastExternalCheckpoint(null);
+  }
+  const runtime = useChatRuntimeStore.getState();
+  if (parseExternalModelId(runtime.params.checkpoint)?.providerId === providerId) {
+    runtime.clearCheckpoint({ persist: false, preserveChatRuns: true });
   }
 }

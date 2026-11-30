@@ -849,9 +849,9 @@ export const cs = {
     shareDraft: "Sdílet koncepty mezi chaty",
     shareDraftDescription: "Používat jeden koncept pro chaty a porovnání. Ve výchozím stavu vypnuto; každý chat si ponechá vlastní koncept.",
     title: "Pole zprávy",
-    plainText: "Pole zprávy s prostým textem",
-    plainTextDescription:
-      "Ponechá kód, Markdown a odkazy jako doslovný text. Po vypnutí se zobrazí formátovaný náhled.",
+    draftPreview: "Formátovaný náhled při psaní",
+    draftPreviewDescription:
+      "Zobrazí koncept nad polem zprávy s vykresleným Markdownem, kódem a tabulkami. Odeslaná zpráva se nemění.",
     richPaste: "Vkládání formátovaného textu",
     richPasteDescription: "Vkládá odkazy, tabulky a formátování jako Markdown. {shortcut} vloží prostý text. Plný editor formátovaného textu brzy.",
     showContext: "Využití kontextového okna",
@@ -1499,10 +1499,11 @@ export const cs = {
       sandbox: "Zabezpečení",
       accounts: "Účty",
       general: "Obecné",
-      profile: "Profil",
+      profile: "Účet",
       appearance: "Vzhled",
       resources: "Systém",
       chat: "Chat",
+      personalization: "Přizpůsobení",
       voice: "Hlas",
       connections: "Připojení",
       data: "Data",
@@ -2592,18 +2593,6 @@ export const cs = {
         deviceGpu: "GPU",
         deviceLocked: "Nastaveno pomocí {name}.",
         deviceSaveError: "Zařízení pro embedding se nepodařilo změnit",
-        offlineDocs: {
-          folderLabel: "Offline dokumentace Unsloth",
-          folderDescription: "Uložte celou dokumentaci Unsloth do složky, aby fungovala i bez internetu.",
-          folderHint: "Unsloth stáhne unsloth.ai/docs/llms-full.txt do této složky jako \"Unsloth Docs LLMs Full Text [Documentation] (date).md\" a nahradí předchozí kopii. Propojte složku se znalostní bází a prohledávejte dokumentaci v chatu i offline. Složka se při aktualizacích zachová.",
-          choose: "Vybrat",
-          autoUpdateLabel: "Aktualizovat dokumentaci s každým vydáním",
-          autoUpdateDescription: "Stáhne novou kopii při prvním spuštění nové verze Unsloth.",
-          downloadNow: "Stáhnout nyní",
-          downloading: "Stahování dokumentace…",
-          notDownloaded: "Zatím nestaženo",
-          lastUpdated: "Aktualizováno {date} pro {release}",
-        },
       },
       storage: {
         sectionTitle: "Úložiště",
@@ -2664,7 +2653,7 @@ export const cs = {
       },
     },
     profile: {
-      title: "Profil",
+      title: "Účet",
       description: "Jak se váš profil zobrazuje v Unsloth.",
       changePicture: "Změnit profilový obrázek",
       uploadPhoto: "Nahrát fotku",
@@ -5571,6 +5560,7 @@ export const cs = {
       modelEmpty:
         "Chcete-li vybrat jiný, stáhněte model v Centru modelů nebo přidejte připojení.",
       modelMissing: "{model} (není v tomto zařízení)",
+      modelIncompatible: "{model} (nepodporuje textový výstup)",
       allowLoad: "Přepnout automaticky, když nejsem u počítače",
       allowLoadHint:
         "Když je úloha na řadě a vy jste Unsloth 5 minut nepoužili, načte se tento model bez ptaní, úloha se spustí a pak se přepne zpět na váš původní model. Pokud v tu dobu Unsloth používáte nebo trénujete, běh se přeskočí a váš model zůstane beze změny. Když je volba vypnutá, Unsloth se před načtením zeptá.",

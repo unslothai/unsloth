@@ -852,9 +852,9 @@ export const es419 = {
     shareDraft: "Compartir borradores entre chats",
     shareDraftDescription: "Usa un borrador para los chats y las comparaciones. Desactivado por defecto; cada chat conserva su propio borrador.",
     title: "Redactor",
-    plainText: "Redactor de texto sin formato",
-    plainTextDescription:
-      "Mantiene el código, Markdown y los enlaces como texto literal. Desactívalo para mostrar una vista previa con formato.",
+    draftPreview: "Vista previa con formato al escribir",
+    draftPreviewDescription:
+      "Muestra tu borrador sobre el cuadro de mensaje con Markdown, código y tablas con formato. Lo que envías no cambia.",
     richPaste: "Pegar texto con formato",
     richPasteDescription: "Pega enlaces, tablas y formato como Markdown. {shortcut} pega texto sin formato. Pronto, un editor de texto enriquecido completo.",
     showContext: "Uso de la ventana de contexto",
@@ -1504,10 +1504,11 @@ export const es419 = {
       sandbox: "Seguridad",
       accounts: "Cuentas",
       general: "General",
-      profile: "Perfil",
+      profile: "Cuenta",
       appearance: "Apariencia",
       resources: "Sistema",
       chat: "Chat",
+      personalization: "Personalización",
       voice: "Voz",
       connections: "Conexiones",
       data: "Datos",
@@ -2611,18 +2612,6 @@ export const es419 = {
         deviceGpu: "GPU",
         deviceLocked: "Definido por {name}.",
         deviceSaveError: "No se pudo cambiar el dispositivo de embeddings",
-        offlineDocs: {
-          folderLabel: "Documentación de Unsloth sin conexión",
-          folderDescription: "Guarda la documentación completa de Unsloth en una carpeta para usarla sin internet.",
-          folderHint: "Unsloth descarga unsloth.ai/docs/llms-full.txt en esta carpeta como \"Unsloth Docs LLMs Full Text [Documentation] (date).md\" y reemplaza la copia anterior. Vincula la carpeta a una base de conocimiento para buscar en la documentación desde el chat sin conexión. La carpeta se conserva entre actualizaciones.",
-          choose: "Elegir",
-          autoUpdateLabel: "Actualizar la documentación con cada versión",
-          autoUpdateDescription: "Descarga una copia nueva la primera vez que inicia una nueva versión de Unsloth.",
-          downloadNow: "Descargar ahora",
-          downloading: "Descargando la documentación…",
-          notDownloaded: "Aún no se descargó",
-          lastUpdated: "Actualizada el {date} para {release}",
-        },
       },
       storage: {
         sectionTitle: "Almacenamiento",
@@ -2683,7 +2672,7 @@ export const es419 = {
       },
     },
     profile: {
-      title: "Perfil",
+      title: "Cuenta",
       description: "Cómo aparece tu perfil en Unsloth.",
       changePicture: "Cambiar foto de perfil",
       uploadPhoto: "Subir foto",
@@ -5638,6 +5627,7 @@ export const es419 = {
       modelEmpty:
         "Descarga un modelo en Model Hub o agrega una conexión para elegir otro.",
       modelMissing: "{model} (no está en este dispositivo)",
+      modelIncompatible: "{model} (no admite salida de texto)",
       allowLoad: "Cambiar automáticamente cuando no esté",
       allowLoadHint:
         "Cuando toca esta tarea y no has usado Unsloth en 5 minutos, carga este modelo sin preguntar, ejecuta la tarea y luego vuelve al modelo que tenías. Si estás usando Unsloth o entrenando en ese momento, la ejecución se omite y tu modelo no se toca. Si está desactivado, Unsloth pregunta antes de cargarlo.",

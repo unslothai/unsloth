@@ -140,7 +140,7 @@ def _capability(index):
 
 def nf4_gemm_rows_supported(device):
     """sm80+ NVIDIA (tensor cores through Triton). Read lazily, never at import."""
-    if torch.version.hip is not None or is_rocm_torch(torch) or device.type != "cuda":
+    if is_rocm_torch(torch) or device.type != "cuda":
         return False
     try:
         return _capability(device.index)[0] >= 8

@@ -853,9 +853,9 @@ export const nl = {
     shareDraft: "Concepten delen tussen chats",
     shareDraftDescription: "Gebruik één concept voor chats en vergelijkingen. Standaard uit; elke chat bewaart zijn eigen concept.",
     title: "Invoerveld",
-    plainText: "Invoerveld met platte tekst",
-    plainTextDescription:
-      "Behoud code, Markdown en links als letterlijke tekst. Schakel uit om een opgemaakt voorbeeld te tonen.",
+    draftPreview: "Opgemaakte voorvertoning tijdens typen",
+    draftPreviewDescription:
+      "Toont je concept boven het berichtvak met Markdown, code en tabellen opgemaakt. Wat je verstuurt verandert niet.",
     richPaste: "Opgemaakte tekst plakken",
     richPasteDescription: "Plakt links, tabellen en opmaak als Markdown. {shortcut} plakt platte tekst. Volledige rich-text-editor volgt binnenkort.",
     showContext: "Gebruik van contextvenster",
@@ -1511,10 +1511,11 @@ export const nl = {
       sandbox: "Beveiliging",
       accounts: "Accounts",
       general: "Algemeen",
-      profile: "Profiel",
+      profile: "Account",
       appearance: "Weergave",
       resources: "Systeem",
       chat: "Chat",
+      personalization: "Personalisatie",
       voice: "Spraak",
       connections: "Verbindingen",
       data: "Gegevens",
@@ -2613,18 +2614,6 @@ export const nl = {
         deviceGpu: "GPU",
         deviceLocked: "Ingesteld door {name}.",
         deviceSaveError: "Kan het embeddingapparaat niet wijzigen",
-        offlineDocs: {
-          folderLabel: "Offline Unsloth-documentatie",
-          folderDescription: "Sla de volledige Unsloth-documentatie op in een map, zodat je die zonder internet kunt gebruiken.",
-          folderHint: "Unsloth downloadt unsloth.ai/docs/llms-full.txt naar deze map als \"Unsloth Docs LLMs Full Text [Documentation] (date).md\" en vervangt de vorige kopie. Koppel de map aan een kennisbank om de documentatie offline in de chat te doorzoeken. De map blijft bewaard bij updates.",
-          choose: "Kiezen",
-          autoUpdateLabel: "Documentatie bijwerken bij elke release",
-          autoUpdateDescription: "Download een nieuwe kopie de eerste keer dat een nieuwe Unsloth-versie start.",
-          downloadNow: "Nu downloaden",
-          downloading: "Documentatie wordt gedownload…",
-          notDownloaded: "Nog niet gedownload",
-          lastUpdated: "Bijgewerkt op {date} voor {release}",
-        },
       },
       storage: {
         sectionTitle: "Opslag",
@@ -2685,7 +2674,7 @@ export const nl = {
       },
     },
     profile: {
-      title: "Profiel",
+      title: "Account",
       description: "Hoe je profiel wordt weergegeven in Unsloth.",
       changePicture: "Profielfoto wijzigen",
       uploadPhoto: "Foto uploaden",
@@ -5599,6 +5588,7 @@ export const nl = {
       modelEmpty:
         "Download een model in Modelhub of voeg een verbinding toe om een ander model te kiezen.",
       modelMissing: "{model} (niet op dit apparaat)",
+      modelIncompatible: "{model} (ondersteunt geen tekstuitvoer)",
       allowLoad: "Automatisch wisselen als ik weg ben",
       allowLoadHint:
         "Wanneer deze taak aan de beurt is en je Unsloth 5 minuten niet hebt gebruikt, wordt dit model zonder te vragen geladen, wordt de taak uitgevoerd en wordt daarna teruggeschakeld naar het model dat je had. Als je op dat moment Unsloth gebruikt of aan het trainen bent, wordt de uitvoering overgeslagen en blijft je model ongemoeid. Als dit uit staat, vraagt Unsloth het voordat er wordt geladen.",
