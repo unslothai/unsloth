@@ -279,3 +279,16 @@ test("the Full access banner shows above the composer of a conversation, not on 
     "only once the chat has messages",
   );
 });
+
+test("the Full access banner's Learn more opens the sandboxing docs at Full access", async () => {
+  const { readSrcAsync } = await import("./helpers/kit.ts");
+  const banner = await readSrcAsync("features/chat/full-access-banner.tsx");
+  assert.match(banner, /onClick=\{\(\) => openExternalLink\(FULL_ACCESS_DOCS_URL\)\}/);
+  const { FULL_ACCESS_DOCS_URL } = await import(
+    "../src/features/chat/sandbox-level.ts"
+  );
+  assert.equal(
+    FULL_ACCESS_DOCS_URL,
+    "https://unsloth.ai/docs/new/studio/sandboxing-in-unsloth#disable-sandboxing-bypass-permissions-full-access",
+  );
+});

@@ -7,9 +7,10 @@ import { type ReactElement, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { useFullAccessAllowed } from "@/features/auth/account-session";
-import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
+import { openExternalLink } from "@/lib/open-link";
 import { ShieldAlertGlyph } from "@/lib/shield-alert-icon";
 import { cn } from "@/lib/utils";
+import { FULL_ACCESS_DOCS_URL } from "./sandbox-level";
 import {
   FULL_ACCESS_BANNER_HIDDEN_KEY,
   useChatRuntimeStore,
@@ -30,7 +31,6 @@ export function FullAccessBanner({
 }: { className?: string }): ReactElement | null {
   const full = useChatRuntimeStore((s) => s.permissionMode === "full");
   const allowed = useFullAccessAllowed();
-  const openSettings = useSettingsDialogStore((s) => s.openDialog);
   const [hidden, setHidden] = useState(
     () => closedThisSession || hiddenForGood(),
   );
@@ -61,9 +61,7 @@ export function FullAccessBanner({
           <button
             type="button"
             className="cursor-pointer text-foreground underline underline-offset-2"
-            onClick={() =>
-              openSettings("sandbox", { scrollTarget: "sandbox-permissions" })
-            }
+            onClick={() => openExternalLink(FULL_ACCESS_DOCS_URL)}
           >
             Learn more
           </button>
