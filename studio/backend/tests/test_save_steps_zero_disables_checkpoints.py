@@ -141,17 +141,22 @@ def test_apply_save_strategy(save_steps, strategy, steps):
     assert kwargs.get("save_steps") == steps
 
 
-@pytest.mark.parametrize("limit, expected", [(None, 2), (2, 2), (5, 5), (0, None)])
-def test_step_checkpoint_limit(limit, expected):
+@pytest.mark.parametrize("save_steps, strategy", [(30, "steps"), (0, "no")])
+@pytest.mark.parametrize("limit, expected", [(None, 2), (1, 1), (5, 5), (0, None)])
+def test_checkpoint_limit_applies_even_without_periodic_saves(
+    save_steps, strategy, limit, expected
+):
     transformers = pytest.importorskip("transformers")
     from core.training.training import apply_save_strategy
 
     base = {"output_dir": "out", "use_cpu": True, "report_to": []}
     kwargs = (
-        apply_save_strategy(base, 30) if limit is None else apply_save_strategy(base, 30, limit)
+        apply_save_strategy(base, save_steps)
+        if limit is None
+        else apply_save_strategy(base, save_steps, limit)
     )
     args = transformers.TrainingArguments(**kwargs)
-    assert args.save_strategy == "steps"
+    assert args.save_strategy == strategy
     assert args.save_total_limit == expected
 
 
