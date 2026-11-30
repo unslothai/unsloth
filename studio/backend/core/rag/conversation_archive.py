@@ -819,6 +819,31 @@ def archive_turns(
         return _archive_turns(thread_id, evicted, live, branch, cancel_check)
 
 
+def _evicted_groups(
+    evicted: list[dict],
+    branch: Optional[list[dict]],
+    superseded: Optional[list] = None,
+):
+    from core.inference.context_window import group_turns
+    positions = {id(message): index for index, message in enumerate(branch or ())}
+    for group in group_turns(evicted):
+        # Adjacent only once tool exchanges are dropped; archive the branch's answer.
+        if (
+            len(group) == 2
+            and group[0].get("role") == "user"
+            and group[1].get("role") == "assistant"
+        ):
+            start, end = (positions.get(id(message)) for message in group)
+            if start is not None and end is not None and end > start + 1:
+                turn = group_turns(branch[start + 1 : end + 1])[-1]
+                if superseded is not None:
+                    superseded.append((turn, turn[:-1]))
+                yield group[:1]
+                yield turn
+                continue
+        yield group
+
+
 @_writes
 def _archive_turns(
     thread_id: str,
@@ -827,18 +852,61 @@ def _archive_turns(
     branch: Optional[list[dict]],
     cancel_check: Optional[Callable[[], bool]],
 ) -> int:
-    # Same grouper as the evictor so units match the window; lazy import avoids a cycle.
-    from core.inference.context_window import group_turns
-
     # Track the turn's span separately: _archivable may drop messages, and the branch check needs it.
+    superseded = []
     groups = [
         (archivable, len(group))
-        for group, archivable in ((group, _archivable(group)) for group in group_turns(evicted))
-        if archivable
+        for group in _evicted_groups(evicted, branch, superseded)
+        if (archivable := _archivable(group))
     ]
     if not groups:
         return 0
+    try:
+        return _archive_groups(thread_id, groups, live, branch, cancel_check)
+    finally:
+        if superseded:
+            _retire_superseded(thread_id, superseded, branch or live)
 
+
+def _digest_of(group: list[dict]) -> Optional[str]:
+    archivable = _archivable(group)
+    text = _render_turn(archivable)[0] if archivable else ""
+    return hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest() if text else None
+
+
+def _retire_superseded(thread_id: str, superseded: list, branch) -> None:
+    conn = None
+    try:
+        # A retry sibling may share the tool exchanges and still need that copy.
+        if not _transcript_positions(thread_id, branch)[1]:
+            return
+        conn = rag_db.get_connection()
+        scope = store.conversation_archive_scope(thread_id)
+        for turn, prefix in superseded:
+            full, partial = _digest_of(turn), _digest_of(prefix)
+            if not full or not partial or full == partial:
+                continue
+            copies = store.documents_by_hash(conn, scope, partial)
+            if copies and store.documents_by_hash(conn, scope, full):
+                store.delete_document(conn, copies[-1]["id"], commit = False)
+        conn.commit()
+    except Exception:  # noqa: BLE001 -- tidying an archive is not worth a chat
+        logger.debug("conversation_archive.retire_superseded_failed", exc_info = True)
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _archive_groups(
+    thread_id: str,
+    groups: list,
+    live: Optional[list[dict]],
+    branch: Optional[list[dict]],
+    cancel_check: Optional[Callable[[], bool]],
+) -> int:
     model = config.effective_embedding_model()
     scope = store.conversation_archive_scope(thread_id)
     # Conversation order from the persisted thread, not arrival order (`_transcript_positions`).

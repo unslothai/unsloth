@@ -81,6 +81,7 @@ from core.inference.context_window import (
     estimate_messages_tokens_dense,
     evicted_messages,
     fit_rolling_context,
+    has_unpriced_media,
     image_dimensions,
     messages_with_priced_images,
     messages_without_unpriced_media,
@@ -290,6 +291,8 @@ def _fit_context(messages, **kwargs):
     # /compact: only a checkpoint reset can honour it, since only its turns are archived.
     force_reset = bool(kwargs.pop("force_reset", False))
     sticky_manual = bool(kwargs.pop("sticky_manual", False))
+    sticky_tool_answer = bool(kwargs.pop("sticky_tool_answer", False))
+    checkpoint_source = kwargs.pop("checkpoint_source", None)
     replay_only = bool(kwargs.pop("replay_only", False))
     if replay_only and int(kwargs.get("sticky_dropped") or 0) <= 0:
         return messages, None
@@ -316,6 +319,8 @@ def _fit_context(messages, **kwargs):
                 if can_reset
                 else False,
                 sticky_manual = sticky_manual,
+                sticky_tool_answer = sticky_tool_answer,
+                checkpoint_source = checkpoint_source,
                 replay_only = True,
                 **kwargs,
             )
@@ -336,6 +341,8 @@ def _fit_context(messages, **kwargs):
                 can_reset = False,
                 searchable = False,
                 sticky_manual = sticky_manual,
+                sticky_tool_answer = sticky_tool_answer,
+                checkpoint_source = checkpoint_source,
                 **kwargs,
             )
             if truncation is not None and truncation.get("fits"):
@@ -357,6 +364,8 @@ def _fit_context(messages, **kwargs):
                 searchable = lambda: recall_offered and not _is_degraded(),
                 force_reset = force_reset,
                 sticky_manual = sticky_manual,
+                sticky_tool_answer = sticky_tool_answer,
+                checkpoint_source = checkpoint_source,
                 **kwargs,
             )
             # can_reset=False has no phase two; a refusal falls through to rolling.
@@ -1671,19 +1680,6 @@ def _branch_boundary(conversation: list[dict], branch: Optional[list[dict]]) -> 
     return count
 
 
-def _has_unpriced_media(messages: list[dict]) -> bool:
-    """Audio or video, which every fit leaves uncounted; images are priced."""
-    from core.inference.context_window import _IMAGE_PART_TYPES, _UNPRICED_MEDIA_TYPES
-
-    uncounted = _UNPRICED_MEDIA_TYPES - _IMAGE_PART_TYPES
-    return any(
-        isinstance(part, dict) and part.get("type") in uncounted
-        for message in messages
-        if isinstance(message.get("content"), list)
-        for part in message["content"]
-    )
-
-
 def _with_transcript_link(messages: list[dict], thread_id: Optional[str]) -> list[dict]:
     """The prompt as `_archive_and_recall` will send it, with the transcript link it adds."""
     from core.inference import compaction_transcript
@@ -1734,10 +1730,17 @@ def _branch_boundary_anchor(conversation: list[dict], branch: Optional[list[dict
         (index for index, message in enumerate(messages) if id(message) not in live),
         default = -1,
     )
-    for message in messages[last_dropped + 1 :]:
-        if id(message) in live:
-            return _anchor_text(message)
-    return ""
+    first = last_dropped + 1
+    if (
+        last_dropped >= 0
+        and first + 1 < len(messages)
+        and messages[last_dropped].get("role") == "tool"
+        and messages[first].get("role") == "assistant"
+        and not messages[first].get("tool_calls")
+        and messages[first + 1].get("role") == "user"
+    ):
+        first += 1
+    return _anchor_text(messages[first]) if first < len(messages) else ""
 
 
 # Bounded so a long tool argument cannot bloat per-turn UI metadata; the name and args head suffice.
@@ -2058,7 +2061,6 @@ def _sticky_compaction_state(
     can_reset: bool = True,
     compaction_headroom_ratio: Optional[float] = None,
 ) -> tuple[int, bool]:
-    """`_sticky_compaction_details` without the manual flag."""
     return _sticky_compaction_details(
         thread_id,
         branch_messages,
@@ -2074,9 +2076,9 @@ def _sticky_compaction_details(
     context_policy: Optional[str] = None,
     can_reset: bool = True,
     compaction_headroom_ratio: Optional[float] = None,
-) -> tuple[int, bool, bool]:
+) -> tuple[int, bool, bool, bool]:
     """How many leading messages this thread last compacted away, who compacted them, and
-    whether the user asked for it (/compact), which replays even while the prompt fits.
+    whether the user asked for it (/compact), and whether that epoch kept the tool answer.
 
     The provenance decides which fitter may consume the count. A rolling boundary handed
     to `fit_checkpoint_context` reads as an epoch already in force, so the fit returns
@@ -2095,7 +2097,7 @@ def _sticky_compaction_details(
     a non-persisting API client, or a storage error all mean "no boundary".
     """
     if not thread_id:
-        return 0, False, False
+        return 0, False, False, False
     requested_ratio = _effective_headroom_ratio(compaction_headroom_ratio)
     try:
         from storage import studio_db
@@ -2103,29 +2105,30 @@ def _sticky_compaction_details(
         # Boundaries live only in a stored row's contextTruncation; most threads have none.
         has_truncation = getattr(studio_db, "chat_thread_has_context_truncation", None)
         if has_truncation is not None and not has_truncation(thread_id):
-            return 0, False, False
+            return 0, False, False, False
         stored = list(studio_db.list_chat_messages(thread_id) or [])
         states = _compaction_branch_states(stored, branch_messages)
         if not states:
-            return 0, False, False
+            return 0, False, False, False
 
         boundaries = []
         origins = []
         manual = []
+        tool_answers = []
         branch_wire = _archive_as_wire(branch_messages)
         for state in states:
             truncation = state.truncation
             recorded = state.recorded
             if truncation is None:
-                return 0, False, False
+                return 0, False, False, False
             # Only a SUCCEEDED fit describes a boundary, but an explicit failure still rules.
             if not truncation.get("fits"):
-                return 0, False, False
+                return 0, False, False, False
             # A provider-generated summary boundary is display metadata, not a local-fit epoch. On a provider/model
             # switch the opaque summary is deliberately withheld, so replaying its boundary here would discard the
             # original turns without retaining their summary.
             if truncation.get("summarized") is True:
-                return 0, False, False
+                return 0, False, False, False
             # A boundary is valid only under the fit that will consume it, and the two
             # directions fail differently.
             #
@@ -2146,9 +2149,9 @@ def _sticky_compaction_details(
             recorded_checkpoint = bool(truncation.get("checkpoint"))
             effective_checkpoint = _request_uses_checkpoint(context_policy)
             if recorded_checkpoint and not effective_checkpoint:
-                return 0, False, False
+                return 0, False, False, False
             if not recorded_checkpoint and effective_checkpoint and can_reset:
-                return 0, False, False
+                return 0, False, False, False
             # Changing the extra trim has to change something. Phase one of
             # `fit_rolling_context` re-applies this count before anything else and stops
             # once the result fits, so a boundary cut under a DIFFERENT ratio never reaches
@@ -2164,9 +2167,9 @@ def _sticky_compaction_details(
                         recorded_ratio is not None
                         and abs(float(recorded_ratio) - requested_ratio) > 1e-9
                     ):
-                        return 0, False, False
+                        return 0, False, False, False
                 except (TypeError, ValueError):
-                    return 0, False, False
+                    return 0, False, False, False
             # A count only holds for the transcript it was counted on, so re-derive it from the
             # anchor's position on this branch, only ever downward; deleting an evicted turn
             # shortens the front, so replay evicts live messages, and a moved-back anchor (repeated
@@ -2180,11 +2183,14 @@ def _sticky_compaction_details(
             boundaries.append(recorded)
             origins.append(recorded_checkpoint)
             manual.append(recorded_checkpoint and truncation.get("manual") is True)
+            tool_answers.append(
+                recorded_checkpoint and truncation.get("boundary_tool_answer") is True
+            )
         if not boundaries:
-            return 0, False, False
-        return min(boundaries), all(origins), all(manual)
+            return 0, False, False, False
+        return min(boundaries), all(origins), all(manual), all(tool_answers)
     except Exception:
-        return 0, False, False
+        return 0, False, False, False
 
 
 def _sticky_compaction_manual(
@@ -7810,7 +7816,9 @@ _MOE_CACHE_AUTO_TOKENS = ("--moe-cache-mib", "auto")
 # (unknown r keeps the split). Cache vs split decode / prompt t/s, L4 gemma-4-26B-A4B:
 # r 0.23 23.5/384 vs 24.5/448, r 0.53 44.9/556 vs 31.2/593, r 0.82 48.5/592 vs 42.0/897.
 # RTX PRO 6000 Qwen3.8-Flash-Next: r <= 0.745 decode +24-42%, r 0.846 prompt -6-40%.
-_MOE_CACHE_MIN_RESIDENT_SHARE = 0.35
+# Inkling-2-Mini UD-Q4_K_M at 200K on 16 GB, r 0.33: decode 1.6x (RTX card) to 3.0x (B200 held
+# to 16 GB), prompt flat. Break-even sits near r 0.24 (L4 gemma r 0.23 decode 0.96x).
+_MOE_CACHE_MIN_RESIDENT_SHARE = 0.25
 _MOE_CACHE_MAX_RESIDENT_SHARE = 0.75
 # Drafted launches may get the cache. L4 gemma-4 decode cache/split at r 0.53/0.82/0.23:
 # MTP 1.76x/1.25x/0.96x, ngram-mod 1.19x/0.87x/1.11x (the band covers the losses).
@@ -8052,37 +8060,75 @@ def _override_places_tensor_on_device(
     extra_args: Optional[Iterable[str]] = None,
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
-    """Whether an ``--override-tensor`` (argv or env) may put ``name`` on a device."""
-    source_env = os.environ if env is None else env
-    values: list[str] = []
-    env_value = str(source_env.get("LLAMA_ARG_OVERRIDE_TENSOR") or "").strip()
-    if env_value:
-        values.append(env_value)
-    args = [str(a) for a in extra_args or ()]
-    for i, raw in enumerate(args):
-        if _flag_name(raw) in {"-ot", "--override-tensor"}:
-            _, eq, inline = raw.partition("=")
-            value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
-            if value:
-                values.append(value)
-    for value in values:
-        for part in value.split(","):
-            pattern, eq, target = part.rpartition("=")
-            if not eq or not pattern:
-                continue
-            on_host = _override_targets_host(f"{pattern}={target}")
-            if "[:" in pattern:
-                # A POSIX class is std::regex syntax Python reads literally: unknown, so a host
-                if not on_host:
-                    return True
-                continue
-            try:
-                if not re.search(pattern, name):
-                    continue
-            except re.error:
+    """Whether the first tensor override (env or argv) matching ``name`` may put it on a device; a
+    device pattern Python cannot read counts as a match."""
+    from core.inference.offload_layout import std_regex
+
+    for pattern, on_host in _main_tensor_overrides(extra_args, env):
+        regex = std_regex(pattern)
+        if regex is None:
+            if not on_host:
                 return True
+        elif regex.search(name):
             return not on_host
     return False
+
+
+def _main_tensor_overrides(
+    extra_args: Optional[Iterable[str]] = None,
+    env: Optional[Mapping[str, str]] = None,
+    *,
+    n_cpu_moe: Optional[int] = None,
+) -> list[tuple[str, bool]]:
+    """The main model's ``(pattern, on_host)`` tensor overrides in llama.cpp's order: inherited env
+    by option (-ot, -cmoe, -ncmoe, -ncffn), Studio's ``--n-cpu-moe``, then argv. Draft flags place
+    the drafter and are not read."""
+    from core.inference.offload_layout import (
+        FFN_DENSE_OVERRIDE,
+        FFN_EXPS_OVERRIDE,
+        block_ffn_overrides,
+    )
+
+    source_env = os.environ if env is None else env
+    overrides: list[tuple[str, bool]] = []
+
+    def add_value(value: str) -> None:
+        # parse_tensor_buffer_overrides: comma-separated, split at the first '='.
+        for part in str(value).split(","):
+            # An empty pattern is a valid regex that matches every tensor.
+            pattern, eq, target = part.partition("=")
+            if eq:
+                overrides.append((pattern, _override_targets_host(f"x={target}")))
+
+    def add_count(raw: Optional[str], body: str) -> None:
+        try:
+            count = int(str(raw).strip())
+        except (TypeError, ValueError):
+            return
+        overrides.extend((pattern, True) for pattern in block_ffn_overrides(count, body))
+
+    if source_env.get("LLAMA_ARG_OVERRIDE_TENSOR"):
+        add_value(source_env["LLAMA_ARG_OVERRIDE_TENSOR"])
+    if str(source_env.get("LLAMA_ARG_CPU_MOE") or "") in _LLAMA_ARG_TRUE_VALUES:
+        overrides.append((FFN_EXPS_OVERRIDE, True))
+    add_count(source_env.get("LLAMA_ARG_N_CPU_MOE"), FFN_EXPS_OVERRIDE)
+    add_count(source_env.get("LLAMA_ARG_N_CPU_FFN"), FFN_DENSE_OVERRIDE)
+    if n_cpu_moe:
+        add_count(str(n_cpu_moe), FFN_EXPS_OVERRIDE)
+    args = [str(a) for a in extra_args or ()]
+    for i, raw in enumerate(args):
+        flag = _flag_name(raw)
+        _, eq, inline = raw.partition("=")
+        value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
+        if flag in {"-ot", "--override-tensor"}:
+            add_value(value)
+        elif flag in _MOE_OFFLOAD_FLAGS - _CPU_MOE_COUNT_FLAGS:
+            overrides.append((FFN_EXPS_OVERRIDE, True))
+        elif flag in _CPU_MOE_COUNT_FLAGS:
+            add_count(value, FFN_EXPS_OVERRIDE)
+        elif flag in _CPU_FFN_COUNT_FLAGS:
+            add_count(value, FFN_DENSE_OVERRIDE)
+    return overrides
 
 
 @functools.lru_cache(maxsize = 8)
@@ -12143,6 +12189,36 @@ class LlamaCppBackend:
             logger.debug("GGUF tensor scan failed for %s (%s)", model_path, e)
             result = None
         self._gguf_tensor_scan_cache = (key, result)
+        return result
+
+    def _gguf_tensor_table(self, model_path: Optional[str]) -> "Optional[dict[str, int]]":
+        """Bytes of every tensor in the files llama-server reads, by name; cached per file
+        identity like ``_gguf_tensor_scan``. None when a shard is missing or unreadable."""
+        if not model_path:
+            return None
+        paths = self._gguf_files_read(model_path)
+        ple_path = self._ple_path_for(model_path)
+        try:
+            key = tuple((p, st.st_size, st.st_mtime_ns) for p in paths for st in (os.stat(p),))
+        except OSError:
+            return None
+        cached = getattr(self, "_gguf_tensor_table_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        try:
+            table: dict[str, int] = {}
+            for p in paths:
+                _arch, part, _experts = self._gguf_scan_tensor_bytes(p, also = lambda _name: True)
+                if p == ple_path:
+                    table.update(part)
+                    continue
+                for name, size in part.items():
+                    table[name] = table.get(name, 0) + size
+            result: Optional[dict[str, int]] = table
+        except Exception as e:  # unreadable or truncated: no table
+            logger.debug("GGUF tensor table read failed for %s (%s)", model_path, e)
+            result = None
+        self._gguf_tensor_table_cache = (key, result)
         return result
 
     def _unloaded_nextn_bytes(self, model_path: Optional[str]) -> int:
@@ -40781,12 +40857,14 @@ class LlamaCppBackend:
                     _backend_supports_tools(self),
                     tools_withheld = tools_withheld,
                 )
-                _sticky, _sticky_is_checkpoint, _sticky_manual = _sticky_compaction_details(
-                    thread_id,
-                    _before_fit,
-                    context_policy = context_policy,
-                    can_reset = _can_reset,
-                    compaction_headroom_ratio = compaction_headroom_ratio,
+                _sticky, _sticky_is_checkpoint, _sticky_manual, _sticky_tool_answer = (
+                    _sticky_compaction_details(
+                        thread_id,
+                        _before_fit,
+                        context_policy = context_policy,
+                        can_reset = _can_reset,
+                        compaction_headroom_ratio = compaction_headroom_ratio,
+                    )
                 )
                 openai_messages, truncation = _fit_with_instruction_pins(
                     openai_messages,
@@ -40809,6 +40887,7 @@ class LlamaCppBackend:
                     sticky_dropped = _sticky,
                     sticky_is_checkpoint = _sticky_is_checkpoint,
                     sticky_manual = _sticky_manual,
+                    sticky_tool_answer = _sticky_tool_answer,
                     force_reset = compact_context,
                     keeps_boundary = _keeps_compaction_boundary(thread_id),
                     can_reset = _can_reset,
@@ -42000,8 +42079,13 @@ class LlamaCppBackend:
                     )
                     # The saved boundary and /compact both apply once, to the loop's first fit.
                     _iteration_force_reset = compact_context and not _sticky_boundary_applied
-                    _iteration_sticky, _iteration_sticky_is_checkpoint, _iteration_sticky_manual = (
-                        (0, True, False)
+                    (
+                        _iteration_sticky,
+                        _iteration_sticky_is_checkpoint,
+                        _iteration_sticky_manual,
+                        _iteration_tool_answer,
+                    ) = (
+                        (0, True, False, False)
                         if _sticky_boundary_applied
                         else _sticky_compaction_details(
                             thread_id,
@@ -42024,6 +42108,7 @@ class LlamaCppBackend:
                         ),
                         estimate_message = self._estimate_countable_message,
                         anchor_ids = _rolling_anchor_ids,
+                        checkpoint_source = _request_branch,
                         keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
                         can_reset = _iteration_can_reset,
                         recall_offered = "search_conversation" in (_enabled_tool_names or ()),
@@ -42031,6 +42116,7 @@ class LlamaCppBackend:
                         sticky_dropped = _iteration_sticky,
                         sticky_is_checkpoint = _iteration_sticky_is_checkpoint,
                         sticky_manual = _iteration_sticky_manual,
+                        sticky_tool_answer = _iteration_tool_answer,
                         force_reset = _iteration_force_reset,
                         **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                     )
@@ -42044,7 +42130,7 @@ class LlamaCppBackend:
                         and truncation
                         and truncation.get("fits")
                         and truncation.get("dropped_messages")
-                        and not _has_unpriced_media(conversation)
+                        and not has_unpriced_media(conversation)
                     ):
                         try:
                             old_ids = {id(message) for message in (_auto or {}).get("messages", ())}
@@ -42302,6 +42388,7 @@ class LlamaCppBackend:
                         ),
                         estimate_message = self._estimate_countable_message,
                         anchor_ids = _rolling_anchor_ids,
+                        checkpoint_source = _request_branch,
                         keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
                         can_reset = _can_reset_epoch(
                             thread_id,
@@ -44752,10 +44839,10 @@ class LlamaCppBackend:
                 _final_can_reset = _can_reset_epoch(
                     thread_id, _backend_supports_tools(self), tools_withheld = True
                 )
-                _final_sticky, _final_sticky_is_checkpoint = (
-                    (0, True)
+                _final_sticky, _final_sticky_is_checkpoint, _, _final_tool_answer = (
+                    (0, True, False, False)
                     if _sticky_boundary_applied
-                    else _sticky_compaction_state(
+                    else _sticky_compaction_details(
                         thread_id,
                         _request_branch,
                         context_policy = context_policy,
@@ -44780,11 +44867,13 @@ class LlamaCppBackend:
                     ),
                     estimate_message = self._estimate_countable_message,
                     anchor_ids = _rolling_anchor_ids,
+                    checkpoint_source = _request_branch,
                     keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
                     can_reset = _final_can_reset,
                     reserve_tokens = _conversation_recall_reserve(thread_id),
                     sticky_dropped = _final_sticky,
                     sticky_is_checkpoint = _final_sticky_is_checkpoint,
+                    sticky_tool_answer = _final_tool_answer,
                     **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                 )
                 _sticky_boundary_applied = True
@@ -44948,6 +45037,7 @@ class LlamaCppBackend:
                     ),
                     estimate_message = self._estimate_countable_message,
                     anchor_ids = _rolling_anchor_ids,
+                    checkpoint_source = _request_branch,
                     keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
                     can_reset = _can_reset_epoch(
                         thread_id,
