@@ -27,7 +27,7 @@ _SIGNATURE = {
     "logits_ptr": "*bf16",
     "label_logits_ptr": "*fp32",
     "chunk_max_ptr": "*fp32",
-    "logsumexp_others_ptr": "*fp32",
+    "sum_others_ptr": "*fp32",
     "labels_ptr": "*i64",
 }
 

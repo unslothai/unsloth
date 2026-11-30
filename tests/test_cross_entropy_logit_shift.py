@@ -36,3 +36,26 @@ def test_cross_entropy_logit_shift(vocab_size, offset):
     torch.testing.assert_close(
         logits.grad.sum(dim = 1), torch.zeros_like(actual), rtol = 0.0, atol = 2e-6
     )
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "CUDA Triton kernels required")
+@pytest.mark.parametrize("vocab_size", [3, 65537])
+@pytest.mark.parametrize("scale", [1.3, -1.3])
+def test_scaled_logit_shift(vocab_size, scale):
+    from unsloth.kernels.cross_entropy_loss import Fast_CrossEntropyLoss
+
+    logits = torch.full((3, vocab_size), 2**24 + 2, device = "cuda", dtype = torch.float32)
+    # One equal row, then a two-unit gap with the label on each side of it.
+    logits[1:, -1] += 2
+    logits.requires_grad_()
+    labels = torch.tensor([0, 0, vocab_size - 1], device = "cuda")
+
+    reference = logits.detach().double().requires_grad_()
+    expected = torch.nn.functional.cross_entropy(reference * scale, labels, reduction = "none")
+    expected.sum().backward()
+    actual = Fast_CrossEntropyLoss.apply(logits, labels, 0.0, scale)
+    actual.sum().backward()
+
+    torch.testing.assert_close(actual.double(), expected, rtol = 3e-5, atol = 0.0)
+    torch.testing.assert_close(logits.grad.double(), reference.grad, rtol = 3e-5, atol = 0.0)
+    assert logits.grad.double().sum(dim = 1).abs().max().item() <= 2e-6
