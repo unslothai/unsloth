@@ -5922,6 +5922,35 @@ def _mlx_has_checkpoint_at_step(output_dir, step: int) -> bool:
     )
 
 
+def _prune_mlx_stop_checkpoints(trainer, output_dir, stop_step: int) -> None:
+    limit = getattr(getattr(trainer, "args", None), "save_total_limit", None)
+    if not limit or limit <= 0:
+        return
+
+    # Preserve the point just saved for Resume and the best checkpoint retained by MLX.
+    best_step = getattr(getattr(trainer, "state", None), "best_global_step", None)
+    protected_steps = {stop_step, best_step}
+    protected_count = 0
+    candidates = []
+    for checkpoint in Path(output_dir).glob("checkpoint-*"):
+        if checkpoint.is_symlink() or not checkpoint.is_dir():
+            continue
+        step = _checkpoint_state(checkpoint)
+        if step is None or checkpoint.name != f"checkpoint-{step}":
+            continue
+        if step in protected_steps:
+            protected_count += 1
+        else:
+            candidates.append((step, checkpoint))
+
+    remaining = max(0, limit - protected_count)
+    for _, checkpoint in sorted(candidates, reverse = True)[remaining:]:
+        try:
+            shutil.rmtree(checkpoint)
+        except OSError:
+            logger.warning("Failed to prune old MLX checkpoint %s", checkpoint, exc_info = True)
+
+
 def _write_mlx_stop_checkpoint(trainer, optimizer, output_dir) -> bool:
     """Writes a resume checkpoint for a stopped MLX run; True if the current step is covered."""
     step = int(getattr(trainer, "_global_step", 0) or 0)
@@ -5955,7 +5984,10 @@ def _write_mlx_stop_checkpoint(trainer, optimizer, output_dir) -> bool:
         logger.info("Saved stop checkpoint to %s", ckpt_dir)
     except Exception:
         logger.exception("Failed to write stop checkpoint under %s", output_dir)
-    return _mlx_has_checkpoint_at_step(output_dir, step)
+    checkpoint_valid = _mlx_has_checkpoint_at_step(output_dir, step)
+    if checkpoint_valid:
+        _prune_mlx_stop_checkpoints(trainer, output_dir, step)
+    return checkpoint_valid
 
 
 def _create_trainer_progress_callback(event_queue: Any) -> Callable[[TrainingProgress], None]:
