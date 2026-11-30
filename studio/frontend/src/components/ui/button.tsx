@@ -92,8 +92,7 @@ export function Button({
       data-variant={variant}
       data-size={size}
       className={cn(buttonVariants({ variant, size, className }))}
-      // Browsers still send a disabled button pointerdown; cancelling it here, after any Radix layer's
-      // capture handler, keeps a Radix trigger around it (which skips cancelled events) from opening.
+      // After Radix's capture handlers, so a wrapping trigger (which skips cancelled events) stays shut.
       onPointerDown={
         props.disabled
           ? (event: React.PointerEvent<HTMLButtonElement>) => {
