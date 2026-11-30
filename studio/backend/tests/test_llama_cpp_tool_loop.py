@@ -8026,3 +8026,94 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
     if isinstance(tool_choice, dict):
         assert [t["function"]["name"] for t in payloads[0]["tools"]] == ["search_knowledge_base"]
     assert bool(truncation.get("checkpoint_started")) is (policy == "checkpoint" and not sticky)
+
+
+@pytest.mark.parametrize(
+    "case", ["saved", "last_call", "threadless", "degraded", "current_turn_only", "cap"]
+)
+def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypatch, case):
+    from core.inference import tools
+
+    url = "https://example.com/roadmap"
+    fact = "The confirmed release date is June 18."
+    page = "The roadmap lists the work remaining, the reviewers, and the rollout. " * 20 + fact
+    reads = []
+
+    def download_page(url, **_kwargs):
+        reads.append(url)
+        return "text", url, page
+
+    backend, payloads = _backend_and_payloads(
+        monkeypatch,
+        [
+            _structured_tool_call("web_search", {"url": url}, "read"),
+            [_sse({"content": "Done."}), _done()],
+        ],
+    )
+    backend._effective_context_length = 8192
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, *_a, **_kw: sum(
+            (len(str(message.get("content", ""))) + 3) // 4 for message in messages
+        ),
+    )
+    monkeypatch.setattr(tools, "_loaded_context_tokens", lambda: 8192)
+    monkeypatch.setattr(tools, "_loaded_token_counter", lambda _: None)
+    monkeypatch.setattr(tools, "_download_page", download_page)
+    monkeypatch.setattr(
+        llama_cpp, "_can_reset_epoch", lambda thread_id, *_a, **_kw: bool(thread_id)
+    )
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: case == "degraded")
+    monkeypatch.setattr(
+        llama_cpp, "_sticky_compaction_details", lambda *_a, **_kw: (0, True, False)
+    )
+    monkeypatch.setattr(llama_cpp, "_keeps_compaction_boundary", lambda thread_id: bool(thread_id))
+    monkeypatch.setattr(llama_cpp, "_conversation_recall_reserve", lambda _thread_id: 0)
+    monkeypatch.setattr(
+        llama_cpp,
+        "_archive_and_recall",
+        lambda messages, *_a, **_kw: dict(conversation = messages, counts = {}, recalled = False),
+    )
+    if case == "cap":
+        monkeypatch.setattr(tools, "_MAX_OUTPUT_CHARS", 300)
+    request = "Read the roadmap and confirm the release date."
+    if case == "current_turn_only":
+        messages = [{"role": "user", "content": "Project notes " * 1700 + request}]
+    else:
+        messages = [
+            {"role": "user", "content": "Old project notes " * 1210},
+            {"role": "assistant", "content": "Earlier project summary " * 80},
+            {"role": "user", "content": request},
+        ]
+    events = _run_tool_loop(
+        backend,
+        messages,
+        [_web_search_tool()],
+        max_tool_iterations = 1 if case == "last_call" else 2,
+        permission_mode = "off",
+        context_overflow = "truncate_oldest",
+        context_policy = "checkpoint",
+        thread_id = None if case == "threadless" else "roadmap",
+    )
+    assert payloads[0]["messages"][0]["content"] == messages[0]["content"]
+    delivered = [
+        message["content"] for message in payloads[1]["messages"] if message["role"] == "tool"
+    ]
+    assert reads == [url]
+    tool_results = [event["result"] for event in events if event["type"] == "tool_end"]
+    if case == "last_call":
+        assert tool_results[0] == page
+        assert page in delivered[0]
+        assert any(event.get("dropped_messages") for event in events)
+    else:
+        assert tool_results == delivered
+    if case == "saved":
+        assert delivered == [page]
+        assert any(event.get("checkpoint_started") for event in events)
+    elif case == "cap":
+        assert delivered[0].startswith(page[:200])
+        assert "truncated to 300 chars" in delivered[0]
+    elif case != "last_call":
+        assert len(delivered) == 1 and fact not in delivered[0]
+        assert not any(event.get("checkpoint_started") for event in events)
