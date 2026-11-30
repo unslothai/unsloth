@@ -243,3 +243,11 @@ test("a gallery copy loaded when the menu opened is written inside the click", a
   assert.deepEqual(h.fetched, [listed.id]);
   assert.equal(h.preloadGallery(record({})), null);
 });
+
+test("a gallery copy of a full record still reads the saved speaker names", async () => {
+  const stale = record({ segment_count: 1, speakers, segments, speaker_names: {} });
+  const h = harness(async () => ({ ...stale, speaker_names: { S1: "Alice" } }));
+  await h.copyGallery(stale);
+  assert.deepEqual(h.copied, ["Alice: hello world\n"]);
+  assert.deepEqual(h.fetched, [stale.id]);
+});

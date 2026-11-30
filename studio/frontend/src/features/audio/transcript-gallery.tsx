@@ -122,7 +122,7 @@ async function downloadRecord(
 type CopyLoad = { id: string; text: Promise<string>; ready?: string };
 
 function preloadCopy(record: TranscriptRecord): CopyLoad | null {
-  if (!needsSavedTimings("txt", record) || record.segments?.length) return null;
+  if (!needsSavedTimings("txt", record)) return null;
   const load: CopyLoad = {
     id: record.id,
     text: getTranscript(record.id).then((full) =>
