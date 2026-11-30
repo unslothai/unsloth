@@ -26,6 +26,20 @@ PAL_DISABLE_SDMA_ENV = "PAL_DISABLE_SDMA"
 AMD_SERIALIZE_COPY_ENV = "AMD_SERIALIZE_COPY"
 AMD_SERIALIZE_COPY_DEFAULT = "3"
 
+# Variables this process defaulted itself (an explicit user value is never listed), with the value set.
+# They fix PyTorch rendering; llama.cpp's HIP backend was never validated under them (#20432).
+_STUDIO_DEFAULTED: dict[str, str] = {}
+
+
+def strip_studio_defaults(env: MutableMapping[str, str]) -> list[str]:
+    """Remove the PAL defaults Studio set for itself from a llama-server child env; a user's own value stays."""
+    removed = []
+    for name, value in _STUDIO_DEFAULTED.items():
+        if env.get(name) == value:
+            del env[name]
+            removed.append(name)
+    return removed
+
 
 def _installed_torch_version() -> Optional[str]:
     """The installed torch distribution's version string, read from metadata (torch is not imported)."""
@@ -60,6 +74,8 @@ def apply_windows_rocm_pal_defaults(
         if not _is_rocm_torch((torch_version or _installed_torch_version)()):
             return None
         env[PAL_DISABLE_SDMA_ENV] = "1"
+        if env is os.environ:
+            _STUDIO_DEFAULTED[PAL_DISABLE_SDMA_ENV] = "1"
         return PAL_DISABLE_SDMA_ENV
     except Exception:  # noqa: BLE001 - a startup default must never stop the server
         return None
@@ -85,6 +101,8 @@ def apply_windows_rocm_copy_serialize_default(
         if not _is_rocm_torch((torch_version or _installed_torch_version)()):
             return None
         env[AMD_SERIALIZE_COPY_ENV] = AMD_SERIALIZE_COPY_DEFAULT
+        if env is os.environ:
+            _STUDIO_DEFAULTED[AMD_SERIALIZE_COPY_ENV] = AMD_SERIALIZE_COPY_DEFAULT
         return AMD_SERIALIZE_COPY_ENV
     except Exception:  # noqa: BLE001 - a startup default must never stop the server
         return None
