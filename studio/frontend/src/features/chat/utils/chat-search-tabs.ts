@@ -27,7 +27,6 @@ export interface ChatSearchRow {
 export const ALL_TAB_GROUP_LIMIT = 5;
 export const RECENT_ROW_LIMIT = 5;
 
-// Folded like every haystack here: "cafe" finds "Café".
 export function queryTokens(search: string): string[] {
   return searchTerms(search);
 }
@@ -36,8 +35,7 @@ export function haystackMatches(haystack: string, tokens: string[]): boolean {
   return tokens.every((token) => haystack.includes(token));
 }
 
-// Filter here (cmdk shouldFilter=false): every token must be a substring. Chats matched in the
-// user's own messages come first; chats matched only in replies or tool output follow, never hidden.
+// Filtered here (cmdk shouldFilter=false); chats matched only in replies sort last, never hidden.
 export function selectVisibleChats<
   T extends { userSearchText: string; searchText: string },
 >(items: T[], search: string): [userHits: T[], replyHits: T[]] {

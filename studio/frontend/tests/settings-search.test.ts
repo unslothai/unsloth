@@ -341,7 +341,6 @@ test("words match in any order and may name the tab", () => {
     ),
   );
   assert.ok(searchTab("chat", "chat memory").includes("Use memory"));
-  // The tab name alone must not list every row of the tab.
   assert.equal(searchTab("chat", "chat").length < 15, true);
   assert.deepEqual(searchTab("chat", "memory zzzz"), []);
 });

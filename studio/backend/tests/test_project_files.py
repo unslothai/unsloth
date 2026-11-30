@@ -252,7 +252,6 @@ def test_search_ignores_accents_case_and_word_order(tmp_path):
     assert paths("md readme") == ["README.md"]
     assert paths("pdf docs") == ["docs/re\u0301sume\u0301.pdf"]
     assert paths("qwen") == ["ｑｗｅｎ.txt"]
-    # Every word must appear; a multi-word query gets no character-in-order fallback.
     assert paths("readme txt") == []
     assert paths("rdm md") == []
 
@@ -263,9 +262,7 @@ def test_search_keeps_exact_names_and_non_latin_marks(tmp_path):
     def paths(query):
         return [r["path"] for r in project_files.search_files(str(tmp_path), query)["results"]]
 
-    # A name typed in full still ranks as an exact match, ahead of the words in another order.
     assert paths("my file.txt")[0] == "my file.txt"
-    # Japanese voicing marks make different words, so they are not folded away like accents.
     assert paths("パス") == ["パス.txt"]
 
 

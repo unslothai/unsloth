@@ -283,7 +283,6 @@ export function findChosenRow<T extends PickerRow>(
 
 const rowHaystacks = new WeakMap<PickerRow, string>();
 
-/** Cached per row object, so a keystroke never re-folds a row. */
 function rowHaystack(row: PickerRow): string {
   let haystack = rowHaystacks.get(row);
   if (haystack === undefined) {

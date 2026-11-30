@@ -38,7 +38,6 @@ function inventoryRowHaystack(
 
 type InventoryRow = CachedInventoryRow | LocalInventoryRow;
 
-// Folded once per row object, so a keystroke never re-folds the inventory.
 const compactRows = new WeakMap<
   InventoryRow,
   { name: string; haystack: string }

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Latin, Greek and Cyrillic accents only: all of \p{M} would also strip Japanese voicing marks,
-// Devanagari vowel signs and Thai tone marks, which make different words there.
+// Not all of \p{M}: Japanese voicing, Devanagari and Thai marks make different words.
 // biome-ignore lint/suspicious/noMisleadingCharacterClass: an escaped range of combining accents, not a glyph.
 const ACCENTS = /[\u0300-\u036f]/g;
 const WHITESPACE = /\s+/;
@@ -10,7 +9,6 @@ const WHITESPACE = /\s+/;
 const SEPARATORS = /[\s_.\-:]+/g;
 const DOTS = /\./g;
 
-/** Case-, accent- and width-insensitive: "cafe" finds "Café", "ｑｗｅｎ" finds "qwen". */
 export function foldSearchText(text: string): string {
   return text
     .normalize("NFKD")
@@ -19,14 +17,12 @@ export function foldSearchText(text: string): string {
     .toLowerCase();
 }
 
-/** The query's words, folded. Every matcher here takes them in any order. */
 export function searchTerms(query: string): string[] {
   return foldSearchText(query).split(WHITESPACE).filter(Boolean);
 }
 
 type Field = string | null | undefined;
 
-/** Build once per item and reuse it across keystrokes; folding is the expensive part. */
 export function searchHaystack(...fields: Field[]): string {
   return foldSearchText(fields.filter(Boolean).join(" "));
 }
@@ -43,7 +39,6 @@ export function haystackHasTerms(
   return true;
 }
 
-/** For small lists; large ones should keep a haystack per item (createHaystackCache). */
 export function matchesSearch(
   terms: readonly string[],
   ...fields: Field[]
@@ -53,10 +48,7 @@ export function matchesSearch(
   );
 }
 
-/**
- * Per-item haystacks keyed by object identity, so typing never re-folds an item.
- * Items must be replaced, not mutated, when their text changes (React state already is).
- */
+/** Keyed by identity: items must be replaced, not mutated, when their text changes. */
 export function createHaystackCache<T extends object>(
   fields: (item: T) => Field[],
   build: (...fields: Field[]) => string = searchHaystack,
@@ -72,10 +64,6 @@ export function createHaystackCache<T extends object>(
   };
 }
 
-/**
- * Model ids and names: separators dropped too, so "llama3.1 8b" finds "Llama-3.1-8B"
- * and "qwen 4b" finds "Qwen3-4B" (each word is matched on its own).
- */
 export function compactSearchText(text: string): string {
   return foldSearchText(text).replace(SEPARATORS, "");
 }
@@ -86,11 +74,7 @@ export function compactSearchTerms(query: string): string[] {
     .filter(Boolean);
 }
 
-/**
- * Each field compacted; then (after a newline) the compacted rest of each field from every word
- * start and every number start, dots dropped so a decimal stays one number: "Qwen3-14B" gives
- * "314b" and "14b" but no "4b". Fields are kept apart, so a word never spans two fields.
- */
+/** Suffixes start at word and number starts, dots dropped: "Qwen3-14B" gives "14b", never "4b". */
 export function compactSearchHaystack(...fields: Field[]): string {
   const present = fields.filter((field): field is string => Boolean(field));
   const tails: string[] = [];
@@ -118,10 +102,7 @@ function isDigitAt(text: string, index: number): boolean {
   return code >= 48 && code <= 57;
 }
 
-/**
- * Like haystackHasTerms, but a word starting with a digit is a size or version and must start at
- * a number: "4b" finds Qwen3-4B but not Qwen3-14B, "0.6b" finds Qwen3-0.6B, "3-4b" finds Qwen3-4B.
- */
+/** A digit-led word must start at a number: "4b" finds Qwen3-4B, not Qwen3-14B. */
 export function compactHaystackHasTerms(
   haystack: string,
   terms: readonly string[],

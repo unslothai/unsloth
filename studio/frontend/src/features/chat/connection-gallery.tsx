@@ -100,7 +100,6 @@ export function buildConnectionGallery(
     ...presets.filter((item) => isCloudPresetProviderType(item.providerType)),
     ...decision.map(fromRegistry),
   ];
-  // Words in any order, punctuation ignored: "llamacpp" finds llama.cpp, "ai open" finds OpenAI.
   const terms = compactSearchTerms(query);
   const matches = (item: ConnectionGalleryItem) =>
     compactHaystackHasTerms(

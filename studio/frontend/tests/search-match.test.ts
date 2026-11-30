@@ -115,7 +115,6 @@ test("decimal model sizes and versions match as whole numbers", () => {
     );
   assert.deepEqual(find("0.6b"), ["unsloth/Qwen3-0.6B"]);
   assert.deepEqual(find("qwen2.5 1.5b"), ["unsloth/Qwen2.5-1.5B-Instruct"]);
-  // A size typed across its separator matches from the number it starts at.
   assert.ok(find("3-14b").includes("unsloth/Qwen3-14B"));
   assert.deepEqual(find("5b"), []);
   assert.deepEqual(find("2.5-7b"), ["unsloth/Qwen2.5-7B-Instruct"]);

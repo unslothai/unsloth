@@ -128,9 +128,7 @@ export function coerceFormatFilter(
 
 const GGUF_SUFFIX = /-gguf$/i;
 
-/** Whether a picker search matches a row on what the row shows; every query word must appear,
- *  in any order. A bundled folder shows only its folder name, so its package repo id matches
- *  nothing, and neither does a query that is just part of the -GGUF every folder name ends in. */
+/** A bundled folder's package repo id, and the -GGUF suffix every folder shares, match nothing. */
 export function pickerSearchMatches(
   id: string,
   aliases: readonly string[],

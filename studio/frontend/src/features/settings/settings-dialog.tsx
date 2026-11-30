@@ -614,7 +614,6 @@ export function SettingsDialog() {
   }, [open]);
 
   const searching = query.trim() !== "";
-  // Translated and normalized once when typing starts; keystrokes only scan the strings.
   const searchTabs = useMemo(
     () =>
       searching

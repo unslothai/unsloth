@@ -558,7 +558,6 @@ type UntranslatedRow = {
   /** Must equal the rendered label: it is the row's scroll target. */
   label: string;
   keywords?: string;
-  /** Listed just before this entry; at the end when it is absent or filtered out. */
   before?: TranslationKey;
 };
 
@@ -590,7 +589,6 @@ const UNTRANSLATED_ROWS: Partial<
 
 export type SettingsSearchRow = { label: string; haystack: string };
 
-/** Built once per search session, not per keystroke. */
 export function settingsSearchRows(
   keys: readonly TranslationKey[],
   tab: SettingsTab,
@@ -619,7 +617,6 @@ export function settingsSearchRows(
   return rows;
 }
 
-// "memories" also finds "Use memory", "models" finds "Keep model in GPU memory".
 function tokenIn(haystack: string, token: string): boolean {
   if (haystack.includes(token)) {
     return true;
@@ -633,11 +630,7 @@ function tokenIn(haystack: string, token: string): boolean {
   return false;
 }
 
-/**
- * Every word must appear in the row or its tab's name, in any order, and at least
- * one in the row itself: "chat memory" finds Chat's memory rows, "chat" alone does
- * not list every Chat row.
- */
+/** At least one word must match the row itself, so a tab name alone lists nothing. */
 export function searchRowMatches(
   row: SettingsSearchRow,
   tabHaystack: string,

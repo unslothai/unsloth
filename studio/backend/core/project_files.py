@@ -157,9 +157,7 @@ def match_rank(rel_path: str, query: str) -> Optional[int]:
 
 
 def fold_search_text(text: str) -> str:
-    # Accent-, case- and width-blind; macOS hands back decomposed names ("re\u0301sume\u0301.pdf").
-    # Latin, Greek and Cyrillic accents only (U+0300-U+036F): other combining marks (Japanese
-    # voicing, Devanagari vowel signs) tell words apart. Same fold as the frontend's search-match.ts.
+    # Folds only U+0300-U+036F, like search-match.ts: other marks (Japanese voicing) tell words apart.
     if text.isascii():
         return text.lower()
     decomposed = unicodedata.normalize("NFKD", text)
@@ -170,11 +168,9 @@ def fold_search_text(text: str) -> str:
 def match_terms_rank(rel_path: str, terms: list) -> Optional[int]:
     if len(terms) == 1:
         return match_rank(rel_path, terms[0])
-    # A name typed in full, spaces and all, keeps the rank it had before words were split.
     whole = match_rank(rel_path, " ".join(terms))
     if whole is not None and whole <= 3:
         return whole
-    # Several words: each must appear as written, in any order; the weakest word ranks the path.
     worst = 0
     for term in terms:
         rank = match_rank(rel_path, term)
