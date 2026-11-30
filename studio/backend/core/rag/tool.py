@@ -191,6 +191,15 @@ def _whole_document_token_count(row) -> int:
     return max(0, int(token_count)) if token_count is not None else _row_token_count(row)
 
 
+# Rankings are prefix-stable, so without a named file the first k of the pool are the plain top k.
+def _candidate_pool(mode: str, k: int) -> int:
+    if mode == "hybrid":
+        return max(k, config.TOP_K_LEXICAL + config.TOP_K_DENSE)
+    if mode == "dense":
+        return max(k, config.TOP_K_DENSE)
+    return k
+
+
 def _prioritize_named_documents(conn, scope, query, hits, limit):
     if limit <= 0:
         return hits
@@ -200,8 +209,6 @@ def _prioritize_named_documents(conn, scope, query, hits, limit):
         for document in store.list_documents(conn, current_scope):
             filename = (document["filename"] or "").casefold()
             if not filename or filename not in folded:
-                continue
-            if document["status"] != "completed" or not document["num_chunks"]:
                 continue
             pattern = r"(?<![\w.-])" + re.escape(filename) + r"(?![\w-]|\.\w)"
             for mention in re.finditer(pattern, folded):
@@ -232,6 +239,9 @@ def _prioritize_named_documents(conn, scope, query, hits, limit):
     matches += copies
     preferred = []
     for document in matches:
+        # Files still indexing keep their span above, so a shorter name inside theirs stays unnamed.
+        if document["status"] != "completed" or not document["num_chunks"]:
+            continue
         document_id = document["id"]
         chosen = next(
             (
@@ -286,10 +296,7 @@ def search_knowledge_base_with_sources(
         return "No documents are attached to this chat.", []
 
     limit = int(top_k or config.TOP_K_HYBRID)
-    pool = limit
-    if mode == "hybrid" and not scope_conversation_id:
-        # The whole fused pool, so a named file's passage ranked past the limit can still be picked.
-        pool = max(limit, config.TOP_K_LEXICAL + config.TOP_K_DENSE)
+    pool = limit if scope_conversation_id else _candidate_pool(mode, limit)
     conn = rag_db.get_connection()
     try:
         hits = retrieval.retrieve_hybrid(
@@ -334,15 +341,13 @@ def search_for_autoinject(
         return None
     k = int(top_k or config.TOP_K_HYBRID)
     # Floor before cap: fused keyword-only hits carry no cosine and would take capped slots.
-    # The whole pool also lets a named file's passage ranked past k be picked.
-    fused = mode == "hybrid"
     conn = rag_db.get_connection()
     try:
         hits = retrieval.retrieve_hybrid(
             conn,
             scope,
             query,
-            k = max(k, config.TOP_K_LEXICAL + config.TOP_K_DENSE) if fused else k,
+            k = _candidate_pool(mode, k),
             model_name = model_name,
             mode = mode,
         )

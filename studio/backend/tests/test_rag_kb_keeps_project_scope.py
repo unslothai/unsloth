@@ -280,11 +280,31 @@ def test_named_files_passage_ranked_past_top_k_is_used_over_its_cover(rag_conn, 
     monkeypatch.setattr(embeddings, "dim", lambda model_name = None: 4)
 
     query = "what does named.pdf conclude"
-    for floor in (0.70, None):
-        result = tool.search_for_autoinject(
-            query = query, scope_kb_id = "K", top_k = 1, min_dense_score = floor
+    for mode in ("hybrid", "dense"):
+        for floor in (0.70, None):
+            result = tool.search_for_autoinject(
+                query = query, scope_kb_id = "K", top_k = 1, min_dense_score = floor, mode = mode
+            )
+            assert result is not None
+            assert [source["text"] for source in result[1]] == ["SEMANTIC_PASSAGE"]
+        _, sources = tool.search_knowledge_base_with_sources(
+            query = query, scope_kb_id = "K", top_k = 1, mode = mode
         )
-        assert result is not None
-        assert [source["text"] for source in result[1]] == ["SEMANTIC_PASSAGE"]
-    _, sources = tool.search_knowledge_base_with_sources(query = query, scope_kb_id = "K", top_k = 1)
-    assert [source["text"] for source in sources] == ["SEMANTIC_PASSAGE"]
+        assert [source["text"] for source in sources] == ["SEMANTIC_PASSAGE"]
+
+
+def test_a_longer_filename_still_indexing_keeps_its_shorter_prefix_unnamed(rag_conn):
+    _add_doc(rag_conn, "kb_K", "draft", "report.pdf", "draft notes")
+    store.create_document(
+        rag_conn,
+        scope = "kb_K",
+        filename = "report.pdf (signed).pdf",
+        sha256 = "signed",
+        document_id = "signed",
+    )
+    _add_doc(rag_conn, "kb_K", "other", "other.txt", "signed total alpha")
+
+    _, sources = tool.search_knowledge_base_with_sources(
+        query = "signed total in report.pdf (signed).pdf", scope_kb_id = "K", top_k = 1, mode = "lexical"
+    )
+    assert [source["documentId"] for source in sources] == ["other"]
