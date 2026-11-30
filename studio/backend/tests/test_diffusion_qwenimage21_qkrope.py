@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``diffusion_qwenimage21_qkrope``: kill switch, eligibility, the eager-chain fallback and the custom ops (CPU);
-bit-exactness of the Triton kernel against the eager chain needs CUDA (not ROCm) and Triton."""
-
 from __future__ import annotations
 
 import pytest
@@ -83,7 +80,7 @@ def test_kill_switch(monkeypatch):
     blk_model = type("QwenImage21Transformer2DModel", (torch.nn.Module,), {})()
     qk._ARMED[0] = (torch.bfloat16,)
     assert qk.install(blk_model) == 0
-    assert qk._ARMED[0] == ()  # the kill switch disarms a previous install
+    assert qk._ARMED[0] == ()
 
 
 def test_wrong_model_offload_and_no_cuda_are_noops(monkeypatch):
@@ -115,14 +112,12 @@ def test_reference_is_the_stock_body(prefix, strided, batch):
     stock = _stock_body(q, k, v, wq, wk, freqs, ck, cv, 1e-6)
     for a, b in zip(ref, stock):
         assert a.shape == b.shape and torch.equal(a, b)
-    # the real view of the table gives the same result
     ref2 = qk.reference(q, k, v, wq, wk, torch.view_as_real(freqs), ck, cv, 1e-6, 1e-6)
     assert all(torch.equal(a, b) for a, b in zip(ref, ref2))
 
 
 def test_eligibility_rules():
     q, k, v, wq, wk, freqs, ck, cv = _inputs()
-    # CPU never routes through the kernel
     assert not qk.eligible(q, k, v, wq, wk, freqs, ck, cv)
     q3 = q[..., :64]
     assert not qk.eligible(q3, q3, q3, wq[:64], wk[:64], freqs[:, :32])
@@ -137,7 +132,6 @@ def test_prepare_is_none_until_installed():
     cache.store(ck, cv)
     assert qk.prepare(attn, q, k, v, freqs, cache, "cached", None) is None
     attn.__dict__.pop(qk._MARK)
-    # armed for the dtype but the module is unmarked: still the stock body
     qk._ARMED[0] = (torch.bfloat16,)
     attn = qmod.QwenImage21Attention(dim = 3 * D, heads = 3, dim_head = D).to(torch.bfloat16)
     assert qk.prepare(attn, q, k, v, freqs, cache, "cached", None) is None
@@ -200,7 +194,6 @@ def test_ops_trace_fullgraph_with_a_dynamic_prefix():
 
 
 def test_patched_prepare_calls_the_prologue_hook():
-    """The shared-QKV helper asks ``qkrope.prepare`` first and keeps its own body when it answers None."""
     import inspect
 
     from core.inference import diffusion_qwenimage21_fused as qf
@@ -218,9 +211,6 @@ def test_registered_after_the_dense_fusion():
     assert pre.index("qwenimage21_dense_fused") < pre.index("qwenimage21_qkrope")
     spec = next(s for s in ap.specs() if s.name == "qwenimage21_qkrope")
     assert spec.env == qk.QK_ROPE_ENV and spec.classes == ("QwenImage21Transformer2DModel",)
-
-
-# ------------------------------------------------------------------------------------------------ CUDA
 
 
 @needs_cuda

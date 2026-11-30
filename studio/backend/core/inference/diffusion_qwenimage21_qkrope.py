@@ -1,19 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-2.1 attention prologue in one Triton launch: per-head q / k RMSNorm, complex RoPE and, on a cached
-decode step, the ``[prefix; new]`` K / V concatenation. Off with ``UNSLOTH_QWEN21_FUSED_QKROPE=0``.
-
-Under compile Inductor splits this chain into a reduction plus three pointwise kernels per layer that run ~8x off the
-memory roofline (26.6 ms per 1024^2 step on an RTX PRO 6000). The kernel reproduces the eager chain bit for bit:
-``F.rms_norm`` (the speed tiers' RMSNorm) in torch's CUDA row-kernel reduction order (a bf16 / fp16 square is exact in
-float32, so order alone fixes the sum), one rounding to the activation dtype, then the complex64 multiply of
-``apply_rotary_emb_qwen`` with the fma orientation this card's complex multiply uses (probed by
-``diffusion_qwenimage21_rope.probe_fusion``), one rounding. V and the cached prefix rows are copied unchanged.
-
-Engaged per card only after a bitwise match against the eager chain on strided / batched / prefixed probes; a card
-that differs, a failed launch, a first call during CUDA graph capture, CPU, MPS, ROCm or no Triton run the eager chain.
-``STATS`` counts calls per path when the op body runs (eager, trace-time fake calls excluded)."""
+"""Fused Qwen-Image-2.1 q / k RMSNorm + complex RoPE + cached-prefix K / V concat in one Triton launch.
+Bit-identical to the eager chain; engaged per card only after a bitwise probe match, otherwise the eager chain runs."""
 
 from __future__ import annotations
 
@@ -35,9 +24,8 @@ _ROWS = 16
 _WARPS = 4
 
 _LOCK = threading.Lock()
-# (card index, dtype) -> {"exact": bool, "fusion": (even, odd) | None, "why": str}
+# (card index, dtype) -> {"exact", "fusion": (even, odd) | None, "why"}
 _VERDICTS: dict = {}
-# Activation dtypes the traced prologue may route through the op (set by ``install``; read at trace time).
 _ARMED: list = [()]
 _MARKED: list = []
 STATS = {"fused": 0, "stock": 0, "failed": 0}
@@ -47,15 +35,8 @@ def enabled() -> bool:
     return (os.environ.get(QK_ROPE_ENV) or "1").strip().lower() not in ("0", "off", "false", "no")
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# The eager chain (reference and fallback)
-# ---------------------------------------------------------------------------------------------------------------
-
-
 def _complex_rope(x: Any, freqs: Any) -> Any:
-    """diffusers' ``apply_rotary_emb_qwen(use_real=False)``: ``freqs`` complex64 [S, D / 2]."""
     import torch
-
     rotated = torch.view_as_complex(x.float().reshape(*x.shape[:-1], -1, 2))
     return torch.view_as_real(rotated * freqs.unsqueeze(1)).flatten(3).type_as(x)
 
@@ -72,8 +53,7 @@ def reference(
     eps_q: float,
     eps_k: float,
 ) -> tuple:
-    """``F.rms_norm`` + ``.to(v.dtype)`` + complex RoPE (+ ``torch.cat`` behind the cached prefix). ``freqs``: complex64
-    [S, D / 2] or its ``view_as_real``. Returns contiguous ``(q, k, v)``; ``v`` is the input itself without a prefix."""
+    """Eager stock body (diffusers' ``apply_rotary_emb_qwen`` + ``F.rms_norm``): the bit-exact reference and fallback."""
     import torch
     import torch.nn.functional as F
 
@@ -90,11 +70,6 @@ def reference(
     return qo.contiguous(), ko.contiguous(), v
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# Triton kernel
-# ---------------------------------------------------------------------------------------------------------------
-
-
 @lru_cache(maxsize = None)
 @publishes_closure_globals
 def _kernel() -> Any:
@@ -106,12 +81,12 @@ def _kernel() -> Any:
     except Exception:  # noqa: BLE001 -- older Triton layout
         from triton.language.extra.cuda import libdevice
 
-    # torch's row kernel: ::rsqrtf (MUFU), an IEEE division by N, an fp32 add of eps
+    # torch's row kernel: rsqrtf, IEEE division by N, fp32 add of eps
     _rsqrt = libdevice.rsqrt
     _div = libdevice.div_rn
     _add = libdevice.add_rn
 
-    # Explicit-rounding product (libdevice mul_rn flushes subnormals): the complex multiply's unfused half.
+    # inline mul.rn, not libdevice mul_rn (flushes subnormals)
     @triton.jit
     def _mul_rn(a, b):
         return tl.inline_asm_elementwise(
@@ -120,18 +95,17 @@ def _kernel() -> Any:
 
     @triton.jit
     def _normed(x_ptr, base, w_ptr, cols, partner, row_ok, eps, ROWS: tl.constexpr):
-        """F.rms_norm of 128-wide rows at ``base``: (value, pair partner), each rounded to the activation dtype."""
         odt = x_ptr.dtype.element_ty
         mask = row_ok[:, None]
         x = tl.load(x_ptr + base[:, None] + cols[None, :], mask = mask, other = 0.0).to(tl.float32)
         xp = tl.load(x_ptr + base[:, None] + partner[None, :], mask = mask, other = 0.0).to(tl.float32)
-        # torch's order: lane l sums elements 4l..4l+3 left to right, then the 32-lane butterfly (probe-proven)
+        # torch's order: lane l sums elements 4l..4l+3 in turn, then the 32-lane butterfly
         lane = tl.arange(0, 32)
         vptr = x_ptr + base[:, None] + 4 * lane[None, :]
         acc = tl.zeros([ROWS, 32], dtype = tl.float32)
         for j in tl.static_range(4):
             v = tl.load(vptr + j, mask = mask, other = 0.0).to(tl.float32)
-            acc = acc + v * v  # a bf16 / fp16 square is exact in fp32: fma or not, the same sum
+            acc = acc + v * v
         total = tl.sum(acc, axis = 1)
         rstd = _rsqrt(_add(_div(total, 128.0), eps))
         w = tl.load(w_ptr + cols).to(tl.float32)
@@ -142,8 +116,7 @@ def _kernel() -> Any:
 
     @triton.jit
     def _rope(xn, pn, fc, fp, even, EVEN_X: tl.constexpr, ODD_X: tl.constexpr):
-        # even lane (real): a*c - b*d, odd lane (imag): b*c + a*d; as P1 * Q1 + P2 * Q2 with P1 = this lane's value.
-        # "x": fma(P1, Q1, rn(P2 * Q2)); "s": fma(P2, Q2, rn(P1 * Q1)) -- the two orientations probe_fusion names.
+        # P1 = this lane's value, P2 = its partner: "x" fma(P1, Q1, rn(P2 * Q2)), "s" fma(P2, Q2, rn(P1 * Q1))
         q1 = tl.where(even, fc, fp)
         p2 = tl.where(even, -pn, pn)
         q2 = tl.where(even, fp, fc)
@@ -197,7 +170,7 @@ def _kernel() -> Any:
         eps_q,
         eps_k,
         ROWS: tl.constexpr,
-        PACK: tl.constexpr,  # write K / V behind the cached prefix (and copy the prefix rows)
+        PACK: tl.constexpr,
         EVEN_X: tl.constexpr,
         ODD_X: tl.constexpr,
     ):
@@ -268,8 +241,6 @@ def launch(
     rows: int = 0,
     warps: int = 0,
 ) -> tuple:
-    """``q`` / ``k`` / ``v``: [B, S, H, 128] (any strides, last dim dense); ``freqs_real``: float32 [S, 64, 2]; prefix
-    [B, T, H, 128] or None. Returns contiguous ``(q, k, v)``; without a prefix ``v`` is returned as given."""
     import torch
 
     B, S, H, D = q.shape
@@ -331,11 +302,6 @@ def launch(
     return qo, ko, (vo if pack else v)
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# Eligibility, device check
-# ---------------------------------------------------------------------------------------------------------------
-
-
 def _triton_available() -> bool:
     try:
         import triton  # noqa: F401
@@ -366,7 +332,7 @@ def eligible(
     cached_k: Any = None,
     cached_v: Any = None,
 ) -> bool:
-    """Shape / dtype / layout metadata only (traced: specialises once per shape class). ``freqs`` complex64 [S, 64]."""
+    """Metadata-only checks (under trace: specialises once per shape class)."""
     import torch
 
     if q.dim() != 4 or q.shape[-1] != _HEAD_DIM or q.dtype not in (torch.bfloat16, torch.float16):
@@ -414,8 +380,6 @@ def _fusion_for(device: Any) -> Optional[tuple]:
 
 
 def _probe_inputs(device: Any, dtype: Any, seed: int) -> list:
-    """Strided Q / K / V views of one fused projection row (the compiled path), contiguous rows, batch 1 and 2, odd
-    lengths, an expanded (batch stride 0) prefix; row scales 1e-3..1e3 with DC offsets and outliers."""
     import torch
 
     g = torch.Generator(device = "cpu").manual_seed(seed)
@@ -435,7 +399,7 @@ def _probe_inputs(device: Any, dtype: Any, seed: int) -> list:
         qkv.clamp_(-cap, cap)
         qkv = qkv.to(dtype).to(device)
         if strided:
-            flat = qkv.flatten(2)  # [B, S, 3 * H * D], the fused GEMM's row
+            flat = qkv.flatten(2)
             q, k, v = (t.unflatten(-1, (heads, D)) for t in flat.chunk(3, dim = -1))
         else:
             q, k, v = (qkv[:, :, i].contiguous() for i in range(3))
@@ -470,7 +434,7 @@ def _check(device: Any, dtype: Any) -> dict:
                 got = launch(q, k, v, wq, wk, torch.view_as_real(freqs), ck, cv, eps, eps, fusion)
             except torch.OutOfMemoryError:
                 raise
-            except Exception as exc:  # noqa: BLE001 -- a JIT / launch failure keeps the eager chain
+            except Exception as exc:  # noqa: BLE001
                 return {
                     "exact": False,
                     "fusion": fusion,
@@ -496,7 +460,7 @@ def _capturing(device: Any) -> bool:
 
 
 def verdict(device: Any, dtype: Any) -> Optional[dict]:
-    """``_check`` cached per (card, dtype); None while a CUDA graph records on that card before it ran."""
+    """Cached ``_check`` per (card, dtype); None while a CUDA graph is capturing and no verdict exists yet."""
     import torch
 
     index = device.index if device.index is not None else torch.cuda.current_device()
@@ -525,11 +489,6 @@ def verdict(device: Any, dtype: Any) -> Optional[dict]:
     return found
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# Custom ops (opaque to dynamo / Inductor; CUDA-graph safe once the verdict exists)
-# ---------------------------------------------------------------------------------------------------------------
-
-
 def _impl(q, k, v, wq, wk, freqs_real, cached_k, cached_v, eps_q, eps_k) -> tuple:
     import torch
 
@@ -543,7 +502,7 @@ def _impl(q, k, v, wq, wk, freqs_real, cached_k, cached_v, eps_q, eps_k) -> tupl
                 )
             except torch.OutOfMemoryError:
                 raise
-            except Exception:  # noqa: BLE001 -- a failed launch keeps the eager chain
+            except Exception:  # noqa: BLE001
                 STATS["failed"] += 1
                 out = None
     if out is not None:
@@ -555,7 +514,6 @@ def _impl(q, k, v, wq, wk, freqs_real, cached_k, cached_v, eps_q, eps_k) -> tupl
 
 @lru_cache(maxsize = None)
 def register_ops() -> bool:
-    """``torch.ops.unsloth_q21.qk_norm_rope_pack`` / ``qk_norm_rope``, registered once per process."""
     import torch
 
     @torch.library.custom_op(
@@ -588,7 +546,7 @@ def register_ops() -> bool:
         ),
     )
     def qk_norm_rope(q, k, wq, wk, freqs, eps_q, eps_k):
-        # v only shapes the launch here: pass k, which the kernel never reads without a prefix
+        # v only shapes the launch: pass k, which is never read without a prefix
         qo, ko, _ = _impl(q, k, k, wq, wk, freqs, None, None, eps_q, eps_k)
         return qo, ko
 
@@ -597,11 +555,6 @@ def register_ops() -> bool:
         return q.new_empty(q.shape), q.new_empty(q.shape)
 
     return True
-
-
-# ---------------------------------------------------------------------------------------------------------------
-# The prologue the patched ``_qwenimage21_prepare_qkv`` calls
-# ---------------------------------------------------------------------------------------------------------------
 
 
 def _norm_args(norm: Any) -> Optional[tuple]:
@@ -615,8 +568,7 @@ def _norm_args(norm: Any) -> Optional[tuple]:
 def prepare(
     attn, query, key, value, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
 ) -> Optional[tuple]:
-    """``(query, key, value, seq_len_q)`` of the stock helper's body below the head split, or None (stock body runs).
-    Reads only metadata and module attributes, so a trace specialises it once; the kill switch traces no extra op."""
+    """(query, key, value, seq_len_q) for the stock helper's body below the head split, or None to keep the stock body."""
     import torch
 
     if not _ARMED[0] or query.dtype not in _ARMED[0] or not attn.__dict__.get(_MARK, False):
@@ -650,13 +602,8 @@ def prepare(
     return query, key, value, query.shape[1]
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# Install
-# ---------------------------------------------------------------------------------------------------------------
-
-
 def _rms_norm_semantics(norm: Any, device: Any, dtype: Any) -> bool:
-    """The module's forward is ``F.rms_norm`` (one rounding; the speed tiers' patched diffusers RMSNorm) on a probe."""
+    """True if the norm's forward is bit-identical to ``F.rms_norm`` (the speed tiers' patched RMSNorm)."""
     import torch
     import torch.nn.functional as F
 
@@ -674,8 +621,6 @@ def _attention_modules(transformer: Any) -> list:
 
 
 def install_modules(transformer: Any, logger: Any = None) -> int:
-    """Run the device check on every card holding the blocks; mark attention modules whose norms are ``F.rms_norm``.
-    Returns the marked count (0 keeps the stock prologue everywhere)."""
     import torch
 
     if (

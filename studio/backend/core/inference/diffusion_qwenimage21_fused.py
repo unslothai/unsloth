@@ -136,7 +136,6 @@ def _make_prepare(stock: Any, mod: Any) -> Any:
         key = key.unflatten(-1, (-1, head_dim))
         value = value.unflatten(-1, (-1, head_dim))
 
-        # norm + RoPE (+ K / V behind the cached prefix) in one kernel where installed; None keeps the body below
         fast = qkrope.prepare(
             attn, query, key, value, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
         )
