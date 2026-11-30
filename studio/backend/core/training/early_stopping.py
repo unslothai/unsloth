@@ -28,8 +28,6 @@ MAX_BEST_WEIGHTS_BYTES = 2 << 30
 
 
 class _DiskBestWeights:
-    """A file-backed snapshot of the trainable parameters, with an optional staging owner."""
-
     def __init__(
         self,
         path,
@@ -49,8 +47,7 @@ class _DiskBestWeights:
         directory = tempfile.TemporaryDirectory(prefix = ".studio-early-stopping-", dir = output_dir)
         snapshot = cls(Path(directory.name) / "weights.pt", uuid.uuid4().hex, directory)
         try:
-            # Torch streams one storage at a time from the device; keeping GPU references here
-            # avoids a full extra model copy in host memory.
+            # torch.save copies one storage at a time to the host, so no full host copy is built.
             torch.save({name: param.detach() for name, param in trainable.items()}, snapshot.path)
         except Exception:
             snapshot.close()
@@ -86,7 +83,6 @@ class _DiskBestWeights:
     def load(self):
         import torch
 
-        # Map file-backed storage and page it in on demand as each parameter is copied.
         return torch.load(self.path, map_location = "cpu", mmap = True, weights_only = True)
 
     def close(self):
