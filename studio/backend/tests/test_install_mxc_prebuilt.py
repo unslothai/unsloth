@@ -947,3 +947,61 @@ def test_prepare_host_reads_the_pin_beside_a_custom_install_dir(tmp_path, monkey
     assert installer.main(["--prepare-host", "--install-dir", str(install_dir)]) == 0
     # The demotion marker that picked 1.0.1 there is read from that Studio home, not the default one.
     assert seen == [tmp_path / "custom" / "studio"]
+
+
+_REGISTRY_ENVS = ("UNSLOTH_NPM_REGISTRY", "NPM_CONFIG_REGISTRY", "npm_config_registry")
+
+
+@pytest.fixture
+def no_registry_env(monkeypatch):
+    for name in _REGISTRY_ENVS:
+        monkeypatch.delenv(name, raising = False)
+
+
+def test_pin_url_defaults_to_the_public_npm_registry(no_registry_env):
+    pin = installer.mxc_runtime.PRIMARY_PIN
+    assert pin.url == (
+        f"https://registry.npmjs.org/@microsoft/mxc-sdk/-/mxc-sdk-{pin.version}.tgz"
+    )
+
+
+@pytest.mark.parametrize("name", _REGISTRY_ENVS)
+@pytest.mark.parametrize(
+    "registry",
+    ["https://artifactory.example.com/api/npm/npm/", "https://artifactory.example.com/api/npm/npm"],
+)
+def test_pin_url_honors_a_configured_npm_mirror(monkeypatch, no_registry_env, name, registry):
+    monkeypatch.setenv(name, registry)
+    pin = installer.mxc_runtime.PRIMARY_PIN
+    assert pin.url == (
+        "https://artifactory.example.com/api/npm/npm/"
+        f"@microsoft/mxc-sdk/-/mxc-sdk-{pin.version}.tgz"
+    )
+
+
+def test_unsloth_npm_registry_takes_precedence(monkeypatch, no_registry_env):
+    monkeypatch.setenv("NPM_CONFIG_REGISTRY", "https://ambient.example/")
+    monkeypatch.setenv("UNSLOTH_NPM_REGISTRY", "https://explicit.example/")
+    assert installer.mxc_runtime.PRIMARY_PIN.url.startswith("https://explicit.example/@microsoft/")
+
+
+@pytest.mark.parametrize("value", ["", "  ", "undefined", "null"])
+def test_blank_registry_values_fall_back_to_the_default(monkeypatch, no_registry_env, value):
+    monkeypatch.setenv("NPM_CONFIG_REGISTRY", value)
+    assert installer.mxc_runtime.PRIMARY_PIN.url.startswith("https://registry.npmjs.org/@microsoft/")
+
+
+def test_download_requests_the_mirror_url(tmp_path, monkeypatch, no_registry_env):
+    monkeypatch.setenv("NPM_CONFIG_REGISTRY", "https://mirror.example/npm/")
+    requested = []
+
+    def fake_urlopen(request, timeout):
+        requested.append(request.full_url)
+        return io.BytesIO(b"archive")
+
+    monkeypatch.setattr(installer.urllib.request, "urlopen", fake_urlopen)
+    destination = tmp_path / "mxc.tgz"
+    installer._download(destination, installer.mxc_runtime.PRIMARY_PIN)
+    assert destination.read_bytes() == b"archive"
+    assert requested == [installer.mxc_runtime.PRIMARY_PIN.url]
+    assert requested[0].startswith("https://mirror.example/npm/@microsoft/mxc-sdk/-/")
