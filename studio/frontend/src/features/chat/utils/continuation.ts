@@ -334,8 +334,12 @@ export function readTextThoughtSignature(
   return undefined;
 }
 
-/** Anthropic, Gemini and Mistral reject a trailing assistant turn; send an instruction instead. */
-const PREFILL_REJECTING_PROVIDERS = new Set(["anthropic", "gemini", "mistral"]);
+const PREFILL_REJECTING_PROVIDERS = new Set([
+  "anthropic",
+  "gemini",
+  "mistral",
+  "github_copilot",
+]);
 
 export function rejectsAssistantPrefill(
   providerType: string | undefined,

@@ -499,6 +499,53 @@ def test_tool_loop_keeps_and_replays_reasoning_when_preserving():
     assert "reasoning" not in sent[-1]["messages"][1]
 
 
+def test_tool_loop_hook_sees_the_fitted_prompt_and_its_result_is_sent():
+    import asyncio
+
+    from routes.managed_engine_chat import ManagedToolTransport
+
+    sent, seen = [], []
+
+    class _Stream:
+        status_code = 200
+
+        async def aiter_lines(self):
+            yield 'data: {"choices":[{"delta":{"content":"ok"}}]}'
+
+        async def aclose(self):
+            return None
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class _Client:
+        def stream(self, method, url, **kwargs):
+            sent.append(kwargs["json"])
+            return _Stream()
+
+    async def fitter(messages):
+        return messages[1:], None, None
+
+    engine = _Engine()
+    engine.base_url, engine.headers = "http://engine", {}
+    transport = ManagedToolTransport(_Client(), engine, {"model": "m"}, message_fitter = fitter)
+    transport.before_send = lambda m: seen.append(m) or [{"role": "user", "content": "reworded"}]
+    turn = [{"role": "user", "content": "old"}, {"role": "user", "content": "q"}]
+
+    async def run():
+        stream = transport.stream(
+            messages = turn, tools = None, tool_choice = None, cancel_event = asyncio.Event()
+        )
+        return [line async for line in stream]
+
+    asyncio.run(run())
+    assert seen == [turn[1:]]
+    assert [m["content"] for m in sent[-1]["messages"]] == ["reworded"]
+
+
 def test_tool_loop_continues_only_the_turn_that_ends_on_the_partial():
     import asyncio
 
