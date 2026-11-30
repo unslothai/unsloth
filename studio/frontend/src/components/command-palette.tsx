@@ -29,6 +29,7 @@ import {
   useShortcutLabel,
 } from "@/features/settings/hooks/use-shortcut";
 import { useT, type TranslationKey } from "@/i18n";
+import { paletteFilter } from "@/lib/palette-filter";
 import { cn } from "@/lib/utils";
 import { useCommandPaletteStore } from "@/stores/command-palette";
 import {
@@ -149,6 +150,7 @@ const SETTINGS_TAB_LABELS: Record<SettingsTab, TranslationKey> = {
   appearance: "settings.tabs.appearance",
   resources: "settings.tabs.resources",
   chat: "settings.tabs.chat",
+  personalization: "settings.tabs.personalization",
   voice: "settings.tabs.voice",
   connections: "settings.tabs.connections",
   library: "shell.navigation.library",
@@ -255,7 +257,7 @@ function PaletteContent() {
     });
 
   return (
-    <Command className="rounded-3xl p-0">
+    <Command className="rounded-3xl p-0" filter={paletteFilter}>
       <div className="flex items-center gap-3 border-b border-border/40 px-4 py-3">
         <HugeiconsIcon
           icon={Search01Icon}
