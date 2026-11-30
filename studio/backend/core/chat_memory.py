@@ -272,7 +272,8 @@ def apply_to_request(payload, resident_context_length = None):
     limit = min(requested, resident_context_length) if resident_context_length else requested
     block = context(getattr(payload, "thread_id", None), limit)
     messages = list(payload.messages or [])
-    if not block["text"]:
+    selected_text = block["text"]
+    if not selected_text:
         if (
             getattr(payload, "studio_tool_history", None) is True
             and not getattr(payload, "tools", None)
@@ -299,6 +300,7 @@ def apply_to_request(payload, resident_context_length = None):
     else:
         messages.insert(0, ChatMessage(role = "system", content = block["text"]))
     payload.messages = messages
+    return selected_text or None
 
 
 def clear(project_id, revision):

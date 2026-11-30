@@ -63,6 +63,25 @@ test("the view splits the window into the counted parts and what is left", () =>
   assert.equal(view.prompt, null);
 });
 
+test("subdivides inclusive memory and tool totals without charging deferred tools", () => {
+  const view = deriveContextView({
+    input_tokens: 4000,
+    context_length: 16000,
+    breakdown: {
+      ...breakdown, memory_tokens: 210, skill_tokens: 150, mcp_tokens: 320,
+      mcp_names: ["mcp__docs__lookup"], tool_names: ["python", "mcp__docs__lookup"],
+      mcp_servers: ["Docs"], deferred_mcp_names: ["mcp__docs__scan"],
+    },
+  }, null)!;
+  assert.deepEqual(view.segments.map(({ key, tokens }) => [key, tokens]), [
+    ["system", 190], ["memory", 210], ["skills", 150], ["tools", 1130], ["mcp", 320], ["messages", 2000],
+  ]);
+  assert.deepEqual(view.segments.find(s => s.key === "tools")?.names, ["python"]);
+  assert.deepEqual(view.mcpServers, ["Docs"]);
+  assert.deepEqual(view.deferredMcp, ["mcp__docs__scan"]);
+  assert.equal(view.segments.reduce((total, row) => total + row.tokens, 0), view.used);
+});
+
 test("the view's fallback window, overfull cap, and missing parts", () => {
   const fallback = deriveContextView(
     { input_tokens: 4000, breakdown, compaction_budget: null },

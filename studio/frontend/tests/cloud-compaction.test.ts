@@ -139,7 +139,8 @@ test("the context meter marks where a cloud chat compacts", () => {
   const page = readSrc("features/chat/chat-page.tsx");
   assert.match(page, /total=\{isExternalModel \? cloudContextWindow : loadedContextLength\}/);
   assert.match(page, /compactAt=\{cloudCompactAt\}/);
-  assert.match(page, /isExternalModel && autoCompactEnabled && activeExternalProviderType !== "openai_codex"/);
+  assert.match(page, /const cloudCompactionThreshold =\s*isExternalModel && autoCompactEnabled/);
+  assert.match(page, /activeExternalProviderType === "openai_codex" \? null : cloudCompactionThreshold/);
 });
 
 test("the thread says whether history was summarized or had to be dropped", () => {
