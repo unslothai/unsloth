@@ -125,7 +125,6 @@ export function TrainingHyperparametersSection({
   const checkpointToggleId = useId();
   const checkpointLimitId = useId();
   const limitsCheckpoints = store.saveTotalLimit > 0;
-  const savesCheckpoints = store.saveSteps > 0;
   const isMac = platformDeviceType === "mac";
   const optimizerOptions = isMac ? MLX_OPTIMIZER_OPTIONS : OPTIMIZER_OPTIONS;
   const isCudaAliasOptimizer = OPTIMIZER_OPTIONS.some(
@@ -389,7 +388,6 @@ export function TrainingHyperparametersSection({
                   <Switch
                     id={checkpointToggleId}
                     checked={limitsCheckpoints}
-                    disabled={!savesCheckpoints}
                     onCheckedChange={(checked) => {
                       if (!checked) {
                         setLastCheckpointLimit(store.saveTotalLimit);
@@ -413,7 +411,6 @@ export function TrainingHyperparametersSection({
                       min={1}
                       max={100}
                       step={1}
-                      disabled={!savesCheckpoints}
                       value={checkpointLimitDraft ?? store.saveTotalLimit}
                       onChange={(event) => {
                         const input = event.currentTarget;
