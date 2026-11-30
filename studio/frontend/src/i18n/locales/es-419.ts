@@ -3539,6 +3539,7 @@ export const es419 = {
         chatWithFiles: "Chatear con archivos (RAG)",
         mcp: "MCP",
         skills: "Skills",
+        memory: "Memoria",
         savedPrompts: "Prompts guardados",
         compareChat: "Comparar chats",
         exportChat: "Exportar chat",
@@ -3681,6 +3682,15 @@ export const es419 = {
           "Incluye la fecha de hoy para que la búsqueda y la investigación encuentren fuentes recientes.",
         loadError: "No se pudo cargar la configuración de la fecha actual",
         saveError: "No se pudo actualizar la configuración de la fecha actual",
+      },
+      globalSystemPrompt: {
+        label: "Prompt del sistema global",
+        description: "Se envía a cada modelo antes del prompt del sistema de la configuración de ejecución.",
+        edit: "Abrir editor",
+        placeholder: "Por ejemplo: Responde en inglés británico y sé breve.",
+        dialogTitle: "Prompt del sistema global",
+        dialogDescription: "Se aplica a todos los chats y modelos, antes del prompt del sistema propio de cada modelo.",
+        helperText: "Al guardar, se aplica desde el próximo mensaje en cada chat.",
       },
       tools: {
         visibility: "Llamadas a herramientas",

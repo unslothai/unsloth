@@ -5374,6 +5374,8 @@ _INKLING2_BANDED_QUANT_KV_RE = re.compile(rb"flash_attn_ext_banded\w*ggml_type8E
 # loader string with the banded reserve, so the build number gates it too.
 _INKLING2_MULTI_SEQ_DENSE_RE = re.compile(rb"inkling2_loop: %zu cache slots exceed")
 _INKLING2_MULTI_SEQ_DENSE_BUILD = 12649
+# First build with the DSpark speed fixes; b12776 and older run DSpark at 0.56-0.94x of plain decoding.
+_DSPARK_AUTO_MIN_BUILD = 12823
 # 386 fix drops dense reserve; attn_inp_k_pos*/attn_inp_rel_shift* survive strip only from it.
 _INKLING2_BANDED_POS_RES = (
     re.compile(rb"attn_inp_k_pos_swa\x00"),
@@ -19029,6 +19031,108 @@ class LlamaCppBackend:
             weights.append(int(width * (swa_cells if is_swa else full_cells)))
         return weights if any(weights) else []
 
+    def _kv_gpu_share(
+        self,
+        gpu_layers: int,
+        n_ctx: int,
+        *,
+        kv_bytes: Optional[int] = None,
+        **shape,
+    ) -> Optional[float]:
+        n_slots = self._n_layers or 0
+        if n_slots <= 0:
+            return None
+        n_target = n_slots
+        if self._target_kv_excludes_nextn():
+            n_target = max(1, n_slots - (self._nextn_predict_layers or 0))
+        try:
+            weights = self._kv_layer_weights(n_ctx, **shape)
+        except Exception:  # noqa: BLE001
+            weights = []
+        recurrent_mask = None
+        if len(weights) != n_slots or sum(weights[:n_target]) <= 0:
+            heads = getattr(self, "_n_kv_heads_by_layer", None)
+            shared = int(getattr(self, "_shared_kv_layers", None) or 0)
+            interval = getattr(self, "_full_attention_interval", None)
+            if isinstance(heads, (list, tuple)) and len(heads) == n_slots:
+                hs = [max(0, int(h or 0)) for h in heads]
+                weights = self._kv_head_layer_widths(hs, **shape)
+                if 0 < shared < n_slots:
+                    weights[n_slots - shared :] = [0] * shared
+                # Zero-head layers are recurrent, except Nemotron-H's FFN-only blocks.
+                ffn = (
+                    getattr(self, "_feed_forward_length_by_layer", None)
+                    if getattr(self, "_architecture", None) in _SSM_FFN_FREE_LAYER_ARCHS
+                    else None
+                ) or []
+                recurrent_mask = [
+                    h == 0 and not (i < len(ffn) and (ffn[i] or 0) > 0)
+                    for i, h in enumerate(hs[:n_target])
+                ]
+            elif self._ssm_inner_size is not None and interval:
+                # Scalar-head hybrid: llama.cpp's is_recr, every interval-th layer attends.
+                weights = [int((i + 1) % int(interval) == 0) for i in range(n_slots)]
+                recurrent_mask = [not w for w in weights[:n_target]]
+            elif shared > 0:
+                allocating = max(1, n_target - shared)
+                weights = [1] * allocating + [0] * (n_slots - allocating)
+            else:
+                return None
+        weights = list(weights[:n_target]) + [0] * (n_slots - n_target)
+        if sum(weights) <= 0:
+            return None
+        n_phys = self.n_weight_layers or n_slots
+        phys = list(range(n_slots))
+        start, end = getattr(self, "_loop_start", None), getattr(self, "_loop_end", None)
+        if n_phys < n_slots and start is not None and end and 0 <= start < end <= n_phys:
+            span, extra = end - start, n_slots - n_phys
+            if getattr(self, "_architecture", None) in _LOOP_VISIT_ARCHS:
+                phys = [
+                    i if i < end else start + (i - end) % span if i < end + extra else i - extra
+                    for i in range(n_slots)
+                ]
+            else:
+                phys = [i if i < n_phys else start + (i - n_phys) % span for i in range(n_slots)]
+        elif n_phys != n_slots:
+            return None
+        first_gpu = max(0, n_phys + 1 - max(0, int(gpu_layers)))
+        on_gpu = [p >= first_gpu for p in phys]
+        share = sum(w for w, g in zip(weights, on_gpu) if g) / sum(weights)
+        if recurrent_mask and kv_bytes:
+            # kv_bytes includes the fixed recurrent state, which sits on the recurrent layers.
+            rec_layers = [g for g, r in zip(on_gpu[:n_target], recurrent_mask) if r]
+            try:
+                recurrent = int(self._rollback_state_bytes(int(shape.get("n_parallel") or 1)) or 0)
+            except Exception:  # noqa: BLE001
+                recurrent = 0
+            if rec_layers and 0 < recurrent < kv_bytes:
+                rec_share = sum(rec_layers) / len(rec_layers)
+                share = (share * (kv_bytes - recurrent) + rec_share * recurrent) / kv_bytes
+        return share
+
+    def _kv_head_layer_widths(
+        self,
+        heads: "list[int]",
+        *,
+        flash_attn: bool = True,
+        cache_type_kv: Optional[str] = None,
+        **_shape,
+    ) -> "list[float]":
+        if self._kv_lora_rank is not None:
+            return [float(h > 0) for h in heads]
+        if self._ssm_inner_size is not None and self._full_attention_interval is not None:
+            return [float(h > 0) for h in heads]
+        bpe_k = _kv_bytes_per_elem(cache_type_kv)
+        bpe_v = bpe_k if flash_attn else max(bpe_k, _kv_bytes_per_elem("f16"))
+        key_len, val_len = self._kv_key_length, self._kv_value_length
+        if key_len is not None and val_len is not None:
+            pad = None if flash_attn else self._max_kv_value_width(val_len)
+            return [
+                h * key_len * bpe_k + (h * val_len if pad is None else pad) * bpe_v for h in heads
+            ]
+        v_max = max(heads or [0])
+        return [h * bpe_k + (h if flash_attn else v_max) * bpe_v for h in heads]
+
     def _kv_heads_for_layer(self, layer_idx: int, fallback: int) -> int:
         if self._n_kv_heads_by_layer is not None and layer_idx < len(self._n_kv_heads_by_layer):
             return self._n_kv_heads_by_layer[layer_idx]
@@ -23014,6 +23118,27 @@ class LlamaCppBackend:
             logger.debug("Could not size the DFlash candidates for %s: %s", hf_repo, exc)
             return {}
 
+    @classmethod
+    def _dspark_auto_build_allowed(cls, binary: Optional[str] = None) -> bool:
+        try:
+            if cls._build_has_metal(binary):
+                return True
+            if cls._binary_ships_no_gpu_backend(binary):
+                return True
+            build = cls.probe_build_number(binary)
+        except Exception as exc:
+            logger.debug("DSpark build gate failed during Auto: %s", exc)
+            return False
+        if build is not None and build >= _DSPARK_AUTO_MIN_BUILD:
+            return True
+        logger.info(
+            "Auto: llama.cpp build %s predates the DSpark speed fixes (b%d); skipping DSpark. "
+            "Choose DSpark in the Speculative Decoding dropdown to force it.",
+            build,
+            _DSPARK_AUTO_MIN_BUILD,
+        )
+        return False
+
     def _dspark_wins_auto(
         self,
         *,
@@ -23031,7 +23156,9 @@ class LlamaCppBackend:
         try:
             # Through the caller's getter so an inconclusive probe still latches for this launch.
             probe = caps or self.probe_server_capabilities
-            return bool(probe(binary).get("supports_dspark"))
+            return bool(probe(binary).get("supports_dspark")) and self._dspark_auto_build_allowed(
+                binary
+            )
         except Exception as exc:
             logger.debug("DSpark capability probe failed during Auto: %s", exc)
             return False
@@ -26375,6 +26502,7 @@ class LlamaCppBackend:
                             not dspark_draft_path
                             and _spec_canon in ("auto", "dspark")
                             and not _extra_args_set_spec_type(extra_args)
+                            and (_spec_canon == "dspark" or self._dspark_auto_build_allowed(binary))
                         ):
                             dspark_draft_path = self._download_dspark(
                                 hf_repo = hf_repo,

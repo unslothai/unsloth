@@ -3155,6 +3155,7 @@ export const it = {
         chatWithFiles: "Chat con file (RAG)",
         mcp: "MCP",
         skills: "Competenze",
+        memory: "Memoria",
         savedPrompts: "Prompt salvati",
         compareChat: "Confronta chat",
         exportChat: "Esporta chat",
@@ -3284,6 +3285,15 @@ export const it = {
           "Aggiunge la data corrente al prompt in modo che la ricerca web e Deep Research cerchino fonti recenti invece di basarsi sulla data di fine addestramento del modello.",
         loadError: "Impossibile caricare le impostazioni della data corrente",
         saveError: "Impossibile aggiornare le impostazioni della data corrente",
+      },
+      globalSystemPrompt: {
+        label: "Prompt di sistema globale",
+        description: "Inviato a ogni modello, prima del prompt di sistema nelle impostazioni del run.",
+        edit: "Apri editor",
+        placeholder: "Ad esempio: Rispondi in inglese britannico e sii breve.",
+        dialogTitle: "Prompt di sistema globale",
+        dialogDescription: "Si applica a ogni chat e modello, prima del prompt di sistema proprio del modello.",
+        helperText: "Il salvataggio vale dal messaggio successivo in ogni chat.",
       },
       tools: {
         visibility: "Chiamate agli strumenti",

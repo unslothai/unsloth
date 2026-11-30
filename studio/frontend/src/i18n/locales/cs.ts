@@ -3510,6 +3510,7 @@ export const cs = {
         chatWithFiles: "Chat se soubory (RAG)",
         mcp: "MCP",
         skills: "Dovednosti",
+        memory: "Paměť",
         savedPrompts: "Uložené prompty",
         compareChat: "Porovnat chat",
         exportChat: "Exportovat chat",
@@ -3649,6 +3650,15 @@ export const cs = {
           "Přidávat dnešní datum, aby vyhledávání a výzkum našly aktuální zdroje.",
         loadError: "Nastavení aktuálního data se nepodařilo načíst",
         saveError: "Nastavení aktuálního data se nepodařilo aktualizovat",
+      },
+      globalSystemPrompt: {
+        label: "Globální systémový prompt",
+        description: "Odesílá se každému modelu před systémovým promptem v nastavení spuštění.",
+        edit: "Otevřít editor",
+        placeholder: "Například: Odpovídej britskou angličtinou a stručně.",
+        dialogTitle: "Globální systémový prompt",
+        dialogDescription: "Platí pro každý chat a model, před vlastním systémovým promptem modelu.",
+        helperText: "Uložení platí od další zprávy v každém chatu.",
       },
       tools: {
         visibility: "Volání nástrojů",

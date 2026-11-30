@@ -19,6 +19,7 @@ def sha_store(monkeypatch, tmp_path):
     monkeypatch.setattr(cws, "_local", {})
     monkeypatch.setattr(cws, "_persisted", None)
     monkeypatch.setattr(cws, "_CHUNK", 4096)
+    monkeypatch.setattr(cws, "_READ_AHEAD_MIN_BYTES", 0)
     monkeypatch.delenv("UNSLOTH_WEIGHT_SHA256_READ_AHEAD", raising = False)
     return tmp_path
 

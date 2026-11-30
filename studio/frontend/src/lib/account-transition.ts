@@ -177,6 +177,7 @@ export function resetFullAccessForMultiUser(storage: Storage): void {
   if (storage.getItem("unsloth_chat_permission_mode") === "full") {
     storage.setItem("unsloth_chat_permission_mode", "auto");
   }
+  storage.removeItem("unsloth_chat_full_access_saved");
 }
 
 const IMPORTED_FONT_SELECTIONS = [

@@ -14,7 +14,7 @@ from typing import Any, Callable, Optional
 from .diffusion_autoopt.patches import source_digest
 
 MPS_GLUE_ENV = "UNSLOTH_DIFFUSION_MPS_GLUE"
-# Qwen-Image-2.1 is opt-in until its LPIPS gate against fp32 passes (FLUX.2 has).
+# On by default: passed the fp32-reference LPIPS gate at n=48 on Apple M5.
 MPS_GLUE_Q21_ENV = "UNSLOTH_DIFFUSION_MPS_GLUE_QWEN21"
 
 _FLUX2_MODULE = "diffusers.models.transformers.transformer_flux2"
@@ -54,7 +54,12 @@ def disabled() -> bool:
 
 
 def q21_enabled() -> bool:
-    return (os.environ.get(MPS_GLUE_Q21_ENV) or "").strip().lower() in ("1", "on", "true", "yes")
+    return (os.environ.get(MPS_GLUE_Q21_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
 
 
 def _log() -> logging.Logger:
@@ -333,6 +338,9 @@ def _library() -> Any:
             _LIB[0] = torch.mps.compile_shader(METAL_SRC)
             why = _self_check()
         except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                _LIB[0] = None
+                return None  # OOM: retry on the next load; don't mark unavailable
             why = f"{type(exc).__name__}: {exc}"
         if why is not None:
             _LIB[0] = None
@@ -344,7 +352,18 @@ def _library() -> Any:
     return _LIB[0]
 
 
+def _is_oom(exc: BaseException) -> bool:
+    import torch
+    oom = getattr(torch, "OutOfMemoryError", None)
+    return (oom is not None and isinstance(exc, oom)) or "out of memory" in str(exc).lower()
+
+
 def _launch_failed(what: str, exc: BaseException) -> None:
+    if _is_oom(exc):
+        _log().info(
+            "diffusion.mps_glue: %s launch ran out of memory; stock ops for this call", what
+        )
+        return
     _FAILED[0] = True
     _log().warning(
         "diffusion.mps_glue: %s launch failed (%s: %s); stock ops for the rest of this process",
@@ -704,8 +723,9 @@ def _rmsnorm_weight(norm: Any, x: Any) -> tuple:
     # Cached per module: a [D] cast per call would be one more launch per q / k.
     try:
         version = weight._version
-    except RuntimeError:  # inference tensors have no version counter (and cannot change in place)
-        version = None
+    except RuntimeError:
+        # Inference tensors have no version counter but can change in place: recast each call, don't cache
+        return 2, weight.detach().to(torch.float32).contiguous()
     key = (weight.data_ptr(), version, weight.dtype)
     cached = norm.__dict__.get("_unsloth_mps_glue_w32")
     if cached is None or cached[0] != key:

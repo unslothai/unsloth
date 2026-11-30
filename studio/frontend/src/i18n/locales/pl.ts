@@ -3530,6 +3530,7 @@ export const pl = {
         chatWithFiles: "Czat z plikami (RAG)",
         mcp: "MCP",
         skills: "Umiejętności",
+        memory: "Pamięć",
         savedPrompts: "Zapisane prompty",
         compareChat: "Porównaj czat",
         exportChat: "Eksportuj czat",
@@ -3672,6 +3673,15 @@ export const pl = {
           "Dołączaj dzisiejszą datę, aby wyszukiwanie i badania znajdowały aktualne źródła.",
         loadError: "Nie udało się wczytać ustawień bieżącej daty",
         saveError: "Nie udało się zaktualizować ustawień bieżącej daty",
+      },
+      globalSystemPrompt: {
+        label: "Globalny prompt systemowy",
+        description: "Wysyłany do każdego modelu przed promptem systemowym z ustawień uruchamiania.",
+        edit: "Otwórz edytor",
+        placeholder: "Na przykład: Odpowiadaj brytyjską angielszczyzną i krótko.",
+        dialogTitle: "Globalny prompt systemowy",
+        dialogDescription: "Dotyczy każdego czatu i modelu, przed własnym promptem systemowym modelu.",
+        helperText: "Zapis obowiązuje od następnej wiadomości w każdym czacie.",
       },
       tools: {
         visibility: "Wywołania narzędzi",

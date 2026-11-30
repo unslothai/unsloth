@@ -3285,6 +3285,7 @@ export const fr = {
         chatWithFiles: "Discuter avec des fichiers (RAG)",
         mcp: "MCP",
         skills: "Compétences",
+        memory: "Mémoire",
         savedPrompts: "Invites enregistrées",
         compareChat: "Comparer le chat",
         exportChat: "Exporter le chat",
@@ -3414,6 +3415,15 @@ export const fr = {
           "Ajoute la date actuelle au prompt pour que la recherche web et Deep Research cherchent des sources récentes au lieu de se fier à la date de fin d’entraînement du modèle.",
         loadError: "Impossible de charger les paramètres de date actuelle",
         saveError: "Impossible de mettre à jour les paramètres de date actuelle",
+      },
+      globalSystemPrompt: {
+        label: "Prompt système global",
+        description: "Envoyé à chaque modèle, avant le prompt système des paramètres d'exécution.",
+        edit: "Ouvrir l'éditeur",
+        placeholder: "Par exemple : Réponds en anglais britannique et sois bref.",
+        dialogTitle: "Prompt système global",
+        dialogDescription: "S'applique à chaque conversation et à chaque modèle, avant le prompt système propre au modèle.",
+        helperText: "L'enregistrement s'applique dès le prochain message de chaque conversation.",
       },
       tools: {
         visibility: "Appels d’outils",

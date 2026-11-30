@@ -299,7 +299,11 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.apiKeys.mcp.title",
   ],
   connections: [],
-  personalization: ["settings.chat.memory.title", "settings.chat.memory.enable"],
+  personalization: [
+    "settings.chat.memory.title",
+    "settings.chat.memory.enable",
+    "settings.chat.globalSystemPrompt.label",
+  ],
   voice: [
     "settings.voice.dictation.sectionTitle",
     "settings.voice.dictation.microphoneLabel",

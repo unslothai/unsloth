@@ -3289,6 +3289,7 @@ export const de = {
         chatWithFiles: "Chat mit Dateien (RAG)",
         mcp: "MCP",
         skills: "Fähigkeiten",
+        memory: "Erinnerungen",
         savedPrompts: "Gespeicherte Prompts",
         compareChat: "Chats vergleichen",
         exportChat: "Chat exportieren",
@@ -3418,6 +3419,15 @@ export const de = {
           "Fügt das aktuelle Datum zum Prompt hinzu, damit Websuche und Deep Research nach aktuellen Quellen suchen, statt vom Trainingsstand des Modells auszugehen.",
         loadError: "Einstellungen zum aktuellen Datum konnten nicht geladen werden",
         saveError: "Einstellungen zum aktuellen Datum konnten nicht aktualisiert werden",
+      },
+      globalSystemPrompt: {
+        label: "Globaler System-Prompt",
+        description: "Wird an jedes Modell gesendet, vor dem System-Prompt in den Ausführungseinstellungen.",
+        edit: "Editor öffnen",
+        placeholder: "Zum Beispiel: Antworte auf britischem Englisch und halte Antworten kurz.",
+        dialogTitle: "Globaler System-Prompt",
+        dialogDescription: "Gilt für jeden Chat und jedes Modell, vor dem eigenen System-Prompt des Modells.",
+        helperText: "Gespeicherte Änderungen gelten ab der nächsten Nachricht in jedem Chat.",
       },
       tools: {
         visibility: "Tool-Aufrufe",

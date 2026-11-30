@@ -3271,6 +3271,7 @@ export const en = {
         chatWithFiles: "Chat with files (RAG)",
         mcp: "MCP",
         skills: "Skills",
+        memory: "Memory",
         savedPrompts: "Saved prompts",
         compareChat: "Compare chat",
         exportChat: "Export chat",
@@ -3400,6 +3401,15 @@ export const en = {
           "Include today's date so search and research find recent sources.",
         loadError: "Failed to load current date settings",
         saveError: "Failed to update current date settings",
+      },
+      globalSystemPrompt: {
+        label: "Global system prompt",
+        description: "Sent to every model, before the system prompt in run settings.",
+        edit: "Open editor",
+        placeholder: "For example: Answer in British English and keep replies short.",
+        dialogTitle: "Global System Prompt",
+        dialogDescription: "Applies to every chat and model, before each model's own system prompt.",
+        helperText: "Save applies from the next message in every chat.",
       },
       tools: {
         visibility: "Tool calls",

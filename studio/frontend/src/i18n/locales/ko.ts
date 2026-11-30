@@ -3239,6 +3239,7 @@ export const ko = {
         chatWithFiles: "파일과 채팅(RAG)",
         mcp: "MCP",
         skills: "스킬",
+        memory: "메모리",
         savedPrompts: "저장된 프롬프트",
         compareChat: "채팅 비교",
         exportChat: "채팅 내보내기",
@@ -3368,6 +3369,15 @@ export const ko = {
           "프롬프트에 현재 날짜를 추가해 웹 검색과 Deep Research가 모델의 학습 데이터 기준 시점을 가정하지 않고 최신 출처를 찾도록 합니다.",
         loadError: "현재 날짜 설정을 불러오지 못했습니다",
         saveError: "현재 날짜 설정을 업데이트하지 못했습니다",
+      },
+      globalSystemPrompt: {
+        label: "전역 시스템 프롬프트",
+        description: "실행 설정의 시스템 프롬프트보다 먼저 모든 모델에 전송됩니다.",
+        edit: "편집기 열기",
+        placeholder: "예: 영국식 영어로 짧게 답해 주세요.",
+        dialogTitle: "전역 시스템 프롬프트",
+        dialogDescription: "모든 채팅과 모델에 적용되며, 각 모델의 자체 시스템 프롬프트보다 먼저 들어갑니다.",
+        helperText: "저장하면 각 채팅의 다음 메시지부터 적용됩니다.",
       },
       tools: {
         visibility: "도구 호출",

@@ -3232,6 +3232,7 @@ export const ja = {
         chatWithFiles: "ファイルとチャット (RAG)",
         mcp: "MCP",
         skills: "スキル",
+        memory: "メモリ",
         savedPrompts: "保存済みプロンプト",
         compareChat: "チャットを比較",
         exportChat: "チャットをエクスポート",
@@ -3361,6 +3362,15 @@ export const ja = {
           "現在の日付をプロンプトに追加し、ウェブ検索や Deep Research がモデルの学習データの締め切りを前提とせず、最新の情報源を探すようにします。",
         loadError: "現在の日付の設定を読み込めませんでした",
         saveError: "現在の日付の設定を更新できませんでした",
+      },
+      globalSystemPrompt: {
+        label: "グローバルシステムプロンプト",
+        description: "実行設定のシステムプロンプトの前に、すべてのモデルへ送信されます。",
+        edit: "エディターを開く",
+        placeholder: "例: イギリス英語で、簡潔に答えてください。",
+        dialogTitle: "グローバルシステムプロンプト",
+        dialogDescription: "すべてのチャットとモデルに、各モデル固有のシステムプロンプトより前に適用されます。",
+        helperText: "保存すると、各チャットの次のメッセージから適用されます。",
       },
       tools: {
         visibility: "ツール呼び出し",
