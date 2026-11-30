@@ -44438,7 +44438,6 @@ class LlamaCppBackend:
                                     ):
                                         from core.inference.checkpoint import fit_checkpoint_context
 
-                                        # Price the page against the reset that can carry it, without committing a cut.
                                         probe = [*conversation, _size_probe]
                                         if _compact_after_execution:
                                             probe = compact_executed_call_arguments(
