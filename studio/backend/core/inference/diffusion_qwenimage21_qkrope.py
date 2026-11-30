@@ -596,6 +596,21 @@ def prepare(
     return query, key, value, query.shape[1]
 
 
+def wants(attn: Any, hidden_states: Any, rotary_emb: Any) -> bool:
+    """A marked module whose QKV helper has no fused projection record (a layer split, a CFG replica, an fp16 load
+    without the dense fusion) still takes the prologue: the helper runs the stock projections, then ``prepare``.
+    Checks only what is known before the projections; ``prepare`` re-checks everything."""
+    import torch
+
+    if not _ARMED[0] or hidden_states.dtype not in _ARMED[0] or not attn.__dict__.get(_MARK, False):
+        return False
+    if not torch.is_tensor(rotary_emb) or rotary_emb.dim() != 2 or hidden_states.dim() != 3:
+        return False
+    if rotary_emb.shape[0] != hidden_states.shape[1] or not hidden_states.is_cuda:
+        return False
+    return not (torch.is_grad_enabled() and hidden_states.requires_grad)
+
+
 def _rms_norm_semantics(norm: Any, device: Any, dtype: Any) -> bool:
     import torch
     import torch.nn.functional as F
@@ -625,6 +640,13 @@ def install_modules(transformer: Any, logger: Any = None) -> int:
         return 0
     modules = _attention_modules(transformer)
     if not modules:
+        return 0
+    from . import diffusion_qwenimage21_fused as q21f
+
+    # The hook lives in the patched QKV helper; dense / ConvRot fusion patch it only on one resident card.
+    if q21f.q21_convrot_fused_disabled() or not q21f._patch_prepare(logger):
+        if logger is not None:
+            logger.info("diffusion.q21_qkrope: stock prologue kept (QKV helper differs)")
         return 0
     register_ops()
     armed = set()

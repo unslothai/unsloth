@@ -124,9 +124,17 @@ def _make_prepare(stock: Any, mod: Any) -> Any:
         else:
             qkv = shared_rotq_linears(hidden_states, (attn.to_q, attn.to_k, attn.to_v))
             if qkv is None:
-                return stock(
-                    attn, hidden_states, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
-                )
+                if not qkrope.wants(attn, hidden_states, rotary_emb):
+                    return stock(
+                        attn,
+                        hidden_states,
+                        rotary_emb,
+                        layer_cache,
+                        kv_cache_mode,
+                        cache_write_slice,
+                    )
+                # no fused record (layer split, CFG replica, fp16): stock projections, then the prologue hook
+                qkv = (attn.to_q(hidden_states), attn.to_k(hidden_states), attn.to_v(hidden_states))
             query, key, value = qkv
         # stock body below the projections, op for op (fingerprinted at install)
 
