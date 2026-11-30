@@ -154,6 +154,21 @@ test("appendTrustedFolder adds new paths once and handles trailing slashes clean
     added: false,
     rejected: true,
   });
+  // Also rejects characters stripped by Python str.strip() (U+001C..U+001F, U+0085) and JS trim (U+FEFF).
+  for (const ch of ["\u001c", "\u001d", "\u001e", "\u001f", "\u0085", "\ufeff"]) {
+    assert.deepEqual(api.appendTrustedFolder("/opt/tools", `/home/me/tools${ch}`), {
+      draft: "/opt/tools",
+      folders: ["/opt/tools"],
+      added: false,
+      rejected: true,
+    });
+    assert.deepEqual(api.appendTrustedFolder("/opt/tools", `${ch}/home/me/tools`), {
+      draft: "/opt/tools",
+      folders: ["/opt/tools"],
+      added: false,
+      rejected: true,
+    });
+  }
 });
 
 test("Save stays disabled until the stored list has loaded", () => {
