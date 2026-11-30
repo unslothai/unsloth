@@ -401,7 +401,7 @@ class _FakeBg:
         return 9.0
 
 
-@pytest.mark.parametrize("policy, freeze", [("none", True), ("group", False), ("model", False)])
+@pytest.mark.parametrize("policy, freeze", [("none", True), ("group", False)])
 def test_render_stops_an_idle_compile_without_a_slice(policy, freeze):
     from core.inference import diffusion as d
 

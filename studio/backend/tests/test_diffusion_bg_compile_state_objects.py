@@ -138,14 +138,14 @@ def test_select_module_takes_an_offloaded_denoiser_unless_switched_off(monkeypat
     assert bg.select_module(pipe, **{**kwargs, "denoiser_hooked": False}) is pipe.transformer
 
 
-def test_select_module_never_takes_a_model_offloaded_denoiser(monkeypatch):
+def test_select_module_refuses_only_a_parking_denoiser_under_model_offload(monkeypatch):
     import logging
     import types
 
-    monkeypatch.delenv("UNSLOTH_DIFFUSION_BG_COMPILE", raising = False)
-    monkeypatch.delenv(bg.OFFLOADED_ENV, raising = False)
-    monkeypatch.setattr(cg, "_denoiser_modules", lambda pipe: [pipe.transformer])
-    pipe = types.SimpleNamespace(transformer = torch.nn.Linear(2, 2))
+    for env in ("UNSLOTH_DIFFUSION_BG_COMPILE", bg.OFFLOADED_ENV, bg.YIELD_ENV):
+        monkeypatch.delenv(env, raising = False)
+    monkeypatch.setattr(cg, "_denoiser_modules", lambda pipe: [pipe.unet])
+    pipe = types.SimpleNamespace(unet = torch.nn.Linear(2, 2))
     kwargs = dict(
         speed_optims = ("compiled",),
         default_tier = True,
@@ -165,21 +165,50 @@ def test_select_module_never_takes_a_model_offloaded_denoiser(monkeypatch):
     log = logging.getLogger("test.bg_compile.model_offload")
     log.addHandler(_Sink())
     log.setLevel(logging.DEBUG)
-    # Even with the offloaded env on (the default), and whether or not the hook was seen.
+    # A DiT cannot park: a render waits for its compile instead.
+    assert bg.select_module(pipe, **kwargs, model_offload = True, logger = log) is pipe.unet
+    pipe.unet._unsloth_bg_yield = True
+    assert bg.select_module(pipe, **kwargs) is pipe.unet
+    assert (
+        bg.select_module(pipe, **{**kwargs, "gguf": True}, model_offload = True, logger = log) is None
+    )
+    assert records == []
     assert bg.select_module(pipe, **kwargs, model_offload = True, logger = log) is None
     assert (
         bg.select_module(pipe, **{**kwargs, "denoiser_hooked": False}, model_offload = True) is None
     )
     assert len(records) == 1 and "model offload" in records[0]
-    # Default (False) keeps today's behaviour.
-    assert bg.select_module(pipe, **kwargs) is pipe.transformer
-    assert bg.select_module(pipe, **kwargs, model_offload = False) is pipe.transformer
-    # Another gate refusing first logs nothing about model offload.
-    records.clear()
-    assert (
-        bg.select_module(pipe, **{**kwargs, "gguf": True}, model_offload = True, logger = log) is None
-    )
-    assert records == []
+    monkeypatch.setenv(bg.YIELD_ENV, "0")
+    assert bg.select_module(pipe, **kwargs, model_offload = True) is pipe.unet
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_model_offloaded_denoiser_is_back_on_the_host_before_the_job_ends(fails):
+    hooks = pytest.importorskip("accelerate.hooks")
+    net = _PlainNet()
+    job = bg.arm(net)
+    with torch.no_grad(), bg.force_eager():
+        net(torch.zeros(1, 8))
+    if fails:
+        net.forward = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+    seen = []
+
+    class _Hook(hooks.CpuOffload):
+        def __init__(self):
+            super().__init__(execution_device = "cpu")
+
+        def init_hook(self, module):
+            seen.append((module, job.state))
+            return module
+
+    net._hf_hook = _Hook()
+    try:
+        assert job.kick()
+        job._thread.join(30)
+        assert job.state == ("failed" if fails else "done"), job.error
+        assert seen == [(net, "compiling")]
+    finally:
+        job.close()
 
 
 class _PlainNet(torch.nn.Module):

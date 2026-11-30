@@ -362,9 +362,9 @@ class _UNet2DConditionModel(torch.nn.Module):
         ({"offload_policy": "group", "_hooked": True}, True),
         ({"offload_policy": "group", "_hooked": True, "_offloaded_off": True}, False),
         ({"offload_policy": "group"}, True),
-        # Whole-module offload: accelerate's render-thread hooks move the UNet under a parked replay.
-        ({"offload_policy": "model", "_hooked": True}, False),
-        ({"offload_policy": "model"}, False),
+        ({"offload_policy": "model", "_hooked": True}, True),
+        ({"offload_policy": "model", "_hooked": True, "_yields": True}, False),
+        ({"offload_policy": "group", "_hooked": True, "_yields": True}, True),
         ({"speed_mode": "max"}, False),
         ({"speed_optims": ("cuda_graph",)}, False),
         ({"transformer_cache": "fbcache"}, False),
@@ -388,6 +388,8 @@ def test_only_dense_default_tier_cuda_loads_compile_in_the_background(
     unet = _UNet2DConditionModel()
     if override.pop("_hooked", False):
         unet._hf_hook = object()
+    if override.pop("_yields", False):
+        unet._unsloth_bg_yield = True
     pipe = types.SimpleNamespace(unet = unet)
     kwargs = dict(
         speed_optims = ("compiled", "cuda_graph"),

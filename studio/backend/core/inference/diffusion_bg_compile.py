@@ -1730,19 +1730,23 @@ class BackgroundCompile:
             diffusion_compile_config.apply()
             seeds = self._seed_floats()
             _flatten, _rebuild, graph_key = _cuda_graph_helpers()
-            for spec, clones, inference, grad, device in list(self.samples):
-                if self._closed.is_set():
-                    self._finish("failed", "closed before the compile finished")
-                    return
-                if device is not None:
-                    torch.cuda.set_device(device)
-                args, kwargs = _rebuild(spec, clones)
-                mode = torch.inference_mode() if inference else torch.set_grad_enabled(grad)
-                with mode:
-                    self.module(*args, **kwargs)
-                if torch.cuda.is_available():
-                    from .diffusion_cuda_graph import synchronize_outside_capture
-                    synchronize_outside_capture()
+            try:
+                for spec, clones, inference, grad, device in list(self.samples):
+                    if self._closed.is_set():
+                        self._finish("failed", "closed before the compile finished")
+                        return
+                    if device is not None:
+                        torch.cuda.set_device(device)
+                    args, kwargs = _rebuild(spec, clones)
+                    mode = torch.inference_mode() if inference else torch.set_grad_enabled(grad)
+                    with mode:
+                        self.module(*args, **kwargs)
+                    if torch.cuda.is_available():
+                        from .diffusion_cuda_graph import synchronize_outside_capture
+                        synchronize_outside_capture()
+            finally:
+                # Before _finish: a render may start as soon as the state leaves "compiling".
+                self._offload()
             self.compile_s = time.perf_counter() - t0
             self._keep_floats(seeds)
             self._finish("done")
@@ -1783,6 +1787,19 @@ class BackgroundCompile:
             with self._cv:
                 self._disarm_freeze()
                 self._cv.notify_all()
+
+    def _offload(self) -> None:
+        """Under model offload nothing else moves the denoiser back before the next render's text encoder loads."""
+        hook = getattr(self.module, "_hf_hook", None)
+        if hook is None:
+            return
+        try:
+            from accelerate.hooks import CpuOffload
+            if isinstance(hook, CpuOffload):
+                hook.init_hook(self.module)
+        except Exception as exc:  # noqa: BLE001 - the denoiser stays resident, as before
+            if self.logger is not None:
+                self.logger.debug("diffusion.bg_compile: offload after the compile failed: %s", exc)
 
     def _seed_floats(self) -> Optional[tuple]:
         """Pre-seed the SymFloat specialisations this key's last compile learned; returns what ``_keep_floats`` needs."""
@@ -1846,8 +1863,7 @@ def select_module(
 
     Not torchao (~30x slower eager), GGUF (compiles only its dequant), a step cache (toggles graphs per step) or
     max-autotune (an explicit request to pay the compile). An offloaded denoiser only with ``offloaded_enabled``,
-    and never under whole-module (accelerate model-CPU) offload: the render thread's hooks move the weights back
-    to the host under a parked replay, so the resumed trace sees CPU params beside CUDA inputs."""
+    and one that parks mid-trace (per-block U-Net) never under model offload: the render's hooks move its weights."""
     if not enabled():
         return None
     if "compiled" not in tuple(speed_optims or ()) or not default_tier:
@@ -1863,13 +1879,14 @@ def select_module(
         return None
     if len(modules) != 1:
         return None
-    if model_offload:
+    module = modules[0]
+    if model_offload and yield_enabled() and getattr(module, "_unsloth_bg_yield", False):
         if logger is not None:
             logger.info(
                 "diffusion.bg_compile: skipped under model offload; the denoiser compiles inline on the render"
             )
         return None
-    return modules[0]
+    return module
 
 
 def arm(
