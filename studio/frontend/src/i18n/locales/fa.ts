@@ -3481,6 +3481,7 @@ export const fa = {
         chatWithFiles: "گفتگو با فایل‌ها (RAG)",
         mcp: "MCP",
         skills: "مهارت‌ها",
+        memory: "حافظه",
         savedPrompts: "پرامپت‌های ذخیره‌شده",
         compareChat: "مقایسهٔ گفتگو",
         exportChat: "خروجی گرفتن از گفتگو",

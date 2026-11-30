@@ -3271,6 +3271,7 @@ export const en = {
         chatWithFiles: "Chat with files (RAG)",
         mcp: "MCP",
         skills: "Skills",
+        memory: "Memory",
         savedPrompts: "Saved prompts",
         compareChat: "Compare chat",
         exportChat: "Export chat",

@@ -3341,6 +3341,7 @@ export const zhTW = {
         chatWithFiles: "與檔案聊天（RAG）",
         mcp: "MCP",
         skills: "技能",
+        memory: "記憶",
         savedPrompts: "已儲存的提示詞",
         compareChat: "比較聊天",
         exportChat: "匯出聊天",

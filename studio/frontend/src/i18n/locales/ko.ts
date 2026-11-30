@@ -3239,6 +3239,7 @@ export const ko = {
         chatWithFiles: "파일과 채팅(RAG)",
         mcp: "MCP",
         skills: "스킬",
+        memory: "메모리",
         savedPrompts: "저장된 프롬프트",
         compareChat: "채팅 비교",
         exportChat: "채팅 내보내기",

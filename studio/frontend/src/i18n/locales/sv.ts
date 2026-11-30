@@ -3408,6 +3408,7 @@ export const sv = {
         chatWithFiles: "Chatta med filer (RAG)",
         mcp: "MCP",
         skills: "Färdigheter",
+        memory: "Minne",
         savedPrompts: "Sparade uppmaningar",
         compareChat: "Jämför chatt",
         exportChat: "Exportera chatt",

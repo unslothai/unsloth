@@ -3204,6 +3204,7 @@ export const zhCN = {
         chatWithFiles: "与文件聊天（RAG）",
         mcp: "MCP",
         skills: "技能",
+        memory: "记忆",
         savedPrompts: "已保存的提示词",
         compareChat: "对比聊天",
         exportChat: "导出聊天",

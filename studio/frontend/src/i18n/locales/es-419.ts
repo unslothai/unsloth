@@ -3539,6 +3539,7 @@ export const es419 = {
         chatWithFiles: "Chatear con archivos (RAG)",
         mcp: "MCP",
         skills: "Skills",
+        memory: "Memoria",
         savedPrompts: "Prompts guardados",
         compareChat: "Comparar chats",
         exportChat: "Exportar chat",

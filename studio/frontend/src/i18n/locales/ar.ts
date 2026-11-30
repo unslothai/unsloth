@@ -3248,6 +3248,7 @@ export const ar = {
         chatWithFiles: "المحادثة مع الملفات (RAG)",
         mcp: "MCP",
         skills: "المهارات",
+        memory: "الذاكرة",
         savedPrompts: "الموجّهات المحفوظة",
         compareChat: "مقارنة المحادثات",
         exportChat: "تصدير المحادثة",

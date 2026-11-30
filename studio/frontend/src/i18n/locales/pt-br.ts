@@ -3262,6 +3262,7 @@ export const ptBR = {
         chatWithFiles: "Chat com arquivos (RAG)",
         mcp: "MCP",
         skills: "Habilidades",
+        memory: "Memória",
         savedPrompts: "Prompts salvos",
         compareChat: "Comparar chats",
         exportChat: "Exportar chat",
