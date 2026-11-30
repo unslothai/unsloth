@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import type { ThreadRecord } from "../types";
+import { shouldPersistRunModel } from "./queued-chat-run-settings";
+
+type ReadThread = (
+  threadId: string,
+) => Promise<ThreadRecord | null | undefined>;
+type WriteThread = (
+  threadId: string,
+  patch: { modelId: string; modelGgufVariant: string | null },
+) => Promise<unknown>;
+
+async function readStoredThread(
+  threadId: string,
+): Promise<ThreadRecord | null | undefined> {
+  const { getStoredChatThread } = await import("./chat-history-storage");
+  return getStoredChatThread(threadId);
+}
+
+async function writeStoredThread(
+  threadId: string,
+  patch: { modelId: string; modelGgufVariant: string | null },
+): Promise<unknown> {
+  const { updateStoredChatThread } = await import("./chat-history-storage");
+  return updateStoredChatThread(threadId, patch);
+}
+
+export function createChatModelSelectionPersistence(
+  readThread: ReadThread = readStoredThread,
+  writeThread: WriteThread = writeStoredThread,
+): (
+  threadId: string,
+  modelId: string,
+  modelGgufVariant: string | null,
+) => Promise<void> {
+  const tickets = new Map<string, number>();
+  const chains = new Map<string, Promise<void>>();
+
+  return (threadId, modelId, modelGgufVariant) => {
+    const ticket = (tickets.get(threadId) ?? 0) + 1;
+    tickets.set(threadId, ticket);
+    const previous = chains.get(threadId) ?? Promise.resolve();
+    const next = previous
+      .catch(() => undefined)
+      .then(async () => {
+        if (tickets.get(threadId) !== ticket) {
+          return;
+        }
+        const thread = await readThread(threadId);
+        if (tickets.get(threadId) !== ticket) {
+          return;
+        }
+        if (!shouldPersistRunModel(thread, modelId, modelGgufVariant)) {
+          return;
+        }
+        await writeThread(threadId, { modelId, modelGgufVariant });
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (chains.get(threadId) === next) {
+          chains.delete(threadId);
+          tickets.delete(threadId);
+        }
+      });
+    chains.set(threadId, next);
+    return next;
+  };
+}
+
+export const persistChatModelSelection = createChatModelSelectionPersistence();

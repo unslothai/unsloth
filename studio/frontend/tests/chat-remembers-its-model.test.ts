@@ -8,6 +8,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import type { ThreadRecord } from "../src/features/chat/types.ts";
+
 import {
   atDefaultUiScale,
   installLocalStorageFake,
@@ -43,6 +45,9 @@ const { shouldPersistRunModel } = await import(
 );
 const { wantsDownloadManagerStaging } = await import(
   "../src/features/chat/utils/model-download-staging.ts"
+);
+const { createChatModelSelectionPersistence } = await import(
+  "../src/features/chat/utils/chat-model-selection-persistence.ts"
 );
 
 const notice = atDefaultUiScale(readText("../src/features/chat/components/chat-model-notice.tsx"));
@@ -83,8 +88,100 @@ function slice(source: string, from: string, to: string): string {
   return source.slice(start, end);
 }
 
+function testThread(id: string, patch: Partial<ThreadRecord> = {}): ThreadRecord {
+  return {
+    id,
+    title: id,
+    modelType: "base",
+    archived: false,
+    createdAt: 0,
+    ...patch,
+  };
+}
+
 // Source assertions: the notice reaches external-providers, which does not resolve in a
 // bare node test. The sibling thread-scoped suites do the same for the same reason.
+
+test("an explicit pick is written to the open chat before any send", () => {
+  const picker = slice(
+    page,
+    "const handleModelPickerChange",
+    "useEffect(() => {\n    if (!active || !settingsHydrated",
+  );
+  assert.match(
+    picker,
+    /if \(value && view\.mode === "single" && activeThreadId\) \{\s*void persistChatModelSelection\(/,
+  );
+  const persistAt = picker.indexOf("persistChatModelSelection(");
+  const delegateAt = picker.indexOf("handleCheckpointChange(value, meta);", persistAt);
+  assert.ok(persistAt !== -1 && delegateAt !== -1 && persistAt < delegateAt, "the chat is claimed before the pick can no-op");
+  assert.match(
+    picker,
+    /meta\.ggufVariant !== undefined\s*\? meta\.ggufVariant\s*: value === currentCheckpoint/,
+  );
+  assert.match(page, /onPick: handleModelPickerChange/);
+  const handler = slice(page, "const handleCheckpointChange", "const handleModelPickerChange");
+  assert.doesNotMatch(handler, /persistChatModelSelection/);
+  assert.match(page, /import \{ persistChatModelSelection \} from "\.\/utils\/chat-model-selection-persistence";/);
+});
+
+test("the latest quick model pick wins the chat model write", async () => {
+  const rows = new Map<string, ThreadRecord>([
+    ["thread", testThread("thread", { modelId: "model-a", modelGgufVariant: "Q4_K_M" })],
+  ]);
+  const reads: Promise<ThreadRecord | undefined>[] = [];
+  let releaseReads!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseReads = resolve;
+  });
+  const writes: Array<{ modelId: string; modelGgufVariant: string | null }> = [];
+  const persist = createChatModelSelectionPersistence(
+    () => {
+      const read = gate.then(() => rows.get("thread"));
+      reads.push(read);
+      return read;
+    },
+    (_threadId, patch) => {
+      const current = rows.get("thread");
+      if (current) {
+        rows.set("thread", { ...current, ...patch });
+      }
+      writes.push(patch);
+      return Promise.resolve();
+    },
+  );
+
+  const first = persist("thread", "model-b", null);
+  const second = persist("thread", "model-c", "Q8_0");
+  releaseReads();
+  await Promise.all([first, second]);
+
+  assert.equal(reads.length, 1);
+  assert.deepEqual(writes, [{ modelId: "model-c", modelGgufVariant: "Q8_0" }]);
+  assert.equal(rows.get("thread")?.modelId, "model-c");
+  assert.equal(rows.get("thread")?.modelGgufVariant, "Q8_0");
+});
+
+test("a model pick does not overwrite compare or a known variant with an unknown one", async () => {
+  const rows = new Map<string, ThreadRecord>([
+    ["compare", testThread("compare", { modelId: "model-a", modelGgufVariant: null, pairId: "pair" })],
+    ["single", testThread("single", { modelId: "model-a", modelGgufVariant: "Q4_K_M" })],
+  ]);
+  const writes: unknown[] = [];
+  const persist = createChatModelSelectionPersistence(
+    (threadId) => Promise.resolve(rows.get(threadId)),
+    (_threadId, patch) => {
+      writes.push(patch);
+      return Promise.resolve();
+    },
+  );
+
+  await persist("compare", "model-b", null);
+  await persist("single", "model-a", null);
+  assert.deepEqual(writes, []);
+  await persist("single", "model-a", "Q8_0");
+  assert.deepEqual(writes, [{ modelId: "model-a", modelGgufVariant: "Q8_0" }]);
+});
 
 test("the notice never loads a model on its own", () => {
   // Opening a chat must not evict what is resident: a local load is multi-gigabyte.

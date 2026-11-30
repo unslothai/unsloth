@@ -335,6 +335,7 @@ import {
   listStoredChatThreads,
 } from "./utils/chat-history-storage";
 import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
+import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
 import { attachmentsSample } from "./utils/pasted-text";
 import {
   type DocumentAnnotations,
@@ -4453,6 +4454,28 @@ export function ChatPage({
       isModelSelectionIntentCurrent,
     ],
   );
+
+  const handleModelPickerChange = useCallback(
+    (value: string, meta: ModelSelectorChangeMeta) => {
+      const store = useChatRuntimeStore.getState();
+      const currentCheckpoint = store.params.checkpoint;
+      const currentVariant = store.activeGgufVariant;
+      if (value && view.mode === "single" && activeThreadId) {
+        void persistChatModelSelection(
+          activeThreadId,
+          value,
+          meta.ggufVariant !== undefined
+            ? meta.ggufVariant
+            : value === currentCheckpoint
+              ? (currentVariant ?? null)
+              : null,
+        );
+      }
+      handleCheckpointChange(value, meta);
+    },
+    [activeThreadId, handleCheckpointChange, view.mode],
+  );
+
   useEffect(() => {
     if (!active || !settingsHydrated || !chatModelRequest || search.new !== chatModelRequest.newChat) return;
     const store = useExternalProvidersStore.getState();
@@ -4784,7 +4807,7 @@ export function ChatPage({
       models,
       loraModels,
       externalModels,
-      onPick: handleCheckpointChange,
+      onPick: handleModelPickerChange,
       eject: handleEject,
       ejectAll: () => void ejectAllModels(),
       externalConnections,
@@ -4812,7 +4835,7 @@ export function ChatPage({
       models,
       loraModels,
       externalModels,
-      handleCheckpointChange,
+      handleModelPickerChange,
       handleEject,
       ejectAllModels,
       externalConnections,
