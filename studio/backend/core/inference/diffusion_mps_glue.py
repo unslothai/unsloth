@@ -387,7 +387,6 @@ def _active(x: Any) -> bool:
     # No autograd graph is recorded: trainable inputs would silently get no gradient.
     if torch.is_grad_enabled():
         return False
-    # Autocast runs the stock norms in fp32; the kernels write the activation dtype.
     try:
         if torch.is_autocast_enabled("mps"):
             return False
@@ -509,7 +508,6 @@ def _complex_table(x: Any, freqs: Any) -> Optional[Any]:
         or freqs.stride(1) != 1
     ):
         return None
-    # view_as_real rejects a lazy conjugate (stock multiplies it fine); resolve_conj is a no-op otherwise
     table = torch.view_as_real(freqs.resolve_conj())
     if table.stride(1) != 2 or table.stride(2) != 1:
         return None

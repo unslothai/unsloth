@@ -132,9 +132,7 @@ def test_qkrope_uninstall_during_install_cancels_the_hook(monkeypatch):
         real(mod, key, lambda m: calls.append(m))
         t = threading.Thread(target = qkrope.uninstall)
         t.start()
-        t.join(
-            0.2
-        )  # blocks on the install lock with the fix; without it, uninstall runs in the gap
+        t.join(0.2)
         racer.append(t)
 
     monkeypatch.setattr(fused, "run_on_first_call", register_then_race)
