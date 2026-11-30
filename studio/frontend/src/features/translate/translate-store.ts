@@ -474,6 +474,13 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
           target: prefs.target,
           from: prefs.from === AUTO_SOURCE ? null : prefs.from,
           model,
+          settings: JSON.stringify([
+            request.modelKey,
+            request.mode,
+            request.tone,
+            request.keepNames,
+            request.custom,
+          ]),
         });
         if (added[0] !== rest[0]) {
           const saved = saveHistory(added);

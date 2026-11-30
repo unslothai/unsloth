@@ -146,6 +146,28 @@ test("translating the translation onward sets its language as the source", async
   assert.equal(state().output, "");
 });
 
+test("history keeps the same text translated with different models and settings", async () => {
+  state().setPrefs({ keepNames: false });
+  state().setSource("Hello");
+  await state().translate();
+
+  runner = async ({ text }) => ({ output: `Second: ${text}`, model: "Another model" });
+  await state().translate();
+  state().setPrefs({ keepNames: true });
+  await state().translate();
+  await state().translate();
+
+  const entries = history.parseHistory(
+    JSON.parse(storage.get("unsloth_translate_history") ?? "[]"),
+  );
+  assert.deepEqual(entries.map((entry) => entry.model), [
+    "Another model",
+    "Another model",
+    "Hy-MT2 1.8B",
+  ]);
+  assert.match(history.exportHistory(entries), /FR:Hello/);
+});
+
 test("translating as you type keeps one history entry per draft", async () => {
   for (const draft of ["The quick", "The quick brown", "The quick brown fox"]) {
     state().setSource(draft);
