@@ -1778,8 +1778,7 @@ class ExportBackend:
                     )
                     else {}
                 )
-                # The compressor merges 16-bit weights before producing its suffixed sibling.
-                # Stage both outputs on the destination filesystem and publish only the compressed one.
+                # The compressor first writes a 16-bit merge to its save_directory, so stage it away from the user's folder.
                 final_dir = (
                     f"{save_directory}-{compressed_suffix}"
                     if (is_compressed or is_torchao)
