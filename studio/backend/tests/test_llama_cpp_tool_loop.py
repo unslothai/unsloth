@@ -8029,14 +8029,18 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
 
 
 @pytest.mark.parametrize(
-    "case", ["saved", "last_call", "threadless", "degraded", "current_turn_only", "cap"]
+    "case", ["saved", "last_call", "threadless", "degraded", "current_turn_only", "cap", "batch"]
 )
 def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypatch, case):
     from core.inference import tools
 
     url = "https://example.com/roadmap"
     fact = "The confirmed release date is June 18."
-    page = "The roadmap lists the work remaining, the reviewers, and the rollout. " * 20 + fact
+    page = (
+        "".join(f"Milestone {i} lists its owner, reviewers and rollout. " for i in range(300))
+        if case == "batch"
+        else "The roadmap lists the work remaining, the reviewers, and the rollout. " * 20
+    ) + fact
     reads = []
 
     def download_page(url, **_kwargs):
@@ -8046,7 +8050,15 @@ def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypat
     backend, payloads = _backend_and_payloads(
         monkeypatch,
         [
-            _structured_tool_call("web_search", {"url": url}, "read"),
+            [
+                _tool_call_sse("web_search", {"url": url}, "read"),
+                *(
+                    [_tool_call_sse("web_search", {"url": url + "/notes"}, "read2", index = 1)]
+                    if case == "batch"
+                    else []
+                ),
+                _done(),
+            ],
             [_sse({"content": "Done."}), _done()],
         ],
     )
@@ -8082,7 +8094,7 @@ def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypat
         messages = [{"role": "user", "content": "Project notes " * 1700 + request}]
     else:
         messages = [
-            {"role": "user", "content": "Old project notes " * 1210},
+            {"role": "user", "content": "Old project notes " * (1254 if case == "batch" else 1210)},
             {"role": "assistant", "content": "Earlier project summary " * 80},
             {"role": "user", "content": request},
         ]
@@ -8100,6 +8112,10 @@ def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypat
     delivered = [
         message["content"] for message in payloads[1]["messages"] if message["role"] == "tool"
     ]
+    if case == "batch":
+        assert reads == [url, url + "/notes"]
+        assert len(delivered) == 2
+        return
     assert reads == [url]
     tool_results = [event["result"] for event in events if event["type"] == "tool_end"]
     if case == "last_call":
