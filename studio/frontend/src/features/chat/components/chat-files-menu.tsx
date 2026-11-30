@@ -202,7 +202,7 @@ function ChatFileSection({
   if (files.length === 0) return null;
   return (
     <>
-      <p className="px-3 pt-1 pb-1 text-xs font-medium text-muted-foreground">
+      <p className="px-3 pt-1 pb-1 not-first:mt-3 text-xs font-medium text-muted-foreground">
         {label}
       </p>
       <ul>
