@@ -268,7 +268,6 @@ test("starting a chat from remembered pills keeps the screen's other pills as th
   threadRows.rows.set("chat-new", {});
   const state = await load("pills-provider-defaults");
   state.setModel(MODEL_A);
-  // A provider default with nothing saved, as the external-model effect sets it.
   state.module.useChatRuntimeStore.setState({ codeToolsEnabled: false });
   state.open(null);
   assert.equal(state().toolsEnabled, false);
@@ -322,7 +321,6 @@ test("memory applied by the load-time resolver still leaves the defaults alone",
   threadRows.rows.set("chat-new", {});
   const state = await load("pills-resolver-first");
   const store = state.module.useChatRuntimeStore;
-  // A reload with the model resident: its id lands before what it supports.
   store.setState((s) => ({
     params: { ...s.params, checkpoint: MODEL_A },
     supportsTools: false,

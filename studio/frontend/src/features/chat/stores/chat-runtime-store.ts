@@ -1108,7 +1108,6 @@ function isClampedPillKey(key: string): key is ClampedPillKey {
   return CLAMPED_PILL_KEYS.some((candidate) => candidate === key);
 }
 
-/** Composer pills remembered per model, for new chats on it. */
 const MODEL_PILL_KEYS = [...CLAMPED_PILL_KEYS, "mcpEnabledForChat"] as const;
 type ModelPillKey = (typeof MODEL_PILL_KEYS)[number];
 type ModelPills = Partial<Record<ModelPillKey, boolean>>;
@@ -6937,8 +6936,7 @@ function applyRememberedModelPills(state: ChatRuntimeStore): void {
   }
 }
 
-/** Remembered pills minus memory: saved pick, else pre-memory value, else a local default.
- *  Hosted models keep what was captured: their defaults are the provider's. */
+/** Hosted models keep what was captured: their defaults are the provider's. */
 function pillsUnderMemory(checkpoint: string): ModelPills {
   const keys = new Set<string>([
     ...Object.keys(loadModelPills()[checkpoint] ?? {}),
