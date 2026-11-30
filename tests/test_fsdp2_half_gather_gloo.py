@@ -89,21 +89,38 @@ class _Block(torch.nn.Module):
 
 
 class _PlainBlock(torch.nn.Module):
-    # Only bias-free Linear weights: the whole unit goes out as one float16 buffer.
-    def __init__(self, d):
+    # Only bias-free Linear weights: the whole unit goes out as one float16 buffer. With `frozen16`, a frozen
+    # float16 parameter of one element per rank comes first, so the unit is a byte buffer and every widened
+    # weight after it lands 2 bytes off float32 alignment.
+    def __init__(
+        self,
+        d,
+        frozen16 = False,
+    ):
         super().__init__()
+        if frozen16:
+            self.tag16 = torch.nn.Parameter(
+                torch.tensor([1.0, 0.5], dtype = torch.float16), requires_grad = False
+            )
         self.gate_proj = torch.nn.Linear(d, 2 * d, bias = False)
         self.down_proj = torch.nn.Linear(2 * d, d, bias = False)
 
     def forward(self, x):
-        return x + self.down_proj(torch.nn.functional.silu(self.gate_proj(x)))
+        out = x + self.down_proj(torch.nn.functional.silu(self.gate_proj(x)))
+        tag = getattr(self, "tag16", None)
+        return out if tag is None else out * tag.float().sum()
 
 
 class _Inner(torch.nn.Module):
-    def __init__(self, vocab, d):
+    def __init__(
+        self,
+        vocab,
+        d,
+        frozen16 = False,
+    ):
         super().__init__()
         self.embed_tokens = torch.nn.Embedding(vocab, d)
-        self.layers = torch.nn.ModuleList([_Block(d), _PlainBlock(d), _Block(d)])
+        self.layers = torch.nn.ModuleList([_Block(d), _PlainBlock(d, frozen16), _Block(d)])
         self.norm = _Norm(d)
 
 
@@ -113,9 +130,10 @@ class _Model(torch.nn.Module):
         vocab = 61,
         d = 24,
         checkpoint = False,
+        frozen16 = False,
     ):
         super().__init__()
-        self.model = _Inner(vocab, d)
+        self.model = _Inner(vocab, d, frozen16)
         self.lm_head = torch.nn.Linear(d, vocab, bias = False)
         self.checkpoint = checkpoint
 
@@ -159,7 +177,7 @@ def _worker(rank, world, queue, cfg):
         half = _half_module()
         half._SKIP_DEVICE_TYPES = ()  # a CPU mesh stands in for the accelerator
         torch.manual_seed(0)
-        model = _Model(checkpoint = cfg["checkpoint"])
+        model = _Model(checkpoint = cfg["checkpoint"], frozen16 = cfg["frozen16"])
         mp = MixedPrecisionPolicy(param_dtype = None, reduce_dtype = torch.float32)
         kw = dict(mp_policy = mp, reshard_after_forward = cfg["reshard"])
         if cfg["offload"]:
@@ -191,7 +209,12 @@ def _worker(rank, world, queue, cfg):
 
         _fsdp_param_group.foreach_reduce = foreach_reduce
         # A plain loop: the post-step re-rounding of the float16 host copies comes from the install itself.
-        opt = torch.optim.AdamW(model.parameters(), lr = 1e-2, weight_decay = 0.01, fused = cfg["fused"])
+        opt = torch.optim.AdamW(
+            [p for p in model.parameters() if p.requires_grad],
+            lr = 1e-2,
+            weight_decay = 0.01,
+            fused = cfg["fused"],
+        )
         g = torch.Generator().manual_seed(100 + rank)
         out = {"marked": marked, "losses": [], "grads": [], "params": []}
         for step in range(cfg["steps"]):
@@ -220,7 +243,9 @@ def _worker(rank, world, queue, cfg):
                 )
                 (loss / cfg["ga"]).backward()
                 out["losses"].append(loss.detach().view(torch.int32).item())
-            out["grads"].append([p.grad.to_local().clone() for p in model.parameters()])
+            out["grads"].append(
+                [p.grad.to_local().clone() for p in model.parameters() if p.requires_grad]
+            )
             opt.step()
             opt.zero_grad()
             out["params"].append([p.to_local().detach().clone() for p in model.parameters()])
@@ -261,6 +286,7 @@ def _run(tmp_path, **cfg):
         dcp_at = None,
         fused = False,
         autocast = "float16",
+        frozen16 = False,
     )
     base.update(cfg)
     world = base.pop("world", 2)
@@ -396,3 +422,15 @@ def test_half_gather_skips_peft_adapter_linears():
     assert not any(n.startswith("model.layers.0.q_proj") for n in picked)
     assert "model.layers.0.up_proj" in picked and "model.layers.2.q_proj" in picked
     assert not any("lm_head" in n or "embed" in n for n in picked)
+
+
+@pytest.mark.parametrize("offload", [True, False])
+def test_half_gather_unaligned_byte_buffer(tmp_path, offload):
+    # A frozen float16 parameter in the plain unit: its widened weights are written into a byte buffer at
+    # offsets no float32 view can take.
+    on = _run(tmp_path, enabled = True, offload = offload, frozen16 = True, steps = 2)
+    off = _run(tmp_path, enabled = False, offload = offload, frozen16 = True, steps = 2)
+    for rank in (0, 1):
+        _bitwise(on[rank], off[rank])
+        assert on[rank]["marked"] == _MARKED
+        assert on[rank]["stats"]["half_gathers"] > 0

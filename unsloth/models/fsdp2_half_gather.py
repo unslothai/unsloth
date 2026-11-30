@@ -300,7 +300,12 @@ def _widen(result, fsdp_params, group):
     dst_chunks = torch.split(wide, splits, dim = 1)
     for src, dst, h, d in zip(src_chunks, dst_chunks, flat_half, flat_new):
         if h:
-            _typed(dst, torch.float32).copy_(_typed(src, torch.float16))
+            if dst.dtype == torch.float32:
+                dst.copy_(_typed(src, torch.float16))
+            else:
+                # A byte buffer (another input of the unit is neither float32 nor a candidate): the slice may sit
+                # at an offset no float32 view can take, so widen first and copy the bytes into place.
+                dst.copy_(_typed(src, torch.float16).to(torch.float32).view(torch.uint8))
         elif src.dtype == dst.dtype:
             dst.copy_(src)
         else:
