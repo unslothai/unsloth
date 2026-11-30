@@ -82,17 +82,31 @@ def make_reasoning_budget_processor(
             state = tail, inside, spent, forcing, done
         return state
 
+    def _may_act(state, unread):
+        _tail, _inside, spent, forcing, done = state
+        if forcing is not None:
+            return True
+        # ``spent`` grows by at most one a token, so short of the budget no token needs reading.
+        return not done and spent + unread >= budget
+
     # The grammar processor's contract: once ``settle`` is called, only it commits a look-ahead.
-    held = {"seen": None, "committed": None, "state": initial}
+    # ``state`` has read the first ``read`` tokens; reading is a host sync, so it waits for _may_act.
+    held = {"read": None, "committed": None, "settled": False, "state": initial}
 
     def _processor(tokens, logits):
-        if held["committed"] is None:
-            if held["seen"] is not None:
-                held["state"] = _advance(held["state"], tokens[held["seen"] :].tolist())
-            held["seen"] = int(tokens.shape[0])
-            state = held["state"]
-        else:
-            state = _advance(held["state"], tokens[held["committed"] :].tolist())
+        n = int(tokens.shape[0])
+        if not held["settled"]:
+            if held["read"] is None:
+                held["read"] = n
+            held["committed"] = n
+        read, state = held["read"], held["state"]
+        if not _may_act(state, n - read):
+            return logits
+        ids = tokens[read:].tolist()
+        upto = max(0, min(held["committed"], n) - read)
+        held["state"] = state = _advance(state, ids[:upto])
+        held["read"] = read + upto
+        state = _advance(state, ids[upto:])
         forcing = _due(state)[3]
         if forcing is None:
             return logits
@@ -106,9 +120,9 @@ def make_reasoning_budget_processor(
         return mx.where(keep, logits, mx.array(-float("inf"), dtype = logits.dtype))
 
     def settle(tokens):
-        start = held["seen"] if held["committed"] is None else held["committed"]
-        held["state"] = _advance(held["state"], tokens[start:].tolist())
-        held["committed"] = int(tokens.shape[0])
+        if held["read"] is None:
+            held["read"] = 0
+        held["committed"], held["settled"] = int(tokens.shape[0]), True
 
     _processor.settle = settle
     return _processor

@@ -13622,6 +13622,8 @@ class _BudgetTokenizer:
         (1, "", ("<ch>", "</ch>"), "user<ch>", [9] * 6, [9, 7, 9, 9, 9, 9]),
         (3, "", None, "user", [9] * 6, [9] * 6),
         (1, "", None, "user", [1, 9, 9, 9, 9], [1, 9, 2, 9, 9]),
+        # Closed before the budget: the answer past it is left alone.
+        (3, "", None, "user<think>", [9, 2] + [9] * 6, [9, 2] + [9] * 6),
         (0, "Wrap up.", None, "user<think>", [-2, 9, 9], [2, 9, 9]),
     ],
 )
@@ -13664,6 +13666,37 @@ def test_a_reasoning_budget_forces_the_closer_once_spent(
     assert tokens[3:] == expected
     # Muse Glimmer's markers name block recipients; "user" is no closer to force.
     assert make(-1, markers) is None and make(budget, ("self", "user")) is None
+
+
+@pytest.mark.parametrize("settles", [False, True])
+def test_a_reasoning_budget_reads_no_token_until_it_can_act(settles):
+    mx = pytest.importorskip("mlx.core")
+    from core.inference.mlx_reasoning_budget import make_reasoning_budget_processor
+
+    reads = []
+
+    class Ids(list):
+        shape = property(lambda self: (len(self),))
+
+        def __getitem__(self, key):
+            got = list.__getitem__(self, key)
+            return Ids(got) if isinstance(key, slice) else got
+
+        def tolist(self):
+            reads.append(len(self))
+            return list(self)
+
+    processor = make_reasoning_budget_processor(_BudgetTokenizer(), 4, "", None, "user<think>")
+    tokens = Ids([10, 11, 12])
+    for _ in range(14):
+        logits = mx.zeros((1, 16))
+        logits[:, 9] = 1.0
+        tokens = Ids([*tokens, int(mx.argmax(processor(tokens, logits), axis = -1).item())])
+        if settles:
+            processor.settle(tokens)
+    assert tokens[3:] == [9, 9, 9, 9, 2] + [9] * 9
+    # Each read is a host sync: one when the budget can first run out, one to see the closer, none after.
+    assert reads == [4, 1]
 
 
 # The rendered prompt's length: a template that drops earlier thoughts, then one that keeps them.
