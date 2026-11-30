@@ -960,9 +960,7 @@ def no_registry_env(monkeypatch):
 
 def test_pin_url_defaults_to_the_public_npm_registry(no_registry_env):
     pin = installer.mxc_runtime.PRIMARY_PIN
-    assert pin.url == (
-        f"https://registry.npmjs.org/@microsoft/mxc-sdk/-/mxc-sdk-{pin.version}.tgz"
-    )
+    assert pin.url == (f"https://registry.npmjs.org/@microsoft/mxc-sdk/-/mxc-sdk-{pin.version}.tgz")
 
 
 @pytest.mark.parametrize("name", _REGISTRY_ENVS)
@@ -988,7 +986,9 @@ def test_unsloth_npm_registry_takes_precedence(monkeypatch, no_registry_env):
 @pytest.mark.parametrize("value", ["", "  ", "undefined", "null"])
 def test_blank_registry_values_fall_back_to_the_default(monkeypatch, no_registry_env, value):
     monkeypatch.setenv("NPM_CONFIG_REGISTRY", value)
-    assert installer.mxc_runtime.PRIMARY_PIN.url.startswith("https://registry.npmjs.org/@microsoft/")
+    assert installer.mxc_runtime.PRIMARY_PIN.url.startswith(
+        "https://registry.npmjs.org/@microsoft/"
+    )
 
 
 def test_download_requests_the_mirror_url(tmp_path, monkeypatch, no_registry_env):
