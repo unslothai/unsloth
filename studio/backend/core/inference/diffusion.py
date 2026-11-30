@@ -472,7 +472,14 @@ from .diffusion_lora import LORA_RELOAD_REMEDY, LoraReloadRequiredError, LoraSel
 from .diffusion_lora_memory import price_attached_loras
 from . import diffusion_lora_quant_merge as lora_quant_merge
 from .diffusion_fast_load import _snapshot_dir as _load_snapshot_dir
-from .diffusion_fast_load import start_load_prefetch, stop_prefetch, te_precast_components
+from .diffusion_fast_load import (
+    start_load_prefetch,
+    start_te_prefetch,
+    stop_prefetch,
+    te_precast_components,
+    te_precast_files,
+    te_prefetch_enabled,
+)
 from .diffusion_fp16_hosted_int8 import (
     FP16_CARD_HOSTED_INT8_AUTO_FAMILIES,
     fp16_card_hosted_int8_cached,
@@ -1146,6 +1153,17 @@ def _render_engagement(pipe: Any) -> Optional[dict]:
     except TypeError:
         record = None
     return dict(record) if isinstance(record, dict) else None
+
+
+def _mps_glue_status() -> Optional[dict]:
+    """Metal glue install state and call counts; None unless a load already imported the module."""
+    mod = sys.modules.get(f"{__package__}.diffusion_mps_glue")
+    if mod is None:
+        return None
+    try:
+        return mod.status()
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _baked_lora_names(pipe: Any) -> list:
@@ -5449,6 +5467,10 @@ class DiffusionBackend:
         from .diffusion_int8_gemm import join_early_probe_prewarm
 
         join_early_probe_prewarm()
+
+    def _stop_te_prefetch(self) -> None:
+        stop_prefetch(getattr(self, "_load_te_prefetch", None))
+        self._load_te_prefetch = None
 
     def _raise_if_load_cancelled(self, token: int) -> None:
         # Token only: unload() bumps _load_token first; a bare _unload_waiters check would 409 model switches, which must wait instead.
@@ -11547,6 +11569,7 @@ class DiffusionBackend:
                                     skip = tuple(_te_replaced or ()),
                                 )
                                 self._stop_load_prefetch()
+                                self._stop_te_prefetch()
                                 if pipeline_seed_scheme == "int8":
                                     _kick_early_probe_prewarm(fam, target)
                                 # The fp16-card hosted int8 read replaces the dense DiT: do not warm its shards.
@@ -11576,6 +11599,21 @@ class DiffusionBackend:
                                     cache_dir = hub_cache_dir(),
                                     logger = logger,
                                     variant = _fp16_variant,
+                                )
+                                self._load_te_prefetch = start_te_prefetch(
+                                    te_precast_files(
+                                        fam,
+                                        fetch_base,
+                                        text_encoder_quant,
+                                        target,
+                                        cache_dir = hub_cache_dir(),
+                                    )
+                                    if _te_replaced
+                                    and self._load_prefetch is not None
+                                    and te_prefetch_enabled()
+                                    else (),
+                                    after = self._load_prefetch,
+                                    logger = logger,
                                 )
                                 if fam.name == HIDREAM_FAMILY_NAME:
                                     # The repo names a text_encoder_4 it does not ship; supply it from the open mirror.
@@ -13954,6 +13992,7 @@ class DiffusionBackend:
                     raise
                 finally:
                     self._stop_load_prefetch()
+                    self._stop_te_prefetch()
                     if pending_cache_write is not None:
                         try:
                             if state_committed:
@@ -19432,6 +19471,7 @@ class DiffusionBackend:
             "transformer_cache": state.transformer_cache,
             "transformer_cache_stats": static_skip_stats(state.pipe),
             "render_engagement": _render_engagement(state.pipe),
+            "mps_glue": _mps_glue_status(),
             "baked_loras": _baked_lora_names(state.pipe),
             "baked_lora_specs": _baked_lora_specs(state.pipe),
             "lora_fuse": lora_fuse_status(state.pipe),

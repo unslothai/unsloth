@@ -1455,7 +1455,8 @@ def h3_te_prefetch_enabled() -> bool:
 def _file_mappings(maps_path: str = "/proc/self/maps", writable: bool = True) -> list:
     out = []
     try:
-        with open(maps_path) as fh:
+        # Decode like os.fsdecode, so a mapped path compares equal to the os.path string for the same file.
+        with open(maps_path, encoding = "utf-8", errors = "surrogateescape") as fh:
             for line in fh:
                 parts = line.split(None, 5)
                 if len(parts) < 6 or not parts[5].startswith("/"):
@@ -1475,7 +1476,7 @@ def _clean_file_mappings(smaps_path: str = "/proc/self/smaps") -> list:
     out = []
     cur = None
     try:
-        with open(smaps_path) as fh:
+        with open(smaps_path, encoding = "utf-8", errors = "surrogateescape") as fh:
             for line in fh:
                 head = line.split(None, 5)
                 if head and "-" in head[0] and not head[0].endswith(":"):

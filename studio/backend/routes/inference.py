@@ -5536,7 +5536,7 @@ async def _await_cancel_then_close(cancel_event, resp) -> None:
 async def _await_disconnect_then_close(request, resp, cancel_event) -> None:
     """Sets cancel_event first so the streamer's RemoteProtocolError handler sees cancellation."""
     try:
-        while not await request.is_disconnected():
+        while not cancel_event.is_set() and not await request.is_disconnected():
             await asyncio.sleep(0.1)
         cancel_event.set()
         try:
@@ -5550,7 +5550,7 @@ async def _await_disconnect_then_close(request, resp, cancel_event) -> None:
 async def _await_disconnect_then_cancel(request, cancel_event) -> None:
     """Set ``cancel_event`` when a same-task local stream disconnects."""
     try:
-        while not await request.is_disconnected():
+        while not cancel_event.is_set() and not await request.is_disconnected():
             await asyncio.sleep(0.1)
         cancel_event.set()
     except asyncio.CancelledError:
@@ -14289,6 +14289,8 @@ class _GgufRuntimeBytes(NamedTuple):
     n_ubatch: Optional[int] = None
     # Host-heap checkpoint share of kv_bytes (bounded by --cache-ram); never reaches the GPU.
     kv_checkpoint_bytes: int = 0
+    # Must match the flash-attn state the total was priced with (FA off pads V).
+    flash_attn: Optional[bool] = True
 
 
 _GGUF_RUNTIME_UNKNOWN = _GgufRuntimeBytes(0, 0, False, 0, None, 1)
@@ -14646,6 +14648,7 @@ def _gguf_runtime_bytes(
             swa_full = swa_full,
             kv_unified = kv_unified,
             n_ubatch = effective_ubatch,
+            flash_attn = flash_attn,
         )
         # the load reserves ubatch-scaled compute buffers, so they count against training too
         if is_diffusion:
@@ -14923,6 +14926,9 @@ def _estimate_gguf_required_gb(
                 )
             except Exception:
                 pass
+        # Auto alone also needs the loader's build gate, or the guard charges a sidecar it skips.
+        if _auto_dspark and not _forced_dspark and _dspark_capable:
+            _dspark_capable = LlamaCppBackend._dspark_auto_build_allowed()
         dspark_requested = bool(
             _dspark_capable
             and (_forced_dspark or (_auto_dspark and getattr(config, "gguf_dspark_file", None)))
@@ -15281,6 +15287,31 @@ def _gguf_offloaded_layer_fraction(
         # No dims to scale against; 1.0 keeps it consistent with Auto.
         return 1.0
     return max(0.0, min(1.0, gpu_layers / float(layer_count + 1)))
+
+
+def _gguf_gpu_kv_share(
+    probe, gpu_fraction: float, layer_count: Optional[int], runtime, kv_bytes: int
+) -> float:
+    if not (0.0 < gpu_fraction < 1.0) or not layer_count:
+        return gpu_fraction
+    # Exact inverse of _gguf_offloaded_layer_fraction's ngl / (layers + 1).
+    gpu_layers = round(gpu_fraction * (layer_count + 1))
+    try:
+        share = probe._kv_gpu_share(
+            gpu_layers,
+            runtime.n_ctx,
+            swa_full = runtime.swa_full,
+            n_parallel = runtime.n_parallel,
+            kv_unified = runtime.kv_unified,
+            n_ubatch = runtime.n_ubatch,
+            flash_attn = runtime.flash_attn,
+            cache_type_kv = runtime.cache_type_kv,
+            kv_bytes = kv_bytes,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("KV GPU share fell back to the layer fraction: %s", exc)
+        share = None
+    return gpu_fraction if share is None else share
 
 
 def _probe_backend():
@@ -15927,12 +15958,19 @@ def _estimate_draft_n_max(
     return 2 if gpus else 3
 
 
-def _embedded_mtp_engages(probe, config, speculative_type, extras) -> bool:
+def _embedded_mtp_engages(
+    probe,
+    config,
+    speculative_type,
+    extras,
+    gguf_path = None,
+) -> bool:
     """Mirrors each no-MTP outcome of _build_speculative_flags; an embedded head has no file to weigh."""
     if not getattr(probe, "_nextn_predict_layers", None):
         return False
     from core.inference.llama_cpp import (
         _MTP_MIN_SIZE_B,
+        _arch_has_fast_mla_mtp,
         _canonicalize_spec_mode,
         _extra_args_set_spec_type,
         _extract_model_size_b,
@@ -15959,10 +15997,18 @@ def _embedded_mtp_engages(probe, config, speculative_type, extras) -> bool:
     if mode != "auto":
         # Remaining drops are Auto-only; an explicit request is charged as asked.
         return True
+    from core.inference.llama_cpp import _trained_drafter_sidecar
+
+    if _trained_drafter_sidecar(gguf_path or getattr(config, "gguf_file", None))[1]:
+        return True
     size_b = _extract_model_size_b(getattr(config, "identifier", None))
     if size_b is not None and size_b < _MTP_MIN_SIZE_B:
         return False
-    if getattr(probe, "_kv_lora_rank", None) is not None and not _mla_mtp_auto_enabled():
+    if (
+        getattr(probe, "_kv_lora_rank", None) is not None
+        and not _mla_mtp_auto_enabled()
+        and not _arch_has_fast_mla_mtp(getattr(probe, "_architecture", None))
+    ):
         return False
     return True
 
@@ -16150,9 +16196,20 @@ def _gguf_memory_breakdown(
     # Embedded NextN head has no file but still allocates draft KV; safe to price unconditionally.
     probe = _probe_backend()
     probe._read_gguf_metadata(gguf_path)
-    embedded_mtp = bool(
-        not charged_drafter and _embedded_mtp_engages(probe, config, speculative_type, extras)
+    mtp_engages = _embedded_mtp_engages(
+        probe, config, speculative_type, extras, gguf_path = gguf_path
     )
+    embedded_mtp = bool(not charged_drafter and mtp_engages)
+    nextn_unloaded = 0
+    from core.inference.llama_cpp import _draft_file_may_infer_mtp
+
+    if not mtp_engages and not _draft_file_may_infer_mtp(extras):
+        try:
+            nextn_unloaded = min(gpu_files_bytes, int(probe._unloaded_nextn_bytes(gguf_path) or 0))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("NextN block scan failed while pricing the estimate: %s", exc)
+    gpu_files_bytes -= nextn_unloaded
+    weights_bytes -= nextn_unloaded
     # Not re-placed by draft-only pins: an embedded head keeps the target's placement.
     if charged_drafter or embedded_mtp:
         drafter_path, drafter_kind = charged_drafter or (None, "mtp")
@@ -16178,8 +16235,7 @@ def _gguf_memory_breakdown(
             drafter_kind,
             extras,
             # Asked of the header: the predicate that engages an embedded head also gates draft-mtp emission.
-            studio_emits_mtp = embedded_mtp
-            or _embedded_mtp_engages(probe, config, speculative_type, extras),
+            studio_emits_mtp = embedded_mtp or mtp_engages,
         )
         # Use the target's layout, not helper defaults, or the drafter cache is under-priced.
         _draft_v_type = draft_v or _field_draft_cache or env_draft_v
@@ -16228,7 +16284,9 @@ def _gguf_memory_breakdown(
     )
 
     # Only the main weight is split by --gpu-layers; companions have their own placement flags.
-    main_bytes = min(gpu_files_bytes, LlamaCppBackend._get_gguf_size_bytes(gguf_path))
+    main_bytes = min(
+        gpu_files_bytes, LlamaCppBackend._get_gguf_size_bytes(gguf_path) - nextn_unloaded
+    )
     companion_bytes = max(0, gpu_files_bytes - main_bytes)
     from core.inference.llama_cpp import (
         _effective_lazy_mode,
@@ -16516,7 +16574,14 @@ def _gguf_memory_breakdown(
     if per_gpu and all(row.cache_bytes is not None for row in per_gpu):
         gpu_bytes = sum(row.weights_bytes + row.cache_bytes for row in per_gpu)
     else:
-        gpu_bytes = gpu_weights + (int(gpu_kv_bytes * gpu_fraction) if kv_on_gpu else 0)
+        gpu_bytes = gpu_weights + (
+            int(
+                gpu_kv_bytes
+                * _gguf_gpu_kv_share(probe, gpu_fraction, layer_count, runtime, gpu_kv_bytes)
+            )
+            if kv_on_gpu
+            else 0
+        )
     if gpu_fraction > 0.0:
         # Compute buffers land on the devices running layers.
         gpu_bytes += runtime.compute_bytes
@@ -31299,7 +31364,6 @@ def _fit_external_context(
         _keeps_compaction_boundary,
         _records_boundary,
         _sticky_compaction_details,
-        _sticky_compaction_state,
     )
 
     _count = count_tokens or _external_token_counter(payload, tools)
@@ -31314,14 +31378,17 @@ def _fit_external_context(
     force_reset = first_pass and can_reset and getattr(payload, "compact_context", None) is True
     sticky, sticky_is_checkpoint = (None, None) if first_pass else (0, True)
     sticky_manual = False
+    sticky_tool_answer = False
     if (can_reset or replays_manual) and first_pass:
         # Read before the fits check: a /compact epoch replays while the chat still fits.
-        sticky, sticky_is_checkpoint, sticky_manual = _sticky_compaction_details(
-            thread_id,
-            messages,
-            context_policy = policy,
-            can_reset = can_reset,
-            compaction_headroom_ratio = ratio,
+        sticky, sticky_is_checkpoint, sticky_manual, sticky_tool_answer = (
+            _sticky_compaction_details(
+                thread_id,
+                messages,
+                context_policy = policy,
+                can_reset = can_reset,
+                compaction_headroom_ratio = ratio,
+            )
         )
     if (
         prompt_tokens <= prompt_budget(context_length, max_tokens)
@@ -31331,7 +31398,7 @@ def _fit_external_context(
         return messages, None, max_tokens
     if not (can_reset or replays_manual) and first_pass:
         # Recall below is inline and rolling (every evicting fit), so a checkpoint reset may not start.
-        sticky, sticky_is_checkpoint = _sticky_compaction_state(
+        sticky, sticky_is_checkpoint, _, sticky_tool_answer = _sticky_compaction_details(
             thread_id,
             messages,
             context_policy = policy,
@@ -31370,6 +31437,8 @@ def _fit_external_context(
         sticky_dropped = sticky,
         sticky_is_checkpoint = sticky_is_checkpoint,
         sticky_manual = sticky_manual,
+        sticky_tool_answer = sticky_tool_answer,
+        checkpoint_source = branch,
         force_reset = force_reset,
         can_reset = can_reset,
         estimate_message = estimate_message_tokens_without_unpriced_media,
@@ -46567,6 +46636,7 @@ def _count_chat_context_tokens(backend, payload, messages, tools, template_kwarg
     from core.inference.llama_cpp import (
         _can_reset_epoch,
         _compaction_fit_kwargs,
+        _conversation_recall_reserve,
         _fit_with_instruction_pins,
         _memory_tool_withheld,
         _sticky_compaction_details,
@@ -46603,7 +46673,7 @@ def _count_chat_context_tokens(backend, payload, messages, tools, template_kwarg
             backend.supports_tools,
             tools_withheld = _memory_tool_withheld(thread_id, tools),
         )
-        sticky, checkpoint, manual = _sticky_compaction_details(
+        sticky, checkpoint, manual, tool_answer = _sticky_compaction_details(
             thread_id,
             messages,
             context_policy = policy,
@@ -46619,6 +46689,8 @@ def _count_chat_context_tokens(backend, payload, messages, tools, template_kwarg
                 sticky_dropped = sticky,
                 sticky_is_checkpoint = checkpoint,
                 sticky_manual = manual,
+                sticky_tool_answer = tool_answer,
+                reserve_tokens = _conversation_recall_reserve(thread_id),
                 can_reset = can_reset,
                 keeps_boundary = True,
                 recall_offered = any(

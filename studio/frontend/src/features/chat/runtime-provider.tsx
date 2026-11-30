@@ -154,6 +154,7 @@ import {
   useResearchRunStore,
 } from "./stores/research-run-store";
 import { usePromptQueueUI } from "./stores/prompt-queue-ui-store";
+import { useGlobalSystemPromptStore } from "./stores/global-system-prompt-store";
 import { ToolPaneScopeContext, toolPaneScope } from "./tool-output-scope";
 import { ChatProjectScopeContext } from "./chat-project-scope";
 import { readThreadCreationClaim } from "./utils/chat-thread-creation-claim";
@@ -3908,7 +3909,12 @@ function ThreadContextUsageRecount({
   const modelLoading = useChatRuntimeStore((s) => s.modelLoading);
   const reasoningSettings = useChatRuntimeStore(currentContextUsageReasoningKey);
   const browserTools = useBrowserAgentStore(() => browserAgentToolsForTurn().join(","));
-  const promptSettings = useChatRuntimeStore((state) => currentContextUsageSettingsKey(state, browserTools));
+  const globalSystemPromptKey = useGlobalSystemPromptStore((s) =>
+    JSON.stringify([s.systemPrompt, s.systemVariables]),
+  );
+  const promptSettings = useChatRuntimeStore((state) =>
+    currentContextUsageSettingsKey(state, browserTools, globalSystemPromptKey),
+  );
   const threadSettingsPending = useChatRuntimeStore((s) => s.threadScopedSettingsPending);
   const threadLoading = useAuiState(({ thread }) => thread.isLoading);
   const savedUsage = useAuiState(({ thread }) => thread.messages.at(-1)?.metadata?.custom?.contextUsage);

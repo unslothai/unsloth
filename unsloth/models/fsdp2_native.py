@@ -2348,6 +2348,19 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     # The replicated-gradient average and the media agreement run over this mesh's ranks only.
     model.__dict__["_unsloth_fsdp2_mesh"] = mesh
     _post_shard(model, units, device, root_only = layout.root_only)
+    if device.type != "cpu":
+        from .fsdp2_half_gather import install_half_gather
+        model._unsloth_fsdp2_half_gather = install_half_gather(
+            model,
+            param_dtype,
+            agree = lambda flag: _agree_over_ranks(dist, device, [flag], config.mesh)[0],
+        )
+        if model._unsloth_fsdp2_half_gather:
+            _print_rank0(
+                f"Unsloth: native FSDP2 all-gathers {model._unsloth_fsdp2_half_gather} float32 decoder Linear "
+                "weights as float16 under float16 autocast (half the bytes, bitwise the same training); "
+                "UNSLOTH_FSDP2_HALF_GATHER=0 turns it off."
+            )
     from .fsdp2_reduce import install_half_transport_reduce
 
     # Opt-in: 16-bit grads cross the wire and add in float32 (half the bytes); off by default.
