@@ -1382,7 +1382,7 @@ def _is_stream(dataset):
 
 _SCAN_ROWS = 1024
 
-# Media features expect their placeholder tokens inside input_ids, so a split carrying any is never cut. Substrings: Phi-4 multimodal uses image_pixel_values / audio_input_features.
+# Placeholder tokens live in input_ids, so media splits are never cut. Substring match also covers Phi-4's image_pixel_values / audio_input_features.
 _MEDIA_COLUMN_MARKERS = (
     "pixel_values",
     "input_features",
@@ -1895,7 +1895,6 @@ def _wrap_sft_evaluate_cap(trainer_cls):
         if packs_late and _eval_packing_on(args):
             # Left FOR the packer, so it is not capped and must not be marked as if it were. TRL only prepares a split PASSED to evaluate, so a stored split or string key arrives here untouched; where it really packs, it hands back a NEW object.
             return dataset
-        # Media rows are never cut, but still lose rows with no supervised token.
         media = any(m in str(name) for name in names for m in _MEDIA_COLUMN_MARKERS)
         # A packed split carries document lengths, not tokens: slicing input_ids under a seq_lengths that still describes the longer row builds position ids for tokens the row no longer has.
         if "seq_lengths" in names:
