@@ -568,6 +568,7 @@ _HUB_UPLOAD_IGNORE = ["export_metadata.json", "._*"]
 _REAP_REPORT = "reap_report.json"
 
 _STAGING_PREFIX = "unsloth-hub-upload-"
+_WEIGHT_SHARD = re.compile(r"(?:model|pytorch_model)-\d{5}-of-\d{5}\.(?:safetensors|bin)")
 
 
 def _card_base_model(model) -> str:
@@ -617,13 +618,10 @@ def _write_replacing_links(
         os.makedirs(target, exist_ok = True)
         for name in files:
             dst = os.path.join(target, name)
-            src = os.path.join(dirpath, name)
-            if move:
-                os.replace(src, dst)
-            else:
-                if os.path.lexists(dst):
-                    os.unlink(dst)
-                shutil.copy2(src, dst)
+            if os.path.lexists(dst):
+                os.unlink(dst)
+            # shutil.move copies when the destination is a mount on another filesystem.
+            (shutil.move if move else shutil.copy2)(os.path.join(dirpath, name), dst)
 
 
 def _holds_checkpoint_weights(directory, files = None):
@@ -1807,6 +1805,14 @@ class ExportBackend:
                                 "Compressed export destination cannot be a symbolic link"
                             )
                         if destination.is_dir():
+                            # save_pretrained deletes stale shards when it writes in place; the move must too.
+                            for stale in destination.iterdir():
+                                if (
+                                    _WEIGHT_SHARD.fullmatch(stale.name)
+                                    and stale.is_file()
+                                    and not (compressed / stale.name).exists()
+                                ):
+                                    stale.unlink()
                             _write_replacing_links(compressed, destination, move = True)
                         else:
                             os.replace(compressed, destination)

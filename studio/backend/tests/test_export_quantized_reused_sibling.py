@@ -5,6 +5,7 @@ sibling already holds an earlier export, only the files this save wrote may go t
 
 from __future__ import annotations
 
+import errno
 import importlib.util
 import os
 import sys
@@ -138,3 +139,63 @@ def test_compressed_export_preserves_existing_16bit_weights(
         assert output == str(tmp_path / "saved-fp8")
         assert (Path(output) / "model.safetensors").read_bytes() == b"FP8"
         assert (Path(output) / "tokenizer.json").is_file()
+
+
+@pytest.mark.parametrize("sibling_on_other_device", [False, True])
+def test_compressed_export_drops_stale_shards_from_reused_sibling(
+    tmp_path, monkeypatch, sibling_on_other_device
+):
+    backend = _CASES._non_mlx_backend(monkeypatch, "test_export_compressed_reshard_backend", [], {})
+    export_module = sys.modules[type(backend).__module__]
+    save = sys.modules["unsloth.save"]
+    monkeypatch.setattr(export_module, "_has_nvidia_gpu", lambda: True)
+    monkeypatch.setattr(export_module, "_compressed_export_supported", lambda: True)
+    monkeypatch.setattr(
+        save, "_COMPRESSED_QUANTIZE_PYTHONPATH_ENV", "TEST_COMPRESSOR_PATH", raising = False
+    )
+    monkeypatch.setattr(
+        save, "_transformers_exceeds_llm_compressor_ceiling", lambda: (False, "5.0"), raising = False
+    )
+    monkeypatch.setattr(
+        save, "_normalize_compressed_method", lambda _: (None, None, "fp8"), raising = False
+    )
+
+    def save_merged(directory, tokenizer, save_method):
+        compressed = Path(directory).with_name(Path(directory).name + "-fp8")
+        compressed.mkdir(parents = True, exist_ok = True)
+        # Like save_pretrained: shards a previous save left in this folder are removed.
+        for old in compressed.glob("model-*-of-*.safetensors"):
+            old.unlink()
+        (compressed / "model.safetensors").write_bytes(b"FP8")
+
+    monkeypatch.setattr(backend.current_model, "save_pretrained_merged", save_merged)
+    sibling = tmp_path / "saved-fp8"
+    sibling.mkdir()
+    for shard in ("model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"):
+        (sibling / shard).write_bytes(b"old FP8 shard")
+    (sibling / "notes.txt").write_text("keep")
+    if sibling_on_other_device:
+        for name in ("rename", "replace"):
+            original = getattr(os, name)
+
+            def cross_device(
+                src,
+                dst,
+                *args,
+                _original = original,
+                **kwargs,
+            ):
+                if Path(dst).parent == sibling:
+                    raise OSError(errno.EXDEV, "Invalid cross-device link")
+                return _original(src, dst, *args, **kwargs)
+
+            monkeypatch.setattr(os, name, cross_device)
+
+    ok, message, output = backend.export_merged_model(
+        str(tmp_path / "saved"), compressed_method = "fp8"
+    )
+
+    assert ok, message
+    assert not list(sibling.glob("model-*-of-*.safetensors"))
+    assert (sibling / "notes.txt").read_text() == "keep"
+    assert (sibling / "model.safetensors").read_bytes() == b"FP8"
