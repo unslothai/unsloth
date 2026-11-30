@@ -17,7 +17,6 @@ TOTAL = 15360
 
 @pytest.fixture(autouse = True)
 def _linux_idle_limits(monkeypatch):
-    # the decision tables assert the Linux limits; the Windows / WSL tests below set theirs
     monkeypatch.setattr(mg.sys, "platform", "linux")
     monkeypatch.setattr(path_utils, "_IS_WSL", False)
     monkeypatch.delenv(mg.IDLE_USED_MIB_ENV, raising = False)
@@ -93,17 +92,14 @@ def no_idle_env(monkeypatch):
     monkeypatch.delenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_UTIL_PCT", raising = False)
 
 
-# A Windows card driving the desktop: WDDM counts the compositor's framebuffers as used, and redraws read a few percent.
 DISPLAY_CARD = dict(used = 1536, util = 8.0)
 
 
 def test_windows_display_card_counts_as_idle(monkeypatch, no_idle_env):
     monkeypatch.setattr(mg.sys, "platform", "win32")
     assert mg._idle_card(card(1, **DISPLAY_CARD))
-    # the second card of a 2-GPU Windows box drives a display: Automatic still lends it for the replica
     pick, reason = mg.automatic_partner(card(0), [card(0), card(1, **DISPLAY_CARD)], NEED)
     assert pick == 1 and "idle card" in reason
-    # a card running another job is still not lent, and the replica must still fit its free memory
     assert not mg._idle_card(card(1, used = 6000))
     assert not mg._idle_card(card(1, util = 60.0))
     pick, reason = mg.automatic_partner(card(0), [card(0), card(1, used = 3000, total = 9000)], NEED)
@@ -125,7 +121,6 @@ def test_idle_limits_env_override(monkeypatch, no_idle_env):
     monkeypatch.setenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_UTIL_PCT", "20")
     assert mg._idle_card(card(1, used = 4000, util = 19.0))
     assert not mg._idle_card(card(1, used = 4200))
-    # an unreadable override keeps the default
     monkeypatch.setenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_USED_MIB", "lots")
     assert mg.idle_used_limit_mib() == 1024
     monkeypatch.setattr(mg.sys, "platform", "win32")
@@ -135,7 +130,6 @@ def test_idle_limits_env_override(monkeypatch, no_idle_env):
 
 
 def test_wsl_display_card_counts_as_idle(monkeypatch, no_idle_env):
-    # WSL's cards are driven by the Windows (WDDM) driver, so nvidia-smi there reads the host's display usage too
     monkeypatch.setattr(path_utils, "_IS_WSL", True)
     assert mg.idle_used_limit_mib() == 3072 and mg.idle_util_limit_pct() == mg.WINDOWS_IDLE_UTIL_PCT
     assert mg._idle_card(card(1, **DISPLAY_CARD))
