@@ -3673,6 +3673,14 @@ export const pl = {
         loadError: "Nie udało się wczytać ustawień bieżącej daty",
         saveError: "Nie udało się zaktualizować ustawień bieżącej daty",
       },
+      globalSystemPrompt: {
+        label: "Prompt systemowy dla wszystkich modeli",
+        description: "Wysyłany do każdego modelu przed promptem systemowym z ustawień uruchamiania.",
+        edit: "Edytuj",
+        dialogTitle: "Globalny prompt systemowy",
+        dialogDescription: "Dotyczy każdego czatu i modelu, przed własnym promptem systemowym modelu.",
+        helperText: "Zapis obowiązuje od następnej wiadomości w każdym czacie.",
+      },
       tools: {
         visibility: "Wywołania narzędzi",
         visibilityDescription:

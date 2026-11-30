@@ -194,6 +194,7 @@ const PREFS_KEYS: string[] = [
   "unsloth_chat_active_preset",
   "unsloth_chat_system_prompts",
   "unsloth_chat_system_prompts_migrated",
+  "unsloth_global_system_prompt",
   "unsloth_training_config_v1",
   "unsloth_prev_max_steps",
   "unsloth_prev_save_steps",

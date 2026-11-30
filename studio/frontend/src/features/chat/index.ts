@@ -276,6 +276,8 @@ export type {
   SidebarOrganizeBy,
 } from "./stores/sidebar-organization-store";
 export { useChatPreferencesStore } from "./stores/chat-preferences-store";
+export { useGlobalSystemPromptStore } from "./stores/global-system-prompt-store";
+export { SystemPromptEditorDialog } from "./components/system-prompt-editor-dialog";
 export {
   COMPACTION_NOTICE_LABEL,
   COMPACTION_NOTICE_TEXT,

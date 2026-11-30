@@ -3415,6 +3415,14 @@ export const fr = {
         loadError: "Impossible de charger les paramètres de date actuelle",
         saveError: "Impossible de mettre à jour les paramètres de date actuelle",
       },
+      globalSystemPrompt: {
+        label: "Prompt système pour tous les modèles",
+        description: "Envoyé à chaque modèle, avant le prompt système des paramètres d'exécution.",
+        edit: "Modifier",
+        dialogTitle: "Prompt système global",
+        dialogDescription: "S'applique à chaque conversation et à chaque modèle, avant le prompt système propre au modèle.",
+        helperText: "L'enregistrement s'applique dès le prochain message de chaque conversation.",
+      },
       tools: {
         visibility: "Appels d’outils",
         visibilityDescription:

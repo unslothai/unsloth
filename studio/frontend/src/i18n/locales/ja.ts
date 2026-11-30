@@ -3362,6 +3362,14 @@ export const ja = {
         loadError: "現在の日付の設定を読み込めませんでした",
         saveError: "現在の日付の設定を更新できませんでした",
       },
+      globalSystemPrompt: {
+        label: "すべてのモデル用のシステムプロンプト",
+        description: "実行設定のシステムプロンプトの前に、すべてのモデルへ送信されます。",
+        edit: "編集",
+        dialogTitle: "グローバルシステムプロンプト",
+        dialogDescription: "すべてのチャットとモデルに、各モデル固有のシステムプロンプトより前に適用されます。",
+        helperText: "保存すると、各チャットの次のメッセージから適用されます。",
+      },
       tools: {
         visibility: "ツール呼び出し",
         visibilityDescription:

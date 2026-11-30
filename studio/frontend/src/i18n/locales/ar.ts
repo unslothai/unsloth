@@ -3378,6 +3378,14 @@ export const ar = {
         loadError: "تعذّر تحميل إعدادات التاريخ الحالي",
         saveError: "تعذّر تحديث إعدادات التاريخ الحالي",
       },
+      globalSystemPrompt: {
+        label: "موجّه النظام لجميع النماذج",
+        description: "يُرسل إلى كل نموذج قبل موجّه النظام في إعدادات التشغيل.",
+        edit: "تعديل",
+        dialogTitle: "موجّه النظام العام",
+        dialogDescription: "ينطبق على كل محادثة ونموذج، قبل موجّه النظام الخاص بكل نموذج.",
+        helperText: "يسري الحفظ بدءًا من الرسالة التالية في كل محادثة.",
+      },
       tools: {
         visibility: "استدعاءات الأدوات",
         visibilityDescription:

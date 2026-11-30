@@ -3419,6 +3419,14 @@ export const de = {
         loadError: "Einstellungen zum aktuellen Datum konnten nicht geladen werden",
         saveError: "Einstellungen zum aktuellen Datum konnten nicht aktualisiert werden",
       },
+      globalSystemPrompt: {
+        label: "System-Prompt für alle Modelle",
+        description: "Wird an jedes Modell gesendet, vor dem System-Prompt in den Ausführungseinstellungen.",
+        edit: "Bearbeiten",
+        dialogTitle: "Globaler System-Prompt",
+        dialogDescription: "Gilt für jeden Chat und jedes Modell, vor dem eigenen System-Prompt des Modells.",
+        helperText: "Gespeicherte Änderungen gelten ab der nächsten Nachricht in jedem Chat.",
+      },
       tools: {
         visibility: "Tool-Aufrufe",
         visibilityDescription:

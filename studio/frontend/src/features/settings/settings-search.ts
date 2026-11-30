@@ -165,6 +165,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.chat.modelSelection.pickerExpandLoaded",
     "settings.chat.modelSelection.pickerMonochromeIcons",
     "settings.chat.currentDate.label",
+    "settings.chat.globalSystemPrompt.label",
     "settings.general.autoTitleNewChats",
     "settings.chat.projectAttachments",
     "settings.chat.rememberParamsPerModel",
