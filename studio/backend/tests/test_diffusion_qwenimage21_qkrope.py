@@ -290,7 +290,9 @@ def test_install_marks_nothing_when_the_helper_cannot_carry_the_hook(monkeypatch
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(qk, "_triton_available", lambda: True)
     calls = []
-    monkeypatch.setattr(qf, "_patch_prepare", lambda logger = None: calls.append(1) or False)
+    monkeypatch.setattr(
+        qf, "_patch_prepare", lambda logger = None, owner = None: calls.append(1) or False
+    )
     monkeypatch.setattr(
         qk, "verdict", lambda *a: pytest.fail("verdict before the hook is in place")
     )

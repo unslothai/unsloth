@@ -842,6 +842,16 @@ def test_q21_hooked_norm_runs_stock(engaged):
     assert G.STATS["qk_norm_rope"] == 0 and G.STATS["fallback"] == 1
 
 
+def test_q21_k_only_hook_launches_nothing(engaged):
+    block = _q21_block(torch.float32)
+    inputs = _q21_inputs(torch.float32)
+    block.attn.norm_k.register_forward_hook(lambda m, a, out: torch.zeros_like(out))
+    want = _run_q21(block, inputs)
+    G.install_for_pipe(_q21_pipe(), "mps", "default", None)
+    assert torch.equal(_run_q21(block, inputs), want)
+    assert G.STATS["qk_norm_rope"] == 0 and G.STATS["fallback"] == 1
+
+
 def test_flux2_hooked_layer_norm_runs_stock(engaged):
     double, single = _flux2_blocks(torch.float32)
     inputs = _flux2_inputs(torch.float32)
