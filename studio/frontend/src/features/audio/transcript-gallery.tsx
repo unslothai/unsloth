@@ -119,12 +119,35 @@ async function downloadRecord(
   await downloadTranscript(format, transcriptExportFromRecord(full));
 }
 
-async function copyRecord(record: TranscriptRecord): Promise<void> {
-  const ok = needsSavedTimings("txt", record) && !record.segments?.length
-    ? await copyToClipboardFrom(async () =>
-        toTxt(transcriptExportFromRecord(await getTranscript(record.id))),
-      )
-    : await copyToClipboard(toTxt(transcriptExportFromRecord(record)));
+type CopyLoad = { id: string; text: Promise<string>; ready?: string };
+
+function preloadCopy(record: TranscriptRecord): CopyLoad | null {
+  if (!needsSavedTimings("txt", record) || record.segments?.length) return null;
+  const load: CopyLoad = {
+    id: record.id,
+    text: getTranscript(record.id).then((full) =>
+      toTxt(transcriptExportFromRecord(full)),
+    ),
+  };
+  load.text.then(
+    (text) => {
+      load.ready = text;
+    },
+    () => undefined,
+  );
+  return load;
+}
+
+// Loaded when the menu opens: Safari over plain HTTP can only copy inside the click.
+async function copyRecord(
+  record: TranscriptRecord,
+  load = preloadCopy(record),
+): Promise<void> {
+  const ok = !load
+    ? await copyToClipboard(toTxt(transcriptExportFromRecord(record)))
+    : load.ready !== undefined
+      ? await copyToClipboard(load.ready)
+      : await copyToClipboardFrom(() => load.text);
   if (ok) toast.success("Transcript copied");
   else toast.error("Could not copy transcript.");
 }
@@ -175,6 +198,7 @@ export function TranscriptGallery({
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [confirmingClear, setConfirmingClear] = useState(false);
+  const [copyLoad, setCopyLoad] = useState<CopyLoad | null>(null);
   const generation = useRef(0);
   const loadingRef = useRef(false);
   const currentIdRef = useRef(currentId);
@@ -272,7 +296,7 @@ export function TranscriptGallery({
     }
   };
   const recordMenu = (record: TranscriptRecord, triggerClassName: string) => (
-      <DropdownMenu>
+      <DropdownMenu onOpenChange={(open) => open && setCopyLoad(preloadCopy(record))}>
         <DropdownMenuTrigger asChild>
           <Button
             variant="ghost"
@@ -296,7 +320,14 @@ export function TranscriptGallery({
             )}
             onExport={(format) => void downloadRecord(record, format)}
           />
-          <DropdownMenuItem onClick={() => void copyRecord(record)}>
+          <DropdownMenuItem
+            onClick={() =>
+              void copyRecord(
+                record,
+                copyLoad?.id === record.id ? copyLoad : undefined,
+              )
+            }
+          >
             <HugeiconsIcon icon={Copy01Icon} />
             Copy
           </DropdownMenuItem>

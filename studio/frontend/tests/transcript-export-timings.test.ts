@@ -72,6 +72,10 @@ const galleryCopy = compile("features/audio/transcript-gallery.tsx", (node) =>
   ts.isFunctionDeclaration(node) && node.name?.text === "copyRecord" ? node : undefined,
 );
 
+const galleryPreload = compile("features/audio/transcript-gallery.tsx", (node) =>
+  ts.isFunctionDeclaration(node) && node.name?.text === "preloadCopy" ? node : undefined,
+);
+
 function harness(getTranscript: () => Promise<unknown>, version = { current: 1 }) {
   const exported: TranscriptDetails[] = [];
   const failures: string[] = [];
@@ -119,8 +123,9 @@ function harness(getTranscript: () => Promise<unknown>, version = { current: 1 }
   const copyPreview = (listed: Parameters<typeof previewScope>[0]) =>
     run(previewCopy, previewScope(listed));
   const gallery = run(galleryDownload, shared);
-  const copyGallery = run(galleryCopy, shared);
-  return { exported, failures, names, fetched, marked, preview, gallery, copyPreview, copyGallery, copied };
+  const preloadGallery = run(galleryPreload, shared);
+  const copyGallery = run(galleryCopy, { ...shared, preloadCopy: preloadGallery });
+  return { exported, failures, names, fetched, marked, preview, gallery, copyPreview, copyGallery, preloadGallery, copied };
 }
 
 test("a preview export loads saved timings the selection has not loaded yet", async () => {
@@ -225,4 +230,16 @@ test("copying from preview and gallery uses TXT speaker attribution", async () =
     "hello world",
   ]);
   assert.deepEqual(h.fetched, [listed.id, listed.id]);
+});
+
+test("a gallery copy loaded when the menu opened is written inside the click", async () => {
+  const listed = record({ segment_count: 1, speakers, speaker_names: { S1: "Old" } });
+  const h = harness(async () => ({ ...listed, segments, speaker_names: { S1: "Renamed" } }));
+  const load = h.preloadGallery(listed);
+  await load.text;
+  const copying = h.copyGallery(listed, load);
+  assert.deepEqual(h.copied, ["Renamed: hello world\n"]);
+  await copying;
+  assert.deepEqual(h.fetched, [listed.id]);
+  assert.equal(h.preloadGallery(record({})), null);
 });
