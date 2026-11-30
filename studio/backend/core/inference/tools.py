@@ -24716,8 +24716,9 @@ def _python_exec(
             # close_fds leaves 0-2 open, so an unset stdin would be the server's.
             stdin = subprocess.DEVNULL,
             text = True,
-            # Decode as utf-8 (PYTHONIOENCODING); errors=replace so non-ASCII output can't crash Windows reads.
-            encoding = "utf-8",
+            # utf-8 (PYTHONIOENCODING), with a native program the code starts (os.system("dir")) read in
+            # the Windows OEM code page; errors=replace so non-ASCII output can't crash Windows reads.
+            encoding = console_output_encoding(),
             errors = "replace",
         )
         if sys.platform == "win32":
