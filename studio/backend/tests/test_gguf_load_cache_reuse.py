@@ -1187,6 +1187,10 @@ class TestLoadHubDownloadExclusion:
             "parallel_slots",
             "is_mlx",
             "is_npu",
+            "npu_context_fit",
+            "npu_power_mode",
+            "npu_prefill_chunk_len",
+            "npu_img_pre_resize",
             "speaks",
             "mlx_kv_quant",
             "mlx_kv_quant_requested",
@@ -1201,6 +1205,7 @@ class TestLoadHubDownloadExclusion:
             "mlx_ane_prefill",
             "mlx_ane_prefill_requested",
             "mlx_ane_prefill_reason",
+            "mlx_preserve_dtype",
             "mlx_fast_verify",
             "mlx_fast_verify_requested",
             "mlx_fast_verify_reason",
@@ -1224,6 +1229,7 @@ class TestLoadHubDownloadExclusion:
             "audio_options_by_workflow",
             "audio_workflow_tasks",
             "audio_server_task",
+            "audio_separation",
             "audio_convert",
             "audio_convert_route",
             "audio_clone",
@@ -1240,6 +1246,7 @@ class TestLoadHubDownloadExclusion:
         assert fields["engine"] == "auto"
         assert fields["is_mlx"] is False
         assert fields["mlx_kv_quant_requested"] is None
+        assert fields["mlx_preserve_dtype"] is None
 
     def test_in_flight_marker_counts_and_normalizes_case(self):
         assert not hf_gguf_load_in_flight(REPO)
