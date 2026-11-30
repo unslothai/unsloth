@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import sys
 from pathlib import Path
+
+import pytest
 
 _SPEC = importlib.util.spec_from_file_location(
     "export_hub_push_cases", Path(__file__).with_name("test_export_hub_push.py")
@@ -84,3 +87,54 @@ def test_fresh_quantized_sibling_is_uploaded_as_before(tmp_path, monkeypatch):
     assert backend.current_model.merges == ["torchao_fp8"]
     assert "model.safetensors" in seen["uploaded"]
     assert not os.path.exists(tmp_path / "export-torchao-fp8" / "notes.txt")
+
+
+@pytest.mark.parametrize("conversion_fails", [False, True])
+def test_compressed_export_preserves_existing_16bit_weights(
+    tmp_path, monkeypatch, conversion_fails
+):
+    backend = _CASES._non_mlx_backend(monkeypatch, "test_export_compressed_staging_backend", [], {})
+    export_module = sys.modules[type(backend).__module__]
+    save = sys.modules["unsloth.save"]
+    monkeypatch.setattr(export_module, "_has_nvidia_gpu", lambda: True)
+    monkeypatch.setattr(export_module, "_compressed_export_supported", lambda: True)
+    monkeypatch.setattr(
+        save, "_COMPRESSED_QUANTIZE_PYTHONPATH_ENV", "TEST_COMPRESSOR_PATH", raising = False
+    )
+    monkeypatch.setattr(
+        save, "_transformers_exceeds_llm_compressor_ceiling", lambda: (False, "5.0"), raising = False
+    )
+    monkeypatch.setattr(
+        save, "_normalize_compressed_method", lambda _: (None, None, "fp8"), raising = False
+    )
+    staging = []
+
+    def save_merged(directory, tokenizer, save_method):
+        directory = Path(directory)
+        directory.mkdir(exist_ok = True)
+        (directory / "model.safetensors").write_bytes(b"16-bit intermediate")
+        staging.append(directory)
+        if conversion_fails:
+            raise RuntimeError("conversion failed")
+        compressed = directory.with_name(directory.name + "-fp8")
+        compressed.mkdir()
+        (compressed / "model.safetensors").write_bytes(b"FP8")
+        (compressed / "tokenizer.json").write_text("{}")
+
+    monkeypatch.setattr(backend.current_model, "save_pretrained_merged", save_merged)
+    destination = tmp_path / "saved"
+    destination.mkdir()
+    (destination / "model.safetensors").write_bytes(b"existing 16-bit weights")
+
+    ok, message, output = backend.export_merged_model(str(destination), compressed_method = "fp8")
+
+    assert (destination / "model.safetensors").read_bytes() == b"existing 16-bit weights"
+    assert staging and not staging[0].exists()
+    if conversion_fails:
+        assert not ok and "conversion failed" in message
+        assert output is None and not (tmp_path / "saved-fp8").exists()
+    else:
+        assert ok, message
+        assert output == str(tmp_path / "saved-fp8")
+        assert (Path(output) / "model.safetensors").read_bytes() == b"FP8"
+        assert (Path(output) / "tokenizer.json").is_file()

@@ -603,7 +603,12 @@ def _dir_is_fresh(directory):
     )
 
 
-def _copy_replacing_links(source, destination):
+def _write_replacing_links(
+    source,
+    destination,
+    *,
+    move = False,
+):
     # copytree writes through a destination symlink or hard link, changing the file it points at.
     for dirpath, _, files in os.walk(source):
         target = os.path.join(destination, os.path.relpath(dirpath, source))
@@ -612,9 +617,13 @@ def _copy_replacing_links(source, destination):
         os.makedirs(target, exist_ok = True)
         for name in files:
             dst = os.path.join(target, name)
-            if os.path.lexists(dst):
-                os.unlink(dst)
-            shutil.copy2(os.path.join(dirpath, name), dst)
+            src = os.path.join(dirpath, name)
+            if move:
+                os.replace(src, dst)
+            else:
+                if os.path.lexists(dst):
+                    os.unlink(dst)
+                shutil.copy2(src, dst)
 
 
 def _holds_checkpoint_weights(directory, files = None):
@@ -1739,7 +1748,7 @@ class ExportBackend:
                 logger.info(f"Saving merged model locally to: {save_directory}")
                 # Reused folders may hold leftovers, so only a fresh one is pushed as is.
                 save_dir_was_empty = _dir_is_fresh(save_directory)
-                ensure_dir(Path(save_directory))
+                ensure_dir(Path(save_directory).parent if is_compressed else Path(save_directory))
                 if (
                     push_to_hub
                     and not (is_compressed or is_torchao or save_dir_was_empty)
@@ -1769,7 +1778,40 @@ class ExportBackend:
                     )
                     else {}
                 )
-                if _IS_MLX:
+                # The compressor merges 16-bit weights before producing its suffixed sibling.
+                # Stage both outputs on the destination filesystem and publish only the compressed one.
+                final_dir = (
+                    f"{save_directory}-{compressed_suffix}"
+                    if (is_compressed or is_torchao)
+                    else save_directory
+                )
+                if is_compressed:
+                    destination = Path(final_dir)
+                    with tempfile.TemporaryDirectory(
+                        prefix = "unsloth-compressed-", dir = destination.parent
+                    ) as work_dir:
+                        staged = Path(work_dir) / Path(save_directory).name
+                        self.current_model.save_pretrained_merged(
+                            str(staged),
+                            self.current_tokenizer,
+                            save_method = save_method,
+                            **consent_kw,
+                            **merged_token_kw,
+                        )
+                        compressed = staged.with_name(f"{staged.name}-{compressed_suffix}")
+                        if not compressed.is_dir():
+                            raise RuntimeError(
+                                "Compressed export did not produce its output folder"
+                            )
+                        if destination.is_symlink():
+                            raise ValueError(
+                                "Compressed export destination cannot be a symbolic link"
+                            )
+                        if destination.is_dir():
+                            _write_replacing_links(compressed, destination, move = True)
+                        else:
+                            os.replace(compressed, destination)
+                elif _IS_MLX:
                     self.current_model.save_pretrained_merged(
                         save_directory,
                         self.current_tokenizer,
@@ -1785,12 +1827,6 @@ class ExportBackend:
                         **merged_token_kw,
                     )
 
-                # Compressed / torchao writes to the "<dir>-<suffix>" sibling; report that as output.
-                final_dir = (
-                    f"{save_directory}-{compressed_suffix}"
-                    if (is_compressed or is_torchao)
-                    else save_directory
-                )
                 self._write_export_metadata(final_dir)
                 if not _IS_MLX:
                     # Compressed / torchao siblings carry no stitched MTP head; an EAGLE-3 drafter ships.
@@ -2939,7 +2975,7 @@ class ExportBackend:
                 staged = os.path.join(tmp_dir, Path(directory).name)
                 ensure_dir(Path(staged))
                 ggufs = save_lora_gguf(staged)
-                _copy_replacing_links(staged, directory)
+                _write_replacing_links(staged, directory)
                 staged_gguf_dir = staged
                 return [os.path.join(directory, os.path.basename(f)) for f in ggufs]
             final_ggufs = sorted(
