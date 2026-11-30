@@ -37,6 +37,8 @@ from typing import Any, Callable, Optional
 from .diffusion_autoopt.patches import source_digest
 
 MPS_GLUE_ENV = "UNSLOTH_DIFFUSION_MPS_GLUE"
+# Qwen-Image-2.1 is opt-in: its LPIPS non-inferiority gate against an fp32 reference has not passed yet (FLUX.2 has).
+MPS_GLUE_Q21_ENV = "UNSLOTH_DIFFUSION_MPS_GLUE_QWEN21"
 
 _FLUX2_MODULE = "diffusers.models.transformers.transformer_flux2"
 _Q21_MODULE = "diffusers.models.transformers.transformer_qwenimage21"
@@ -75,6 +77,10 @@ _MAX_HEAD_DIM = 4096
 
 def disabled() -> bool:
     return (os.environ.get(MPS_GLUE_ENV) or "").strip().lower() in ("0", "off", "false", "no")
+
+
+def q21_enabled() -> bool:
+    return (os.environ.get(MPS_GLUE_Q21_ENV) or "").strip().lower() in ("1", "on", "true", "yes")
 
 
 def _log() -> logging.Logger:
@@ -1006,8 +1012,8 @@ def install_for_pipe(
     *,
     explicit_off: Optional[bool] = None,
 ) -> dict:
-    """Install the glue kernels for an MPS FLUX.2 / Qwen-Image-2.1 load off an explicit speed ``off``; otherwise
-    restore stock. Returns ``{part: engaged}`` (empty when nothing applies). Never raises."""
+    """Install the glue kernels for an MPS FLUX.2 load (Qwen-Image-2.1 only with ``MPS_GLUE_Q21_ENV`` set) off an
+    explicit speed ``off``; otherwise restore stock. Returns ``{part: engaged}`` (empty when nothing applies). Never raises."""
     transformer = getattr(pipe, "transformer", None)
     name = type(transformer).__name__
     module = type(transformer).__module__
@@ -1020,6 +1026,7 @@ def install_for_pipe(
     )
     if (
         family is None
+        or (family == "q21" and not q21_enabled())
         or disabled()
         or _explicit_off(speed_mode, explicit_off)
         or not str(device or "").startswith("mps")

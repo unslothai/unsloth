@@ -93,6 +93,8 @@ class _EmulatedLib:
 def _clean(monkeypatch):
     monkeypatch.delenv(G.MPS_GLUE_ENV, raising = False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_PATCH_MPS_GLUE", raising = False)
+    # Most Qwen-Image-2.1 tests exercise the opt-in path; test_q21_is_opt_in covers the default
+    monkeypatch.setenv(G.MPS_GLUE_Q21_ENV, "1")
     G.uninstall()
     G.reset_stats()
     saved_lib, saved_failed = list(G._LIB), list(G._FAILED)
@@ -317,6 +319,21 @@ def test_switching_family_restores_the_other(fake_metal):
     assert f2.apply_rotary_emb is _STOCK["rope"]
     assert f2.Flux2TransformerBlock.__dict__["forward"] is _STOCK["double"]
     assert q21._qwenimage21_prepare_qkv is not _STOCK["prepare"]
+
+
+@pytest.mark.parametrize("value", [None, "", "0", "off"])
+def test_q21_is_opt_in(fake_metal, monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv(G.MPS_GLUE_Q21_ENV, raising = False)
+    else:
+        monkeypatch.setenv(G.MPS_GLUE_Q21_ENV, value)
+    G.install_for_pipe(_flux2_pipe(), "mps", "default", None)
+    assert G.install_for_pipe(_q21_pipe(), "mps", "default", None) == {}
+    _assert_stock()
+    assert G.install_for_pipe(_flux2_pipe(), "mps", "default", None) == {
+        "rope": True,
+        "adaln": True,
+    }
 
 
 @pytest.mark.parametrize("value", ["0", "off", "false", "no"])
