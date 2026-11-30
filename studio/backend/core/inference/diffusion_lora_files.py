@@ -538,8 +538,7 @@ def _qwen21_kohya_rename(pipe: Any, raw: dict) -> Optional[dict]:
 
 
 def _load_qwen21(pipe: Any, path: str, name: str) -> None:
-    """A file with no fused ``gate_up`` loads by path as before (kohya names diffusers mis-splits renamed first); one
-    with it loads rewritten. Either is refused if nothing lands."""
+    """Renames the kohya names diffusers mis-splits; a fused ``gate_up`` file is normalized and split instead."""
     raw = read_lora_file(path)
     if not any(_QWEN21_GATE_UP_KEY.search(k) for k in raw):
         # a zero alpha is kohya's alpha = rank, as on every other family; diffusers would scale by 0
@@ -551,15 +550,7 @@ def _load_qwen21(pipe: Any, path: str, name: str) -> None:
         _load_lora_weights(pipe, source, name)
         _require_loaded(pipe, name)
         return
-    metadata = None
-    if (os.environ.get(REWRITE_METADATA_ENV) or "").strip().lower() not in (
-        "0",
-        "off",
-        "false",
-        "no",
-    ):
-        metadata = read_lora_metadata(path)
-    normalized = normalize_lora(raw, QWEN21_FAMILY, metadata)
+    normalized = normalize_lora(raw, QWEN21_FAMILY, _rewrite_metadata(path))
     fused = sum(1 for k in normalized if k.endswith(".img_mlp.gate_up.lora_A.weight"))
     _load_lora_weights(pipe, _qwen21_split_gate_up(normalized), name)
     if not _adapter_loaded(pipe, name):
@@ -969,15 +960,11 @@ def _load_ideogram4(pipe: Any, path: str, name: str) -> None:
     ``transformer.`` one and loads none of the kohya one, so both are renamed first."""
     source: Any = path
     if _ideogram4_renames(_lora_keys(path)):
-        metadata = None
-        if (os.environ.get(REWRITE_METADATA_ENV) or "").strip().lower() not in (
-            "0",
-            "off",
-            "false",
-            "no",
-        ):
-            metadata = read_lora_metadata(path)
-        source = ideogram4_native_lora(read_lora_file(path), metadata)
+        source = ideogram4_native_lora(read_lora_file(path), _rewrite_metadata(path))
+    else:
+        filled = _fill_missing_alphas(path)
+        if filled is not None:
+            source = filled
     _load_lora_weights(pipe, source, name)
     # diffusers drops keys outside the components it loads into without an error.
     if not _adapter_loaded(pipe, name):
@@ -1041,9 +1028,7 @@ def check_alphas(path: str, name: str) -> None:
 
 
 def _fill_missing_alphas(path: str) -> Optional[dict]:
-    """The file with ``alpha = rank`` (scale 1, the kohya default) on every ``lora_down`` module that has none or a
-    zero one (kohya reads 0 as the rank), else None. Some diffusers converters (FLUX.1's mixture layout) index ``.alpha`` and raise KeyError without it; the
-    others already read a missing alpha as the rank, so the tensors they build are the same."""
+    """Alpha = rank for lora_down lacking one and for alpha 0: converters KeyError on the first, zero on the second."""
     import torch
 
     from safetensors import safe_open
@@ -1060,17 +1045,19 @@ def _fill_missing_alphas(path: str) -> Optional[dict]:
     except Exception:  # noqa: BLE001 - not a safetensors file: diffusers' loader reports it as before
         return None
     present = set(keys) - zero
-    stems = [
-        k[: -len(".lora_down.weight")]
-        for k in keys
-        if k.endswith(".lora_down.weight")
-        and k[: -len(".lora_down.weight")] + ".alpha" not in present
-    ]
-    if not stems or has_metadata:
+    fill = {}
+    for k in keys:
+        for down in (".lora_down.weight", ".lora_A.weight"):
+            stem = k[: -len(down)]
+            # a PEFT-style module with no alpha is left to its metadata / the converter default
+            if k.endswith(down) and stem + ".alpha" not in present:
+                if down == ".lora_down.weight" or stem + ".alpha" in zero:
+                    fill[stem] = k
+    if not fill or has_metadata:
         return None
     state = read_lora_file(path)
-    for stem in stems:
-        state[stem + ".alpha"] = torch.tensor(float(state[stem + ".lora_down.weight"].shape[0]))
+    for stem, down in fill.items():
+        state[stem + ".alpha"] = torch.tensor(float(state[down].shape[0]))
     return state
 
 

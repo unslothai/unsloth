@@ -261,6 +261,8 @@ def _strided_processor_for(base: Any) -> Any:
         # True: the reference kernel's single-rounding rotation (torch.ops.unsloth_h3.qk_norm_rope_once)
         _unsloth_qk_rope_once = False
         _unsloth_shared_qkv = False
+        # a native pin skips the sdpa_kernel wrapper: no per-call cost, no Dynamo graph break
+        _unsloth_native_kernel = False
         # set from UNSLOTH_H3_STRIDED_SAGE at install: a sage backend runs here, not in the stock processor
         _unsloth_sage = False
         # set by install_int8_attention: unmasked calls of at least this many tokens run the INT8 kernel
@@ -377,7 +379,8 @@ def _strided_processor_for(base: Any) -> Any:
                 hidden_states = hidden_states.flatten(2, 3).type_as(query)
             else:
                 # an INT8 route over a default SDPA pick has no kernel to pin
-                with sdpa_kernel(kernel) if kernel is not None else contextlib.nullcontext():
+                pin = kernel is not None and not self._unsloth_native_kernel
+                with sdpa_kernel(kernel) if pin else contextlib.nullcontext():
                     out = F.scaled_dot_product_attention(
                         query.permute(0, 2, 1, 3),
                         key.permute(0, 2, 1, 3),
@@ -458,8 +461,10 @@ def install_strided_attention(
     modules = _h3_attention_modules(transformer)
     if not modules:
         return 0
+    from .diffusion_attention import NATIVE_KERNEL_ATTR
     from .video_minimax_h3_qknorm import qk_norm_rope_op, qk_rope_enabled
 
+    native_kernel = bool(getattr(transformer, "__dict__", {}).get(NATIVE_KERNEL_ATTR))
     qk_rope_on = qk_rope_enabled() and qk_rope is not False
     if qk_rope_on:
         try:
@@ -483,6 +488,7 @@ def install_strided_attention(
         new._unsloth_qk_rope = qk_rope_on
         new._unsloth_qk_rope_once = qk_rope_on and qk_rope_rounding == "once"
         new._unsloth_shared_qkv = _enabled(SHARED_QKV_ENV)
+        new._unsloth_native_kernel = native_kernel
         new._unsloth_sage = _enabled(STRIDED_SAGE_ENV)
         new._attention_backend = getattr(old, "_attention_backend", None)
         new._parallel_config = getattr(old, "_parallel_config", None)

@@ -111,6 +111,7 @@ def _make_prepare(stock: Any, mod: Any) -> Any:
 
     ensure_intmm_module()  # resolved here, eagerly: an import under the trace is a graph break per Linear
     resolve_peft_forward()
+    from . import diffusion_qwenimage21_qkrope as qkrope
 
     def _qwenimage21_prepare_qkv(
         attn, hidden_states, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
@@ -123,9 +124,16 @@ def _make_prepare(stock: Any, mod: Any) -> Any:
         else:
             qkv = shared_rotq_linears(hidden_states, (attn.to_q, attn.to_k, attn.to_v))
             if qkv is None:
-                return stock(
-                    attn, hidden_states, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
-                )
+                if not qkrope.wants(attn, hidden_states, rotary_emb):
+                    return stock(
+                        attn,
+                        hidden_states,
+                        rotary_emb,
+                        layer_cache,
+                        kv_cache_mode,
+                        cache_write_slice,
+                    )
+                qkv = (attn.to_q(hidden_states), attn.to_k(hidden_states), attn.to_v(hidden_states))
             query, key, value = qkv
         # stock body below the projections, op for op (fingerprinted at install)
 
@@ -134,6 +142,12 @@ def _make_prepare(stock: Any, mod: Any) -> Any:
         query = query.unflatten(-1, (-1, head_dim))
         key = key.unflatten(-1, (-1, head_dim))
         value = value.unflatten(-1, (-1, head_dim))
+
+        fast = qkrope.prepare(
+            attn, query, key, value, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
+        )
+        if fast is not None:
+            return fast
 
         query = attn.norm_q(query).to(value.dtype)
         key = attn.norm_k(key).to(value.dtype)

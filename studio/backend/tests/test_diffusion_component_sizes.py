@@ -1707,7 +1707,21 @@ def test_manifest_predicate_matches_the_loader(tmp_path):
     from core.inference import diffusion
 
     assert dcs.manifest_entry_loaded("vae", ["diffusers", "AutoencoderKL"])
+    assert dcs.manifest_entry_loaded(
+        "vae",
+        [
+            "diffusers",
+            "AutoencoderKL",
+            {"pretrained_model_name_or_path": "o/r", "subfolder": "vae"},
+        ],
+    )
     for spec in (
+        [1.0, 0.978453, 0.95418, 0.926626],
+        [0.5, 0.25],
+        [1, 2],
+        [True, False],
+        ["diffusers", 1.0],
+        [["diffusers", "X"], ["diffusers", "Y"]],
         ["diffusers"],
         ["diffusers", None],
         [None, "X"],
@@ -1726,6 +1740,7 @@ def test_manifest_predicate_matches_the_loader(tmp_path):
                 "vocoder": ["d", None],
                 "connectors": ["l"],
                 "text_encoder": [None, "T"],
+                "sample_sigmas": [1.0, 0.978453, 0.95418],
             }
         )
     )

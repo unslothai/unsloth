@@ -107,6 +107,31 @@ except:
         from huggingface_hub.utils._token import get_token
 from pathlib import Path
 from peft import PeftModelForCausalLM, PeftModel
+from peft.tuners.tuners_utils import BaseTuner
+
+
+def _mark_peft_unloads():
+    for name in ("merge_and_unload", "unload"):
+        original = getattr(BaseTuner, name)
+        if getattr(original, "_unsloth_marks_unload", False):
+            continue
+
+        @functools.wraps(original)
+        def marking(
+            self,
+            *args,
+            _original = original,
+            **kwargs,
+        ):
+            model = _original(self, *args, **kwargs)
+            model._unsloth_peft_unloaded = True
+            return model
+
+        marking._unsloth_marks_unload = True
+        setattr(BaseTuner, name, marking)
+
+
+_mark_peft_unloads()
 
 
 def _collect_garbage(
@@ -4595,10 +4620,12 @@ def _check_gguf_quantization_methods(quantization_method, imatrix_file):
 
 
 def _gguf_reuses_loaded_checkpoint(model, state_dict = None):
-    """Whether a non-PEFT GGUF export converts the folder the model was loaded from. Only when the weights to export are that folder's: full finetuning trains them in place, and a `state_dict` replaces them."""
+    """Whether a non-PEFT GGUF export can convert the loaded folder: only while the live weights are still that folder's."""
     if isinstance(model, (PeftModel, PeftModelForCausalLM)):
         return False
     if state_dict is not None or getattr(model, "_unsloth_full_finetuning", False):
+        return False
+    if getattr(model, "_unsloth_peft_unloaded", False):
         return False
     # REAP pruned in memory: the loaded folder still holds every expert.
     if getattr(model, "_unsloth_reap_report", None) and not getattr(
@@ -5274,6 +5301,20 @@ def _assert_export_target_is_not_base_with_lora_layers(self):
             "`FastModel.from_pretrained(<adapter folder>)` instead. If the adapter was added with "
             "`peft.get_peft_model` (VeRA, LoHa, AdaLoRA, ...), run `model = model.merge_and_unload()` "
             "first, then save."
+        )
+
+
+def _assert_merge_has_adapter_layers(model):
+    from peft.tuners.tuners_utils import BaseTuner, BaseTunerLayer
+
+    # Prompt learning has no tuner layers, so only a BaseTuner base can lose them.
+    if isinstance(getattr(model, "base_model", None), BaseTuner) and not any(
+        isinstance(m, BaseTunerLayer) for m in model.modules()
+    ):
+        raise RuntimeError(
+            "Unsloth: This PeftModel has no adapter layers left, because `merge_and_unload()` "
+            "or `unload()` removed them, so a merge would write the base model. Save the model "
+            "that call returned: `model = model.merge_and_unload()`."
         )
 
 
@@ -7764,6 +7805,10 @@ def unsloth_generic_save(
             "to the Hub first and load it from there before finetuning, or push a merged model "
             '(`save_method = "merged_16bit"`).'
         )
+
+    # Before the Hub revision route, which creates the repo first. merged_4bit is not refused: it saves live weights.
+    if isinstance(model, PeftModel) and save_method in ("merged_16bit", "mxfp4"):
+        _assert_merge_has_adapter_layers(model)
 
     # A trained MTP head can only be stitched into a local copy, which this route makes first.
     if push_to_hub and (

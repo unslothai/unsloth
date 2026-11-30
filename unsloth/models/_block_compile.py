@@ -1668,8 +1668,20 @@ def _relax_strict_dynamic(obj):
     return obj
 
 
-def _mark_seq_dynamic(seq_len, obj):
+def _mark_seq_dynamic(
+    seq_len,
+    obj,
+    batch = None,
+):
     if isinstance(obj, torch.Tensor):
+        # A 2-D float tensor not batch-first (batch given) is a RoPE cos/sin lookup table: never mark it.
+        if (
+            obj.dim() == 2
+            and obj.is_floating_point()
+            and batch is not None
+            and obj.shape[0] != batch
+        ):
+            return
         # A float tensor's last dim is a width even when it equals seq_len (mrope ids are int).
         last = obj.dim() - 1 if obj.dim() == 3 and obj.is_floating_point() else None
         for dim, size in enumerate(obj.shape):
@@ -1677,10 +1689,10 @@ def _mark_seq_dynamic(seq_len, obj):
                 torch._dynamo.maybe_mark_dynamic(obj, dim)
     elif isinstance(obj, (tuple, list)):
         for o in obj:
-            _mark_seq_dynamic(seq_len, o)
+            _mark_seq_dynamic(seq_len, o, batch)
     elif isinstance(obj, dict):
         for o in obj.values():
-            _mark_seq_dynamic(seq_len, o)
+            _mark_seq_dynamic(seq_len, o, batch)
 
 
 def _mark_batch_dynamic(batch, obj):
@@ -3175,7 +3187,9 @@ def _wrap(
         if hidden_states.dim() == 3 and hidden_states.shape[1] > 1:
             kwargs = _normalise_mask(self, hidden_states, kwargs)
             hidden_states, args, kwargs = _relax_strict_dynamic((hidden_states, args, kwargs))
-            _mark_seq_dynamic(hidden_states.shape[1], (hidden_states, args, kwargs))
+            _mark_seq_dynamic(
+                hidden_states.shape[1], (hidden_states, args, kwargs), hidden_states.shape[0]
+            )
             if _DYNAMIC_BATCH and hidden_states.shape[0] > 1:
                 _mark_batch_dynamic(hidden_states.shape[0], (hidden_states, args, kwargs))
             _mark_packed_dynamic(kwargs)
@@ -3194,7 +3208,14 @@ def _wrap(
         nonreentrant = (
             bit == 2 and not checked & 2 and not _IN_TRIAL[0] and _in_nonreentrant_checkpoint()
         )
-        if (bit == 1 or nonreentrant) and not checked & trial_bit:
+        trial_due = (bit == 1 or nonreentrant) and not checked & trial_bit
+        if bit == 1 and _packed_kwargs(kwargs):
+            # Each packed kwargs set needs its own trial, or its replay graph compiles mid-backward.
+            packed_sig = tuple(sorted(k for k, v in kwargs.items() if v is not None))
+            trials = self.__dict__.setdefault("_unsloth_block_packed_trials", set())
+            trial_due = trial_due or packed_sig not in trials
+            trials.add(packed_sig)
+        if trial_due:
             # Grad-mode trial runs first (RNG forked); recomputes must not demote below it;
             # detaching hooks (_detached) keep the trial out of non-reentrant checkpoint frames.
             devices = [hidden_states.device.index] if hidden_states.is_cuda else []
@@ -3636,6 +3657,7 @@ def patch_block_compile(model):
         if getattr(layer.forward, "__func__", None) is not precise:
             layer.forward = types.MethodType(precise, layer)
             layer.__dict__.pop("_unsloth_block_checked", None)
+            layer.__dict__.pop("_unsloth_block_packed_trials", None)
     if _COMPILE_OPTIONS.get("triton.cudagraphs") or (
         _CUDAGRAPH_MODE == "auto" and _auto_platform_reason() is None
     ):

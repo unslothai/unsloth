@@ -5536,7 +5536,7 @@ async def _await_cancel_then_close(cancel_event, resp) -> None:
 async def _await_disconnect_then_close(request, resp, cancel_event) -> None:
     """Sets cancel_event first so the streamer's RemoteProtocolError handler sees cancellation."""
     try:
-        while not await request.is_disconnected():
+        while not cancel_event.is_set() and not await request.is_disconnected():
             await asyncio.sleep(0.1)
         cancel_event.set()
         try:
@@ -5550,7 +5550,7 @@ async def _await_disconnect_then_close(request, resp, cancel_event) -> None:
 async def _await_disconnect_then_cancel(request, cancel_event) -> None:
     """Set ``cancel_event`` when a same-task local stream disconnects."""
     try:
-        while not await request.is_disconnected():
+        while not cancel_event.is_set() and not await request.is_disconnected():
             await asyncio.sleep(0.1)
         cancel_event.set()
     except asyncio.CancelledError:
@@ -8907,6 +8907,7 @@ async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
     # A sent 4-bit choice is the engine precision (_managed_engine_request maps it only when none is set).
     if "load_in_4bit" in sent:
         fill.pop("engine_precision", None)
+        fill.pop("mlx_preserve_dtype", None)
     # Placement is one choice: saved layers or split would contradict the sent mode or GPUs.
     if any(name in sent for name in _PLACEMENT_FIELDS):
         for name in _PLACEMENT_FIELDS:
@@ -9257,6 +9258,7 @@ def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
         mlx_ane_prefill = None,
         mlx_ane_prefill_requested = None,
         mlx_ane_prefill_reason = None,
+        mlx_preserve_dtype = None,
         mlx_fast_verify = None,
         mlx_fast_verify_requested = None,
         mlx_fast_verify_reason = None,
@@ -13997,6 +13999,20 @@ async def load_model_for_preview(
             _auto_switch_process_lock.release()
 
 
+async def _preserves_local_mlx_dtype(config: ModelConfig, request) -> bool:
+    if (
+        not getattr(request, "mlx_preserve_dtype", False)
+        or not getattr(config, "is_local", False)
+        or getattr(config, "is_gguf", False)
+        or getattr(config, "is_lora", False)
+        or getattr(config, "audio_type", None)
+        or getattr(request, "engine", "auto") != "auto"
+    ):
+        return False
+    from utils.hardware import DeviceType, get_device
+    return await asyncio.to_thread(get_device) == DeviceType.MLX
+
+
 def _effective_load_in_4bit(config: ModelConfig, requested: bool) -> bool:
     """Effective quantization the loader will use: a LoRA adapter can flip 4-bit to
     16-bit via adapter_config.json, so the guard sizes this, not the raw request."""
@@ -14273,6 +14289,8 @@ class _GgufRuntimeBytes(NamedTuple):
     n_ubatch: Optional[int] = None
     # Host-heap checkpoint share of kv_bytes (bounded by --cache-ram); never reaches the GPU.
     kv_checkpoint_bytes: int = 0
+    # Must match the flash-attn state the total was priced with (FA off pads V).
+    flash_attn: Optional[bool] = True
 
 
 _GGUF_RUNTIME_UNKNOWN = _GgufRuntimeBytes(0, 0, False, 0, None, 1)
@@ -14630,6 +14648,7 @@ def _gguf_runtime_bytes(
             swa_full = swa_full,
             kv_unified = kv_unified,
             n_ubatch = effective_ubatch,
+            flash_attn = flash_attn,
         )
         # the load reserves ubatch-scaled compute buffers, so they count against training too
         if is_diffusion:
@@ -14907,6 +14926,9 @@ def _estimate_gguf_required_gb(
                 )
             except Exception:
                 pass
+        # Auto alone also needs the loader's build gate, or the guard charges a sidecar it skips.
+        if _auto_dspark and not _forced_dspark and _dspark_capable:
+            _dspark_capable = LlamaCppBackend._dspark_auto_build_allowed()
         dspark_requested = bool(
             _dspark_capable
             and (_forced_dspark or (_auto_dspark and getattr(config, "gguf_dspark_file", None)))
@@ -15265,6 +15287,31 @@ def _gguf_offloaded_layer_fraction(
         # No dims to scale against; 1.0 keeps it consistent with Auto.
         return 1.0
     return max(0.0, min(1.0, gpu_layers / float(layer_count + 1)))
+
+
+def _gguf_gpu_kv_share(
+    probe, gpu_fraction: float, layer_count: Optional[int], runtime, kv_bytes: int
+) -> float:
+    if not (0.0 < gpu_fraction < 1.0) or not layer_count:
+        return gpu_fraction
+    # Exact inverse of _gguf_offloaded_layer_fraction's ngl / (layers + 1).
+    gpu_layers = round(gpu_fraction * (layer_count + 1))
+    try:
+        share = probe._kv_gpu_share(
+            gpu_layers,
+            runtime.n_ctx,
+            swa_full = runtime.swa_full,
+            n_parallel = runtime.n_parallel,
+            kv_unified = runtime.kv_unified,
+            n_ubatch = runtime.n_ubatch,
+            flash_attn = runtime.flash_attn,
+            cache_type_kv = runtime.cache_type_kv,
+            kv_bytes = kv_bytes,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("KV GPU share fell back to the layer fraction: %s", exc)
+        share = None
+    return gpu_fraction if share is None else share
 
 
 def _probe_backend():
@@ -15911,12 +15958,19 @@ def _estimate_draft_n_max(
     return 2 if gpus else 3
 
 
-def _embedded_mtp_engages(probe, config, speculative_type, extras) -> bool:
+def _embedded_mtp_engages(
+    probe,
+    config,
+    speculative_type,
+    extras,
+    gguf_path = None,
+) -> bool:
     """Mirrors each no-MTP outcome of _build_speculative_flags; an embedded head has no file to weigh."""
     if not getattr(probe, "_nextn_predict_layers", None):
         return False
     from core.inference.llama_cpp import (
         _MTP_MIN_SIZE_B,
+        _arch_has_fast_mla_mtp,
         _canonicalize_spec_mode,
         _extra_args_set_spec_type,
         _extract_model_size_b,
@@ -15943,10 +15997,18 @@ def _embedded_mtp_engages(probe, config, speculative_type, extras) -> bool:
     if mode != "auto":
         # Remaining drops are Auto-only; an explicit request is charged as asked.
         return True
+    from core.inference.llama_cpp import _trained_drafter_sidecar
+
+    if _trained_drafter_sidecar(gguf_path or getattr(config, "gguf_file", None))[1]:
+        return True
     size_b = _extract_model_size_b(getattr(config, "identifier", None))
     if size_b is not None and size_b < _MTP_MIN_SIZE_B:
         return False
-    if getattr(probe, "_kv_lora_rank", None) is not None and not _mla_mtp_auto_enabled():
+    if (
+        getattr(probe, "_kv_lora_rank", None) is not None
+        and not _mla_mtp_auto_enabled()
+        and not _arch_has_fast_mla_mtp(getattr(probe, "_architecture", None))
+    ):
         return False
     return True
 
@@ -16134,9 +16196,20 @@ def _gguf_memory_breakdown(
     # Embedded NextN head has no file but still allocates draft KV; safe to price unconditionally.
     probe = _probe_backend()
     probe._read_gguf_metadata(gguf_path)
-    embedded_mtp = bool(
-        not charged_drafter and _embedded_mtp_engages(probe, config, speculative_type, extras)
+    mtp_engages = _embedded_mtp_engages(
+        probe, config, speculative_type, extras, gguf_path = gguf_path
     )
+    embedded_mtp = bool(not charged_drafter and mtp_engages)
+    nextn_unloaded = 0
+    from core.inference.llama_cpp import _draft_file_may_infer_mtp
+
+    if not mtp_engages and not _draft_file_may_infer_mtp(extras):
+        try:
+            nextn_unloaded = min(gpu_files_bytes, int(probe._unloaded_nextn_bytes(gguf_path) or 0))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("NextN block scan failed while pricing the estimate: %s", exc)
+    gpu_files_bytes -= nextn_unloaded
+    weights_bytes -= nextn_unloaded
     # Not re-placed by draft-only pins: an embedded head keeps the target's placement.
     if charged_drafter or embedded_mtp:
         drafter_path, drafter_kind = charged_drafter or (None, "mtp")
@@ -16162,8 +16235,7 @@ def _gguf_memory_breakdown(
             drafter_kind,
             extras,
             # Asked of the header: the predicate that engages an embedded head also gates draft-mtp emission.
-            studio_emits_mtp = embedded_mtp
-            or _embedded_mtp_engages(probe, config, speculative_type, extras),
+            studio_emits_mtp = embedded_mtp or mtp_engages,
         )
         # Use the target's layout, not helper defaults, or the drafter cache is under-priced.
         _draft_v_type = draft_v or _field_draft_cache or env_draft_v
@@ -16212,7 +16284,9 @@ def _gguf_memory_breakdown(
     )
 
     # Only the main weight is split by --gpu-layers; companions have their own placement flags.
-    main_bytes = min(gpu_files_bytes, LlamaCppBackend._get_gguf_size_bytes(gguf_path))
+    main_bytes = min(
+        gpu_files_bytes, LlamaCppBackend._get_gguf_size_bytes(gguf_path) - nextn_unloaded
+    )
     companion_bytes = max(0, gpu_files_bytes - main_bytes)
     from core.inference.llama_cpp import (
         _effective_lazy_mode,
@@ -16500,7 +16574,14 @@ def _gguf_memory_breakdown(
     if per_gpu and all(row.cache_bytes is not None for row in per_gpu):
         gpu_bytes = sum(row.weights_bytes + row.cache_bytes for row in per_gpu)
     else:
-        gpu_bytes = gpu_weights + (int(gpu_kv_bytes * gpu_fraction) if kv_on_gpu else 0)
+        gpu_bytes = gpu_weights + (
+            int(
+                gpu_kv_bytes
+                * _gguf_gpu_kv_share(probe, gpu_fraction, layer_count, runtime, gpu_kv_bytes)
+            )
+            if kv_on_gpu
+            else 0
+        )
     if gpu_fraction > 0.0:
         # Compute buffers land on the devices running layers.
         gpu_bytes += runtime.compute_bytes
@@ -17056,6 +17137,14 @@ def _mlx_load_identifier(identifier: str) -> str:
 
 def _mlx_estimate_load_in_4bit(config, request) -> bool:
     """The 4-bit setting the load resolves, not the one the panel sent."""
+    if (
+        getattr(request, "mlx_preserve_dtype", False)
+        and getattr(config, "is_local", False)
+        and not (getattr(config, "is_gguf", False) or getattr(config, "is_lora", False))
+        and not getattr(config, "audio_type", None)
+        and getattr(request, "engine", "auto") == "auto"
+    ):
+        return False
     # Same order as the load route: a full-finetune output loads 16-bit before any tier check.
     if not _effective_load_in_4bit(config, request.load_in_4bit):
         return False
@@ -19113,14 +19202,16 @@ def _mlx_runtime_settings_match(backend, request) -> bool:
 
 
 def _inherit_resident_load_in_4bit(backend, request, model_identifier: str) -> None:
-    """An omitted load_in_4bit keeps the resident precision, not the 4-bit default."""
-    if "load_in_4bit" in (getattr(request, "model_fields_set", set()) or set()):
+    fields_set = getattr(request, "model_fields_set", set()) or set()
+    if "load_in_4bit" in fields_set:
         return
     if not _same_loaded_identifier(backend.active_model_name, model_identifier):
         return
     entry = backend.models.get(backend.active_model_name, {}) or {}
     if entry.get("engine", "auto") != getattr(request, "engine", "auto"):
         return
+    if "mlx_preserve_dtype" not in fields_set and entry.get("mlx_preserve_dtype"):
+        request.mlx_preserve_dtype = True
     resident = entry.get("load_in_4bit_requested")
     if resident is not None:
         request.load_in_4bit = bool(resident)
@@ -19165,6 +19256,15 @@ def _non_gguf_runtime_settings_match(backend, request) -> bool:
     if "max_seq_length" in fields_set and int(request.max_seq_length or 0) > 0:
         resident = entry.get("max_seq_length_requested")
         if resident is not None and int(resident) != int(request.max_seq_length):
+            return False
+    if (
+        entry.get("is_mlx")
+        and not (entry.get("is_lora") or entry.get("audio_type"))
+        and bool(entry.get("mlx_preserve_dtype"))
+        != bool(getattr(request, "mlx_preserve_dtype", False))
+    ):
+        from utils.paths import is_local_path
+        if is_local_path(backend.active_model_name):
             return False
     if "load_in_4bit" in fields_set:
         # As REQUESTED, not resolved: _effective_load_in_4bit rewrites it (LoRA, latest tier), so comparing resolved values would never match.
@@ -21104,6 +21204,7 @@ async def _load_model_impl(
                     mlx_ane_prefill = _model_info.get("mlx_ane_prefill"),
                     mlx_ane_prefill_requested = _model_info.get("mlx_ane_prefill_requested"),
                     mlx_ane_prefill_reason = _model_info.get("mlx_ane_prefill_reason"),
+                    mlx_preserve_dtype = _model_info.get("mlx_preserve_dtype"),
                     mlx_fast_verify = _model_info.get("mlx_fast_verify"),
                     mlx_fast_verify_requested = _model_info.get("mlx_fast_verify_requested"),
                     mlx_fast_verify_reason = _model_info.get("mlx_fast_verify_reason"),
@@ -21287,8 +21388,11 @@ async def _load_model_impl(
             )
 
         # Effective quantization (LoRA can flip 4-bit -> 16-bit); guard + load reuse it.
-        effective_load_in_4bit = _effective_load_in_4bit(config, request.load_in_4bit)
-        if effective_load_in_4bit != request.load_in_4bit:
+        preserve_mlx_dtype = await _preserves_local_mlx_dtype(config, request)
+        effective_load_in_4bit = _effective_load_in_4bit(
+            config, request.load_in_4bit and not preserve_mlx_dtype
+        )
+        if not preserve_mlx_dtype and effective_load_in_4bit != request.load_in_4bit:
             logger.info(
                 f"Resolved load_in_4bit={effective_load_in_4bit} for '{model_log_label}' "
                 f"from adapter_config.json / base model (requested {request.load_in_4bit})"
@@ -21771,6 +21875,7 @@ async def _load_model_impl(
         speech_codec_kw = (
             {"audio_codec_path": speech_codec_path} if speech_codec_path is not None else {}
         )
+        mlx_dtype_kw = {"preserve_mlx_dtype": True} if preserve_mlx_dtype else {}
         # The inference worker is not bound to the account, so refuse here.
         if request.trust_remote_code and managed_remote_code_refused():
             raise HTTPException(status_code = 403, detail = MANAGED_REMOTE_CODE_REFUSAL)
@@ -21785,6 +21890,7 @@ async def _load_model_impl(
                 config = config,
                 max_seq_length = request.max_seq_length,
                 load_in_4bit = load_in_4bit,
+                **mlx_dtype_kw,
                 hf_token = request.hf_token,
                 trust_remote_code = request.trust_remote_code,
                 approved_remote_code_fingerprint = request.approved_remote_code_fingerprint,
@@ -21871,6 +21977,8 @@ async def _load_model_impl(
         if isinstance(_resident_entry, dict):
             _resident_entry["max_seq_length_requested"] = int(request.max_seq_length or 0)
             _resident_entry["load_in_4bit_requested"] = bool(request.load_in_4bit)
+            if _resident_entry.get("is_mlx"):
+                _resident_entry["mlx_preserve_dtype"] = preserve_mlx_dtype
             # Persist placement so a reload doesn't land on a different GPU.
             _resident_entry["gpu_ids_requested"] = (
                 list(request.gpu_ids) if request.gpu_ids else None
@@ -22005,6 +22113,7 @@ async def _load_model_impl(
             mlx_ane_prefill = _model_info.get("mlx_ane_prefill"),
             mlx_ane_prefill_requested = _model_info.get("mlx_ane_prefill_requested"),
             mlx_ane_prefill_reason = _model_info.get("mlx_ane_prefill_reason"),
+            mlx_preserve_dtype = _model_info.get("mlx_preserve_dtype"),
             mlx_fast_verify = _model_info.get("mlx_fast_verify"),
             mlx_fast_verify_requested = _model_info.get("mlx_fast_verify_requested"),
             mlx_fast_verify_reason = _model_info.get("mlx_fast_verify_reason"),
@@ -22461,7 +22570,10 @@ async def validate_model(
                     diffusion_kind = placement.diffusion_kind,
                 ):
                     raise HTTPException(status_code = 400, detail = str(exc)) from exc
-        effective_load_in_4bit = _effective_load_in_4bit(config, request.load_in_4bit)
+        preserve_mlx_dtype = await _preserves_local_mlx_dtype(config, request)
+        effective_load_in_4bit = _effective_load_in_4bit(
+            config, request.load_in_4bit and not preserve_mlx_dtype
+        )
         placement = await _preflight_native_audio_placement(config, request, placement)
 
         # Cover [adapter, base]: either repo can ship auto_map code or a poisoned pickle.
@@ -24759,6 +24871,7 @@ async def _slot_status(current_subject: str):
             mlx_ane_prefill = model_info.get("mlx_ane_prefill"),
             mlx_ane_prefill_requested = model_info.get("mlx_ane_prefill_requested"),
             mlx_ane_prefill_reason = model_info.get("mlx_ane_prefill_reason"),
+            mlx_preserve_dtype = model_info.get("mlx_preserve_dtype"),
             mlx_fast_verify = model_info.get("mlx_fast_verify"),
             mlx_fast_verify_requested = model_info.get("mlx_fast_verify_requested"),
             mlx_fast_verify_reason = model_info.get("mlx_fast_verify_reason"),
@@ -29478,8 +29591,53 @@ def _prepare_audio_for_llama(b64: str) -> tuple[str, str]:
     return _prepare_audio_clips_for_llama([b64])[0]
 
 
+# Single entry: follow-up turns replay the same recording.
+_PREPARED_AUDIO_CACHE: dict = {}
+_PREPARED_AUDIO_CACHE_LOCK = threading.Lock()
+_PREPARED_AUDIO_CACHE_MAX_CHARS = 4 * math.ceil(STT_AUDIO_RAW_MAX_BYTES / 3) + 4096
+
+
+def _clear_prepared_audio_cache() -> None:
+    with _PREPARED_AUDIO_CACHE_LOCK:
+        _PREPARED_AUDIO_CACHE.clear()
+
+
+def _prepared_audio_key(clips: list[str]) -> tuple:
+    digest = _hashlib.sha256()
+    for clip in clips:
+        data = clip.encode("utf-8", "surrogatepass")
+        digest.update(len(data).to_bytes(8, "little"))
+        digest.update(data)
+    limits = (
+        _MAX_AUDIO_RAW_BYTES,
+        _MAX_AUDIO_SECONDS,
+        _MAX_DECODED_SAMPLES,
+        _MAX_DECODE_BLOCK_SAMPLES,
+        _RESAMPLE_SLICE_SAMPLES,
+        _MIN_TRANSCODE_AUDIO_SAMPLE_RATE,
+        _MIN_AUDIO_SECONDS,
+    )
+    return (digest.digest(), _AUDIO_BUDGET_LEFT.get(), limits)
+
+
 def _prepare_audio_clips_for_llama(clips: list[str]) -> list[tuple[str, str]]:
     """Clips share one byte and duration budget, so the result ignores attachment order. Blocking: call via a thread from async paths."""
+    lengths = tuple(len(clip) for clip in clips)
+    with _PREPARED_AUDIO_CACHE_LOCK:
+        entry = _PREPARED_AUDIO_CACHE.get(lengths)
+    key = _prepared_audio_key(clips) if entry is not None else None
+    if entry is not None and entry[0] == key:
+        return list(entry[1])
+    prepared, transcoded = _prepare_audio_clips_for_llama_uncached(clips)
+    if transcoded and sum(len(clip) for clip, _ in prepared) <= _PREPARED_AUDIO_CACHE_MAX_CHARS:
+        key = key or _prepared_audio_key(clips)
+        with _PREPARED_AUDIO_CACHE_LOCK:
+            _PREPARED_AUDIO_CACHE.clear()
+            _PREPARED_AUDIO_CACHE[lengths] = (key, tuple(prepared))
+    return prepared
+
+
+def _prepare_audio_clips_for_llama_uncached(clips: list[str]) -> tuple[list[tuple[str, str]], bool]:
     stripped = [_strip_audio_data_uri(clip) for clip in clips]
     raws = [base64.b64decode(clip) for clip in stripped]
     passthrough = [_llama_passthrough_audio(raw) for raw in raws]
@@ -29526,7 +29684,7 @@ def _prepare_audio_clips_for_llama(clips: list[str]) -> list[tuple[str, str]]:
                 raise ValueError("decoded audio exceeds the transcoded WAV size limit")
             arr, sr = _resample_mono_linear(arr, sr, shared_rate), shared_rate
         prepared.append((base64.b64encode(_mono_f32_to_wav_bytes(arr, sr)).decode("ascii"), "wav"))
-    return prepared
+    return prepared, len(passthrough) != sum(kept is not None for kept in passthrough)
 
 
 def _shared_wav_rate(clips: list[tuple[int, int]], budget: int) -> int:
@@ -31206,7 +31364,6 @@ def _fit_external_context(
         _keeps_compaction_boundary,
         _records_boundary,
         _sticky_compaction_details,
-        _sticky_compaction_state,
     )
 
     _count = count_tokens or _external_token_counter(payload, tools)
@@ -31221,14 +31378,17 @@ def _fit_external_context(
     force_reset = first_pass and can_reset and getattr(payload, "compact_context", None) is True
     sticky, sticky_is_checkpoint = (None, None) if first_pass else (0, True)
     sticky_manual = False
+    sticky_tool_answer = False
     if (can_reset or replays_manual) and first_pass:
         # Read before the fits check: a /compact epoch replays while the chat still fits.
-        sticky, sticky_is_checkpoint, sticky_manual = _sticky_compaction_details(
-            thread_id,
-            messages,
-            context_policy = policy,
-            can_reset = can_reset,
-            compaction_headroom_ratio = ratio,
+        sticky, sticky_is_checkpoint, sticky_manual, sticky_tool_answer = (
+            _sticky_compaction_details(
+                thread_id,
+                messages,
+                context_policy = policy,
+                can_reset = can_reset,
+                compaction_headroom_ratio = ratio,
+            )
         )
     if (
         prompt_tokens <= prompt_budget(context_length, max_tokens)
@@ -31238,7 +31398,7 @@ def _fit_external_context(
         return messages, None, max_tokens
     if not (can_reset or replays_manual) and first_pass:
         # Recall below is inline and rolling (every evicting fit), so a checkpoint reset may not start.
-        sticky, sticky_is_checkpoint = _sticky_compaction_state(
+        sticky, sticky_is_checkpoint, _, sticky_tool_answer = _sticky_compaction_details(
             thread_id,
             messages,
             context_policy = policy,
@@ -31277,6 +31437,8 @@ def _fit_external_context(
         sticky_dropped = sticky,
         sticky_is_checkpoint = sticky_is_checkpoint,
         sticky_manual = sticky_manual,
+        sticky_tool_answer = sticky_tool_answer,
+        checkpoint_source = branch,
         force_reset = force_reset,
         can_reset = can_reset,
         estimate_message = estimate_message_tokens_without_unpriced_media,
@@ -31474,14 +31636,6 @@ async def _finish_external_compaction(
             if plan.summary
             else 0
         )
-        chunks = cloud_compaction.summary_chunks(
-            plan.to_summarise,
-            estimate_message_tokens_without_unpriced_media,
-            # Room for the instructions, the summary so far and the reply.
-            max(1_000, room - 2 * reply_tokens - max(0, carried - reply_tokens) - 1_000)
-            if room
-            else None,
-        )
         summary = plan.summary
 
         async def _summarise(request: list[dict], limit: int, first_line_timeout: float) -> str:
@@ -31507,6 +31661,14 @@ async def _finish_external_compaction(
             )
 
         try:
+            chunks = cloud_compaction.summary_chunks(
+                plan.to_summarise,
+                estimate_message_tokens_without_unpriced_media,
+                # Room for the instructions, the summary so far and the reply.
+                max(1_000, room - 2 * reply_tokens - max(0, carried - reply_tokens) - 1_000)
+                if room
+                else None,
+            )
             for index, chunk in enumerate(chunks):
                 request = cloud_compaction.summary_request_messages(summary, chunk)
                 request_tokens = sum(
@@ -32205,12 +32367,20 @@ async def _proxy_to_external_provider(
                 current, payload.external_model or payload.model
             )
             may_use_saved = _request_may_use_saved_provider_key(request)
-            api_key = await asyncio.to_thread(
-                resolve_provider_api_key_or_400,
-                payload.provider_id,
-                payload.encrypted_api_key,
-                allow_saved_key = may_use_saved,
-            )
+            if provider_type == "github_copilot":
+                from routes.github_copilot_auth import resolve_access
+                api_key = await resolve_access(
+                    payload.provider_id,
+                    payload.encrypted_api_key,
+                    allow_saved_key = may_use_saved,
+                )
+            else:
+                api_key = await asyncio.to_thread(
+                    resolve_provider_api_key_or_400,
+                    payload.provider_id,
+                    payload.encrypted_api_key,
+                    allow_saved_key = may_use_saved,
+                )
             if not payload.encrypted_api_key:
                 # Saved headers can carry credentials: same gate as the saved key.
                 extra_headers = current.get("extra_headers") if may_use_saved else None
@@ -46466,6 +46636,7 @@ def _count_chat_context_tokens(backend, payload, messages, tools, template_kwarg
     from core.inference.llama_cpp import (
         _can_reset_epoch,
         _compaction_fit_kwargs,
+        _conversation_recall_reserve,
         _fit_with_instruction_pins,
         _memory_tool_withheld,
         _sticky_compaction_details,
@@ -46502,7 +46673,7 @@ def _count_chat_context_tokens(backend, payload, messages, tools, template_kwarg
             backend.supports_tools,
             tools_withheld = _memory_tool_withheld(thread_id, tools),
         )
-        sticky, checkpoint, manual = _sticky_compaction_details(
+        sticky, checkpoint, manual, tool_answer = _sticky_compaction_details(
             thread_id,
             messages,
             context_policy = policy,
@@ -46518,6 +46689,8 @@ def _count_chat_context_tokens(backend, payload, messages, tools, template_kwarg
                 sticky_dropped = sticky,
                 sticky_is_checkpoint = checkpoint,
                 sticky_manual = manual,
+                sticky_tool_answer = tool_answer,
+                reserve_tokens = _conversation_recall_reserve(thread_id),
                 can_reset = can_reset,
                 keeps_boundary = True,
                 recall_offered = any(
@@ -52897,8 +53070,6 @@ async def load_diffusion_model(
     try:
         with preparing_load("image", request.load_token):
             loaded = await load_diffusion_model_gated(request, current_subject, user_initiated = True)
-        from core.inference.chat_media_swap import remember_image_model
-        remember_image_model(request.display_repo_id or request.model_path)
     except HTTPException as exc:
         # A raising load skips both wrappers, and the inner loader doesn't know inventory handles.
         exc.detail = raised_inventory_detail(exc.detail, via_api_key = via_api_key)
@@ -53358,6 +53529,15 @@ async def load_diffusion_model_gated(
         ):
             needs_gpu = False
 
+        owner = current_account_id()
+        generator_pick = request.display_repo_id or request.model_path
+
+        def _remember_loaded_generator(family):
+            from core.inference.chat_media_swap import remember_image_model
+            from core.inference.diffusion import _family_workflows
+            if "txt2img" in _family_workflows(family):
+                remember_image_model(generator_pick, account_id = owner)
+
         def _start_engine_load():
             # Recorded here: past the busy guard, arbiter and retirement check, before the worker gets the token.
             for _ref in _media_repos_to_record:
@@ -53405,6 +53585,7 @@ async def load_diffusion_model_gated(
                     _mlx_fallback_load_gate(request, gpu_ordinal, multi_model_mode),
                 ),
                 **_nvfp4_route_kwarg(engine.begin_load, nvfp4_route),
+                **({"on_load_ready": _remember_loaded_generator} if user_initiated else {}),
             )
             media_load_ids.admitted("diffusion", engine, request.load_token, prior_load)
             # A warm start that took the generation slot between the stop above and begin_load publishing the load would

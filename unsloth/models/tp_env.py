@@ -181,6 +181,7 @@ def tensor_parallel_env_load(fn):
                 from .ep_native import (
                     ep_env_load,
                     ep_refuse_fast_inference,
+                    ep_refuse_offload_layers,
                     ep_refuse_per_expert_lists,
                 )
 
@@ -188,6 +189,7 @@ def tensor_parallel_env_load(fn):
 
                 values = _bound(fn, args, kwargs)
                 ep_refuse_fast_inference(values)
+                ep_refuse_offload_layers(values)
                 refused = [what_ for key, what_ in _REFUSED_EP_LOAD_FLAGS if values.get(key)]
                 if refused:
                     raise NotImplementedError(
@@ -410,8 +412,9 @@ def tensor_parallel_env_peft(fn):
     def get_peft_model(*args, **kwargs):
         layout = env_layout()
         if layout is None and not _DEPTH["peft"]:
-            from .ep_native import ep_env_apply, ep_env_size
+            from .ep_native import ep_env_apply, ep_env_size, ep_refuse_offload_layers
             if ep_env_size() > 1:  # expert parallel: shard the experts once LoRA is attached
+                ep_refuse_offload_layers(_bound(fn, args, kwargs))
                 _DEPTH["peft"] += 1
                 try:
                     out = fn(*args, **kwargs)

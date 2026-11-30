@@ -281,10 +281,10 @@ def test_the_export_writes_q_of_the_merge():
             downloaded[name].clone(), stats[name], torch.float32, is_transposed = True
         )
         assert torch.equal(exported.cpu(), qm[name])
-        # The trained forward computed R + delta: within float32 rounding of the export.
+        # Trained forward = residual + delta, within float32 rounding of the export. Zoo merge may use GPU (.cpu()).
         delta = wrappers[name].get_delta_weight("default").detach()
         torch.testing.assert_close(
-            experts._parameters[name].detach() + delta, exported, atol = 1e-6, rtol = 0
+            (experts._parameters[name].detach() + delta).cpu(), exported.cpu(), atol = 1e-6, rtol = 0
         )
 
 

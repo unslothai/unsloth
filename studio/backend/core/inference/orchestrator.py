@@ -2300,6 +2300,7 @@ class InferenceOrchestrator:
         engine: str = "auto",
         engine_options = None,
         n_parallel: Optional[int] = None,
+        preserve_mlx_dtype: bool = False,
     ) -> bool:
         """Load a model for inference. Spawns a fresh subprocess per load for a clean interpreter
         (no stale unsloth patches, torch.compile caches, or getsource failures); only a smaller
@@ -2350,6 +2351,7 @@ class InferenceOrchestrator:
                 "model_name": model_name,
                 "max_seq_length": max_seq_length,
                 "load_in_4bit": load_in_4bit,
+                "preserve_mlx_dtype": preserve_mlx_dtype,
                 "hf_token": hf_token or "",
                 "gguf_variant": getattr(config, "gguf_variant", None),
                 "trust_remote_code": trust_remote_code,
@@ -2410,6 +2412,11 @@ class InferenceOrchestrator:
             sub_config["gpu_selection"] = gpu_selection
             # Parent-detected backend for the worker's apply_gpu_ids().
             sub_config["device_backend"] = get_device().value
+            if sub_config["device_backend"] == "cuda":
+                import utils.hardware.hardware as _hardware
+
+                # Same build check apply_gpu_ids() makes; lets a torch-free worker skip it.
+                sub_config["device_is_rocm"] = bool(_hardware.IS_ROCM)
 
             if load_cancel_event is not None and load_cancel_event.is_set():
                 self.loading_models.discard(model_name)
@@ -3288,8 +3295,7 @@ class InferenceOrchestrator:
                 _keeps_compaction_boundary,
                 _memory_tool_withheld,
                 _records_boundary,
-                _sticky_compaction_manual,
-                _sticky_compaction_state,
+                _sticky_compaction_details,
             )
 
             if messages_without_unpriced_media(conversation) is not conversation:
@@ -3357,8 +3363,8 @@ class InferenceOrchestrator:
                 # A plain turn carries no catalogue to read; the route answered for it.
                 tools_withheld = tool_loop and _memory_tool_withheld(thread_id, tools),
             )
-            sticky, sticky_is_checkpoint = (
-                _sticky_compaction_state(
+            sticky, sticky_is_checkpoint, sticky_manual, sticky_tool_answer = (
+                _sticky_compaction_details(
                     thread_id,
                     request_branch,
                     context_policy = context_policy,
@@ -3366,18 +3372,7 @@ class InferenceOrchestrator:
                     compaction_headroom_ratio = compaction_headroom_ratio,
                 )
                 if replay_boundary
-                else (0, False)
-            )
-            sticky_manual = (
-                sticky > 0
-                and sticky_is_checkpoint
-                and _sticky_compaction_manual(
-                    thread_id,
-                    request_branch,
-                    context_policy = context_policy,
-                    can_reset = can_reset,
-                    compaction_headroom_ratio = compaction_headroom_ratio,
-                )
+                else (0, False, False, False)
             )
             fit_kwargs = dict(
                 max_tokens = fit_max_tokens,
@@ -3390,6 +3385,8 @@ class InferenceOrchestrator:
                 sticky_dropped = sticky,
                 sticky_is_checkpoint = sticky_is_checkpoint,
                 sticky_manual = sticky_manual,
+                sticky_tool_answer = sticky_tool_answer,
+                checkpoint_source = request_branch,
                 force_reset = force_reset,
                 **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
             )

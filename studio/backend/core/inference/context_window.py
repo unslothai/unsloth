@@ -328,6 +328,16 @@ def messages_without_unpriced_media(messages: list[dict]) -> list[dict]:
     )
 
 
+def has_unpriced_media(messages: list[dict]) -> bool:
+    uncounted = _UNPRICED_MEDIA_TYPES - _IMAGE_PART_TYPES
+    return any(
+        isinstance(part, dict) and part.get("type") in uncounted
+        for message in messages
+        if isinstance(message.get("content"), list)
+        for part in message["content"]
+    )
+
+
 def prompt_budget(context_length: int, max_tokens: Optional[int]) -> int:
     """Prompt tokens left after reply room; exported so recall and client share one formula."""
     if context_length <= 1:
@@ -982,6 +992,7 @@ _SANDBOX_ATTACHMENT_NOTE_RE = re.compile(
     r"\[(?P<name>[^\n]*?): its text is below, so answer from it\. For calculations, the python tool has the "
     r'file at path = (?P<path>"(?:[^"\\\n]|\\.)*")(?:;[^\n]*)?\]\n'
 )
+_SANDBOX_ATTACHMENT_NOTE_KEY = ": its text is below, so answer from it. For calculations, the python tool has the file at path = "
 # The frontend's wrapper tag (attachment, pasted_text, document_annotations); the cut goes inside it.
 _ATTACHMENT_OPEN_RE = re.compile(r"<(?P<tag>[A-Za-z_][\w-]*)(?:\s[^\n]*)?>\n")
 # The browser parsers' header ("[PDF: name]", runtime-provider.tsx): their text has no closing tag.
@@ -992,11 +1003,26 @@ _ATTACHMENT_FIT_MARGIN = 0.125
 _MAX_CHARS_PER_TOKEN = 16
 
 
+def _sandbox_attachment_notes(text: str):
+    """Same matches as ``_SANDBOX_ATTACHMENT_NOTE_RE.finditer``, but linear: finditer retries from every ``[``; at most one match per line."""
+    found = text.find(_SANDBOX_ATTACHMENT_NOTE_KEY)
+    while found >= 0:
+        end = text.find("\n", found)
+        if end < 0:
+            return
+        start = text.find("[", text.rfind("\n", 0, found) + 1, end)
+        if start >= 0 and text[end - 1] == "]":
+            note = _SANDBOX_ATTACHMENT_NOTE_RE.match(text, start, end + 1)
+            if note:
+                yield note
+        found = text.find(_SANDBOX_ATTACHMENT_NOTE_KEY, end)
+
+
 def _attachment_spans(text: str):
     """(note, open tag, inner text, close tag, trailing text) per sandbox-backed attachment."""
     # A note starts an attachment only when its content follows; a file quoting the note is text (#16913).
     notes, openers, fences = [], [], []
-    for note in _SANDBOX_ATTACHMENT_NOTE_RE.finditer(text):
+    for note in _sandbox_attachment_notes(text):
         fences.append(note.start())
         opened = _ATTACHMENT_OPEN_RE.match(text, note.end())
         if opened or _LABELLED_TEXT_RE.match(text, note.end()):
