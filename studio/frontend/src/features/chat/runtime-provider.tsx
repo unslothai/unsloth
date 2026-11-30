@@ -58,6 +58,7 @@ import {
 } from "./api/chat-adapter";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
+  confirmedChatMessageIds,
   getChatProject,
   streamChatCompletions,
   uploadChatAttachmentOriginal,
@@ -247,7 +248,7 @@ import {
   getStoredChatThread,
   getStoredChatThreadReadResult,
   isExpectedBackgroundChatStorageError,
-  isThreadIncognito,
+  listStoredChatMessages,
   readStoredChatMessages,
   listStoredChatThreads,
   markThreadIncognito,
@@ -309,16 +310,6 @@ import { VideoAttachmentAdapter } from "./video-attachment-adapter";
 
 const pendingHistoryAppendByMessageId = new Map<string, Promise<void>>();
 const unsettledHistoryAppendIds = new Set<string>();
-const confirmedMessagesByThread = new Map<string, Set<string>>();
-
-function rememberConfirmed(threadId: string, ids: Iterable<string>): void {
-  let known = confirmedMessagesByThread.get(threadId);
-  if (!known) {
-    known = new Set();
-    confirmedMessagesByThread.set(threadId, known);
-  }
-  for (const id of ids) known.add(id);
-}
 const pendingRunStartReadyByMessageId = new Map<
   string,
   Promise<string | undefined>
@@ -2137,7 +2128,6 @@ export async function persistTemporaryThread({
       };
     }));
     await syncStoredChatMessages(threadId, records, { pruneMissing: false });
-    rememberConfirmed(threadId, records.map(({ id }) => id));
     temporaryThreadCreation.delete(threadId);
   } catch (error) {
     markThreadIncognito(threadId);
@@ -2552,7 +2542,7 @@ function useStudioRuntimeAdapters(
       const generation = beginSavedHistoryReconciliation(remoteId);
       let parentsAtRead: Map<string, string | null> | undefined;
       let runningAtRead = false;
-      const confirmedAtRead = new Set(confirmedMessagesByThread.get(remoteId));
+      const confirmedAtRead = confirmedChatMessageIds(remoteId);
       try {
         const thread = aui.thread();
         runningAtRead = thread.getState().isRunning;
@@ -2605,9 +2595,6 @@ function useStudioRuntimeAdapters(
                 if (parentsAtRead.has(id) && !currentIds.has(id)) return false;
               }
             }
-          }
-          if (backendMessages) {
-            rememberConfirmed(remoteId, backendMessages.map(({ id }) => id));
           }
           if (isSavedHistoryReconciliationSuperseded(remoteId, generation)) {
             return fromBackend;
@@ -2860,13 +2847,7 @@ function useStudioRuntimeAdapters(
           const snapshot = await loadGenerationOverlaySnapshot(
             remoteId,
             getActiveChatGenerationRuns,
-            async (threadId) => {
-              const { messages, backendMessages } = await readStoredChatMessages(threadId);
-              if (backendMessages) {
-                rememberConfirmed(threadId, backendMessages.map(({ id }) => id));
-              }
-              return messages;
-            },
+            listStoredChatMessages,
           );
           msgs = snapshot.messages;
           activeGenerationRuns = snapshot.activeRuns;
@@ -3166,7 +3147,6 @@ function useStudioRuntimeAdapters(
             await throwIfHistoryWasCleared(remoteId);
             return;
           }
-          const persisted = !isThreadIncognito(remoteId);
           await saveStoredChatMessage({
             id: message.id,
             threadId: remoteId,
@@ -3178,7 +3158,6 @@ function useStudioRuntimeAdapters(
             createdAt,
           });
           await throwIfHistoryWasCleared(remoteId);
-          if (persisted) rememberConfirmed(remoteId, [message.id]);
         })();
         return trackHistoryAppend(message.id, write);
       },

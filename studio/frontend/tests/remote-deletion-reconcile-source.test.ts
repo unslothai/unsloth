@@ -27,16 +27,8 @@ test("a settled append stops blocking remote deletions right away", () => {
   assert.equal((recover.match(/unsettledHistoryAppendIds\.has\(/g) ?? []).length, 2);
 });
 
-test("only a message that reached the server counts as confirmed", () => {
-  const append = slice("const persisted = !isThreadIncognito(remoteId);", "return trackHistoryAppend(");
-  assert.match(append, /await saveStoredChatMessage\(/);
-  assert.match(append, /if \(persisted\) rememberConfirmed\(remoteId, \[message\.id\]\);/);
-});
-
-test("saving a temporary chat confirms the messages it wrote", () => {
-  const persist = slice("export async function persistTemporaryThread(", "temporaryThreadCreation.delete(threadId);");
-  assert.match(
-    persist,
-    /await syncStoredChatMessages\(threadId, records, \{ pruneMissing: false \}\);\s*rememberConfirmed\(threadId, records\.map\(\(\{ id \}\) => id\)\);/,
-  );
+test("deletion checks read confirmations from the network layer", () => {
+  const recover = slice("const recoverCurrentThread = ", "const unsubscribeWake");
+  assert.match(recover, /const confirmedAtRead = confirmedChatMessageIds\(remoteId\);/);
+  assert.doesNotMatch(RUNTIME, /rememberConfirmed/);
 });
