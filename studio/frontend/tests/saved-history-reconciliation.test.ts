@@ -564,6 +564,12 @@ test("confirmed remote deletion removes an open reply and re-parents surviving t
     ["pending", "next"],
   ]);
   assert.equal(output.headId, "pending");
+  const revision = (id: string) =>
+    (output?.messages.find(({ message }) => message.id === id)?.message.metadata?.custom as
+      | { revision?: number }
+      | undefined)?.revision;
+  assert.equal(revision("follow-up"), 1);
+  assert.equal(revision("next"), undefined);
 });
 
 test("a mixed legacy thread keeps its loaded chain when nothing was deleted", () => {

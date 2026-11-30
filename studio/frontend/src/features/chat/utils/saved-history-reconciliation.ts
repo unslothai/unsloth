@@ -9,6 +9,7 @@ import {
   restoredAssistantStatus,
 } from "./continuation";
 import { orderParentsFirst, resolveSavedBranchHead } from "./message-order";
+import { withMessageRevision } from "./saved-context-usage";
 import {
   generationNeedsRecovery,
   generationRawContent,
@@ -208,7 +209,13 @@ function reconcileStoredTopology(
     const parentId = survivingParent(item.parentId);
     if (item.parentId === parentId) return item;
     changed = true;
-    return { ...item, parentId };
+    return {
+      parentId,
+      message: {
+        ...item.message,
+        metadata: withMessageRevision(item.message.metadata),
+      } as ThreadMessage,
+    };
   });
   if (!changed) return null;
   const ordered = orderParentsFirst(

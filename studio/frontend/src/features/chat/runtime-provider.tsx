@@ -309,6 +309,16 @@ import { VideoAttachmentAdapter } from "./video-attachment-adapter";
 
 const pendingHistoryAppendByMessageId = new Map<string, Promise<void>>();
 const unsettledHistoryAppendIds = new Set<string>();
+const confirmedMessagesByThread = new Map<string, Set<string>>();
+
+function rememberConfirmed(threadId: string, ids: Iterable<string>): void {
+  let known = confirmedMessagesByThread.get(threadId);
+  if (!known) {
+    known = new Set();
+    confirmedMessagesByThread.set(threadId, known);
+  }
+  for (const id of ids) known.add(id);
+}
 const pendingRunStartReadyByMessageId = new Map<
   string,
   Promise<string | undefined>
@@ -2127,6 +2137,7 @@ export async function persistTemporaryThread({
       };
     }));
     await syncStoredChatMessages(threadId, records, { pruneMissing: false });
+    rememberConfirmed(threadId, records.map(({ id }) => id));
     temporaryThreadCreation.delete(threadId);
   } catch (error) {
     markThreadIncognito(threadId);
@@ -2532,16 +2543,6 @@ function useStudioRuntimeAdapters(
   const signalReady = useAppShellReadySignal();
   const aui = useAui();
 
-  const confirmedMessages = useRef(new Map<string, Set<string>>());
-  const rememberConfirmed = useCallback((id: string, ids: Iterable<string>) => {
-    let known = confirmedMessages.current.get(id);
-    if (!known) {
-      known = new Set();
-      confirmedMessages.current.set(id, known);
-    }
-    for (const messageId of ids) known.add(messageId);
-  }, []);
-
   useEffect(() => registerLiveThreadView(aui), [aui]);
 
   useEffect(() => {
@@ -2551,7 +2552,7 @@ function useStudioRuntimeAdapters(
       const generation = beginSavedHistoryReconciliation(remoteId);
       let parentsAtRead: Map<string, string | null> | undefined;
       let runningAtRead = false;
-      const confirmedAtRead = new Set(confirmedMessages.current.get(remoteId));
+      const confirmedAtRead = new Set(confirmedMessagesByThread.get(remoteId));
       try {
         const thread = aui.thread();
         runningAtRead = thread.getState().isRunning;
@@ -2606,10 +2607,6 @@ function useStudioRuntimeAdapters(
             }
           }
           if (backendMessages) {
-            const known = confirmedMessages.current.get(remoteId);
-            if (known) {
-              for (const id of confirmedAtRead) known.delete(id);
-            }
             rememberConfirmed(remoteId, backendMessages.map(({ id }) => id));
           }
           if (isSavedHistoryReconciliationSuperseded(remoteId, generation)) {
@@ -2665,7 +2662,7 @@ function useStudioRuntimeAdapters(
       unsubscribeSwitch();
       unsubscribeWake();
     };
-  }, [aui, rememberConfirmed]);
+  }, [aui]);
 
   // Mirror Data-tab deletions, or a later sync writes the attachment back.
   useEffect(() => {
@@ -3194,7 +3191,6 @@ function useStudioRuntimeAdapters(
       onInitialHistoryReady,
       pairId,
       reloadReadyThreadId,
-      rememberConfirmed,
       signalReady,
     ],
   );

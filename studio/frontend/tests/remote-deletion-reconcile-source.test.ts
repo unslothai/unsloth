@@ -32,3 +32,11 @@ test("only a message that reached the server counts as confirmed", () => {
   assert.match(append, /await saveStoredChatMessage\(/);
   assert.match(append, /if \(persisted\) rememberConfirmed\(remoteId, \[message\.id\]\);/);
 });
+
+test("saving a temporary chat confirms the messages it wrote", () => {
+  const persist = slice("export async function persistTemporaryThread(", "temporaryThreadCreation.delete(threadId);");
+  assert.match(
+    persist,
+    /await syncStoredChatMessages\(threadId, records, \{ pruneMissing: false \}\);\s*rememberConfirmed\(threadId, records\.map\(\(\{ id \}\) => id\)\);/,
+  );
+});
