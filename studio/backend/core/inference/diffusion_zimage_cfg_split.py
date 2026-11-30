@@ -78,7 +78,6 @@ def _groups_stream(module: Any, slots: dict) -> bool:
 def _discrete_mps_active() -> bool:
     try:
         from .diffusion_device import mps_is_discrete
-
         return bool(mps_is_discrete())
     except Exception:  # noqa: BLE001
         return False
@@ -216,7 +215,10 @@ def _empty_cache() -> None:
         import torch
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
-        elif getattr(getattr(torch, "backends", None), "mps", None) is not None and torch.backends.mps.is_available():
+        elif (
+            getattr(getattr(torch, "backends", None), "mps", None) is not None
+            and torch.backends.mps.is_available()
+        ):
             sync = getattr(getattr(torch, "mps", None), "synchronize", None)
             if callable(sync):
                 sync()

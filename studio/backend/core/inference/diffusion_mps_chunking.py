@@ -12,12 +12,22 @@ from .diffusion_device import mps_is_discrete
 
 _CHUNKABLE_MLP_ATTRS = frozenset({"img_mlp", "txt_mlp", "feed_forward", "ff", "ff_context"})
 _CHUNKABLE_NORM_ATTRS = frozenset(
-    {"attention_norm1", "attention_norm2", "ffn_norm1", "ffn_norm2", "img_norm1", "img_norm2", "norm"}
+    {
+        "attention_norm1",
+        "attention_norm2",
+        "ffn_norm1",
+        "ffn_norm2",
+        "img_norm1",
+        "img_norm2",
+        "norm",
+    }
 )
 
 
 def install_discrete_mps_chunked_mlp(
-    transformer: Any, logger: Any = None, chunk_tokens: int = 1024
+    transformer: Any,
+    logger: Any = None,
+    chunk_tokens: int = 1024,
 ) -> int:
     """Chunk token-wise FFN / MLP and plain 1-arg block norms along the token dimension when
     M > 2*chunk_tokens on discrete MPS across all DiT architectures (Qwen-Image-2.1 img_mlp,
@@ -98,7 +108,9 @@ def _apply_zimage_rope_chunk(x_in: Any, freqs_chunk: Any) -> Any:
     import torch
 
     x = torch.view_as_complex(x_in.float().reshape(*x_in.shape[:-1], -1, 2))
-    fc = freqs_chunk.unsqueeze(2) if freqs_chunk.ndim == 3 else freqs_chunk.unsqueeze(0).unsqueeze(2)
+    fc = (
+        freqs_chunk.unsqueeze(2) if freqs_chunk.ndim == 3 else freqs_chunk.unsqueeze(0).unsqueeze(2)
+    )
     x_out = torch.view_as_real(x * fc).flatten(3)
     return x_out.type_as(x_in)
 
@@ -146,7 +158,11 @@ def _make_chunked_zimage_attn_processor(orig_proc: Any, chunk_tokens: int) -> An
                     freqs_cis = freqs_cis,
                 )
 
-            B, M, dim = int(hidden_states.shape[0]), int(hidden_states.shape[1]), int(hidden_states.shape[2])
+            B, M, dim = (
+                int(hidden_states.shape[0]),
+                int(hidden_states.shape[1]),
+                int(hidden_states.shape[2]),
+            )
             heads = int(attn.heads)
             head_dim = dim // heads
             in_dtype = hidden_states.dtype
@@ -273,7 +289,9 @@ def _make_chunked_qwen_double_attn_processor(orig_proc: Any, chunk_tokens: int) 
             joint_mask = None
             if encoder_hidden_states_mask is not None:
                 image_mask = torch.ones((B, seq_img), dtype = torch.bool, device = dev)
-                joint_mask = torch.cat([encoder_hidden_states_mask, image_mask], dim = 1)[:, None, None, :]
+                joint_mask = torch.cat([encoder_hidden_states_mask, image_mask], dim = 1)[
+                    :, None, None, :
+                ]
 
             img_freqs = txt_freqs = None
             if image_rotary_emb is not None:
@@ -322,7 +340,9 @@ def _make_chunked_qwen_double_attn_processor(orig_proc: Any, chunk_tokens: int) 
                 tq, K, V, attn_mask = joint_mask, dropout_p = 0.0, is_causal = False
             )
             del tq
-            txt_attn_output = attn.to_add_out(ta.permute(0, 2, 1, 3).flatten(2, 3).to(in_dtype).contiguous())
+            txt_attn_output = attn.to_add_out(
+                ta.permute(0, 2, 1, 3).flatten(2, 3).to(in_dtype).contiguous()
+            )
             del ta
 
             # Image queries streamed in chunks directly into img_attn_output
@@ -473,7 +493,9 @@ def _make_chunked_flux3_attn_processor(orig_proc: Any, chunk_tokens: int) -> Any
 
 
 def install_discrete_mps_chunked_attention(
-    transformer: Any, logger: Any = None, chunk_tokens: int = 1024
+    transformer: Any,
+    logger: Any = None,
+    chunk_tokens: int = 1024,
 ) -> int:
     """Wrap supported DiT attention processors (ZSingleStreamAttnProcessor,
     QwenDoubleStreamAttnProcessor2_0, Flux3AttnProcessor) on discrete MPS so 2K sequences stream
@@ -543,7 +565,11 @@ def install_discrete_mps_flux3_const_mod(transformer: Any, logger: Any = None) -
 
             def _make_mod_fwd(m: Any, fn: Any):
                 def _const_mod_forward(temb: Any) -> Any:
-                    if isinstance(temb, torch.Tensor) and temb.device.type == "mps" and _is_const_seq(temb):
+                    if (
+                        isinstance(temb, torch.Tensor)
+                        and temb.device.type == "mps"
+                        and _is_const_seq(temb)
+                    ):
                         out1 = m.linear(temb[:, :1])
                         return out1.expand(temb.shape[0], temb.shape[1], out1.shape[-1])
                     return fn(temb)

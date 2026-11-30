@@ -82,7 +82,10 @@ def te_quant_picked_automatically(mode: Any) -> bool:
 
 
 def resolve_te_quant_request(
-    value: Optional[str], auto_scheme: Optional[str], *, target: Any = None
+    value: Optional[str],
+    auto_scheme: Optional[str],
+    *,
+    target: Any = None,
 ) -> tuple[Optional[str], bool]:
     """Unset or auto takes the family's auto scheme, but a miss falls back to dense instead of refusing."""
     if not te_quant_is_auto(value):
@@ -92,7 +95,6 @@ def resolve_te_quant_request(
         if target is None:
             try:
                 import torch
-
                 on_discrete_mps = torch.backends.mps.is_available()
             except (ImportError, AttributeError, RuntimeError):
                 pass
@@ -412,10 +414,15 @@ def _quantize_text_encoders(
                         continue
                     for m_name, mod in enc.named_modules():
                         if (
-                            isinstance(mod, nn.Embedding)
-                            and getattr(mod, "weight", None) is not None
-                            and int(mod.weight.numel()) >= 16_000_000
-                        ) or m_name == "visual" or m_name.startswith("visual.") or ".visual." in m_name:
+                            (
+                                isinstance(mod, nn.Embedding)
+                                and getattr(mod, "weight", None) is not None
+                                and int(mod.weight.numel()) >= 16_000_000
+                            )
+                            or m_name == "visual"
+                            or m_name.startswith("visual.")
+                            or ".visual." in m_name
+                        ):
                             continue
                         for p in mod.parameters(recurse = False):
                             if p.is_floating_point() and p.dtype != t_dt:

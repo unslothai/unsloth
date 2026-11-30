@@ -1283,7 +1283,12 @@ def snapshot_device_memory(target: Any) -> DeviceMemory:
             # Reserve 512 MiB for macOS WindowServer / compositor on discrete GPUs (driver_allocated_memory only counts this process).
             ws_free = max(0, working_set - in_use - 512)
             return DeviceMemory(
-                backend, device, "discrete_vram", ws_free, working_set, metal_working_set_mib = working_set
+                backend,
+                device,
+                "discrete_vram",
+                ws_free,
+                working_set,
+                metal_working_set_mib = working_set,
             )
         # One CPU/GPU pool, so offload is pointless. The device is Metal's recommended working set (what the GPU holds
         # with good performance; allocations past it succeed and page), bounded by the RAM available right now.
@@ -1505,6 +1510,7 @@ def settled_snapshot_device_memory(
     if device == "mps":
         try:
             import torch
+
             empty_cache = getattr(getattr(torch, "mps", None), "empty_cache", None)
             mps_backend = getattr(getattr(torch, "backends", None), "mps", None)
             if callable(empty_cache) and mps_backend is not None and mps_backend.is_available():
@@ -2906,7 +2912,11 @@ def _unified_oversize_source() -> str:
 def unified_capacity_memory(memory: DeviceMemory) -> DeviceMemory:
     """Unified memory: free = total; mps RAM is re-read so residents don't shrink the pick."""
     capacity = replace(memory, free_mib = memory.total_mib)
-    if getattr(memory, "device", None) != "mps" or not memory.is_unified or memory.metal_working_set_mib is None:
+    if (
+        getattr(memory, "device", None) != "mps"
+        or not memory.is_unified
+        or memory.metal_working_set_mib is None
+    ):
         return capacity
     try:
         total, _free = _system_memory_mib()
@@ -9584,7 +9594,9 @@ def _install_discrete_mps_zero_copy_groups(
 
 
 def _install_discrete_mps_cpu_embedding(
-    encoder: Any, compute_dtype: Any = None, logger: Any = None
+    encoder: Any,
+    compute_dtype: Any = None,
+    logger: Any = None,
 ) -> int:
     """Keep huge token embedding tables (>= 16M elems, e.g. Qwen3-VL 1.24 GB) on CPU on discrete MPS,
     running the index lookup on CPU and transferring only the tiny [B, S, H] output tensor to MPS."""
@@ -9637,7 +9649,9 @@ def _install_discrete_mps_cpu_embedding(
 
 
 def _install_discrete_mps_vae_phase_offload(
-    comp: Any, onload: Any, logger: Any = None
+    comp: Any,
+    onload: Any,
+    logger: Any = None,
 ) -> bool:
     """Keep VAE (or other large non-streamed companion) on CPU during encode/denoise on discrete MPS,
     moving it to MPS in FP16 only for decode/encode and dropping back via zero-copy CPU shadows."""
@@ -9667,7 +9681,9 @@ def _install_discrete_mps_vae_phase_offload(
     for t in (*comp.parameters(), *comp.buffers()):
         data = t.data
         target_dt = vae_dtype if data.is_floating_point() else data.dtype
-        needs_nchw = data.ndim == 4 and not data.is_contiguous(memory_format = torch.contiguous_format)
+        needs_nchw = data.ndim == 4 and not data.is_contiguous(
+            memory_format = torch.contiguous_format
+        )
         if data.device.type != "cpu" or data.dtype != target_dt or needs_nchw:
             if data.ndim == 4:
                 data = data.to(device = "cpu", dtype = target_dt, memory_format = torch.contiguous_format)
@@ -9722,7 +9738,11 @@ def _install_discrete_mps_vae_phase_offload(
             return obj.to(out_dt)
         if isinstance(obj, tuple):
             return tuple(_cast_out(x, out_dt) for x in obj)
-        if hasattr(obj, "sample") and isinstance(obj.sample, torch.Tensor) and obj.sample.is_floating_point():
+        if (
+            hasattr(obj, "sample")
+            and isinstance(obj.sample, torch.Tensor)
+            and obj.sample.is_floating_point()
+        ):
             obj.sample = obj.sample.to(out_dt)
             return obj
         return obj
@@ -10150,8 +10170,12 @@ def _apply_group_offload(
                         if _enc_dt not in (torch.float32, torch.bfloat16, torch.float16):
                             from .diffusion_device import mps_discrete_dtype
                             _enc_dt = mps_discrete_dtype(torch)
-                    _install_discrete_mps_cpu_embedding(module, compute_dtype = _enc_dt, logger = logger)
-                    _install_discrete_mps_zero_copy_groups(module, logger = logger, sequential_hint = True)
+                    _install_discrete_mps_cpu_embedding(
+                        module, compute_dtype = _enc_dt, logger = logger
+                    )
+                    _install_discrete_mps_zero_copy_groups(
+                        module, logger = logger, sequential_hint = True
+                    )
                     # Reclaim Metal pools cleanly after every full encoder forward pass.
                     if not getattr(module, "_unsloth_mps_enc_reclaim", False):
                         module.register_forward_hook(
