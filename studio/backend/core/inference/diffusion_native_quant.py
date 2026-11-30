@@ -1075,6 +1075,12 @@ def native_linear_class():
                     return out
             if self.rot_group:
                 x = self._rotate(x)
+            if self.scheme == NATIVE_INT8 and x.device.type == "mps":
+                from .metal_rdna_te import int8_linear_mps
+
+                fused = int8_linear_mps(x, self.weight_q, self.weight_scale, self.bias)
+                if fused is not None:
+                    return fused
             if (
                 self.act_int8
                 and x.is_cuda

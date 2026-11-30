@@ -181,6 +181,12 @@ def _int8_convrot_linear_class() -> Any:
         def forward(self, x: Any) -> Any:  # noqa: D102
             h = build_convrot_hadamard(self.group_size, device = x.device, dtype = x.dtype)
             rotated = rotate_convrot_activation(x, h, self.group_size)
+            if rotated.device.type == "mps":
+                from .metal_rdna_te import int8_linear_mps
+
+                fused = int8_linear_mps(rotated, self.weight, self.weight_scale, self.bias)
+                if fused is not None:
+                    return fused
             if getattr(self, "scale_weight_first", False):
                 weight = (self.weight.to(torch.float32) * self.weight_scale).to(x.dtype)
                 out = torch.nn.functional.linear(rotated, weight)

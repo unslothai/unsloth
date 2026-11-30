@@ -5929,8 +5929,8 @@ class DiffusionBackend:
                 )
         # Check the mode the loader will attempt, not the raw request (explicit int8 without keep-bf16 becomes layerwise fp8), else valid loads are refused.
         te_effective = effective_te_quant(te_mode, getattr(fam, "name", None))
-        if te_effective is not None and normalize_te_quant(te_mode) == "int8":
-            # int8 depends on whether the hosted int8 ConvRot file will really load for this base and device.
+        if te_effective is not None and normalize_te_quant(te_mode) in ("int8", "int4"):
+            # int8/int4 depend on hosted ConvRot files or discrete MPS Metal RDNA1 support.
             te_effective = preflight_te_quant(
                 te_mode,
                 fam,
@@ -8015,7 +8015,10 @@ class DiffusionBackend:
         try:
             from .diffusion_te_prequant import TE_PREQUANT_SCHEMES
 
-            if normalize_te_quant(text_encoder_quant) not in TE_PREQUANT_SCHEMES:
+            norm_te = normalize_te_quant(text_encoder_quant)
+            if norm_te not in TE_PREQUANT_SCHEMES and not (
+                norm_te == "int4" and mps_is_discrete()
+            ):
                 return {}
             from huggingface_hub import HfApi
 
@@ -13501,6 +13504,7 @@ class DiffusionBackend:
                         family = fam.name,
                         offload_active = plan.offload_policy != OFFLOAD_NONE,
                         logger = logger,
+                        source_root = _base_local_dir or fetch_base,
                     )
                     self._raise_if_load_cancelled(_load_token)
                     te_quant = te_outcome.mode

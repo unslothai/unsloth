@@ -445,8 +445,10 @@ _TE_DENSE_SIBLING_GB = {
 def te_dense_sibling_gb(fam: Any, te_quant_mode: Any) -> float:
     """GB of the family's text-encoder term that stays dense bf16 beside a hosted pre-cast file for this pick."""
     try:
-        from .diffusion_precision import TE_QUANT_INT8, normalize_te_quant
-        if normalize_te_quant(te_quant_mode) != TE_QUANT_INT8 and not _auto_pick(te_quant_mode):
+        from .diffusion_precision import TE_QUANT_INT4, TE_QUANT_INT8, normalize_te_quant
+        if normalize_te_quant(te_quant_mode) not in (TE_QUANT_INT8, TE_QUANT_INT4) and not _auto_pick(
+            te_quant_mode
+        ):
             return 0.0
     except Exception:  # noqa: BLE001
         return 0.0
@@ -662,8 +664,10 @@ def auto_int8_takes_file_only(te_quant_mode: Any) -> bool:
     fraction, not ``TE_PREQUANT_BUDGET_SCALE``: that ceiling covers an fp8 file this pick never opens, and pricing it
     oversized every auto load by up to 1.6 GB (Qwen-Image-2.1: 0.65 against the file's 0.533 of 17.5 GB)."""
     try:
-        from .diffusion_precision import TE_QUANT_INT8, normalize_te_quant
-        return normalize_te_quant(te_quant_mode) == TE_QUANT_INT8 and _auto_pick(te_quant_mode)
+        from .diffusion_precision import TE_QUANT_INT4, TE_QUANT_INT8, normalize_te_quant
+        return normalize_te_quant(te_quant_mode) in (TE_QUANT_INT8, TE_QUANT_INT4) and _auto_pick(
+            te_quant_mode
+        )
     except Exception:  # noqa: BLE001
         return False
 
@@ -673,7 +677,7 @@ def _int8_convrot_only(te_quant_mode: Optional[str], target: Any) -> bool:
     try:
         from .diffusion_precision import TE_QUANT_FP8, normalize_te_quant, te_quant_supported
         return (
-            normalize_te_quant(te_quant_mode) == "int8"
+            normalize_te_quant(te_quant_mode) in ("int8", "int4")
             and int8_convrot_te_runs_on(target)
             and not te_quant_supported(target, TE_QUANT_FP8)
         )
@@ -1215,6 +1219,10 @@ def te_prequant_sources(
 
         auto = te_quant_picked_automatically(te_quant_mode)
         mode = normalize_te_quant(te_quant_mode)
+        # Discrete MPS INT4 reuses the compact hosted INT8-ConvRot checkpoint as its source when
+        # available (avoiding a 16 GB dense download), then packs & caches INT4 locally via mmap.
+        if mode == "int4" and int8_convrot_te_runs_on(target):
+            mode = "int8"
         if mode not in TE_PREQUANT_SCHEMES:
             return {}
         family = getattr(fam, "name", None)
@@ -1364,6 +1372,7 @@ def load_prequant_text_encoder(
     failures: Optional[list] = None,
     config_source: Optional[str] = None,
     drop_vision: bool = False,
+    keep_mmap_bf16: bool = False,
 ) -> Optional[Any]:
     """Load the pre-cast text encoder described by ``source`` (on CPU, for pipeline
     assembly to place), with the layerwise upcast hooks already installed.
@@ -1496,7 +1505,8 @@ def load_prequant_text_encoder(
             setattr(config, key, value)
         if file_scheme == "int8":
             encoder = _build_int8_convrot_encoder(
-                encoder_cls, config, state_dict, dtype = dtype, trim = trim, drop_vision = drop_vision
+                encoder_cls, config, state_dict, dtype = dtype, trim = trim, drop_vision = drop_vision,
+                keep_mmap_bf16 = keep_mmap_bf16,
             )
             setattr(encoder, TE_PREQUANT_SCHEME_ATTR, "int8")
             _tag_weight_files(encoder, path)
@@ -1668,7 +1678,14 @@ def _te_prequant_pipe_kwargs(
     failures: list = []
     cause = ""
     try:
-        from .diffusion_precision import TE_QUANT_FP8, normalize_te_quant, te_quant_supported
+        from .diffusion_device import mps_is_discrete
+        from .diffusion_precision import (
+            TE_QUANT_FP8,
+            TE_QUANT_INT4,
+            TE_QUANT_INT8,
+            normalize_te_quant,
+            te_quant_supported,
+        )
         from .diffusion_te_vision import family_drops_vision_tower
         from .diffusion_text_encoder_trim import family_trims_lm_head
 
@@ -1681,6 +1698,9 @@ def _te_prequant_pipe_kwargs(
             )
         # Non-empty only for a hosted scheme (see te_prequant_sources' gate).
         mode = normalize_te_quant(te_quant_mode) or TE_QUANT_FP8
+        # Discrete MPS INT4 builds from the compact hosted INT8-ConvRot checkpoint when available.
+        if mode == TE_QUANT_INT4 and int8_convrot_te_runs_on(target):
+            mode = TE_QUANT_INT8
         injected: dict[str, Any] = {}
         for component, source in sources.items():
             if component in skip_components:
@@ -1703,6 +1723,9 @@ def _te_prequant_pipe_kwargs(
                 failures = failures,
                 config_source = config_source,
                 drop_vision = drop_vision,
+                keep_mmap_bf16 = (
+                    getattr(target, "device", None) == "mps" and mps_is_discrete()
+                ),
             )
             fp8_names = tuple(
                 n for n in te_candidate_filenames(source) if n != getattr(source, "filename", None)
@@ -1974,6 +1997,7 @@ def _build_int8_convrot_encoder(
     dtype: Any,
     trim: bool,
     drop_vision: bool = False,
+    keep_mmap_bf16: bool = False,
 ) -> Any:
     """Every Linear with a ``<name>.weight_scale`` becomes MiniMax-H3's ``Int8ConvRotLinear``, the rest loads dense in
     ``dtype``. Plain tensors, so ``Module.to()`` and group offloading work. Raises on any mismatch. ``drop_vision``
@@ -2058,7 +2082,11 @@ def _build_int8_convrot_encoder(
     def _kept_fp32(key: str) -> bool:
         return any(token in key.split(".") for token in keep_fp32)
 
-    # Storage dtypes stay (int8 payload, float32 scales); every dense float tensor follows the compute dtype.
+    # Storage dtypes stay (int8 payload, float32 scales); every dense float tensor follows the compute dtype,
+    # except on discrete MPS fp32 where keeping huge mmap'd bf16 weights (embed_tokens, visual tower) avoids
+    # copying gigabytes into dirty anonymous host RAM.
+    keep_mmap_bf16 = keep_mmap_bf16 and dtype is torch.float32
+    kept_visual_bf16 = False
     for key, tensor in list(state_dict.items()):
         if (
             tensor.is_floating_point()
@@ -2067,6 +2095,14 @@ def _build_int8_convrot_encoder(
             and tensor.dtype != dtype
             and not (tensor.dtype == torch.float32 and _kept_fp32(key))
         ):
+            if keep_mmap_bf16 and (
+                "embed_tokens" in key
+                or ".visual." in key
+                or key.startswith("visual.")
+            ):
+                if ".visual." in key or key.startswith("visual."):
+                    kept_visual_bf16 = True
+                continue
             state_dict[key] = tensor.to(dtype)
     # Dense block Linears would overrun the budget; fp32-kept modules (UMT5 wo) stay dense.
     dense = [
@@ -2095,6 +2131,35 @@ def _build_int8_convrot_encoder(
         raise ValueError(f"{len(stranded)} tensor(s) still on the meta device, e.g. {stranded[0]}")
     encoder.requires_grad_(False)
     encoder.eval()
+    if kept_visual_bf16:
+        visual = getattr(getattr(encoder, "model", None), "visual", None) or getattr(
+            encoder, "visual", None
+        )
+        if visual is not None and not getattr(visual, "_unsloth_mps_visual_cast", False):
+
+            def _cast_to_bf16(val: Any) -> Any:
+                if isinstance(val, torch.Tensor) and val.is_floating_point() and val.dtype != torch.bfloat16:
+                    return val.to(torch.bfloat16)
+                return val
+
+            def _cast_to_f32(val: Any) -> Any:
+                if isinstance(val, torch.Tensor) and val.is_floating_point() and val.dtype != torch.float32:
+                    return val.to(torch.float32)
+                if isinstance(val, tuple):
+                    return tuple(_cast_to_f32(v) for v in val)
+                if isinstance(val, list):
+                    return [_cast_to_f32(v) for v in val]
+                return val
+
+            visual.register_forward_pre_hook(
+                lambda _m, args, kwargs: (
+                    tuple(_cast_to_bf16(a) for a in args),
+                    {k: _cast_to_bf16(v) for k, v in kwargs.items()},
+                ),
+                with_kwargs = True,
+            )
+            visual.register_forward_hook(lambda _m, _a, out: _cast_to_f32(out))
+            visual._unsloth_mps_visual_cast = True
     return encoder
 
 
