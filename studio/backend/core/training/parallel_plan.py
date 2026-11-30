@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import sys
 import threading
 import time
@@ -217,12 +218,22 @@ def detect_host(max_age_s: float = 5.0) -> dict:
         "multi_process_reason": reason,
         "gpus": gpus,
         "core": core_axes(),
+        # False on a UUID / MIG mask: /start refuses a plan that pins a subset of it.
+        "pins_gpu_ids": _mask_takes_gpu_ids(),
         "transformers": _transformers_version(),
         "torch": _torch_version(),
     }
     with _HOST_LOCK:
         _HOST_CACHE.update(at = time.monotonic(), value = host)
     return host
+
+
+def _mask_takes_gpu_ids() -> bool:
+    try:
+        from utils.hardware import hardware as hw
+        return bool(hw._get_parent_visible_gpu_spec().get("supports_explicit_gpu_ids", True))
+    except Exception:  # noqa: BLE001 -- the same default as the /start check
+        return True
 
 
 def _torch_version() -> tuple:
@@ -321,6 +332,26 @@ def model_facts(
         facts["family"] = str(getattr(config, "model_type", "") or "")
         facts["multimodal"] = getattr(config, "vision_config", None) is not None
         facts.update(_config_traits(config))
+        text = (
+            config.get_text_config()
+            if callable(getattr(config, "get_text_config", None))
+            else config
+        )
+        experts = next(
+            (
+                getattr(text, key)
+                for key in (
+                    "num_local_experts",
+                    "num_experts",
+                    "n_routed_experts",
+                    "moe_num_experts",
+                )
+                if isinstance(getattr(text, key, None), int) and getattr(text, key)
+            ),
+            None,
+        )
+        if isinstance(experts, int):
+            facts["num_experts"] = experts
     return facts
 
 
@@ -363,14 +394,51 @@ def _single_process_feature(request: dict) -> Optional[str]:
     return None
 
 
-def _spec_for(mode: str, world: int, custom: Optional[str]) -> str:
+_BARE_FLAGS = ("fsdp", "fsdp2")
+
+
+def _normalize_spec(raw: Optional[str]) -> str:
+    """A bare switch ("fsdp,cp=2") reads as fsdp=1; Core takes only key=value parts. A bare size ("tp") stays
+    as written, so Core refuses it instead of it meaning 1."""
+    parts = [p.strip() for p in str(raw or "").replace(";", ",").split(",")]
+    return ",".join(f"{p}=1" if p.lower() in _BARE_FLAGS else p for p in parts if p)
+
+
+def _ep_size(world: int, experts: Optional[int] = None) -> int:
+    """Expert parallel ranks for `world` GPUs: the largest ep dividing the world and the expert count with at
+    least 2 experts per rank (world / ep replica groups; models/ep_native.py ep_size_for). An ep past that leaves
+    ranks holding only zero padding experts (Mixtral's 8 at ep=8: 4 idle ranks, while ep=4 x 2 replicas holds the
+    same bytes per rank). The whole world when the count is unknown or no ep > 1 divides it."""
+    if not isinstance(experts, int) or isinstance(experts, bool) or experts < 2:
+        return world
+    sizes = [
+        ep
+        for ep in range(2, world + 1)
+        if world % ep == 0 and experts % ep == 0 and experts // ep >= 2
+    ]
+    return max(sizes) if sizes else world
+
+
+def _spec_for(
+    mode: str,
+    world: int,
+    custom: Optional[str],
+    experts: Optional[int] = None,
+) -> str:
     if mode == DDP:
         return f"dp={world}"
     if mode == FSDP2:
         return f"dp={world},fsdp=1"
-    if mode in (TP, PP, CP, EP):
+    if mode == EP:
+        return f"ep={_ep_size(world, experts)}"
+    if mode in (TP, PP, CP):
         return f"{_AXIS_OF_MODE[mode]}={world}"
-    return str(custom or "").strip()
+    return _normalize_spec(custom)
+
+
+def _spec_example(world: int) -> str:
+    """dp over every GPU: a hint every run accepts (a tp axis is refused for some models)."""
+    return f"dp={max(world, 1)}"
 
 
 def _parse_spec(raw: str, world: int) -> dict:
@@ -381,12 +449,15 @@ def _parse_spec(raw: str, world: int) -> dict:
         )
     if not raw:
         raise ParallelPlanError(
-            "parallel_bad_spec", CUSTOM, 'Custom layout needs a parallel_spec such as "dp=2,tp=2".'
+            "parallel_bad_spec",
+            CUSTOM,
+            f'Custom layout needs a layout such as "{_spec_example(world)}".',
         )
     ep_requested = any(
         part.split("=", 1)[0].strip().lower() in ("ep", "ep_size")
         for part in raw.replace(";", ",").split(",")
     )
+    raw = _normalize_spec(raw)
     try:
         spec = env.parse_parallel_spec(raw, source = "parallel_spec")
     except ValueError as exc:
@@ -398,7 +469,9 @@ def _parse_spec(raw: str, world: int) -> dict:
         )
     if not spec:
         raise ParallelPlanError(
-            "parallel_bad_spec", CUSTOM, 'Custom layout needs a parallel_spec such as "dp=2,tp=2".'
+            "parallel_bad_spec",
+            CUSTOM,
+            f'Custom layout needs a layout such as "{_spec_example(world)}".',
         )
     sizes = {k: int(spec.get(k, 1)) for k in ("tp", "pp", "cp")}
     sizes["ep"] = int(spec.get("ep", 1)) if not isinstance(spec.get("ep"), bool) else 1
@@ -444,7 +517,21 @@ def _core_check(
     ep_blocker = model.get("ep_blocker")
     if ep_blocker is None and ep > 1 and callable(getattr(caps, "_ep_blocker", None)):
         # Only the model_type is known here: Core's table of families expert parallel cannot shard.
-        ep_blocker = caps._ep_blocker(str(model.get("family") or ""), ep)
+        # A 4-bit load can change the experts layout (gpt-oss: per-expert Linear4bit lists).
+        family = str(model.get("family") or "")
+        four_bit = model.get("mode") == "qlora" or (
+            model.get("mode") != "full"
+            and "bnb-4bit" in str(request.get("model_name") or "").lower()
+        )
+        try:
+            ep_blocker = caps._ep_blocker(
+                family, ep, load_in_4bit = four_bit, experts = model.get("num_experts")
+            )
+        except TypeError:  # a Core before the load_in_4bit / experts arguments
+            try:
+                ep_blocker = caps._ep_blocker(family, ep, load_in_4bit = four_bit)
+            except TypeError:
+                ep_blocker = caps._ep_blocker(family, ep)
     values = {
         "trainer": model.get("trainer", "sft"),
         "family": model.get("family", ""),
@@ -469,15 +556,74 @@ def _core_check(
     }
     query = caps.Query(**{k: v for k, v in values.items() if k in fields and v is not None})
     try:
-        # cp_backend "auto" resolves only at load, so the cell check is left to Unsloth then.
-        caps.check(query, cells = not (sizes["cp"] > 1 and cp_backend is None))
+        # Core's rules only: its cell gate reads what the load knows (attention, compile, traits, router aux
+        # loss) and runs at load, where Studio rewords its refusal (plain_training_error).
+        caps.check(query, cells = False)
     except NotImplementedError as exc:
         text = str(exc)
         message, _, alternative = text.partition(" Instead: ")
+        layout = text.rsplit(" (layout ", 1)[1] if " (layout " in text else ""
         alternative = alternative.rsplit(" (layout", 1)[0].strip().rstrip(".") or None
+        if _REASON_BELOW in message:
+            # Core names the model's own reason only in its layout tail ("...; models/tp_native.py: <why>)").
+            tail = layout[:-1] if layout.endswith(")") else layout
+            detail = tail.rsplit("; ", 1)[-1].partition(": ")[2].strip()
+            if not detail and ep > 1 and ep_blocker and message.startswith("Unsloth: ep x model:"):
+                detail = str(ep_blocker).strip().rstrip(".")
+            message = message.split(": models/", 1)[0] + (f": {detail}." if detail else ".")
         raise ParallelPlanError(
-            "parallel_unsupported", request.get("parallel_mode"), message.strip(), alternative
+            "parallel_unsupported",
+            request.get("parallel_mode"),
+            _plain_core_message(message),
+            alternative,
         )
+
+
+# Core's cell gate (parallel_capabilities.check, at load): a layout it has no parity / engagement evidence for.
+_UNVERIFIED = "has no numeric parity / engagement / compile evidence"
+_AXIS_WORDS = (
+    ("ep", "expert parallel"),
+    ("tp", "tensor parallel"),
+    ("pp", "pipeline parallel"),
+    ("cp", "context parallel"),
+)
+
+
+def plain_training_error(text: str) -> str:
+    """A training error as the Train page shows it: Core's cell-gate refusal names test cells and internal tooling,
+    so it is reworded from its layout and model family."""
+    if not (isinstance(text, str) and _UNVERIFIED in text):
+        return text
+    family = re.search(r"family='([^']+)'", text) or re.search(
+        r"cell '(?:MoE )?([a-z0-9_.]+) x ", text
+    )
+    layout = re.search(r"\(layout ([^)]*)\)", text)
+    sizes = dict(re.findall(r"\b(ep|tp|pp|cp) (\d+)", layout.group(1) if layout else ""))
+    words = " with ".join(label for axis, label in _AXIS_WORDS if int(sizes.get(axis, 1)) > 1)
+    subject = (words or "this multi-GPU layout") + (f" for {family.group(1)}" if family else "")
+    return (
+        f"Unsloth has not verified {subject} with these settings yet, so it refuses to train it. "
+        "Use DDP or FSDP2."
+    )
+
+
+_REASON_BELOW = "(its reason follows the layout below)"
+# Core's rule prefix ("Unsloth: pp x packing: ..."), dropped from the Train page message.
+_CORE_RULE_PREFIX = re.compile(r"^(?:Unsloth:\s*)?(?:[a-z0-9_]+(?: x [a-z0-9_]+)+:\s*)?")
+
+
+def _plain_core_message(message: str) -> str:
+    text = _CORE_RULE_PREFIX.sub("", message.strip(), count = 1)
+    return text[:1].upper() + text[1:] if text else message.strip()
+
+
+def _too_big(need: float, largest: dict, host: dict) -> str:
+    """Why a run that DDP could not take is sharded, claiming only what was checked: the freest card."""
+    if not _fits(need, [largest]):
+        return "more than any one GPU has room for"
+    if not host.get("pins_gpu_ids", True):
+        return "and not every GPU has room for a full copy, while this GPU mask cannot keep a run to one card"
+    return "and not every GPU has room for a full copy"
 
 
 def _fits(need_gb: Optional[float], gpus: list) -> bool:
@@ -538,7 +684,11 @@ def _mode_rows(host: dict, model: Optional[dict], request: dict, gpus: list) -> 
         ):
             try:
                 _core_check(
-                    _sizes_for(mode, n_gpus), model, host, {**request, "parallel_mode": mode}, gpus
+                    _sizes_for(mode, n_gpus, model.get("num_experts")),
+                    model,
+                    host,
+                    {**request, "parallel_mode": mode},
+                    gpus,
                 )
             except ParallelPlanError as exc:
                 reason = exc.payload["message"]
@@ -548,14 +698,18 @@ def _mode_rows(host: dict, model: Optional[dict], request: dict, gpus: list) -> 
     return rows
 
 
-def _sizes_for(mode: str, world: int) -> dict:
+def _sizes_for(
+    mode: str,
+    world: int,
+    experts: Optional[int] = None,
+) -> dict:
     sizes = {"dp": 1, "tp": 1, "pp": 1, "cp": 1, "ep": 1, "fsdp": False}
     if mode in (DDP, FSDP2):
         sizes["dp"] = world
         sizes["fsdp"] = mode == FSDP2
     elif mode == EP:
         sizes["dp"] = world
-        sizes["ep"] = world
+        sizes["ep"] = _ep_size(world, experts)
     else:
         sizes[_AXIS_OF_MODE[mode]] = world
     return sizes
@@ -565,6 +719,16 @@ def _estimate_row(model: dict, n: int) -> dict:
     single = model.get("required_gb")
     sharded = (model.get("per_gpu_gb") or {}).get(max(n, 1))
     return {"single": single, "ddp": single, "fsdp2": sharded, "layer_split": sharded}
+
+
+def _gpus_differ(gpus: list) -> bool:
+    return len({(g["name"], round(g["total_gb"])) for g in gpus}) > 1
+
+
+def _mixed_gpu_note(mode: str) -> str:
+    if mode in (DDP, FSDP2, EP):
+        return "These GPUs differ; data parallel runs at the pace of the slowest."
+    return "These GPUs differ; every GPU holds an equal share, so the slowest and smallest set the pace and the limit."
 
 
 def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
@@ -586,6 +750,7 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
     gpus = _usable_gpus(host, gpu_ids)
     model = model or {}
     warnings: list = []
+    notes: list = []  # host facts, shown muted; warnings are risks of this run
     feature = _single_process_feature(request)
     multi_reason = host.get("multi_process_reason") or (
         f"{feature} train in one process." if feature else None
@@ -600,8 +765,30 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
     ) -> dict:
         multi = mode in MULTI_PROCESS_MODES
         n = len(chosen)
-        if multi and len({(g["name"], round(g["total_gb"])) for g in chosen}) > 1:
-            warnings.append("These GPUs differ; data parallel runs at the pace of the slowest.")
+        if multi and _gpus_differ(chosen):
+            notes.append(_mixed_gpu_note(mode))
+        env: dict = {}
+        sizes = None
+        if mode == FSDP2:
+            sizes = {"fsdp": True}
+        elif mode == CUSTOM and spec:
+            try:
+                sizes = _parse_spec(spec, n)
+            except ParallelPlanError:
+                sizes = None
+        if sizes and sizes.get("fsdp") and need is not None and chosen and not _fits(need, chosen):
+            # Core keeps FSDP2 blocks gathered when the weights alone fit a card, ignoring optimizer state.
+            env["UNSLOTH_FSDP2_LAYOUT"] = "sharded"
+        if multi and sizes and sizes.get("fsdp") and model.get("is_moe"):
+            warnings.append(
+                "FSDP2 trains mixture-of-experts models many times slower than DDP; use DDP when the model fits "
+                "each GPU."
+            )
+        per_gpu = _estimate_row(model, n or 1)
+        if mode == LAYER_SPLIT and not n:
+            per_gpu["layer_split"] = (
+                None  # unpinned: the start-time selection picks the cards, so no count yet
+            )
         return {
             "requested_mode": requested or AUTO,
             "mode": mode,
@@ -611,11 +798,13 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
             "launcher": "multi_process" if multi else "single_process",
             "distributed_backend": host.get("distributed_backend") if multi else None,
             "reason": reason,
-            "estimate": {"required_gb": need, "per_gpu_gb": _estimate_row(model, n or 1)},
+            "estimate": {"required_gb": need, "per_gpu_gb": per_gpu},
             "is_moe": bool(model.get("is_moe")),
             "warnings": warnings,
+            "notes": notes,
             "modes": _mode_rows(host, model or None, request, gpus),
             "error": None,
+            "env": env if multi else {},
         }
 
     def _legacy(why: str) -> dict:
@@ -638,26 +827,10 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
         if multi_reason:
             return _legacy(multi_reason)
         core = host.get("core") or {}
-        # EP needs fused expert stacks; transformers 4.x leaves most families unfused (refused at load).
-        if (
-            model.get("is_moe")
-            and core.get(EP)
-            and tuple(host.get("transformers") or (5, 0)) >= (5, 0)
-        ):
-            try:
-                _core_check(
-                    _sizes_for(EP, len(gpus)), model, host, {**request, "parallel_mode": EP}, gpus
-                )
-                return _result(
-                    EP,
-                    gpus,
-                    "Mixture-of-experts model: its experts are split across the GPUs (expert parallel).",
-                    _spec_for(EP, len(gpus), None),
-                )
-            except ParallelPlanError:
-                pass
         if need is None:
             return _legacy("The model size could not be estimated, so Studio keeps one process.")
+        # Never auto-pick expert parallel: DDP has no per-layer all-to-all (OLMoE-1B-7B, 2 GPUs: DDP 240 s,
+        # ep 570 s), and only Core knows what an ep rank holds, while FSDP2 shards any model.
         if _fits(need, gpus) and core.get(DDP):
             try:
                 _core_check(
@@ -671,6 +844,16 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
                 )
             except ParallelPlanError:
                 pass
+        # Multi-process layouts give equal shares, so the smallest card caps them: train on the largest alone.
+        largest = max(gpus, key = lambda g: (g["free_gb"], -g["index"]))
+        if host.get("pins_gpu_ids", True) and _fits(need, [largest]):
+            return _result(
+                SINGLE,
+                [largest],
+                f"The model needs about {need:.1f} GB"
+                + ("" if _fits(need, gpus) else ", and not every GPU has room for a full copy")
+                + f"; GPU {largest['index']} ({largest['name']}) holds it whole, so it trains there alone.",
+            )
         shard = (model.get("per_gpu_gb") or {}).get(len(gpus))
         if core.get(FSDP2) and shard is not None and _fits(shard, gpus):
             try:
@@ -684,7 +867,8 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
                 return _result(
                     FSDP2,
                     gpus,
-                    f"The model needs about {need:.1f} GB, more than one GPU holds; sharded over {len(gpus)} GPUs it needs about {shard:.1f} GB each (FSDP2).",
+                    f"The model needs about {need:.1f} GB, {_too_big(need, largest, host)}; sharded over "
+                    f"{len(gpus)} GPUs it needs about {shard:.1f} GB each (FSDP2).",
                     _spec_for(FSDP2, len(gpus), None),
                 )
             except ParallelPlanError:
@@ -759,8 +943,11 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
             'parallel_mode "ddp" or "fsdp2"',
         )
     world = len(gpus)
-    spec = _spec_for(requested, world, custom)
-    sizes = _parse_spec(spec, world) if requested == CUSTOM else _sizes_for(requested, world)
+    experts = model.get("num_experts")
+    spec = _spec_for(requested, world, custom, experts)
+    sizes = (
+        _parse_spec(spec, world) if requested == CUSTOM else _sizes_for(requested, world, experts)
+    )
     if requested == CUSTOM:
         core = host.get("core") or {}
         for axis, mode in (("ep", EP), ("tp", TP), ("pp", PP), ("cp", CP)):
@@ -776,6 +963,11 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
                 "parallel_mode_unavailable", CUSTOM, f"This Unsloth version has no {_LABEL[FSDP2]}."
             )
     _core_check(sizes, model, host, request, gpus)
+    if requested == EP and sizes["ep"] < world:
+        notes.append(
+            f"{experts} routed experts: expert parallel over {sizes['ep']} GPUs ({experts // sizes['ep']} experts "
+            f"each) x {world // sizes['ep']} replicas, so no GPU holds only padding experts."
+        )
     if requested == DDP and need is not None and not _fits(need, gpus):
         warnings.append(
             f"The model needs about {need:.1f} GB per GPU, which may not fit; FSDP2 shards it."

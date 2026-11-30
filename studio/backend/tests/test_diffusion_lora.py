@@ -173,6 +173,47 @@ def test_lora_unavailable_reason_names_the_cause():
     )
 
 
+def test_nvfp4_bakes_loras_like_int8_and_fp8_policy_bases_included():
+    pipeline = dict(engine = "diffusers", model_kind = "pipeline", transformer_quant = "nvfp4")
+    for family, base in (
+        ("flux.2-klein", None),
+        ("flux.2-klein", "black-forest-labs/FLUX.2-klein-4B"),
+        ("z-image", "Tongyi-MAI/Z-Image-Turbo"),
+        ("flux.1", "black-forest-labs/FLUX.1-schnell"),
+        ("qwen-image-2.1", "Qwen/Qwen-Image-2.1"),
+        ("qwen-image", None),
+    ):
+        assert dl.lora_unavailable_reason(family = family, base_repo = base, **pipeline) is None, (
+            family,
+            base,
+        )
+        assert dl.supports_lora(family = family, base_repo = base, compiled = True, **pipeline)
+    assert "MXFP8" in dl.lora_unavailable_reason(
+        engine = "diffusers", family = "flux.2-klein", model_kind = "pipeline", transformer_quant = "mxfp8"
+    )
+
+
+def test_generate_on_an_nvfp4_build_without_adapters_asks_for_the_reload():
+    import threading
+
+    from core.inference import diffusion as D
+
+    backend = D.DiffusionBackend.__new__(D.DiffusionBackend)
+    for family, base in (
+        ("flux.1", "black-forest-labs/FLUX.1-schnell"),
+        ("flux.2-klein", "black-forest-labs/FLUX.2-klein-4B"),
+    ):
+        state = types.SimpleNamespace(
+            pipe = types.SimpleNamespace(),
+            family = types.SimpleNamespace(name = family),
+            kind = "pipeline",
+            transformer_quant = "nvfp4",
+            base_repo = base,
+        )
+        with pytest.raises(dl.LoraReloadRequiredError):
+            backend._apply_loras(state, [("adapter", 1.0)], threading.Event())
+
+
 def test_resolve_specs_maps_cancelled_to_diffusion_sentinel(tmp_path, monkeypatch):
     # A cancelled Hub download raises RuntimeError("Cancelled"); it maps to the sentinel so the route returns 409.
     def _boom(spec_id, weight, **kw):
@@ -402,6 +443,16 @@ def _fake_state(
 def _backend():
     from core.inference.diffusion import DiffusionBackend
     return DiffusionBackend()
+
+
+def _inductor_builds_cpu_kernels() -> bool:
+    """Inductor compiles CPU kernels with the host C++ compiler; a Windows runner without MSVC on PATH has none."""
+    try:
+        from torch._inductor.cpp_builder import get_cpp_compiler
+        get_cpp_compiler()
+    except Exception:  # noqa: BLE001 -- InvalidCxxCompiler, or a torch without cpp_builder
+        return False
+    return True
 
 
 def test_diffusers_apply_loads_and_sets_adapters(monkeypatch):
@@ -803,6 +854,8 @@ def test_baked_lora_at_weight_zero_compiles_to_the_plain_load(monkeypatch):
 
     from core.inference import diffusion as diff
 
+    if not _inductor_builds_cpu_kernels():
+        pytest.skip("inductor needs a host C++ compiler to build CPU kernels")
     monkeypatch.setattr(
         dl,
         "resolve_specs",

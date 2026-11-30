@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LoRAs on an NVFP4 transformer bake at load like int8 / fp8: the adapters attach to the dense
-model, only the base Linears are quantized, and a per-layer policy sees the plain model."""
+"""A per-layer NVFP4 policy sees the plain model when LoRAs are baked: adapter Linears stay bf16, base Linears
+are matched without PEFT's ``base_layer`` hop."""
 
 from __future__ import annotations
 
@@ -11,13 +11,9 @@ import pytest
 torch = pytest.importorskip("torch")
 nn = torch.nn
 
-from core.inference.diffusion_lora import (  # noqa: E402
-    _DIFFUSERS_LORA_BAKED_QUANT,
-    _DIFFUSERS_LORA_BLOCKED_QUANT,
-    lora_unavailable_reason,
-    supports_lora,
-)
+from core.inference.diffusion_lora import lora_unavailable_reason  # noqa: E402
 from core.inference.diffusion_nvfp4_policy import (  # noqa: E402
+    NVFP4_POLICIES,
     NVFP4Policy,
     PolicyMismatch,
     Rule,
@@ -25,28 +21,20 @@ from core.inference.diffusion_nvfp4_policy import (  # noqa: E402
 )
 
 
-def _gate(quant):
-    return dict(
-        engine = "diffusers", family = "flux.2-klein", model_kind = "diffusers", transformer_quant = quant
-    )
-
-
-@pytest.mark.parametrize("quant", ["nvfp4", "NVFP4"])
-def test_nvfp4_transformer_takes_loras(quant):
-    assert lora_unavailable_reason(**_gate(quant)) is None
-    assert supports_lora(**_gate(quant))
-
-
-def test_nvfp4_bakes_even_when_compiled():
-    # A baked build carries its adapters inside the compiled quantized graph, as int8 / fp8 do.
-    assert lora_unavailable_reason(compiled = True, **_gate("nvfp4")) is None
-
-
-def test_nvfp4_is_baked_and_mxfp8_still_blocked():
-    assert "nvfp4" in _DIFFUSERS_LORA_BAKED_QUANT
-    assert "nvfp4" not in _DIFFUSERS_LORA_BLOCKED_QUANT
-    assert "mxfp8" in _DIFFUSERS_LORA_BLOCKED_QUANT
-    assert "MXFP8" in (lora_unavailable_reason(**_gate("mxfp8")) or "")
+@pytest.mark.parametrize("policy", NVFP4_POLICIES, ids = lambda p: p.policy_id)
+def test_a_policy_nvfp4_base_takes_loras(policy):
+    for base in (*policy.base_repos, None):
+        assert (
+            lora_unavailable_reason(
+                engine = "diffusers",
+                family = policy.family,
+                model_kind = "pipeline",
+                transformer_quant = "nvfp4",
+                compiled = True,
+                base_repo = base,
+            )
+            is None
+        ), (policy.policy_id, base)
 
 
 class _Block(nn.Module):
