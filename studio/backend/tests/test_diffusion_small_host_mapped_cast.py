@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The small-host streamed encoder's layerwise cast must leave the memory-mapped weights in place.
-
-diffusers' stock hook casts back with ``module.to(storage)``: one host forward (the dead-tail probe, before placement)
-swapped every hooked weight it touched for an anonymous copy. On Qwen-Image-2.1's bf16 Qwen3-VL encoder that was the
-1187 MiB token embedding + 372 MiB of layer 0 kept for good, and a full float16 table while it ran (Colab T4, 12.7 GB:
-anon +2.6 GiB during the probe, then OOM)."""
-
 from __future__ import annotations
 
 import pytest
@@ -33,7 +26,7 @@ class _Enc(torch.nn.Module):
 def _pair():
     torch.manual_seed(0)
     enc = _Enc().to(torch.bfloat16)
-    # a weight outside float16's range: the stock round trip rewrote it as inf
+    # beyond float16's range: a float16 round trip turns it into inf
     with torch.no_grad():
         enc.wi.weight[0, 0] = 1e6
     dense = _Enc()
@@ -104,7 +97,7 @@ def test_embedding_never_casts_the_whole_table():
 
 
 def test_hook_still_reports_its_compute_dtype():
-    # MOSS-Image / layer-split read ``get_hook("layerwise_casting").compute_dtype``
+    # MOSS-Image and layer-split read this hook's compute_dtype
     from diffusers.hooks import HookRegistry
 
     enc, _dense = _pair()
@@ -134,8 +127,6 @@ class _Layer(torch.nn.Module):
 
 
 class _Lm(torch.nn.Module):
-    """HF-shaped encoder: first float parameter (norm0) converts, embed_tokens + a decoder stack stream."""
-
     def __init__(self, tie = False):
         super().__init__()
         self.norm0 = torch.nn.LayerNorm(64)
@@ -167,7 +158,6 @@ def _lm_pair(tie = False):
 
 
 def test_token_table_leaves_the_parameter_set_and_stays_the_stored_tensor():
-    # group offload streams every registered parameter; the table must not be one (1187 MiB per encode)
     enc, _dense = _lm_pair()
     table = enc.embed_tokens.weight
     ptr = table.data_ptr()
@@ -203,7 +193,7 @@ def test_first_decoder_layer_is_host_resident_rest_stays_mapped():
     ptrs = {n: p.data_ptr() for n, p in enc.named_parameters()}
     sh.prepare_streamed_encoder_(enc, torch.float16)
     after = {n: p.data_ptr() for n, p in enc.named_parameters()}
-    assert after["layers.0.up.weight"] != ptrs["layers.0.up.weight"]  # own host copy, read once
+    assert after["layers.0.up.weight"] != ptrs["layers.0.up.weight"]
     assert enc.layers[0].up.weight.dtype == torch.bfloat16
     for n in ("layers.1.up.weight", "layers.2.up.weight", "lm_head.weight"):
         assert after[n] == ptrs[n]

@@ -66,9 +66,7 @@ SPILL_DIR_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST_SPILL_DIR"
 _SPILL_DISK_MARGIN_MIB = 2048
 # host bytes quantisation holds at once (bias, scale, D2H staging)
 _SPILL_TRANSIENT_MIB = 256
-# Same-width dense encoder: host room beside the in-RAM int8 DiT for the mapped encoder's page cache and the pinned DiT
-# groups (the encode streams 16.7 GB of Qwen3-VL from the file). Not anon growth: the cast keeps the mapping. Colab T4
-# 12.7 GB, Qwen-Image-2.1 offline, spilled: 3.3 GB MemAvailable, 4.7 GiB DiT pinned, ~55 s per encode.
+# Same-width dense encoder: room for its mapped pages beside the int8 DiT; the cast keeps them mapped (no anon growth).
 _DENSE_TE_EMBED_FACTOR = 2
 _SPILL_ALIGN = 64
 _SPILL_PREFIX = "unsloth-int8-spill-"
@@ -952,16 +950,13 @@ def cast_resident_(module: Any, device: Any, compute_dtype: Any) -> None:
 
 
 def _mapped_cast_hook_class() -> Any:
-    """Layerwise cast that never replaces the stored tensor. diffusers' hook casts back with ``module.to(storage)``,
-    so one host forward (the dead-tail probe) swaps each mapped weight for an anonymous copy: 1187 MiB token embedding
-    + 372 MiB layer 0 on Qwen-Image-2.1's bf16 encoder, plus a full float16 table while it runs. Here the cast copy
-    lives for one call and the mapping is put back; an Embedding gathers its rows, then casts (bit-identical)."""
+    """Layerwise cast that keeps the mapping: the stock hook's ``module.to(storage)`` swaps in anonymous copies."""
     import torch
     from diffusers.hooks.layerwise_casting import LayerwiseCastingHook
 
     class MappedCastHook(LayerwiseCastingHook):
         def initialize_hook(self, module: Any) -> Any:
-            return module  # already at its storage dtype; no copy
+            return module
 
         def pre_forward(self, module: Any, *args: Any, **kwargs: Any) -> Any:
             return args, kwargs
@@ -978,7 +973,6 @@ def _mapped_cast_hook_class() -> Any:
             ):
                 ids = args[0] if args else next(iter(kwargs.values()))
                 table = module.weight
-                # a host table (``_host_token_table_``): gather + cast the prompt's rows on the host, send only those
                 rows = torch.nn.functional.embedding(
                     ids.to(table.device),
                     table,
@@ -1012,8 +1006,7 @@ def prepare_streamed_encoder_(
 ) -> int:
     """Layerwise-cast a memory-mapped bf16 encoder (or a denoiser kept dense, ``dense_denoiser``): Linear / Embedding
     weights keep their stored dtype, everything else converts now, including the owner of the first float parameter
-    (``module.dtype`` sets the prompt-embedding dtype). ``keep_mapping``: the cast never replaces the stored tensor
-    (``_mapped_cast_hook_class``); False keeps diffusers' stock hook. Returns the MiB left memory-mapped."""
+    (``module.dtype`` sets the prompt-embedding dtype). Returns MiB left mapped."""
     import torch
     from diffusers.hooks import HookRegistry, apply_layerwise_casting
 
@@ -1079,9 +1072,7 @@ HOST_TABLE_ATTR = "_unsloth_host_token_table"
 
 
 def _host_token_table_(module: Any) -> int:
-    """Take a streamed encoder's token table out of the parameter set so offload never streams it (Qwen3-VL: 1187 MiB
-    copied to the card per encode); the hooked Embedding gathers the prompt's rows from the stored (mapped) tensor.
-    A tied, wrapped (PEFT) or already-converted table keeps the stock path. Returns the table's MiB, 0 when kept."""
+    """Take a streamed token table out of the parameter set so offload never streams it."""
     import torch
 
     try:
@@ -1100,7 +1091,7 @@ def _host_token_table_(module: Any) -> int:
         return 0
     owners = sum(1 for m in module.modules() for p in m._parameters.values() if p is table)
     if owners != 1:
-        return 0  # tied (lm_head): the head would still stream it
+        return 0  # tied: lm_head would still stream it
     del emb._parameters["weight"]
     emb.__dict__["weight"] = table
     emb.__dict__[HOST_TABLE_ATTR] = True
@@ -1108,8 +1099,7 @@ def _host_token_table_(module: Any) -> int:
 
 
 def _host_resident_first_layer_(module: Any) -> int:
-    """Own a host copy of the first decoder layer's streamed weights, read once: every encode starts there, so it never
-    waits on the file (the probe's stock cast used to do this by accident). Returns MiB copied."""
+    """Give the first decoder layer a host copy: every encode starts there, so it must not wait on the file."""
     import torch
 
     from .diffusion_te_truncate import _find_stack
