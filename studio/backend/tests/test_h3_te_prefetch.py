@@ -204,7 +204,7 @@ def test_release_drops_the_mapped_pages_and_keeps_the_data(ro_mapped):
     path, flat, data = ro_mapped
     assert torch.equal(flat.clone(), data)  # faults every page in
     assert _smaps_rss_kib(path) >= 1024
-    release = te._mapped_page_release(te._file_mappings(writable = False))
+    release = te._mapped_page_release(te._clean_file_mappings())
     assert release is not None
     release(flat)
     assert _smaps_rss_kib(path) == 0
@@ -215,7 +215,7 @@ def test_release_never_touches_anonymous_or_writable_memory(mapped):
     _, tensors = mapped  # ACCESS_COPY: a private writable mapping
     tensors[0].fill_(7.0)  # a private copy-on-write change MADV_DONTNEED would discard
     anon = torch.full((1 << 18,), 3.0)
-    release = te._mapped_page_release(te._file_mappings(writable = False))
+    release = te._mapped_page_release(te._clean_file_mappings())
     release(tensors[0])
     release(anon)
     assert bool((tensors[0] == 7.0).all()) and bool((anon == 3.0).all())
@@ -242,3 +242,17 @@ def test_resident_copy_releases_mapped_pages_only_after_a_read_ahead(mapped, mon
         setattr(enc.model, te._TE_PREFETCH_ATTR, SimpleNamespace(stop = lambda: None))
     te.keep_h3_te_resident(enc, groups = groups, host_ram = (53 * 1024, 40 * 1024, None))
     assert seen["release"] is started
+
+
+def test_release_covers_an_unwritten_private_mapping_like_safetensors(tmp_path):
+    path = tmp_path / "st.bin"
+    data = torch.arange(64 * 4096, dtype = torch.float32)
+    path.write_bytes(data.numpy().tobytes())
+    flat = torch.from_file(str(path), shared = False, size = data.numel(), dtype = torch.float32)  # rw-p
+    assert torch.equal(flat.clone(), data)
+    assert any(m[3] == str(path) for m in te._clean_file_mappings())
+    te._mapped_page_release(te._clean_file_mappings())(flat)
+    assert _smaps_rss_kib(str(path)) == 0
+    assert torch.equal(flat.clone(), data)
+    flat[0] = -1.0  # now it holds a private page: no longer clean, never released
+    assert not any(m[3] == str(path) for m in te._clean_file_mappings())

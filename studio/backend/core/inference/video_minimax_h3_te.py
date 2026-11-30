@@ -1409,7 +1409,7 @@ def _copy_host_tensors_(
     import torch
     from concurrent.futures import ThreadPoolExecutor
 
-    release = _mapped_page_release(_file_mappings(writable = False)) if release_mapped else None
+    release = _mapped_page_release(_clean_file_mappings()) if release_mapped else None
 
     def _fresh(host: Any) -> Any:
         out = torch.empty_like(host, memory_format = torch.contiguous_format)
@@ -1469,6 +1469,40 @@ def _file_mappings(maps_path: str = "/proc/self/maps", writable: bool = True) ->
                 lo, hi = parts[0].split("-")
                 out.append((int(lo, 16), int(hi, 16), int(parts[2], 16), parts[5].rstrip("\n")))
     except (OSError, ValueError):
+        return []
+    out.sort()
+    return out
+
+
+def _clean_file_mappings(smaps_path: str = "/proc/self/smaps") -> list:
+    """Sorted (start, end, file offset, path) of the file mappings holding no private (copy-on-write) pages: read-only
+    ones, and private writable ones (safetensors maps ``rw-p``) whose ``Anonymous`` is 0 kB, so every page is the
+    file's. Dropping their page-table entries loses nothing. [] where unreadable."""
+    out = []
+    cur = None
+    try:
+        with open(smaps_path) as fh:
+            for line in fh:
+                head = line.split(None, 5)
+                if head and "-" in head[0] and not head[0].endswith(":"):
+                    cur = None
+                    if len(head) >= 6 and head[5].startswith("/"):
+                        lo, hi = head[0].split("-")
+                        cur = [
+                            int(lo, 16),
+                            int(hi, 16),
+                            int(head[2], 16),
+                            head[5].rstrip("\n"),
+                            head[1],
+                        ]
+                        if "w" not in head[1]:
+                            out.append(tuple(cur[:4]))
+                            cur = None
+                elif cur is not None and head and head[0] == "Anonymous:":
+                    if head[1] == "0" and cur[4].endswith("p"):
+                        out.append(tuple(cur[:4]))
+                    cur = None
+    except (OSError, ValueError, IndexError):
         return []
     out.sort()
     return out
@@ -1642,8 +1676,8 @@ def _stop_h3_te_prefetch(target: Any) -> bool:
 
 
 def _mapped_page_release(mappings: list) -> Any:
-    """``release(host)``: drop this process's page-table entries for the whole pages of a tensor on a read-only file
-    mapping once it is copied (MADV_DONTNEED; the page cache keeps the data, a later read re-faults it). Without it a
+    """``release(host)``: drop this process's page-table entries for the whole pages of a tensor on a clean file
+    mapping (``_clean_file_mappings``) once it is copied (MADV_DONTNEED; the page cache keeps the data, a later read re-faults it). Without it a
     read-ahead copy leaves ~4.5 GB of the mapping counted in VmRSS (the slow copy had the kernel unmap them as it
     went). None where madvise is unavailable."""
     import bisect
@@ -1667,7 +1701,7 @@ def _mapped_page_release(mappings: list) -> Any:
             end = ptr + int(host.numel()) * int(host.element_size())
             i = bisect.bisect_right(starts, ptr) - 1
             if i < 0 or end > mappings[i][1]:
-                return  # not (wholly) on a read-only file mapping: never zap anonymous or writable memory
+                return  # not (wholly) on a clean file mapping: never zap anonymous or copy-on-write pages
             lo = -(-ptr // page) * page
             hi = end // page * page
             if hi > lo:
