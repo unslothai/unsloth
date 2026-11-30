@@ -192,6 +192,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { forkChatThread } from "@/features/chat/api/chat-api";
+import { FullAccessBanner } from "@/features/chat/full-access-banner";
 import { syncThreadScroll } from "@/features/chat/thread-scroll-flag";
 import {
   findLatestUserAudioBase64,
@@ -2817,6 +2818,11 @@ const ThreadComposerDock: FC<{
         ref={dockInnerRef}
         className="unsloth-composer-dock-inner relative pb-[calc(1rem*var(--ui-space-scale,1))]"
       >
+        {!threadIsEmpty && (
+          <div className="pointer-events-auto mx-auto w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))]">
+            <FullAccessBanner className="mb-[calc(8px*var(--ui-space-scale,1))]" />
+          </div>
+        )}
         <div
           ref={composerColumnRef}
           className="pointer-events-auto mx-auto w-full max-w-(--thread-max-width)"
