@@ -299,6 +299,26 @@ _IMAGE_GENERATE_EXECUTOR = ThreadPoolExecutor(max_workers = 32, thread_name_pref
 _IMAGE_BATCH_EXECUTOR = ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "image-batch")
 
 
+_PERSIST_YIELD_ENV = "UNSLOTH_IMAGE_PERSIST_YIELD_S"
+_PERSIST_YIELD_DEFAULT_S = 1.0
+
+
+def _yield_to_next_render(backend: Any) -> None:
+    """Yield to the next render's first denoise step (bounded) before GIL-holding persist work."""
+    wait = getattr(backend, "wait_render_host", None)
+    if wait is None:
+        return
+    try:
+        limit = float(os.environ.get(_PERSIST_YIELD_ENV, _PERSIST_YIELD_DEFAULT_S))
+    except ValueError:
+        limit = _PERSIST_YIELD_DEFAULT_S
+    if limit > 0:
+        try:
+            wait(min(limit, 10.0))
+        except Exception:  # noqa: BLE001 - never fail a finished image over the wait
+            pass
+
+
 async def _image_generate_in_thread(func, /, *args, **kwargs):
     """``asyncio.to_thread`` (same context copy) on the image-generation pool."""
     if (os.environ.get(_IMAGE_GENERATE_EXECUTOR_ENV) or "").strip().lower() in (
@@ -54758,6 +54778,7 @@ async def _generate_diffusion_image_run(
     list_driven = bool(request.prompts or request.seeds)
 
     def _persist() -> list[dict]:
+        _yield_to_next_render(backend)
         items = []
         for index, image in enumerate(result["images"]):
             seed = (
@@ -57633,6 +57654,7 @@ async def _generate_openai_images(
 
     def _persist() -> list[ImageGenerationData]:
         items: list[ImageGenerationData] = []
+        _yield_to_next_render(backend)
         # Base64 the gallery bytes just written, not a re-read.
         with image_gallery.keep_written_bytes() as written:
             for record in image_gallery.save_many(_gallery_saves()):
@@ -57672,8 +57694,10 @@ async def _generate_openai_images(
         _diffusion_persist_active += 1
         try:
             try:
-                data = await asyncio.to_thread(
-                    lambda: [
+
+                def _encode_lossy() -> list[ImageGenerationData]:
+                    _yield_to_next_render(backend)
+                    return [
                         ImageGenerationData(
                             b64_json = base64.b64encode(
                                 image_gallery.encode_lossy(image, body.output_format, quality)
@@ -57681,7 +57705,8 @@ async def _generate_openai_images(
                         )
                         for image in result["images"]
                     ]
-                )
+
+                data = await asyncio.to_thread(_encode_lossy)
             except Exception as exc:  # noqa: BLE001
                 logger.error("openai_images.encode_failed: %s", exc)
                 raise HTTPException(status_code = 500, detail = "Failed to encode the generated image.")
