@@ -51,7 +51,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { downloadTranscript } from "./transcript-download";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { copyToClipboard, copyToClipboardFrom } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { archiveTranscript, deleteTranscript, listTranscripts } from "./api";
@@ -64,10 +64,11 @@ import {
   TRANSCRIPT_EXPORT_FORMATS,
   type TranscriptExportFormat,
   needsSavedTimings,
+  toTxt,
+  transcriptExportFromRecord,
 } from "./transcript-export";
 import {
   type TranscriptSource,
-  detailsFrom,
   formatTimestamp,
 } from "./transcript-model";
 import type { TranscriptRecord } from "./transcript-stream";
@@ -115,13 +116,17 @@ async function downloadRecord(
       return;
     }
   }
-  await downloadTranscript(format, {
-    title: full.title,
-    text: full.text,
-    model: full.model,
-    details: detailsFrom(full),
-    names: full.speaker_names ?? {},
-  });
+  await downloadTranscript(format, transcriptExportFromRecord(full));
+}
+
+async function copyRecord(record: TranscriptRecord): Promise<void> {
+  const ok = needsSavedTimings("txt", record) && !record.segments?.length
+    ? await copyToClipboardFrom(async () =>
+        toTxt(transcriptExportFromRecord(await getTranscript(record.id))),
+      )
+    : await copyToClipboard(toTxt(transcriptExportFromRecord(record)));
+  if (ok) toast.success("Transcript copied");
+  else toast.error("Could not copy transcript.");
 }
 
 function recordBadge(record: TranscriptRecord): string | null {
@@ -291,15 +296,7 @@ export function TranscriptGallery({
             )}
             onExport={(format) => void downloadRecord(record, format)}
           />
-          <DropdownMenuItem
-            onClick={() =>
-              void copyToClipboard(record.text).then((ok) =>
-                ok
-                  ? toast.success("Transcript copied")
-                  : toast.error("Could not copy transcript."),
-              )
-            }
-          >
+          <DropdownMenuItem onClick={() => void copyRecord(record)}>
             <HugeiconsIcon icon={Copy01Icon} />
             Copy
           </DropdownMenuItem>

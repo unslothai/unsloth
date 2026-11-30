@@ -4,6 +4,7 @@
 import {
   type TranscriptDetails,
   type TranscriptSegment,
+  detailsFrom,
   hasSpeakers,
   paragraphs,
   speakerLabel,
@@ -28,6 +29,16 @@ export interface TranscriptExport {
   model: string;
   details: TranscriptDetails;
   names: Readonly<Record<string, string>>;
+}
+
+export function transcriptExportFromRecord(record: TranscriptRecord): TranscriptExport {
+  return {
+    title: record.title,
+    text: record.text,
+    model: record.model,
+    details: detailsFrom(record),
+    names: record.speaker_names ?? {},
+  };
 }
 
 function nameOf(input: TranscriptExport, id: string): string {
