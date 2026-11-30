@@ -5,10 +5,17 @@
 
 import json
 import threading
+import types
+from pathlib import Path
 
 import pytest
 
 from core.inference import diffusion_fast_load as fl
+
+
+def _posix(path):
+    """A path as the forward-slash string these assertions spell, on Windows too."""
+    return Path(path).as_posix()
 
 
 @pytest.fixture(autouse = True)
@@ -27,6 +34,7 @@ def test_kill_switches(monkeypatch):
     for env, probe in (
         (fl.PREFETCH_ENV, fl.prefetch_enabled),
         (fl.FAST_UPLOAD_ENV, fl.fast_upload_enabled),
+        (fl.FAST_UPLOAD_GGUF_ENV, lambda: fl._switch_on(fl.FAST_UPLOAD_GGUF_ENV)),
     ):
         monkeypatch.delenv(env, raising = False)
         assert probe()
@@ -150,7 +158,7 @@ def _fake_snapshot(tmp_path):
 
 def test_component_files_are_the_weights_from_pretrained_reads_text_encoders_first(tmp_path):
     snap = _fake_snapshot(tmp_path)
-    rel = lambda paths: [p[len(str(snap)) + 1 :] for p in paths]  # noqa: E731
+    rel = lambda paths: [Path(p).relative_to(snap).as_posix() for p in paths]  # noqa: E731
     assert rel(fl.pipeline_component_files(str(snap), skip_denoiser = False)) == [
         "text_encoder/model.safetensors",
         "text_encoder_2/model-00001-of-00002.safetensors",
@@ -197,9 +205,9 @@ def test_load_prefetch_puts_the_seeded_checkpoint_first_and_skips_the_dense_deno
     fl.start_load_prefetch(object(), str(snap), prequant_scheme = "int8")
     assert seen.pop("paths")[0] == str(ckpt)
     fl.start_load_prefetch(object(), str(snap), prequant_scheme = "int8")
-    assert not any("transformer/" in p for p in seen.pop("paths"))
+    assert not any("transformer/" in _posix(p) for p in seen.pop("paths"))
     fl.start_load_prefetch(object(), str(snap), prequant_scheme = None)
-    assert seen["paths"][-1].endswith("transformer/diffusion_pytorch_model.safetensors")
+    assert _posix(seen["paths"][-1]).endswith("transformer/diffusion_pytorch_model.safetensors")
     monkeypatch.setattr(pq, "cached_checkpoint_path", lambda source, cache_dir = None: None)
     seen.clear()
     fl.start_load_prefetch(
@@ -208,7 +216,7 @@ def test_load_prefetch_puts_the_seeded_checkpoint_first_and_skips_the_dense_deno
         prequant_scheme = "int8",
         text_encoders_replaced = {"text_encoder", "text_encoder_2"},
     )
-    assert [p.split("/snap/")[-1] for p in seen["paths"]] == [
+    assert [_posix(p).split("/snap/")[-1] for p in seen["paths"]] == [
         "vae/diffusion_pytorch_model.safetensors",
         "transformer/diffusion_pytorch_model.safetensors",
     ]
@@ -304,6 +312,26 @@ def test_fast_upload_matches_a_plain_to_byte_for_byte(monkeypatch):
         assert have.requires_grad == want.requires_grad, name
         assert torch.equal(have, want), name
     assert {n: type(p) for n, p in got.named_parameters()} == names_before
+
+
+@torch_cuda
+def test_the_ring_waits_for_work_queued_on_the_current_stream(monkeypatch):
+    """A target block the allocator hands back while the current stream still has a queued write into it must not be
+    written by the side stream first: the queued write would land on top of the uploaded bytes."""
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(fl, "_UPLOAD_CHUNK_BYTES", 1 << 20)
+    src = torch.arange(1 << 20, dtype = torch.int32)  # 4 MiB, four ring chunks
+    torch.cuda.synchronize()
+    stale = torch.empty_like(src, device = "cuda")
+    torch.cuda._sleep(1 << 28)  # the current stream is busy well past the upload
+    stale.fill_(7)
+    ptr = stale.data_ptr()
+    del stale  # back to the current stream's pool, fill still queued
+    (got,) = fl._ring_copy([src], "cuda")
+    reused = got.data_ptr() == ptr
+    torch.cuda.synchronize()
+    assert reused, "the allocator did not reuse the block; the check would not exercise the hazard"
+    assert torch.equal(got.cpu(), src)
 
 
 @torch_cuda
@@ -449,6 +477,8 @@ def test_a_mostly_cached_file_reads_only_its_uncached_chunks(tmp_path, monkeypat
     path.write_bytes(b"q" * size)
     monkeypatch.setattr(fl, "_uncached_bytes", lambda p: 1 << 20)
     monkeypatch.setattr(fl, "_available_host_mib", lambda: 1 << 20)
+    # The residency probe is Linux-only (mincore); stand in a mapping so this case runs on every OS.
+    monkeypatch.setattr(fl, "_residency_map", lambda p: types.SimpleNamespace(close = lambda: None))
     # the first 7 MiB sit in the page cache, the last MiB does not
     monkeypatch.setattr(
         fl,
@@ -502,3 +532,89 @@ def test_the_read_buffers_count_against_the_ram_check(tmp_path, monkeypatch):
     _join_prefetch(handle)
     monkeypatch.setattr(fl, "_available_host_mib", lambda: 34)  # 17 MiB: not even one buffer
     assert fl.start_prefetch([str(path)], min_bytes = 0, threads = 8) is None
+
+
+def _gguf_module(torch):
+    gguf_utils = pytest.importorskip("diffusers.quantizers.gguf.utils")
+    gguf = pytest.importorskip("gguf")
+    torch.manual_seed(0)
+    q8 = gguf.GGMLQuantizationType.Q8_0
+    module = torch.nn.Module()
+    module.weight = gguf_utils.GGUFParameter(
+        torch.randint(0, 256, (1024, 34 * 32), dtype = torch.uint8), quant_type = q8
+    )
+    module.bias = torch.nn.Parameter(torch.randn(1024).to(torch.bfloat16), requires_grad = False)
+    return module, gguf_utils.GGUFParameter, q8
+
+
+def test_gguf_weights_are_ring_sources_unless_switched_off(monkeypatch):
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(fl, "_UPLOAD_MIN_TENSOR_BYTES", 1)
+    module, cls, _q8 = _gguf_module(torch)
+    monkeypatch.delenv(fl.FAST_UPLOAD_GGUF_ENV, raising = False)
+    got = fl._upload_candidates([module], "cuda")
+    assert any(t is module.weight for t in got) and any(t is module.bias for t in got)
+    assert fl._subclass_candidates([module], {id(t) for t in got}) == []
+    monkeypatch.setenv(fl.FAST_UPLOAD_GGUF_ENV, "0")
+    got = fl._upload_candidates([module], "cuda")
+    assert not any(type(t) is cls for t in got) and any(t is module.bias for t in got)
+
+
+def test_a_staged_gguf_hit_is_what_ggufparameter_to_returns():
+    torch = pytest.importorskip("torch")
+    module, cls, q8 = _gguf_module(torch)
+    src = module.weight
+    stock = src.to("cpu", dtype = torch.uint8)
+    dst = torch.Tensor._make_subclass(torch.Tensor, src, False).clone()
+    shape, quant_shape = tuple(src.shape), tuple(src.quant_shape)
+    mode = fl._StagedTo({id(src): (src, dst)}, torch.device("cpu"))
+    with mode:
+        out = src.to("cpu")
+        module.to("cpu")
+    assert type(out) is cls is type(stock)
+    assert out.quant_type == q8 == stock.quant_type and not out.requires_grad
+    assert tuple(out.quant_shape) == quant_shape == tuple(stock.quant_shape)
+    assert out.data_ptr() == dst.data_ptr() and tuple(out.shape) == shape
+    assert torch.equal(out.as_tensor(), src.as_tensor())
+    assert module.weight is src and type(module.weight) is cls and module.weight.quant_type == q8
+    assert module.weight.data_ptr() == dst.data_ptr()
+
+
+def test_fast_upload_stages_gguf_and_both_switches_keep_the_stock_path(monkeypatch):
+    torch = pytest.importorskip("torch")
+    import core.inference.host_pinning as hp
+
+    _gguf_module(torch)  # imports diffusers before torch.cuda is faked
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(hp, "host_pinning_allowed", lambda device = None: True)
+    monkeypatch.setattr(fl, "_UPLOAD_MIN_TOTAL_BYTES", 0)
+    monkeypatch.setattr(fl, "_UPLOAD_MIN_TENSOR_BYTES", 1)
+    rings = []
+
+    def _fake_ring(sources, device):
+        rings.append([type(t).__name__ for t in sources])
+        return [
+            torch.Tensor._make_subclass(torch.Tensor, t.detach(), False).clone() for t in sources
+        ]
+
+    monkeypatch.setattr(fl, "_ring_copy", _fake_ring)
+
+    def _staged(**env):
+        for k in (fl.FAST_UPLOAD_ENV, fl.FAST_UPLOAD_GGUF_ENV):
+            monkeypatch.delenv(k, raising = False)
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        module, cls, q8 = _gguf_module(torch)
+        before = module.weight
+        with fl.fast_upload([module], "cuda") as staged:
+            hit = staged == 2
+            out = module.weight.to("cuda") if hit else None
+        if hit:
+            assert type(out) is cls and out.quant_type == q8
+            assert torch.equal(out.as_tensor(), before.as_tensor())
+        return staged
+
+    assert _staged() == 2 and rings.pop() == ["GGUFParameter", "Parameter"]
+    assert _staged(**{fl.FAST_UPLOAD_GGUF_ENV: "0"}) == 1 and rings.pop() == ["Parameter"]
+    assert _staged(**{fl.FAST_UPLOAD_ENV: "0"}) == 0 and not rings
