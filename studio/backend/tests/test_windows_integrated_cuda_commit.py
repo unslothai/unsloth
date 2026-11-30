@@ -271,6 +271,9 @@ def _mixed_host(
     for k in ("CUDA_VISIBLE_DEVICES", "LLAMA_ARG_DEVICE", "LLAMA_ARG_SPLIT_MODE", "LLAMA_ARG_RPC"):
         monkeypatch.delenv(k, raising = False)
     monkeypatch.setattr(llama_cpp, "_metal_capable_host", lambda: False)
+    # A CUDA host is never darwin, where the per-device list is refused.
+    if sys.platform == "darwin":
+        monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(B, "_GPU_IDS_ARE_PCI_INDICES", True)
     monkeypatch.setattr(B, "_smi_uuid_mask_order", staticmethod(lambda: None))
     monkeypatch.setattr(B, "_visibility_mask_is_unmappable", staticmethod(lambda: False))
@@ -358,12 +361,13 @@ def test_the_launch_reads_cuda_free_after_an_nvidia_smi_probe(tmp_path, monkeypa
     from . import _sidecar_fit_helpers as h
     from .test_llama_cpp_gpu_oom_respawn import _spawn_cmd
 
-    _host(monkeypatch, platform = "win32", integrated = True, commit = N1X_COMMIT_IDLE)
-    LlamaCppBackend._widen_integrated_cuda_rows([(0, N1X_SMI_FREE_IDLE, N1X_SMI_TOTAL)])
-    gaps = dict(LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB)
-    commit_free = dict(getattr(LlamaCppBackend, "_WINDOWS_COMMIT_FREE_MIB", {}))
+    # A scoped context: undo() would also drop conftest's autouse Metal stubs.
+    with monkeypatch.context() as m:
+        _host(m, platform = "win32", integrated = True, commit = N1X_COMMIT_IDLE)
+        LlamaCppBackend._widen_integrated_cuda_rows([(0, N1X_SMI_FREE_IDLE, N1X_SMI_TOTAL)])
+        gaps = dict(LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB)
+        commit_free = dict(getattr(LlamaCppBackend, "_WINDOWS_COMMIT_FREE_MIB", {}))
     assert gaps[0] < N1X_CUDA_FREE_IDLE - N1X_COMMIT_IDLE  # the estimate errs small
-    monkeypatch.undo()
     monkeypatch.setattr(LlamaCppBackend, "_WINDOWS_COMMIT_FIT_HEADROOM_MIB", gaps)
     monkeypatch.setattr(LlamaCppBackend, "_WINDOWS_COMMIT_FREE_MIB", commit_free, raising = False)
     reads = []
