@@ -5899,6 +5899,7 @@ export const uk = {
       filter: "Фільтр",
       source: "Джерело",
       fileType: "Тип файлу",
+      unfiledOnly: "Лише елементи поза папками",
       clearFilters: "Очистити фільтри",
       workflow: "Створено за допомогою",
       uploaded: "Вивантажені",
