@@ -1,15 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor / expert parallel MoE combine is bitwise repeatable.
-
-The sharded experts gather each token's rows for its local experts and sum the expert outputs back per token. With
-index_select / index_add the sum (and the input gradient's) runs on CUDA atomics, so a token routed to several local
-experts adds them in a different order every run: Inkling-2-Mini's step-0 loss moved by up to 4.7e-3 (TP) and 2.4e-3
-(EP) between identical runs on 2x T4. The combine is a sorted accumulate (index_put_ accumulate) now.
-
-CPU: the helpers equal index_select / index_add. CUDA (single-rank NCCL group): `_sharded_experts` and `_ep_experts`
-give the same output and input gradient bit for bit over repeated calls with many experts per token."""
+"""TP / EP MoE combine is bitwise repeatable: the per-token sum of local expert rows (and its input gradient) is a
+sorted accumulate, not CUDA atomics (Inkling-2-Mini step-0 loss moved by up to 4.7e-3 between identical TP runs)."""
 
 import os
 import types
@@ -67,7 +60,6 @@ def _prior(E, H):
     w = torch.randn(E, H, H, device = "cuda") / H**0.5
 
     def prior(xc, ic, wc):
-        # One expert per row (what the sharded call hands the experts): a per-expert matmul, routing-weighted.
         return torch.bmm(xc.unsqueeze(1), w[ic[:, 0]]).squeeze(1) * wc
 
     return prior
