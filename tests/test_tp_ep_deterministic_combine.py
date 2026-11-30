@@ -12,12 +12,12 @@ CPU: the helpers equal index_select / index_add. CUDA (single-rank NCCL group): 
 give the same output and input gradient bit for bit over repeated calls with many experts per token."""
 
 import os
-import socket
 import types
 
 import pytest
 import torch
 
+from tests._rendezvous_port import free_port
 from unsloth.models import ep_native, tp_native
 
 
@@ -44,12 +44,6 @@ def test_rows_helpers_match_index_ops_cpu():
     assert torch.allclose(gx, gxr, rtol = 0, atol = 1e-12)
 
 
-def _free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 @pytest.fixture(scope = "module")
 def nccl_group():
     import torch.distributed as dist
@@ -59,7 +53,7 @@ def nccl_group():
     created = False
     if not dist.is_initialized():
         os.environ.setdefault("MASTER_ADDR", "127.0.0.1")
-        os.environ.setdefault("MASTER_PORT", str(_free_port()))
+        os.environ.setdefault("MASTER_PORT", str(free_port()))
         torch.cuda.set_device(0)
         dist.init_process_group("nccl", rank = 0, world_size = 1)
         created = True
