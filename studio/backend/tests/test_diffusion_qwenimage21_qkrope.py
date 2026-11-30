@@ -61,7 +61,6 @@ def _inputs(
 
 
 def _stock_body(q, k, v, wq, wk, freqs, ck, cv, eps):
-    """The stock helper's body below the head split, with the speed tiers' ``F.rms_norm`` RMSNorm."""
     qn = F.rms_norm(q, (D,), wq, eps).to(v.dtype)
     kn = F.rms_norm(k, (D,), wk, eps).to(v.dtype)
     qo = qmod.apply_rotary_emb_qwen(qn, freqs, use_real = False)
@@ -135,7 +134,6 @@ def test_prepare_is_none_until_installed():
     qk._ARMED[0] = (torch.bfloat16,)
     attn = qmod.QwenImage21Attention(dim = 3 * D, heads = 3, dim_head = D).to(torch.bfloat16)
     assert qk.prepare(attn, q, k, v, freqs, cache, "cached", None) is None
-    # marked, but CPU tensors are not eligible
     attn.__dict__[qk._MARK] = True
     assert qk.prepare(attn, q, k, v, freqs, cache, "cached", None) is None
 
@@ -154,7 +152,6 @@ def test_ops_register_once_and_fall_back_to_the_eager_chain_on_cpu():
     qo, ko = torch.ops.unsloth_q21.qk_norm_rope(q, k, wq, wk, torch.view_as_real(freqs), 1e-6, 1e-6)
     stock = _stock_body(q, k, v, wq, wk, freqs, None, None, 1e-6)
     assert torch.equal(qo, stock[0]) and torch.equal(ko, stock[1])
-    # outputs never alias inputs (custom op contract)
     for t in (*out, qo, ko):
         assert t.untyped_storage().data_ptr() not in {
             x.untyped_storage().data_ptr() for x in (q, k, v, ck, cv)

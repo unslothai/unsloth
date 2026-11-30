@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused Qwen-Image-2.1 q / k RMSNorm + complex RoPE + cached-prefix K / V concat in one Triton launch.
-Bit-identical to the eager chain; engaged per card only after a bitwise probe match, otherwise the eager chain runs."""
-
 from __future__ import annotations
 
 import os
@@ -24,7 +21,6 @@ _ROWS = 16
 _WARPS = 4
 
 _LOCK = threading.Lock()
-# (card index, dtype) -> {"exact", "fusion": (even, odd) | None, "why"}
 _VERDICTS: dict = {}
 _ARMED: list = [()]
 _MARKED: list = []
@@ -53,7 +49,6 @@ def reference(
     eps_q: float,
     eps_k: float,
 ) -> tuple:
-    """Eager stock body (diffusers' ``apply_rotary_emb_qwen`` + ``F.rms_norm``): the bit-exact reference and fallback."""
     import torch
     import torch.nn.functional as F
 
@@ -78,15 +73,15 @@ def _kernel() -> Any:
 
     try:
         from triton.language.extra import libdevice
-    except Exception:  # noqa: BLE001 -- older Triton layout
+    except Exception:  # noqa: BLE001
         from triton.language.extra.cuda import libdevice
 
-    # torch's row kernel: rsqrtf, IEEE division by N, fp32 add of eps
+    # match torch: rsqrtf, IEEE div by N, fp32 add of eps
     _rsqrt = libdevice.rsqrt
     _div = libdevice.div_rn
     _add = libdevice.add_rn
 
-    # inline mul.rn, not libdevice mul_rn (flushes subnormals)
+    # inline mul.rn: libdevice mul_rn flushes subnormals
     @triton.jit
     def _mul_rn(a, b):
         return tl.inline_asm_elementwise(
@@ -99,7 +94,7 @@ def _kernel() -> Any:
         mask = row_ok[:, None]
         x = tl.load(x_ptr + base[:, None] + cols[None, :], mask = mask, other = 0.0).to(tl.float32)
         xp = tl.load(x_ptr + base[:, None] + partner[None, :], mask = mask, other = 0.0).to(tl.float32)
-        # torch's order: lane l sums elements 4l..4l+3 in turn, then the 32-lane butterfly
+        # torch's order: lane l sums 4l..4l+3, then a 32-lane butterfly
         lane = tl.arange(0, 32)
         vptr = x_ptr + base[:, None] + 4 * lane[None, :]
         acc = tl.zeros([ROWS, 32], dtype = tl.float32)
@@ -116,7 +111,7 @@ def _kernel() -> Any:
 
     @triton.jit
     def _rope(xn, pn, fc, fp, even, EVEN_X: tl.constexpr, ODD_X: tl.constexpr):
-        # P1 = this lane's value, P2 = its partner: "x" fma(P1, Q1, rn(P2 * Q2)), "s" fma(P2, Q2, rn(P1 * Q1))
+        # "x" = fma(xn, q1, rn(p2 * q2)), "s" = fma(p2, q2, rn(xn * q1)); p2 = partner, negated on even lanes
         q1 = tl.where(even, fc, fp)
         p2 = tl.where(even, -pn, pn)
         q2 = tl.where(even, fp, fc)
@@ -332,7 +327,6 @@ def eligible(
     cached_k: Any = None,
     cached_v: Any = None,
 ) -> bool:
-    """Metadata-only checks (under trace: specialises once per shape class)."""
     import torch
 
     if q.dim() != 4 or q.shape[-1] != _HEAD_DIM or q.dtype not in (torch.bfloat16, torch.float16):
@@ -455,12 +449,11 @@ def _capturing(device: Any) -> bool:
     try:
         with torch.cuda.device(device):
             return bool(torch.cuda.is_current_stream_capturing())
-    except Exception:  # noqa: BLE001 -- unanswerable: treat as capturing (no sync)
+    except Exception:  # noqa: BLE001
         return True
 
 
 def verdict(device: Any, dtype: Any) -> Optional[dict]:
-    """Cached ``_check`` per (card, dtype); None while a CUDA graph is capturing and no verdict exists yet."""
     import torch
 
     index = device.index if device.index is not None else torch.cuda.current_device()
@@ -546,7 +539,7 @@ def register_ops() -> bool:
         ),
     )
     def qk_norm_rope(q, k, wq, wk, freqs, eps_q, eps_k):
-        # v only shapes the launch: pass k, which is never read without a prefix
+        # k stands in for v: only shapes the launch, unread without a prefix
         qo, ko, _ = _impl(q, k, k, wq, wk, freqs, None, None, eps_q, eps_k)
         return qo, ko
 
@@ -568,7 +561,6 @@ def _norm_args(norm: Any) -> Optional[tuple]:
 def prepare(
     attn, query, key, value, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
 ) -> Optional[tuple]:
-    """(query, key, value, seq_len_q) for the stock helper's body below the head split, or None to keep the stock body."""
     import torch
 
     if not _ARMED[0] or query.dtype not in _ARMED[0] or not attn.__dict__.get(_MARK, False):
@@ -603,7 +595,6 @@ def prepare(
 
 
 def _rms_norm_semantics(norm: Any, device: Any, dtype: Any) -> bool:
-    """True if the norm's forward is bit-identical to ``F.rms_norm`` (the speed tiers' patched RMSNorm)."""
     import torch
     import torch.nn.functional as F
 
@@ -676,7 +667,6 @@ def install(
     logger: Any = None,
     offload_active: bool = False,
 ) -> Any:
-    """Before the first compile; deferred to the first forward when the weights are not on the GPU yet."""
     if not enabled():
         uninstall()
         return 0
