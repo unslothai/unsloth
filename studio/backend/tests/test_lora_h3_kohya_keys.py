@@ -118,7 +118,6 @@ def test_h3_image_time_embedder_kohya_keys_rename_to_diffusers(tmp_path):
 
 
 def test_h3_zero_alpha_reads_as_alpha_equal_rank(tmp_path):
-    """Kohya writes alpha = 0 to mean alpha = rank (scale 1), matching normalize_lora."""
     from core.inference import diffusion_minimax_h3_image as h3i
 
     zero = tmp_path / "zero.safetensors"

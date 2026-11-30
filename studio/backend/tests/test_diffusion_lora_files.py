@@ -844,7 +844,6 @@ def _minimal_qwen21_transformer():
 @pytest.mark.parametrize("layout", ["kohya_attn", "kohya_gate_layer", "diffusion_model"])
 @pytest.mark.parametrize("alpha", [0.0, None])
 def test_qwen21_zero_or_missing_alpha_loads_at_alpha_equal_rank(tmp_path, layout, alpha):
-    """Non-gate_up Qwen-Image-2.1 files with alpha 0 or missing alpha must load at alpha = rank, not zeroed or KeyError."""
     from safetensors.torch import save_file
 
     rank = 4
@@ -892,7 +891,6 @@ def test_qwen21_zero_or_missing_alpha_loads_at_alpha_equal_rank(tmp_path, layout
 
 @pytest.mark.parametrize("suffix", ["kohya", "peft"])
 def test_ideogram4_diffusion_model_zero_alpha_loads_at_alpha_equal_rank(tmp_path, suffix):
-    """Non-renamed Ideogram 4 files with alpha 0 must load at alpha = rank instead of zeroing the adapter."""
     from safetensors.torch import save_file
 
     class _Attn(torch.nn.Module):

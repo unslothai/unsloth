@@ -538,8 +538,7 @@ def _qwen21_kohya_rename(pipe: Any, raw: dict) -> Optional[dict]:
 
 
 def _load_qwen21(pipe: Any, path: str, name: str) -> None:
-    """A file with no fused ``gate_up`` loads by path as before (kohya names diffusers mis-splits renamed first, and
-    missing or zero alphas filled to alpha = rank); one with it loads rewritten. Either is refused if nothing lands."""
+    """Renames the kohya names diffusers mis-splits; a fused ``gate_up`` file is normalized and split instead."""
     raw = read_lora_file(path)
     if not any(_QWEN21_GATE_UP_KEY.search(k) for k in raw):
         # a zero alpha is kohya's alpha = rank, as on every other family; diffusers would scale by 0
@@ -1029,9 +1028,7 @@ def check_alphas(path: str, name: str) -> None:
 
 
 def _fill_missing_alphas(path: str) -> Optional[dict]:
-    """The file with ``alpha = rank`` (scale 1, the kohya default) on every ``lora_down`` module without one and on
-    every module with a zero ``.alpha`` (kohya reads 0 as the rank), else None. Some diffusers converters (FLUX.1's
-    mixture layout, Qwen) raise KeyError on a missing ``.alpha``; their halving loops zero an adapter whose alpha is 0."""
+    """Alpha = rank for lora_down lacking one and for alpha 0: converters KeyError on the first, zero on the second."""
     import torch
 
     from safetensors import safe_open
