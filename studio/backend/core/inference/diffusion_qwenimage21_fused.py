@@ -210,16 +210,19 @@ def _patch_prepare(logger: Any = None, owner: str = "fused") -> bool:
             return False
         _STATE["stock"] = (mod, current)
         _STATE["owners"] = {owner}
-        setattr(mod, _PREPARE, _make_prepare(current, mod))
+        _STATE["installed"] = _make_prepare(current, mod)
+        setattr(mod, _PREPARE, _STATE["installed"])
     return True
 
 
 def _restore_prepare() -> None:
     stock = _STATE.pop("stock", None)
+    installed = _STATE.pop("installed", None)
     _STATE.pop("owners", None)
     if stock is not None:
         mod, fn = stock
-        if getattr(getattr(mod, _PREPARE, None), "__unsloth_q21_fused__", False):
+        # Only our own helper: a later wrapper (even one copying our marker) stays in place
+        if installed is not None and getattr(mod, _PREPARE, None) is installed:
             setattr(mod, _PREPARE, fn)
 
 

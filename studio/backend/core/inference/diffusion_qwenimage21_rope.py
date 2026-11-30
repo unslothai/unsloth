@@ -34,6 +34,7 @@ _FINGERPRINTS: dict[str, frozenset] = {
 
 _LOCK = threading.Lock()
 _INSTALLED: dict = {}
+_LIVE: list = [None]  # the wrapper _wrap installed last: identity, not a copyable marker
 # Reuse one wrapper per stock function: dynamo guards on the global's identity.
 _WRAPPERS: dict = {}
 
@@ -265,6 +266,7 @@ def _wrap(mod: Any, current: Any) -> None:
     if wrapper is None:
         wrapper = _WRAPPERS[current] = _make_rope(current, _ARMED)
     _INSTALLED[mod] = current
+    _LIVE[0] = wrapper
     mod.apply_rotary_emb_qwen = wrapper
 
 
