@@ -14,6 +14,7 @@ import { useEffect, useState } from "react";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 import { refreshContextUsage } from "./utils/refresh-context-usage";
 
+// Off turns "Use memory" off account-wide; on turns it on, plus this chat if Settings disabled it.
 export function MemoryMenuItem({ threadId }: { threadId?: string | null }) {
   const incognito = useChatRuntimeStore((state) => state.incognito);
   const [memory, setMemory] = useState<LearnedMemory | null>(null);
