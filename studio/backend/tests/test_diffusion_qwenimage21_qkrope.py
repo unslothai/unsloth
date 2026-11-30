@@ -216,15 +216,15 @@ def _hidden(
 def test_wants_needs_an_armed_marked_module_with_one_rope_row_per_token():
     attn = qmod.QwenImage21Attention(dim = 3 * D, heads = 3, dim_head = D).to(torch.bfloat16)
     freqs = _inputs()[5]
-    assert not qk.wants(attn, _hidden(), freqs)  # nothing armed
+    assert not qk.wants(attn, _hidden(), freqs)
     qk._ARMED[0] = (torch.bfloat16,)
-    assert not qk.wants(attn, _hidden(), freqs)  # module not marked
+    assert not qk.wants(attn, _hidden(), freqs)
     attn.__dict__[qk._MARK] = True
     assert qk.wants(attn, _hidden(), freqs)
     assert not qk.wants(attn, _hidden(cuda = False), freqs)
-    assert not qk.wants(attn, _hidden(dtype = torch.float16), freqs)  # dtype not armed
-    assert not qk.wants(attn, _hidden(seq = 10), freqs)  # RoPE rows != tokens
-    assert not qk.wants(attn, _hidden(), freqs[None])  # per-row tables
+    assert not qk.wants(attn, _hidden(dtype = torch.float16), freqs)
+    assert not qk.wants(attn, _hidden(seq = 10), freqs)
+    assert not qk.wants(attn, _hidden(), freqs[None])
     assert not qk.wants(attn, _hidden(), None)
     with torch.enable_grad():
         assert not qk.wants(attn, _hidden(grad = True), freqs)
@@ -232,9 +232,6 @@ def test_wants_needs_an_armed_marked_module_with_one_rope_row_per_token():
 
 @pytest.mark.parametrize("mode", [None, "extract", "cached"])
 def test_helper_without_a_fused_record_reaches_the_prologue_hook(monkeypatch, mode):
-    """Layer split / CFG replica / fp16: no fused QKV record, so the helper used to return the stock body before the
-    hook (armed, logged, never launched). Now a marked module runs the stock projections, then ``prepare``; when that
-    declines, the rest is the stock body op for op."""
     from core.inference import diffusion_qwenimage21_fused as qf
 
     torch.manual_seed(0)
@@ -260,12 +257,10 @@ def test_helper_without_a_fused_record_reaches_the_prologue_hook(monkeypatch, mo
     ref_cache = cache() if mode else None
     ref = qmod._qwenimage21_prepare_qkv(attn, hs, freqs, ref_cache, mode, write)
 
-    # not wanted: the stock helper, as before
     monkeypatch.setattr(qk, "wants", lambda *a: False)
     out = helper(attn, hs, freqs, cache() if mode else None, mode, write)
     assert len(stock_calls) == 1 and all(torch.equal(a, b) for a, b in zip(out[:3], ref[:3]))
 
-    # wanted: the hook sees the stock projections; its result is returned as is
     seen = []
     sentinel = (hs, hs, hs, 9)
     monkeypatch.setattr(qk, "wants", lambda *a: True)
@@ -279,7 +274,6 @@ def test_helper_without_a_fused_record_reaches_the_prologue_hook(monkeypatch, mo
     assert rest[0] is freqs and rest[2] == mode
     assert len(stock_calls) == 1
 
-    # wanted but declined: the stock body below the projections, bit for bit
     monkeypatch.setattr(qk, "prepare", lambda *a: None)
     got_cache = cache() if mode else None
     out = helper(attn, hs, freqs, got_cache, mode, write)

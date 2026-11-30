@@ -133,7 +133,6 @@ def _make_prepare(stock: Any, mod: Any) -> Any:
                         kv_cache_mode,
                         cache_write_slice,
                     )
-                # no fused record (layer split, CFG replica, fp16): stock projections, then the prologue hook
                 qkv = (attn.to_q(hidden_states), attn.to_k(hidden_states), attn.to_v(hidden_states))
             query, key, value = qkv
         # stock body below the projections, op for op (fingerprinted at install)

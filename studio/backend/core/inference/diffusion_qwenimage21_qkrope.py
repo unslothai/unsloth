@@ -597,9 +597,7 @@ def prepare(
 
 
 def wants(attn: Any, hidden_states: Any, rotary_emb: Any) -> bool:
-    """A marked module whose QKV helper has no fused projection record (a layer split, a CFG replica, an fp16 load
-    without the dense fusion) still takes the prologue: the helper runs the stock projections, then ``prepare``.
-    Checks only what is known before the projections; ``prepare`` re-checks everything."""
+    """Pre-projection gate for the prologue hook; ``prepare`` re-checks everything."""
     import torch
 
     if not _ARMED[0] or hidden_states.dtype not in _ARMED[0] or not attn.__dict__.get(_MARK, False):
