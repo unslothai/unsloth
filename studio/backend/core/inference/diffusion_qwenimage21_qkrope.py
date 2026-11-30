@@ -597,7 +597,6 @@ def prepare(
 
 
 def wants(attn: Any, hidden_states: Any, rotary_emb: Any) -> bool:
-    """Pre-projection gate for the prologue hook; ``prepare`` re-checks everything."""
     import torch
 
     if not _ARMED[0] or hidden_states.dtype not in _ARMED[0] or not attn.__dict__.get(_MARK, False):
@@ -641,7 +640,7 @@ def install_modules(transformer: Any, logger: Any = None) -> int:
         return 0
     from . import diffusion_qwenimage21_fused as q21f
 
-    # The hook lives in the patched QKV helper; dense / ConvRot fusion patch it only on one resident card.
+    # The hook lives in the QKV helper, which fusion patches only on one resident card.
     if q21f.q21_convrot_fused_disabled() or not q21f._patch_prepare(logger):
         if logger is not None:
             logger.info("diffusion.q21_qkrope: stock prologue kept (QKV helper differs)")
