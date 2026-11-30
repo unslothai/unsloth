@@ -1821,8 +1821,14 @@ def _duplicate_after_a_fit(monkeypatch, context_length):
         "count_chat_tokens",
         lambda candidate, *_a, **_k: sum(len(str(m.get("content") or "")) for m in candidate),
     )
-    results = iter(["A" * 700, "B" * 700])
-    monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_k: next(results))
+    results = iter(["A" * 700, "B" * 700, "C" * 700])
+    ran = []
+
+    def execute(name, arguments, *_a, **_k):
+        ran.append(arguments["query"])
+        return next(results)
+
+    monkeypatch.setattr("core.inference.tools.execute_tool", execute)
     _run_tool_loop(
         backend,
         [{"role": "user", "content": "search a and b"}],
@@ -1836,21 +1842,27 @@ def _duplicate_after_a_fit(monkeypatch, context_length):
     note = "\n".join(
         str(m.get("content")) for m in last if "was not executed" in str(m.get("content"))
     )
-    return note, any("A" * 700 in str(m.get("content")) for m in last)
+    return note, any("A" * 700 in str(m.get("content")) for m in last), ran
 
 
 def test_local_duplicate_note_does_not_point_above_once_the_fit_drops_that_result(monkeypatch):
-    note, result_sent = _duplicate_after_a_fit(monkeypatch, 2000)
+    note, result_sent, ran = _duplicate_after_a_fit(monkeypatch, 2000)
     assert not result_sent
-    assert "already completed successfully" in note
+    assert ran == ["harbor ledger", "tram loop"]
     assert "result above" not in note
-    assert "removed from the conversation" in note
+    assert "dropped to save space" in note
 
 
 def test_local_duplicate_note_is_unchanged_while_its_result_is_still_sent(monkeypatch):
-    note, result_sent = _duplicate_after_a_fit(monkeypatch, 8192)
+    note, result_sent, ran = _duplicate_after_a_fit(monkeypatch, 8192)
     assert result_sent
+    assert ran == ["harbor ledger", "tram loop"]
     assert "so its result above still holds. Do not repeat" in note
+
+
+def test_local_repeat_runs_again_when_the_prompt_it_answered_lacked_that_result(monkeypatch):
+    _, _, ran = _duplicate_after_a_fit(monkeypatch, 1500)
+    assert ran == ["harbor ledger", "tram loop", "harbor ledger"]
 
 
 def test_repeated_duplicate_noop_transitions_to_final_pass(monkeypatch):

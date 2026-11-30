@@ -1469,7 +1469,7 @@ def test_a_duplicate_note_does_not_point_above_once_the_fit_drops_that_result(
     note = _duplicate_note(bodies[-1])
     assert "already completed successfully" in note
     assert "result above" not in note
-    assert "removed from the conversation" in note
+    assert "dropped to save space" in note
 
 
 def test_a_duplicate_note_is_unchanged_while_its_result_is_still_sent(executed, monkeypatch):

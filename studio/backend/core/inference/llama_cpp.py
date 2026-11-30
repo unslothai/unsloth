@@ -41443,7 +41443,7 @@ class LlamaCppBackend:
 
         def _sendable(messages, markup_cache):
             return neutralize_control_markup_in_messages(
-                tool_controller.reword_stale_notes(messages), markup_cache, self.markup_profile
+                tool_controller.messages_to_send(messages), markup_cache, self.markup_profile
             )
 
         def _evict_until_it_fits(
@@ -41489,7 +41489,7 @@ class LlamaCppBackend:
                 _truncation.get("dropped_messages"),
             )
             # Reset each iteration: set when a reasoning retry was refused for the caller's allowance.
-            return tool_controller.reword_stale_notes(_fitted)
+            return _fitted
 
         def _loop_continuation_fits(
             candidate,
@@ -44700,7 +44700,9 @@ class LlamaCppBackend:
                         )
                         if _refit_evicted is not None:
                             # Nothing else is safe to evict.
-                            stream_payload["messages"] = _refit_evicted
+                            stream_payload["messages"] = tool_controller.messages_to_send(
+                                _refit_evicted
+                            )
                 if truncation:
                     if _records_boundary(truncation):
                         truncation.update(
@@ -45002,7 +45004,9 @@ class LlamaCppBackend:
                                 _candidate_messages = _evicted_f
                                 _served = True
                         if _served:
-                            stream_payload["messages"] = _candidate_messages
+                            stream_payload["messages"] = tool_controller.messages_to_send(
+                                _candidate_messages
+                            )
                             _record_refit_tail(_candidate_messages, _continuation_tail, _merged_f)
                             _final_replayed_chars = len(_last_emitted)
                             stream_payload["continue_final_message"] = True
@@ -45105,7 +45109,9 @@ class LlamaCppBackend:
                                     _candidate_r = _evicted_r
                                     _served_r = True
                             if _served_r:
-                                stream_payload["messages"] = _candidate_r
+                                stream_payload["messages"] = tool_controller.messages_to_send(
+                                    _candidate_r
+                                )
                                 # Preserve both recovery messages across a respawn.
                                 _record_refit_tail(_candidate_r, _recovery_tail, _merged_r)
                                 # User-ended recovery invalidates continuation flags.
