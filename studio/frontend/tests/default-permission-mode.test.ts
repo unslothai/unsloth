@@ -25,6 +25,7 @@ const { sanitizeThreadScopedSettings } = await import(
 type Runtime = typeof import("../src/features/chat/stores/chat-runtime-store.ts");
 
 const MODE_KEY = "unsloth_chat_permission_mode";
+const FULL_KEY = "unsloth_chat_full_access_saved";
 const CHAT = "chat-open-in-settings";
 
 async function load(name: string) {
@@ -87,19 +88,74 @@ test("a level picked in the composer stays with its chat", async () => {
   assert.equal(browser.store.get(MODE_KEY), "off", "the default does not move");
 });
 
-test("Full access picked in Settings is never stored as the default", async () => {
+test("Full access is kept for the next launch as a local flag over the mirrored level", async () => {
   threadRows.reset();
   threadRows.rows.set(CHAT, {});
   browser.store.set(MODE_KEY, "ask");
+  browser.store.delete(FULL_KEY);
   const state = await load("settings-full");
   open(state, CHAT);
 
   state().setDefaultPermissionMode("full");
   await settle();
   assert.equal(state().permissionMode, "full");
-  assert.equal(browser.store.get(MODE_KEY), "ask");
+  assert.equal(
+    browser.store.get(MODE_KEY),
+    "ask",
+    "the mirrored level stays ask/auto/off",
+  );
+  assert.equal(browser.store.get(FULL_KEY), "true");
+
   const restarted = await load("settings-full-restart");
-  assert.equal(restarted().permissionMode, "ask");
+  assert.equal(restarted().permissionMode, "full");
+  assert.equal(restarted().bypassPermissions, true);
+  assert.equal(restarted().confirmToolCalls, false);
+  assert.equal(restarted().deepResearchEnabled, false);
+});
+
+test("Full access picked in the composer is also where the next launch starts", async () => {
+  threadRows.reset();
+  browser.store.set(MODE_KEY, "auto");
+  browser.store.delete(FULL_KEY);
+  const state = await load("composer-full");
+  open(state, null);
+
+  state().setPermissionMode("full");
+  await settle();
+  const restarted = await load("composer-full-restart");
+  assert.equal(restarted().permissionMode, "full");
+});
+
+test("leaving Full access, by a pick or by Deep Research, starts the next launch on the level beneath", async () => {
+  threadRows.reset();
+  browser.store.set(MODE_KEY, "ask");
+  browser.store.set(FULL_KEY, "true");
+  const picked = await load("leave-by-pick");
+  assert.equal(picked().permissionMode, "full");
+  picked().setPermissionMode("auto");
+  await settle();
+  assert.equal(browser.store.get(FULL_KEY), undefined);
+  assert.equal((await load("leave-by-pick-restart"))().permissionMode, "auto");
+
+  browser.store.set(MODE_KEY, "ask");
+  browser.store.set(FULL_KEY, "true");
+  const research = await load("leave-by-research");
+  research().setDeepResearchEnabled(true);
+  await settle();
+  assert.equal(browser.store.get(FULL_KEY), undefined);
+  assert.equal(
+    (await load("leave-by-research-restart"))().permissionMode,
+    "ask",
+  );
+});
+
+test("an install that turns multi-user forgets the saved Full access", async () => {
+  const { resetFullAccessForMultiUser } = await import(
+    "../src/lib/account-transition.ts"
+  );
+  browser.store.set(FULL_KEY, "true");
+  resetFullAccessForMultiUser(globalThis.localStorage);
+  assert.equal(browser.store.get(FULL_KEY), undefined);
 });
 
 test("a Settings pick while a chat's settings are still loading is the default once they land", async () => {
@@ -120,4 +176,22 @@ test("a Settings pick while a chat's settings are still loading is the default o
 
   open(state, null);
   assert.equal(state().permissionMode, "ask", "and so does a new chat");
+});
+
+test("the store's copy of the login hint key matches login-client's", async () => {
+  const { LOGIN_MODE_HINT_KEY } = await import(
+    "../src/features/auth/login-client.ts"
+  );
+  const { FULL_ACCESS_LOGIN_HINT_KEY } = (await load("hint-key")).module;
+  assert.equal(FULL_ACCESS_LOGIN_HINT_KEY, LOGIN_MODE_HINT_KEY);
+});
+
+test("a restricted or multi-user hint keeps a saved Full access from being restored", async () => {
+  browser.store.set(MODE_KEY, "ask");
+  browser.store.set(FULL_KEY, "true");
+  browser.store.set("unsloth.auth-login-mode.v1", "restricted");
+  const state = await load("restricted-restart");
+  assert.equal(state().permissionMode, "ask");
+  browser.store.delete("unsloth.auth-login-mode.v1");
+  browser.store.delete(FULL_KEY);
 });

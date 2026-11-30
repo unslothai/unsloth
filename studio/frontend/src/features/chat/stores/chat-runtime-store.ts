@@ -204,9 +204,11 @@ export const MODELS_FIT_ON_DEVICE_ONLY_KEY =
   "unsloth_models_fit_on_device_only";
 export const CHAT_BYPASS_PERMISSIONS_KEY = "unsloth_chat_bypass_permissions";
 export const CHAT_PERMISSION_MODE_KEY = "unsloth_chat_permission_mode";
+/** This browser only: the server mirror takes ask/auto/off, so Full access is a flag over that level. */
+export const CHAT_FULL_ACCESS_SAVED_KEY = "unsloth_chat_full_access_saved";
 export const CHAT_SANDBOX_LEVEL_KEY = "unsloth_chat_sandbox_level";
 
-/** "ask" every call, "auto" high-risk only, "off" never, "full" no sandbox (session-only). */
+/** "ask" every call, "auto" high-risk only, "off" never, "full" no sandbox. */
 export type PermissionMode = "ask" | "auto" | "off" | "full";
 /** "high" adds the OS sandbox (bubblewrap, Seatbelt, MXC) to the software safeguards; "low" uses only those. */
 export type SandboxLevel = "high" | "low";
@@ -2225,8 +2227,6 @@ export function resolvePreserveThinkingOnLoad(resp: {
 }
 
 
-/** "full" is never restored: it disables the sandbox and every confirmation gate, so it needs
- *  the warning dialog each session. First run derives from the legacy confirm toggle. */
 /** Anything but an explicit "low" (missing, garbled, a newer value) reads as the default, "high". */
 export function normalizeSandboxLevel(raw: unknown): SandboxLevel {
   return raw === "low" ? "low" : "high";
@@ -2244,11 +2244,37 @@ function loadPermissionMode(): PermissionMode {
 }
 
 function savePermissionMode(mode: PermissionMode): void {
+  rememberFullAccess(mode === "full");
   if (mode === "full") return;
   persistSetting(CHAT_PERMISSION_MODE_KEY, mode);
 }
 
-const INITIAL_PERMISSION_MODE: PermissionMode = loadPermissionMode();
+/** Full access, once accepted through its dialog, is where the next session starts too. */
+function rememberFullAccess(on: boolean): void {
+  if (on) {
+    writeStorageValue(CHAT_FULL_ACCESS_SAVED_KEY, "true");
+  } else if (readStorageValue(CHAT_FULL_ACCESS_SAVED_KEY) !== null) {
+    try {
+      localStorage.removeItem(CHAT_FULL_ACCESS_SAVED_KEY);
+    } catch {
+      // Storage unavailable: nothing was saved either.
+    }
+  }
+}
+
+/** login-client's LOGIN_MODE_HINT_KEY, spelled out: its value must not be read while this module loads. */
+export const FULL_ACCESS_LOGIN_HINT_KEY = "unsloth.auth-login-mode.v1";
+
+/** A multi-user or restricted hint means Full access is not this account's to restore. */
+export function loadSavedFullAccess(): boolean {
+  return (
+    readStorageValue(CHAT_FULL_ACCESS_SAVED_KEY) === "true" &&
+    readStorageValue(FULL_ACCESS_LOGIN_HINT_KEY) === null
+  );
+}
+
+const INITIAL_FULL_ACCESS = loadSavedFullAccess();
+const INITIAL_PERMISSION_MODE: PermissionMode = INITIAL_FULL_ACCESS ? "full" : loadPermissionMode();
 
 /** Re-picking the level already in force is not a fresh grant, so a manual Tools-off stands. */
 function codeDeclinedOnEnteringFullAccess(state: ChatRuntimeStore): boolean {
@@ -3035,7 +3061,7 @@ type ChatRuntimeStore = {
   setConfirmToolCalls: (enabled: boolean) => void;
   setBypassPermissions: (enabled: boolean) => void;
   setPermissionMode: (mode: PermissionMode) => void;
-  /** Settings: also the new-chat default; "full" is never saved. */
+  /** Settings: also the new-chat default; "full" is kept in this browser, not the server mirror. */
   setDefaultPermissionMode: (mode: PermissionMode) => void;
   grantChatFullAccess: (grant: ChatFullAccessGrant) => void;
   adoptChatFullAccessRun: (runId: string, threadId: string) => void;
@@ -3947,7 +3973,7 @@ function getHydratedSettingsState(
   }
   for (const key of SCALAR_SETTING_KEYS) {
     const value = settings[key];
-    // Full access is session-only; a stored level must not drop the accepted bypass.
+    // The mirror never holds "full"; its stored level must not drop the accepted bypass.
     if (
       state.permissionMode === "full" &&
       (key === "permissionMode" || key === "confirmToolCalls")
@@ -4697,7 +4723,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   codeToolsEnabled: loadBool(CHAT_CODE_TOOLS_ENABLED_KEY, pillDefault("codeToolsEnabled")),
   codeToolsDeclinedUnderFullAccess: false,
   imageToolsEnabled: loadBool(CHAT_IMAGE_TOOLS_ENABLED_KEY, false),
-  deepResearchEnabled: loadBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false),
+  deepResearchEnabled: !INITIAL_FULL_ACCESS && loadBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false),
   researchWebsitePolicy: loadResearchWebsitePolicy(),
   researchModelTimeoutSeconds: loadResearchModelTimeoutSeconds(),
   researchMcpSources: loadResearchMcpSources(),
@@ -4711,8 +4737,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   // mirrors permissionMode so both controls agree on load.
   confirmToolCalls:
     INITIAL_PERMISSION_MODE === "ask" || INITIAL_PERMISSION_MODE === "auto",
-  // no stored bypass: sandbox and gate removal needs a warning each session.
-  bypassPermissions: false,
+  bypassPermissions: INITIAL_FULL_ACCESS,
   permissionMode: INITIAL_PERMISSION_MODE,
   chatPermissionChoiceVersion: 0,
   chatFullAccessPreviousMode: null,
@@ -6023,6 +6048,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       const permissionMode =
         threadScopedOverride("permissionMode") ?? loadPermissionMode();
       if (deepResearchEnabled) {
+        rememberFullAccess(false);
         saveBool(CHAT_TOOLS_ENABLED_KEY, false);
         saveBool(CHAT_IMAGE_TOOLS_ENABLED_KEY, false);
         saveBool(CHAT_CODE_TOOLS_ENABLED_KEY, false);
@@ -6194,8 +6220,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }
   },
   setBypassPermissions: (bypassPermissions) =>
-    // Not persisted: a reload must not keep the bypass unaccepted.
     set((state) => {
+      rememberFullAccess(bypassPermissions);
       if (bypassPermissions) {
         saveBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
         return {

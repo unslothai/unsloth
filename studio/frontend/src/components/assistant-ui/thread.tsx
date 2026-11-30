@@ -192,6 +192,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { forkChatThread } from "@/features/chat/api/chat-api";
+import { FullAccessBanner } from "@/features/chat/full-access-banner";
 import { syncThreadScroll } from "@/features/chat/thread-scroll-flag";
 import {
   findLatestUserAudioBase64,
@@ -3016,6 +3017,7 @@ const ThreadWelcome: FC<{
         {composerAtBottom ? (
           <div className="aui-thread-welcome-message flex w-full flex-col justify-center">
             {greetingRow}
+            {!hideComposer && <FullAccessBanner className="mt-[calc(28px*var(--ui-space-scale,1))]" />}
             {!hideComposer && !incognito && (
               <ModelPickerAnnouncement className="mt-[calc(28px*var(--ui-space-scale,1))]" />
             )}
@@ -3029,6 +3031,7 @@ const ThreadWelcome: FC<{
             >
               {/* Padding here, not on the spacer, where it would count toward the spacer's share. */}
               <div className="flex flex-col pb-[calc(22px*var(--ui-space-scale,1))]">{greetingRow}</div>
+              {!hideComposer && <FullAccessBanner className="mb-[calc(22px*var(--ui-space-scale,1))]" />}
             </div>
             <div className="aui-thread-welcome-message relative flex w-full flex-col">
               {!hideComposer && <ComposerAnimated threadId={threadId} />}
