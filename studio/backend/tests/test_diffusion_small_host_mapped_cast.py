@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
 """The small-host streamed encoder's layerwise cast must leave the memory-mapped weights in place.
 
 diffusers' stock hook casts back with ``module.to(storage)``: one host forward (the dead-tail probe, before placement)
