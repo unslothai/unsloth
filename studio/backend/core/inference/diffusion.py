@@ -12274,6 +12274,11 @@ class DiffusionBackend:
                                 install_lowbit_iq(logger)
                                 install_exact_dequant(logger)
                                 install_gguf_mmap(logger)
+                                if device == "mps":
+                                    from .metal_rdna import install_metal_rdna_gguf
+
+                                    install_metal_rdna_gguf(logger)
+                                # Dequantise the GGUF transformer on-device at the compute dtype.
                                 sf_kwargs["quantization_config"] = diffusers.GGUFQuantizationConfig(
                                     compute_dtype = dtype
                                 )
