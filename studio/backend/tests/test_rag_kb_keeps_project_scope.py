@@ -241,3 +241,46 @@ def test_kb_autoinject_below_the_floor_keeps_the_unfloored_retry(rag_conn, bow_e
     injected = next(m for m in result["messages"] if m.get("role") == "tool")["content"]
     assert injected.index("alpha company") < injected.index("customer")
     assert "bravo customer" in injected and "alpha customer" in injected
+
+
+def test_autoinject_uses_the_named_files_admitted_passage_ranked_past_top_k(rag_conn, monkeypatch):
+    from core.rag import embeddings
+
+    def add(doc_id, filename, texts, vectors):
+        store.create_document(
+            rag_conn, scope = "kb_K", filename = filename, sha256 = doc_id, document_id = doc_id
+        )
+        chunks = [
+            Chunk(
+                text = text,
+                token_count = 1,
+                page_number = None,
+                source_page_index = i,
+                chunk_index = i,
+                page_char_start = 0,
+                page_char_end = len(text),
+            )
+            for i, text in enumerate(texts)
+        ]
+        store.add_chunks(rag_conn, "kb_K", doc_id, chunks, vectors)
+        store.set_document_status(rag_conn, doc_id, "completed", num_chunks = len(texts))
+
+    add("other", "other.txt", ["COMPETITOR"], [[0.95, 0.312, 0.0, 0.0]])
+    add(
+        "named",
+        "named.pdf",
+        ["COVER", "SEMANTIC_PASSAGE"],
+        [[0.0, 0.0, 0.0, 1.0], [0.92, 0.0, 0.392, 0.0]],
+    )
+    monkeypatch.setattr(
+        embeddings,
+        "encode",
+        lambda texts, *, model_name = None, normalize = True: [[1.0, 0.0, 0.0, 0.0] for _ in texts],
+    )
+    monkeypatch.setattr(embeddings, "dim", lambda model_name = None: 4)
+
+    result = tool.search_for_autoinject(
+        query = "what does named.pdf conclude", scope_kb_id = "K", top_k = 1
+    )
+    assert result is not None
+    assert [source["text"] for source in result[1]] == ["SEMANTIC_PASSAGE"]

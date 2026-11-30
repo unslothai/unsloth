@@ -207,7 +207,7 @@ def _prioritize_named_documents(conn, scope, query, hits, limit):
             for mention in re.finditer(pattern, folded):
                 mentions.append((mention.start(), mention.end(), document))
     if not mentions:
-        return hits
+        return hits[:limit]
     rows = store_rows(conn, hits)
     ranks = {}
     for rank, hit in enumerate(hits):
@@ -341,27 +341,26 @@ def search_for_autoinject(
             model_name = model_name,
             mode = mode,
         )
-        strong = (
-            hits[:k]
+        admitted = (
+            hits
             if min_dense_score is None
-            else [
-                h for h in hits if h.dense_score is not None and h.dense_score >= min_dense_score
-            ][:k]
+            else [h for h in hits if h.dense_score is not None and h.dense_score >= min_dense_score]
         )
-        if min_dense_score is not None and not strong and hits and mode == "lexical":
+        if min_dense_score is not None and not admitted and hits and mode == "lexical":
             probe = retrieval.retrieve_dense(conn, scope, query, 1, model_name = model_name)
             if (
                 probe
                 and probe[0].dense_score is not None
                 and (probe[0].dense_score >= min_dense_score)
             ):
-                strong = hits[:k]
+                admitted = hits
+        strong = admitted[:k]
         if strong:
             # Below the floor callers fall back to unfloored searches, which reserve the named file themselves.
             named_scopes = [scope] if isinstance(scope, str) else scope
             if not name_thread_documents and scope_thread_id:
                 named_scopes = [s for s in named_scopes if s != thread_scope(scope_thread_id)]
-            strong = _prioritize_named_documents(conn, named_scopes, query, strong, k)
+            strong = _prioritize_named_documents(conn, named_scopes, query, admitted, k)
         if not strong:
             return None
         rows = store_rows(conn, strong)
