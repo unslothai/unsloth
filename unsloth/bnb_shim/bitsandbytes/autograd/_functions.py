@@ -14,7 +14,6 @@ import torch.nn.functional as F_nn
 from .. import functional as F
 
 _CHECKPOINT_FILE = os.path.join("torch", "utils", "checkpoint.py")
-# torch 2.6 has no hook getter: then the frame fallback below.
 _TOP_HOOKS = getattr(torch._C._autograd, "_top_saved_tensors_default_hooks", None)
 
 
@@ -34,7 +33,7 @@ def _in_checkpoint_saved_tensors_hooks():
         return getattr(pack, "__qualname__", "").startswith(
             ("_checkpoint_hook.", "_recomputation_hook.")
         )
-    # No getter: look for the non-reentrant checkpoint's forward or recompute frame.
+    # torch 2.6 has no hook getter: look for the checkpoint's forward or recompute frame.
     f = sys._getframe(1)
     while f is not None:
         code = f.f_code
@@ -57,8 +56,7 @@ class MatMul4Bit(torch.autograd.Function):
         quant_state = None,
     ):
         ctx.state = quant_state
-        # Non-reentrant checkpoint recomputes saved tensors only, so a ctx attribute would keep the forward-time view
-        # of the weight, whose storage block swap may refill with another layer before backward.
+        # Checkpoint recomputes saved tensors only: a ctx attribute keeps a view block swap may refill with another layer.
         if not torch.compiler.is_compiling() and _in_checkpoint_saved_tensors_hooks():
             ctx.save_for_backward(B)
             ctx.B = None
