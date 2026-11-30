@@ -620,9 +620,6 @@ def test_fast_upload_stages_gguf_and_both_switches_keep_the_stock_path(monkeypat
     assert _staged(**{fl.FAST_UPLOAD_ENV: "0"}) == 0 and not rings
 
 
-# Hosted pre-cast text-encoder read-ahead (start_te_prefetch): appended after the load prefetch, never beside it.
-
-
 def _te_prefetch_env(monkeypatch):
     monkeypatch.setattr(fl, "_uncached_bytes", lambda path: __import__("os").path.getsize(path))
     monkeypatch.setattr(fl, "_residency_map", lambda path: None, raising = False)
@@ -637,9 +634,9 @@ def test_te_prefetch_kill_switches(monkeypatch):
     for off in ("0", "off", "false", "no", " OFF "):
         monkeypatch.setenv(fl.PREFETCH_TE_ENV, off)
         assert not fl.te_prefetch_enabled()
-        assert fl.prefetch_enabled()  # the denoiser prefetch keeps running
+        assert fl.prefetch_enabled()
     monkeypatch.delenv(fl.PREFETCH_TE_ENV)
-    monkeypatch.setenv(fl.PREFETCH_ENV, "0")  # the master switch turns both off
+    monkeypatch.setenv(fl.PREFETCH_ENV, "0")
     assert not fl.te_prefetch_enabled()
 
 
@@ -666,10 +663,10 @@ def test_te_prefetch_reads_only_after_the_load_prefetch_ends(tmp_path, monkeypat
     handle = fl.start_te_prefetch([str(te)], after = dit, min_bytes = 0)
     assert handle is not None and handle.files == [str(te)]
     assert all(t.name.startswith(fl._PREFETCH_TE_THREAD_PREFIX) for t in handle.threads)
-    assert not handle.join(0.5) and opened == []  # held back while the denoiser read runs
+    assert not handle.join(0.5) and opened == []
     gate.set()
     _join_prefetch(handle)
-    assert opened and not any(opened)  # every read came after it ended
+    assert opened and not any(opened)
 
 
 def test_te_prefetch_stopped_while_waiting_reads_nothing(tmp_path, monkeypatch):
@@ -699,7 +696,6 @@ def test_te_prefetch_needs_a_load_prefetch_a_switch_and_ram_for_both(tmp_path, m
     te.write_bytes(b"t" * (2 << 20))
     done = fl.LoadPrefetch(["dit"], 4 << 20, [], threading.Event())
     monkeypatch.setattr(fl, "_available_host_mib", lambda: 1 << 20)
-    # No load prefetch: the load may still read the denoiser from disk itself.
     assert fl.start_te_prefetch([str(te)], after = None, min_bytes = 0) is None
     assert fl.start_te_prefetch([], after = done, min_bytes = 0) is None
     monkeypatch.setenv(fl.PREFETCH_TE_ENV, "0")
@@ -709,7 +705,6 @@ def test_te_prefetch_needs_a_load_prefetch_a_switch_and_ram_for_both(tmp_path, m
     assert fl.start_te_prefetch([str(te)], after = done, min_bytes = 0) is None
     monkeypatch.delenv(fl.PREFETCH_ENV)
     monkeypatch.delenv(fl.PREFETCH_TE_ENV)
-    # 2 MiB of encoder alone fits half of 10 MiB; with the 4 MiB the load prefetch is warming it does not.
     monkeypatch.setattr(fl, "_available_host_mib", lambda: 10)
     _join_prefetch(fl.start_prefetch([str(te)], min_bytes = 0, threads = 1))
     assert fl.start_te_prefetch([str(te)], after = done, min_bytes = 0) is None
@@ -752,7 +747,6 @@ def test_te_precast_files_name_the_cached_hosted_checkpoint(tmp_path, monkeypatc
     monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", _cache)
     got = fl.te_precast_files(object(), "unsloth/Fam", "int8", object())
     assert got == [str(hosted), str(local)]
-    # Only the first name: a cached fallback is not what an online load reads.
     assert set(asked) == {hosted.name}
     sources["text_encoder"] = tp.TePrequantSource(
         kind = "repo",
@@ -761,7 +755,6 @@ def test_te_precast_files_name_the_cached_hosted_checkpoint(tmp_path, monkeypatc
         fallback_filenames = (hosted.name,),
     )
     assert fl.te_precast_files(object(), "unsloth/Fam", "int8", object()) == [str(local)]
-    # A supplied encoder replaces the hosted file: te_prequant_pipe_kwargs skips it, so does the prefetch.
     monkeypatch.setattr(
         cc,
         "active_component_overrides",
@@ -807,7 +800,7 @@ def test_te_precast_files_for_the_image_families_auto_int8(repo, filename, tmp_p
     fam = detect_family(repo)
     with auto_te_request(True):
         assert fl.te_precast_files(fam, repo, "int8", target) == [str(hosted)]
-    assert fl.te_precast_files(fam, repo, None, target) == []  # dense load: nothing hosted to read
+    assert fl.te_precast_files(fam, repo, None, target) == []
 
 
 def test_image_load_starts_the_te_prefetch_after_the_load_prefetch_and_stops_it_at_load_end():
@@ -823,7 +816,6 @@ def test_image_load_starts_the_te_prefetch_after_the_load_prefetch_and_stops_it_
     assert start_load < start_te < te_kwargs
     assert "after = self._load_prefetch" in src[start_te:te_kwargs]
     assert "te_precast_files(" in src[start_te:te_kwargs]
-    # The assembly's own stop leaves it running; the load's outer finally ends it.
     tree = ast.parse(__import__("textwrap").dedent(src))
     finals = [
         node
@@ -841,8 +833,6 @@ def test_image_load_starts_the_te_prefetch_after_the_load_prefetch_and_stops_it_
 
 
 def test_te_prefetch_keeps_a_shallow_queue(tmp_path, monkeypatch):
-    # The encoder read shares its window with latency-bound small reads (probe compiles, import unsloth): one
-    # thread, 1 MiB requests, whatever the file size.
     _te_prefetch_env(monkeypatch)
     monkeypatch.setattr(fl, "_available_host_mib", lambda: 1 << 20)
     te = tmp_path / "te.safetensors"

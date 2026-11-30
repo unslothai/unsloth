@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Byte-neutral image-load I/O. Off: UNSLOTH_DIFFUSION_PREFETCH=0 (UNSLOTH_DIFFUSION_PREFETCH_TE=0 for the encoder
-read-ahead alone), UNSLOTH_DIFFUSION_FAST_UPLOAD=0."""
+"""Byte-neutral image-load I/O. Off: UNSLOTH_DIFFUSION_PREFETCH=0, UNSLOTH_DIFFUSION_FAST_UPLOAD=0."""
 
 from __future__ import annotations
 
@@ -17,7 +16,7 @@ from typing import Any, Iterable, Iterator, Optional, Sequence
 PREFETCH_ENV = "UNSLOTH_DIFFUSION_PREFETCH"
 # "0": every slice is read whole, its page-cache-resident chunks included.
 PREFETCH_SKIP_CACHED_ENV = "UNSLOTH_DIFFUSION_PREFETCH_SKIP_CACHED"
-# "0": the hosted pre-cast text-encoder checkpoint is left to mmap faults again; the denoiser prefetch is unchanged.
+# "0": skip the hosted text-encoder read-ahead; the denoiser prefetch is unchanged.
 PREFETCH_TE_ENV = "UNSLOTH_DIFFUSION_PREFETCH_TE"
 FAST_UPLOAD_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD"
 FAST_UPLOAD_GGUF_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD_GGUF"
@@ -28,7 +27,7 @@ _PREFETCH_READ_BYTES = 64 << 20
 _PREFETCH_MIN_BYTES = 256 << 20
 _PREFETCH_THREAD_PREFIX = "unsloth-image-prefetch"
 _PREFETCH_TE_THREAD_PREFIX = _PREFETCH_THREAD_PREFIX + "-te"
-# A shallow queue: the encoder read shares its window with latency-bound small reads (see start_te_prefetch).
+# Shallow queue, small reads: see start_te_prefetch for why.
 _PREFETCH_TE_THREADS = 1
 _PREFETCH_TE_READ_BYTES = 1 << 20
 
@@ -181,10 +180,7 @@ def start_prefetch(
     thread_prefix: str = _PREFETCH_THREAD_PREFIX,
     what: str = "",
 ) -> Optional[LoadPrefetch]:
-    """Prefetches uncached paths in order, skipping when uncached bytes exceed half of host RAM; never raises.
-
-    ``after``: read nothing (and hold no buffer) until that prefetch has ended, so the two never share the disk.
-    ``reserved_bytes``: page cache an earlier prefetch of the same load is filling, counted against the same half."""
+    """Prefetch uncached paths unless they exceed half of host RAM; ``after`` holds reads until it ends, ``reserved_bytes`` counts against that half."""
     if not prefetch_enabled():
         return None
     try:
@@ -399,9 +395,7 @@ def te_precast_files(
     *,
     cache_dir: Optional[str] = None,
 ) -> list[str]:
-    """Cached hosted pre-cast text-encoder checkpoints ``te_prequant_pipe_kwargs`` reads for this load, in component
-    order; a supplied component (``active_component_overrides``) is left out, as that loader skips it. Cache and
-    mirror only, never the Hub; never raises."""
+    """Hosted pre-cast encoder files ``te_prequant_pipe_kwargs`` reads for this load, minus supplied components it skips; cache and mirror only, never the Hub."""
     if not base:
         return []
     try:
@@ -431,7 +425,7 @@ def te_precast_files(
             if getattr(source, "kind", None) != "repo":
                 continue
             names = [n for n in te_candidate_filenames(source) if te_candidate_is_readable(n)]
-            # The resolver's order: the mirror for every name first, then the Hub cache.
+            # Resolver order: mirror for every name, then the Hub cache.
             hit = next(
                 (m for m in (te_prequant_mirror_path(source.location, n) for n in names) if m),
                 None,
@@ -439,7 +433,7 @@ def te_precast_files(
             if hit is None and names:
                 from huggingface_hub import try_to_load_from_cache
 
-                # Only the first name: online the loader asks the Hub for it even when a fallback is cached.
+                # Only names[0]: online, the loader requests it even if a fallback is cached.
                 for root in roots:
                     cached = try_to_load_from_cache(source.location, names[0], cache_dir = root)
                     if isinstance(cached, str) and os.path.isfile(cached):
@@ -459,15 +453,8 @@ def start_te_prefetch(
     logger: Any = None,
     min_bytes: int = _PREFETCH_MIN_BYTES,
 ) -> Optional[LoadPrefetch]:
-    """Read the hosted text-encoder checkpoint into the page cache once the load prefetch (``after``) has ended.
-
-    The loader maps that file and faults it in only at placement (``apply_memory_plan``), after a stretch with the
-    disk idle; this moves the read into that stretch. It waits for ``after`` so it never shares the disk with the
-    denoiser read. The stretch is idle only in bandwidth: the int8 probe compiles and the lazy ``import unsloth`` read
-    many small files there, latency-bound, so one thread reads 1 MiB at a time and never queues them behind a deep
-    backlog (8 threads x 64 MiB slowed the probe warm-up from 32 to 51 s on a Colab L4 and ate the saving). It is skipped (the denoiser prefetch untouched) when both together pass the RAM guard. No
-    load prefetch (declined for RAM or a spinning disk, or nothing to warm) means none here either: the denoiser may
-    then still be read from disk by the load itself."""
+    """Warm the hosted encoder into the page cache once the load prefetch (``after``) ends, before placement faults it in.
+    One thread, 1 MiB reads: 8 threads x 64 MiB slowed the int8 probe warm-up from 32 to 51 s on a Colab L4."""
     if not te_prefetch_enabled() or not paths or after is None:
         return None
     return start_prefetch(

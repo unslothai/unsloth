@@ -5469,7 +5469,7 @@ class DiffusionBackend:
         join_early_probe_prewarm()
 
     def _stop_te_prefetch(self) -> None:
-        """End the text-encoder read-ahead; it outlives the load prefetch until the load itself ends."""
+        """End the text-encoder read-ahead; it outlives the load prefetch."""
         stop_prefetch(getattr(self, "_load_te_prefetch", None))
         self._load_te_prefetch = None
 
@@ -11601,9 +11601,6 @@ class DiffusionBackend:
                                     logger = logger,
                                     variant = _fp16_variant,
                                 )
-                                # The hosted pre-cast encoder that replaces the dense folders skipped above is only
-                                # mapped by te_prequant_pipe_kwargs and faulted in at placement: read it once the
-                                # load prefetch ends, in the disk-idle stretch before placement.
                                 self._load_te_prefetch = start_te_prefetch(
                                     te_precast_files(
                                         fam,
