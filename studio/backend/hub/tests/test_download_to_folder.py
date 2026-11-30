@@ -94,7 +94,7 @@ def test_download_folder_is_known_even_with_a_full_models_folder_history(setting
 
 
 def _start(monkeypatch, body):
-    calls = {"claim": [], "spawn": [], "scan_folders": []}
+    calls = {"claim": [], "spawn": [], "scan_folders": [], "repo": []}
 
     class _Registry:
         def claim(self, key, transport, **kwargs):
@@ -132,7 +132,8 @@ def _start(monkeypatch, body):
     monkeypatch.setattr(
         downloads,
         "_spawn_download_worker",
-        lambda *a, **kwargs: calls["spawn"].append(kwargs["cache_env"]),
+        lambda *a, **kwargs: calls["repo"].append(a[0])
+        or calls["spawn"].append(kwargs["cache_env"]),
     )
     monkeypatch.setattr(
         local_inventory,
@@ -264,6 +265,45 @@ def test_gguf_update_targets_the_selected_cache_copy(
             "Org/Model", "Q4_K_M", update_cache_path = cache_reference(str(snapshot))
         )
     )
+
+
+def test_gguf_update_keeps_the_selected_copy_repo_casing(settings_store, monkeypatch, tmp_path):
+    from hub.utils.host_paths import cache_reference
+
+    active = hf_cache_settings.get_hf_cache_paths()
+    other = hf_cache_settings.download_cache_paths(str(tmp_path / "other"))
+    hf_cache_settings.remember_cache_home(other.cache_home)
+    (active.hub_cache / "models--Org--Model").mkdir(parents = True)
+    repo = other.hub_cache / "models--org--model"
+    snapshot = repo / "snapshots" / ("a" * 40)
+    snapshot.mkdir(parents = True)
+    seen = []
+
+    async def fake_audio_target(repo_id, variant, *_args, **_kwargs):
+        return repo_id, variant
+
+    def fake_variant_hashes(repo_id, *_a, **_k):
+        seen.append(repo_id)
+        return frozenset()
+
+    def transport_status(repo_id, _variant, _token, *, hub_cache):
+        seen.append(repo_id)
+        return {"has_partial": False, "last_transport": None, "resumable": False}
+
+    monkeypatch.setattr(downloads, "_audio_cpp_target", fake_audio_target)
+    monkeypatch.setattr(downloads.gguf_variants, "gguf_variant_blob_hashes", fake_variant_hashes)
+    monkeypatch.setattr(downloads, "_variant_transport_status", transport_status)
+    body = _body(gguf_variant = "Q4_K_M", update_cache_path = cache_reference(str(snapshot)))
+    _result, calls = _start(monkeypatch, body)
+    asyncio.run(
+        downloads.get_model_transport_status_response(
+            "Org/Model", "Q4_K_M", update_cache_path = cache_reference(str(snapshot))
+        )
+    )
+
+    assert calls["repo"] == ["org/model"]
+    assert set(seen) == {"org/model"}
+    assert not list((active.hub_cache / "models--Org--Model").iterdir())
 
 
 def test_gguf_update_rejects_a_copy_outside_known_caches(settings_store, monkeypatch, tmp_path):

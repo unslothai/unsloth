@@ -242,7 +242,10 @@ def _gguf_update_cache_paths(repo_id: str, variant: Optional[str], cache_path: s
         )
     if account_access.managed_account() and root != get_hf_cache_paths().hub_cache.resolve():
         raise HTTPException(status_code = 403, detail = "Only the owner can choose a download folder.")
-    return paths_for_known_hub_cache(root)
+    expected = repo_cache_dir_name("model", repo_id).lower()
+    resolved = Path(path).expanduser().resolve(strict = False)
+    repo_dir = next(p for p in (resolved, *resolved.parents) if p.name.lower() == expected)
+    return paths_for_known_hub_cache(root), repo_dir.name.split("--", 1)[1].replace("--", "/")
 
 
 def _gate_hub_cache(download_dir: Optional[str]) -> Optional[Path]:
@@ -333,10 +336,11 @@ async def download_model_response(
     stale_gate = bool(hf_token) or allow_ambient_token
     update_cache_path = getattr(body, "update_cache_path", None)
     cache_paths = None
+    update_repo_id = None
     if update_cache_path is not None:
         if not update_cache_path.strip() or body.scope_id:
             raise HTTPException(status_code = 400, detail = "A GGUF update needs an installed copy.")
-        cache_paths = await asyncio.to_thread(
+        cache_paths, update_repo_id = await asyncio.to_thread(
             _gguf_update_cache_paths, body.repo_id.strip(), body.gguf_variant, update_cache_path
         )
     gate_cache = (
@@ -355,7 +359,7 @@ async def download_model_response(
         )
         if target_repo != body.repo_id.strip():
             if update_cache_path is not None:
-                cache_paths = await asyncio.to_thread(
+                cache_paths, update_repo_id = await asyncio.to_thread(
                     _gguf_update_cache_paths, target_repo, target_variant, update_cache_path
                 )
             body = body.model_copy(update = {"repo_id": target_repo, "gguf_variant": target_variant})
@@ -368,7 +372,9 @@ async def download_model_response(
     if account_access.managed_account():
         await asyncio.to_thread(account_access.authorize_download, repo_id, "model", hf_token)
     # Canonicalize so two different-cased paste-ins share one job + cache dir.
-    repo_id = await asyncio.to_thread(resolve_cached_repo_id_case, repo_id, repo_type = "model")
+    repo_id = update_repo_id or await asyncio.to_thread(
+        resolve_cached_repo_id_case, repo_id, repo_type = "model"
+    )
 
     # Avoid concurrent writers to the same HF cache files.
     _reject_if_load_in_flight(repo_id)
@@ -816,7 +822,7 @@ async def get_model_transport_status_response(
     """Resumable only for HTTP partials; XET partials report has_partial, but hf_xet restarts them."""
     hub_cache = None
     if update_cache_path:
-        paths = await asyncio.to_thread(
+        paths, repo_id = await asyncio.to_thread(
             _gguf_update_cache_paths, repo_id.strip(), gguf_variant, update_cache_path
         )
         hub_cache = paths.hub_cache
