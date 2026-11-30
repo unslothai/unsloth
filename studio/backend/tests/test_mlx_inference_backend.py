@@ -13793,6 +13793,32 @@ def test_batched_rows_size_the_thinking_budget_from_their_own_prompt(
     assert seen == [dict(prompt_n = 30, limit = 9, max_tokens = 9, enable_thinking = None)]
 
 
+@pytest.mark.parametrize("keeps_slots", [True, False])
+def test_vision_rows_are_budgeted_only_where_merged_rows_keep_their_processor_slots(
+    monkeypatch, keeps_slots
+):
+    import types
+
+    from core.inference import mlx_inference
+
+    batch = type("GenerationBatch", (), {})
+    if keeps_slots:
+        batch._ensure_logits_processor_slots = lambda self, force = False: None
+    zoo_mlx = types.ModuleType("unsloth_zoo.mlx")
+    zoo_mlx.generate = types.ModuleType("unsloth_zoo.mlx.generate")
+    zoo_mlx.generate.row_logits_processors_unavailable_reason = lambda: None
+    ar = types.ModuleType("mlx_vlm.generate.ar")
+    ar.GenerationBatch = batch
+    for name, module in {
+        "unsloth_zoo.mlx": zoo_mlx,
+        "unsloth_zoo.mlx.generate": zoo_mlx.generate,
+        "mlx_vlm.generate.ar": ar,
+    }.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    # mlx-vlm 0.6.4 merges two plain rows into [] and then a budgeted row into [p] for 3 rows.
+    assert mlx_inference._row_processors_supported() is keeps_slots
+
+
 def test_a_single_vision_reply_sizes_its_budget_from_the_limit_it_runs_with(monkeypatch):
     from core.inference.mlx_inference import MLXInferenceBackend
 

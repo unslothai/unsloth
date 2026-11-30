@@ -5396,7 +5396,11 @@ def _asks_for_row_processors(request):
 def _row_processors_supported():
     try:
         from unsloth_zoo.mlx import generate as engine
-    except ImportError:
+        batch = importlib.import_module("mlx_vlm.generate.ar").GenerationBatch
+    except (ImportError, AttributeError):
+        return False
+    # mlx-vlm < 0.6.5 drops empty processor slots when rows merge: a budget row would land on another row or raise IndexError.
+    if not hasattr(batch, "_ensure_logits_processor_slots"):
         return False
     return _row_processor_gap(engine, (), needed = True) is None
 
