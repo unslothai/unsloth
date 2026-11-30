@@ -257,6 +257,7 @@ def test_detect_safetensors_features_none_template_returns_all_false():
         "supports_preserve_thinking": False,
         "preserve_thinking_default": False,
         "supports_tools": False,
+        "reasoning_prefix_groups": None,
     }
 
 

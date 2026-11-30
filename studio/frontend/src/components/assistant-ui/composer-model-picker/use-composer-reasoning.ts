@@ -24,6 +24,7 @@ import {
   sliderLevels,
   sliderValue,
 } from "./picker-model";
+import { guardReasoningChange } from "@/features/chat/lib/reasoning-prefix-guard";
 
 export interface ComposerReasoning {
   disabled: boolean;
@@ -134,16 +135,17 @@ export function useComposerReasoning(): ComposerReasoning {
 
   const setValue = (next: string) => {
     if (next === OFF_LEVEL) {
-      turnOff();
+      guardReasoningChange({ enabled: false }, turnOff);
       return;
     }
-    setReasoningEffort(next as ReasoningEffort);
-    turnOn();
+    guardReasoningChange({ enabled: true, effort: next }, () => {
+      setReasoningEffort(next as ReasoningEffort);
+      turnOn();
+    });
   };
   const setEnabled = (next: boolean) => {
     if (lockedOn) return;
-    if (next) turnOn();
-    else turnOff();
+    guardReasoningChange({ enabled: next }, next ? turnOn : turnOff);
   };
   const supportsFast =
     provider != null &&

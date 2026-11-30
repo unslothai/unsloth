@@ -3318,6 +3318,7 @@ def detect_reasoning_flags(
         "supports_preserve_thinking": False,
         "preserve_thinking_default": False,
         "supports_tools": False,
+        "reasoning_prefix_groups": None,
     }
     if not chat_template:
         return flags
@@ -3396,6 +3397,11 @@ def detect_reasoning_flags(
     if isinstance(tpl, str) and template_supports_tools(tpl):
         flags["supports_tools"] = True
         _log(f"{prefix}model supports tool calling")
+
+    if flags["supports_reasoning"] and isinstance(tpl, str):
+        flags["reasoning_prefix_groups"] = _reasoning_prefix_groups(
+            tpl, flags["reasoning_style"], tuple(flags["reasoning_effort_levels"])
+        )
 
     return flags
 
@@ -5532,6 +5538,58 @@ def _template_preserves_thinking_by_default(template: str, context: Mapping) -> 
     except Exception:
         return False
     return marker in rendered
+
+
+@functools.lru_cache(maxsize = 32)
+def _reasoning_prefix_groups(template: str, style: str, levels: tuple) -> Optional[dict]:
+    """Group each reasoning option ("off" or an effort level) by the prompt it renders before the
+    first user turn. Options in different groups rewrite the chat's prefix, so switching between
+    them makes llama.cpp prefill the whole chat again. None when every option shares one prefix."""
+    from jinja2.sandbox import ImmutableSandboxedEnvironment
+
+    from core.inference.template_capabilities import _Generation
+
+    def _raise(message):
+        raise ValueError(message)
+
+    options: dict = {}
+    if style == "enable_thinking_effort":
+        options["off"] = {"enable_thinking": False}
+        for level in levels:
+            options[level] = {"enable_thinking": True, "reasoning_effort": level}
+    elif style == "reasoning_effort":
+        for level in levels or ("low", "medium", "high"):
+            options[level] = {"reasoning_effort": level}
+    if len(options) < 2:
+        return None
+    marker = "unsloth-prefix-probe-user"
+    messages = [
+        {"role": "system", "content": "unsloth-prefix-probe-system"},
+        {"role": "user", "content": marker},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "q2"},
+    ]
+    try:
+        jinja = ImmutableSandboxedEnvironment(
+            trim_blocks = True,
+            lstrip_blocks = True,
+            extensions = ["jinja2.ext.loopcontrols", "jinja2.ext.do", _Generation],
+        )
+        # A fixed date, so a render that crosses a second boundary cannot look like a rewrite.
+        jinja.globals.update(raise_exception = _raise, strftime_now = lambda fmt: "2026-01-01")
+        compiled = jinja.from_string(template)
+        prefixes: dict = {}
+        for name, kwargs in options.items():
+            rendered = compiled.render(messages = messages, add_generation_prompt = True, **kwargs)
+            cut = rendered.find(marker)
+            if cut < 0:
+                return None
+            prefixes[name] = rendered[:cut]
+    except Exception:
+        return None
+    ids: dict = {}
+    groups = {name: ids.setdefault(prefix, len(ids)) for name, prefix in prefixes.items()}
+    return groups if len(ids) > 1 else None
 
 
 def _reasoning_effort_from_env(env: Mapping[str, str]) -> Optional[str]:
@@ -9251,6 +9309,7 @@ class LlamaCppBackend:
         self._requested_reasoning_budget_message: str = ""
         self._reasoning_style: str = "enable_thinking"
         self._reasoning_effort_levels: list = []
+        self._reasoning_prefix_groups: Optional[dict] = None
         self._supports_preserve_thinking: bool = False
         self._preserve_thinking_default: bool = False
         self._supports_tools: bool = False
@@ -10152,6 +10211,10 @@ class LlamaCppBackend:
     def reasoning_effort_levels(self) -> list:
         """Discrete reasoning_effort levels the template offers; empty for the plain low/medium/high ladder."""
         return self._reasoning_effort_levels
+
+    @property
+    def reasoning_prefix_groups(self) -> Optional[dict]:
+        return self._reasoning_prefix_groups
 
     @property
     def supports_preserve_thinking(self) -> bool:
@@ -21481,6 +21544,7 @@ class LlamaCppBackend:
         self._reasoning_always_on = False
         self._reasoning_style = "enable_thinking"
         self._reasoning_effort_levels = []
+        self._reasoning_prefix_groups = None
         self._reasoning_default = True
         self._supports_preserve_thinking = False
         self._preserve_thinking_default = False
@@ -21822,6 +21886,7 @@ class LlamaCppBackend:
                 self._supports_reasoning = flags["supports_reasoning"]
                 self._reasoning_style = flags["reasoning_style"]
                 self._reasoning_effort_levels = flags.get("reasoning_effort_levels", [])
+                self._reasoning_prefix_groups = flags.get("reasoning_prefix_groups")
                 self._reasoning_always_on = flags["reasoning_always_on"]
                 self._supports_preserve_thinking = flags["supports_preserve_thinking"]
                 self._preserve_thinking_default = flags["preserve_thinking_default"]
@@ -32596,6 +32661,7 @@ class LlamaCppBackend:
                     self._supports_reasoning = flags["supports_reasoning"]
                     self._reasoning_style = flags["reasoning_style"]
                     self._reasoning_effort_levels = flags.get("reasoning_effort_levels", [])
+                    self._reasoning_prefix_groups = flags.get("reasoning_prefix_groups")
                     self._reasoning_always_on = flags["reasoning_always_on"]
                     self._supports_preserve_thinking = flags["supports_preserve_thinking"]
                     self._preserve_thinking_default = flags["preserve_thinking_default"]
@@ -37566,6 +37632,7 @@ class LlamaCppBackend:
             self._requested_reasoning_budget_message = ""
             self._reasoning_style = "enable_thinking"
             self._reasoning_effort_levels = []
+            self._reasoning_prefix_groups = None
             self._reasoning_default = True
             self._supports_preserve_thinking = False
             self._preserve_thinking_default = False

@@ -278,6 +278,7 @@ export interface LoadModelResponse {
     | "reasoning_effort"
     | "enable_thinking_effort";
   reasoning_effort_levels?: string[];
+  reasoning_prefix_groups?: Record<string, number> | null;
   reasoning_always_on?: boolean;
   supports_preserve_thinking?: boolean;
   preserve_thinking_default?: boolean;
@@ -434,6 +435,7 @@ export interface InferenceStatusResponse {
     | "reasoning_effort"
     | "enable_thinking_effort";
   reasoning_effort_levels?: string[];
+  reasoning_prefix_groups?: Record<string, number> | null;
   reasoning_always_on?: boolean;
   supports_preserve_thinking?: boolean;
   preserve_thinking_default?: boolean;

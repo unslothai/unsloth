@@ -1983,6 +1983,10 @@ class _InferenceRuntimeFields(BaseModel):
         default_factory = list,
         description = "Discrete reasoning_effort levels the template offers when reasoning_style is 'enable_thinking_effort' (e.g. ['high', 'max']); empty otherwise",
     )
+    reasoning_prefix_groups: Optional[Dict[str, int]] = Field(
+        None,
+        description = "Reasoning option ('off' or an effort level) to a group id; switching between groups rewrites the prompt's opening, so the whole chat is prefilled again. None when no switch does",
+    )
     reasoning_always_on: bool = Field(
         False,
         description = "Whether reasoning is always on (hardcoded <think> tags, not toggleable)",

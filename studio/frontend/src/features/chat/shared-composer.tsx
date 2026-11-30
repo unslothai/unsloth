@@ -171,6 +171,7 @@ import { McpComposerButton } from "./mcp-composer-button";
 import { SkillsComposerButton, useSkillsSwitch } from "./skills-composer-button";
 import { PermissionModeComposerPill } from "./permission-mode-select";
 import { reasoningCapsFromLoad } from "./lib/apply-inference-status-to-store";
+import { guardReasoningChange } from "./lib/reasoning-prefix-guard";
 import { resyncInferenceStatusAfterServerModelChange } from "./hooks/use-chat-model-runtime";
 import { KnowledgeBaseComposerButton } from "@/features/rag/components/knowledge-base-composer-button";
 import { NewProjectDialog } from "./components/new-project-dialog";
@@ -3324,12 +3325,14 @@ export function SharedComposer({
                     <>
                       {effectiveSupportsReasoningOff && (
                         <DropdownMenuItem
-                          onSelect={() => {
-                            setReasoningEnabled(false);
-                            applyQwenThinkingParams(false);
-                            // Preserve thinking needs thinking on, so turn it off too.
-                            setPreserveThinking(false);
-                          }}
+                          onSelect={() =>
+                            guardReasoningChange({ enabled: false }, () => {
+                              setReasoningEnabled(false);
+                              applyQwenThinkingParams(false);
+                              // Preserve thinking needs thinking on, so turn it off too.
+                              setPreserveThinking(false);
+                            })
+                          }
                         >
                           {formatReasoningDisabledLabel(
                             effectiveSupportsReasoningOff,
@@ -3351,16 +3354,18 @@ export function SharedComposer({
                         .map((level) => (
                           <DropdownMenuItem
                             key={level}
-                            onSelect={() => {
-                              setReasoningEffort(level);
-                              setReasoningEnabled(true);
-                              applyQwenThinkingParams(true);
-                              // Mutual exclusion: turning thinking on for a Kimi model forces its
-                              // web_search builtin off.
-                              if (isKimiExternal && toolsEnabled) {
-                                setToolsEnabled(false, { persist: false });
-                              }
-                            }}
+                            onSelect={() =>
+                              guardReasoningChange({ enabled: true, effort: level }, () => {
+                                setReasoningEffort(level);
+                                setReasoningEnabled(true);
+                                applyQwenThinkingParams(true);
+                                // Mutual exclusion: turning thinking on for a Kimi model forces its
+                                // web_search builtin off.
+                                if (isKimiExternal && toolsEnabled) {
+                                  setToolsEnabled(false, { persist: false });
+                                }
+                              })
+                            }
                           >
                             {formatReasoningEffortLabel(
                               level,
@@ -3385,16 +3390,18 @@ export function SharedComposer({
                     effectiveSupportsReasoningOff &&
                     !reasoningLockedOn && (
                       <DropdownMenuItem
-                        onSelect={() => {
-                          const next = !reasoningEnabled;
-                          setReasoningEnabled(next);
-                          applyQwenThinkingParams(next);
-                          // Preserve thinking cannot run without thinking.
-                          if (!next) setPreserveThinking(false);
-                          if (isKimiExternal && next && toolsEnabled) {
-                            setToolsEnabled(false, { persist: false });
-                          }
-                        }}
+                        onSelect={() =>
+                          guardReasoningChange({ enabled: !reasoningEnabled }, () => {
+                            const next = !reasoningEnabled;
+                            setReasoningEnabled(next);
+                            applyQwenThinkingParams(next);
+                            // Preserve thinking cannot run without thinking.
+                            if (!next) setPreserveThinking(false);
+                            if (isKimiExternal && next && toolsEnabled) {
+                              setToolsEnabled(false, { persist: false });
+                            }
+                          })
+                        }
                       >
                         Thinking
                         <HugeiconsIcon
@@ -3446,14 +3453,16 @@ export function SharedComposer({
                   }
                   onClick={() => {
                     if (reasoningLockedOn) return;
-                    const next = !reasoningEnabled;
-                    setReasoningEnabled(next);
-                    applyQwenThinkingParams(next);
-                    // Mutual exclusion: Kimi's $web_search builtin requires thinking off, so turning thinking on
-                    // flips Search off.
-                    if (isKimiExternal && next && toolsEnabled) {
-                      setToolsEnabled(false, { persist: false });
-                    }
+                    guardReasoningChange({ enabled: !reasoningEnabled }, () => {
+                      const next = !reasoningEnabled;
+                      setReasoningEnabled(next);
+                      applyQwenThinkingParams(next);
+                      // Mutual exclusion: Kimi's $web_search builtin requires thinking off, so turning thinking on
+                      // flips Search off.
+                      if (isKimiExternal && next && toolsEnabled) {
+                        setToolsEnabled(false, { persist: false });
+                      }
+                    });
                   }}
                   className="unsloth-thinking-pill"
                   data-pill-label="Thinking"

@@ -294,6 +294,8 @@ import {
 import { checkpointMatchesPick } from "./lib/resident-model-match";
 import { compareModelDisplayName } from "./lib/external-model-label";
 import { BypassPermissionsConfirmDialog } from "./bypass-permissions-menu-item";
+import { ReasoningPrefixConfirmDialog } from "./components/reasoning-prefix-confirm-dialog";
+import { guardReasoningChange } from "./lib/reasoning-prefix-guard";
 import { RootSandboxSetupDialog } from "./sandbox-setup-dialog";
 import {
   CHAT_CODE_TOOLS_ENABLED_KEY,
@@ -3491,6 +3493,7 @@ export function ChatPage({
       reasoningStyle: reasoningCaps.reasoningStyle,
       supportsReasoningOff: reasoningCaps.supportsReasoningOff,
       reasoningEffortLevels: effortLevels,
+      reasoningPrefixGroups: null,
       reasoningEffort: nextReasoningEffort,
       reasoningEnabled: reasoningCaps.supportsReasoning
         ? reasoningCaps.supportsReasoningOff
@@ -4351,6 +4354,7 @@ export function ChatPage({
           reasoningStyle: reasoningCaps.reasoningStyle,
           supportsReasoningOff: reasoningCaps.supportsReasoningOff,
           reasoningEffortLevels: effortLevels,
+          reasoningPrefixGroups: null,
           reasoningEffort: nextReasoningEffort,
           reasoningEnabled: reasoningCaps.supportsReasoning
             ? reasoningCaps.supportsReasoningOff
@@ -4586,7 +4590,9 @@ export function ChatPage({
         ? (from + delta + levels.length) % levels.length
         : Math.min(Math.max(from + delta, 0), levels.length - 1);
       if (levels[next] === state.reasoningEffort) return;
-      state.setReasoningEffort(levels[next]);
+      guardReasoningChange({ effort: levels[next] }, () =>
+        useChatRuntimeStore.getState().setReasoningEffort(levels[next]),
+      );
     },
     [],
   );
@@ -5061,6 +5067,7 @@ export function ChatPage({
       {active && <GuidedTour {...tour.tourProps} />}
       {/* One app-level mount driven by global state, or Compare's composers each render a copy. */}
       {active && <BypassPermissionsConfirmDialog />}
+      {active && <ReasoningPrefixConfirmDialog />}
       {active && <RootSandboxSetupDialog />}
       {/* Mounted always: its chord must work before MCP is on, and it closes itself on route change. */}
       <McpServersDialogMount />
