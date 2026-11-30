@@ -49,10 +49,15 @@ function harness(
   const projects = [...existingProjects];
   const events = { historyUpdated: 0 };
   const deleted: string[] = [];
+  const savedHeads = new Map<string, string>();
   const module = loadWithStubs<Module>(
     new URL("../src/features/chat/utils/chat-import.ts", import.meta.url),
     {
       "mdast-util-from-markdown": { fromMarkdown },
+      "./branch-head": {
+        writeBranchHead: (threadId: string, messageId: string) =>
+          savedHeads.set(threadId, messageId),
+      },
       "../api/chat-api": {
         notifyChatHistoryUpdated: () => { events.historyUpdated++; },
         listChatProjects: async () => projects,
@@ -96,7 +101,7 @@ function harness(
     },
     { relativePassthrough: true },
   );
-  return { module, threads, messages, projects, events, deleted };
+  return { module, threads, messages, projects, events, deleted, savedHeads };
 }
 
 function sourceOf(name: string, data: unknown): ImportSource {
@@ -724,4 +729,33 @@ test("backup import preserves estimated-time provenance and marks missing dates"
   assert.equal(byText("Where to?")?.metadata?.createdAtEstimated, true);
   assert.equal(byText("Lisbon")?.metadata?.createdAtEstimated, true);
   assert.notEqual(byText("Porto")?.metadata?.createdAtEstimated, true);
+});
+
+
+test("Studio backup restores the selected reply across remapped ids", async () => {
+  const h = harness();
+  const thread = (id: string, branchHeadId?: string) => ({ id, title: id, branchHeadId });
+  const turn = (id: string, threadId: string, createdAt: number, parentId: string | null) => ({
+    id, threadId, parentId, createdAt, role: parentId ? "assistant" : "user", content: id,
+  });
+  const data = {
+    version: 1,
+    threads: [thread("a", "older"), thread("b", "older"), thread("c")],
+    messages: [
+      turn("prompt", "a", 1, null),
+      turn("older", "a", 2, "prompt"),
+      turn("newer", "a", 3, "prompt"),
+      turn("other", "b", 1, null),
+    ],
+  };
+  assert.deepEqual(await h.module.importConversationsFromSource(sourceOf("backup.json", data)), {
+    imported: 3,
+    failed: 0,
+  });
+  const restoredA = h.threads.find((record) => record.title === "a");
+  assert.ok(restoredA);
+  const restored = h.messages.get(restoredA.id);
+  assert.ok(restored);
+  assert.notEqual(restored[1].id, "older");
+  assert.deepEqual([...h.savedHeads], [[restoredA.id, restored[1].id]]);
 });

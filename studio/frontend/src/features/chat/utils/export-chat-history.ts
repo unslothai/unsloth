@@ -7,6 +7,7 @@ import {
   type ChatExportData,
   filterArchivedChatExport,
 } from "./archived-chat-export";
+import { readBranchHead } from "./branch-head";
 import { buildStoredChatExport } from "./chat-history-storage";
 
 export const buildChatExport = buildStoredChatExport;
@@ -41,9 +42,16 @@ function pushJson(parts: string[], value: unknown): void {
 }
 
 // Per message: a backup with videos can outgrow the browser's longest string.
-export function chatExportBlob({ messages, ...rest }: ChatExportData): Blob {
+export function chatExportBlob({ messages, threads, ...rest }: ChatExportData): Blob {
+  const selectedThreads = threads.map((thread) => {
+    if (!thread || typeof thread !== "object" || !("id" in thread) || typeof thread.id !== "string") {
+      return thread;
+    }
+    const branchHeadId = readBranchHead(thread.id);
+    return branchHeadId ? { ...thread, branchHeadId } : thread;
+  });
   const parts = [
-    JSON.stringify(rest, null, 2).slice(0, -2),
+    JSON.stringify({ ...rest, threads: selectedThreads }, null, 2).slice(0, -2),
     ',\n  "messages": [',
   ];
   messages.forEach((message, i) => {
