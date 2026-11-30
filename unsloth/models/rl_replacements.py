@@ -8596,7 +8596,14 @@ def _unsloth_chat_template_end_of_turn_id(processing_class):
     return token_id if token_id in added else None
 
 
-def _unsloth_rl_end_of_turn_stop(trainer_file, model, processing_class, train_dataset, args):
+def _unsloth_rl_end_of_turn_stop(
+    trainer_file,
+    model,
+    processing_class,
+    train_dataset,
+    args,
+    environment_factory = None,
+):
     """Add the chat template's end-of-turn id as a stop, since TRL <= 1.19 stops only on EOS ids."""
     import os
     import sys
@@ -8604,8 +8611,13 @@ def _unsloth_rl_end_of_turn_stop(trainer_file, model, processing_class, train_da
 
     if os.environ.get("UNSLOTH_RL_END_OF_TURN_STOP", "1") == "0":
         return None
-    if model is None or processing_class is None or train_dataset is None:
+    if model is None:
         return None
+    if train_dataset is None:
+        if environment_factory is None:
+            return None
+        # GRPO driven by an environment alone: TRL builds a placeholder dataset of empty chat prompts.
+        train_dataset = [{"prompt": [{"role": "user", "content": ""}]}]
     class_name = {"grpo_trainer": "GRPOTrainer", "rloo_trainer": "RLOOTrainer"}.get(trainer_file)
     if class_name is None:
         return None
@@ -8626,6 +8638,19 @@ def _unsloth_rl_end_of_turn_stop(trainer_file, model, processing_class, train_da
 
         if not is_conversational(next(iter(train_dataset))):
             return None
+        if processing_class is None:
+            # TRL loads it from the model's id; load the same one, with the trainer module's own names.
+            processor_class = (
+                trl_module.AutoProcessor
+                if trl_module.model_accepts_images(model)
+                else trl_module.AutoTokenizer
+            )
+            processing_class = processor_class.from_pretrained(
+                trl_module.get_config_model_id(model.config),
+                truncation_side = "left",
+                padding_side = "left",
+                trust_remote_code = getattr(args, "trust_remote_code", False),
+            )
     except Exception:
         return None
     # ignore_eos opts out of every EOS-like stop.
@@ -8686,7 +8711,8 @@ def rl_trainer_end_of_turn_stop(trainer_file):
         return (
             "_unsloth_eot_processing_class = locals().get('tokenizer', None)\n"
             "if _unsloth_eot_processing_class is None: _unsloth_eot_processing_class = processing_class\n"
-            f"_unsloth_rl_end_of_turn_stop('{trainer_file}', model, _unsloth_eot_processing_class, train_dataset, args)\n"
+            f"_unsloth_rl_end_of_turn_stop('{trainer_file}', model, _unsloth_eot_processing_class, train_dataset, args, "
+            "locals().get('environment_factory', None))\n"
         )
 
     return process
