@@ -241,7 +241,13 @@ export async function buildChatSearchIndex(): Promise<ChatSearchIndexBuild> {
   }
 
   const results: ChatSearchItem[] = [];
+  let sliceStart = performance.now();
   for (const { item, threadIds } of itemThreadIds.values()) {
+    // Folding a large history is tens of ms: hand the frame back so typing and paint keep up.
+    if (performance.now() - sliceStart > 8) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      sliceStart = performance.now();
+    }
     const merged: MessageRecord[] = [];
     for (const tid of threadIds) {
       const arr = messagesByThread.get(tid);
@@ -255,16 +261,19 @@ export async function buildChatSearchIndex(): Promise<ChatSearchIndexBuild> {
     }
     merged.sort((a, b) => b.createdAt - a.createdAt);
 
-    const userParts: string[] = [item.title];
-    const allParts: string[] = [item.title];
+    // Folded per message, once: ASCII messages skip normalizing, user text is not folded twice.
+    const title = foldSearchText(item.title);
+    const userParts: string[] = [title];
+    const allParts: string[] = [title];
     for (const m of merged) {
-      const text = extractText(m);
-      if (!text) continue;
+      const raw = extractText(m);
+      if (!raw) continue;
+      const text = foldSearchText(raw);
       allParts.push(text);
       if (m.role === "user") userParts.push(text);
     }
-    const userSearchText = foldSearchText(userParts.join(" "));
-    const searchText = foldSearchText(allParts.join(" "));
+    const userSearchText = userParts.join(" ");
+    const searchText = allParts.join(" ");
     results.push({ ...item, userSearchText, searchText });
   }
 

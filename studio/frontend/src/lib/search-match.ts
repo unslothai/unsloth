@@ -9,7 +9,13 @@ const WHITESPACE = /\s+/;
 const SEPARATORS = /[\s_.\-:]+/g;
 const DOTS = /\./g;
 
+// Normalizing costs ~10x a lowercase over a 4 MB chat index, and ASCII text needs none of it.
+const NON_ASCII = /[^\x00-\x7f]/;
+
 export function foldSearchText(text: string): string {
+  if (!NON_ASCII.test(text)) {
+    return text.toLowerCase();
+  }
   return text
     .normalize("NFKD")
     .replace(ACCENTS, "")
