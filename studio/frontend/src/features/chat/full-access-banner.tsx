@@ -10,10 +10,10 @@ import { useFullAccessAllowed } from "@/features/auth/account-session";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { ShieldAlertGlyph } from "@/lib/shield-alert-icon";
 import { cn } from "@/lib/utils";
-import { useChatRuntimeStore } from "./stores/chat-runtime-store";
-
-export const FULL_ACCESS_BANNER_HIDDEN_KEY =
-  "unsloth_full_access_banner_hidden";
+import {
+  FULL_ACCESS_BANNER_HIDDEN_KEY,
+  useChatRuntimeStore,
+} from "./stores/chat-runtime-store";
 
 // The close button hides it until the next launch; "Don't show again" for good.
 let closedThisSession = false;

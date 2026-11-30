@@ -195,3 +195,21 @@ test("a restricted or multi-user hint keeps a saved Full access from being resto
   browser.store.delete("unsloth.auth-login-mode.v1");
   browser.store.delete(FULL_KEY);
 });
+
+test("Reset preferences forgets a saved Full access and its banner choice", async () => {
+  const { readSrcAsync } = await import("./helpers/kit.ts");
+  const source = await readSrcAsync("features/settings/tabs/general-tab.tsx");
+  const start = source.indexOf("const PREFS_KEYS");
+  const list = source.slice(start, source.indexOf("];", start));
+  const { CHAT_FULL_ACCESS_SAVED_KEY, FULL_ACCESS_BANNER_HIDDEN_KEY } = (
+    await load("reset-keys")
+  ).module;
+  assert.ok(
+    list.includes(`"${CHAT_FULL_ACCESS_SAVED_KEY}"`),
+    "saved Full access survives a reset",
+  );
+  assert.ok(
+    list.includes(`"${FULL_ACCESS_BANNER_HIDDEN_KEY}"`),
+    "banner choice survives a reset",
+  );
+});
