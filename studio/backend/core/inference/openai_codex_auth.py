@@ -40,8 +40,7 @@ OPENAI_CODEX_API_BASE = "https://chatgpt.com/backend-api"
 OPENAI_CODEX_RESPONSES_URL = f"{OPENAI_CODEX_API_BASE}/codex/responses"
 OPENAI_CODEX_MODELS_URL = f"{OPENAI_CODEX_API_BASE}/codex/models"
 OPENAI_CODEX_USER_AGENT = "unsloth-studio/1"
-# The catalog drops every model whose minimal_client_version is above the client_version we send
-# (gpt-6.2-sol needs 0.166.0). The client sends the latest npm release; this is the floor and offline fallback.
+# Catalog hides models whose minimal_client_version exceeds ours; floor for the live npm lookup.
 OPENAI_CODEX_CLIENT_VERSION = "0.172.0"
 OPENAI_CODEX_RELEASE_URL = "https://registry.npmjs.org/@openai/codex/latest"
 OPENAI_CODEX_COMPATIBILITY_INSTRUCTIONS = (

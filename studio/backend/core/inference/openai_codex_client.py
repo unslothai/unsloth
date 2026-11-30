@@ -253,7 +253,6 @@ def _validated_models_url() -> str:
 
 _CLIENT_VERSION_ENV = "UNSLOTH_CODEX_CLIENT_VERSION"
 _CLIENT_VERSION_TTL_SECONDS = 60 * 60
-# A failed lookup retries sooner, so a flaky start does not pin the fallback for the hour.
 _CLIENT_VERSION_RETRY_SECONDS = 10 * 60
 _CLIENT_VERSION_PATTERN = re.compile(r"(\d{1,4})\.(\d{1,4})\.(\d{1,4})")
 _client_version_cache: tuple[float, str] | None = None
@@ -292,7 +291,6 @@ def _save_client_version(version: str) -> None:
         path.parent.mkdir(parents = True, exist_ok = True)
         path.write_text(json.dumps({"version": version}), encoding = "utf-8")
     except OSError:
-        # Unwritable cache: the lookup still serves this process.
         pass
 
 
@@ -314,8 +312,7 @@ async def _latest_codex_release() -> str | None:
 
 
 async def codex_client_version(*, force: bool = False) -> str:
-    """client_version for the model catalog: the latest stable Codex CLI release, never below the bundled one.
-    ``force`` (the model list's reload) asks npm again, so a model released minutes ago shows on refresh."""
+    """Latest stable Codex CLI release, never below the bundled floor; ``force`` bypasses the cache."""
     global _client_version_cache
     override = os.environ.get(_CLIENT_VERSION_ENV, "").strip()
     if _version_key(override):
@@ -326,14 +323,11 @@ async def codex_client_version(*, force: bool = False) -> str:
 
     started = _client_version_cache
     latest = await _latest_codex_release()
-    # A lower client_version shrinks the catalog, and that smaller plan catalog is saved, so sends to a
-    # model it drops are refused. Read the cache after the await: an overlapping lookup may have stored a
-    # newer release meanwhile, which neither a failure nor a slower, older answer may replace.
+    # An overlapping lookup may have stored a newer release during the await; never downgrade it.
     concurrent = _client_version_cache if _client_version_cache is not started else None
     if latest is None:
         if concurrent is not None:
             return concurrent[1]
-        # npm unreachable or unreadable: the last release read, across restarts, then the bundled floor.
         version = _at_least_bundled(started[1] if started else _saved_client_version())
         _client_version_cache = (now + _CLIENT_VERSION_RETRY_SECONDS, version)
         return version
@@ -411,7 +405,7 @@ _stale_catalogs: set[str] = set()
 _catalog_requests: dict[str, int] = {}
 # Global counter, never reissued, so popping a ticket safely retires in-flight reads.
 _catalog_request_serial = 0
-# Per-connection count of forget_subscription_models calls (disconnect, reconnect, account change).
+# Bumped by forget_subscription_models; retires reads still in the release lookup (before their ticket).
 _catalog_generations: dict[str, int] = {}
 
 
@@ -471,7 +465,6 @@ def restore_subscription_catalog(
 
 def forget_subscription_models(provider_id: str) -> None:
     # Dropping the ticket retires in-flight reads; the never-reissued serial stops a late one matching.
-    # The generation also retires a read still in its release lookup, which runs before it holds a ticket.
     _catalog_generations[provider_id] = _catalog_generations.get(provider_id, 0) + 1
     _catalog_requests.pop(provider_id, None)
     _models_cache.pop(provider_id, None)
@@ -495,13 +488,9 @@ async def list_subscription_models(
         if cached is not None:
             return cached
 
-    # Before the ticket: a reload waiting on npm for a newer release must not hold an older ticket, or a
-    # listing that starts meanwhile on the cached version claims a newer one and the reload's catalog,
-    # whose models it shows, is never committed, so saving one of them is refused.
+    # Ticket taken after the lookup so a slow forced reload is not overtaken by a listing started meanwhile.
     generation = _catalog_generations.get(provider_id, 0)
     client_version = await codex_client_version(force = force)
-    # A disconnect during the lookup retires this read: no ticket, so it cannot commit the dropped account's
-    # catalog or clear the disconnect's stale marker.
     ticket = (
         _begin_catalog_request(provider_id)
         if _catalog_generations.get(provider_id, 0) == generation
