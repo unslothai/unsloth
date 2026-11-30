@@ -723,10 +723,17 @@ def _without_slide_number(root: ET.Element) -> ET.Element:
 def _chart_lines(root: ET.Element) -> list[str]:
     """Chart title and axis titles, then the cached data as rows of category and values."""
     lines = _drawing_lines(root)
+    date_flag = root.find(_q("c", "date1904"))
+    date1904 = date_flag is not None and date_flag.get("val", "1") in ("1", "true")
     names, series_categories, values = [], [], []
     for series in root.iter(_q("c", "ser")):
         name = series.find(f"{_q('c', 'tx')}//{_q('c', 'v')}")
         names.append(name.text or "" if name is not None else "")
+        category_format = series.findtext(
+            f"{_q('c', 'cat')}/{_q('c', 'numRef')}/{_q('c', 'numCache')}/{_q('c', 'formatCode')}",
+            default = "",
+        )
+        date_categories = _format_kind(0, category_format) == "date"
         categories, points = {}, {}
         # Scatter and bubble charts cache xVal/yVal instead of cat/val.
         for axes, store in ((("cat", "xVal"), categories), (("val", "yVal"), points)):
@@ -734,6 +741,13 @@ def _chart_lines(root: ET.Element) -> list[str]:
                 for point in series.iterfind(f"{_q('c', axis)}//{_q('c', 'pt')}"):
                     v = point.find(_q("c", "v"))
                     text = v.text or "" if v is not None else ""
+                    if axis == "cat" and date_categories and text:
+                        try:
+                            serial = float(text)
+                            if math.isfinite(serial):
+                                text = _serial_text(serial, "date", date1904)
+                        except ValueError:
+                            pass
                     idx = int(point.get("idx", "0") or 0)
                     # Multi-level categories repeat an idx once per c:lvl, innermost level first.
                     store[idx] = " ".join(filter(None, (text, store.get(idx))))

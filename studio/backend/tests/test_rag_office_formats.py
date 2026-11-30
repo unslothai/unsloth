@@ -867,6 +867,28 @@ def test_pptx_reads_chart_titles_and_cached_data(tmp_path, cat, val):
     assert _text(path) == "Sales zebramarker\nQ1 | Q2\nNorth | 1200 | 1300\nSouth | 900 | 950"
 
 
+@pytest.mark.parametrize(
+    "date_system, num_format, serial, expected",
+    [
+        pytest.param('<c:date1904 val="0"/>', r"yyyy\-mm\-dd", "45292", "2024-01-01", id = "1900"),
+        pytest.param("<c:date1904/>", r"yyyy\-mm\-dd", "43830", "2024-01-01", id = "1904"),
+        pytest.param("", "General", "45292", "45292", id = "numeric-category"),
+    ],
+)
+def test_chart_formats_only_date_marked_numeric_categories(
+    date_system, num_format, serial, expected
+):
+    root = ET.fromstring(
+        '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">'
+        f"{date_system}<c:chart><c:plotArea><c:barChart><c:ser>"
+        f"<c:cat><c:numRef><c:numCache><c:formatCode>{num_format}</c:formatCode>"
+        f'<c:pt idx="0"><c:v>{serial}</c:v></c:pt></c:numCache></c:numRef></c:cat>'
+        '<c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>12</c:v></c:pt>'
+        "</c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"
+    )
+    assert office_formats._chart_lines(root) == [f"{expected} | 12"]
+
+
 def test_scatter_series_keep_their_own_x_values():
     C = 'xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"'
     pt = lambda i, v: f'<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>'
