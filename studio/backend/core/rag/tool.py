@@ -5,11 +5,12 @@
 
 from __future__ import annotations
 
+import re
 from xml.sax.saxutils import quoteattr
 
 from storage import rag_db
 
-from . import config, retrieval
+from . import config, retrieval, store
 from .store import (
     all_chunks_for_scope,
     conversation_archive_scope,
@@ -190,6 +191,62 @@ def _whole_document_token_count(row) -> int:
     return max(0, int(token_count)) if token_count is not None else _row_token_count(row)
 
 
+def _prioritize_named_documents(conn, scope, query, hits, limit):
+    """Reserve a passage for an exact filename mention within the selected document scopes."""
+    if limit <= 0:
+        return hits
+    folded = query.casefold()
+    matches = []
+    for current_scope in [scope] if isinstance(scope, str) else scope:
+        for document in store.list_documents(conn, current_scope):
+            filename = document["filename"]
+            if not filename or document["status"] != "completed" or not document["num_chunks"]:
+                continue
+            mention = re.search(
+                r"(?<![\w.-])" + re.escape(filename.casefold()) + r"(?![\w-]|\.\w)", folded
+            )
+            if mention:
+                matches.append((mention.start(), mention.end(), document))
+    if not matches:
+        return hits
+    matches.sort(key = lambda match: match[0])
+    rows = store_rows(conn, hits)
+    preferred = []
+    for start, end, document in matches:
+        document_id = document["id"]
+        chosen = next(
+            (
+                hit
+                for hit in hits
+                if _row_value(rows.get(hit.chunk_id), "document_id") == document_id
+            ),
+            None,
+        )
+        if chosen is None:
+            ranked = store.search_lexical(
+                conn,
+                document["scope"],
+                folded[:start] + " " + folded[end:],
+                1,
+                document_id = document_id,
+            )
+            if ranked:
+                chunk_id, score = ranked[0]
+            else:
+                opening = opening_chunks(conn, document["scope"], 1, document_id, max_chunks = 1)
+                if not opening:
+                    continue
+                chunk_id, score = opening[0]["id"], 0.0
+            if not store.chunks_by_id(conn, [chunk_id]):
+                continue
+            chosen = retrieval.Hit(chunk_id, score)
+        preferred.append(chosen)
+        if len(preferred) == limit:
+            break
+    seen = {hit.chunk_id for hit in preferred}
+    return (preferred + [hit for hit in hits if hit.chunk_id not in seen])[:limit]
+
+
 def search_knowledge_base_with_sources(
     *,
     query: str,
@@ -209,18 +266,21 @@ def search_knowledge_base_with_sources(
     if scope is None:
         return "No documents are attached to this chat.", []
 
+    limit = int(top_k or config.TOP_K_HYBRID)
     conn = rag_db.get_connection()
     try:
         hits = retrieval.retrieve_hybrid(
             conn,
             scope,
             query,
-            k = top_k or config.TOP_K_HYBRID,
+            k = limit,
             model_name = model_name,
             mode = mode,
             min_score = min_score,
         )
         hits = retrieval.filter_min_score(hits, min_score)
+        if not scope_conversation_id:
+            hits = _prioritize_named_documents(conn, scope, query, hits, limit)
         rows = store_rows(conn, hits)
     finally:
         conn.close()
@@ -228,7 +288,6 @@ def search_knowledge_base_with_sources(
 
 
 def store_rows(conn, hits):
-    from . import store
     return store.chunks_by_id(conn, [h.chunk_id for h in hits])
 
 
@@ -249,7 +308,7 @@ def search_for_autoinject(
     scope = _resolve_scope(scope_kb_id, scope_thread_id, scope_project_id)
     if scope is None:
         return None
-    k = top_k or config.TOP_K_HYBRID
+    k = int(top_k or config.TOP_K_HYBRID)
     # Floor before cap: fused keyword-only hits carry no cosine and would take capped slots.
     fused = mode == "hybrid" and min_dense_score is not None
     conn = rag_db.get_connection()
@@ -269,6 +328,7 @@ def search_for_autoinject(
                 h for h in hits if h.dense_score is not None and h.dense_score >= min_dense_score
             ][:k]
         )
+        strong = _prioritize_named_documents(conn, scope, query, strong, k)
         if min_dense_score is not None and not strong and hits and mode == "lexical":
             probe = retrieval.retrieve_dense(conn, scope, query, 1, model_name = model_name)
             if (

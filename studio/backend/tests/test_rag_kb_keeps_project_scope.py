@@ -102,3 +102,28 @@ def test_roster_with_kb_also_names_project(rag_conn):
         )
     )
     assert '"company.pdf"' in out and '"customer.pdf"' in out and '"thread.pdf"' not in out
+
+
+def test_exact_filename_prioritizes_the_named_document_in_its_scope(rag_conn):
+    _add_doc(rag_conn, "kb_K", "named", "May invoices.pdf", "The total was 178 dollars.")
+    _add_doc(rag_conn, "kb_K", "other", "April invoices.pdf", "invoice total total May May")
+    _add_doc(rag_conn, "kb_hidden", "hidden", "May invoices.pdf", "The total was 999 dollars.")
+
+    query = "What was the invoice total in MAY INVOICES.PDF?"
+    _, sources = tool.search_knowledge_base_with_sources(
+        query = query, scope_kb_id = "K", top_k = 1, mode = "lexical"
+    )
+    assert [source["documentId"] for source in sources] == ["named"]
+    assert "178 dollars" in sources[0]["text"]
+
+    _, similar = tool.search_knowledge_base_with_sources(
+        query = "What was the invoice total in May invoices.pdf.bak?",
+        scope_kb_id = "K",
+        top_k = 1,
+        mode = "lexical",
+    )
+    assert [source["documentId"] for source in similar] == ["other"]
+
+    result = tool.search_for_autoinject(query = query, scope_kb_id = "K", top_k = 1, mode = "lexical")
+    assert result is not None
+    assert [source["documentId"] for source in result[1]] == ["named"]
