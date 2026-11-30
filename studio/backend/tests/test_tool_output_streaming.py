@@ -584,7 +584,6 @@ def test_bash_exec_invalid_utf8_identical_with_streaming():
     # Windows reads a line that is not UTF-8 in the OEM code page, where 0xFF is a character too.
     if sys.platform == "win32":
         from utils.child_stdio import _oem_codec
-
         invalid = b"\xff".decode(_oem_codec(), "replace")
     else:
         invalid = "�"

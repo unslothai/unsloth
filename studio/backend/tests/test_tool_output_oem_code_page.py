@@ -13,7 +13,11 @@ import pytest
 from utils import child_stdio
 
 
-def _decode(data: bytes, codec: str, chunk: int = 0) -> str:
+def _decode(
+    data: bytes,
+    codec: str,
+    chunk: int = 0,
+) -> str:
     decoder = child_stdio.console_output_decoder(codec)("replace")
     if not chunk:
         return decoder.decode(data, final = True)
@@ -77,7 +81,9 @@ def test_other_platforms_read_plain_utf8(monkeypatch):
     assert child_stdio.console_output_encoding() == "utf-8"
 
 
-_WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason = "the OEM code page is a Windows setting")
+_WINDOWS = pytest.mark.skipif(
+    sys.platform != "win32", reason = "the OEM code page is a Windows setting"
+)
 
 
 @_WINDOWS

@@ -39,7 +39,6 @@ def _oem_codec() -> Optional[str]:
         return None
     try:
         import ctypes
-
         name = codecs.lookup(f"cp{ctypes.windll.kernel32.GetOEMCP()}").name
     except Exception:  # noqa: BLE001 - an unknown code page keeps plain UTF-8
         return None
@@ -65,7 +64,11 @@ def console_output_decoder(fallback: str) -> type[codecs.IncrementalDecoder]:
             super().__init__(errors)
             self._pending = b""
 
-        def decode(self, input: bytes, final: bool = False) -> str:
+        def decode(
+            self,
+            input: bytes,
+            final: bool = False,
+        ) -> str:
             data = self._pending + bytes(input)
             cut = len(data) if final else data.rfind(b"\n") + 1
             rest = data[cut:]
