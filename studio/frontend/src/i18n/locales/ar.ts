@@ -4543,9 +4543,12 @@ export const ar = {
         "عدد المرات الكاملة للمرور على مجموعة البيانات. اضبطه على 0 للتشغيل حسب الحد الأقصى للخطوات.",
       saveSteps: "خطوات الحفظ",
       saveStepsTooltip: "حفظ نقطة تحقق كل N خطوة. 0 للتعطيل.",
-      keepLatestCheckpoints: "تحديد عدد نقاط التحقق",
-      keepLatestCheckpointsTooltip:
-        "احتفظ بالعدد المحدد من أحدث نقاط التحقق واحذف الأقدم. عطّل الخيار للاحتفاظ بجميع نقاط التحقق.",
+      checkpointRetention: "الاحتفاظ بنقاط التحقق",
+      checkpointRetentionTooltip:
+        "عند بلوغ الحد، تُحذف نقاط التحقق الأقدم مع حفظ نقاط جديدة.",
+      keepLatestCheckpointCount: "الاحتفاظ بأحدث {count}",
+      keepAllCheckpoints: "الاحتفاظ بالكل",
+      customCheckpointCount: "عدد مخصص…",
       checkpointLimit: "عدد نقاط التحقق المطلوب الاحتفاظ بها",
       evalSteps: "خطوات التقييم",
       evalStepsTooltip:

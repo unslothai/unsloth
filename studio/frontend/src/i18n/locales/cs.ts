@@ -4874,9 +4874,12 @@ export const cs = {
         "Počet úplných průchodů datovou sadou. Nastavením 0 se trénuje podle maximálního počtu kroků.",
       saveSteps: "Kroky ukládání",
       saveStepsTooltip: "Uložit kontrolní bod každých N kroků. 0 = vypnuto.",
-      keepLatestCheckpoints: "Omezit počet kontrolních bodů",
-      keepLatestCheckpointsTooltip:
-        "Ponechá zadaný počet nejnovějších kontrolních bodů a starší odstraní. Vypnutím ponecháte všechny kontrolní body.",
+      checkpointRetention: "Uchovávání kontrolních bodů",
+      checkpointRetentionTooltip:
+        "Po dosažení limitu se při ukládání nových kontrolních bodů odstraňují starší.",
+      keepLatestCheckpointCount: "Ponechat poslední: {count}",
+      keepAllCheckpoints: "Ponechat všechny",
+      customCheckpointCount: "Vlastní počet…",
       checkpointLimit: "Počet kontrolních bodů k ponechání",
       evalSteps: "Kroky vyhodnocení",
       evalStepsTooltip:

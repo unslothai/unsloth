@@ -4567,9 +4567,12 @@ export const ru = {
         "Количество полных проходов по датасету. Задайте 0, чтобы работать по макс. шагам.",
       saveSteps: "Шаги сохранения",
       saveStepsTooltip: "Сохранять чекпоинт каждые N шагов. 0 для отключения.",
-      keepLatestCheckpoints: "Ограничить число чекпоинтов",
-      keepLatestCheckpointsTooltip:
-        "Сохраняет указанное число последних чекпоинтов и удаляет более старые. Выключите, чтобы сохранить все чекпоинты.",
+      checkpointRetention: "Хранение чекпоинтов",
+      checkpointRetentionTooltip:
+        "При достижении лимита старые чекпоинты удаляются по мере сохранения новых.",
+      keepLatestCheckpointCount: "Последние: {count}",
+      keepAllCheckpoints: "Сохранять все",
+      customCheckpointCount: "Своё количество…",
       checkpointLimit: "Число сохраняемых чекпоинтов",
       evalSteps: "Шаги оценки",
       evalStepsTooltip:

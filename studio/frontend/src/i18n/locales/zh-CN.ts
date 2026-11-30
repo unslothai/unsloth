@@ -4455,9 +4455,12 @@ export const zhCN = {
       scheduleEpochsTooltip: "完整遍历数据集的次数。设为 0 则按最大步数运行。",
       saveSteps: "保存步数",
       saveStepsTooltip: "每 N 步保存一次检查点。0 表示禁用。",
-      keepLatestCheckpoints: "限制检查点数量",
-      keepLatestCheckpointsTooltip:
-        "保留指定数量的最新检查点，并删除更早的检查点。关闭后会保留所有检查点。",
+      checkpointRetention: "检查点保留设置",
+      checkpointRetentionTooltip:
+        "达到上限后，保存新检查点时会删除较早的检查点。",
+      keepLatestCheckpointCount: "保留最新的 {count} 个",
+      keepAllCheckpoints: "保留全部",
+      customCheckpointCount: "自定义数量…",
       checkpointLimit: "保留的检查点数量",
       evalSteps: "评估步数",
       evalStepsTooltip:

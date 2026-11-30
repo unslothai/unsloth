@@ -4652,9 +4652,12 @@ export const th = {
         "จำนวนรอบที่วนผ่านชุดข้อมูลทั้งหมด ตั้งเป็น 0 เพื่อรันตามจำนวนสเต็ปสูงสุด",
       saveSteps: "สเต็ปการบันทึก",
       saveStepsTooltip: "บันทึกเช็กพอยต์ทุก N สเต็ป ตั้งเป็น 0 เพื่อปิดใช้",
-      keepLatestCheckpoints: "จำกัดจำนวนเช็กพอยต์",
-      keepLatestCheckpointsTooltip:
-        "เก็บเช็กพอยต์ล่าสุดตามจำนวนที่ระบุและลบเช็กพอยต์เก่า ปิดตัวเลือกนี้เพื่อเก็บเช็กพอยต์ทั้งหมด",
+      checkpointRetention: "การเก็บเช็กพอยต์",
+      checkpointRetentionTooltip:
+        "เมื่อถึงขีดจำกัด ระบบจะลบเช็กพอยต์เก่าเมื่อบันทึกเช็กพอยต์ใหม่",
+      keepLatestCheckpointCount: "เก็บล่าสุด {count} รายการ",
+      keepAllCheckpoints: "เก็บทั้งหมด",
+      customCheckpointCount: "กำหนดจำนวนเอง…",
       checkpointLimit: "จำนวนเช็กพอยต์ที่จะเก็บ",
       evalSteps: "สเต็ปการประเมินผล",
       evalStepsTooltip:

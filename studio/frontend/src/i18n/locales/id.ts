@@ -4857,9 +4857,12 @@ export const id = {
       saveSteps: "Langkah Simpan",
       saveStepsTooltip:
         "Simpan checkpoint setiap N langkah. 0 untuk menonaktifkan.",
-      keepLatestCheckpoints: "Batasi jumlah checkpoint",
-      keepLatestCheckpointsTooltip:
-        "Simpan sejumlah checkpoint terbaru sesuai pengaturan dan hapus yang lebih lama. Nonaktifkan untuk menyimpan semua checkpoint.",
+      checkpointRetention: "Retensi checkpoint",
+      checkpointRetentionTooltip:
+        "Saat batas tercapai, checkpoint lama dihapus setiap kali checkpoint baru disimpan.",
+      keepLatestCheckpointCount: "Simpan {count} terbaru",
+      keepAllCheckpoints: "Simpan semua",
+      customCheckpointCount: "Jumlah khusus…",
       checkpointLimit: "Jumlah checkpoint yang disimpan",
       evalSteps: "Langkah Evaluasi",
       evalStepsTooltip:

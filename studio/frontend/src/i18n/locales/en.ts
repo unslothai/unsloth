@@ -4556,9 +4556,12 @@ export const en = {
         "Number of full passes over the dataset. Set 0 to run by max steps.",
       saveSteps: "Save Steps",
       saveStepsTooltip: "Save a checkpoint every N steps. 0 to disable.",
-      keepLatestCheckpoints: "Limit Checkpoints",
-      keepLatestCheckpointsTooltip:
-        "Keep the specified number of latest checkpoints and delete older ones. Turn off to keep every checkpoint.",
+      checkpointRetention: "Checkpoint Retention",
+      checkpointRetentionTooltip:
+        "When the limit is reached, Studio deletes older checkpoints as new ones are saved.",
+      keepLatestCheckpointCount: "Keep latest {count}",
+      keepAllCheckpoints: "Keep all",
+      customCheckpointCount: "Custom count…",
       checkpointLimit: "Checkpoints to Keep",
       evalSteps: "Eval Steps",
       evalStepsTooltip:

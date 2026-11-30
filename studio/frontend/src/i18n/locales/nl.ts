@@ -4907,9 +4907,12 @@ export const nl = {
       saveSteps: "Opslagstappen",
       saveStepsTooltip:
         "Sla elke N stappen een checkpoint op. 0 om uit te schakelen.",
-      keepLatestCheckpoints: "Aantal checkpoints beperken",
-      keepLatestCheckpointsTooltip:
-        "Bewaart het opgegeven aantal nieuwste checkpoints en verwijdert oudere. Schakel dit uit om alle checkpoints te bewaren.",
+      checkpointRetention: "Checkpoints bewaren",
+      checkpointRetentionTooltip:
+        "Zodra de limiet is bereikt, worden oudere checkpoints verwijderd bij het opslaan van nieuwe.",
+      keepLatestCheckpointCount: "Laatste {count} bewaren",
+      keepAllCheckpoints: "Alles bewaren",
+      customCheckpointCount: "Eigen aantal…",
       checkpointLimit: "Aantal te bewaren checkpoints",
       evalSteps: "Evaluatiestappen",
       evalStepsTooltip:

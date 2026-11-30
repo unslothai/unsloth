@@ -4613,9 +4613,12 @@ export const fr = {
       saveSteps: "Étapes de sauvegarde",
       saveStepsTooltip:
         "Enregistrer un checkpoint toutes les N étapes. 0 pour désactiver.",
-      keepLatestCheckpoints: "Limiter les checkpoints",
-      keepLatestCheckpointsTooltip:
-        "Conserve le nombre indiqué de checkpoints les plus récents et supprime les plus anciens. Désactivez cette option pour tous les conserver.",
+      checkpointRetention: "Rétention des checkpoints",
+      checkpointRetentionTooltip:
+        "Une fois la limite atteinte, les checkpoints les plus anciens sont supprimés à chaque nouvel enregistrement.",
+      keepLatestCheckpointCount: "Garder les {count} derniers",
+      keepAllCheckpoints: "Tout garder",
+      customCheckpointCount: "Nombre personnalisé…",
       checkpointLimit: "Nombre de checkpoints à conserver",
       evalSteps: "Étapes d'évaluation",
       evalStepsTooltip:

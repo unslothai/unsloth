@@ -4497,9 +4497,12 @@ export const ja = {
       scheduleEpochsTooltip: "データセット全体の完全な学習回数。0 に設定すると最大ステップ数に基づいて実行されます。",
       saveSteps: "保存ステップ間隔",
       saveStepsTooltip: "N ステップごとにチェックポイントを保存します。0 で無効化します。",
-      keepLatestCheckpoints: "チェックポイントの保持数を制限",
-      keepLatestCheckpointsTooltip:
-        "指定した数の最新チェックポイントを保持し、それより古いものを削除します。オフにするとすべて保持します。",
+      checkpointRetention: "チェックポイントの保持",
+      checkpointRetentionTooltip:
+        "上限に達すると、新しいチェックポイントを保存するたびに古いものが削除されます。",
+      keepLatestCheckpointCount: "最新の {count} 件を保持",
+      keepAllCheckpoints: "すべて保持",
+      customCheckpointCount: "保持数を指定…",
       checkpointLimit: "保持するチェックポイント数",
       evalSteps: "評価ステップ間隔",
       evalStepsTooltip: "評価を行う間隔を、総トレーニングステップに対する割合 (0-1) で指定します。0 に設定すると評価が無効になります。例: 0.01 = ステップの 1% ごとに評価を実行。",

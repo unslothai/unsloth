@@ -4565,9 +4565,12 @@ export const ptBR = {
         "Número de passagens completas pelo dataset. Defina 0 para rodar por passos máximos.",
       saveSteps: "Passos para Salvar",
       saveStepsTooltip: "Salva um checkpoint a cada N passos. 0 para desativar.",
-      keepLatestCheckpoints: "Limitar checkpoints",
-      keepLatestCheckpointsTooltip:
-        "Mantém a quantidade indicada de checkpoints mais recentes e exclui os mais antigos. Desative para manter todos os checkpoints.",
+      checkpointRetention: "Retenção de checkpoints",
+      checkpointRetentionTooltip:
+        "Ao atingir o limite, checkpoints antigos são excluídos à medida que novos são salvos.",
+      keepLatestCheckpointCount: "Manter os últimos {count}",
+      keepAllCheckpoints: "Manter todos",
+      customCheckpointCount: "Quantidade personalizada…",
       checkpointLimit: "Quantidade de checkpoints a manter",
       evalSteps: "Passos de Validação",
       evalStepsTooltip:

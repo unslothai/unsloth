@@ -4616,9 +4616,12 @@ export const zhTW = {
       scheduleEpochsTooltip: "完整走過資料集的次數。設為 0 則依最大步數執行。",
       saveSteps: "儲存間隔步數",
       saveStepsTooltip: "每 N 個步驟儲存一個檢查點。設為 0 即停用。",
-      keepLatestCheckpoints: "限制檢查點數量",
-      keepLatestCheckpointsTooltip:
-        "保留指定數量的最新檢查點，並刪除更早的檢查點。關閉後會保留所有檢查點。",
+      checkpointRetention: "檢查點保留設定",
+      checkpointRetentionTooltip:
+        "達到上限後，儲存新檢查點時會刪除較早的檢查點。",
+      keepLatestCheckpointCount: "保留最新的 {count} 個",
+      keepAllCheckpoints: "保留全部",
+      customCheckpointCount: "自訂數量…",
       checkpointLimit: "保留的檢查點數量",
       evalSteps: "評估間隔",
       evalStepsTooltip:
