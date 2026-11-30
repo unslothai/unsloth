@@ -1555,6 +1555,9 @@ export const it = {
       memoryAuto: "Automatico",
       memoryLocked: "Impostato da UNSLOTH_STUDIO_SANDBOX_AS_GB",
       memoryInvalid: "Inserisci un numero intero da {min} a {max}.",
+      fileSizeLabel: "Limite dimensione file",
+      fileSizeDescription: "File più grande che una chiamata Python o Terminal nella sandbox può scrivere. Aumentalo per le build che scrivono binari grandi. Si applica dalla chiamata successiva. Predefinito {defaultSize} MB.",
+      fileSizeLocked: "Impostato da UNSLOTH_STUDIO_SANDBOX_FSIZE_MB",
       restored: "Accesso rimosso da {count} cartelle.",
       hostPrepLabel: "Configurazione amministratore",
       prepPrepared: "Fatto",
@@ -1591,6 +1594,7 @@ export const it = {
       levelHigh: "Alto",
       levelLow: "Basso",
       levelHighShort: "Python e Terminale girano anche nella sandbox del sistema",
+      editorMcpWarning: "{name} MCP esegue codice con le autorizzazioni dell’app, fuori dalla sandbox di Unsloth, anche con il livello Alto attivo. Il codice può accedere a file esterni al progetto.",
       levelLowShort: "Solo sandbox software. Il codice rischioso chiede prima",
       levelFullAccessNote: "Accesso completo disattiva la sandbox. Questa impostazione torna valida quando scegli un altro livello.",
       learnMore: "Scopri di più",
@@ -2089,7 +2093,7 @@ export const it = {
           auto:
             "Esegue da solo le chiamate abituali e chiede conferma solo quando un'azione sembra rischiosa, come leggere credenziali, aumentare i privilegi o eseguire comandi distruttivi.",
           off:
-            "Esegue ogni chiamata agli strumenti senza chiedere. Il codice Python e da terminale viene comunque eseguito nella sandbox, che limita i file del tuo computer a cui può accedere. Senza una sandbox del sistema funzionante, le chiamate rischiose chiedono prima.",
+            "Gli strumenti MCP abilitati usano le autorizzazioni del server e possono essere eseguiti senza chiedere l’approvazione. Python e il terminale usano il livello di sandbox selezionato. Le chiamate rischiose a Python e al terminale richiedono comunque l’approvazione se l’isolamento del sistema operativo non è disponibile o si seleziona il livello Basso.",
           full:
             "Esegue ogni chiamata agli strumenti senza chiedere e disattiva la sandbox del codice, così il codice Python e da terminale può leggere e modificare qualsiasi file accessibile al tuo account.",
         },
@@ -2278,18 +2282,6 @@ export const it = {
         deviceGpu: "GPU",
         deviceLocked: "Impostato da {name}.",
         deviceSaveError: "Impossibile cambiare il dispositivo di embedding",
-        offlineDocs: {
-          folderLabel: "Documentazione Unsloth offline",
-          folderDescription: "Salva la documentazione completa di Unsloth in una cartella per usarla senza internet.",
-          folderHint: "Unsloth scarica unsloth.ai/docs/llms-full.txt in questa cartella come \"Unsloth Docs LLMs Full Text [Documentation] (date).md\", sostituendo la copia precedente. Collega la cartella a una knowledge base per cercare nella documentazione dalla chat anche offline. La cartella viene mantenuta tra gli aggiornamenti.",
-          choose: "Scegli",
-          autoUpdateLabel: "Aggiorna la documentazione a ogni versione",
-          autoUpdateDescription: "Scarica una copia nuova al primo avvio di una nuova versione di Unsloth.",
-          downloadNow: "Scarica ora",
-          downloading: "Download della documentazione…",
-          notDownloaded: "Non ancora scaricata",
-          lastUpdated: "Aggiornata il {date} per {release}",
-        },
       },
       storage: {
         sectionTitle: "Archiviazione",
@@ -2332,6 +2324,10 @@ export const it = {
         confirmDescriptionChatOnly:
           "Arresta il server e riesegue il programma di installazione. Questa è un'installazione solo chat, quindi il programma di installazione la porta anche all'installazione completa con PyTorch, diversi gigabyte in totale. Le chat e le impostazioni vengono mantenute. L'operazione può richiedere alcuni minuti.",
         confirmAction: "Ripara ora",
+        recommendedTorch:
+          "Riparazione consigliata: questa installazione ha PyTorch {torch}, precedente al {managedTorch} gestito su cui sono supportate le GPU serie RTX 50.",
+        recommendedDriver:
+          "PyTorch {torch} è precedente al {managedTorch} gestito su cui sono supportate le GPU serie RTX 50, ma questo driver GPU non supporta CUDA 13. Aggiorna prima il driver GPU, poi ripara l'installazione.",
       },
       resetPreferences: {
         sectionTitle: "Zona pericolosa",
@@ -3806,6 +3802,9 @@ export const it = {
         backendNone: "non disponibile",
         mediaImages: "Legge testo e immagini.",
         mediaText: "Legge solo testo.",
+        connectionImages: "Invia immagini",
+        connectionImagesDescription:
+          "Inoltra le immagini a questa connessione. Solo se il modello remoto le legge: un server solo testo rifiuta la richiesta.",
         checking: "Verifica in corso…",
         notDownloaded: "Non scaricato · {size}",
         downloading: "Download in corso…",
@@ -4174,8 +4173,8 @@ export const it = {
       summary: {
         single: "Addestramento su una GPU",
         layerSplit: "Il modello è diviso layer per layer su {count} GPU",
-        ddp: "Il modello entra in una GPU: parallelismo dei dati su {count} GPU",
-        fsdp2: "Il modello è troppo grande per una GPU: suddiviso su {count} GPU",
+        ddp: "Ogni GPU addestra una copia completa: parallelismo dei dati su {count} GPU",
+        fsdp2: "Pesi e stato dell'ottimizzatore suddivisi su {count} GPU",
         tp: "Ogni layer è diviso su {count} GPU",
         pp: "I layer girano come {count} stadi di pipeline, uno per GPU",
         cp: "Ogni sequenza è divisa su {count} GPU",
@@ -4186,7 +4185,7 @@ export const it = {
         noGpu: "Seleziona almeno una GPU.",
         singleNeedsOne: "GPU singola usa esattamente una GPU. Deseleziona le altre.",
         needsTwo: "Questa modalità richiede almeno due GPU.",
-        customSpec: "Inserisci un layout, ad esempio dp=2,tp=2.",
+        customSpec: "Inserisci un layout, ad esempio {example}.",
       },
     },
     preview: {
@@ -4484,6 +4483,8 @@ export const it = {
       unsupportedFileType: "Tipo di file non supportato",
       uploadOneFileType: "Carica un file {types}.",
       datasetUploaded: "Dataset caricato",
+      importPandasJson: "Importa .json come colonne pandas",
+      importSemicolonCsv: "Usa il punto e virgola come delimitatore per .csv",
       evalDatasetUploaded: "Dataset di valutazione caricato",
       uploadOneFileAtATime: "Carica un file alla volta",
       uploadSingleFileDescription:
@@ -4580,6 +4581,12 @@ export const it = {
       epochs: "Epoche",
       useMaxSteps: "Usa gli step massimi",
       useEpochs: "Usa le epoche",
+      stepGuidancePass: "Circa {steps} passi sono un passaggio sulle tue {rows} righe con un batch effettivo di {batch}.",
+      stepGuidanceFloor: "Un passaggio sulle tue {rows} righe è di soli {passSteps} passi con un batch effettivo di {batch}, quindi circa {steps} passi (alcuni passaggi) sono un minimo ragionevole.",
+      stepGuidanceCap: "Un passaggio sulle tue {rows} righe è di {passSteps} passi con un batch effettivo di {batch}; {steps} passi addestrano su una parte, spesso sufficiente per una prima esecuzione.",
+      stepGuidanceEpoch: "Un'epoca è di circa {passSteps} passi sulle tue {rows} righe con un batch effettivo di {batch}.",
+      stepGuidancePacking: "Il packing unisce le righe brevi, quindi un passaggio può richiedere meno passi.",
+      useSuggestedSteps: "Usa {steps}",
       maxStepsTooltip:
         "Sovrascrive il numero totale di step dell'ottimizzatore.",
       epochsTooltip: "Numero di passaggi completi sul dataset.",
@@ -5135,8 +5142,12 @@ export const it = {
       saveHistoryDescription: "Conservata solo in questo browser.",
       showPrompt: "Mostra prompt",
       showPromptDescription: "Vedi le istruzioni esatte inviate al modello.",
+      keepNames: "Mantieni i nomi originali",
+      keepNamesDescription:
+        "Mostra l'ortografia originale di ogni nome dopo di esso, ad esempio डेविन वे (Devin Way).",
     },
     history: {
+      notSaved: "Non salvata nella cronologia: lo spazio di archiviazione del browser è pieno.",
       title: "Cronologia",
       search: "Cerca nella cronologia",
       empty: "Le tue traduzioni appaiono qui.",
@@ -5248,6 +5259,7 @@ export const it = {
       modelNoteAllowed: "Passa a questo modello solo mentre non usi Unsloth, poi torna al tuo.",
       modelEmpty: "Scarica un modello da Model Hub o aggiungi una connessione per sceglierne un altro.",
       modelMissing: "{model} (non su questo dispositivo)",
+      modelIncompatible: "{model} (non supporta la produzione di testo)",
       allowLoad: "Cambia automaticamente quando non ci sono",
       allowLoadHint:
         "Quando questa attività è in scadenza e non usi Unsloth da 5 minuti, carica questo modello senza chiedere, esegue l'attività e poi torna al modello che avevi. Se in quel momento stai usando Unsloth o è in corso un addestramento, l'esecuzione viene saltata e il tuo modello resta com'è. Se è disattivato, Unsloth chiede prima di caricarlo.",
@@ -6102,6 +6114,12 @@ export const it = {
     maximize: "Ingrandisci la finestra",
     restore: "Ripristina la finestra",
     close: "Chiudi la finestra",
+    mediaCodecs: {
+      title: "I video generati potrebbero non essere riprodotti",
+      // {command}: an apt command line, never translated.
+      description: "In questo sistema mancano i decoder video di GStreamer. Installali con: {command}",
+      copy: "Copia comando",
+    },
   },
   runtimeUpdate: {
     installAudio: "Installa il runtime audio",

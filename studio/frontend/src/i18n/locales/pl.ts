@@ -1843,6 +1843,9 @@ export const pl = {
       memoryAuto: "Automatycznie",
       memoryLocked: "Ustawione przez UNSLOTH_STUDIO_SANDBOX_AS_GB",
       memoryInvalid: "Wpisz liczbę całkowitą od {min} do {max}.",
+      fileSizeLabel: "Limit rozmiaru pliku",
+      fileSizeDescription: "Największy plik, jaki może zapisać jedno wywołanie Pythona lub Terminala w piaskownicy. Zwiększ go dla kompilacji zapisujących duże pliki binarne. Obowiązuje od następnego wywołania. Domyślnie {defaultSize} MB.",
+      fileSizeLocked: "Ustawione przez UNSLOTH_STUDIO_SANDBOX_FSIZE_MB",
       restored: "Odebrano dostęp do folderów (liczba: {count}).",
       hostPrepLabel: "Konfiguracja administratora",
       prepPrepared: "Gotowe",
@@ -1889,6 +1892,7 @@ export const pl = {
       levelHigh: "Wysoki",
       levelLow: "Niski",
       levelHighShort: "Dodaje izolację systemową do Python i Terminal",
+      editorMcpWarning: "{name} MCP uruchamia kod z uprawnieniami tej aplikacji poza piaskownicą Unsloth, nawet przy wysokim poziomie izolacji. Kod może uzyskać dostęp do plików spoza projektu.",
       levelLowShort: "Tylko programowa. Ryzykowny kod najpierw pyta o zgodę",
       levelFullAccessNote:
         "Pełny dostęp wyłącza piaskownicę. To ustawienie zacznie znów obowiązywać po wybraniu innego poziomu.",
@@ -2400,7 +2404,7 @@ export const pl = {
         details: {
           ask: "Pyta przed każdym wywołaniem narzędzia, w tym kodu w terminalu i Pythonie, wyszukiwań w sieci, edycji plików i narzędzi MCP. Narzędzia uruchamiane przez zewnętrznego dostawcę nie są wstrzymywane.",
           auto: "Samodzielnie wykonuje rutynowe wywołania narzędzi i pyta tylko wtedy, gdy działanie wygląda na ryzykowne, np. odczyt poświadczeń, podnoszenie uprawnień lub uruchamianie destrukcyjnych poleceń.",
-          off: "Wykonuje każde wywołanie narzędzia bez pytania. Kod w Pythonie i terminalu nadal działa w piaskownicy, która ogranicza dostęp do plików na komputerze. Bez działającej piaskownicy systemu ryzykowne wywołania najpierw pytają o zgodę.",
+          off: "Włączone narzędzia MCP używają uprawnień serwera i mogą działać bez pytania o zgodę. Python i Terminal korzystają z wybranego poziomu piaskownicy. Ryzykowne wywołania tych narzędzi nadal wymagają zgody, gdy izolacja systemowa jest niedostępna lub wybrano niski poziom piaskownicy.",
           full: "Wykonuje każde wywołanie narzędzia bez pytania i wyłącza piaskownicę kodu, więc kod w Pythonie i terminalu może odczytywać i zmieniać każdy plik dostępny dla Twojego konta.",
         },
       },
@@ -2603,18 +2607,6 @@ export const pl = {
         deviceGpu: "GPU",
         deviceLocked: "Ustawione przez {name}.",
         deviceSaveError: "Nie udało się zmienić urządzenia osadzeń",
-        offlineDocs: {
-          folderLabel: "Dokumentacja Unsloth offline",
-          folderDescription: "Zapisz pełną dokumentację Unsloth w folderze, aby działała bez internetu.",
-          folderHint: "Unsloth pobiera unsloth.ai/docs/llms-full.txt do tego folderu jako \"Unsloth Docs LLMs Full Text [Documentation] (date).md\", zastępując poprzednią kopię. Połącz folder z bazą wiedzy, aby przeszukiwać dokumentację w czacie offline. Folder jest zachowywany przy aktualizacjach.",
-          choose: "Wybierz",
-          autoUpdateLabel: "Aktualizuj dokumentację z każdym wydaniem",
-          autoUpdateDescription: "Pobiera nową kopię przy pierwszym uruchomieniu nowej wersji Unsloth.",
-          downloadNow: "Pobierz teraz",
-          downloading: "Pobieranie dokumentacji…",
-          notDownloaded: "Jeszcze nie pobrano",
-          lastUpdated: "Zaktualizowano {date} dla {release}",
-        },
       },
       storage: {
         sectionTitle: "Miejsce na dysku",
@@ -2657,6 +2649,10 @@ export const pl = {
         confirmDescriptionChatOnly:
           "Zatrzymuje serwer i ponownie uruchamia instalator. To instalacja Tylko czat, więc instalator uaktualni ją również do pełnej instalacji z PyTorch, łącznie kilka gigabajtów. Czaty i ustawienia zostaną zachowane. Może to potrwać kilka minut.",
         confirmAction: "Napraw teraz",
+        recommendedTorch:
+          "Zalecana naprawa: ta instalacja ma PyTorch {torch}, starszy niż zarządzany {managedTorch}, na którym obsługiwane są karty GPU z serii RTX 50.",
+        recommendedDriver:
+          "PyTorch {torch} jest starszy niż zarządzany {managedTorch}, na którym obsługiwane są karty GPU z serii RTX 50, ale ten sterownik GPU nie obsługuje CUDA 13. Najpierw zaktualizuj sterownik GPU, a potem napraw instalację.",
       },
       resetPreferences: {
         sectionTitle: "Strefa zagrożenia",
@@ -4148,6 +4144,9 @@ export const pl = {
         backendNone: "niedostępne",
         mediaImages: "Odczytuje tekst i obrazy.",
         mediaText: "Odczytuje tylko tekst.",
+        connectionImages: "Wysyłaj obrazy",
+        connectionImagesDescription:
+          "Przekazuj obrazy do tego połączenia. Tylko jeśli zdalny model je czyta: serwer obsługujący tylko tekst odrzuci żądanie.",
         checking: "Sprawdzanie…",
         notDownloaded: "Niepobrany · {size}",
         downloading: "Pobieranie…",
@@ -4474,8 +4473,8 @@ export const pl = {
       summary: {
         single: "Trenowanie na jednej karcie GPU",
         layerSplit: "Model jest dzielony warstwa po warstwie na karty GPU: {count}",
-        ddp: "Model mieści się na jednej karcie GPU: równoległość danych na kartach GPU: {count}",
-        fsdp2: "Model jest za duży na jedną kartę GPU: shardowany na karty GPU: {count}",
+        ddp: "Każda karta GPU trenuje pełną kopię: równoległość danych na kartach GPU: {count}",
+        fsdp2: "Wagi i stan optymalizatora shardowane na karty GPU: {count}",
         tp: "Każda warstwa jest dzielona na karty GPU: {count}",
         pp: "Warstwy działają jako etapy potoku ({count}), po jednym na kartę GPU",
         cp: "Każda sekwencja jest dzielona na karty GPU: {count}",
@@ -4486,7 +4485,7 @@ export const pl = {
         noGpu: "Wybierz co najmniej jedną kartę GPU.",
         singleNeedsOne: "Jedna karta GPU używa dokładnie jednej karty. Odznacz pozostałe.",
         needsTwo: "Ten tryb wymaga co najmniej dwóch kart GPU.",
-        customSpec: "Wpisz układ, na przykład dp=2,tp=2.",
+        customSpec: "Wpisz układ, na przykład {example}.",
       },
     },
     preview: {
@@ -4811,6 +4810,8 @@ export const pl = {
       unsupportedFileType: "Nieobsługiwany typ pliku",
       uploadOneFileType: "Prześlij jeden plik typu {types}.",
       datasetUploaded: "Przesłano zbiór danych",
+      importPandasJson: "Importuj .json jako kolumny pandas",
+      importSemicolonCsv: "Użyj średnika jako separatora dla .csv",
       evalDatasetUploaded: "Przesłano zbiór danych ewaluacyjnych",
       uploadOneFileAtATime: "Przesyłaj jeden plik naraz",
       uploadSingleFileDescription:
@@ -4886,6 +4887,12 @@ export const pl = {
       epochs: "Epoki",
       useMaxSteps: "Użyj maks. liczby kroków",
       useEpochs: "Użyj epok",
+      stepGuidancePass: "Około {steps} kroków to jedno przejście przez Twoje {rows} wierszy przy efektywnym batchu {batch}.",
+      stepGuidanceFloor: "Jedno przejście przez Twoje {rows} wierszy to tylko {passSteps} kroków przy efektywnym batchu {batch}, więc około {steps} kroków (kilka przejść) to rozsądne minimum.",
+      stepGuidanceCap: "Jedno przejście przez Twoje {rows} wierszy to {passSteps} kroków przy efektywnym batchu {batch}; {steps} kroków trenuje na części danych, co często wystarcza na pierwszy przebieg.",
+      stepGuidanceEpoch: "Jedna epoka to około {passSteps} kroków przez Twoje {rows} wierszy przy efektywnym batchu {batch}.",
+      stepGuidancePacking: "Packing łączy krótkie wiersze, więc przejście może wymagać mniej kroków.",
+      useSuggestedSteps: "Użyj {steps}",
       maxStepsTooltip: "Zastąp łączną liczbę kroków optymalizatora.",
       epochsTooltip: "Liczba pełnych przejść przez zbiór danych.",
       contextLength: "Kontekst",
@@ -5457,8 +5464,12 @@ export const pl = {
       saveHistoryDescription: "Przechowywana tylko w tej przeglądarce.",
       showPrompt: "Pokaż prompt",
       showPromptDescription: "Zobacz dokładne instrukcje wysyłane do modelu.",
+      keepNames: "Zachowaj oryginalne nazwy",
+      keepNamesDescription:
+        "Pokazuj oryginalną pisownię po każdym imieniu, np. डेविन वे (Devin Way).",
     },
     history: {
+      notSaved: "Nie zapisano w historii: pamięć przeglądarki jest pełna.",
       title: "Historia",
       search: "Szukaj w historii",
       empty: "Tutaj pojawią się Twoje tłumaczenia.",
@@ -5576,6 +5587,7 @@ export const pl = {
       modelEmpty:
         "Pobierz model w Centrum modeli lub dodaj połączenie, aby wybrać inny.",
       modelMissing: "{model} (brak na tym urządzeniu)",
+      modelIncompatible: "{model} (nie obsługuje wyjścia tekstowego)",
       allowLoad: "Przełączaj automatycznie podczas mojej nieobecności",
       allowLoadHint:
         "Gdy nadejdzie termin zadania, a Unsloth nie był używany przez 5 minut, zadanie wczytuje ten model bez pytania, wykonuje się, a następnie przełącza z powrotem na poprzedni model. Jeśli w tym czasie korzystasz z Unsloth lub trwa trenowanie, uruchomienie jest pomijane, a Twój model pozostaje nietknięty. Po wyłączeniu Unsloth pyta przed wczytaniem.",
@@ -6492,6 +6504,12 @@ export const pl = {
     maximize: "Maksymalizuj okno",
     restore: "Przywróć okno",
     close: "Zamknij okno",
+    mediaCodecs: {
+      title: "Wygenerowane filmy mogą się nie odtwarzać",
+      // {command}: an apt command line, never translated.
+      description: "W tym systemie brakuje dekoderów wideo GStreamer. Zainstaluj je poleceniem: {command}",
+      copy: "Kopiuj polecenie",
+    },
   },
   runtimeUpdate: {
     installAudio: "Zainstaluj środowisko uruchomieniowe audio",

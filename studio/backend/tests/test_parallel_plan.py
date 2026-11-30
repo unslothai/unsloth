@@ -116,15 +116,18 @@ def test_does_not_fit_sharded_is_legacy_layer_split():
     assert plan["gpu_ids"] is None
 
 
-def test_moe_uses_ep_only_when_core_has_it():
+def test_auto_never_picks_expert_parallel():
     without = pp.plan({"parallel_mode": "auto"}, _host(2, ep = False), _model(need = 6.0, moe = True))
     assert without["mode"] == "ddp"
+    # Automatic never picks expert parallel; it stays an explicit choice that Core checks at load.
     with_ep = pp.plan({"parallel_mode": "auto"}, _host(2, ep = True), _model(need = 6.0, moe = True))
-    assert with_ep["mode"] == "ep" and with_ep["spec"] == "ep=2"
-    # transformers 4.x keeps most families' experts unfused, which expert parallel refuses at load.
-    old_tf = dict(_host(2, ep = True), transformers = (4, 57))
-    assert pp.plan({"parallel_mode": "auto"}, old_tf, _model(need = 6.0, moe = True))["mode"] == "ddp"
-    assert pp.plan({"parallel_mode": "ep"}, old_tf, _model(need = 6.0, moe = True))["mode"] == "ep"
+    assert with_ep["mode"] == "ddp" and with_ep["spec"] == "dp=2", with_ep
+    big = pp.plan(
+        {"parallel_mode": "auto"}, _host(2, ep = True), _model(need = 20.0, shard = 11.0, moe = True)
+    )
+    assert big["mode"] == "fsdp2", big
+    explicit = pp.plan({"parallel_mode": "ep"}, _host(2, ep = True), _model(need = 6.0, moe = True))
+    assert explicit["mode"] == "ep" and explicit["spec"] == "ep=2", explicit
 
 
 def test_auto_falls_back_when_ep_cannot_shard_the_family():
@@ -139,22 +142,28 @@ def test_auto_falls_back_when_ep_cannot_shard_the_family():
     )
     assert sharded["mode"] == "fsdp2" and sharded["spec"] == "dp=2,fsdp=1", sharded
     rows = {r["mode"]: r for r in sharded["modes"]}
-    assert not rows["ep"]["available"] and "ep x model" in rows["ep"]["reason"], rows["ep"]
-    qwen = pp.plan(
-        {"parallel_mode": "auto"}, ep_host, _model(need = 6.0, moe = True, family = "qwen3_moe")
-    )
-    assert qwen["mode"] == "ep" and qwen["spec"] == "ep=2", qwen
+    assert not rows["ep"]["available"] and "experts forward takes" in rows["ep"]["reason"], rows[
+        "ep"
+    ]
     with pytest.raises(pp.ParallelPlanError) as err:
         pp.plan({"parallel_mode": "ep"}, ep_host, _model(moe = True, family = "jetmoe"))
     payload = err.value.payload
-    assert payload["code"] == "parallel_unsupported" and "ep x model" in payload["message"], payload
+    assert payload["code"] == "parallel_unsupported", payload
+    assert (
+        not payload["message"].startswith("Unsloth:") and " x model:" not in payload["message"]
+    ), payload
     assert payload["alternative"] and "drop ep" in payload["alternative"], payload
 
 
 def test_busy_gpu_counts_its_free_memory():
     host = _host(gpus = [_t4(0, free = 14.5), _t4(1, free = 4.0)])
     plan = pp.plan({"parallel_mode": "auto"}, host, _model(need = 6.0, shard = 3.4))
-    assert plan["mode"] == "fsdp2"
+    assert plan["mode"] == "single" and plan["gpu_ids"] == [0], plan
+    both_busy = _host(gpus = [_t4(0, free = 4.0), _t4(1, free = 4.0)])
+    assert (
+        pp.plan({"parallel_mode": "auto"}, both_busy, _model(need = 6.0, shard = 3.4))["mode"]
+        == "fsdp2"
+    )
 
 
 def test_unknown_size_keeps_one_process():
@@ -283,7 +292,12 @@ def test_mixed_gpus_warn():
         gpus = [_t4(0), {"index": 1, "name": "NVIDIA L4", "total_gb": 22.5, "free_gb": 22.0}]
     )
     plan = pp.plan({"parallel_mode": "ddp"}, host, _model())
-    assert any("differ" in w for w in plan["warnings"])
+    assert any("data parallel runs at the pace" in n for n in plan["notes"]), plan
+    assert not plan["warnings"], plan
+    tp = pp.plan({"parallel_mode": "tp"}, host, _model())
+    assert tp["notes"] and not any("data parallel" in n for n in tp["notes"]), tp["notes"]
+    big = pp.plan({"parallel_mode": "ddp"}, host, _model(need = 20.0))
+    assert any("may not fit" in w for w in big["warnings"]), big
 
 
 def test_capabilities_rows():
@@ -402,3 +416,230 @@ def test_config_traits_match_core():
         "multimodal": False,
         "windowed": False,
     }
+
+
+def _mixed_host(**extra):
+    gpus = [
+        {"index": 0, "name": "NVIDIA RTX 6000 Ada Generation", "total_gb": 47.99, "free_gb": 44.9},
+        {"index": 1, "name": "NVIDIA GeForce RTX 3090", "total_gb": 24.0, "free_gb": 23.9},
+    ]
+    return dict(_host(gpus = gpus), **extra)
+
+
+def test_mixed_gpus_train_alone_on_the_card_that_holds_the_run():
+    # RTX 6000 Ada 48 GB + RTX 3090 24 GB, Qwen3-4B full fine-tune (~31.7 GB): FSDP2 ran out of memory on
+    # the 3090 at step 1; the 48 GB card trains it alone.
+    plan = pp.plan(
+        {"parallel_mode": "auto"}, _mixed_host(), _model(need = 31.7, shard = 16.8, mode = "full")
+    )
+    assert plan["mode"] == "single" and plan["gpu_ids"] == [0], plan
+    assert (
+        "GPU 0" in plan["reason"] and "not every GPU has room for a full copy" in plan["reason"]
+    ), plan
+    gpus = _mixed_host()["gpus"] + [
+        {"index": 2, "name": "NVIDIA RTX 6000 Ada Generation", "total_gb": 47.99, "free_gb": 44.0}
+    ]
+    three = pp.plan({"parallel_mode": "auto"}, _host(gpus = gpus), _model(need = 31.7, shard = 11.0))
+    assert three["mode"] == "single" and "only" not in three["reason"], three
+
+
+def test_one_card_is_not_pinned_on_a_mask_that_cannot_be_narrowed():
+    # GPUs visible by UUID: /start refuses a plan that pins a subset, so Automatic does not pick one card.
+    plan = pp.plan(
+        {"parallel_mode": "auto"}, _mixed_host(pins_gpu_ids = False), _model(need = 31.7, shard = 16.8)
+    )
+    assert not (plan["mode"] == "single" and plan["gpu_ids"]), plan
+    assert plan["mode"] == "fsdp2" and "cannot keep a run to one card" in plan["reason"], plan
+    assert "any one GPU" not in plan["reason"], plan
+
+
+def test_fsdp2_reshards_when_the_run_does_not_fit_one_gpu():
+    host = _host(2)
+    big = pp.plan({"parallel_mode": "auto"}, host, _model(need = 20.0, shard = 11.0, mode = "full"))
+    assert big["mode"] == "fsdp2" and big["env"] == {"UNSLOTH_FSDP2_LAYOUT": "sharded"}, big
+    small = pp.plan({"parallel_mode": "fsdp2"}, host, _model(need = 6.0))
+    assert small["mode"] == "fsdp2" and small["env"] == {}, small
+    custom = pp.plan(
+        {"parallel_mode": "custom", "parallel_spec": "dp=2,fsdp=1"},
+        host,
+        _model(need = 20.0, shard = 11.0),
+    )
+    assert custom["env"] == {"UNSLOTH_FSDP2_LAYOUT": "sharded"}, custom
+    assert pp.plan({"parallel_mode": "ddp"}, host, _model(need = 20.0))["env"] == {}
+
+
+def test_core_rule_prefix_is_dropped():
+    assert (
+        pp._plain_core_message(
+            "Unsloth: pp x packing: pipeline parallel with packed rows is not supported."
+        )
+        == "Pipeline parallel with packed rows is not supported."
+    )
+    assert pp._plain_core_message("Unsloth: tp x model x lora: no.") == "No."
+    assert pp._plain_core_message("Plain reason.") == "Plain reason."
+
+
+def test_custom_hint_is_a_layout_this_run_accepts():
+    with pytest.raises(pp.ParallelPlanError) as err:
+        pp.plan({"parallel_mode": "custom", "parallel_spec": ""}, _host(2), _model())
+    assert '"dp=2"' in err.value.payload["message"], err.value.payload
+    assert pp._spec_example(4) == "dp=4" and pp._spec_example(3) == "dp=3"
+    assert (
+        pp.plan({"parallel_mode": "custom", "parallel_spec": "dp=2"}, _host(2), _model())["error"]
+        is None
+    )
+
+
+def test_hunyuan_v1_moe_takes_ep_when_picked_and_auto_keeps_ddp():
+    # Its default config has num_experts = 1; real Hunyuan-A13B (64 experts) shards under ep.
+    host = _host(2, ep = True)
+    model = _model(need = 6.0, moe = True, family = "hunyuan_v1_moe")
+    explicit = pp.plan({"parallel_mode": "ep"}, host, model)
+    assert explicit["mode"] == "ep" and explicit["spec"] == "ep=2", explicit
+    rows = {r["mode"]: r for r in explicit["modes"]}
+    assert rows["ep"]["available"], rows["ep"]
+    # Automatic never picks expert parallel.
+    auto = pp.plan({"parallel_mode": "auto"}, host, model)
+    assert auto["mode"] == "ddp" and auto["spec"] == "dp=2", auto
+
+
+def test_gpt_oss_qlora_plans_ep_like_16bit():
+    ep_host = _host(2, ep = True)
+    lora = pp.plan(
+        {"parallel_mode": "ep", "load_in_4bit": False},
+        ep_host,
+        _model(need = 6.0, moe = True, family = "gpt_oss"),
+    )
+    assert lora["mode"] == "ep" and lora["spec"] == "ep=2", lora
+    qlora = pp.plan(
+        {"parallel_mode": "ep"},
+        ep_host,
+        _model(need = 6.0, moe = True, family = "gpt_oss", mode = "qlora"),
+    )
+    assert qlora["mode"] == "ep" and qlora["spec"] == "ep=2", qlora
+    # A pre-quantized repo name is 4-bit even when the request leaves load_in_4bit off.
+    named = pp.plan(
+        {"parallel_mode": "ep", "model_name": "unsloth/gpt-oss-20b-unsloth-bnb-4bit"},
+        ep_host,
+        _model(need = 6.0, moe = True, family = "gpt_oss"),
+    )
+    assert named["mode"] == "ep" and named["spec"] == "ep=2", named
+    fits = pp.plan(
+        {"parallel_mode": "auto"},
+        ep_host,
+        _model(need = 6.0, moe = True, family = "gpt_oss", mode = "qlora"),
+    )
+    assert fits["mode"] == "ddp" and fits["spec"] == "dp=2", fits
+    sharded = pp.plan(
+        {"parallel_mode": "auto"},
+        ep_host,
+        _model(need = 20.0, shard = 11.0, moe = True, family = "gpt_oss", mode = "qlora"),
+    )
+    assert sharded["mode"] == "fsdp2" and sharded["spec"] == "dp=2,fsdp=1", sharded
+    rows = {r["mode"]: r for r in sharded["modes"]}
+    assert rows["ep"]["available"], rows["ep"]
+
+
+def test_bare_switch_in_a_custom_layout_reads_as_one():
+    plan = pp.plan({"parallel_mode": "custom", "parallel_spec": "fsdp, cp=2"}, _host(2), _model())
+    assert plan["spec"] == "fsdp=1,cp=2"
+    # A bare size is not a switch: "tp" must not quietly mean tp=1 (two data-parallel replicas).
+    with pytest.raises(pp.ParallelPlanError) as err:
+        pp.plan({"parallel_mode": "custom", "parallel_spec": "tp"}, _host(2), _model())
+    assert err.value.payload["code"] == "parallel_bad_spec"
+
+
+def test_plain_training_error_rewrites_only_the_cell_gate():
+    raw = (
+        "Unsloth: composition: this cell has no numeric parity / engagement / compile evidence yet: cell "
+        "'MoE gpt_oss x qlora x aux off x cp' lacks parity, engagement, compile evidence. Instead: a "
+        "supported cell (see unsloth.parallel_capabilities.CELLS), or drop an axis. (layout cp 2 x "
+        "cp_backend ulysses, trainer sft, model gpt_oss)"
+    )
+    assert pp.plain_training_error(raw) == (
+        "Unsloth has not verified context parallel for gpt_oss with these settings yet, so it refuses to "
+        "train it. Use DDP or FSDP2."
+    )
+    olmoe = (
+        "Unsloth: composition: this cell has no numeric parity / engagement / compile evidence yet: no "
+        "supported cell covers it ('Inkling 2 ...' differs in family='olmoe', hybrid=False). Instead: a "
+        "supported cell (see unsloth.parallel_capabilities.CELLS), or drop an axis. (layout cp 2 x ep 2, "
+        "trainer sft, model olmoe)"
+    )
+    assert pp.plain_training_error(olmoe).startswith(
+        "Unsloth has not verified expert parallel with context parallel for olmoe with these settings"
+    )
+    assert pp.plain_training_error("CUDA out of memory") == "CUDA out of memory"
+
+
+def test_fsdp2_on_a_moe_model_warns():
+    moe = pp.plan({"parallel_mode": "fsdp2"}, _host(2), _model(moe = True, family = "qwen3_moe"))
+    assert any("mixture-of-experts" in w for w in moe["warnings"])
+    dense = pp.plan({"parallel_mode": "fsdp2"}, _host(2), _model())
+    assert not any("mixture-of-experts" in w for w in dense["warnings"])
+
+
+def test_unpinned_layer_split_shows_no_per_gpu_figure():
+    model = _model(need = 31.6, mode = "full")
+    model["per_gpu_gb"][2] = 16.4
+    host = _host(2, gpus = [{**_t4(i), "total_gb": 24.0, "free_gb": 15.0} for i in range(2)])
+    plan = pp.plan({"parallel_mode": "auto"}, host, model)
+    assert plan["mode"] == "layer_split", plan["reason"]
+    # Unpinned, the start-time selection picks the cards: no per-GPU figure until the count is known.
+    assert plan["estimate"]["per_gpu_gb"]["layer_split"] is None
+    pinned = pp.plan({"parallel_mode": "layer_split", "gpu_ids": [0, 1]}, host, model)
+    assert pinned["estimate"]["per_gpu_gb"]["layer_split"] == 16.4
+
+
+def test_the_cell_gate_is_left_to_the_load():
+    # An explicit backend no longer runs Core's cell gate at plan time: the load knows the model's traits.
+    olmoe = _model(moe = True, family = "olmoe")
+    plan = pp.plan(
+        {"parallel_mode": "custom", "parallel_spec": "cp=2,cp_backend=ulysses"}, _host(2), olmoe
+    )
+    assert plan["spec"] == "cp=2,cp_backend=ulysses"
+
+
+# Routed experts per MoE block of real checkpoints Studio can pick expert parallel for.
+_FAMILY_EXPERTS = {
+    "mixtral": 8,
+    "llama4": 16,
+    "gpt_oss": 32,
+    "qwen2_moe": 60,
+    "olmoe": 64,
+    "qwen3_moe": 128,
+    "deepseek_v3": 256,
+    "qwen3_next": 512,
+}
+
+
+@pytest.mark.parametrize("family", sorted(_FAMILY_EXPERTS))
+@pytest.mark.parametrize("world", [2, 4, 8])
+def test_ep_mode_picks_an_ep_dividing_the_experts_with_two_per_rank(family, world):
+    E = _FAMILY_EXPERTS[family]
+    valid = [d for d in range(2, world + 1) if world % d == 0 and E % d == 0 and E // d >= 2]
+    want = max(valid) if valid else world
+    assert pp._ep_size(world, E) == want
+    host = _host(world, ep = True, gpus = [_t4(i) for i in range(world)])
+    model = {**_model(need = 6.0, moe = True, family = family), "num_experts": E}
+    plan = pp.plan({"parallel_mode": "ep"}, host, model)
+    assert plan["mode"] == "ep" and plan["spec"] == f"ep={want}", plan
+    assert plan["world_size"] == world, plan
+    replicas = [n for n in plan["notes"] if "replicas" in n]
+    assert bool(replicas) == (want < world), plan["notes"]
+
+
+def test_ep_mode_mixtral_on_8_gpus_is_ep4_x_2_replicas():
+    host = _host(8, ep = True, gpus = [_t4(i) for i in range(8)])
+    model = {**_model(need = 6.0, moe = True, family = "mixtral"), "num_experts": 8}
+    plan = pp.plan({"parallel_mode": "ep"}, host, model)
+    assert plan["spec"] == "ep=4", plan
+    assert any("over 4 GPUs (2 experts each) x 2 replicas" in n for n in plan["notes"]), plan[
+        "notes"
+    ]
+
+
+def test_ep_mode_without_an_expert_count_keeps_the_whole_world():
+    assert pp._ep_size(8, None) == 8 and pp._ep_size(4, 3) == 4 and pp._ep_size(2, True) == 2
+    plan = pp.plan({"parallel_mode": "ep"}, _host(2, ep = True), _model(need = 6.0, moe = True))
+    assert plan["spec"] == "ep=2", plan
