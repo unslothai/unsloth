@@ -16345,10 +16345,16 @@ def _build_rag_autoinject(
         if thread_docs is not None and not thread_docs:
             return None
         scope_kwargs = _scope_retrieval_kwargs(rag_scope)
+        lexical = scope_kwargs["mode"] == "lexical"
         found = retrieve(
-            max_tokens = max_tokens, scope_thread_id = thread_id, min_dense_score = None, **scope_kwargs
+            max_tokens = max_tokens,
+            scope_thread_id = thread_id,
+            min_dense_score = None,
+            # A named file's cover would end the lexical search before the hybrid retry finds its answer.
+            name_thread_documents = not lexical,
+            **scope_kwargs,
         )
-        if not found and scope_kwargs["mode"] == "lexical":
+        if not found and lexical:
             found = retrieve(
                 max_tokens = max_tokens,
                 scope_thread_id = thread_id,

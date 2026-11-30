@@ -625,6 +625,37 @@ def test_build_rag_autoinject_on_still_grounds_over_budget_doc_below_floor(rag_c
 
 
 @pytest.mark.parametrize("autoinject", [True, False])
+def test_build_rag_autoinject_lexical_mode_naming_the_attachment_still_retries_hybrid(
+    rag_conn, monkeypatch, autoinject
+):
+    scope = store.thread_scope("t1")
+    store.create_document(rag_conn, scope = scope, filename = "big.pdf", sha256 = "h1", document_id = "d1")
+    store.add_chunks(
+        rag_conn,
+        scope,
+        "d1",
+        [
+            _chunk("COVER", 0, source_page = 0, tokens = 60),
+            _chunk("ANSWER", 1, source_page = 1, tokens = 50_000),
+        ],
+        [[0.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 0.0]],
+    )
+    store.set_document_status(rag_conn, "d1", "completed", num_chunks = 2)
+    _encode_as_query(monkeypatch)
+
+    result = inf_tools.build_rag_autoinject(
+        _convo("What does big.pdf conclude"),
+        {
+            "thread_id": "t1",
+            "autoinject": autoinject,
+            "autoinject_min_score": 0.7,
+            "mode": "lexical",
+        },
+    )
+    assert "ANSWER" in _injected_text(result)
+
+
+@pytest.mark.parametrize("autoinject", [True, False])
 def test_build_rag_autoinject_lexical_mode_still_grounds_generic_request(
     rag_conn, monkeypatch, autoinject
 ):
