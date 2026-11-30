@@ -291,6 +291,21 @@ def _skip_forward_prefetch_in_backward(unit, ahead):
     unit._unsloth_recompute_prefetch_hooked = True
 
 
+# Explicit prefetch depth of the sharded layout's current-stream gathers (fsdp2_native, untied frozen io tables
+# kept whole): two units ahead in forward and behind in backward. 2x T4, Qwen3-8B 16-bit LoRA, GA 4: 21.0 s/step
+# at one, 19.4 at two (+0.36 GiB peak).
+SHARDED_PREFETCH_DEPTH = 2
+
+
+def sharded_prefetch_depths():
+    """(forward, backward) depths for the sharded layout's explicit prefetch: UNSLOTH_FSDP2_PREFETCH_FWD / _BWD,
+    else SHARDED_PREFETCH_DEPTH (1 restores one ahead / behind)."""
+    return (
+        _env_int("UNSLOTH_FSDP2_PREFETCH_FWD", SHARDED_PREFETCH_DEPTH),
+        _env_int("UNSLOTH_FSDP2_PREFETCH_BWD", SHARDED_PREFETCH_DEPTH),
+    )
+
+
 def _env_int(name, default):
     try:
         return max(1, int(os.environ.get(name, default)))

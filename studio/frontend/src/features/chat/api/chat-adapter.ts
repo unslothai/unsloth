@@ -2862,6 +2862,8 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "mlxAnePrefill",
   "loadedMlxAnePrefillRequested",
   "mlxFastVerify",
+  "mlxPreserveDtype",
+  "loadedMlxPreserveDtype",
   "loadedMlxFastVerifyRequested",
   "npuPowerMode",
   "npuPrefillChunkLen",
@@ -3934,6 +3936,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       mlx_int8_prefill: config.mlxInt8Prefill ?? false,
       mlx_ane_prefill: config.mlxAnePrefill ?? false,
       mlx_fast_verify: config.mlxFastVerify ?? false,
+      mlx_preserve_dtype: config.mlxPreserveDtype ?? false,
       mlx_ple_offload: config.mlxPleOffload ?? null,
       mlx_expert_offload: config.mlxExpertOffload ?? null,
       speculative_type: effectiveSpeculativeType,
@@ -5296,6 +5299,13 @@ export function createOpenAIStreamAdapter(
               );
       runtime = withChatFullAccess(runtime, liveRuntime.chatFullAccessGrants, resolvedThreadId);
       const { params } = runtime;
+      if (
+        options.pairId &&
+        (options.modelType === "base" || options.modelType === "lora") &&
+        params.checkpoint !== runtimeAtSend.params.checkpoint
+      ) {
+        throw new Error("The loaded LoRA changed. Reload the adapter saved with this comparison.");
+      }
       const sandboxSessionId = await resolveSandboxSessionId(
         resolvedThreadId,
         readThreadRecord,

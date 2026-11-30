@@ -147,6 +147,7 @@ class RowCompactor:
         self.steps = 0
         self.last = None
         self._previous = None
+        self.tail = None
 
     # Finished rows, from transformers' own stopping criteria.
 
@@ -182,6 +183,9 @@ class RowCompactor:
 
         self._previous = model.__dict__.get("_get_stopping_criteria", _MISSING)
         model._get_stopping_criteria = get_stopping_criteria
+        from ._rollout_tail_cut import hf_tail_cut_for_call
+
+        self.tail = hf_tail_cut_for_call()
         return self
 
     def _record(self, is_done):
@@ -194,6 +198,16 @@ class RowCompactor:
             self.done |= is_done
         else:
             self.refusal = "stopping criteria shape"
+
+    def _tail_cut(self, input_ids, is_done):
+        if self.tail is None or self.done is None or self.done.shape != is_done.shape:
+            return is_done
+        cut = self.tail.check(input_ids, self.done)
+        if cut is None:
+            return is_done
+        STATS["tail cut rows"] += int(cut.sum())
+        self.done |= cut
+        return is_done | cut.to(is_done.device)
 
     # Per step.
 
@@ -401,6 +415,7 @@ def _recording_class():
                 compactor = self._unsloth_owner()
                 if compactor is not None:
                     compactor._record(is_done)
+                    is_done = compactor._tail_cut(input_ids, is_done)
                 return is_done
 
         _RECORDING.append(_Recording)

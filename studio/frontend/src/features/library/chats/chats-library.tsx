@@ -657,10 +657,9 @@ export function ChatsLibrary({
     setSelection(new Set());
     setChatsSection(ids, sectionId);
     if (sectionId) {
-      setPinned(
-        ids.filter((id) => pinned.has(id)),
-        false,
-      );
+      const unpinned = ids.filter((id) => pinned.has(id));
+      setPinned(unpinned, false);
+      useSidebarOrganizationStore.getState().recordUnpinFilings("chat", sectionId, unpinned);
       setSectionHidden(sectionId, false);
     }
     toast.success(
