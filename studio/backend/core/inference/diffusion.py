@@ -5469,7 +5469,6 @@ class DiffusionBackend:
         join_early_probe_prewarm()
 
     def _stop_te_prefetch(self) -> None:
-        """End the text-encoder read-ahead; it outlives the load prefetch."""
         stop_prefetch(getattr(self, "_load_te_prefetch", None))
         self._load_te_prefetch = None
 

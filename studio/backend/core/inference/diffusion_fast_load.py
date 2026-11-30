@@ -16,7 +16,6 @@ from typing import Any, Iterable, Iterator, Optional, Sequence
 PREFETCH_ENV = "UNSLOTH_DIFFUSION_PREFETCH"
 # "0": every slice is read whole, its page-cache-resident chunks included.
 PREFETCH_SKIP_CACHED_ENV = "UNSLOTH_DIFFUSION_PREFETCH_SKIP_CACHED"
-# "0": skip the hosted text-encoder read-ahead; the denoiser prefetch is unchanged.
 PREFETCH_TE_ENV = "UNSLOTH_DIFFUSION_PREFETCH_TE"
 FAST_UPLOAD_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD"
 FAST_UPLOAD_GGUF_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD_GGUF"
@@ -27,7 +26,6 @@ _PREFETCH_READ_BYTES = 64 << 20
 _PREFETCH_MIN_BYTES = 256 << 20
 _PREFETCH_THREAD_PREFIX = "unsloth-image-prefetch"
 _PREFETCH_TE_THREAD_PREFIX = _PREFETCH_THREAD_PREFIX + "-te"
-# Shallow queue, small reads: see start_te_prefetch for why.
 _PREFETCH_TE_THREADS = 1
 _PREFETCH_TE_READ_BYTES = 1 << 20
 
@@ -180,7 +178,6 @@ def start_prefetch(
     thread_prefix: str = _PREFETCH_THREAD_PREFIX,
     what: str = "",
 ) -> Optional[LoadPrefetch]:
-    """Prefetch uncached paths unless they exceed half of host RAM; ``after`` holds reads until it ends, ``reserved_bytes`` counts against that half."""
     if not prefetch_enabled():
         return None
     try:
@@ -395,7 +392,6 @@ def te_precast_files(
     *,
     cache_dir: Optional[str] = None,
 ) -> list[str]:
-    """Hosted pre-cast encoder files ``te_prequant_pipe_kwargs`` reads for this load, minus supplied components it skips; cache and mirror only, never the Hub."""
     if not base:
         return []
     try:
@@ -425,7 +421,6 @@ def te_precast_files(
             if getattr(source, "kind", None) != "repo":
                 continue
             names = [n for n in te_candidate_filenames(source) if te_candidate_is_readable(n)]
-            # Resolver order: mirror for every name, then the Hub cache.
             hit = next(
                 (m for m in (te_prequant_mirror_path(source.location, n) for n in names) if m),
                 None,
@@ -433,7 +428,7 @@ def te_precast_files(
             if hit is None and names:
                 from huggingface_hub import try_to_load_from_cache
 
-                # Only names[0]: online, the loader requests it even if a fallback is cached.
+                # Only names[0]: the loader requests it online even when a fallback is cached.
                 for root in roots:
                     cached = try_to_load_from_cache(source.location, names[0], cache_dir = root)
                     if isinstance(cached, str) and os.path.isfile(cached):
@@ -453,8 +448,7 @@ def start_te_prefetch(
     logger: Any = None,
     min_bytes: int = _PREFETCH_MIN_BYTES,
 ) -> Optional[LoadPrefetch]:
-    """Warm the hosted encoder into the page cache once the load prefetch (``after``) ends, before placement faults it in.
-    One thread, 1 MiB reads: 8 threads x 64 MiB slowed the int8 probe warm-up from 32 to 51 s on a Colab L4."""
+    """Single thread, 1 MiB reads: 8 threads x 64 MiB slowed the int8 probe warm-up from 32 to 51 s on a Colab L4."""
     if not te_prefetch_enabled() or not paths or after is None:
         return None
     return start_prefetch(
