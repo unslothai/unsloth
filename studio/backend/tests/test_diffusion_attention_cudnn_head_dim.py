@@ -188,6 +188,31 @@ def test_probe_launches_once_the_gate_passes(monkeypatch):
     assert launched == [128]
 
 
+def test_a_failed_cudnn_shape_is_never_launched_again(monkeypatch):
+    """torch segfaults when a shape cuDNN failed to build is launched again on the same thread."""
+    torch = pytest.importorskip("torch")
+    import torch.backends.cuda as tbc
+
+    if not hasattr(tbc, "can_use_cudnn_attention"):
+        pytest.skip("torch without can_use_cudnn_attention")
+    launched: list = []
+
+    def _no_engine(q, k, v):
+        launched.append((str(q.dtype), tuple(q.shape)))
+        raise RuntimeError("cuDNN Frontend error: No valid engine configs for {}")
+
+    monkeypatch.setattr(torch, "zeros", lambda *a, device, _z = torch.zeros, **k: _z(*a, **k))
+    monkeypatch.setattr(torch.nn.functional, "scaled_dot_product_attention", _no_engine)
+    monkeypatch.setattr(tbc, "can_use_cudnn_attention", lambda p, debug: True)
+    att._probe_sdpa_kernels("cuda", torch.bfloat16)
+    sdpa_probe = set(launched)
+    launched.clear()
+    for dtype in (torch.float32, torch.bfloat16, torch.float16, None):
+        assert att._cudnn_runs_head_dim(_target(dtype = dtype), 64) is False
+    assert [d for d, _ in launched] == ["torch.bfloat16", "torch.float16"]
+    assert not sdpa_probe & set(launched)
+
+
 def test_kill_switch_pins_cudnn_without_asking(monkeypatch):
     seen: list = []
     _stub_probe(monkeypatch, served = (), seen = seen)

@@ -3945,7 +3945,8 @@ def _run_cudnn_head_dim_probe(device: str, dtype: Any, head_dim: int) -> bool:
 
     if dtype not in (torch.float16, torch.bfloat16):
         dtype = torch.bfloat16
-    q = torch.zeros((1, 2, 8, int(head_dim)), device = device, dtype = dtype)
+    # Not _probe_sdpa_kernels' shape: torch segfaults on relaunching a shape cuDNN failed to build (MHA.cpp graph cache).
+    q = torch.zeros((1, 2, 16, int(head_dim)), device = device, dtype = dtype)
     try:
         from torch.backends.cuda import SDPAParams, can_use_cudnn_attention
     except ImportError:
@@ -3957,8 +3958,7 @@ def _run_cudnn_head_dim_probe(device: str, dtype: Any, head_dim: int) -> bool:
             params = SDPAParams(q, q, q, None, 0.0, False)
         if not can_use_cudnn_attention(params, False):
             return False
-        # The gate checks shapes and arch only; cuDNN can still build no engine at run time
-        # (GB10/sm_121 on a cu128 torch, whose NVRTC cannot target sm_121), so launch once.
+        # cuDNN can still build no engine (a cu128 torch with the CUDA 13 NVRTC the Docker image uses on sm_121).
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
     try:
@@ -3978,7 +3978,9 @@ def _cudnn_runs_head_dim(target: Any, head_dim: int) -> Optional[bool]:
         return None
     device = _indexed_cuda_device(device)
     dtype = getattr(target, "dtype", None)
-    key = (device, str(dtype), int(head_dim))
+    # Keyed on the dtype the probe runs at, so fp32 then bf16 never launches a failed shape twice (segfault).
+    asked = "torch.float16" if str(dtype) == "torch.float16" else "torch.bfloat16"
+    key = (device, asked, int(head_dim))
     cached = _CUDNN_HEAD_DIM_CACHE.get(key)
     if cached is not None:
         return cached
