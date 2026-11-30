@@ -104,6 +104,7 @@ def _prompt_chars(
     provider_type: str,
     base_url: str,
     extra_headers: dict[str, str] | None = None,
+    decision_contexts: list[str] | None = None,
 ) -> dict[str, int]:
     from core import research_runs as worker
 
@@ -154,6 +155,12 @@ def _prompt_chars(
 
     async def fake_stream_completion(run, messages, **kwargs):
         phase = kwargs.get("phase")
+        if phase == "decision" and decision_contexts is not None:
+            prompt = messages[-1]["content"]
+            context = prompt.split("Conversation context JSON:\n", 1)[1].split("\n\nQuestion:", 1)[
+                0
+            ]
+            decision_contexts.append(context)
         chars = sum(len(message["content"]) for message in messages)
         longest[phase] = max(longest.get(phase, 0), chars)
         if phase == "synthesis":
@@ -249,3 +256,43 @@ def test_hosted_connection_keeps_the_full_budget(research_home, monkeypatch):
         longest = _prompt_chars(monkeypatch, "openrouter", url + "/v1")
 
     assert longest["synthesis"] > 20_000
+
+
+def test_research_decisions_keep_recent_complete_turns_within_the_served_window(
+    research_home, monkeypatch
+):
+    previous = None
+    for number, text in enumerate(
+        ["old " * 1_000, "earlier " * 500, "Use the test date August 12."]
+    ):
+        message_id = f"history-{number}"
+        studio_db.upsert_chat_message(
+            {
+                "id": message_id,
+                "threadId": "thread-1",
+                "role": "user" if number != 1 else "assistant",
+                "content": [{"type": "text", "text": text}],
+                "createdAt": number + 2,
+                "parentId": previous,
+            }
+        )
+        previous = message_id
+    studio_db.upsert_chat_message(
+        {
+            "id": "user-1",
+            "threadId": "thread-1",
+            "role": "user",
+            "content": [{"type": "text", "text": "how does the pump work?"}],
+            "createdAt": 5,
+            "parentId": previous,
+        }
+    )
+    contexts = []
+    with _server(_llama_server(8_192)) as url:
+        _prompt_chars(monkeypatch, "llama_cpp", url + "/v1", decision_contexts = contexts)
+
+    first, *later = map(json.loads, contexts)
+    assert first[-1] == {"role": "user", "content": "Use the test date August 12."}
+    assert len(first) >= 2
+    assert all(turns and turns == first[-len(turns) :] for turns in later)
+    assert any(len(turns) < len(first) for turns in later)

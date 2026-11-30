@@ -359,6 +359,21 @@ def _research_question_context(
     return question, json.dumps(turns, ensure_ascii = False)
 
 
+def _fit_recent_conversation_context(context: str, budget: int) -> str:
+    if len(context) <= budget:
+        return context
+    remaining = budget - 2  # Array brackets.
+    turns = []
+    for turn in reversed(json.loads(context)):
+        encoded = json.dumps(turn, ensure_ascii = False)
+        size = len(encoded) + (2 if turns else 0)
+        if size > remaining:
+            break
+        turns.append(encoded)
+        remaining -= size
+    return "[" + ", ".join(reversed(turns)) + "]"
+
+
 def _positive_int_or_none(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
@@ -2636,14 +2651,17 @@ class ResearchSupervisor:
                     + len(decision_query_history_json)
                     + len(decision_state_json)
                 )
-                evidence_chars = _trimmable_budget(
-                    decision_total, decision_scaffold, _MAX_SYNTHESIS_EVIDENCE_CHARS
-                )
-                decision_context = conversation_context[
-                    : _trimmable_budget(
-                        decision_total, decision_scaffold + evidence_chars, _MAX_CONTEXT_CHARS
-                    )
+                section_lengths = [
+                    min(len(conversation_context), _MAX_CONTEXT_CHARS),
+                    min(len(evidence), _MAX_SYNTHESIS_EVIDENCE_CHARS),
                 ]
+                context_chars, evidence_chars = _water_fill(
+                    section_lengths,
+                    _trimmable_budget(decision_total, decision_scaffold, sum(section_lengths)),
+                )
+                decision_context = _fit_recent_conversation_context(
+                    conversation_context, context_chars
+                )
                 (
                     decision,
                     decision_reasoning,
