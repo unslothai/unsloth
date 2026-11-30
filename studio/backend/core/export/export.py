@@ -1792,7 +1792,6 @@ class ExportBackend:
                             prefix = "unsloth-compressed-", dir = destination.parent
                         )
                     except OSError:
-                        # A pre-created output under a read-only parent still worked before staging.
                         staging = _staging_dir(destination.parent)
                     # Cancel kills the worker before TemporaryDirectory can clean up, so the orchestrator sweeps it.
                     _register_staging(staging.name)
