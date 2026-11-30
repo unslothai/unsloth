@@ -705,8 +705,7 @@ def _s3_dataset_name(s3_dataset: Any) -> Optional[str]:
 def _cleanup_cancelled_checkpoints(
     output_dir: Union[str, os.PathLike], *, partials: bool = True
 ) -> None:
-    """Deletes tmp-checkpoint-<step> partials (when ``partials``) and early-stopping snapshots a killed
-    worker left behind; skips symlinks, so nothing outside output_dir."""
+    """Deletes tmp-checkpoint-<step> partials (if ``partials``) and early-stopping snapshots; skips symlinks."""
     if account_is_retired():
         return
     out = Path(output_dir)

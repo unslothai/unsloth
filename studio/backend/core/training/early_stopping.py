@@ -24,7 +24,6 @@ MAX_EARLY_STOPPING_PATIENCE = 1000
 _EARLY_STOPPING_DIR = "studio_early_stopping"
 _EARLY_STOPPING_STATE = "studio_early_stopping.safetensors"
 EARLY_STOPPING_SNAPSHOT_PREFIX = ".studio-early-stopping-"
-# Keep smaller snapshots in memory and stream larger snapshots to disk.
 MAX_BEST_WEIGHTS_BYTES = 2 << 30
 
 
@@ -389,8 +388,7 @@ def create_early_stopping_callback(
                     self.restore_failed = needs_restore
                     return
 
-                # A helper frame drops the mapped tensors before the snapshot is deleted; Windows
-                # refuses to delete a mapped file.
+                # A helper, so mapped tensors are freed before cleanup: Windows cannot delete a mapped file.
                 self._copy_best_weights(model, best)
                 self.restored = True
                 logger.info(

@@ -171,7 +171,6 @@ def test_non_numeric_tmp_checkpoint_suffix_preserved(outputs_setup):
 
 @pytest.mark.parametrize("cancelled", [True, False])
 def test_force_terminate_removes_early_stopping_snapshots(outputs_setup, cancelled):
-    """A killed worker never deletes its disk-backed best weights, so the parent does."""
     import threading
     from types import SimpleNamespace
 
