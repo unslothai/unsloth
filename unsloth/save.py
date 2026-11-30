@@ -4620,7 +4620,7 @@ def _check_gguf_quantization_methods(quantization_method, imatrix_file):
 
 
 def _gguf_reuses_loaded_checkpoint(model, state_dict = None):
-    """Whether a non-PEFT GGUF export can convert the loaded folder: only while the live weights are still that folder's (full finetuning, merge/unload and state_dict swaps change them)."""
+    """Whether a non-PEFT GGUF export can convert the loaded folder: only while the live weights are still that folder's."""
     if isinstance(model, (PeftModel, PeftModelForCausalLM)):
         return False
     if state_dict is not None or getattr(model, "_unsloth_full_finetuning", False):
