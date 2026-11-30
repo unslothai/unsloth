@@ -364,6 +364,21 @@ def test_a_reset_keeps_a_tool_answer_that_fits_without_x(instructed, chars, head
     fitted, reset = _fit(branch, checkpoint_source = branch, headroom_ratio = headroom)
     assert reset["carried_forward_chars"] == 0 and fitted == [request, answer, followup]
 
+    from core.inference import llama_cpp
+
+    reply, next_user = {"role": "assistant", "content": "ok"}, {"role": "user", "content": "Next."}
+    depth = llama_cpp._boundary_metadata(fitted, branch)["boundary_messages"]
+    for replay_only in (True, False):
+        replayed, report = _fit(
+            [*branch, reply, next_user],
+            sticky_dropped = depth,
+            sticky_tool_answer = True,
+            headroom_ratio = headroom,
+            replay_only = replay_only,
+        )
+        assert replayed == [request, answer, followup, reply, next_user]
+        assert report["fits"] and not report["checkpoint_started"]
+
 
 @pytest.mark.parametrize("variant", ["plain", "deferred_nudge", "inline_recall", "copied_source"])
 def test_a_second_tool_loop_reset_keeps_the_completed_tool_answer(variant):

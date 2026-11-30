@@ -559,6 +559,17 @@ def fit_checkpoint_context(
         if dropped and sticky_tool_answer
         else None
     )
+    if (
+        restored is None
+        and dropped
+        and sticky_tool_answer
+        and block
+        and current_tokens > prompt_target
+    ):
+        # The reset dropped X to keep the pair; a replay that cannot fit X does the same.
+        restored = _try_completed_tool_answer(
+            messages, fitted, lambda kept: (_without_block(kept), ""), count_tokens, pair_target
+        )
     if restored is not None:
         (projected, block, current_tokens), retained_tool_answer = restored, True
         dropped -= 2
