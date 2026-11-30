@@ -243,7 +243,6 @@ export async function buildChatSearchIndex(): Promise<ChatSearchIndexBuild> {
   const results: ChatSearchItem[] = [];
   let sliceStart = performance.now();
   for (const { item, threadIds } of itemThreadIds.values()) {
-    // Folding a large history is tens of ms: hand the frame back so typing and paint keep up.
     if (performance.now() - sliceStart > 8) {
       await new Promise((resolve) => setTimeout(resolve, 0));
       sliceStart = performance.now();
@@ -261,7 +260,6 @@ export async function buildChatSearchIndex(): Promise<ChatSearchIndexBuild> {
     }
     merged.sort((a, b) => b.createdAt - a.createdAt);
 
-    // Folded per message, once: ASCII messages skip normalizing, user text is not folded twice.
     const title = foldSearchText(item.title);
     const userParts: string[] = [title];
     const allParts: string[] = [title];

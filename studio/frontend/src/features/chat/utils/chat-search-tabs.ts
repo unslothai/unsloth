@@ -35,7 +35,6 @@ export function haystackMatches(haystack: string, tokens: string[]): boolean {
   return tokens.every((token) => haystack.includes(token));
 }
 
-// Filtered here (cmdk shouldFilter=false); chats matched only in replies sort last, never hidden.
 export function selectVisibleChats<
   T extends { userSearchText: string; searchText: string },
 >(items: T[], search: string): [userHits: T[], replyHits: T[]] {

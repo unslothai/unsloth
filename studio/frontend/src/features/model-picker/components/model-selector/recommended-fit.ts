@@ -128,7 +128,6 @@ export function coerceFormatFilter(
 
 const GGUF_SUFFIX = /-gguf$/i;
 
-/** A bundled folder's package repo id, and the -GGUF suffix every folder shares, match nothing. */
 export function pickerSearchMatches(
   id: string,
   aliases: readonly string[],

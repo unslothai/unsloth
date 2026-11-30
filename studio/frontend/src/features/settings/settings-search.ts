@@ -564,7 +564,7 @@ type UntranslatedRow = {
 const LEARNED_MEMORY_KEYWORDS =
   "memories remember recall forget facts preferences personal project personalization personalisation";
 
-// The learned memory section renders English labels; move these into the index once it is translated.
+// Untranslated (English-only) labels; move into the index once the section is translated.
 const UNTRANSLATED_ROWS: Partial<
   Record<SettingsTab, readonly UntranslatedRow[]>
 > = {
@@ -630,7 +630,6 @@ function tokenIn(haystack: string, token: string): boolean {
   return false;
 }
 
-/** At least one word must match the row itself, so a tab name alone lists nothing. */
 export function searchRowMatches(
   row: SettingsSearchRow,
   tabHaystack: string,

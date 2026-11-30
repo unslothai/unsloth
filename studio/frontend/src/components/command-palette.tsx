@@ -227,7 +227,6 @@ function WorkspaceItem({
   );
 }
 
-// Letters-in-order typos match only the row's name: over a tab's keyword list they hit nearly every tab.
 const paletteHaystacks = new Map<string, string>();
 function paletteHaystack(value: string, keywords: readonly string[]): string {
   const key = `${value}\n${keywords.join("\n")}`;

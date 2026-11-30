@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Not all of \p{M}: Japanese voicing, Devanagari and Thai marks make different words.
+// Not \p{M}: Japanese, Devanagari and Thai marks distinguish words.
 // biome-ignore lint/suspicious/noMisleadingCharacterClass: an escaped range of combining accents, not a glyph.
 const ACCENTS = /[\u0300-\u036f]/g;
 const WHITESPACE = /\s+/;
-// "/" stays: it anchors an owner search ("Qwen/" lists Qwen's repos, not every repo naming Qwen).
+// "/" kept: anchors owner searches like "Qwen/".
 const SEPARATORS = /[\s_.\-:]+/g;
 const DOTS = /\./g;
 
-// Normalizing costs ~10x a lowercase over a 4 MB chat index, and ASCII text needs none of it.
 const NON_ASCII = /[^\x00-\x7f]/;
 
 export function foldSearchText(text: string): string {
@@ -80,7 +79,6 @@ export function compactSearchTerms(query: string): string[] {
     .filter(Boolean);
 }
 
-/** Suffixes start at word and number starts, dots dropped: "Qwen3-14B" gives "14b", never "4b". */
 export function compactSearchHaystack(...fields: Field[]): string {
   const present = fields.filter((field): field is string => Boolean(field));
   const tails: string[] = [];
@@ -108,7 +106,6 @@ function isDigitAt(text: string, index: number): boolean {
   return code >= 48 && code <= 57;
 }
 
-/** A digit-led word must start at a number: "4b" finds Qwen3-4B, not Qwen3-14B. */
 export function compactHaystackHasTerms(
   haystack: string,
   terms: readonly string[],

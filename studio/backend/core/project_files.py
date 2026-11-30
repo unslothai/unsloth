@@ -157,7 +157,6 @@ def match_rank(rel_path: str, query: str) -> Optional[int]:
 
 
 def fold_search_text(text: str) -> str:
-    # Folds only U+0300-U+036F, like search-match.ts: other marks (Japanese voicing) tell words apart.
     if text.isascii():
         return text.lower()
     decomposed = unicodedata.normalize("NFKD", text)
