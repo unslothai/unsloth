@@ -1893,6 +1893,7 @@ export const id = {
       trustedFoldersSaveError: "Tidak dapat menyimpan folder tepercaya.",
       trustedFoldersAdd: "Tambah folder",
       trustedFoldersChooseTitle: "Pilih folder tepercaya",
+      trustedFoldersInvalidPathError: "Folder yang jalurnya berisi jeda baris atau spasi di awal maupun akhir tidak dapat ditambahkan.",
     },
     debugging: {
       description: "Baca log Unsloth tanpa meninggalkan aplikasi.",

@@ -115,6 +115,45 @@ test("appendTrustedFolder adds new paths once and handles trailing slashes clean
     folders: ["/tmp/dir\\", "/tmp/dir"],
     added: true,
   });
+
+  // Accepts paths with internal spaces.
+  assert.deepEqual(api.appendTrustedFolder("", "/Users/you/my tools"), {
+    draft: "/Users/you/my tools",
+    folders: ["/Users/you/my tools"],
+    added: true,
+  });
+
+  // Rejects line breaks and leading/trailing spaces so picker paths cannot split or truncate on save.
+  assert.deepEqual(api.appendTrustedFolder("/opt/tools", "/home/me/picked\n~/tools"), {
+    draft: "/opt/tools",
+    folders: ["/opt/tools"],
+    added: false,
+    rejected: true,
+  });
+  assert.deepEqual(api.appendTrustedFolder("/opt/tools", "/home/me/picked\r~/tools"), {
+    draft: "/opt/tools",
+    folders: ["/opt/tools"],
+    added: false,
+    rejected: true,
+  });
+  assert.deepEqual(api.appendTrustedFolder("/opt/tools", "/home/me/picked\n"), {
+    draft: "/opt/tools",
+    folders: ["/opt/tools"],
+    added: false,
+    rejected: true,
+  });
+  assert.deepEqual(api.appendTrustedFolder("/opt/tools", "/home/me/tools "), {
+    draft: "/opt/tools",
+    folders: ["/opt/tools"],
+    added: false,
+    rejected: true,
+  });
+  assert.deepEqual(api.appendTrustedFolder("/opt/tools", " /home/me/tools"), {
+    draft: "/opt/tools",
+    folders: ["/opt/tools"],
+    added: false,
+    rejected: true,
+  });
 });
 
 test("Save stays disabled until the stored list has loaded", () => {
@@ -139,4 +178,5 @@ test("TrustedFoldersSection renders a full-width fixed-size editor and folder br
   assert.match(section, /font-mono text-xs md:text-xs/);
   assert.match(section, /<FolderBrowser[\s\S]*showModelHints=\{false\}/);
   assert.match(section, /<FolderBrowser[\s\S]*acceptUnbrowsable=\{true\}/);
+  assert.match(section, /if \(result\.rejected\)/);
 });

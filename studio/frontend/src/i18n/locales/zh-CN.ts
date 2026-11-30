@@ -1734,6 +1734,7 @@ export const zhCN = {
       trustedFoldersSaveError: "无法保存受信任的文件夹。",
       trustedFoldersAdd: "添加文件夹",
       trustedFoldersChooseTitle: "选择受信任的文件夹",
+      trustedFoldersInvalidPathError: "无法添加路径中包含换行符或首尾空格的文件夹。",
     },
     debugging: {
       description: "无需离开应用即可查看 Unsloth 日志。",

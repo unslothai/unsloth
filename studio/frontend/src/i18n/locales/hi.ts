@@ -1740,6 +1740,7 @@ export const hi = {
       trustedFoldersSaveError: "भरोसेमंद फ़ोल्डर सहेजे नहीं जा सके।",
       trustedFoldersAdd: "फ़ोल्डर जोड़ें",
       trustedFoldersChooseTitle: "भरोसेमंद फ़ोल्डर चुनें",
+      trustedFoldersInvalidPathError: "जिन फ़ोल्डर के पथ में लाइन ब्रेक या शुरुआत या अंत में रिक्त स्थान हैं, उन्हें जोड़ा नहीं जा सकता।",
     },
     debugging: {
       description: "ऐप छोड़े बिना Unsloth के लॉग पढ़ें।",

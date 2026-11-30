@@ -30,17 +30,24 @@ function normalizeFolderForCompare(folder: string): string {
 export function appendTrustedFolder(
   draft: string,
   folder: string,
-): { draft: string; folders: string[]; added: boolean } {
-  const trimmed = folder.trim();
+): { draft: string; folders: string[]; added: boolean; rejected?: boolean } {
   const existing = parseTrustedFolders(draft);
+  if (/[\r\n]/.test(folder)) {
+    return { draft, folders: existing, added: false, rejected: true };
+  }
+  const trimmed = folder.trim();
   if (!trimmed) {
     return { draft, folders: existing, added: false };
   }
-  const target = normalizeFolderForCompare(trimmed);
+  // `parseTrustedFolders` trims each line, so outer whitespace would silently target a different path.
+  if (folder !== trimmed) {
+    return { draft, folders: existing, added: false, rejected: true };
+  }
+  const target = normalizeFolderForCompare(folder);
   if (existing.some((entry) => normalizeFolderForCompare(entry) === target)) {
     return { draft, folders: existing, added: false };
   }
-  const folders = [...existing, trimmed];
+  const folders = [...existing, folder];
   return { draft: folders.join("\n"), folders, added: true };
 }
 

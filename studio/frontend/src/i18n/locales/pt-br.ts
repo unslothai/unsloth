@@ -1738,6 +1738,7 @@ export const ptBR = {
       trustedFoldersSaveError: "Não foi possível salvar as pastas confiáveis.",
       trustedFoldersAdd: "Adicionar pasta",
       trustedFoldersChooseTitle: "Escolher uma pasta confiável",
+      trustedFoldersInvalidPathError: "Não é possível adicionar pastas cujo caminho contenha quebras de linha ou espaços no início ou no fim.",
     },
     debugging: {
       description: "Leia os logs do Unsloth sem sair do app.",

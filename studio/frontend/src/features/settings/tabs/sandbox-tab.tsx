@@ -1186,6 +1186,10 @@ function TrustedFoldersSection() {
   const addFolder = (folder: string) => {
     if (saving || saved === null) return;
     const result = appendTrustedFolder(draft, folder);
+    if (result.rejected) {
+      setError(t("settings.sandbox.trustedFoldersInvalidPathError"));
+      return;
+    }
     if (!result.added) return;
     setDraft(result.draft);
     if (error) setError(null);

@@ -1903,6 +1903,7 @@ export const uk = {
       trustedFoldersSaveError: "Не вдалося зберегти довірені папки.",
       trustedFoldersAdd: "Додати папку",
       trustedFoldersChooseTitle: "Виберіть довірену папку",
+      trustedFoldersInvalidPathError: "Не можна додати папки, шлях до яких містить переноси рядків або пробіли на початку чи в кінці.",
     },
     debugging: {
       description: "Читайте журнали Unsloth, не виходячи із застосунку.",

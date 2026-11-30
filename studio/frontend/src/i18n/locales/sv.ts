@@ -1832,6 +1832,7 @@ export const sv = {
       trustedFoldersSaveError: "Det gick inte att spara de betrodda mapparna.",
       trustedFoldersAdd: "Lägg till mapp",
       trustedFoldersChooseTitle: "Välj en betrodd mapp",
+      trustedFoldersInvalidPathError: "Mappar vars sökväg innehåller radbrytningar eller inledande eller avslutande mellanslag kan inte läggas till.",
     },
     debugging: {
       description: "Läs Unsloths loggar utan att lämna appen.",

@@ -1914,6 +1914,7 @@ export const nl = {
       trustedFoldersSaveError: "De vertrouwde mappen konden niet worden opgeslagen.",
       trustedFoldersAdd: "Map toevoegen",
       trustedFoldersChooseTitle: "Kies een vertrouwde map",
+      trustedFoldersInvalidPathError: "Mappen waarvan het pad regeleinden of voorloop- of volgspaties bevat, kunnen niet worden toegevoegd.",
     },
     debugging: {
       description: "Lees de Unsloth-logboeken zonder de app te verlaten.",

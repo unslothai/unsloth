@@ -1898,6 +1898,7 @@ export const cs = {
       trustedFoldersSaveError: "Důvěryhodné složky se nepodařilo uložit.",
       trustedFoldersAdd: "Přidat složku",
       trustedFoldersChooseTitle: "Vybrat důvěryhodnou složku",
+      trustedFoldersInvalidPathError: "Složky, jejichž cesta obsahuje zalomení řádku nebo úvodní či koncové mezery, nelze přidat.",
     },
     debugging: {
       description: "Čtěte protokoly Unsloth, aniž byste opustili aplikaci.",

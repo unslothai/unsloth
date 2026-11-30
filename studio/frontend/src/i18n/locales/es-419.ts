@@ -1908,6 +1908,7 @@ export const es419 = {
       trustedFoldersSaveError: "No se pudieron guardar las carpetas de confianza.",
       trustedFoldersAdd: "Agregar carpeta",
       trustedFoldersChooseTitle: "Elegir una carpeta de confianza",
+      trustedFoldersInvalidPathError: "No se pueden agregar carpetas cuyas rutas contengan saltos de línea o espacios al principio o al final.",
     },
     debugging: {
       description: "Lee los registros de Unsloth sin salir de la aplicación.",

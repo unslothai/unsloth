@@ -1738,6 +1738,7 @@ export const ja = {
       trustedFoldersSaveError: "信頼済みフォルダーを保存できませんでした。",
       trustedFoldersAdd: "フォルダーを追加",
       trustedFoldersChooseTitle: "信頼済みフォルダーを選択",
+      trustedFoldersInvalidPathError: "パスに改行や先頭・末尾の空白を含むフォルダーは追加できません。",
     },
     debugging: {
       description: "アプリを離れずに Unsloth のログを確認できます。",

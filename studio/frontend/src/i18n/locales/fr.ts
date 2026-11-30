@@ -1740,6 +1740,7 @@ export const fr = {
       trustedFoldersSaveError: "Impossible d'enregistrer les dossiers de confiance.",
       trustedFoldersAdd: "Ajouter un dossier",
       trustedFoldersChooseTitle: "Choisir un dossier de confiance",
+      trustedFoldersInvalidPathError: "Les dossiers dont le chemin contient des sauts de ligne ou des espaces au début ou à la fin ne peuvent pas être ajoutés.",
     },
     debugging: {
       description: "Consultez les journaux d'Unsloth sans quitter l'application.",

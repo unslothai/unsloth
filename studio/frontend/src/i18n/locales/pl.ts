@@ -1908,6 +1908,7 @@ export const pl = {
       trustedFoldersSaveError: "Nie udało się zapisać zaufanych folderów.",
       trustedFoldersAdd: "Dodaj folder",
       trustedFoldersChooseTitle: "Wybierz zaufany folder",
+      trustedFoldersInvalidPathError: "Nie można dodać folderów, których ścieżka zawiera znaki nowej linii lub spacje na początku albo na końcu.",
     },
     debugging: {
       description: "Czytaj dzienniki Unsloth bez opuszczania aplikacji.",

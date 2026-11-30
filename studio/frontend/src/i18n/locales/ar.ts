@@ -1736,6 +1736,7 @@ export const ar = {
       trustedFoldersSaveError: "تعذّر حفظ المجلدات الموثوقة.",
       trustedFoldersAdd: "إضافة مجلد",
       trustedFoldersChooseTitle: "اختر مجلدًا موثوقًا",
+      trustedFoldersInvalidPathError: "لا يمكن إضافة المجلدات التي تحتوي مساراتها على فواصل أسطر أو مسافات في البداية أو النهاية.",
     },
     debugging: {
       description: "اقرأ سجلات Unsloth دون مغادرة التطبيق.",

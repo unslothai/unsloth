@@ -1609,6 +1609,7 @@ export const it = {
       trustedFoldersSaveError: "Impossibile salvare le cartelle attendibili.",
       trustedFoldersAdd: "Aggiungi cartella",
       trustedFoldersChooseTitle: "Scegli una cartella attendibile",
+      trustedFoldersInvalidPathError: "Non è possibile aggiungere cartelle il cui percorso contiene interruzioni di riga o spazi iniziali o finali.",
     },
     debugging: {
       description: "Leggi i log di Unsloth senza uscire dall'app.",
