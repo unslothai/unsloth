@@ -457,6 +457,40 @@ test("Forget while a chat's settings are still loading leaves that chat's stored
   }
 });
 
+test("a slider moved while the Forget request is out stays in model memory", async (t) => {
+  enableCountedTimers(t);
+  const w = await raceWorld();
+  const tick = (ms: number) => t.mock.timers.tick(ms);
+  await w.store().hydratePersistedSettings();
+  const load = (checkpoint: string) =>
+    w
+      .store()
+      .setParams(
+        { ...w.store().params, ...MODEL_DEFAULTS, checkpoint },
+        { fromModelDefaults: true },
+      );
+  load(QWEN);
+  w.store().setRememberedParamsForModel(QWEN, {
+    temperature: 0.23,
+    topP: 0.62,
+  });
+  w.store().beginForgetRememberedSampling(QWEN);
+  w.store().setParams({ ...w.store().params, temperature: 1.11 });
+  w.store().forgetRememberedSamplingForModel(QWEN);
+  assert.equal(w.store().paramsByModel[QWEN].temperature, 1.11);
+  assert.equal(w.store().paramsByModel[QWEN].topP, undefined);
+  load(LLAMA);
+  w.store().setParams({ ...w.store().params, temperature: 0.5 });
+  load(QWEN);
+  assert.equal(w.store().params.temperature, 1.11);
+  assert.equal(w.store().params.topP, MODEL_DEFAULTS.topP);
+  await settle(w.mod, tick);
+  const saved = settingsHttp.puts.reduce(deepMerge, {})
+    .inferenceParamsByModel as Record<string, Record<string, unknown>>;
+  assert.equal(saved[QWEN].temperature, 1.11);
+  assert.equal(saved[QWEN].topP, undefined);
+});
+
 test("leaving a model with forgotten sampling still remembers its other settings", async (t) => {
   enableCountedTimers(t);
   const tick = (ms: number) => t.mock.timers.tick(ms);

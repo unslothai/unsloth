@@ -150,6 +150,7 @@ export default function SamplingFooter({
 
   const forget = () =>
     run(async () => {
+      store.getState().beginForgetRememberedSampling(modelId);
       await writeSavedSampling(modelId, null);
       if (stillOn()) {
         setSaved(null);
