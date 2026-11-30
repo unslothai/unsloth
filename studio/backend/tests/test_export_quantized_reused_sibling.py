@@ -20,6 +20,18 @@ _CASES = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_CASES)
 
 
+def _real_reap(monkeypatch, tmp_path):
+    # The stub core.export package of this harness gets the real reap module the export imports.
+    spec = importlib.util.spec_from_file_location(
+        "core.export.reap", Path(__file__).resolve().parents[1] / "core/export/reap.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setitem(sys.modules, "core.export.reap", module)
+    monkeypatch.setattr(module, "_registry", lambda: tmp_path / "reap_staging.json")
+    return module
+
+
 def _push(
     tmp_path,
     monkeypatch,
@@ -95,6 +107,7 @@ def test_compressed_export_preserves_existing_16bit_weights(
     tmp_path, monkeypatch, conversion_fails
 ):
     backend = _CASES._non_mlx_backend(monkeypatch, "test_export_compressed_staging_backend", [], {})
+    _real_reap(monkeypatch, tmp_path)
     export_module = sys.modules[type(backend).__module__]
     save = sys.modules["unsloth.save"]
     monkeypatch.setattr(export_module, "_has_nvidia_gpu", lambda: True)
@@ -146,6 +159,7 @@ def test_compressed_export_drops_stale_shards_from_reused_sibling(
     tmp_path, monkeypatch, sibling_on_other_device
 ):
     backend = _CASES._non_mlx_backend(monkeypatch, "test_export_compressed_reshard_backend", [], {})
+    _real_reap(monkeypatch, tmp_path)
     export_module = sys.modules[type(backend).__module__]
     save = sys.modules["unsloth.save"]
     monkeypatch.setattr(export_module, "_has_nvidia_gpu", lambda: True)
@@ -207,6 +221,7 @@ def test_compressed_export_stages_elsewhere_when_the_parent_is_read_only(tmp_pat
     backend = _CASES._non_mlx_backend(
         monkeypatch, "test_export_compressed_ro_parent_backend", [], {}
     )
+    _real_reap(monkeypatch, tmp_path)
     export_module = sys.modules[type(backend).__module__]
     save = sys.modules["unsloth.save"]
     monkeypatch.setattr(export_module, "_has_nvidia_gpu", lambda: True)
@@ -256,9 +271,7 @@ def test_compressed_staging_is_swept_when_the_worker_is_killed(tmp_path, monkeyp
     backend = _CASES._non_mlx_backend(monkeypatch, "test_export_compressed_killed_backend", [], {})
     export_module = sys.modules[type(backend).__module__]
     save = sys.modules["unsloth.save"]
-    from core.export import reap
-
-    monkeypatch.setattr(reap, "_registry", lambda: tmp_path / "reap_staging.json")
+    reap = _real_reap(monkeypatch, tmp_path)
     monkeypatch.setattr(export_module, "_has_nvidia_gpu", lambda: True)
     monkeypatch.setattr(export_module, "_compressed_export_supported", lambda: True)
     monkeypatch.setattr(
@@ -308,9 +321,9 @@ def test_stopping_the_export_worker_also_stops_its_converter(tmp_path, monkeypat
     import multiprocessing
     import time
 
-    import psutil
-    from core.export import orchestrator as orchestrator_module
-    from core.export import reap
+    psutil = pytest.importorskip("psutil")
+    reap = _real_reap(monkeypatch, tmp_path)
+    orchestrator_module = pytest.importorskip("core.export.orchestrator")
 
     monkeypatch.setattr(reap, "sweep_reap_staging", lambda dead_pid = None: None)
     pid_file = tmp_path / "converter.pid"
