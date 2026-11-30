@@ -127,3 +127,19 @@ def test_exact_filename_prioritizes_the_named_document_in_its_scope(rag_conn):
     result = tool.search_for_autoinject(query = query, scope_kb_id = "K", top_k = 1, mode = "lexical")
     assert result is not None
     assert [source["documentId"] for source in result[1]] == ["named"]
+
+
+def test_a_filename_inside_a_longer_named_filename_gets_no_slot(rag_conn):
+    _add_doc(rag_conn, "kb_K", "signed", "report.pdf (signed).pdf", "Signed total 42.")
+    _add_doc(rag_conn, "kb_K", "draft", "report.pdf", "Draft total total 7.")
+    _add_doc(rag_conn, "kb_K", "q1", "Q1 report.pdf", "Quarter total 12.")
+
+    def named(query, top_k):
+        _, sources = tool.search_knowledge_base_with_sources(
+            query = query, scope_kb_id = "K", top_k = top_k, mode = "lexical"
+        )
+        return [source["documentId"] for source in sources]
+
+    assert named("What is the total in report.pdf (signed).pdf?", 1) == ["signed"]
+    assert named("What is the total in Q1 report.pdf?", 1) == ["q1"]
+    assert named("Compare Q1 report.pdf with report.pdf", 2) == ["q1", "draft"]

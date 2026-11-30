@@ -195,20 +195,29 @@ def _prioritize_named_documents(conn, scope, query, hits, limit):
     if limit <= 0:
         return hits
     folded = query.casefold()
-    matches = []
+    mentions = []
     for current_scope in [scope] if isinstance(scope, str) else scope:
         for document in store.list_documents(conn, current_scope):
-            filename = document["filename"]
-            if not filename or document["status"] != "completed" or not document["num_chunks"]:
+            filename = (document["filename"] or "").casefold()
+            if not filename or filename not in folded:
                 continue
-            mention = re.search(
-                r"(?<![\w.-])" + re.escape(filename.casefold()) + r"(?![\w-]|\.\w)", folded
-            )
-            if mention:
-                matches.append((mention.start(), mention.end(), document))
+            if document["status"] != "completed" or not document["num_chunks"]:
+                continue
+            pattern = r"(?<![\w.-])" + re.escape(filename) + r"(?![\w-]|\.\w)"
+            for mention in re.finditer(pattern, folded):
+                mentions.append((mention.start(), mention.end(), document))
+    # A name inside a longer mentioned name ("report.pdf" in "q1 report.pdf") was not named itself.
+    mentions.sort(key = lambda mention: (mention[0], mention[0] - mention[1]))
+    matches, named, span = [], set(), (-1, -1)
+    for start, end, document in mentions:
+        if start < span[1] and (start, end) != span:
+            continue
+        span = (start, end)
+        if document["id"] not in named:
+            named.add(document["id"])
+            matches.append((start, end, document))
     if not matches:
         return hits
-    matches.sort(key = lambda match: match[0])
     rows = store_rows(conn, hits)
     preferred = []
     for start, end, document in matches:
