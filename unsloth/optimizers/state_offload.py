@@ -11,7 +11,12 @@ memory the first steps left unused (minus max(1 GiB, 5%)), or = <GiB> as the bud
 later grow can run out of memory, so use a fixed budget when shapes vary.
 
 UNSLOTH_OFFLOAD_OPTIMIZER_STATE_SEGMENT_MB (default 64, 0 = off): bfloat16 stochastic rounding steps a weight
-with larger state in element ranges, bitwise identical, so its copies overlap the step."""
+with larger state in element ranges, bitwise identical, so its copies overlap the step.
+
+UNSLOTH_OFFLOAD_OPTIMIZER_STATE_ZERO_COPY=1 (opt-in, CUDA, torch.optim classes): the step reads and writes the
+pinned host state in place through its device-mapped address, so no staging ring is allocated on the GPU.
+The aliases exist only inside the step: between steps (torch.save, load_state_dict) the state is the plain
+host tensors, as without it. Anything it cannot alias steps through the ring as before."""
 
 import contextlib
 import copy
@@ -47,6 +52,39 @@ def optimizer_state_offload_enabled():
 
 def _overlap_enabled():
     return os.environ.get(_ENV + "_OVERLAP", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _zero_copy_enabled():
+    return os.environ.get(_ENV + "_ZERO_COPY", "0").strip().lower() in ("1", "true", "yes", "on")
+
+
+class _HostMapping:
+    """__cuda_array_interface__ over a pinned host tensor: CUDA maps pinned memory into the device's
+    address space at the same pointer (unified addressing), so a kernel can read and write it there."""
+
+    def __init__(self, host):
+        self.host = host  # the alias keeps this object, so the host buffer outlives it
+        self.__cuda_array_interface__ = {
+            "shape": (host.numel() * host.element_size(),),
+            "typestr": "|u1",
+            "data": (host.data_ptr(), False),
+            "version": 3,
+            "strides": None,
+        }
+
+
+def _device_alias(host, device):
+    """A CUDA tensor over host's pinned memory (same pointer), or None if this setup cannot map it."""
+    if not host.is_pinned() or not host.is_contiguous() or host.numel() == 0:
+        return None
+    try:
+        with torch.cuda.device(device):
+            raw = torch.as_tensor(_HostMapping(host), device = device)
+    except Exception:
+        return None
+    if raw.data_ptr() != host.data_ptr() or raw.device != device:
+        return None
+    return raw.view(host.dtype).view(host.shape)
 
 
 def _resident_setting():
@@ -311,6 +349,9 @@ class _StateOffloader:
         self.streams = None
         self.sequence = None
         self.ring_oom_fallbacks = 0
+        self.zero_copy_steps = 0
+        self.zero_copy_failed = False
+        self.aliases = {}  # (param, key) -> (host buffer, device alias)
         self.resident = set()
         self.params = [p for group in optimizer.param_groups for p in group["params"]]
         self.resident_bytes = 0
@@ -407,6 +448,7 @@ class _StateOffloader:
             self.offloaded.pop(entry, None)
             # Recycle a pinned buffer only after the non_blocking copy reading it.
             self.buffers.pop(entry, None)
+            self.aliases.pop(entry, None)
         self.resident_bytes = sum(
             _local_nbytes(t)
             for p in self.resident
@@ -868,11 +910,105 @@ class _StateOffloader:
         sequence.next = index + 1
         return True
 
+    def _zero_copy_plan(self, optimizer, params):
+        """[(param, key, host, alias)] for every offloaded state tensor of params, or None to stage
+        them (kill switch, not a torch.optim step, ROCm, pageable memory, first step, nested or DTensor state)."""
+        if not _zero_copy_enabled() or self.zero_copy_failed or not self.pin_memory:
+            return None
+        if getattr(torch.version, "hip", None) or not torch.cuda.is_available():
+            return None
+        # Only torch's own steps: their kernels take the state as plain device tensors.
+        for cls in type(optimizer).__mro__:
+            if "step" in vars(cls):
+                if not cls.__module__.startswith("torch.optim."):
+                    return None
+                break
+        state = optimizer.state
+        plan = []
+        for p in params:
+            if p in self.resident:
+                continue
+            entries = state.get(p)
+            if not entries:
+                return None
+            for key, value in entries.items():
+                if not isinstance(value, torch.Tensor):
+                    if _held_tensors(value):
+                        return None
+                    continue
+                target = self.offloaded.get((p, key))
+                if target is None:
+                    if value.device.type != "cpu":
+                        return None
+                    continue  # host-native state (a foreach step counter), as the ring leaves it
+                if type(value) is not torch.Tensor or value is not self.buffers.get((p, key)):
+                    return None
+                if target.type != "cuda":
+                    return None
+                if target.index is None:
+                    target = torch.device("cuda", torch.cuda.current_device())
+                cached = self.aliases.get((p, key))
+                if cached is not None and cached[0] is value and cached[1].device == target:
+                    alias = cached[1]
+                else:
+                    alias = _device_alias(value, target)
+                    if alias is None:
+                        self.zero_copy_failed = True
+                        self.aliases.clear()
+                        return None
+                    self.aliases[(p, key)] = (value, alias)
+                plan.append((p, key, value, alias))
+        return plan
+
+    def _step_zero_copy(self, optimizer, step, args, kwargs, params, plan):
+        """One unchunked step over the device-mapped host state; state the step replaced is copied back."""
+        state = optimizer.state
+        devices = set()
+        try:
+            for p, key, _, alias in plan:
+                state[p][key] = alias
+            step(optimizer, *args, **kwargs)
+        finally:
+            for p, key, host, alias in plan:
+                current = state[p].get(key)
+                if (
+                    current is not alias
+                    and isinstance(current, torch.Tensor)
+                    and current is not host
+                ):
+                    # Replaced by the step (a new tensor on the device): write it back into the buffer.
+                    host.copy_(current, non_blocking = True)
+                    devices.add(current.device)
+                state[p][key] = host
+                devices.add(alias.device)
+        self.zero_copy_steps += 1
+        return devices
+
     def _step_chunks(self, optimizer, args, kwargs):
         kwargs.pop("closure", None)
         params = [
             p for group in optimizer.param_groups for p in group["params"] if p.grad is not None
         ]
+        plan = self._zero_copy_plan(optimizer, params) if self.sequence is None else None
+        if plan:
+            step = type(optimizer).step
+            if getattr(step, "hooked", False):
+                step = getattr(step, "__wrapped__", step)
+            self.inside = True
+            try:
+                devices = self._step_zero_copy(optimizer, step, args, kwargs, params, plan)
+            except BaseException:
+                self.finish(self.offload())
+                raise
+            finally:
+                self.inside = False
+            grads = [p.grad for p in params]
+            for p in params:
+                p.grad = None
+            self.hidden = (params, grads)
+            # The kernels write the host buffers asynchronously; the post hook synchronizes.
+            self.pending = devices | self.offload(params)
+            return
         chunks = self._chunks(params)
         # Chunk-safe steps never touch parameters without a gradient, so their state stays on host.
         if len(chunks) <= 1:
