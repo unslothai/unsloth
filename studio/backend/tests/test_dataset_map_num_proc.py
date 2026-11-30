@@ -479,8 +479,9 @@ def test_the_trainer_leaves_the_ordinary_case_to_the_policy():
         and isinstance(value, ast.Call)
         and ast.unparse(value.func) == "dataset_map_num_proc"
     ]
-    assert calls, "the SFTConfig dataset_num_proc entry moved; re-check this guard"
+    assert calls, "the trainer dataset_num_proc entry moved; re-check this guard"
     for call in calls:
+        assert call.args, f"the config worker request lost its argument: {ast.unparse(call)}"
         requested = ast.unparse(call.args[0])
         assert "cpu_count" not in requested, (
             "the ordinary case is being sized from the host CPU count before the "
@@ -489,7 +490,7 @@ def test_the_trainer_leaves_the_ordinary_case_to_the_policy():
         assert requested.rstrip().endswith("None"), requested
 
 
-def _config_num_proc_call():
+def _config_num_proc_calls():
     import ast
     from pathlib import Path
 
@@ -507,17 +508,21 @@ def _config_num_proc_call():
         and isinstance(value, ast.Call)
         and ast.unparse(value.func) == "dataset_map_num_proc"
     ]
-    assert len(calls) == 1, "the SFTConfig dataset_num_proc entry moved; re-check this guard"
-    return tree, calls[0]
+    assert calls, "the trainer dataset_num_proc entry moved; re-check this guard"
+    return tree, calls
 
 
 def test_a_trainer_too_big_to_fork_tokenizes_in_process():
     """The tokenize pool forks the loaded trainer: a 133 GiB Block Swap run went 138 -> 165 GiB host and was killed."""
     import ast
 
-    tree, call = _config_num_proc_call()
-    serial_test = ast.unparse(call.args[0].test)
-    assert "fork_veto" in serial_test, serial_test
+    tree, calls = _config_num_proc_calls()
+    for call in calls:
+        assert call.args, f"the config worker request lost its argument: {ast.unparse(call)}"
+        requested = call.args[0]
+        assert isinstance(requested, ast.IfExp), ast.unparse(requested)
+        serial_test = ast.unparse(requested.test)
+        assert "fork_veto" in serial_test, serial_test
     assigned = [
         ast.unparse(node.value)
         for node in ast.walk(tree)

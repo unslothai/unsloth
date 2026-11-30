@@ -372,6 +372,22 @@ def test_dpo_trainer_uses_preference_config_without_sft_collation(
     monkeypatch.setattr(trl, "DPOConfig", FakeDPOConfig)
     monkeypatch.setattr(trl, "DPOTrainer", FakeDPOTrainer)
     monkeypatch.setattr("core.training.trainer.is_bfloat16_supported", lambda: True)
+    monkeypatch.setattr(
+        "utils.datasets.online_tokenization.host_memory_snapshot", lambda: (2, 1)
+    )
+    monkeypatch.setattr(
+        "utils.datasets.online_tokenization.host_memory_fork_veto",
+        lambda *_: "host memory pressure",
+    )
+    worker_requests = []
+
+    def fake_dataset_map_num_proc(desired = None, *, serial_as_none = True):
+        worker_requests.append((desired, serial_as_none))
+        return desired
+
+    monkeypatch.setattr(
+        "core.training.trainer.dataset_map_num_proc", fake_dataset_map_num_proc
+    )
 
     trainer = UnslothTrainer()
     trainer.model = SimpleNamespace(max_seq_length = 4096)
@@ -403,6 +419,8 @@ def test_dpo_trainer_uses_preference_config_without_sft_collation(
     assert config["truncation_mode"] == "keep_end"
     assert config["beta"] == pytest.approx(0.2)
     assert config["gradient_checkpointing"] is False
+    assert config["dataset_num_proc"] == 1
+    assert worker_requests == [(1, False)]
     assert "max_grad_norm" not in config
     assert "packing" not in config
     assert captured["trainer"]["train_dataset"] is dataset

@@ -4526,6 +4526,16 @@ class UnslothTrainer:
             )
             eval_dataset = None
 
+        from utils.datasets.online_tokenization import (
+            host_memory_fork_veto,
+            host_memory_snapshot,
+        )
+
+        self._fork_host_memory = host_memory_snapshot()
+        fork_veto = host_memory_fork_veto(_block_swap_engaged(self), self._fork_host_memory)
+        if fork_veto:
+            logger.info(f"Tokenizing in process: {fork_veto}\n")
+
         config_args = {
             "per_device_train_batch_size": training_args.get("batch_size", 2),
             "gradient_accumulation_steps": training_args.get("gradient_accumulation_steps", 4),
@@ -4540,7 +4550,10 @@ class UnslothTrainer:
             "report_to": _build_report_targets(training_args),
             "disable_tqdm": _hf_stdout_progress_disabled(),
             "include_num_input_tokens_seen": True,
-            "dataset_num_proc": dataset_map_num_proc(serial_as_none = False),
+            "dataset_num_proc": dataset_map_num_proc(
+                1 if (_tokenizer_blocks_map_workers(tokenizer) or fork_veto) else None,
+                serial_as_none = False,
+            ),
             "max_length": max_length,
             "truncation_mode": "keep_end",
             "beta": dpo_beta,
