@@ -1,20 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""UNSLOTH_OFFLOAD_OPTIMIZER_STATE_ZERO_COPY: the step works on the mapped host state, same updates as the ring."""
 
 import importlib.util
 import io
@@ -43,7 +28,6 @@ def _module():
 
 
 class _ReplacingMomentum(torch.optim.Optimizer):
-    # Rebinds its state tensor every step instead of updating it in place.
     def __init__(
         self,
         params,
@@ -71,7 +55,6 @@ _ReplacingMomentum.__module__ = "torch.optim._unsloth_test"
 
 
 class _OwnStep(torch.optim.AdamW):
-    # A step defined outside torch.optim: its kernels are unknown, so it keeps the ring.
     def step(self, closure = None):
         return super().step(closure)
 
@@ -131,7 +114,6 @@ def _train(
         optimizer.step()
         optimizer.zero_grad(set_to_none = True)
         losses.append(loss.item())
-        # Between steps the state is the plain host buffers, never the device aliases.
         for state in optimizer.state.values():
             for value in state.values():
                 if isinstance(value, torch.Tensor) and value.dim() > 0:
@@ -168,7 +150,7 @@ def test_zero_copy_matches_the_ring(monkeypatch, name, dtype):
     zero = _train(monkeypatch, name, zero_copy = True, dtype = dtype)
     _assert_same(ring, zero)
     assert ring[2].zero_copy_steps == 0 and ring[2].overlapped_steps == _n(4)
-    # Step 1 creates the state on the device; every later step runs on the mapped host state.
+    # Step 1 creates the state on device; later steps run zero-copy.
     assert zero[2].zero_copy_steps == _n(4)
     assert zero[2].overlapped_steps == 0
 
@@ -203,15 +185,13 @@ def test_zero_copy_allocates_no_staging(monkeypatch):
             peaks[zero_copy] = torch.cuda.max_memory_allocated() - base
         assert offloader.zero_copy_steps == (_n(2) if zero_copy else 0)
         del optimizer, params, offloader
-    assert peaks[False] >= 16 << 20  # the ring stages two weights' moments
+    assert peaks[False] >= 16 << 20
     if _ENGAGES:
         assert peaks[True] == 0
 
 
 @needs_cuda
 def test_foreach_temporaries_stay_within_a_chunk(monkeypatch):
-    # foreach AdamW allocates temporaries (sqrt of the second moments, ...) the size of what one call
-    # steps, so the zero-copy step still goes chunk by chunk: never above the ring's peak.
     peaks = {}
     for zero_copy in (False, True):
         monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_ZERO_COPY", "1" if zero_copy else "0")
@@ -231,7 +211,6 @@ def test_foreach_temporaries_stay_within_a_chunk(monkeypatch):
             peaks[zero_copy] = torch.cuda.max_memory_allocated() - base
         assert offloader.zero_copy_steps == (_n(2) if zero_copy else 0)
         del optimizer, params, offloader
-    # 16 weights of 4 MiB: one unchunked foreach call would need at least 64 MiB of temporaries.
     assert peaks[True] <= peaks[False]
     assert peaks[True] < 64 << 20
 
@@ -248,7 +227,7 @@ def test_an_error_after_launched_work_synchronizes_the_host_state(monkeypatch):
     step = type(optimizer).step
 
     def launches_then_fails(self, *args, **kwargs):
-        step(self, *args, **kwargs)  # kernels in flight on the mapped host state
+        step(self, *args, **kwargs)
         raise RuntimeError("boom")
 
     monkeypatch.setattr(type(optimizer), "step", launches_then_fails)
@@ -287,7 +266,6 @@ def test_resume_from_checkpoint_then_zero_copy(monkeypatch):
         start = 3,
     )
     _assert_same(ring, zero)
-    # Loaded state is host resident already, so the first resumed step is zero-copy too.
     assert zero[2].zero_copy_steps == _n(2)
     straight = _train(monkeypatch, "adamw_fused", zero_copy = False, steps = 5)
     for a, b in zip(straight[0].parameters(), zero[0].parameters()):
@@ -364,7 +342,6 @@ def _sr_run(
     spec.loader.exec_module(sr)
     module = _module()
     generator = torch.Generator(device = "cuda").manual_seed(0)
-    # One trained weight: every step is a single chunk, the case the zero-copy path would take.
     params = [
         torch.nn.Parameter(
             (torch.randn((1024, 512), device = "cuda", generator = generator) * 0.05).to(torch.bfloat16)

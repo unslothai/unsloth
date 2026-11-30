@@ -13,10 +13,8 @@ later grow can run out of memory, so use a fixed budget when shapes vary.
 UNSLOTH_OFFLOAD_OPTIMIZER_STATE_SEGMENT_MB (default 64, 0 = off): bfloat16 stochastic rounding steps a weight
 with larger state in element ranges, bitwise identical, so its copies overlap the step.
 
-UNSLOTH_OFFLOAD_OPTIMIZER_STATE_ZERO_COPY=1 (opt-in, CUDA, torch.optim classes): the step reads and writes the
-pinned host state in place through its device-mapped address, so no staging ring is allocated on the GPU.
-The aliases exist only inside the step: between steps (torch.save, load_state_dict) the state is the plain
-host tensors, as without it. Anything it cannot alias steps through the ring as before."""
+UNSLOTH_OFFLOAD_OPTIMIZER_STATE_ZERO_COPY=1 (opt-in, CUDA, torch.optim steps): the step runs on device aliases of the
+pinned host state; between steps the state is plain host tensors, as without it. Anything it cannot alias uses the ring."""
 
 import contextlib
 import copy
@@ -59,11 +57,10 @@ def _zero_copy_enabled():
 
 
 class _HostMapping:
-    """__cuda_array_interface__ over a pinned host tensor: CUDA maps pinned memory into the device's
-    address space at the same pointer (unified addressing), so a kernel can read and write it there."""
+    """__cuda_array_interface__ over pinned host memory; unified addressing maps it at the same device pointer."""
 
     def __init__(self, host):
-        self.host = host  # the alias keeps this object, so the host buffer outlives it
+        self.host = host  # keeps the host buffer alive for the alias's lifetime
         self.__cuda_array_interface__ = {
             "shape": (host.numel() * host.element_size(),),
             "typestr": "|u1",
@@ -74,7 +71,6 @@ class _HostMapping:
 
 
 def _device_alias(host, device):
-    """A CUDA tensor over host's pinned memory (same pointer), or None if this setup cannot map it."""
     if not host.is_pinned() or not host.is_contiguous() or host.numel() == 0:
         return None
     try:
@@ -88,7 +84,6 @@ def _device_alias(host, device):
 
 
 def _resident_setting():
-    """None (off), "auto", or a byte budget."""
     value = os.environ.get(_ENV + "_RESIDENT", "0").strip().lower()
     if value in ("", "0", "false", "no", "off"):
         return None
@@ -351,7 +346,7 @@ class _StateOffloader:
         self.ring_oom_fallbacks = 0
         self.zero_copy_steps = 0
         self.zero_copy_failed = False
-        self.aliases = {}  # (param, key) -> (host buffer, device alias)
+        self.aliases = {}
         self.resident = set()
         self.params = [p for group in optimizer.param_groups for p in group["params"]]
         self.resident_bytes = 0
@@ -911,17 +906,15 @@ class _StateOffloader:
         return True
 
     def _zero_copy_plan(self, optimizer, params):
-        """[(param, key, host, alias)] for every offloaded state tensor of params, or None to stage
-        them (kill switch, not a torch.optim step, ROCm, pageable memory, first step, nested or DTensor state)."""
+        """[(param, key, host, alias)] for params' offloaded state, or None when the ring must stage it."""
         if not _zero_copy_enabled() or self.zero_copy_failed or not self.pin_memory:
             return None
         if getattr(torch.version, "hip", None) or not torch.cuda.is_available():
             return None
-        # bfloat16 stochastic rounding replaces the instance's step with its own rounded update, which
-        # the class step below would bypass; it keeps its per-weight ring.
+        # bf16 stochastic rounding replaces the instance's step; the class step below would bypass it.
         if getattr(optimizer, "_unsloth_bf16_stochastic_rounding", None) is not None:
             return None
-        # Only torch's own steps: their kernels take the state as plain device tensors.
+        # Only torch.optim steps: their kernels take the state as plain device tensors.
         for cls in type(optimizer).__mro__:
             if "step" in vars(cls):
                 if not cls.__module__.startswith("torch.optim."):
@@ -944,7 +937,7 @@ class _StateOffloader:
                 if target is None:
                     if value.device.type != "cpu":
                         return None
-                    continue  # host-native state (a foreach step counter), as the ring leaves it
+                    continue
                 if type(value) is not torch.Tensor or value is not self.buffers.get((p, key)):
                     return None
                 if target.type != "cuda":
@@ -965,8 +958,7 @@ class _StateOffloader:
         return plan
 
     def _step_zero_copy(self, optimizer, step, args, kwargs, params, plan):
-        """Chunked step over the device-mapped host state; state a step replaced is copied back.
-        Still one call per chunk: foreach kernels allocate temporaries the size of what they step."""
+        """Step over the mapped host state one chunk at a time: foreach temporaries scale with each call."""
         state = optimizer.state
         grads = [p.grad for p in params]
         try:
@@ -987,7 +979,7 @@ class _StateOffloader:
                     and isinstance(current, torch.Tensor)
                     and current is not host
                 ):
-                    # Replaced by the step (a new tensor on the device): write it back into the buffer.
+                    # Replaced by the step: copy the new tensor back into the host buffer.
                     host.copy_(current, non_blocking = True)
                 state[p][key] = host
         self.zero_copy_steps += 1
@@ -1002,8 +994,7 @@ class _StateOffloader:
             step = type(optimizer).step
             if getattr(step, "hooked", False):
                 step = getattr(step, "__wrapped__", step)
-            # Devices whose kernels (or write-backs) touch the host buffers: synchronized before
-            # anything reads them, an error included.
+            # Kernels write host buffers asynchronously; their devices sync before any read, errors included.
             devices = {alias.device for *_, alias in plan}
             self.inside = True
             try:
@@ -1017,7 +1008,6 @@ class _StateOffloader:
             for p in params:
                 p.grad = None
             self.hidden = (params, grads)
-            # The kernels write the host buffers asynchronously; the post hook synchronizes.
             self.pending = devices | self.offload(params)
             return
         chunks = self._chunks(params)
@@ -1027,8 +1017,7 @@ class _StateOffloader:
                 self.restore(params)
                 self.last_params = params
             return
-        # Step each chunk through the unhooked class step, so registered step hooks run once for
-        # the logical step, then hide every gradient so the caller's own step finds nothing left.
+        # Unhooked class step so hooks run once per logical step; then hide grads so the caller's step finds none.
         step = type(optimizer).step
         if getattr(step, "hooked", False):
             step = getattr(step, "__wrapped__", step)
