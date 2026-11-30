@@ -38,6 +38,7 @@ PACKAGE_NAME="unsloth"
 TAURI_MODE=false
 _USER_PYTHON=""
 _NO_TORCH_FLAG=false
+_NO_TORCH_MPS_AMD=false
 _SKIP_AUTOSTART=false
 _ISOLATE_UV_CACHE=false
 _NO_ROLLBACK=false
@@ -51,6 +52,7 @@ _VERBOSE=false
 _SHORTCUTS_ONLY=false
 _next_is_package=false
 _next_is_python=false
+_next_is_torch_index=false
 _next_is_llama_cpp_dir=false
 _WITH_LLAMA_CPP_DIR="${UNSLOTH_LOCAL_LLAMA_CPP_DIR:-}"
 for arg in "$@"; do
@@ -64,6 +66,14 @@ for arg in "$@"; do
         _next_is_python=false
         continue
     fi
+    if [ "$_next_is_torch_index" = true ]; then
+        case "$arg" in
+            ""|-*) echo "ERROR: --torch-index requires a URL." >&2; exit 2 ;;
+        esac
+        export UNSLOTH_TORCH_INDEX_URL="$arg"
+        _next_is_torch_index=false
+        continue
+    fi
     if [ "$_next_is_llama_cpp_dir" = true ]; then
         _WITH_LLAMA_CPP_DIR="$arg"
         _next_is_llama_cpp_dir=false
@@ -75,6 +85,8 @@ for arg in "$@"; do
         --tauri) TAURI_MODE=true ;;
         --python) _next_is_python=true ;;
         --no-torch) _NO_TORCH_FLAG=true ;;
+        --no-torch-mps-amd) _NO_TORCH_MPS_AMD=true ;;
+        --torch-index) _next_is_torch_index=true ;;
         --isolated-uv-cache) _ISOLATE_UV_CACHE=true ;;
         --no-rollback) _NO_ROLLBACK=true ;;
         --verbose|-v) _VERBOSE=true ;;
@@ -83,6 +95,12 @@ for arg in "$@"; do
     esac
 done
 
+if [ "$_next_is_torch_index" = true ]; then
+    echo "ERROR: --torch-index requires a URL." >&2
+    exit 2
+fi
+
+case "${UNSLOTH_NO_TORCH_MPS_AMD:-}" in 1|true|TRUE|yes|YES|on|ON) _NO_TORCH_MPS_AMD=true ;; esac
 case "${UNSLOTH_NO_TORCH:-}" in 1|true|TRUE|yes|YES|on|ON) _NO_TORCH_FLAG=true ;; esac
 case "${UNSLOTH_SKIP_AUTOSTART:-}" in 1|true|TRUE|yes|YES|on|ON) _SKIP_AUTOSTART=true ;; esac
 case "${UNSLOTH_ISOLATE_UV_CACHE:-}" in 1|true|TRUE|yes|YES|on|ON) _ISOLATE_UV_CACHE=true ;; esac
@@ -2650,7 +2668,10 @@ else
     PYTHON_VERSION="3.13"
 fi
 
-if [ "$MAC_INTEL" = true ]; then
+# Keep explicit URL handling in sync with get_torch_index_url.
+_ti_url_trim="${UNSLOTH_TORCH_INDEX_URL:-}"
+_ti_url_trim="${_ti_url_trim#"${_ti_url_trim%%[![:space:]]*}"}"; _ti_url_trim="${_ti_url_trim%"${_ti_url_trim##*[![:space:]]}"}"
+if [ "$MAC_INTEL" = true ] && { [ "$_NO_TORCH_FLAG" = true ] || [ -z "$_ti_url_trim" ]; }; then
     echo ""
     echo "  NOTE: Intel Mac (x86_64) detected."
     echo "  PyTorch is unavailable for this platform (dropped Jan 2024)."
@@ -2660,9 +2681,9 @@ if [ "$MAC_INTEL" = true ]; then
     echo ""
 fi
 
-# ── Unified SKIP_TORCH: --no-torch flag OR Intel Mac auto-detection ──
+# --no-torch wins. An explicit index can provide wheels even on Intel macOS.
 SKIP_TORCH=false
-if [ "$_NO_TORCH_FLAG" = true ] || [ "$MAC_INTEL" = true ]; then
+if [ "$_NO_TORCH_FLAG" = true ] || { [ "$MAC_INTEL" = true ] && [ -z "$_ti_url_trim" ]; }; then
     SKIP_TORCH=true
 fi
 
@@ -6068,7 +6089,44 @@ _torch_spec_with_extra() {
     esac
 }
 
+_install_torch_index_pair() (
+    _itp_python=$1
+    _itp_index=$2
+    _itp_torch=$3
+    _itp_vision=$4
+    shift 4
+    _itp_dir=$(mktemp -d "${TMPDIR:-/tmp}/unsloth-torch-index.XXXXXX") || return 1
+    trap 'rm -rf "$_itp_dir"' EXIT
+    _itp_manifest="$_itp_dir/pyproject.toml"
+    # Pin just this pair to the chosen index. Dependencies still use the normal indexes.
+    "$_itp_python" -I - "$_itp_index" "$_itp_torch" "$_itp_vision" > "$_itp_manifest" <<'PYTORCH_INDEX'
+import json
+import sys
+
+url, torch_spec, vision_spec = sys.argv[1:]
+print('[project]')
+print('name = "unsloth-installer-torch-pair"')
+print('version = "0"')
+print('dependencies =', json.dumps([torch_spec, vision_spec], ensure_ascii=False))
+print('[tool.uv.sources]')
+print('torch = { index = "studio-torch-pair" }')
+print('torchvision = { index = "studio-torch-pair" }')
+print('[[tool.uv.index]]')
+print('name = "studio-torch-pair"')
+print('url =', json.dumps(url, ensure_ascii=False))
+print('explicit = true')
+PYTORCH_INDEX
+    [ "$?" -eq 0 ] || return 1
+    run_install_cmd_retry "install PyTorch (pinned index)" uv pip install --python "$_itp_python" \
+        --reinstall-package torch --reinstall-package torchvision -r "$_itp_manifest" "$@"
+)
+
 _install_torch_default_index() {
+    if [ -n "${_ti_url_trim:-}" ]; then
+        _install_torch_index_pair "$_VENV_PY" "$TORCH_INDEX_URL" \
+            "$(_torch_spec_with_extra torch)" "$(_torch_spec_with_extra torchvision)" "$@"
+        return "$?"
+    fi
     if [ -n "$_PREV_TORCH_PIN" ]; then
         _itdi_base="${_PREV_TORCH_PIN#torch==}"
         _itdi_minor="${_itdi_base#*.}"
@@ -6463,8 +6521,6 @@ _maybe_bootstrap_rocm_wsl() {
     return 0
 }
 _torch_index_pinned=false
-_ti_url_trim="${UNSLOTH_TORCH_INDEX_URL:-}"
-_ti_url_trim="${_ti_url_trim#"${_ti_url_trim%%[![:space:]]*}"}"; _ti_url_trim="${_ti_url_trim%"${_ti_url_trim##*[![:space:]]}"}"
 _ti_family_trim="${UNSLOTH_TORCH_INDEX_FAMILY:-}"
 _ti_family_trim="${_ti_family_trim#"${_ti_family_trim%%[![:space:]]*}"}"; _ti_family_trim="${_ti_family_trim%"${_ti_family_trim##*[![:space:]]}"}"
 if [ -n "$_ti_url_trim" ] || [ -n "$_ti_family_trim" ]; then
@@ -7872,6 +7928,9 @@ _relax_unsloth_floors_to_index() {
 _relax_unsloth_floors_to_index
 
 if [ "$_MIGRATED" = true ]; then
+    if [ "$SKIP_TORCH" = false ] && [ -n "$_ti_url_trim" ]; then
+        _install_torch_default_index
+    fi
     _gfx906_bnb_snapshot
     substep "upgrading unsloth in migrated environment..."
     if [ "$SKIP_TORCH" = true ]; then
@@ -7934,7 +7993,8 @@ if [ "$_MIGRATED" = true ]; then
     # leaf, so _torch_index_is_rocm_family is false and the migrated install silently resolves
     # torch from PyPI. The pin is the only signal a specific build was wanted, so repair on it.
     # Inert by default: every default path leaves _TORCH_EXTRA empty.
-    if [ "$SKIP_TORCH" = false ] && [ "$_torch_index_is_rocm_family" = false ] && [ -n "${_TORCH_EXTRA:-}" ]; then
+    if [ "$SKIP_TORCH" = false ] && [ "$_torch_index_is_rocm_family" = false ] && \
+       [ -z "$_ti_url_trim" ] && [ -n "${_TORCH_EXTRA:-}" ]; then
         substep "reinstalling torch from the pinned index (UNSLOTH_TORCH_EXTRA=$_TORCH_EXTRA)..."
         _install_torch_default_index --force-reinstall
     fi

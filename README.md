@@ -352,6 +352,8 @@ curl -fsSL https://unsloth.ai/install.sh | UNSLOTH_NO_TORCH=1 sh
 $env:UNSLOTH_NO_TORCH=1; irm https://unsloth.ai/install.ps1 | iex
 ```
 
+Use `bash install.sh --torch-index URL` or set `UNSLOTH_TORCH_INDEX_URL` to choose a PyTorch and TorchVision wheel index. `--no-torch` takes precedence. `--no-torch-mps-amd` (or `UNSLOTH_NO_TORCH_MPS_AMD=1`) opts out of automatic AMD MPS wheel selection.
+
 Skip the post-install prompt that starts Unsloth (useful for automated installs):
 ```bash
 curl -fsSL https://unsloth.ai/install.sh | UNSLOTH_SKIP_AUTOSTART=1 sh
