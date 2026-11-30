@@ -247,7 +247,7 @@ def test_qkrope_prepare_declines_a_replaced_rope(monkeypatch):
     import functools
 
     @functools.wraps(wrapper)
-    def decorated(x, *a, **k):  # copies __unsloth_real_rope__, but is not Studio's wrapper
+    def decorated(x, *a, **k):
         return x * 0
 
     monkeypatch.setattr(qmod, "apply_rotary_emb_qwen", decorated)

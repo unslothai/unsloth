@@ -670,7 +670,7 @@ def install_modules(transformer: Any, logger: Any = None) -> int:
     from . import diffusion_qwenimage21_rope as q21_rope
 
     rope = getattr(mod, "apply_rotary_emb_qwen", None)
-    # Studio's wrapper by identity; otherwise the undecorated stock source (a decorated function unwraps to it)
+    # Studio's wrapper by identity; else undecorated stock only (source_digest unwraps __wrapped__)
     if rope is not q21_rope._LIVE[0] and (
         getattr(rope, "__wrapped__", None) is not None
         or q21_rope._digest(rope) not in q21_rope._FINGERPRINTS["apply_rotary_emb_qwen"]

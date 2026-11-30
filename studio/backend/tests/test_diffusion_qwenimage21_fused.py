@@ -223,7 +223,7 @@ def test_restore_leaves_a_later_wrapper_that_copied_the_marker(monkeypatch):
     import functools
 
     stock = getattr(qmod, qf._PREPARE)
-    monkeypatch.setattr(qmod, qf._PREPARE, stock)  # undo puts the stock helper back
+    monkeypatch.setattr(qmod, qf._PREPARE, stock)  # so monkeypatch's undo restores the stock helper
     monkeypatch.setattr(qf, "_STATE", {})
     assert qf._patch_prepare(None, "qkrope")
     ours = getattr(qmod, qf._PREPARE)
@@ -233,7 +233,7 @@ def test_restore_leaves_a_later_wrapper_that_copied_the_marker(monkeypatch):
         return ours(*a, **k)
 
     monkeypatch.setattr(qmod, qf._PREPARE, theirs)
-    assert getattr(theirs, "__unsloth_q21_fused__", False)  # wraps copied our marker
+    assert getattr(theirs, "__unsloth_q21_fused__", False)
     qf.release_prepare("qkrope")
     assert getattr(qmod, qf._PREPARE) is theirs
 

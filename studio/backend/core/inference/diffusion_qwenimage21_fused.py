@@ -221,7 +221,7 @@ def _restore_prepare() -> None:
     _STATE.pop("owners", None)
     if stock is not None:
         mod, fn = stock
-        # Only our own helper: a later wrapper (even one copying our marker) stays in place
+        # Identity, not the marker: a later wrapper may copy the marker and must stay
         if installed is not None and getattr(mod, _PREPARE, None) is installed:
             setattr(mod, _PREPARE, fn)
 

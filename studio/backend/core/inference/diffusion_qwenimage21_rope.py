@@ -34,7 +34,7 @@ _FINGERPRINTS: dict[str, frozenset] = {
 
 _LOCK = threading.Lock()
 _INSTALLED: dict = {}
-_LIVE: list = [None]  # the wrapper _wrap installed last: identity, not a copyable marker
+_LIVE: list = [None]
 # Reuse one wrapper per stock function: dynamo guards on the global's identity.
 _WRAPPERS: dict = {}
 
