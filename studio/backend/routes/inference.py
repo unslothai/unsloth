@@ -46146,6 +46146,43 @@ def _inline_remote_image_url(
     return f"data:{mime};base64,{b64}", (len(b64) * 3) // 4
 
 
+# Chat clients resend every earlier image URL each turn; a fetched one must not spend the cap again.
+_REMOTE_IMAGE_CACHE: "collections.OrderedDict[str, tuple[float, str]]" = collections.OrderedDict()
+_REMOTE_IMAGE_CACHE_MAX_CHARS = 64 * 1024 * 1024
+_REMOTE_IMAGE_CACHE_TTL_S = 15 * 60
+_remote_image_cache_chars = 0
+_remote_image_cache_lock = threading.Lock()
+
+
+def _cached_remote_image(url: str) -> Optional[str]:
+    global _remote_image_cache_chars
+    with _remote_image_cache_lock:
+        hit = _REMOTE_IMAGE_CACHE.get(url)
+        if hit is None:
+            return None
+        if time.monotonic() - hit[0] > _REMOTE_IMAGE_CACHE_TTL_S:
+            del _REMOTE_IMAGE_CACHE[url]
+            _remote_image_cache_chars -= len(hit[1])
+            return None
+        _REMOTE_IMAGE_CACHE.move_to_end(url)
+        return hit[1]
+
+
+def _remember_remote_image(url: str, data_url: str) -> None:
+    global _remote_image_cache_chars
+    if len(data_url) > _REMOTE_IMAGE_CACHE_MAX_CHARS:
+        return
+    with _remote_image_cache_lock:
+        old = _REMOTE_IMAGE_CACHE.pop(url, None)
+        if old is not None:
+            _remote_image_cache_chars -= len(old[1])
+        _REMOTE_IMAGE_CACHE[url] = (time.monotonic(), data_url)
+        _remote_image_cache_chars += len(data_url)
+        while _remote_image_cache_chars > _REMOTE_IMAGE_CACHE_MAX_CHARS:
+            _, (_, dropped) = _REMOTE_IMAGE_CACHE.popitem(last = False)
+            _remote_image_cache_chars -= len(dropped)
+
+
 class _RemoteImageFetches:
     """One request's remote image budget: bytes, URL count and a shared deadline."""
 
@@ -46159,6 +46196,9 @@ class _RemoteImageFetches:
         scheme = _image_url_scheme(url)
         if not scheme:
             return url
+        cached = _cached_remote_image(url) if scheme == "https" else None
+        if cached is not None:
+            return cached
         # A zero max_bytes value means no limit to some fetch callers.
         if self.remaining_bytes <= 0 or self.remaining_fetches <= 0:
             raise HTTPException(
@@ -46174,6 +46214,7 @@ class _RemoteImageFetches:
             self.deadline = time.monotonic() + _REMOTE_IMAGE_REQUEST_DEADLINE_S
         data_url, spent = _inline_remote_image_url(url, scheme, self.remaining_bytes, self.deadline)
         self.remaining_bytes -= spent
+        _remember_remote_image(url, data_url)
         return data_url
 
 

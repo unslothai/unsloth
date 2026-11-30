@@ -17,6 +17,7 @@ for _up in _iso.parents:
         break
 
 import contextlib
+import collections
 import errno
 import functools
 import itertools
@@ -1791,3 +1792,12 @@ def _kernel_lock_dir(tmp_path_factory):
 def _isolated_kernel_install_locks(monkeypatch, _kernel_lock_dir):
     # Tests never take (or create) the environment's real kernel install locks.
     monkeypatch.setenv("UNSLOTH_KERNEL_LOCK_DIR", _kernel_lock_dir)
+
+
+@pytest.fixture(autouse = True)
+def _fresh_remote_image_cache(monkeypatch):
+    # Each test owns its fetch stub, so a URL another test fetched must not answer from cache.
+    route = sys.modules.get("routes.inference")
+    if route is not None and hasattr(route, "_REMOTE_IMAGE_CACHE"):
+        monkeypatch.setattr(route, "_REMOTE_IMAGE_CACHE", collections.OrderedDict())
+        monkeypatch.setattr(route, "_remote_image_cache_chars", 0)

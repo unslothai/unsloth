@@ -535,6 +535,29 @@ class TestBudget:
         assert len(calls) == inference_route._REMOTE_IMAGE_MAX_COUNT, calls
         assert backend.dispatched == []
 
+    def test_a_resent_url_is_fetched_once_and_not_counted_again(self, monkeypatch):
+        calls = []
+
+        def _fetch(url, *_a, **_k):
+            calls.append(url)
+            return "image/webp", _webp_b64()
+
+        monkeypatch.setattr(external_provider, "safe_fetch_remote_image_sync", _fetch)
+        backend = _VisionGguf()
+        client = _client(monkeypatch, backend)
+        cap = inference_route._REMOTE_IMAGE_MAX_COUNT
+        earlier = [f"https://images.example/{i}.webp" for i in range(cap)]
+
+        assert client.post("/v1/chat/completions", json = _chat_body(*earlier)).status_code == 200
+        r = client.post(
+            "/v1/chat/completions",
+            json = _chat_body(*earlier, earlier[0], "https://images.example/new.webp"),
+        )
+
+        assert r.status_code == 200, r.text
+        assert calls == [*earlier, "https://images.example/new.webp"], calls
+        assert len(_image_urls(backend.dispatched[-1]["messages"])) == cap + 2
+
     def test_every_fetch_in_a_request_shares_one_deadline(self, monkeypatch):
         deadlines = []
 
