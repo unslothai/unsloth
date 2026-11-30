@@ -7816,7 +7816,9 @@ _MOE_CACHE_AUTO_TOKENS = ("--moe-cache-mib", "auto")
 # (unknown r keeps the split). Cache vs split decode / prompt t/s, L4 gemma-4-26B-A4B:
 # r 0.23 23.5/384 vs 24.5/448, r 0.53 44.9/556 vs 31.2/593, r 0.82 48.5/592 vs 42.0/897.
 # RTX PRO 6000 Qwen3.8-Flash-Next: r <= 0.745 decode +24-42%, r 0.846 prompt -6-40%.
-_MOE_CACHE_MIN_RESIDENT_SHARE = 0.35
+# Inkling-2-Mini UD-Q4_K_M at 200K on 16 GB, r 0.33: decode 1.6x (RTX card) to 3.0x (B200 held
+# to 16 GB), prompt flat. Break-even sits near r 0.24 (L4 gemma r 0.23 decode 0.96x).
+_MOE_CACHE_MIN_RESIDENT_SHARE = 0.25
 _MOE_CACHE_MAX_RESIDENT_SHARE = 0.75
 # Drafted launches may get the cache. L4 gemma-4 decode cache/split at r 0.53/0.82/0.23:
 # MTP 1.76x/1.25x/0.96x, ngram-mod 1.19x/0.87x/1.11x (the band covers the losses).
