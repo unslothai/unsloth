@@ -200,7 +200,14 @@ def _candidate_pool(mode: str, k: int) -> int:
     return k
 
 
-def _prioritize_named_documents(conn, scope, query, hits, limit):
+def _prioritize_named_documents(
+    conn,
+    scope,
+    query,
+    hits,
+    limit,
+    pool = (),
+):
     if limit <= 0:
         return hits
     folded = query.casefold()
@@ -215,16 +222,19 @@ def _prioritize_named_documents(conn, scope, query, hits, limit):
                 mentions.append((mention.start(), mention.end(), document))
     if not mentions:
         return hits[:limit]
-    rows = store_rows(conn, hits)
+    # Below-floor pool hits are still a better pick for a named file than a lexical guess or its cover.
+    admitted = {hit.chunk_id for hit in hits}
+    candidates = [*hits, *(hit for hit in pool if hit.chunk_id not in admitted)]
+    rows = store_rows(conn, candidates)
     ranks = {}
-    for rank, hit in enumerate(hits):
+    for rank, hit in enumerate(candidates):
         ranks.setdefault(_row_value(rows.get(hit.chunk_id), "document_id"), rank)
     # A name inside a longer mentioned name ("report.pdf" in "q1 report.pdf") was not named itself.
     mentions.sort(
         key = lambda mention: (
             mention[0],
             mention[0] - mention[1],
-            ranks.get(mention[2]["id"], len(hits)),
+            ranks.get(mention[2]["id"], len(candidates)),
         )
     )
     matches, copies, named, span = [], [], set(), (-1, -1)
@@ -246,7 +256,7 @@ def _prioritize_named_documents(conn, scope, query, hits, limit):
         chosen = next(
             (
                 hit
-                for hit in hits
+                for hit in candidates
                 if _row_value(rows.get(hit.chunk_id), "document_id") == document_id
             ),
             None,
@@ -370,7 +380,7 @@ def search_for_autoinject(
             named_scopes = [scope] if isinstance(scope, str) else scope
             if not name_thread_documents and scope_thread_id:
                 named_scopes = [s for s in named_scopes if s != thread_scope(scope_thread_id)]
-            strong = _prioritize_named_documents(conn, named_scopes, query, admitted, k)
+            strong = _prioritize_named_documents(conn, named_scopes, query, admitted, k, hits)
         if not strong:
             return None
         rows = store_rows(conn, strong)
