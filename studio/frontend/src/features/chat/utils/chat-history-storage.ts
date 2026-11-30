@@ -817,7 +817,9 @@ export async function readStoredChatMessages(
   }
   if (backendMessages && (backendThread || backendMessages.length > 0)) {
     const merged = mergeMessages(backendMessages, legacyMessages, {
-      includeLegacyOnly: !isLegacyChatImportDone(),
+      includeLegacyOnly:
+        !isLegacyChatImportDone() ||
+        (backendMessages.length === 0 && legacyMessages.length > 0),
     });
     if (legacyMessages.length > 0 && merged.shouldSync) {
       const messages = await syncChatMessages(threadId, merged.messages, {

@@ -50,6 +50,7 @@ function loadStorage(backend: {
         ChatThreadDeletedError: class extends Error {},
         getChatThread: backend.getChatThread,
         listChatMessages: backend.listChatMessages,
+        syncChatMessages: async (_threadId: string, messages: MessageRecord[]) => messages,
         notifyChatHistoryUpdated: () => {},
       },
       "../db": {
@@ -115,4 +116,14 @@ test("a failed thread lookup still hands back the listed rows for deletion check
   const { fromBackend, backendMessages } = await storage.readStoredChatMessages("thread-1");
   assert.equal(fromBackend, true);
   assert.deepEqual(backendMessages?.map((m) => m.id), ["assistant-1"]);
+});
+
+test("an empty backend thread still shows the legacy copy after the import hint is set", async () => {
+  const storage = loadStorage({
+    getChatThread: async () => ({ id: "thread-1" }),
+    listChatMessages: async () => [],
+  });
+  const { messages, fromBackend } = await storage.readStoredChatMessages("thread-1");
+  assert.equal(fromBackend, true);
+  assert.deepEqual(messages.map((m) => m.id), ["assistant-1"]);
 });
