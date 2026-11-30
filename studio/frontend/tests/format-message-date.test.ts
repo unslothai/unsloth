@@ -4,10 +4,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { registerBundlerResolver } from "./helpers/kit.ts";
+import { installLocalStorageFake, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 const { formatFullMessageDate, formatMessageDate } = await import("../src/lib/format-message-date.ts");
+
+const { setTimeFormat } = await import("../src/lib/time-format.ts");
+
+installLocalStorageFake();
+test.beforeEach(() => setTimeFormat("12h"));
 
 const now = new Date(2026, 8, 25, 12, 0).getTime();
 const labels = {
@@ -64,6 +69,14 @@ test("the full date shows local time with the zone, so a UTC browser is obvious"
     inZone("America/New_York", () => formatFullMessageDate(instant, "en")),
     /^Sunday, November 29, 2026 at 8:21\sPM EST$/,
   );
+});
+
+test("the 24-hour preference applies to full and inline message times", () => {
+  setTimeFormat("24h");
+  inZone("UTC", () => {
+    assert.equal(formatFullMessageDate(instant, "en"), "Monday, November 30, 2026 at 01:21 UTC");
+    assert.equal(formatMessageDate(instant, instant, "en", labels), "Today, 01:21");
+  });
   assert.match(
     inZone("Europe/Berlin", () => formatFullMessageDate(instant, "de")),
     /^Montag, 30\. November 2026 um 02:21 MEZ$/,
@@ -72,7 +85,11 @@ test("the full date shows local time with the zone, so a UTC browser is obvious"
 
 test("the full date matches dateStyle full, adding only seconds when asked and the zone", () => {
   inZone("Asia/Kuala_Lumpur", () => {
-    const full = new Date(instant).toLocaleString("en", { dateStyle: "full", timeStyle: "short" });
+    const full = new Date(instant).toLocaleString("en", {
+      dateStyle: "full",
+      timeStyle: "short",
+      hourCycle: "h12",
+    });
     assert.equal(formatFullMessageDate(instant, "en"), `${full} GMT+8`);
     assert.match(
       formatFullMessageDate(instant, "en", { seconds: true }),
