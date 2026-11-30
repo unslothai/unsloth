@@ -16,7 +16,10 @@ accumulation exact), else by the local token count. Student and teacher run thei
 head input (UNSLOTH_RETURN_HIDDEN_STATES=1); the head projection, CE and KD then go through the zoo's chunked fused
 linear losses, so no full logits tensor is built.
 
-`qat_distill` accepts a coefficient in [0, 1], True (coef 1, pure KD), or a dict with `coef`, `beta`, `temperature`.
+`qat_distill` accepts a coefficient in [0, 1], True (coef 1, pure KD), or a dict with `coef`, `beta`, `temperature`
+and the opt-in `candidate_k`: KD over each token's teacher top-`candidate_k` ids, both distributions renormalized
+over that set (a different objective; the student then scores K head rows, not the vocabulary, for KD; CE stays
+full). `candidate_k` equal to the vocabulary size is the full KD.
 Rounding frozen base weights onto the QAT grid in place (`_qat_round`) would turn the teacher into the quantized
 base, so a model that distills keeps its 16-bit base weights and is never rounded."""
 
@@ -41,6 +44,8 @@ _TEACHER_FLAG = "_unsloth_qat_teacher"
 _ROUNDED_FLAG = "_unsloth_qat_rounded"  # _qat_round._FLAG
 _STATS = {"steps": 0, "fused": 0, "dense": 0, "last_ce": None, "last_kd": None}
 _DEFAULTS = {"coef": 1.0, "beta": 0.0, "temperature": 1.0}
+_OPTIONAL = ("candidate_k",)  # absent = off (full-vocabulary KD)
+_KEYS = "coef, beta, temperature, candidate_k"
 
 
 def qat_distill_stats():
@@ -57,7 +62,15 @@ def _check(config):
         raise ValueError(
             f"Unsloth: qat_distill temperature must be finite and > 0, got {temperature}."
         )
-    return {"coef": coef, "beta": beta, "temperature": temperature}
+    out = {"coef": coef, "beta": beta, "temperature": temperature}
+    k = config.get("candidate_k")
+    if k is not None:
+        if isinstance(k, bool) or float(k) != int(float(k)) or int(float(k)) < 1:
+            raise ValueError(
+                f"Unsloth: qat_distill candidate_k must be a positive integer, got {k!r}."
+            )
+        out["candidate_k"] = int(float(k))
+    return out
 
 
 def parse_qat_distill(value):
@@ -73,10 +86,8 @@ def parse_qat_distill(value):
             for part in value.split(","):
                 key, _, number = part.partition("=")
                 key = key.strip()
-                if key not in config:
-                    raise ValueError(
-                        f"Unsloth: {_ENV} has an unknown key {key!r}; use coef, beta, temperature."
-                    )
+                if key not in config and key not in _OPTIONAL:
+                    raise ValueError(f"Unsloth: {_ENV} has an unknown key {key!r}; use {_KEYS}.")
                 config[key] = float(number)
             return _check(config)
         return _check({**_DEFAULTS, "coef": float(value)})
@@ -85,10 +96,10 @@ def parse_qat_distill(value):
     if value is True:
         return dict(_DEFAULTS)
     if isinstance(value, dict):
-        unknown = set(value) - set(_DEFAULTS)
+        unknown = set(value) - set(_DEFAULTS) - set(_OPTIONAL)
         if unknown:
             raise ValueError(
-                f"Unsloth: qat_distill has unknown keys {sorted(unknown)}; use coef, beta, temperature."
+                f"Unsloth: qat_distill has unknown keys {sorted(unknown)}; use {_KEYS}."
             )
         return _check({**_DEFAULTS, **value})
     if isinstance(value, (int, float)):
@@ -170,7 +181,13 @@ def set_qat_distill(model, value):
         inner = inner.model
     print(
         f"Unsloth: QAT distillation on: loss = {1 - config['coef']:g} * CE + {config['coef']:g} * KD from the "
-        f"16-bit base (beta {config['beta']:g}, temperature {config['temperature']:g})."
+        f"16-bit base (beta {config['beta']:g}, temperature {config['temperature']:g}"
+        + (
+            f", KD over the teacher's top {config['candidate_k']} tokens"
+            if config.get("candidate_k")
+            else ""
+        )
+        + ")."
     )
     return config
 
@@ -297,15 +314,21 @@ def dense_qat_distill_losses(
     temperature,
     scale = 1.0,
     softcap = 0.0,
+    candidate_k = None,
 ):
-    """(CE sum, KD sum) / divisor from full logits: the fallback, and the formula the fused path computes."""
+    """(CE sum, KD sum) / divisor from full logits: the fallback, and the formula the fused path computes.
+    candidate_k: KD over each row's teacher top-k ids, both distributions renormalized over them."""
     keep = shift_labels.reshape(-1) != -100
     vocab = student_logits.shape[-1]
     s = _transform(student_logits.reshape(-1, vocab)[keep], scale, softcap, 1.0)
     t = _transform(teacher_logits.detach().reshape(-1, vocab)[keep], scale, softcap, 1.0)
     ce = torch.nn.functional.cross_entropy(s, shift_labels.reshape(-1)[keep], reduction = "sum")
-    s_lp = torch.log_softmax(s / temperature, dim = -1)
-    t_lp = torch.log_softmax(t / temperature, dim = -1)
+    s_kd, t_kd = s / temperature, t / temperature
+    if candidate_k is not None:
+        ids = t_kd.topk(min(int(candidate_k), vocab), dim = -1).indices
+        s_kd, t_kd = s_kd.gather(-1, ids), t_kd.gather(-1, ids)
+    s_lp = torch.log_softmax(s_kd, dim = -1)
+    t_lp = torch.log_softmax(t_kd, dim = -1)
     if beta == 0.0:
         kd = (t_lp.exp() * (t_lp - s_lp)).sum()
     elif beta == 1.0:
@@ -339,6 +362,7 @@ def qat_distill_compute_loss(
     """The QAD training loss for one micro batch (see the module docstring), as Trainer.compute_loss returns it."""
     config = config or qat_distill_config(model)
     coef, beta, temperature = config["coef"], config["beta"], config["temperature"]
+    candidate_k = config.get("candidate_k")
     unwrapped = _unwrap(model)
     try:
         unwrapped = trainer.accelerator.unwrap_model(model)
@@ -423,6 +447,15 @@ def qat_distill_compute_loss(
         # The student head runs fake-quantized, as the model's own fused CE does; the teacher reads the 16-bit base.
         s_hidden, s_weight = fake_quantize_lm_head_inputs(head, student_states, head.weight)
         scaling = _scaler(trainer)
+        kd_extra = {}
+        if candidate_k is not None:
+            import inspect
+            if "candidate_k" not in inspect.signature(fused_jsd).parameters:
+                raise RuntimeError(
+                    "Unsloth: qat_distill candidate_k needs a newer unsloth_zoo (fused_linear_jsd has no "
+                    "candidate_k). Update unsloth_zoo, or drop candidate_k for the full-vocabulary KD."
+                )
+            kd_extra["candidate_k"] = min(candidate_k, head.weight.shape[0])
         ce = fused_ce(
             s_hidden,
             s_weight,
@@ -449,6 +482,7 @@ def qat_distill_compute_loss(
             teacher_logit_softcapping = softcap,
             num_items_in_batch = divisor,
             scaling = scaling,
+            **kd_extra,
         )
         _STATS["fused"] += 1
     else:
@@ -469,6 +503,7 @@ def qat_distill_compute_loss(
             divisor,
             beta,
             temperature,
+            candidate_k = candidate_k,
         )
         _STATS["dense"] += 1
 

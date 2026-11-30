@@ -438,3 +438,80 @@ def test_frozen_packed_expert_stacks_are_refused_before_rounding():
         _prepare_model_for_qat(model, "int4")
     for name, p in stacks.items():
         assert torch.equal(p.detach(), originals[name]), name
+
+
+def test_parse_candidate_k():
+    assert "candidate_k" not in qd.parse_qat_distill({"beta": 0.5})
+    assert qd.parse_qat_distill({"candidate_k": 64})["candidate_k"] == 64
+    assert "candidate_k" not in qd.parse_qat_distill({"candidate_k": None})
+    for bad in (0, -3, 2.5, True):
+        with pytest.raises(ValueError, match = "candidate_k"):
+            qd.parse_qat_distill({"candidate_k": bad})
+    os.environ[qd._ENV] = "coef=0.5,candidate_k=32"
+    try:
+        assert qd.parse_qat_distill(None) == {
+            "coef": 0.5,
+            "beta": 0.0,
+            "temperature": 1.0,
+            "candidate_k": 32,
+        }
+    finally:
+        os.environ.pop(qd._ENV)
+
+
+def _candidate_zoo():
+    from unsloth_zoo.fused_losses import fused_linear as fl
+    import inspect
+
+    if "candidate_k" not in inspect.signature(fl.fused_linear_jsd).parameters:
+        pytest.skip("this unsloth_zoo has no candidate-set fused_linear_jsd")
+    return fl
+
+
+@pytest.mark.parametrize("beta", [0.0, 0.5])
+def test_candidate_k_equal_to_vocab_is_the_full_kd(beta):
+    """candidate_k = V reaches the zoo's candidate-set op and gives the full-vocabulary loss and gradients."""
+    fl = _candidate_zoo()
+    x = _ids(2, 12, seed = 5)
+    labels = x.clone()
+    out = {}
+    for name, candidates in (("full", False), ("cand", True)):
+        student, _ = _student("int8", distill = {"coef": 0.7, "beta": beta}, dtype = torch.float32)
+        student.train()
+        if candidates:
+            student._unsloth_qat_distill = dict(
+                student._unsloth_qat_distill,
+                candidate_k = student.get_output_embeddings().weight.shape[0],
+            )
+        before = fl.CALLS.get("jsd_candidates", 0)
+        loss = qd.qat_distill_compute_loss(_Trainer(), student, {"input_ids": x, "labels": labels})
+        assert fl.CALLS.get("jsd_candidates", 0) == before + int(candidates)
+        loss.backward()
+        out[name] = (loss.item(), _lora_grads(student))
+    assert abs(out["full"][0] - out["cand"][0]) <= 1e-5 * abs(out["full"][0])
+    g_full, g_cand = out["full"][1], out["cand"][1]
+    num = sum(((g_full[k].double() - g_cand[k].double()) ** 2).sum() for k in g_full) ** 0.5
+    den = sum((g_full[k].double() ** 2).sum() for k in g_full) ** 0.5
+    assert den > 0 and num / den < 1e-4, (num / den).item()
+
+
+def test_candidate_k_fused_matches_dense_fallback():
+    """Small candidate_k: the fused zoo op and the dense fallback compute the same candidate-set KD."""
+    _candidate_zoo()
+    student, _ = _student(
+        "int8", distill = {"coef": 1.0, "beta": 0.5, "candidate_k": 5}, dtype = torch.float32
+    )
+    student.train()
+    x = _ids(2, 12, seed = 6)
+    labels = x.clone()
+    fused = qd.qat_distill_compute_loss(_Trainer(), student, {"input_ids": x, "labels": labels})
+    os.environ["UNSLOTH_FUSED_LINEAR"] = "0"
+    try:
+        dense = qd.qat_distill_compute_loss(_Trainer(), student, {"input_ids": x, "labels": labels})
+    finally:
+        os.environ.pop("UNSLOTH_FUSED_LINEAR")
+    full_student, _ = _student("int8", distill = {"coef": 1.0, "beta": 0.5}, dtype = torch.float32)
+    full_student.train()
+    full = qd.qat_distill_compute_loss(_Trainer(), full_student, {"input_ids": x, "labels": labels})
+    assert abs(fused.item() - dense.item()) <= 1e-5 * abs(dense.item())
+    assert abs(fused.item() - full.item()) > 1e-3 * abs(full.item())  # a different objective
