@@ -212,9 +212,7 @@ def test_auto_without_cuda_says_so_once(monkeypatch, capsys):
 
 
 def _small_card_margin(ns):
-    """Tests that fake a few GB of usable memory on a real GPU keep the 1 GB floor margin. Without it the 5% card
-    margin (test_auto_margin_is_five_percent_of_the_card) exceeds the faked headroom on any card over ~60 GB
-    (B200, H100 80 GB, gfx1151's 107 GB), so every count is 0 and the assertions fail or pass vacuously."""
+    """Pin _card_margin to MARGIN: the 5% card margin exceeds the faked few-GB headroom on cards over ~60 GB."""
     cls = ns["_AutoCheckpointSkip"]
     cls._card_margin = lambda self, device: self.MARGIN
 
