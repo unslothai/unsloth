@@ -25,6 +25,7 @@ from itertools import chain
 import torch
 
 from .. import functional as F
+from ..cextension import _is_rocm_torch
 from ._adam_torch import adam_8bit_blockwise_torch, adam_32bit_torch
 
 __all__ = [
@@ -179,7 +180,7 @@ _BF16_OK = {}
 
 def _bf16_triton_ok(device):
     """Triton refuses bfloat16 below sm80 (T4): such weights take the torch path there."""
-    if torch.version.hip is not None:
+    if _is_rocm_torch(torch):
         return True
     index = device.index if device.index is not None else torch.cuda.current_device()
     if index not in _BF16_OK:

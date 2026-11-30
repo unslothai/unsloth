@@ -755,3 +755,158 @@ def test_other_call_proportions_are_another_workload():
     assert g8._step_sig(a) != g8._step_sig(b)
     # one more render of the same step (counts double) is the same workload
     assert g8._step_sig(a) == g8._step_sig([(k_, r, t, c * 2) for k_, r, t, c in a])
+
+
+_QWEN_TE_IDS = (27, 34, 47, 62, 82, 112, 142, 222, 47, 112)
+_IMAGE_ROWS = 4096
+
+
+def _prefix_render(
+    studio: _Studio,
+    text_rows: int,
+    steps: int = 3,
+) -> dict:
+    studio.sim.launches = {"cutlass": 0, "today": 0}
+    defer.render_begin()
+    studio.rendering = True
+    try:
+        studio._steps(1, _IMAGE_ROWS + text_rows)
+        studio._steps(steps - 1, _IMAGE_ROWS)
+    finally:
+        studio.rendering = False
+        defer.render_end()
+    return dict(studio.sim.launches)
+
+
+def _decided_session(monkeypatch, render) -> tuple:
+    s = _Studio(monkeypatch, "capped_wins", {})
+    refreshed: list = []
+    monkeypatch.setattr(defer, "request_refresh", lambda: refreshed.append(1))
+    s.load()
+    render(s)
+    assert s.jobs, "the first image queues the deferred race"
+    s.idle()
+    assert g8._CUT_STEP.get(0), "and its sustained whole-step check"
+    refreshed.clear()
+    return s, refreshed
+
+
+def test_prompt_length_changes_race_nothing_once_the_shapes_are_decided(monkeypatch):
+    s, refreshed = _decided_session(monkeypatch, lambda s_: _prefix_render(s_, _QWEN_TE_IDS[0]))
+    races, sig = s.races["outside"], g8._CUT_STEP[0]["sig"]
+    for ids in _QWEN_TE_IDS[1:]:
+        _prefix_render(s, ids)
+        assert not s.jobs, f"{ids} text rows queued a race / step check"
+    assert s.races == {"in_render": 0, "outside": races}
+    assert not refreshed, "a later render was told to re-record its graphs"
+    assert g8._CUT_STEP[0]["sig"] == sig
+
+
+def test_joint_rows_moving_with_the_prompt_keep_the_step_verdict(monkeypatch):
+    s, refreshed = _decided_session(monkeypatch, lambda s_: s_.render())
+    races, sig = s.races["outside"], g8._CUT_STEP[0]["sig"]
+    first = s.render()["cutlass"]
+    for extra in (60, 120, 200, 400, 900):
+        assert s.render(rows_at = 4100 + extra)["cutlass"] == first
+        assert not s.jobs, f"+{extra} text rows queued a race / step check"
+    assert s.races["outside"] == races and not refreshed
+    assert g8._CUT_STEP[0]["sig"] == sig
+
+
+def test_another_resolution_still_races_its_rows(monkeypatch):
+    s, _ = _decided_session(monkeypatch, lambda s_: s_.render())
+    s.render(rows_at = 4100 + cut.DECIDED_ROWS + 64)
+    assert s.jobs
+    s.idle()
+    key = g8._cut_key(28672, 5376, torch.float32, torch.bfloat16, False)
+    assert cut.row_bucket(4100 + cut.DECIDED_ROWS + 64) in g8._CUT_PLAN[0][key]
+
+
+def test_decided_rows_zero_races_every_new_bucket_as_before(monkeypatch):
+    monkeypatch.setenv(cut.DECIDED_ROWS_ENV, "0")
+    s, _ = _decided_session(monkeypatch, lambda s_: _prefix_render(s_, _QWEN_TE_IDS[0]))
+    _prefix_render(s, 82)
+    assert s.jobs
+
+
+def test_slot_point_is_the_point_slot_reads():
+    entries = (
+        {512: 0, 4096: 1, 16384: 2},
+        {512: 0, 4096: 1, 4160: 2, 16384: None},
+        {512: 0, 4160: 2, 16384: 1},
+        {512: 1, 2112: 0, 4160: 2},
+        {4224: 0},
+        {512: 0},
+        {},
+    )
+    for entry in entries:
+        for m in range(1, 20000, 37):
+            p = cut.slot_point(m, entry)
+            assert cut.slot(m, entry) == (entry.get(p) if p is not None else None), (m, entry)
+            d = cut.decided_point(m, entry)
+            if d is not None:
+                assert d == p and cut.slot(d, entry) == cut.slot(m, entry), (m, entry)
+
+
+def test_the_next_load_reads_back_the_buckets_a_prompt_moved(monkeypatch):
+    disk: dict = {}
+    s = _Studio(monkeypatch, "capped_wins", disk)
+    s.load()
+    _prefix_render(s, _QWEN_TE_IDS[0])
+    s.idle()
+    for ids in _QWEN_TE_IDS[1:]:
+        _prefix_render(s, ids)
+        assert not s.jobs
+    key = g8._cut_key(28672, 5376, torch.float32, torch.bfloat16, False)
+    served = cut.slot(_IMAGE_ROWS, g8._CUT_PLAN[0][key])
+    cached = disk["modelled card|race key"][repr(key)]
+    for ids in (82, 222):
+        assert cached[str(cut.row_bucket(_IMAGE_ROWS + ids))] == served
+    s2 = _Studio(monkeypatch, "capped_wins", disk)
+    s2.load()
+    _prefix_render(s2, 222)
+    s2.idle()
+    assert s2.races == {"in_render": 0, "outside": 0}
+    for ids in _QWEN_TE_IDS:
+        _prefix_render(s2, ids)
+        s2.idle()
+    assert s2.races == {"in_render": 0, "outside": 0}
+
+
+def test_a_step_vetoed_point_is_not_inherited_by_the_buckets_a_prompt_moved(monkeypatch):
+    disk: dict = {}
+    s = _Studio(monkeypatch, "ada_droop", disk)
+    s.load()
+    _prefix_render(s, _QWEN_TE_IDS[0])
+    s.idle()
+    assert g8._CUT_STEP[0]["keep"] is False
+    for ids in _QWEN_TE_IDS[1:]:
+        _prefix_render(s, ids)
+    key = g8._cut_key(28672, 5376, torch.float32, torch.bfloat16, False)
+    cached = disk["modelled card|race key"][repr(key)]
+    for ids in (82, 222):
+        assert str(cut.row_bucket(_IMAGE_ROWS + ids)) not in cached, cached
+    s2 = _Studio(monkeypatch, "ada_droop", disk)
+    s2.load()
+    plan = g8._CUT_PLAN.get(0) or {}
+    for ids in (82, 222):
+        assert cut.slot(cut.row_bucket(_IMAGE_ROWS + ids), plan.get(key) or {}) is None
+
+
+def test_a_step_veto_published_after_inheritance_drops_the_inherited_buckets(monkeypatch):
+    disk: dict = {}
+    s = _Studio(monkeypatch, "capped_wins", disk)
+    s.load()
+    _prefix_render(s, _QWEN_TE_IDS[0])
+    s.idle()
+    for ids in _QWEN_TE_IDS[1:]:
+        _prefix_render(s, ids)
+    key = g8._cut_key(28672, 5376, torch.float32, torch.bfloat16, False)
+    cached = disk["modelled card|race key"][repr(key)]
+    moved = [cut.row_bucket(_IMAGE_ROWS + ids) for ids in (82, 222)]
+    assert all(str(b) in cached for b in moved)
+    point = cut.slot_point(_IMAGE_ROWS + 82, g8._CUT_PLAN[0][key])
+    g8._step_back(0, [(key, point)])
+    cached = disk["modelled card|race key"][repr(key)]
+    assert all(str(b) not in cached for b in moved), cached
+    assert str(point) in cached  # the point's own verdict stays; the step veto covers it

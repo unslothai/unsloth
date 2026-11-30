@@ -1148,6 +1148,17 @@ def _render_engagement(pipe: Any) -> Optional[dict]:
     return dict(record) if isinstance(record, dict) else None
 
 
+def _mps_glue_status() -> Optional[dict]:
+    """Metal glue install state and call counts; None unless a load already imported the module."""
+    mod = sys.modules.get(f"{__package__}.diffusion_mps_glue")
+    if mod is None:
+        return None
+    try:
+        return mod.status()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _baked_lora_names(pipe: Any) -> list:
     """Names of adapters baked in at load (torchao); scale 0 is not the same pipeline, so the recipe must record them."""
     if not getattr(pipe, "_unsloth_loras_baked", False):
@@ -19432,6 +19443,7 @@ class DiffusionBackend:
             "transformer_cache": state.transformer_cache,
             "transformer_cache_stats": static_skip_stats(state.pipe),
             "render_engagement": _render_engagement(state.pipe),
+            "mps_glue": _mps_glue_status(),
             "baked_loras": _baked_lora_names(state.pipe),
             "baked_lora_specs": _baked_lora_specs(state.pipe),
             "lora_fuse": lora_fuse_status(state.pipe),

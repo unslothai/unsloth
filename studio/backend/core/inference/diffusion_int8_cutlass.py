@@ -150,6 +150,45 @@ def slot(m: int, entry: dict) -> Optional[int]:
     return entry[min(large, key = lambda r: abs(r - m))] if large else None
 
 
+def slot_point(m: int, entry: dict) -> Optional[int]:
+    """The race point ``slot`` reads for an m-row call: ``slot(m, entry) == entry[slot_point(m, entry)]``."""
+    if m < _LARGE_M:
+        return min(_RACE_M) if min(_RACE_M) in entry else None
+    if m >= _HUGE_M and _RACE_M_HUGE in entry:
+        return _RACE_M_HUGE
+    b = row_bucket(m)
+    if b in entry:
+        return b
+    if max(_RACE_M) in entry:
+        return max(_RACE_M)
+    large = [r for r in entry if _LARGE_M <= r < _HUGE_M]
+    return min(large, key = lambda r: abs(r - m)) if large else None
+
+
+DECIDED_ROWS_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DECIDED_ROWS"
+# Prompt text rows (27..222, Qwen-Image-2.1 1024^2) move joint-call rows; a new 64-row bucket race cost 7.9 s on L4.
+DECIDED_ROWS = 1024
+
+
+def decided_rows() -> int:
+    raw = (os.environ.get(DECIDED_ROWS_ENV) or "").strip()
+    try:
+        return max(0, int(raw)) if raw else DECIDED_ROWS
+    except ValueError:
+        return DECIDED_ROWS
+
+
+def decided_point(m: int, entry: dict) -> Optional[int]:
+    """The large point serving an m-row call within ``decided_rows`` of its bucket; None = race its own bucket."""
+    if not (_LARGE_M <= m < _HUGE_M):
+        return None
+    band = decided_rows()
+    p = slot_point(m, entry)
+    if not band or p is None or not (_LARGE_M <= p < _HUGE_M) or row_bucket(p) != p:
+        return None
+    return p if abs(p - row_bucket(m)) < band else None
+
+
 def large_slots(entry: dict) -> tuple:
     return tuple(v for r, v in entry.items() if r >= _LARGE_M)
 
