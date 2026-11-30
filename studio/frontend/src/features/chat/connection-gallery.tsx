@@ -4,6 +4,11 @@
 import { Input } from "@/components/ui/input";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import {
+  compactSearchTerms,
+  compactSearchText,
+  haystackHasTerms,
+} from "@/lib/search-match";
 import { cn } from "@/lib/utils";
 import { PlusSignIcon, Search01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -51,11 +56,6 @@ export interface ConnectionGalleryGroup {
   items: ConnectionGalleryItem[];
 }
 
-/** Punctuation-insensitive, so "llamacpp" finds llama.cpp and "open ai" finds OpenAI. */
-function searchKey(text: string): string {
-  return text.toLowerCase().replace(/[^a-z0-9]+/g, "");
-}
-
 export function buildConnectionGallery(
   registry: readonly ProviderRegistryEntry[],
   query = "",
@@ -100,11 +100,13 @@ export function buildConnectionGallery(
     ...presets.filter((item) => isCloudPresetProviderType(item.providerType)),
     ...decision.map(fromRegistry),
   ];
-  const needle = searchKey(query);
+  // Words in any order, punctuation ignored: "llamacpp" finds llama.cpp, "ai open" finds OpenAI.
+  const terms = compactSearchTerms(query);
   const matches = (item: ConnectionGalleryItem) =>
-    !needle ||
-    searchKey(item.name).includes(needle) ||
-    searchKey(item.providerType).includes(needle);
+    haystackHasTerms(
+      `${compactSearchText(item.name)} ${compactSearchText(item.providerType)}`,
+      terms,
+    );
   const folded = (item: ConnectionGalleryItem) =>
     EVEN_MORE_PROVIDER_TYPES.has(item.providerType);
   const groups: ConnectionGalleryGroup[] = [

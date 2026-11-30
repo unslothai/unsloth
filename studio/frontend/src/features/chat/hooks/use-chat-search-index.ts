@@ -13,6 +13,7 @@ import {
   CHAT_HISTORY_UPDATED_EVENT,
   batchListChatMessages,
 } from "../api/chat-api";
+import { foldSearchText } from "../../../lib/search-match.ts";
 import { splitMcpImages } from "../api/mcp-images";
 import { isMcpUiToolResult } from "../mcp-apps/mcp-ui";
 import type { MessageRecord } from "../types";
@@ -262,8 +263,8 @@ export async function buildChatSearchIndex(): Promise<ChatSearchIndexBuild> {
       allParts.push(text);
       if (m.role === "user") userParts.push(text);
     }
-    const userSearchText = userParts.join(" ").toLowerCase();
-    const searchText = allParts.join(" ").toLowerCase();
+    const userSearchText = foldSearchText(userParts.join(" "));
+    const searchText = foldSearchText(allParts.join(" "));
     results.push({ ...item, userSearchText, searchText });
   }
 

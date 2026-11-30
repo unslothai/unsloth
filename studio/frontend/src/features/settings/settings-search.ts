@@ -3,6 +3,7 @@
 
 import type { TranslationKey } from "@/i18n";
 import type { HubSource } from "@/lib/hf-endpoint";
+import { foldSearchText } from "../../lib/search-match.ts";
 import type { SettingsTab } from "./stores/settings-dialog-store";
 
 /** Tab names always match, so tabs without translatable rows stay reachable. */
@@ -589,18 +590,6 @@ const UNTRANSLATED_ROWS: Partial<
 
 export type SettingsSearchRow = { label: string; haystack: string };
 
-const MARKS = /\p{M}/gu;
-const WHITESPACE = /\s+/;
-
-/** Case-, accent- and width-insensitive, like the library search: "memoire" finds "Mémoire". */
-export function normalizeSearchText(text: string): string {
-  return text.normalize("NFKD").replace(MARKS, "").toLowerCase();
-}
-
-export function searchTokens(query: string): string[] {
-  return normalizeSearchText(query).split(WHITESPACE).filter(Boolean);
-}
-
 /** Built once per search session, not per keystroke. */
 export function settingsSearchRows(
   keys: readonly TranslationKey[],
@@ -610,7 +599,7 @@ export function settingsSearchRows(
   const untranslated = UNTRANSLATED_ROWS[tab] ?? [];
   const toRow = (label: string, keywords = ""): SettingsSearchRow => ({
     label,
-    haystack: normalizeSearchText(`${label} ${keywords}`),
+    haystack: foldSearchText(`${label} ${keywords}`),
   });
   const rows: SettingsSearchRow[] = [];
   for (const key of keys) {

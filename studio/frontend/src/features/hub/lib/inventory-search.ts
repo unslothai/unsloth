@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import {
-  matchTokens,
-  normalizeForSearch,
-  tokenizeQuery,
-} from "@/features/hub/lib/search-text";
+import { haystackHasTerms } from "../../../lib/search-match.ts";
 import type { CachedInventoryRow, LocalInventoryRow } from "../types";
+import { normalizeForSearch, tokenizeQuery } from "./search-text.ts";
 
 export { tokenizeQuery };
 
@@ -36,12 +33,33 @@ function inventoryRowHaystack(
   ].join(" ");
 }
 
+type InventoryRow = CachedInventoryRow | LocalInventoryRow;
+
+// Folded once per row object, so a keystroke never re-folds the inventory.
+const compactRows = new WeakMap<
+  InventoryRow,
+  { name: string; haystack: string }
+>();
+
+function compactRow(row: InventoryRow): { name: string; haystack: string } {
+  let compact = compactRows.get(row);
+  if (compact === undefined) {
+    compact = {
+      name: normalizeForSearch(inventoryRowName(row)),
+      haystack: normalizeForSearch(inventoryRowHaystack(row)),
+    };
+    compactRows.set(row, compact);
+  }
+  return compact;
+}
+
 export function inventoryRowMatches(
   row: CachedInventoryRow | LocalInventoryRow,
   tokens: readonly string[],
 ): boolean {
-  if (tokens.length === 0) return true;
-  return matchTokens(inventoryRowHaystack(row), tokens);
+  return (
+    tokens.length === 0 || haystackHasTerms(compactRow(row).haystack, tokens)
+  );
 }
 
 export function scoreInventoryRow(
@@ -49,8 +67,7 @@ export function scoreInventoryRow(
   tokens: readonly string[],
 ): number {
   if (tokens.length === 0) return 0;
-  const name = normalizeForSearch(inventoryRowName(row));
-  const haystack = normalizeForSearch(inventoryRowHaystack(row));
+  const { name, haystack } = compactRow(row);
   let score = 0;
   for (const token of tokens) {
     if (name.startsWith(token)) score += 3;

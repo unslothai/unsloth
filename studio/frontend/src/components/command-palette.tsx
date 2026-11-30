@@ -29,6 +29,7 @@ import {
   useShortcutLabel,
 } from "@/features/settings/hooks/use-shortcut";
 import { useT, type TranslationKey } from "@/i18n";
+import { matchesSearch, searchTerms } from "@/lib/search-match";
 import { cn } from "@/lib/utils";
 import { useCommandPaletteStore } from "@/stores/command-palette";
 import {
@@ -53,7 +54,7 @@ import { AiSpeechIcon, Settings01Icon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { Command as CommandPrimitive } from "cmdk";
+import { Command as CommandPrimitive, defaultFilter } from "cmdk";
 import { type ComponentProps, useEffect, useState } from "react";
 
 // Surface, header and rows follow chat search (chat-search-dialog.tsx).
@@ -222,6 +223,19 @@ function WorkspaceItem({
   );
 }
 
+// Every word must appear in the row or its keywords; letters-in-order typos ("nwcht") match only the
+// row's own name, since over a settings tab's long keyword list they hit nearly every tab.
+function paletteFilter(value: string, search: string, keywords?: string[]) {
+  const terms = searchTerms(search);
+  if (terms.length === 0) {
+    return 1;
+  }
+  if (matchesSearch(terms, value, ...(keywords ?? []))) {
+    return defaultFilter(value, search, keywords) || 0.001;
+  }
+  return defaultFilter(value, search);
+}
+
 function PaletteContent() {
   const t = useT();
   const navigate = useNavigate();
@@ -255,7 +269,7 @@ function PaletteContent() {
     });
 
   return (
-    <Command className="rounded-3xl p-0">
+    <Command className="rounded-3xl p-0" filter={paletteFilter}>
       <div className="flex items-center gap-3 border-b border-border/40 px-4 py-3">
         <HugeiconsIcon
           icon={Search01Icon}

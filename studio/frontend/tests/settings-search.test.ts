@@ -7,15 +7,14 @@ import test from "node:test";
 import {
   SETTINGS_SEARCH_KEYWORDS,
   createSettingsSearchIndex,
-  normalizeSearchText,
   renderedSearchEntries,
   searchRowMatches,
   searchTabMatches,
-  searchTokens,
   settingsSearchRows,
 } from "../src/features/settings/settings-search.ts";
 import { OWNER_ONLY_SETTINGS_TABS } from "../src/features/settings/settings-tab-visibility.ts";
 import { en } from "../src/i18n/locales/en.ts";
+import { foldSearchText as normalizeSearchText, searchTerms as searchTokens } from "../src/lib/search-match.ts";
 
 const UPDATE_ENTRY = "settings.about.updates";
 const INTERFACE_SCALE_ENTRY = "settings.appearance.custom.interfaceScale.label";

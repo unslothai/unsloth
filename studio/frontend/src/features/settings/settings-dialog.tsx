@@ -66,12 +66,11 @@ import {
   useSyncExternalStore,
 } from "react";
 import { DIALOG_SETTINGS_SEARCH_INDEX as SETTINGS_SEARCH_INDEX } from "./dialog-search-index";
+import { foldSearchText, searchTerms } from "@/lib/search-match";
 import {
-  normalizeSearchText,
   renderedSearchEntries,
   searchRowMatches,
   searchTabMatches,
-  searchTokens,
   settingsSearchRows,
 } from "./settings-search";
 import {
@@ -624,7 +623,7 @@ export function SettingsDialog() {
             return {
               tab,
               tabLabel,
-              tabHaystack: normalizeSearchText(tabLabel),
+              tabHaystack: foldSearchText(tabLabel),
               rows: settingsSearchRows(
                 renderedSearchEntries(
                   SETTINGS_SEARCH_INDEX,
@@ -643,7 +642,7 @@ export function SettingsDialog() {
   );
 
   const results = useMemo(() => {
-    const tokens = searchTokens(query);
+    const tokens = searchTerms(query);
     if (!searchTabs || tokens.length === 0) {
       return null;
     }
