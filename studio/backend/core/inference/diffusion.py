@@ -8016,9 +8016,7 @@ class DiffusionBackend:
             from .diffusion_te_prequant import TE_PREQUANT_SCHEMES
 
             norm_te = normalize_te_quant(text_encoder_quant)
-            if norm_te not in TE_PREQUANT_SCHEMES and not (
-                norm_te == "int4" and mps_is_discrete()
-            ):
+            if norm_te not in TE_PREQUANT_SCHEMES and not (norm_te == "int4" and mps_is_discrete()):
                 return {}
             from huggingface_hub import HfApi
 
@@ -10368,7 +10366,6 @@ class DiffusionBackend:
 
         if device == "mps" and mps_is_discrete():
             import torch
-
             log_discrete_mps_capabilities(torch, logger)
 
         # Must run before the first import of diffusers (pulls in torch._dynamo); later consumers would see a module poisoned by a concurrent import race.
@@ -12091,7 +12088,6 @@ class DiffusionBackend:
                                         and not isinstance(pipe_kwargs.get("torch_dtype"), dict)
                                     ):
                                         import torch as _torch
-
                                         if dtype is _torch.float32:
                                             pipe_kwargs["torch_dtype"] = {
                                                 "default": dtype,
@@ -12558,7 +12554,6 @@ class DiffusionBackend:
                                     and not isinstance(pipe_kwargs.get("torch_dtype"), dict)
                                 ):
                                     import torch as _torch
-
                                     if dtype is _torch.float32:
                                         pipe_kwargs["torch_dtype"] = {
                                             "default": dtype,
@@ -13282,7 +13277,6 @@ class DiffusionBackend:
                             install_discrete_mps_chunked_mlp,
                             install_discrete_mps_flux3_const_mod,
                         )
-
                         for _d_attr, _d_mod in denoiser_modules(pipe):
                             install_discrete_mps_chunked_mlp(_d_mod, logger = logger)
                             install_discrete_mps_chunked_attention(_d_mod, logger = logger)
@@ -18621,7 +18615,6 @@ class DiffusionBackend:
                             if state.device == "mps" and mps_is_discrete():
                                 try:
                                     from .diffusion_memory import reclaim_discrete_mps_offloaded
-
                                     reclaim_discrete_mps_offloaded(state.pipe, pipe)
                                 except Exception:  # noqa: BLE001 - best-effort cleanup
                                     pass
@@ -18656,7 +18649,6 @@ class DiffusionBackend:
                             if state.device == "mps" and mps_is_discrete():
                                 try:
                                     from .diffusion_memory import reclaim_discrete_mps_offloaded
-
                                     reclaim_discrete_mps_offloaded(state.pipe, pipe)
                                 except Exception:  # noqa: BLE001 - best-effort cleanup
                                     pass

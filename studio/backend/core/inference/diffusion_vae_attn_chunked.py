@@ -365,7 +365,6 @@ def install(
         mps = getattr(target, "backend", None) == "mps"
         if mps:
             from .diffusion_device import mps_is_discrete
-
             budget_mb = 64 if mps_is_discrete() else MPS_SCORE_BUDGET_MB
         else:
             budget_mb = DEFAULT_SCORE_BUDGET_MB

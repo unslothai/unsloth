@@ -23,7 +23,6 @@ CFG_PAIR_COMPILE_WARMUP_ENV = "UNSLOTH_DIFFUSION_CFG_PAIR_COMPILE_WARMUP"
 
 def _empty_device_cache(torch: Any) -> None:
     from .diffusion_device import mps_is_discrete
-
     try:
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -40,6 +39,7 @@ def _empty_device_cache(torch: Any) -> None:
                 ec()
     except Exception:  # noqa: BLE001
         pass
+
 
 # FLUX.3 pairs CFG only when both prompts fit one 80-token window (padding changes its output);
 # diffusers 0.42.1 pipelines; a shorter negative stays plain; see test_diffusion_cfg_batch_policy.

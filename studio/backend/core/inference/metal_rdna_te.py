@@ -269,7 +269,10 @@ def int8_linear_mps(
     M = int(x2.shape[0])
     w_q = weight_i8.contiguous()
     w_sc = (
-        weight_scale.view(torch.float32).reshape(-1).to(device = x.device, dtype = torch.float32).contiguous()
+        weight_scale.view(torch.float32)
+        .reshape(-1)
+        .to(device = x.device, dtype = torch.float32)
+        .contiguous()
     )
     has_bias = 1 if bias is not None else 0
     b_f32 = (
@@ -556,7 +559,6 @@ def _discrete_mps_int4_linear_class():
         def forward(self, x: torch.Tensor) -> torch.Tensor:
             if self.rot_group > 0:
                 from .diffusion_convrot import build_convrot_hadamard, rotate_convrot_activation
-
                 h = build_convrot_hadamard(self.rot_group, device = x.device, dtype = x.dtype)
                 x = rotate_convrot_activation(x, h, self.rot_group)
             if x.device.type == "mps" and self.weight.device.type == "mps":
@@ -564,7 +566,11 @@ def _discrete_mps_int4_linear_class():
                 if out is not None:
                     return out
             w = unpack_int4_g64_f32(self.weight, self.weight_scale).to(device = x.device)
-            b = self.bias.to(device = x.device, dtype = torch.float32) if self.bias is not None else None
+            b = (
+                self.bias.to(device = x.device, dtype = torch.float32)
+                if self.bias is not None
+                else None
+            )
             out = F.linear(x.to(torch.float32), w, b)
             return out.to(x.dtype) if out.dtype != x.dtype else out
 
@@ -630,7 +636,6 @@ def _collect_te_source_files(encoder: Any, attr: str, source_root: Optional[str]
             cache_roots: list[Optional[str]] = [None]
             try:
                 from utils.hf_cache_settings import active_hf_hub_cache
-
                 active = active_hf_hub_cache()
                 if active:
                     cache_roots.insert(0, active)
@@ -652,10 +657,7 @@ def _collect_te_source_files(encoder: Any, attr: str, source_root: Optional[str]
 
 
 def _te_int4_cache_path(
-    encoder: Any,
-    attr: str,
-    source_files: list[str],
-    layer_specs: list[tuple[str, int, int, int]],
+    encoder: Any, attr: str, source_files: list[str], layer_specs: list[tuple[str, int, int, int]]
 ) -> Optional[str]:
     import hashlib
 
@@ -840,7 +842,6 @@ def quantize_text_encoder_int4_mps(
             if rot_g > 0:
                 if rot_g not in h_cache:
                     from .diffusion_convrot import build_convrot_hadamard
-
                     h_cache[rot_g] = build_convrot_hadamard(
                         rot_g, device = torch.device("cpu"), dtype = torch.float32
                     )

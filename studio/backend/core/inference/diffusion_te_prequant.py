@@ -446,9 +446,10 @@ def te_dense_sibling_gb(fam: Any, te_quant_mode: Any) -> float:
     """GB of the family's text-encoder term that stays dense bf16 beside a hosted pre-cast file for this pick."""
     try:
         from .diffusion_precision import TE_QUANT_INT4, TE_QUANT_INT8, normalize_te_quant
-        if normalize_te_quant(te_quant_mode) not in (TE_QUANT_INT8, TE_QUANT_INT4) and not _auto_pick(
-            te_quant_mode
-        ):
+        if normalize_te_quant(te_quant_mode) not in (
+            TE_QUANT_INT8,
+            TE_QUANT_INT4,
+        ) and not _auto_pick(te_quant_mode):
             return 0.0
     except Exception:  # noqa: BLE001
         return 0.0
@@ -1505,7 +1506,12 @@ def load_prequant_text_encoder(
             setattr(config, key, value)
         if file_scheme == "int8":
             encoder = _build_int8_convrot_encoder(
-                encoder_cls, config, state_dict, dtype = dtype, trim = trim, drop_vision = drop_vision,
+                encoder_cls,
+                config,
+                state_dict,
+                dtype = dtype,
+                trim = trim,
+                drop_vision = drop_vision,
                 keep_mmap_bf16 = keep_mmap_bf16,
             )
             setattr(encoder, TE_PREQUANT_SCHEME_ATTR, "int8")
@@ -1723,9 +1729,7 @@ def _te_prequant_pipe_kwargs(
                 failures = failures,
                 config_source = config_source,
                 drop_vision = drop_vision,
-                keep_mmap_bf16 = (
-                    getattr(target, "device", None) == "mps" and mps_is_discrete()
-                ),
+                keep_mmap_bf16 = (getattr(target, "device", None) == "mps" and mps_is_discrete()),
             )
             fp8_names = tuple(
                 n for n in te_candidate_filenames(source) if n != getattr(source, "filename", None)
@@ -2096,9 +2100,7 @@ def _build_int8_convrot_encoder(
             and not (tensor.dtype == torch.float32 and _kept_fp32(key))
         ):
             if keep_mmap_bf16 and (
-                "embed_tokens" in key
-                or ".visual." in key
-                or key.startswith("visual.")
+                "embed_tokens" in key or ".visual." in key or key.startswith("visual.")
             ):
                 if ".visual." in key or key.startswith("visual."):
                     kept_visual_bf16 = True
@@ -2138,12 +2140,20 @@ def _build_int8_convrot_encoder(
         if visual is not None and not getattr(visual, "_unsloth_mps_visual_cast", False):
 
             def _cast_to_bf16(val: Any) -> Any:
-                if isinstance(val, torch.Tensor) and val.is_floating_point() and val.dtype != torch.bfloat16:
+                if (
+                    isinstance(val, torch.Tensor)
+                    and val.is_floating_point()
+                    and val.dtype != torch.bfloat16
+                ):
                     return val.to(torch.bfloat16)
                 return val
 
             def _cast_to_f32(val: Any) -> Any:
-                if isinstance(val, torch.Tensor) and val.is_floating_point() and val.dtype != torch.float32:
+                if (
+                    isinstance(val, torch.Tensor)
+                    and val.is_floating_point()
+                    and val.dtype != torch.float32
+                ):
                     return val.to(torch.float32)
                 if isinstance(val, tuple):
                     return tuple(_cast_to_f32(v) for v in val)

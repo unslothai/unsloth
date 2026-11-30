@@ -83,7 +83,10 @@ def te_quant_picked_automatically(mode: Any) -> bool:
 
 
 def resolve_te_quant_request(
-    value: Optional[str], auto_scheme: Optional[str], *, target: Any = None
+    value: Optional[str],
+    auto_scheme: Optional[str],
+    *,
+    target: Any = None,
 ) -> tuple[Optional[str], bool]:
     """Unset or auto takes the family's auto scheme, but a miss falls back to dense instead of refusing."""
     if not te_quant_is_auto(value):
@@ -93,7 +96,6 @@ def resolve_te_quant_request(
         if target is None:
             try:
                 import torch
-
                 on_discrete_mps = torch.backends.mps.is_available()
             except (ImportError, AttributeError, RuntimeError):
                 pass
@@ -105,7 +107,6 @@ def resolve_te_quant_request(
         # exceeds page-cache room beside a 2.5 GB DiT. Default to ConvRot INT4 (or INT8 via
         # UNSLOTH_MPS_DISCRETE_TE_BITS=8) backed by fused Metal RDNA1 kernels + mmap disk cache.
         from .metal_rdna_te import discrete_mps_te_bits, mps_te_kernels_available
-
         norm_auto = normalize_te_quant(auto_scheme) if auto_scheme is not None else None
         if mps_te_kernels_available():
             if discrete_mps_te_bits() == 4 and norm_auto in (None, TE_QUANT_FP8, TE_QUANT_INT8):
@@ -304,7 +305,6 @@ def te_quant_supported(target: Any, mode: str) -> bool:
     if getattr(target, "device", None) == "mps" and mode in (TE_QUANT_INT4, TE_QUANT_INT8):
         if mps_is_discrete():
             from .metal_rdna_te import mps_te_kernels_available
-
             return mps_te_kernels_available()
     if getattr(target, "device", None) != "cuda":
         return False
@@ -440,10 +440,15 @@ def _quantize_text_encoders(
                         continue
                     for m_name, mod in enc.named_modules():
                         if (
-                            isinstance(mod, nn.Embedding)
-                            and getattr(mod, "weight", None) is not None
-                            and int(mod.weight.numel()) >= 16_000_000
-                        ) or m_name == "visual" or m_name.startswith("visual.") or ".visual." in m_name:
+                            (
+                                isinstance(mod, nn.Embedding)
+                                and getattr(mod, "weight", None) is not None
+                                and int(mod.weight.numel()) >= 16_000_000
+                            )
+                            or m_name == "visual"
+                            or m_name.startswith("visual.")
+                            or ".visual." in m_name
+                        ):
                             continue
                         for p in mod.parameters(recurse = False):
                             if p.is_floating_point() and p.dtype != t_dt:
@@ -489,13 +494,16 @@ def _quantize_text_encoders(
             enc = getattr(pipe, attr, None)
             if enc is None:
                 continue
-            if quantize_text_encoder_int4_mps(
-                enc,
-                attr = attr,
-                source_root = source_root,
-                compute_dtype = getattr(target, "dtype", None),
-                logger = logger,
-            ) > 0:
+            if (
+                quantize_text_encoder_int4_mps(
+                    enc,
+                    attr = attr,
+                    source_root = source_root,
+                    compute_dtype = getattr(target, "dtype", None),
+                    logger = logger,
+                )
+                > 0
+            ):
                 quantized_attrs.append(attr)
         if quantized_attrs:
             dense = [a for a in present if a not in quantized_attrs]
@@ -503,10 +511,13 @@ def _quantize_text_encoders(
             if dense:
                 detail += f" on {', '.join(quantized_attrs)}; {', '.join(dense)} kept dense"
             return TEQuantOutcome(TE_QUANT_INT4, detail, RESOLVED_APPLIED)
-        dense_outcome = _quantize_text_encoders(pipe, target, mode = None, family = family, logger = logger)
+        dense_outcome = _quantize_text_encoders(
+            pipe, target, mode = None, family = family, logger = logger
+        )
         return TEQuantOutcome(
             dense_outcome.mode,
-            "INT4 Metal text encoder unavailable; " + (dense_outcome.reason or "keeping the dense encoder"),
+            "INT4 Metal text encoder unavailable; "
+            + (dense_outcome.reason or "keeping the dense encoder"),
             RESOLVED_FELL_BACK,
         )
 
@@ -529,9 +540,12 @@ def _quantize_text_encoders(
             if _hosted_te_scheme(enc) == TE_QUANT_INT8:
                 quantized_attrs.append(attr)
                 continue
-            if quantize_dense_text_encoder_int8_mps(
-                enc, compute_dtype = getattr(target, "dtype", None), logger = logger
-            ) > 0:
+            if (
+                quantize_dense_text_encoder_int8_mps(
+                    enc, compute_dtype = getattr(target, "dtype", None), logger = logger
+                )
+                > 0
+            ):
                 quantized_attrs.append(attr)
         if quantized_attrs:
             dense = [a for a in present if a not in quantized_attrs]
@@ -541,7 +555,9 @@ def _quantize_text_encoders(
             return TEQuantOutcome(TE_QUANT_INT8, detail, RESOLVED_APPLIED)
         _quantize_text_encoders(pipe, target, mode = None, family = family, logger = logger)
         return TEQuantOutcome(
-            None, "INT8 Metal text encoder unavailable; keeping the dense encoder", RESOLVED_FELL_BACK
+            None,
+            "INT8 Metal text encoder unavailable; keeping the dense encoder",
+            RESOLVED_FELL_BACK,
         )
     if picked_automatically and not any(
         _hosted_te_scheme(getattr(pipe, a)) == mode for a in present

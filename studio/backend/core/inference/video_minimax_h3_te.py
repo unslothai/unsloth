@@ -183,7 +183,6 @@ def _int8_convrot_linear_class() -> Any:
             rotated = rotate_convrot_activation(x, h, self.group_size)
             if rotated.device.type == "mps":
                 from .metal_rdna_te import int8_linear_mps
-
                 fused = int8_linear_mps(rotated, self.weight, self.weight_scale, self.bias)
                 if fused is not None:
                     return fused
