@@ -286,13 +286,17 @@ def search_knowledge_base_with_sources(
         return "No documents are attached to this chat.", []
 
     limit = int(top_k or config.TOP_K_HYBRID)
+    pool = limit
+    if mode == "hybrid" and not scope_conversation_id:
+        # The whole fused pool, so a named file's passage ranked past the limit can still be picked.
+        pool = max(limit, config.TOP_K_LEXICAL + config.TOP_K_DENSE)
     conn = rag_db.get_connection()
     try:
         hits = retrieval.retrieve_hybrid(
             conn,
             scope,
             query,
-            k = limit,
+            k = pool,
             model_name = model_name,
             mode = mode,
             min_score = min_score,
@@ -330,14 +334,15 @@ def search_for_autoinject(
         return None
     k = int(top_k or config.TOP_K_HYBRID)
     # Floor before cap: fused keyword-only hits carry no cosine and would take capped slots.
-    fused = mode == "hybrid" and min_dense_score is not None
+    # The whole pool also lets a named file's passage ranked past k be picked.
+    fused = mode == "hybrid"
     conn = rag_db.get_connection()
     try:
         hits = retrieval.retrieve_hybrid(
             conn,
             scope,
             query,
-            k = config.TOP_K_LEXICAL + config.TOP_K_DENSE if fused else k,
+            k = max(k, config.TOP_K_LEXICAL + config.TOP_K_DENSE) if fused else k,
             model_name = model_name,
             mode = mode,
         )

@@ -243,7 +243,7 @@ def test_kb_autoinject_below_the_floor_keeps_the_unfloored_retry(rag_conn, bow_e
     assert "bravo customer" in injected and "alpha customer" in injected
 
 
-def test_autoinject_uses_the_named_files_admitted_passage_ranked_past_top_k(rag_conn, monkeypatch):
+def test_named_files_passage_ranked_past_top_k_is_used_over_its_cover(rag_conn, monkeypatch):
     from core.rag import embeddings
 
     def add(doc_id, filename, texts, vectors):
@@ -279,8 +279,12 @@ def test_autoinject_uses_the_named_files_admitted_passage_ranked_past_top_k(rag_
     )
     monkeypatch.setattr(embeddings, "dim", lambda model_name = None: 4)
 
-    result = tool.search_for_autoinject(
-        query = "what does named.pdf conclude", scope_kb_id = "K", top_k = 1
-    )
-    assert result is not None
-    assert [source["text"] for source in result[1]] == ["SEMANTIC_PASSAGE"]
+    query = "what does named.pdf conclude"
+    for floor in (0.70, None):
+        result = tool.search_for_autoinject(
+            query = query, scope_kb_id = "K", top_k = 1, min_dense_score = floor
+        )
+        assert result is not None
+        assert [source["text"] for source in result[1]] == ["SEMANTIC_PASSAGE"]
+    _, sources = tool.search_knowledge_base_with_sources(query = query, scope_kb_id = "K", top_k = 1)
+    assert [source["text"] for source in sources] == ["SEMANTIC_PASSAGE"]
