@@ -318,19 +318,11 @@ function GlobalSystemPromptRow() {
   const setGlobalSystemPrompt = useGlobalSystemPromptStore(
     (state) => state.setGlobalSystemPrompt,
   );
-  const preview = systemPrompt.trim();
 
   return (
     <SettingsRow
       label={t("settings.chat.globalSystemPrompt.label")}
       description={t("settings.chat.globalSystemPrompt.description")}
-      below={
-        preview ? (
-          <span className="line-clamp-2 max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-muted-foreground">
-            {preview}
-          </span>
-        ) : null
-      }
     >
       <Button variant="outline" onClick={() => setEditorOpen(true)}>
         {t("settings.chat.globalSystemPrompt.edit")}
