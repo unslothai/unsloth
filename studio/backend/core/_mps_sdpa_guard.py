@@ -69,7 +69,6 @@ def _score_element_cap() -> int:
     cap = MPS_SCORE_ELEMENTS
     try:
         from core.inference.diffusion_device import mps_is_discrete
-
         if mps_is_discrete():
             cap = min(cap, DISCRETE_MPS_SCORE_ELEMENTS)
     except Exception:  # noqa: BLE001
@@ -101,11 +100,8 @@ def _split(sdpa: Any, query: Any, key: Any, value: Any, rows: int, kwargs: dict)
     if getattr(getattr(query, "device", None), "type", None) == "mps":
         try:
             from core.inference.diffusion_device import mps_is_discrete
-
             sync_mps = bool(
-                mps_is_discrete()
-                and hasattr(torch, "mps")
-                and hasattr(torch.mps, "synchronize")
+                mps_is_discrete() and hasattr(torch, "mps") and hasattr(torch.mps, "synchronize")
             )
         except Exception:  # noqa: BLE001
             pass

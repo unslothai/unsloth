@@ -70,7 +70,6 @@ for _name, _old, _new in _normalize_allocator_conf():
 if sys.platform == "darwin":
     try:
         from core.inference.diffusion_device import mps_is_discrete, set_discrete_mps_watermarks
-
         if mps_is_discrete():
             set_discrete_mps_watermarks()
     except Exception:  # noqa: BLE001 -- keep startup usable when the optional backend is unavailable

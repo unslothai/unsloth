@@ -13,8 +13,9 @@ from core.inference import (
 )
 
 
-
-@pytest.mark.skipif(not diffusion_device.has_mps_fp16_accumulation(torch), reason="Requires torch-mps-amd r1")
+@pytest.mark.skipif(
+    not diffusion_device.has_mps_fp16_accumulation(torch), reason = "Requires torch-mps-amd r1"
+)
 def test_discrete_mps_fp16_accumulation_scope(monkeypatch):
     from core.inference.diffusion_mps_fp16 import discrete_mps_fp16_accumulation
     from core.inference.diffusion_speed import fp16_accumulation_scope
@@ -30,12 +31,12 @@ def test_discrete_mps_fp16_accumulation_scope(monkeypatch):
 
         encode = decode = forward
 
-    pipe = types.SimpleNamespace(transformer=Probe(), vae=Probe(), text_encoder=Probe())
+    pipe = types.SimpleNamespace(transformer = Probe(), vae = Probe(), text_encoder = Probe())
     with fp16_accumulation_scope(False):
         with discrete_mps_fp16_accumulation(pipe, "mps"):
             assert pipe.transformer() is False
         monkeypatch.setenv("UNSLOTH_MPS_FP16_ACCUMULATION", "1")
-        with pytest.raises(RuntimeError, match="cancelled"):
+        with pytest.raises(RuntimeError, match = "cancelled"):
             with discrete_mps_fp16_accumulation(pipe, "mps"):
                 assert pipe.text_encoder() is False
                 assert pipe.transformer() is True
@@ -63,7 +64,7 @@ def test_mps_fp16_accumulation_is_inert_without_support(monkeypatch, device):
     monkeypatch.setenv("UNSLOTH_MPS_DISCRETE", "1" if device == "mps" else "0")
     monkeypatch.setenv("UNSLOTH_MPS_FP16_ACCUMULATION", "1")
     monkeypatch.setattr(diffusion_device, "has_mps_fp16_accumulation", lambda _: False)
-    pipe = types.SimpleNamespace(transformer=torch.nn.Identity(), vae=torch.nn.Identity())
+    pipe = types.SimpleNamespace(transformer = torch.nn.Identity(), vae = torch.nn.Identity())
     x = torch.zeros(1)
     with discrete_mps_fp16_accumulation(pipe, device):
         assert "forward" not in pipe.transformer.__dict__

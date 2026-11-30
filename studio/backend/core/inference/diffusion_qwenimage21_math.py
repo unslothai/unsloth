@@ -69,11 +69,7 @@ def _bounded_attention(
         rows = max(1, query.shape[1])
     from .diffusion_device import mps_is_discrete, mps_synchronize
 
-    sync_chunks = (
-        query.device.type == "mps"
-        and rows < query.shape[1]
-        and mps_is_discrete()
-    )
+    sync_chunks = query.device.type == "mps" and rows < query.shape[1] and mps_is_discrete()
     if sync_chunks:
         out = query.new_empty((*query.shape[:-1], value.shape[-1]))
         for chunk_idx, start in enumerate(range(0, query.shape[1], rows)):
@@ -84,11 +80,15 @@ def _bounded_attention(
                 part_mask = mask[..., start:end, :]
             if causal_offset is not None:
                 causal = torch.arange(key.shape[1], device = query.device)[None, :] <= (
-                    causal_offset + start + torch.arange(part.shape[1], device = query.device)[:, None]
+                    causal_offset
+                    + start
+                    + torch.arange(part.shape[1], device = query.device)[:, None]
                 )
                 causal = causal[None, None]
                 part_mask = causal if part_mask is None else causal & part_mask
-            out[:, start:end] = dispatch(part, key, value, attn_mask = part_mask, dropout_p = 0.0, **kwargs)
+            out[:, start:end] = dispatch(
+                part, key, value, attn_mask = part_mask, dropout_p = 0.0, **kwargs
+            )
             if (chunk_idx & 1) == 1:
                 mps_synchronize()
         return out

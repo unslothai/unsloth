@@ -1059,7 +1059,6 @@ def _vae_channels_last(
         return False
     if target is not None and getattr(target, "backend", None) == "mps":
         from .diffusion_device import mps_is_discrete
-
         if mps_is_discrete():
             return False
     if type(vae).__name__ in _VAE_CHANNELS_LAST_DENY and not fused:
