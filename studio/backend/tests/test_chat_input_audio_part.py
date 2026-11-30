@@ -801,6 +801,10 @@ _REASONING_CONTROLS = {
     "enable_thinking": True,
     "reasoning_effort": "low",
     "preserve_thinking": True,
+    "presence_penalty": 0.5,
+    "frequency_penalty": 0.25,
+    "seed": 7,
+    "logit_bias": {"5": -100.0},
 }
 
 
@@ -827,7 +831,11 @@ def test_an_audio_question_carries_the_reasoning_controls_to_the_backend(monkeyp
     }
     with _route_client() as client:
         assert client.post("/chat/completions", json = {**body, **controls}).status_code == 200
-    assert {k: seen[k] for k in seen if k in _REASONING_CONTROLS} == controls
+    # The penalties default to 0.0 on the payload; logit_bias keys arrive as token ids.
+    expected = {"presence_penalty": 0.0, "frequency_penalty": 0.0, **controls}
+    if controls:
+        expected["logit_bias"] = {5: -100.0}
+    assert {k: seen[k] for k in seen if k in _REASONING_CONTROLS} == expected
 
     # The worker forwards them only to a backend that names them, as Transformers' does not.
     class _Renders(_CapturingAudioBackend):
@@ -836,12 +844,20 @@ def test_an_audio_question_carries_the_reasoning_controls_to_the_backend(monkeyp
             enable_thinking = None,
             reasoning_effort = None,
             preserve_thinking = None,
+            presence_penalty = None,
+            frequency_penalty = None,
+            seed = None,
+            logit_bias = None,
             **kw,
         ):
             controls = dict(
                 enable_thinking = enable_thinking,
                 reasoning_effort = reasoning_effort,
                 preserve_thinking = preserve_thinking,
+                presence_penalty = presence_penalty,
+                frequency_penalty = frequency_penalty,
+                seed = seed,
+                logit_bias = logit_bias,
             )
             return super().generate_audio_input_response(**controls, **kw)
 
@@ -901,6 +917,40 @@ def test_an_audio_reply_thought_is_reasoning_content_as_on_gguf(
     answer = "Use <think>x</think> <"
     expected = (answer, "why") if splits else (f"<think>why</think>{answer}", None)
     assert (message["content"], message.get("reasoning_content")) == expected
+
+
+@pytest.mark.parametrize("enable_thinking", [True, False])
+def test_an_audio_reply_samples_as_recommended_for_its_thinking_mode(monkeypatch, enable_thinking):
+    from types import SimpleNamespace
+
+    from utils.inference.inference_config import resolve_effective_sampling
+
+    model, seen = "unsloth/Qwen3-4B", {}
+    backend = SimpleNamespace(
+        active_model_name = model,
+        generate_audio_input_response = lambda **kw: seen.update(kw) or iter(()),
+    )
+    backend.models = {model: {"is_mlx": True, "has_audio_input": True}}
+    features = ({"supports_reasoning": True, "reasoning_style": "enable_thinking"}, None)
+    idle = SimpleNamespace(is_loaded = False)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: idle)
+    monkeypatch.setattr(inference_route, "get_inference_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_decode_audio_clips", lambda clips: [[0.0]])
+    monkeypatch.setattr(inference_route, "_sf_rendered_features", lambda *a, **k: features)
+    body = {
+        "model": model,
+        "messages": [{"role": "user", "content": "hi"}],
+        "audio_base64": AUDIO_B64,
+        "enable_thinking": enable_thinking,
+        "top_k": 5,
+    }
+    with _route_client() as client:
+        assert client.post("/chat/completions", json = body).status_code == 200
+    expected = resolve_effective_sampling(model, {"top_k": 5}, thinking = enable_thinking)
+    assert expected != resolve_effective_sampling(model, {"top_k": 5}, thinking = not enable_thinking)
+    assert {k: seen[k] for k in ("temperature", "top_p", "top_k")} == {
+        k: expected[k] for k in ("temperature", "top_p", "top_k")
+    }
 
 
 @pytest.mark.parametrize(("stream", "stop"), [(True, None), (False, None), (True, ["HALT"])])

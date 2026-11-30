@@ -36981,18 +36981,12 @@ async def produce_openai_chat_completions(
             created = int(time.time())
 
             # Fill recommended sampling + operator pins so audio-input honors them like chat.
+            _audio_model_id = getattr(backend, "active_model_name", None) or model_name
+            _audio_client_sampling = _client_sampling(payload)
             _fill_recommended_sampling_openai(
-                payload, getattr(backend, "active_model_name", None) or model_name
+                payload, _audio_model_id, explicit = _audio_client_sampling
             )
 
-            # Request-scoped usage/budget receptacle (filled at gen_done).
-            _audio_stats_holder: dict = {}
-            # Forwarded only when set, as the chat path does.
-            _audio_reasoning_kwargs = {
-                key: value
-                for key in ("enable_thinking", "reasoning_effort", "preserve_thinking")
-                if (value := getattr(payload, key, None)) is not None
-            }
             # MLX writes a thought as a leading <think> block (its opener prefilled or normalized), so
             # on a template that reasons that block is reasoning_content and later tags are answer
             # text, as llama-server splits.
@@ -37007,6 +37001,33 @@ async def produce_openai_chat_completions(
                     _audio_features.get("supports_reasoning")
                     or _audio_features.get("reasoning_always_on")
                 )
+                # The thinking mode picks the recommended sampling, as on the chat path.
+                if _audio_features.get("supports_reasoning"):
+                    _fill_recommended_sampling_openai(
+                        payload,
+                        _audio_model_id,
+                        thinking = _sf_parse_think_markers(
+                            _audio_features, payload.enable_thinking, payload.reasoning_effort
+                        ),
+                        explicit = _audio_client_sampling,
+                    )
+
+            # Request-scoped usage/budget receptacle (filled at gen_done).
+            _audio_stats_holder: dict = {}
+            # Forwarded only when set, as the chat path does.
+            _audio_request_kwargs = {
+                key: value
+                for key in (
+                    "enable_thinking",
+                    "reasoning_effort",
+                    "preserve_thinking",
+                    "presence_penalty",
+                    "frequency_penalty",
+                    "seed",
+                    "logit_bias",
+                )
+                if (value := getattr(payload, key, None)) is not None
+            }
 
             def audio_input_generate():
                 if model_info.get("audio_type") == "whisper":
@@ -37035,7 +37056,7 @@ async def produce_openai_chat_completions(
                     **extra_audio_kwargs,
                     **({"speak": True} if _speak else {}),
                     **_audio_tool_kwargs,
-                    **_audio_reasoning_kwargs,
+                    **_audio_request_kwargs,
                 )
 
             if payload.stream:

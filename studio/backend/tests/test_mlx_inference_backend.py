@@ -5464,7 +5464,7 @@ def test_mlx_generate_audio_input_deltas_and_reject(monkeypatch):
     args = dict(messages = turn, system_prompt = "", audio_array = audio, max_new_tokens = 64)
 
     assert list(backend.generate_audio_input_response(**args)) == ["H", "e", "l"]
-    assert calls["kwargs"]["audio"] == [audio] and calls["kwargs"]["temperature"] == 0.0
+    assert calls["kwargs"]["audio"] == [audio] and calls["kwargs"]["temperature"] == 0.7
     assert calls["audios"] == 1 and backend.last_generation_stats is not None
     assert "prefill_step_size" not in calls["kwargs"] and "logits_processors" not in calls["kwargs"]
     backend._prefill_step = 8192
@@ -5475,6 +5475,23 @@ def test_mlx_generate_audio_input_deltas_and_reject(monkeypatch):
     list(backend.generate_audio_input_response(**args))
     assert calls["kwargs"]["logits_processors"] == ["P<audio>"]
     assert calls["messages"][-1]["content"][1:] == [{"type": "text", "text": "what is said?"}]
+    # Sampled as the chat path samples, not greedily: a seed carries the whole chain.
+    knobs = dict(temperature = 1.0, top_p = 0.95, top_k = 64, min_p = 0.05)
+    seeded = []
+    monkeypatch.setattr(
+        mlx_inference, "_make_seeded_mlx_sampler", lambda *a, **k: seeded.append((a, k)) or "S"
+    )
+    penalties = dict(repetition_penalty = 1.1, presence_penalty = 0.5, frequency_penalty = 0.2)
+    list(
+        backend.generate_audio_input_response(
+            **args, **knobs, **penalties, seed = 7, logit_bias = {1: 1.0}
+        )
+    )
+    assert {k: calls["kwargs"][k] for k in knobs} == knobs and calls["kwargs"]["sampler"] == "S"
+    assert seeded == [((7,), dict(temp = 1.0, top_p = 0.95, top_k = 64, min_p = 0.05))]
+    # Bias and the three penalties run before the budget, which forces its token last.
+    assert calls["kwargs"]["logits_processors"][-1] == "P<audio>"
+    assert len(calls["kwargs"]["logits_processors"]) == 5
 
     args["messages"] = [{"role": "user", "content": "  "}]
     list(backend.generate_audio_input_response(**args))

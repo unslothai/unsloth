@@ -10755,11 +10755,19 @@ class MLXInferenceBackend:
         enable_thinking = None,
         reasoning_effort = None,
         preserve_thinking = None,
-        **_sampler,
+        temperature = 0.7,
+        top_p = 0.9,
+        top_k = 40,
+        min_p = 0.0,
+        repetition_penalty = 1.0,
+        presence_penalty = 0.0,
+        frequency_penalty = 0.0,
+        seed = None,
+        logit_bias = None,
     ):
         """Audio-input chat (omni models): waveform in, incremental text deltas out (the audio route
-        forwards deltas, unlike the snapshot-diffing text/vision paths). Greedy, so the worker's
-        sampler kwargs go unused. ``speak`` answers in the model's own voice instead: the reply
+        forwards deltas, unlike the snapshot-diffing text/vision paths), sampled as the chat path
+        samples. ``speak`` answers in the model's own voice instead: the reply
         text, then one ``{"speech": <base64 wav>, "sample_rate": ...}`` item. ``tools`` (a list,
         empty for tool history alone) renders the catalogue and keeps ``messages`` as sent; the
         reasoning controls reach the template as they do on the chat path."""
@@ -10859,6 +10867,30 @@ class MLXInferenceBackend:
             limit = max_new_tokens,
             enable_thinking = enable_thinking,
         )
+        sampling = dict(
+            temperature = temperature,
+            top_p = top_p,
+            top_k = int(top_k or 0),
+            min_p = float(min_p or 0.0),
+        )
+        if seed is not None:
+            # generate_step builds its sampler only when none is given, so this one carries the chain.
+            sampling["sampler"] = _make_seeded_mlx_sampler(
+                seed,
+                temp = temperature,
+                top_p = top_p,
+                top_k = sampling["top_k"],
+                min_p = sampling["min_p"],
+            )
+        processors = _mlx_sampling_processors(
+            repetition_penalty = repetition_penalty,
+            presence_penalty = presence_penalty,
+            frequency_penalty = frequency_penalty,
+            logit_bias = logit_bias,
+            reasoning_budget = budget,
+        )
+        if processors:
+            sampling["logits_processors"] = processors
         # Matched on the sampled deltas, for the reason _generate_text gives.
         sequences = _mlx_stop_sequences(stop)
         sampled = ""
@@ -10886,13 +10918,11 @@ class MLXInferenceBackend:
                             prompt,
                             audio = [audio_array],
                             max_tokens = max_new_tokens,
-                            # Greedy; the knobs below are load-time state, not caller kwargs.
-                            temperature = 0.0,
+                            **sampling,
                             **self._kv_runtime_quant_kwargs(),
                             **self._kv_quant_generate_kwargs(),
                             **self._kv_window_generate_kwargs(),
                             **self._prefill_step_kwargs(),
-                            **({"logits_processors": [budget]} if budget is not None else {}),
                         )
                     )
                 ) as responses:

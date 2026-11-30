@@ -638,12 +638,19 @@ def test_audio_input_command_carries_only_the_reasoning_controls_set(monkeypatch
     args = dict(messages = [], system_prompt = "", audio_array = [0.0])
 
     list(o.generate_audio_input_response(**args))
-    list(o.generate_audio_input_response(**args, reasoning_effort = "low", preserve_thinking = False))
-    controls = ("enable_thinking", "reasoning_effort", "preserve_thinking")
-    assert [{k: cmd[k] for k in controls if k in cmd} for cmd in sent] == [
-        {},
-        {"reasoning_effort": "low", "preserve_thinking": False},
-    ]
+    set_ = {"reasoning_effort": "low", "preserve_thinking": False, "presence_penalty": 0.5}
+    set_.update(frequency_penalty = 0.25, seed = 0, logit_bias = {"5": 1.0})
+    list(o.generate_audio_input_response(**args, **set_))
+    controls = (
+        "enable_thinking",
+        "reasoning_effort",
+        "preserve_thinking",
+        "presence_penalty",
+        "frequency_penalty",
+        "seed",
+        "logit_bias",
+    )
+    assert [{k: cmd[k] for k in controls if k in cmd} for cmd in sent] == [{}, set_]
 
 
 def test_audio_response_bails_when_unload_pending(monkeypatch):
