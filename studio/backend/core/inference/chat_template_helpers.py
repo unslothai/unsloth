@@ -2791,6 +2791,31 @@ def alternating_turns(messages: list) -> list:
     return turns
 
 
+def merged_user_runs(messages: list) -> list:
+    def _parts(content):
+        if isinstance(content, list):
+            return list(content)
+        return [{"type": "text", "text": content}] if isinstance(content, str) and content else []
+
+    merged: list = []
+    for message in messages or []:
+        prior = merged[-1] if merged else None
+        if (
+            isinstance(message, dict)
+            and isinstance(prior, dict)
+            and message.get("role") == "user"
+            and prior.get("role") == "user"
+        ):
+            if isinstance(prior.get("content"), str) and isinstance(message.get("content"), str):
+                body = "\n\n".join(t for t in (prior["content"], message["content"]) if t)
+            else:
+                body = _parts(prior.get("content")) + _parts(message.get("content"))
+            merged[-1] = {**prior, "content": body}
+            continue
+        merged.append(message)
+    return merged
+
+
 def messages_with_attached_image(
     messages: list,
     system_prompt: str = "",

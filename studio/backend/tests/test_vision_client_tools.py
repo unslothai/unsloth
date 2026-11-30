@@ -1767,3 +1767,30 @@ def test_each_compare_pane_applies_its_own_adapter_state_on_an_image_turn(monkey
 
     assert sorted(events[0::2]) == [(False, True), (True, True)]
     assert events[1::2] == [("generate", True)] * 2
+
+
+def test_an_image_sent_apart_from_its_question_renders_on_a_strict_template():
+    backend, seen = _vision_probe()
+    processor = backend.models["vision-tools"]["processor"]
+    plain = type(processor).apply_chat_template
+
+    def strict(self, messages, **kwargs):
+        roles = [m["role"] for m in messages if m["role"] != "system"]
+        if any(a == b for a, b in zip(roles, roles[1:])):
+            raise ValueError("Conversation roles must alternate user/assistant/user/assistant/...")
+        return plain(self, messages, **kwargs)
+
+    type(processor).apply_chat_template = strict
+    try:
+        _drain(
+            backend,
+            messages = [
+                {"role": "user", "content": [{"type": "image"}]},
+                {"role": "user", "content": "what is in this picture"},
+            ],
+        )
+    finally:
+        type(processor).apply_chat_template = plain
+
+    [user] = [m for m in seen["messages"] if m["role"] == "user"]
+    assert [p["type"] for p in user["content"]] == ["image", "text"]
