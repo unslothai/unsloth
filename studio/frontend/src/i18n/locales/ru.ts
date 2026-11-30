@@ -1737,6 +1737,8 @@ export const ru = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "Не удалось загрузить доверенные папки.",
       trustedFoldersSaveError: "Не удалось сохранить доверенные папки.",
+      trustedFoldersAdd: "Добавить папку",
+      trustedFoldersChooseTitle: "Выберите доверенную папку",
     },
     debugging: {
       description: "Читайте журналы Unsloth, не выходя из приложения.",

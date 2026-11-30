@@ -1891,6 +1891,8 @@ export const id = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "Tidak dapat memuat folder tepercaya.",
       trustedFoldersSaveError: "Tidak dapat menyimpan folder tepercaya.",
+      trustedFoldersAdd: "Tambah folder",
+      trustedFoldersChooseTitle: "Pilih folder tepercaya",
     },
     debugging: {
       description: "Baca log Unsloth tanpa meninggalkan aplikasi.",

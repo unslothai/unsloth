@@ -1736,6 +1736,8 @@ export const ptBR = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "Não foi possível carregar as pastas confiáveis.",
       trustedFoldersSaveError: "Não foi possível salvar as pastas confiáveis.",
+      trustedFoldersAdd: "Adicionar pasta",
+      trustedFoldersChooseTitle: "Escolher uma pasta confiável",
     },
     debugging: {
       description: "Leia os logs do Unsloth sem sair do app.",

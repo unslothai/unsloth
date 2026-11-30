@@ -15,6 +15,35 @@ export function parseTrustedFolders(text: string): string[] {
     .filter((line) => line.length > 0);
 }
 
+function normalizeFolderForCompare(folder: string): string {
+  const trimmed = folder.trim();
+  const isWindows = /^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\");
+  if (isWindows) {
+    const slashed = trimmed.replace(/\//g, "\\");
+    if (/^[a-zA-Z]:\\+$/.test(slashed)) return `${slashed.slice(0, 2)}\\`;
+    return slashed.replace(/\\+$/, "");
+  }
+  if (/^\/+$/.test(trimmed)) return "/";
+  return trimmed.replace(/\/+$/, "");
+}
+
+export function appendTrustedFolder(
+  draft: string,
+  folder: string,
+): { draft: string; folders: string[]; added: boolean } {
+  const trimmed = folder.trim();
+  const existing = parseTrustedFolders(draft);
+  if (!trimmed) {
+    return { draft, folders: existing, added: false };
+  }
+  const target = normalizeFolderForCompare(trimmed);
+  if (existing.some((entry) => normalizeFolderForCompare(entry) === target)) {
+    return { draft, folders: existing, added: false };
+  }
+  const folders = [...existing, trimmed];
+  return { draft: folders.join("\n"), folders, added: true };
+}
+
 export async function loadTrustedToolFolders(fallbackMessage: string): Promise<string[]> {
   const res = await authFetch(ROUTE);
   // An older backend: hide the row instead of showing an unactionable error.

@@ -1906,6 +1906,8 @@ export const pl = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "Nie udało się wczytać zaufanych folderów.",
       trustedFoldersSaveError: "Nie udało się zapisać zaufanych folderów.",
+      trustedFoldersAdd: "Dodaj folder",
+      trustedFoldersChooseTitle: "Wybierz zaufany folder",
     },
     debugging: {
       description: "Czytaj dzienniki Unsloth bez opuszczania aplikacji.",

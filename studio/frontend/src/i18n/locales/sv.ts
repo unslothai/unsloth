@@ -1830,6 +1830,8 @@ export const sv = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "Det gick inte att läsa in de betrodda mapparna.",
       trustedFoldersSaveError: "Det gick inte att spara de betrodda mapparna.",
+      trustedFoldersAdd: "Lägg till mapp",
+      trustedFoldersChooseTitle: "Välj en betrodd mapp",
     },
     debugging: {
       description: "Läs Unsloths loggar utan att lämna appen.",

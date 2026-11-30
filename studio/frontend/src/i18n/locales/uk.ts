@@ -1901,6 +1901,8 @@ export const uk = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "Не вдалося завантажити довірені папки.",
       trustedFoldersSaveError: "Не вдалося зберегти довірені папки.",
+      trustedFoldersAdd: "Додати папку",
+      trustedFoldersChooseTitle: "Виберіть довірену папку",
     },
     debugging: {
       description: "Читайте журнали Unsloth, не виходячи із застосунку.",

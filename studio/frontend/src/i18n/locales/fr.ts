@@ -1738,6 +1738,8 @@ export const fr = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "Impossible de charger les dossiers de confiance.",
       trustedFoldersSaveError: "Impossible d'enregistrer les dossiers de confiance.",
+      trustedFoldersAdd: "Ajouter un dossier",
+      trustedFoldersChooseTitle: "Choisir un dossier de confiance",
     },
     debugging: {
       description: "Consultez les journaux d'Unsloth sans quitter l'application.",

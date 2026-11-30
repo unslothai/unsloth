@@ -1736,6 +1736,8 @@ export const ja = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "信頼済みフォルダーを読み込めませんでした。",
       trustedFoldersSaveError: "信頼済みフォルダーを保存できませんでした。",
+      trustedFoldersAdd: "フォルダーを追加",
+      trustedFoldersChooseTitle: "信頼済みフォルダーを選択",
     },
     debugging: {
       description: "アプリを離れずに Unsloth のログを確認できます。",

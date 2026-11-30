@@ -1607,6 +1607,8 @@ export const it = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "Impossibile caricare le cartelle attendibili.",
       trustedFoldersSaveError: "Impossibile salvare le cartelle attendibili.",
+      trustedFoldersAdd: "Aggiungi cartella",
+      trustedFoldersChooseTitle: "Scegli una cartella attendibile",
     },
     debugging: {
       description: "Leggi i log di Unsloth senza uscire dall'app.",

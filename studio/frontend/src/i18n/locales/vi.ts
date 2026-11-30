@@ -1896,6 +1896,8 @@ export const vi = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "Không thể tải các thư mục tin cậy.",
       trustedFoldersSaveError: "Không thể lưu các thư mục tin cậy.",
+      trustedFoldersAdd: "Thêm thư mục",
+      trustedFoldersChooseTitle: "Chọn thư mục tin cậy",
     },
     debugging: {
       description: "Đọc nhật ký Unsloth mà không cần rời khỏi ứng dụng.",

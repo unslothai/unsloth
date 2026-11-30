@@ -1798,6 +1798,8 @@ export const he = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "לא ניתן לטעון את התיקיות המהימנות.",
       trustedFoldersSaveError: "לא ניתן לשמור את התיקיות המהימנות.",
+      trustedFoldersAdd: "הוסף תיקייה",
+      trustedFoldersChooseTitle: "בחר תיקייה מהימנה",
     },
     debugging: {
       description: "קרא את יומני Unsloth בלי לצאת מהאפליקציה.",

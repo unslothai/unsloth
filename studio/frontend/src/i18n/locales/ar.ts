@@ -1734,6 +1734,8 @@ export const ar = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "تعذّر تحميل المجلدات الموثوقة.",
       trustedFoldersSaveError: "تعذّر حفظ المجلدات الموثوقة.",
+      trustedFoldersAdd: "إضافة مجلد",
+      trustedFoldersChooseTitle: "اختر مجلدًا موثوقًا",
     },
     debugging: {
       description: "اقرأ سجلات Unsloth دون مغادرة التطبيق.",

@@ -1738,6 +1738,8 @@ export const hi = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "भरोसेमंद फ़ोल्डर लोड नहीं हो सके।",
       trustedFoldersSaveError: "भरोसेमंद फ़ोल्डर सहेजे नहीं जा सके।",
+      trustedFoldersAdd: "फ़ोल्डर जोड़ें",
+      trustedFoldersChooseTitle: "भरोसेमंद फ़ोल्डर चुनें",
     },
     debugging: {
       description: "ऐप छोड़े बिना Unsloth के लॉग पढ़ें।",

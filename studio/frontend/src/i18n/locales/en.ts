@@ -1743,6 +1743,8 @@ export const en = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "Could not load the trusted folders.",
       trustedFoldersSaveError: "Could not save the trusted folders.",
+      trustedFoldersAdd: "Add folder",
+      trustedFoldersChooseTitle: "Choose a trusted folder",
     },
     debugging: {
       description: "Read the Unsloth logs without leaving the app.",

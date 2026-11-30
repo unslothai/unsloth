@@ -1896,6 +1896,8 @@ export const cs = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "Důvěryhodné složky se nepodařilo načíst.",
       trustedFoldersSaveError: "Důvěryhodné složky se nepodařilo uložit.",
+      trustedFoldersAdd: "Přidat složku",
+      trustedFoldersChooseTitle: "Vybrat důvěryhodnou složku",
     },
     debugging: {
       description: "Čtěte protokoly Unsloth, aniž byste opustili aplikaci.",

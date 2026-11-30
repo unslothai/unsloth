@@ -1912,6 +1912,8 @@ export const nl = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "De vertrouwde mappen konden niet worden geladen.",
       trustedFoldersSaveError: "De vertrouwde mappen konden niet worden opgeslagen.",
+      trustedFoldersAdd: "Map toevoegen",
+      trustedFoldersChooseTitle: "Kies een vertrouwde map",
     },
     debugging: {
       description: "Lees de Unsloth-logboeken zonder de app te verlaten.",

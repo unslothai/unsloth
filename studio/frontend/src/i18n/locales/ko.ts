@@ -1734,6 +1734,8 @@ export const ko = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "신뢰할 수 있는 폴더를 불러오지 못했습니다.",
       trustedFoldersSaveError: "신뢰할 수 있는 폴더를 저장하지 못했습니다.",
+      trustedFoldersAdd: "폴더 추가",
+      trustedFoldersChooseTitle: "신뢰할 수 있는 폴더 선택",
     },
     debugging: {
       description: "앱을 벗어나지 않고 Unsloth 로그를 확인하세요.",
