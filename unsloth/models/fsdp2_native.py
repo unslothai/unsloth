@@ -3726,6 +3726,15 @@ def native_save_optimizer(
     return state
 
 
+def _has_shardable_optimizer_state(state):
+    """True if any per-parameter tensor is non-scalar (Adam moments, SGD momentum); `step` stays whole."""
+    for entry in (state.get("state") or {}).values():
+        values = entry.values() if isinstance(entry, dict) else (entry,)
+        if any(isinstance(v, torch.Tensor) and v.dim() > 0 for v in values):
+            return True
+    return False
+
+
 def native_load_optimizer(model, optimizer, path_or_state):
     """Collective: every rank reads the full optimizer state (CPU) and keeps only its own shards. A
     directory written by native_save_optimizer_sharded is read sharded instead (each rank its slice)."""
@@ -3749,6 +3758,8 @@ def native_load_optimizer(model, optimizer, path_or_state):
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
     rename_optimizer_state_for(inner, state)
     unstepped = _unstepped_optimizer_params(root, inner, state)
+    # Nothing to shard: torch's full-state load raises "Expected device to be set"; load it as local state.
+    full = _has_shardable_optimizer_state(state)
     # Torch refuses trainable params without state; requires_grad off keeps them stateless.
     try:
         for param in unstepped:
@@ -3757,7 +3768,7 @@ def native_load_optimizer(model, optimizer, path_or_state):
             root,
             inner,
             state,
-            options = StateDictOptions(full_state_dict = True),
+            options = StateDictOptions(full_state_dict = full),
         )
     finally:
         for param in unstepped:
