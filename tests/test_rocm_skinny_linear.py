@@ -35,7 +35,12 @@ def _load(hip = "7.0", env = None):
     }
     old_hip, old_cuda = torch.version.hip, torch.version.cuda
     old_env = {k: os.environ.get(k) for k in env}
-    os.environ.update(env)
+    # None: the variable is unset, so the module's own default applies.
+    for k, v in env.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
     torch.version.hip = hip
     torch.version.cuda = (old_cuda or "12.8") if hip is None else None
     try:
@@ -70,7 +75,12 @@ def test_cuda_build_loads_triton_kernel_unless_disabled():
     [
         ("1", (8, 9), True),
         ("1", (7, 5), False),
-        ("1", (8, 0), False),
+        (None, (8, 9), True),
+        (None, (8, 0), True),
+        (None, (8, 6), False),
+        ("1", (8, 0), True),
+        ("1", (8, 6), False),
+        ("0", (8, 0), False),
         ("1", (9, 0), False),
         ("1", (10, 0), False),
         ("all", (8, 0), True),
@@ -236,7 +246,7 @@ def test_decode_gate_refuses_non_decode_shapes_on_cpu():
 
 
 def test_fast_linear_forward_hook_is_rocm_gated():
-    """The hook sits before the 16-bit decode GEMM, only behind _ROCM_SKINNY_LINEAR, which needs torch.version.hip
+    """Hook before the 16-bit decode GEMM, behind _ROCM_SKINNY_LINEAR, which needs a ROCm build
     (or a CUDA build) and the kill switch unset, and returns early only when the kernel took the call."""
     src = UTILS.read_text(encoding = "utf-8")
     tree = ast.parse(src)
@@ -248,7 +258,7 @@ def test_fast_linear_forward_hook_is_rocm_gated():
     assert flag
     guard = ast.unparse(flag[0].test)
     for term in (
-        "torch.version.hip is not None",
+        "_is_rocm_torch(torch)",
         "UNSLOTH_ROCM_SKINNY_LINEAR",
         "torch.version.cuda is not None",
         "UNSLOTH_CUDA_SKINNY_LINEAR",
