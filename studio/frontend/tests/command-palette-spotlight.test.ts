@@ -206,7 +206,6 @@ test("scheduleAfterModalClose waits until modal unmounts even on 240Hz displays"
     () => clock,
   );
 
-  // Simulate 240Hz (~4ms per frame): 50 frames = 200ms > 180ms exit animation.
   while (queue.length > 0) {
     const next = queue.shift()!;
     clock += 4;
@@ -269,7 +268,6 @@ test("retryShortcutUntilHandled waits for lazy shortcut registration and stops i
   }
   assert.equal(attempts, 4);
 
-  // Stops immediately when shouldContinue turns false (e.g. navigated away).
   let abortedAttempts = 0;
   let stayOnRoute = true;
   retryShortcutUntilHandled(
@@ -435,7 +433,6 @@ test("sortRunnableScheduledTasks orders enabled tasks before paused tasks alphab
     sorted.map((task) => task.id),
     ["3", "2", "4", "1"],
   );
-  // Does not mutate input order.
   assert.equal(input[0].id, "1");
 });
 
@@ -477,16 +474,14 @@ test("Spotlight component wires loaded models, MCP, skills, safe permissions, an
     new URL("../src/components/command-palette-spotlight.tsx", import.meta.url),
     "utf8",
   );
-  // Polls loaded models while open (never disables tracking with a constant false).
   assert.match(spotlightSource, /useLoadedModels\(\s*isOpen,?\s*\)/);
   assert.doesNotMatch(spotlightSource, /useLoadedModels\(\s*isOpen,\s*false/);
-  // Direct onSelect handlers must not be double-curried (() => runAndClose(...)).
+  // Don't double-curry onSelect handlers: () => runAndClose(...) never runs the action.
   assert.doesNotMatch(
     spotlightSource,
     /const handle(?:UnloadAll|ManageMcpServers|SwitchModel|ToggleMcp|ToggleSkills) = \(\) =>\s*runAndClose\(/,
   );
-  // Sidebar and Find-in-page actions must not be gated by modal-refusing shortcut availability
-  // while the palette itself is open, and must defer until after close().
+  // Sidebar, Find and model-picker must defer via runAfterClose, not useShortcutAvailable (refuses while a modal is open).
   assert.doesNotMatch(paletteSource, /useShortcutAvailable\("toggleSidebar"/);
   assert.doesNotMatch(paletteSource, /useShortcutAvailable\("findInPage"/);
   assert.doesNotMatch(spotlightSource, /useShortcutAvailable\("openModelPicker"/);
@@ -501,13 +496,10 @@ test("Spotlight component wires loaded models, MCP, skills, safe permissions, an
     paletteSource,
     /runAfterClose\(\(\) => void triggerShortcut\("toggleSidebar"\)\)/,
   );
-  // Batch unload calls ejectLoadedModel directly (avoiding per-row toast spam) and refreshes.
   assert.match(spotlightSource, /unloadAllLoadedModels\(entries,\s*ejectLoadedModel\)/);
   assert.match(spotlightSource, /refreshLoadedModels\(\)/);
-  // Guards permission switches so Full Access cannot be silently enabled.
   assert.match(spotlightSource, /if \(!isDirectPermissionMode\(mode\)\) return;/);
   assert.doesNotMatch(spotlightSource, /setPermissionMode\("full"\)/);
-  // Wires MCP toggle, cross-route MCP servers dialog, Skills switch, and Scheduled Tasks runNow.
   assert.match(spotlightSource, /setMcpEnabledForChat/);
   assert.match(spotlightSource, /useMcpServersDialogStore\.getState\(\)\.setOpen\(true\)/);
   assert.match(spotlightSource, /navigate\(\{ to: "\/chat" \}\)\.then/);
@@ -517,7 +509,7 @@ test("Spotlight component wires loaded models, MCP, skills, safe permissions, an
     /useScheduledTasksStore\s*\.getState\(\)\s*\.runNow\(task\.id\)/,
   );
   assert.match(spotlightSource, /useUnseenScheduledRuns\.getState\(\)\.clearTask\(task\.id\)/);
-  // Static items must not hardcode English-only cmdk value slugs, keeping localized labels searchable.
+  // No English-only cmdk value slugs: they would make localized labels unsearchable.
   assert.doesNotMatch(spotlightSource, /value="switch-chat-model"/);
   assert.doesNotMatch(spotlightSource, /value="toggle-mcp-for-chat"/);
   assert.doesNotMatch(spotlightSource, /value="manage-mcp-servers"/);

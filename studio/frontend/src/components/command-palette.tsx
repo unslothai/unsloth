@@ -262,7 +262,7 @@ function PaletteContent() {
     action();
   };
 
-  // Defer actions whose handlers refuse an open/exiting modal until the dialog unmounts.
+  // Shortcut predicates refuse while a dialog is open; defer until it unmounts.
   const runAfterClose = (action: () => void) => () => {
     close();
     scheduleAfterModalClose(

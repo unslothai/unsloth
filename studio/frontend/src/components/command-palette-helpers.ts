@@ -9,11 +9,7 @@ import type { LoadedModelEntry } from "@/features/loaded-models";
 // eslint-disable-next-line no-restricted-imports -- Type-only leaf import; scheduled-tasks barrel is startup-only.
 import type { ScheduledTask } from "@/features/scheduled-tasks/api";
 
-/**
- * Permission modes that may be switched directly from the command palette.
- * `"full"` is deliberately excluded so the palette never bypasses the Full Access
- * safety confirmation dialog.
- */
+/** Excludes "full" so the palette never bypasses the Full Access confirmation dialog. */
 export const PALETTE_PERMISSION_MODES = ["ask", "auto", "off"] as const;
 
 export type DirectPermissionMode = (typeof PALETTE_PERMISSION_MODES)[number];
@@ -24,7 +20,6 @@ export function isDirectPermissionMode(
   return (PALETTE_PERMISSION_MODES as readonly string[]).includes(mode);
 }
 
-/** Models that can currently be unloaded (excludes models still loading). */
 export function ejectableLoadedModels(
   entries: readonly LoadedModelEntry[],
 ): LoadedModelEntry[] {
@@ -45,11 +40,7 @@ function isEjectFreed(outcome: EjectOutcomeLike): boolean {
   return outcome.status === "ejected" || outcome.status === "alreadyFree";
 }
 
-/**
- * Unloads every ejectable model sequentially and summarizes the outcome without throwing,
- * so confirmation dialogs (e.g. stopping running chats) never cancel one another and a single
- * runtime error never hides the rest of the freed models.
- */
+/** Ejects one at a time and never throws, so stop-chat prompts can't cancel each other or one failure hide the rest. */
 export async function unloadAllLoadedModels(
   entries: readonly LoadedModelEntry[],
   eject: (entry: LoadedModelEntry) => Promise<EjectOutcomeLike>,
@@ -65,7 +56,7 @@ export async function unloadAllLoadedModels(
   for (const entry of targets) {
     try {
       const outcome = await eject(entry);
-      // The user cancelled the stop-running-chats prompt: not a failure, so no error toast.
+      // Declined stop-chats prompt is not a failure.
       if (outcome && outcome.status === "declined") {
         declined += 1;
       } else if (isEjectFreed(outcome)) {
@@ -115,7 +106,6 @@ export function isScheduledTaskActive(task: ScheduledTask): boolean {
   return status === "queued" || status === "running";
 }
 
-/** Enabled tasks first, then paused, sorted alphabetically by title for predictable navigation. */
 export function sortRunnableScheduledTasks(
   tasks: readonly ScheduledTask[],
 ): ScheduledTask[] {
@@ -143,12 +133,7 @@ export function scheduledTaskKeywords(
   return keywords;
 }
 
-/**
- * Waits until the command-palette modal has fully unmounted (removing Radix's `aria-hidden`
- * overlay) before dispatching an action whose shortcut predicate requires an uncovered surface.
- * Uses elapsed wall-clock time rather than frame count so high-refresh displays (120-240 Hz)
- * never expire before the 180 ms exit animation finishes.
- */
+/** Runs action once the modal has closed. Uses wall-clock time, not frame count, so 120-240 Hz displays never expire before the 180 ms exit animation. */
 export function scheduleAfterModalClose(
   action: () => void,
   isModalStillOpen: () => boolean,
@@ -169,11 +154,7 @@ export function scheduleAfterModalClose(
   scheduleFrame(step);
 }
 
-/**
- * Retries a shortcut dispatch across animation frames until it succeeds (returns `true`),
- * `shouldContinue()` turns false (e.g. the user navigated away), or `maxWaitMs` elapses.
- * Handles lazy route chunks (such as `ChatPageSlot`) that register shortcuts after navigation.
- */
+/** Retries across animation frames because lazy routes (e.g. ChatPageSlot) register shortcuts after navigation. */
 export function retryShortcutUntilHandled(
   attempt: () => boolean,
   shouldContinue: () => boolean = () => true,

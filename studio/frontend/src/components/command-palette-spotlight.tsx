@@ -93,7 +93,7 @@ function StatusPill({
 }) {
   return (
     <span
-      // Hides CommandItem's trailing ml-auto tick, which otherwise splits the space and centres the pill.
+      // Hides CommandItem's trailing ml-auto tick, which would otherwise centre the pill.
       data-slot="command-shortcut"
       className={cn(
         "ml-auto inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-ui-11 font-normal",
@@ -169,13 +169,11 @@ export function CommandPaletteSpotlight({
     pathname === "/chat" &&
     Boolean((location.search as Record<string, unknown> | undefined)?.compare);
 
-  // Loaded models: poll and read status only while the palette is open.
   const { entries, ejecting, eject, refresh: refreshLoadedModels } = useLoadedModels(
     isOpen,
   );
   const ejectable = useMemo(() => ejectableLoadedModels(entries), [entries]);
 
-  // Scheduled tasks: refresh whenever the palette opens so Run Now reflects current state.
   const tasks = useScheduledTasksStore((s) => s.tasks);
   useEffect(() => {
     if (!isOpen) return;
@@ -183,7 +181,6 @@ export function CommandPaletteSpotlight({
   }, [isOpen]);
   const sortedTasks = useMemo(() => sortRunnableScheduledTasks(tasks), [tasks]);
 
-  // Chat controls: MCP, Skills, Permissions, Model Picker.
   const mcpEnabledForChat = useChatRuntimeStore((s) => s.mcpEnabledForChat);
   const setMcpEnabledForChat = useChatRuntimeStore(
     (s) => s.setMcpEnabledForChat,
