@@ -626,6 +626,26 @@ def test_audio_input_generation_bails_when_unload_pending(monkeypatch):
     o._gen_lock.release()
 
 
+def test_audio_input_command_carries_only_the_reasoning_controls_set(monkeypatch):
+    o = _bare_orchestrator()
+    o.active_model_name, sent = "m", []
+    monkeypatch.setattr(o, "_ensure_subprocess_alive", lambda: True)
+    monkeypatch.setattr(o, "_claim_worker", lambda _cancel: None)
+    monkeypatch.setattr(o, "_release_worker", lambda _cancel: None)
+    monkeypatch.setattr(o, "_send_cmd", sent.append)
+    monkeypatch.setattr(o, "_direct_reader", lambda *_a: (None, None, lambda: None))
+    monkeypatch.setattr(o, "_consume_token_stream", lambda *_a, **_k: iter(()))
+    args = dict(messages = [], system_prompt = "", audio_array = [0.0])
+
+    list(o.generate_audio_input_response(**args))
+    list(o.generate_audio_input_response(**args, reasoning_effort = "low", preserve_thinking = False))
+    controls = ("enable_thinking", "reasoning_effort", "preserve_thinking")
+    assert [{k: cmd[k] for k in controls if k in cmd} for cmd in sent] == [
+        {},
+        {"reasoning_effort": "low", "preserve_thinking": False},
+    ]
+
+
 def test_audio_response_bails_when_unload_pending(monkeypatch):
     o = _bare_orchestrator()
     monkeypatch.setattr(o, "_ensure_subprocess_alive", lambda: True)

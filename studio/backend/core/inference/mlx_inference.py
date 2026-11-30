@@ -2386,6 +2386,7 @@ def _render_registered_vlm_prompt(
     num_audios = 0,
     continue_final_message = False,
     tools = None,
+    **template_kwargs,
 ):
     """Resumes a partial from the swept messages, since a raw partial could close the turn."""
     from mlx_vlm import prompt_utils
@@ -2428,6 +2429,7 @@ def _render_registered_vlm_prompt(
         num_images = num_images,
         num_audios = num_audios,
         **({"tools": tools} if tools else {}),
+        **template_kwargs,
     )
     if isinstance(rendered, str) and rendered.strip():
         # A prefilled open "<think>" would resume the answer inside the reasoning block.
@@ -10750,13 +10752,17 @@ class MLXInferenceBackend:
         extra_audio_arrays = None,
         speak = False,
         tools = None,
+        enable_thinking = None,
+        reasoning_effort = None,
+        preserve_thinking = None,
         **_sampler,
     ):
         """Audio-input chat (omni models): waveform in, incremental text deltas out (the audio route
         forwards deltas, unlike the snapshot-diffing text/vision paths). Greedy, so the worker's
         sampler kwargs go unused. ``speak`` answers in the model's own voice instead: the reply
         text, then one ``{"speech": <base64 wav>, "sample_rate": ...}`` item. ``tools`` (a list,
-        empty for tool history alone) renders the catalogue and keeps ``messages`` as sent."""
+        empty for tool history alone) renders the catalogue and keeps ``messages`` as sent; the
+        reasoning controls reach the template as they do on the chat path."""
         entry = self.models.get(self.active_model_name) or {}
         if entry.get("audio_type") != "audio_vlm":
             raise RuntimeError(
@@ -10780,36 +10786,79 @@ class MLXInferenceBackend:
             system_prompt = "You are an assistant that transcribes speech accurately."
 
         audio_messages = messages_with_attached_image(
-            alternating_turns(messages) if tools is None else messages,
+            alternating_turns(messages, keep_reasoning = True) if tools is None else messages,
             system_prompt = system_prompt,
             fallback_user_text = "Please transcribe this audio.",
             image = 0,
             audio = audio_array,
         )
+        from core.inference.chat_template_helpers import (
+            chat_render_target,
+            fit_reasoning_kwargs,
+        )
+
+        target = chat_render_target(self._processor)
+        controls = {
+            key: value
+            for key, value in (
+                ("enable_thinking", enable_thinking),
+                ("reasoning_effort", reasoning_effort),
+                ("preserve_thinking", preserve_thinking),
+            )
+            if value is not None
+        }
         prompt = _render_registered_vlm_prompt(
             self._processor,
             self._model,
             audio_messages,
             num_images = 0,
             num_audios = 1,
-            **({"tools": tools} if tools else {}),
+            # Fitted to the template that renders, as the chat path fits them; this renderer passes
+            # them on unchecked.
+            **fit_reasoning_kwargs(target, {**({"tools": tools} if tools else {}), **controls}),
         )
         if prompt is None:
             raise RuntimeError(
                 "mlx-vlm has no registered prompt renderer for this model family; "
                 "cannot build an audio prompt."
             )
+        # A prompt that opens the thought leaves its opener out of the sampled text.
+        prefill = _think_prefix(
+            prompt,
+            getattr(target, "all_special_tokens", None),
+            audio_messages,
+            False,
+        )
 
-        max_new_tokens = self._generation_limit(
+        requested = max_new_tokens
+        # The clip's one placeholder stands for all its frames, on any load, so count them as
+        # GGUF does; an uncountable clip falls back to the usual count.
+        counted = self._count_media_prompt_tokens(prompt, audio = [audio_array])
+        max_new_tokens, prompt_n = self._sized_generation(
             prompt,
             max_new_tokens,
+            None if counted is None else range(counted),
             audio = [audio_array],
             cap = UNSET_GENERATION_BUDGET,
         )
         logger.info("MLX audio-input generating: prompt_len=%d", len(prompt))
         markers = detect_reasoning_channel_markers(self._processor)
-        normalizer = make_reasoning_normalizer(markers) if markers is not None else None
-        budget = self._reasoning_budget_processor(prompt, markers)
+        normalizer = (
+            # A prompt ending in the opener (Gemma 4 after a tool result) starts inside the thought.
+            make_reasoning_normalizer(
+                markers, in_reasoning = prompt_opens_reasoning_channel(prompt, markers)
+            )
+            if markers is not None
+            else None
+        )
+        budget = self._reasoning_budget_processor(
+            prompt,
+            markers,
+            prompt_n = prompt_n,
+            max_tokens = requested,
+            limit = max_new_tokens,
+            enable_thinking = enable_thinking,
+        )
         # Matched on the sampled deltas, for the reason _generate_text gives.
         sequences = _mlx_stop_sequences(stop)
         sampled = ""
@@ -10826,6 +10875,8 @@ class MLXInferenceBackend:
             self._release_vlm_snapshots()
             generation_scope.enter_context(self._generation_scopes("vision", "audio"))
             final_response = None
+            if prefill:
+                yield prefill
             try:
                 with closing(
                     _iter_vlm_responses(

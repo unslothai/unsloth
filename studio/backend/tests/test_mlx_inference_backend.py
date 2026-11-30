@@ -5470,7 +5470,8 @@ def test_mlx_generate_audio_input_deltas_and_reject(monkeypatch):
     backend._prefill_step = 8192
     list(backend.generate_audio_input_response(**args))
     assert calls["kwargs"]["prefill_step_size"] == 8192
-    backend._prefill_step, backend._reasoning_budget_processor = None, lambda prompt, _m: prompt
+    backend._prefill_step = None
+    backend._reasoning_budget_processor = lambda prompt, _m, **_kw: prompt
     list(backend.generate_audio_input_response(**args))
     assert calls["kwargs"]["logits_processors"] == ["P<audio>"]
     assert calls["messages"][-1]["content"][1:] == [{"type": "text", "text": "what is said?"}]
@@ -5548,6 +5549,116 @@ def test_mlx_generate_audio_input_deltas_and_reject(monkeypatch):
     backend.models["m"]["audio_type"] = None
     with pytest.raises(RuntimeError, match = "not supported .* MLX"):
         next(backend.generate_audio_input_response(**args))
+
+
+def test_an_audio_reply_renders_reasoning_controls_and_sizes_its_thinking_budget(monkeypatch):
+    from core.inference import mlx_inference
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    seen, rendered, streamed, replayed, opens = [], [], {}, [], [""]
+    stats = dict(prompt_tokens = 5, prompt_tps = 1.0, generation_tokens = 1, generation_tps = 1.0)
+
+    def _fake_stream(model, processor, prompt, **kwargs):
+        streamed.update(kwargs)
+        yield SimpleNamespace(text = "ok", **stats)
+
+    def _apply_chat_template(_processor, _config, messages, **kwargs):
+        controls = ("enable_thinking", "reasoning_effort", "preserve_thinking")
+        rendered.append({k: v for k, v in kwargs.items() if k in controls})
+        replayed.append([m.get("reasoning_content") for m in messages])
+        return "P<audio>" + opens[0]
+
+    prompt_utils = types.ModuleType("mlx_vlm.prompt_utils")
+    prompt_utils.MODEL_CONFIG = {"gemma3n": object()}
+    prompt_utils.apply_chat_template = _apply_chat_template
+    fake_vlm = types.ModuleType("mlx_vlm")
+    fake_vlm.stream_generate, fake_vlm.prompt_utils = _fake_stream, prompt_utils
+    monkeypatch.setitem(sys.modules, "mlx_vlm", fake_vlm)
+    monkeypatch.setitem(sys.modules, "mlx_vlm.prompt_utils", prompt_utils)
+    backend = MLXInferenceBackend.__new__(MLXInferenceBackend)
+    backend._generation_lock = threading.Lock()
+    backend._model, backend._processor = _audio_model(), _audio_processor()
+    backend.active_model_name, backend.last_generation_stats = "m", None
+    backend.models = {"m": {"audio_type": "audio_vlm"}}
+    budget = lambda _tokens, logits: logits
+    backend._reasoning_budget_processor = lambda _p, _m, **kw: seen.append(kw) or budget
+    # Unset, the media default stops the reply before the window does.
+    sized = {None: (2048, 5), 64: (64, 5)}
+    backend._sized_generation = lambda _p, limit, *_a, **_kw: sized[limit]
+    backend._count_media_prompt_tokens = lambda *_a, **_k: None
+    args = dict(messages = [{"role": "user", "content": "hi"}], system_prompt = "", audio_array = [0.0])
+
+    list(backend.generate_audio_input_response(**args, max_new_tokens = None, enable_thinking = True))
+    # A follow-up keeps the earlier thought for a template that replays it, as chat does.
+    args["messages"] = [
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "A", "reasoning_content": "because"},
+        *args["messages"],
+    ]
+    controls = dict(reasoning_effort = "low", preserve_thinking = True)
+    list(backend.generate_audio_input_response(**args, max_new_tokens = 64, **controls))
+    assert seen == [
+        dict(prompt_n = 5, max_tokens = None, limit = 2048, enable_thinking = True),
+        dict(prompt_n = 5, max_tokens = 64, limit = 64, enable_thinking = None),
+    ]
+    assert rendered == [{"enable_thinking": True}, controls]
+    assert replayed[-1][-3:] == [None, "because", None]
+    assert streamed["max_tokens"] == 64 and streamed["logits_processors"] == [budget]
+
+    # An effort the rendering template rejects is fitted as chat fits it; here that template is the
+    # nested tokenizer's, as on LFM3-Audio.
+    backend._processor.tokenizer.chat_template = (
+        "{%- if reasoning_effort not in ['low', 'xhigh'] %}{{- raise_exception('no') }}{%- endif %}"
+    )
+    list(backend.generate_audio_input_response(**args, max_new_tokens = 64, reasoning_effort = "high"))
+    assert rendered[-1]["reasoning_effort"] in ("low", "xhigh")
+    # A prompt that opens the thought starts the reply with its opener, as the chat path does.
+    opens[0] = "<think>\n"
+    assert list(backend.generate_audio_input_response(**args, max_new_tokens = 64)) == [
+        "<think>\n",
+        "ok",
+    ]
+    # A prompt ending in a channel opener (Gemma 4 after a tool result) starts inside the thought.
+    started = []
+    channel = ("<|channel>thought\n", "<channel|>")
+    monkeypatch.setattr(
+        mlx_inference, "detect_reasoning_channel_markers", lambda *_a, **_k: channel
+    )
+    monkeypatch.setattr(
+        mlx_inference,
+        "make_reasoning_normalizer",
+        lambda _m, in_reasoning = False: started.append(in_reasoning)
+        or SimpleNamespace(feed = str, finish = str, drain = str),
+    )
+    for opens[0] in ("<|channel>thought\n", ""):
+        list(backend.generate_audio_input_response(**args, max_new_tokens = 64))
+    assert started == [True, False]
+
+
+def test_an_audio_reply_is_sized_from_the_clip_frames_without_a_context_budget(monkeypatch):
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    fake_vlm = types.ModuleType("mlx_vlm")
+    fake_vlm.stream_generate = lambda *_a, **_k: iter(())
+    monkeypatch.setitem(sys.modules, "mlx_vlm", fake_vlm)
+    backend, seen, counted = MLXInferenceBackend.__new__(MLXInferenceBackend), [], []
+    backend._generation_lock = threading.Lock()
+    backend._model, backend._processor = _audio_model(), _audio_processor()
+    backend.active_model_name, backend.last_generation_stats = "m", None
+    backend.models, backend._kv_context_budget = {"m": {"audio_type": "audio_vlm"}}, None
+    # An audio-only load reads no images, which must not leave the clip uncounted.
+    backend._reads_vision_input = lambda: False
+    monkeypatch.setattr(
+        "core.inference.mlx_inference._render_registered_vlm_prompt", lambda *_a, **_k: "P<audio>"
+    )
+    backend._count_media_prompt_tokens = lambda _p, audio = None: counted.append(audio) or 90
+    backend._count_prompt_tokens = lambda *_a: pytest.fail("the placeholder count was used")
+    backend._prompt_within_window = lambda _p, tokens, *_a: len(tokens)
+    backend._reasoning_budget_processor = lambda _p, _m, **kw: seen.append(kw["prompt_n"])
+    args = dict(messages = [{"role": "user", "content": "hi"}], system_prompt = "", audio_array = [0.0])
+
+    list(backend.generate_audio_input_response(**args, max_new_tokens = 64))
+    assert seen == [90] and counted == [[[0.0]]]
 
 
 @pytest.mark.parametrize(
