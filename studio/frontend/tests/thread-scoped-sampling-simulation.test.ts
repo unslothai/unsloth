@@ -349,6 +349,49 @@ async function settle(
   });
 }
 
+test("resetting a prompt during a chat read also clears the queued and new-chat defaults", async (t) => {
+  enableCountedTimers(t);
+  const w = await raceWorld();
+  await w.store().hydratePersistedSettings();
+  w.store().setParams({ ...w.store().params, systemPrompt: "old default" });
+  w.beginOpen("A");
+  w.store().setParams({ ...w.store().params, systemPrompt: "" }, { resetPrompts: ["old default"] });
+  w.finishOpen("A", { systemPrompt: "existing chat" });
+  assert.equal(w.mod.threadScopedDefault("systemPrompt"), "");
+  await settle(w.mod, (ms) => t.mock.timers.tick(ms));
+  assert.ok(settingsHttp.puts.every((patch) => !("forgetSystemPrompts" in patch)));
+  assert.equal((settingsHttp.settings.inferenceParams as { systemPrompt: string }).systemPrompt, INSTALLATION.systemPrompt);
+});
+
+test("a preset deleted inside the save debounce still clears the matching persisted default", async (t) => {
+  enableCountedTimers(t);
+  const w = await raceWorld();
+  await w.store().hydratePersistedSettings();
+  w.open("A");
+  const preset = { name: "Temporary", params: { ...w.store().params, systemPrompt: INSTALLATION.systemPrompt } };
+  w.store().setCustomPresets([preset]);
+  w.store().setCustomPresets([]);
+  await w.mod.flushPendingChatSettings();
+  assert.equal((settingsHttp.settings.inferenceParams as typeof INSTALLATION).systemPrompt, "");
+  assert.deepEqual(settingsHttp.settings.customPresets, []);
+});
+
+test("a concurrent duplicate preset survives deletion and restores the new-chat default in this tab", async (t) => {
+  enableCountedTimers(t);
+  const w = await raceWorld();
+  const first = { name: "First", params: { systemPrompt: INSTALLATION.systemPrompt } };
+  settingsHttp.settings.customPresets = [first];
+  await w.store().hydratePersistedSettings();
+  w.open("A");
+  settingsHttp.beforeConditionalApply = () => {
+    settingsHttp.settings = { ...settingsHttp.settings, customPresets: [first, { ...first, name: "Second" }] };
+  };
+  w.store().setCustomPresets([]);
+  await w.mod.flushPendingChatSettings();
+  assert.deepEqual(w.store().customPresets.map((preset: {name: string}) => preset.name), ["Second"]);
+  assert.equal(w.mod.threadScopedDefault("systemPrompt"), INSTALLATION.systemPrompt);
+});
+
 test("B1: a slider moved while /api/chat/settings is still in flight survives it", async (t) => {
   enableCountedTimers(t);
   const w = await raceWorld();

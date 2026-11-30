@@ -536,8 +536,36 @@ const ATOMIC_SETTING_KEYS = new Set<string>(["ragSource"]);
 // Merged one level deeper so two edits to different fields in one debounce both survive.
 const NESTED_MAP_SETTING_KEYS = new Set<string>(["inferenceParamsByModel"]);
 
+// Discard the superseded value. Writing an unconditional empty string here would erase a newer
+// value saved by another window before the backend processes the conditional removal.
+function dropQueuedPromptWrites(patch: SettingsPatch, removed: ReadonlySet<string>): void {
+  const drop = (params: PersistedInferenceParams): PersistedInferenceParams => {
+    if (!params.systemPrompt || !removed.has(params.systemPrompt)) return params;
+    const next = { ...params };
+    delete next.systemPrompt;
+    return next;
+  };
+  if (patch.inferenceParams) patch.inferenceParams = drop(patch.inferenceParams);
+  if (patch.inferenceParamsByModel) {
+    patch.inferenceParamsByModel = Object.fromEntries(
+      Object.entries(patch.inferenceParamsByModel).map(([id, params]) => [id, drop(params)]),
+    );
+  }
+}
+
 function mergePatch(into: SettingsPatch, more: SettingsPatch): void {
   // The server forgets before it merges, so an older queued edit to a forgotten key goes too.
+  if (more.forgetSystemPrompts?.length) {
+    dropQueuedPromptWrites(into, new Set(more.forgetSystemPrompts));
+    into.forgetSystemPrompts = [...new Set([...(into.forgetSystemPrompts ?? []), ...more.forgetSystemPrompts])];
+  }
+  if (more.retiredPresetPrompts) {
+    const merged = { ...into.retiredPresetPrompts };
+    for (const [name, prompts] of Object.entries(more.retiredPresetPrompts)) {
+      merged[name] = [...new Set([...(Object.hasOwn(merged, name) ? merged[name] : []), ...prompts])];
+    }
+    into.retiredPresetPrompts = merged;
+  }
   const forget = more.forgetInferenceParamsByModel;
   if (forget) {
     const byModel = into.inferenceParamsByModel;
@@ -554,7 +582,7 @@ function mergePatch(into: SettingsPatch, more: SettingsPatch): void {
     into.forgetInferenceParamsByModel = merged;
   }
   for (const [key, value] of Object.entries(more)) {
-    if (key === "forgetInferenceParamsByModel") {
+    if (key === "forgetInferenceParamsByModel" || key === "forgetSystemPrompts" || key === "retiredPresetPrompts") {
       continue;
     }
     const intoAny = into as Record<string, unknown>;
@@ -600,8 +628,24 @@ async function flushSettingsPatch(keepalive = false): Promise<void> {
   if (Object.keys(pendingPatch).length === 0) return;
   const patch = pendingPatch;
   pendingPatch = {};
+  const presetsVersion = customPresetsMutationVersion;
   try {
-    await savePersistedChatSettingsPatch(patch, { keepalive });
+    const saved = await savePersistedChatSettingsPatch(patch, { keepalive });
+    if (patch.forgetSystemPrompts || patch.retiredPresetPrompts) {
+      useChatRuntimeStore.setState((state) => {
+        const next: Partial<ChatRuntimeStore> = {};
+        if (patch.retiredPresetPrompts && customPresetsMutationVersion === presetsVersion) {
+          next.customPresets = getHydratedCustomPresets(saved, state);
+        }
+        // The response precedes any prompt edit still waiting in the queue.
+        if (pendingPatch.forgetSystemPrompts || pendingPatch.retiredPresetPrompts ||
+            pendingPatch.inferenceParams?.systemPrompt !== undefined) return next;
+        const affected = new Set([
+          "", ...(patch.forgetSystemPrompts ?? []), ...Object.values(patch.retiredPresetPrompts ?? {}).flat(),
+        ]);
+        return { ...next, ...updatePromptDefaults(state, affected, saved) };
+      });
+    }
   } catch (error) {
     // extra="forbid" refuses the whole body on one bad field; drop the fields the server named.
     const { patch: retryable, progressed } = retryablePatchAfterFailure(
@@ -613,7 +657,8 @@ async function flushSettingsPatch(keepalive = false): Promise<void> {
     mergePatch(retryPatch, pendingPatch);
     pendingPatch = retryPatch;
     warnSettingsPersistenceFailure();
-    if (progressed && !keepalive && Object.keys(pendingPatch).length > 0) {
+    if (progressed && Object.keys(pendingPatch).length > 0 &&
+        (!keepalive || (typeof document !== "undefined" && document.visibilityState === "visible"))) {
       scheduleSettingsFlush();
     }
   }
@@ -629,11 +674,11 @@ function settingsWritesAreDrained(): boolean {
   );
 }
 
-function enqueueSettingsFlush(): Promise<void> {
+function enqueueSettingsFlush(keepalive = false): Promise<void> {
   unsettledFlushes += 1;
   inflightFlush = inflightFlush
     .catch(() => undefined)
-    .then(() => flushSettingsPatch())
+    .then(() => flushSettingsPatch(keepalive))
     .finally(() => {
       unsettledFlushes -= 1;
     });
@@ -650,7 +695,15 @@ function scheduleSettingsFlush(): void {
 
 function saveSettingsPatch(patch: SettingsPatch): void {
   mergePatch(pendingPatch, patch);
-  scheduleSettingsFlush();
+  if (patch.forgetSystemPrompts?.length || patch.retiredPresetPrompts) {
+    // Serialize after the rest of this click (including the preset fallback) and
+    // dispatch while the document is alive, even if the user immediately closes it.
+    if (pendingTimer !== null) clearTimeout(pendingTimer);
+    pendingTimer = null;
+    void enqueueSettingsFlush(true);
+  } else {
+    scheduleSettingsFlush();
+  }
 }
 
 // A wedged PATCH must not hold a send open past this.
@@ -1335,6 +1388,39 @@ function withoutCapturedThreadEdits(
     (shared as Record<string, unknown>)[key] = value;
   }
   return shared;
+}
+
+/** With no response yet, clear the observed values optimistically. Reconcile those same values on ack. */
+function updatePromptDefaults(
+  state: ChatRuntimeStore,
+  affected: ReadonlySet<string>,
+  saved?: SettingsPatch,
+): Partial<ChatRuntimeStore> {
+  const byModel = { ...state.paramsByModel };
+  for (const [id, params] of Object.entries(byModel)) {
+    if (params.systemPrompt === undefined || !affected.has(params.systemPrompt) ||
+        pendingPatch.inferenceParamsByModel?.[id]?.systemPrompt !== undefined) continue;
+    const prompt = saved?.inferenceParamsByModel?.[id]?.systemPrompt;
+    const next: PersistedInferenceParams = { ...params, systemPrompt: prompt ?? "" };
+    if (saved && prompt === undefined) delete next.systemPrompt;
+    byModel[id] = next;
+  }
+  const model = state.rememberParamsPerModel && state.params.checkpoint
+    ? byModel[state.params.checkpoint]?.systemPrompt : undefined;
+  const prompt = model ?? saved?.inferenceParams?.systemPrompt ?? "";
+  if (globalThreadScopedDefaults && affected.has(globalThreadScopedDefaults.systemPrompt ?? "")) {
+    globalThreadScopedDefaults = { ...globalThreadScopedDefaults, systemPrompt: prompt };
+  }
+  if (pairingWindowDefaults && affected.has(pairingWindowDefaults.systemPrompt ?? "")) {
+    pairingWindowDefaults = { ...pairingWindowDefaults, systemPrompt: prompt };
+  }
+  const held = hydratedDefaultsByHeldField.get("systemPrompt");
+  if (typeof held === "string" && affected.has(held)) hydratedDefaultsByHeldField.set("systemPrompt", prompt);
+  return {
+    paramsByModel: byModel,
+    ...(saved && state.activeThreadId === null && affected.has(state.params.systemPrompt ?? "")
+      ? { params: { ...state.params, systemPrompt: prompt } } : {}),
+  };
 }
 
 function noteThreadScopedDefaults(shared: PersistedInferenceParams): void {
@@ -2989,6 +3075,8 @@ type ChatRuntimeStore = {
       persist?: boolean;
       trackQueuedSettings?: boolean;
       minPChoiceEdited?: boolean;
+      resetPrompts?: string[];
+      fromDeletedPreset?: boolean;
       fromModelDefaults?: boolean;
       maxTokensCap?: number;
       migrateOwnedGlobalQwenDefaults?: boolean;
@@ -3508,13 +3596,14 @@ function forgetModelParams(
   state: ChatRuntimeStore,
   outgoing: Record<string, PersistedInferenceParams> | null,
   modelId: string,
+  preservePrompt: boolean,
 ): Record<string, PersistedInferenceParams> | null {
   if (!(state.rememberParamsPerModel && modelId && state.settingsHydrated)) {
     return outgoing;
   }
   const current = outgoing ?? state.paramsByModel;
   const chatOwnsSampling = threadCapturesSampling();
-  const forgotten: string[] = presetPickForgetsKeys(state.params);
+  const forgotten: string[] = presetPickForgetsKeys(state.params, preservePrompt);
   if (!chatOwnsSampling) {
     modelsShowingPresetPick.add(modelId);
   }
@@ -3533,19 +3622,19 @@ function forgetModelParams(
 }
 
 // With a chat open, the pick leaves the sampling that chat captures in model memory.
-function presetPickForgetsKeys(params: InferenceParams): (keyof PresetOwnedParams)[] {
+function presetPickForgetsKeys(params: InferenceParams, preservePrompt = false): (keyof PresetOwnedParams)[] {
   const chatOwnsSampling = threadCapturesSampling();
   const keys = Object.keys(getPresetOwnedParams(params)) as (keyof PresetOwnedParams)[];
-  return keys.filter((key) => !(chatOwnsSampling && isThreadScopedParamKey(key)));
+  return keys.filter((key) => !(preservePrompt && key === "systemPrompt") && !(chatOwnsSampling && isThreadScopedParamKey(key)));
 }
 
 /** Every preset-owned value the installation keeps, minus the sampling an open chat captures. */
-function persistPresetDefaults(params: InferenceParams): void {
+function persistPresetDefaults(params: InferenceParams, preservePrompt: boolean): void {
   const chatOwnsSampling = threadCapturesSampling();
   const owned = getPresetOwnedParams(params) as Record<string, unknown>;
   const defaults = Object.fromEntries(
     Object.entries(owned).filter(
-      ([key]) => !(chatOwnsSampling && isThreadScopedParamKey(key)),
+      ([key]) => !(preservePrompt && key === "systemPrompt") && !(chatOwnsSampling && isThreadScopedParamKey(key)),
     ),
   ) as PersistedInferenceParams;
   if (hasKeys(defaults)) {
@@ -5150,15 +5239,24 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         options?.persist !== false
           ? withoutCapturedThreadEdits(changedParams, fromModelDefaults)
           : changedParams;
+      const resetPrompts = persistingGlobally && nextParams.systemPrompt === "" && options?.resetPrompts
+        ? new Set(options.resetPrompts.filter(Boolean))
+        : undefined;
+      if (options?.fromDeletedPreset) delete sharedParams.systemPrompt;
+      if (resetPrompts?.size) {
+        // Capture the chat edit above, then let the server conditionally clear shared defaults.
+        delete sharedParams.systemPrompt;
+        saveSettingsPatch({ forgetSystemPrompts: [...resetPrompts] });
+      }
       if (options?.pinsSampling === true && options?.persist !== false) {
         for (const key of RECOMMENDED_SAMPLING_KEYS) captureThreadScopedEdit(key);
       }
       // An edit belongs to the model the params now describe, so a call moving checkpoint and
       // sliders at once files them under the destination.
       const fromPreset = options?.fromPreset === true;
-      if (fromPreset) presetForgottenKeys = presetPickForgetsKeys(state.params);
+      if (fromPreset) presetForgottenKeys = presetPickForgetsKeys(state.params, !!options?.fromDeletedPreset);
       const paramsByModel = fromPreset
-        ? forgetModelParams(state, outgoing, nextParams.checkpoint)
+        ? forgetModelParams(state, outgoing, nextParams.checkpoint, !!options?.fromDeletedPreset)
         : getParamsByModelAfterEdit(
             state,
             outgoing,
@@ -5174,7 +5272,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         );
         // The row is forgotten and an unmoved value sends nothing, so the defaults need the whole preset.
         if (fromPreset) {
-          persistPresetDefaults(nextParams);
+          persistPresetDefaults(nextParams, !!options?.fromDeletedPreset);
         }
         // Level with what was just written, or a chat opened later this session falls back to the
         // sampling from before this model loaded.
@@ -5188,6 +5286,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       return {
         params: effective,
         ...(paramsByModel ? { paramsByModel } : {}),
+        ...(resetPrompts?.size
+          ? updatePromptDefaults({ ...state, paramsByModel: paramsByModel ?? state.paramsByModel }, resetPrompts)
+          : {}),
         ...(queuedSettingsChanged
           ? { queuedSettingsEpoch: state.queuedSettingsEpoch + 1 }
           : {}),
@@ -5220,8 +5321,19 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           editCustomPresets[preset.name] = preset;
         }
       }
-      if (hasKeys(editCustomPresets)) saveSettingsPatch({ editCustomPresets });
-      return { customPresets };
+      if (!hasKeys(editCustomPresets)) return { customPresets };
+      const retired = state.customPresets.filter((preset) =>
+        Object.hasOwn(editCustomPresets, preset.name) &&
+        preset.params.systemPrompt !== editCustomPresets[preset.name]?.params.systemPrompt,
+      );
+      const retiredPresetPrompts = Object.fromEntries(
+        retired.map((preset) => [preset.name, [preset.params.systemPrompt ?? ""]]),
+      );
+      const retained = new Set(customPresets.map((preset) => preset.params.systemPrompt));
+      const removed = new Set(retired.map((preset) => preset.params.systemPrompt).filter((p) => p && !retained.has(p)));
+      if (removed.size) dropQueuedPromptWrites(pendingPatch, removed);
+      saveSettingsPatch({ editCustomPresets, ...(retired.length ? { retiredPresetPrompts } : {}) });
+      return { customPresets, ...(removed.size ? updatePromptDefaults(state, removed) : {}) };
     }),
   setActivePreset: (activePreset) =>
     set(() => {

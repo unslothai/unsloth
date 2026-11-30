@@ -120,6 +120,7 @@ import {
 } from "./provider-capabilities";
 import {
   isLocalModelPath,
+  threadScopedDefault,
   UNLIMITED_TOOL_CALLS,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
@@ -673,6 +674,8 @@ export function ChatSettingsPanel({
   const baseContext = loadedContextLength;
   const [presetNameInput, setPresetNameInput] = useState(activePreset);
   const [systemPromptEditorOpen, setSystemPromptEditorOpen] = useState(false);
+  const [promptResetRequested, setPromptResetRequested] = useState(false);
+  const promptsAtOpen = useRef({ chat: "", default: "" });
   // Held here, not in the dialog: the Sheet/aside switch at the compact breakpoint remounts it.
   const [systemPromptEditorDraft, setSystemPromptEditorDraft] =
     useState<SystemPromptEditorValue | null>(null);
@@ -1011,7 +1014,7 @@ export function ChatSettingsPanel({
       if (fallbackPreset) {
         setParams(
           applyPresetParamsWithinCurrentLimits(fallbackPreset),
-          { minPChoiceEdited: true, fromPreset: true },
+          { minPChoiceEdited: true, fromPreset: true, fromDeletedPreset: true },
         );
         if (fallbackPreset.loadConfig) {
           applyPresetLoadConfig(fallbackPreset.loadConfig);
@@ -1024,6 +1027,8 @@ export function ChatSettingsPanel({
 
   function openSystemPromptEditor() {
     setSystemPromptEditorDraft(null);
+    setPromptResetRequested(false);
+    promptsAtOpen.current = { chat: currentSystemPrompt, default: threadScopedDefault("systemPrompt") ?? "" };
     setSystemPromptEditorOpen(true);
   }
 
@@ -1033,7 +1038,10 @@ export function ChatSettingsPanel({
       ? getPresetSource(activePreset)
       : "modified";
     setActivePresetSource(nextSource);
-    setParams(nextParams);
+    const resetPrompts = promptResetRequested && !value.systemPrompt
+      ? [promptsAtOpen.current.chat, promptsAtOpen.current.default]
+      : undefined;
+    setParams(nextParams, { resetPrompts });
   }
 
   useEffect(() => {
@@ -1727,11 +1735,15 @@ export function ChatSettingsPanel({
         systemPrompt={currentSystemPrompt}
         systemVariables={currentSystemVariables}
         onSave={saveSystemPromptEditor}
+        onReset={() => setPromptResetRequested(true)}
+        resetRequested={promptResetRequested}
+        canResetDefault={Boolean(promptsAtOpen.current.default)}
+        saveDisabled={!settingsHydrated}
         draft={systemPromptEditorDraft}
         onDraftChange={setSystemPromptEditorDraft}
         title="Edit System Prompt"
         description="This prompt is part of the current configuration and saves with the preset."
-        helperText="Use this for longer edits. Save writes back to the active configuration only. Insert variables with {{ env }}."
+        helperText="Reset clears the prompt for this chat and new chats when you save. Insert variables with {{ env }}."
       />
     </>
   );

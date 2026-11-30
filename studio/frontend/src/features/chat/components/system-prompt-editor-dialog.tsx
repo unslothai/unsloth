@@ -45,6 +45,10 @@ type SystemPromptEditorDialogProps = SystemPromptEditorValue & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSave: (value: SystemPromptEditorValue) => void;
+  onReset?: () => void;
+  resetRequested?: boolean;
+  canResetDefault?: boolean;
+  saveDisabled?: boolean;
   /** An unsaved edit held by the caller, so it survives the body remounting. */
   draft?: SystemPromptEditorValue | null;
   onDraftChange?: (draft: SystemPromptEditorValue) => void;
@@ -75,6 +79,10 @@ function SystemPromptEditorBody({
   systemPrompt,
   systemVariables,
   onSave,
+  onReset,
+  resetRequested,
+  canResetDefault,
+  saveDisabled,
   draft,
   onDraftChange,
   onClose,
@@ -105,7 +113,7 @@ function SystemPromptEditorBody({
   );
   const variablesError = getPromptVariablesError(variablesDraft);
   const dirty =
-    promptDraft !== systemPrompt || variablesDraft !== systemVariables;
+    promptDraft !== systemPrompt || variablesDraft !== systemVariables || (resetRequested && !promptDraft);
 
   function save() {
     if (variablesError) {
@@ -225,8 +233,11 @@ function SystemPromptEditorBody({
         <Button
           type="button"
           variant="ghost"
-          onClick={() => setPromptDraft("")}
-          disabled={promptDraft.length === 0}
+          onClick={() => {
+            setPromptDraft("");
+            onReset?.();
+          }}
+          disabled={!promptDraft && (!canResetDefault || resetRequested)}
           className="text-muted-foreground"
         >
           Reset
@@ -238,7 +249,7 @@ function SystemPromptEditorBody({
           <Button
             type="button"
             onClick={save}
-            disabled={!dirty || Boolean(variablesError)}
+            disabled={saveDisabled || !dirty || Boolean(variablesError)}
           >
             Save
           </Button>

@@ -3,6 +3,7 @@
 
 import {
   getChatSettings,
+  lastObservedChatSettings,
   saveChatSettingsPatch,
   saveChatSettingsPatchIfCurrent,
   type ChatSettingsPath,
@@ -10,6 +11,7 @@ import {
   type PersistedChatSettings,
   type PersistedInferenceParams,
 } from "../api/chat-settings-api";
+import { planPromptRemoval, type PromptRemoval } from "./prompt-removal";
 import { isMinPMode, normalizeSavedMinP } from "../lib/min-p-policy";
 import { normalizePresetLoadConfig } from "../presets/preset-load-config";
 import {
@@ -580,12 +582,32 @@ export async function loadChatSettingsWithLegacyImport(): Promise<LoadedChatSett
 }
 
 export async function savePersistedChatSettingsPatch(
-  patch: PersistedChatSettings,
+  changes: PersistedChatSettings & PromptRemoval,
   options: { keepalive?: boolean } = {},
 ): Promise<PersistedChatSettings> {
-  return normalizeSavedChatSettings(
-    await saveChatSettingsPatch(sanitizeChatSettings(patch), options),
-  );
+  const { forgetSystemPrompts, retiredPresetPrompts, ...settings } = changes;
+  const patch = sanitizeChatSettings(settings);
+  if (!forgetSystemPrompts?.length && !retiredPresetPrompts) {
+    return normalizeSavedChatSettings(await saveChatSettingsPatch(patch, options));
+  }
+
+  // Use the existing protocol so new and old servers apply the same guarded update.
+  let current = lastObservedChatSettings() ?? await getChatSettings(options);
+  const removal = { forgetSystemPrompts, retiredPresetPrompts };
+  let editsApplied = false;
+  let plan = planPromptRemoval(current, patch, removal);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const result = await saveChatSettingsPatchIfCurrent(
+      plan.expected, plan.patch, plan.expectedAbsent, [], { ...options, requireSupport: true },
+    );
+    editsApplied ||= result.applied;
+    current = result.settings;
+    plan = planPromptRemoval(current, patch, removal, editsApplied);
+    // A cached snapshot can omit a model another window just saved. Use the transaction's
+    // response to catch those matching defaults without replaying the user's other edits.
+    if (editsApplied && !plan.clearsDefaults) return normalizeSavedChatSettings(current);
+  }
+  throw new Error("Chat settings changed while removing the system prompt");
 }
 
 export async function savePersistedChatSettingsPatchIfCurrent(
