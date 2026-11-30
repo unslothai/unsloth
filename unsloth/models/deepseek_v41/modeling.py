@@ -362,8 +362,7 @@ def ensure_grouped_lora():
 
 
 def ensure_checkpoint_replay():
-    """Install unsloth_zoo's decoder-layer checkpoint replay: a recompute must see the group state it first saw,
-    not state later layers overwrote. Idempotent."""
+    """Idempotent: unsloth_zoo checkpoint replay, so recomputes see the first-seen group state."""
     if getattr(DeepseekV41DecoderLayer.__call__, "_unsloth_patched", False):
         return True
     try:
@@ -448,9 +447,16 @@ class DeepseekV41HyperConnection(nn.Module):
         return pre, post, comb
 
 
-def hc_pre(x, pre_mix):
-    """model.py:959-962: collapse [b, s, hc, d] to [b, s, d] with pre_mix [b, s, hc]."""
+def _hc_pre_upcast(x, pre_mix):
     return torch.sum(pre_mix.unsqueeze(-1) * x.float(), dim = 2).to(x.dtype)
+
+
+def hc_pre(x, pre_mix):
+    """Collapses [b, s, hc, d] to [b, s, d] (model.py:959-962); an FP32 pre_mix keeps autograd from
+    saving an FP32 stream copy (2x bf16); bf16/fp16 to fp32 is exact: grads match bitwise."""
+    if pre_mix.dtype != torch.float32:
+        return _hc_pre_upcast(x, pre_mix)
+    return torch.sum(pre_mix.unsqueeze(-1) * x, dim = 2).to(x.dtype)
 
 
 def hc_post(x, residual, post, comb):
@@ -953,8 +959,7 @@ class _TensorTableStore:
         self.nbytes = weight.numel() * weight.element_size()
 
     def resident_on(self, device):
-        """unsloth_zoo asks whether a lookup on ``device`` needs a host round trip: rows held in memory on that
-        device gather there directly."""
+        """True if the weight is on device, so a lookup there needs no host round trip."""
         return self.weight.device == device
 
     def gather(
@@ -1676,6 +1681,20 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
         r"(^|\.)image_(start|end|newline)$",
     ]
     _keys_to_ignore_on_load_missing = [r"engram_tables\.\d+\.weight_scale_inv$"]
+
+    def post_init(self):
+        """transformers 4.x post_init raises for a _keep_in_fp32_modules entry no parameter name contains; a config
+        with no KV source layer (a cut-down / pruned copy) builds no compressor. Drop such entries there (they match
+        nothing anyway); transformers 5 has no such check and keeps the class lists."""
+        from .convert import _transformers_major
+
+        if _transformers_major() < 5:
+            present = {part for name, _ in self.named_parameters() for part in name.split(".")}
+            for attr in ("_keep_in_fp32_modules", "_keep_in_fp32_modules_strict"):
+                keep = getattr(self, attr, None)
+                if keep:
+                    setattr(self, attr, [m for m in keep if m in present])
+        return super().post_init()
 
     def gradient_checkpointing_enable(
         self,

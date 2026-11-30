@@ -110,6 +110,37 @@ def test_plain_calls_only(strided):
     assert Q.plain_qkv(m, (q[..., ::2], k[..., ::2], v[..., ::2]), {}) is None
 
 
+def test_marker_admits_only_its_probed_dtype(strided):
+    m = Q.StridedCudnn((0,), torch.bfloat16)
+    q, k, v = _qkv()
+    assert Q.plain_qkv(m, (q, k, v), {}) is not None
+    assert Q.plain_qkv(m, (q.half(), k.half(), v.half()), {}) is None
+    for other in (copy.deepcopy(m), pickle.loads(pickle.dumps(m))):
+        assert other.dtype is torch.bfloat16 and other.cards == m.cards
+
+
+def test_reinstall_at_a_new_dtype_probes_it(monkeypatch):
+    _tq, model = _tiny_qwen21()
+    pipe = types.SimpleNamespace(transformer = model)
+    seen = []
+    _fake_card(monkeypatch)
+    monkeypatch.setattr(
+        Q, "strided_matches", lambda dev, dtype, h, d: seen.append(dtype) or dtype == torch.bfloat16
+    )
+    _pin(model, attention_dispatch.AttentionBackendName._NATIVE_CUDNN)
+    assert Q.install(pipe, "_native_cudnn", _TARGET) == 2
+    assert all(b.dtype is torch.bfloat16 for b in _backends(model))
+    half = types.SimpleNamespace(device = "cuda:0", dtype = torch.float16)
+    assert Q.install(pipe, "_native_cudnn", half) == 0 and torch.float16 in seen
+    assert all(b.dtype is torch.bfloat16 for b in _backends(model))
+
+
+def test_strided_incumbent_races_under_its_own_name():
+    contiguous = attention_dispatch.AttentionBackendName._NATIVE_CUDNN
+    assert D._race_name(contiguous) == "dispatch:_native_cudnn"
+    assert D._race_name(Q.StridedCudnn((0,), torch.bfloat16)) == "dispatch:_native_cudnn:strided"
+
+
 def test_unprobed_card_keeps_diffusers():
     q, k, v = _qkv()
     assert (
@@ -282,18 +313,38 @@ def test_real_processor_decode_call_takes_the_strided_path(monkeypatch, strided)
     assert torch.equal(got, ref)
 
 
-def test_attention_hook_installs_on_cudnn_pins():
-    import inspect
-
+def _apply_with_hooks(monkeypatch, backend, nvidia):
+    """Runs the real ``_apply_attention_backend`` on a fake DiT and records each strided install it calls."""
     from core.inference import diffusion_attention as A
+    from core.inference import diffusion_flux3_attn as F3
 
-    src = inspect.getsource(A._apply_attention_backend)
-    branch = src[
-        src.index(
-            'if backend == "_native_cudnn" and target is not None and _is_cuda_nvidia(target):'
-        ) :
-    ]
-    assert "install_q21_strided(pipe, backend, target, logger)" in branch[:600]
+    pinned, installs = [], []
+    dit = types.SimpleNamespace(set_attention_backend = pinned.append)
+    pipe = types.SimpleNamespace(transformer = dit)
+    monkeypatch.setattr(A, "_attention_dits", lambda p: [dit])
+    monkeypatch.setattr(A, "_is_cuda_nvidia", lambda t: nvidia)
+    monkeypatch.setattr(A, "_cudnn_serves_pipe", lambda *a, **k: True)
+    monkeypatch.setattr(A, "_ensure_attention_backend_installed", lambda *a, **k: None)
+    monkeypatch.setattr(A, "guard_rocm_fused_sdpa", lambda *a, **k: None)
+    monkeypatch.setattr(A, "install_rocm_contiguous_kv", lambda *a, **k: False)
+    monkeypatch.setattr(A, "_reset_global_backend_to_native", lambda *a, **k: None)
+    monkeypatch.setattr(Q, "install", lambda *a: installs.append(("q21", a)))
+    monkeypatch.setattr(F3, "install", lambda *a: installs.append(("flux3", a)))
+    logger = types.SimpleNamespace(info = lambda *a, **k: None, warning = lambda *a, **k: None)
+    engaged = A._apply_attention_backend(pipe, backend, logger = logger, target = _TARGET)
+    return engaged, pinned, installs, pipe, logger
+
+
+def test_attention_hook_installs_on_cudnn_pins(monkeypatch):
+    engaged, pinned, installs, pipe, logger = _apply_with_hooks(monkeypatch, "_native_cudnn", True)
+    assert engaged == "_native_cudnn" and pinned == ["_native_cudnn"]
+    assert ("q21", (pipe, "_native_cudnn", _TARGET, logger)) in installs
+
+
+@pytest.mark.parametrize("backend,nvidia", [("_native_cudnn", False), ("_native_math", True)])
+def test_attention_hook_skips_other_pins(monkeypatch, backend, nvidia):
+    engaged, pinned, installs, _, _ = _apply_with_hooks(monkeypatch, backend, nvidia)
+    assert engaged == backend and pinned == [backend] and installs == []
 
 
 # ----------------------------------------------------------------------------------------------------- CUDA
@@ -323,5 +374,6 @@ def test_strided_equals_diffusers_cudnn_bitwise(sq, sk):
     ref = attention_dispatch._native_cudnn_attention(q, k, v)
     got = Q.strided_cudnn_attention(q, k, v)
     assert torch.equal(ref, got) and torch.equal(ref.flatten(2, 3), got.flatten(2, 3))
-    # no output copy: the processor's flatten is a view
-    assert got.flatten(2, 3).is_contiguous()
+    # no output copy: a contiguous [B, S, H, D] output makes the processor's flatten a view
+    flat = got.flatten(2, 3)
+    assert got.is_contiguous() and flat.data_ptr() == got.data_ptr() and flat._base is not None

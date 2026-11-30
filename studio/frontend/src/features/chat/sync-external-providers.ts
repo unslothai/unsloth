@@ -30,6 +30,11 @@ import {
 } from "./model-catalog";
 import { learnModelDisplayNames } from "./model-display-names";
 import {
+  normalizeAutoCompactPercent,
+  normalizeAutoCompactPercentByModel,
+  normalizeCompactionMode,
+} from "./utils/auto-compaction";
+import {
   CLAUDE_AGENT_PROVIDER_TYPE,
   CUSTOM_BACKEND_PROVIDER_TYPE,
   CUSTOM_PROVIDER_DISPLAY_NAME,
@@ -44,6 +49,7 @@ import {
   learnCatalogModelCapabilities,
   loadNewModelChecksAt,
   newModelCheckOf,
+  parseExternalModelId,
   type NewModelCheckInterval,
   saveNewModelCheckAt,
   LEGACY_CUSTOM_PROVIDER_TYPE,
@@ -60,6 +66,7 @@ import {
   supportsRemoteModelCatalog,
   toExternalBackendProviderType,
 } from "./external-providers";
+import { clearDeletedProviderSelection, useChatRuntimeStore } from "./stores/chat-runtime-store";
 import {
   providerSavesInFlight,
   useExternalProvidersStore,
@@ -255,6 +262,7 @@ export async function syncExternalProvidersFromBackend(
   existingProviders: ExternalProviderConfig[],
   isCurrent?: () => boolean,
 ): Promise<ExternalProviderConfig[]> {
+  const selected = parseExternalModelId(useChatRuntimeStore.getState().params.checkpoint);
   const [registryRows, loadedConfigRows] = await Promise.all([
     listProviderRegistry(),
     listProviderConfigs(),
@@ -281,6 +289,11 @@ export async function syncExternalProvidersFromBackend(
 
   if (isCurrent && !isCurrent()) return existingProviders;
   pruneExternalProviderApiKeys(loadedConfigRows.map((config) => config.id));
+  // Check the full server list, including switched-off connections. The selection can
+  // outlive the provider in local storage if it was deleted before this tab opened.
+  if (selected && !loadedConfigRows.some((config) => config.id === selected.providerId)) {
+    clearDeletedProviderSelection(selected.providerId);
+  }
 
   const existingById = new Map<string, ExternalProviderConfig>();
   // Switched-off rows first, so a row in both lists keeps the caller's copy.
@@ -379,6 +392,11 @@ export async function syncExternalProvidersFromBackend(
         availableModels: resolvedAvailableModels,
         maxOutputTokens: config.max_output_tokens ?? undefined,
         autoCompactTokens: config.auto_compact_tokens ?? undefined,
+        autoCompactPercent: normalizeAutoCompactPercent(config.auto_compact_percent),
+        autoCompactPercentByModel: normalizeAutoCompactPercentByModel(
+          config.auto_compact_percent_by_model,
+        ),
+        compactionMode: normalizeCompactionMode(config.compaction_mode),
         extraHeaders: extraHeadersFromSaved(config.extra_headers),
         reasoningConfig:
           config.provider_type === "custom" &&
@@ -571,7 +589,7 @@ async function listForNewModels(
     baseUrl: provider.baseUrl || null,
     extraHeaders: provider.extraHeaders,
   });
-  learnCatalogModelCapabilities(provider.providerType, listed);
+  learnCatalogModelCapabilities(provider.providerType, listed, provider.baseUrl);
   learnModelDisplayNames(provider.providerType, listed);
   const listedIds = pruneProviderModelIds(provider.providerType, [
     ...new Set(listed.map((model) => model.id.trim()).filter((id) => id.length > 0)),

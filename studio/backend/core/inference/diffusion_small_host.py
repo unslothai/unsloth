@@ -66,6 +66,8 @@ SPILL_DIR_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST_SPILL_DIR"
 _SPILL_DISK_MARGIN_MIB = 2048
 # host bytes quantisation holds at once (bias, scale, D2H staging)
 _SPILL_TRANSIENT_MIB = 256
+# Same-width dense encoder: encode RAM ~2x its table; in-RAM route OOM-killed on 12.7 GB T4.
+_DENSE_TE_EMBED_FACTOR = 2
 _SPILL_ALIGN = 64
 _SPILL_PREFIX = "unsloth-int8-spill-"
 # a spill here would be RAM again
@@ -363,6 +365,17 @@ def stored_components(snapshot: Any) -> dict[str, StoredComponent]:
     return out
 
 
+def small_host_components(
+    stored: dict[str, StoredComponent], supplied: Any = ()
+) -> dict[str, StoredComponent]:
+    """The components a pipeline load prices for host RAM: the snapshot's stored components (``stored_components``)
+    minus the ones the load supplies from elsewhere (pre-built pipe kwargs: a GGUF / pre-quantized denoiser, a hosted
+    encoder or VAE). The loader's small-host decision and the float16 encoder pick both call this, so they price the
+    same set."""
+    skip = set(supplied or ())
+    return {name: comp for name, comp in stored.items() if name not in skip}
+
+
 def resolve_snapshot_dir(repo_or_dir: Any, cache_dir: Any = None) -> Optional[Path]:
     """Local diffusers dir for a repo id (cache only) or path."""
     try:
@@ -447,6 +460,90 @@ class SmallHostDecision:
     dense_denoiser: bool = False
 
 
+def small_host_ineligible(compute_dtype: Any, *, device: str) -> Optional[str]:
+    """Why the route cannot engage whatever the weights hold, else None; known before any download."""
+    if small_host_disabled():
+        return f"{SMALL_HOST_ENV}=0"
+    if str(device) != "cuda":
+        return "not a CUDA load"
+    compute = _dtype_name(compute_dtype)
+    if compute not in ("float16", "float32"):
+        return f"compute dtype {compute} needs no conversion"
+    return None
+
+
+def _converted_components(components: dict[str, StoredComponent]) -> dict[str, StoredComponent]:
+    """The components a dense load converts on the host: large bf16 ones."""
+    return {
+        name: comp
+        for name, comp in components.items()
+        if comp.dtype == "bfloat16" and comp.mib >= _STREAM_MIN_MIB
+    }
+
+
+def _dense_mib(converted: dict[str, StoredComponent], compute: str) -> int:
+    return int(
+        sum(c.mib * _itemsize(compute) / _itemsize(c.dtype) for c in converted.values())
+        * _CONVERT_MARGIN
+    )
+
+
+def _dense_commit_mib(
+    converted: dict[str, StoredComponent], dense: int, pread_libraries: tuple[str, ...]
+) -> int:
+    # Windows charges each copy-on-write safetensors view to commit until the load ends: stored bytes plus the
+    # converted copy; a component read through ``pread`` (``pread_libraries``) holds no view. Linux / macOS do not
+    # enforce commit.
+    return dense + int(
+        sum(c.mib for c in converted.values() if c.library not in pread_libraries) * _CONVERT_MARGIN
+    )
+
+
+def _dense_fits(
+    dense: int,
+    dense_commit: int,
+    reserve: int,
+    host_available_mib: Optional[int],
+    commit: Optional[int],
+) -> bool:
+    commit_fits = commit is None or dense_commit + reserve <= commit
+    return (
+        host_available_mib is not None
+        and dense + reserve <= int(host_available_mib)
+        and commit_fits
+    )
+
+
+def dense_load_fits(
+    components: dict[str, StoredComponent],
+    compute_dtype: Any,
+    *,
+    host_total_mib: Optional[int],
+    host_available_mib: Optional[int],
+    host_commit_mib: Optional[int] = None,
+    pread_libraries: tuple[str, ...] = (),
+) -> tuple[Optional[bool], int]:
+    """(fits, dense MiB): whether a dense load of ``components`` at ``compute_dtype`` fits host RAM, priced exactly as
+    ``decide_small_host`` prices it (same conversion margin, reserve and commit rule). fits is None when host RAM is
+    unreadable; True when nothing converts."""
+    compute = _dtype_name(compute_dtype)
+    converted = _converted_components(components)
+    if not converted:
+        return True, 0
+    dense = _dense_mib(converted, compute)
+    if host_available_mib is None:
+        return None, dense
+    commit = None if host_commit_mib is None else int(host_commit_mib)
+    reserve = host_reserve_mib(host_total_mib)
+    return _dense_fits(
+        dense,
+        _dense_commit_mib(converted, dense, pread_libraries),
+        reserve,
+        host_available_mib,
+        commit,
+    ), dense
+
+
 def decide_small_host(
     components: dict[str, StoredComponent],
     compute_dtype: Any,
@@ -459,6 +556,7 @@ def decide_small_host(
     pread_libraries: tuple[str, ...] = (),
     spill_free_mib: Optional[int] = None,
     dense_denoiser: bool = False,
+    force: bool = False,
 ) -> SmallHostDecision:
     """Whether this pipeline load takes the small-host route. Only CUDA loads converting large bf16 components
     (fp16 / fp32 compute) change; same-dtype loads already stay memory-mapped. ``host_commit_mib`` (Windows)
@@ -466,51 +564,35 @@ def decide_small_host(
     violation in native code, not a Python error (#13432, #14513). ``spill_free_mib``: ``spill_capacity_mib``, None = no spill.
     ``dense_denoiser``: the caller asked for the unquantised denoiser, so the route keeps it memory-mapped at its
     stored dtype (cast per call) instead of storing it as int8."""
-    if small_host_disabled():
-        return SmallHostDecision(False, f"{SMALL_HOST_ENV}=0")
-    if str(device) != "cuda":
-        return SmallHostDecision(False, "not a CUDA load")
+    skip = small_host_ineligible(compute_dtype, device = device)
+    if skip:
+        return SmallHostDecision(False, skip)
     compute = _dtype_name(compute_dtype)
-    if compute not in ("float16", "float32"):
-        return SmallHostDecision(False, f"compute dtype {compute} needs no conversion")
-    converted = {
-        name: comp
-        for name, comp in components.items()
-        if comp.dtype == "bfloat16" and comp.mib >= _STREAM_MIN_MIB
-    }
+    converted = _converted_components(components)
     if not converted:
         return SmallHostDecision(False, "no large bf16 component to convert")
-    dense = int(
-        sum(c.mib * _itemsize(compute) / _itemsize(c.dtype) for c in converted.values())
-        * _CONVERT_MARGIN
-    )
-    # encoders stay memory-mapped except fp32-kept layers; a DiT lands as int8, or memory-mapped like an encoder
+    dense = _dense_mib(converted, compute)
+    # encoders stay memory-mapped except fp32-kept layers and a token embedding widened to float32
+    # (``prepare_streamed_encoder_`` converts the first parameter's owner on the host: 3.8 GB for Qwen3.5-9B); a DiT
+    # lands as int8, or memory-mapped like an encoder
     route = sum(
         c.mib // 2
         if n in INT8_DENOISER_NAMES and not dense_denoiser
+        else c.kept_fp32_mib * 4 // _itemsize(c.dtype) + _widened_embed_mib(c, compute)
+        if n.startswith("text_encoder")
         else c.kept_fp32_mib * 4 // _itemsize(c.dtype)
-        if n.startswith("text_encoder") or n in INT8_DENOISER_NAMES
+        if n in INT8_DENOISER_NAMES
         else c.mib * _itemsize(compute) // _itemsize(c.dtype)
         for n, c in converted.items()
     )
     reserve = host_reserve_mib(host_total_mib)
-    # Windows charges each copy-on-write safetensors view to commit until the load ends: stored bytes plus the
-    # converted copy; a component read through ``pread`` (``pread_libraries``) holds no view. Linux / macOS do not
-    # enforce commit.
-    dense_commit = dense + int(
-        sum(c.mib for c in converted.values() if c.library not in pread_libraries) * _CONVERT_MARGIN
-    )
+    dense_commit = _dense_commit_mib(converted, dense, pread_libraries)
     storage = {name: comp.dtype for name, comp in converted.items()}
-    forced = small_host_forced()
+    forced = force or small_host_forced()
     if host_available_mib is None and not forced:
         return SmallHostDecision(False, "host RAM unreadable", dense_host_mib = dense)
     commit = None if host_commit_mib is None else int(host_commit_mib)
-    commit_fits = commit is None or dense_commit + reserve <= commit
-    fits = (
-        host_available_mib is not None
-        and dense + reserve <= int(host_available_mib)
-        and commit_fits
-    )
+    fits = _dense_fits(dense, dense_commit, reserve, host_available_mib, commit)
     commit_note = (
         ""
         if commit is None
@@ -553,7 +635,11 @@ def decide_small_host(
     ):
         refuse = _refusal(need, reserve, host_available_mib, "even the low-memory route")
     why = (
-        f"{SMALL_HOST_ENV}=1"
+        (
+            f"{SMALL_HOST_ENV}=1"
+            if small_host_forced()
+            else f"forced by the load (dense {compute} would fit)"
+        )
         if forced and fits
         else f"dense {compute} load needs ~{dense} MiB + {reserve} MiB reserve of host RAM, "
         f"{host_available_mib} MiB available{commit_note}"
@@ -586,16 +672,25 @@ def _spill_choice(
     dit = sum(c.mib // 2 for n, c in converted.items() if n in INT8_DENOISER_NAMES)
     if not dit or spill_free_mib is None or spill_disabled():
         return False, route
-    short = available is not None and route + reserve > int(available)
-    if not (short or spill_forced()) or dit + _SPILL_DISK_MARGIN_MIB > int(spill_free_mib):
-        return False, route
-    # route omits the converted encoder embedding
+    # route holds a widened encoder embedding only; a same-width one joins here
     embed = sum(
         c.embed_mib * _itemsize(compute) // _itemsize(c.dtype)
         for n, c in converted.items()
-        if n.startswith("text_encoder")
+        if n.startswith("text_encoder") and not _widened_embed_mib(c, compute)
     )
+    short = available is not None and route + _DENSE_TE_EMBED_FACTOR * embed + reserve > int(
+        available
+    )
+    if not (short or spill_forced()) or dit + _SPILL_DISK_MARGIN_MIB > int(spill_free_mib):
+        return False, route
     return True, route - dit + embed + _SPILL_TRANSIENT_MIB
+
+
+def _widened_embed_mib(comp: StoredComponent, compute: str) -> int:
+    """Host MiB of an encoder token embedding, past the reserve when widened; 0 at same width."""
+    if _itemsize(compute) <= _itemsize(comp.dtype):
+        return 0
+    return comp.embed_mib * _itemsize(compute) // _itemsize(comp.dtype)
 
 
 def _refusal(need: int, reserve: int, available: Optional[int], what: str) -> str:
@@ -646,8 +741,7 @@ def int8_act_counts() -> dict[str, int]:
 
 
 def int8_act_device_ok(device: Any) -> bool:
-    """sm_75 CUDA only (fp32-promoted, int8 tensor cores; on sm_80+ bf16 eager W8A8 does not win; ROCm capabilities
-    differ), and ``torch._int_mm`` must return the exact integer product there."""
+    """sm_75 CUDA only (no bf16 W8A8 win on sm_80+; ROCm differs); torch._int_mm must be exact."""
     import torch
 
     try:
@@ -1403,8 +1497,7 @@ def install_encoder_prefetch(
     device: Any,
     logger: Any = None,
 ) -> int:
-    """Swap each streamed offload group's ``onload_`` of a small-host text encoder for the prefetching copy. Groups made
-    resident are left alone. Returns the number of groups covered (0: unchanged, e.g. kill switch or no CUDA)."""
+    """Swaps streamed onload_ for prefetch copies; returns count, 0 if disabled or no CUDA."""
     if encoder_prefetch_disabled():
         return 0
     try:

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 from unsloth import FastLanguageModel, FastVisionModel
 from unsloth.chat_templates import get_chat_template
 from transformers import BatchEncoding, TextIteratorStreamer, TextStreamer
@@ -214,6 +215,20 @@ def _load_with_offload_fallback(load, **kwargs):
         f"({torch.cuda.memory_allocated() / 2**30:.2f} GiB still allocated)"
     )
     return load(offload_layers = "auto", **kwargs)
+
+
+def _reviewed_code_revisions(trust_remote_code, *sources) -> dict:
+    """Map each Hub source to the commit its consent scan read; empty without trust_remote_code."""
+    if not trust_remote_code:
+        return {}
+    from core.inference.chat_template_helpers import reviewed_code_revision
+
+    pins = {}
+    for source in sources:
+        revision = reviewed_code_revision(source) if source else None
+        if revision:
+            pins[str(source)] = revision
+    return pins
 
 
 def _hf_token_for_loader(hf_token: Optional[str] | bool) -> Optional[str] | bool:
@@ -488,6 +503,7 @@ class ReasoningTextIteratorStreamer(IncrementalTextIteratorStreamer):
         timeout: float = 0.2,
         cancel_event = None,
         in_reasoning: bool = False,
+        continued: bool = False,
         **decode_kwargs,
     ):
         decode_kwargs["skip_special_tokens"] = False
@@ -497,7 +513,9 @@ class ReasoningTextIteratorStreamer(IncrementalTextIteratorStreamer):
         super().__init__(
             stream_tokenizer, skip_prompt = skip_prompt, timeout = timeout, **decode_kwargs
         )
-        self._normalizer = make_reasoning_normalizer(markers, in_reasoning = in_reasoning)
+        self._normalizer = make_reasoning_normalizer(
+            markers, in_reasoning = in_reasoning, continued = continued
+        )
         self._cancel_event = cancel_event
         self._aborted = False
 
@@ -906,6 +924,12 @@ def _speech_stop_streamer(cancel_event):
     return _StopOnCancel()
 
 
+def _screenshot_kwargs(processor) -> dict:
+    from core.inference.computer_use.budget import screenshot_images_kwargs
+    images_kwargs = screenshot_images_kwargs(processor)
+    return {"images_kwargs": images_kwargs} if images_kwargs else {}
+
+
 def _processor_takes_text_first(processor) -> bool:
     """LFM3-Omni's processor is (text, audio, ..., images); the usual VLM order is (images, text)."""
     # unsloth_zoo wraps __call__ as (*args, **kwargs); read the first class that names its arguments.
@@ -1240,6 +1264,10 @@ class InferenceBackend:
                 "hf_token": hf_token,
                 # Reuse this model trust_remote_code consent for the template reload; never run unconsented code.
                 "trust_remote_code": trust_remote_code,
+                # The commit the consent scan just read, so a later template reload runs that code only.
+                "remote_code_revisions": _reviewed_code_revisions(
+                    trust_remote_code, model_name, config.base_model if config.is_lora else None
+                ),
                 "is_vision": config.is_vision,
                 "is_lora": config.is_lora,
                 "is_audio": config.is_audio,
@@ -1633,8 +1661,17 @@ class InferenceBackend:
 
             raise Exception(error_msg)
 
+    def unload_model_for_exit(self, model_name: str) -> bool:
+        """unload_model for an exiting worker: os._exit frees the CUDA context, so skip the cache clear."""
+        return self.unload_model(model_name, process_exiting = True)
+
     @_invalidates_gpu_memory("transformers unload")
-    def unload_model(self, model_name: str) -> bool:
+    def unload_model(
+        self,
+        model_name: str,
+        *,
+        process_exiting: bool = False,
+    ) -> bool:
         """Remove a model from the registry and clear GPU memory."""
         if model_name in self.models:
             try:
@@ -1644,13 +1681,15 @@ class InferenceBackend:
                 logger.info(f"Unloading model '{model_name}' from memory.")
                 model = self.models[model_name].get("model")
                 del self.models[model_name]
-                _release_decode_graphs(model, getattr(self, "_generation_lock", None))
+                if not process_exiting:
+                    _release_decode_graphs(model, getattr(self, "_generation_lock", None))
                 model = None
 
                 if self.active_model_name == model_name:
                     self.active_model_name = None
 
-                clear_gpu_cache()
+                if not process_exiting:
+                    clear_gpu_cache()
 
                 # On spawn platforms keep trainer files so concurrent dataset.map() workers can import them.
                 import sys as _sys
@@ -1843,6 +1882,25 @@ class InferenceBackend:
             if use_adapter is False and isinstance(model, PeftModel):
                 model.base_model.enable_adapter_layers()
 
+    def image_tokens(self, width: int, height: int) -> Optional[int]:
+        """Tokens a screenshot this size adds to the budget; None without an image processor."""
+        from PIL import Image
+
+        processor = (self.models.get(self.active_model_name) or {}).get("processor")
+        if getattr(processor, "image_processor", None) is None:
+            return None
+
+        def count(content, images = None):
+            turn = [{"role": "user", "content": content}]
+            text = processor.apply_chat_template(turn, add_generation_prompt = True, tokenize = False)
+            kwargs = _screenshot_kwargs(processor) if images else {}
+            ids = processor(text = text, images = images, return_tensors = "pt", **kwargs)["input_ids"]
+            return ids.shape[-1]
+
+        text = {"type": "text", "text": "."}
+        shot = Image.new("RGB", (width, height), "white")
+        return count([{"type": "image"}, text], [shot]) - count([text])
+
     def generate_with_adapter_control(
         self,
         use_adapter: Optional[Union[bool, str]] = None,
@@ -1871,7 +1929,7 @@ class InferenceBackend:
         reasoning_effort: Optional[str] = None,
         preserve_thinking: Optional[bool] = None,
         continue_final_message: bool = False,
-        max_tool_iterations: int = 25,
+        max_tool_iterations: int = DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE,
         auto_heal_tool_calls: bool = True,
         nudge_tool_calls: Optional[bool] = None,
         tool_call_timeout: int = 300,
@@ -1932,6 +1990,7 @@ class InferenceBackend:
             mapped_chat_template,
             markup_for_tokenizer,
             renderable_tool_catalog,
+            replays_reasoning_content,
         )
 
         _model_info = self.models.get(self.active_model_name) or {}
@@ -1940,6 +1999,9 @@ class InferenceBackend:
 
         yield from run_safetensors_tool_loop(
             markup = markup_for_tokenizer(_model_info.get("tokenizer"), tools, _mapped_tpl),
+            split_reasoning_content = replays_reasoning_content(
+                _model_info.get("tokenizer"), _model_info, tools, _mapped_tpl
+            ),
             renderable_tools = renderable_tool_catalog(
                 tools,
                 _model_info.get("tokenizer"),
@@ -1991,6 +2053,7 @@ class InferenceBackend:
         presence_penalty: float = 0.0,
         tool_protocol_active: Optional[bool] = None,
         stop: Optional[list] = None,
+        computer_use: bool = False,
     ) -> Generator[str, None, None]:
         """Forwards tools and reasoning flags into apply_chat_template for templates that understand
         them."""
@@ -2015,6 +2078,7 @@ class InferenceBackend:
             tool_protocol_active = tool_protocol_active,
             presence_penalty = presence_penalty,
             stop = stop,
+            computer_use = computer_use,
         )
 
     def _generate_chat_response_inner(
@@ -2040,6 +2104,7 @@ class InferenceBackend:
         presence_penalty: float = 0.0,
         tool_protocol_active: Optional[bool] = None,
         stop: Optional[list] = None,
+        computer_use: bool = False,
     ) -> Generator[str, None, None]:
         """Keeps native tool tokens per tool_protocol_active: unrestricted mode sends an empty tools
         list."""
@@ -2105,6 +2170,7 @@ class InferenceBackend:
                     preserve_thinking = preserve_thinking,
                     tool_protocol_active = tool_protocol_active,
                     stop = stop,
+                    computer_use = computer_use,
                 )
                 return
             else:
@@ -2354,6 +2420,7 @@ class InferenceBackend:
         preserve_thinking: Optional[bool] = None,
         tool_protocol_active: Optional[bool] = None,
         stop: Optional[list] = None,
+        computer_use: bool = False,
     ) -> Generator[str, None, None]:
         """Handle vision model generation with true token-by-token streaming."""
         # Reset so a failed or uncountable run cannot surface stale stats.
@@ -2508,12 +2575,14 @@ class InferenceBackend:
                     else:
                         raise
             _images = attached[0] if len(attached) == 1 else attached
+            _screenshot = _screenshot_kwargs(processor) if computer_use else {}
             if _processor_takes_text_first(processor):
                 inputs = processor(
                     text = input_text,
                     images = _images,
                     add_special_tokens = False,
                     return_tensors = "pt",
+                    **_screenshot,
                 ).to(model.device)
             else:
                 inputs = processor(
@@ -2521,6 +2590,7 @@ class InferenceBackend:
                     input_text,
                     add_special_tokens = False,
                     return_tensors = "pt",
+                    **_screenshot,
                 ).to(model.device)
             prompt_text = input_text
         else:
@@ -3094,6 +3164,7 @@ class InferenceBackend:
                 timeout = timeout,
                 cancel_event = cancel_event,
                 in_reasoning = prompt_opens_reasoning_channel(prompt, markers, continued),
+                continued = continued,
             )
         stream_tokenizer = NativeToolTokenDecoder(tokenizer) if preserve_tool_tokens else tokenizer
         return IncrementalTextIteratorStreamer(

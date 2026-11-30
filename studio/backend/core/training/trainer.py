@@ -8,6 +8,7 @@ import gc
 import os
 import sys
 import types
+from itertools import islice
 
 # Off on Linux so forked map() workers cannot deadlock.
 os.environ["TOKENIZERS_PARALLELISM"] = "true" if sys.platform in ("win32", "darwin") else "false"
@@ -54,6 +55,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Callable, Union
 from datasets import Dataset
 from core.training.eval_dataset import STREAMING_EVAL_MAX_SAMPLES, evaluation_enabled
+from core.training import parallel_launch as _parallel_launch
+from core.training.resume import checked_resume_checkpoint
 from utils.datasets.audio_decode import ensure_audio_decoding
 from utils.datasets.audio_rows import (
     audio_transcription_messages,
@@ -81,7 +84,7 @@ from utils.models.diffusion_lm import (
 )
 from utils.models.model_identity import restore_hf_cache_repo_identity
 from utils.models.unsloth_mirror import unsloth_public_mirror
-from utils.models.model_config import _env_offline
+from utils.utils import hf_env_offline
 from utils.datasets import format_and_template_dataset
 from utils.datasets.cells import cell_text, csv_as_text_kwargs
 from utils.datasets.chat_templates import get_training_chat_template
@@ -184,6 +187,16 @@ def _embedding_module_path(model, name: str):
     if module is None:
         return None
     return next((path for path, m in model.named_modules() if m is module and path), None)
+
+
+def _block_swap_engaged(trainer) -> Any:
+    """The run's offload_layers as the fork veto reads it. "auto" offloads nothing when the model fits, so it
+    counts only once a swapper is attached; a fixed count stands as asked."""
+    layers = getattr(trainer, "_offload_layers", 0)
+    if layers != "auto":
+        return layers
+    swapper = getattr(getattr(trainer, "model", None), "_unsloth_block_swap", None)
+    return layers if swapper is not None else 0
 
 
 def _tokenizer_blocks_map_workers(tokenizer) -> bool:
@@ -380,6 +393,27 @@ def _dataset_has_audio_column(dataset) -> Optional[bool]:
     return False if saw_a_usable_value else None
 
 
+def _s3_dataset_has_audio(dataset, audio_paths: frozenset[str], custom_format_mapping) -> bool:
+    from datasets import Audio
+
+    features = dataset.features or {}
+    if not audio_paths and not any(isinstance(feature, Audio) for feature in features.values()):
+        return False
+    columns = resolve_audio_columns(dataset, custom_format_mapping)
+    audio_col = columns["audio_col"]
+    if not audio_col or not columns["text_col"]:
+        return False
+    if isinstance(features.get(audio_col), Audio):
+        return True
+
+    for row in islice(dataset.select_columns([audio_col]), _AUDIO_SNIFF_ROWS):
+        value = row[audio_col]
+        path = value.get("path") if isinstance(value, dict) else value
+        if isinstance(path, str) and path in audio_paths:
+            return True
+    return False
+
+
 def _raise_if_empty_train_split(dataset, stage: str) -> None:
     # Format detection and SFTTrainer die with a bare StopIteration on an empty split.
     if hasattr(dataset, "__len__") and len(dataset) == 0:
@@ -544,6 +578,7 @@ class UnslothTrainer:
         self.is_vlm = False
         self.is_audio = False
         self.is_audio_vlm = False
+        self._model_accepts_audio_input = False
         self._audio_type = None
         self.diffusion_lm_profile = None
         self._use_gradient_checkpointing = "unsloth"
@@ -575,6 +610,9 @@ class UnslothTrainer:
 
         self._lock = threading.Lock()
 
+    def _remember_model_source(self, load_name, revision, local_files_only) -> None:
+        self._model_source = (load_name, revision, bool(local_files_only))
+
     def pre_detect_and_load_tokenizer(
         self,
         model_name: str,
@@ -599,6 +637,7 @@ class UnslothTrainer:
             model_revision,
             load_in_4bit,
         )
+        self._remember_model_source(model_load_name or model_name, model_revision, local_files_only)
 
         if hf_token:
             os.environ["HF_TOKEN"] = hf_token
@@ -611,7 +650,8 @@ class UnslothTrainer:
             revision = model_revision,
         )
         self._is_dataset_audio = is_dataset_audio
-        if self._audio_type == "audio_vlm":
+        self._model_accepts_audio_input = self._audio_type == "audio_vlm"
+        if self._model_accepts_audio_input:
             self.is_audio = False
             self.is_audio_vlm = is_dataset_audio
             self._audio_type = None
@@ -695,8 +735,8 @@ class UnslothTrainer:
             if not retried_known:
                 return False
             self._audio_type, self._audio_type_known = retried_type, True
-            # audio_vlm is detected as an audio_type now; handle separately
-            if self._audio_type == "audio_vlm":
+            self._model_accepts_audio_input = self._audio_type == "audio_vlm"
+            if self._model_accepts_audio_input:
                 self.is_audio = False
                 self.is_audio_vlm = is_dataset_audio
                 self._audio_type = None
@@ -1026,7 +1066,13 @@ class UnslothTrainer:
                 )
 
             def on_step_end(self, args, state, control, **kwargs):
-                if trainer_ref.should_stop:
+                stop = trainer_ref.should_stop
+                if _parallel_launch.is_multi_process():
+                    # Every rank acts on rank 0's stop so all leave the loop at the same step.
+                    stop, save = _parallel_launch.sync_stop(stop, trainer_ref.save_on_stop)
+                    if stop:
+                        trainer_ref.should_stop, trainer_ref.save_on_stop = True, save
+                if stop:
                     logger.info(f"Stop detected at step {state.global_step}\n")
                     control.should_training_stop = True
                     return control
@@ -1041,6 +1087,7 @@ class UnslothTrainer:
             self.trainer,
             training_args.get("early_stopping_patience"),
             user_stopped = lambda: self.should_stop,
+            resume_from_checkpoint = training_args.get("resume_from_checkpoint"),
         )
 
     def _early_stopping_summary(self) -> str:
@@ -1122,11 +1169,20 @@ class UnslothTrainer:
         label = "",
     ):
         """Save model after training and update progress. Used by all training branches."""
+        # Saves are collective (FSDP2 gathers on every rank): all ranks must take the same save path.
+        main_rank = _parallel_launch.is_main_rank()
+        if _parallel_launch.is_multi_process():
+            self.should_stop, self.save_on_stop = _parallel_launch.sync_stop(
+                self.should_stop, self.save_on_stop
+            )
         if self.should_stop and self.save_on_stop:
             self.trainer._save_checkpoint(self.trainer.model, trial = None)
+            if self._early_stopping is not None:
+                self._early_stopping.save_checkpoint(self.trainer.args, self.trainer.state)
             self.trainer.save_model()
-            self.tokenizer.save_pretrained(output_dir)
-            self._patch_adapter_config(output_dir)
+            if main_rank:
+                self.tokenizer.save_pretrained(output_dir)
+                self._patch_adapter_config(output_dir)
             msg = f"{label} training stopped" if label else "Training stopped"
             logger.info(f"\n{msg}. Model saved to {output_dir}\n")
             self._update_progress(
@@ -1141,8 +1197,9 @@ class UnslothTrainer:
             self._update_progress(is_training = False, status_message = "Training cancelled.")
         else:
             self.trainer.save_model()
-            self.tokenizer.save_pretrained(output_dir)
-            self._patch_adapter_config(output_dir)
+            if main_rank:
+                self.tokenizer.save_pretrained(output_dir)
+                self._patch_adapter_config(output_dir)
             msg = f"{label} training completed" if label else "Training completed"
             logger.info(f"\n{msg}! Model saved to {output_dir}\n")
             self._update_progress(
@@ -1217,6 +1274,7 @@ class UnslothTrainer:
         metadata_name = _metadata_lookup_name(
             model_name, lookup_name, local_files_only, model_revision, load_in_4bit
         )
+        self._remember_model_source(lookup_name, model_revision, local_files_only)
         self.model_load_error = None
         try:
             if self.model is not None:
@@ -1247,7 +1305,8 @@ class UnslothTrainer:
             from utils.cache_cleanup import clear_unsloth_compiled_cache
 
             _preserve = ["Unsloth*Trainer.py"] if sys.platform in ("win32", "darwin") else None
-            clear_unsloth_compiled_cache(preserve_patterns = _preserve)
+            if not os.environ.get(_parallel_launch.CACHE_CLEARED_ENV):
+                clear_unsloth_compiled_cache(preserve_patterns = _preserve)
             # Use the checked variant: it reassigns _audio_type, else the flag describes the previous probe.
             self._audio_type, self._audio_type_known = detect_audio_type_checked(
                 metadata_name,
@@ -1327,7 +1386,7 @@ class UnslothTrainer:
                 os.environ["HF_TOKEN"] = hf_token
 
             # Gate-check the repo Unsloth will fetch, which may be a public mirror of it.
-            if "/" in model_name and not local_files_only and not _env_offline():
+            if "/" in model_name and not local_files_only and not hf_env_offline():
                 try:
                     from huggingface_hub import model_info as hf_model_info
 
@@ -2219,9 +2278,15 @@ class UnslothTrainer:
         from datasets import Audio
         import torch
 
+        # The pinned snapshot the consent gate scanned and the tokenizer loaded, never the repo's moving main.
+        source, revision, local_files_only = getattr(
+            self, "_model_source", (self.model_name, None, False)
+        )
         processor = AutoProcessor.from_pretrained(
-            self.model_name,
+            source,
             trust_remote_code = getattr(self, "trust_remote_code", False),
+            revision = revision,
+            local_files_only = local_files_only,
         )
 
         # A leaked pad_to_multiple_of is rejected by EncodecFeatureExtractor.
@@ -2330,6 +2395,8 @@ class UnslothTrainer:
         self,
         dataset,
         custom_format_mapping = None,
+        *,
+        temporary_audio_paths: frozenset[str] = frozenset(),
     ):
         from datasets import Audio
 
@@ -2358,6 +2425,20 @@ class UnslothTrainer:
                 f"Skipped {total - len(dataset):,} of {total:,} audio rows with a blank transcript."
             )
 
+        if temporary_audio_paths:
+            # Embed bytes: torchcodec maps can keep the source path, which is removed with the S3 temp dir.
+            dataset = dataset.cast_column(audio_col, Audio(decode = False))
+
+            def embed_temporary_audio(audio):
+                path = audio.get("path") if audio else None
+                if path in temporary_audio_paths and audio["bytes"] is None:
+                    with open(path, "rb") as file:
+                        return {audio_col: {"path": os.path.basename(path), "bytes": file.read()}}
+                return {audio_col: audio}
+
+            dataset = dataset.map(
+                embed_temporary_audio, input_columns = [audio_col], writer_batch_size = 16
+            )
         dataset = dataset.cast_column(audio_col, Audio(sampling_rate = 16000))
         if image_col:
             dataset = prepare_audio_vlm_image_column(dataset, image_col)
@@ -3192,6 +3273,7 @@ class UnslothTrainer:
         hf_token: Optional[str] = None,
         max_train_rows: Optional[int] = None,
         max_train_rows_seed: int = 3407,
+        prefer_native_alpaca: bool = False,
     ) -> Optional[tuple]:
         """hf_token must reach every load_dataset call; otherwise gated datasets read the ambient
         HF_TOKEN."""
@@ -3681,6 +3763,15 @@ class UnslothTrainer:
                 # No separate HF eval split - caller handles programmatic splitting
                 return None
 
+            if (
+                s3_download is not None
+                and not raw_text_mode
+                and _s3_dataset_has_audio(dataset, s3_download.audio_paths, custom_format_mapping)
+            ):
+                self._is_dataset_audio = True
+                if self._model_accepts_audio_input:
+                    self.is_audio_vlm = True
+
             # An inconclusive probe must not read as "not an audio model": falling through lands on the text path,
             # which fails later with a column-mapping complaint. _dataset_has_audio_column is the tiebreaker because
             # _is_dataset_audio is true on a column-NAME match alone; raw/CPT is exempt.
@@ -3802,7 +3893,11 @@ class UnslothTrainer:
                 return (dataset_info, eval_dataset)
 
             elif self.is_audio_vlm:
-                formatted = self._format_audio_vlm_dataset(dataset, custom_format_mapping)
+                formatted = self._format_audio_vlm_dataset(
+                    dataset,
+                    custom_format_mapping,
+                    **({"temporary_audio_paths": s3_download.audio_paths} if s3_download else {}),
+                )
                 return (
                     formatted,
                     self._format_audio_vlm_eval_split(eval_dataset, custom_format_mapping),
@@ -3822,6 +3917,7 @@ class UnslothTrainer:
                 dataset_name = dataset_source,
                 dataset_revision = dataset_revision,
                 custom_format_mapping = custom_format_mapping,
+                prefer_native_alpaca = prefer_native_alpaca,
                 progress_callback = self._update_progress,
             )
 
@@ -3859,9 +3955,12 @@ class UnslothTrainer:
                     tokenizer = self.tokenizer,
                     is_vlm = self.is_vlm,
                     format_type = format_type,
+                    # Eval rows without their own question column score the training prompt; per-row questions stay.
+                    vlm_fallback_instruction = dataset_info.get("vlm_instruction"),
                     dataset_name = dataset_source,
                     dataset_revision = dataset_revision,
                     custom_format_mapping = custom_format_mapping,
+                    prefer_native_alpaca = prefer_native_alpaca,
                 )
                 if not eval_info.get("success", True):
                     eval_errors = eval_info.get("errors", [])
@@ -4175,6 +4274,9 @@ class UnslothTrainer:
                 max_steps = config_args.get("max_steps"),
                 grad_accum = config_args.get("gradient_accumulation_steps", 1),
                 resolved_max_steps_epochs = resolved_epochs,
+                offload_layers = _block_swap_engaged(self),
+                # The reading the dataset_num_proc veto used, so both fork sites agree.
+                host_memory = getattr(self, "_fork_host_memory", None),
             )
         except Exception as exc:  # noqa: BLE001 - a gating failure must not fail a run
             logger.warning(f"Online tokenization gating failed, using eager path: {exc}")
@@ -4339,7 +4441,11 @@ class UnslothTrainer:
 
             self._update_progress(is_training = True, error = None)
 
-            if training_args.get("enable_wandb", False) and training_args.get("wandb_token"):
+            if (
+                training_args.get("enable_wandb", False)
+                and training_args.get("wandb_token")
+                and _parallel_launch.is_main_rank()
+            ):
                 os.environ["WANDB_API_KEY"] = training_args["wandb_token"]
                 import wandb
                 wandb.init(project = training_args.get("wandb_project", "unsloth-training"))
@@ -4387,7 +4493,9 @@ class UnslothTrainer:
                 self._update_progress(total_steps = total, status_message = "Starting CSM training...")
                 logger.info(f"CSM training config: {config}\n")
                 self.trainer.train(
-                    resume_from_checkpoint = training_args.get("resume_from_checkpoint")
+                    resume_from_checkpoint = checked_resume_checkpoint(
+                        training_args.get("resume_from_checkpoint")
+                    )
                 )
                 self._finalize_training(output_dir, "CSM")
                 return
@@ -4432,7 +4540,9 @@ class UnslothTrainer:
                 self._update_progress(total_steps = total, status_message = "Starting SNAC training...")
                 logger.info(f"SNAC training config: {config}\n")
                 self.trainer.train(
-                    resume_from_checkpoint = training_args.get("resume_from_checkpoint")
+                    resume_from_checkpoint = checked_resume_checkpoint(
+                        training_args.get("resume_from_checkpoint")
+                    )
                 )
                 self._finalize_training(output_dir, "SNAC")
                 return
@@ -4492,7 +4602,9 @@ class UnslothTrainer:
                 )
                 logger.info(f"Whisper training config: {config}\n")
                 self.trainer.train(
-                    resume_from_checkpoint = training_args.get("resume_from_checkpoint")
+                    resume_from_checkpoint = checked_resume_checkpoint(
+                        training_args.get("resume_from_checkpoint")
+                    )
                 )
                 self._finalize_training(output_dir, "Whisper")
                 return
@@ -4698,6 +4810,17 @@ class UnslothTrainer:
                 f"[DEBUG] learning_rate from training_args: {lr_value} (type: {type(lr_value).__name__})\n"
             )
 
+            from utils.datasets.online_tokenization import (
+                host_memory_fork_veto,
+                host_memory_snapshot,
+            )
+
+            # A tokenizer pool forked off a trainer this size can OOM the host; UNSLOTH_DATASET_NUM_PROC still wins.
+            # One reading per run, shared with the online tokenization gate.
+            self._fork_host_memory = host_memory_snapshot()
+            fork_veto = host_memory_fork_veto(_block_swap_engaged(self), self._fork_host_memory)
+            if fork_veto:
+                logger.info(f"Tokenizing in process: {fork_veto}\n")
             config_args = {
                 "per_device_train_batch_size": training_args.get("batch_size", 2),
                 "gradient_accumulation_steps": training_args.get("gradient_accumulation_steps", 4),
@@ -4720,6 +4843,7 @@ class UnslothTrainer:
                         or self.is_audio_vlm
                         or self._cuda_audio_used
                         or _tokenizer_blocks_map_workers(self.tokenizer)
+                        or fork_veto
                     )
                     else None,
                     serial_as_none = False,
@@ -4896,6 +5020,17 @@ class UnslothTrainer:
                     vocab_size = vocab_size,
                     completion_only_loss = completion_only,
                 )
+            elif (
+                raw_text_mode
+                and config_args.get("packing")
+                and eval_dataset is not None
+                and eval_final_format != "raw_text"
+            ):
+                # Raw text packs wrapped, which would join a formatted eval split's examples across rows.
+                logger.info(
+                    "Formatted eval dataset beside raw text: eval sequence packing turned off\n"
+                )
+                config_args["eval_packing"] = False
 
             # Plain-text single-pass runs tokenize in DataLoader workers; other runs keep eager .map().
             self._online_prewarm_batches = 0
@@ -5031,12 +5166,16 @@ class UnslothTrainer:
                         trainer_kwargs["eval_dataset"] = eval_dataset
                     self.trainer = _UnslothCPTTrainer(**trainer_kwargs)
                 else:
+                    sft_args = SFTConfig(**config_args)
+                    if raw_text_mode and config_args.get("packing", False):
+                        sft_args.packing_strategy = "wrapped"
+                        logger.info("Raw-text packing strategy: wrapped\n")
                     trainer_kwargs = {
                         "model": self.model,
                         "tokenizer": sft_tokenizer,
                         "train_dataset": dataset["dataset"],
                         "data_collator": data_collator,
-                        "args": SFTConfig(**config_args),
+                        "args": sft_args,
                     }
                     if eval_dataset is not None:
                         trainer_kwargs["eval_dataset"] = eval_dataset
@@ -5097,7 +5236,7 @@ class UnslothTrainer:
                     train_on_responses_only,
                     num_proc = config_args["dataset_num_proc"],
                     notify = _notify,
-                    dataset_template = ("alpaca" if dataset_final_format == "alpaca" else None),
+                    dataset_template = dataset.get("dataset_template"),
                 )
 
                 if not masking_applied:
@@ -5209,7 +5348,9 @@ class UnslothTrainer:
                         num_samples = None
                 if num_samples is None:
                     num_samples = len(train_dataset_obj)
-                batch_size = training_args.get("batch_size", 2)
+                batch_size = (
+                    training_args.get("batch_size", 2) * _parallel_launch.data_parallel_size()
+                )
                 total_steps = self._calculate_total_steps(
                     num_samples,
                     batch_size,
@@ -5230,7 +5371,9 @@ class UnslothTrainer:
             logger.info("Starting training...\n")
             try:
                 self.trainer.train(
-                    resume_from_checkpoint = training_args.get("resume_from_checkpoint")
+                    resume_from_checkpoint = checked_resume_checkpoint(
+                        training_args.get("resume_from_checkpoint")
+                    )
                 )
             finally:
                 # Release before finalize: workers hold a fork during merge/export.

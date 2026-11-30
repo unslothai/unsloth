@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
+import "sonner";
 import { createServer } from "vite";
 
 import {

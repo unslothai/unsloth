@@ -143,6 +143,7 @@ import {
   LayerIcon,
   ApiIcon,
   Clock01Icon,
+  AiTranslateIcon,
 } from "@hugeicons/core-free-icons";
 import { Folder02Icon, FolderExportIcon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -221,7 +222,10 @@ import { usePromptQueueUI } from "@/features/chat/stores/prompt-queue-ui-store";
 import {
   useSidebarOrganizationStore,
   applyManualOrder,
+  customSectionUpdatedSortChoice,
+  discardUndoneSidebarPlacements,
   showsInRecents,
+  insertIdAt,
   moveIdBy,
   placeIdAt,
   projectOrderScope,
@@ -337,6 +341,7 @@ import {
   type SidebarDragItem,
   type SidebarDropContext,
   type SidebarDropEffects,
+  type SidebarDropPlace,
   type SidebarDropPlan,
   type SidebarSection,
 } from "@/features/chat/lib/sidebar-drag";
@@ -353,6 +358,9 @@ import { translate, useT, type TranslationKey } from "@/i18n";
 import { Tick02Icon } from "@/lib/tick-icon";
 
 const RECENT_SLOT_NUMBERS = [1, 2, 3, 4, 5, 6] as const;
+
+const NAV_TAG =
+  "shrink-0 rounded-full bg-control-accent/10 px-2 py-1 text-ui-10 leading-none font-semibold text-control-accent";
 
 const SETTINGS_TAB_MENU_ITEMS: Record<
   "profile" | "appearance" | "resources" | "chat" | "connections",
@@ -712,9 +720,7 @@ function NavItem({
         <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-icon! shrink-0 translate-x-0.5 group-data-[collapsible=icon]:translate-x-0 group-hover/menu-button:animate-icon-pop" />
         <span className="text-ui-14p5 leading-ui-19 tracking-nav">{label}</span>
         {badge && (
-          <Badge variant="accent" className="group-data-[collapsible=icon]:hidden">
-            {badge}
-          </Badge>
+          <span className={cn(NAV_TAG, "group-data-[collapsible=icon]:hidden")}>{badge}</span>
         )}
         {waiting ? (
           <>
@@ -1028,8 +1034,7 @@ function MoreMenuItem({
     >
       <HugeiconsIcon icon={icon} strokeWidth={1.75} />
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      {/* -my-0.5: a 20px badge would make the row 36px. */}
-      {badge && <Badge variant="accent" className="-my-0.5">{badge}</Badge>}
+      {badge && <span className={NAV_TAG}>{badge}</span>}
       {spinner && <Spinner className="size-3.5 shrink-0 text-muted-foreground" />}
       {newAction && (
         <button
@@ -1104,7 +1109,7 @@ function MediaMoreSubmenu<Id extends string>({
       >
         <HugeiconsIcon icon={icon} strokeWidth={1.75} />
         <span className="min-w-0 flex-1 truncate">{label}</span>
-        {badge && <Badge variant="accent" className="-my-0.5">{badge}</Badge>}
+        {badge && <span className={NAV_TAG}>{badge}</span>}
         {spinner && (
           <Spinner className="size-3.5 shrink-0 text-muted-foreground" />
         )}
@@ -1345,6 +1350,13 @@ export function AppSidebar() {
     setOpenMobile,
     state: sidebarState,
   } = useSidebar();
+  // On <html>, not a :has() over the thread, which would restyle it on every change.
+  const glassFrame = pinned && usesCustomTitlebar;
+  useEffect(() => {
+    const el = document.documentElement;
+    el.toggleAttribute("data-sidebar-glass-frame", glassFrame);
+    return () => el.removeAttribute("data-sidebar-glass-frame");
+  }, [glassFrame]);
   const navigate = useNavigate();
   const router = useRouter();
   const [rowNavigation] = useState(() =>
@@ -2746,12 +2758,49 @@ export function AppSidebar() {
     selectRenderedChats();
   }, [selectAllPending, selectRenderedChats]);
 
-  const manualOrderWritesRef = useRef(new Map<string, number>());
+  const manualOrderWritesRef = useRef(new Map<string, {
+    placements: SidebarDropPlace[];
+    baseOrder: string[];
+    wasManual: boolean;
+    updatedSortChoice: number | null;
+  }>());
   const writeManualOrder = useCallback(
-    (scope: string, ids: string[]) => {
+    (scope: string, ids: string[], place?: SidebarDropPlace, restoreManual = true) => {
       const writes = manualOrderWritesRef.current;
-      const generation = (writes.get(scope) ?? 0) + 1;
-      writes.set(scope, generation);
+      const previous = writes.get(scope);
+      const placements = [...(previous?.placements ?? [])];
+      if (place) placements.push(place);
+      const state = useSidebarOrganizationStore.getState();
+      const section = customSectionIdOf(scope);
+      const write = {
+        placements,
+        baseOrder: previous?.baseOrder ?? state.manualOrder[scope] ?? [],
+        wasManual: previous?.wasManual ?? state.customSections.some(({ id, sort }) => id === section && sort === "manual"),
+        updatedSortChoice: section !== null && restoreManual ? customSectionUpdatedSortChoice(section) : null,
+      };
+      writes.set(scope, write);
+      const settle = (order: string[], current: string[]) => {
+        if (writes.get(scope) !== write) return;
+        const effective = write.wasManual && place && placements.length > 1
+          ? discardUndoneSidebarPlacements(write.baseOrder, ids, placements)
+          : placements;
+        const changed = current.length !== write.baseOrder.length ||
+          current.some((id, index) => id !== write.baseOrder[index]);
+        if (changed && effective.length && section !== null) {
+          order = applyManualOrder(order, current, (id) => id);
+          for (const { id, targetId, edge } of effective) {
+            order = insertIdAt(order, id, targetId, edge);
+          }
+        }
+        if (effective.length > 0 || placements.length === 0) setManualOrder(scope, order, effective);
+        if (effective.length > 0 && section !== null &&
+          write.updatedSortChoice === customSectionUpdatedSortChoice(section) &&
+          useSidebarOrganizationStore.getState().customSections.some(({ id, sort }) => id === section && sort === "updated")) {
+          setCustomSectionSort(section, "manual");
+        }
+        writes.delete(scope);
+        setPendingManualOrder(({ [scope]: _settled, ...rest }) => rest);
+      };
       const slot =
         scope === RECENTS_ORDER_SCOPE
           ? "recents"
@@ -2763,19 +2812,19 @@ export function AppSidebar() {
                 ? `folder:${scope.slice("project:".length)}`
                 : null;
       const query = slot ? chatRowSlots[slot]?.query : undefined;
+      const saved = useSidebarOrganizationStore.getState().manualOrder[scope] ?? [];
       if (!slot || !query || !chatRowLists[slot]?.hasMore) {
-        setManualOrder(scope, ids);
-        setPendingManualOrder(({ [scope]: _superseded, ...rest }) => rest);
+        settle(ids, saved);
         return;
       }
-      const saved = useSidebarOrganizationStore.getState().manualOrder[scope] ?? [];
+      if (section !== null && place?.unpinKind) {
+        const { unpinKind, ...placement } = place;
+        state.recordUnpinFilings(unpinKind, section, [place.id]);
+        // The delayed rank write must not file the row again after a newer edit.
+        placements[placements.length - 1] = placement;
+      }
       const shown = mergeManualOrderTail(ids, saved);
       setPendingManualOrder((pending) => ({ ...pending, [scope]: shown }));
-      const settle = (order: string[]) => {
-        if (writes.get(scope) !== generation) return;
-        setManualOrder(scope, order);
-        setPendingManualOrder(({ [scope]: _settled, ...rest }) => rest);
-      };
       // a partial order would rank every unloaded row ahead of the ones just arranged, so it is never
       // saved: a read that keeps failing leaves the saved order as it was
       const readAll = async () => {
@@ -2791,15 +2840,16 @@ export function AppSidebar() {
       void readAll()
         .then((all) => {
           const current = useSidebarOrganizationStore.getState().manualOrder[scope] ?? [];
-          settle(settledManualOrder(ids, all, current));
+          settle(settledManualOrder(ids, all, current), current);
         })
         .catch(() => {
-          if (writes.get(scope) !== generation) return;
+          if (writes.get(scope) !== write) return;
+          writes.delete(scope);
           setPendingManualOrder(({ [scope]: _dropped, ...rest }) => rest);
           toast.error("Couldn't save the new order");
         });
     },
-    [setManualOrder, chatRowSlots, chatRowLists],
+    [setManualOrder, setCustomSectionSort, chatRowSlots, chatRowLists],
   );
 
   // Escape leaves a selection via a passive listener: dictation's Escape reads defaultPrevented first
@@ -3093,6 +3143,8 @@ export function AppSidebar() {
         writeManualOrder(
           order.scope,
           before ? landedOrder(order, before[order.scope]) : order.ids,
+          order.place,
+          !superseded,
         );
       }
       if (superseded) return;
@@ -3190,7 +3242,12 @@ export function AppSidebar() {
     const next = moveIdBy(orderedIds, item.id, delta);
     if (next === orderedIds) return;
     const resorts = sort !== undefined && sort.value !== "manual";
-    writeManualOrder(item.scope, next);
+    const targetId = orderedIds[next.indexOf(item.id)];
+    writeManualOrder(item.scope, next, {
+      id: item.id,
+      targetId,
+      edge: delta < 0 ? "top" : "bottom",
+    });
     if (resorts) {
       sort.set("manual");
       toast.info(t("shell.organize.switchedToManual"));
@@ -3522,6 +3579,18 @@ export function AppSidebar() {
           </span>
         </button>
       ),
+    },
+    translate: {
+      icon: AiTranslateIcon,
+      label: t("shell.navigation.translate"),
+      active: pathname === "/translate",
+      onClick: () => {
+        navigateFromRow({ to: "/translate" });
+        closeMobileIfOpen();
+      },
+      onIntent: () => {
+        preloadSilently(router.preloadRoute({ to: "/translate" }));
+      },
     },
   };
   const navRowPinned = (item: SidebarNavItemPref) =>
@@ -4367,10 +4436,9 @@ export function AppSidebar() {
     if (chatIds.length === 0) return;
     setChatsSection(chatIds, sectionId);
     if (!sectionId) return;
-    setPinnedChats(
-      chatIds.filter((id) => pinnedIdSet.has(id)),
-      false,
-    );
+    const unpinned = chatIds.filter((id) => pinnedIdSet.has(id));
+    setPinnedChats(unpinned, false);
+    useSidebarOrganizationStore.getState().recordUnpinFilings("chat", sectionId, unpinned);
     setSectionHidden(sectionId, false);
     setCustomSectionOpen(sectionId, true);
   }
@@ -4379,9 +4447,9 @@ export function AppSidebar() {
     if (projectIds.length === 0) return;
     setProjectsSection(projectIds, sectionId);
     if (!sectionId) return;
-    for (const id of projectIds) {
-      if (pinnedProjectIdSet.has(id)) toggleProjectPin(id);
-    }
+    const unpinned = projectIds.filter((id) => pinnedProjectIdSet.has(id));
+    for (const id of unpinned) toggleProjectPin(id);
+    useSidebarOrganizationStore.getState().recordUnpinFilings("project", sectionId, unpinned);
     setSectionHidden(sectionId, false);
     setCustomSectionOpen(sectionId, true);
   }
@@ -6838,11 +6906,6 @@ export function AppSidebar() {
                     >
                       <HugeiconsIcon icon={tab.icon} strokeWidth={1.75} className="size-icon" />
                       <span>{t(tab.labelKey)}</span>
-                      {settingsTabId === "appearance" && (
-                        <Badge variant="accent" className="-my-0.5 ml-auto">
-                          {t("shell.navigation.newBadge")}
-                        </Badge>
-                      )}
                     </DropdownMenuItem>
                   );
                 })}

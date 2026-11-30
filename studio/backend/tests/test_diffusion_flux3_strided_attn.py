@@ -74,6 +74,24 @@ def test_strided_processor_matches_the_cudnn_dispatch_bitwise(dtype, batch, seq)
     assert torch.equal(got, want)
 
 
+def test_strided_processor_hands_sdpa_the_projection_views(monkeypatch):
+    # a restored .contiguous() must fail this
+    attn, _stock = _attn()
+    seen = []
+    real = torch.nn.functional.scaled_dot_product_attention
+
+    def spy(q, k, v, *a, **k2):
+        seen.append(tuple(t.is_contiguous() for t in (q, k, v)))
+        return real(q, k, v, *a, **k2)
+
+    monkeypatch.setattr(torch.nn.functional, "scaled_dot_product_attention", spy)
+    new = fa.strided_processor_class()()
+    new._attention_backend = "_native_cudnn"
+    with torch.no_grad():
+        new(attn, torch.randn(2, 12, 64), None, _rope(12))
+    assert seen == [(False, False, False)]
+
+
 def test_masks_and_other_backends_take_the_stock_call(monkeypatch):
     attn, stock = _attn()
     new = fa.strided_processor_class()()
@@ -206,9 +224,7 @@ def test_layer_split_probes_every_secondary_card(monkeypatch, secondary_ok):
 
 
 def test_layer_split_keeps_native_int8_processors_where_cudnn_cannot_run(monkeypatch):
-    """T4 (sm75): no card runs cuDNN attention, so the load picks native and the strided processors exist only to carry
-    the INT8 kernel. The split's per-card cuDNN probe must leave them alone (on 2x T4 it reset all 43 to stock, so
-    INT8 ran on neither card)."""
+    """On T4 (sm75) cuDNN never runs: the split's cuDNN probe must leave strided INT8 processors alone."""
     from core.inference import diffusion_layer_split_plan as lsp
 
     pipe = SimpleNamespace(transformer = _tiny())

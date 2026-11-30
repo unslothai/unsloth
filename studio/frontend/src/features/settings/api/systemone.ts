@@ -3,7 +3,7 @@
 
 import { authFetch } from "@/features/auth";
 import {
-  formatFastApiDetail,
+  formatApiErrorBody,
   readFastApiError,
 } from "@/lib/format-fastapi-error";
 import type { DecisionResponse } from "../lib/decision-request";
@@ -75,6 +75,7 @@ export type SystemOneSettingsPatch = {
   device?: SystemOneDevice;
   backend?: SystemOneBackend;
   nativeCtx?: number;
+  inputModalities?: string[];
   expectedEnabled?: boolean;
   expectedModel?: string;
 };
@@ -171,10 +172,20 @@ function publishSystemOneSettings(settings: SystemOneSettings) {
 }
 
 function toApiPatch(patch: SystemOneSettingsPatch) {
-  const { expectedEnabled, expectedModel, nativeCtx, ...settings } = patch;
+  const {
+    expectedEnabled,
+    expectedModel,
+    nativeCtx,
+    inputModalities,
+    ...settings
+  } = patch;
   return {
     ...settings,
     ...(nativeCtx !== undefined && { native_ctx: nativeCtx }),
+    ...(inputModalities !== undefined && {
+      // biome-ignore lint/style/useNamingConvention: API schema
+      input_modalities: inputModalities,
+    }),
     ...(expectedEnabled !== undefined && {
       expected_enabled: expectedEnabled,
     }),
@@ -374,10 +385,7 @@ export async function runDecision(
       detail && typeof detail === "object"
         ? (detail as Record<string, unknown>)
         : {};
-    const message =
-      (typeof fields.message === "string" ? fields.message : null) ??
-      formatFastApiDetail(detail) ??
-      res.statusText;
+    const message = formatApiErrorBody(data) ?? res.statusText;
     const loading = res.status === 503 && fields.error_type === "model_loading";
     if (!loading || Date.now() > deadline || signal.aborted) {
       throw new DecisionError(message, res.status);
