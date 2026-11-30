@@ -18,7 +18,6 @@ _TOP_HOOKS = getattr(torch._C._autograd, "_top_saved_tensors_default_hooks", Non
 
 
 def _in_checkpoint_saved_tensors_hooks():
-    """True while torch's non-reentrant checkpoint (forward or recompute) packs saved tensors."""
     top = _TOP_HOOKS
     if top is not None:
         try:
@@ -33,7 +32,7 @@ def _in_checkpoint_saved_tensors_hooks():
         return getattr(pack, "__qualname__", "").startswith(
             ("_checkpoint_hook.", "_recomputation_hook.")
         )
-    # torch 2.6 has no hook getter: look for the checkpoint's forward or recompute frame.
+    # torch 2.6 has no hook getter: match the checkpoint's forward or recompute frame.
     f = sys._getframe(1)
     while f is not None:
         code = f.f_code
@@ -56,7 +55,7 @@ class MatMul4Bit(torch.autograd.Function):
         quant_state = None,
     ):
         ctx.state = quant_state
-        # Checkpoint recomputes saved tensors only: a ctx attribute keeps a view block swap may refill with another layer.
+        # Save B so checkpoint recomputes it; ctx.B would pin a view that block swap refills.
         if not torch.compiler.is_compiling() and _in_checkpoint_saved_tensors_hooks():
             ctx.save_for_backward(B)
             ctx.B = None
