@@ -1738,6 +1738,9 @@ export const de = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "Die vertrauenswürdigen Ordner konnten nicht geladen werden.",
       trustedFoldersSaveError: "Die vertrauenswürdigen Ordner konnten nicht gespeichert werden.",
+      trustedFoldersAdd: "Ordner hinzufügen",
+      trustedFoldersChooseTitle: "Vertrauenswürdigen Ordner auswählen",
+      trustedFoldersInvalidPathError: "Ordner, deren Pfade Zeilenumbrüche oder führende bzw. nachgestellte Leerzeichen enthalten, können nicht hinzugefügt werden.",
     },
     debugging: {
       description: "Lies die Unsloth-Logs, ohne die App zu verlassen.",

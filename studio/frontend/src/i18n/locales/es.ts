@@ -1737,6 +1737,9 @@ export const es = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "No se han podido cargar las carpetas de confianza.",
       trustedFoldersSaveError: "No se han podido guardar las carpetas de confianza.",
+      trustedFoldersAdd: "Añadir carpeta",
+      trustedFoldersChooseTitle: "Elegir una carpeta de confianza",
+      trustedFoldersInvalidPathError: "No se pueden añadir carpetas cuyas rutas contengan saltos de línea o espacios al principio o al final.",
     },
     debugging: {
       description: "Lee los registros de Unsloth sin salir de la aplicación.",

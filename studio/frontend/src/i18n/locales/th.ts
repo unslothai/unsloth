@@ -1816,6 +1816,9 @@ export const th = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "ไม่สามารถโหลดโฟลเดอร์ที่เชื่อถือได้",
       trustedFoldersSaveError: "ไม่สามารถบันทึกโฟลเดอร์ที่เชื่อถือได้",
+      trustedFoldersAdd: "เพิ่มโฟลเดอร์",
+      trustedFoldersChooseTitle: "เลือกโฟลเดอร์ที่เชื่อถือได้",
+      trustedFoldersInvalidPathError: "ไม่สามารถเพิ่มโฟลเดอร์ที่พาธมีอักขระขึ้นบรรทัดใหม่หรือช่องว่างนำหน้าหรือต่อท้ายได้",
     },
     debugging: {
       description: "อ่านบันทึกของ Unsloth ได้โดยไม่ต้องออกจากแอป",

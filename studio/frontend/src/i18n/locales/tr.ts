@@ -1888,6 +1888,9 @@ export const tr = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "Güvenilen klasörler yüklenemedi.",
       trustedFoldersSaveError: "Güvenilen klasörler kaydedilemedi.",
+      trustedFoldersAdd: "Klasör ekle",
+      trustedFoldersChooseTitle: "Güvenilen bir klasör seçin",
+      trustedFoldersInvalidPathError: "Yolunda satır sonu veya başında ya da sonunda boşluk bulunan klasörler eklenemez.",
     },
     debugging: {
       description: "Unsloth günlüklerini uygulamadan çıkmadan okuyun.",

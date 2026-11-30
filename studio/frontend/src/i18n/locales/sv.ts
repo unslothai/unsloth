@@ -1830,6 +1830,9 @@ export const sv = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "Det gick inte att läsa in de betrodda mapparna.",
       trustedFoldersSaveError: "Det gick inte att spara de betrodda mapparna.",
+      trustedFoldersAdd: "Lägg till mapp",
+      trustedFoldersChooseTitle: "Välj en betrodd mapp",
+      trustedFoldersInvalidPathError: "Mappar vars sökväg innehåller radbrytningar eller inledande eller avslutande mellanslag kan inte läggas till.",
     },
     debugging: {
       description: "Läs Unsloths loggar utan att lämna appen.",

@@ -1809,6 +1809,9 @@ export const zhTW = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "無法載入受信任的資料夾。",
       trustedFoldersSaveError: "無法儲存受信任的資料夾。",
+      trustedFoldersAdd: "新增資料夾",
+      trustedFoldersChooseTitle: "選擇受信任的資料夾",
+      trustedFoldersInvalidPathError: "無法新增路徑中包含換行符號或首尾空白的資料夾。",
     },
     debugging: {
       description: "不必離開應用程式即可閱讀 Unsloth 記錄檔。",

@@ -1737,6 +1737,9 @@ export const ru = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "Не удалось загрузить доверенные папки.",
       trustedFoldersSaveError: "Не удалось сохранить доверенные папки.",
+      trustedFoldersAdd: "Добавить папку",
+      trustedFoldersChooseTitle: "Выберите доверенную папку",
+      trustedFoldersInvalidPathError: "Нельзя добавить папки, путь к которым содержит переносы строк или пробелы в начале или конце.",
     },
     debugging: {
       description: "Читайте журналы Unsloth, не выходя из приложения.",

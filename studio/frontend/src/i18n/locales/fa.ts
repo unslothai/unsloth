@@ -1882,6 +1882,9 @@ export const fa = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "بارگیری پوشه‌های مورد اعتماد ممکن نشد.",
       trustedFoldersSaveError: "ذخیرهٔ پوشه‌های مورد اعتماد ممکن نشد.",
+      trustedFoldersAdd: "افزودن پوشه",
+      trustedFoldersChooseTitle: "انتخاب پوشهٔ مورد اعتماد",
+      trustedFoldersInvalidPathError: "پوشه‌هایی که مسیر آن‌ها شامل شکست خط یا فاصله در ابتدا یا انتها است قابل افزودن نیستند.",
     },
     debugging: {
       description: "گزارش‌های Unsloth را بدون خروج از برنامه بخوانید.",

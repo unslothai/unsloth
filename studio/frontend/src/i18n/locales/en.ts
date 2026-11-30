@@ -1743,6 +1743,9 @@ export const en = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "Could not load the trusted folders.",
       trustedFoldersSaveError: "Could not save the trusted folders.",
+      trustedFoldersAdd: "Add folder",
+      trustedFoldersChooseTitle: "Choose a trusted folder",
+      trustedFoldersInvalidPathError: "Folders whose paths contain line breaks or leading or trailing spaces cannot be added.",
     },
     debugging: {
       description: "Read the Unsloth logs without leaving the app.",
