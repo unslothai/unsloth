@@ -439,22 +439,25 @@ def _with_completed_tool_answer(
 
 def _try_completed_tool_answer(
     messages: list[dict],
-    projected: list[dict],
+    fitted: list[dict],
+    project: Callable[[list[dict]], tuple[list[dict], str]],
     count_tokens: Callable[[list[dict]], int],
     limit: int,
     *,
     source: Optional[list[dict]] = None,
-) -> Optional[tuple[list[dict], int]]:
-    candidate = _with_completed_tool_answer(messages, projected, source = source)
+) -> Optional[tuple[list[dict], str, int]]:
+    kept = _with_completed_tool_answer(messages, fitted, source = source)
     # Uncounted audio or video would occupy the room the pair is sized into.
-    if candidate is None or has_unpriced_media(candidate):
+    if kept is None or has_unpriced_media(kept):
         return None
+    # Projected with the request live, so X does not quote it a second time.
+    candidate, block = project(kept)
     try:
         tokens = count_tokens(candidate)
     except (RuntimeError, ValueError):
         # A strict template may reject the shortened exchange.
         return None
-    return (candidate, tokens) if 0 < tokens <= limit else None
+    return (candidate, block, tokens) if 0 < tokens <= limit else None
 
 
 def fit_checkpoint_context(
@@ -525,6 +528,10 @@ def fit_checkpoint_context(
         text = render_checkpoint(items, searchable = _resolved(searchable))
         return _append_to_system(kept, text), text
 
+    def _reproject(kept: list[dict]) -> tuple[list[dict], str]:
+        # A block dropped so the turn fits stays dropped.
+        return _project(kept) if block else (_without_block(kept), "")
+
     # Replay the epoch in force, only when the prompt does not already fit; else each resend resets.
     fitted = list(messages)
     dropped = 0
@@ -548,12 +555,12 @@ def fit_checkpoint_context(
         current_tokens = count_tokens(projected)
 
     restored = (
-        _try_completed_tool_answer(messages, projected, count_tokens, pair_target)
+        _try_completed_tool_answer(messages, fitted, _reproject, count_tokens, pair_target)
         if dropped and sticky_tool_answer
         else None
     )
     if restored is not None:
-        (projected, current_tokens), retained_tool_answer = restored, True
+        (projected, block, current_tokens), retained_tool_answer = restored, True
         dropped -= 2
 
     if replay_only:
@@ -627,12 +634,12 @@ def fit_checkpoint_context(
             "prompt_target": prompt_target,
         }
 
-    if is_new_epoch and not force_reset and current_tokens < pair_target:
+    if is_new_epoch and not force_reset:
         restored = _try_completed_tool_answer(
-            messages, projected, count_tokens, pair_target, source = checkpoint_source
+            messages, fitted, _reproject, count_tokens, pair_target, source = checkpoint_source
         )
         if restored is not None:
-            (projected, current_tokens), retained_tool_answer = restored, True
+            (projected, block, current_tokens), retained_tool_answer = restored, True
             dropped -= 2
 
     return projected, {

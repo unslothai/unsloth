@@ -4845,24 +4845,9 @@ def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branc
     branch = [question, *first, call, result, answer, followup]
     fitted = [question, answer, followup]
     _save_thread(THREAD, fitted)
-
-    _archive_and_recall(
-        fitted,
-        branch,
-        branch_messages = branch,
-        thread_id = THREAD,
-        style = "inline",
-        recall_done = True,
-    )
-
-    _archive_and_recall(
-        [followup],
-        fitted,
-        branch_messages = branch,
-        thread_id = THREAD,
-        style = "inline",
-        recall_done = True,
-    )
+    shared = dict(branch_messages = branch, thread_id = THREAD, style = "inline", recall_done = True)
+    _archive_and_recall(fitted, branch, **shared)
+    _archive_and_recall([followup], fitted, **shared)
     recalled = conversation_archive.recall(THREAD, "ZQX-9915", branch_messages = branch)
     chunk = next(c for c in recalled[0].split("<chunk ") if "ZQX-9915" in c)
     assert "Deployment log." in chunk and "Queue." not in chunk

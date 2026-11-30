@@ -297,10 +297,7 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
     from core.inference import llama_cpp
 
     request = {"role": "user", "content": "Inspect the repository and propose a migration plan."}
-    answer = {
-        "role": "assistant",
-        "content": "Migrate the pending jobs before switching the reader.",
-    }
+    answer = {"role": "assistant", "content": "Migrate the pending jobs first."}
     followup = {"role": "user", "content": "Implement that plan."}
     messages = [
         {"role": "user", "content": "Hi."},
@@ -324,27 +321,25 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
     reply = {"role": "assistant", "content": "Jobs migrated."}
     next_user = {"role": "user", "content": "Now switch the reader."}
     later = [*(messages[2:] if delete_older_turn else messages), reply, next_user]
-    _stub_studio_db(
-        monkeypatch,
-        [{**reply, "metadata": {"contextTruncation": {**reset, **boundary}}}],
-    )
-    depth, is_checkpoint, manual, tool_answer = llama_cpp._sticky_compaction_details(
-        "t1", later, context_policy = "checkpoint"
-    )
+    saved = {**reset, **boundary}
+    details = lambda: llama_cpp._sticky_compaction_details("t1", later, context_policy = "checkpoint")
+    _stub_studio_db(monkeypatch, [{**reply, "metadata": {"contextTruncation": saved}}])
+    depth, is_checkpoint, manual, tool_answer = details()
     assert depth == recorded and is_checkpoint and not manual
-    unflagged = {k: v for k, v in {**reset, **boundary}.items() if k != "boundary_tool_answer"}
-    _stub_studio_db(monkeypatch, [{**reply, "metadata": {"contextTruncation": unflagged}}])
-    assert (
-        llama_cpp._sticky_compaction_details("t1", later, context_policy = "checkpoint")[3] is False
-    )
+    saved.pop("boundary_tool_answer")
+    assert details()[3] is False
     assert _fit(later, sticky_dropped = depth)[0][1:] == [followup, reply, next_user]
+    expected = [request, answer, followup, reply, next_user]
     for replay_only in (True, False):
         replayed, report = _fit(
             later, sticky_dropped = depth, sticky_tool_answer = tool_answer, replay_only = replay_only
         )
-        assert replayed[1:] == [request, answer, followup, reply, next_user]
+        assert [m for m in replayed if m["role"] != "system"] == expected
+        assert not any(
+            request["content"] in m["content"] for m in replayed if m["role"] == "system"
+        )
         if not delete_older_turn:
-            assert replayed[0] == fitted[0]
+            assert replayed[0] == fitted[0] and fitted[0]["role"] == "system"
         assert report["dropped_messages"] == recorded - (2 if delete_older_turn else 0)
         assert report["prompt_tokens_after"] == count(replayed)
         assert not report["checkpoint_started"]
@@ -356,6 +351,18 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
     )
     assert answer not in replayed and report["fits"] and not report["checkpoint_started"]
     assert report["boundary_tool_answer"] is False
+
+
+# X that quotes only the request is gone once it is kept; a larger X is dropped to fit.
+@pytest.mark.parametrize("instructed, chars, headroom", [(False, 2600, 0.25), (True, 3500, 0.0)])
+def test_a_reset_keeps_a_tool_answer_that_fits_without_x(instructed, chars, headroom):
+    request = {"role": "user", "content": "Inspect the repository and propose a migration plan."}
+    answer = {"role": "assistant", "content": "Migrate the pending jobs first."}
+    followup = {"role": "user", "content": "Continue. " + "x" * chars}
+    opening = [{"role": "user", "content": INSTRUCTION}, {"role": "assistant", "content": "Done."}]
+    branch = [*opening[: 2 * instructed], request, *_exchange(1, "log " * 2000), answer, followup]
+    fitted, reset = _fit(branch, checkpoint_source = branch, headroom_ratio = headroom)
+    assert reset["carried_forward_chars"] == 0 and fitted == [request, answer, followup]
 
 
 @pytest.mark.parametrize("variant", ["plain", "deferred_nudge", "inline_recall", "copied_source"])
