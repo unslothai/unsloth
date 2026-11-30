@@ -52,7 +52,7 @@ def check_dataset_format(
     dataset,
     is_vlm: bool = False,
     training_type: str = "LoRA/QLoRA",
-    custom_format_mapping=None,
+    custom_format_mapping = None,
 ) -> dict:
     """check whether frontend column mapping is required without processing the dataset."""
     if training_type == "DPO":

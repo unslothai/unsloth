@@ -171,13 +171,10 @@ class TrainingStartRequest(BaseModel):
         pattern = TRAINING_REQUEST_ID_PATTERN,
         description = "Opaque client-generated identifier used to reconcile an ambiguous start response",
     )
-    training_type: Literal[
-        "LoRA/QLoRA", "Full Finetuning", "Continued Pretraining", "DPO"
-    ] = Field(
+    training_type: Literal["LoRA/QLoRA", "Full Finetuning", "Continued Pretraining", "DPO"] = Field(
         ...,
         description = (
-            "Training type: 'LoRA/QLoRA', 'Full Finetuning', "
-            "'Continued Pretraining', or 'DPO'"
+            "Training type: 'LoRA/QLoRA', 'Full Finetuning', 'Continued Pretraining', or 'DPO'"
         ),
     )
     hf_token: Optional[str] = Field(None, description = "HuggingFace token")
@@ -800,7 +797,9 @@ class TrainingStartRequest(BaseModel):
         if getattr(self, "parallel_mode", None) not in (None, "auto", "single") or getattr(
             self, "parallel_spec", None
         ):
-            raise ValueError("DPO currently supports only single-GPU training without a parallel layout.")
+            raise ValueError(
+                "DPO currently supports only single-GPU training without a parallel layout."
+            )
         if getattr(self, "vision_image_size", None) is not None:
             raise ValueError("vision_image_size is not supported for DPO.")
         return self

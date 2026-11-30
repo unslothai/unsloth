@@ -3190,9 +3190,7 @@ def _build_training_status(
                 for key, values in getattr(backend, "dpo_metric_history", {}).items()
             },
             **{
-                f"{key}_steps": list(
-                    getattr(backend, "dpo_metric_step_history", {}).get(key, [])
-                )
+                f"{key}_steps": list(getattr(backend, "dpo_metric_step_history", {}).get(key, []))
                 for key in getattr(backend, "dpo_metric_history", {})
             },
         }

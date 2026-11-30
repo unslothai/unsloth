@@ -3801,13 +3801,11 @@ class UnslothTrainer:
                 dataset_info = format_preference_dataset(dataset, custom_format_mapping)
                 dataset_info["success"] = True
                 if has_separate_eval_source and eval_dataset is not None:
-                    eval_dataset = format_preference_dataset(
-                        eval_dataset, custom_format_mapping
-                    )["dataset"]
+                    eval_dataset = format_preference_dataset(eval_dataset, custom_format_mapping)[
+                        "dataset"
+                    ]
                 elif eval_enabled and not dataset_streaming:
-                    split_result = self._resolve_eval_split_from_dataset(
-                        dataset_info["dataset"]
-                    )
+                    split_result = self._resolve_eval_split_from_dataset(dataset_info["dataset"])
                     if split_result is not None:
                         train_portion, eval_dataset = split_result
                         dataset_info["dataset"] = train_portion
@@ -4486,7 +4484,6 @@ class UnslothTrainer:
 
         if getattr(trl.DPOTrainer, "__name__", "") != "UnslothDPOTrainer":
             from unsloth.models.rl import PatchFastRL
-
             PatchFastRL()
 
         from trl import DPOConfig, DPOTrainer
@@ -4568,7 +4565,6 @@ class UnslothTrainer:
             )
         if sys.platform in ("win32", "darwin"):
             import transformers as _tf
-
             if _tf.__version__.startswith("5."):
                 config_args["dataloader_num_workers"] = 0
 
@@ -4588,9 +4584,7 @@ class UnslothTrainer:
         if eval_dataset is not None and evaluation_enabled(training_args.get("eval_steps", 0)):
             config_args["eval_strategy"] = "steps"
             config_args["eval_steps"] = float(training_args["eval_steps"])
-            config_args["per_device_eval_batch_size"] = config_args[
-                "per_device_train_batch_size"
-            ]
+            config_args["per_device_eval_batch_size"] = config_args["per_device_train_batch_size"]
 
         logger.info(f"DPO configuration: {config_args}")
         trainer_kwargs = {
@@ -4619,13 +4613,9 @@ class UnslothTrainer:
             self._update_progress(error = preflight_error, is_training = False)
             return
 
-        self._update_progress(
-            total_steps = total_steps, status_message = "Starting DPO training..."
-        )
+        self._update_progress(total_steps = total_steps, status_message = "Starting DPO training...")
         try:
-            self.trainer.train(
-                resume_from_checkpoint = training_args.get("resume_from_checkpoint")
-            )
+            self.trainer.train(resume_from_checkpoint = training_args.get("resume_from_checkpoint"))
         finally:
             self._release_online_dataloader()
         self._finalize_training(output_dir, "DPO")
