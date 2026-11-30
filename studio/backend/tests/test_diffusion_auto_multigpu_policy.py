@@ -5,6 +5,7 @@
 distilled DiTs (FLUX.1 / FLUX.2) across the pair."""
 
 import pytest
+from utils.paths import path_utils
 
 torch = pytest.importorskip("torch")
 
@@ -16,8 +17,9 @@ TOTAL = 15360
 
 @pytest.fixture(autouse = True)
 def _linux_idle_limits(monkeypatch):
-    # the decision tables assert the Linux limits; the Windows tests below set win32 themselves
+    # the decision tables assert the Linux limits; the Windows / WSL tests below set theirs
     monkeypatch.setattr(mg.sys, "platform", "linux")
+    monkeypatch.setattr(path_utils, "_IS_WSL", False)
     monkeypatch.delenv(mg.IDLE_USED_MIB_ENV, raising = False)
     monkeypatch.delenv(mg.IDLE_UTIL_PCT_ENV, raising = False)
 
@@ -130,6 +132,20 @@ def test_idle_limits_env_override(monkeypatch, no_idle_env):
     monkeypatch.delenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_UTIL_PCT")
     monkeypatch.setenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_USED_MIB", "512")
     assert not mg._idle_card(card(1, **DISPLAY_CARD))
+
+
+def test_wsl_display_card_counts_as_idle(monkeypatch, no_idle_env):
+    # WSL's cards are driven by the Windows (WDDM) driver, so nvidia-smi there reads the host's display usage too
+    monkeypatch.setattr(path_utils, "_IS_WSL", True)
+    assert mg.idle_used_limit_mib() == 3072 and mg.idle_util_limit_pct() == mg.WINDOWS_IDLE_UTIL_PCT
+    assert mg._idle_card(card(1, **DISPLAY_CARD))
+
+
+@pytest.mark.parametrize("raw", ["inf", "nan", "-5", ""])
+def test_idle_limit_override_rejects_non_finite(monkeypatch, no_idle_env, raw):
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_USED_MIB", raw)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_UTIL_PCT", raw)
+    assert mg.idle_used_limit_mib() == 1024 and mg.idle_util_limit_pct() == 5.0
 
 
 class FluxTransformer2DModel(torch.nn.Module):

@@ -10,6 +10,7 @@ import contextlib
 import contextvars
 import copy
 import dataclasses
+import math
 import os
 import queue
 import sys
@@ -75,10 +76,8 @@ UNET_CFG_PARALLEL_ENV = "UNSLOTH_DIFFUSION_CFG_PARALLEL_UNET"
 AUTO_CFG_PARALLEL_ENV = "UNSLOTH_DIFFUSION_CFG_PARALLEL_AUTO"
 # A card counts as idle when no more than this is in use on it (driver + another process's context).
 AUTO_CFG_PARALLEL_IDLE_USED_MIB = 1024
-# Windows (WDDM) counts the desktop compositor and every window's framebuffer as used memory on a card driving a
-# display, and redraws keep it lightly busy: an otherwise idle display card reads 0.5-2 GiB used and a few percent.
-# Neither reading says which card drives a display, so on Windows both limits carry this allowance. No memory is ever
-# taken: the replica must still fit the card's free memory plus its reserve.
+# WDDM (Windows, and WSL whose cards the Windows driver owns) counts a display's framebuffers as used and its redraws
+# as busy (0.5-2 GiB, a few percent); no reading says which card drives a display, so both limits allow one there.
 WINDOWS_DISPLAY_BASELINE_MIB = 2048
 WINDOWS_IDLE_UTIL_PCT = 15.0
 IDLE_USED_MIB_ENV = "UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_USED_MIB"
@@ -99,32 +98,39 @@ AUTO_CFG_PARALLEL_IDLE_UTIL_PCT = 5.0
 
 
 def _env_float(name: str) -> Optional[float]:
-    raw = (os.environ.get(name) or "").strip()
-    if not raw:
-        return None
     try:
-        value = float(raw)
+        value = float((os.environ.get(name) or "").strip())
     except ValueError:
         return None
-    return value if value >= 0 else None
+    return value if math.isfinite(value) and value >= 0 else None
+
+
+def _wddm_host() -> bool:
+    if sys.platform == "win32":
+        return True
+    try:
+        from utils.paths.path_utils import _IS_WSL
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(_IS_WSL)
 
 
 def idle_used_limit_mib() -> int:
-    """MiB a card may have in use and still count as idle: the driver floor, plus a display baseline on Windows."""
+    """MiB a card may have in use and still count as idle (plus a display baseline under WDDM)."""
     override = _env_float(IDLE_USED_MIB_ENV)
     if override is not None:
         return int(override)
-    if sys.platform == "win32":
+    if _wddm_host():
         return AUTO_CFG_PARALLEL_IDLE_USED_MIB + WINDOWS_DISPLAY_BASELINE_MIB
     return AUTO_CFG_PARALLEL_IDLE_USED_MIB
 
 
 def idle_util_limit_pct() -> float:
-    """Utilisation (percent) a card may show and still count as idle; a display's redraws are allowed on Windows."""
+    """Utilisation (percent) a card may show and still count as idle (a display's redraws allowed under WDDM)."""
     override = _env_float(IDLE_UTIL_PCT_ENV)
     if override is not None:
-        return float(override)
-    if sys.platform == "win32":
+        return override
+    if _wddm_host():
         return WINDOWS_IDLE_UTIL_PCT
     return AUTO_CFG_PARALLEL_IDLE_UTIL_PCT
 
@@ -158,7 +164,7 @@ def automatic_partner(
       - the same card model as the primary (same kernels, so the branches agree and neither card waits on a slower
         one; a mixed pair such as a 4090 with a 3060 is never paired automatically, ``force`` overrides);
       - idle: at most :func:`idle_used_limit_mib` in use and at most :func:`idle_util_limit_pct` utilisation
-        (another process's work is never slowed and its memory never taken; on Windows both allow a display);
+        (another process's work is never slowed and its memory never taken; under WDDM both allow a display);
       - able to hold the replica plus its reserve.
     Among candidates: the most usable free memory, then a peer-to-peer link to the primary, then the lowest ordinal.
     A static rule, not a trial: on identical idle cards the measured gains are 1.46x to 1.79x (well beyond A/A)."""
