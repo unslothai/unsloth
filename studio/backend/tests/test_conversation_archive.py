@@ -4851,6 +4851,17 @@ def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branc
     recalled = conversation_archive.recall(THREAD, "ZQX-9915", branch_messages = branch)
     chunk = next(c for c in recalled[0].split("<chunk ") if "ZQX-9915" in c)
     assert "Deployment log." in chunk and "Queue." not in chunk
+    # The first reset's copy of the tool exchanges alone is retired once the whole turn is stored.
+    scope = store.conversation_archive_scope(THREAD)
+    texts = [
+        row["text"]
+        for row in conn.execute(
+            "SELECT c.text FROM chunks c JOIN documents d ON c.document_id = d.id "
+            "WHERE d.scope = ?",
+            (scope,),
+        )
+    ]
+    assert sum("Deployment log." in text for text in texts) == 1
     assert (
         "propose a plan"
         in conversation_archive.recall(THREAD, "Inspect", branch_messages = branch)[0]
