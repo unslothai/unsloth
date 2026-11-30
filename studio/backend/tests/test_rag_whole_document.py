@@ -782,8 +782,9 @@ def _encode_as_query(monkeypatch):
     monkeypatch.setattr(embeddings, "dim", lambda model_name = None: len(_VEC))
 
 
+@pytest.mark.parametrize("request_text", ["Summarize this document", "Summarize big.pdf"])
 def test_build_rag_autoinject_opening_comes_from_the_matched_attachment_beside_project(
-    rag_conn, monkeypatch
+    rag_conn, monkeypatch, request_text
 ):
     tscope = store.thread_scope("t1")
     store.create_document(rag_conn, scope = tscope, filename = "big.pdf", sha256 = "h1", document_id = "d1")
@@ -794,7 +795,7 @@ def test_build_rag_autoinject_opening_comes_from_the_matched_attachment_beside_p
         [
             _chunk("BIG_TITLE", 0, source_page = 0, tokens = 60),
             _chunk("BIG_INTRO", 1, source_page = 1, tokens = 1000),
-            _chunk("MATCH_PASSAGE", 2, source_page = 2, tokens = 50_000),
+            _chunk("MATCH_PASSAGE summarize", 2, source_page = 2, tokens = 50_000),
         ],
         [[0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.6, 0.8, 0.0, 0.0]],
     )
@@ -813,7 +814,7 @@ def test_build_rag_autoinject_opening_comes_from_the_matched_attachment_beside_p
     _encode_as_query(monkeypatch)
 
     result = inf_tools.build_rag_autoinject(
-        _convo("Summarize this document"),
+        _convo(request_text),
         {
             "thread_id": "t1",
             "project_id": "p1",

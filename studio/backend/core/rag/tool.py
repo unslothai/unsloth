@@ -320,6 +320,7 @@ def search_for_autoinject(
     min_dense_score: float | None = 0.70,
     model_name: str | None = None,
     mode: str = "hybrid",
+    name_thread_documents: bool = True,
 ) -> tuple[str, list[dict]] | None:
     """Returns None, meaning inject nothing, unless some hit's cosine clears min_dense_score."""
     if not query or not query.strip():
@@ -357,7 +358,10 @@ def search_for_autoinject(
                 strong = hits[:k]
         if strong:
             # Below the floor callers fall back to unfloored searches, which reserve the named file themselves.
-            strong = _prioritize_named_documents(conn, scope, query, strong, k)
+            named_scopes = [scope] if isinstance(scope, str) else scope
+            if not name_thread_documents and scope_thread_id:
+                named_scopes = [s for s in named_scopes if s != thread_scope(scope_thread_id)]
+            strong = _prioritize_named_documents(conn, named_scopes, query, strong, k)
         if not strong:
             return None
         rows = store_rows(conn, strong)
