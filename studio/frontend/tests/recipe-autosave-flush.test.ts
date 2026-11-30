@@ -772,6 +772,7 @@ test("a chat settings keepalive body shares the budget with recipe saves", async
     saveChatSettingsPatch: (p: object, o: { keepalive?: boolean }) => Promise<unknown>;
   }>(new URL("../src/features/chat/api/chat-settings-api.ts", import.meta.url), {
     "@/features/auth": {
+      getAuthSessionEpoch: () => 0,
       authFetch: async (_u: string, init: RequestInit) => {
         sent.push(init.keepalive);
         return new Response(JSON.stringify({ settings: {} }), { status: 200 });
@@ -831,6 +832,7 @@ test("chat settings hold their keepalive reservation until the response body is 
     saveChatSettingsPatch: (p: object, o: { keepalive?: boolean }) => Promise<unknown>;
   }>(new URL("../src/features/chat/api/chat-settings-api.ts", import.meta.url), {
     "@/features/auth": {
+      getAuthSessionEpoch: () => 0,
       authFetch: async () =>
         ({
           ok: true,
