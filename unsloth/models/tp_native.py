@@ -2435,15 +2435,12 @@ def _experts_reduce(y, group):
 
 
 def _rows_gather(x, index):
-    """x[index] along dim 0. Its backward sums repeated rows with a sorted accumulate (index_put_ accumulate),
-    not index_select's atomic index_add, so the input gradient is bitwise the same every run."""
+    """x[index] whose backward is a sorted accumulate; index_select's atomic index_add is not bitwise repeatable."""
     return x[index]
 
 
 def _rows_sum(rows, index, src):
-    """zeros(rows, ...).index_add(0, index, src) without atomics: index_put_ accumulate sums each row's
-    contributions in a fixed (sorted) order, so a token routed to several local experts gets the same sum every
-    run. Backward is a gather (deterministic) either way."""
+    """index_add(0, index, src) into zeros, without atomics: sorted index_put_ accumulate, bitwise repeatable."""
     out = src.new_zeros((rows, *src.shape[1:]))
     return out.index_put_((index,), src, accumulate = True)
 

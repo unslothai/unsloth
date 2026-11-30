@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TP / EP MoE combine is bitwise repeatable: the per-token sum of local expert rows (and its input gradient) is a
-sorted accumulate, not CUDA atomics (Inkling-2-Mini step-0 loss moved by up to 4.7e-3 between identical TP runs)."""
-
 import os
 import types
 

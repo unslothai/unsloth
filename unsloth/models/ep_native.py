@@ -357,7 +357,7 @@ def _ep_experts_chunked(shard, prior, dense, got_x, row, ic, wc, rows):
             yc = _ep_expert_chunk(*args)
         if y_got is None:
             y_got = yc.new_zeros((got_x.shape[0], yc.shape[-1]))
-        # Sorted accumulate, not atomics: a row with several local experts sums in the same order every run.
+        # Not index_add_: CUDA atomics make the per-row sum order-dependent.
         y_got.index_put_((row[part],), yc, accumulate = True)
     shard.chunked_calls = getattr(shard, "chunked_calls", 0) + 1
     return y_got
