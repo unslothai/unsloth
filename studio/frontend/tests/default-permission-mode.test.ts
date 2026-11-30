@@ -213,3 +213,30 @@ test("Reset preferences forgets a saved Full access and its banner choice", asyn
     "banner choice survives a reset",
   );
 });
+
+test("Settings shows the saved default, and can save the open chat's own level as the default", async () => {
+  threadRows.reset();
+  threadRows.rows.set(CHAT, { permissionMode: "off" });
+  browser.store.set(MODE_KEY, "ask");
+  browser.store.delete(FULL_KEY);
+  const state = await load("settings-shows-default");
+  open(state, CHAT);
+  assert.equal(state().permissionMode, "off", "the chat holds its own level");
+  assert.equal(
+    state.module.loadDefaultPermissionMode(),
+    "ask",
+    "Settings shows the default",
+  );
+
+  let seenOnNotify: string | undefined;
+  const stop = state.module.useChatRuntimeStore.subscribe(() => {
+    seenOnNotify ??= state.module.loadDefaultPermissionMode();
+  });
+  state().setDefaultPermissionMode("off");
+  stop();
+  assert.equal(seenOnNotify, "off", "saved before the store notifies Settings");
+  await settle();
+  assert.equal(browser.store.get(MODE_KEY), "off");
+  open(state, null);
+  assert.equal(state().permissionMode, "off", "a new chat starts with it");
+});

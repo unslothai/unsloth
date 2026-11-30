@@ -3,7 +3,7 @@
 
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
 import type { ComponentType } from "react";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useFullAccessAllowed } from "@/features/auth/account-session";
 import { useSettingsDialogStore } from "@/features/settings";
 import { useT } from "@/i18n";
@@ -54,6 +54,7 @@ import {
   useSandboxSetupDialogStore,
 } from "./sandbox-setup-dialog";
 import {
+  loadDefaultPermissionMode,
   type PermissionMode,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
@@ -406,8 +407,15 @@ export function useActivePermissionMode() {
   return permissionModeOption(useAccountPermissionMode().permissionMode);
 }
 
+/** Settings: shows and sets the default new chats and the next launch start with, not the open chat's level. */
 export function usePermissionModeChoice() {
-  const { permissionMode, fullAccessAllowed } = useAccountPermissionMode();
+  const { fullAccessAllowed } = useAccountPermissionMode();
+  const saved = useSyncExternalStore(
+    useChatRuntimeStore.subscribe,
+    loadDefaultPermissionMode,
+    loadDefaultPermissionMode,
+  );
+  const permissionMode = !fullAccessAllowed && saved === "full" ? "auto" : saved;
   const setPermissionMode = useChatRuntimeStore((s) => s.setDefaultPermissionMode);
   const [confirmOpen, setConfirmOpen] = useState(false);
   return {

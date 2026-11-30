@@ -2274,6 +2274,11 @@ export function loadSavedFullAccess(): boolean {
   );
 }
 
+/** What new chats and the next launch start with, whatever the open chat holds. */
+export function loadDefaultPermissionMode(): PermissionMode {
+  return loadSavedFullAccess() ? "full" : loadPermissionMode();
+}
+
 const INITIAL_FULL_ACCESS = loadSavedFullAccess();
 const INITIAL_PERMISSION_MODE: PermissionMode = INITIAL_FULL_ACCESS ? "full" : loadPermissionMode();
 
@@ -6202,8 +6207,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       };
     }),
   setDefaultPermissionMode: (permissionMode) => {
-    get().setPermissionMode(permissionMode);
-    if (permissionMode === "full") return;
+    // Saved before the store notifies: Settings reads the default back on that notification.
+    if (permissionMode === "full") {
+      get().setPermissionMode(permissionMode);
+      return;
+    }
+    rememberFullAccess(false);
     persistGlobalSetting(CHAT_PERMISSION_MODE_KEY, permissionMode);
     persistGlobalSetting(
       CHAT_CONFIRM_TOOL_CALLS_KEY,
@@ -6219,6 +6228,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     if (isHeldThreadScopedField("permissionMode")) {
       hydratedDefaultsByHeldField.set("permissionMode", permissionMode);
     }
+    get().setPermissionMode(permissionMode);
   },
   setBypassPermissions: (bypassPermissions) =>
     set((state) => {
