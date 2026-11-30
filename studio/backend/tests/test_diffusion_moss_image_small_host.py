@@ -83,7 +83,6 @@ def test_colab_t4_spills_the_int8_dit_or_refuses_cleanly():
 
 
 def test_same_width_embedding_keeps_the_fp16_route_size():
-    """Same-width embedding keeps the route size, yet the dense encoder's encode RAM makes the int8 DiT spill."""
     d = sh.decide_small_host(
         MOSS_SFT,
         torch.float16,

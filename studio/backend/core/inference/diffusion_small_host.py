@@ -66,7 +66,7 @@ SPILL_DIR_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST_SPILL_DIR"
 _SPILL_DISK_MARGIN_MIB = 2048
 # host bytes quantisation holds at once (bias, scale, D2H staging)
 _SPILL_TRANSIENT_MIB = 256
-# Dense same-width encoder's encode RAM (~2x its table; in-RAM route OOM-killed on a 12.7 GB T4) counts only for spill.
+# Same-width dense encoder: encode RAM ~2x its table; in-RAM route OOM-killed on 12.7 GB T4.
 _DENSE_TE_EMBED_FACTOR = 2
 _SPILL_ALIGN = 64
 _SPILL_PREFIX = "unsloth-int8-spill-"

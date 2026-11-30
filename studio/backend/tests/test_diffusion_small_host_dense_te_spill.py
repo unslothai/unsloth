@@ -50,7 +50,6 @@ def test_dense_encoder_on_colab_t4_spills(available):
 
 @pytest.mark.parametrize("available", [8309, 8699, 8739, 10900, 11500, 20000])
 def test_hosted_encoder_decision_unchanged(available, monkeypatch):
-    # factor 0 is the pre-fix rule
     head = _decide(HOSTED, available)
     monkeypatch.setattr(sh, "_DENSE_TE_EMBED_FACTOR", 0, raising = False)
     base = _decide(HOSTED, available)
