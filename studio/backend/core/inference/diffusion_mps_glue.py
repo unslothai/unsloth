@@ -14,7 +14,7 @@ from typing import Any, Callable, Optional
 from .diffusion_autoopt.patches import source_digest
 
 MPS_GLUE_ENV = "UNSLOTH_DIFFUSION_MPS_GLUE"
-# Qwen-Image-2.1 is opt-in until its LPIPS gate against fp32 passes (FLUX.2 has).
+# Qwen-Image-2.1 only, on unless "0" (passed the fp32-reference LPIPS gate at n=48 on Apple M5).
 MPS_GLUE_Q21_ENV = "UNSLOTH_DIFFUSION_MPS_GLUE_QWEN21"
 
 _FLUX2_MODULE = "diffusers.models.transformers.transformer_flux2"
@@ -54,7 +54,12 @@ def disabled() -> bool:
 
 
 def q21_enabled() -> bool:
-    return (os.environ.get(MPS_GLUE_Q21_ENV) or "").strip().lower() in ("1", "on", "true", "yes")
+    return (os.environ.get(MPS_GLUE_Q21_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
 
 
 def _log() -> logging.Logger:
