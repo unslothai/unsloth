@@ -11,6 +11,7 @@ import {
   isScheduledTaskActive,
   loadedModelSubtitle,
   retryShortcutUntilHandled,
+  runPaletteUnload,
   scheduleAfterModalClose,
   scheduledTaskKeywords,
   sortRunnableScheduledTasks,
@@ -332,6 +333,42 @@ test("unloadAllLoadedModels ignores a second batch until the first settles", asy
   assert.equal(retry.failed, 2);
   const afterFailure = await unloadAllLoadedModels(entries, async () => {});
   assert.equal(afterFailure.succeeded, 2);
+});
+
+test("palette unloads ignore each other until the first settles", async () => {
+  const entries = [
+    makeLoadedModel({ id: "chat:1" }),
+    makeLoadedModel({ id: "chat:2" }),
+  ];
+  let ejects = 0;
+  let finish: () => void = () => {};
+  const single = runPaletteUnload(
+    () =>
+      new Promise<string>((resolve) => {
+        finish = () => resolve("done");
+      }),
+  );
+  const otherRow = await runPaletteUnload(async () => {
+    ejects += 1;
+  });
+  const batch = await unloadAllLoadedModels(entries, async () => {
+    ejects += 1;
+  });
+  assert.equal(otherRow, undefined);
+  assert.equal(batch.attempted, 0);
+  assert.equal(ejects, 0);
+
+  finish();
+  assert.equal(await single, "done");
+  await assert.rejects(
+    runPaletteUnload(async () => {
+      throw new Error("boom");
+    }),
+  );
+  assert.equal(
+    (await unloadAllLoadedModels(entries, async () => {})).succeeded,
+    2,
+  );
 });
 
 test("unloadAllLoadedModels classifies EjectOutcome statuses accurately", async () => {

@@ -39,25 +39,42 @@ function isEjectFreed(outcome: EjectOutcomeLike): boolean {
   return outcome.status === "ejected" || outcome.status === "alreadyFree";
 }
 
-/** Module state: the palette unmounts on close while a batch runs on. */
-export const useUnloadAllStore = create<{ running: boolean }>(() => ({
+/** Module state: the palette unmounts on close while an unload runs on. */
+export const usePaletteUnloadStore = create<{ running: boolean }>(() => ({
   running: false,
 }));
+
+/** One palette unload at a time: a second stop-chats prompt declines the first. */
+export async function runPaletteUnload<T>(
+  action: () => Promise<T>,
+): Promise<T | undefined> {
+  if (usePaletteUnloadStore.getState().running) return undefined;
+  usePaletteUnloadStore.setState({ running: true });
+  try {
+    return await action();
+  } finally {
+    usePaletteUnloadStore.setState({ running: false });
+  }
+}
 
 /** Ejects sequentially so stop-chat prompts can't cancel each other. */
 export async function unloadAllLoadedModels(
   entries: readonly LoadedModelEntry[],
   eject: (entry: LoadedModelEntry) => Promise<EjectOutcomeLike>,
 ): Promise<UnloadAllResult> {
+  const result = await runPaletteUnload(() => ejectInTurn(entries, eject));
+  return result ?? { attempted: 0, succeeded: 0, failed: 0, errors: [] };
+}
+
+async function ejectInTurn(
+  entries: readonly LoadedModelEntry[],
+  eject: (entry: LoadedModelEntry) => Promise<EjectOutcomeLike>,
+): Promise<UnloadAllResult> {
   const targets = ejectableLoadedModels(entries);
-  if (targets.length === 0 || useUnloadAllStore.getState().running) {
-    return { attempted: 0, succeeded: 0, failed: 0, errors: [] };
-  }
   let succeeded = 0;
   let failed = 0;
   let declined = 0;
   const errors: string[] = [];
-  useUnloadAllStore.setState({ running: true });
   for (const entry of targets) {
     try {
       const outcome = await eject(entry);
@@ -78,7 +95,6 @@ export async function unloadAllLoadedModels(
       errors.push(reason instanceof Error ? reason.message : String(reason));
     }
   }
-  useUnloadAllStore.setState({ running: false });
   return { attempted: targets.length - declined, succeeded, failed, errors };
 }
 
