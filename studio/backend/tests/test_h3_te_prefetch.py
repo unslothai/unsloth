@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3: the streamed conditioner's file ranges are read into the page cache after the denoiser pin. CPU only."""
-
 from __future__ import annotations
 
 import mmap
@@ -29,7 +27,7 @@ def _clean_env(monkeypatch):
 
 @pytest.fixture
 def mapped(tmp_path):
-    """Three float32 tensors on a read-only file mapping, like safetensors' mmap'd host copies."""
+    """Three float32 tensors on a private (copy-on-write) file mapping, like safetensors' host copies."""
     path = tmp_path / "w.bin"
     data = torch.arange(3 * 4096, dtype = torch.float32)
     path.write_bytes(data.numpy().tobytes())
@@ -46,9 +44,9 @@ def test_file_ranges_resolve_and_merge(mapped):
     assert Path(te.__file__).resolve().is_relative_to(Path(__file__).resolve().parents[1])
     path, tensors = mapped
     ranges = te._host_file_ranges(tensors, te._file_mappings())
-    assert ranges == [(path, 0, 3 * 4096 * 4)]  # adjacent, so one range
+    assert ranges == [(path, 0, 3 * 4096 * 4)]
     ranges = te._host_file_ranges([tensors[2], tensors[0]], te._file_mappings())
-    assert ranges == [(path, 2 * 16384, 16384), (path, 0, 16384)]  # copy order kept, not file order
+    assert ranges == [(path, 2 * 16384, 16384), (path, 0, 16384)]
 
 
 def test_anonymous_tensors_have_no_range():
@@ -77,11 +75,11 @@ def test_reads_after_the_pinner_and_stops_on_budget(mapped, monkeypatch):
     monkeypatch.setattr(te, "_TE_PREFETCH_CHUNK", 8192)
     p = te._TEPrefetch([(path, 0, 49152)], after = Pinner(), budget = 3 * 8192).start()
     threading.Event().wait(0.2)
-    assert events == ["join"]  # nothing read while the slab fill runs
+    assert events == ["join"]
     gate.set()
     p._thread.join(5)
     assert events[1] == "pinned"
-    assert [e[1] for e in events[2:]] == [0, 0, 8192, 8192, 16384, 16384]  # each chunk read twice
+    assert [e[1] for e in events[2:]] == [0, 0, 8192, 8192, 16384, 16384]
     assert p.read == 3 * 8192
 
 
@@ -139,7 +137,7 @@ def test_starts_by_default_and_the_resident_copy_stops_it(mapped, monkeypatch):
     gate.set()
     p._thread.join(5)
     assert getattr(enc.model, te._TE_PREFETCH_ATTR, None) is None
-    assert p.read == 0  # stopped while still waiting on the pinner
+    assert p.read == 0
 
 
 def test_no_room_starts_nothing(mapped, monkeypatch):
@@ -188,12 +186,12 @@ def ro_mapped(tmp_path):
     import warnings
 
     path = tmp_path / "ro.bin"
-    data = torch.arange(64 * 4096, dtype = torch.float32)  # 1 MiB, page aligned
+    data = torch.arange(64 * 4096, dtype = torch.float32)
     path.write_bytes(data.numpy().tobytes())
     fh = open(path, "rb")
     mm = mmap.mmap(fh.fileno(), 0, access = mmap.ACCESS_READ)
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore")  # read-only buffer
+        warnings.simplefilter("ignore")
         flat = torch.frombuffer(mm, dtype = torch.float32)
     yield str(path), flat, data
     del flat
@@ -202,18 +200,18 @@ def ro_mapped(tmp_path):
 
 def test_release_drops_the_mapped_pages_and_keeps_the_data(ro_mapped):
     path, flat, data = ro_mapped
-    assert torch.equal(flat.clone(), data)  # faults every page in
+    assert torch.equal(flat.clone(), data)
     assert _smaps_rss_kib(path) >= 1024
     release = te._mapped_page_release(te._clean_file_mappings())
     assert release is not None
     release(flat)
     assert _smaps_rss_kib(path) == 0
-    assert torch.equal(flat.clone(), data)  # re-faulted from the page cache
+    assert torch.equal(flat.clone(), data)
 
 
 def test_release_never_touches_anonymous_or_writable_memory(mapped):
-    _, tensors = mapped  # ACCESS_COPY: a private writable mapping
-    tensors[0].fill_(7.0)  # a private copy-on-write change MADV_DONTNEED would discard
+    _, tensors = mapped
+    tensors[0].fill_(7.0)
     anon = torch.full((1 << 18,), 3.0)
     release = te._mapped_page_release(te._clean_file_mappings())
     release(tensors[0])
@@ -248,11 +246,11 @@ def test_release_covers_an_unwritten_private_mapping_like_safetensors(tmp_path):
     path = tmp_path / "st.bin"
     data = torch.arange(64 * 4096, dtype = torch.float32)
     path.write_bytes(data.numpy().tobytes())
-    flat = torch.from_file(str(path), shared = False, size = data.numel(), dtype = torch.float32)  # rw-p
+    flat = torch.from_file(str(path), shared = False, size = data.numel(), dtype = torch.float32)
     assert torch.equal(flat.clone(), data)
     assert any(m[3] == str(path) for m in te._clean_file_mappings())
     te._mapped_page_release(te._clean_file_mappings())(flat)
     assert _smaps_rss_kib(str(path)) == 0
     assert torch.equal(flat.clone(), data)
-    flat[0] = -1.0  # now it holds a private page: no longer clean, never released
+    flat[0] = -1.0
     assert not any(m[3] == str(path) for m in te._clean_file_mappings())

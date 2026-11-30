@@ -14914,7 +14914,6 @@ class VideoBackend:
                             )
 
         if te_streamed == "stream_lazy":
-            # The int8 races below leave the disk idle: read the conditioner for keep_h3_te_resident meanwhile.
             from .video_minimax_h3_te import start_h3_te_prefetch
             start_h3_te_prefetch(
                 getattr(pipe, "text_encoder", None), after = block_pinner, logger = logger

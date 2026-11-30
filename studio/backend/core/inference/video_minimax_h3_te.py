@@ -1434,12 +1434,10 @@ def _copy_host_tensors_(
     return copied
 
 
-# Cold start: the resident copy above reads ~24 GB from disk after the int8 races, which leave the disk idle for
-# ~80 s (L4 Colab, 0.35 GB/s). A reader thread pulls the same file ranges into the page cache inside that window, so
-# the copy becomes a memcpy. Page cache only (reclaimable, no RSS); stopped when the copy starts. =0 disables.
+# Cold start: warm the page cache for the resident copy while the int8 races leave the disk idle.
 H3_TE_PREFETCH_ENV = "UNSLOTH_H3_TE_PREFETCH"
 _TE_PREFETCH_ATTR = "_unsloth_te_prefetch"
-# 64 MiB per read: few GIL hand-offs against the races on the load thread (8 MiB slowed them ~10 s on L4)
+# 64 MiB: fewer GIL hand-offs against the load thread's races (8 MiB slowed them ~10 s on L4)
 _TE_PREFETCH_CHUNK = 64 << 20
 _MADV_DONTNEED = 4
 
@@ -1455,8 +1453,6 @@ def h3_te_prefetch_enabled() -> bool:
 
 
 def _file_mappings(maps_path: str = "/proc/self/maps", writable: bool = True) -> list:
-    """Sorted (start, end, file offset, path) of this process's file-backed mappings (``writable=False``: only the
-    ones mapped without write permission); [] where unreadable."""
     out = []
     try:
         with open(maps_path) as fh:
@@ -1475,9 +1471,7 @@ def _file_mappings(maps_path: str = "/proc/self/maps", writable: bool = True) ->
 
 
 def _clean_file_mappings(smaps_path: str = "/proc/self/smaps") -> list:
-    """Sorted (start, end, file offset, path) of the file mappings holding no private (copy-on-write) pages: read-only
-    ones, and private writable ones (safetensors maps ``rw-p``) whose ``Anonymous`` is 0 kB, so every page is the
-    file's. Dropping their page-table entries loses nothing. [] where unreadable."""
+    """Sorted (start, end, file offset, path) of read-only mappings and private writable with ``Anonymous`` 0 kB."""
     out = []
     cur = None
     try:
@@ -1509,7 +1503,6 @@ def _clean_file_mappings(smaps_path: str = "/proc/self/smaps") -> list:
 
 
 def _host_file_ranges(hosts: list, mappings: list) -> list:
-    """(path, offset, nbytes) per host tensor in ``hosts`` order, adjacent ranges merged; unmapped tensors skipped."""
     import bisect
 
     starts = [m[0] for m in mappings]
@@ -1535,9 +1528,6 @@ def _host_file_ranges(hosts: list, mappings: list) -> list:
 
 
 class _TEPrefetch:
-    """Reads ``ranges`` (path, offset, nbytes) into the page cache on a daemon thread once ``after`` (a pinner with
-    ``join()``) is done, up to ``budget`` bytes. ``stop()`` ends it at the next chunk."""
-
     def __init__(
         self,
         ranges: list,
@@ -1568,7 +1558,7 @@ class _TEPrefetch:
         import time
         try:
             if self.after is not None:
-                self.after.join()  # never competes with the denoiser slab fill for the disk
+                self.after.join()
             if self._stop.is_set():
                 return
             self.started_at = time.monotonic()
@@ -1590,8 +1580,7 @@ class _TEPrefetch:
                         n = os.preadv(fd, [view[: min(_TE_PREFETCH_CHUNK, end - pos)]], pos)
                         if n <= 0:
                             break
-                        # A second (cached) read marks the pages used twice: read-once pages are the first the
-                        # kernel evicts, ahead of the denoiser file's stale pages (L4: all 24 GB were re-read).
+                        # A second read promotes the pages to the active LRU, so the denoiser's stale pages go first.
                         os.preadv(fd, [view[:n]], pos)
                         pos += n
                         self.read += n
@@ -1599,7 +1588,7 @@ class _TEPrefetch:
                 for fd in fds.values():
                     os.close(fd)
                 self.seconds = time.monotonic() - self.started_at
-        except Exception as exc:  # noqa: BLE001 -- a read-ahead only: the copy faults the pages itself
+        except Exception as exc:  # noqa: BLE001 -- read-ahead only: the copy faults the pages itself
             if self.logger is not None:
                 self.logger.warning("video.h3_te_prefetch: stopped: %s", exc)
 
@@ -1623,8 +1612,7 @@ def start_h3_te_prefetch(
     after: Any = None,
     logger: Any = None,
 ) -> Optional[_TEPrefetch]:
-    """Read the streamed conditioner's mapped bytes into the page cache in the order ``keep_h3_te_resident`` copies
-    them, after ``after`` (the background denoiser pinner) finishes. Capped at the share that fits now. Never raises."""
+    """Read-ahead of the conditioner's mapped bytes in copy order, once ``after`` is joined. Never raises."""
     try:
         target = getattr(text_encoder, "model", None)
         if target is None or not h3_te_prefetch_enabled() or not h3_te_resident_enabled():
@@ -1663,7 +1651,6 @@ def start_h3_te_prefetch(
 
 
 def _stop_h3_te_prefetch(target: Any) -> bool:
-    """Stop a running read-ahead; True when one was started for ``target``."""
     prefetch = getattr(target, _TE_PREFETCH_ATTR, None)
     if prefetch is None:
         return False
@@ -1676,10 +1663,7 @@ def _stop_h3_te_prefetch(target: Any) -> bool:
 
 
 def _mapped_page_release(mappings: list) -> Any:
-    """``release(host)``: drop this process's page-table entries for the whole pages of a tensor on a clean file
-    mapping (``_clean_file_mappings``) once it is copied (MADV_DONTNEED; the page cache keeps the data, a later read re-faults it). Without it a
-    read-ahead copy leaves ~4.5 GB of the mapping counted in VmRSS (the slow copy had the kernel unmap them as it
-    went). None where madvise is unavailable."""
+    """MADV_DONTNEED a tensor's whole pages on a clean file mapping: without it the copy leaves ~4.5 GB in VmRSS."""
     import bisect
     import ctypes
     import ctypes.util
@@ -1701,7 +1685,7 @@ def _mapped_page_release(mappings: list) -> Any:
             end = ptr + int(host.numel()) * int(host.element_size())
             i = bisect.bisect_right(starts, ptr) - 1
             if i < 0 or end > mappings[i][1]:
-                return  # not (wholly) on a clean file mapping: never zap anonymous or copy-on-write pages
+                return  # not wholly on a clean file mapping: never zap anonymous or COW pages
             lo = -(-ptr // page) * page
             hi = end // page * page
             if hi > lo:
