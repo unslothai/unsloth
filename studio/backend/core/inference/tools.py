@@ -127,6 +127,7 @@ from utils.current_date_prompt_settings import strip_current_date_update_note
 from utils.host_policy import _literal_ip_address
 from core.inference.providers import _metadata_host as _provider_metadata_host
 from utils import sandbox_file_size_limit, sandbox_memory_limit, tool_result_limit
+from utils.child_stdio import console_output_encoding
 from core.inference import tool_facts
 from core.inference.tool_confinement import ToolConfinementUnavailable, account_confinement
 from integrations.unreal import CALL_GUIDE as UNREAL_CALL_GUIDE
@@ -24977,8 +24978,9 @@ def _bash_exec(
             # See _python_exec: the server's stdin must not reach a tool call.
             stdin = subprocess.DEVNULL,
             text = True,
-            # utf-8 with replace so the streaming reader never swallows a decode error.
-            encoding = "utf-8",
+            # utf-8, with cmd built-ins and native programs read in the Windows OEM code page;
+            # errors=replace so the streaming reader never swallows a decode error.
+            encoding = console_output_encoding(),
             errors = "replace",
         )
         if sys.platform == "win32":
