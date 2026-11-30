@@ -190,3 +190,50 @@ class TestRouteKvShare:
         assert ri._gguf_gpu_kv_share(_Broken(), fraction, 12, _runtime(), 1) == fraction
         assert ri._gguf_gpu_kv_share(_Broken(), 0.0, 12, _runtime(), 1) == 0.0
         assert ri._gguf_gpu_kv_share(_Broken(), 1.0, 12, _runtime(), 1) == 1.0
+
+    def test_the_breakdown_prices_the_weighted_share(self, tmp_path):
+        import importlib.util
+        import routes.inference as ri
+
+        spec = importlib.util.spec_from_file_location(
+            "_kv_gguf_writer", Path(__file__).resolve().parent / "test_kv_cache_estimation.py"
+        )
+        writer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(writer)
+        shape = {
+            "context_length": 32768,
+            "block_count": 18,
+            "embedding_length": 640,
+            "attention.head_count": 4,
+            "attention.head_count_kv": 1,
+            "attention.key_length": 256,
+            "attention.value_length": 256,
+            "attention.sliding_window": 512,
+            "attention.sliding_window_pattern": 6,
+        }
+        fields = {"general.architecture": "gemma3"}
+        fields.update({f"gemma3.{k}": v for k, v in shape.items()})
+        path = tmp_path / "gemma3-shaped.gguf"
+        path.write_bytes(writer._make_gguf_bytes("gemma3", fields))
+        config = SimpleNamespace(
+            identifier = "local",
+            gguf_file = str(path),
+            is_gguf = True,
+            gguf_variant = None,
+            gguf_mmproj_file = None,
+            gguf_mtp_file = None,
+            gguf_dspark_file = None,
+            gguf_dflash_file = None,
+        )
+        ri._estimate_files_cache.clear()
+        ri._estimate_config_cache.clear()
+
+        def gpu_bytes(ngl):
+            return ri._gguf_memory_breakdown(
+                config, str(path), n_ctx = 4096, gpu_memory_mode = "manual", gpu_layers = ngl
+            ).gpu_bytes
+
+        runtime = ri._gguf_runtime_bytes(str(path), 4096, None, 1, None, False)
+        kv_gpu = runtime.kv_bytes - runtime.kv_checkpoint_bytes
+        # -ngl 9 keeps 13 of 27 KV units (SWA 1, full 4) off the GPU, not 10 of 19 layers.
+        assert gpu_bytes(19) - gpu_bytes(9) == pytest.approx(kv_gpu * 13 / 27, abs = 1024)
