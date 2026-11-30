@@ -112,3 +112,50 @@ def test_sha256_reader_thread_only_for_large_files(monkeypatch, sha_store, min_b
     path.write_bytes(data)
     assert cws.file_sha256(str(path)) == hashlib.sha256(data).hexdigest()
     assert started.count("weight-sha256-read") == readers
+
+
+def test_qkrope_uninstall_during_install_cancels_the_hook(monkeypatch):
+    import core.inference.diffusion_int8_fused as fused
+
+    calls = []
+    module = type("QwenImage21Transformer2DModel", (torch.nn.Linear,), {})(2, 2)
+    monkeypatch.setattr(qkrope, "_PENDING", [])
+    monkeypatch.setattr(qkrope, "enabled", lambda: True)
+    monkeypatch.setattr(qkrope, "_triton_available", lambda: True)
+    monkeypatch.setattr(qkrope, "is_rocm_torch", lambda t: False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(fused, "resident_cuda_cards", lambda t: 0)
+    real = fused.run_on_first_call
+    racer = []
+
+    def register_then_race(mod, key, fn):
+        real(mod, key, lambda m: calls.append(m))
+        t = threading.Thread(target = qkrope.uninstall)
+        t.start()
+        t.join(0.2)  # blocks on the install lock with the fix; ran in the gap without it
+        racer.append(t)
+
+    monkeypatch.setattr(fused, "run_on_first_call", register_then_race)
+    qkrope.install(module)
+    racer[0].join(5)
+    module(torch.zeros(1, 2))
+    assert calls == []
+
+
+def test_qkrope_prepare_skips_a_hooked_norm(monkeypatch):
+    def reached(*a, **k):
+        raise AssertionError("eligible reached")
+
+    monkeypatch.setattr(qkrope, "_ARMED", [(torch.bfloat16,)])
+    monkeypatch.setattr(qkrope, "eligible", reached)
+    attn = torch.nn.Module()
+    attn.norm_q = torch.nn.RMSNorm(128, eps = 1e-6)
+    attn.norm_k = torch.nn.RMSNorm(128, eps = 1e-6)
+    attn.__dict__[qkrope._MARK] = True
+    q = torch.zeros(1, 4, 2, 128, dtype = torch.bfloat16)
+    freqs = torch.ones(4, 64, dtype = torch.complex64)
+    attn.norm_k.register_forward_hook(lambda m, a, out: out)
+    assert qkrope.prepare(attn, q, q, q, freqs, None, None, None) is None
+    attn.norm_k._forward_hooks.clear()
+    with pytest.raises(AssertionError, match = "eligible reached"):
+        qkrope.prepare(attn, q, q, q, freqs, None, None, None)
