@@ -41117,6 +41117,24 @@ async def _openai_catalog_with_aliases(quant_pins: bool = False) -> list[dict]:
 # slash form directly so model discovery reaches authentication and returns the
 # catalog in one response. Keep it out of the schema because it is only a wire
 # compatibility alias for the canonical OpenAI path.
+def _unsloth_advertised_rows(rows: list) -> list:
+    """Stamp our own catalog with the Unsloth metadata block (unslothai/unsloth#20442).
+
+    A peer Studio reading ``/v1/models`` then learns this is Unsloth and which features it
+    offers, instead of having to guess from an OpenAI-shaped row. Additive only: every
+    OpenAI field is untouched, so a plain OpenAI client sees exactly what it saw before.
+    Any failure here returns the rows unchanged - a capability probe must never break a
+    model listing.
+    """
+    try:
+        from routes.unsloth_instance import decorate_catalog_rows
+
+        return decorate_catalog_rows(rows)
+    except Exception as exc:  # noqa: BLE001 - degrade to an unlabelled catalog
+        logger.debug("model catalog capability stamping skipped: %s", exc)
+        return rows
+
+
 @router.get("/models/", include_in_schema = False)
 @router.get("/models")
 @in_scan_memo
@@ -41128,16 +41146,18 @@ async def openai_list_models(
 
     Lists every model available on this server -- the loaded model(s) plus
     locally available (downloaded/cached) models -- not only what is resident in
-    memory. Each entry carries a clean public id and a ``loaded`` flag.
+    memory. Each entry carries a clean public id and a ``loaded`` flag, plus an
+    ``unsloth`` block advertising this instance's capability surface (#20442).
     """
     wanted = {m.strip() for m in (output_modalities or "").split(",")}
     if not wanted & {"all", "decisions"}:
-        return {"object": "list", "data": await _openai_catalog_with_aliases(quant_pins = True)}
+        rows = await _openai_catalog_with_aliases(quant_pins = True)
+        return {"object": "list", "data": _unsloth_advertised_rows(rows)}
     from routes.systemone import decision_model_objects
 
     data = [] if wanted == {"decisions"} else await _openai_catalog_with_aliases(quant_pins = True)
     data += await asyncio.to_thread(decision_model_objects)
-    return {"object": "list", "data": data}
+    return {"object": "list", "data": _unsloth_advertised_rows(data)}
 
 
 def _resident_gguf_quants() -> dict[str, str]:

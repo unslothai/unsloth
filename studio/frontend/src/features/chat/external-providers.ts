@@ -468,6 +468,16 @@ export function supportsProviderMaxOutputTokens(
 }
 
 // One picker entry: the plan picks the registry type, and with it the URL that decides the billing.
+/** Provider type for a remote Unsloth Studio/Desktop instance (unslothai/unsloth#20442). */
+export const REMOTE_UNSLOTH_PROVIDER_TYPE = "unsloth_studio";
+
+/** A remote Unsloth connection: its key is that instance's own sk-unsloth- API key. */
+export function isRemoteUnslothProviderType(
+  providerType: string | null | undefined,
+): boolean {
+  return providerType === REMOTE_UNSLOTH_PROVIDER_TYPE;
+}
+
 export const OPENCODE_PLANS = [
   { providerType: "opencode", label: "Console" },
   { providerType: "opencode_go", label: "Go" },
@@ -484,6 +494,14 @@ export function connectionPickerValue(providerType: string): string {
 }
 
 export const CUSTOM_PROVIDER_PRESETS = [
+  // Another Unsloth instance: same native /v1 surface, plus a capability handshake, so it
+  // leads the local group instead of hiding behind the generic custom-server form (#20442).
+  {
+    providerType: REMOTE_UNSLOTH_PROVIDER_TYPE,
+    displayName: "Remote Unsloth",
+    baseUrlPlaceholder: "https://studio.example.com/v1",
+    modelIdsPlaceholder: "qwen3-14b\ndeepseek-r1",
+  },
   {
     providerType: "llama_cpp",
     displayName: "llama.cpp",
@@ -634,6 +652,7 @@ const REMOTE_MODEL_CATALOG_CUSTOM_PROVIDER_TYPES = new Set([
   "vllm",
   "sglang",
   "llama_cpp",
+  REMOTE_UNSLOTH_PROVIDER_TYPE,
 ]);
 
 export function supportsRemoteModelCatalog(

@@ -6,9 +6,16 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from core.inference.remote_unsloth import (
+    REMOTE_UNSLOTH_PROVIDER_TYPE,
+    remote_unsloth_model_capabilities,
+)
+
 REASONING_EFFORT_SCALE = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
-MODEL_CAPABILITY_PROVIDERS = frozenset({"openrouter"})
+# Types whose remote listing carries per-model capability information worth normalising.
+# unsloth_studio reads its own block off /v1/models rows (unslothai/unsloth#20442).
+MODEL_CAPABILITY_PROVIDERS = frozenset({"openrouter", "unsloth_studio"})
 
 
 def _sorted_efforts(values: Any) -> list[str] | None:
@@ -72,6 +79,10 @@ def openrouter_model_capabilities(raw: dict[str, Any]) -> dict[str, Any] | None:
 def provider_model_capabilities(
     provider_type: str, models: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
+    if provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE:
+        # Rows a peer Unsloth did not stamp are skipped, so an older or non-Unsloth server
+        # is never credited with capabilities it never advertised.
+        return remote_unsloth_model_capabilities(models)
     if provider_type != "openrouter":
         return []
     mapped = (openrouter_model_capabilities(m) for m in models if isinstance(m, dict))

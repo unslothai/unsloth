@@ -517,6 +517,33 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "supports_chat_template_kwargs": True,
         "hidden": True,
     },
+    "unsloth_studio": {
+        # Another Unsloth instance (Desktop/Studio on another machine, LAN, or Cloudflare
+        # HTTPS). It speaks this same /v1 surface natively, so nothing here is a shim: the
+        # difference from `custom` is the handshake in core/inference/remote_unsloth.py,
+        # which reports what that instance can actually do (unslothai/unsloth#20442).
+        "display_name": "Remote Unsloth",
+        "base_url": "",
+        "default_models": [],
+        "supports_streaming": True,
+        "supports_vision": True,
+        "supports_tool_calling": True,
+        # The remote host runs its own Studio tool loop; the handshake says which tools.
+        "studio_tools": True,
+        "auth_header": "Authorization",
+        "auth_prefix": "Bearer ",
+        "api_key_url": "https://docs.unsloth.ai/unsloth-studio/api-keys",
+        "model_list_mode": "remote",
+        "notes": (
+            "Another Unsloth Studio/Desktop instance. Base URL is its address (LAN or "
+            "HTTPS remote); the key is that instance's sk-unsloth- API key. GET "
+            "/v1/unsloth/capabilities reports its feature surface, so unsupported "
+            "features switch off instead of silently degrading. Surfaced via "
+            "CUSTOM_PROVIDER_PRESETS."
+        ),
+        # Same rule as the other self-hosted presets: old cached bundles would double-render.
+        "hidden": True,
+    },
     "lemonade": {
         "display_name": "AMD NPU (FastFlowLM)",
         "base_url": "",
