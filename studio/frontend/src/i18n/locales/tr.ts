@@ -3492,6 +3492,7 @@ export const tr = {
         chatWithFiles: "Dosyalarla sohbet (RAG)",
         mcp: "MCP",
         skills: "Beceriler",
+        memory: "Bellek",
         savedPrompts: "Kayıtlı istemler",
         compareChat: "Sohbeti karşılaştır",
         exportChat: "Sohbeti dışa aktar",

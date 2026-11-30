@@ -3360,6 +3360,7 @@ export const th = {
         chatWithFiles: "แชทกับไฟล์ (RAG)",
         mcp: "MCP",
         skills: "สกิล",
+        memory: "หน่วยความจำ",
         savedPrompts: "พรอมต์ที่บันทึกไว้",
         compareChat: "เปรียบเทียบแชท",
         exportChat: "ส่งออกแชท",

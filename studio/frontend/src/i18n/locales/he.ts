@@ -3328,6 +3328,7 @@ export const he = {
         chatWithFiles: "צ'אט עם קבצים (RAG)",
         mcp: "MCP",
         skills: "מיומנויות",
+        memory: "זיכרון",
         savedPrompts: "פרומפטים שמורים",
         compareChat: "השוואת צ'אט",
         exportChat: "ייצוא צ'אט",

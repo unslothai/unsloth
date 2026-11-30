@@ -3493,6 +3493,7 @@ export const vi = {
         chatWithFiles: "Trò chuyện với tệp (RAG)",
         mcp: "MCP",
         skills: "Kỹ năng",
+        memory: "Bộ nhớ",
         savedPrompts: "Lời nhắc đã lưu",
         compareChat: "So sánh trò chuyện",
         exportChat: "Xuất cuộc trò chuyện",

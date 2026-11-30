@@ -3520,6 +3520,7 @@ export const uk = {
         chatWithFiles: "Чат із файлами (RAG)",
         mcp: "MCP",
         skills: "Навички",
+        memory: "Пам’ять",
         savedPrompts: "Збережені запити",
         compareChat: "Порівняльний чат",
         exportChat: "Експортувати чат",

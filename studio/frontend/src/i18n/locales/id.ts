@@ -3494,6 +3494,7 @@ export const id = {
         chatWithFiles: "Chat dengan file (RAG)",
         mcp: "MCP",
         skills: "Skill",
+        memory: "Memori",
         savedPrompts: "Prompt tersimpan",
         compareChat: "Bandingkan chat",
         exportChat: "Ekspor chat",

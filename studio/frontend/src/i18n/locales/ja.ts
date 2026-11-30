@@ -3232,6 +3232,7 @@ export const ja = {
         chatWithFiles: "ファイルとチャット (RAG)",
         mcp: "MCP",
         skills: "スキル",
+        memory: "メモリ",
         savedPrompts: "保存済みプロンプト",
         compareChat: "チャットを比較",
         exportChat: "チャットをエクスポート",

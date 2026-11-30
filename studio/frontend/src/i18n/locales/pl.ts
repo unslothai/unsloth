@@ -3530,6 +3530,7 @@ export const pl = {
         chatWithFiles: "Czat z plikami (RAG)",
         mcp: "MCP",
         skills: "Umiejętności",
+        memory: "Pamięć",
         savedPrompts: "Zapisane prompty",
         compareChat: "Porównaj czat",
         exportChat: "Eksportuj czat",

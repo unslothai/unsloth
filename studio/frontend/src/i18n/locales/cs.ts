@@ -3510,6 +3510,7 @@ export const cs = {
         chatWithFiles: "Chat se soubory (RAG)",
         mcp: "MCP",
         skills: "Dovednosti",
+        memory: "Paměť",
         savedPrompts: "Uložené prompty",
         compareChat: "Porovnat chat",
         exportChat: "Exportovat chat",

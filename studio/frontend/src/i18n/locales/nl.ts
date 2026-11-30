@@ -3535,6 +3535,7 @@ export const nl = {
         chatWithFiles: "Chatten met bestanden (RAG)",
         mcp: "MCP",
         skills: "Skills",
+        memory: "Geheugen",
         savedPrompts: "Opgeslagen prompts",
         compareChat: "Chat vergelijken",
         exportChat: "Chat exporteren",
