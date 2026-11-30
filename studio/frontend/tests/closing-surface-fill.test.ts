@@ -10,7 +10,7 @@ const CSS = await readFile(
   "utf8",
 );
 const RULE =
-  ':is([data-state="closed"], [data-closed]:not([data-closed="false"]))[class*="animate-out"] {\n\tanimation-fill-mode: forwards;\n}';
+  ':is([data-state="closed"], [data-closed]:not([data-closed="false"])):is([class*="animate-out"], [class*="animate-collapsible-up"], [class*="animate-accordion-up"]) {\n\tanimation-fill-mode: forwards;\n}';
 
 test("a closing surface holds its last exit frame until it unmounts", () => {
   const at = CSS.indexOf(RULE);
