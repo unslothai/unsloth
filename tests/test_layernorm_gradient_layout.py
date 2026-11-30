@@ -3,11 +3,13 @@
 
 import pytest
 import torch
-from real_accelerator import has_real_accelerator
+from real_accelerator import has_real_triton_accelerator, real_accelerator_type
+
+DEVICE = real_accelerator_type() or "cpu"
 
 pytestmark = [
     pytest.mark.gpu,
-    pytest.mark.skipif(not has_real_accelerator(), reason = "CUDA Triton kernels required"),
+    pytest.mark.skipif(not has_real_triton_accelerator(), reason = "needs CUDA, ROCm or XPU"),
 ]
 
 
@@ -24,29 +26,29 @@ def test_layernorm_backward_gradient_layout(layout, dtype, input_layout):
     torch.manual_seed(42)
     shape = (2, 4, 80)
     if input_layout == "columns":
-        inputs = torch.randn(2, 4, 160, device = "cuda", dtype = dtype)[..., ::2]
+        inputs = torch.randn(2, 4, 160, device = DEVICE, dtype = dtype)[..., ::2]
     elif input_layout == "rows":
-        inputs = torch.randn(2, 8, 80, device = "cuda", dtype = dtype)[:, ::2]
+        inputs = torch.randn(2, 8, 80, device = DEVICE, dtype = dtype)[:, ::2]
     elif input_layout == "transposed":
-        inputs = torch.randn(4, 2, 80, device = "cuda", dtype = dtype).transpose(0, 1)
+        inputs = torch.randn(4, 2, 80, device = DEVICE, dtype = dtype).transpose(0, 1)
     elif input_layout == "expanded":
-        inputs = torch.randn(1, 1, 1, device = "cuda", dtype = dtype).expand(shape)
+        inputs = torch.randn(1, 1, 1, device = DEVICE, dtype = dtype).expand(shape)
     else:
-        inputs = torch.randn(shape, device = "cuda", dtype = dtype)
-    layer = torch.nn.LayerNorm(shape[-1], device = "cuda", dtype = dtype)
+        inputs = torch.randn(shape, device = DEVICE, dtype = dtype)
+    layer = torch.nn.LayerNorm(shape[-1], device = DEVICE, dtype = dtype)
     layer.requires_grad_(False)
     layer.weight.uniform_(0.5, 1.5)
     layer.bias.uniform_(-0.5, 0.5)
     if layout == "columns":
-        grad = torch.randn(2, 4, 160, device = "cuda", dtype = dtype)[..., ::2]
+        grad = torch.randn(2, 4, 160, device = DEVICE, dtype = dtype)[..., ::2]
     elif layout == "rows":
-        grad = torch.randn(2, 8, 80, device = "cuda", dtype = dtype)[:, ::2]
+        grad = torch.randn(2, 8, 80, device = DEVICE, dtype = dtype)[:, ::2]
     elif layout == "transposed":
-        grad = torch.randn(4, 2, 80, device = "cuda", dtype = dtype).transpose(0, 1)
+        grad = torch.randn(4, 2, 80, device = DEVICE, dtype = dtype).transpose(0, 1)
     elif layout == "expanded":
-        grad = torch.ones(1, device = "cuda", dtype = dtype).expand(shape)
+        grad = torch.ones(1, device = DEVICE, dtype = dtype).expand(shape)
     else:
-        grad = torch.randn(shape, device = "cuda", dtype = dtype)
+        grad = torch.randn(shape, device = DEVICE, dtype = dtype)
     reference_inputs = inputs.clone().requires_grad_()
     expected = torch.nn.functional.layer_norm(
         reference_inputs.float(), (shape[-1],), layer.weight.float(), layer.bias.float(), layer.eps
@@ -67,23 +69,23 @@ def test_layernorm_gradient_reaches_a_live_strided_source(source_layout):
 
     torch.manual_seed(42)
     if source_layout == "columns":
-        source = torch.randn(2, 4, 160, device = "cuda")
+        source = torch.randn(2, 4, 160, device = DEVICE)
         view = lambda tensor: tensor[..., ::2]
     elif source_layout == "rows":
-        source = torch.randn(2, 8, 80, device = "cuda")
+        source = torch.randn(2, 8, 80, device = DEVICE)
         view = lambda tensor: tensor[:, ::2]
     elif source_layout == "transposed":
-        source = torch.randn(4, 2, 80, device = "cuda")
+        source = torch.randn(4, 2, 80, device = DEVICE)
         view = lambda tensor: tensor.transpose(0, 1)
     else:
-        source = torch.randn(1, 1, 80, device = "cuda")
+        source = torch.randn(1, 1, 80, device = DEVICE)
         view = lambda tensor: tensor.expand(2, 4, 80)
-    layer = torch.nn.LayerNorm(80, device = "cuda")
+    layer = torch.nn.LayerNorm(80, device = DEVICE)
     layer.requires_grad_(False)
     layer.weight.uniform_(0.5, 1.5)
     layer.bias.uniform_(-0.5, 0.5)
 
-    grad = torch.randn(2, 4, 80, device = "cuda")
+    grad = torch.randn(2, 4, 80, device = DEVICE)
     # Backward writes its result into the buffer it is handed.
     reference_grad = grad.clone()
 
@@ -109,24 +111,24 @@ def test_layernorm_weight_and_bias_layout(layout, dtype):
     torch.manual_seed(42)
     shape = (2, 4, 80)
     dim = shape[-1]
-    layer = torch.nn.LayerNorm(dim, device = "cuda", dtype = dtype)
+    layer = torch.nn.LayerNorm(dim, device = DEVICE, dtype = dtype)
     layer.requires_grad_(False)
     with torch.no_grad():
         if layout == "columns":
-            weight = (torch.rand(2 * dim, device = "cuda", dtype = dtype) + 0.5)[::2]
-            bias = (torch.rand(2 * dim, device = "cuda", dtype = dtype) - 0.5)[::2]
+            weight = (torch.rand(2 * dim, device = DEVICE, dtype = dtype) + 0.5)[::2]
+            bias = (torch.rand(2 * dim, device = DEVICE, dtype = dtype) - 0.5)[::2]
         elif layout == "expanded":
-            weight = torch.rand(1, device = "cuda", dtype = dtype).expand(dim)
-            bias = torch.rand(1, device = "cuda", dtype = dtype).expand(dim)
+            weight = torch.rand(1, device = DEVICE, dtype = dtype).expand(dim)
+            bias = torch.rand(1, device = DEVICE, dtype = dtype).expand(dim)
         else:
-            weight = torch.rand(dim, device = "cuda", dtype = dtype) + 0.5
-            bias = torch.rand(dim, device = "cuda", dtype = dtype) - 0.5
+            weight = torch.rand(dim, device = DEVICE, dtype = dtype) + 0.5
+            bias = torch.rand(dim, device = DEVICE, dtype = dtype) - 0.5
         layer.weight = torch.nn.Parameter(weight, requires_grad = False)
         layer.bias = torch.nn.Parameter(bias, requires_grad = False)
     assert layer.weight.is_contiguous() == (layout == "contiguous")
 
-    inputs = torch.randn(shape, device = "cuda", dtype = dtype)
-    grad = torch.randn(shape, device = "cuda", dtype = dtype)
+    inputs = torch.randn(shape, device = DEVICE, dtype = dtype)
+    grad = torch.randn(shape, device = DEVICE, dtype = dtype)
     reference_grad = grad.clone()
 
     reference_inputs = inputs.clone().requires_grad_()
@@ -150,20 +152,20 @@ def test_layernorm_forward_layout_without_autograd(layout, no_grad):
     from unsloth.kernels.layernorm import fast_layernorm
 
     torch.manual_seed(42)
-    layer = torch.nn.LayerNorm(80, device = "cuda")
+    layer = torch.nn.LayerNorm(80, device = DEVICE)
     layer.requires_grad_(False)
     layer.weight.uniform_(0.5, 1.5)
     layer.bias.uniform_(-0.5, 0.5)
 
     with no_grad():
         if layout == "columns":
-            inputs = torch.randn(2, 4, 160, device = "cuda")[..., ::2]
+            inputs = torch.randn(2, 4, 160, device = DEVICE)[..., ::2]
         elif layout == "rows":
-            inputs = torch.randn(2, 8, 80, device = "cuda")[:, ::2]
+            inputs = torch.randn(2, 8, 80, device = DEVICE)[:, ::2]
         elif layout == "transposed":
-            inputs = torch.randn(4, 2, 80, device = "cuda").transpose(0, 1)
+            inputs = torch.randn(4, 2, 80, device = DEVICE).transpose(0, 1)
         else:
-            inputs = torch.randn(1, 1, 80, device = "cuda").expand(2, 4, 80)
+            inputs = torch.randn(1, 1, 80, device = DEVICE).expand(2, 4, 80)
         actual = fast_layernorm(layer, inputs)
         expected = torch.nn.functional.layer_norm(
             inputs, (80,), layer.weight, layer.bias, layer.eps
