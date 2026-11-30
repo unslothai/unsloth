@@ -546,7 +546,7 @@ def test_automatic_compaction_keeps_the_previous_plain_exchange_and_replays_its_
     assert replayed[1:] == [*previous, followup, response, next_user]
 
 
-@pytest.mark.parametrize("reason", ["too_large", "manual", "tool_result"])
+@pytest.mark.parametrize("reason", ["too_large", "manual", "tool_result", "unpriced_media"])
 def test_previous_plain_exchange_is_not_partially_kept(reason):
     previous = [
         {"role": "user", "content": "Draft the invitation."},
@@ -557,6 +557,11 @@ def test_previous_plain_exchange_is_not_partially_kept(reason):
     elif reason == "tool_result":
         previous[1:1] = _exchange(0, "Thursday")
     followup = {"role": "user", "content": "Shorten that."}
+    if reason == "unpriced_media":
+        followup["content"] = [
+            {"type": "text", "text": "Shorten that."},
+            {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}},
+        ]
 
     fitted, truncation = _fit(
         _thread() + previous + [followup],

@@ -644,7 +644,7 @@ def fit_checkpoint_context(
                     | {id(previous[0])},
                     estimate_message = estimate_message,
                 )
-                if reset_dropped:
+                if reset_dropped and not has_unpriced_media(candidate):
                     retained, retained_block = _project(candidate)
                     retained_tokens = count_tokens(retained)
                     if retained_tokens <= hold_target:
