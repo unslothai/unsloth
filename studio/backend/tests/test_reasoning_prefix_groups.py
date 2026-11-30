@@ -45,3 +45,18 @@ def test_unrenderable_template_reports_no_groups():
     )
     flags = detect_reasoning_flags(broken, "x", log_level = "debug")
     assert flags["reasoning_prefix_groups"] is None
+
+
+# Gemma 4 style: a plain on/off switch that writes a marker into the system block.
+_TOGGLE_AT_START = (
+    "<|turn>system\n{%- if enable_thinking %}<|think|>\n{%- endif %}{{ messages[0].content }}<turn|>\n"
+    "{%- for m in messages[1:] %}<|turn>{{ m.role }}\n{{ m.content }}<turn|>\n{%- endfor %}"
+    "{%- if add_generation_prompt %}<|turn>model\n{%- endif %}"
+)
+
+
+def test_plain_toggle_in_the_system_block_splits_on_and_off():
+    flags = detect_reasoning_flags(_TOGGLE_AT_START, "google/gemma-4", log_level = "debug")
+    assert flags["reasoning_style"] == "enable_thinking"
+    groups = flags["reasoning_prefix_groups"]
+    assert groups["on"] != groups["off"]

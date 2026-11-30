@@ -8,9 +8,13 @@ export type ReasoningPrefixGroups = Readonly<Record<string, number>>;
 
 export type ReasoningOption = { enabled: boolean; effort: string };
 
-/** The backend keys options as "off" or the effort level. */
-export function reasoningOptionKey(option: ReasoningOption): string {
-  return option.enabled ? option.effort : "off";
+/** The backend keys options as "off", the effort level, or "on" for a plain on/off switch. */
+export function reasoningOptionKey(
+  option: ReasoningOption,
+  groups?: ReasoningPrefixGroups | null,
+): string {
+  if (!option.enabled) return "off";
+  return groups && "on" in groups ? "on" : option.effort;
 }
 
 /** Whether moving from one option to the other rewrites the prompt's opening. */
@@ -20,8 +24,8 @@ export function reasoningChangeRewritesPrefix(
   to: ReasoningOption,
 ): boolean {
   if (!groups) return false;
-  const a = groups[reasoningOptionKey(from)];
-  const b = groups[reasoningOptionKey(to)];
+  const a = groups[reasoningOptionKey(from, groups)];
+  const b = groups[reasoningOptionKey(to, groups)];
   return a !== undefined && b !== undefined && a !== b;
 }
 

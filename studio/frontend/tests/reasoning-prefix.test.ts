@@ -39,3 +39,17 @@ test("a short chat changes without asking", () => {
   assert.equal(shouldConfirmReasoningChange(QWEN38, medium, high, LONG - 1), false);
   assert.equal(shouldConfirmReasoningChange(QWEN38, medium, high, LONG), true);
 });
+
+test("a plain on/off switch keys enabled as on", () => {
+  const gemma4 = { off: 0, on: 1 };
+  assert.equal(reasoningOptionKey({ enabled: true, effort: "medium" }, gemma4), "on");
+  assert.equal(
+    shouldConfirmReasoningChange(
+      gemma4,
+      { enabled: true, effort: "medium" },
+      { enabled: false, effort: "medium" },
+      LONG,
+    ),
+    true,
+  );
+});
