@@ -6047,7 +6047,7 @@ def test_chat_count_tokens_prices_saved_boundary_without_enforcing_reply_budget(
     monkeypatch.setattr(
         llama_cpp_mod,
         "_sticky_compaction_details",
-        lambda *_args, **_kwargs: (2, checkpoint_boundary, False),
+        lambda *_args, **_kwargs: (2, checkpoint_boundary, False, False),
     )
     payload = _count_request(
         messages,

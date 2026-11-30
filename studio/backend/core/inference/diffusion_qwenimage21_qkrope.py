@@ -560,6 +560,20 @@ def _norm_args(norm: Any) -> Optional[tuple]:
     return weight, eps
 
 
+def _hooked(module: Any) -> bool:
+    from torch.nn.modules import module as nn_module
+    d = module.__dict__
+    return bool(
+        d.get("_forward_hooks")
+        or d.get("_forward_pre_hooks")
+        or "forward" in d
+        or "_hf_hook" in d
+        or "_diffusers_hook" in d
+        or nn_module._global_forward_hooks
+        or nn_module._global_forward_pre_hooks
+    )
+
+
 def prepare(
     attn, query, key, value, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
 ) -> Optional[tuple]:
@@ -567,7 +581,7 @@ def prepare(
 
     if not _ARMED[0] or query.dtype not in _ARMED[0] or not attn.__dict__.get(_MARK, False):
         return None
-    if rotary_emb is None:
+    if rotary_emb is None or _hooked(attn.norm_q) or _hooked(attn.norm_k):
         return None
     nq, nk = _norm_args(attn.norm_q), _norm_args(attn.norm_k)
     if nq is None or nk is None:
@@ -579,7 +593,7 @@ def prepare(
         return None
     if not eligible(query, key, value, nq[0], nk[0], rotary_emb, cached_k, cached_v):
         return None
-    freqs = torch.view_as_real(rotary_emb)
+    freqs = torch.view_as_real(rotary_emb.resolve_conj())
     if cached_k is not None:
         query, key, value = torch.ops.unsloth_q21.qk_norm_rope_pack(
             query, key, value, nq[0], nk[0], freqs, cached_k, cached_v, nq[1], nk[1]
@@ -594,6 +608,18 @@ def prepare(
                 value[:, cache_write_slice].clone(),
             )
     return query, key, value, query.shape[1]
+
+
+def wants(attn: Any, hidden_states: Any, rotary_emb: Any) -> bool:
+    import torch
+
+    if not _ARMED[0] or hidden_states.dtype not in _ARMED[0] or not attn.__dict__.get(_MARK, False):
+        return False
+    if not torch.is_tensor(rotary_emb) or rotary_emb.dim() != 2 or hidden_states.dim() != 3:
+        return False
+    if rotary_emb.shape[0] != hidden_states.shape[1] or not hidden_states.is_cuda:
+        return False
+    return not (torch.is_grad_enabled() and hidden_states.requires_grad)
 
 
 def _rms_norm_semantics(norm: Any, device: Any, dtype: Any) -> bool:
@@ -625,6 +651,13 @@ def install_modules(transformer: Any, logger: Any = None) -> int:
         return 0
     modules = _attention_modules(transformer)
     if not modules:
+        return 0
+    from . import diffusion_qwenimage21_fused as q21f
+
+    # The hook lives in the QKV helper, which fusion patches only on one resident card.
+    if q21f.q21_convrot_fused_disabled() or not q21f._patch_prepare(logger):
+        if logger is not None:
+            logger.info("diffusion.q21_qkrope: stock prologue kept (QKV helper differs)")
         return 0
     register_ops()
     armed = set()
@@ -684,8 +717,9 @@ def install(
 
     if resident_cuda_cards(transformer):
         return install_modules(transformer, logger)
-    run_on_first_call(transformer, "q21_qkrope", lambda t: install_modules(t, logger))
+    # One critical section: an uninstall between the hook and the _PENDING entry would miss the hook.
     with _LOCK:
+        run_on_first_call(transformer, "q21_qkrope", lambda t: install_modules(t, logger))
         _PENDING.append(weakref.ref(transformer))
     return None
 

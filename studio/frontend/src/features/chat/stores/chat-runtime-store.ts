@@ -922,6 +922,7 @@ function persistGlobalSetting(key: string, raw: string): void {
 }
 
 function persistSetting(key: string, raw: string): void {
+  if (MODEL_PILL_STORAGE_KEYS.has(key) && !savingSideEffect) rememberModelPill(key, raw === "true");
   const mirrored = MIRRORED_SETTING_BY_STORAGE_KEY.get(key);
   const writeGlobal = () => persistGlobalSetting(key, raw);
   if (
@@ -1109,6 +1110,68 @@ type ClampedPillKey = (typeof CLAMPED_PILL_KEYS)[number];
 
 function isClampedPillKey(key: string): key is ClampedPillKey {
   return CLAMPED_PILL_KEYS.some((candidate) => candidate === key);
+}
+
+const MODEL_PILL_KEYS = [...CLAMPED_PILL_KEYS, "mcpEnabledForChat"] as const;
+type ModelPillKey = (typeof MODEL_PILL_KEYS)[number];
+type ModelPills = Partial<Record<ModelPillKey, boolean>>;
+const MODEL_PILLS_KEY = "unsloth_chat_pills_by_model";
+const MODEL_PILLS_LIMIT = 100;
+const MODEL_PILL_BY_STORAGE_KEY: ReadonlyMap<string, ModelPillKey> = new Map(
+  MODEL_PILL_KEYS.map((key) => [MIRRORED_SETTINGS[key].storageKey, key]),
+);
+const MODEL_PILL_STORAGE_KEYS: ReadonlySet<string> = new Set(MODEL_PILL_BY_STORAGE_KEY.keys());
+
+let modelPillsAppliedFor: string | null = null;
+let modelPillsUnderneath: ModelPills = {};
+let pillsUnpairedOn: string | null = null;
+
+function rememberModelPill(storageKey: string, value: boolean): void {
+  const key = MODEL_PILL_BY_STORAGE_KEY.get(storageKey);
+  const checkpoint = useChatRuntimeStore.getState().params.checkpoint;
+  if (!key || !checkpoint) return;
+  saveModelPills(checkpoint, { ...loadModelPills()[checkpoint], [key]: value });
+  // On New chat the click also set the installation default.
+  if (threadScopedSettingsThreadId === null && pendingPairingThreadId === null) {
+    delete modelPillsUnderneath[key];
+  }
+}
+
+function loadModelPills(): Record<string, ModelPills> {
+  try {
+    const parsed = JSON.parse(readStorageValue(MODEL_PILLS_KEY) ?? "{}");
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveModelPills(checkpoint: string, pills: ModelPills): void {
+  const all = loadModelPills();
+  delete all[checkpoint];
+  all[checkpoint] = pills;
+  const ids = Object.keys(all);
+  for (const id of ids.slice(0, Math.max(0, ids.length - MODEL_PILLS_LIMIT))) delete all[id];
+  writeStorageValue(MODEL_PILLS_KEY, JSON.stringify(all));
+}
+
+export function rememberedModelPill(
+  key: ModelPillKey,
+  checkpoint: string | null | undefined,
+): boolean | undefined {
+  if (!checkpoint || threadScopedSettingsThreadId !== null || pendingPairingThreadId !== null) {
+    return undefined;
+  }
+  return loadModelPills()[checkpoint]?.[key];
+}
+
+function installationPill(checkpoint: string, key: ModelPillKey): boolean {
+  if (key === "mcpEnabledForChat") return loadOptionalBool(CHAT_MCP_ENABLED_KEY) ?? false;
+  return (
+    npuPillDefault(checkpoint, key) ??
+    loadOptionalBool(MIRRORED_SETTINGS[key].storageKey) ??
+    pillDefault(key)
+  );
 }
 
 function pillOverride(key: ClampedPillKey): boolean | undefined {
@@ -2193,16 +2256,26 @@ export function resolveToolsEnabledOnLoad(
       deepResearchEnabled: false,
     };
   }
+  const live = useChatRuntimeStore.getState();
+  const model = checkpoint ?? live.params.checkpoint;
+  const remembered =
+    threadScopedSettingsThreadId === null && pendingPairingThreadId === null && model
+      ? loadModelPills()[model]
+      : undefined;
   const preference = (key: "toolsEnabled" | "codeToolsEnabled") => {
     const npuDefault = npuPillDefault(checkpoint, key);
-    return npuDefault === undefined
-      ? pillPreference(key)
-      : (pillOverride(key) ?? npuDefault);
+    return (
+      pillOverride(key) ??
+      remembered?.[key] ??
+      (npuDefault === undefined ? pillPreference(key) : npuDefault)
+    );
   };
   return {
     deepResearchEnabled:
-      !useChatRuntimeStore.getState().incognito &&
-      pillPreference("deepResearchEnabled"),
+      !live.incognito &&
+      (pillOverride("deepResearchEnabled") ??
+        (live.permissionMode === "full" ? undefined : remembered?.deepResearchEnabled) ??
+        pillPreference("deepResearchEnabled")),
     toolsEnabled: preference("toolsEnabled"),
     codeToolsEnabled: preference("codeToolsEnabled"),
   };
@@ -2210,6 +2283,17 @@ export function resolveToolsEnabledOnLoad(
 
 function saveBool(key: string, value: boolean): void {
   persistSetting(key, value ? "true" : "false");
+}
+
+let savingSideEffect = false;
+
+function saveSideEffectBool(key: string, value: boolean): void {
+  savingSideEffect = true;
+  try {
+    saveBool(key, value);
+  } finally {
+    savingSideEffect = false;
+  }
 }
 
 let storedPreserveThinking: boolean | null = null;
@@ -3063,7 +3147,8 @@ type ChatRuntimeStore = {
   setLocalMediaModelsReady: (ready: { image: boolean; video: boolean }) => void;
   setCodeToolsEnabled: (enabled: boolean) => void;
   setImageToolsEnabled: (enabled: boolean) => void;
-  setDeepResearchEnabled: (enabled: boolean) => void;
+  /** `remember: false` for automatic switch-offs, not the user's pick for the model. */
+  setDeepResearchEnabled: (enabled: boolean, options?: { remember?: boolean }) => void;
   setResearchWebsitePolicy: (policy: ResearchWebsitePolicy) => void;
   setResearchModelTimeoutSeconds: (seconds: number) => void;
   setResearchMcpSources: (sources: ResearchMcpSource[]) => void;
@@ -5756,10 +5841,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       };
     });
     if (threadId !== null) restoreSavedChatFullAccess(threadId, savedFullAccess, options?.fromRemote);
+    else applyRememberedModelPills(get());
   },
   setActiveProjectId: (activeProjectId) => set({ activeProjectId }),
   setIncognito: (incognito) => {
-    if (incognito) saveBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
+    if (incognito) saveSideEffectBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
     set(
       incognito
         ? { incognito, deepResearchEnabled: false }
@@ -6054,7 +6140,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
       };
     }),
-  setDeepResearchEnabled: (deepResearchEnabled) =>
+  setDeepResearchEnabled: (deepResearchEnabled, options) =>
     set((state) => {
       if (
         deepResearchEnabled &&
@@ -6062,7 +6148,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       ) {
         return state;
       }
-      saveBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, deepResearchEnabled);
+      (options?.remember === false ? saveSideEffectBool : saveBool)(
+        CHAT_DEEP_RESEARCH_ENABLED_KEY,
+        deepResearchEnabled,
+      );
       const permissionMode =
         threadScopedOverride("permissionMode") ?? loadPermissionMode();
       if (deepResearchEnabled) {
@@ -6191,7 +6280,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       savePermissionMode(permissionMode);
       if (permissionMode === "full") {
         // Full access sends confirm_tool_calls=false; keep the store flag in sync.
-        saveBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
+        saveSideEffectBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
         return {
           permissionMode,
           chatFullAccessPreviousMode: null,
@@ -6246,7 +6335,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     set((state) => {
       rememberFullAccess(bypassPermissions);
       if (bypassPermissions) {
-        saveBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
+        saveSideEffectBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
         return {
           bypassPermissions,
           permissionMode: "full" as PermissionMode,
@@ -6882,13 +6971,93 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
   });
 }
 
+function applyRememberedModelPills(state: ChatRuntimeStore): void {
+  const checkpoint = state.params.checkpoint;
+  if (threadScopedSettingsThreadId !== null || pendingPairingThreadId !== null) return;
+  if (state.modelLoading || !checkpoint) return;
+  const all = loadModelPills();
+  const remembered = all[checkpoint];
+  // Pills the previous model set and this one never saved go back to the installation's.
+  const left =
+    modelPillsAppliedFor !== null && modelPillsAppliedFor !== checkpoint
+      ? (all[modelPillsAppliedFor] ?? {})
+      : undefined;
+  if (!remembered && !left) return;
+  const patch: Partial<Record<ModelPillKey, boolean>> = {};
+  for (const key of MODEL_PILL_KEYS) {
+    if (isClampedPillKey(key) && isPillClampedOff(state, key)) continue;
+    if (key === "deepResearchEnabled" && state.permissionMode === "full") continue;
+    const value =
+      remembered?.[key] ??
+      (left && (key in left || !remembered) ? installationPill(checkpoint, key) : undefined);
+    if (typeof value === "boolean" && state[key] !== value) {
+      patch[key] = value;
+      if (remembered?.[key] !== undefined && !(key in modelPillsUnderneath)) {
+        modelPillsUnderneath[key] = state[key];
+      }
+    }
+  }
+  modelPillsAppliedFor = remembered ? checkpoint : null;
+  if (!remembered) modelPillsUnderneath = {};
+  if (hasKeys(patch)) {
+    useChatRuntimeStore.setState({
+      ...patch,
+      queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
+    });
+  }
+}
+
+/** Hosted models get no installation fallback: their defaults are the provider's. */
+function pillsUnderMemory(checkpoint: string): ModelPills {
+  const keys = new Set<string>([
+    ...Object.keys(loadModelPills()[checkpoint] ?? {}),
+    ...Object.keys(modelPillsUnderneath),
+  ]);
+  const out: ModelPills = {};
+  for (const key of MODEL_PILL_KEYS) {
+    if (!keys.has(key)) continue;
+    const value =
+      loadOptionalBool(MIRRORED_SETTINGS[key].storageKey) ??
+      modelPillsUnderneath[key] ??
+      (isExternalModelId(checkpoint) ? undefined : installationPill(checkpoint, key));
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
+}
+
+function reconcileModelPills(state: ChatRuntimeStore, prev: ChatRuntimeStore): void {
+  if (threadScopedSettingsThreadId !== null) {
+    if (pillsUnpairedOn !== null && globalThreadScopedDefaults !== null) {
+      globalThreadScopedDefaults = {
+        ...globalThreadScopedDefaults,
+        ...pillsUnderMemory(pillsUnpairedOn),
+      } as ThreadScopedSettings;
+    }
+    pillsUnpairedOn = null;
+    modelPillsAppliedFor = null;
+    modelPillsUnderneath = {};
+    return;
+  }
+  if (pendingPairingThreadId === null) pillsUnpairedOn = state.params.checkpoint || null;
+  if (
+    state.params.checkpoint !== prev.params.checkpoint ||
+    (prev.modelLoading && !state.modelLoading) ||
+    (state.settingsHydrated && !prev.settingsHydrated) ||
+    CLAMPED_PILL_KEYS.some((key) => isPillClampedOff(state, key) !== isPillClampedOff(prev, key))
+  ) {
+    applyRememberedModelPills(state);
+  }
+}
+
 const unsubscribeHfTokenMirror = mirrorHfTokenInto(useChatRuntimeStore);
 const unsubscribeMcpToolCallCap = useChatRuntimeStore.subscribe(
   reconcileMcpToolCallCap,
 );
+const unsubscribeModelPills = useChatRuntimeStore.subscribe(reconcileModelPills);
 if (import.meta.hot) {
   import.meta.hot.dispose(unsubscribeHfTokenMirror);
   import.meta.hot.dispose(unsubscribeMcpToolCallCap);
+  import.meta.hot.dispose(unsubscribeModelPills);
   import.meta.hot.dispose(() => {
     window.removeEventListener(AUTH_SESSION_CLEARED_EVENT, clearChatFullAccessOnAuthChange);
     window.removeEventListener(AUTH_SESSION_STORED_EVENT, clearChatFullAccessOnAuthChange);
