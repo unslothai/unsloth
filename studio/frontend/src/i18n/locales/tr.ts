@@ -4858,12 +4858,9 @@ export const tr = {
       saveSteps: "Kaydetme Adımları",
       saveStepsTooltip:
         "Her N adımda bir kontrol noktası kaydeder. Devre dışı bırakmak için 0.",
-      checkpointRetention: "Kontrol noktalarını saklama",
-      checkpointRetentionTooltip:
-        "Sınıra ulaşıldığında yeni kontrol noktaları kaydedilirken eskileri silinir.",
-      keepLatestCheckpointCount: "Son {count} tanesini tut",
-      keepAllCheckpoints: "Tümünü tut",
-      customCheckpointCount: "Özel sayı…",
+      keepLatestCheckpoints: "Kontrol noktalarını sınırla",
+      keepLatestCheckpointsTooltip:
+        "Belirtilen sayıda en yeni kontrol noktasını tutar ve eskilerini siler. Tüm kontrol noktalarını tutmak için kapatın.",
       checkpointLimit: "Tutulacak kontrol noktası sayısı",
       evalSteps: "Değerlendirme Adımları",
       evalStepsTooltip:

@@ -4737,12 +4737,9 @@ export const sv = {
         "Antal fullständiga genomgångar av datauppsättningen. Ange 0 för att köra enligt maxsteg.",
       saveSteps: "Sparsteg",
       saveStepsTooltip: "Spara en kontrollpunkt var N:e steg. 0 inaktiverar.",
-      checkpointRetention: "Behåll kontrollpunkter",
-      checkpointRetentionTooltip:
-        "När gränsen nås tas äldre kontrollpunkter bort när nya sparas.",
-      keepLatestCheckpointCount: "Behåll de senaste {count}",
-      keepAllCheckpoints: "Behåll alla",
-      customCheckpointCount: "Eget antal…",
+      keepLatestCheckpoints: "Begränsa antalet kontrollpunkter",
+      keepLatestCheckpointsTooltip:
+        "Behåller angivet antal av de senaste kontrollpunkterna och tar bort äldre. Stäng av för att behålla alla kontrollpunkter.",
       checkpointLimit: "Antal kontrollpunkter att behålla",
       evalSteps: "Utvärderingssteg",
       evalStepsTooltip:

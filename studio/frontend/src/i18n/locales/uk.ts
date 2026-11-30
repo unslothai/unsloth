@@ -4899,12 +4899,9 @@ export const uk = {
       saveSteps: "Кроки збереження",
       saveStepsTooltip:
         "Зберігати контрольну точку кожні N кроків. 0 — вимкнути.",
-      checkpointRetention: "Зберігання контрольних точок",
-      checkpointRetentionTooltip:
-        "Після досягнення ліміту старі контрольні точки видаляються під час збереження нових.",
-      keepLatestCheckpointCount: "Останні: {count}",
-      keepAllCheckpoints: "Зберігати всі",
-      customCheckpointCount: "Власна кількість…",
+      keepLatestCheckpoints: "Обмежити кількість контрольних точок",
+      keepLatestCheckpointsTooltip:
+        "Зберігає вказану кількість останніх контрольних точок і видаляє старіші. Вимкніть, щоб зберегти всі контрольні точки.",
       checkpointLimit: "Кількість контрольних точок для збереження",
       evalSteps: "Кроки оцінювання",
       evalStepsTooltip:

@@ -4604,12 +4604,9 @@ export const de = {
       saveSteps: "Speicherintervall in Schritten",
       saveStepsTooltip:
         "Speichert alle N Schritte einen Checkpoint. 0 zum Deaktivieren.",
-      checkpointRetention: "Checkpoint-Aufbewahrung",
-      checkpointRetentionTooltip:
-        "Bei erreichtem Limit werden ältere Checkpoints gelöscht, wenn neue gespeichert werden.",
-      keepLatestCheckpointCount: "Letzte {count} behalten",
-      keepAllCheckpoints: "Alle behalten",
-      customCheckpointCount: "Eigene Anzahl…",
+      keepLatestCheckpoints: "Anzahl der Checkpoints begrenzen",
+      keepLatestCheckpointsTooltip:
+        "Behält die angegebene Anzahl der neuesten Checkpoints und löscht ältere. Deaktivieren, um alle Checkpoints zu behalten.",
       checkpointLimit: "Anzahl der zu behaltenden Checkpoints",
       evalSteps: "Eval-Schritte",
       evalStepsTooltip:

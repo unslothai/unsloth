@@ -4617,12 +4617,9 @@ export const he = {
         "מספר המעברים המלאים על מערך הנתונים. הגדר 0 להרצה לפי מקסימום צעדים.",
       saveSteps: "צעדים לשמירה (Save Steps)",
       saveStepsTooltip: "שמור נקודת ביקורת (Checkpoint) כל N צעדים. 0 להשבתה.",
-      checkpointRetention: "שמירת נקודות ביקורת",
-      checkpointRetentionTooltip:
-        "לאחר שמגיעים למגבלה, נקודות ביקורת ישנות נמחקות כשנשמרות חדשות.",
-      keepLatestCheckpointCount: "שמירת {count} האחרונות",
-      keepAllCheckpoints: "שמירת כולן",
-      customCheckpointCount: "כמות מותאמת אישית…",
+      keepLatestCheckpoints: "הגבלת מספר נקודות הביקורת",
+      keepLatestCheckpointsTooltip:
+        "שומר את המספר שנבחר של נקודות הביקורת האחרונות ומוחק את הישנות יותר. כבה את האפשרות כדי לשמור את כולן.",
       checkpointLimit: "מספר נקודות הביקורת לשמירה",
       evalSteps: "צעדי הערכה (Eval Steps)",
       evalStepsTooltip:

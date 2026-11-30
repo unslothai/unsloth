@@ -4553,12 +4553,9 @@ export const hi = {
         "डेटासेट पर पूर्ण पास की संख्या। अधिकतम स्टेप्स के अनुसार चलाने के लिए 0 सेट करें।",
       saveSteps: "सेव स्टेप्स",
       saveStepsTooltip: "हर N स्टेप्स पर एक चेकपॉइंट सहेजें। अक्षम करने के लिए 0।",
-      checkpointRetention: "चेकपॉइंट रखने की सीमा",
-      checkpointRetentionTooltip:
-        "सीमा पूरी होने के बाद नए चेकपॉइंट सहेजने पर पुराने चेकपॉइंट हटा दिए जाते हैं।",
-      keepLatestCheckpointCount: "सबसे नए {count} रखें",
-      keepAllCheckpoints: "सभी रखें",
-      customCheckpointCount: "अपनी संख्या चुनें…",
+      keepLatestCheckpoints: "चेकपॉइंट की संख्या सीमित करें",
+      keepLatestCheckpointsTooltip:
+        "तय संख्या में सबसे नए चेकपॉइंट रखें और पुराने हटा दें। सभी चेकपॉइंट रखने के लिए इसे बंद करें।",
       checkpointLimit: "रखे जाने वाले चेकपॉइंट की संख्या",
       evalSteps: "Eval स्टेप्स",
       evalStepsTooltip:

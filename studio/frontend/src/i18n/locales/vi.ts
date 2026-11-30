@@ -4854,12 +4854,9 @@ export const vi = {
         "Số lần duyệt toàn bộ tập dữ liệu. Đặt 0 để chạy theo số bước tối đa.",
       saveSteps: "Số bước giữa các lần lưu",
       saveStepsTooltip: "Lưu checkpoint sau mỗi N bước. Đặt 0 để tắt.",
-      checkpointRetention: "Lưu giữ checkpoint",
-      checkpointRetentionTooltip:
-        "Khi đạt giới hạn, các checkpoint cũ sẽ bị xóa mỗi khi lưu checkpoint mới.",
-      keepLatestCheckpointCount: "Giữ {count} bản mới nhất",
-      keepAllCheckpoints: "Giữ tất cả",
-      customCheckpointCount: "Số lượng tùy chỉnh…",
+      keepLatestCheckpoints: "Giới hạn số checkpoint",
+      keepLatestCheckpointsTooltip:
+        "Giữ số checkpoint mới nhất theo thiết lập và xóa các checkpoint cũ hơn. Tắt để giữ tất cả checkpoint.",
       checkpointLimit: "Số checkpoint cần giữ",
       evalSteps: "Số bước giữa các lần đánh giá",
       evalStepsTooltip:

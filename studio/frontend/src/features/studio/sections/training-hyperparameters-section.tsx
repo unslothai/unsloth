@@ -15,6 +15,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { usePlatformStore } from "@/config/env";
 import {
@@ -118,20 +119,12 @@ export function TrainingHyperparametersSection({
   const [checkpointLimitDraft, setCheckpointLimitDraft] = useState<
     string | null
   >(null);
-  const [showCustomCheckpointLimit, setShowCustomCheckpointLimit] =
-    useState(false);
-  const [lastCustomCheckpointLimit, setLastCustomCheckpointLimit] = useState(
+  const [lastCheckpointLimit, setLastCheckpointLimit] = useState(
     DEFAULT_HYPERPARAMS.saveTotalLimit,
   );
-  const checkpointRetentionId = useId();
+  const checkpointToggleId = useId();
   const checkpointLimitId = useId();
-  const checkpointRetention =
-    store.saveTotalLimit === 0
-      ? "all"
-      : showCustomCheckpointLimit ||
-          store.saveTotalLimit !== DEFAULT_HYPERPARAMS.saveTotalLimit
-        ? "custom"
-        : "latest";
+  const limitsCheckpoints = store.saveTotalLimit > 0;
   const savesCheckpoints = store.saveSteps > 0;
   const isMac = platformDeviceType === "mac";
   const optimizerOptions = isMac ? MLX_OPTIMIZER_OPTIONS : OPTIMIZER_OPTIONS;
@@ -389,53 +382,26 @@ export function TrainingHyperparametersSection({
             {!store.isDecision && (
               <>
                 <ParamsRow
-                  label={t("studio.params.checkpointRetention")}
-                  htmlFor={checkpointRetentionId}
-                  tooltip={t("studio.params.checkpointRetentionTooltip")}
+                  label={t("studio.params.keepLatestCheckpoints")}
+                  htmlFor={checkpointToggleId}
+                  tooltip={t("studio.params.keepLatestCheckpointsTooltip")}
                 >
-                  <Select
-                    value={checkpointRetention}
+                  <Switch
+                    id={checkpointToggleId}
+                    checked={limitsCheckpoints}
                     disabled={!savesCheckpoints}
-                    onValueChange={(value) => {
-                      setCheckpointLimitDraft(null);
-                      setShowCustomCheckpointLimit(value === "custom");
-                      if (checkpointRetention === "custom") {
-                        setLastCustomCheckpointLimit(store.saveTotalLimit);
+                    onCheckedChange={(checked) => {
+                      if (!checked) {
+                        setLastCheckpointLimit(store.saveTotalLimit);
+                        setCheckpointLimitDraft(null);
                       }
                       store.setSaveTotalLimit(
-                        value === "custom"
-                          ? lastCustomCheckpointLimit
-                          : value === "all"
-                            ? 0
-                            : DEFAULT_HYPERPARAMS.saveTotalLimit,
+                        checked ? lastCheckpointLimit : 0,
                       );
                     }}
-                  >
-                    <SelectTrigger id={checkpointRetentionId} className="w-44">
-                      <SelectValue>
-                        {checkpointRetention === "all"
-                          ? t("studio.params.keepAllCheckpoints")
-                          : t("studio.params.keepLatestCheckpointCount", {
-                              count: store.saveTotalLimit,
-                            })}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectContent position="popper" align="end">
-                      <SelectItem value="latest">
-                        {t("studio.params.keepLatestCheckpointCount", {
-                          count: DEFAULT_HYPERPARAMS.saveTotalLimit,
-                        })}
-                      </SelectItem>
-                      <SelectItem value="all">
-                        {t("studio.params.keepAllCheckpoints")}
-                      </SelectItem>
-                      <SelectItem value="custom">
-                        {t("studio.params.customCheckpointCount")}
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
+                  />
                 </ParamsRow>
-                {checkpointRetention === "custom" && (
+                {limitsCheckpoints && (
                   <ParamsRow
                     label={t("studio.params.checkpointLimit")}
                     htmlFor={checkpointLimitId}
@@ -456,7 +422,6 @@ export function TrainingHyperparametersSection({
                           input.validity.valid &&
                           Number.isInteger(input.valueAsNumber)
                         ) {
-                          setShowCustomCheckpointLimit(true);
                           store.setSaveTotalLimit(input.valueAsNumber);
                         }
                       }}

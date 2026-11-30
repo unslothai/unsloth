@@ -4600,12 +4600,9 @@ export const it = {
         "Numero di passaggi completi sul dataset. Imposta 0 per procedere in base agli step massimi.",
       saveSteps: "Step fra i salvataggi",
       saveStepsTooltip: "Salva un checkpoint ogni N step. 0 per disattivare.",
-      checkpointRetention: "Conservazione dei checkpoint",
-      checkpointRetentionTooltip:
-        "Raggiunto il limite, i checkpoint precedenti vengono eliminati quando se ne salvano di nuovi.",
-      keepLatestCheckpointCount: "Conserva gli ultimi {count}",
-      keepAllCheckpoints: "Conserva tutti",
-      customCheckpointCount: "Numero personalizzato…",
+      keepLatestCheckpoints: "Limita i checkpoint",
+      keepLatestCheckpointsTooltip:
+        "Conserva il numero indicato di checkpoint più recenti ed elimina quelli precedenti. Disattiva per conservarli tutti.",
       checkpointLimit: "Numero di checkpoint da conservare",
       evalSteps: "Step fra le valutazioni",
       evalStepsTooltip:

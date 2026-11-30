@@ -4838,12 +4838,9 @@ export const fa = {
         "تعداد گذرهای کامل روی مجموعه‌داده. برای اجرا بر اساس حداکثر گام‌ها، 0 قرار دهید.",
       saveSteps: "گام‌های ذخیره",
       saveStepsTooltip: "هر N گام یک چک‌پوینت ذخیره شود. 0 برای غیرفعال کردن.",
-      checkpointRetention: "نگه‌داری چک‌پوینت‌ها",
-      checkpointRetentionTooltip:
-        "پس از رسیدن به سقف، با ذخیرهٔ چک‌پوینت‌های جدید، موارد قدیمی‌تر حذف می‌شوند.",
-      keepLatestCheckpointCount: "نگه داشتن {count} مورد آخر",
-      keepAllCheckpoints: "نگه داشتن همه",
-      customCheckpointCount: "تعداد دلخواه…",
+      keepLatestCheckpoints: "محدود کردن تعداد چک‌پوینت‌ها",
+      keepLatestCheckpointsTooltip:
+        "تعداد تعیین‌شده از جدیدترین چک‌پوینت‌ها را نگه می‌دارد و موارد قدیمی‌تر را حذف می‌کند. برای نگه داشتن همهٔ چک‌پوینت‌ها، این گزینه را خاموش کنید.",
       checkpointLimit: "تعداد چک‌پوینت‌ها برای نگه داشتن",
       evalSteps: "گام‌های ارزیابی",
       evalStepsTooltip:

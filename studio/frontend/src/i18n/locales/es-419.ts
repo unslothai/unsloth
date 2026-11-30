@@ -4931,12 +4931,9 @@ export const es419 = {
         "Número de pasadas completas sobre el conjunto de datos. Usa 0 para ejecutar por pasos máximos.",
       saveSteps: "Pasos entre guardados",
       saveStepsTooltip: "Guarda un checkpoint cada N pasos. 0 para desactivar.",
-      checkpointRetention: "Retención de checkpoints",
-      checkpointRetentionTooltip:
-        "Al alcanzar el límite, se eliminan los checkpoints más antiguos al guardar los nuevos.",
-      keepLatestCheckpointCount: "Conservar los últimos {count}",
-      keepAllCheckpoints: "Conservar todos",
-      customCheckpointCount: "Cantidad personalizada…",
+      keepLatestCheckpoints: "Limitar checkpoints",
+      keepLatestCheckpointsTooltip:
+        "Conserva la cantidad indicada de checkpoints recientes y elimina los más antiguos. Desactiva esta opción para conservarlos todos.",
       checkpointLimit: "Checkpoints que se conservarán",
       evalSteps: "Pasos entre evaluaciones",
       evalStepsTooltip:
