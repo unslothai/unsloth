@@ -127,7 +127,7 @@ def _real_rope(x: Any, freqs_cis: Any, fusion: tuple) -> Any:
     import torch
 
     xf = x.float()
-    f = torch.view_as_real(freqs_cis).unsqueeze(1)
+    f = torch.view_as_real(freqs_cis.resolve_conj()).unsqueeze(1)
     cos = f[..., :1].expand(*f.shape[:-1], 2).flatten(-2)
     sin = torch.stack([-f[..., 1], f[..., 1]], dim = -1).flatten(-2)
     swapped = xf.unflatten(-1, (-1, 2)).flip(-1).flatten(-2)
