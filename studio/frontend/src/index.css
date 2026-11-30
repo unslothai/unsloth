@@ -1816,6 +1816,11 @@ html.pointer-cursors
 	cursor: pointer;
 }
 
+/* Radix Presence pins fill-mode forwards only until a setTimeout(0): an unmount committed later flashes the surface back. */
+:is([data-state="closed"], [data-closed]:not([data-closed="false"])):is([class*="animate-out"], [class*="animate-collapsible-up"], [class*="animate-accordion-up"]) {
+	animation-fill-mode: forwards;
+}
+
 /* JS-driven springs are handled via MotionConfig in the provider.
    0s, not 0.01ms, on `*`: transition-property defaults to all, so a nonzero duration transitions
    every property of every element (Chromium: thousands of no-op scrollbar-color transitions per
