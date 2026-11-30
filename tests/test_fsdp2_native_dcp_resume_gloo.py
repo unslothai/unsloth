@@ -840,8 +840,6 @@ def test_sharded_resume_fallbacks(tmp_path):
 
 @pytest.mark.parametrize("case", ["trainer", "trainer_sgd"], ids = ["adamw", "sgd"])
 def test_trainer_resume_both_optimizer_formats(case, tmp_path):
-    # Plain SGD (momentum 0) keeps no per-parameter state: torch's full-state load then raised
-    # "Expected device to be set" on resume from optimizer.pt.
     pytest.importorskip("transformers")
     pytest.importorskip("datasets")
     for rank, r in _run(case, str(tmp_path)).items():
