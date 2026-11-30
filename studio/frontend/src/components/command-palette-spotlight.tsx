@@ -93,6 +93,8 @@ function StatusPill({
 }) {
   return (
     <span
+      // Hides CommandItem's trailing ml-auto tick, which otherwise splits the space and centres the pill.
+      data-slot="command-shortcut"
       className={cn(
         "ml-auto inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-ui-11 font-normal",
         active
