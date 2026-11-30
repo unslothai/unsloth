@@ -138,12 +138,10 @@ test("the global system prompt reaches the model and the recount, not copies or 
     ADAPTER.indexOf("export function buildLocalTokenCountReasoning"),
   );
   assert.match(recount, /globalSystemPrompt: resolveGlobalSystemPrompt\(\)/);
-  // Saving in Settings reprices the open chat, as the other prompt-changing settings do.
   const section = readSrc("features/settings/components/global-system-prompt-section.tsx");
   const save = section.slice(section.indexOf("const save ="), section.indexOf("return ("));
   assert.match(save, /setGlobalSystemPrompt\(value\);/);
   assert.match(save, /void refreshContextUsage\(\{ invalidate: true \}\);/);
-  // Both the inline Save and the editor dialog go through it.
   assert.match(section, /onClick=\{\(\) => save\(\{ systemPrompt: text, systemVariables \}\)\}/);
   assert.match(section, /onSave=\{save\}/);
 });

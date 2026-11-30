@@ -13,8 +13,7 @@ interface GlobalSystemPromptState extends GlobalSystemPrompt {
   setGlobalSystemPrompt: (value: GlobalSystemPrompt) => void;
 }
 
-/** Sent with every model, before the chat's own system prompt. Prompt text is content, so like
- *  per-model prompts it stays in this browser and an account switch clears it. */
+// Content, so like per-model prompts it stays in this browser and an account switch clears it.
 export const useGlobalSystemPromptStore = create<GlobalSystemPromptState>()(
   persist(
     (set) => ({
