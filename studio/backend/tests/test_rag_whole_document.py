@@ -692,9 +692,10 @@ def test_build_rag_autoinject_on_grounds_attachment_beside_project_hits(rag_conn
     assert injected.index("OVER_BUDGET_PASSAGE") < injected.index("PROJECT_PASSAGE")
 
 
+@pytest.mark.parametrize("request_text", ["Summarize this document", "Summarize big.pdf"])
 @pytest.mark.parametrize("autoinject", [True, False])
 def test_build_rag_autoinject_summary_of_long_attachment_leads_with_its_opening(
-    rag_conn, monkeypatch, autoinject
+    rag_conn, monkeypatch, autoinject, request_text
 ):
     from core.rag import embeddings
 
@@ -719,7 +720,7 @@ def test_build_rag_autoinject_summary_of_long_attachment_leads_with_its_opening(
     monkeypatch.setattr(embeddings, "dim", lambda model_name = None: len(_VEC))
 
     result = inf_tools.build_rag_autoinject(
-        _convo("Summarize this document"), {"thread_id": "t1", "autoinject": autoinject}
+        _convo(request_text), {"thread_id": "t1", "autoinject": autoinject}
     )
     injected = _injected_text(result)
     assert injected.index("Orbital Mechanics Handbook") < injected.index("Abstract:")
