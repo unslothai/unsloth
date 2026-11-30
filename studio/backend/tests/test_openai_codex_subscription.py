@@ -1165,9 +1165,12 @@ def _release_client(response = None, error = None):
 
 
 @pytest.fixture
-def live_release_lookup(monkeypatch):
+def live_release_lookup(monkeypatch, tmp_path):
     monkeypatch.delenv("UNSLOTH_CODEX_CLIENT_VERSION", raising = False)
     monkeypatch.setattr(codex_client, "_client_version_cache", None)
+    saved = tmp_path / "codex_client_version.json"
+    monkeypatch.setattr(codex_client, "_client_version_path", lambda: saved)
+    return saved
 
 
 def test_client_version_follows_the_latest_codex_release(monkeypatch, live_release_lookup):
@@ -1241,6 +1244,34 @@ def test_client_version_failed_refresh_keeps_the_last_release(monkeypatch, live_
     monkeypatch.setattr(codex_client, "_create_http_client", lambda: offline)
     # Dropping to the bundled floor here would hide every model released since it.
     assert asyncio.run(codex_client.codex_client_version(force = True)) == "9.1.0"
+
+
+def test_client_version_survives_a_restart_with_npm_down(monkeypatch, live_release_lookup):
+    """A restart while npm is down must not shrink the catalog: the smaller plan catalog is saved and
+    sends to a model it drops are refused."""
+    online = _release_client(httpx.Response(200, json = {"version": "9.1.0"}))
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: online)
+    assert asyncio.run(codex_client.codex_client_version()) == "9.1.0"
+    assert json.loads(live_release_lookup.read_text()) == {"version": "9.1.0"}
+
+    monkeypatch.setattr(codex_client, "_client_version_cache", None)
+    offline = _release_client(error = httpx.ConnectError("offline"))
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: offline)
+    assert asyncio.run(codex_client.codex_client_version()) == "9.1.0"
+
+
+@pytest.mark.parametrize(
+    "saved",
+    ['{"version": "0.1.0"}', '{"version": "latest"}', "not json", '["9.1.0"]'],
+    ids = ["below-the-bundled-floor", "malformed", "not-json", "not-an-object"],
+)
+def test_client_version_ignores_an_unusable_saved_release(monkeypatch, live_release_lookup, saved):
+    live_release_lookup.write_text(saved)
+    offline = _release_client(error = httpx.ConnectError("offline"))
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: offline)
+    assert (
+        asyncio.run(codex_client.codex_client_version()) == codex_auth.OPENAI_CODEX_CLIENT_VERSION
+    )
 
 
 def test_client_version_env_override_skips_the_lookup(monkeypatch, live_release_lookup):

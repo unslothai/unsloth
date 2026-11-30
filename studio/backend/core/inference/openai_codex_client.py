@@ -16,6 +16,7 @@ import secrets
 import threading
 import time
 import unicodedata
+from pathlib import Path
 from typing import Any, AsyncGenerator, Awaitable, Callable
 from urllib.parse import urlparse
 
@@ -41,6 +42,7 @@ from core.inference.openai_responses_shared import (
     response_event_type,
     responses_usage_to_chat,
 )
+from utils.paths.storage_roots import cache_root
 
 
 class CodexTransportError(RuntimeError):
@@ -251,15 +253,47 @@ def _validated_models_url() -> str:
 
 _CLIENT_VERSION_ENV = "UNSLOTH_CODEX_CLIENT_VERSION"
 _CLIENT_VERSION_TTL_SECONDS = 60 * 60
-# A failed lookup retries sooner, so a flaky start does not pin the bundled version for the hour.
+# A failed lookup retries sooner, so a flaky start does not pin the fallback for the hour.
 _CLIENT_VERSION_RETRY_SECONDS = 10 * 60
 _CLIENT_VERSION_PATTERN = re.compile(r"(\d{1,4})\.(\d{1,4})\.(\d{1,4})")
 _client_version_cache: tuple[float, str] | None = None
 
 
-def _version_key(version: str) -> tuple[int, ...] | None:
-    match = _CLIENT_VERSION_PATTERN.fullmatch(version)
+def _version_key(version: Any) -> tuple[int, ...] | None:
+    match = _CLIENT_VERSION_PATTERN.fullmatch(version) if isinstance(version, str) else None
     return tuple(int(part) for part in match.groups()) if match else None
+
+
+def _at_least_bundled(version: str | None) -> str:
+    key = _version_key(version)
+    return (
+        version
+        if key and key > _version_key(OPENAI_CODEX_CLIENT_VERSION)
+        else OPENAI_CODEX_CLIENT_VERSION
+    )
+
+
+def _client_version_path() -> Path:
+    return cache_root() / "codex_client_version.json"
+
+
+def _saved_client_version() -> str | None:
+    try:
+        data = json.loads(_client_version_path().read_text(encoding = "utf-8"))
+    except (OSError, ValueError):
+        return None
+    version = data.get("version") if isinstance(data, dict) else None
+    return version if _version_key(version) else None
+
+
+def _save_client_version(version: str) -> None:
+    try:
+        path = _client_version_path()
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_text(json.dumps({"version": version}), encoding = "utf-8")
+    except OSError:
+        # Unwritable cache: the lookup still serves this process.
+        pass
 
 
 async def codex_client_version(*, force: bool = False) -> str:
@@ -273,8 +307,11 @@ async def codex_client_version(*, force: bool = False) -> str:
     if not force and _client_version_cache is not None and _client_version_cache[0] > now:
         return _client_version_cache[1]
 
-    # A failed lookup keeps the last release it read: a refresh while npm is down must not hide models.
-    version = _client_version_cache[1] if _client_version_cache else OPENAI_CODEX_CLIENT_VERSION
+    # A failed lookup keeps the last release read, across restarts: a lower client_version shrinks the catalog,
+    # and that smaller plan catalog is saved, so sends to a model it drops would be refused.
+    version = _at_least_bundled(
+        _client_version_cache[1] if _client_version_cache else _saved_client_version()
+    )
     ttl = _CLIENT_VERSION_RETRY_SECONDS
     try:
         client = _create_http_client()
@@ -287,16 +324,13 @@ async def codex_client_version(*, force: bool = False) -> str:
         finally:
             await client.aclose()
         latest = response.json().get("version") if response.status_code == 200 else None
-        latest_key = _version_key(latest) if isinstance(latest, str) else None
-        if latest_key is not None:
+        if _version_key(latest):
             ttl = _CLIENT_VERSION_TTL_SECONDS
-            version = (
-                latest
-                if latest_key > _version_key(OPENAI_CODEX_CLIENT_VERSION)
-                else OPENAI_CODEX_CLIENT_VERSION
-            )
+            version = _at_least_bundled(latest)
+            if version != _saved_client_version():
+                _save_client_version(version)
     except (httpx.HTTPError, ValueError, AttributeError):
-        # npm unreachable or unreadable: the bundled version still lists every model it was released with.
+        # npm unreachable or unreadable: keep the version chosen above.
         pass
     _client_version_cache = (now + ttl, version)
     return version
