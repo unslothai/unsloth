@@ -1,0 +1,72 @@
+{
+  "build/attention-key128-v5/libpto_attention_forward_v5.so": {
+    "source": "kernels/attention-key128-v5/attention_forward_v5.cpp",
+    "include": [
+      "kernels/attention-key128-v5"
+    ]
+  },
+  "build/backward-causal-v5/libpto_attention_backward_v5.so": {
+    "source": "kernels/backward-causal-v5/attention_backward_v5.cpp",
+    "include": [
+      "kernels/backward-causal-v5",
+      "kernels/attention-compact-v2"
+    ]
+  },
+  "build/decode-key128-v3/libpto_decode_forward_v3.so": {
+    "source": "kernels/decode-key128-v3/decode_forward_v3.cpp",
+    "include": [
+      "kernels/decode-key128-v3"
+    ]
+  },
+  "build/prepare-v1b/libpto_attention_prepare_v1.so": {
+    "source": "kernels/prepare-v1b/attention_prepare_v1.cpp",
+    "include": [
+      "kernels/prepare-v1b"
+    ]
+  },
+  "build/decode-gqa-v13/libpto_decode_gqa_v13.so": {
+    "source": "kernels/decode-gqa-v13/decode_forward_v3.cpp",
+    "include": [
+      "kernels/decode-gqa-v13"
+    ]
+  },
+  "operators-v1/build/v17/libpto_elementwise_v1.so": {
+    "source": "operators-v1/source/elementwise_qwen3.cpp",
+    "include": []
+  },
+  "build/decode-fused-v16/libpto_decode_fused_v16.so": {
+    "source": "kernels/decode-fused-v16/decode_forward_v3.cpp",
+    "include": [
+      "kernels/decode-fused-v16"
+    ]
+  },
+  "build/qknorm-rope-v1/candidate.so": {
+    "source": "variants/attention-grpo-qknorm-rope-shared-v1/candidate.cpp",
+    "include": []
+  },
+  "build/guard-semantics-v1/libpto_guard_semantics_v1.so": {
+    "source": "variants/attention-grpo-inline-guard-compile-v1/guard_inline.cpp",
+    "include": [],
+    "extra": [
+      "--cce-aicore-input-parameter-size=4096"
+    ]
+  },
+  "build/streaming_ticket_general.so": {
+    "source": "kernels/streaming-v22/streaming_ticket_wide256_kv256_selected.cpp",
+    "include": []
+  },
+  "build/general-optimized-forward-v23/candidate.so": {
+    "source": "variants/attention-grpo-latest-forward-v1/candidate.cpp",
+    "include": []
+  },
+  "build/general-ordered-backward-v23/candidate.so": {
+    "source": "variants/attention-grpo-ordered-active-splits-v1/candidate.cpp",
+    "include": []
+  },
+  "build/decode-d64-v1/libpto_decode_fused_v16.so": {
+    "source": "kernels/decode-d64-v1/decode_forward_v3.cpp",
+    "include": [
+      "kernels/decode-d64-v1"
+    ]
+  }
+}
