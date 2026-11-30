@@ -397,9 +397,7 @@ def _active(x: Any) -> bool:
 
 
 def _hooked(module: Any) -> bool:
-    """Forward hooks or a wrapped forward (accelerate, diffusers hooks) that skipping module.__call__ would bypass."""
     from torch.nn.modules import module as nn_module
-
     d = module.__dict__
     return bool(
         d.get("_forward_hooks")

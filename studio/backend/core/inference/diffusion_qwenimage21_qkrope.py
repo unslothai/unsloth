@@ -561,9 +561,7 @@ def _norm_args(norm: Any) -> Optional[tuple]:
 
 
 def _hooked(module: Any) -> bool:
-    """Forward hooks or a wrapped forward (accelerate, diffusers hooks) that skipping module.__call__ would bypass."""
     from torch.nn.modules import module as nn_module
-
     d = module.__dict__
     return bool(
         d.get("_forward_hooks")
@@ -595,7 +593,6 @@ def prepare(
         return None
     if not eligible(query, key, value, nq[0], nk[0], rotary_emb, cached_k, cached_v):
         return None
-    # view_as_real rejects a lazy conjugate (stock multiplies it fine); resolve_conj is a no-op otherwise
     freqs = torch.view_as_real(rotary_emb.resolve_conj())
     if cached_k is not None:
         query, key, value = torch.ops.unsloth_q21.qk_norm_rope_pack(
