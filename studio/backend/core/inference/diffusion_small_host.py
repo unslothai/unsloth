@@ -66,9 +66,9 @@ SPILL_DIR_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST_SPILL_DIR"
 _SPILL_DISK_MARGIN_MIB = 2048
 # host bytes quantisation holds at once (bias, scale, D2H staging)
 _SPILL_TRANSIENT_MIB = 256
-# Same-width dense encoder: host room the mapped encoder needs to stay in the page cache, and for pinned DiT groups.
-# Its cast keeps the mapping (``_mapped_cast_hook_class``), so this is not anon growth. Colab T4 12.7 GB, Qwen-Image-2.1
-# offline: int8 DiT in RAM left 2.5 GB MemAvailable, 0 MiB pinnable (+5-6 s/image); spilled: 3.4 GB, 4.7 GiB pinned.
+# Same-width dense encoder: host room beside the in-RAM int8 DiT for the mapped encoder's page cache and the pinned DiT
+# groups (the encode streams 16.7 GB of Qwen3-VL from the file). Not anon growth: the cast keeps the mapping. Colab T4
+# 12.7 GB, Qwen-Image-2.1 offline, spilled: 3.3 GB MemAvailable, 4.7 GiB DiT pinned, ~55 s per encode.
 _DENSE_TE_EMBED_FACTOR = 2
 _SPILL_ALIGN = 64
 _SPILL_PREFIX = "unsloth-int8-spill-"
@@ -977,16 +977,18 @@ def _mapped_cast_hook_class() -> Any:
                 and len(args) + len(kwargs) == 1
             ):
                 ids = args[0] if args else next(iter(kwargs.values()))
+                table = module.weight
+                # a host table (``_host_token_table_``): gather + cast the prompt's rows on the host, send only those
                 rows = torch.nn.functional.embedding(
-                    ids,
-                    module.weight,
+                    ids.to(table.device),
+                    table,
                     module.padding_idx,
                     None,
                     module.norm_type,
                     module.scale_grad_by_freq,
                     module.sparse,
                 )
-                return rows.to(self.compute_dtype)
+                return rows.to(self.compute_dtype).to(ids.device)
             stored = [
                 (p, p.data)
                 for p in module.parameters(recurse = False)
@@ -1067,7 +1069,66 @@ def prepare_streamed_encoder_(
                 sub._unsloth_mmap_streamed = True
                 continue
             _convert(sub, want)
+    if keep_mapping:
+        _host_token_table_(module)
+        _host_resident_first_layer_(module)
     return streamed // _MIB
+
+
+HOST_TABLE_ATTR = "_unsloth_host_token_table"
+
+
+def _host_token_table_(module: Any) -> int:
+    """Take a streamed encoder's token table out of the parameter set so offload never streams it (Qwen3-VL: 1187 MiB
+    copied to the card per encode); the hooked Embedding gathers the prompt's rows from the stored (mapped) tensor.
+    A tied, wrapped (PEFT) or already-converted table keeps the stock path. Returns the table's MiB, 0 when kept."""
+    import torch
+
+    try:
+        emb = module.get_input_embeddings()
+    except Exception:  # noqa: BLE001
+        return 0
+    if (
+        type(emb) is not torch.nn.Embedding
+        or not getattr(emb, "_unsloth_mmap_streamed", False)
+        or emb.max_norm is not None
+        or "weight" not in emb._parameters
+    ):
+        return 0
+    table = emb._parameters["weight"]
+    if table is None or table.device.type != "cpu":
+        return 0
+    owners = sum(1 for m in module.modules() for p in m._parameters.values() if p is table)
+    if owners != 1:
+        return 0  # tied (lm_head): the head would still stream it
+    del emb._parameters["weight"]
+    emb.__dict__["weight"] = table
+    emb.__dict__[HOST_TABLE_ATTR] = True
+    return table.numel() * table.element_size() // _MIB
+
+
+def _host_resident_first_layer_(module: Any) -> int:
+    """Own a host copy of the first decoder layer's streamed weights, read once: every encode starts there, so it never
+    waits on the file (the probe's stock cast used to do this by accident). Returns MiB copied."""
+    import torch
+
+    from .diffusion_te_truncate import _find_stack
+
+    try:
+        found = _find_stack(module)
+    except Exception:  # noqa: BLE001
+        found = None
+    if not found or not len(found[1]):
+        return 0
+    copied = 0
+    for sub in found[1][0].modules():
+        if not getattr(sub, "_unsloth_mmap_streamed", False):
+            continue
+        for p in sub.parameters(recurse = False):
+            if p.device.type == "cpu":
+                p.data = p.data.clone(memory_format = torch.contiguous_format)
+                copied += p.numel() * p.element_size()
+    return copied // _MIB
 
 
 # Small hosts drop mmapped encoder pages between prompts (FLUX.1 T5 on a 31 GB T4: ~7 GB re-read, 18-24 s/prompt).

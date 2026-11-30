@@ -119,3 +119,120 @@ def test_dense_denoiser_keeps_the_stock_hook():
     sh.prepare_streamed_encoder_(enc, torch.float16, keep_mapping = False)
     hook = HookRegistry.check_if_exists_or_initialize(enc.wi).get_hook("layerwise_casting")
     assert type(hook) is LayerwiseCastingHook
+
+
+class _Layer(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.up = torch.nn.Linear(64, 64)
+
+    def forward(self, h):
+        return h + self.up(h)
+
+
+class _Lm(torch.nn.Module):
+    """HF-shaped encoder: first float parameter (norm0) converts, embed_tokens + a decoder stack stream."""
+
+    def __init__(self, tie = False):
+        super().__init__()
+        self.norm0 = torch.nn.LayerNorm(64)
+        self.embed_tokens = torch.nn.Embedding(100, 64, padding_idx = 0)
+        self.layers = torch.nn.ModuleList([_Layer() for _ in range(3)])
+        self.lm_head = torch.nn.Linear(64, 100, bias = False)
+        if tie:
+            self.lm_head.weight = self.embed_tokens.weight
+
+    def get_input_embeddings(self):
+        return self.embed_tokens
+
+    def get_output_embeddings(self):
+        return self.lm_head
+
+    def forward(self, ids):
+        h = self.embed_tokens(ids)
+        for layer in self.layers:
+            h = layer(h)
+        return self.norm0(h)
+
+
+def _lm_pair(tie = False):
+    torch.manual_seed(0)
+    enc = _Lm(tie).to(torch.bfloat16)
+    dense = _Lm(tie)
+    dense.load_state_dict({k: v.to(torch.float16) for k, v in enc.state_dict().items()})
+    return enc, dense.to(torch.float16)
+
+
+def test_token_table_leaves_the_parameter_set_and_stays_the_stored_tensor():
+    # group offload streams every registered parameter; the table must not be one (1187 MiB per encode)
+    enc, _dense = _lm_pair()
+    table = enc.embed_tokens.weight
+    ptr = table.data_ptr()
+    sh.prepare_streamed_encoder_(enc, torch.float16)
+    assert all(not n.startswith("embed_tokens") for n, _ in enc.named_parameters())
+    assert enc.get_input_embeddings().weight.data_ptr() == ptr
+    assert enc.get_input_embeddings().weight.dtype == torch.bfloat16
+    with torch.inference_mode():
+        enc(torch.randint(0, 100, (2, 7)))
+    assert enc.get_input_embeddings().weight.data_ptr() == ptr
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_host_gather_is_bit_identical_to_the_stock_cast(seed):
+    enc, dense = _lm_pair()
+    sh.prepare_streamed_encoder_(enc, torch.float16)
+    g = torch.Generator().manual_seed(seed)
+    ids = torch.randint(0, 100, (2, 5 + seed), generator = g)
+    ids[0, 0] = 0
+    with torch.no_grad():
+        assert torch.equal(enc.embed_tokens(ids), dense.embed_tokens(ids))
+        assert torch.equal(enc(ids), dense(ids))
+
+
+def test_tied_table_keeps_the_stock_parameter():
+    enc, _dense = _lm_pair(tie = True)
+    sh.prepare_streamed_encoder_(enc, torch.float16)
+    assert any(n.startswith("embed_tokens") for n, _ in enc.named_parameters())
+
+
+def test_first_decoder_layer_is_host_resident_rest_stays_mapped():
+    enc, _dense = _lm_pair()
+    ptrs = {n: p.data_ptr() for n, p in enc.named_parameters()}
+    sh.prepare_streamed_encoder_(enc, torch.float16)
+    after = {n: p.data_ptr() for n, p in enc.named_parameters()}
+    assert after["layers.0.up.weight"] != ptrs["layers.0.up.weight"]  # own host copy, read once
+    assert enc.layers[0].up.weight.dtype == torch.bfloat16
+    for n in ("layers.1.up.weight", "layers.2.up.weight", "lm_head.weight"):
+        assert after[n] == ptrs[n]
+
+
+def test_denoiser_keeps_every_parameter():
+    enc, _dense = _lm_pair()
+    names = {n for n, _ in enc.named_parameters()}
+    sh.prepare_streamed_encoder_(enc, torch.float16, keep_mapping = False)
+    assert {n for n, _ in enc.named_parameters()} == names
+
+
+def test_leaf_group_offload_never_holds_the_table():
+    from diffusers.hooks import apply_group_offloading
+
+    from core.inference.diffusion_memory import _offload_groups
+
+    enc, _dense = _lm_pair()
+    table = enc.embed_tokens.weight
+    sh.prepare_streamed_encoder_(enc, torch.float16)
+    apply_group_offloading(
+        enc,
+        onload_device = torch.device("cpu"),
+        offload_device = torch.device("cpu"),
+        offload_type = "leaf_level",
+    )
+    held = []
+    for g in _offload_groups(enc):
+        held += list(getattr(g, "parameters", None) or [])
+        for m in getattr(g, "modules", None) or []:
+            held += list(m.parameters())
+    assert held and all(t is not table and t.data_ptr() != table.data_ptr() for t in held)
+    ids = torch.randint(0, 100, (2, 5))
+    with torch.no_grad():
+        assert enc(ids).dtype == torch.float16
