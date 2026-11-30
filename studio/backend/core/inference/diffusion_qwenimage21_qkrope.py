@@ -26,6 +26,7 @@ _VERDICTS: dict = {}
 _ARMED: list = [()]
 _MARKED: list = []
 _PENDING: list = []
+_ROPE: list = [None, None]
 STATS = {"fused": 0, "stock": 0, "failed": 0}
 
 
@@ -583,6 +584,9 @@ def prepare(
         return None
     if rotary_emb is None or _hooked(attn.norm_q) or _hooked(attn.norm_k):
         return None
+    rope = getattr(_ROPE[0], "apply_rotary_emb_qwen", None)
+    if rope is not _ROPE[1] and not getattr(rope, "__unsloth_real_rope__", False):
+        return None  # replaced after install: the stock body calls the replacement
     nq, nk = _norm_args(attn.norm_q), _norm_args(attn.norm_k)
     if nq is None or nk is None:
         return None
@@ -655,10 +659,19 @@ def install_modules(transformer: Any, logger: Any = None) -> int:
     from . import diffusion_qwenimage21_fused as q21f
 
     # The hook lives in the QKV helper, which fusion patches only on one resident card.
-    if q21f.q21_convrot_fused_disabled() or not q21f._patch_prepare(logger):
+    if q21f.q21_convrot_fused_disabled() or not q21f._patch_prepare(logger, "qkrope"):
         if logger is not None:
             logger.info("diffusion.q21_qkrope: stock prologue kept (QKV helper differs)")
         return 0
+    from diffusers.models.transformers import transformer_qwenimage21 as mod
+
+    from .diffusion_qwenimage21_rope import _FINGERPRINTS, _digest
+
+    rope = getattr(mod, "apply_rotary_emb_qwen", None)
+    if not getattr(rope, "__unsloth_real_rope__", False) and (
+        _digest(rope) not in _FINGERPRINTS["apply_rotary_emb_qwen"]
+    ):
+        rope = None
     register_ops()
     armed = set()
     marked = 0
@@ -681,6 +694,10 @@ def install_modules(transformer: Any, logger: Any = None) -> int:
         marked += 1
     with _LOCK:
         _ARMED[0] = tuple(sorted(set(_ARMED[0]) | armed, key = str))
+        _ROPE[:] = [mod, rope]
+        idle = not _ARMED[0]
+    if idle:
+        q21f.release_prepare("qkrope")
     if logger is not None:
         if marked:
             logger.info(
@@ -726,15 +743,20 @@ def install(
 
 def uninstall() -> None:
     from .diffusion_int8_fused import cancel_first_call
+
     with _LOCK:
         while _PENDING:
             module = _PENDING.pop()()
             if module is not None:
                 cancel_first_call(module, "q21_qkrope")
         _ARMED[0] = ()
+        _ROPE[:] = [None, None]
         while _MARKED:
             attn = _MARKED.pop()
             attn.__dict__.pop(_MARK, None)
+    from . import diffusion_qwenimage21_fused as q21f
+
+    q21f.release_prepare("qkrope")
 
 
 def engagement_stats() -> dict:

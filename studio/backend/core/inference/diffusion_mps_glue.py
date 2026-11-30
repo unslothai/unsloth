@@ -801,6 +801,8 @@ def _make_q21_prepare(mod: Any, stock: Callable) -> Callable:
             and query.dtype == value.dtype
             and key.dtype == value.dtype
             and _stock_q21_rope(rope)
+            and _stock_rmsnorm(attn.norm_q, mod)
+            and _stock_rmsnorm(attn.norm_k, mod)
         ):
             fused_q = _fused_norm_rope(query, attn.norm_q, table, mod)
             if fused_q is not None:
