@@ -463,7 +463,7 @@ def start_te_prefetch(
             thread_prefix = _PREFETCH_TE_THREAD_PREFIX,
             what = " (text encoder, after the load prefetch)",
         )
-    except Exception as exc:  # noqa: BLE001 - a prefetch is only a hint (e.g. "can't start new thread")
+    except Exception as exc:  # noqa: BLE001
         if logger is not None:
             logger.debug("diffusion.prefetch: text encoder read-ahead skipped (%r)", exc)
         return None

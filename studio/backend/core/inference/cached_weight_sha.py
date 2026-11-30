@@ -18,7 +18,7 @@ ENV_DISABLE = "UNSLOTH_REUSE_CACHED_PICKLE_WEIGHTS"
 _CHUNK = 8 * 1024 * 1024
 ENV_READ_AHEAD = "UNSLOTH_WEIGHT_SHA256_READ_AHEAD"
 _READ_AHEAD_CHUNKS = 4
-# Below this the thread and its 4 x 8 MiB buffers cost more than the overlap saves (1 MiB: 0.66 vs 9.7 ms)
+# Below this the thread's 4 x 8 MiB buffers cost more than the overlap saves (1 MiB: 0.66 vs 9.7 ms)
 _READ_AHEAD_MIN_BYTES = 64 * 1024 * 1024
 # Hub misses retry after _MISS_TTL_S, branch answers after _MUTABLE_TTL_S; commit-id answers never expire.
 _MISS_TTL_S = 60.0
@@ -206,7 +206,7 @@ def _digest_file(real: str) -> Optional[str]:
         worker = threading.Thread(target = _reader, name = "weight-sha256-read", daemon = True)
         try:
             worker.start()
-        except RuntimeError:  # "can't start new thread": the serial pass still verifies the file
+        except RuntimeError:
             return _digest_serial(real)
         digest = hashlib.sha256()
         try:

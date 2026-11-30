@@ -335,7 +335,7 @@ def _library() -> Any:
         except Exception as exc:  # noqa: BLE001
             if _is_oom(exc):
                 _LIB[0] = None
-                return None  # retried on the next load instead of recorded as unavailable
+                return None  # OOM: retry on the next load; don't mark unavailable
             why = f"{type(exc).__name__}: {exc}"
         if why is not None:
             _LIB[0] = None
@@ -355,7 +355,6 @@ def _is_oom(exc: BaseException) -> bool:
 
 def _launch_failed(what: str, exc: BaseException) -> None:
     if _is_oom(exc):
-        # Transient memory pressure: stock ops for this call only, a smaller render may still fit
         _log().info(
             "diffusion.mps_glue: %s launch ran out of memory; stock ops for this call", what
         )
@@ -720,7 +719,7 @@ def _rmsnorm_weight(norm: Any, x: Any) -> tuple:
     try:
         version = weight._version
     except RuntimeError:
-        # Inference tensors have no version counter but can still change in place under inference_mode: recast
+        # Inference tensors have no version counter but can change in place: recast each call, don't cache
         return 2, weight.detach().to(torch.float32).contiguous()
     key = (weight.data_ptr(), version, weight.dtype)
     cached = norm.__dict__.get("_unsloth_mps_glue_w32")

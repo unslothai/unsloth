@@ -25,7 +25,6 @@ _LOCK = threading.Lock()
 _VERDICTS: dict = {}
 _ARMED: list = [()]
 _MARKED: list = []
-# Transformers still waiting on their deferred first-forward install (weak refs), cancelled by uninstall()
 _PENDING: list = []
 STATS = {"fused": 0, "stock": 0, "failed": 0}
 
