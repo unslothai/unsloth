@@ -2956,6 +2956,15 @@ class ChatMessage(BaseModel):
             and any(isinstance(part, VideoContentPart) for part in self.content)
         ):
             raise ValueError(f'"video_url" parts are not valid on role="{self.role}" messages.')
+        if (
+            self.role in ("system", "developer")
+            and isinstance(self.content, list)
+            and any(isinstance(part, ImageContentPart) for part in self.content)
+        ):
+            raise ValueError(
+                f'"image_url" parts are not valid on role="{self.role}" messages; '
+                "send the image in a user message."
+            )
 
         if self.role == "tool":
             # OpenAI accepts empty tool results; normalize to "" instead of a 400.
@@ -4795,6 +4804,17 @@ class AnthropicMessagesRequest(BaseModel):
     model_config = {"extra": "allow"}
     _message_ordinals: Optional[list[int]] = PrivateAttr(default = None)
     _omitted_thinking_is_off: bool = PrivateAttr(default = False)
+
+    @field_validator("system")
+    @classmethod
+    def _system_holds_text_only(cls, value):
+        for block in value if isinstance(value, list) else ():
+            if isinstance(block, dict) and block.get("type") in ("image", "document"):
+                raise ValueError(
+                    f'"{block["type"]}" blocks are not valid in "system"; '
+                    "send them in a user message."
+                )
+        return value
 
     @model_validator(mode = "after")
     def _effort_from_output_config(self) -> "AnthropicMessagesRequest":
