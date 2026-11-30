@@ -19,6 +19,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { usePlatformStore } from "@/config/env";
 import {
+  DEFAULT_HYPERPARAMS,
   LR_SCHEDULER_OPTIONS,
   MLX_OPTIMIZER_OPTIONS,
   OPTIMIZER_OPTIONS,
@@ -115,6 +116,14 @@ export function TrainingHyperparametersSection({
   // Only mounted in advanced mode, so start expanded.
   const [open, setOpen] = useState(true);
   const [tab, setTab] = useState<HyperparameterTab>("optimization");
+  const [checkpointLimitDraft, setCheckpointLimitDraft] = useState<
+    string | null
+  >(null);
+  const [lastCheckpointLimit, setLastCheckpointLimit] = useState(
+    DEFAULT_HYPERPARAMS.saveTotalLimit,
+  );
+  const limitsCheckpoints = store.saveTotalLimit > 0;
+  const savesCheckpoints = store.saveSteps > 0;
   const isMac = platformDeviceType === "mac";
   const optimizerOptions = isMac ? MLX_OPTIMIZER_OPTIONS : OPTIMIZER_OPTIONS;
   const isCudaAliasOptimizer = OPTIMIZER_OPTIONS.some(
@@ -373,14 +382,46 @@ export function TrainingHyperparametersSection({
                 label={t("studio.params.keepLatestCheckpoints")}
                 tooltip={t("studio.params.keepLatestCheckpointsTooltip")}
               >
-                <Switch
-                  aria-label={t("studio.params.keepLatestCheckpoints")}
-                  checked={store.saveTotalLimit > 0}
-                  disabled={store.saveSteps <= 0}
-                  onCheckedChange={(checked) =>
-                    store.setSaveTotalLimit(checked ? 2 : 0)
-                  }
-                />
+                <div className="flex items-center gap-2">
+                  <Switch
+                    aria-label={t("studio.params.keepLatestCheckpoints")}
+                    checked={limitsCheckpoints}
+                    disabled={!savesCheckpoints}
+                    onCheckedChange={(checked) => {
+                      if (!checked) {
+                        setLastCheckpointLimit(store.saveTotalLimit);
+                        setCheckpointLimitDraft(null);
+                      }
+                      store.setSaveTotalLimit(
+                        checked ? lastCheckpointLimit : 0,
+                      );
+                    }}
+                  />
+                  {limitsCheckpoints && (
+                    <Input
+                      type="number"
+                      inputMode="numeric"
+                      min={1}
+                      max={100}
+                      step={1}
+                      aria-label={t("studio.params.checkpointLimit")}
+                      disabled={!savesCheckpoints}
+                      value={checkpointLimitDraft ?? store.saveTotalLimit}
+                      onChange={(event) => {
+                        const input = event.currentTarget;
+                        setCheckpointLimitDraft(input.value);
+                        if (
+                          input.validity.valid &&
+                          Number.isInteger(input.valueAsNumber)
+                        ) {
+                          store.setSaveTotalLimit(input.valueAsNumber);
+                        }
+                      }}
+                      onBlur={() => setCheckpointLimitDraft(null)}
+                      className="w-28 font-mono"
+                    />
+                  )}
+                </div>
               </ParamsRow>
             )}
             <ParamsRow
