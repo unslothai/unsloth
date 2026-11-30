@@ -128,3 +128,36 @@ test("a GGUF update and its preflight keep the selected copy on retry", async ()
   assert.equal(bodies[0].update_cache_path, updateCachePath);
   assert.equal("download_dir" in bodies[0], false);
 });
+
+test("Resume from the card after a cancelled GGUF update keeps the selected copy", async () => {
+  const { withDownloadDir } =
+    await import("../src/features/hub/download-manager/transport-conflict.ts");
+  const { putJob, jobKeyOf } =
+    await import("../src/features/hub/download-manager/download-manager-state.ts");
+  storage.setItem(DOWNLOAD_DIR_STORAGE_KEY, "/mnt/other/Models");
+  const updateCachePath = "cache:installed-copy";
+  putJob({
+    key: jobKeyOf("model", model.repoId, model.variant),
+    kind: "model",
+    repoId: model.repoId,
+    variant: model.variant,
+    downloadedBytes: 0,
+    completedBytes: 0,
+    completeOnDisk: false,
+    expectedBytes: 0,
+    fraction: 0,
+    bytesPerSec: 0,
+    etaSeconds: 0,
+    error: null,
+    startedAt: 1,
+    state: "cancelled",
+    updateCachePath,
+  });
+  const resumed = withDownloadDir(model);
+  assert.equal(resumed.updateCachePath, updateCachePath);
+  assert.equal(resumed.downloadDir, undefined);
+  bodies.length = 0;
+  await apiStart(resumed, false, null);
+  assert.equal(bodies[0].update_cache_path, updateCachePath);
+  assert.equal("download_dir" in bodies[0], false);
+});

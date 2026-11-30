@@ -228,10 +228,16 @@ def test_gguf_update_targets_the_selected_cache_copy(
         assert kwargs["hub_cache"] == selected.hub_cache
         return repo_id, variant
 
+    def fake_variant_hashes(
+        *_a,
+        repo_cache_dir = None,
+        **_k,
+    ):
+        assert repo_cache_dir == selected.hub_cache / repo.name
+        return frozenset({unchanged})
+
     monkeypatch.setattr(downloads, "_audio_cpp_target", fake_audio_target)
-    monkeypatch.setattr(
-        downloads.gguf_variants, "gguf_variant_blob_hashes", lambda *a, **k: frozenset({unchanged})
-    )
+    monkeypatch.setattr(downloads.gguf_variants, "gguf_variant_blob_hashes", fake_variant_hashes)
     result, calls = _start(
         monkeypatch,
         _body(
@@ -266,3 +272,66 @@ def test_gguf_update_rejects_a_copy_outside_known_caches(settings_store, monkeyp
     with pytest.raises(HTTPException, match = "selected GGUF copy") as exc:
         _start(monkeypatch, _body(gguf_variant = "Q4_K_M", update_cache_path = str(unlisted)))
     assert exc.value.status_code == 400
+
+
+def test_paused_update_in_another_cache_reports_resumable_with_cold_hash_caches(
+    settings_store, monkeypatch, tmp_path
+):
+    from hub.services.models import gguf_variants
+    from hub.utils import download_manifest
+
+    other = hf_cache_settings.download_cache_paths(str(tmp_path / "other"))
+    hf_cache_settings.remember_cache_home(other.cache_home)
+    blob = "c" * 64
+    download_manifest.write_manifest(
+        "model",
+        "Org/Model",
+        "Q4_K_M",
+        [download_manifest.ExpectedFile("model-Q4_K_M.gguf", 10, blob)],
+        "http",
+        hub_cache = other.hub_cache,
+    )
+    for cache in ("_VARIANT_HASH_CACHE", "_VARIANT_REQUIREMENT_CACHE"):
+        monkeypatch.setattr(gguf_variants, cache, type(getattr(gguf_variants, cache))())
+    monkeypatch.setattr(
+        downloads.download_registry, "incomplete_blob_hashes", lambda *a, **k: {blob}
+    )
+    monkeypatch.setattr(downloads.hf_cache_scan, "is_variant_partial", lambda *a, **k: True)
+    monkeypatch.setattr(downloads.hf_cache_scan, "partial_transport_for", lambda *a: "http")
+
+    status = downloads._variant_transport_status(
+        "Org/Model", "Q4_K_M", None, hub_cache = other.hub_cache
+    )
+
+    assert status["resumable"] is True
+
+
+def test_update_progress_reads_variant_hashes_from_the_job_cache(
+    settings_store, monkeypatch, tmp_path
+):
+    other = hf_cache_settings.download_cache_paths(str(tmp_path / "other"))
+    seen = []
+
+    class _Registry:
+        def get_job(self, _key):
+            return SimpleNamespace(state = "running")
+
+        def get_job_metadata(self, _key):
+            return SimpleNamespace(hub_cache = str(other.hub_cache), scoped_files = ())
+
+    async def fake_progress(**kwargs):
+        return kwargs["metadata_resolver"]("Org/Model", None)
+
+    monkeypatch.setattr(downloads, "_registry", _Registry())
+    monkeypatch.setattr(downloads.snapshot_progress, "snapshot_progress_response", fake_progress)
+    monkeypatch.setattr(downloads.gguf_variants, "gguf_variant_requirements", lambda *a, **k: None)
+    monkeypatch.setattr(downloads, "_variant_manifest_decision", lambda *a, **k: ("absent", None))
+    monkeypatch.setattr(
+        downloads.gguf_variants,
+        "gguf_variant_blob_hashes",
+        lambda *a, repo_cache_dir = None, **k: seen.append(repo_cache_dir) or frozenset(),
+    )
+
+    asyncio.run(downloads.get_gguf_download_progress_response("Org/Model", "Q4_K_M", 10))
+
+    assert seen == [other.hub_cache / "models--Org--Model"]

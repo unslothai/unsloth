@@ -174,6 +174,9 @@ export function withDownloadDir(req: DownloadRequest): DownloadRequest {
   }
   const previous = getState().jobs[jobKeyOf(req.kind, req.repoId, req.variant)];
   // Only a cancel leaves a partial worth resuming; a failed start may have been the folder itself.
+  if (previous?.state === "cancelled" && previous.updateCachePath) {
+    return { ...req, updateCachePath: previous.updateCachePath };
+  }
   return {
     ...req,
     downloadDir:

@@ -471,12 +471,14 @@ async def download_model_response(
                     variant_blob_hashes = swapped.main_hashes
                     variant_progress_blob_hashes = swapped.required_hashes
             if scope_variant is None and not engram_precision:
+                repo_cache_dir = cache_paths.hub_cache / repo_cache_dir_name("model", repo_id)
                 variant_blob_hashes = await asyncio.to_thread(
                     gguf_variants.gguf_variant_blob_hashes,
                     repo_id,
                     variant,
                     hf_token,
                     include_companions = False,
+                    repo_cache_dir = repo_cache_dir,
                 )
                 variant_progress_blob_hashes = await asyncio.to_thread(
                     gguf_variants.gguf_variant_blob_hashes,
@@ -484,6 +486,7 @@ async def download_model_response(
                     variant,
                     hf_token,
                     include_companions = True,
+                    repo_cache_dir = repo_cache_dir,
                 )
         except HTTPException:
             raise
@@ -760,6 +763,7 @@ def _variant_transport_status(
         variant,
         hf_token,
         allow_remote = False,
+        repo_cache_dir = repo_cache_dir,
     )
     has_partial = hf_cache_scan.is_variant_partial(
         repo_id,
@@ -994,6 +998,11 @@ async def get_gguf_download_progress_response(
                 progress_variant,
                 token,
                 allow_remote = False,
+                repo_cache_dir = (
+                    Path(hub_cache) / repo_cache_dir_name("model", resolved_repo_id)
+                    if hub_cache
+                    else None
+                ),
             ),
         )
 
