@@ -2527,6 +2527,16 @@ function useStudioRuntimeAdapters(
   const signalReady = useAppShellReadySignal();
   const aui = useAui();
 
+  const confirmedMessages = useRef(new Map<string, Set<string>>());
+  const rememberConfirmed = useCallback((id: string, ids: Iterable<string>) => {
+    let known = confirmedMessages.current.get(id);
+    if (!known) {
+      known = new Set();
+      confirmedMessages.current.set(id, known);
+    }
+    for (const messageId of ids) known.add(messageId);
+  }, []);
+
   useEffect(() => registerLiveThreadView(aui), [aui]);
 
   useEffect(() => {
@@ -2534,17 +2544,22 @@ function useStudioRuntimeAdapters(
       const remoteId = aui.threadListItem().getState().remoteId;
       if (!remoteId) return;
       const generation = beginSavedHistoryReconciliation(remoteId);
-      let idsAtRead: Set<string> | undefined;
+      let parentsAtRead: Map<string, string | null> | undefined;
       let runningAtRead = false;
+      const confirmedAtRead = new Set(confirmedMessages.current.get(remoteId));
       try {
-        runningAtRead = aui.thread().getState().isRunning;
-        idsAtRead = new Set(aui.thread().export().messages.map((item) => item.message.id));
+        const thread = aui.thread();
+        runningAtRead = thread.getState().isRunning;
+        parentsAtRead = new Map(thread.export().messages.map((item) => [item.message.id, item.parentId]));
+        if ([...parentsAtRead.keys()].some((id) => pendingHistoryAppendByMessageId.has(id))) {
+          return Promise.resolve(false);
+        }
       } catch {
-        idsAtRead = undefined;
+        parentsAtRead = undefined;
       }
-      // False only when the server copy was never read, so the remote watcher retries.
+      // Retry when the idle view changed during the read.
       return readStoredChatMessages(remoteId)
-        .then(({ messages, fromBackend }) => {
+        .then(({ messages, fromBackend, backendMessages }) => {
           if (isSavedHistoryReconciliationSuperseded(remoteId, generation)) {
             return true;
           }
@@ -2553,13 +2568,44 @@ function useStudioRuntimeAdapters(
           }
           // A legacy browser copy served during an outage is older, not an external update.
           if (fromBackend) {
-            reconcileOrdinarySavedMessagesInView(aui, remoteId, messages, {
+            if (backendMessages && parentsAtRead) {
+              const thread = aui.thread();
+              const current = thread.export().messages;
+              const state = thread.getState();
+              if (
+                runningAtRead || state.isRunning ||
+                state.messages.some((message) => message.composer?.isEditing) ||
+                useChatRuntimeStore.getState().editingMessageId != null ||
+                current.length !== parentsAtRead.size ||
+                current.some(({ message, parentId }) =>
+                  parentsAtRead.get(message.id) !== parentId ||
+                  pendingHistoryAppendByMessageId.has(message.id),
+                )
+              ) return false;
+            }
+            const applied = reconcileOrdinarySavedMessagesInView(aui, remoteId, messages, {
               editingMessageId:
                 useChatRuntimeStore.getState().editingMessageId ?? null,
               toThreadMessage,
-              idsAtRead,
+              idsAtRead: parentsAtRead && new Set(parentsAtRead.keys()),
+              ...(backendMessages && parentsAtRead && {
+                topology: { messages: backendMessages, confirmedAtRead },
+              }),
               runningAtRead,
             });
+            if (!applied && backendMessages && parentsAtRead) {
+              const currentIds = new Set(backendMessages.map(({ id }) => id));
+              for (const id of confirmedAtRead) {
+                if (parentsAtRead.has(id) && !currentIds.has(id)) return false;
+              }
+            }
+          }
+          if (backendMessages) {
+            const known = confirmedMessages.current.get(remoteId);
+            if (known) {
+              for (const id of confirmedAtRead) known.delete(id);
+            }
+            rememberConfirmed(remoteId, backendMessages.map(({ id }) => id));
           }
           if (isSavedHistoryReconciliationSuperseded(remoteId, generation)) {
             return fromBackend;
@@ -2614,7 +2660,7 @@ function useStudioRuntimeAdapters(
       unsubscribeSwitch();
       unsubscribeWake();
     };
-  }, [aui]);
+  }, [aui, rememberConfirmed]);
 
   // Mirror Data-tab deletions, or a later sync writes the attachment back.
   useEffect(() => {
@@ -2812,7 +2858,13 @@ function useStudioRuntimeAdapters(
           const snapshot = await loadGenerationOverlaySnapshot(
             remoteId,
             getActiveChatGenerationRuns,
-            listStoredChatMessages,
+            async (threadId) => {
+              const { messages, backendMessages } = await readStoredChatMessages(threadId);
+              if (backendMessages) {
+                rememberConfirmed(threadId, backendMessages.map(({ id }) => id));
+              }
+              return messages;
+            },
           );
           msgs = snapshot.messages;
           activeGenerationRuns = snapshot.activeRuns;
@@ -3123,6 +3175,7 @@ function useStudioRuntimeAdapters(
             createdAt,
           });
           await throwIfHistoryWasCleared(remoteId);
+          rememberConfirmed(remoteId, [message.id]);
         })();
         return trackHistoryAppend(message.id, write);
       },
@@ -3135,6 +3188,7 @@ function useStudioRuntimeAdapters(
       onInitialHistoryReady,
       pairId,
       reloadReadyThreadId,
+      rememberConfirmed,
       signalReady,
     ],
   );

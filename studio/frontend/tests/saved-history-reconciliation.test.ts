@@ -525,3 +525,43 @@ test("an open prompt-edit composer blocks the import", () => {
   assert.equal(changed, false);
   assert.equal(imported, false);
 });
+
+test("confirmed remote deletion removes an open reply and re-parents surviving turns", () => {
+  const initial = {
+    headId: "deleted",
+    messages: [
+      { parentId: null, message: userRuntime("prompt", "prompt") },
+      { parentId: "prompt", message: assistantRuntime("deleted", "deleted") },
+      { parentId: "deleted", message: userRuntime("follow-up", "follow-up") },
+      { parentId: "follow-up", message: assistantRuntime("next", "next") },
+      { parentId: "next", message: userRuntime("pending", "pending") },
+    ],
+  };
+  const server = [
+    stored("prompt", "user", null, 1),
+    stored("follow-up", "user", "prompt", 3),
+    stored("next", "assistant", "follow-up", 4),
+  ];
+  let output: typeof initial | undefined;
+  const view = {
+    threadListItem: () => ({ getState: () => ({ remoteId: "thread-1" }) }),
+    thread: () => ({
+      export: () => initial,
+      import: (updated: typeof initial) => { output = updated; },
+    }),
+  };
+  const changed = reconcileOrdinarySavedMessagesInView(view as never, "thread-1", server, {
+    editingMessageId: null,
+    toThreadMessage: toRuntime,
+    topology: { messages: server, confirmedAtRead: new Set(["prompt", "deleted", "follow-up", "next"]) },
+  });
+  assert.equal(changed, true);
+  assert.ok(output);
+  assert.deepEqual(output.messages.map(({ message, parentId }) => [message.id, parentId]), [
+    ["prompt", null],
+    ["follow-up", "prompt"],
+    ["next", "follow-up"],
+    ["pending", "next"],
+  ]);
+  assert.equal(output.headId, "pending");
+});

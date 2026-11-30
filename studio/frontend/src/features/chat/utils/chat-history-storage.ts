@@ -788,7 +788,11 @@ export async function listStoredChatMessages(
 
 export async function readStoredChatMessages(
   threadId: string,
-): Promise<{ messages: MessageRecord[]; fromBackend: boolean }> {
+): Promise<{
+  messages: MessageRecord[];
+  fromBackend: boolean;
+  backendMessages?: MessageRecord[];
+}> {
   if (isThreadIncognito(threadId)) return { messages: [], fromBackend: false };
   if (isChatThreadDeleted(threadId)) return { messages: [], fromBackend: false };
   if (isPendingNewThread(threadId)) return { messages: [], fromBackend: false };
@@ -811,17 +815,19 @@ export async function readStoredChatMessages(
   }
   if (backendMessages && (backendThread || backendMessages.length > 0)) {
     const merged = mergeMessages(backendMessages, legacyMessages, {
-      includeLegacyOnly:
-        !isLegacyChatImportDone() ||
-        (backendMessages.length === 0 && legacyMessages.length > 0),
+      includeLegacyOnly: !isLegacyChatImportDone(),
     });
     if (legacyMessages.length > 0 && merged.shouldSync) {
       const messages = await syncChatMessages(threadId, merged.messages, {
         pruneMissing: false,
       }).catch(() => merged.messages);
-      return { messages, fromBackend: true };
+      return { messages, fromBackend: true, backendMessages: backendThread ? backendMessages : undefined };
     }
-    return { messages: merged.messages, fromBackend: true };
+    return {
+      messages: merged.messages,
+      fromBackend: true,
+      backendMessages: backendThread ? backendMessages : undefined,
+    };
   }
   if (
     backendMessages &&
