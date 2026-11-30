@@ -206,8 +206,20 @@ def _prioritize_named_documents(conn, scope, query, hits, limit):
             pattern = r"(?<![\w.-])" + re.escape(filename) + r"(?![\w-]|\.\w)"
             for mention in re.finditer(pattern, folded):
                 mentions.append((mention.start(), mention.end(), document))
+    if not mentions:
+        return hits
+    rows = store_rows(conn, hits)
+    ranks = {}
+    for rank, hit in enumerate(hits):
+        ranks.setdefault(_row_value(rows.get(hit.chunk_id), "document_id"), rank)
     # A name inside a longer mentioned name ("report.pdf" in "q1 report.pdf") was not named itself.
-    mentions.sort(key = lambda mention: (mention[0], mention[0] - mention[1]))
+    mentions.sort(
+        key = lambda mention: (
+            mention[0],
+            mention[0] - mention[1],
+            ranks.get(mention[2]["id"], len(hits)),
+        )
+    )
     matches, named, span = [], set(), (-1, -1)
     for start, end, document in mentions:
         if start < span[1] and (start, end) != span:
@@ -216,9 +228,6 @@ def _prioritize_named_documents(conn, scope, query, hits, limit):
         if document["id"] not in named:
             named.add(document["id"])
             matches.append((start, end, document))
-    if not matches:
-        return hits
-    rows = store_rows(conn, hits)
     preferred = []
     for start, end, document in matches:
         document_id = document["id"]
@@ -234,7 +243,7 @@ def _prioritize_named_documents(conn, scope, query, hits, limit):
             ranked = store.search_lexical(
                 conn,
                 document["scope"],
-                folded[:start] + " " + folded[end:],
+                re.sub(re.escape(document["filename"]), " ", query, flags = re.IGNORECASE),
                 1,
                 document_id = document_id,
             )
@@ -341,7 +350,6 @@ def search_for_autoinject(
         if not name_thread_documents and scope_thread_id:
             # The caller grounds attachments itself (opening, unfloored search); a reserved slot would preempt it.
             named_scopes = [s for s in named_scopes if s != thread_scope(scope_thread_id)]
-        strong = _prioritize_named_documents(conn, named_scopes, query, strong, k)
         if min_dense_score is not None and not strong and hits and mode == "lexical":
             probe = retrieval.retrieve_dense(conn, scope, query, 1, model_name = model_name)
             if (
@@ -350,6 +358,7 @@ def search_for_autoinject(
                 and (probe[0].dense_score >= min_dense_score)
             ):
                 strong = hits[:k]
+        strong = _prioritize_named_documents(conn, named_scopes, query, strong, k)
         if not strong:
             return None
         rows = store_rows(conn, strong)

@@ -104,7 +104,7 @@ def test_roster_with_kb_also_names_project(rag_conn):
     assert '"company.pdf"' in out and '"customer.pdf"' in out and '"thread.pdf"' not in out
 
 
-def test_exact_filename_prioritizes_the_named_document_in_its_scope(rag_conn):
+def test_exact_filename_prioritizes_the_named_document_in_its_scope(rag_conn, bow_embeddings):
     _add_doc(rag_conn, "kb_K", "named", "May invoices.pdf", "The total was 178 dollars.")
     _add_doc(rag_conn, "kb_K", "other", "April invoices.pdf", "invoice total total May May")
     _add_doc(rag_conn, "kb_hidden", "hidden", "May invoices.pdf", "The total was 999 dollars.")
@@ -143,3 +143,65 @@ def test_a_filename_inside_a_longer_named_filename_gets_no_slot(rag_conn):
     assert named("What is the total in report.pdf (signed).pdf?", 1) == ["signed"]
     assert named("What is the total in Q1 report.pdf?", 1) == ["q1"]
     assert named("Compare Q1 report.pdf with report.pdf", 2) == ["q1", "draft"]
+
+
+def test_lexical_autoinject_naming_a_file_keeps_the_other_admitted_passages(
+    rag_conn, bow_embeddings
+):
+    _add_doc(rag_conn, "kb_K", "notes", "notes.txt", "alpha notes")
+    _add_doc(rag_conn, "kb_K", "other", "other.txt", "alpha other")
+    _add_doc(rag_conn, "kb_K", "third", "third.txt", "alpha third")
+
+    result = tool.search_for_autoinject(
+        query = "alpha in notes.txt", scope_kb_id = "K", top_k = 3, mode = "lexical"
+    )
+    assert result is not None
+    ids = [source["documentId"] for source in result[1]]
+    assert ids[0] == "notes" and sorted(ids) == ["notes", "other", "third"]
+
+
+def test_a_filename_shared_by_kb_and_project_follows_retrieval_rank(rag_conn):
+    _add_doc(rag_conn, "kb_K", "kb_report", "report.pdf", "alpha company policy")
+    _add_doc(rag_conn, "project_P", "project_report", "report.pdf", "customer deployment endpoint")
+
+    _, sources = tool.search_knowledge_base_with_sources(
+        query = "What is the customer deployment endpoint in report.pdf?",
+        scope_kb_id = "K",
+        scope_project_id = "P",
+        top_k = 1,
+        mode = "lexical",
+    )
+    assert [source["documentId"] for source in sources] == ["project_report"]
+
+
+def test_named_document_passage_is_ranked_with_the_original_words(rag_conn):
+    texts = ["Title page", "Die Straße ist gesperrt."]
+    store.create_document(
+        rag_conn, scope = "kb_K", filename = "plan.pdf", sha256 = "plan", document_id = "plan"
+    )
+    store.add_chunks(
+        rag_conn,
+        "kb_K",
+        "plan",
+        [
+            Chunk(
+                text = text,
+                token_count = len(text.split()),
+                page_number = None,
+                source_page_index = i,
+                chunk_index = i,
+                page_char_start = 0,
+                page_char_end = len(text),
+            )
+            for i, text in enumerate(texts)
+        ],
+        [_embed(text) for text in texts],
+    )
+    rag_conn.execute("UPDATE documents SET status='completed', num_chunks=2 WHERE id='plan'")
+    rag_conn.commit()
+    _add_doc(rag_conn, "kb_K", "other", "other.txt", "Straße Straße Straße")
+
+    _, sources = tool.search_knowledge_base_with_sources(
+        query = "Straße (plan.pdf)", scope_kb_id = "K", top_k = 1, mode = "lexical"
+    )
+    assert [source["text"] for source in sources] == ["Die Straße ist gesperrt."]
