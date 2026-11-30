@@ -25,7 +25,7 @@ _DOCUMENT_OVERVIEW_EXCLUSION = re.compile(
     r"|\b(?:except|excluding|other than)\b",
     re.IGNORECASE,
 )
-_NON_PROJECT_TARGET = re.compile(r"\battach(?:ed|ments?)\b|\bknowledge[- ]?base\b", re.IGNORECASE)
+_KNOWLEDGE_BASE_TARGET = re.compile(r"\s*in\s+(?:the |my |this )?knowledge[- ]?base\b", re.IGNORECASE)
 
 
 def requested_document_set_size(query: str, *, project: bool = False) -> int | None:
@@ -35,7 +35,14 @@ def requested_document_set_size(query: str, *, project: bool = False) -> int | N
         return None
     if not project and (request.group("project") or request.group("sources")):
         return None
-    if project and _NON_PROJECT_TARGET.search(query):
+    if (
+        project
+        and not request.group("project")
+        and (
+            re.search(r"\battach", request.group(0), re.IGNORECASE)
+            or _KNOWLEDGE_BASE_TARGET.match(query, request.end())
+        )
+    ):
         return None
     if request.group("two") or (request.group("quantifier") or "").lower() == "both":
         return 2

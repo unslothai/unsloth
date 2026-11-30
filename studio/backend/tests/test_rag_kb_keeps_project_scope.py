@@ -174,3 +174,26 @@ def test_attachment_or_kb_comparison_does_not_pull_project_sources(rag_conn, que
         query = query, scope_project_id = "P", top_k = 2, mode = "lexical", **scope
     )
     assert {s["documentId"] for s in sources} & {"p1", "p2"} == set()
+
+
+def test_project_comparison_topic_naming_kb_keeps_both_sources(rag_conn):
+    texts = [f"knowledge base performance benchmark run {i}. " * 3 for i in range(4)]
+    store.create_document(
+        rag_conn, scope = "project_P", filename = "bench.pdf", sha256 = "bench", document_id = "bench"
+    )
+    chunks = [
+        Chunk(text, len(text.split()), None, index, index, 0, len(text))
+        for index, text in enumerate(texts)
+    ]
+    store.add_chunks(rag_conn, "project_P", "bench", chunks, [_embed(text) for text in texts])
+    rag_conn.execute("UPDATE documents SET status='completed', num_chunks=4 WHERE id='bench'")
+    rag_conn.commit()
+    _add_doc(rag_conn, "project_P", "notes", "notes.pdf", "Latency notes.")
+
+    _, sources = tool.search_knowledge_base_with_sources(
+        query = "Compare both project reports on knowledge base performance.",
+        scope_project_id = "P",
+        top_k = 2,
+        mode = "lexical",
+    )
+    assert {s["documentId"] for s in sources} == {"bench", "notes"}
