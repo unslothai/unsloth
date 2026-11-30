@@ -10,7 +10,11 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 type Storage = {
   readStoredChatMessages: (
     threadId: string,
-  ) => Promise<{ messages: MessageRecord[]; fromBackend: boolean }>;
+  ) => Promise<{
+    messages: MessageRecord[];
+    fromBackend: boolean;
+    backendMessages?: MessageRecord[];
+  }>;
 };
 
 class StubWriteCoordinator {
@@ -98,4 +102,17 @@ test("a successful backend read is a backend read", async () => {
     (messages[0].content as unknown as { text: string }[])[0].text,
     "Server copy",
   );
+});
+
+test("a failed thread lookup still hands back the listed rows for deletion checks", async () => {
+  const serverRow = { ...legacyRow, content: [{ type: "text", text: "Server copy" }] };
+  const storage = loadStorage({
+    getChatThread: async () => {
+      throw new Error("timeout");
+    },
+    listChatMessages: async () => [serverRow] as MessageRecord[],
+  });
+  const { fromBackend, backendMessages } = await storage.readStoredChatMessages("thread-1");
+  assert.equal(fromBackend, true);
+  assert.deepEqual(backendMessages?.map((m) => m.id), ["assistant-1"]);
 });

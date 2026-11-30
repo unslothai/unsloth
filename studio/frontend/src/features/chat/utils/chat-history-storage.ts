@@ -823,12 +823,12 @@ export async function readStoredChatMessages(
       const messages = await syncChatMessages(threadId, merged.messages, {
         pruneMissing: false,
       }).catch(() => merged.messages);
-      return { messages, fromBackend: true, backendMessages: backendThread ? backendMessages : undefined };
+      return { messages, fromBackend: true, backendMessages };
     }
     return {
       messages: merged.messages,
       fromBackend: true,
-      backendMessages: backendThread ? backendMessages : undefined,
+      backendMessages,
     };
   }
   if (
