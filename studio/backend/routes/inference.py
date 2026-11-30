@@ -1504,6 +1504,51 @@ def _prompt_tokens_details(upstream):
     return out
 
 
+def _completion_tokens_details(upstream):
+    out = {
+        "reasoning_tokens": 0,
+        "audio_tokens": 0,
+        "accepted_prediction_tokens": 0,
+        "rejected_prediction_tokens": 0,
+    }
+    if isinstance(upstream, dict):
+        out.update({k: v for k, v in upstream.items() if v is not None})
+    return out
+
+
+def _usage_reasoning_tokens(usage) -> int:
+    details = (usage or {}).get("completion_tokens_details") if isinstance(usage, dict) else None
+    return int((details or {}).get("reasoning_tokens") or 0)
+
+
+def _with_reasoning_estimate(usage, reasoning_chars: int, visible_chars: int):
+    if not isinstance(usage, dict) or not reasoning_chars or _usage_reasoning_tokens(usage):
+        return usage
+    completion = int(usage.get("completion_tokens") or 0)
+    # The backend sent no split (safetensors/MLX), so price reasoning by its share of the text.
+    share = round(completion * reasoning_chars / (reasoning_chars + visible_chars))
+    details = dict(usage.get("completion_tokens_details") or {})
+    details["reasoning_tokens"] = min(completion, max(1, share))
+    return {**usage, "completion_tokens_details": details}
+
+
+async def _add_reasoning_tokens(usage, reasoning_parts, llama_backend) -> bool:
+    count_tokens = getattr(llama_backend, "reasoning_tokens", None)
+    if not isinstance(usage, dict) or not callable(count_tokens):
+        return False
+    reasoning = "".join(reasoning_parts)
+    if not reasoning:
+        return False
+    count = await asyncio.to_thread(count_tokens, reasoning, usage.get("completion_tokens"))
+    if not isinstance(count, int) or count <= 0:
+        return False
+    usage["completion_tokens_details"] = {
+        **(usage.get("completion_tokens_details") or {}),
+        "reasoning_tokens": count,
+    }
+    return True
+
+
 def _wants_stream_usage(payload) -> bool:
     return bool((payload.stream_options or {}).get("include_usage"))
 
@@ -1593,6 +1638,9 @@ def _openai_stream_usage_chunk(
             completion_tokens = _completion_tokens,
             total_tokens = _total_tokens,
             prompt_tokens_details = _prompt_tokens_details(_usage.get("prompt_tokens_details")),
+            completion_tokens_details = _completion_tokens_details(
+                _usage.get("completion_tokens_details")
+            ),
             context_tokens = _usage.get("context_tokens"),
         ),
         timings = stream_timings,
@@ -35605,6 +35653,9 @@ async def produce_openai_chat_completions(
                         prompt_tokens_details = _prompt_tokens_details(
                             _audio_usage.get("prompt_tokens_details")
                         ),
+                        completion_tokens_details = _completion_tokens_details(
+                            _audio_usage.get("completion_tokens_details")
+                        ),
                     ),
                 )
                 return _model_json_response(response)
@@ -35960,8 +36011,11 @@ async def produce_openai_chat_completions(
             payload, llama_backend
         )
 
+        _gguf_text_tally = [0, 0]
+
         def _new_chat_reasoning_extractor():
-            return _ResponsesReasoningExtractor(
+            return _TallyingReasoningExtractor(
+                _gguf_text_tally,
                 parse_think_markers = _gguf_parse_think,
                 think_provenance = _gguf_think_prov,
             )
@@ -36698,7 +36752,7 @@ async def produce_openai_chat_completions(
                         completion_id,
                         created,
                         model_name,
-                        _stream_usage,
+                        _with_reasoning_estimate(_stream_usage, *_gguf_text_tally),
                         _stream_timings,
                     )
                     if usage_line is not None:
@@ -37054,7 +37108,9 @@ async def produce_openai_chat_completions(
                     completion_finish = "tool_calls"
                 if reasoning_text:
                     message_kwargs["reasoning_content"] = reasoning_text
-                _usage = completion_usage or {}
+                _usage = _with_reasoning_estimate(
+                    completion_usage or {}, len(reasoning_text), len(visible_text)
+                )
                 _prompt_tokens = _usage.get("prompt_tokens") or 0
                 _completion_tokens = _usage.get("completion_tokens") or 0
                 response = ChatCompletion(
@@ -37073,6 +37129,9 @@ async def produce_openai_chat_completions(
                         total_tokens = _prompt_tokens + _completion_tokens,
                         prompt_tokens_details = _prompt_tokens_details(
                             _usage.get("prompt_tokens_details")
+                        ),
+                        completion_tokens_details = _completion_tokens_details(
+                            _usage.get("completion_tokens_details")
                         ),
                     ),
                 )
@@ -37356,7 +37415,7 @@ async def produce_openai_chat_completions(
                         completion_id,
                         created,
                         model_name,
-                        _stream_usage,
+                        _with_reasoning_estimate(_stream_usage, *_gguf_text_tally),
                         _stream_timings,
                     )
                     if usage_line is not None:
@@ -37670,6 +37729,7 @@ async def produce_openai_chat_completions(
                     _monitor_replies = []
                     _prompt_tokens = 0
                     _sum_completion = 0
+                    _sum_reasoning = 0
                     _prompt_details = None
                     _last_timings = None
                     _last_finish = None
@@ -37725,6 +37785,11 @@ async def produce_openai_chat_completions(
                             # Prompt shared across n choices: count its tokens once.
                             _prompt_tokens = completion_usage.get("prompt_tokens") or _prompt_tokens
                             _sum_completion += completion_usage.get("completion_tokens") or 0
+                            _sum_reasoning += _usage_reasoning_tokens(
+                                _with_reasoning_estimate(
+                                    completion_usage, len(reasoning_text), len(visible_text)
+                                )
+                            )
                             if _prompt_details is None:
                                 _prompt_details = completion_usage.get("prompt_tokens_details")
                     return (
@@ -37733,6 +37798,7 @@ async def produce_openai_chat_completions(
                         _monitor_replies,
                         _prompt_tokens,
                         _sum_completion,
+                        _sum_reasoning,
                         _prompt_details,
                         _last_timings,
                         _last_finish,
@@ -37752,6 +37818,7 @@ async def produce_openai_chat_completions(
                         _monitor_replies,
                         _prompt_tokens,
                         _sum_completion,
+                        _sum_reasoning,
                         _prompt_details,
                         _last_timings,
                         _last_finish,
@@ -37772,6 +37839,9 @@ async def produce_openai_chat_completions(
                         completion_tokens = _sum_completion,
                         total_tokens = _prompt_tokens + _sum_completion,
                         prompt_tokens_details = _prompt_tokens_details(_prompt_details),
+                        completion_tokens_details = _completion_tokens_details(
+                            {"reasoning_tokens": _sum_reasoning}
+                        ),
                     ),
                 )
                 monitor_reply = _monitor_replies[-1] if _monitor_replies else ""
@@ -38145,13 +38215,15 @@ async def produce_openai_chat_completions(
     _sf_continued_turn = [_sf_continue]
 
     _sf_single_block = _response_format_constrains_decoding(payload)
+    _sf_text_tally = [0, 0]
 
     def _new_sf_reasoning_extractor(think_provenance = None):
         prefilled = _sf_reasoning_prefilled
         if _sf_continued_turn[0]:
             _sf_continued_turn[0] = False
             prefilled = _sf_resumes_thought
-        return _ResponsesReasoningExtractor(
+        return _TallyingReasoningExtractor(
+            _sf_text_tally,
             parse_think_markers = _sf_parse_think,
             reasoning_prefilled = prefilled,
             single_block = _sf_single_block,
@@ -38638,7 +38710,7 @@ async def produce_openai_chat_completions(
                         completion_id,
                         created,
                         model_name,
-                        _stats.get("usage"),
+                        _with_reasoning_estimate(_stats.get("usage"), *_sf_text_tally),
                         _stats.get("timings"),
                     )
                     if usage_line is not None:
@@ -38769,7 +38841,9 @@ async def produce_openai_chat_completions(
             _sf_msg_kwargs = {"content": _visible_text}
             if _reasoning_text:
                 _sf_msg_kwargs["reasoning_content"] = _reasoning_text
-            _sf_usage = (_stats or {}).get("usage") or {}
+            _sf_usage = _with_reasoning_estimate(
+                (_stats or {}).get("usage") or {}, len(_reasoning_text), len(_visible_text)
+            )
             response = ChatCompletion(
                 id = completion_id,
                 created = created,
@@ -38790,6 +38864,9 @@ async def produce_openai_chat_completions(
                     ),
                     prompt_tokens_details = _prompt_tokens_details(
                         _sf_usage.get("prompt_tokens_details")
+                    ),
+                    completion_tokens_details = _completion_tokens_details(
+                        _sf_usage.get("completion_tokens_details")
                     ),
                 ),
             )
@@ -39364,7 +39441,7 @@ async def produce_openai_chat_completions(
                         completion_id,
                         created,
                         model_name,
-                        _stats.get("usage"),
+                        _with_reasoning_estimate(_stats.get("usage"), *_sf_text_tally),
                         _stats.get("timings"),
                     )
                     if usage_line is not None:
@@ -39446,6 +39523,7 @@ async def produce_openai_chat_completions(
             _monitor_replies = []
             _prompt_tokens = 0
             _sum_completion = 0
+            _sum_reasoning = 0
             _prompt_details = None
             _last_stats = None
 
@@ -39712,6 +39790,13 @@ async def produce_openai_chat_completions(
                         # Details come from the same choice as prompt_tokens, else cached can exceed prompt.
                         _prompt_details = _choice_usage.get("prompt_tokens_details")
                     _sum_completion += _choice_usage.get("completion_tokens") or 0
+                    _sum_reasoning += _usage_reasoning_tokens(
+                        _with_reasoning_estimate(
+                            _choice_usage,
+                            len(_msg.get("reasoning_content") or ""),
+                            len(_msg.get("content") or "") + len(str(_msg.get("tool_calls") or "")),
+                        )
+                    )
             _mark_cancelled_json_response_failed(request, cancel_event)
             _msg, _finish = _monitor_replies[-1], _choices[-1].finish_reason
 
@@ -39721,6 +39806,9 @@ async def produce_openai_chat_completions(
                 completion_tokens = _sum_completion,
                 total_tokens = _prompt_tokens + _sum_completion,
                 prompt_tokens_details = _prompt_tokens_details(_prompt_details),
+                completion_tokens_details = _completion_tokens_details(
+                    {"reasoning_tokens": _sum_reasoning}
+                ),
             )
             response = ChatCompletion(
                 id = completion_id,
@@ -43478,6 +43566,27 @@ class _ResponsesReasoningExtractor:
         return "", remaining.replace(_RESPONSES_THINK_CLOSE, "")
 
 
+class _TallyingReasoningExtractor(_ResponsesReasoningExtractor):
+    def __init__(self, tally: list, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._tally = tally
+
+    def _count(self, split: tuple[str, str]) -> tuple[str, str]:
+        self._tally[0] += len(split[0])
+        self._tally[1] += len(split[1])
+        return split
+
+    def feed(
+        self,
+        text: str = "",
+        reasoning_content: Any = None,
+    ) -> tuple[str, str]:
+        return self._count(super().feed(text, reasoning_content))
+
+    def finish(self) -> tuple[str, str]:
+        return self._count(super().finish())
+
+
 def _extract_responses_reasoning(
     text: str = "",
     reasoning_content: Any = None,
@@ -44067,6 +44176,7 @@ async def _responses_non_streaming(
                 input_tokens_details = (
                     None if cached_input is None else {"cached_tokens": cached_input}
                 ),
+                output_tokens_details = {"reasoning_tokens": _usage_reasoning_tokens(usage_data)},
             ),
             temperature = payload.temperature,
             top_p = payload.top_p,
@@ -44146,6 +44256,7 @@ class _ResponsesStreamTranslator:
         self.full_reasoning = ""
         self.input_tokens = 0
         self.output_tokens = 0
+        self.reasoning_tokens = 0
         self.cached_input: Optional[int] = None
         # From the chat chunks; applied once before finish, so chunk order does not matter.
         self.stream_finish_reason: Optional[str] = None
@@ -44260,6 +44371,7 @@ class _ResponsesStreamTranslator:
         if isinstance(u, dict):
             self.input_tokens = u.get("prompt_tokens", self.input_tokens)
             self.output_tokens = u.get("completion_tokens", self.output_tokens)
+            self.reasoning_tokens = _usage_reasoning_tokens(u) or self.reasoning_tokens
             cached = cached_prompt_tokens(u)
             self.cached_input = self.cached_input if cached is None else cached
         _monitor_usage(self.monitor_id, u, self.context_length, timings = timings)
@@ -44854,6 +44966,7 @@ class _ResponsesStreamTranslator:
                         if self.cached_input is None
                         else {"input_tokens_details": {"cached_tokens": self.cached_input}}
                     ),
+                    "output_tokens_details": {"reasoning_tokens": self.reasoning_tokens},
                 },
             },
         }
@@ -51814,6 +51927,7 @@ async def _openai_passthrough_stream_admitted(
             saw_stream_error = False
             saw_stream_item = False
             saw_tool_call_delta = False
+            streamed_reasoning: list[str] = []
             terminal_seen = False
             last_chunk_id = completion_id
             last_chunk_model = model_name
@@ -52115,6 +52229,18 @@ async def _openai_passthrough_stream_admitted(
                                 delta = choice.get("delta")
                                 if isinstance(delta, dict) and delta.get("tool_calls"):
                                     saw_tool_call_delta = True
+                        for choice in choices if isinstance(choices, list) else ():
+                            delta = choice.get("delta") if isinstance(choice, dict) else None
+                            if isinstance(delta, dict) and isinstance(
+                                delta.get("reasoning_content"), str
+                            ):
+                                streamed_reasoning.append(delta["reasoning_content"])
+                        if await _add_reasoning_tokens(
+                            chunk_data.get("usage"), streamed_reasoning, llama_backend
+                        ):
+                            raw_line = "data: " + json.dumps(
+                                chunk_data, separators = (",", ":"), ensure_ascii = False
+                            )
                         # Detect errors even if skip_api_monitor returns early, else a synthetic finish fires after failure.
                         if _monitor_openai_error_message(chunk_data):
                             saw_stream_error = True
@@ -52620,6 +52746,16 @@ async def _openai_passthrough_non_streaming_upstream(
             msg["content"] = f"```json\n{stripped}\n```"
             changed = True
 
+    if isinstance(data, dict) and await _add_reasoning_tokens(
+        data.get("usage"),
+        [
+            (choice.get("message") or {}).get("reasoning_content") or ""
+            for choice in data.get("choices") or []
+            if isinstance(choice, dict)
+        ],
+        llama_backend,
+    ):
+        changed = True
     _monitor_openai_chunk(monitor_id, data, llama_backend.context_length)
     api_monitor.finish(monitor_id)
     if not changed:

@@ -8314,6 +8314,14 @@ def _join_thoughts(before: str, thought: str) -> str:
     return f"{before.rstrip()}\n\n{thought.lstrip()}" if before.strip() else thought
 
 
+def _with_reasoning_tokens(usage, count):
+    if not count:
+        return usage
+    details = dict((usage or {}).get("completion_tokens_details") or {})
+    details["reasoning_tokens"] = count
+    return {**(usage or {}), "completion_tokens_details": details}
+
+
 def _backfill_usage_from_timings(usage, timings):
     """Fills usage from timings when absent or zero, so the UI's t/s is not diluted by wall-clock time."""
     if not timings:
@@ -41149,6 +41157,9 @@ class LlamaCppBackend:
                     )
                     # A length-cut thought is compacted and searched next turn, not resumed.
                     _spent = (_metadata_usage or {}).get("completion_tokens") or 0
+                    _metadata_usage = _with_reasoning_tokens(
+                        _metadata_usage, self.reasoning_tokens(reasoning_text, _spent)
+                    )
                     if (
                         record_cut_thought
                         and _metadata_finish_reason == "length"
@@ -41209,6 +41220,16 @@ class LlamaCppBackend:
             return resp.json() if resp.status_code == 200 else None
         except Exception:
             return None
+
+    def reasoning_tokens(self, reasoning: str, completion_tokens) -> int:
+        if not reasoning or not completion_tokens:
+            return 0
+        tokens = (
+            self._llama_post_json("/tokenize", {"content": reasoning, "add_special": False}) or {}
+        ).get("tokens")
+        # llama-server reports no reasoning count; without its tokenizer, ~4 chars per token.
+        count = len(tokens) if isinstance(tokens, list) else -(-len(reasoning) // 4)
+        return min(count, int(completion_tokens))
 
     def _window_thinking_budget(
         self,
@@ -41552,6 +41573,7 @@ class LlamaCppBackend:
             yield from _initial_search_events()
 
         _accumulated_completion_tokens = 0
+        _loop_reasoning: list[str] = []
         _accumulated_predicted_ms = 0.0
         _accumulated_predicted_n = 0
         # GGUF buffers reasoning; emit server-side timing before answer text.
@@ -41698,7 +41720,9 @@ class LlamaCppBackend:
                 _usage["prompt_tokens_details"] = _fu["prompt_tokens_details"]
             return {
                 "type": "metadata",
-                "usage": _usage,
+                "usage": _with_reasoning_tokens(
+                    _usage, self.reasoning_tokens("".join(_loop_reasoning), _tc)
+                ),
                 "timings": _mt,
                 "finish_reason": finish_reason,
             }
@@ -42781,6 +42805,7 @@ class LlamaCppBackend:
                                     if _reasoning_started_at is None:
                                         _reasoning_started_at = time.monotonic()
                                     reasoning_accum += reasoning
+                                    _loop_reasoning.append(reasoning)
                                     if detect_state != _S_DRAINING:
                                         if not in_thinking:
                                             # A suppressed pass's wraps are recorded only if the pass is released.
@@ -45278,6 +45303,7 @@ class LlamaCppBackend:
                                         if _final_reasoning_started_at is None:
                                             _final_reasoning_started_at = time.monotonic()
                                         reasoning_text += reasoning
+                                        _loop_reasoning.append(reasoning)
                                         if not in_thinking:
                                             if reasoning_provenance is not None and not cumulative:
                                                 reasoning_provenance["wrapped"] = (
