@@ -3555,6 +3555,12 @@ function getParamsByModelAfterEdit(
   if (!persist) {
     return outgoing;
   }
+  if (!state.settingsHydrated) {
+    const forgotten = modelSamplingForgetsBeforeHydration.get(
+      nextParams.checkpoint,
+    );
+    for (const key of Object.keys(changedParams)) forgotten?.delete(key);
+  }
   // After a preset pick the server holds only what was edited since, so this browser does too:
   // a whole snapshot would file the preset's values and replay them on the next load.
   if (
@@ -3726,7 +3732,6 @@ function rememberOutgoingModel(
   state: ChatRuntimeStore,
   outgoing: InferenceParams,
 ): Record<string, PersistedInferenceParams> | null {
-  if (modelsWithForgottenSampling.has(outgoing.checkpoint)) return null;
   if (!state.settingsHydrated && outgoing.checkpoint) {
     modelLeftBeforeHydration = outgoing.checkpoint;
   }
@@ -3741,6 +3746,8 @@ function rememberOutgoingModel(
   const picked = pickRememberedParams(
     withoutActiveThreadParams(state, outgoing),
   );
+  const forgotten = modelsWithForgottenSampling.has(outgoing.checkpoint);
+  if (forgotten) for (const key of SAVED_SAMPLING_KEYS) delete picked[key];
   const snapshot = recordMaxTokensAsMax(
     picked,
     rememberedWindow(outgoing.checkpoint),
@@ -3756,7 +3763,9 @@ function rememberOutgoingModel(
       state.paramsByModel,
       outgoing.checkpoint,
       snapshot,
-      snapshot,
+      forgotten
+        ? { ...state.paramsByModel[outgoing.checkpoint], ...snapshot }
+        : snapshot,
     ),
     outgoing.checkpoint,
   );
@@ -6059,12 +6068,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       saveSettingsPatch({ inferenceParamsByModel: { [modelId]: patch } });
       // Hold pre-hydration edits, or the in-flight response rebuilds paramsByModel without them.
       if (!state.settingsHydrated) {
-        const forgotten = modelSamplingForgetsBeforeHydration.get(modelId);
-        for (const key of Object.keys(patch)) forgotten?.delete(key);
         modelParamEditsBeforeHydration.set(modelId, {
           ...modelParamEditsBeforeHydration.get(modelId),
           ...patch,
         });
+        const forgotten = modelSamplingForgetsBeforeHydration.get(modelId);
+        for (const key of Object.keys(patch)) forgotten?.delete(key);
       }
       // Apply via the switch restore: the open chat's systemPrompt outranks the model's.
       const live = state.params.checkpoint === modelId;
@@ -6090,6 +6099,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     set((state) => {
       if (!modelId) return state;
       const keys = new Set<string>(SAVED_SAMPLING_KEYS);
+      const row = state.paramsByModel[modelId];
+      if (row && state.params.checkpoint === modelId) {
+        for (const key of SAVED_SAMPLING_KEYS) {
+          if (row[key] !== undefined) captureThreadScopedEdit(key);
+        }
+      }
       modelsWithForgottenSampling.add(modelId);
       if (!state.settingsHydrated) {
         modelSamplingForgetsBeforeHydration.set(modelId, keys);
@@ -6098,8 +6113,16 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           for (const key of SAVED_SAMPLING_KEYS) delete edits[key];
         }
       }
-      saveSettingsPatch({ forgetInferenceParamsByModel: { [modelId]: [...keys] } });
-      return { paramsByModel: withoutRememberedModelKeys(state.paramsByModel, modelId, keys) };
+      saveSettingsPatch({
+        forgetInferenceParamsByModel: { [modelId]: [...keys] },
+      });
+      return {
+        paramsByModel: withoutRememberedModelKeys(
+          state.paramsByModel,
+          modelId,
+          keys,
+        ),
+      };
     }),
   setReasoningEffort: (reasoningEffort) => {
     const checkpoint = useChatRuntimeStore.getState().params.checkpoint;
