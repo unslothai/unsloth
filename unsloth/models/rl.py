@@ -1382,8 +1382,14 @@ def _is_stream(dataset):
 
 _SCAN_ROWS = 1024
 
-# Media features expect their placeholder tokens inside input_ids, so a split carrying any is never cut.
-_MEDIA_COLUMN_PREFIXES = ("pixel_", "input_features", "input_values")
+# Media features expect their placeholder tokens inside input_ids, so a split carrying any is never cut. Substrings: Phi-4 multimodal uses image_pixel_values / audio_input_features.
+_MEDIA_COLUMN_MARKERS = (
+    "pixel_values",
+    "input_features",
+    "input_values",
+    "audio_values",
+    "input_audio_embeds",
+)
 
 # Believe a producer's own truncation claim: scanning a with_transform split tokenizes every row in __init__, the eager pass it avoids. Only a cap at or below the enforced one counts.
 _TRUNCATION_ATTESTATION_ATTR = "_unsloth_truncated_to"
@@ -1889,7 +1895,7 @@ def _wrap_sft_evaluate_cap(trainer_cls):
         if packs_late and _eval_packing_on(args):
             # Left FOR the packer, so it is not capped and must not be marked as if it were. TRL only prepares a split PASSED to evaluate, so a stored split or string key arrives here untouched; where it really packs, it hands back a NEW object.
             return dataset
-        if any(str(name).startswith(_MEDIA_COLUMN_PREFIXES) for name in names):
+        if any(m in str(name) for name in names for m in _MEDIA_COLUMN_MARKERS):
             return _mark_capped(dataset, cap, drop_unsupervised)
         # A packed split carries document lengths, not tokens: slicing input_ids under a seq_lengths that still describes the longer row builds position ids for tokens the row no longer has.
         if "seq_lengths" in names:
@@ -3330,7 +3336,9 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "                _cols = [_c for _v in _cols.values() for _c in (_v or [])]\n"
                     # A packed split is out: TRL skips truncation when packing (`if args.max_length is not None and not packing`), and cutting input_ids under a seq_lengths that still describes the old row is worse than not cutting.
                     "            if 'seq_lengths' in (_cols or ()): return False\n"
-                    "            if any(str(_c).startswith(('pixel_', 'input_features', 'input_values')) for _c in (_cols or ())): return False\n"
+                    "            if any(_m in str(_c) for _c in (_cols or ()) for _m in "
+                    + repr(_MEDIA_COLUMN_MARKERS)
+                    + "): return False\n"
                     "            return bool(_cols) and 'input_ids' in _cols\n"
                     "        except Exception:\n"
                     "            return False\n"

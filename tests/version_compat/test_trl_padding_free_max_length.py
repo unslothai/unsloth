@@ -3309,7 +3309,17 @@ def test_an_unpacked_eval_split_beside_a_packed_train_split_is_truncated(tmp_pat
     assert trainer.args.max_length == _MODEL_MAX_SEQ_LENGTH
 
 
-@pytest.mark.parametrize("column", ["pixel_values", "input_features", "input_values"])
+@pytest.mark.parametrize(
+    "column",
+    [
+        "pixel_values",
+        "input_features",
+        "input_values",
+        "image_pixel_values",
+        "audio_input_features",
+        "audio_values",
+    ],
+)
 def test_padded_media_rows_keep_their_tokens(tmp_path, trl_has_guard, column):
     from datasets import Dataset
 
