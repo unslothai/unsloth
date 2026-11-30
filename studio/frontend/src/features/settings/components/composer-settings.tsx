@@ -134,19 +134,27 @@ export function ComposerSettings({ embedded = false }: { embedded?: boolean }) {
               ))}
             </div>
           </SettingsRow>
-          <SettingsRow
-            label={t("composerSettings.shareDraft")}
-            description={t("composerSettings.shareDraftDescription")}
-          >
-            <Switch
-              aria-label={t("composerSettings.shareDraft")}
-              checked={prefs.shareComposerDraft}
-              onCheckedChange={prefs.setShareComposerDraft}
-            />
-          </SettingsRow>
         </div>
       </SettingsSection>
     </div>
+  );
+}
+
+export function ShareDraftRow() {
+  const t = useT();
+  const checked = useChatPreferencesStore((s) => s.shareComposerDraft);
+  const setChecked = useChatPreferencesStore((s) => s.setShareComposerDraft);
+  return (
+    <SettingsRow
+      label={t("composerSettings.shareDraft")}
+      description={t("composerSettings.shareDraftDescription")}
+    >
+      <Switch
+        aria-label={t("composerSettings.shareDraft")}
+        checked={checked}
+        onCheckedChange={setChecked}
+      />
+    </SettingsRow>
   );
 }
 

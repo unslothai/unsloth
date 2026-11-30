@@ -71,6 +71,7 @@ import { SettingsRow } from "../components/settings-row";
 import {
   ComposerFormatRows,
   RichTextPasteRow,
+  ShareDraftRow,
   ComposerSettings,
   ContextWindowUsageRow,
 } from "../components/composer-settings";
@@ -542,10 +543,15 @@ export function ChatTab() {
         </SettingsRow>
       </SettingsSection>
 
+      <LazyImportBoundary fallback={null}>
+        <Suspense fallback={null}>
+          <ChatMemorySection />
+        </Suspense>
+      </LazyImportBoundary>
+
       {/* Chat owns composer preferences; the in-composer popovers are shortcuts. */}
       <SettingsSection title={t("composerSettings.title")}>
         <ComposerSettings embedded={true} />
-        <ComposerFormatRows />
         <SettingsRow
           label={t("settings.chat.autoScroll")}
           description={t("settings.chat.autoScrollDescription")}
@@ -658,13 +664,9 @@ export function ChatTab() {
           <SentAttachmentsSelect />
         </SettingsRow>
         <RichTextPasteRow />
+        <ShareDraftRow />
+        <ComposerFormatRows />
       </SettingsSection>
-
-      <LazyImportBoundary fallback={null}>
-        <Suspense fallback={null}>
-          <ChatMemorySection />
-        </Suspense>
-      </LazyImportBoundary>
 
       <SettingsSection title={t("settings.chat.groups.conversations.title")}>
         <SettingsRow

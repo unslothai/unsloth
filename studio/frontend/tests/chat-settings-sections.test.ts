@@ -31,14 +31,18 @@ const composerBody = (name: string): string => {
 };
 const composerLabels = labels;
 
-test("Chat defaults holds the minor composer rows, Rich text paste last", () => {
+test("Chat defaults holds the minor composer rows, Share drafts and Plain text composer last", () => {
   const defaults = section("settings.general.chatDefaults");
   assert.deepEqual(labels(defaults), [
     "settings.chat.pastedTextThreshold",
     "settings.appearance.custom.sentAttachments.label",
   ]);
   assert.match(defaults, /<ContextWindowUsageRow \/>/);
-  assert.match(defaults, /<RichTextPasteRow \/>\s*$/, "Rich text paste is the last row");
+  assert.match(
+    defaults,
+    /<RichTextPasteRow \/>\s*<ShareDraftRow \/>\s*<ComposerFormatRows \/>\s*$/,
+    "Share drafts then Plain text composer close the section",
+  );
   assert.doesNotMatch(defaults, /isOwner/, "the owner limits sit in Replies");
 });
 
@@ -55,6 +59,8 @@ test("Composer keeps behavior and formatting; Customization holds layout and the
   assert.deepEqual(composerLabels(composerBody("ComposerSettings")), [
     "composerSettings.sendShortcut",
     "composerSettings.followUp",
+  ]);
+  assert.deepEqual(composerLabels(composerBody("ShareDraftRow")), [
     "composerSettings.shareDraft",
   ]);
   assert.deepEqual(composerLabels(composerBody("ComposerFormatRows")), [
@@ -67,7 +73,7 @@ test("Composer keeps behavior and formatting; Customization holds layout and the
     composerBody("ContextWindowUsageRow"),
     /<SettingsRow label=\{t\("composerSettings\.showContext"\)\}>/,
   );
-  assert.match(settings, /<ComposerFormatRows \/>/);
+  assert.doesNotMatch(settings, /<ComposerFormatRows \/>|<ShareDraftRow \/>/);
   assert.doesNotMatch(settings, /<ContextWindowUsageRow \/>/);
   assert.doesNotMatch(
     section("settings.chat.modelSelection.title"),
@@ -126,7 +132,7 @@ test("Thinking and tools groups the visibility rows out of Display", () => {
   ]);
 });
 
-test("sections run composer, defaults, memory, conversations, replies, thinking and tools, display", () => {
+test("sections run memory, composer, defaults, conversations, replies, thinking and tools, display", () => {
   const [composer, defaults, conversations, replies, thinkingTools, display, models] =
     sectionOrder([
       "composerSettings.title",
@@ -139,9 +145,9 @@ test("sections run composer, defaults, memory, conversations, replies, thinking 
     ]);
   const memory = tab.indexOf("<ChatMemorySection />");
   assert.ok(
-    composer < defaults &&
-      defaults < memory &&
-      memory < conversations &&
+    memory < composer &&
+      composer < defaults &&
+      defaults < conversations &&
       conversations < replies &&
       replies < thinkingTools &&
       thinkingTools < display &&
