@@ -13700,12 +13700,17 @@ class LlamaCppBackend:
             raw_mask = os.environ.get("CUDA_VISIBLE_DEVICES")
             mask_unset = raw_mask is None or not raw_mask.strip()
             mappable = mask_unset or LlamaCppBackend._resolve_visible_physical_ids() is not None
-            # No single-row exemption, except for the Windows commit cap: one unmasked device on each
-            # side is the same device in any order. main.py sets PCI_BUS_ID, so Spark/Jetson/N1X qualify.
-            one_device = mask_unset and len(gpus) == 1 and {gpus[0][0]} == set(integrated)
-            if not (mappable and order == "PCI_BUS_ID") and not (
-                one_device and sys.platform == "win32"
-            ):
+            # No single-row exemption, except for the Windows commit cap when CUDA itself sees one
+            # device: one surviving nvidia-smi row alone can hide a dropped one. main.py sets PCI_BUS_ID.
+            one_device = (
+                sys.platform == "win32"
+                and mask_unset
+                and len(gpus) == 1
+                and gpus[0][0] == 0
+                and set(integrated) == {0}
+                and len(LlamaCppBackend._cuda_device_info() or ()) == 1
+            )
+            if not (mappable and order == "PCI_BUS_ID") and not one_device:
                 logger.debug(
                     "Not widening integrated CUDA rows: CUDA_DEVICE_ORDER is %r and "
                     "the mask %s, so a CUDA id cannot be joined to an nvidia-smi index "

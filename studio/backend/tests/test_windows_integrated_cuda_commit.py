@@ -61,6 +61,11 @@ def _host(
         staticmethod(lambda: {0: pool} if integrated else {}),
     )
     monkeypatch.setattr(
+        LlamaCppBackend,
+        "_cuda_device_info",
+        staticmethod(lambda: [("N1X", True, pool << 20)] if integrated else []),
+    )
+    monkeypatch.setattr(
         host_memory,
         "windows_commit_mib",
         lambda: None if commit is None else (commit, limit),
@@ -125,6 +130,23 @@ def test_a_single_n1x_is_capped_under_fastest_first(monkeypatch):
     _host(monkeypatch, platform = "win32", integrated = True, commit = HELD_COMMIT, order = "")
     rows = LlamaCppBackend._widen_integrated_cuda_rows([(0, HELD_SMI_FREE, N1X_SMI_TOTAL)])
     assert rows == [(0, HELD_COMMIT - _IGPU_HOST_RESERVE_MIB, N1X_COMMIT_LIMIT)]
+
+
+@pytest.mark.parametrize(
+    "cuda_ids", [{1}, {0}], ids = ["smi_row_is_the_discrete_card", "cuda_sees_two"]
+)
+def test_one_smi_row_beside_two_cuda_devices_is_not_joined_under_fastest_first(
+    monkeypatch, cuda_ids
+):
+    _host(monkeypatch, platform = "win32", integrated = True, commit = HELD_COMMIT, order = "")
+    monkeypatch.setattr(LlamaCppBackend, "_integrated_cuda_gpu_ids", staticmethod(lambda: cuda_ids))
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_cuda_device_info",
+        staticmethod(lambda: [("RTX", False, 24 << 30), ("N1X", True, N1X_CUDA_TOTAL << 20)]),
+    )
+    row = [(min(cuda_ids), 20000, 24564)]
+    assert LlamaCppBackend._widen_integrated_cuda_rows(list(row)) == row
 
 
 def test_fastest_first_still_refuses_the_join_off_windows(monkeypatch):
