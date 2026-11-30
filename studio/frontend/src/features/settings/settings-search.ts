@@ -563,7 +563,6 @@ type UntranslatedRow = {
 const LEARNED_MEMORY_KEYWORDS =
   "memories remember recall forget facts preferences personal project personalization personalisation";
 
-// Untranslated (English-only) labels; move into the index once the section is translated.
 const UNTRANSLATED_ROWS: Partial<
   Record<SettingsTab, readonly UntranslatedRow[]>
 > = {
