@@ -456,6 +456,27 @@ def _try_completed_tool_answer(
     return (candidate, block, tokens) if 0 < tokens <= limit else None
 
 
+def _previous_plain_group(messages: list[dict]) -> list[dict]:
+    groups = group_turns(messages)
+    newest = next(
+        (index for index in reversed(range(len(groups))) if groups[index][0].get("role") == "user"),
+        0,
+    )
+    if not newest:
+        return []
+    group = groups[newest - 1]
+    if [message.get("role") for message in group] != ["user", "assistant"]:
+        return []
+    for message in group:
+        content = message.get("content")
+        if not _text_of(message).strip() or (
+            isinstance(content, list)
+            and any(not isinstance(part, dict) or part.get("type") != "text" for part in content)
+        ):
+            return []
+    return group
+
+
 def fit_checkpoint_context(
     messages: list[dict],
     *,
@@ -475,6 +496,7 @@ def fit_checkpoint_context(
     sticky_manual: bool = False,
     sticky_tool_answer: bool = False,
     checkpoint_source: Optional[list[dict]] = None,
+    keep_previous_plain: bool = False,
     replay_only: bool = False,
     on_evict: Optional[Callable[[], None]] = None,
 ) -> tuple[list[dict], Optional[dict[str, Any]]]:
@@ -606,6 +628,29 @@ def fit_checkpoint_context(
             measured = projected
             if current_tokens <= hold_target:
                 break
+        if (
+            keep_previous_plain
+            and not force_reset
+            and is_new_epoch
+            and current_tokens <= hold_target
+        ):
+            previous = _previous_plain_group(messages)
+            if previous and all(message is not previous[0] for message in fitted):
+                candidate, reset_dropped = truncate_oldest_messages(
+                    messages,
+                    0.0,
+                    protected_message_ids = (protected_message_ids or set())
+                    | held
+                    | {id(previous[0])},
+                    estimate_message = estimate_message,
+                )
+                if reset_dropped:
+                    retained, retained_block = _project(candidate)
+                    retained_tokens = count_tokens(retained)
+                    if retained_tokens <= hold_target:
+                        fitted, dropped = candidate, reset_dropped
+                        projected, block = retained, retained_block
+                        current_tokens, measured = retained_tokens, retained
 
     if dropped == 0 and current_tokens <= prompt_target:
         return messages, None

@@ -293,6 +293,7 @@ def _fit_context(messages, **kwargs):
     sticky_manual = bool(kwargs.pop("sticky_manual", False))
     sticky_tool_answer = bool(kwargs.pop("sticky_tool_answer", False))
     checkpoint_source = kwargs.pop("checkpoint_source", None)
+    keep_previous_plain = bool(kwargs.pop("keep_previous_plain", False))
     replay_only = bool(kwargs.pop("replay_only", False))
     if replay_only and int(kwargs.get("sticky_dropped") or 0) <= 0:
         return messages, None
@@ -366,6 +367,7 @@ def _fit_context(messages, **kwargs):
                 sticky_manual = sticky_manual,
                 sticky_tool_answer = sticky_tool_answer,
                 checkpoint_source = checkpoint_source,
+                keep_previous_plain = keep_previous_plain,
                 **kwargs,
             )
             # can_reset=False has no phase two; a refusal falls through to rolling.
@@ -40889,6 +40891,7 @@ class LlamaCppBackend:
                     sticky_manual = _sticky_manual,
                     sticky_tool_answer = _sticky_tool_answer,
                     force_reset = compact_context,
+                    keep_previous_plain = not continue_final_message,
                     keeps_boundary = _keeps_compaction_boundary(thread_id),
                     can_reset = _can_reset,
                     recall_offered = False,
@@ -42118,6 +42121,8 @@ class LlamaCppBackend:
                         sticky_manual = _iteration_sticky_manual,
                         sticky_tool_answer = _iteration_tool_answer,
                         force_reset = _iteration_force_reset,
+                        keep_previous_plain = not _sticky_boundary_applied
+                        and not continue_final_message,
                         **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                     )
                     # Accounted for in this request now, whatever the fit decided.
@@ -44874,6 +44879,7 @@ class LlamaCppBackend:
                     sticky_dropped = _final_sticky,
                     sticky_is_checkpoint = _final_sticky_is_checkpoint,
                     sticky_tool_answer = _final_tool_answer,
+                    keep_previous_plain = not _sticky_boundary_applied and not continue_final_message,
                     **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                 )
                 _sticky_boundary_applied = True

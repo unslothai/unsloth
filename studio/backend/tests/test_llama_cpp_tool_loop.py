@@ -8026,3 +8026,49 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
     if isinstance(tool_choice, dict):
         assert [t["function"]["name"] for t in payloads[0]["tools"]] == ["search_knowledge_base"]
     assert bool(truncation.get("checkpoint_started")) is (policy == "checkpoint" and not sticky)
+
+
+def test_saved_gguf_followup_keeps_the_latest_plain_reply_when_context_compacts(monkeypatch):
+    backend, payloads = _backend_and_payloads(monkeypatch, [[_sse({"content": "OK"}), _done()]])
+    backend._effective_context_length = 1200
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, *_a, **_kw: sum(
+            len(str(message.get("content", ""))) for message in messages
+        ),
+    )
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_kw: True)
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
+    monkeypatch.setattr(
+        llama_cpp,
+        "_archive_and_recall",
+        lambda messages, *_a, **_kw: dict(conversation = messages, counts = {}, recalled = False),
+    )
+    previous = [
+        {"role": "user", "content": "Write the garden invitation."},
+        {"role": "assistant", "content": "Bring a seed packet on Thursday."},
+    ]
+    followup = {"role": "user", "content": "Shorten that."}
+
+    events = list(
+        backend.generate_chat_completion_with_tools(
+            messages = [
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "Old planning notes. " * 100},
+                {"role": "assistant", "content": "Noted."},
+                *previous,
+                followup,
+            ],
+            tools = [],
+            context_overflow = "truncate_oldest",
+            context_policy = "checkpoint",
+            thread_id = "saved-plain-followup",
+            max_tokens = 100,
+        )
+    )
+
+    assert any(event.get("checkpoint_started") for event in events)
+    assert [message["content"] for message in payloads[0]["messages"][-3:]] == [
+        message["content"] for message in [*previous, followup]
+    ]
