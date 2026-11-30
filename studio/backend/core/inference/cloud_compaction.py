@@ -467,9 +467,12 @@ async def collect_summary(
     parts: list[str] = []
     finish_reason = None
 
-    async def _read(on_line: Callable[[bool], None] = lambda data: None) -> None:
+    async def _read(
+        on_line: Callable[[bool], None] = lambda data: None,
+        lines: Optional[AsyncIterator[str]] = None,
+    ) -> None:
         nonlocal finish_reason
-        async for line in stream:
+        async for line in stream if lines is None else lines:
             payload = _sse_json(line)
             on_line(payload is not None)
             if payload is None:
@@ -503,8 +506,30 @@ async def collect_summary(
                     loop.time() + first_line_timeout
                 ) as scope:
                     await _read(_on_line)
-            else:  # Python < 3.11
-                await asyncio.wait_for(_read(), timeout = first_line_timeout)
+            else:  # Python < 3.11: the same limits, as a wait_for per line.
+                loop = asyncio.get_running_loop()
+                total_deadline: Optional[float] = None
+                limit = loop.time() + first_line_timeout
+
+                def _on_line(data: bool) -> None:
+                    nonlocal total_deadline, limit
+                    if data and total_deadline is None:
+                        total_deadline = loop.time() + total_timeout
+                    limit = loop.time() + SUMMARY_IDLE_TIMEOUT_S
+                    if total_deadline is not None:
+                        limit = min(limit, total_deadline)
+
+                async def _lines() -> AsyncIterator[str]:
+                    source = stream.__aiter__()
+                    while True:
+                        try:
+                            yield await asyncio.wait_for(
+                                source.__anext__(), timeout = max(0.0, limit - loop.time())
+                            )
+                        except StopAsyncIteration:
+                            return
+
+                await _read(_on_line, _lines())
         finally:
             aclose = getattr(stream, "aclose", None)
             if aclose is not None:
