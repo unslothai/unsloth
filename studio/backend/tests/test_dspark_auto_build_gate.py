@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto promotes DSpark on CUDA/HIP/Vulkan only from the first build with the DSpark speed fixes; Metal
-and an explicit dspark choice keep today's behaviour."""
-
 from __future__ import annotations
 
 import sys
@@ -17,7 +14,7 @@ from test_llama_cpp_mtp_detection import LlamaCppBackend  # noqa: E402 (stubs ar
 
 import core.inference.llama_cpp as llama_cpp  # noqa: E402
 
-_SHIPPED = 12776  # b12776-mix-ef2df21, measured below 1x on T4/L4/A100/B200/N1X
+_SHIPPED = 12776
 
 
 def _gate(
@@ -40,7 +37,6 @@ def _gate(
     monkeypatch.setattr(
         LlamaCppBackend, "_build_has_metal", staticmethod(lambda binary = None: metal)
     )
-    # A real install layout: the ggml libraries beside llama-server name its backends.
     with tempfile.TemporaryDirectory() as root:
         binary = Path(root) / "llama-server"
         binary.write_bytes(b"\x7fELF")
@@ -76,7 +72,7 @@ def test_auto_picks_dspark_on_cuda_at_the_threshold(monkeypatch):
 def test_metal_keeps_auto_dspark_on_the_shipped_build(monkeypatch):
     won, calls = _gate(monkeypatch, backends = set(), metal = True)
     assert won is True
-    assert calls == []  # no build probe on Metal
+    assert calls == []
 
 
 def test_cpu_only_build_is_not_gated(monkeypatch):
@@ -86,7 +82,6 @@ def test_cpu_only_build_is_not_gated(monkeypatch):
 
 
 def test_explicit_dspark_is_not_an_auto_decision(monkeypatch):
-    # An explicit choice never goes through the Auto promotion, so the build gate cannot touch it.
     won, calls = _gate(monkeypatch, backends = {"cuda"}, spec = "dspark")
     assert won is False
     assert calls == []
@@ -143,13 +138,13 @@ def test_explicit_dspark_still_emits_draft_dspark_on_a_pre_fix_cuda_build(monkey
 @pytest.mark.parametrize(
     ("backends", "plugin"),
     [
-        (set(), None),  # static build: no ggml libraries beside the binary
+        (set(), None),
         ({"base", "cpu", "sycl"}, None),
         ({"base", "cpu", "opencl"}, None),
         ({"base", "cpu", "cann"}, None),
         ({"base", "cpu", "musa"}, None),
         ({"base", "cpu", "virtgpu"}, None),
-        ({"base", "cpu"}, "/opt/ggml/libggml-vulkan.so"),  # GPU backend loaded as a plugin
+        ({"base", "cpu"}, "/opt/ggml/libggml-vulkan.so"),
     ],
     ids = ["static", "sycl", "opencl", "cann", "musa", "virtgpu", "backend_path_plugin"],
 )
@@ -166,7 +161,6 @@ def test_builds_not_proven_cpu_only_are_gated(monkeypatch, backends, plugin):
 
 
 def _hub_load_fetches(monkeypatch, allowed):
-    """A first Hub load in Auto, stopped at launch; records whether the DSpark sidecar is fetched."""
     from test_llama_cpp_remote_non_chat_gguf_preflight import _chat_repo_load
 
     fetched = []
@@ -224,5 +218,5 @@ def test_the_training_guard_charges_a_dspark_sidecar_only_past_the_build_gate(tm
 
     assert _required("auto", True) == pytest.approx(5000 / 1024**3)
     assert _required("auto", False) == pytest.approx(2000 / 1024**3)
-    # An explicit choice launches the sidecar whatever the build, so it stays charged.
+    # Explicit dspark launches the sidecar at any build, so it stays charged.
     assert _required("dspark", False) == pytest.approx(5000 / 1024**3)

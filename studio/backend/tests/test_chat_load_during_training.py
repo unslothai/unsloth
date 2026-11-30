@@ -1549,7 +1549,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
                 classmethod(lambda cls, binary = None: {"supports_dspark": supported}),
             )
         )
-        # A build past the DSpark Auto gate: these cases pin the sizing, not the build.
         stack.enter_context(
             patch.object(
                 LlamaCppBackend,

@@ -5374,8 +5374,7 @@ _INKLING2_BANDED_QUANT_KV_RE = re.compile(rb"flash_attn_ext_banded\w*ggml_type8E
 # loader string with the banded reserve, so the build number gates it too.
 _INKLING2_MULTI_SEQ_DENSE_RE = re.compile(rb"inkling2_loop: %zu cache slots exceed")
 _INKLING2_MULTI_SEQ_DENSE_BUILD = 12649
-# Auto picks DSpark on CUDA/HIP/Vulkan only from b12823-mix, the first prebuilt with the DSpark speed fixes;
-# b12776 and older run DSpark at 0.56-0.94x of plain decoding.
+# First build with the DSpark speed fixes; b12776 and older run DSpark at 0.56-0.94x of plain decoding.
 _DSPARK_AUTO_MIN_BUILD = 12823
 # 386 fix drops dense reserve; attn_inp_k_pos*/attn_inp_rel_shift* survive strip only from it.
 _INKLING2_BANDED_POS_RES = (
@@ -22979,13 +22978,9 @@ class LlamaCppBackend:
 
     @classmethod
     def _dspark_auto_build_allowed(cls, binary: Optional[str] = None) -> bool:
-        """Auto's DSpark build gate: Metal wins on the base build and a CPU-only bundle is left as is;
-        any other build (any GPU library, static, or a GGML_BACKEND_PATH plugin) needs
-        _DSPARK_AUTO_MIN_BUILD, since earlier GPU builds run DSpark slower than plain decoding."""
         try:
             if cls._build_has_metal(binary):
                 return True
-            # Recognises OpenCL, CANN, MUSA and virtgpu too; static, unreadable or plugin layouts fail it.
             if cls._binary_ships_no_gpu_backend(binary):
                 return True
             build = cls.probe_build_number(binary)
@@ -26365,7 +26360,6 @@ class LlamaCppBackend:
                             not dspark_draft_path
                             and _spec_canon in ("auto", "dspark")
                             and not _extra_args_set_spec_type(extra_args)
-                            # Auto would not launch a sidecar its build gate rejects, so skip the fetch.
                             and (_spec_canon == "dspark" or self._dspark_auto_build_allowed(binary))
                         ):
                             dspark_draft_path = self._download_dspark(
