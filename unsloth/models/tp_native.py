@@ -2434,6 +2434,20 @@ def _experts_reduce(y, group):
     return _ReduceFromTP.apply(y, group)
 
 
+def _rows_gather(x, index):
+    """x[index] along dim 0. Its backward sums repeated rows with a sorted accumulate (index_put_ accumulate),
+    not index_select's atomic index_add, so the input gradient is bitwise the same every run."""
+    return x[index]
+
+
+def _rows_sum(rows, index, src):
+    """zeros(rows, ...).index_add(0, index, src) without atomics: index_put_ accumulate sums each row's
+    contributions in a fixed (sorted) order, so a token routed to several local experts gets the same sum every
+    run. Backward is a gather (deterministic) either way."""
+    out = src.new_zeros((rows, *src.shape[1:]))
+    return out.index_put_((index,), src, accumulate = True)
+
+
 def _sharded_experts(shard, prior, hidden, index, weights):
     routing = _moe_checkpoint_routing()
     if routing is not None:
@@ -2464,10 +2478,10 @@ def _sharded_experts(shard, prior, hidden, index, weights):
     x = _experts_copy(x, group)  # the experts' share of the input gradient is a partial sum over tp
     if weights.requires_grad:
         weights = _experts_copy(weights, group)
-    xc = x.index_select(0, token)
+    xc = _rows_gather(x, token)
     ic = index.new_zeros((1, 1)) if empty else (index[token, slot] - lo).unsqueeze(1)
     if dense:
-        wc = weights.index_select(0, token)[:, lo:hi]
+        wc = _rows_gather(weights, token)[:, lo:hi]
         wc = F.pad(wc, (0, shard.per_rank - wc.shape[1]))
     else:
         wc = weights.reshape(rows, -1)[token, slot].unsqueeze(1)
@@ -2475,7 +2489,7 @@ def _sharded_experts(shard, prior, hidden, index, weights):
         wc = wc * 0
     with _expert_locals(shard):
         yc = prior(xc, ic, wc)
-    y = yc.new_zeros((rows, yc.shape[-1])).index_add(0, token, yc)
+    y = _rows_sum(rows, token, yc)
     y = _experts_reduce(y, group)[:tokens]
     return y.reshape(*shape[:-1], y.shape[-1])
 
