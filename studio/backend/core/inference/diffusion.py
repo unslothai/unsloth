@@ -472,7 +472,14 @@ from .diffusion_lora import LORA_RELOAD_REMEDY, LoraReloadRequiredError, LoraSel
 from .diffusion_lora_memory import price_attached_loras
 from . import diffusion_lora_quant_merge as lora_quant_merge
 from .diffusion_fast_load import _snapshot_dir as _load_snapshot_dir
-from .diffusion_fast_load import start_load_prefetch, stop_prefetch, te_precast_components
+from .diffusion_fast_load import (
+    start_load_prefetch,
+    start_te_prefetch,
+    stop_prefetch,
+    te_precast_components,
+    te_precast_files,
+    te_prefetch_enabled,
+)
 from .diffusion_fp16_hosted_int8 import (
     FP16_CARD_HOSTED_INT8_AUTO_FAMILIES,
     fp16_card_hosted_int8_cached,
@@ -5460,6 +5467,11 @@ class DiffusionBackend:
         from .diffusion_int8_gemm import join_early_probe_prewarm
 
         join_early_probe_prewarm()
+
+    def _stop_te_prefetch(self) -> None:
+        """End the text-encoder read-ahead; it outlives the load prefetch until the load itself ends."""
+        stop_prefetch(getattr(self, "_load_te_prefetch", None))
+        self._load_te_prefetch = None
 
     def _raise_if_load_cancelled(self, token: int) -> None:
         # Token only: unload() bumps _load_token first; a bare _unload_waiters check would 409 model switches, which must wait instead.
@@ -11558,6 +11570,7 @@ class DiffusionBackend:
                                     skip = tuple(_te_replaced or ()),
                                 )
                                 self._stop_load_prefetch()
+                                self._stop_te_prefetch()
                                 if pipeline_seed_scheme == "int8":
                                     _kick_early_probe_prewarm(fam, target)
                                 # The fp16-card hosted int8 read replaces the dense DiT: do not warm its shards.
@@ -11587,6 +11600,24 @@ class DiffusionBackend:
                                     cache_dir = hub_cache_dir(),
                                     logger = logger,
                                     variant = _fp16_variant,
+                                )
+                                # The hosted pre-cast encoder that replaces the dense folders skipped above is only
+                                # mapped by te_prequant_pipe_kwargs and faulted in at placement: read it once the
+                                # load prefetch ends, in the disk-idle stretch before placement.
+                                self._load_te_prefetch = start_te_prefetch(
+                                    te_precast_files(
+                                        fam,
+                                        fetch_base,
+                                        text_encoder_quant,
+                                        target,
+                                        cache_dir = hub_cache_dir(),
+                                    )
+                                    if _te_replaced
+                                    and self._load_prefetch is not None
+                                    and te_prefetch_enabled()
+                                    else (),
+                                    after = self._load_prefetch,
+                                    logger = logger,
                                 )
                                 if fam.name == HIDREAM_FAMILY_NAME:
                                     # The repo names a text_encoder_4 it does not ship; supply it from the open mirror.
@@ -13965,6 +13996,7 @@ class DiffusionBackend:
                     raise
                 finally:
                     self._stop_load_prefetch()
+                    self._stop_te_prefetch()
                     if pending_cache_write is not None:
                         try:
                             if state_committed:

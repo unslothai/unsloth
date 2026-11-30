@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Byte-neutral image-load I/O. Off: UNSLOTH_DIFFUSION_PREFETCH=0, UNSLOTH_DIFFUSION_FAST_UPLOAD=0."""
+"""Byte-neutral image-load I/O. Off: UNSLOTH_DIFFUSION_PREFETCH=0 (UNSLOTH_DIFFUSION_PREFETCH_TE=0 for the encoder
+read-ahead alone), UNSLOTH_DIFFUSION_FAST_UPLOAD=0."""
 
 from __future__ import annotations
 
@@ -16,6 +17,8 @@ from typing import Any, Iterable, Iterator, Optional, Sequence
 PREFETCH_ENV = "UNSLOTH_DIFFUSION_PREFETCH"
 # "0": every slice is read whole, its page-cache-resident chunks included.
 PREFETCH_SKIP_CACHED_ENV = "UNSLOTH_DIFFUSION_PREFETCH_SKIP_CACHED"
+# "0": the hosted pre-cast text-encoder checkpoint is left to mmap faults again; the denoiser prefetch is unchanged.
+PREFETCH_TE_ENV = "UNSLOTH_DIFFUSION_PREFETCH_TE"
 FAST_UPLOAD_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD"
 FAST_UPLOAD_GGUF_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD_GGUF"
 _SWITCH_OFF = ("0", "off", "false", "no")
@@ -24,6 +27,10 @@ _PREFETCH_THREADS = 8
 _PREFETCH_READ_BYTES = 64 << 20
 _PREFETCH_MIN_BYTES = 256 << 20
 _PREFETCH_THREAD_PREFIX = "unsloth-image-prefetch"
+_PREFETCH_TE_THREAD_PREFIX = _PREFETCH_THREAD_PREFIX + "-te"
+# A shallow queue: the encoder read shares its window with latency-bound small reads (see start_te_prefetch).
+_PREFETCH_TE_THREADS = 1
+_PREFETCH_TE_READ_BYTES = 1 << 20
 
 _UPLOAD_THREADS = 8
 _UPLOAD_CHUNK_BYTES = 16 << 20
@@ -45,6 +52,10 @@ def _switch_on(env: str) -> bool:
 
 def prefetch_enabled() -> bool:
     return _switch_on(PREFETCH_ENV)
+
+
+def te_prefetch_enabled() -> bool:
+    return prefetch_enabled() and _switch_on(PREFETCH_TE_ENV)
 
 
 def fast_upload_enabled() -> bool:
@@ -164,8 +175,16 @@ def start_prefetch(
     logger: Any = None,
     threads: int = _PREFETCH_THREADS,
     min_bytes: int = _PREFETCH_MIN_BYTES,
+    after: Optional[LoadPrefetch] = None,
+    reserved_bytes: int = 0,
+    read_bytes: int = _PREFETCH_READ_BYTES,
+    thread_prefix: str = _PREFETCH_THREAD_PREFIX,
+    what: str = "",
 ) -> Optional[LoadPrefetch]:
-    """Prefetches uncached paths in order, skipping when uncached bytes exceed half of host RAM; never raises."""
+    """Prefetches uncached paths in order, skipping when uncached bytes exceed half of host RAM; never raises.
+
+    ``after``: read nothing (and hold no buffer) until that prefetch has ended, so the two never share the disk.
+    ``reserved_bytes``: page cache an earlier prefetch of the same load is filling, counted against the same half."""
     if not prefetch_enabled():
         return None
     try:
@@ -193,18 +212,23 @@ def start_prefetch(
                 logger.info("diffusion.prefetch: skipped, the weights are on a rotational disk")
             return None
         available = _available_host_mib()
+        reserved = max(0, int(reserved_bytes or 0))
         threads = max(1, int(threads))
         largest = max(os.path.getsize(path) for path in pending)
-        buffer_bytes = max(1 << 20, min(_PREFETCH_READ_BYTES, -(-largest // threads)))
+        buffer_bytes = max(1 << 20, min(int(read_bytes), -(-largest // threads)))
         if available is not None:
             # each worker's read buffer counts too: fewer workers before none
-            room = (int(available) << 20) // 2 - need
+            room = (int(available) << 20) // 2 - need - reserved
             threads = max(1, min(threads, room // buffer_bytes))
-        if available is None or need + threads * buffer_bytes > (int(available) << 20) // 2:
+        if (
+            available is None
+            or need + reserved + threads * buffer_bytes > (int(available) << 20) // 2
+        ):
             if logger is not None:
                 logger.info(
-                    "diffusion.prefetch: skipped, %.1f GiB uncached against %s MiB available host RAM",
-                    need / 2**30,
+                    "diffusion.prefetch: skipped%s, %.1f GiB uncached against %s MiB available host RAM",
+                    what,
+                    (need + reserved) / 2**30,
                     available,
                 )
             return None
@@ -221,6 +245,11 @@ def start_prefetch(
     stop = threading.Event()
 
     def _worker(jobs: list[tuple[str, int, int]]) -> None:
+        if after is not None:
+            while not stop.is_set() and not after.join(0.25):
+                pass
+        if stop.is_set():
+            return
         buffer = bytearray(buffer_bytes)
         view = memoryview(buffer)
         try:
@@ -252,16 +281,17 @@ def start_prefetch(
         if not jobs:
             continue
         thread = threading.Thread(
-            target = _worker, args = (jobs,), name = f"{_PREFETCH_THREAD_PREFIX}-{index}", daemon = True
+            target = _worker, args = (jobs,), name = f"{thread_prefix}-{index}", daemon = True
         )
         thread.start()
         workers.append(thread)
     if logger is not None:
         logger.info(
-            "diffusion.prefetch: warming %.1f GiB of %d file(s) on %d threads",
+            "diffusion.prefetch: warming %.1f GiB of %d file(s) on %d threads%s",
             need / 2**30,
             len(pending),
             len(workers),
+            what,
         )
     return LoadPrefetch(pending, need, workers, stop)
 
@@ -359,6 +389,98 @@ def te_precast_components(fam: Any, base: str, te_quant_mode: Any, target: Any) 
         )
     except Exception:  # noqa: BLE001 - a prefetch is only a hint
         return frozenset()
+
+
+def te_precast_files(
+    fam: Any,
+    base: Optional[str],
+    te_quant_mode: Any,
+    target: Any,
+    *,
+    cache_dir: Optional[str] = None,
+) -> list[str]:
+    """Cached hosted pre-cast text-encoder checkpoints ``te_prequant_pipe_kwargs`` reads for this load, in component
+    order; a supplied component (``active_component_overrides``) is left out, as that loader skips it. Cache and
+    mirror only, never the Hub; never raises."""
+    if not base:
+        return []
+    try:
+        from .diffusion_comfy_components import active_component_overrides
+        from .diffusion_te_prequant import (
+            te_candidate_filenames,
+            te_candidate_is_readable,
+            te_prequant_mirror_path,
+            te_prequant_sources_for_base,
+        )
+
+        sources = te_prequant_sources_for_base(
+            fam, base, te_quant_mode = te_quant_mode, target = target
+        )
+        overrides = active_component_overrides()
+        supplied = set(getattr(overrides, "files", None) or ())
+        roots = tuple(dict.fromkeys((cache_dir, None)))
+        out: list[str] = []
+        for component, source in sources.items():
+            if component in supplied:
+                continue
+            if getattr(source, "kind", None) == "path":
+                path = os.path.expanduser(str(source.location))
+                if os.path.isfile(path):
+                    out.append(path)
+                continue
+            if getattr(source, "kind", None) != "repo":
+                continue
+            names = [n for n in te_candidate_filenames(source) if te_candidate_is_readable(n)]
+            # The resolver's order: the mirror for every name first, then the Hub cache.
+            hit = next(
+                (m for m in (te_prequant_mirror_path(source.location, n) for n in names) if m),
+                None,
+            )
+            if hit is None and names:
+                from huggingface_hub import try_to_load_from_cache
+
+                # Only the first name: online the loader asks the Hub for it even when a fallback is cached.
+                for root in roots:
+                    cached = try_to_load_from_cache(source.location, names[0], cache_dir = root)
+                    if isinstance(cached, str) and os.path.isfile(cached):
+                        hit = cached
+                        break
+            if hit is not None:
+                out.append(hit)
+        return out
+    except Exception:  # noqa: BLE001 - a prefetch is only a hint
+        return []
+
+
+def start_te_prefetch(
+    paths: Sequence[str],
+    *,
+    after: Optional[LoadPrefetch] = None,
+    logger: Any = None,
+    min_bytes: int = _PREFETCH_MIN_BYTES,
+) -> Optional[LoadPrefetch]:
+    """Read the hosted text-encoder checkpoint into the page cache once the load prefetch (``after``) has ended.
+
+    The loader maps that file and faults it in only at placement (``apply_memory_plan``), after a stretch with the
+    disk idle; this moves the read into that stretch. It waits for ``after`` so it never shares the disk with the
+    denoiser read. The stretch is idle only in bandwidth: the int8 probe compiles and the lazy ``import unsloth`` read
+    many small files there, latency-bound, so one thread reads 1 MiB at a time and never queues them behind a deep
+    backlog (8 threads x 64 MiB slowed the probe warm-up from 32 to 51 s on a Colab L4 and ate the saving). It is skipped (the denoiser prefetch untouched) when both together pass the RAM guard. No
+    load prefetch (declined for RAM or a spinning disk, or nothing to warm) means none here either: the denoiser may
+    then still be read from disk by the load itself."""
+    if not te_prefetch_enabled() or not paths or after is None:
+        return None
+    return start_prefetch(
+        paths,
+        logger = logger,
+        after = after,
+        threads = _PREFETCH_TE_THREADS,
+        read_bytes = _PREFETCH_TE_READ_BYTES,
+        min_bytes = min_bytes,
+        reserved_bytes = after.need,
+        thread_prefix = _PREFETCH_TE_THREAD_PREFIX,
+        what = " (text encoder, after the load prefetch)",
+    )
 
 
 def start_load_prefetch(
