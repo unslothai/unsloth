@@ -15924,7 +15924,6 @@ def _embedded_mtp_engages(
         return True
     from core.inference.llama_cpp import _trained_drafter_sidecar
 
-    # A fine-tune-trained head skips the size floor and MLA default-off at launch.
     if _trained_drafter_sidecar(gguf_path or getattr(config, "gguf_file", None))[1]:
         return True
     size_b = _extract_model_size_b(getattr(config, "identifier", None))

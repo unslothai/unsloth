@@ -302,7 +302,6 @@ def test_a_bare_draft_file_keeps_the_nextn_block_priced(tmp_path, monkeypatch):
     path = _nextn_gguf(tmp_path, "qwen35", 1)
     assert _draft_file_may_infer_mtp(["-md", path])
     assert not _draft_file_may_infer_mtp(["-md", path, "--spec-type", "draft-simple"])
-    # Launch scrubs LLAMA_ARG_SPEC_* without --spec-type, so an env draft never reaches the child.
     monkeypatch.setenv("LLAMA_ARG_SPEC_DRAFT_MODEL", path)
     assert not _draft_file_may_infer_mtp([])
     config = SimpleNamespace(

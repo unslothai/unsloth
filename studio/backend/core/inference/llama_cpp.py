@@ -6570,7 +6570,7 @@ def _extra_args_mtp_draft_path(
 
 
 def _draft_file_may_infer_mtp(extra_args: Optional[Iterable[str]]) -> bool:
-    """A --model-draft with no --spec-type: llama.cpp may infer draft-mtp and load NextN (common/arg.cpp). Argv only: launch scrubs LLAMA_ARG_SPEC_* here."""
+    """A --model-draft without --spec-type may infer draft-mtp and load NextN (common/arg.cpp). Argv only: launch scrubs LLAMA_ARG_SPEC_* env."""
     return not _extra_args_set_spec_type(extra_args) and bool(
         _extra_args_mtp_draft_path(extra_args, env = {})
     )
@@ -7912,11 +7912,11 @@ _LAZY_READ_TENSORS = _LOOKUP_LAZY_READ_TENSORS
 _LAZY_READ_AUTO_MIN_BYTES = _LOOKUP_LAZY_READ_AUTO_MIN_BYTES
 _LAZY_RESIDENT_MARGIN_FRAC = 0.10
 # Embedded NextN/MTP heads llama.cpp skips at load unless --spec-type draft-mtp, measured:
-# Nemotron 3.5 Super (b11642 + ggml-org#30520); qwen35, qwen35moe, glm5-next/glm5next (b12776).
+# Nemotron 3.5 Super: b11642 + ggml-org#30520; qwen35*, glm5-next/glm5next: b12776.
 _NEXTN_SKIPPED_WITHOUT_MTP_ARCHS = frozenset(
     {"nemotron_h_moe", "qwen35", "qwen35moe", "glm5-next", "glm5next"}
 )
-# Qwen3.5 loaded its NextN block unconditionally before b10212 (llama.cpp 82dbc4f017).
+# qwen35 loaded NextN unconditionally before b10212 (llama.cpp 82dbc4f017).
 _NEXTN_SKIP_MIN_BUILD = {"qwen35": 10212, "qwen35moe": 10212}
 # --tensor-read-lazy predates ggml-org/llama.cpp#27969; a build reads only its own spelling.
 _LAZY_MODE_SPELLINGS: dict[str, tuple[frozenset[str], str]] = {
@@ -33001,7 +33001,7 @@ class LlamaCppBackend:
                         engages = mtp_engages
                     if model_size is None or not self._launch_forces_full_offload(run_argv, env):
                         return None
-                    # Back to the full file: the excluded blocks are taken out once, below.
+                    # Full file again: excluded blocks are taken out once, below.
                     need = int(model_size) + int(_nextn_unloaded or 0)
                     if mmproj_size and not _argv_keeps_projector_on_gpu(run_argv, env):
                         need -= int(mmproj_size)
