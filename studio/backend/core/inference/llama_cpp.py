@@ -39016,16 +39016,10 @@ class LlamaCppBackend:
                 n_ubatch = self._n_ubatch,
                 flash_attn = self._flash_attn_enabled,
             )
-            # Skip the write when the estimate alone exceeds the cap; no write-then-discard.
-            if estimate > _SLOT_SAVE_MAX_BYTES:
-                logger.debug(
-                    "Skipping slot save: estimated %d bytes exceeds cap %d",
-                    estimate,
-                    _SLOT_SAVE_MAX_BYTES,
-                )
-                return None
+            # The estimate prices the whole window, but a slot file holds only the cached
+            # tokens, so it bounds the disk check and the cap is enforced on real bytes below.
             # A 0 estimate means unknown, so require room for the whole cap.
-            required = (estimate if estimate > 0 else _SLOT_SAVE_MAX_BYTES) + (1 << 30)
+            required = min(estimate or _SLOT_SAVE_MAX_BYTES, _SLOT_SAVE_MAX_BYTES) + (1 << 30)
             if shutil.disk_usage(save_dir).free < required:
                 logger.debug("Skipping slot save: insufficient free disk")
                 return None
@@ -39087,7 +39081,7 @@ class LlamaCppBackend:
         if not entries:
             return None
         if total_bytes > _SLOT_SAVE_MAX_BYTES:
-            logger.debug(
+            logger.info(
                 "Discarding slot save: %d bytes exceeds cap %d",
                 total_bytes,
                 _SLOT_SAVE_MAX_BYTES,

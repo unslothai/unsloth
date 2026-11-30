@@ -455,18 +455,21 @@ def test_save_cap_uses_actual_file_size_not_reported_bytes(monkeypatch, tmp_path
     assert list(tmp_path.glob("resume-*.bin")) == []
 
 
-def test_save_skipped_when_estimate_exceeds_cap(monkeypatch, tmp_path):
+def test_save_kept_when_window_estimate_exceeds_cap_but_chat_fits(monkeypatch, tmp_path):
+    # A 262k window prices past the cap while a 35k chat's slot file is well under it.
     backend = _resume_backend(tmp_path)
     backend._estimate_kv_cache_bytes = lambda *a, **k: 1 << 40
     monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_MAX_BYTES", 1 << 20)
-    _fake_disk(monkeypatch)
-    monkeypatch.setattr(
-        llama_cpp.httpx,
-        "post",
-        lambda *a, **k: (_ for _ in ()).throw(AssertionError),
-        raising = False,
-    )
-    assert backend.save_slots_for_resume() is None
+    _fake_disk(monkeypatch, free = 4 << 30)
+
+    def fake_post(url, **kwargs):
+        (tmp_path / kwargs["json"]["filename"]).write_bytes(b"x" * 200)
+        return _Resp(200, {"n_saved": 5})
+
+    monkeypatch.setattr(llama_cpp.httpx, "post", fake_post, raising = False)
+    manifest = backend.save_slots_for_resume()
+    assert manifest is not None
+    assert len(list(tmp_path.glob("resume-*.bin"))) == 1
 
 
 def test_save_estimate_uses_total_context_and_active_cache_settings(monkeypatch, tmp_path):
