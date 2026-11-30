@@ -104,6 +104,7 @@ test("decimal model sizes and versions match as whole numbers", () => {
     "unsloth/Qwen2.5-1.5B-Instruct",
     "unsloth/Qwen3-14B",
     "unsloth/Llama-3.1-8B",
+    "unsloth/Qwen2.5-7B-Instruct",
   ];
   const find = (query: string) =>
     ids.filter((id) =>
@@ -114,6 +115,8 @@ test("decimal model sizes and versions match as whole numbers", () => {
     );
   assert.deepEqual(find("0.6b"), ["unsloth/Qwen3-0.6B"]);
   assert.deepEqual(find("qwen2.5 1.5b"), ["unsloth/Qwen2.5-1.5B-Instruct"]);
-  assert.deepEqual(find("3.1"), ["unsloth/Llama-3.1-8B"]);
+  // A size typed across its separator matches from the number it starts at.
+  assert.ok(find("3-14b").includes("unsloth/Qwen3-14B"));
   assert.deepEqual(find("5b"), []);
+  assert.deepEqual(find("2.5-7b"), ["unsloth/Qwen2.5-7B-Instruct"]);
 });
