@@ -7,6 +7,7 @@ import type {
   ApiMonitorEntry,
   ApiMonitorResponse,
 } from "@/features/chat/types/api";
+import { matchesSearch, searchTerms } from "../../lib/search-match.ts";
 
 export type MonitorStatusFilter =
   | "all"
@@ -96,25 +97,24 @@ export function filterEntries(
   status: MonitorStatusFilter,
   query: string,
 ): ApiMonitorEntry[] {
-  const needle = query.trim().toLowerCase();
+  const terms = searchTerms(query);
   return entries.filter((entry) => {
     if (!matchesStatus(entry, status)) {
       return false;
     }
-    if (!needle) {
+    if (terms.length === 0) {
       return true;
     }
     // Coerced: one malformed network entry throwing here would blank the whole log.
-    return [
-      entry.model,
-      entry.endpoint,
-      entry.prompt_preview,
-      entry.reply_preview,
-      entry.error,
-    ].some((field) =>
-      String(field ?? "")
-        .toLowerCase()
-        .includes(needle),
+    return matchesSearch(
+      terms,
+      ...[
+        entry.model,
+        entry.endpoint,
+        entry.prompt_preview,
+        entry.reply_preview,
+        entry.error,
+      ].map((field) => String(field ?? "")),
     );
   });
 }
