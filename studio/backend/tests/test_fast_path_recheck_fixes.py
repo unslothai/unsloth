@@ -159,3 +159,95 @@ def test_qkrope_prepare_skips_a_hooked_norm(monkeypatch):
     attn.norm_k._forward_hooks.clear()
     with pytest.raises(AssertionError, match = "eligible reached"):
         qkrope.prepare(attn, q, q, q, freqs, None, None, None)
+
+
+def test_shared_rotq_checks_records_before_the_row_count():
+    from torch._dynamo.testing import CompileCounter
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    from core.inference.diffusion_int8_gemm import shared_rotq_linears
+
+    lins = tuple(torch.nn.Linear(256, 256, dtype = torch.bfloat16) for _ in range(3))
+    torch._dynamo.reset()
+    counter = CompileCounter()
+    f = torch.compile(
+        lambda x: (shared_rotq_linears(x, lins), x + 1),
+        backend = counter,
+        fullgraph = True,
+        dynamic = True,
+    )
+    with FakeTensorMode(allow_non_fake_inputs = True), torch.no_grad():
+        for seq in (19, 9):
+            x = torch.empty(1, seq, 256, dtype = torch.bfloat16, device = "cuda")
+            torch._dynamo.mark_dynamic(x, 1, min = 2, max = 64)
+            assert f(x)[0] is None
+    assert counter.frame_count == 1
+
+
+def test_qkrope_uninstall_restores_only_the_helper_it_patched(monkeypatch):
+    qmod = pytest.importorskip("diffusers.models.transformers.transformer_qwenimage21")
+    import core.inference.diffusion_qwenimage21_fused as qf
+
+    stock = qmod._qwenimage21_prepare_qkv
+    try:
+        assert qf._patch_prepare(None, "qkrope")
+        qkrope.uninstall()
+        assert qmod._qwenimage21_prepare_qkv is stock
+        assert qf._patch_prepare(None, "qkrope") and qf._patch_prepare(None)
+        qkrope.uninstall()
+        assert qmod._qwenimage21_prepare_qkv is not stock
+        qf.uninstall()
+        assert qmod._qwenimage21_prepare_qkv is stock
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+        monkeypatch.setattr(qkrope, "_triton_available", lambda: True)
+        attn = qmod.QwenImage21Attention(dim = 384, heads = 3, dim_head = 128)
+        assert qkrope.install_modules(torch.nn.Sequential(attn)) == 0
+        assert qmod._qwenimage21_prepare_qkv is stock
+    finally:
+        qkrope.uninstall()
+        qf.uninstall()
+
+
+def test_qkrope_prepare_declines_a_replaced_rope(monkeypatch):
+    qmod = pytest.importorskip("diffusers.models.transformers.transformer_qwenimage21")
+    import core.inference.diffusion_qwenimage21_rope as q21_rope
+
+    reached = []
+    monkeypatch.setattr(qkrope, "_ARMED", [(torch.bfloat16,)])
+    monkeypatch.setattr(qkrope, "eligible", lambda *a: reached.append(1) and False)
+    stock = qmod.apply_rotary_emb_qwen
+    monkeypatch.setattr(qkrope, "_ROPE", [qmod, stock], raising = False)
+    attn = torch.nn.Module()
+    attn.norm_q = torch.nn.RMSNorm(128, eps = 1e-6)
+    attn.norm_k = torch.nn.RMSNorm(128, eps = 1e-6)
+    attn.__dict__[qkrope._MARK] = True
+    q = torch.zeros(1, 4, 2, 128, dtype = torch.bfloat16)
+    freqs = torch.ones(4, 64, dtype = torch.complex64)
+
+    def call(x):
+        return qkrope.prepare(attn, x, x, x, freqs, None, None, None), x + 1
+
+    call(q)
+    assert reached == [1]
+    monkeypatch.setattr(qmod, "apply_rotary_emb_qwen", lambda x, *a, **k: x * 0)
+    call(q)
+    assert reached == [1]
+    torch._dynamo.reset()
+    assert torch._dynamo.explain(call)(q).graph_break_count == 0
+    assert reached == [1]
+    monkeypatch.setattr(qmod, "apply_rotary_emb_qwen", q21_rope._make_rope(stock, [False]))
+    call(q)
+    assert reached == [1, 1]
+    torch._dynamo.reset()
+    assert torch._dynamo.explain(call)(q).graph_break_count == 0
+
+
+def test_real_rope_resolves_a_conjugated_table():
+    qmod = pytest.importorskip("diffusers.models.transformers.transformer_qwenimage21")
+    import core.inference.diffusion_qwenimage21_rope as q21_rope
+
+    g = torch.Generator().manual_seed(0)
+    q = torch.randn(1, 9, 3, 128, generator = g)
+    table = torch.polar(torch.ones(9, 64), torch.rand(9, 64, generator = g)).conj()
+    want = qmod.apply_rotary_emb_qwen(q, table, use_real = False)
+    torch.testing.assert_close(q21_rope._real_rope(q, table, ("x", "s")), want)

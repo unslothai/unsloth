@@ -189,7 +189,7 @@ def _out_forward(self: Any, x: Any) -> Any:
     return int8_linear_core(self, x)
 
 
-def _patch_prepare(logger: Any = None) -> bool:
+def _patch_prepare(logger: Any = None, owner: str = "fused") -> bool:
     try:
         from diffusers.models.transformers import transformer_qwenimage21 as mod
     except Exception:  # noqa: BLE001 - diffusers without Qwen-Image 2.1
@@ -197,6 +197,7 @@ def _patch_prepare(logger: Any = None) -> bool:
     with _LOCK:
         current = getattr(mod, _PREPARE, None)
         if getattr(current, "__unsloth_q21_fused__", False):
+            _STATE.setdefault("owners", set()).add(owner)
             return True
         from .diffusion_qwenimage21_rope import _FINGERPRINTS, _digest
 
@@ -208,8 +209,28 @@ def _patch_prepare(logger: Any = None) -> bool:
                 )
             return False
         _STATE["stock"] = (mod, current)
+        _STATE["owners"] = {owner}
         setattr(mod, _PREPARE, _make_prepare(current, mod))
     return True
+
+
+def _restore_prepare() -> None:
+    stock = _STATE.pop("stock", None)
+    _STATE.pop("owners", None)
+    if stock is not None:
+        mod, fn = stock
+        if getattr(getattr(mod, _PREPARE, None), "__unsloth_q21_fused__", False):
+            setattr(mod, _PREPARE, fn)
+
+
+def release_prepare(owner: str) -> None:
+    with _LOCK:
+        owners = _STATE.get("owners")
+        if owners is None or owner not in owners:
+            return
+        owners.discard(owner)
+        if not owners:
+            _restore_prepare()
 
 
 def _rotated_attention(root: Any) -> list:
@@ -395,11 +416,7 @@ def uninstall(transformer: Any = None) -> None:
         from .diffusion_int8_fused import cancel_first_call
         cancel_first_call(transformer, "q21_convrot_fused")
     with _LOCK:
-        stock = _STATE.pop("stock", None)
-        if stock is not None:
-            mod, fn = stock
-            if getattr(getattr(mod, _PREPARE, None), "__unsloth_q21_fused__", False):
-                setattr(mod, _PREPARE, fn)
+        _restore_prepare()
         if transformer is not None:
             for module in transformer.modules():
                 module.__dict__.pop(_QKV_ATTR, None)
