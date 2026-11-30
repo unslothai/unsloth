@@ -139,7 +139,6 @@ test("the global system prompt reaches the model and the recount, not copies or 
   );
   assert.match(recount, /globalSystemPrompt: resolveGlobalSystemPrompt\(\)/);
   // Saving in Settings reprices the open chat, as the other prompt-changing settings do.
-  const row = readSrc("features/settings/tabs/chat-tab.tsx");
-  const save = row.slice(row.indexOf("function GlobalSystemPromptRow"), row.indexOf("export function ChatTab"));
-  assert.match(save, /setGlobalSystemPrompt\(value\);\s*void refreshContextUsage\(\{ invalidate: true \}\);/);
+  const section = readSrc("features/settings/components/global-system-prompt-section.tsx");
+  assert.match(section, /setGlobalSystemPrompt\(value\);\s*void refreshContextUsage\(\{ invalidate: true \}\);/);
 });

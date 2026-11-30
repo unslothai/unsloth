@@ -18,10 +18,8 @@ import {
   type PlusMenuItemId,
   normaliseDisplayVisibility,
   requestReplyFinishedPermission,
-  SystemPromptEditorDialog,
   useChatPreferencesStore,
   useChatRuntimeStore,
-  useGlobalSystemPromptStore,
   usePlusMenuPrefsStore,
 } from "@/features/chat";
 import { PASTED_TEXT_THRESHOLD_CHOICES } from "@/features/chat/utils/pasted-text";
@@ -302,44 +300,6 @@ function ToolResultLimitRow() {
             : null}
         </SelectContent>
       </Select>
-    </SettingsRow>
-  );
-}
-
-function GlobalSystemPromptRow() {
-  const t = useT();
-  const [editorOpen, setEditorOpen] = useState(false);
-  const systemPrompt = useGlobalSystemPromptStore(
-    (state) => state.systemPrompt,
-  );
-  const systemVariables = useGlobalSystemPromptStore(
-    (state) => state.systemVariables,
-  );
-  const setGlobalSystemPrompt = useGlobalSystemPromptStore(
-    (state) => state.setGlobalSystemPrompt,
-  );
-
-  return (
-    <SettingsRow
-      label={t("settings.chat.globalSystemPrompt.label")}
-      description={t("settings.chat.globalSystemPrompt.description")}
-    >
-      <Button variant="outline" onClick={() => setEditorOpen(true)}>
-        {t("settings.chat.globalSystemPrompt.edit")}
-      </Button>
-      <SystemPromptEditorDialog
-        open={editorOpen}
-        onOpenChange={setEditorOpen}
-        systemPrompt={systemPrompt}
-        systemVariables={systemVariables}
-        onSave={(value) => {
-          setGlobalSystemPrompt(value);
-          void refreshContextUsage({ invalidate: true });
-        }}
-        title={t("settings.chat.globalSystemPrompt.dialogTitle")}
-        description={t("settings.chat.globalSystemPrompt.dialogDescription")}
-        helperText={t("settings.chat.globalSystemPrompt.helperText")}
-      />
     </SettingsRow>
   );
 }
@@ -729,7 +689,6 @@ export function ChatTab() {
             onCheckedChange={(enabled) => void saveCurrentDatePrompt(enabled)}
           />
         </SettingsRow>
-        <GlobalSystemPromptRow />
         <SettingsRow
           label={t("settings.chat.projectAttachments")}
           description={t("settings.chat.projectAttachmentsDescription")}

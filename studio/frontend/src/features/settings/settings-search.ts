@@ -165,7 +165,6 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.chat.modelSelection.pickerExpandLoaded",
     "settings.chat.modelSelection.pickerMonochromeIcons",
     "settings.chat.currentDate.label",
-    "settings.chat.globalSystemPrompt.label",
     "settings.general.autoTitleNewChats",
     "settings.chat.projectAttachments",
     "settings.chat.rememberParamsPerModel",
@@ -300,7 +299,11 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.apiKeys.mcp.title",
   ],
   connections: [],
-  personalization: ["settings.chat.memory.title", "settings.chat.memory.enable"],
+  personalization: [
+    "settings.chat.memory.title",
+    "settings.chat.memory.enable",
+    "settings.chat.globalSystemPrompt.label",
+  ],
   voice: [
     "settings.voice.dictation.sectionTitle",
     "settings.voice.dictation.microphoneLabel",
