@@ -194,7 +194,7 @@ def main(tmp, zoo_dir):
         "resumed_grads_bitwise": W.bitwise(resumed["grads"], full["grads"][2:])
         and len(resumed["grads"]) == 2,
     }
-    with open(os.path.join(tmp, f"TRAINER_REPORT_{rank}.json"), "w") as f:
+    with open(os.path.join(tmp, f"TRAINER_REPORT_{rank}.json"), "w", encoding = "utf-8") as f:
         json.dump(report, f)
     dist.destroy_process_group()
 
