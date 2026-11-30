@@ -3,6 +3,7 @@
 
 import type { TranslationKey } from "@/i18n";
 import type { HubSource } from "@/lib/hf-endpoint";
+import { foldSearchText } from "../../lib/search-match.ts";
 import type { SettingsTab } from "./stores/settings-dialog-store";
 
 /** Tab names always match, so tabs without translatable rows stay reachable. */
@@ -555,3 +556,103 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
   // the intro names only some agents; every listed one has to find this page.
   "settings.agents.agent": "settings.agents.agentKeywords",
 };
+
+type UntranslatedRow = {
+  /** Must equal the rendered label: it is the row's scroll target. */
+  label: string;
+  keywords?: string;
+  before?: TranslationKey;
+};
+
+const LEARNED_MEMORY_KEYWORDS =
+  "memories remember recall forget facts preferences personal project personalization personalisation";
+
+const UNTRANSLATED_ROWS: Partial<
+  Record<SettingsTab, readonly UntranslatedRow[]>
+> = {
+  personalization: [
+    {
+      label: "Memory",
+      keywords: LEARNED_MEMORY_KEYWORDS,
+      before: "settings.chat.memory.title",
+    },
+    {
+      label: "Use memory",
+      keywords: LEARNED_MEMORY_KEYWORDS,
+      before: "settings.chat.memory.title",
+    },
+    {
+      label: "Memories for",
+      keywords: "memory personal project scope",
+      before: "settings.chat.memory.title",
+    },
+  ],
+};
+
+export type SettingsSearchRow = { label: string; haystack: string };
+
+export function settingsSearchRows(
+  keys: readonly TranslationKey[],
+  tab: SettingsTab,
+  t: (key: TranslationKey) => string,
+): SettingsSearchRow[] {
+  const untranslated = UNTRANSLATED_ROWS[tab] ?? [];
+  const toRow = (label: string, keywords = ""): SettingsSearchRow => ({
+    label,
+    haystack: foldSearchText(`${label} ${keywords}`),
+  });
+  const rows: SettingsSearchRow[] = [];
+  for (const key of keys) {
+    for (const row of untranslated) {
+      if (row.before === key) {
+        rows.push(toRow(row.label, row.keywords));
+      }
+    }
+    const keywordsKey = SETTINGS_SEARCH_KEYWORDS[key];
+    rows.push(toRow(t(key), keywordsKey ? t(keywordsKey) : ""));
+  }
+  for (const row of untranslated) {
+    if (!(row.before && keys.includes(row.before))) {
+      rows.push(toRow(row.label, row.keywords));
+    }
+  }
+  return rows;
+}
+
+function tokenIn(haystack: string, token: string): boolean {
+  if (haystack.includes(token)) {
+    return true;
+  }
+  if (token.length > 4 && token.endsWith("ies")) {
+    return haystack.includes(`${token.slice(0, -3)}y`);
+  }
+  if (token.length > 3 && token.endsWith("s")) {
+    return haystack.includes(token.slice(0, -1));
+  }
+  return false;
+}
+
+export function searchRowMatches(
+  row: SettingsSearchRow,
+  tabHaystack: string,
+  tokens: readonly string[],
+): boolean {
+  let ownMatch = false;
+  for (const token of tokens) {
+    if (tokenIn(row.haystack, token)) {
+      ownMatch = true;
+    } else if (!tokenIn(tabHaystack, token)) {
+      return false;
+    }
+  }
+  return ownMatch;
+}
+
+export function searchTabMatches(
+  tabHaystack: string,
+  tokens: readonly string[],
+): boolean {
+  return (
+    tokens.length > 0 && tokens.every((token) => tokenIn(tabHaystack, token))
+  );
+}
