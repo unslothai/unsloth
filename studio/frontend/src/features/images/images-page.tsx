@@ -1542,6 +1542,7 @@ function RecipePopover({
             <RecipeRow
               label="Time"
               value={recipeTimeLabel(image)}
+              wrap={!!image.warmup_render}
               title={
                 image.warmup_render
                   ? "First render after the model loaded: this time includes one-time warm-up (torch.compile, kernel tuning and CUDA graph capture when enabled). Later renders show the steady-state time."

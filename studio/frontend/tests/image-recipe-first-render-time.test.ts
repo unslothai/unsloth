@@ -26,5 +26,5 @@ test("a steady-state Recipe time keeps the old text", () => {
 test("warmup_render is a known recipe key and the Recipe row uses the label", () => {
   assert.ok((INFO_RECIPE_KEYS as readonly string[]).includes("warmup_render"));
   const page = readFileSync(new URL("../src/features/images/images-page.tsx", import.meta.url), "utf8");
-  assert.match(page, /value=\{recipeTimeLabel\(image\)\}/);
+  assert.match(page, /value=\{recipeTimeLabel\(image\)\}\s*wrap=\{!!image\.warmup_render\}/);
 });
