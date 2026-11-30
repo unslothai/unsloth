@@ -79,6 +79,7 @@ def _run(
     generate_loop,
     scale = 1.0,
     tool_peeks = False,
+    turns = (),
 ):
     lock = threading.Lock()
     stats = collections.Counter()
@@ -140,8 +141,14 @@ def _run(
     loop._counters = collections.defaultdict(float)
     loop._rates = collections.defaultdict(lambda: [0.0, 0])
     loop._tool_pool = ThreadPoolExecutor(max_workers = KV_CAP)
-    loop._push_metrics = lambda *a, **k: None
-    loop._push_rollout_metrics = lambda *a, **k: None
+    payloads = []
+
+    def push_metrics(*args, **kwargs):  # as TRL: send the rates accumulated so far, then clear them
+        payloads.append({key: tuple(value) for key, value in loop._rates.items()})
+        loop._rates.clear()
+
+    loop._push_metrics = push_metrics
+    loop._push_rollout_metrics = push_metrics
     loop._put_in_buffer = lambda *a: None
     count = iter(range(10**9))
 
@@ -166,7 +173,9 @@ def _run(
         await asyncio.sleep(GEN_S)
         gen_end.append(time.monotonic())
         return async_module.Rollout(
-            completion = [{"role": "assistant", "content": rid}], completion_ids = [1], turns = []
+            completion = [{"role": "assistant", "content": rid}],
+            completion_ids = [1],
+            turns = list(turns),
         )
 
     loop.generate_one = generate_one
@@ -206,6 +215,7 @@ def _run(
         metric = loop._counters.get(rollout.METRIC, 0),
         pool_is_original = type(loop._environment_pool[None]) is Pool,
         peeked = peeked,
+        payloads = payloads,
         **stats,
     )
 
@@ -236,6 +246,20 @@ def test_patched_loop_grades_concurrently(monkeypatch):
     assert patched["metric"] >= GROUPS * GENERATIONS
     assert patched["admission_delay"] < stock["admission_delay"] / 3, (stock, patched)
     assert patched["wall"] < stock["wall"] / 2, (stock, patched)
+
+
+def test_reward_seconds_pushed_with_their_count(monkeypatch):
+    # env/reward_s is a (seconds, count) rate. TRL pushes and clears the rates for each rollout with turns,
+    # just before reading its reward, so the seconds must be added where the count is.
+    monkeypatch.delenv(rollout.SWITCH, raising = False)
+    monkeypatch.setattr(async_module, "_chain_to_sequences", lambda rollout: ([[1]], []))
+    for generate_loop in (
+        _stock_generate_loop(),
+        rollout.wrap_generate_loop(_stock_generate_loop()),
+    ):
+        payloads = _run(generate_loop, turns = [None])["payloads"]
+        rates = [p["env/reward_s"] for p in payloads if "env/reward_s" in p]
+        assert rates and all(count > 0 for _, count in rates), rates
 
 
 def test_instance_override_and_tool_reads(monkeypatch):
