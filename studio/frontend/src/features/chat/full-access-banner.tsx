@@ -10,7 +10,7 @@ import { useFullAccessAllowed } from "@/features/auth/account-session";
 import { openExternalLink } from "@/lib/open-link";
 import { ShieldAlertGlyph } from "@/lib/shield-alert-icon";
 import { cn } from "@/lib/utils";
-import { FULL_ACCESS_DOCS_URL } from "./sandbox-level";
+import { SANDBOX_DOCS_URL } from "./sandbox-level";
 import {
   FULL_ACCESS_BANNER_HIDDEN_KEY,
   useChatRuntimeStore,
@@ -61,7 +61,7 @@ export function FullAccessBanner({
           <button
             type="button"
             className="cursor-pointer text-foreground underline underline-offset-2"
-            onClick={() => openExternalLink(FULL_ACCESS_DOCS_URL)}
+            onClick={() => openExternalLink(SANDBOX_DOCS_URL)}
           >
             Learn more
           </button>

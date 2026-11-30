@@ -7,7 +7,6 @@ import type { PermissionMode, SandboxLevel } from "./stores/chat-runtime-store";
 
 export const SANDBOX_DOCS_URL =
   "https://unsloth.ai/docs/new/studio/sandboxing-in-unsloth";
-export const FULL_ACCESS_DOCS_URL = `${SANDBOX_DOCS_URL}#disable-sandboxing-bypass-permissions-full-access`;
 
 /** Settled: Python or Terminal runs without OS isolation; unknown or probing is not missing. */
 export function osSandboxMissing(capability: SandboxCapability | null): boolean {
