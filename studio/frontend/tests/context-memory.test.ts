@@ -148,7 +148,7 @@ test("a standalone consumer renders its own categories and memory without a chat
             key: "steps",
             label: "Agent steps",
             tokens: 200,
-            color: "bg-sky-400",
+            color: "var(--color-sky-400)",
           },
         ],
       },

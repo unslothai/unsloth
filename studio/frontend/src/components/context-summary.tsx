@@ -23,6 +23,7 @@ export type ContextSummaryData = {
     key: string;
     label: string;
     tokens: number;
+    /** CSS color shared by the track and its legend marker. */
     color: string;
     detail?: ReactNode;
   }[];
@@ -75,6 +76,24 @@ export function ContextSummary({
   );
 }
 
+function trackBackground(rows: readonly { tokens: number; color: string }[]) {
+  const visible = rows.filter((row) => row.tokens > 0);
+  if (visible.length < 2) return visible[0]?.color;
+  const total = visible.reduce((sum, row) => sum + row.tokens, 0);
+  let consumed = 0;
+  const stops = visible.map(({ tokens, color }, index) => {
+    const start = (100 * consumed) / total;
+    consumed += tokens;
+    const end = (100 * consumed) / total;
+    if (index === visible.length - 1) return `${color} ${start}% 100%`;
+    // The divider occupies at most one pixel or a fifth of a narrow segment.
+    const divider = `max(${end - (end - start) / 5}%, calc(${end}% - 1px))`;
+    const edge = `color-mix(in srgb, ${color} 60%, var(--popover))`;
+    return `${color} ${start}% ${divider}, ${edge} ${divider} ${end}%`;
+  });
+  return `linear-gradient(to right, ${stops.join(", ")})`;
+}
+
 function Breakdown({ data, heading }: { data: ContextSummaryData; heading: ReactNode }) {
   const t = useT();
   const { capacity, used, compactAt, prompt } = data;
@@ -86,13 +105,13 @@ function Breakdown({ data, heading }: { data: ContextSummaryData; heading: React
       key: "free-space",
       label: data.reserve?.freeLabel ?? t("context.free"),
       tokens: unused - reserved,
-      color: "bg-muted-foreground/25",
+      color: "color-mix(in oklab, var(--muted-foreground) 25%, transparent)",
     },
     ...(data.reserve ? [{
       key: "reserve",
       label: data.reserve.label,
       tokens: reserved,
-      color: "bg-muted-foreground/50",
+      color: "color-mix(in oklab, var(--muted-foreground) 50%, transparent)",
     }] : []),
   ];
   const percent = Math.min(100, Math.round((100 * used) / capacity));
@@ -120,19 +139,14 @@ function Breakdown({ data, heading }: { data: ContextSummaryData; heading: React
             </div>
           </div>
           <div className="relative" aria-hidden="true">
-            <div className="flex h-1 overflow-hidden rounded-full">
-              {rows.map(({ key, color, tokens }) => (
-                <span
-                  key={key}
-                  className={color}
-                  style={{ flexGrow: tokens, flexBasis: 0 }}
-                />
-              ))}
-            </div>
+            <div
+              className="h-1 rounded-full rtl:-scale-x-100"
+              style={{ background: trackBackground(rows) }}
+            />
             {compactAt != null && compactAt > 0 && (
               <div
                 className="absolute -inset-y-0.5 w-px bg-foreground/60"
-                style={{ left: `${Math.min(100, (100 * compactAt) / capacity)}%` }}
+                style={{ insetInlineStart: `${Math.min(100, (100 * compactAt) / capacity)}%` }}
               />
             )}
           </div>
@@ -181,7 +195,8 @@ const Row: FC<{
         <span className="context-row-label">
           <span
             aria-hidden="true"
-            className={cn("context-row-marker rounded-full", color)}
+            className="context-row-marker rounded-full"
+            style={{ backgroundColor: color }}
           />
           {detail ? (
             <button

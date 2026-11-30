@@ -177,12 +177,12 @@ const ContextCard: FC<{ onDismiss?: () => void; usage?: ReactNode }> = ({
     messages: t("context.messages"),
   };
   const colors = {
-    system: "bg-violet-400",
-    tools: "bg-amber-400",
-    mcp: "bg-teal-400",
-    skills: "bg-indigo-400",
-    memory: "bg-orange-400",
-    messages: "bg-sky-400",
+    system: "var(--color-violet-400)",
+    tools: "var(--color-amber-400)",
+    mcp: "var(--color-teal-400)",
+    skills: "var(--color-indigo-400)",
+    memory: "var(--color-orange-400)",
+    messages: "var(--color-sky-400)",
   };
   return (
     <ContextSummary
