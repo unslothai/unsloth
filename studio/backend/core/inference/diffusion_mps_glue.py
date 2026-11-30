@@ -14,7 +14,7 @@ from typing import Any, Callable, Optional
 from .diffusion_autoopt.patches import source_digest
 
 MPS_GLUE_ENV = "UNSLOTH_DIFFUSION_MPS_GLUE"
-# Qwen-Image-2.1 only, on unless "0" (passed the fp32-reference LPIPS gate at n=48 on Apple M5).
+# On by default: passed the fp32-reference LPIPS gate at n=48 on Apple M5.
 MPS_GLUE_Q21_ENV = "UNSLOTH_DIFFUSION_MPS_GLUE_QWEN21"
 
 _FLUX2_MODULE = "diffusers.models.transformers.transformer_flux2"
