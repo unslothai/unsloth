@@ -1467,7 +1467,6 @@ def run_safetensors_tool_loop(
         _forced_turn = not forced_resolved and forced_tool_name(tool_choice) is not None
 
         def _start_following_reads(_call_index, _host, _key):
-            # Network only: approvals, the result fit and the record stay in call order.
             _hosts = {_host, *(_started[1] for _started in _started_reads.values())}
             _keys = {_key, *(_started[0].key for _started in _started_reads.values())}
             _next = max(_started_reads, default = _call_index) + 1

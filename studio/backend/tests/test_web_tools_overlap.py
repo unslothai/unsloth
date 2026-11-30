@@ -928,7 +928,6 @@ def _in_process_turn(
 def test_in_process_loop_reads_run_together_and_match_serial(monkeypatch, local_sites):
     calls = [_local_url(index, host, local_sites) for index, host in enumerate(["a", "b", "links"])]
     slow = _SlowPages(monkeypatch)
-    # A window, so each call gets its own result budget as in a real chat.
     monkeypatch.setattr(loop_mod, "_WEB_FETCH_CONCURRENCY", 1)
     serial, _ = _in_process_turn(monkeypatch, calls, context_length = 8192)
     assert slow.peak == 1
@@ -936,7 +935,6 @@ def test_in_process_loop_reads_run_together_and_match_serial(monkeypatch, local_
     overlapped, replayed = _in_process_turn(monkeypatch, calls, context_length = 8192)
 
     assert slow.peak == 3
-    # Each started read is the call's answer, not fetched again.
     assert len(slow.fetched) == 6
     assert overlapped == serial
     assert [e["type"] for e in overlapped] == ["tool_start", "tool_end"] * 3
@@ -962,7 +960,6 @@ def test_in_process_loop_reads_of_one_host_stay_serial(monkeypatch, local_sites)
 def test_in_process_loop_read_that_asks_first_is_not_started(monkeypatch, local_sites):
     from core.inference import safetensors_agentic
 
-    # Each is approved in turn, so the second may not be fetched while the first is.
     monkeypatch.setattr(safetensors_agentic, "wait_tool_decision", lambda *a, **k: "allow")
     calls = [_local_url(index, host, local_sites) for index, host in enumerate("ab")]
     slow = _SlowPages(monkeypatch)
@@ -993,7 +990,6 @@ def test_in_process_loop_never_starts_a_read_after_another_tool(monkeypatch, loc
 
 
 def test_in_process_loop_forced_tool_choice_starts_no_read_early(monkeypatch, local_sites):
-    # Three calls: the first one run releases the choice, and the rest of the turn must not start c.
     calls = [_local_url(index, host, local_sites) for index, host in enumerate("abc")]
     slow = _SlowPages(monkeypatch)
 
@@ -1018,5 +1014,4 @@ def test_in_process_loop_cancel_stops_started_reads(monkeypatch, local_sites):
         time.sleep(0.01)
     assert slow.peak == 3
     assert slow.running == 0
-    # Far under the 30 s each read would take without the cancel.
     assert time.monotonic() - started < 5
