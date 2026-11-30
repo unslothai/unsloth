@@ -18997,20 +18997,15 @@ class LlamaCppBackend:
         kv_bytes: Optional[int] = None,
         **shape,
     ) -> Optional[float]:
-        """Share of the KV cache -ngl ``gpu_layers`` puts on the GPU, or None when unweighable.
-        llama.cpp offloads weight layers at or past n_weight_layers + 1 - ngl (i_gpu_start), and a
-        loop slot's cache sits with the physical layer it reuses; weighted as _kv_layer_weights.
-        ``kv_bytes``: the priced total, so a hybrid's fixed recurrent state follows its own layers."""
         n_slots = self._n_layers or 0
         if n_slots <= 0:
             return None
-        # MTP blocks hold no target KV where the total leaves them out.
         n_target = n_slots
         if self._target_kv_excludes_nextn():
             n_target = max(1, n_slots - (self._nextn_predict_layers or 0))
         try:
             weights = self._kv_layer_weights(n_ctx, **shape)
-        except Exception:  # noqa: BLE001 -- unweighable header: the caller's fallback
+        except Exception:  # noqa: BLE001
             weights = []
         recurrent_mask = None
         if len(weights) != n_slots or sum(weights[:n_target]) <= 0:
@@ -19037,7 +19032,6 @@ class LlamaCppBackend:
                 weights = [int((i + 1) % int(interval) == 0) for i in range(n_slots)]
                 recurrent_mask = [not w for w in weights[:n_target]]
             elif shared > 0:
-                # Scalar heads, shared-KV tail: the estimator's max(1, ...) floor.
                 allocating = max(1, n_target - shared)
                 weights = [1] * allocating + [0] * (n_slots - allocating)
             else:
@@ -19051,13 +19045,11 @@ class LlamaCppBackend:
         if n_phys < n_slots and start is not None and end and 0 <= start < end <= n_phys:
             span, extra = end - start, n_slots - n_phys
             if getattr(self, "_architecture", None) in _LOOP_VISIT_ARCHS:
-                # Visit order: prelude and first pass, the repeated passes, then the coda.
                 phys = [
                     i if i < end else start + (i - end) % span if i < end + extra else i - extra
                     for i in range(n_slots)
                 ]
             else:
-                # Slot order: physical layers, then one slot per repeated visit (layer_phys).
                 phys = [i if i < n_phys else start + (i - n_phys) % span for i in range(n_slots)]
         elif n_phys != n_slots:
             return None
@@ -19065,11 +19057,11 @@ class LlamaCppBackend:
         on_gpu = [p >= first_gpu for p in phys]
         share = sum(w for w, g in zip(weights, on_gpu) if g) / sum(weights)
         if recurrent_mask and kv_bytes:
-            # The total holds the live recurrent state beside the growing KV, on the recurrent layers.
+            # kv_bytes includes the fixed recurrent state, which sits on the recurrent layers.
             rec_layers = [g for g, r in zip(on_gpu[:n_target], recurrent_mask) if r]
             try:
                 recurrent = int(self._rollback_state_bytes(int(shape.get("n_parallel") or 1)) or 0)
-            except Exception:  # noqa: BLE001 -- not a recurrent hybrid
+            except Exception:  # noqa: BLE001
                 recurrent = 0
             if rec_layers and 0 < recurrent < kv_bytes:
                 rec_share = sum(rec_layers) / len(rec_layers)
@@ -19084,13 +19076,9 @@ class LlamaCppBackend:
         cache_type_kv: Optional[str] = None,
         **_shape,
     ) -> "list[float]":
-        """Per-layer bytes per cell as _estimate_kv_cache_bytes prices per-layer heads: one latent
-        per attention layer under MLA and interval hybrids (path 2), else K plus V, with V padded
-        to the widest layer when flash attention is off (paths 4 and 5)."""
         if self._kv_lora_rank is not None:
             return [float(h > 0) for h in heads]
         if self._ssm_inner_size is not None and self._full_attention_interval is not None:
-            # Path 2 prices one equal width per attention layer and no V for recurrent ones.
             return [float(h > 0) for h in heads]
         bpe_k = _kv_bytes_per_elem(cache_type_kv)
         bpe_v = bpe_k if flash_attn else max(bpe_k, _kv_bytes_per_elem("f16"))

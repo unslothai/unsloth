@@ -14245,7 +14245,7 @@ class _GgufRuntimeBytes(NamedTuple):
     n_ubatch: Optional[int] = None
     # Host-heap checkpoint share of kv_bytes (bounded by --cache-ram); never reaches the GPU.
     kv_checkpoint_bytes: int = 0
-    # Flash-attention state the total was priced with (FA off pads V), for the per-layer split.
+    # Must match the flash-attn state the total was priced with (FA off pads V).
     flash_attn: Optional[bool] = True
 
 
@@ -15245,8 +15245,6 @@ def _gguf_offloaded_layer_fraction(
 def _gguf_gpu_kv_share(
     probe, gpu_fraction: float, layer_count: Optional[int], runtime, kv_bytes: int
 ) -> float:
-    """KV share on the GPU: SWA and cacheless layers hold fewer cells, so weight the offloaded
-    layers by their cache as the load path does; the layer fraction when unweighable."""
     if not (0.0 < gpu_fraction < 1.0) or not layer_count:
         return gpu_fraction
     # Exact inverse of _gguf_offloaded_layer_fraction's ngl / (layers + 1).
@@ -15263,7 +15261,7 @@ def _gguf_gpu_kv_share(
             cache_type_kv = runtime.cache_type_kv,
             kv_bytes = kv_bytes,
         )
-    except Exception as exc:  # noqa: BLE001 -- unweighable header: the layer fraction
+    except Exception as exc:  # noqa: BLE001
         logger.debug("KV GPU share fell back to the layer fraction: %s", exc)
         share = None
     return gpu_fraction if share is None else share
