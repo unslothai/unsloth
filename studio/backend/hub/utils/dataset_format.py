@@ -39,7 +39,6 @@ def check_dataset_format(
 ) -> dict:
     if training_type == "DPO":
         from utils.datasets.preference import check_preference_dataset_format
-
         return check_preference_dataset_format(dataset, custom_format_mapping)
 
     sample = _first_row(dataset)

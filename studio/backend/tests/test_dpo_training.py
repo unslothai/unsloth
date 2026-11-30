@@ -67,11 +67,7 @@ def test_preference_dataset_maps_custom_columns_to_trl_schema():
     )["dataset"]
 
     assert dataset.column_names == ["prompt", "chosen", "rejected"]
-    assert dataset[0] == {
-        "prompt": "What is 2 + 2?",
-        "chosen": "4",
-        "rejected": "5",
-    }
+    assert dataset[0] == {"prompt": "What is 2 + 2?", "chosen": "4", "rejected": "5"}
 
 
 def test_preference_check_reports_missing_roles():
@@ -109,9 +105,7 @@ def test_preference_check_rejects_duplicate_role_mappings():
 def test_preference_dataset_rejects_non_text_chat_content(messages):
     prompt = [{"role": "user", "content": "p"}]
     rejected = [{"role": "assistant", "content": "r"}]
-    dataset = Dataset.from_dict(
-        {"prompt": [prompt], "chosen": [messages], "rejected": [rejected]}
-    )
+    dataset = Dataset.from_dict({"prompt": [prompt], "chosen": [messages], "rejected": [rejected]})
 
     with pytest.raises(ValueError, match = "text-only chat content"):
         format_preference_dataset(dataset)
@@ -126,16 +120,10 @@ def test_preference_dataset_accepts_text_parts_in_chat_content():
     ]
     chosen = [{"role": "assistant", "content": [{"type": "text", "text": "yes"}]}]
     rejected = [{"role": "assistant", "content": "no"}]
-    dataset = Dataset.from_dict(
-        {"prompt": [prompt], "chosen": [chosen], "rejected": [rejected]}
-    )
+    dataset = Dataset.from_dict({"prompt": [prompt], "chosen": [chosen], "rejected": [rejected]})
 
     formatted = format_preference_dataset(dataset)["dataset"]
-    assert formatted[0] == {
-        "prompt": prompt,
-        "chosen": chosen,
-        "rejected": rejected,
-    }
+    assert formatted[0] == {"prompt": prompt, "chosen": chosen, "rejected": rejected}
 
 
 @pytest.mark.parametrize(
@@ -147,9 +135,7 @@ def test_preference_dataset_accepts_text_parts_in_chat_content():
     ],
 )
 def test_preference_dataset_rejects_mixed_representations(prompt, chosen, rejected):
-    dataset = Dataset.from_dict(
-        {"prompt": [prompt], "chosen": [chosen], "rejected": [rejected]}
-    )
+    dataset = Dataset.from_dict({"prompt": [prompt], "chosen": [chosen], "rejected": [rejected]})
 
     with pytest.raises(ValueError, match = "same representation"):
         format_preference_dataset(dataset)
@@ -178,18 +164,14 @@ def test_dpo_request_defaults_learning_rate_and_beta():
 
 
 def test_dpo_request_preserves_explicit_learning_rate_and_positive_beta():
-    request = TrainingStartRequest.model_validate(
-        _request(learning_rate = "1e-5", dpo_beta = 0.2)
-    )
+    request = TrainingStartRequest.model_validate(_request(learning_rate = "1e-5", dpo_beta = 0.2))
 
     assert float(request.learning_rate) == pytest.approx(1e-5)
     assert request.dpo_beta == 0.2
 
 
 def test_dpo_request_accepts_one_explicit_gpu():
-    request = TrainingStartRequest.model_validate(
-        _request(parallel_mode = "single", gpu_ids = [3])
-    )
+    request = TrainingStartRequest.model_validate(_request(parallel_mode = "single", gpu_ids = [3]))
 
     assert request.parallel_mode == "single"
     assert request.gpu_ids == [3]
@@ -254,16 +236,12 @@ def test_dpo_rejects_mlx_platform(monkeypatch):
     monkeypatch.setattr(hardware, "DEVICE", hardware.DeviceType.MLX)
 
     with pytest.raises(HTTPException, match = "MLX"):
-        training_routes._validate_training_platform(
-            TrainingStartRequest.model_validate(_request())
-        )
+        training_routes._validate_training_platform(TrainingStartRequest.model_validate(_request()))
 
 
 def test_dpo_gpu_selection_rejects_explicit_multigpu():
     with pytest.raises(ValueError, match = "one GPU"):
-        hardware.prepare_gpu_selection(
-            [0, 1], model_name = "unsloth/test-model", training_type = "DPO"
-        )
+        hardware.prepare_gpu_selection([0, 1], model_name = "unsloth/test-model", training_type = "DPO")
 
 
 def test_dpo_gpu_selection_rejects_automatic_multigpu(monkeypatch):
@@ -274,9 +252,7 @@ def test_dpo_gpu_selection_rejects_automatic_multigpu(monkeypatch):
     )
 
     with pytest.raises(ValueError, match = "automatic selection requires 2 GPUs"):
-        hardware.prepare_gpu_selection(
-            None, model_name = "unsloth/test-model", training_type = "DPO"
-        )
+        hardware.prepare_gpu_selection(None, model_name = "unsloth/test-model", training_type = "DPO")
 
 
 def test_dpo_automatic_gpu_selection_uses_capacity_checked_path(monkeypatch):
@@ -314,9 +290,7 @@ def test_dpo_gpu_selection_rejects_unresolved_multigpu_visibility(monkeypatch):
     )
 
     with pytest.raises(ValueError, match = "single visible GPU"):
-        hardware.prepare_gpu_selection(
-            None, model_name = "unsloth/test-model", training_type = "DPO"
-        )
+        hardware.prepare_gpu_selection(None, model_name = "unsloth/test-model", training_type = "DPO")
 
 
 def test_vision_capability_survives_text_only_dataset_detection(monkeypatch):
@@ -335,17 +309,13 @@ def test_vision_capability_survives_text_only_dataset_detection(monkeypatch):
     )
     trainer = UnslothTrainer()
 
-    trainer.pre_detect_and_load_tokenizer(
-        "unsloth/test-vision-model", is_dataset_image = False
-    )
+    trainer.pre_detect_and_load_tokenizer("unsloth/test-vision-model", is_dataset_image = False)
 
     assert trainer._is_vision_model is True
     assert trainer.is_vlm is False
 
 
-def test_dpo_trainer_uses_preference_config_without_sft_collation(
-    tmp_path, monkeypatch
-):
+def test_dpo_trainer_uses_preference_config_without_sft_collation(tmp_path, monkeypatch):
     import trl
 
     captured = {}
@@ -444,8 +414,7 @@ def test_dpo_trainer_attaches_early_stopping_and_restores_best_weights(tmp_path,
             callback = next(
                 callback
                 for callback in self.callbacks
-                if hasattr(callback, "early_stopping_patience")
-                or hasattr(callback, "patience")
+                if hasattr(callback, "early_stopping_patience") or hasattr(callback, "patience")
             )
             self.early_stopping = callback
             state = SimpleNamespace(
@@ -639,9 +608,7 @@ def test_dpo_status_and_metrics_routes_preserve_per_metric_steps(monkeypatch):
         backend, training_routes._training_status_identity(backend), False
     )
     metrics = asyncio.run(
-        training_routes.get_training_metrics(
-            expected_job_id = "dpo-job", current_subject = "test"
-        )
+        training_routes.get_training_metrics(expected_job_id = "dpo-job", current_subject = "test")
     )
 
     assert status.metric_history["dpo_chosen_rewards"] == [0.2, 0.4]
@@ -850,6 +817,4 @@ def test_dpo_adapter_metadata_marks_training_method(tmp_path):
 
     trainer._patch_adapter_config(str(tmp_path))
 
-    assert json.loads(adapter_path.read_text(encoding = "utf-8"))[
-        "unsloth_training_method"
-    ] == "DPO"
+    assert json.loads(adapter_path.read_text(encoding = "utf-8"))["unsloth_training_method"] == "DPO"

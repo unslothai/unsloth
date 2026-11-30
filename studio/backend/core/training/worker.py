@@ -5390,9 +5390,13 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
 
         # Packing opt-out reads the probed branch, not client flags; streaming and explicit ranges opt out.
         raw_text_mode = is_cpt_for_dataset or config.get("format_type") == "raw"
-        branch_never_packs = bool(getattr(trainer, "_audio_type", None)) or is_dpo or (
-            bool(getattr(trainer, "is_vlm", False) or getattr(trainer, "is_audio_vlm", False))
-            and not raw_text_mode
+        branch_never_packs = (
+            bool(getattr(trainer, "_audio_type", None))
+            or is_dpo
+            or (
+                bool(getattr(trainer, "is_vlm", False) or getattr(trainer, "is_audio_vlm", False))
+                and not raw_text_mode
+            )
         )
         # Every replica draws its own batch, so size the subset for this launch, after model probing settles torch and the GPU mask.
         max_train_rows = max_train_rows_for_config(

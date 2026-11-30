@@ -28,7 +28,7 @@ def _dataset_columns(dataset) -> list[str]:
         return []
 
 
-def resolve_preference_mapping(dataset, custom_mapping=None) -> tuple[dict[str, str], list[str]]:
+def resolve_preference_mapping(dataset, custom_mapping = None) -> tuple[dict[str, str], list[str]]:
     """Resolve column-to-role mappings to the canonical TRL preference columns."""
     columns = _dataset_columns(dataset)
     column_set = set(columns)
@@ -60,7 +60,7 @@ def resolve_preference_mapping(dataset, custom_mapping=None) -> tuple[dict[str, 
     return mapping, missing
 
 
-def check_preference_dataset_format(dataset, custom_mapping=None) -> dict:
+def check_preference_dataset_format(dataset, custom_mapping = None) -> dict:
     """Describe whether a dataset can be used for DPO and which columns map to each role."""
     columns = _dataset_columns(dataset)
     try:
@@ -99,9 +99,7 @@ def _validate_preference_value(value, role: str) -> str:
         return "text"
     if isinstance(value, list):
         if not value or not all(isinstance(message, dict) for message in value):
-            raise ValueError(
-                f"DPO column '{role}' must contain non-empty text or chat messages."
-            )
+            raise ValueError(f"DPO column '{role}' must contain non-empty text or chat messages.")
         for message in value:
             role_value = message.get("role")
             if not isinstance(role_value, str) or not role_value.strip():
@@ -121,16 +119,18 @@ def _validate_preference_value(value, role: str) -> str:
                     for part in content
                 ):
                     continue
-            raise ValueError(
-                f"DPO column '{role}' must contain text-only chat content."
-            )
+            raise ValueError(f"DPO column '{role}' must contain text-only chat content.")
         return "chat"
     raise ValueError(
         f"DPO column '{role}' must contain text or chat messages, got {type(value).__name__}."
     )
 
 
-def format_preference_dataset(dataset, custom_mapping=None, batch_size: int = 1000) -> dict:
+def format_preference_dataset(
+    dataset,
+    custom_mapping = None,
+    batch_size: int = 1000,
+) -> dict:
     """Map a dataset to TRL's ``prompt``, ``chosen``, and ``rejected`` schema."""
     mapping, missing = resolve_preference_mapping(dataset, custom_mapping)
     if missing:
