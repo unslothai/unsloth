@@ -552,3 +552,124 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
   // the intro names only some agents; every listed one has to find this page.
   "settings.agents.agent": "settings.agents.agentKeywords",
 };
+
+type UntranslatedRow = {
+  /** Must equal the rendered label: it is the row's scroll target. */
+  label: string;
+  keywords?: string;
+  /** Listed just before this entry; at the end when it is absent or filtered out. */
+  before?: TranslationKey;
+};
+
+const LEARNED_MEMORY_KEYWORDS =
+  "memories remember recall forget facts preferences personal project personalization personalisation";
+
+// The learned memory section renders English labels; move these into the index once it is translated.
+const UNTRANSLATED_ROWS: Partial<
+  Record<SettingsTab, readonly UntranslatedRow[]>
+> = {
+  chat: [
+    {
+      label: "Memory",
+      keywords: LEARNED_MEMORY_KEYWORDS,
+      before: "settings.chat.memory.title",
+    },
+    {
+      label: "Use memory",
+      keywords: LEARNED_MEMORY_KEYWORDS,
+      before: "settings.chat.memory.title",
+    },
+    {
+      label: "Memories for",
+      keywords: "memory personal project scope",
+      before: "settings.chat.memory.title",
+    },
+  ],
+};
+
+export type SettingsSearchRow = { label: string; haystack: string };
+
+const MARKS = /\p{M}/gu;
+const WHITESPACE = /\s+/;
+
+/** Case-, accent- and width-insensitive, like the library search: "memoire" finds "Mémoire". */
+export function normalizeSearchText(text: string): string {
+  return text.normalize("NFKD").replace(MARKS, "").toLowerCase();
+}
+
+export function searchTokens(query: string): string[] {
+  return normalizeSearchText(query).split(WHITESPACE).filter(Boolean);
+}
+
+/** Built once per search session, not per keystroke. */
+export function settingsSearchRows(
+  keys: readonly TranslationKey[],
+  tab: SettingsTab,
+  t: (key: TranslationKey) => string,
+): SettingsSearchRow[] {
+  const untranslated = UNTRANSLATED_ROWS[tab] ?? [];
+  const toRow = (label: string, keywords = ""): SettingsSearchRow => ({
+    label,
+    haystack: normalizeSearchText(`${label} ${keywords}`),
+  });
+  const rows: SettingsSearchRow[] = [];
+  for (const key of keys) {
+    for (const row of untranslated) {
+      if (row.before === key) {
+        rows.push(toRow(row.label, row.keywords));
+      }
+    }
+    const keywordsKey = SETTINGS_SEARCH_KEYWORDS[key];
+    rows.push(toRow(t(key), keywordsKey ? t(keywordsKey) : ""));
+  }
+  for (const row of untranslated) {
+    if (!(row.before && keys.includes(row.before))) {
+      rows.push(toRow(row.label, row.keywords));
+    }
+  }
+  return rows;
+}
+
+// "memories" also finds "Use memory", "models" finds "Keep model in GPU memory".
+function tokenIn(haystack: string, token: string): boolean {
+  if (haystack.includes(token)) {
+    return true;
+  }
+  if (token.length > 4 && token.endsWith("ies")) {
+    return haystack.includes(`${token.slice(0, -3)}y`);
+  }
+  if (token.length > 3 && token.endsWith("s")) {
+    return haystack.includes(token.slice(0, -1));
+  }
+  return false;
+}
+
+/**
+ * Every word must appear in the row or its tab's name, in any order, and at least
+ * one in the row itself: "chat memory" finds Chat's memory rows, "chat" alone does
+ * not list every Chat row.
+ */
+export function searchRowMatches(
+  row: SettingsSearchRow,
+  tabHaystack: string,
+  tokens: readonly string[],
+): boolean {
+  let ownMatch = false;
+  for (const token of tokens) {
+    if (tokenIn(row.haystack, token)) {
+      ownMatch = true;
+    } else if (!tokenIn(tabHaystack, token)) {
+      return false;
+    }
+  }
+  return ownMatch;
+}
+
+export function searchTabMatches(
+  tabHaystack: string,
+  tokens: readonly string[],
+): boolean {
+  return (
+    tokens.length > 0 && tokens.every((token) => tokenIn(tabHaystack, token))
+  );
+}
