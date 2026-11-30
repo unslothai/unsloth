@@ -44435,6 +44435,7 @@ class LlamaCppBackend:
                                         < int(self._effective_context_length * _PAGE_CONTEXT_SHARE)
                                         and not forced_name
                                         and not _pending
+                                        and not batch_mcp_images
                                         and not has_unpriced_media(conversation)
                                     ):
                                         from core.inference.checkpoint import fit_checkpoint_context

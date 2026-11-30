@@ -8029,7 +8029,17 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
 
 
 @pytest.mark.parametrize(
-    "case", ["saved", "last_call", "threadless", "degraded", "current_turn_only", "cap", "batch"]
+    "case",
+    [
+        "saved",
+        "last_call",
+        "threadless",
+        "degraded",
+        "current_turn_only",
+        "cap",
+        "batch",
+        "image_batch",
+    ],
 )
 def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypatch, case):
     from core.inference import tools
@@ -8038,7 +8048,7 @@ def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypat
     fact = "The confirmed release date is June 18."
     page = (
         "".join(f"Milestone {i} lists its owner, reviewers and rollout. " for i in range(300))
-        if case == "batch"
+        if case in ("batch", "image_batch")
         else "The roadmap lists the work remaining, the reviewers, and the rollout. " * 20
     ) + fact
     reads = []
@@ -8051,7 +8061,14 @@ def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypat
         monkeypatch,
         [
             [
-                _tool_call_sse("web_search", {"url": url}, "read"),
+                *(
+                    [_tool_call_sse("mcp__d__screenshot", {"step": 1}, "shot")]
+                    if case == "image_batch"
+                    else []
+                ),
+                _tool_call_sse(
+                    "web_search", {"url": url}, "read", index = int(case == "image_batch")
+                ),
                 *(
                     [_tool_call_sse("web_search", {"url": url + "/notes"}, "read2", index = 1)]
                     if case == "batch"
@@ -8063,6 +8080,19 @@ def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypat
         ],
     )
     backend._effective_context_length = 8192
+    tool_specs = [_web_search_tool()]
+    if case == "image_batch":
+        backend._is_vision = backend._mmproj_accepts_image = True
+        monkeypatch.setattr(llama_cpp, "_mcp_image_tokens", lambda _backend: 300)
+        real_execute = tools.execute_tool
+        monkeypatch.setattr(
+            tools,
+            "execute_tool",
+            lambda name, arguments, **kw: _mcp_image_result()
+            if name.startswith("mcp__")
+            else real_execute(name, arguments, **kw),
+        )
+        tool_specs.append({"type": "function", "function": {"name": "mcp__d__screenshot"}})
     monkeypatch.setattr(
         backend,
         "count_chat_tokens",
@@ -8094,14 +8124,18 @@ def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypat
         messages = [{"role": "user", "content": "Project notes " * 1700 + request}]
     else:
         messages = [
-            {"role": "user", "content": "Old project notes " * (1254 if case == "batch" else 1210)},
+            {
+                "role": "user",
+                "content": "Old project notes "
+                * {"batch": 1254, "image_batch": 1000}.get(case, 1210),
+            },
             {"role": "assistant", "content": "Earlier project summary " * 80},
             {"role": "user", "content": request},
         ]
     events = _run_tool_loop(
         backend,
         messages,
-        [_web_search_tool()],
+        tool_specs,
         max_tool_iterations = 1 if case == "last_call" else 2,
         permission_mode = "off",
         context_overflow = "truncate_oldest",
@@ -8115,6 +8149,10 @@ def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypat
     if case == "batch":
         assert reads == [url, url + "/notes"]
         assert len(delivered) == 2
+        return
+    if case == "image_batch":
+        assert reads == [url]
+        assert len(delivered) == 2 and delivered[1].startswith(page[:200])
         return
     assert reads == [url]
     tool_results = [event["result"] for event in events if event["type"] == "tool_end"]
