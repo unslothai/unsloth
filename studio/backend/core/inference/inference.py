@@ -2222,8 +2222,6 @@ class InferenceBackend:
         else:
             template_messages = messages
         reasoning_channel_markers_resolved = False
-        add_special_tokens = True
-        bos_probe = None
         try:
             if not (hasattr(tokenizer, "chat_template") and tokenizer.chat_template):
                 raise ValueError(
@@ -2288,9 +2286,6 @@ class InferenceBackend:
             formatted_prompt = render_result.prompt
             reasoning_channel_markers = render_result.reasoning_channel_markers
             reasoning_channel_markers_resolved = True
-            # suppress the tokenizer's BOS only when the template already emitted one.
-            bos_probe = _probe_prompt_bos(tokenizer, formatted_prompt)
-            add_special_tokens = bos_probe is None
 
             logger.debug(f"Formatted prompt: {formatted_prompt[:200]}...")
         except Exception as e:
@@ -2300,6 +2295,10 @@ class InferenceBackend:
             )
             reasoning_channel_markers = None
             reasoning_channel_markers_resolved = True
+
+        # suppress the tokenizer's BOS only when the rendered prompt already starts with one.
+        bos_probe = _probe_prompt_bos(tokenizer, formatted_prompt)
+        add_special_tokens = bos_probe is None
 
         yield from self.generate_stream(
             formatted_prompt,
@@ -3882,6 +3881,14 @@ class InferenceBackend:
             if role in ["system", "user", "assistant"] and (
                 content.strip() or has_reasoning_content
             ):
+                if role == last_role == "user":
+                    # Merged: skipping the later turn would answer the previous message.
+                    previous = chat_messages[-1]
+                    previous["content"] += f"\n\n{content}"
+                    if previous.get("name") != (msg.get("name") or None):
+                        previous.pop("name", None)
+                    continue
+
                 if role == last_role:
                     logger.debug(f"Skipping consecutive {role} message to maintain alternation")
                     continue
