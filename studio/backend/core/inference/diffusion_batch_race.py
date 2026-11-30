@@ -6,8 +6,8 @@
 A race times k requests served one at a time against the same k requests in one call (each arm including encode,
 denoise and decode), interleaved over several repeats, on an idle engine only. A batch size is promoted only when the
 lower one-sided 95% bound of the per-repeat speedup is at least ``PROMOTE_LB`` and the batched p95 request latency is at
-most ``P95_SLACK`` times the serial one. Winners and losers are both persisted, keyed by the probe fingerprint (torch,
-driver, card, env) plus the load's model, variant, precision, attention, placement, graph and compile state, canvas,
+most ``P95_SLACK`` times the serial one. Winners and losers are both persisted (a capacity failure is not), keyed by
+the probe fingerprint (torch, driver, card, env) plus the load's model, variant, precision, attention, placement, graph and compile state, canvas,
 guidance and batch size. A (load, shape, size) without a verdict keeps today's rules."""
 
 from __future__ import annotations
@@ -280,9 +280,32 @@ def load_key(state: Any) -> str:
         "graphs" if getattr(state, "cuda_graphs", ()) else "nographs",
         _compile_state(state),
         str(getattr(state, "transformer_cache", None) or ""),
+        "te:" + str(getattr(state, "text_encoder_quant", None) or "bf16"),
+        "int8attn:" + _int8_attention_token(state),
+        "lora:" + _baked_lora_token(pipe),
         topology(state),
     )
     return "|".join(parts)
+
+
+def _int8_attention_token(state: Any) -> str:
+    """The load's INT8 attention policy (``force`` / ``off`` / the env-resolved mode); unreadable is its own token."""
+    policy = getattr(state, "int8_policy", None)
+    if policy is None:
+        return ""
+    try:
+        return str(policy.mode)
+    except Exception:  # noqa: BLE001
+        return "policy?"
+
+
+def _baked_lora_token(pipe: Any) -> str:
+    """Adapters baked into the weights at load (a baked adapter is part of the build, even at scale 0)."""
+    try:
+        from .diffusion import _baked_lora_names
+        return ",".join(sorted(_baked_lora_names(pipe))) if pipe is not None else ""
+    except Exception:  # noqa: BLE001 - unreadable: its own key, never another load's verdict
+        return "lora?"
 
 
 def shape_key(
@@ -481,6 +504,7 @@ def run_race(
     aborts the race (nothing is persisted for the size under way). ``allowed_sizes`` (static compile) skips a size
     that would compile."""
     from . import diffusion_cuda_graph as cuda_graph
+    from .diffusion_batched import no_oom_split
 
     bad = invalid_race_sizes(list(sizes))
     if bad:
@@ -529,6 +553,8 @@ def run_race(
             raise _Aborted()
         start = clock()
         with (
+            # The engine's OOM backoff would time a split call as this size: let the OOM reach the capacity rule.
+            no_oom_split(),
             cuda_graph.batch_rows(len(prompts), capture = capture, canvas = canvas),
             _graphs_bypassed(handles) if eager else _nullctx(),
             # generate() re-arms the graphs before every chunk; this scope keeps them bypassed through it.
@@ -641,8 +667,11 @@ def run_race(
             raise RaceRefused(
                 "the load's execution configuration changed during the race; race it again"
             )
-        if persist:
+        if persist and not verdict.get("failed"):
+            # A capacity failure is not a measurement, so it is never stored.
             verdict["persisted"] = record(state, width, height, guidance, size, verdict, steps)
+        elif persist:
+            verdict["persisted"] = False
     return report
 
 

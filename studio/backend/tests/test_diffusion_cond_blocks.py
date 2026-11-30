@@ -901,10 +901,22 @@ def test_image_prefix_under_inference_mode(monkeypatch):
 
 
 def _block_offloaded_resident(cls, keep_all = True):
-    """Block offload whose groups the placement then kept resident (a VRAM budget that fits the whole denoiser)."""
+    """Block offload whose groups the placement then kept resident (a VRAM budget that fits the whole denoiser).
+    Prepared before offload, as in production: Diffusers' hooks capture the forward they wrap."""
+    from diffusers.hooks import apply_group_offloading
+
     from core.inference import diffusion_memory as dm
 
-    model = _group_offloaded(cls)
+    model = _tiny(cls)
+    assert cb.prepare(model)
+    cpu = torch.device("cpu")
+    apply_group_offloading(
+        model,
+        onload_device = cpu,
+        offload_device = cpu,
+        offload_type = "block_level",
+        num_blocks_per_group = 1,
+    )
     groups = dm._offload_groups(model)
     assert len(groups) > 1
     dm._keep_groups_resident(model, 1 << 20, "cpu")

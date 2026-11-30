@@ -174,6 +174,9 @@ class LoadRequest(BaseModel):
         description = "max_seq_length is the previous load's fitted context, not a user choice",
     )
     load_in_4bit: bool = Field(True, description = "Load model in 4-bit quantization")
+    mlx_preserve_dtype: bool = Field(
+        False, description = "Use the saved dtype of a dense local MLX checkpoint"
+    )
     is_lora: bool = Field(False, description = "Whether this is a LoRA adapter")
     gguf_variant: Optional[str] = Field(
         None, description = "GGUF quantization variant (e.g. 'Q4_K_M')"
@@ -806,6 +809,7 @@ class ValidateModelRequest(BaseModel):
     # Intended load settings so the coexistence check matches the follow-up /load.
     max_seq_length: int = Field(0, ge = 0, le = MAX_REQUESTABLE_CONTEXT)
     load_in_4bit: bool = Field(True)
+    mlx_preserve_dtype: bool = False
     cache_type_kv: Optional[str] = Field(None)
     tensor_parallel: bool = Field(False)
     # Follow-up /load opens no projector when set, so do not charge for one.
@@ -1532,8 +1536,8 @@ class EstimateMemoryResponse(BaseModel):
     )
     moe_offload_unmodelled: bool = Field(
         False,
-        description = "True when --n-cpu-moe is set: experts move per-tensor, not "
-        "per-block, so the GPU/host split above ignores it and reads high.",
+        description = "True when a tensor override (-ot, --n-cpu-moe) could not be placed: "
+        "no readable tensor table, or a pattern Python cannot read. The GPU figure may be off.",
     )
     lookup_table_bytes: int = Field(
         0,
@@ -1658,7 +1662,7 @@ class MemoryEstimate(BaseModel):
     layer_count: Optional[int] = Field(None, description = "GGUF block_count, when readable")
     gpu_layers: Optional[int] = Field(None, description = "Layers placed on the GPU, when known")
     moe_offload_unmodelled: bool = Field(
-        False, description = "--n-cpu-moe is set, so the GPU figure reads high"
+        False, description = "A tensor override could not be placed, so the GPU figure may be off"
     )
     lookup_table_bytes: int = Field(
         0, description = "Lookup-only tables in the model file, never charged to the GPU"
@@ -2097,6 +2101,9 @@ class _InferenceRuntimeFields(BaseModel):
         None,
         description = "Why requested Neural Engine prefill is not active, as unsloth_zoo reports it "
         "(for example no_neural_engine, no_eligible_mlps, no_gain, not_enough_memory or released)",
+    )
+    mlx_preserve_dtype: Optional[bool] = Field(
+        None, description = "Whether the MLX load requested saved precision"
     )
     mlx_fast_verify: Optional[bool] = Field(
         None, description = "Whether MLX Fast Verify is active for the loaded model"

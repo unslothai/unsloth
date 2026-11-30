@@ -2577,6 +2577,7 @@ class PipelineParallel:
             None  # pp_env: the whole model is in place (for_inference / generate / exports)
         )
         self._tower_adapter = None
+        self.owned_layers = None
 
     # composition with FSDP2 (dp) / tensor parallelism (tp): every other mesh dimension must be applied
     @property
@@ -2998,6 +2999,72 @@ class PipelineParallel:
         if self.step_schedule(m) == "1f1b":
             return min(m, self.num_stages - self.stage_index)
         return m  # GPipe: every forward before any backward; multi-stage schedules: bounded by m
+
+    def in_flight_profile(self):
+        """Per local stage, the micro-batches in flight after each forward (torch's pipeline_order, no collective).
+        None if unsized (no step yet, overlapped F + B); a split backward frees at its weight step."""
+        if self.stages_per_rank <= 1:
+            return None
+        try:
+            from torch.distributed.pipelining.schedules import _ComputationType as C
+        except ImportError:
+            return None
+        owned = sorted(getattr(self, "owned_layers", None) or ())
+        stages = [
+            (k, [i for i in owned if self.bounds[k][0] <= i < self.bounds[k][1]])
+            for k in self.local_stages
+        ]
+        slot = {k: j for j, (k, _) in enumerate(stages)}
+        ignored = {
+            getattr(C, name)
+            for name in (
+                "SEND_F",
+                "RECV_F",
+                "SEND_B",
+                "RECV_B",
+                "UNSHARD",
+                "RESHARD",
+                "REDUCE_GRAD",
+            )
+            if hasattr(C, name)
+        }
+        weight = getattr(C, "BACKWARD_WEIGHT", None)
+        split_input = getattr(C, "BACKWARD_INPUT", None)
+        profile, most = [], 0
+        for key, schedule in self._shapes.items():
+            if not (isinstance(key, tuple) and len(key) >= 5 and key[3]):
+                continue
+            order = getattr(schedule, "pipeline_order", None)
+            actions = None if order is None else order.get(self.stage_index)
+            if actions is None:
+                return None
+            actions = [a for a in actions if a is not None]
+            most = max(most, int(key[2]))
+            has_weight = {a.stage_index for a in actions if a.computation_type == weight}
+            live = set()
+            for a in actions:
+                kind, k = a.computation_type, a.stage_index
+                if kind in ignored:
+                    continue
+                if k not in slot:
+                    return None
+                if kind == C.FORWARD:
+                    live.add((k, a.microbatch_index))
+                    held = [0] * len(stages)
+                    for s, _ in live:
+                        held[slot[s]] += 1
+                    profile.append(tuple(held))
+                elif (
+                    kind == C.FULL_BACKWARD
+                    or kind == weight
+                    or (kind == split_input and k not in has_weight)
+                ):
+                    live.discard((k, a.microbatch_index))
+                elif kind != split_input:
+                    return None
+        if not profile:
+            return None
+        return {"stages": stages, "profile": profile, "microbatches": most}
 
     def _size_frozen_table_memo(self, m):
         """One memo slot per in-flight micro-batch (reset each step) so checkpoint recomputes find
@@ -3431,6 +3498,8 @@ def _default_activation_dtype(model, parts):
 def _local_stage_modules(pp_stage, parts, owned):
     """Per local stage: other stages' layers pass through, the embedding stubs unless first."""
     layers = parts.layers
+    # Real modules of this rank's layers: `layers` has pass-throughs for other local stages during a forward.
+    pp_stage.owned_layers = {i: layers[i] for i in owned}
     stand_ins = {i: _PPPassThrough(i, pp_stage.ctx, layers[i]) for i in owned}
     embed_owner = _owner(parts.decoder, parts.embed) if pp_stage.is_first else None
     embed_stub = _PPEmbeddingStub(parts.embed) if pp_stage.is_first else None

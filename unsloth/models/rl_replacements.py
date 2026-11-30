@@ -1296,6 +1296,35 @@ def online_dpo_trainer__forward(function_name, function):
 RL_FUNCTIONS["online_dpo_trainer"].append(online_dpo_trainer__forward)
 
 
+# Online DPO / GKD rollouts set use_cache = not gradient_checkpointing; Unsloth's unwrap turns checkpointing off for
+# generate, so keep the cache. Read once at import, also by PatchRL: set UNSLOTH_RL_EXPERIMENTAL_FAST_GENERATE=0
+# before importing Unsloth to keep TRL's setting and rollout path.
+_EXPERIMENTAL_FAST_GENERATE = os.environ.get("UNSLOTH_RL_EXPERIMENTAL_FAST_GENERATE", "1") != "0"
+_GC_GATED_USE_CACHE = re.compile(
+    r"(?P<key>[\"']use_cache[\"']\s*:\s*|use_cache\s*=\s*)"
+    r"(?:True if not (?:self\.)?args\.gradient_checkpointing else False"
+    r"|False if (?:self\.)?args\.gradient_checkpointing else True)"
+)
+
+
+def rl_generation_config_use_cache(function_name, function):
+    if function_name != "__init__" or "gradient_checkpointing" not in function:
+        return function
+    return _GC_GATED_USE_CACHE.sub(
+        lambda m: m.group("key")
+        + "(_EXPERIMENTAL_FAST_GENERATE or not args.gradient_checkpointing)",
+        function,
+    )
+
+
+RL_FUNCTIONS["online_dpo_trainer"].append(rl_generation_config_use_cache)
+RL_FUNCTIONS["gkd_trainer"].append(rl_generation_config_use_cache)
+for _rollout_trainer in ("online_dpo_trainer", "gkd_trainer"):
+    RL_PRE_ITEMS[_rollout_trainer].append(
+        "from unsloth.models.rl_replacements import _EXPERIMENTAL_FAST_GENERATE"
+    )
+
+
 def _unsloth_online_dpo_mm_types(self, model, prompt_ids, completion_ids, vision_inputs):
     """mm_token_type_ids for Online DPO's forward, or None. Transformers 5.x M-RoPE models (Qwen2-VL, Qwen2.5-VL,
     ...) refuse image_grid_thw without them, and TRL < 1.17 never puts them in vision_inputs. Prompt image / video
@@ -2456,6 +2485,33 @@ def _unsloth_grpo_autocast(self):
     return self._autocast_enabled, self._autocast_dtype
 
 
+def _unsloth_grpo_training_stance():
+    """Reset the eager_on_recompile stance Unsloth's inference forwards leave on, as a training forward does.
+
+    Without it the no-grad ref forward runs eagerly where the policy forward compiles: a fresh adapter
+    (lr 0) logged step-1 KL 6e-4 instead of 0 on gemma-3."""
+    if torch.compiler.is_compiling():
+        return
+    try:
+        import torch._dynamo.eval_frame as _eval_frame
+        from unsloth_zoo.temporary_patches.utils import (
+            UNSLOTH_INFERENCE_RUNS,
+            unsloth_owns_stance,
+            unsloth_release_stance,
+        )
+    except Exception:
+        return
+    current = getattr(_eval_frame, "_stance", None)
+    if getattr(current, "stance", None) != "eager_on_recompile" or not unsloth_owns_stance(current):
+        return
+    UNSLOTH_INFERENCE_RUNS[0] = 0
+    previous = unsloth_release_stance(current)
+    if previous is not None and hasattr(_eval_frame, "_set_stance"):
+        _eval_frame._set_stance(previous)
+    else:
+        torch.compiler.set_stance(stance = "default", skip_guard_eval_unsafe = False)
+
+
 def _unsloth_grpo_autocast_unscored(self):
     """Latch for a step that ran no scoring forward. Where the ordinary latch would force float16 autocast on a
     forced float32 model (Gemma3 on a T4) without vLLM, record no loss autocast instead: nothing latched there
@@ -3285,7 +3341,6 @@ def _unsloth_rollout_scope(trainer):
 
 
 def _unsloth_tail_cut_scope(trainer):
-    """Opt-in GRPO rollout tail cut around a colocated vLLM `_generate` (UNSLOTH_ROLLOUT_TAIL_CUT=<k_min>)."""
     import contextlib
     import os
 
@@ -5128,6 +5183,8 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                     *args,
                     **kwargs,
                 )
+            _policy_rows = _unsloth_grpo_policy_micro_batches(self, input_ids, args, kwargs)
+            _batch_input_ids, _batch_attention_mask = input_ids, attention_mask
             _unsloth_grpo_autocast(self)
 
             compute_aux_loss = kwargs.get("compute_aux_loss", None)
@@ -5172,6 +5229,8 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
             # A hooked output head must run as a module: score the real logits its own call returns.
             _unsloth_head_hooked = _unsloth_grpo_head_hooked(unwrapped_model)
             _unsloth_grpo_refuse_boundary_blind_packing(self, model)
+            # Must stay after the leak probe: its eval forwards leave eager_on_recompile on.
+            _unsloth_grpo_training_stance()
             _grpo_collective_forwards = _unsloth_grpo_refuse_rank_local_forwards(self, model)
 
             from unsloth_zoo.rl_replacements import (
@@ -5395,6 +5454,9 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                         _eos_rows = None
                 else:
                     max_left_pad = torch.max(left_pad_tokens_per_prompt).item()
+                _batch_left_pad = getattr(self, "_unsloth_grpo_micro_batch_left_pad", None)
+                if _batch_left_pad is not None:
+                    max_left_pad = max(int(max_left_pad), int(_batch_left_pad))
                 if _real is None:
                     input_ids = left_pack_padding(input_ids, self.processing_class.pad_token_id)
                     attention_mask = input_ids != self.processing_class.pad_token_id
@@ -5416,6 +5478,21 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                 attention_mask = attention_mask.to(attention_mask.dtype)
             else:
                 max_left_pad = 0
+
+            if _policy_rows is not None and pixel_values is None and not _grpo_collective_forwards:
+                # Same rows, order and window as each loss micro-batch, so both forwards round alike.
+                return _unsloth_grpo_score_micro_batches(
+                    self,
+                    model,
+                    _batch_input_ids,
+                    _batch_attention_mask,
+                    logits_to_keep,
+                    batch_size,
+                    compute_entropy,
+                    _policy_rows,
+                    kwargs,
+                    max_left_pad,
+                )
 
             import math
 
@@ -6975,6 +7052,102 @@ def _unsloth_grpo_old_logps_from_new(trainer):
     return supported
 
 
+def _unsloth_grpo_policy_micro_batches(trainer, input_ids, args, kwargs):
+    """The loss's micro-batch rows when a no-grad pass scores a whole training generation batch, else None.
+
+    Row order matters even at steps_per_generation=1: Gemma 3's packed flex attention rounds by row offset."""
+    import os
+    import torch
+
+    if os.environ.get("UNSLOTH_GRPO_MICRO_BATCH_SCORING", "1").strip().lower() in (
+        "0",
+        "false",
+        "off",
+        "no",
+    ):
+        return None
+    if (
+        args
+        or torch.is_grad_enabled()
+        or getattr(trainer, "_unsloth_grpo_micro_batch_scoring", False)
+    ):
+        return None
+    if not torch.is_tensor(input_ids) or input_ids.ndim != 2:
+        return None
+    model = getattr(trainer, "model", None)
+    if model is None or not getattr(model, "training", False):
+        return None
+    try:
+        rows = int(trainer.args.per_device_train_batch_size)
+        steps = int(trainer.args.steps_per_generation)
+    except Exception:
+        return None
+    total = int(input_ids.shape[0])
+    if rows < 1 or steps < 1 or total != rows * steps:
+        return None
+    # Image / per-sample extras would need slicing by sample: those batches are scored whole.
+    for value in kwargs.values():
+        if value is not None and not isinstance(value, (bool, int, float, str)):
+            return None
+    # The permutation shuffle_sequence_dict draws next, read without advancing the CPU generator.
+    state = torch.get_rng_state()
+    try:
+        order = torch.randperm(total)
+    finally:
+        torch.set_rng_state(state)
+    order = order.to(input_ids.device)
+    return [order[start : start + rows] for start in range(0, total, rows)]
+
+
+def _unsloth_grpo_score_micro_batches(
+    trainer,
+    model,
+    input_ids,
+    attention_mask,
+    logits_to_keep,
+    batch_size,
+    compute_entropy,
+    row_groups,
+    kwargs,
+    max_left_pad,
+):
+    """Score each micro-batch alone over the batch's window, then scatter the rows back into batch order."""
+    outputs = []
+    trainer._unsloth_grpo_micro_batch_scoring = True
+    trainer._unsloth_grpo_micro_batch_left_pad = int(max_left_pad)
+    try:
+        for rows in row_groups:
+            outputs.append(
+                trainer._get_per_token_logps_and_entropies(
+                    model,
+                    input_ids[rows],
+                    attention_mask[rows],
+                    logits_to_keep,
+                    batch_size,
+                    compute_entropy,
+                    False,
+                    **kwargs,
+                )
+            )
+    finally:
+        trainer._unsloth_grpo_micro_batch_scoring = False
+        trainer._unsloth_grpo_micro_batch_left_pad = None
+
+    def _merge(parts):
+        if any(part is None for part in parts):
+            return None
+        merged = parts[0].new_zeros((input_ids.shape[0],) + tuple(parts[0].shape[1:]))
+        for rows, part in zip(row_groups, parts):
+            merged[rows] = part
+        return merged
+
+    trainer._unsloth_grpo_micro_batch_scored = (
+        getattr(trainer, "_unsloth_grpo_micro_batch_scored", 0) + 1
+    )
+    merged = [_merge([out[0] for out in outputs]), _merge([out[1] for out in outputs])]
+    return tuple(merged + list(outputs[0][2:]))
+
+
 def _unsloth_grpo_old_logps_store(trainer):
     """num_iterations > 1, generation aligned to an optimizer step: the first loss pass of each micro-batch
     scores the rollout policy (pi_old), so reuse it. Not with dropout or a zoo that cannot return logps."""
@@ -7540,6 +7713,7 @@ UnslothEfficientGRPO = RL_REPLACEMENTS["UnslothEfficientGRPO"]
 grpo_accumulated_loss = RL_REPLACEMENTS["grpo_accumulated_loss"]
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_autocast_forced_float32))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_autocast))
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_training_stance))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_packing_leaks))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_enable_packed_varlen))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_refuse_boundary_blind_packing))
@@ -7581,6 +7755,8 @@ RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_sample_weigh
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_rollout_logps_as_old))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_old_logps_from_new))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_old_logps_store))
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_policy_micro_batches))
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_score_micro_batches))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_trl_masks_unscorable))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_sample_weight))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_npr_settings))
@@ -8066,6 +8242,15 @@ def grpo_trainer_compute_loss(function_name, function):
         else:
             _unsloth_grpo_defer_metric(self, self._metrics["completion_length"], completion_length)
             _unsloth_grpo_defer_metric(self, self._metrics["kl"], mean_kl)
+        # Reuses the loss's entropy mean (set only if it scored entropies); no extra vocab pass.
+        _entropy_mean = self.__dict__.pop("_unsloth_grpo_entropy_mean", None)
+        if _entropy_mean is not None:
+            _entropy_target = (
+                self._metrics[mode]["entropy"]
+                if "train" in self._metrics
+                else self._metrics["entropy"]
+            )
+            _unsloth_grpo_defer_metric(self, _entropy_target, _entropy_mean)
 
         if delta is not None and (
             (self.use_vllm and getattr(self, "vllm_importance_sampling_correction", False))

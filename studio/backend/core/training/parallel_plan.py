@@ -337,7 +337,19 @@ def model_facts(
             if callable(getattr(config, "get_text_config", None))
             else config
         )
-        experts = getattr(text, "num_local_experts", None) or getattr(text, "num_experts", None)
+        experts = next(
+            (
+                getattr(text, key)
+                for key in (
+                    "num_local_experts",
+                    "num_experts",
+                    "n_routed_experts",
+                    "moe_num_experts",
+                )
+                if isinstance(getattr(text, key, None), int) and getattr(text, key)
+            ),
+            None,
+        )
         if isinstance(experts, int):
             facts["num_experts"] = experts
     return facts
@@ -392,12 +404,34 @@ def _normalize_spec(raw: Optional[str]) -> str:
     return ",".join(f"{p}=1" if p.lower() in _BARE_FLAGS else p for p in parts if p)
 
 
-def _spec_for(mode: str, world: int, custom: Optional[str]) -> str:
+def _ep_size(world: int, experts: Optional[int] = None) -> int:
+    """Expert parallel ranks for `world` GPUs: the largest ep dividing the world and the expert count with at
+    least 2 experts per rank (world / ep replica groups; models/ep_native.py ep_size_for). An ep past that leaves
+    ranks holding only zero padding experts (Mixtral's 8 at ep=8: 4 idle ranks, while ep=4 x 2 replicas holds the
+    same bytes per rank). The whole world when the count is unknown or no ep > 1 divides it."""
+    if not isinstance(experts, int) or isinstance(experts, bool) or experts < 2:
+        return world
+    sizes = [
+        ep
+        for ep in range(2, world + 1)
+        if world % ep == 0 and experts % ep == 0 and experts // ep >= 2
+    ]
+    return max(sizes) if sizes else world
+
+
+def _spec_for(
+    mode: str,
+    world: int,
+    custom: Optional[str],
+    experts: Optional[int] = None,
+) -> str:
     if mode == DDP:
         return f"dp={world}"
     if mode == FSDP2:
         return f"dp={world},fsdp=1"
-    if mode in (TP, PP, CP, EP):
+    if mode == EP:
+        return f"ep={_ep_size(world, experts)}"
+    if mode in (TP, PP, CP):
         return f"{_AXIS_OF_MODE[mode]}={world}"
     return _normalize_spec(custom)
 
@@ -650,7 +684,11 @@ def _mode_rows(host: dict, model: Optional[dict], request: dict, gpus: list) -> 
         ):
             try:
                 _core_check(
-                    _sizes_for(mode, n_gpus), model, host, {**request, "parallel_mode": mode}, gpus
+                    _sizes_for(mode, n_gpus, model.get("num_experts")),
+                    model,
+                    host,
+                    {**request, "parallel_mode": mode},
+                    gpus,
                 )
             except ParallelPlanError as exc:
                 reason = exc.payload["message"]
@@ -660,14 +698,18 @@ def _mode_rows(host: dict, model: Optional[dict], request: dict, gpus: list) -> 
     return rows
 
 
-def _sizes_for(mode: str, world: int) -> dict:
+def _sizes_for(
+    mode: str,
+    world: int,
+    experts: Optional[int] = None,
+) -> dict:
     sizes = {"dp": 1, "tp": 1, "pp": 1, "cp": 1, "ep": 1, "fsdp": False}
     if mode in (DDP, FSDP2):
         sizes["dp"] = world
         sizes["fsdp"] = mode == FSDP2
     elif mode == EP:
         sizes["dp"] = world
-        sizes["ep"] = world
+        sizes["ep"] = _ep_size(world, experts)
     else:
         sizes[_AXIS_OF_MODE[mode]] = world
     return sizes
@@ -901,8 +943,11 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
             'parallel_mode "ddp" or "fsdp2"',
         )
     world = len(gpus)
-    spec = _spec_for(requested, world, custom)
-    sizes = _parse_spec(spec, world) if requested == CUSTOM else _sizes_for(requested, world)
+    experts = model.get("num_experts")
+    spec = _spec_for(requested, world, custom, experts)
+    sizes = (
+        _parse_spec(spec, world) if requested == CUSTOM else _sizes_for(requested, world, experts)
+    )
     if requested == CUSTOM:
         core = host.get("core") or {}
         for axis, mode in (("ep", EP), ("tp", TP), ("pp", PP), ("cp", CP)):
@@ -918,6 +963,11 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
                 "parallel_mode_unavailable", CUSTOM, f"This Unsloth version has no {_LABEL[FSDP2]}."
             )
     _core_check(sizes, model, host, request, gpus)
+    if requested == EP and sizes["ep"] < world:
+        notes.append(
+            f"{experts} routed experts: expert parallel over {sizes['ep']} GPUs ({experts // sizes['ep']} experts "
+            f"each) x {world // sizes['ep']} replicas, so no GPU holds only padding experts."
+        )
     if requested == DDP and need is not None and not _fits(need, gpus):
         warnings.append(
             f"The model needs about {need:.1f} GB per GPU, which may not fit; FSDP2 shards it."

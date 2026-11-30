@@ -1564,6 +1564,8 @@ class ExternalProviderClient:
         extra_headers: Optional[dict] = None,
         managed_loopback: bool = False,
     ):
+        if provider_type == "github_copilot" and base_url.rstrip("/") != "https://github.com":
+            raise ValueError("GitHub Copilot subscription routing is fixed.")
         self.provider_type = provider_type
         self.api_type = api_type if provider_type == "custom" else "chat_completions"
         self.reasoning_config = (
@@ -1732,6 +1734,19 @@ class ExternalProviderClient:
         """tool_choice none disables all tools so they cannot bill or leak; top_k and penalties are opt-in.
         read_timeout widens the read timeout for a server that is silent while it reads a long prompt."""
         self.set_header_context(thread_id, model)
+
+        if self.provider_type == "github_copilot":
+            from core.inference.github_copilot import stream_chat
+            async for line in stream_chat(
+                self.api_key,
+                messages,
+                model,
+                tools = tools,
+                enabled_tools = enabled_tools,
+                response_format = response_format,
+            ):
+                yield line
+            return
         tool_choice_disabled = (
             isinstance(tool_choice, str) and tool_choice.strip().lower() == "none"
         )
@@ -3263,7 +3278,7 @@ class ExternalProviderClient:
                         ):
                             yield (
                                 f"data: "
-                                f"{_json.dumps({'id': completion_id, 'object': 'chat.completion.chunk', 'choices': [{'index': 0, 'delta': {}, 'finish_reason': None}], '_toolEvent': {'type': 'container_invalidated'}})}"
+                                f"{_json.dumps({'id': completion_id, 'object': 'chat.completion.chunk', 'choices': [{'index': 0, 'delta': {}, 'finish_reason': None}], '_toolEvent': {'type': 'container_invalidated', 'provider_type': 'anthropic'}})}"
                             )
                     yield _error_sse_line(
                         response.status_code,
@@ -3878,6 +3893,7 @@ class ExternalProviderClient:
                                     {
                                         "type": "container_ready",
                                         "container_id": latched_container_id,
+                                        "provider_type": "anthropic",
                                     }
                                 )
                                 container_id_emitted = True
@@ -4115,6 +4131,10 @@ class ExternalProviderClient:
         _remote_image_count = 0
         _remote_image_total_bytes = 0
         _gemini_image_parts: dict[tuple[int, int], dict[str, Any]] = {}
+        latest_user = next(
+            (i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"),
+            None,
+        )
         for msg_idx in range(len(messages) - 1, -1, -1):
             msg = messages[msg_idx]
             content = msg.get("content")
@@ -4139,16 +4159,31 @@ class ExternalProviderClient:
                     elif b64data:
                         # data: URLs share the same caps as fetched URLs so inline payloads do not bypass
                         # them.
-                        _data_approx_bytes = (len(b64data) * 3) // 4
-                        if _remote_image_count >= _GEMINI_REMOTE_IMAGE_MAX_COUNT:
+                        padding = 2 if b64data.endswith("==") else int(b64data.endswith("="))
+                        _data_approx_bytes = (len(b64data) * 3) // 4 - padding
+                        count_exceeded = _remote_image_count >= _GEMINI_REMOTE_IMAGE_MAX_COUNT
+                        bytes_exceeded = (
+                            _remote_image_total_bytes + _data_approx_bytes
+                            > _GEMINI_REMOTE_IMAGE_MAX_TOTAL_BYTES
+                        )
+                        if msg_idx == latest_user and (count_exceeded or bytes_exceeded):
+                            limit = (
+                                f"{_GEMINI_REMOTE_IMAGE_MAX_COUNT} images"
+                                if count_exceeded
+                                else f"{_GEMINI_REMOTE_IMAGE_MAX_TOTAL_BYTES // (1024 * 1024)} MiB of image data"
+                            )
+                            yield _error_sse_line(
+                                400,
+                                f"Studio sends up to {limit} per request to Gemini. Remove or resize images and try again.",
+                                self.provider_type,
+                            )
+                            return
+                        if count_exceeded:
                             logger.info(
                                 "Gemini inlineData: per-request count cap %d reached, dropping image",
                                 _GEMINI_REMOTE_IMAGE_MAX_COUNT,
                             )
-                        elif (
-                            _remote_image_total_bytes + _data_approx_bytes
-                            > _GEMINI_REMOTE_IMAGE_MAX_TOTAL_BYTES
-                        ):
+                        elif bytes_exceeded:
                             logger.info(
                                 "Gemini inlineData: per-request byte cap reached, dropping image",
                             )
@@ -7456,6 +7491,9 @@ class ExternalProviderClient:
 
     async def list_models(self) -> list[dict[str, Any]]:
         """return each provider's OpenAI-compatible /models entries, including Anthropic."""
+        if self.provider_type == "github_copilot":
+            from core.inference.github_copilot import list_models
+            return await list_models(self.api_key)
         if self.provider_type == "openrouter":
             return await self._list_openrouter_models()
         if self.provider_type == "cohere" and (urlparse(self.base_url).hostname or "").lower() in (

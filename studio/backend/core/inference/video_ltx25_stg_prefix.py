@@ -20,6 +20,8 @@ STG_PREFIX_ENV = "UNSLOTH_LTX25_STG_PREFIX"
 STG_PREFIX_CHECK_ENV = "UNSLOTH_LTX25_STG_PREFIX_CHECK"
 _OFF = ("0", "off", "false", "no", "disable", "disabled")
 _ON = ("1", "on", "true", "yes", "force")
+# Mirrors diffusion_speed.SPEED_OFF (not imported to keep this module light).
+SPEED_OFF = "off"
 _TRANSFORMER_CLS = "LTX2VideoTransformer3DModel"
 _STATE_ATTR = "_unsloth_stg_prefix_state"
 _BLOCKS_ATTR = "transformer_blocks"
@@ -75,6 +77,17 @@ def auto_decline(runner: Any) -> Optional[str]:
     if not passes(found):
         return f"Auto: the quality verdict for {device} does not pass"
     return None
+
+
+def incumbent_token(runner: Any) -> str:
+    """``on`` if the incumbent CFG + STG path reuses the STG prefix (forced, or Auto with a card verdict), else ``off``."""
+    mode = stg_prefix_mode()
+    if mode is None:
+        try:
+            mode = auto_decline(runner) is None
+        except Exception:  # noqa: BLE001 - unreadable: the reuse declines, so the incumbent is the stock prefix
+            mode = False
+    return "on" if mode else "off"
 
 
 def stg_prefix_check_enabled() -> bool:
@@ -499,11 +512,20 @@ def stg_prefix_reuse(
     runner: Any,
     call: dict,
     logger: Any = None,
+    speed_mode: Optional[str] = None,
 ):
     """Around one dev ``runner(**call)``: the STG call starts from the CFG call's positive rows. A no-op when off or
-    declined (Auto without a passing verdict for the card included)."""
+    declined (Auto without a passing verdict for the card included). ``speed_mode`` ``off`` (bit-exact)
+    declines: reuse matches the stock prefix only to rounding."""
     mode = stg_prefix_mode()
     if mode is False:
+        yield None
+        return
+    if str(speed_mode or "").strip().lower() == SPEED_OFF:
+        reason = "speed_mode=off keeps the output bit-identical"
+        _decline(reason)
+        if logger is not None:
+            logger.info("ltx25.stg_prefix: declined (%s)", reason)
         yield None
         return
     transformer = getattr(runner, "transformer", None)

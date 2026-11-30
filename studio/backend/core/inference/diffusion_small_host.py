@@ -66,6 +66,8 @@ SPILL_DIR_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST_SPILL_DIR"
 _SPILL_DISK_MARGIN_MIB = 2048
 # host bytes quantisation holds at once (bias, scale, D2H staging)
 _SPILL_TRANSIENT_MIB = 256
+# Same-width dense encoder: encode RAM ~2x its table; in-RAM route OOM-killed on 12.7 GB T4.
+_DENSE_TE_EMBED_FACTOR = 2
 _SPILL_ALIGN = 64
 _SPILL_PREFIX = "unsloth-int8-spill-"
 # a spill here would be RAM again
@@ -670,15 +672,17 @@ def _spill_choice(
     dit = sum(c.mib // 2 for n, c in converted.items() if n in INT8_DENOISER_NAMES)
     if not dit or spill_free_mib is None or spill_disabled():
         return False, route
-    short = available is not None and route + reserve > int(available)
-    if not (short or spill_forced()) or dit + _SPILL_DISK_MARGIN_MIB > int(spill_free_mib):
-        return False, route
     # route holds a widened encoder embedding only; a same-width one joins here
     embed = sum(
         c.embed_mib * _itemsize(compute) // _itemsize(c.dtype)
         for n, c in converted.items()
         if n.startswith("text_encoder") and not _widened_embed_mib(c, compute)
     )
+    short = available is not None and route + _DENSE_TE_EMBED_FACTOR * embed + reserve > int(
+        available
+    )
+    if not (short or spill_forced()) or dit + _SPILL_DISK_MARGIN_MIB > int(spill_free_mib):
+        return False, route
     return True, route - dit + embed + _SPILL_TRANSIENT_MIB
 
 
