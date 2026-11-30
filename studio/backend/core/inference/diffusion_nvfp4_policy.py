@@ -225,12 +225,10 @@ _ADAPTER_BASE_SEGMENT = "base_layer"
 
 
 def _is_adapter_linear(fqn: str) -> bool:
-    """A Linear inside an adapter (PEFT ``lora_A`` / ``lora_B`` ...), not one of the model's own."""
     return any(part.startswith("lora_") for part in fqn.split("."))
 
 
 def _logical_fqn(fqn: str) -> str:
-    """``fqn`` without the ``base_layer`` hops a PEFT / LoKR wrapper adds."""
     return ".".join(part for part in fqn.split(".") if part != _ADAPTER_BASE_SEGMENT)
 
 
@@ -261,8 +259,7 @@ def assign_precisions(
         require_bf16 = True,
         require_divisible = require_divisible,
     )
-    # Adapters baked at load (PEFT LoRA, LoKR) stay bf16 outside the policy; their base Linears are policed by
-    # the name they have without the adapter, so the rules and counts see the plain model.
+    # Adapter Linears stay bf16 outside the policy; base Linears are matched without PEFT's base_layer hop.
     linears = [
         (fqn, module)
         for fqn, module in transformer.named_modules()

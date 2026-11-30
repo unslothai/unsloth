@@ -990,8 +990,7 @@ _NATIVE_LORA_FAMILY_TOKENS = (
     "stable-diffusion",
 )
 # Adapters bake on the dense transformer BEFORE torchao quantize_ + compile: peft's
-# TorchaoLoraLinear needs quantizer metadata a manual quantize_ lacks. nvfp4 bakes the same way, per-layer policies
-# included: only base Linears are quantized, adapters stay bf16.
+# TorchaoLoraLinear needs quantizer metadata a manual quantize_ lacks.
 _DIFFUSERS_LORA_BAKED_QUANT = ("int8", "fp8", "nvfp4")
 # Prototype schemes with no validated LoRA path (and no shipped families needing one).
 _DIFFUSERS_LORA_BLOCKED_QUANT = ("mxfp8",)

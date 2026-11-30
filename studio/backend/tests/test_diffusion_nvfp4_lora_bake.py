@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A per-layer NVFP4 policy sees the plain model when LoRAs are baked: adapter Linears stay bf16, base Linears
-are matched without PEFT's ``base_layer`` hop."""
-
 from __future__ import annotations
 
 import pytest
@@ -82,7 +79,6 @@ def test_policy_assignment_is_unchanged_by_attached_adapters():
     model = _with_lora(_model())
     assert any(".lora_A." in n for n, _ in model.named_modules())
     baked = assign_precisions(model, _POLICY, min_features = 16)
-    # Same precisions on the same layers, addressed through the adapter's base_layer.
     unwrapped = {k.replace(".base_layer", ""): v for k, v in baked.items()}
     assert unwrapped == plain
     assert all(".lora_" not in k for k in baked)

@@ -83,7 +83,6 @@ def test_supports_lora_matrix():
         transformer_quant = "int8",
         compiled = True,
     )
-    # nvfp4 bakes like int8 / fp8; mxfp8 has no validated LoRA path.
     assert dl.supports_lora(
         engine = "diffusers", family = "flux.1", model_kind = "single_file", transformer_quant = "nvfp4"
     )

@@ -50,7 +50,6 @@ test("an NVFP4 build bakes LoRAs at load like INT8 / FP8", () => {
   assert.match(loraReloadReason(nvfp4, [{ id: "tarot", weight: 1 }]) ?? "", /NVFP4 build takes LoRAs only when it loads/);
   const baked = { ...nvfp4, baked_lora_specs: [{ id: "tarot", weight: 1 }] };
   assert.equal(loraReloadReason(baked, [{ id: "tarot", weight: 0.4 }]), null);
-  // MXFP8 still has no LoRA path: the backend reports supports_lora false and its reason, never a reload offer.
   assert.equal(loraReloadReason({ ...int8(), transformer_quant: "mxfp8", supports_lora: false }, [{ id: "a", weight: 1 }]), null);
 });
 
