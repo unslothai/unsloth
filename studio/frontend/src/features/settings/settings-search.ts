@@ -567,7 +567,7 @@ const LEARNED_MEMORY_KEYWORDS =
 const UNTRANSLATED_ROWS: Partial<
   Record<SettingsTab, readonly UntranslatedRow[]>
 > = {
-  chat: [
+  personalization: [
     {
       label: "Memory",
       keywords: LEARNED_MEMORY_KEYWORDS,

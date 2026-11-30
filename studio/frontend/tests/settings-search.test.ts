@@ -287,7 +287,7 @@ const translate = (key: string): string =>
       en,
     ) as string;
 
-function searchTab(tab: "chat" | "resources", query: string): string[] {
+function searchTab(tab: "personalization" | "resources", query: string): string[] {
   const index = createSettingsSearchIndex({
     desktop: false,
     closeToTray: false,
@@ -298,7 +298,9 @@ function searchTab(tab: "chat" | "resources", query: string): string[] {
     tab,
     translate,
   );
-  const tabHaystack = normalizeSearchText(tab === "chat" ? "Chat" : "System");
+  const tabHaystack = normalizeSearchText(
+    tab === "personalization" ? "Personalization" : "System",
+  );
   const tokens = searchTokens(query);
   return rows
     .filter((row) => searchRowMatches(row, tabHaystack, tokens))
@@ -306,7 +308,7 @@ function searchTab(tab: "chat" | "resources", query: string): string[] {
 }
 
 test("searching memory finds the learned memory rows, in render order", () => {
-  const hits = searchTab("chat", "Memory");
+  const hits = searchTab("personalization", "Memory");
   for (const label of [
     "Memory",
     "Use memory",
@@ -316,8 +318,8 @@ test("searching memory finds the learned memory rows, in render order", () => {
     assert.ok(hits.includes(label), `"Memory" finds ${label}`);
   }
   assert.ok(hits.indexOf("Memory") < hits.indexOf("Custom instructions"));
-  assert.ok(searchTab("chat", "remember facts").includes("Use memory"));
-  assert.ok(searchTab("chat", "memories").includes("Use memory"));
+  assert.ok(searchTab("personalization", "remember facts").includes("Use memory"));
+  assert.ok(searchTab("personalization", "memories").includes("Use memory"));
 });
 
 test("every learned memory label is a rendered scroll target", async () => {
@@ -340,9 +342,9 @@ test("words match in any order and may name the tab", () => {
       en.settings.resources.modelMemory.keepResident,
     ),
   );
-  assert.ok(searchTab("chat", "chat memory").includes("Use memory"));
-  assert.equal(searchTab("chat", "chat").length < 15, true);
-  assert.deepEqual(searchTab("chat", "memory zzzz"), []);
+  assert.ok(searchTab("personalization", "personalization memory").includes("Use memory"));
+  assert.equal(searchTab("personalization", "personalization").length < 15, true);
+  assert.deepEqual(searchTab("personalization", "memory zzzz"), []);
 });
 
 test("search ignores case and accents", () => {
