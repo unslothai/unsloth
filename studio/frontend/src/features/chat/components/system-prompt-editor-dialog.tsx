@@ -45,6 +45,9 @@ type SystemPromptEditorDialogProps = SystemPromptEditorValue & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSave: (value: SystemPromptEditorValue) => void;
+  /** An unsaved edit held by the caller, so it survives the body remounting. */
+  draft?: SystemPromptEditorValue | null;
+  onDraftChange?: (draft: SystemPromptEditorValue) => void;
   title: string;
   description: string;
   helperText: string;
@@ -72,6 +75,8 @@ function SystemPromptEditorBody({
   systemPrompt,
   systemVariables,
   onSave,
+  draft,
+  onDraftChange,
   onClose,
   title,
   description,
@@ -79,12 +84,24 @@ function SystemPromptEditorBody({
 }: Omit<SystemPromptEditorDialogProps, "open" | "onOpenChange"> & {
   onClose: () => void;
 }) {
-  const [promptDraft, setPromptDraft] = useState(systemPrompt);
-  const [variablesDraft, setVariablesDraft] = useState(systemVariables);
+  const [promptDraft, setPromptState] = useState(
+    draft?.systemPrompt ?? systemPrompt,
+  );
+  const [variablesDraft, setVariablesState] = useState(
+    draft?.systemVariables ?? systemVariables,
+  );
+  const setPromptDraft = (value: string) => {
+    setPromptState(value);
+    onDraftChange?.({ systemPrompt: value, systemVariables: variablesDraft });
+  };
+  const setVariablesDraft = (value: string) => {
+    setVariablesState(value);
+    onDraftChange?.({ systemPrompt: promptDraft, systemVariables: value });
+  };
   const [variablesOpen, setVariablesOpen] = useState(
     () =>
-      systemVariables.trim().length > 0 ||
-      PROMPT_VARIABLE_PATTERN.test(systemPrompt),
+      variablesDraft.trim().length > 0 ||
+      PROMPT_VARIABLE_PATTERN.test(promptDraft),
   );
   const variablesError = getPromptVariablesError(variablesDraft);
   const dirty =

@@ -673,6 +673,9 @@ export function ChatSettingsPanel({
   const baseContext = loadedContextLength;
   const [presetNameInput, setPresetNameInput] = useState(activePreset);
   const [systemPromptEditorOpen, setSystemPromptEditorOpen] = useState(false);
+  // Held here, not in the dialog: the Sheet/aside switch at the compact breakpoint remounts it.
+  const [systemPromptEditorDraft, setSystemPromptEditorDraft] =
+    useState<SystemPromptEditorValue | null>(null);
   // Raw draft until blur: clamping mid-entry would rewrite the box.
   const [seedDraft, setSeedDraft] = useState<string | null>(null);
   // Save's mousedown blurs before React re-renders, so onClick needs this pre-blur commit value.
@@ -1020,6 +1023,7 @@ export function ChatSettingsPanel({
   }
 
   function openSystemPromptEditor() {
+    setSystemPromptEditorDraft(null);
     setSystemPromptEditorOpen(true);
   }
 
@@ -1723,6 +1727,8 @@ export function ChatSettingsPanel({
         systemPrompt={currentSystemPrompt}
         systemVariables={currentSystemVariables}
         onSave={saveSystemPromptEditor}
+        draft={systemPromptEditorDraft}
+        onDraftChange={setSystemPromptEditorDraft}
         title="Edit System Prompt"
         description="This prompt is part of the current configuration and saves with the preset."
         helperText="Use this for longer edits. Save writes back to the active configuration only. Insert variables with {{ env }}."
