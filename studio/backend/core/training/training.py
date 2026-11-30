@@ -4,6 +4,7 @@
 """Each job runs in a fresh spawn subprocess so transformers versions can switch between jobs."""
 
 from core.inference.inference_gate import pauses_background_embedding
+from core.training.early_stopping import EARLY_STOPPING_SNAPSHOT_PREFIX
 from core.training.account_jobs import (
     account_is_retired,
     account_process_spec,
@@ -701,8 +702,11 @@ def _s3_dataset_name(s3_dataset: Any) -> Optional[str]:
     return f"s3://{bucket}/{prefix}" if prefix else f"s3://{bucket}"
 
 
-def _cleanup_cancelled_checkpoints(output_dir: Union[str, os.PathLike]) -> None:
-    """Deletes only tmp-checkpoint-<step> partials and skips symlinks, so nothing outside output_dir."""
+def _cleanup_cancelled_checkpoints(
+    output_dir: Union[str, os.PathLike], *, partials: bool = True
+) -> None:
+    """Deletes tmp-checkpoint-<step> partials (when ``partials``) and early-stopping snapshots a killed
+    worker left behind; skips symlinks, so nothing outside output_dir."""
     if account_is_retired():
         return
     out = Path(output_dir)
@@ -726,7 +730,10 @@ def _cleanup_cancelled_checkpoints(output_dir: Union[str, os.PathLike]) -> None:
     for entry in out.iterdir():
         if not entry.is_dir() or entry.is_symlink():
             continue
-        if not _HF_TMP_CHECKPOINT_RE.match(entry.name):
+        if not (
+            (partials and _HF_TMP_CHECKPOINT_RE.match(entry.name))
+            or entry.name.startswith(EARLY_STOPPING_SNAPSHOT_PREFIX)
+        ):
             continue
         try:
             shutil.rmtree(entry, ignore_errors = False)
@@ -734,7 +741,7 @@ def _cleanup_cancelled_checkpoints(output_dir: Union[str, os.PathLike]) -> None:
         except OSError as exc:
             logger.warning("Could not remove %s: %s", entry, exc)
     logger.info(
-        "Cancelled-run cleanup removed %d in-flight tmp-checkpoint dir(s) under %s",
+        "Stopped-run cleanup removed %d in-flight dir(s) under %s",
         removed,
         out,
     )
@@ -2533,9 +2540,9 @@ class TrainingBackend:
         if self._pump_thread is not None and self._pump_thread.is_alive():
             self._pump_thread.join(timeout = 8.0)
 
-        if cancelled and output_dir and not account_is_retired():
+        if output_dir and not account_is_retired():
             try:
-                _cleanup_cancelled_checkpoints(output_dir)
+                _cleanup_cancelled_checkpoints(output_dir, partials = cancelled)
             except Exception:
                 logger.exception(
                     "Failed to clean up cancelled-run checkpoints under %s",

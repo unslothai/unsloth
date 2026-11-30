@@ -167,3 +167,33 @@ def test_non_numeric_tmp_checkpoint_suffix_preserved(outputs_setup):
     assert user_final.exists(), "user dir tmp-checkpoint-final must be preserved"
     assert user_backup.exists(), "user dir tmp-checkpoint-backup must be preserved"
     assert user_notes.exists(), "user dir tmp-checkpoint-user-notes must be preserved"
+
+
+@pytest.mark.parametrize("cancelled", [True, False])
+def test_force_terminate_removes_early_stopping_snapshots(outputs_setup, cancelled):
+    """A killed worker never deletes its disk-backed best weights, so the parent does."""
+    import threading
+    from types import SimpleNamespace
+
+    from core.training import training
+
+    out = outputs_setup / "run-killed"
+    out.mkdir()
+    checkpoint = _mk_dir(out, "checkpoint-10")
+    partial = _mk_dir(out, "tmp-checkpoint-20")
+    snapshot = _mk_dir(out, ".studio-early-stopping-abc123")
+    backend = training.TrainingBackend.__new__(training.TrainingBackend)
+    backend.__dict__.update(
+        _lock = threading.Lock(),
+        _proc = SimpleNamespace(pid = 4242, is_alive = lambda: False, join = lambda timeout = None: None),
+        _cancel_requested = cancelled,
+        _cancel_cleanup_output_dir = out if cancelled else None,
+        _output_dir = None if cancelled else out,
+        _pump_thread = None,
+    )
+
+    backend.force_terminate()
+
+    assert not snapshot.exists()
+    assert checkpoint.exists()
+    assert partial.exists() is not cancelled

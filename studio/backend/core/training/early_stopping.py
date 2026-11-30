@@ -23,6 +23,7 @@ logger = get_logger(__name__)
 MAX_EARLY_STOPPING_PATIENCE = 1000
 _EARLY_STOPPING_DIR = "studio_early_stopping"
 _EARLY_STOPPING_STATE = "studio_early_stopping.safetensors"
+EARLY_STOPPING_SNAPSHOT_PREFIX = ".studio-early-stopping-"
 # Keep smaller snapshots in memory and stream larger snapshots to disk.
 MAX_BEST_WEIGHTS_BYTES = 2 << 30
 
@@ -44,7 +45,9 @@ class _DiskBestWeights:
 
         if output_dir:
             Path(output_dir).mkdir(parents = True, exist_ok = True)
-        directory = tempfile.TemporaryDirectory(prefix = ".studio-early-stopping-", dir = output_dir)
+        directory = tempfile.TemporaryDirectory(
+            prefix = EARLY_STOPPING_SNAPSHOT_PREFIX, dir = output_dir
+        )
         snapshot = cls(Path(directory.name) / "weights.pt", uuid.uuid4().hex, directory)
         try:
             # torch.save copies one storage at a time to the host, so no full host copy is built.
