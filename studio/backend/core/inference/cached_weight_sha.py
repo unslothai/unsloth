@@ -18,6 +18,8 @@ ENV_DISABLE = "UNSLOTH_REUSE_CACHED_PICKLE_WEIGHTS"
 _CHUNK = 8 * 1024 * 1024
 ENV_READ_AHEAD = "UNSLOTH_WEIGHT_SHA256_READ_AHEAD"
 _READ_AHEAD_CHUNKS = 4
+# Below this the thread's 4 x 8 MiB buffers cost more than the overlap saves (1 MiB: 0.66 vs 9.7 ms)
+_READ_AHEAD_MIN_BYTES = 64 * 1024 * 1024
 # Hub misses retry after _MISS_TTL_S, branch answers after _MUTABLE_TTL_S; commit-id answers never expire.
 _MISS_TTL_S = 60.0
 _MUTABLE_TTL_S = 300.0
@@ -157,7 +159,11 @@ def _digest_serial(real: str) -> Optional[str]:
 
 def _digest_file(real: str) -> Optional[str]:
     """sha256 of ``real``; reads overlap hashing on a thread because both release the GIL."""
-    if not read_ahead_enabled():
+    try:
+        small = os.path.getsize(real) < _READ_AHEAD_MIN_BYTES
+    except OSError:
+        return None
+    if small or not read_ahead_enabled():
         return _digest_serial(real)
     import queue
 
@@ -198,7 +204,10 @@ def _digest_file(real: str) -> Optional[str]:
                 full.put(exc)
 
         worker = threading.Thread(target = _reader, name = "weight-sha256-read", daemon = True)
-        worker.start()
+        try:
+            worker.start()
+        except RuntimeError:
+            return _digest_serial(real)
         digest = hashlib.sha256()
         try:
             while True:

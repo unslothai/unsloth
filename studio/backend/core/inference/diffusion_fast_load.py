@@ -451,17 +451,22 @@ def start_te_prefetch(
     """Single thread, 1 MiB reads: 8 threads x 64 MiB slowed the int8 probe warm-up from 32 to 51 s on a Colab L4."""
     if not te_prefetch_enabled() or not paths or after is None:
         return None
-    return start_prefetch(
-        paths,
-        logger = logger,
-        after = after,
-        threads = _PREFETCH_TE_THREADS,
-        read_bytes = _PREFETCH_TE_READ_BYTES,
-        min_bytes = min_bytes,
-        reserved_bytes = after.need,
-        thread_prefix = _PREFETCH_TE_THREAD_PREFIX,
-        what = " (text encoder, after the load prefetch)",
-    )
+    try:
+        return start_prefetch(
+            paths,
+            logger = logger,
+            after = after,
+            threads = _PREFETCH_TE_THREADS,
+            read_bytes = _PREFETCH_TE_READ_BYTES,
+            min_bytes = min_bytes,
+            reserved_bytes = after.need,
+            thread_prefix = _PREFETCH_TE_THREAD_PREFIX,
+            what = " (text encoder, after the load prefetch)",
+        )
+    except Exception as exc:  # noqa: BLE001
+        if logger is not None:
+            logger.debug("diffusion.prefetch: text encoder read-ahead skipped (%r)", exc)
+        return None
 
 
 def start_load_prefetch(
