@@ -604,3 +604,34 @@ test("a mixed legacy thread keeps its loaded chain when nothing was deleted", ()
   assert.equal(changed, false);
   assert.equal(imported, false);
 });
+
+test("deleting the first prompt elsewhere keeps the turns that became roots", () => {
+  const initial = {
+    headId: "a1",
+    messages: [
+      { parentId: null, message: userRuntime("u1", "u1") },
+      { parentId: "u1", message: assistantRuntime("a1", "a1") },
+    ],
+  };
+  const server = [stored("u2", "user", null, 3), stored("a2", "assistant", "u2", 4)];
+  let output: typeof initial | undefined;
+  const view = {
+    threadListItem: () => ({ getState: () => ({ remoteId: "thread-1" }) }),
+    thread: () => ({
+      export: () => initial,
+      import: (updated: typeof initial) => { output = updated; },
+    }),
+  };
+  const changed = reconcileOrdinarySavedMessagesInView(view as never, "thread-1", server, {
+    editingMessageId: null,
+    toThreadMessage: toRuntime,
+    idsAtRead: new Set(["u1", "a1"]),
+    topology: { messages: server, confirmedAtRead: new Set(["u1", "a1"]) },
+  });
+  assert.equal(changed, true);
+  assert.deepEqual(output?.messages.map(({ message, parentId }) => [message.id, parentId]), [
+    ["u2", null],
+    ["a2", "u2"],
+  ]);
+  assert.equal(output?.headId, "a2");
+});

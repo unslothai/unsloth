@@ -2589,6 +2589,17 @@ function useStudioRuntimeAdapters(
               }),
               runningAtRead,
             });
+            if (applied) {
+              try {
+                const thread = aui.thread();
+                const speakingId = thread.getState().speech?.messageId;
+                if (speakingId && !thread.export().messages.some(({ message }) => message.id === speakingId)) {
+                  thread.stopSpeaking();
+                }
+              } catch {
+                // Playback ended between reading the state and stopping it.
+              }
+            }
             if (!applied && backendMessages && parentsAtRead) {
               const currentIds = new Set(backendMessages.map(({ id }) => id));
               for (const id of confirmedAtRead) {

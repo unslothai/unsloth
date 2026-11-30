@@ -154,6 +154,7 @@ export function appendExternalStoredTurns(
   storedMessages: readonly MessageRecord[],
   toThreadMessage: (record: MessageRecord) => ThreadMessage,
   idsAtRead?: ReadonlySet<string>,
+  includeRoots = false,
 ): ExportedMessageRepository | null {
   if (exported.messages.some((item) => item.message.status?.type === "running")) {
     return null;
@@ -171,16 +172,19 @@ export function appendExternalStoredTurns(
     progressed = false;
     for (const message of pending) {
       if (known.has(message.id)) continue;
-      if (!message.parentId || !known.has(message.parentId)) continue;
+      if (message.parentId ? !known.has(message.parentId) : !includeRoots) continue;
       known.add(message.id);
-      appended.push({ parentId: message.parentId, message: toThreadMessage(message) });
+      appended.push({ parentId: message.parentId ?? null, message: toThreadMessage(message) });
       progressed = true;
     }
   }
   if (appended.length === 0) return null;
 
   // Same leaf policy as the history loader; a head on another branch stays put.
-  const leaf = resolveSavedBranchHead([...storedMessages], exported.headId);
+  const leaf = resolveSavedBranchHead(
+    [...storedMessages],
+    exported.headId ?? appended.at(-1)?.message.id,
+  );
   const headId = leaf && known.has(leaf) ? leaf : (exported.headId ?? null);
   return { ...exported, headId, messages: [...exported.messages, ...appended] };
 }
@@ -301,7 +305,11 @@ export function reconcileOrdinarySavedMessagesInView(
     if (!changed && !extended && !topology) {
       return false;
     }
-    thread.import(topology ?? extended ?? patched);
+    // Deleting the old root leaves the server's surviving turns as new roots.
+    const regrown = topology
+      ? appendExternalStoredTurns(topology, storedMessages, options.toThreadMessage, undefined, true)
+      : null;
+    thread.import(regrown ?? topology ?? extended ?? patched);
     return true;
   } catch {
     return false;

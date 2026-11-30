@@ -32,3 +32,11 @@ test("deletion checks read confirmations from the network layer", () => {
   assert.match(recover, /const confirmedAtRead = confirmedChatMessageIds\(remoteId\);/);
   assert.doesNotMatch(RUNTIME, /rememberConfirmed/);
 });
+
+test("a reconcile that removes the message being read aloud stops the reading", () => {
+  const recover = slice("const recoverCurrentThread = ", "const unsubscribeWake");
+  assert.match(
+    recover,
+    /if \(applied\) \{[\s\S]*?speech\?\.messageId;[\s\S]*?thread\.stopSpeaking\(\);/,
+  );
+});
