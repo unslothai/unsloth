@@ -8,6 +8,7 @@ logsumexp its backward needs)."""
 import pytest
 import torch
 import torch.utils.checkpoint
+from fake_torch_build import set_torch_build  # tests/_shared, on sys.path via tests/conftest.py
 from torch.utils._python_dispatch import TorchDispatchMode
 
 ad = pytest.importorskip("unsloth.utils.attention_dispatch")
@@ -112,7 +113,7 @@ def _force_saved_attention(monkeypatch):
     monkeypatch.setenv("UNSLOTH_GC_SAVE_ATTENTION", "1")
     # A ROCm build keeps the explicit setting off (its GPU SDPA kernels are not intercepted); these tests
     # run the CPU kernel, which is intercepted on every build.
-    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    set_torch_build(monkeypatch, None)
 
 
 def test_replay_reuses_the_attention_output(monkeypatch, checkpointing):
@@ -198,7 +199,7 @@ def _fake_gpu(monkeypatch, capability = (8, 0)):
 
     monkeypatch.delenv("UNSLOTH_GC_SAVE_ATTENTION", raising = False)
     monkeypatch.setattr(SA, "_AUTO_ACTIVE", [False])
-    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    set_torch_build(monkeypatch, None)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: capability)
@@ -229,7 +230,7 @@ def test_auto_mode_off_on_unmeasured_gpu_and_rocm(monkeypatch):
     _fake_gpu(monkeypatch, (10, 0))
     assert ad._load_saved_attention() == (None, None)
     _fake_gpu(monkeypatch, (8, 0))
-    monkeypatch.setattr(torch.version, "hip", "6.4", raising = False)
+    set_torch_build(monkeypatch, "6.4")
     assert ad._load_saved_attention() == (None, None)
 
 
@@ -239,7 +240,7 @@ def test_auto_mode_on_measured_rocm_registers_the_selector(monkeypatch):
     import types
 
     _fake_gpu(monkeypatch, (11, 5))
-    monkeypatch.setattr(torch.version, "hip", "7.13.0", raising = False)
+    set_torch_build(monkeypatch, "7.13.0")
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
     monkeypatch.setattr(
         torch.cuda, "get_device_properties", lambda *a: types.SimpleNamespace(gcnArchName = "gfx1151")
@@ -258,11 +259,20 @@ def test_auto_mode_on_measured_rocm_registers_the_selector(monkeypatch):
     assert SA._ROCM_SDPA_SELECT is SA._default_rocm_sdpa_selector
 
 
-@pytest.mark.parametrize("capability", [(8, 6), (9, 0), (10, 0), (12, 0)])
-def test_auto_mode_stays_off_on_unmeasured_nvidia(monkeypatch, capability):
+# (6, 1) is never measured, so the off branch runs whatever the zoo table holds.
+@pytest.mark.parametrize(
+    "capability", [(6, 1), (7, 5), (8, 0), (8, 6), (8, 9), (9, 0), (10, 0), (12, 0)]
+)
+def test_auto_mode_follows_the_zoo_measured_table_on_nvidia(monkeypatch, capability):
+    """unsloth_zoo decides which cards were measured (``_AUTO_MIN_SEQ``; sm120 joined in zoo #2796), so the
+    expectation is read from that table: a measured card routes from its threshold, every other one stays off."""
     _fake_gpu(monkeypatch, capability)
-    assert ad._load_saved_attention() == (None, None)
-    assert SA._AUTO_ACTIVE[0] is False
+    if capability in SA._AUTO_MIN_SEQ:
+        assert ad._load_saved_attention() == (SA.saved_attention_call, SA._AUTO_MIN_SEQ[capability])
+        assert SA._AUTO_ACTIVE[0] is True
+    else:
+        assert ad._load_saved_attention() == (None, None)
+        assert SA._AUTO_ACTIVE[0] is False
 
 
 def test_explicit_setting_routes_every_call(monkeypatch):
@@ -367,7 +377,7 @@ def test_rocm_explicit_setting_binds_from_configuration(monkeypatch):
         SA, "_ROCM_SDPA_SELECT", getattr(SA, "_ROCM_SDPA_SELECT", None), raising = False
     )
     monkeypatch.setattr(ad, "_ROCM_SDPA_GUARD", True)
-    monkeypatch.setattr(torch.version, "hip", "7.13.0", raising = False)
+    set_torch_build(monkeypatch, "7.13.0")
     monkeypatch.setenv("UNSLOTH_GC_SAVE_ATTENTION", "1")
     touched = []
     monkeypatch.setattr(SA, "save_attention_enabled", lambda *a: touched.append(a) or False)
@@ -393,7 +403,7 @@ def test_explicit_routing_without_a_frame_compiles_fullgraph(monkeypatch, checkp
             "unsloth_zoo without per-device ROCm eligibility keeps ROCm saved attention off"
         )
     monkeypatch.setattr(ad, "_ROCM_SDPA_GUARD", rocm)
-    monkeypatch.setattr(torch.version, "hip", "7.13.0" if rocm else None, raising = False)
+    set_torch_build(monkeypatch, "7.13.0" if rocm else None)
     monkeypatch.setattr(ad, "_SAVE_ATTENTION", True)
     monkeypatch.setattr(ad, "_SAVE_ATTENTION_MIN_SEQ", None)
     monkeypatch.setattr(ad, "_saved_attention_call", SA.saved_attention_call)
@@ -419,7 +429,7 @@ def _explicit_routing(monkeypatch, rocm):
             "unsloth_zoo without per-device ROCm eligibility keeps ROCm saved attention off"
         )
     monkeypatch.setattr(ad, "_ROCM_SDPA_GUARD", rocm)
-    monkeypatch.setattr(torch.version, "hip", "7.13.0" if rocm else None, raising = False)
+    set_torch_build(monkeypatch, "7.13.0" if rocm else None)
     monkeypatch.setattr(ad, "_SAVE_ATTENTION", True)
     monkeypatch.setattr(ad, "_SAVE_ATTENTION_MIN_SEQ", None)
     monkeypatch.setattr(ad, "_saved_attention_call", SA.saved_attention_call)
