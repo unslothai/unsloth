@@ -1355,6 +1355,52 @@ def test_reload_waiting_on_npm_commits_its_newer_catalog(monkeypatch, live_relea
     forget_subscription_models("provider-race")
 
 
+def test_disconnect_during_the_release_lookup_retires_the_read(monkeypatch, live_release_lookup):
+    """The lookup runs before the read holds a ticket; a disconnect then must still stop it from
+    re-offering the dropped account's slugs or clearing the stale marker."""
+    forget_subscription_models("provider-gone")
+
+    class FakeClient:
+        def __init__(self, gate):
+            self.gate = gate
+
+        async def get(
+            self,
+            url,
+            headers = None,
+            params = None,
+            timeout = None,
+        ):
+            if url == codex_auth.OPENAI_CODEX_RELEASE_URL:
+                await self.gate.wait()
+                return httpx.Response(200, json = {"version": "9.2.0"})
+            return httpx.Response(
+                200, json = {"models": [{"slug": "gpt-6.2-sol", "visibility": "list"}]}
+            )
+
+        async def aclose(self):
+            return None
+
+    async def run():
+        gate = asyncio.Event()
+        monkeypatch.setattr(codex_client, "_create_http_client", lambda: FakeClient(gate))
+        read = asyncio.create_task(
+            list_subscription_models("provider-gone", "secret-token", "acct-1", force = True)
+        )
+        for _ in range(3):
+            await asyncio.sleep(0)
+        forget_subscription_models("provider-gone")
+        codex_client.mark_subscription_catalog_stale("provider-gone")
+        gate.set()
+        return await read
+
+    asyncio.run(run())
+    assert offered_subscription_model_ids("provider-gone") == set()
+    assert cached_subscription_models("provider-gone") is None
+    assert codex_client.subscription_catalog_stale("provider-gone")
+    forget_subscription_models("provider-gone")
+
+
 def test_client_version_survives_a_restart_with_npm_down(monkeypatch, live_release_lookup):
     """A restart while npm is down must not shrink the catalog: the smaller plan catalog is saved and
     sends to a model it drops are refused."""

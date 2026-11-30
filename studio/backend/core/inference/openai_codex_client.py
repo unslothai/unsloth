@@ -411,6 +411,8 @@ _stale_catalogs: set[str] = set()
 _catalog_requests: dict[str, int] = {}
 # Global counter, never reissued, so popping a ticket safely retires in-flight reads.
 _catalog_request_serial = 0
+# Per-connection count of forget_subscription_models calls (disconnect, reconnect, account change).
+_catalog_generations: dict[str, int] = {}
 
 
 def _begin_catalog_request(provider_id: str) -> int:
@@ -469,6 +471,8 @@ def restore_subscription_catalog(
 
 def forget_subscription_models(provider_id: str) -> None:
     # Dropping the ticket retires in-flight reads; the never-reissued serial stops a late one matching.
+    # The generation also retires a read still in its release lookup, which runs before it holds a ticket.
+    _catalog_generations[provider_id] = _catalog_generations.get(provider_id, 0) + 1
     _catalog_requests.pop(provider_id, None)
     _models_cache.pop(provider_id, None)
     _offered_models.pop(provider_id, None)
@@ -494,8 +498,15 @@ async def list_subscription_models(
     # Before the ticket: a reload waiting on npm for a newer release must not hold an older ticket, or a
     # listing that starts meanwhile on the cached version claims a newer one and the reload's catalog,
     # whose models it shows, is never committed, so saving one of them is refused.
+    generation = _catalog_generations.get(provider_id, 0)
     client_version = await codex_client_version(force = force)
-    ticket = _begin_catalog_request(provider_id)
+    # A disconnect during the lookup retires this read: no ticket, so it cannot commit the dropped account's
+    # catalog or clear the disconnect's stale marker.
+    ticket = (
+        _begin_catalog_request(provider_id)
+        if _catalog_generations.get(provider_id, 0) == generation
+        else None
+    )
     url = _validated_models_url()
 
     def _headers(token: str, account: str) -> dict[str, str]:
@@ -575,7 +586,7 @@ async def list_subscription_models(
         models.append(model)
     if not any(model.get("listed") for model in models):
         return models
-    if _catalog_requests.get(provider_id) != ticket:
+    if ticket is None or _catalog_requests.get(provider_id) != ticket:
         # Overtaken: do not commit a catalog for a possibly rebound account.
         return models
     # that counter only sees this process, and rebinding travels through the installation DB
