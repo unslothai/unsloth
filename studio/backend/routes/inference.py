@@ -31364,7 +31364,6 @@ def _fit_external_context(
         _keeps_compaction_boundary,
         _records_boundary,
         _sticky_compaction_details,
-        _sticky_compaction_state,
     )
 
     _count = count_tokens or _external_token_counter(payload, tools)
@@ -31379,14 +31378,17 @@ def _fit_external_context(
     force_reset = first_pass and can_reset and getattr(payload, "compact_context", None) is True
     sticky, sticky_is_checkpoint = (None, None) if first_pass else (0, True)
     sticky_manual = False
+    sticky_tool_answer = False
     if (can_reset or replays_manual) and first_pass:
         # Read before the fits check: a /compact epoch replays while the chat still fits.
-        sticky, sticky_is_checkpoint, sticky_manual = _sticky_compaction_details(
-            thread_id,
-            messages,
-            context_policy = policy,
-            can_reset = can_reset,
-            compaction_headroom_ratio = ratio,
+        sticky, sticky_is_checkpoint, sticky_manual, sticky_tool_answer = (
+            _sticky_compaction_details(
+                thread_id,
+                messages,
+                context_policy = policy,
+                can_reset = can_reset,
+                compaction_headroom_ratio = ratio,
+            )
         )
     if (
         prompt_tokens <= prompt_budget(context_length, max_tokens)
@@ -31396,7 +31398,7 @@ def _fit_external_context(
         return messages, None, max_tokens
     if not (can_reset or replays_manual) and first_pass:
         # Recall below is inline and rolling (every evicting fit), so a checkpoint reset may not start.
-        sticky, sticky_is_checkpoint = _sticky_compaction_state(
+        sticky, sticky_is_checkpoint, _, sticky_tool_answer = _sticky_compaction_details(
             thread_id,
             messages,
             context_policy = policy,
@@ -31435,6 +31437,8 @@ def _fit_external_context(
         sticky_dropped = sticky,
         sticky_is_checkpoint = sticky_is_checkpoint,
         sticky_manual = sticky_manual,
+        sticky_tool_answer = sticky_tool_answer,
+        checkpoint_source = branch,
         force_reset = force_reset,
         can_reset = can_reset,
         estimate_message = estimate_message_tokens_without_unpriced_media,
@@ -46632,6 +46636,7 @@ def _count_chat_context_tokens(backend, payload, messages, tools, template_kwarg
     from core.inference.llama_cpp import (
         _can_reset_epoch,
         _compaction_fit_kwargs,
+        _conversation_recall_reserve,
         _fit_with_instruction_pins,
         _memory_tool_withheld,
         _sticky_compaction_details,
@@ -46668,7 +46673,7 @@ def _count_chat_context_tokens(backend, payload, messages, tools, template_kwarg
             backend.supports_tools,
             tools_withheld = _memory_tool_withheld(thread_id, tools),
         )
-        sticky, checkpoint, manual = _sticky_compaction_details(
+        sticky, checkpoint, manual, tool_answer = _sticky_compaction_details(
             thread_id,
             messages,
             context_policy = policy,
@@ -46684,6 +46689,8 @@ def _count_chat_context_tokens(backend, payload, messages, tools, template_kwarg
                 sticky_dropped = sticky,
                 sticky_is_checkpoint = checkpoint,
                 sticky_manual = manual,
+                sticky_tool_answer = tool_answer,
+                reserve_tokens = _conversation_recall_reserve(thread_id),
                 can_reset = can_reset,
                 keeps_boundary = True,
                 recall_offered = any(

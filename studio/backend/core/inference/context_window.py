@@ -328,6 +328,16 @@ def messages_without_unpriced_media(messages: list[dict]) -> list[dict]:
     )
 
 
+def has_unpriced_media(messages: list[dict]) -> bool:
+    uncounted = _UNPRICED_MEDIA_TYPES - _IMAGE_PART_TYPES
+    return any(
+        isinstance(part, dict) and part.get("type") in uncounted
+        for message in messages
+        if isinstance(message.get("content"), list)
+        for part in message["content"]
+    )
+
+
 def prompt_budget(context_length: int, max_tokens: Optional[int]) -> int:
     """Prompt tokens left after reply room; exported so recall and client share one formula."""
     if context_length <= 1:
