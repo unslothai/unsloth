@@ -82,7 +82,6 @@ class _DiskBestWeights:
 
     def load(self):
         import torch
-
         return torch.load(self.path, map_location = "cpu", mmap = True, weights_only = True)
 
     def close(self):
