@@ -341,7 +341,6 @@ def test_mlx_fusion_failure_at_load_still_loads_the_model(monkeypatch, mlx_moe):
 
     monkeypatch.setattr(mlx_moe, "fused_moe_gate_up", refuse)
     monkeypatch.setattr(mlx_inference, "_MLX_FUSION_UNAVAILABLE", set())
-    # The load classifies its templates and reads the thought closer once, for every reply.
     monkeypatch.setattr(mlx_inference, "_template_reasons", lambda *_a: True)
     monkeypatch.setattr(mlx_inference, "_thought_close", lambda *_a: "\n</think>\n\n")
     config = SimpleNamespace(identifier = "fake/text", is_vision = False, is_lora = False)
@@ -8462,7 +8461,6 @@ def test_media_is_prepared_only_under_a_budget_and_only_once(monkeypatch):
     budgeted = _vision_backend()
     assert budgeted._generation_limit(prompt, None, images = [object()]) == 1024 - 524
     assert calls == [1]
-    # The count the limit was sized from, which a thinking budget reuses.
     assert unbudgeted._sized_generation(prompt, 16, images = [object()]) == (16, 4)
     assert budgeted._sized_generation(prompt, None, images = [object()]) == (1024 - 524, 524)
 
@@ -13622,7 +13620,6 @@ class _BudgetTokenizer:
         (1, "", ("<ch>", "</ch>"), "user<ch>", [9] * 6, [9, 7, 9, 9, 9, 9]),
         (3, "", None, "user", [9] * 6, [9] * 6),
         (1, "", None, "user", [1, 9, 9, 9, 9], [1, 9, 2, 9, 9]),
-        # Closed before the budget: the answer past it is left alone.
         (3, "", None, "user<think>", [9, 2] + [9] * 6, [9, 2] + [9] * 6),
         (0, "Wrap up.", None, "user<think>", [-2, 9, 9], [2, 9, 9]),
     ],
@@ -13649,14 +13646,11 @@ def test_a_reasoning_budget_forces_the_closer_once_spent(
         for step in range(len(wants)):
             tokens.append(pick(tokens, step))
     else:
-        # Speculative decode: the drafter guesses the model's own preference, the processor sees
-        # each look-ahead position, and only the accepted history is settled.
         tokens.append(pick(tokens, 0))
         processor.settle(mx.array(tokens))
         while len(tokens) - 3 < len(wants):
             step = len(tokens) - 3
             guess = [abs(wants[i]) for i in range(step, min(step + draft, len(wants)))]
-            # The whole block is scored before any of it is accepted.
             chosen = [pick(tokens + guess[:j], step + j) for j in range(len(guess))]
             kept = next(
                 (j for j, (a, b) in enumerate(zip(chosen, guess)) if a != b), len(guess) - 1
@@ -13699,7 +13693,6 @@ def test_a_reasoning_budget_reads_no_token_until_it_can_act(settles):
     assert reads == [4, 1]
 
 
-# The rendered prompt's length: a template that drops earlier thoughts, then one that keeps them.
 @pytest.mark.parametrize("prompt_len", [3, 60])
 def test_a_thinking_reply_closes_its_thought_with_room_left_to_answer(monkeypatch, prompt_len):
     from core.inference import mlx_reasoning_budget
@@ -13727,11 +13720,9 @@ def test_a_thinking_reply_closes_its_thought_with_room_left_to_answer(monkeypatc
     windowed = [window_budget(100, prompt_len)]
     assert turn(max_new_tokens = None) == windowed
     assert captured[-1]["logits_processors"][-1] is budget
-    # A cap the window reaches first is the window's; a smaller one stops the reply itself.
     assert turn(max_new_tokens = 100) == turn(max_new_tokens = room) == windowed
     assert turn(max_new_tokens = room - 1) == []
     assert turn(max_new_tokens = None, enable_thinking = False) == []
-    # A limit generation sets below the room (the media default) stops the reply first.
     made.clear()
     backend._reasoning_budget_processor("p", None, prompt_n = prompt_len, limit = 20)
     assert made == [window_budget(prompt_len + 20, prompt_len)]
@@ -13776,7 +13767,6 @@ def test_batched_rows_size_the_thinking_budget_from_their_own_prompt(
         row = mlx_inference._row_kwargs({"temperature": 0.7, **request})
         plan = vision._plan_vlm_row([{"role": "user", "content": "hi"}], None, **row)
         assert plan.processors[-1] == "B"
-    # Without per-row processors the reply would leave the batch, so it is left unbudgeted.
     expected = [
         dict(prompt_n = 7, limit = 40, max_tokens = None, enable_thinking = None),
         dict(prompt_n = 11, limit = 9, max_tokens = 9, enable_thinking = False),
@@ -13788,7 +13778,6 @@ def test_batched_rows_size_the_thinking_budget_from_their_own_prompt(
     text._reasoning_budget_processor, text._served_context = record, 50
     row = mlx_inference._row_kwargs({"prompt_ids": [1, 2, 3], "max_new_tokens": 9})
     plan = text._plan_text_row([], **row)
-    # The row is sized from the ids it prefills, which an image expands past the plan's prompt.
     assert mlx_inference._with_budget(plan, list(range(30)))[-1] == "B"
     assert seen == [dict(prompt_n = 30, limit = 9, max_tokens = 9, enable_thinking = None)]
 
@@ -13815,7 +13804,6 @@ def test_vision_rows_are_budgeted_only_where_merged_rows_keep_their_processor_sl
         "mlx_vlm.generate.ar": ar,
     }.items():
         monkeypatch.setitem(sys.modules, name, module)
-    # mlx-vlm 0.6.4 merges two plain rows into [] and then a budgeted row into [p] for 3 rows.
     assert mlx_inference._row_processors_supported() is keeps_slots
 
 
@@ -13823,14 +13811,12 @@ def test_a_single_vision_reply_sizes_its_budget_from_the_limit_it_runs_with(monk
     from core.inference.mlx_inference import MLXInferenceBackend
 
     backend, seen = MLXInferenceBackend(), []
-    # The media default (2048) is below the window's room, so it stops the reply first.
     monkeypatch.setattr(backend, "_sized_generation", lambda *_a, **_k: (2048, 5))
     budget = lambda _tokens, logits: logits
     backend._reasoning_budget_processor = lambda _p, _m, _c = None, **kw: seen.append(kw) or budget
     kwargs = _drive_vlm_generation(backend, monkeypatch, max_new_tokens = None, enable_thinking = True)
     assert kwargs["logits_processors"][-1] is budget
     assert seen == [dict(prompt_n = 5, limit = 2048, max_tokens = None, enable_thinking = True)]
-    # A raw completion renders no template, so it gets no window budget.
     pytest.importorskip("mlx.core")
     assert list(backend.generate_completion([1, 2, 3], max_new_tokens = 4))
     assert seen[1]["prompt_n"] is None
@@ -13846,10 +13832,8 @@ def test_a_template_that_thinks_is_told_apart_and_a_row_keeps_settling():
     for template, expected in ((thinks, True), (plain, False), (named, True)):
         tokenizer = SimpleNamespace(chat_template = template)
         assert mlx_inference._template_reasons(tokenizer, None) is expected
-    # A vision processor renders with its own (here named) templates, not the nested tokenizer's.
     processor = SimpleNamespace(chat_template = named, apply_chat_template = lambda *_a, **_k: "")
     assert mlx_inference._template_reasons(SimpleNamespace(chat_template = plain), processor)
-    # A plain override over a shipped template that thinks, which tool requests fall back to.
     assert mlx_inference._template_reasons(SimpleNamespace(chat_template = plain), None, thinks)
 
     settled = []

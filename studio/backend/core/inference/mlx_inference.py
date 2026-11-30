@@ -3702,8 +3702,7 @@ def _native_template_source(tokenizer, processor):
 
 
 def _template_reasons(tokenizer, processor, *templates):
-    """Whether the template generation renders with can open a thought, by the classifier behind
-    the reasoning flags Unsloth Studio shows for the model."""
+    """Whether a template can open a thought, by the same classifier as the UI's reasoning flags."""
     try:
         from core.inference.chat_template_helpers import (
             detect_reasoning_channel_markers_from_template,
@@ -6811,7 +6810,6 @@ class MLXInferenceBackend:
         videos = None,
         cap = None,
     ):
-        """The reply limit, and the prompt length it was sized from (None when uncounted)."""
         if prompt_tokens is None and isinstance(prompt, list):
             prompt_tokens = prompt
         budget = getattr(self, "_kv_context_budget", None)
@@ -6825,7 +6823,6 @@ class MLXInferenceBackend:
                     raise
                 logger.debug("MLX prompt count for the context budget failed: %s", exc)
         if not budget:
-            # No budget: size from the placeholder count as before, never preparing the media.
             if prompt_tokens is None:
                 try:
                     prompt_tokens = range(self._count_prompt_tokens(prompt))
@@ -6936,10 +6933,7 @@ class MLXInferenceBackend:
         limit = None,
         enable_thinking = None,
     ):
-        """Reasoning budget, templated replies only; document-only grammars allow none. Given the
-        rendered prompt's length, a thinking reply whose request leaves the window to stop it is
-        also held to what leaves the answer room, as the window budget sent to llama-server is;
-        ``limit`` is the reply limit generation runs with, which can stop it sooner."""
+        """Reasoning budget for templated replies; a thinking reply is also capped to the window's room."""
         if not isinstance(prompt, str):
             return None
         if constraint is not None and not constraint.allows_reasoning:
@@ -6953,7 +6947,6 @@ class MLXInferenceBackend:
             prompt_n is not None
             and enable_thinking is not False
             and getattr(self, "_template_reasons", False)
-            # A prompt that already closes this turn's thought (a no-think render) leaves none to size.
             and not (closed and prompt.rstrip().endswith(closed))
         ):
             from core.inference.cut_thought import window_budget
@@ -6971,7 +6964,6 @@ class MLXInferenceBackend:
             self._reasoning_budget_message,
             markers,
             prompt,
-            # A raw vision prompt arrives as "" and writes no template, so it keeps the bare closer.
             close = getattr(self, "_thought_close", "") if prompt else "",
         )
 
@@ -9438,7 +9430,6 @@ class MLXInferenceBackend:
                 prompt,
                 markers,
                 constraint,
-                # Without per-row processors the batch would refuse the reply; it goes unbudgeted.
                 **(
                     dict(prompt_n = prompt_n, limit = max_new_tokens, **budget_kwargs)
                     if _row_processors_supported()
@@ -9621,7 +9612,6 @@ class MLXInferenceBackend:
             prompt,
             vlm_reasoning_markers,
             constraint,
-            # A raw prompt is not a templated reply: it keeps only the load budget.
             prompt_n = None if prompt_ids is not None else prompt_n,
             limit = max_new_tokens,
             **budget_kwargs,

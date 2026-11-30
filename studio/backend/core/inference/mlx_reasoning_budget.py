@@ -37,8 +37,7 @@ def make_reasoning_budget_processor(
     close: str = "",
 ):
     """A logits processor, or None when no budget applies. ``markers`` are the template's native
-    reasoning channel; without one the model reasons in ``<think>`` tags. ``close`` is what the
-    template writes after a finished thought (``cut_thought.close_marker_from_template``)."""
+    reasoning channel, else ``<think>`` tags. ``close`` is what the template writes after a thought."""
     if budget is None or budget < 0:
         return None
     if markers and markers[0] == _ATEM_REASONING_RECIPIENT:
@@ -48,13 +47,11 @@ def make_reasoning_budget_processor(
     open_ids, close_ids = _encode(tokenizer, opener), _encode(tokenizer, closer)
     if not open_ids or not close_ids:
         return None
-    # The whole marker, not the bare closer: cut off mid-thought, a small model left to write the
-    # separator itself often ends the turn instead of answering.
+    # The whole marker, not the bare closer: a small model left to write the separator often ends the turn.
     forced = _encode(tokenizer, message) + (
         _encode(tokenizer, close) if closer in close else close_ids
     )
     width = max(len(open_ids), len(close_ids))
-    # (recent tokens, inside, spent, forced so far or None, done)
     initial = ((), prompt_opens_reasoning_channel(prompt, (opener, closer)), 0, None, False)
 
     def _due(state):
@@ -89,8 +86,7 @@ def make_reasoning_budget_processor(
         # ``spent`` grows by at most one a token, so short of the budget no token needs reading.
         return not done and spent + unread >= budget
 
-    # The grammar processor's contract: once ``settle`` is called, only it commits a look-ahead.
-    # ``state`` has read the first ``read`` tokens; reading is a host sync, so it waits for _may_act.
+    # Once ``settle`` is called, only it commits a look-ahead; reads are host syncs, deferred to _may_act.
     held = {"read": None, "committed": None, "settled": False, "state": initial}
 
     def _processor(tokens, logits):
