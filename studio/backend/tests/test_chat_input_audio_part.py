@@ -919,6 +919,72 @@ def test_an_audio_reply_thought_is_reasoning_content_as_on_gguf(
     assert (message["content"], message.get("reasoning_content")) == expected
 
 
+@pytest.mark.parametrize(
+    ("is_mlx", "cancel", "opted_in"),
+    [(True, False, True), (False, False, True), (True, True, True), (True, False, False)],
+)
+def test_an_audio_reply_keeps_the_callers_prompt_and_reports_usage_as_on_gguf(
+    monkeypatch, is_mlx, cancel, opted_in
+):
+    import json
+    from types import SimpleNamespace
+
+    seen = {}
+
+    def _reply(**kwargs):
+        seen.update(kwargs)
+        kwargs["stats_holder"]["stats"] = {"usage": {"prompt_tokens": 9, "completion_tokens": 2}}
+        if cancel:
+            kwargs["cancel_event"].set()
+        return iter(("o", "k"))
+
+    backend = SimpleNamespace(active_model_name = "m", generate_audio_input_response = _reply)
+    backend.models = {"m": {"is_mlx": is_mlx, "has_audio_input": True}}
+    idle = SimpleNamespace(is_loaded = False)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: idle)
+    monkeypatch.setattr(inference_route, "get_inference_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_decode_audio_clips", lambda clips: [[0.0]])
+    dated = []
+    monkeypatch.setattr(
+        inference_route,
+        "_apply_current_date_prompt",
+        lambda prompt, *a, **k: dated.append(k) or prompt,
+    )
+    body = {
+        "model": "m",
+        "messages": [{"role": "user", "content": ""}],
+        "audio_base64": AUDIO_B64,
+        "stream": True,
+        "stream_options": {"include_usage": opted_in},
+    }
+    with _route_client() as client:
+        response = client.post("/chat/completions", json = body)
+        default = seen["system_prompt"]
+        own = {
+            **body,
+            "stream": False,
+            "messages": [{"role": "system", "content": "Be terse."}, *body["messages"]],
+        }
+        assert client.post("/chat/completions", json = own).status_code == 200
+
+    assert response.status_code == 200, response.text
+    # Transformers keeps its transcription default; MLX answers as GGUF does, with the caller's own.
+    assert default == ("" if is_mlx else inference_route._AUDIO_INPUT_SYSTEM_PROMPT)
+    assert seen["system_prompt"] == "Be terse."
+    if is_mlx:
+        assert dated[-1]["tools"] is False and "controls" in dated[-1]
+    chunks = [json.loads(l[6:]) for l in response.text.splitlines() if l.startswith("data: {")]
+    # A cancelled run's stats may be the previous request's, so it reports none.
+    usage = [c["usage"] for c in chunks if c.get("usage")]
+    reports = opted_in and not cancel
+    assert usage == ([chunks[-1]["usage"]] if reports else []) and response.text.endswith(
+        "[DONE]\n\n"
+    )
+    assert not reports or (chunks[-1]["choices"] == [] and usage[0]["total_tokens"] == 11)
+    # The finish chunk still closes the choices, before any usage chunk.
+    assert chunks[-1 - reports]["choices"][0]["finish_reason"] == "stop"
+
+
 @pytest.mark.parametrize("enable_thinking", [True, False])
 def test_an_audio_reply_samples_as_recommended_for_its_thinking_mode(monkeypatch, enable_thinking):
     from types import SimpleNamespace

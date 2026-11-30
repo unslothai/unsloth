@@ -5493,10 +5493,22 @@ def test_mlx_generate_audio_input_deltas_and_reject(monkeypatch):
     assert calls["kwargs"]["logits_processors"][-1] == "P<audio>"
     assert len(calls["kwargs"]["logits_processors"]) == 5
 
+    # With no user turn the clip still opens one.
+    args["messages"] = [{"role": "assistant", "content": "hi"}]
+    list(backend.generate_audio_input_response(**args))
+    assert calls["messages"][-1] == {
+        "role": "user",
+        "content": [{"type": "audio", "audio": audio}, {"type": "text", "text": ""}],
+    }
+
+    # No transcription default: an audio-only turn is answered as sent, as on GGUF.
     args["messages"] = [{"role": "user", "content": "  "}]
     list(backend.generate_audio_input_response(**args))
-    assert calls["messages"][-1]["content"][1:] == [
-        {"type": "text", "text": "Please transcribe this audio."}
+    assert calls["messages"] == [
+        {
+            "role": "user",
+            "content": [{"type": "audio", "audio": audio}, {"type": "text", "text": "  "}],
+        }
     ]
 
     args["messages"] = [
@@ -5505,14 +5517,14 @@ def test_mlx_generate_audio_input_deltas_and_reject(monkeypatch):
         {"role": "user", "content": ""},
     ]
     list(backend.generate_audio_input_response(**args))
-    assert calls["messages"][1:] == [
+    assert calls["messages"] == [
         {"role": "user", "content": "old unrelated question"},
         {"role": "assistant", "content": "old answer"},
         {
             "role": "user",
             "content": [
                 {"type": "audio", "audio": audio},
-                {"type": "text", "text": "Please transcribe this audio."},
+                {"type": "text", "text": ""},
             ],
         },
     ]
@@ -5521,7 +5533,7 @@ def test_mlx_generate_audio_input_deltas_and_reject(monkeypatch):
         "role": "user",
         "content": [
             {"type": "audio", "audio": audio},
-            {"type": "text", "text": "Please transcribe this audio."},
+            {"type": "text", "text": ""},
         ],
     }
     for history, expected in (
@@ -5561,7 +5573,7 @@ def test_mlx_generate_audio_input_deltas_and_reject(monkeypatch):
     ):
         args["messages"] = [*history, {"role": "user", "content": ""}]
         list(backend.generate_audio_input_response(**args))
-        assert calls["messages"][1:] == expected
+        assert calls["messages"] == expected
 
     backend.models["m"]["audio_type"] = None
     with pytest.raises(RuntimeError, match = "not supported .* MLX"):
