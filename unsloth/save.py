@@ -5278,10 +5278,9 @@ def _assert_export_target_is_not_base_with_lora_layers(self):
 
 
 def _assert_merge_has_adapter_layers(model):
-    """A 16-bit merge rereads the base checkpoint and folds in the live adapter layers. `merge_and_unload()` / `unload()` remove them from the `PeftModel` in place, so merging that wrapper would write the base."""
     from peft.tuners.tuners_utils import BaseTuner, BaseTunerLayer
 
-    # Prompt learning never had tuner layers, and its base_model is not a tuner.
+    # Prompt learning never had tuner layers, so only a BaseTuner base can have lost them.
     if isinstance(getattr(model, "base_model", None), BaseTuner) and not any(
         isinstance(m, BaseTunerLayer) for m in model.modules()
     ):
@@ -7780,7 +7779,7 @@ def unsloth_generic_save(
             '(`save_method = "merged_16bit"`).'
         )
 
-    # Before the Hub revision route too. merged_4bit is not refused: it saves the live weights.
+    # Before the Hub revision route, which creates the repo first. merged_4bit is not refused: it saves the live weights.
     if isinstance(model, PeftModel) and save_method in ("merged_16bit", "mxfp4"):
         _assert_merge_has_adapter_layers(model)
 

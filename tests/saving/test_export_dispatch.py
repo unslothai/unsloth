@@ -96,7 +96,6 @@ def test_merged_16bit_does_not_route_compressed(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("unload", ["merge_and_unload", "unload"])
 def test_merge_refuses_a_peft_wrapper_whose_adapter_was_unloaded(monkeypatch, tmp_path, unload):
-    """merge_and_unload() strips the wrapper in place, so merging it would write the base model."""
     from peft import LoraConfig, get_peft_model
     from unsloth_zoo import saving_utils
 
@@ -118,7 +117,6 @@ def test_merge_refuses_a_peft_wrapper_whose_adapter_was_unloaded(monkeypatch, tm
     with pytest.raises(RuntimeError, match = "no adapter layers left"):
         save("merged_16bit")
     assert len(merges) == 1
-    # The in-place 4-bit merge saves the live weights, so a repeat stays allowed.
     save("merged_4bit_forced")
     assert [m["save_method"] for m in merges] == ["merged_16bit", "merged_4bit"]
 
