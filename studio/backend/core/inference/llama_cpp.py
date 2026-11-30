@@ -41453,6 +41453,11 @@ class LlamaCppBackend:
 
         _markup_cache = _sweep_cache()
 
+        def _sendable(messages, markup_cache):
+            return neutralize_control_markup_in_messages(
+                tool_controller.messages_to_send(messages), markup_cache, self.markup_profile
+            )
+
         def _evict_until_it_fits(
             candidate,
             tools,
@@ -41904,9 +41909,7 @@ class LlamaCppBackend:
             yield from _initial_search_events()
             payload = {
                 # Re-run each iteration: tool results may contain forged turns.
-                "messages": neutralize_control_markup_in_messages(
-                    conversation, _markup_cache, self.markup_profile
-                ),
+                "messages": _sendable(conversation, _markup_cache),
                 "stream": True,
                 "stream_options": {"include_usage": True},
                 "temperature": temperature,
@@ -42042,9 +42045,7 @@ class LlamaCppBackend:
                                 background = True,
                             )["counts"]
                         )
-                    payload["messages"] = neutralize_control_markup_in_messages(
-                        conversation, _markup_cache, self.markup_profile
-                    )
+                    payload["messages"] = _sendable(conversation, _markup_cache)
                     if truncation:
                         if _records_boundary(truncation):
                             truncation.update(
@@ -42134,9 +42135,7 @@ class LlamaCppBackend:
                             )
                             if _n_roomy:
                                 conversation[:] = _roomy
-                                payload["messages"] = neutralize_control_markup_in_messages(
-                                    conversation, _markup_cache, self.markup_profile
-                                )
+                                payload["messages"] = _sendable(conversation, _markup_cache)
                                 logger.info(
                                     "Compacted %d completed tool call(s) for reply room: "
                                     "prompt was %d tokens against a %d-token budget",
@@ -44570,9 +44569,7 @@ class LlamaCppBackend:
                 logger.debug("tool loop final recost failed", exc_info = True)
 
         stream_payload = {
-            "messages": neutralize_control_markup_in_messages(
-                conversation, None, self.markup_profile
-            ),
+            "messages": _sendable(conversation, None),
             "stream": True,
             "temperature": temperature,
             "top_p": top_p,
@@ -44697,9 +44694,7 @@ class LlamaCppBackend:
 
                 context_refusal.record_fit(truncation)
                 # Copy because neutralization may return `conversation` itself.
-                _refit_messages = list(
-                    neutralize_control_markup_in_messages(conversation, None, self.markup_profile)
-                )
+                _refit_messages = list(_sendable(conversation, None))
                 if _refit_tail:
                     if _refit_tail_merged and trailing_assistant_text(_refit_messages) is not None:
                         _refit_messages[-1:] = _refit_tail
@@ -44728,7 +44723,9 @@ class LlamaCppBackend:
                         )
                         if _refit_evicted is not None:
                             # Nothing else is safe to evict.
-                            stream_payload["messages"] = _refit_evicted
+                            stream_payload["messages"] = tool_controller.messages_to_send(
+                                _refit_evicted
+                            )
                 if truncation:
                     if _records_boundary(truncation):
                         truncation.update(
@@ -45030,7 +45027,9 @@ class LlamaCppBackend:
                                 _candidate_messages = _evicted_f
                                 _served = True
                         if _served:
-                            stream_payload["messages"] = _candidate_messages
+                            stream_payload["messages"] = tool_controller.messages_to_send(
+                                _candidate_messages
+                            )
                             _record_refit_tail(_candidate_messages, _continuation_tail, _merged_f)
                             _final_replayed_chars = len(_last_emitted)
                             stream_payload["continue_final_message"] = True
@@ -45133,7 +45132,9 @@ class LlamaCppBackend:
                                     _candidate_r = _evicted_r
                                     _served_r = True
                             if _served_r:
-                                stream_payload["messages"] = _candidate_r
+                                stream_payload["messages"] = tool_controller.messages_to_send(
+                                    _candidate_r
+                                )
                                 # Preserve both recovery messages across a respawn.
                                 _record_refit_tail(_candidate_r, _recovery_tail, _merged_r)
                                 # User-ended recovery invalidates continuation flags.
