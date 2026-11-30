@@ -5439,12 +5439,6 @@ def _offload_step_pre_hook(optimizer, args, kwargs):
 
 
 def _offload_step_post_hook(optimizer, args, kwargs):
-    from .fsdp2_half_gather import refresh_offload_half_shadows
-
-    # The float16 host copies of the stepped float32 shards, on the step's thread pool.
-    refresh_offload_half_shadows(
-        p for group in getattr(optimizer, "param_groups", None) or () for p in group["params"]
-    )
     previous = optimizer.__dict__.pop("_unsloth_offload_threads_prev", None)
     if previous is not None:
         torch.set_num_threads(previous)

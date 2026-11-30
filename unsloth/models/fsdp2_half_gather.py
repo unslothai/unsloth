@@ -24,7 +24,7 @@ A unit kept gathered after a float16-autocast forward (reshard_after_forward Fal
 holds float16-rounded float32 weights; a later unshard outside float16 autocast (a float32 forward, generate)
 reshards it first, so it re-gathers the float32 masters.
 With CPU offload the float16 host copy is made on the first such gather (2 bytes per element of those shards),
-re-rounded after every optimizer step (the global post-step hook, unconditionally: a fused step moves no
+re-rounded after every optimizer step (a global post-step hook installed here, so a custom loop too; unconditionally: a fused step moves no
 version counter) and lazily before a gather whenever the float32 shard moved since (a version counter or its
 storage: load_state_dict, DCP resume, in-place writes). Without offload the shard is cast on the gather stream.
 UNSLOTH_FSDP2_HALF_GATHER=0 (read when the model is sharded, agreed over the ranks) turns it off.
@@ -66,7 +66,7 @@ _STATS = {
     "lazy_refreshes": 0,
     "shadow_bytes": 0,
 }
-_PATCH = {"inputs": None, "copy_out": None, "unshard": None}
+_PATCH = {"inputs": None, "copy_out": None, "unshard": None, "step_hook": None}
 # Shards whose compute device is one of these keep FSDP2's path; tests clear it to run on a gloo CPU mesh.
 _SKIP_DEVICE_TYPES = ("cpu",)
 
@@ -150,6 +150,21 @@ def refresh_offload_half_shadows(params = None):
         n += 1
     _STATS["refreshes"] += n
     return n
+
+
+def _refresh_after_step(optimizer, args, kwargs):
+    if _REGISTRY:
+        refresh_offload_half_shadows(
+            p for group in getattr(optimizer, "param_groups", None) or () for p in group["params"]
+        )
+
+
+def _install_step_hook():
+    """One global optimizer post-step hook re-rounds the float16 host copies after every step of any
+    optimizer (Trainer or a custom loop): a fused step moves no version counter, so nothing else would."""
+    if _PATCH["step_hook"] is None:
+        from torch.optim.optimizer import register_optimizer_step_post_hook
+        _PATCH["step_hook"] = register_optimizer_step_post_hook(_refresh_after_step)
 
 
 def _eligible_modules(model):
@@ -416,6 +431,10 @@ def install_half_gather(
                 or getattr(info, "param_name", None) != "weight"
                 or hasattr(getattr(fp, "_sharded_local_tensor", None), "fsdp_pre_all_gather")
                 or not getattr(fp.sharded_param, "requires_grad", False)
+                # An int reshard_after_forward keeps the rounded weights as post-forward shards, which a
+                # float32 forward would then gather: those units keep the float32 gather.
+                or getattr(fp, "post_forward_mesh_info", None)
+                not in (None, getattr(fp, "mesh_info", None))
             ):
                 continue
             chosen.append(fp)
@@ -428,4 +447,6 @@ def install_half_gather(
         fp._unsloth_half_candidate = True
         if getattr(fp, "offload_to_cpu", False):
             _REGISTRY[id(fp.sharded_param)] = weakref.ref(fp)
+    if _REGISTRY:
+        _install_step_hook()
     return len(chosen)

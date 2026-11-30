@@ -136,8 +136,7 @@ class _Model(torch.nn.Module):
 _MARKED = 14
 
 
-def _worker(rank, world, port, queue, cfg):
-    os.environ.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port))
+def _worker(rank, world, queue, cfg):
     if sys.platform == "darwin":
         # gloo otherwise binds the hostname's interface on macOS runners and the rendezvous never completes.
         os.environ.setdefault("GLOO_SOCKET_IFNAME", "lo0")
@@ -145,8 +144,13 @@ def _worker(rank, world, port, queue, cfg):
         os.environ.pop(_ENV, None)
     else:
         os.environ[_ENV] = "0"
+    # A file rendezvous: no TCP port another process on a busy host can take between pick and bind.
     dist.init_process_group(
-        "gloo", rank = rank, world_size = world, timeout = datetime.timedelta(seconds = 600)
+        "gloo",
+        init_method = "file://" + cfg["store"],
+        rank = rank,
+        world_size = world,
+        timeout = datetime.timedelta(seconds = 600),
     )
     try:
         from torch.distributed.fsdp import CPUOffloadPolicy, MixedPrecisionPolicy, fully_shard
@@ -186,14 +190,8 @@ def _worker(rank, world, port, queue, cfg):
             return real_reduce(fsdp_params, unsharded_grads, *a, **k)
 
         _fsdp_param_group.foreach_reduce = foreach_reduce
+        # A plain loop: the post-step re-rounding of the float16 host copies comes from the install itself.
         opt = torch.optim.AdamW(model.parameters(), lr = 1e-2, weight_decay = 0.01, fused = cfg["fused"])
-        from torch.optim.optimizer import register_optimizer_step_post_hook
-
-        hook = register_optimizer_step_post_hook(
-            lambda o, a, k: half.refresh_offload_half_shadows(
-                p for g in o.param_groups for p in g["params"]
-            )
-        )
         g = torch.Generator().manual_seed(100 + rank)
         out = {"marked": marked, "losses": [], "grads": [], "params": []}
         for step in range(cfg["steps"]):
@@ -238,7 +236,6 @@ def _worker(rank, world, port, queue, cfg):
         out["nograd"] = nograd.clone()
         out["stats"] = half.half_gather_stats()
         out["wire"] = {k: sorted(v) if isinstance(v, set) else v for k, v in wire.items()}
-        hook.remove()
         import io
 
         buffer = io.BytesIO()
@@ -252,11 +249,8 @@ def _worker(rank, world, port, queue, cfg):
 
 
 def _run(tmp_path, **cfg):
-    import socket
+    import uuid
 
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
     base = dict(
         enabled = True,
         offload = True,
@@ -269,10 +263,13 @@ def _run(tmp_path, **cfg):
         autocast = "float16",
     )
     base.update(cfg)
-    base["dcp_dir"] = str(tmp_path / f"dcp_{base['enabled']}_{port}")
+    world = base.pop("world", 2)
+    tag = uuid.uuid4().hex[:8]
+    base["dcp_dir"] = str(tmp_path / f"dcp_{base['enabled']}_{tag}")
+    base["store"] = str(tmp_path / f"store_{tag}")
     ctx = multiprocessing.get_context("spawn")
     queue = ctx.Queue()
-    procs = [ctx.Process(target = _worker, args = (r, 2, port, queue, base)) for r in range(2)]
+    procs = [ctx.Process(target = _worker, args = (r, world, queue, base)) for r in range(world)]
     for p in procs:
         p.start()
     import io
@@ -367,3 +364,14 @@ def test_half_gather_stays_float32_outside_float16_autocast(tmp_path):
             # Only the trailing float16-autocast eval forward gathers float16.
             assert on[rank]["stats"]["half_gathers"] == _MARKED
             assert on[rank]["stats"]["widened_groups"] == 3
+
+
+def test_half_gather_skips_int_reshard_after_forward(tmp_path):
+    # reshard_after_forward = 2 on 4 ranks keeps post-forward shards: a float32 forward would gather them, so
+    # those units keep FSDP2's float32 gather (nothing marked) and training is unchanged.
+    on = _run(tmp_path, enabled = True, offload = False, reshard = 2, world = 4, steps = 2)
+    off = _run(tmp_path, enabled = False, offload = False, reshard = 2, world = 4, steps = 2)
+    for rank in range(4):
+        _bitwise(on[rank], off[rank])
+        assert on[rank]["marked"] == 0
+        assert on[rank]["stats"]["half_gathers"] == 0
