@@ -18717,7 +18717,6 @@ class LlamaCppBackend:
         if sys.platform == "win32":
             try:
                 from utils.rocm_pal_env import strip_studio_defaults
-
                 strip_studio_defaults(env)
             except Exception:
                 pass
