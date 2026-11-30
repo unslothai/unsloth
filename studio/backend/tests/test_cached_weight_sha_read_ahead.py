@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The cached-pickle sha256 pass (``cached_weight_sha.file_sha256``) reads the next chunks on a thread while the
-current one is hashed, so a cold 5 GB check runs at the slower of disk and sha256 speed instead of their sum; the
-digest is unchanged and ``UNSLOTH_WEIGHT_SHA256_READ_AHEAD=0`` restores the serial pass."""
+"""``file_sha256`` overlaps reads with hashing; ``UNSLOTH_WEIGHT_SHA256_READ_AHEAD=0`` restores the serial pass."""
 
 from __future__ import annotations
 
 import hashlib
+import os
 import threading
 import types
 
@@ -27,7 +26,6 @@ def sha_store(monkeypatch, tmp_path):
 
 
 def test_sha256_matches_hashlib_at_chunk_boundaries(sha_store):
-    import os
     for n in (0, 1, 4095, 4096, 4097, 3 * 4096 + 5, 9 * 4096):
         cws._local.clear()
         cws._persisted = None
@@ -39,8 +37,7 @@ def test_sha256_matches_hashlib_at_chunk_boundaries(sha_store):
 
 
 def _overlap_probe(monkeypatch, path) -> tuple:
-    """Hashes ``path`` with every read and every hash update held for 20 ms; the peak number of those in flight at
-    once is 2 only when a read runs while a chunk is being hashed (one thread doing both never gets past 1)."""
+    """Peak count of 20 ms-held reads / hash updates in flight at once: 2 only when they overlap."""
     import time
 
     lock = threading.Lock()
@@ -93,21 +90,15 @@ def _overlap_probe(monkeypatch, path) -> tuple:
 
 
 def test_sha256_reads_the_next_chunk_while_hashing(monkeypatch, sha_store):
-    import os
-
     data = os.urandom(8 * 4096)
     path = sha_store / "w.pt"
     path.write_bytes(data)
     sha, peak = _overlap_probe(monkeypatch, path)
     assert sha == hashlib.sha256(data).hexdigest()
-    assert (
-        peak == 2
-    )  # a read under way while a chunk is hashed: disk and hash time overlap, not add up
+    assert peak == 2
 
 
 def test_sha256_read_ahead_kill_switch_is_the_serial_pass(monkeypatch, sha_store):
-    import os
-
     monkeypatch.setenv("UNSLOTH_WEIGHT_SHA256_READ_AHEAD", "0")
     data = os.urandom(4 * 4096)
     path = sha_store / "s.pt"
