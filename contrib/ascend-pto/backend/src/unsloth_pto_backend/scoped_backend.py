@@ -1,4 +1,5 @@
 """Limit legacy attention and causal-mask hooks to the attached generation model."""
+
 from contextlib import contextmanager
 from contextvars import ContextVar
 import sys
@@ -13,13 +14,20 @@ class GenerationBackend(Backend):
     quarantined = []
 
     def __init__(self, model, stage):
-        self._phase = ContextVar("unsloth_private_decoder_phase", default="reference")
-        self._attention_layers = frozenset(id(m) for m in model.modules() if type(m).__name__ == "Qwen3Attention")
-        self._model_ids = frozenset(id(m) for m in model.modules() if type(m).__name__ == "Qwen3Model")
-        self._original_attention_methods = [(m, vars(m).get("forward", _INHERITED))
-                                            for m in model.modules() if id(m) in self._attention_layers]
+        self._phase = ContextVar("unsloth_private_decoder_phase", default = "reference")
+        self._attention_layers = frozenset(
+            id(m) for m in model.modules() if type(m).__name__ == "Qwen3Attention"
+        )
+        self._model_ids = frozenset(
+            id(m) for m in model.modules() if type(m).__name__ == "Qwen3Model"
+        )
+        self._original_attention_methods = [
+            (m, vars(m).get("forward", _INHERITED))
+            for m in model.modules()
+            if id(m) in self._attention_layers
+        ]
         try:
-            super().__init__(model, stage, stage, grpo=True)
+            super().__init__(model, stage, stage, grpo = True)
         except BaseException as primary:
             try:
                 self._rollback_init()
@@ -87,7 +95,10 @@ class GenerationBackend(Backend):
         def scoped_mask(*args, **kwargs):
             # Pinned HF Qwen3Model.forward calls this module global directly.
             # Two distinct Qwen3 instances can deliberately share one config.
-            if self.phase_name != "generation" or id(sys._getframe(1).f_locals.get("self")) not in self._model_ids:
+            if (
+                self.phase_name != "generation"
+                or id(sys._getframe(1).f_locals.get("self")) not in self._model_ids
+            ):
                 return original(*args, **kwargs)
             return generation_mask(*args, **kwargs)
 

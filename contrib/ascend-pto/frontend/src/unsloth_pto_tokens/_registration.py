@@ -1,16 +1,26 @@
 """Admit only pinned registration-only callbacks during forward-only decoder replay."""
+
 from pathlib import Path
 import hashlib
 import sys
 import types
 
 PINS = {
-    "unsloth_zoo.fast_grad_params": ("_registration_hook", "60a82b184ee261186680cbc9b61810a4241a02dbd963c5240cd108a48047b2cb"),
-    "unsloth_zoo.tiling_registry": ("_bump_module_tree_version", "2d5066c3e893674072477664f3a63bb2dbcba79c2f7e4c8970906944f55947bb"),
+    "unsloth_zoo.fast_grad_params": (
+        "_registration_hook",
+        "60a82b184ee261186680cbc9b61810a4241a02dbd963c5240cd108a48047b2cb",
+    ),
+    "unsloth_zoo.tiling_registry": (
+        "_bump_module_tree_version",
+        "2d5066c3e893674072477664f3a63bb2dbcba79c2f7e4c8970906944f55947bb",
+    ),
 }
 REGISTRIES = {
     "_global_parameter_registration_hooks": ("unsloth_zoo.fast_grad_params",),
-    "_global_module_registration_hooks": ("unsloth_zoo.fast_grad_params", "unsloth_zoo.tiling_registry"),
+    "_global_module_registration_hooks": (
+        "unsloth_zoo.fast_grad_params",
+        "unsloth_zoo.tiling_registry",
+    ),
 }
 
 
@@ -23,10 +33,16 @@ def pinned_callback(name):
     src = path.read_bytes()
     if hashlib.sha256(src).hexdigest() != expected_sha:
         return None
-    module = compile(src, str(path), "exec", dont_inherit=True)
-    expected = next(c for c in module.co_consts if isinstance(c, types.CodeType) and c.co_name == attr)
+    module = compile(src, str(path), "exec", dont_inherit = True)
+    expected = next(
+        c for c in module.co_consts if isinstance(c, types.CodeType) and c.co_name == attr
+    )
     fn = getattr(owner, attr, None)
-    if type(fn) is not types.FunctionType or fn.__globals__ is not vars(owner) or fn.__code__ != expected:
+    if (
+        type(fn) is not types.FunctionType
+        or fn.__globals__ is not vars(owner)
+        or fn.__code__ != expected
+    ):
         return None
     return owner, attr, fn, fn.__code__
 
@@ -41,8 +57,10 @@ class RegistrationHooks:
         # Standalone FastModel generation installs fast_grad_params even when
         # the training-only tiling registry has never been imported. Snapshot
         # this exact two-item variant separately from the full three-item set.
-        compact = (len(getattr(module_api, "_global_parameter_registration_hooks", {})) == 1
-                   and len(getattr(module_api, "_global_module_registration_hooks", {})) == 1)
+        compact = (
+            len(getattr(module_api, "_global_parameter_registration_hooks", {})) == 1
+            and len(getattr(module_api, "_global_module_registration_hooks", {})) == 1
+        )
         for name in names:
             registry = getattr(module_api, name)
             if registry:
