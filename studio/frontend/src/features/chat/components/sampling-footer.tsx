@@ -154,6 +154,7 @@ export default function SamplingFooter({
       if (stillOn()) {
         setSaved(null);
       }
+      store.getState().forgetRememberedSamplingForModel(modelId);
       notify.success("Saved sampling forgotten for this model.");
     });
 

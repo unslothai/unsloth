@@ -19,7 +19,7 @@ const { store: localStorageFake, fireWindowEvent } = installLocalStorageFake();
 localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./thread-sampling-resolver.mjs", import.meta.url);
 
-const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
+const { deepMerge, settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
 const { threadRows } = await import(
   "./helpers/store-stubs/chat-history-storage.ts"
 );
@@ -348,6 +348,39 @@ async function settle(
     barrier: () => mod.awaitStartedThreadScopedSettingsWrites(),
   });
 }
+
+test("forgetting sampling preserves the open chat and clears only that model's saved sliders", async (t) => {
+  enableCountedTimers(t);
+  const w = await raceWorld();
+  const tick = (ms: number) => t.mock.timers.tick(ms);
+  await w.store().hydratePersistedSettings();
+  w.store().setParams(
+    { ...w.store().params, ...MODEL_DEFAULTS, checkpoint: QWEN },
+    { fromModelDefaults: true },
+  );
+  w.open("A");
+  w.store().setParams({ ...w.store().params, temperature: 0.23, topP: 0.62 });
+  w.store().setRememberedParamsForModel(QWEN, { temperature: 0.23, topP: 0.62, maxTokens: 512 });
+  w.store().setRememberedParamsForModel(LLAMA, { temperature: 0.81 });
+  await settle(w.mod, tick);
+
+  w.store().forgetRememberedSamplingForModel(QWEN);
+  assert.equal(w.store().params.temperature, 0.23);
+  assert.equal(w.store().paramsByModel[QWEN].temperature, undefined);
+  assert.equal(w.store().paramsByModel[QWEN].maxTokens, 512);
+  assert.equal(w.store().paramsByModel[LLAMA].temperature, 0.81);
+  w.open("B");
+  assert.equal(w.store().params.temperature, MODEL_DEFAULTS.temperature);
+  assert.equal(w.store().params.topP, MODEL_DEFAULTS.topP);
+  w.store().setCheckpoint(LLAMA);
+  assert.equal(w.store().paramsByModel[QWEN].temperature, undefined);
+  await settle(w.mod, tick);
+  const saved = settingsHttp.puts.reduce(deepMerge, {})
+    .inferenceParamsByModel as Record<string, Record<string, unknown>>;
+  assert.equal(saved[QWEN].temperature, undefined);
+  assert.equal(saved[QWEN].maxTokens, 512);
+  assert.equal(saved[LLAMA].temperature, 0.81);
+});
 
 test("B1: a slider moved while /api/chat/settings is still in flight survives it", async (t) => {
   enableCountedTimers(t);
