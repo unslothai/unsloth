@@ -4831,8 +4831,12 @@ def test_the_branch_seed_scores_an_in_order_run_not_a_set(conn):
     assert conversation_archive._occurrences(positions, branch[2:4]) == [1, 2]
 
 
-def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branch(conn):
+@pytest.mark.parametrize("retry_sibling", [False, True])
+def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branch(
+    conn, retry_sibling
+):
     from core.inference.llama_cpp import _archive_and_recall
+    from storage import studio_db
 
     question, answer = _turn(
         "Inspect the rollout and propose a plan.",
@@ -4844,14 +4848,25 @@ def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branc
     followup = {"role": "user", "content": "Implement that plan."}
     branch = [question, *first, call, result, answer, followup]
     fitted = [question, answer, followup]
-    _save_thread(THREAD, fitted)
+    _save_rows(THREAD, [(m["role"], m["content"], None) for m in fitted])
+    if retry_sibling:
+        studio_db.upsert_chat_message(
+            {
+                "id": "retry",
+                "parentId": f"{THREAD}-0",
+                "threadId": THREAD,
+                "role": "assistant",
+                "content": [{"type": "text", "text": "Another plan."}],
+                "createdAt": 9,
+            }
+        )
     shared = dict(branch_messages = branch, thread_id = THREAD, style = "inline", recall_done = True)
     _archive_and_recall(fitted, branch, **shared)
     _archive_and_recall([followup], fitted, **shared)
     recalled = conversation_archive.recall(THREAD, "ZQX-9915", branch_messages = branch)
     chunk = next(c for c in recalled[0].split("<chunk ") if "ZQX-9915" in c)
     assert "Deployment log." in chunk and "Queue." not in chunk
-    # The first reset's copy of the tool exchanges alone is retired once the whole turn is stored.
+    # The tool exchanges' own copy is retired once the whole turn is stored, unless a retry sibling may need it.
     scope = store.conversation_archive_scope(THREAD)
     texts = [
         row["text"]
@@ -4861,7 +4876,7 @@ def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branc
             (scope,),
         )
     ]
-    assert sum("Deployment log." in text for text in texts) == 1
+    assert sum("Deployment log." in text for text in texts) == 1 + retry_sibling
     assert (
         "propose a plan"
         in conversation_archive.recall(THREAD, "Inspect", branch_messages = branch)[0]

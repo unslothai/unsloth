@@ -866,7 +866,7 @@ def _archive_turns(
         return _archive_groups(thread_id, groups, live, branch, cancel_check)
     finally:
         if superseded:
-            _retire_superseded(thread_id, superseded)
+            _retire_superseded(thread_id, superseded, branch or live)
 
 
 def _digest_of(group: list[dict]) -> Optional[str]:
@@ -875,10 +875,13 @@ def _digest_of(group: list[dict]) -> Optional[str]:
     return hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest() if text else None
 
 
-def _retire_superseded(thread_id: str, superseded: list) -> None:
+def _retire_superseded(thread_id: str, superseded: list, branch) -> None:
     """An earlier reset archived a kept answer's tool exchanges alone; drop that copy once the whole turn is stored."""
     conn = None
     try:
+        # A retry sibling may share the tool exchanges and still need that copy.
+        if not _transcript_positions(thread_id, branch)[1]:
+            return
         conn = rag_db.get_connection()
         scope = store.conversation_archive_scope(thread_id)
         for turn, prefix in superseded:
