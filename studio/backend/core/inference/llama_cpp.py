@@ -44436,6 +44436,8 @@ class LlamaCppBackend:
                                         and not forced_name
                                         and not _pending
                                         and not batch_mcp_images
+                                        and not deferred_noop_msgs
+                                        and not _over_cap
                                         and not has_unpriced_media(conversation)
                                     ):
                                         from core.inference.checkpoint import fit_checkpoint_context

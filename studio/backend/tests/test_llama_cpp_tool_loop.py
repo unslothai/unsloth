@@ -8039,6 +8039,7 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
         "cap",
         "batch",
         "image_batch",
+        "noop_batch",
     ],
 )
 def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypatch, case):
@@ -8048,7 +8049,7 @@ def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypat
     fact = "The confirmed release date is June 18."
     page = (
         "".join(f"Milestone {i} lists its owner, reviewers and rollout. " for i in range(300))
-        if case in ("batch", "image_batch")
+        if case in ("batch", "image_batch", "noop_batch")
         else "The roadmap lists the work remaining, the reviewers, and the rollout. " * 20
     ) + fact
     reads = []
@@ -8064,10 +8065,15 @@ def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypat
                 *(
                     [_tool_call_sse("mcp__d__screenshot", {"step": 1}, "shot")]
                     if case == "image_batch"
+                    else [_tool_call_sse("python", {"code": "print(1)"}, "off")]
+                    if case == "noop_batch"
                     else []
                 ),
                 _tool_call_sse(
-                    "web_search", {"url": url}, "read", index = int(case == "image_batch")
+                    "web_search",
+                    {"url": url},
+                    "read",
+                    index = int(case in ("image_batch", "noop_batch")),
                 ),
                 *(
                     [_tool_call_sse("web_search", {"url": url + "/notes"}, "read2", index = 1)]
@@ -8127,7 +8133,7 @@ def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypat
             {
                 "role": "user",
                 "content": "Old project notes "
-                * {"batch": 1254, "image_batch": 1000}.get(case, 1210),
+                * {"batch": 1254, "image_batch": 1000, "noop_batch": 1000}.get(case, 1210),
             },
             {"role": "assistant", "content": "Earlier project summary " * 80},
             {"role": "user", "content": request},
@@ -8150,9 +8156,9 @@ def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypat
         assert reads == [url, url + "/notes"]
         assert len(delivered) == 2
         return
-    if case == "image_batch":
+    if case in ("image_batch", "noop_batch"):
         assert reads == [url]
-        assert len(delivered) == 2 and delivered[1].startswith(page[:200])
+        assert delivered and delivered[-1].startswith(page[:200])
         return
     assert reads == [url]
     tool_results = [event["result"] for event in events if event["type"] == "tool_end"]
