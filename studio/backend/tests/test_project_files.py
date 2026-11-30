@@ -237,6 +237,35 @@ def test_search_ranks_name_matches_before_path_matches(tmp_path):
     ]
 
 
+def test_search_ignores_accents_case_and_word_order(tmp_path):
+    _tree(
+        tmp_path,
+        ["docs/re\u0301sume\u0301.pdf", "README.md", "notes/read.txt", "ｑｗｅｎ.txt"],
+    )
+
+    def paths(query):
+        return [r["path"] for r in project_files.search_files(str(tmp_path), query)["results"]]
+
+    assert paths("resume") == ["docs/re\u0301sume\u0301.pdf"]
+    assert paths("RÉSUMÉ") == ["docs/re\u0301sume\u0301.pdf"]
+    assert paths("readme md") == ["README.md"]
+    assert paths("md readme") == ["README.md"]
+    assert paths("pdf docs") == ["docs/re\u0301sume\u0301.pdf"]
+    assert paths("qwen") == ["ｑｗｅｎ.txt"]
+    assert paths("readme txt") == []
+    assert paths("rdm md") == []
+
+
+def test_search_keeps_exact_names_and_non_latin_marks(tmp_path):
+    _tree(tmp_path, ["my file.txt", "file my notes.txt", "パス.txt", "バス.txt"])
+
+    def paths(query):
+        return [r["path"] for r in project_files.search_files(str(tmp_path), query)["results"]]
+
+    assert paths("my file.txt")[0] == "my file.txt"
+    assert paths("パス") == ["パス.txt"]
+
+
 def test_search_limit_is_clamped(tmp_path):
     _tree(tmp_path, [f"f{i}.txt" for i in range(5)])
     assert len(project_files.search_files(str(tmp_path), "f", limit = 0)["results"]) == 1
