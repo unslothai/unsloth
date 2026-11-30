@@ -1169,7 +1169,6 @@ def test_warmup_render_marks_only_the_render_that_compiled(fake_runtime, tmp_pat
         backend.unload()
         return out
 
-    # deferred auto: eager, eager, compiles inline on the 3rd, then steady
     assert renders(4) == [False, False, True, False]
     assert renders(2, speed_mode = "default") == [True, False]
     assert renders(3, speed_mode = "off") == [False, False, False]

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Recipe time of a load's first render includes compile / tuning, so the recipe flags it (warmup_render)."""
-
 from __future__ import annotations
 
 import inspect
@@ -27,11 +25,8 @@ def test_a_render_that_waited_for_the_background_compile_is_a_warmup():
 
 
 def test_eager_renders_are_not_warmups():
-    # speed off / eager first render: nothing compiled
     assert W(0, False, False, False) is False
-    # deferred profile engaged but compiling in the background: this render ran eager
     assert W(2, True, False, False) is False
-    # declined or failed deferred profile stays eager
     assert W(2, False, False, False) is False
 
 

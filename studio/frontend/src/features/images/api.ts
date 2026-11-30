@@ -358,7 +358,6 @@ export interface GalleryImage {
   batch_size: number;
   generation_seconds?: number | null;
   generation_count?: number | null;
-  // The first render of a load: generation_seconds includes one-time compile, tuning and graph capture.
   warmup_render?: boolean | null;
   model: string | null;
   // Repo id alone is not enough; recipes need quant, torchao, adapters, engine (seed varies).

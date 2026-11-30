@@ -1866,7 +1866,6 @@ def test_hires_records_a_placement_only_when_every_pass_agrees(base, refines, ex
     ],
 )
 def test_run_hires_keeps_a_warmup_render_from_any_pass(base_flag, refine_flags, expected):
-    # A refine pass can engage the deferred compile inline; its warm-up must reach the recipe.
     import contextlib
     import threading
 

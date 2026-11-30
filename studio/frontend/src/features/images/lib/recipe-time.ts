@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** The Recipe "Time" value; a load's first render also paid one-time compile and tuning, so it says so. */
 export function recipeTimeLabel(image: {
   generation_seconds?: number | null;
   generation_count?: number | null;
