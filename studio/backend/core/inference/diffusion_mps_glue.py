@@ -874,9 +874,8 @@ def _ours(owner: Any, attr: str) -> bool:
 
 
 def _install_flux2(logger: Any) -> dict:
-    import importlib
+    from diffusers.models.transformers import transformer_flux2 as mod
 
-    mod = importlib.import_module(_FLUX2_MODULE)
     got = {"rope": False, "adaln": False}
     if _ours(mod, "apply_rotary_emb"):
         got["rope"] = True
@@ -907,9 +906,8 @@ def _install_flux2(logger: Any) -> dict:
 
 
 def _install_q21(logger: Any) -> dict:
-    import importlib
+    from diffusers.models.transformers import transformer_qwenimage21 as mod
 
-    mod = importlib.import_module(_Q21_MODULE)
     got = {"adaln": False, "qk_norm_rope": False}
     if _ours(mod, "_qwenimage21_prepare_qkv"):
         got["qk_norm_rope"] = True

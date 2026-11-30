@@ -43,6 +43,7 @@ import {
   ChipIcon,
   FileSearchIcon,
   MessageCircleIcon,
+  PersonalizationIcon,
   Settings01Icon,
 } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -95,6 +96,10 @@ const TAB_LOADERS = {
   resources: () =>
     import("./tabs/resources-tab").then((m) => ({ default: m.ResourcesTab })),
   chat: () => import("./tabs/chat-tab").then((m) => ({ default: m.ChatTab })),
+  personalization: () =>
+    import("./tabs/personalization-tab").then((m) => ({
+      default: m.PersonalizationTab,
+    })),
   sandbox: () =>
     import("./tabs/sandbox-tab").then((m) => ({ default: m.SandboxTab })),
   browser: () =>
@@ -283,6 +288,11 @@ const TABS: TabDef[] = [
     icon: MessageCircleIcon,
   },
   {
+    id: "personalization",
+    labelKey: "settings.tabs.personalization",
+    icon: PersonalizationIcon,
+  },
+  {
     id: "sandbox",
     labelKey: "settings.tabs.sandbox",
     icon: ShieldCogIcon,
@@ -368,6 +378,7 @@ export const SETTINGS_NAV_GROUPS: {
       "appearance",
       "resources",
       "chat",
+      "personalization",
       "voice",
       "browser",
       "computer-use",
@@ -702,6 +713,7 @@ export function SettingsDialog() {
     appearance: null,
     resources: null,
     chat: null,
+    personalization: null,
     sandbox: null,
     browser: null,
     "computer-use": null,
