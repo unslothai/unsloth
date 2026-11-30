@@ -333,6 +333,9 @@ def _library() -> Any:
             _LIB[0] = torch.mps.compile_shader(METAL_SRC)
             why = _self_check()
         except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                _LIB[0] = None
+                return None  # retried on the next load instead of recorded as unavailable
             why = f"{type(exc).__name__}: {exc}"
         if why is not None:
             _LIB[0] = None
@@ -344,7 +347,19 @@ def _library() -> Any:
     return _LIB[0]
 
 
+def _is_oom(exc: BaseException) -> bool:
+    import torch
+    oom = getattr(torch, "OutOfMemoryError", None)
+    return (oom is not None and isinstance(exc, oom)) or "out of memory" in str(exc).lower()
+
+
 def _launch_failed(what: str, exc: BaseException) -> None:
+    if _is_oom(exc):
+        # Transient memory pressure: stock ops for this call only, a smaller render may still fit
+        _log().info(
+            "diffusion.mps_glue: %s launch ran out of memory; stock ops for this call", what
+        )
+        return
     _FAILED[0] = True
     _log().warning(
         "diffusion.mps_glue: %s launch failed (%s: %s); stock ops for the rest of this process",
@@ -704,8 +719,9 @@ def _rmsnorm_weight(norm: Any, x: Any) -> tuple:
     # Cached per module: a [D] cast per call would be one more launch per q / k.
     try:
         version = weight._version
-    except RuntimeError:  # inference tensors have no version counter (and cannot change in place)
-        version = None
+    except RuntimeError:
+        # Inference tensors have no version counter but can still change in place under inference_mode: recast
+        return 2, weight.detach().to(torch.float32).contiguous()
     key = (weight.data_ptr(), version, weight.dtype)
     cached = norm.__dict__.get("_unsloth_mps_glue_w32")
     if cached is None or cached[0] != key:
