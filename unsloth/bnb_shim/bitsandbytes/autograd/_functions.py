@@ -4,12 +4,46 @@
 """4-bit matmul for Unsloth's bitsandbytes stand-in. The weight stays packed: forward and backward
 each dequantize it (Triton on GPUs), so only the packed bytes are kept for the backward pass."""
 
+import os
+import sys
 from typing import Optional
 
 import torch
 import torch.nn.functional as F_nn
 
 from .. import functional as F
+
+_CHECKPOINT_FILE = os.path.join("torch", "utils", "checkpoint.py")
+# torch 2.6 has no hook getter: then the frame fallback below.
+_TOP_HOOKS = getattr(torch._C._autograd, "_top_saved_tensors_default_hooks", None)
+
+
+def _in_checkpoint_saved_tensors_hooks():
+    """True while torch's non-reentrant checkpoint (forward or recompute) packs saved tensors."""
+    top = _TOP_HOOKS
+    if top is not None:
+        try:
+            hooks = top(False)
+        except Exception:
+            return False
+        if not hooks:
+            return False
+        pack = hooks[0]
+        if getattr(pack, "_checkpoint_internal", False):
+            return True
+        return getattr(pack, "__qualname__", "").startswith(
+            ("_checkpoint_hook.", "_recomputation_hook.")
+        )
+    # No getter: look for the non-reentrant checkpoint's forward or recompute frame.
+    f = sys._getframe(1)
+    while f is not None:
+        code = f.f_code
+        if code.co_name in ("checkpoint", "recompute_fn") and code.co_filename.endswith(
+            _CHECKPOINT_FILE
+        ):
+            return True
+        f = f.f_back
+    return False
 
 
 class MatMul4Bit(torch.autograd.Function):
@@ -23,7 +57,13 @@ class MatMul4Bit(torch.autograd.Function):
         quant_state = None,
     ):
         ctx.state = quant_state
-        ctx.B = B
+        # Non-reentrant checkpoint recomputes saved tensors only, so a ctx attribute would keep the forward-time view
+        # of the weight, whose storage block swap may refill with another layer before backward.
+        if not torch.compiler.is_compiling() and _in_checkpoint_saved_tensors_hooks():
+            ctx.save_for_backward(B)
+            ctx.B = None
+        else:
+            ctx.B = B
         ctx.has_bias = bias is not None
         ctx.dtype_bias = None if bias is None else bias.dtype
         W = F._dequantize_4bit_impl(B.reshape(-1, 1), quant_state).to(A.dtype)
@@ -45,7 +85,8 @@ class MatMul4Bit(torch.autograd.Function):
                 grad_bias = grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
             grad_bias = grad_bias.to(ctx.dtype_bias)
         if req_A:
-            W = F._dequantize_4bit_impl(ctx.B.reshape(-1, 1), ctx.state).to(grad_output.dtype)
+            B = ctx.saved_tensors[0] if ctx.B is None else ctx.B
+            W = F._dequantize_4bit_impl(B.reshape(-1, 1), ctx.state).to(grad_output.dtype)
             grad_A = torch.matmul(grad_output, W)
         return grad_A, None, None, grad_bias, None
 
