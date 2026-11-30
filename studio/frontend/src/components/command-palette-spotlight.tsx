@@ -72,6 +72,7 @@ import {
   scheduledTaskKeywords,
   sortRunnableScheduledTasks,
   unloadAllLoadedModels,
+  useUnloadAllStore,
 } from "./command-palette-helpers";
 
 const ROW_CLASS =
@@ -172,6 +173,7 @@ export function CommandPaletteSpotlight({
   const { entries, ejecting, eject, refresh: refreshLoadedModels } = useLoadedModels(
     isOpen,
   );
+  const unloadAllRunning = useUnloadAllStore((s) => s.running);
   const ejectable = useMemo(() => ejectableLoadedModels(entries), [entries]);
 
   const tasks = useScheduledTasksStore((s) => s.tasks);
@@ -335,6 +337,7 @@ export function CommandPaletteSpotlight({
                   "clear",
                   "models",
                 ]}
+                disabled={unloadAllRunning}
                 onSelect={handleUnloadAll}
               >
                 <HugeiconsIcon icon={RemoveCircleIcon} strokeWidth={1.75} />
@@ -354,7 +357,8 @@ export function CommandPaletteSpotlight({
                 subtitleLabels,
               );
               const isEjecting = ejecting.has(entry.id);
-              const disabled = Boolean(entry.loading) || isEjecting;
+              const disabled =
+                Boolean(entry.loading) || isEjecting || unloadAllRunning;
               return (
                 <SpotlightItem
                   key={entry.id}

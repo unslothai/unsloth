@@ -6,6 +6,7 @@ import type { PermissionMode } from "@/features/chat/stores/chat-runtime-store";
 import type { LoadedModelEntry } from "@/features/loaded-models";
 // eslint-disable-next-line no-restricted-imports
 import type { ScheduledTask } from "@/features/scheduled-tasks/api";
+import { create } from "zustand";
 
 /** Excludes "full" so the palette never bypasses the Full Access confirmation dialog. */
 export const PALETTE_PERMISSION_MODES = ["ask", "auto", "off"] as const;
@@ -38,19 +39,25 @@ function isEjectFreed(outcome: EjectOutcomeLike): boolean {
   return outcome.status === "ejected" || outcome.status === "alreadyFree";
 }
 
+/** Module state: the palette unmounts on close while a batch runs on. */
+export const useUnloadAllStore = create<{ running: boolean }>(() => ({
+  running: false,
+}));
+
 /** Ejects sequentially so stop-chat prompts can't cancel each other. */
 export async function unloadAllLoadedModels(
   entries: readonly LoadedModelEntry[],
   eject: (entry: LoadedModelEntry) => Promise<EjectOutcomeLike>,
 ): Promise<UnloadAllResult> {
   const targets = ejectableLoadedModels(entries);
-  if (targets.length === 0) {
+  if (targets.length === 0 || useUnloadAllStore.getState().running) {
     return { attempted: 0, succeeded: 0, failed: 0, errors: [] };
   }
   let succeeded = 0;
   let failed = 0;
   let declined = 0;
   const errors: string[] = [];
+  useUnloadAllStore.setState({ running: true });
   for (const entry of targets) {
     try {
       const outcome = await eject(entry);
@@ -71,6 +78,7 @@ export async function unloadAllLoadedModels(
       errors.push(reason instanceof Error ? reason.message : String(reason));
     }
   }
+  useUnloadAllStore.setState({ running: false });
   return { attempted: targets.length - declined, succeeded, failed, errors };
 }
 

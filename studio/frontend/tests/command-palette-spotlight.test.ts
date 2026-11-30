@@ -289,6 +289,51 @@ test("retryShortcutUntilHandled waits for lazy shortcut registration and stops i
   assert.equal(abortedAttempts, 1);
 });
 
+test("unloadAllLoadedModels ignores a second batch until the first settles", async () => {
+  const entries = [
+    makeLoadedModel({ id: "chat:1" }),
+    makeLoadedModel({ id: "chat:2" }),
+  ];
+  const unloaded: string[] = [];
+  // Like the stop-chats prompt: a new request declines the pending one.
+  let pending: ((confirmed: boolean) => void) | null = null;
+  const eject = async (entry: LoadedModelEntry) => {
+    const confirmed = await new Promise<boolean>((resolve) => {
+      pending?.(false);
+      pending = resolve;
+    });
+    if (!confirmed) return { status: "declined" };
+    unloaded.push(entry.id);
+    return { status: "ejected" };
+  };
+  const confirmNext = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const resolve = pending;
+    pending = null;
+    resolve?.(true);
+  };
+
+  const first = unloadAllLoadedModels(entries, eject);
+  const second = unloadAllLoadedModels(entries, eject);
+  for (let i = 0; i < 4; i += 1) await confirmNext();
+
+  assert.deepEqual(await second, {
+    attempted: 0,
+    succeeded: 0,
+    failed: 0,
+    errors: [],
+  });
+  assert.equal((await first).succeeded, 2);
+  assert.deepEqual(unloaded, ["chat:1", "chat:2"]);
+
+  const retry = await unloadAllLoadedModels(entries, async () => {
+    throw new Error("boom");
+  });
+  assert.equal(retry.failed, 2);
+  const afterFailure = await unloadAllLoadedModels(entries, async () => {});
+  assert.equal(afterFailure.succeeded, 2);
+});
+
 test("unloadAllLoadedModels classifies EjectOutcome statuses accurately", async () => {
   const entries = [
     makeLoadedModel({ id: "chat:1" }),
