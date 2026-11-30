@@ -37,8 +37,9 @@ import { SandboxFiles } from "@/components/assistant-ui/sandbox-files-view";
 import { useChatProjectScope } from "@/features/chat/chat-project-scope";
 // eslint-disable-next-line no-restricted-imports -- the feature barrel imports this component
 import { useToolAwaitingApproval } from "@/features/chat/tool-approval";
-import { stripAnsi, stringifyToolResult } from "@/lib/strip-ansi";
+import { stringifyToolResult } from "@/lib/strip-ansi";
 import { cn } from "@/lib/utils";
+import { ToolResultOutput } from "./tool-result-output";
 import {
   type ToolCallMessagePartComponent,
   type ToolCallMessagePartStatus,
@@ -348,9 +349,8 @@ function ToolFallbackArgs({
       className={cn("aui-tool-fallback-args", className)}
       {...props}
     >
-      <pre className="aui-tool-fallback-args-value whitespace-pre-wrap text-xs">
-        {argsText}
-      </pre>
+      {/* Same tailed mount as Terminal/Python: a full dump on expand freezes Linux WebKitGTK (#20376). */}
+      <ToolResultOutput text={argsText} />
     </div>
   );
 }
@@ -441,7 +441,7 @@ function ToolFallbackResult({
   }
 
   const imageResult = isMcpImageResult(result) ? result : null;
-  // Strip SGR escapes from colourised CLIs; a plain <pre> cannot style them.
+  // ToolResultOutput strips SGR and tails the mount; Copy still gets the full text (#20376).
   const resultText = imageResult ? null : stringifyToolResult(result);
 
   return (
@@ -453,18 +453,12 @@ function ToolFallbackResult({
       <p className="aui-tool-fallback-result-header font-semibold">Result:</p>
       {imageResult ? (
         <>
-          {imageResult.text && (
-            <pre className="aui-tool-fallback-result-content whitespace-pre-wrap text-xs">
-              {stripAnsi(imageResult.text)}
-            </pre>
-          )}
+          {imageResult.text ? <ToolResultOutput text={imageResult.text} /> : null}
           <ToolFallbackImages images={imageResult.images} className="mt-2" />
         </>
-      ) : (
-        <pre className="aui-tool-fallback-result-content whitespace-pre-wrap text-xs">
-          {resultText}
-        </pre>
-      )}
+      ) : resultText != null ? (
+        <ToolResultOutput text={resultText} />
+      ) : null}
     </div>
   );
 }
