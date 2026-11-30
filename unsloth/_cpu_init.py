@@ -236,7 +236,8 @@ class UnslothTrainer(_SFTTrainer):
             ],
             **optimizer_kwargs,
         )
-        return self.optimizer
+        # The base returns this optimizer, with the CPU patches on it (bfloat16 stochastic rounding).
+        return super().create_optimizer(*args, **kwargs)
 
 
 class UnslothVisionDataCollator:
