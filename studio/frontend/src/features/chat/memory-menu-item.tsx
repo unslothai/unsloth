@@ -53,11 +53,6 @@ export function MemoryMenuItem({ threadId }: { threadId?: string | null }) {
         void requestLearnedMemory(query, patch)
           .then(() => {
             void refreshContextUsage({ invalidate: true });
-            toast(on ? "Memory off" : "Memory on", {
-              description: on
-                ? "Chats won't use or save memories. Your saved memories are kept."
-                : "Chats use your saved memories and can remember new things.",
-            });
           })
           .catch((error: unknown) => {
             toast.error("Couldn't change memory", {
