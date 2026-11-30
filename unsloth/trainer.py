@@ -1522,7 +1522,7 @@ def _create_unsloth_optimizer(
             continue
         by_name = name.endswith("modules_to_save.default.weight")
         previous_groups["embeddings" if by_name else "non_embeddings"][name] = param
-        if by_name or id(param) in embedding_ids:
+        if id(param) in embedding_ids:
             partial_name = name.removesuffix(".modules_to_save.default.weight")
             partial_name = partial_name.removesuffix(".weight")
             partial_name = partial_name[partial_name.rfind(".") + 1 :]

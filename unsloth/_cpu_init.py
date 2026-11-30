@@ -217,9 +217,7 @@ class UnslothTrainer(_SFTTrainer):
         for name, param in model.named_parameters():
             if not param.requires_grad:
                 continue
-            is_embedding = (
-                name.endswith("modules_to_save.default.weight") or id(param) in embedding_ids
-            )
+            is_embedding = id(param) in embedding_ids
             key = (is_embedding, name in decay)
             groups.setdefault(key, []).append(param)
         self.optimizer = optimizer_cls(

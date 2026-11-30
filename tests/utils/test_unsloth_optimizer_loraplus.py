@@ -15,6 +15,7 @@ def _peft_model(
     torch,
     nn,
     embeddings = False,
+    normalization = False,
 ):
     from peft import LoraConfig, get_peft_model
 
@@ -24,15 +25,21 @@ def _peft_model(
             self.embed_tokens = nn.Embedding(8, 4)
             self.q_proj = nn.Linear(4, 4)
             self.v_proj = nn.Linear(4, 4)
+            self.norm = nn.LayerNorm(4)
 
         def forward(self, x):
             return self.v_proj(self.q_proj(self.embed_tokens(x)))
 
     torch.manual_seed(0)
+    saved = []
+    if embeddings:
+        saved.append("embed_tokens")
+    if normalization:
+        saved.append("norm")
     config = LoraConfig(
         r = 2,
         target_modules = ["q_proj", "v_proj"],
-        modules_to_save = ["embed_tokens"] if embeddings else None,
+        modules_to_save = saved or None,
     )
     return get_peft_model(Tiny(), config)
 
@@ -93,6 +100,19 @@ def test_loraplus_composes_with_embedding_lr_and_weight_decay():
     assert all(lrs[n] == pytest.approx(LR * 4) for n in lrs if ".lora_B." in n), lrs
     assert any(g["weight_decay"] == 0.1 for g in optimizer.param_groups)
     assert all(g["params"] for g in optimizer.param_groups), "no empty groups"
+
+
+def test_non_embedding_modules_to_save_do_not_use_the_embedding_lr():
+    torch = pytest.importorskip("torch")
+    model = _peft_model(torch, torch.nn, embeddings = True, normalization = True)
+    optimizer = UnslothTrainer.create_optimizer(
+        _trainer(model, embedding_learning_rate = 5e-6), model
+    )
+
+    lrs = _lr_of(model, optimizer)
+    assert lrs["base_model.model.embed_tokens.modules_to_save.default.weight"] == pytest.approx(5e-6)
+    assert lrs["base_model.model.norm.modules_to_save.default.weight"] == pytest.approx(LR)
+    assert lrs["base_model.model.norm.modules_to_save.default.bias"] == pytest.approx(LR)
 
 
 def test_embeddings_stay_at_the_base_lr_when_only_loraplus_is_set():
