@@ -5280,7 +5280,7 @@ def _assert_export_target_is_not_base_with_lora_layers(self):
 def _assert_merge_has_adapter_layers(model):
     from peft.tuners.tuners_utils import BaseTuner, BaseTunerLayer
 
-    # Prompt learning never had tuner layers, so only a BaseTuner base can have lost them.
+    # Prompt learning has no tuner layers, so only a BaseTuner base can lose them.
     if isinstance(getattr(model, "base_model", None), BaseTuner) and not any(
         isinstance(m, BaseTunerLayer) for m in model.modules()
     ):
@@ -7779,7 +7779,7 @@ def unsloth_generic_save(
             '(`save_method = "merged_16bit"`).'
         )
 
-    # Before the Hub revision route, which creates the repo first. merged_4bit is not refused: it saves the live weights.
+    # Before the Hub revision route, which creates the repo first. merged_4bit is not refused: it saves live weights.
     if isinstance(model, PeftModel) and save_method in ("merged_16bit", "mxfp4"):
         _assert_merge_has_adapter_layers(model)
 
