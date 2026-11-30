@@ -17334,6 +17334,8 @@ class DiffusionBackend:
 
         from PIL import Image
 
+        from .diffusion_mps_fp16 import discrete_mps_fp16_accumulation
+
         # Per-generation cancel Event that unload()/a superseding load set (under _lock) to abort just this denoise.
         cancel = _hires_pass.cancel if _hires_pass is not None else threading.Event()
         from core.inference.generation_ticket import bind_generation_cancel
@@ -18585,6 +18587,7 @@ class DiffusionBackend:
                                 ),
                                 zimage_cfg_split_render(pipe, len(chunk)),
                                 decode_phase(pipe, _enter_decode_phase),
+                                discrete_mps_fp16_accumulation(pipe, state.device),
                                 _completed_step_poller(_pump),
                                 family_render_cudnn_scope(state.family, state.device),
                             ):

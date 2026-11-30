@@ -418,6 +418,8 @@ Cap Unsloth's native CPU thread pools on high-core hosts: `UNSLOTH_CPU_THREADS=8
 
 #### Diffusion on Intel Macs with AMD Radeon GPUs
 
+`UNSLOTH_MPS_FP16_ACCUMULATION=1` opts into reduced-precision accumulation for supported fp16 matmuls in the denoiser and VAE. It defaults to off.
+
 Studio uses discrete VRAM limits, CPU offload, and bounded attention and VAE tiles on Intel Macs with a usable MPS device.
 
 Matching torch and torchvision wheels accelerate native fp16 and bf16 matmuls. Studio uses native bf16 for dense bf16 text encoders when text-encoder quantization is off. [torch-mps-amd wheels](https://github.com/paperniuk/torch-mps-amd)

@@ -68,12 +68,13 @@ def _write_fp16_accum(matmul: Any, value: Any) -> None:
 
 
 @contextmanager
-def fp16_accumulation_scope(value: bool) -> Iterator[None]:
+def fp16_accumulation_scope(value: bool, *, backend: str = "cuda") -> Iterator[None]:
     """Hold ``allow_fp16_accumulation`` at ``value`` for the body, then restore the latest process value."""
     global _fp16_accum_base
     import torch
 
-    matmul = torch.backends.cuda.matmul
+    # The optional MPS backend exposes the same process flag as CUDA on the AMD build.
+    matmul = getattr(torch.backends, backend).matmul
     token = object()
     with _FP16_ACCUM_LOCK:
         if not _fp16_accum_scopes:
