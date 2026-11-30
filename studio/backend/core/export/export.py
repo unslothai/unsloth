@@ -568,7 +568,7 @@ _HUB_UPLOAD_IGNORE = ["export_metadata.json", "._*"]
 _REAP_REPORT = "reap_report.json"
 
 _STAGING_PREFIX = "unsloth-hub-upload-"
-_WEIGHT_SHARD = re.compile(r"(?:model|pytorch_model)-\d{5}-of-\d{5}\.(?:safetensors|bin)")
+_WEIGHT_SHARD = re.compile(r"model.*-\d{5}-of-\d{5}")
 
 
 def _card_base_model(model) -> str:
@@ -1810,10 +1810,12 @@ class ExportBackend:
                                 "Compressed export destination cannot be a symbolic link"
                             )
                         if destination.is_dir():
-                            # save_pretrained deletes stale shards when it writes in place; the move must too.
+                            # Same stale-shard cleanup save_pretrained does when it writes in place.
                             for stale in destination.iterdir():
                                 if (
-                                    _WEIGHT_SHARD.fullmatch(stale.name)
+                                    _WEIGHT_SHARD.fullmatch(
+                                        stale.name.replace(".bin", "").replace(".safetensors", "")
+                                    )
                                     and stale.is_file()
                                     and not (compressed / stale.name).exists()
                                 ):

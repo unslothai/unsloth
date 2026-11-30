@@ -173,6 +173,7 @@ def test_compressed_export_drops_stale_shards_from_reused_sibling(
     sibling.mkdir()
     for shard in ("model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"):
         (sibling / shard).write_bytes(b"old FP8 shard")
+    (sibling / "pytorch_model-00001-of-00002.bin").write_bytes(b"not this export's format")
     (sibling / "notes.txt").write_text("keep")
     if sibling_on_other_device:
         for name in ("rename", "replace"):
@@ -198,6 +199,7 @@ def test_compressed_export_drops_stale_shards_from_reused_sibling(
     assert ok, message
     assert not list(sibling.glob("model-*-of-*.safetensors"))
     assert (sibling / "notes.txt").read_text() == "keep"
+    assert (sibling / "pytorch_model-00001-of-00002.bin").is_file()
     assert (sibling / "model.safetensors").read_bytes() == b"FP8"
 
 
