@@ -15883,7 +15883,13 @@ def _estimate_draft_n_max(
     return 2 if gpus else 3
 
 
-def _embedded_mtp_engages(probe, config, speculative_type, extras) -> bool:
+def _embedded_mtp_engages(
+    probe,
+    config,
+    speculative_type,
+    extras,
+    gguf_path = None,
+) -> bool:
     """Mirrors each no-MTP outcome of _build_speculative_flags; an embedded head has no file to weigh."""
     if not getattr(probe, "_nextn_predict_layers", None):
         return False
@@ -15915,6 +15921,11 @@ def _embedded_mtp_engages(probe, config, speculative_type, extras) -> bool:
 
     if mode != "auto":
         # Remaining drops are Auto-only; an explicit request is charged as asked.
+        return True
+    from core.inference.llama_cpp import _trained_drafter_sidecar
+
+    # A fine-tune-trained head skips the size floor and MLA default-off at launch.
+    if _trained_drafter_sidecar(gguf_path or getattr(config, "gguf_file", None))[1]:
         return True
     size_b = _extract_model_size_b(getattr(config, "identifier", None))
     if size_b is not None and size_b < _MTP_MIN_SIZE_B:
@@ -16111,7 +16122,9 @@ def _gguf_memory_breakdown(
     # Embedded NextN head has no file but still allocates draft KV; safe to price unconditionally.
     probe = _probe_backend()
     probe._read_gguf_metadata(gguf_path)
-    mtp_engages = _embedded_mtp_engages(probe, config, speculative_type, extras)
+    mtp_engages = _embedded_mtp_engages(
+        probe, config, speculative_type, extras, gguf_path = gguf_path
+    )
     embedded_mtp = bool(not charged_drafter and mtp_engages)
     nextn_unloaded = 0
     from core.inference.llama_cpp import _draft_file_may_infer_mtp

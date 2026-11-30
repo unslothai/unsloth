@@ -27479,6 +27479,7 @@ class LlamaCppBackend:
                         _mtp_size_for_fit is not None
                         and _mtp_size_for_fit < _MTP_MIN_SIZE_B
                         and not bool(mtp_draft_path)
+                        and not _trained_drafter_sidecar(model_path)[1]
                     )
                     # Inherited spec env reaches the child only when extras own --spec-type.
                     _spec_env: Mapping[str, str] = _child_spec_env(extra_args)

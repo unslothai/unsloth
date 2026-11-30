@@ -338,6 +338,35 @@ def test_auto_keeps_a_fast_mla_head_engaged(monkeypatch, arch, engages):
     assert ri._embedded_mtp_engages(probe, config, "auto", []) is engages
 
 
+@pytest.mark.parametrize(
+    "identifier, kv_lora_rank",
+    [("unsloth/Qwen3.5-0.8B-GGUF", None), ("unsloth/GLM-4.7-Flash-GGUF", 512)],
+)
+def test_a_trained_head_stays_engaged_in_auto(monkeypatch, tmp_path, identifier, kv_lora_rank):
+    import json
+    from types import SimpleNamespace
+
+    import routes.inference as ri
+
+    monkeypatch.delenv("UNSLOTH_MLA_MTP_ENABLED", raising = False)
+    monkeypatch.setattr(
+        ri.LlamaCppBackend,
+        "probe_server_capabilities",
+        classmethod(lambda cls, *a, **k: {"found": True, "mtp_token": True}),
+    )
+    probe = SimpleNamespace(
+        _nextn_predict_layers = 1, _kv_lora_rank = kv_lora_rank, _architecture = "qwen35"
+    )
+    gguf = tmp_path / "model.Q4_K_M.gguf"
+    gguf.write_bytes(b"GGUF")
+    config = SimpleNamespace(identifier = identifier, gguf_file = str(gguf))
+    assert not ri._embedded_mtp_engages(probe, config, "auto", [])
+    (tmp_path / "drafter.json").write_text(
+        json.dumps({"strategy": "mtp", "mtp_trained": True, "files": []})
+    )
+    assert ri._embedded_mtp_engages(probe, config, "auto", [], gguf_path = str(gguf))
+
+
 def test_tensor_scan_is_unchanged_without_also(tmp_path):
     from core.inference.llama_cpp import LlamaCppBackend
 
