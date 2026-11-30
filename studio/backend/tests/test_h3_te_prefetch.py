@@ -157,7 +157,7 @@ def test_no_room_starts_nothing(mapped, monkeypatch):
 
 
 def test_load_starts_it_after_placement_before_the_races():
-    src = (Path(te.__file__).parent / "video.py").read_text()
+    src = (Path(te.__file__).parent / "video.py").read_text(encoding = "utf-8")
     start = src.index("start_h3_te_prefetch(")
     assert src.rfind('if te_streamed == "stream_lazy":', 0, start) > src.rfind(
         "pin_deferred_block_groups(", 0, start
