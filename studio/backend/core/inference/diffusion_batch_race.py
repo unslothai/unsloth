@@ -6,8 +6,8 @@
 A race times k requests served one at a time against the same k requests in one call (each arm including encode,
 denoise and decode), interleaved over several repeats, on an idle engine only. A batch size is promoted only when the
 lower one-sided 95% bound of the per-repeat speedup is at least ``PROMOTE_LB`` and the batched p95 request latency is at
-most ``P95_SLACK`` times the serial one. Winners and losers are both persisted, keyed by the probe fingerprint (torch,
-driver, card, env) plus the load's model, variant, precision, attention, placement, graph and compile state, canvas,
+most ``P95_SLACK`` times the serial one. Winners and losers are both persisted (a capacity failure is not), keyed by
+the probe fingerprint (torch, driver, card, env) plus the load's model, variant, precision, attention, placement, graph and compile state, canvas,
 guidance and batch size. A (load, shape, size) without a verdict keeps today's rules."""
 
 from __future__ import annotations
@@ -21,7 +21,8 @@ from typing import Any, Callable, Iterator, Optional, Sequence
 PROMOTE_LB = 1.05
 P95_SLACK = 1.03
 MIN_REPEATS = 3
-RACE_SIZES = (2, 4)
+# 3: a burst of four from idle runs one request, then three batched.
+RACE_SIZES = (2, 3, 4)
 _N_BOOT = 4000
 # One-sided 95% Student t quantiles by degrees of freedom (a df between rows uses the smaller df: more conservative).
 _T95 = (
@@ -222,6 +223,13 @@ def topology(state: Any) -> str:
         count = 0
     pipe = getattr(state, "pipe", None)
     parts = [f"cards{count}"]
+    # A tensor-parallel denoiser (diffusion_tp2) runs every block on both cards: a one-card verdict says nothing of it.
+    tp = getattr(getattr(pipe, "transformer", None), "_unsloth_tp2", None)
+    if tp is None:
+        tp = getattr(pipe, "_unsloth_tp2", None)
+    if tp is not None:
+        devices = tp.get("devices") if isinstance(tp, dict) else None
+        parts.append("tp2:" + ",".join(str(d) for d in devices or ()) if devices else "tp2")
     try:
         from . import diffusion_multigpu as mg
 
@@ -272,9 +280,32 @@ def load_key(state: Any) -> str:
         "graphs" if getattr(state, "cuda_graphs", ()) else "nographs",
         _compile_state(state),
         str(getattr(state, "transformer_cache", None) or ""),
+        "te:" + str(getattr(state, "text_encoder_quant", None) or "bf16"),
+        "int8attn:" + _int8_attention_token(state),
+        "lora:" + _baked_lora_token(pipe),
         topology(state),
     )
     return "|".join(parts)
+
+
+def _int8_attention_token(state: Any) -> str:
+    """The load's INT8 attention policy (``force`` / ``off`` / the env-resolved mode); unreadable is its own token."""
+    policy = getattr(state, "int8_policy", None)
+    if policy is None:
+        return ""
+    try:
+        return str(policy.mode)
+    except Exception:  # noqa: BLE001
+        return "policy?"
+
+
+def _baked_lora_token(pipe: Any) -> str:
+    """Adapters baked into the weights at load (a baked adapter is part of the build, even at scale 0)."""
+    try:
+        from .diffusion import _baked_lora_names
+        return ",".join(sorted(_baked_lora_names(pipe))) if pipe is not None else ""
+    except Exception:  # noqa: BLE001 - unreadable: its own key, never another load's verdict
+        return "lora?"
 
 
 def shape_key(
@@ -473,6 +504,7 @@ def run_race(
     aborts the race (nothing is persisted for the size under way). ``allowed_sizes`` (static compile) skips a size
     that would compile."""
     from . import diffusion_cuda_graph as cuda_graph
+    from .diffusion_batched import no_oom_split
 
     bad = invalid_race_sizes(list(sizes))
     if bad:
@@ -521,6 +553,8 @@ def run_race(
             raise _Aborted()
         start = clock()
         with (
+            # The engine's OOM backoff would time a split call as this size: let the OOM reach the capacity rule.
+            no_oom_split(),
             cuda_graph.batch_rows(len(prompts), capture = capture, canvas = canvas),
             _graphs_bypassed(handles) if eager else _nullctx(),
             # generate() re-arms the graphs before every chunk; this scope keeps them bypassed through it.
@@ -550,9 +584,10 @@ def run_race(
         try:
             # Warm-ups (untimed): the serial shape, then each batched arm; a batched graph at this size records here.
             solo(prompts[0], seeds[0])
-            batch(prompts, seeds, capture = True)
-            if "batched_eager" in arms:
-                batch(prompts, seeds, eager = True)
+            with _off_request_warm():
+                batch(prompts, seeds, capture = True)
+                if "batched_eager" in arms:
+                    batch(prompts, seeds, eager = True)
             samples: dict[str, list] = {arm: [] for arm in arms}
             for _ in range(max(1, int(repeats))):
                 order = ["serial", *arms]
@@ -632,8 +667,11 @@ def run_race(
             raise RaceRefused(
                 "the load's execution configuration changed during the race; race it again"
             )
-        if persist:
+        if persist and not verdict.get("failed"):
+            # A capacity failure is not a measurement, so it is never stored.
             verdict["persisted"] = record(state, width, height, guidance, size, verdict, steps)
+        elif persist:
+            verdict["persisted"] = False
     return report
 
 
@@ -687,6 +725,16 @@ def _release_cached() -> None:
             torch.cuda.empty_cache()
     except Exception:  # noqa: BLE001
         pass
+
+
+def _off_request_warm() -> Any:
+    """The scope an idle-engine warm-up opens, where a family may compile what it never compiles on a request
+    (Qwen-Image-2.1's mixed-length batch, which its requests then reuse)."""
+    try:
+        from .diffusion_qwenimage21 import warming_mixed_lengths
+    except Exception:  # noqa: BLE001 - no Qwen-Image-2.1 support: nothing to open
+        return _nullctx()
+    return warming_mixed_lengths()
 
 
 @contextmanager

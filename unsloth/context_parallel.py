@@ -236,10 +236,23 @@ def _ulysses_head_plans(
     model,
     size: int,
     tp: int = 1,
+    padded: bool = False,
 ) -> None:
     # Under tensor parallel each rank holds heads / tp of them (and kv heads / tp, or all when fewer).
+    # padded: Unsloth's attention (utils/ulysses.py) appends zero heads when they do not split over cp.
+    plan = ulysses_padded_head_plan if padded else ulysses_head_plan
     for heads, kv in _model_heads(model):
-        ulysses_head_plan(heads // tp, kv // tp if kv % tp == 0 else kv, size)
+        plan(heads // tp, kv // tp if kv % tp == 0 else kv, size)
+
+
+def _pads_ulysses_heads(model) -> bool:
+    """Ulysses runs zero-padded heads only through Unsloth's own attention forwards (utils/ulysses.py); the
+    generic Hugging Face, hybrid and DeepSeek Ulysses forwards still need heads that split over cp."""
+    return (
+        isinstance(model, torch.nn.Module)
+        and _uses_unsloth_attention(model)
+        and not _stateful_mixers(model)
+    )
 
 
 def resolve_cp_backend(
@@ -260,6 +273,7 @@ def resolve_cp_backend(
     try:
         _ulysses_head_plans(model, size, tp)
     except ValueError:
+        # Ring does no padding FLOPs. The pick never reads this rank's GPU: ranks on mixed GPUs must agree.
         return "ring"
     return "ulysses"
 
@@ -365,7 +379,7 @@ def get_cp_manager() -> Optional["ContextParallelManager"]:
 
 
 from .device_type import DEVICE_TYPE_TORCH
-from .utils.ulysses import _document_positions, ulysses_head_plan
+from .utils.ulysses import _document_positions, ulysses_head_plan, ulysses_padded_head_plan
 from .utils.ulysses_inkling2 import (
     INKLING2_LAYER_TYPES,
     INKLING2_MODEL_TYPES,
@@ -1182,7 +1196,7 @@ class ContextParallelManager:
     def _ulysses_shard(self, inputs: dict) -> None:
         # Contiguous shards; packed_seq_lengths stays global.
         rank = self.mesh.get_local_rank()
-        self.full_position_ids = inputs.get("position_ids")  # for _rope_over_full_positions
+        self.full_position_ids = inputs.get("position_ids")  # RoPE / DeepSeek compressor positions
         self._note_caller_padding(inputs.get("attention_mask"))
         real = self._real_tokens(inputs.get("input_ids"))
         if real is not None:
@@ -1215,8 +1229,6 @@ class ContextParallelManager:
             _ACTIVE_MANAGER = previous
             self.packed_seq_lengths = None
             self.full_position_ids = None
-            # ulysses_deepseek: this step's gathered positions.
-            self._deepseek_full_position_ids = None
 
     @contextlib.contextmanager
     def apply(self, inputs: dict) -> Iterator[None]:
@@ -1929,7 +1941,8 @@ def _check_cp_runtime(self, size: int, backend: str) -> None:
     ):
         # Pure torch ring attention fails in backward without flash (2x T4, torch 2.10).
         raise NotImplementedError(
-            "Unsloth: context parallelism needs flash attention (compute capability >= 8.0)."
+            "Unsloth: context parallelism needs flash attention (compute capability >= 8.0). "
+            "Use context_parallel_backend = 'ulysses'."
         )
 
 
@@ -1974,7 +1987,7 @@ def _check_cp_model(
         )
     if backend == "ulysses":
         # Every rank raises here, before any collective.
-        _ulysses_head_plans(model, size, tp)
+        _ulysses_head_plans(model, size, tp, padded = _pads_ulysses_heads(model))
     if _stateful_mixers(model) and not allow_hybrids:
         raise NotImplementedError(
             "Unsloth: DPO / GRPO context parallelism does not support linear attention hybrids yet."

@@ -1684,6 +1684,9 @@ export const ptBR = {
       memoryAuto: "Automático",
       memoryLocked: "Definido por UNSLOTH_STUDIO_SANDBOX_AS_GB",
       memoryInvalid: "Digite um número inteiro de {min} a {max}.",
+      fileSizeLabel: "Limite de tamanho de arquivo",
+      fileSizeDescription: "Maior arquivo que uma chamada de Python ou Terminal no sandbox pode gravar. Aumente para builds que gravam binários grandes. Vale a partir da próxima chamada. Padrão {defaultSize} MB.",
+      fileSizeLocked: "Definido por UNSLOTH_STUDIO_SANDBOX_FSIZE_MB",
       restored: "Acesso removido de {count} pastas.",
       hostPrepLabel: "Configuração de administrador",
       prepPrepared: "Concluído",
@@ -1720,6 +1723,7 @@ export const ptBR = {
       levelHigh: "Alto",
       levelLow: "Baixo",
       levelHighShort: "Python e Terminal também rodam na sandbox do sistema",
+      editorMcpWarning: "O MCP de {name} executa código com as permissões do app, fora da sandbox do Unsloth, mesmo com o nível Alto ativado. O código pode acessar arquivos fora do seu projeto.",
       levelLowShort: "Só sandbox de software. Código arriscado pergunta antes",
       levelFullAccessNote: "Acesso total desliga o sandbox. Esta configuração volta a valer quando você escolher outro nível.",
       learnMore: "Saiba mais",
@@ -2375,18 +2379,6 @@ export const ptBR = {
         deviceGpu: "GPU",
         deviceLocked: "Definido por {name}.",
         deviceSaveError: "Não foi possível alterar o dispositivo de embeddings",
-        offlineDocs: {
-          folderLabel: "Documentação do Unsloth offline",
-          folderDescription: "Salva a documentação completa do Unsloth em uma pasta para usá-la sem internet.",
-          folderHint: "O Unsloth baixa unsloth.ai/docs/llms-full.txt nesta pasta como \"Unsloth Docs LLMs Full Text [Documentation] (date).md\", substituindo a cópia anterior. Vincule a pasta a uma base de conhecimento para pesquisar a documentação no chat offline. A pasta é mantida entre atualizações.",
-          choose: "Escolher",
-          autoUpdateLabel: "Atualizar a documentação a cada versão",
-          autoUpdateDescription: "Baixa uma cópia nova na primeira vez que uma nova versão do Unsloth inicia.",
-          downloadNow: "Baixar agora",
-          downloading: "Baixando a documentação…",
-          notDownloaded: "Ainda não baixada",
-          lastUpdated: "Atualizada em {date} para {release}",
-        },
       },
       storage: {
         sectionTitle: "Armazenamento",
@@ -2460,7 +2452,7 @@ export const ptBR = {
           auto:
             "Executa sozinho as chamadas comuns e só pergunta quando uma ação parece arriscada, como ler credenciais, elevar privilégios ou executar comandos destrutivos.",
           off:
-            "Executa todas as chamadas de ferramentas sem perguntar. O código de Python e terminal continua rodando no sandbox, que limita quais arquivos do seu computador ele pode acessar. Sem um sandbox do sistema funcionando, chamadas arriscadas perguntam antes.",
+            "As ferramentas MCP ativadas usam as permissões do servidor e podem ser executadas sem pedir aprovação. O Python e o Terminal usam o nível de sandbox selecionado. Chamadas arriscadas a essas ferramentas ainda pedem aprovação quando o isolamento do sistema operacional não está disponível ou o nível Baixo está selecionado.",
           full:
             "Executa todas as chamadas de ferramentas sem perguntar e desativa o sandbox de código, assim o código de Python e terminal pode ler e alterar qualquer arquivo que sua conta acessa.",
         },
@@ -3910,6 +3902,9 @@ export const ptBR = {
         backendNone: "indisponível",
         mediaImages: "Lê texto e imagens.",
         mediaText: "Lê apenas texto.",
+        connectionImages: "Enviar imagens",
+        connectionImagesDescription:
+          "Encaminha imagens para esta conexão. Só se o modelo remoto as lê: um servidor somente de texto recusa a requisição.",
         checking: "Verificando…",
         notDownloaded: "Não baixado · {size}",
         downloading: "Baixando…",
@@ -5107,6 +5102,9 @@ export const ptBR = {
       saveHistoryDescription: "Fica guardado apenas neste navegador.",
       showPrompt: "Mostrar prompt",
       showPromptDescription: "Veja as instruções exatas enviadas ao modelo.",
+      keepNames: "Manter nomes originais",
+      keepNamesDescription:
+        "Mostra a grafia original de cada nome depois dele, como डेविन वे (Devin Way).",
     },
     history: {
       notSaved: "Não foi salva no histórico: o armazenamento do navegador está cheio.",
@@ -5221,6 +5219,7 @@ export const ptBR = {
       modelNoteAllowed: "Muda para este modelo só enquanto você não usa o Unsloth e depois volta ao que você tinha.",
       modelEmpty: "Baixe um modelo no Model Hub ou adicione uma conexão para escolher outro.",
       modelMissing: "{model} (não está neste dispositivo)",
+      modelIncompatible: "{model} (não oferece suporte a saída de texto)",
       allowLoad: "Trocar automaticamente quando eu estiver fora",
       allowLoadHint:
         "Quando esta tarefa vence e você não usa o Unsloth há 5 minutos, ela carrega este modelo sem perguntar, executa a tarefa e depois volta para o modelo que você tinha. Se você estiver usando o Unsloth ou treinando nesse momento, a execução é pulada e seu modelo fica como está. Desativado, o Unsloth pergunta antes de carregar.",
