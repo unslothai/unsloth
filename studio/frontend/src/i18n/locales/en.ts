@@ -50,7 +50,7 @@ export const en = {
     scope: "Show on",
     scopeNewChat: "New chat page",
     scopeChats: "Chats",
-    scopeAll: "All pages",
+    scopeAll: "All pages (everything)",
     positionValue: "Horizontal {x}%, vertical {y}%",
     newChat: "New chat preview",
     conversation: "Conversation preview",
@@ -1691,6 +1691,9 @@ export const en = {
       memoryAuto: "Auto",
       memoryLocked: "Set by UNSLOTH_STUDIO_SANDBOX_AS_GB",
       memoryInvalid: "Enter a whole number from {min} to {max}.",
+      fileSizeLabel: "File size limit",
+      fileSizeDescription: "Largest file one sandboxed Python or Terminal call can write. Raise it for builds that write large binaries. Applies from the next call. Default {defaultSize} MB.",
+      fileSizeLocked: "Set by UNSLOTH_STUDIO_SANDBOX_FSIZE_MB",
       restored: "Removed access from {count} folders.",
       hostPrepLabel: "Administrator setup",
       prepPrepared: "Done",
@@ -1727,6 +1730,7 @@ export const en = {
       levelHigh: "High",
       levelLow: "Low",
       levelHighShort: "Adds OS isolation to Python and Terminal",
+      editorMcpWarning: "{name} MCP runs code outside Unsloth’s sandbox, even with Sandbox High on. That code can access any file the app can, including files outside your project.",
       levelLowShort: "Software only. Risky code asks first",
       levelFullAccessNote: "Full access turns the sandbox off. This setting applies again when you pick another level.",
       learnMore: "Learn more",
@@ -2216,7 +2220,7 @@ export const en = {
           auto:
             "Runs routine tool calls on its own and only asks when an action looks risky, such as reading credentials, escalating privileges or running destructive commands.",
           off:
-            "Runs every tool call without asking. Python and terminal code still run in the sandbox, which limits which files they can reach on your computer. Without a working OS sandbox, risky calls ask first.",
+            "Enabled MCP tools use the server’s permissions and can run without asking. Python and Terminal use the selected sandbox level. Risky calls to those tools still ask when OS isolation is unavailable or Sandbox Low is selected.",
           full:
             "Runs every tool call without asking and turns off the code sandbox, so Python and terminal code can read and change any file your account can access.",
         },
@@ -2400,18 +2404,6 @@ export const en = {
         deviceGpu: "GPU",
         deviceLocked: "Set by {name}.",
         deviceSaveError: "Couldn't change the embedding device",
-        offlineDocs: {
-          folderLabel: "Offline Unsloth docs",
-          folderDescription: "Save the full Unsloth docs to a folder so they work without internet.",
-          folderHint: "Unsloth downloads unsloth.ai/docs/llms-full.txt into this folder as \"Unsloth Docs LLMs Full Text [Documentation] (date).md\", replacing the previous copy. Link the folder to a knowledge base to search the docs in chat while offline. The folder is kept across updates.",
-          choose: "Choose",
-          autoUpdateLabel: "Update docs with each release",
-          autoUpdateDescription: "Download a fresh copy the first time a new Unsloth version starts.",
-          downloadNow: "Download now",
-          downloading: "Downloading the docs…",
-          notDownloaded: "Not downloaded yet",
-          lastUpdated: "Updated {date} for {release}",
-        },
       },
       storage: {
         sectionTitle: "Storage",
@@ -2454,6 +2446,10 @@ export const en = {
         confirmDescriptionChatOnly:
           "Stops the server and reruns the installer. This is a Chat only install, so the installer also upgrades it to the full install with PyTorch, several gigabytes in total. Chats and settings are kept. This can take several minutes.",
         confirmAction: "Repair now",
+        recommendedTorch:
+          "Repair recommended: this install has PyTorch {torch}, older than the managed {managedTorch} that RTX 50-series GPUs are supported on.",
+        recommendedDriver:
+          "PyTorch {torch} is older than the managed {managedTorch} that RTX 50-series GPUs are supported on, but this GPU driver does not support CUDA 13. Update the GPU driver first, then repair the installation.",
       },
       resetPreferences: {
         sectionTitle: "Danger zone",
@@ -3832,6 +3828,9 @@ export const en = {
         backendNone: "unavailable",
         mediaImages: "Reads text and images.",
         mediaText: "Reads text only.",
+        connectionImages: "Send images",
+        connectionImagesDescription:
+          "Forward images to this connection. Only when the remote model reads them: a text-only server refuses the request.",
         checking: "Checking…",
         notDownloaded: "Not downloaded · {size}",
         downloading: "Downloading…",
@@ -4467,6 +4466,8 @@ export const en = {
       unsupportedFileType: "Unsupported file type",
       uploadOneFileType: "Upload one {types} file.",
       datasetUploaded: "Dataset uploaded",
+      importPandasJson: "Import .json as pandas columns",
+      importSemicolonCsv: "Use semicolon delimiter for .csv",
       evalDatasetUploaded: "Eval dataset uploaded",
       uploadOneFileAtATime: "Upload one file at a time",
       uploadSingleFileDescription:
@@ -4540,6 +4541,12 @@ export const en = {
       epochs: "Epochs",
       useMaxSteps: "Use Max Steps",
       useEpochs: "Use Epochs",
+      stepGuidancePass: "About {steps} steps is one pass over your {rows} rows at an effective batch of {batch}.",
+      stepGuidanceFloor: "One pass over your {rows} rows is only {passSteps} steps at an effective batch of {batch}, so about {steps} steps (a few passes) is a sensible minimum.",
+      stepGuidanceCap: "One pass over your {rows} rows is {passSteps} steps at an effective batch of {batch}; {steps} steps trains on part of it, which is often enough for a first run.",
+      stepGuidanceEpoch: "One epoch is about {passSteps} steps over your {rows} rows at an effective batch of {batch}.",
+      stepGuidancePacking: "Packing joins short rows, so a pass can take fewer steps.",
+      useSuggestedSteps: "Use {steps}",
       maxStepsTooltip: "Override total optimizer steps.",
       epochsTooltip: "Number of full passes over the dataset.",
       contextLength: "Context",
@@ -5091,6 +5098,9 @@ export const en = {
       saveHistoryDescription: "Kept in this browser only.",
       showPrompt: "Show prompt",
       showPromptDescription: "See exact instructions sent to the model.",
+      keepNames: "Keep original names",
+      keepNamesDescription:
+        "Show each name's original spelling after it, like डेविन वे (Devin Way).",
     },
     history: {
       notSaved: "Not saved to History: the browser's storage is full.",
@@ -5217,6 +5227,7 @@ export const en = {
       modelNoteAllowed: "Loads this model only while you're away from Unsloth, then puts back what you had.",
       modelEmpty: "Download a model in Model hub or add a connection to choose another.",
       modelMissing: "{model} (not on this device)",
+      modelIncompatible: "{model} requires a text-capable replacement",
       allowLoad: "Switch automatically when I'm away",
       allowLoadHint:
         "When this task is due and you haven't used Unsloth for 5 minutes, it loads this model without asking, runs the task, then switches back to the model you had. If you're using Unsloth or training at that time, the run is skipped and your model is left alone. Off, Unsloth asks before loading.",

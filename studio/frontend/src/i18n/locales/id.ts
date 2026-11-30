@@ -1830,6 +1830,9 @@ export const id = {
       memoryAuto: "Otomatis",
       memoryLocked: "Diatur oleh UNSLOTH_STUDIO_SANDBOX_AS_GB",
       memoryInvalid: "Masukkan bilangan bulat dari {min} hingga {max}.",
+      fileSizeLabel: "Batas ukuran file",
+      fileSizeDescription: "File terbesar yang dapat ditulis oleh satu panggilan Python atau Terminal di sandbox. Naikkan untuk build yang menulis biner besar. Berlaku mulai panggilan berikutnya. Default {defaultSize} MB.",
+      fileSizeLocked: "Diatur oleh UNSLOTH_STUDIO_SANDBOX_FSIZE_MB",
       restored: "Akses dicabut dari {count} folder.",
       hostPrepLabel: "Penyiapan administrator",
       prepPrepared: "Selesai",
@@ -1874,6 +1877,7 @@ export const id = {
       levelHigh: "Tinggi",
       levelLow: "Rendah",
       levelHighShort: "Menambahkan isolasi OS ke Python dan Terminal",
+      editorMcpWarning: "{name} MCP menjalankan kode dengan izin aplikasi di luar sandbox Unsloth, meski tingkat sandbox Tinggi aktif. Kode itu dapat mengakses berkas di luar proyek Anda.",
       levelLowShort:
         "Hanya perangkat lunak. Kode berisiko meminta izin terlebih dahulu",
       levelFullAccessNote:
@@ -2374,7 +2378,7 @@ export const id = {
         details: {
           ask: "Meminta izin sebelum setiap panggilan alat, termasuk kode terminal dan Python, pencarian web, pengeditan file, dan alat MCP. Alat yang dijalankan oleh penyedia eksternal tidak dijeda.",
           auto: "Menjalankan panggilan alat rutin secara mandiri dan hanya meminta izin saat suatu tindakan terlihat berisiko, seperti membaca kredensial, menaikkan hak akses, atau menjalankan perintah yang merusak.",
-          off: "Menjalankan setiap panggilan alat tanpa meminta izin. Kode Python dan terminal tetap berjalan di sandbox, yang membatasi file yang dapat dijangkau di komputer Anda. Tanpa sandbox OS yang berfungsi, panggilan berisiko akan meminta izin terlebih dahulu.",
+          off: "Alat MCP yang diaktifkan menggunakan izin server dan dapat berjalan tanpa meminta persetujuan. Python dan Terminal menggunakan tingkat sandbox yang dipilih. Panggilan berisiko ke alat tersebut tetap meminta persetujuan jika isolasi OS tidak tersedia atau tingkat sandbox Rendah dipilih.",
           full: "Menjalankan setiap panggilan alat tanpa meminta izin dan menonaktifkan sandbox kode, sehingga kode Python dan terminal dapat membaca dan mengubah file apa pun yang dapat diakses akun Anda.",
         },
       },
@@ -2570,18 +2574,6 @@ export const id = {
         deviceGpu: "GPU",
         deviceLocked: "Diatur oleh {name}.",
         deviceSaveError: "Tidak dapat mengubah perangkat embedding",
-        offlineDocs: {
-          folderLabel: "Dokumentasi Unsloth offline",
-          folderDescription: "Simpan dokumentasi Unsloth lengkap ke folder agar bisa dipakai tanpa internet.",
-          folderHint: "Unsloth mengunduh unsloth.ai/docs/llms-full.txt ke folder ini sebagai \"Unsloth Docs LLMs Full Text [Documentation] (date).md\" dan mengganti salinan sebelumnya. Tautkan folder ke basis pengetahuan untuk mencari dokumentasi di chat saat offline. Folder tetap tersimpan saat pembaruan.",
-          choose: "Pilih",
-          autoUpdateLabel: "Perbarui dokumentasi setiap rilis",
-          autoUpdateDescription: "Unduh salinan baru saat versi Unsloth baru pertama kali dijalankan.",
-          downloadNow: "Unduh sekarang",
-          downloading: "Mengunduh dokumentasi…",
-          notDownloaded: "Belum diunduh",
-          lastUpdated: "Diperbarui {date} untuk {release}",
-        },
       },
       storage: {
         sectionTitle: "Penyimpanan",
@@ -2624,6 +2616,10 @@ export const id = {
         confirmDescriptionChatOnly:
           "Menghentikan server dan menjalankan ulang penginstal. Ini adalah instalasi Hanya chat, jadi penginstal juga meningkatkannya ke instalasi lengkap dengan PyTorch, total beberapa gigabyte. Chat dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
         confirmAction: "Perbaiki sekarang",
+        recommendedTorch:
+          "Perbaikan disarankan: instalasi ini memakai PyTorch {torch}, lebih lama dari {managedTorch} terkelola yang mendukung GPU seri RTX 50.",
+        recommendedDriver:
+          "PyTorch {torch} lebih lama dari {managedTorch} terkelola yang mendukung GPU seri RTX 50, tetapi driver GPU ini tidak mendukung CUDA 13. Perbarui driver GPU terlebih dahulu, lalu perbaiki instalasi.",
       },
       resetPreferences: {
         sectionTitle: "Zona berbahaya",
@@ -4102,6 +4098,9 @@ export const id = {
         backendNone: "tidak tersedia",
         mediaImages: "Membaca teks dan gambar.",
         mediaText: "Hanya membaca teks.",
+        connectionImages: "Kirim gambar",
+        connectionImagesDescription:
+          "Teruskan gambar ke koneksi ini. Hanya jika model jarak jauh membacanya: server khusus teks akan menolak permintaan.",
         checking: "Memeriksa…",
         notDownloaded: "Belum diunduh · {size}",
         downloading: "Mengunduh…",
@@ -4759,6 +4758,8 @@ export const id = {
       unsupportedFileType: "Jenis file tidak didukung",
       uploadOneFileType: "Unggah satu file {types}.",
       datasetUploaded: "Dataset diunggah",
+      importPandasJson: "Impor .json sebagai kolom pandas",
+      importSemicolonCsv: "Gunakan titik koma sebagai pemisah untuk .csv",
       evalDatasetUploaded: "Dataset evaluasi diunggah",
       uploadOneFileAtATime: "Unggah satu file sekaligus",
       uploadSingleFileDescription:
@@ -4835,6 +4836,12 @@ export const id = {
       epochs: "Epoch",
       useMaxSteps: "Gunakan Langkah Maks",
       useEpochs: "Gunakan Epoch",
+      stepGuidancePass: "Sekitar {steps} langkah adalah satu putaran atas {rows} baris Anda dengan batch efektif {batch}.",
+      stepGuidanceFloor: "Satu putaran atas {rows} baris Anda hanya {passSteps} langkah dengan batch efektif {batch}, jadi sekitar {steps} langkah (beberapa putaran) adalah batas bawah yang wajar.",
+      stepGuidanceCap: "Satu putaran atas {rows} baris Anda adalah {passSteps} langkah dengan batch efektif {batch}; {steps} langkah melatih sebagian darinya, yang sering cukup untuk percobaan pertama.",
+      stepGuidanceEpoch: "Satu epoch sekitar {passSteps} langkah atas {rows} baris Anda dengan batch efektif {batch}.",
+      stepGuidancePacking: "Packing menggabungkan baris pendek, jadi satu putaran bisa butuh lebih sedikit langkah.",
+      useSuggestedSteps: "Gunakan {steps}",
       maxStepsTooltip: "Ganti total langkah optimizer.",
       epochsTooltip: "Jumlah lintasan penuh atas dataset.",
       contextLength: "Konteks",
@@ -5409,6 +5416,9 @@ export const id = {
       saveHistoryDescription: "Hanya disimpan di browser ini.",
       showPrompt: "Tampilkan prompt",
       showPromptDescription: "Lihat instruksi persis yang dikirim ke model.",
+      keepNames: "Pertahankan nama asli",
+      keepNamesDescription:
+        "Tampilkan ejaan asli setiap nama setelahnya, seperti डेविन वे (Devin Way).",
     },
     history: {
       notSaved: "Tidak disimpan ke Riwayat: penyimpanan browser penuh.",
@@ -5529,6 +5539,7 @@ export const id = {
       modelEmpty:
         "Unduh model di Hub model atau tambahkan koneksi untuk memilih model lain.",
       modelMissing: "{model} (tidak ada di perangkat ini)",
+      modelIncompatible: "{model} (tidak mendukung keluaran teks)",
       allowLoad: "Beralih otomatis saat saya tidak ada",
       allowLoadHint:
         "Saat tugas ini jatuh tempo dan Anda belum menggunakan Unsloth selama 5 menit, Unsloth memuat model ini tanpa bertanya, menjalankan tugas, lalu beralih kembali ke model yang sebelumnya Anda gunakan. Jika Anda sedang menggunakan Unsloth atau melatih model pada saat itu, proses dilewati dan model Anda tidak diubah. Jika nonaktif, Unsloth bertanya sebelum memuat.",

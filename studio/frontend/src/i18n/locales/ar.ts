@@ -1681,6 +1681,9 @@ export const ar = {
       memoryAuto: "تلقائي",
       memoryLocked: "مضبوط بواسطة UNSLOTH_STUDIO_SANDBOX_AS_GB",
       memoryInvalid: "أدخل عددًا صحيحًا من {min} إلى {max}.",
+      fileSizeLabel: "حد حجم الملف",
+      fileSizeDescription: "أكبر ملف يمكن لاستدعاء Python أو Terminal واحد في البيئة المعزولة أن يكتبه. ارفعه لعمليات البناء التي تكتب ملفات ثنائية كبيرة. يُطبّق من الاستدعاء التالي. الافتراضي {defaultSize} ميغابايت.",
+      fileSizeLocked: "مضبوط بواسطة UNSLOTH_STUDIO_SANDBOX_FSIZE_MB",
       restored: "تمت إزالة الوصول من المجلدات: {count}.",
       hostPrepLabel: "إعداد المسؤول",
       prepPrepared: "تم",
@@ -1718,6 +1721,7 @@ export const ar = {
       levelHigh: "عالٍ",
       levelLow: "منخفض",
       levelHighShort: "يعمل Python والطرفية أيضًا داخل حماية النظام",
+      editorMcpWarning: "يشغّل {name} MCP التعليمات البرمجية بصلاحيات التطبيق خارج بيئة العزل في Unsloth، حتى عندما يكون مستوى العزل مرتفعًا. وقد تصل هذه التعليمات إلى ملفات خارج مشروعك.",
       levelLowShort: "حماية برمجية فقط. الأكواد الخطرة تطلب الإذن أولًا",
       levelFullAccessNote: "الوصول الكامل يوقف وضع الحماية. يُطبَّق هذا الإعداد مجدداً عند اختيار مستوى آخر.",
       learnMore: "مزيد من المعلومات",
@@ -2360,18 +2364,6 @@ export const ar = {
         deviceGpu: "GPU",
         deviceLocked: "مضبوط بواسطة {name}.",
         deviceSaveError: "تعذّر تغيير جهاز التضمين",
-        offlineDocs: {
-          folderLabel: "وثائق Unsloth دون اتصال",
-          folderDescription: "احفظ وثائق Unsloth الكاملة في مجلد لتعمل دون إنترنت.",
-          folderHint: "ينزّل Unsloth الملف unsloth.ai/docs/llms-full.txt إلى هذا المجلد باسم \"Unsloth Docs LLMs Full Text [Documentation] (date).md\" ويستبدل النسخة السابقة. اربط المجلد بقاعدة معرفة للبحث في الوثائق من المحادثة دون اتصال. يبقى المجلد محفوظًا عبر التحديثات.",
-          choose: "اختيار",
-          autoUpdateLabel: "تحديث الوثائق مع كل إصدار",
-          autoUpdateDescription: "تنزيل نسخة جديدة عند أول تشغيل لإصدار جديد من Unsloth.",
-          downloadNow: "تنزيل الآن",
-          downloading: "جارٍ تنزيل الوثائق…",
-          notDownloaded: "لم يتم التنزيل بعد",
-          lastUpdated: "حُدّثت في {date} للإصدار {release}",
-        },
       },
       storage: {
         sectionTitle: "التخزين",
@@ -2414,6 +2406,10 @@ export const ar = {
         confirmDescriptionChatOnly:
           "يوقف الخادم ويعيد تشغيل المثبّت. هذا تثبيت للدردشة فقط، لذا يرقّيه المثبّت أيضًا إلى التثبيت الكامل مع PyTorch، بحجم عدة غيغابايت إجمالًا. تُحفظ المحادثات والإعدادات. قد يستغرق ذلك عدة دقائق.",
         confirmAction: "إصلاح الآن",
+        recommendedTorch:
+          "يُنصح بالإصلاح: يحتوي هذا التثبيت على PyTorch {torch}، وهو أقدم من الإصدار المُدار {managedTorch} الذي تدعم عليه وحدات RTX من الفئة 50.",
+        recommendedDriver:
+          "PyTorch {torch} أقدم من الإصدار المُدار {managedTorch} الذي تدعم عليه وحدات RTX من الفئة 50، لكن برنامج تشغيل وحدة معالجة الرسومات هذا لا يدعم CUDA 13. حدّث برنامج التشغيل أولًا، ثم أصلح التثبيت.",
       },
       resetPreferences: {
         sectionTitle: "منطقة الخطر",
@@ -2440,7 +2436,7 @@ export const ar = {
           auto:
             "يشغّل استدعاءات الأدوات المعتادة تلقائيًا ولا يطلب الموافقة إلا عندما يبدو الإجراء خطرًا، مثل قراءة بيانات الاعتماد أو رفع الصلاحيات أو تشغيل أوامر مدمّرة.",
           off:
-            "يشغّل كل استدعاءات الأدوات دون سؤال. تظل شيفرة Python والطرفية تعمل داخل صندوق العزل، الذي يحدّ من الملفات التي يمكنها الوصول إليها على جهازك. من دون وضع حماية يعمل، تسأل الاستدعاءات الخطرة أولاً.",
+            "تستخدم أدوات MCP المفعّلة صلاحيات الخادم ويمكن تشغيلها دون طلب موافقة. يستخدم Python والطرفية مستوى العزل المحدد. تظل الاستدعاءات الخطرة لهاتين الأداتين بحاجة إلى موافقة عند تعذّر عزل نظام التشغيل أو اختيار مستوى عزل منخفض.",
           full:
             "يشغّل كل استدعاءات الأدوات دون سؤال ويوقف صندوق عزل الشيفرة، فيمكن لشيفرة Python والطرفية قراءة أي ملف يصل إليه حسابك وتغييره.",
         },
@@ -3892,6 +3888,9 @@ export const ar = {
         backendNone: "غير متاحة",
         mediaImages: "يقرأ النصوص والصور.",
         mediaText: "يقرأ النصوص فقط.",
+        connectionImages: "إرسال الصور",
+        connectionImagesDescription:
+          "أرسِل الصور إلى هذا الاتصال. فقط إذا كان النموذج البعيد يقرأها: خادمٌ نصي فقط سيرفض الطلب.",
         checking: "جارٍ التحقق…",
         notDownloaded: "غير مُنزَّل · {size}",
         downloading: "جارٍ التنزيل…",
@@ -4452,6 +4451,8 @@ export const ar = {
       unsupportedFileType: "نوع ملف غير مدعوم",
       uploadOneFileType: "ارفع ملفًا واحدًا من نوع {types}.",
       datasetUploaded: "تم رفع مجموعة البيانات",
+      importPandasJson: "استيراد ملف .json كأعمدة pandas",
+      importSemicolonCsv: "استخدام الفاصلة المنقوطة كفاصل لملفات .csv",
       evalDatasetUploaded: "تم رفع مجموعة بيانات التقييم",
       uploadOneFileAtATime: "ارفع ملفًا واحدًا في كل مرة",
       uploadSingleFileDescription:
@@ -4525,6 +4526,12 @@ export const ar = {
       epochs: "الحقب (Epochs)",
       useMaxSteps: "استخدام الحد الأقصى للخطوات",
       useEpochs: "استخدام الحقب",
+      stepGuidancePass: "حوالي {steps} خطوة تعني مرورًا واحدًا على صفوفك البالغة {rows} بدفعة فعلية قدرها {batch}.",
+      stepGuidanceFloor: "المرور مرة واحدة على صفوفك البالغة {rows} لا يتجاوز {passSteps} خطوة بدفعة فعلية قدرها {batch}، لذا فإن حوالي {steps} خطوة (عدة مرات) حد أدنى معقول.",
+      stepGuidanceCap: "المرور مرة واحدة على صفوفك البالغة {rows} يستغرق {passSteps} خطوة بدفعة فعلية قدرها {batch}؛ و{steps} خطوة تدرّب على جزء منها، وهذا يكفي غالبًا لتشغيل أول.",
+      stepGuidanceEpoch: "الحقبة الواحدة حوالي {passSteps} خطوة على صفوفك البالغة {rows} بدفعة فعلية قدرها {batch}.",
+      stepGuidancePacking: "التجميع يدمج الصفوف القصيرة، لذا قد يحتاج المرور الواحد خطوات أقل.",
+      useSuggestedSteps: "استخدام {steps}",
       maxStepsTooltip: "تجاوز إجمالي خطوات المُحسِّن.",
       epochsTooltip: "عدد المرات الكاملة للمرور على مجموعة البيانات.",
       contextLength: "السياق",
@@ -5066,6 +5073,9 @@ export const ar = {
       saveHistoryDescription: "يُحفظ في هذا المتصفح فقط.",
       showPrompt: "إظهار الموجّه",
       showPromptDescription: "اطّلع على التعليمات الدقيقة المرسلة إلى النموذج.",
+      keepNames: "الاحتفاظ بالأسماء الأصلية",
+      keepNamesDescription:
+        "عرض التهجئة الأصلية لكل اسم بعده، مثل डेविन वे (Devin Way).",
     },
     history: {
       notSaved: "لم تُحفظ في السجل: مساحة تخزين المتصفح ممتلئة.",
@@ -5180,6 +5190,7 @@ export const ar = {
       modelNoteAllowed: "ينتقل إلى هذا النموذج فقط أثناء ابتعادك عن Unsloth، ثم يعود إلى ما كان لديك.",
       modelEmpty: "نزّل نموذجًا من مركز النماذج أو أضف اتصالًا لاختيار نموذج آخر.",
       modelMissing: "{model} (ليس على هذا الجهاز)",
+      modelIncompatible: "{model} (لا يدعم إخراج النص)",
       allowLoad: "التبديل تلقائيًا أثناء ابتعادي",
       allowLoadHint:
         "عندما يحين موعد هذه المهمة ولم تستخدم Unsloth منذ 5 دقائق، تحمّل هذا النموذج دون سؤال وتنفّذ المهمة ثم تعود إلى النموذج الذي كان لديك. إذا كنت تستخدم Unsloth أو يجري تدريب في ذلك الوقت، يتم تخطي التشغيل ويبقى نموذجك كما هو. عند إيقاف الخيار، يسأل Unsloth قبل التحميل.",

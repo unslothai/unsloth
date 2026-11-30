@@ -1686,6 +1686,9 @@ export const fr = {
       memoryAuto: "Auto",
       memoryLocked: "Défini par UNSLOTH_STUDIO_SANDBOX_AS_GB",
       memoryInvalid: "Saisissez un nombre entier de {min} à {max}.",
+      fileSizeLabel: "Limite de taille de fichier",
+      fileSizeDescription: "Plus gros fichier qu'un appel Python ou Terminal en sandbox peut écrire. Augmentez-la pour les builds qui écrivent de gros binaires. S'applique dès le prochain appel. Par défaut {defaultSize} Mo.",
+      fileSizeLocked: "Défini par UNSLOTH_STUDIO_SANDBOX_FSIZE_MB",
       restored: "Accès retiré pour {count} dossiers.",
       hostPrepLabel: "Configuration administrateur",
       prepPrepared: "Terminé",
@@ -1722,6 +1725,7 @@ export const fr = {
       levelHigh: "Élevé",
       levelLow: "Faible",
       levelHighShort: "Python et le Terminal tournent aussi dans le bac à sable du système",
+      editorMcpWarning: "{name} MCP exécute le code avec les autorisations de l’application, hors du bac à sable d’Unsloth, même au niveau élevé. Ce code peut accéder à des fichiers en dehors de votre projet.",
       levelLowShort: "Bac à sable logiciel uniquement. Le code risqué demande d'abord",
       levelFullAccessNote: "L'Accès complet désactive le bac à sable. Ce réglage s'applique de nouveau quand vous choisissez un autre niveau.",
       learnMore: "En savoir plus",
@@ -2386,18 +2390,6 @@ export const fr = {
         deviceGpu: "GPU",
         deviceLocked: "Défini par {name}.",
         deviceSaveError: "Impossible de changer l'appareil d'embedding",
-        offlineDocs: {
-          folderLabel: "Documentation Unsloth hors ligne",
-          folderDescription: "Enregistre la documentation complète d’Unsloth dans un dossier pour l’utiliser sans internet.",
-          folderHint: "Unsloth télécharge unsloth.ai/docs/llms-full.txt dans ce dossier sous le nom \"Unsloth Docs LLMs Full Text [Documentation] (date).md\", en remplaçant la copie précédente. Liez le dossier à une base de connaissances pour chercher dans la documentation depuis le chat hors ligne. Le dossier est conservé lors des mises à jour.",
-          choose: "Choisir",
-          autoUpdateLabel: "Mettre à jour la documentation à chaque version",
-          autoUpdateDescription: "Télécharge une nouvelle copie au premier démarrage d’une nouvelle version d’Unsloth.",
-          downloadNow: "Télécharger maintenant",
-          downloading: "Téléchargement de la documentation…",
-          notDownloaded: "Pas encore téléchargée",
-          lastUpdated: "Mise à jour le {date} pour {release}",
-        },
       },
       storage: {
         sectionTitle: "Stockage",
@@ -2441,6 +2433,10 @@ export const fr = {
         confirmDescriptionChatOnly:
           "Arrête le serveur et relance le programme d'installation. Cette installation est en mode Chat uniquement, donc le programme d'installation la fait aussi passer à l'installation complète avec PyTorch, plusieurs gigaoctets au total. Les discussions et les paramètres sont conservés. Cela peut prendre plusieurs minutes.",
         confirmAction: "Réparer maintenant",
+        recommendedTorch:
+          "Réparation recommandée : cette installation a PyTorch {torch}, plus ancien que la version gérée {managedTorch} sur laquelle les GPU RTX série 50 sont pris en charge.",
+        recommendedDriver:
+          "PyTorch {torch} est plus ancien que la version gérée {managedTorch} sur laquelle les GPU RTX série 50 sont pris en charge, mais ce pilote GPU ne prend pas en charge CUDA 13. Mettez d'abord à jour le pilote GPU, puis réparez l'installation.",
       },
       resetPreferences: {
         sectionTitle: "Zone de danger",
@@ -2467,7 +2463,7 @@ export const fr = {
           auto:
             "Exécute seul les appels d'outils courants et ne demande votre accord que lorsqu'une action semble risquée, comme lire des identifiants, élever des privilèges ou lancer des commandes destructrices.",
           off:
-            "Exécute chaque appel d'outil sans demander. Le code Python et terminal reste exécuté dans le bac à sable, qui limite les fichiers auxquels il peut accéder sur votre ordinateur. Sans bac à sable du système fonctionnel, les appels risqués demandent d'abord.",
+            "Les outils MCP activés utilisent les autorisations de leur serveur et peuvent s’exécuter sans demander d’approbation. Python et le terminal utilisent le niveau de bac à sable sélectionné. Leurs appels risqués nécessitent toujours une approbation si l’isolation du système est indisponible ou si le niveau bas est sélectionné.",
           full:
             "Exécute chaque appel d'outil sans demander et désactive le bac à sable du code : le code Python et terminal peut lire et modifier tout fichier accessible à votre compte.",
         },
@@ -3939,6 +3935,9 @@ export const fr = {
         backendNone: "indisponible",
         mediaImages: "Lit le texte et les images.",
         mediaText: "Lit uniquement le texte.",
+        connectionImages: "Envoyer les images",
+        connectionImagesDescription:
+          "Transmet les images à cette connexion. Seulement si le modèle distant les lit : un serveur texte seul refuse la requête.",
         checking: "Vérification…",
         notDownloaded: "Non téléchargé · {size}",
         downloading: "Téléchargement…",
@@ -4516,6 +4515,8 @@ export const fr = {
       unsupportedFileType: "Type de fichier non pris en charge",
       uploadOneFileType: "Téléversez un fichier {types}.",
       datasetUploaded: "Jeu de données téléversé",
+      importPandasJson: "Importer le .json comme colonnes pandas",
+      importSemicolonCsv: "Utiliser le point-virgule comme séparateur pour les .csv",
       evalDatasetUploaded: "Jeu de données d'évaluation téléversé",
       uploadOneFileAtATime: "Téléversez un fichier à la fois",
       uploadSingleFileDescription:
@@ -4589,6 +4590,12 @@ export const fr = {
       epochs: "Époques",
       useMaxSteps: "Utiliser le nombre max d'étapes",
       useEpochs: "Utiliser les époques",
+      stepGuidancePass: "Environ {steps} étapes correspondent à un passage sur vos {rows} lignes avec un lot effectif de {batch}.",
+      stepGuidanceFloor: "Un passage sur vos {rows} lignes ne fait que {passSteps} étapes avec un lot effectif de {batch} ; environ {steps} étapes (quelques passages) est donc un minimum raisonnable.",
+      stepGuidanceCap: "Un passage sur vos {rows} lignes fait {passSteps} étapes avec un lot effectif de {batch} ; {steps} étapes en entraînent une partie, ce qui suffit souvent pour un premier essai.",
+      stepGuidanceEpoch: "Une époque fait environ {passSteps} étapes sur vos {rows} lignes avec un lot effectif de {batch}.",
+      stepGuidancePacking: "Le packing regroupe les lignes courtes, un passage peut donc prendre moins d'étapes.",
+      useSuggestedSteps: "Utiliser {steps}",
       maxStepsTooltip: "Remplace le nombre total d'étapes d'optimisation.",
       epochsTooltip: "Nombre de passages complets sur le jeu de données.",
       contextLength: "Contexte",
@@ -5150,6 +5157,9 @@ export const fr = {
       saveHistoryDescription: "Conservé uniquement dans ce navigateur.",
       showPrompt: "Afficher le prompt",
       showPromptDescription: "Voir les instructions exactes envoyées au modèle.",
+      keepNames: "Conserver les noms d'origine",
+      keepNamesDescription:
+        "Affiche l'orthographe d'origine de chaque nom après celui-ci, par exemple डेविन वे (Devin Way).",
     },
     history: {
       notSaved: "Non enregistrée dans l'historique : le stockage du navigateur est plein.",
@@ -5264,6 +5274,7 @@ export const fr = {
       modelNoteAllowed: "Passe à ce modèle uniquement quand vous n’utilisez pas Unsloth, puis revient au vôtre.",
       modelEmpty: "Téléchargez un modèle dans Model Hub ou ajoutez une connexion pour en choisir un autre.",
       modelMissing: "{model} (absent de cet appareil)",
+      modelIncompatible: "{model} (ne prend pas en charge la sortie texte)",
       allowLoad: "Changer automatiquement en mon absence",
       allowLoadHint:
         "Quand cette tâche arrive à échéance et que vous n'avez pas utilisé Unsloth depuis 5 minutes, elle charge ce modèle sans demander, exécute la tâche, puis revient au modèle que vous aviez. Si vous utilisez Unsloth ou qu'un entraînement est en cours, l'exécution est ignorée et votre modèle n'est pas touché. Désactivé, Unsloth demande avant de charger.",

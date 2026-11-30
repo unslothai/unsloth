@@ -394,6 +394,15 @@ RULES = (
         "with none (its reason follows the layout below)",
         "drop ep (DDP, or UNSLOTH_FSDP2=1, over the dp axis)",
     ),
+    Rule(
+        "ep x memory",
+        "block swap (offload_layers) under expert parallel",
+        lambda q: q.ep > 1 and q.block_swap,
+        "block swap keeps decoder layers in host RAM behind placeholders it rebinds each step, while expert "
+        "parallel replaces each rank's expert parameters by its own slice (models/ep_native.py refuses it on "
+        "every rank); no run proves the two compose",
+        "offload_layers = 0 at load and in get_peft_model, or drop ep (DDP with offload_layers)",
+    ),
 )
 
 
@@ -1305,12 +1314,19 @@ _MOE_EVIDENCE = {
     )
     * 2
     + ("eager: no compiled region",),
-    # 2 gloo ranks, DDP + ep_sync_expert_grads vs one process.
+    # 2 gloo ranks, DDP + ep_sync_expert_grads vs one process. llama4 / qwen3_vl_moe train expert LoRA factors
+    # swapped against vanilla PEFT's (zoo patches), cut by expert and saved as vanilla's like the others.
     **{
         (family, "lora+experts", False, "ep"): (_EP_FAMILY + f"[{family}]",) * 2
         + ("eager: no compiled region",)
-        for family in ("qwen3_moe", "olmoe", "glm4_moe", "gpt_oss")
+        for family in ("qwen3_moe", "olmoe", "glm4_moe", "gpt_oss", "llama4", "qwen3_vl_moe")
     },
+    ("gpt_oss", "qlora", False, "ep"): (
+        "tests/test_ep_expert_lists_gloo.py::test_ep_gpt_oss_linear_lists_match_one_process"
+        " + 2x T4 gpt-oss-20b bnb-4bit ep2 vs one T4",
+    )
+    * 2
+    + ("eager: no compiled region",),
 }
 
 
@@ -1327,18 +1343,26 @@ _EP_BLOCKED_FAMILIES = {
     "jetmoe": "its experts forward takes (layer_input,), not (hidden_states, top_k_index, top_k_weights)",
     "longcat_flash": "zero / identity experts: the experts module has no integer num_experts",
 }
-# Families whose load_in_4bit layout expert parallel cannot shard, though their 16-bit layout shards.
-_EP_BLOCKED_4BIT_FAMILIES = {
-    "gpt_oss": (
-        "per-expert Linear lists (down_projs / gate_up_projs): one Linear4bit per expert, not a fused expert "
-        "stack (unsloth_zoo's GptOssExpertsBnb4bit, the load_in_4bit gpt-oss layout)"
-    ),
-}
+# load_in_4bit per-expert lists shard only with equal experts per rank; released checkpoint expert counts.
+_EP_EVEN_4BIT_FAMILIES = {"gpt_oss": (32, 128)}
 
 
-def _family_ep_blocker(family, load_in_4bit = False) -> str:
-    if load_in_4bit and family in _EP_BLOCKED_4BIT_FAMILIES:
-        return _EP_BLOCKED_4BIT_FAMILIES[family]
+def _family_ep_blocker(
+    family,
+    load_in_4bit = False,
+    ep = None,
+    experts = None,
+) -> str:
+    counts = _EP_EVEN_4BIT_FAMILIES.get(family) if load_in_4bit else None
+    if counts and isinstance(experts, int) and experts > 0:
+        counts = (experts,)  # the checkpoint's own count when the caller read its config
+    if counts and isinstance(ep, int) and ep > 1:
+        uneven = [E for E in counts if E % ep]
+        if uneven:
+            return (
+                f"per-expert Linear lists (load_in_4bit {family}) need the experts to split evenly over the ranks: "
+                f"{uneven[0]} experts over {ep}"
+            )
     return _EP_BLOCKED_FAMILIES.get(family, "")
 
 
@@ -1395,8 +1419,8 @@ def _moe_note(family, precision, aux, mode):
         # Not opened: micro-batches resolve at the first step (pp_env.resolve_microbatches), not in the layout.
         return (
             "with UNSLOTH_PP_MICROBATCHES=1 and gpipe it matched one process on 2 T4 (tiny and 128-wide Qwen3-MoE, "
-            "4-bit experts); more micro-batches are refused at the first step (the router loss would be summed "
-            "per micro-batch), and the registry cannot see the micro-batch count before then"
+            "4-bit experts); more micro-batches form the router loss over the whole batch under GPipe (the "
+            "default schedule runs it) and have only run on gloo with 16-bit experts"
         )
     if precision == "qlora":
         # Measured on one G4 (2 NCCL ranks sharing the card): qwen3_moe QLoRA under DDP equals one process over the
@@ -1719,7 +1743,8 @@ def _gated(query: Query) -> bool:
 
 def cell_status(query: Query) -> tuple:
     """("supported", cell) | ("unverified", reason) | ("single", None) for one axis alone or none."""
-    axes = sum(1 for n in (query.tp, query.pp, query.cp) if n > 1) + (query.dp > 1)
+    # ep counts beside dp (its ranks are data parallel too): ep with anything no cell covers is not "single".
+    axes = sum(1 for n in (query.tp, query.pp, query.cp, query.ep) if n > 1) + (query.dp > 1)
     for cell in CELLS:
         if cell.covers(query):
             missing = cell.missing()
@@ -1804,11 +1829,26 @@ def _torch_version():
     return (v.major, v.minor)
 
 
-def _sm():
+def _model_cuda_device(model):
+    parameters = getattr(model, "parameters", None)
+    if not callable(parameters):
+        return None
+    try:
+        for p in parameters():
+            if p.device.type == "cuda":
+                return p.device
+    except Exception:
+        pass
+    return None
+
+
+def _sm(model = None):
+    """Major compute capability of the model's CUDA card, else the current device's."""
     try:
         import torch
         if torch.cuda.is_available() and getattr(torch.version, "cuda", None):
-            return torch.cuda.get_device_capability()[0]
+            device = _model_cuda_device(model)
+            return torch.cuda.get_device_capability(device)[0]
     except Exception:
         pass
     return None
@@ -1919,15 +1959,16 @@ def _ep_blocker(
     model,
     ep,
     load_in_4bit = False,
+    experts = None,
 ) -> str:
     """Why apply_expert_parallel would refuse `model` at `ep` ranks, "" if it shards. Strings and
     structureless models fall back to _EP_BLOCKED_FAMILIES (and, for a load_in_4bit load,
-    _EP_BLOCKED_4BIT_FAMILIES); a loaded model is read by structure, its experts' num_experts included."""
+    _EP_EVEN_4BIT_FAMILIES); a loaded model is read by structure, its experts' num_experts included."""
     if not isinstance(ep, int) or ep <= 1 or model is None:
         return ""
     family = model if isinstance(model, str) else _model_traits(model)[0]
     if not callable(getattr(model, "named_modules", None)):
-        return _family_ep_blocker(family, load_in_4bit)
+        return _family_ep_blocker(family, load_in_4bit, ep, experts)
     try:
         from .models import ep_native, tp_native
 
@@ -1943,7 +1984,7 @@ def _ep_blocker(
             for block in tp_native.moe_blocks_with_experts(model)
         ]
     except Exception:
-        return _family_ep_blocker(family, load_in_4bit)
+        return _family_ep_blocker(family, load_in_4bit, ep, experts)
     if any(problem is None for problem in problems):
         return ""
     reasons = (
@@ -2247,7 +2288,7 @@ def query_from(
         packing = packing,
         cp_backend = backend,
         torch = _torch_version(),
-        sm = _sm(),
+        sm = _sm(model),
         dp = getattr(layout, "dp", 1),
         tp = getattr(layout, "tp", 1),
         pp = getattr(layout, "pp", 1),

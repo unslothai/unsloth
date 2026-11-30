@@ -707,7 +707,12 @@ export async function syncInferenceStatusToStore(options?: {
         ? listLoras().then(
             (lorasRes) => {
               if (!signal?.aborted && !loraSuperseded()) {
-                setLoras(lorasRes.loras.map(toLoraSummary));
+                // Decision API models are served from Settings > API, never as a chat model.
+                setLoras(
+                  lorasRes.loras
+                    .filter((lora) => !lora.is_decision)
+                    .map(toLoraSummary),
+                );
               }
               return lorasRes;
             },
@@ -2261,6 +2266,10 @@ export function useChatModelRuntime() {
               stateBeforeUnload.engramPrecision,
           };
           const loadIn4bitChoice = stateBeforeUnload.params.loadIn4bit !== false;
+          const loadMlxPreserveDtype = pendingLoadConfig
+            ? pendingLoadConfig.mlxPreserveDtype === true
+            : !switchesModel && Boolean(liveBeforeLoad.params.checkpoint) &&
+              stateBeforeUnload.mlxPreserveDtype;
           let loadEngineFields = {
             engine: stateBeforeUnload.params.engine ?? "auto",
             engine_precision: stateBeforeUnload.params.enginePrecision ?? "auto",
@@ -2398,6 +2407,7 @@ export function useChatModelRuntime() {
               mlx_int8_prefill: loadMlxInt8Prefill,
               mlx_ane_prefill: loadMlxAnePrefill,
               mlx_fast_verify: loadMlxFastVerify,
+              mlx_preserve_dtype: loadMlxPreserveDtype,
               mlx_ple_offload: loadMlxPleOffload,
               mlx_expert_offload: loadMlxExpertOffload,
               speculative_type: loadSpeculativeType,
@@ -3002,6 +3012,7 @@ export function useChatModelRuntime() {
                   mlx_int8_prefill: rollbackState.loadedMlxInt8PrefillRequested,
                   mlx_ane_prefill: rollbackState.loadedMlxAnePrefillRequested,
                   mlx_fast_verify: rollbackState.loadedMlxFastVerifyRequested,
+                  mlx_preserve_dtype: rollbackState.loadedMlxPreserveDtype,
                   mlx_ple_offload: rollbackState.loadedMlxPleOffloadRequested,
                   mlx_expert_offload: rollbackState.loadedMlxExpertOffloadRequested,
                   ...npuLoadFields(rollbackState),

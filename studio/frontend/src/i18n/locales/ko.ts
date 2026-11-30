@@ -1681,6 +1681,9 @@ export const ko = {
       memoryAuto: "자동",
       memoryLocked: "UNSLOTH_STUDIO_SANDBOX_AS_GB로 설정됨",
       memoryInvalid: "{min}에서 {max} 사이의 정수를 입력하세요.",
+      fileSizeLabel: "파일 크기 한도",
+      fileSizeDescription: "샌드박스에서 Python 또는 Terminal 호출 한 번이 쓸 수 있는 가장 큰 파일입니다. 큰 바이너리를 쓰는 빌드라면 늘리세요. 다음 호출부터 적용됩니다. 기본값 {defaultSize} MB.",
+      fileSizeLocked: "UNSLOTH_STUDIO_SANDBOX_FSIZE_MB로 설정됨",
       restored: "폴더 {count}개에서 액세스를 제거했습니다.",
       hostPrepLabel: "관리자 설정",
       prepPrepared: "완료",
@@ -1718,6 +1721,7 @@ export const ko = {
       levelHigh: "높음",
       levelLow: "낮음",
       levelHighShort: "Python과 터미널을 OS 샌드박스에서도 실행",
+      editorMcpWarning: "{name} MCP는 샌드박스 수준이 높음이어도 Unsloth 샌드박스 외부에서 앱의 권한으로 코드를 실행합니다. 이 코드는 프로젝트 외부의 파일에 접근할 수 있습니다.",
       levelLowShort: "소프트웨어 샌드박스만 사용. 위험한 코드는 먼저 확인",
       levelFullAccessNote: "전체 액세스는 샌드박스를 끕니다. 다른 수준을 선택하면 이 설정이 다시 적용됩니다.",
       learnMore: "자세히 알아보기",
@@ -2352,18 +2356,6 @@ export const ko = {
         deviceGpu: "GPU",
         deviceLocked: "{name}(으)로 설정됨.",
         deviceSaveError: "임베딩 장치를 변경할 수 없습니다",
-        offlineDocs: {
-          folderLabel: "오프라인 Unsloth 문서",
-          folderDescription: "인터넷 없이도 사용할 수 있도록 Unsloth 전체 문서를 폴더에 저장합니다.",
-          folderHint: "Unsloth가 unsloth.ai/docs/llms-full.txt를 이 폴더에 \"Unsloth Docs LLMs Full Text [Documentation] (date).md\" 이름으로 내려받고 이전 사본을 대체합니다. 폴더를 지식 베이스에 연결하면 오프라인에서도 채팅에서 문서를 검색할 수 있습니다. 폴더는 업데이트 후에도 유지됩니다.",
-          choose: "선택",
-          autoUpdateLabel: "릴리스마다 문서 업데이트",
-          autoUpdateDescription: "새 Unsloth 버전이 처음 시작될 때 새 사본을 내려받습니다.",
-          downloadNow: "지금 다운로드",
-          downloading: "문서를 다운로드하는 중…",
-          notDownloaded: "아직 다운로드하지 않음",
-          lastUpdated: "{date}에 {release}용으로 업데이트됨",
-        },
       },
       storage: {
         sectionTitle: "저장소",
@@ -2406,6 +2398,10 @@ export const ko = {
         confirmDescriptionChatOnly:
           "서버를 중지하고 설치 프로그램을 다시 실행합니다. 이 설치는 채팅 전용이므로 설치 프로그램이 PyTorch를 포함한 전체 설치로도 업그레이드합니다(총 수 GB). 채팅과 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
         confirmAction: "지금 복구",
+        recommendedTorch:
+          "복구 권장: 이 설치의 PyTorch {torch}는 RTX 50 시리즈 GPU가 지원되는 관리형 {managedTorch}보다 오래되었습니다.",
+        recommendedDriver:
+          "PyTorch {torch}는 RTX 50 시리즈 GPU가 지원되는 관리형 {managedTorch}보다 오래되었지만, 이 GPU 드라이버는 CUDA 13을 지원하지 않습니다. 먼저 GPU 드라이버를 업데이트한 다음 설치를 복구하세요.",
       },
       resetPreferences: {
         sectionTitle: "위험 구역",
@@ -2432,7 +2428,7 @@ export const ko = {
           auto:
             "일반적인 도구 호출은 알아서 실행하고, 자격 증명 읽기, 권한 상승, 파괴적인 명령 실행처럼 위험해 보이는 작업일 때만 묻습니다.",
           off:
-            "모든 도구 호출을 묻지 않고 실행합니다. Python과 터미널 코드는 여전히 샌드박스 안에서 실행되어 컴퓨터에서 접근할 수 있는 파일이 제한됩니다. 작동하는 OS 샌드박스가 없으면 위험한 호출은 먼저 묻습니다.",
+            "활성화된 MCP 도구는 서버의 권한으로 실행되며 승인을 요청하지 않고 실행될 수 있습니다. Python과 터미널에는 선택한 샌드박스 수준이 적용됩니다. OS 격리를 사용할 수 없거나 샌드박스 수준이 낮음이면 두 도구의 위험한 호출은 계속 승인을 요청합니다.",
           full:
             "모든 도구 호출을 묻지 않고 실행하며 코드 샌드박스를 꺼서, Python과 터미널 코드가 계정이 접근할 수 있는 모든 파일을 읽고 변경할 수 있습니다.",
         },
@@ -3880,6 +3876,9 @@ export const ko = {
         backendNone: "사용할 수 없음",
         mediaImages: "텍스트와 이미지를 읽습니다.",
         mediaText: "텍스트만 읽습니다.",
+        connectionImages: "이미지 전송",
+        connectionImagesDescription:
+          "이 연결로 이미지를 전달합니다. 원격 모델이 이미지를 읽을 때만 켜세요. 텍스트 전용 서버는 요청을 거부합니다.",
         checking: "확인 중…",
         notDownloaded: "다운로드 안 됨 · {size}",
         downloading: "다운로드 중…",
@@ -4441,6 +4440,8 @@ export const ko = {
       unsupportedFileType: "지원되지 않는 파일 형식",
       uploadOneFileType: "{types} 파일 하나를 업로드하세요.",
       datasetUploaded: "데이터셋이 업로드되었습니다",
+      importPandasJson: ".json을 pandas 열 형식으로 가져오기",
+      importSemicolonCsv: ".csv 구분 기호로 세미콜론 사용",
       evalDatasetUploaded: "평가 데이터셋이 업로드되었습니다",
       uploadOneFileAtATime: "한 번에 하나의 파일만 업로드하세요",
       uploadSingleFileDescription:
@@ -4513,6 +4514,12 @@ export const ko = {
       epochs: "에포크",
       useMaxSteps: "최대 스텝 사용",
       useEpochs: "에포크 사용",
+      stepGuidancePass: "약 {steps} 스텝이 유효 배치 {batch}에서 {rows}개 행을 한 번 도는 양입니다.",
+      stepGuidanceFloor: "유효 배치 {batch}에서 {rows}개 행을 한 번 도는 데 {passSteps} 스텝뿐이므로, 약 {steps} 스텝(몇 회 반복)이 적절한 최솟값입니다.",
+      stepGuidanceCap: "유효 배치 {batch}에서 {rows}개 행을 한 번 도는 데 {passSteps} 스텝입니다. {steps} 스텝은 그 일부로 학습하며, 첫 실행에는 보통 충분합니다.",
+      stepGuidanceEpoch: "1 에포크는 유효 배치 {batch}에서 {rows}개 행에 대해 약 {passSteps} 스텝입니다.",
+      stepGuidancePacking: "패킹은 짧은 행을 합치므로 한 번 도는 데 스텝이 더 적을 수 있습니다.",
+      useSuggestedSteps: "{steps} 사용",
       maxStepsTooltip: "전체 옵티마이저 스텝 수를 재정의합니다.",
       epochsTooltip: "데이터셋을 완전히 순회하는 횟수입니다.",
       contextLength: "컨텍스트",
@@ -5055,6 +5062,9 @@ export const ko = {
       saveHistoryDescription: "이 브라우저에만 보관됩니다.",
       showPrompt: "프롬프트 표시",
       showPromptDescription: "모델에 보내는 정확한 지시를 확인합니다.",
+      keepNames: "원래 이름 유지",
+      keepNamesDescription:
+        "각 이름 뒤에 원래 철자를 표시합니다. 예: डेविन वे (Devin Way)",
     },
     history: {
       notSaved: "기록에 저장되지 않았습니다: 브라우저 저장 공간이 가득 찼습니다.",
@@ -5169,6 +5179,7 @@ export const ko = {
       modelNoteAllowed: "Unsloth를 사용하지 않는 동안에만 이 모델로 전환하고, 끝나면 원래 모델로 돌아갑니다.",
       modelEmpty: "다른 모델을 고르려면 Model Hub에서 모델을 다운로드하거나 연결을 추가하세요.",
       modelMissing: "{model} (이 기기에 없음)",
+      modelIncompatible: "{model} (텍스트 출력 미지원)",
       allowLoad: "자리를 비우면 자동으로 전환",
       allowLoadHint:
         "이 작업 시간이 되었고 5분 동안 Unsloth를 사용하지 않았다면, 묻지 않고 이 모델을 로드해 작업을 실행한 뒤 원래 모델로 되돌립니다. 그때 Unsloth를 사용 중이거나 학습 중이면 실행을 건너뛰고 모델은 그대로 둡니다. 끄면 로드하기 전에 Unsloth가 묻습니다.",

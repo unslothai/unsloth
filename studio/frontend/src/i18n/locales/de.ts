@@ -1686,6 +1686,9 @@ export const de = {
       memoryAuto: "Automatisch",
       memoryLocked: "Festgelegt durch UNSLOTH_STUDIO_SANDBOX_AS_GB",
       memoryInvalid: "Gib eine ganze Zahl von {min} bis {max} ein.",
+      fileSizeLabel: "Dateigrößenlimit",
+      fileSizeDescription: "Größte Datei, die ein einzelner Python- oder Terminal-Aufruf in der Sandbox schreiben kann. Für Builds mit großen Binärdateien erhöhen. Gilt ab dem nächsten Aufruf. Standard {defaultSize} MB.",
+      fileSizeLocked: "Festgelegt durch UNSLOTH_STUDIO_SANDBOX_FSIZE_MB",
       restored: "Zugriff auf {count} Ordner entfernt.",
       hostPrepLabel: "Administrator-Einrichtung",
       prepPrepared: "Erledigt",
@@ -1722,6 +1725,7 @@ export const de = {
       levelHigh: "Hoch",
       levelLow: "Niedrig",
       levelHighShort: "Python und Terminal laufen zusätzlich in der OS-Sandbox",
+      editorMcpWarning: "{name} MCP führt Code mit den Berechtigungen der App außerhalb der Unsloth-Sandbox aus, auch auf der Sandbox-Stufe Hoch. Der Code kann auf Dateien außerhalb deines Projekts zugreifen.",
       levelLowShort: "Nur Software-Sandboxing. Riskanter Code fragt zuerst",
       levelFullAccessNote: "Vollzugriff schaltet die Sandbox aus. Diese Einstellung gilt wieder, sobald du eine andere Stufe wählst.",
       learnMore: "Weitere Informationen",
@@ -2388,18 +2392,6 @@ export const de = {
         deviceGpu: "GPU",
         deviceLocked: "Festgelegt durch {name}.",
         deviceSaveError: "Das Embedding-Gerät konnte nicht geändert werden",
-        offlineDocs: {
-          folderLabel: "Unsloth-Dokumentation offline",
-          folderDescription: "Speichert die vollständige Unsloth-Dokumentation in einem Ordner, damit sie ohne Internet verfügbar ist.",
-          folderHint: "Unsloth lädt unsloth.ai/docs/llms-full.txt als \"Unsloth Docs LLMs Full Text [Documentation] (date).md\" in diesen Ordner und ersetzt die vorherige Kopie. Verknüpfe den Ordner mit einer Wissensdatenbank, um die Dokumentation offline im Chat zu durchsuchen. Der Ordner bleibt bei Updates erhalten.",
-          choose: "Auswählen",
-          autoUpdateLabel: "Dokumentation bei jedem Release aktualisieren",
-          autoUpdateDescription: "Lädt eine neue Kopie, sobald eine neue Unsloth-Version zum ersten Mal startet.",
-          downloadNow: "Jetzt herunterladen",
-          downloading: "Dokumentation wird heruntergeladen…",
-          notDownloaded: "Noch nicht heruntergeladen",
-          lastUpdated: "Aktualisiert am {date} für {release}",
-        },
       },
       storage: {
         sectionTitle: "Speicher",
@@ -2443,6 +2435,10 @@ export const de = {
         confirmDescriptionChatOnly:
           "Stoppt den Server und führt das Installationsprogramm erneut aus. Dies ist eine Nur-Chat-Installation, daher upgradet das Installationsprogramm sie auch auf die vollständige Installation mit PyTorch, insgesamt mehrere Gigabyte. Chats und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
         confirmAction: "Jetzt reparieren",
+        recommendedTorch:
+          "Reparatur empfohlen: Diese Installation hat PyTorch {torch}, älter als das verwaltete {managedTorch}, auf dem GPUs der RTX-50-Serie unterstützt werden.",
+        recommendedDriver:
+          "PyTorch {torch} ist älter als das verwaltete {managedTorch}, auf dem GPUs der RTX-50-Serie unterstützt werden, aber dieser GPU-Treiber unterstützt CUDA 13 nicht. Aktualisieren Sie zuerst den GPU-Treiber und reparieren Sie dann die Installation.",
       },
       resetPreferences: {
         sectionTitle: "Gefahrenzone",
@@ -2469,7 +2465,7 @@ export const de = {
           auto:
             "Führt gewöhnliche Tool-Aufrufe selbst aus und fragt nur nach, wenn eine Aktion riskant wirkt, etwa beim Lesen von Zugangsdaten, beim Erhöhen von Rechten oder bei zerstörerischen Befehlen.",
           off:
-            "Führt jeden Tool-Aufruf ohne Nachfrage aus. Python- und Terminal-Code läuft weiterhin in der Sandbox, die begrenzt, auf welche Dateien deines Computers er zugreifen kann. Ohne funktionierende OS-Sandbox fragen riskante Aufrufe zuerst.",
+            "Aktivierte MCP-Tools nutzen die Berechtigungen ihres Servers und können ohne Rückfrage laufen. Python und Terminal verwenden die gewählte Sandbox-Stufe. Riskante Aufrufe dieser Tools erfordern weiterhin eine Bestätigung, wenn keine Betriebssystem-Isolation verfügbar oder die Sandbox-Stufe Niedrig gewählt ist.",
           full:
             "Führt jeden Tool-Aufruf ohne Nachfrage aus und schaltet die Code-Sandbox ab, sodass Python- und Terminal-Code jede Datei lesen und ändern kann, auf die dein Konto zugreifen kann.",
         },
@@ -3939,6 +3935,9 @@ export const de = {
         backendNone: "nicht verfügbar",
         mediaImages: "Liest Text und Bilder.",
         mediaText: "Liest nur Text.",
+        connectionImages: "Bilder senden",
+        connectionImagesDescription:
+          "Bilder an diese Verbindung weiterleiten. Nur wenn das entfernte Modell sie liest: ein reiner Textserver lehnt die Anfrage ab.",
         checking: "Wird geprüft…",
         notDownloaded: "Nicht heruntergeladen · {size}",
         downloading: "Wird heruntergeladen…",
@@ -4508,6 +4507,8 @@ export const de = {
       unsupportedFileType: "Nicht unterstützter Dateityp",
       uploadOneFileType: "Laden Sie eine {types}-Datei hoch.",
       datasetUploaded: "Datensatz hochgeladen",
+      importPandasJson: ".json als pandas-Spalten importieren",
+      importSemicolonCsv: "Semikolon als Trennzeichen für .csv verwenden",
       evalDatasetUploaded: "Eval-Datensatz hochgeladen",
       uploadOneFileAtATime: "Laden Sie jeweils eine Datei hoch",
       uploadSingleFileDescription:
@@ -4581,6 +4582,12 @@ export const de = {
       epochs: "Epochen",
       useMaxSteps: "Max. Schritte verwenden",
       useEpochs: "Epochen verwenden",
+      stepGuidancePass: "Etwa {steps} Schritte sind ein Durchlauf über deine {rows} Zeilen bei einer effektiven Batchgröße von {batch}.",
+      stepGuidanceFloor: "Ein Durchlauf über deine {rows} Zeilen sind nur {passSteps} Schritte bei einer effektiven Batchgröße von {batch}, daher sind etwa {steps} Schritte (einige Durchläufe) ein sinnvolles Minimum.",
+      stepGuidanceCap: "Ein Durchlauf über deine {rows} Zeilen sind {passSteps} Schritte bei einer effektiven Batchgröße von {batch}; {steps} Schritte trainieren auf einem Teil davon, was für einen ersten Lauf oft reicht.",
+      stepGuidanceEpoch: "Eine Epoche sind etwa {passSteps} Schritte über deine {rows} Zeilen bei einer effektiven Batchgröße von {batch}.",
+      stepGuidancePacking: "Packing fasst kurze Zeilen zusammen, daher kann ein Durchlauf weniger Schritte brauchen.",
+      useSuggestedSteps: "{steps} verwenden",
       maxStepsTooltip: "Überschreibt die gesamten Optimierer-Schritte.",
       epochsTooltip: "Anzahl vollständiger Durchläufe über den Datensatz.",
       contextLength: "Kontext",
@@ -5140,6 +5147,9 @@ export const de = {
       saveHistoryDescription: "Wird nur in diesem Browser gespeichert.",
       showPrompt: "Prompt anzeigen",
       showPromptDescription: "Genaue Anweisungen an das Modell anzeigen.",
+      keepNames: "Originalnamen beibehalten",
+      keepNamesDescription:
+        "Zeigt nach jedem Namen seine Originalschreibweise, z. B. डेविन वे (Devin Way).",
     },
     history: {
       notSaved: "Nicht im Verlauf gespeichert: Der Browserspeicher ist voll.",
@@ -5254,6 +5264,7 @@ export const de = {
       modelNoteAllowed: "Wechselt nur zu diesem Modell, während Sie Unsloth nicht nutzen, und danach zurück.",
       modelEmpty: "Laden Sie ein Modell im Model Hub herunter oder fügen Sie eine Verbindung hinzu, um ein anderes zu wählen.",
       modelMissing: "{model} (nicht auf diesem Gerät)",
+      modelIncompatible: "{model} (unterstützt keine Textausgabe)",
       allowLoad: "Automatisch wechseln, wenn ich weg bin",
       allowLoadHint:
         "Wenn diese Aufgabe fällig ist und du Unsloth seit 5 Minuten nicht benutzt hast, lädt sie dieses Modell ohne Nachfrage, führt die Aufgabe aus und wechselt dann zurück zu deinem vorherigen Modell. Benutzt du Unsloth gerade oder läuft ein Training, wird der Lauf übersprungen und dein Modell bleibt unverändert. Ist die Option aus, fragt Unsloth vor dem Laden.",
