@@ -870,6 +870,21 @@ class TestExpertOffloadIsPlaced:
         auto = estimate(llama_extra_args = [*ot, "--moe-cache-mib", "auto"])
         assert auto.gpu_bytes == base.gpu_bytes
 
+    @pytest.mark.parametrize("flag", ["auto", "-1"])
+    def test_auto_moe_cache_keeps_only_the_dense_weights_on_the_gpu(self, estimate, flag):
+        base = estimate(gpu_memory_mode = "auto")
+        resp = estimate(gpu_memory_mode = "auto", llama_extra_args = ["--moe-cache-mib", flag])
+        # Auto launches --fit on: every routed expert goes to host RAM; op offload stages one block.
+        assert resp.moe_offload_unmodelled is False
+        assert resp.gpu_bytes == base.gpu_bytes - (_MOE_BLOCKS - 1) * _EXPS_BYTES
+        assert resp.compute_bytes == base.compute_bytes + _EXPS_BYTES
+
+    def test_auto_moe_cache_needs_the_fitter(self, estimate):
+        base = estimate()
+        # Manual launches --fit off (and /load drops a --fit in extras), so llama.cpp ignores auto.
+        resp = estimate(llama_extra_args = ["--fit", "on", "--moe-cache-mib", "auto"])
+        assert resp.gpu_bytes == base.gpu_bytes
+
     @pytest.mark.parametrize("scales", [True], ids = ["scaled"], indirect = True)
     def test_expert_scales_left_on_the_gpu_keep_the_layer_cached(self, estimate):
         ot = ["-ot", r"blk\.[0-1]\.ffn_.*_exps\.weight=CPU"]

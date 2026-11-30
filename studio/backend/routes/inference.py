@@ -16235,8 +16235,9 @@ def _gguf_memory_breakdown(
             not placement.resolved if placement is not None else bool(_pl_overrides)
         )
     moe_cache_bytes = 0
-    if placement is not None and placement.host_expert_bytes and gpu_fraction > 0.0:
-        from core.inference.llama_server_args import _last_flag_value
+    if placement is not None and gpu_fraction > 0.0:
+        from core.inference.llama_server_args import _last_flag_value, fit_is_effectively_on
+        from core.inference.offload_layout import FFN_EXPS_OVERRIDE
 
         try:
             _mc_raw = _last_flag_value(extras, frozenset({"--moe-cache-mib"}))
@@ -16244,12 +16245,31 @@ def _gguf_memory_breakdown(
             _mc_raw = None
         if _mc_raw is None:
             _mc_raw = os.environ.get("LLAMA_ARG_MOE_CACHE_MIB")
+        _mc_text = str(_mc_raw).strip().lower() if _mc_raw is not None else ""
         try:
-            # "auto" (or -1) is sized by llama.cpp's fitter from the VRAM left after the fit.
-            _mc_mib = int(str(_mc_raw).strip())
-        except (TypeError, ValueError):
+            _mc_mib = int(_mc_text)
+        except ValueError:
             _mc_mib = 0
-        if _mc_mib > 0:
+        if _mc_text in {"auto", "-1"}:
+            # llama.cpp's fitter (common/fit.cpp) runs this only with --fit on, one GPU and no -ot: it moves
+            # every routed expert to host RAM and gives the VRAM left over to the cache, so the GPU must hold
+            # the dense weights only. The cache is sized to whatever is left, so it is not a fixed cost here.
+            try:
+                _mc_fit = fit_is_effectively_on(
+                    ["--fit", "off" if gpu_memory_mode == "manual" else "on", *extras], os.environ
+                )
+            except ValueError:
+                _mc_fit = False
+            if _mc_fit and not _pl_overrides and len(selected_gpu_ids or ()) <= 1 and _pl_table:
+                _mc_placement = place_weights(
+                    _pl_table,
+                    None,
+                    [(FFN_EXPS_OVERRIDE, True)],
+                    architecture = getattr(probe, "_architecture", None),
+                )
+                if _mc_placement is not None and _mc_placement.host_expert_bytes:
+                    placement = _mc_placement
+        elif _mc_mib > 0 and placement.host_expert_bytes:
             moe_cache_bytes = min(_mc_mib * 1024 * 1024, placement.host_expert_bytes)
     if placement is not None:
         main_gpu_bytes = placement.device_bytes + moe_cache_bytes
