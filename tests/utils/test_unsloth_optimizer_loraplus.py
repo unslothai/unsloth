@@ -110,7 +110,9 @@ def test_non_embedding_modules_to_save_do_not_use_the_embedding_lr():
     )
 
     lrs = _lr_of(model, optimizer)
-    assert lrs["base_model.model.embed_tokens.modules_to_save.default.weight"] == pytest.approx(5e-6)
+    assert lrs["base_model.model.embed_tokens.modules_to_save.default.weight"] == pytest.approx(
+        5e-6
+    )
     assert lrs["base_model.model.norm.modules_to_save.default.weight"] == pytest.approx(LR)
     assert lrs["base_model.model.norm.modules_to_save.default.bias"] == pytest.approx(LR)
 
