@@ -20,6 +20,25 @@ server (unslothai/unsloth#20442).
    `https://studio.example.com`. API key: the `sk-unsloth-...` key from step 1.
 4. Save. The remote's models list, and each model reports what that instance advertised.
 
+## What the handshake decides
+
+After you save, and again every few minutes, the connecting instance asks the remote what it can
+do. That answer is per connection and drives real controls rather than a vendor guess:
+
+- **A `false` turns the control off**, with a tooltip naming the instance: tools and code execution,
+  web search, RAG, MCP tools, image attachments, and the Thinking pill.
+- **No answer turns nothing off.** An older build without the handshake route, an offline host, or a
+  key the remote does not accept all leave the normal rules in place. Unknown is never read as
+  incapable - that would be the same silent degradation the connection exists to avoid.
+- **Answers expire.** A day-old answer is dropped rather than acted on, so updating the remote is
+  enough to get a control back; nothing is cached as permanently off.
+- MCP is gated on the peer accepting tool calls, not on whether it runs its own MCP servers: those
+  are configured here, and their tools go out in the request the peer has to accept.
+
+Image generation on a remote instance is not wired up yet, so the Images pill stays off for remote
+connections whatever the handshake says - an advertised capability we cannot yet drive would be a
+worse lie than an absent control.
+
 LAN and HTTPS remotes are identical from here; both reuse the same secure-access machinery and the
 same key as any other API caller. A managed account is restricted to public-network base URLs, so a
 private LAN address needs a self-hosted or local account (same rule as every other connection).

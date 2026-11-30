@@ -3924,8 +3924,11 @@ function externalCheckpointRefusesDeepResearch(
     .getState()
     .providers.find((candidate) => candidate.id === parsed.providerId);
   return (
-    providerModelSupportsStudioTools(provider?.providerType, parsed.modelId) !==
-    true
+    providerModelSupportsStudioTools(
+      provider?.providerType,
+      parsed.modelId,
+      provider?.id,
+    ) !== true
   );
 }
 

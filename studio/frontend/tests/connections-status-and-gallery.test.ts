@@ -217,9 +217,11 @@ test("the gallery leads with popular providers and always offers the self-hosted
     groups[0].items.map((item) => item.providerType),
     ["openai_codex", "openai", "anthropic", "deepseek", "custom"],
   );
+  // Connecting another Unsloth Studio leads the local group: it is the self-hosted option whose
+  // features arrive whole rather than through an OpenAI shim (unslothai/unsloth#20442).
   assert.deepEqual(
     groups[1].items.map((item) => item.providerType),
-    ["llama_cpp", "vllm", "sglang", "ollama"],
+    ["unsloth_studio", "llama_cpp", "vllm", "sglang", "ollama"],
   );
   assert.deepEqual(
     groups[2].items.map((item) => item.name),

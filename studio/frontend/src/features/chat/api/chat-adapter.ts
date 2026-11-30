@@ -4922,6 +4922,7 @@ export function createOpenAIStreamAdapter(
             providerModelSupportsStudioTools(
               researchExternalProvider?.providerType,
               researchExternalSelection.modelId,
+              researchExternalProvider?.id,
             ) !== true)
         ) {
           throw new Error(
@@ -5381,6 +5382,7 @@ export function createOpenAIStreamAdapter(
         providerModelSupportsStudioTools(
           externalProvider?.providerType,
           externalSelection?.modelId,
+          externalProvider?.id,
         ) === true;
 
       const supportsStudioToolsForThisTurn = isExternalRequest

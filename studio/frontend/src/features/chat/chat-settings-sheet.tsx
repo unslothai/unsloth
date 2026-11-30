@@ -821,6 +821,7 @@ export function ChatSettingsPanel({
     providerModelSupportsStudioTools(
       externalProviderType,
       externalSelection?.modelId,
+      externalSelection?.providerId,
     ) === true;
 
   const showPromptCacheTtlControl = Boolean(

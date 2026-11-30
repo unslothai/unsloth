@@ -1226,6 +1226,7 @@ export function pythonToolRunsInStudio(
     providerModelSupportsStudioTools(
       provider.providerType,
       external.modelId,
+      provider.id,
     ) !== true
   ) {
     return false;

@@ -3469,6 +3469,7 @@ export function ChatPage({
       providerModelSupportsStudioTools(
         provider?.providerType,
         selection.modelId,
+        provider?.id,
       ) === true;
     const canSearch = supportsBuiltinWebSearch || supportsStudioToolsHere;
     const canRunCode = codeToolCanRun({
@@ -4322,6 +4323,7 @@ export function ChatPage({
           providerModelSupportsStudioTools(
             selectedProvider?.providerType,
             selectedExternal?.modelId,
+            selectedProvider?.id,
           ) === true;
         const canSearch = supportsBuiltinWebSearch || supportsStudioToolsHere;
         const canRunCode = codeToolCanRun({

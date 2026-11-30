@@ -444,6 +444,31 @@ class ProviderModelCapabilityInfo(BaseModel):
     supported_parameters: Optional[list[str]] = None
 
 
+class RemoteUnslothCapabilitiesResponse(BaseModel):
+    """What a saved Remote Unsloth connection answered its capability handshake.
+
+    ``advertised`` means the peer is an Unsloth build with the handshake route; ``no_handshake`` means it answered but not as an Unsloth instance (an older build, or a plain OpenAI server); ``unauthorized`` means the saved key was refused; ``unreachable`` means the probe itself failed. Only ``advertised`` carries usable flags - the rest keep the vocabulary present but empty so a client never has to guess whether "absent" meant "off".
+    """
+
+    provider_id: str
+    status: Literal["advertised", "no_handshake", "unauthorized", "unreachable"] = "no_handshake"
+    checked_at: float = Field(0.0, description = "Unix seconds of the probe this reflects")
+    protocol_version: Optional[int] = None
+    instance_id: str = ""
+    studio_version: str = ""
+    capabilities: dict[str, bool] = Field(
+        default_factory = dict,
+        description = "Known feature flags as advertised; only names in the handshake vocabulary",
+    )
+    capability_names: list[str] = Field(default_factory = list)
+    endpoints: dict[str, bool] = Field(default_factory = dict)
+    unknown_capabilities: list[str] = Field(
+        default_factory = list,
+        description = "Names this build does not understand, kept so a newer peer is visible rather than silently dropped",
+    )
+    detail: Optional[str] = None
+
+
 class ModelCatalogResponse(BaseModel):
     fetched_at: float
     providers: dict[str, dict[str, dict]]

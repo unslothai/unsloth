@@ -222,19 +222,28 @@ def remote_unsloth_model_capabilities(models: Iterable[Any]) -> list[dict[str, A
     return entries
 
 
-async def probe_remote_instance(
+# Why a probe did not produce a handshake. Kept distinct because the UI has to say different
+# things: an older peer is fine to keep using, an offline one is not, and a key that does not
+# work needs fixing before anything else does.
+PROBE_ADVERTISED = "advertised"
+PROBE_NO_HANDSHAKE = "no_handshake"
+PROBE_UNAUTHORIZED = "unauthorized"
+PROBE_UNREACHABLE = "unreachable"
+
+
+async def probe_remote_instance_status(
     base_url: str,
     api_key: Optional[str] = None,
     *,
     timeout: float = 8.0,
     client: Any = None,
-) -> Optional[dict[str, Any]]:
-    """Ask a remote instance what it is; None means "no usable handshake".
+) -> tuple[str, Optional[dict[str, Any]]]:
+    """``(status, handshake)`` from a peer; the status is why there is no handshake.
 
     ``base_url`` arrives already through ``validate_provider_base_url`` (SSRF/metadata
-    guards), same as every other provider listing call. A missing route (pre-handshake
-    build) and an auth failure both return None instead of raising, so the caller can
-    still fall back to ``/v1/models`` discovery and simply advertise less.
+    guards), same as every other provider listing call. Nothing here raises: a missing route
+    (pre-handshake build), an auth failure or a dead host all answer with a status, so the
+    caller can still fall back to ``/v1/models`` discovery and simply advertise less.
     """
     url = handshake_url(base_url)
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
@@ -252,14 +261,34 @@ async def probe_remote_instance(
                         await aclose()
     except Exception as exc:  # noqa: BLE001 - any transport failure means "unknown"
         logger.debug("remote Unsloth handshake failed for %s: %s", url, exc)
-        return None
-    if getattr(response, "status_code", 0) != 200:
-        return None
+        return PROBE_UNREACHABLE, None
+    status_code = getattr(response, "status_code", 0)
+    if status_code in (401, 403):
+        return PROBE_UNAUTHORIZED, None
+    if status_code != 200:
+        return PROBE_NO_HANDSHAKE, None
     try:
         payload = response.json()
     except Exception:  # noqa: BLE001 - a proxy's HTML page is not a handshake
-        return None
-    return normalize_handshake(payload)
+        return PROBE_NO_HANDSHAKE, None
+    handshake = normalize_handshake(payload)
+    if handshake is None:
+        return PROBE_NO_HANDSHAKE, None
+    return PROBE_ADVERTISED, handshake
+
+
+async def probe_remote_instance(
+    base_url: str,
+    api_key: Optional[str] = None,
+    *,
+    timeout: float = 8.0,
+    client: Any = None,
+) -> Optional[dict[str, Any]]:
+    """Ask a remote instance what it is; None means "no usable handshake"."""
+    _, handshake = await probe_remote_instance_status(
+        base_url, api_key, timeout = timeout, client = client
+    )
+    return handshake
 
 
 def _new_async_client(timeout: float):

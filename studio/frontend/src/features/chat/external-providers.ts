@@ -20,6 +20,11 @@ import {
   type CustomReasoningConfig,
   normalizeCustomReasoningConfig,
 } from "./custom-reasoning.ts";
+import {
+  REMOTE_UNSLOTH_PROVIDER_TYPE,
+  isRemoteUnslothProviderType,
+  remoteUnslothFlagFor,
+} from "./remote-unsloth-capabilities.ts";
 
 export type NewModelCheckInterval = "launch" | "daily" | "weekly" | "off";
 
@@ -265,7 +270,12 @@ const IMAGE_STRIPPING_PROVIDER_TYPES = new Set<string>(["deepseek"]);
 export function providerModelSupportsVision(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
+  /** Saved connection whose handshake to consult. Only Remote Unsloth answers. */
+  connectionId?: string | null,
 ): boolean | null {
+  // The instance refusing images applies to every slug it serves, so it outranks the per-model guess.
+  const advertised = remoteUnslothFlagFor(providerType, connectionId, "vision_input");
+  if (advertised !== null) return advertised;
 
   hydrateProviderModelCapabilities();
   if (providerType && modelId) {
@@ -332,8 +342,14 @@ export const PROVIDER_CAPABILITY_WILDCARD = "*";
 export function providerModelSupportsStudioTools(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
+  /** Saved connection whose handshake to consult. Only Remote Unsloth answers. */
+  connectionId?: string | null,
 ): boolean | null {
   if (!providerType) return null;
+  // A peer instance answers for itself, and its own word outranks the registry default: an
+  // older or locked-down host must read as off rather than inherit "assume it can" (#20442).
+  const advertised = remoteUnslothFlagFor(providerType, connectionId, "tools");
+  if (advertised !== null) return advertised;
   hydrateProviderModelCapabilities();
   const capabilities = registryCapabilitiesFor(providerType);
   if (modelId) {
@@ -401,8 +417,14 @@ export function externalModelSupportsStudioTools(
     (candidate) => candidate.id === selection.providerId,
   );
   if (!provider) return false;
+  // The send path goes through here, so a Remote Unsloth that refused tools cannot be sent to
+  // with them even if a pill was left on by a stale render.
   return (
-    providerModelSupportsStudioTools(provider.providerType, selection.modelId) === true
+    providerModelSupportsStudioTools(
+      provider.providerType,
+      selection.modelId,
+      provider.id,
+    ) === true
   );
 }
 
@@ -468,15 +490,9 @@ export function supportsProviderMaxOutputTokens(
 }
 
 // One picker entry: the plan picks the registry type, and with it the URL that decides the billing.
-/** Provider type for a remote Unsloth Studio/Desktop instance (unslothai/unsloth#20442). */
-export const REMOTE_UNSLOTH_PROVIDER_TYPE = "unsloth_studio";
-
-/** A remote Unsloth connection: its key is that instance's own sk-unsloth- API key. */
-export function isRemoteUnslothProviderType(
-  providerType: string | null | undefined,
-): boolean {
-  return providerType === REMOTE_UNSLOTH_PROVIDER_TYPE;
-}
+// The Remote Unsloth vocabulary lives in remote-unsloth-capabilities.ts (it is per connection,
+// not per vendor); re-exported here because that is where callers already look for it.
+export { REMOTE_UNSLOTH_PROVIDER_TYPE, isRemoteUnslothProviderType };
 
 export const OPENCODE_PLANS = [
   { providerType: "opencode", label: "Console" },
@@ -714,6 +730,9 @@ export function toExternalBackendProviderType(
   providerType: string | null | undefined,
 ): string | undefined {
   if (!providerType) return undefined;
+  // A peer Unsloth has its own backend registry entry, so flattening it to "openai" would
+  // drop the capability handshake and every Unsloth-specific path with it (#20442).
+  if (providerType === REMOTE_UNSLOTH_PROVIDER_TYPE) return providerType;
   // vLLM /v1/responses 400s on strict-alternation templates; route it to chat completions.
   if (providerType === "vllm") return "vllm";
   if (providerType === "ollama") return "ollama";
