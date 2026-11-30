@@ -470,7 +470,6 @@ def _candidate_zoo():
 
 @pytest.mark.parametrize("beta", [0.0, 0.5])
 def test_candidate_k_equal_to_vocab_is_the_full_kd(beta):
-    """candidate_k = V reaches the zoo's candidate-set op and gives the full-vocabulary loss and gradients."""
     fl = _candidate_zoo()
     x = _ids(2, 12, seed = 5)
     labels = x.clone()
@@ -496,7 +495,6 @@ def test_candidate_k_equal_to_vocab_is_the_full_kd(beta):
 
 
 def test_candidate_k_fused_matches_dense_fallback():
-    """Small candidate_k: the fused zoo op and the dense fallback compute the same candidate-set KD."""
     _candidate_zoo()
     student, _ = _student(
         "int8", distill = {"coef": 1.0, "beta": 0.5, "candidate_k": 5}, dtype = torch.float32

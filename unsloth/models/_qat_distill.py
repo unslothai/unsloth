@@ -17,9 +17,8 @@ head input (UNSLOTH_RETURN_HIDDEN_STATES=1); the head projection, CE and KD then
 linear losses, so no full logits tensor is built.
 
 `qat_distill` accepts a coefficient in [0, 1], True (coef 1, pure KD), or a dict with `coef`, `beta`, `temperature`
-and the opt-in `candidate_k`: KD over each token's teacher top-`candidate_k` ids, both distributions renormalized
-over that set (a different objective; the student then scores K head rows, not the vocabulary, for KD; CE stays
-full). `candidate_k` equal to the vocabulary size is the full KD.
+and the opt-in `candidate_k` (KD over the teacher's top-k ids, renormalized over them; a different objective, CE
+stays full).
 Rounding frozen base weights onto the QAT grid in place (`_qat_round`) would turn the teacher into the quantized
 base, so a model that distills keeps its 16-bit base weights and is never rounded."""
 
@@ -44,7 +43,7 @@ _TEACHER_FLAG = "_unsloth_qat_teacher"
 _ROUNDED_FLAG = "_unsloth_qat_rounded"  # _qat_round._FLAG
 _STATS = {"steps": 0, "fused": 0, "dense": 0, "last_ce": None, "last_kd": None}
 _DEFAULTS = {"coef": 1.0, "beta": 0.0, "temperature": 1.0}
-_OPTIONAL = ("candidate_k",)  # absent = off (full-vocabulary KD)
+_OPTIONAL = ("candidate_k",)
 _KEYS = "coef, beta, temperature, candidate_k"
 
 
@@ -316,8 +315,7 @@ def dense_qat_distill_losses(
     softcap = 0.0,
     candidate_k = None,
 ):
-    """(CE sum, KD sum) / divisor from full logits: the fallback, and the formula the fused path computes.
-    candidate_k: KD over each row's teacher top-k ids, both distributions renormalized over them."""
+    """(CE sum, KD sum) / divisor from full logits: the fallback, and the formula the fused path computes."""
     keep = shift_labels.reshape(-1) != -100
     vocab = student_logits.shape[-1]
     s = _transform(student_logits.reshape(-1, vocab)[keep], scale, softcap, 1.0)
