@@ -14,8 +14,9 @@ float32 reduce-scatter and the optimizer step are bitwise unchanged.
 
 Used only where that holds, else the shard takes FSDP2's own path:
 - a float32 shard gathered in float32 (param_dtype None), on an accelerator;
-- the weight of a plain `nn.Linear` (stock forward) inside a decoder layer, not shared with another module
-  (embeddings, norms, lm_head and router / gate / score heads never qualify);
+- the weight of a plain `nn.Linear` (stock forward) inside a decoder layer, not shared with another module and
+  not inside a PEFT tuner layer (embeddings, norms, lm_head, router / gate / score heads and LoRA / DoRA
+  adapters never qualify);
 - a forward gather under float16 autocast for that device (also under no_grad: reentrant checkpointing runs the
   block forward that way); a backward re-gather follows the forward gather it repeats (gradient checkpointing
   recomputes under the saved autocast state). Every rank takes the same decision (same module, same autocast /
@@ -168,16 +169,24 @@ def _install_step_hook():
 
 
 def _eligible_modules(model):
-    """id(module) of each plain nn.Linear inside a decoder layer whose weight no other module holds."""
+    """id(module) of each plain nn.Linear inside a decoder layer whose weight no other module holds, outside
+    any PEFT tuner layer (adapter weights are read raw: merges, DoRA norms, full-precision eval paths)."""
     owners = {}
+    tuners = []
     for name, module in model.named_modules():
         for pname, p in module.named_parameters(recurse = False):
             owners.setdefault(id(p), set()).add(id(module))
+        if hasattr(module, "base_layer") or any(
+            hasattr(module, x) for x in ("lora_A", "lora_B", "lora_embedding_A", "modules_to_save")
+        ):
+            tuners.append(name + ".")
     out = set()
     for name, module in model.named_modules():
         if type(module) is not torch.nn.Linear or "forward" in module.__dict__:
             continue
         if not _DECODER_LAYER.search(name + "."):
+            continue
+        if any(name.startswith(prefix) for prefix in tuners) or ".lora_" in name:
             continue
         lowered = name.lower()
         if any(x in lowered for x in _EXCLUDED_NAMES):

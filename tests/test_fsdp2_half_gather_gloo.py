@@ -375,3 +375,24 @@ def test_half_gather_skips_int_reshard_after_forward(tmp_path):
         _bitwise(on[rank], off[rank])
         assert on[rank]["marked"] == 0
         assert on[rank]["stats"]["half_gathers"] == 0
+
+
+def test_half_gather_skips_peft_adapter_linears():
+    # Adapter Linears are read raw by merges / DoRA norms / full-precision eval paths: never marked. The tuner
+    # layer here mimics PEFT's (base_layer + lora_A / lora_B ModuleDicts of plain Linears).
+    half = _half_module()
+
+    class _Tuner(torch.nn.Module):
+        def __init__(self, d):
+            super().__init__()
+            self.base_layer = torch.nn.Linear(d, d, bias = False)
+            self.lora_A = torch.nn.ModuleDict({"default": torch.nn.Linear(d, 4, bias = False)})
+            self.lora_B = torch.nn.ModuleDict({"default": torch.nn.Linear(4, d, bias = False)})
+
+    model = _Model()
+    model.model.layers[0].q_proj = _Tuner(24)
+    names = {id(m): n for n, m in model.named_modules()}
+    picked = sorted(names[i] for i in half._eligible_modules(model))
+    assert not any(n.startswith("model.layers.0.q_proj") for n in picked)
+    assert "model.layers.0.up_proj" in picked and "model.layers.2.q_proj" in picked
+    assert not any("lm_head" in n or "embed" in n for n in picked)
