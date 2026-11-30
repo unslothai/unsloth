@@ -209,6 +209,58 @@ def test_zero_copy_allocates_no_staging(monkeypatch):
 
 
 @needs_cuda
+def test_foreach_temporaries_stay_within_a_chunk(monkeypatch):
+    # foreach AdamW allocates temporaries (sqrt of the second moments, ...) the size of what one call
+    # steps, so the zero-copy step still goes chunk by chunk: never above the ring's peak.
+    peaks = {}
+    for zero_copy in (False, True):
+        monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_ZERO_COPY", "1" if zero_copy else "0")
+        module = _module()
+        torch.manual_seed(0)
+        params = [torch.nn.Parameter(torch.randn(1 << 20, device = "cuda")) for _ in range(16)]
+        optimizer = torch.optim.AdamW(params, lr = 1e-3, foreach = True)
+        offloader = module.offload_optimizer_state(optimizer, chunk_bytes = 17 << 20)
+        for _ in range(3):
+            for p in params:
+                p.grad = torch.ones_like(p)
+            torch.cuda.synchronize()
+            base = torch.cuda.memory_allocated()
+            torch.cuda.reset_peak_memory_stats()
+            optimizer.step()
+            torch.cuda.synchronize()
+            peaks[zero_copy] = torch.cuda.max_memory_allocated() - base
+        assert offloader.zero_copy_steps == (_n(2) if zero_copy else 0)
+        del optimizer, params, offloader
+    # 16 weights of 4 MiB: one unchunked foreach call would need at least 64 MiB of temporaries.
+    assert peaks[True] <= peaks[False]
+    assert peaks[True] < 64 << 20
+
+
+@needs_cuda
+def test_an_error_after_launched_work_synchronizes_the_host_state(monkeypatch):
+    model, optimizer, offloader, _ = _train(monkeypatch, "adamw_fused", zero_copy = True, steps = 2)
+    namespace = type(offloader).finish.__globals__
+    synced = []
+    real = namespace["_synchronize"]
+    monkeypatch.setitem(
+        namespace, "_synchronize", lambda device: (synced.append(device), real(device))
+    )
+    step = type(optimizer).step
+
+    def launches_then_fails(self, *args, **kwargs):
+        step(self, *args, **kwargs)  # kernels in flight on the mapped host state
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(type(optimizer), "step", launches_then_fails)
+    x = torch.randint(0, 512, (8, 32), device = "cuda")
+    torch.nn.functional.cross_entropy(model(x).view(-1, 512), x.view(-1)).backward()
+    with pytest.raises(RuntimeError, match = "boom"):
+        offloader._step_chunks(optimizer, (), {})
+    monkeypatch.setattr(type(optimizer), "step", step)
+    assert any(d.type == "cuda" for d in synced)
+
+
+@needs_cuda
 def test_resume_from_checkpoint_then_zero_copy(monkeypatch):
     model, optimizer, _, _ = _train(monkeypatch, "adamw_fused", zero_copy = True, steps = 3)
     buffer = io.BytesIO()

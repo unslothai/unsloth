@@ -961,14 +961,21 @@ class _StateOffloader:
         return plan
 
     def _step_zero_copy(self, optimizer, step, args, kwargs, params, plan):
-        """One unchunked step over the device-mapped host state; state the step replaced is copied back."""
+        """Chunked step over the device-mapped host state; state a step replaced is copied back.
+        Still one call per chunk: foreach kernels allocate temporaries the size of what they step."""
         state = optimizer.state
-        devices = set()
+        grads = [p.grad for p in params]
         try:
             for p, key, _, alias in plan:
                 state[p][key] = alias
-            step(optimizer, *args, **kwargs)
+            for chunk in self._chunks(params):
+                members = set(chunk)
+                for p, g in zip(params, grads):
+                    p.grad = g if p in members else None
+                step(optimizer, *args, **kwargs)
         finally:
+            for p, g in zip(params, grads):
+                p.grad = g
             for p, key, host, alias in plan:
                 current = state[p].get(key)
                 if (
@@ -978,11 +985,8 @@ class _StateOffloader:
                 ):
                     # Replaced by the step (a new tensor on the device): write it back into the buffer.
                     host.copy_(current, non_blocking = True)
-                    devices.add(current.device)
                 state[p][key] = host
-                devices.add(alias.device)
         self.zero_copy_steps += 1
-        return devices
 
     def _step_chunks(self, optimizer, args, kwargs):
         kwargs.pop("closure", None)
@@ -994,11 +998,14 @@ class _StateOffloader:
             step = type(optimizer).step
             if getattr(step, "hooked", False):
                 step = getattr(step, "__wrapped__", step)
+            # Devices whose kernels (or write-backs) touch the host buffers: synchronized before
+            # anything reads them, an error included.
+            devices = {alias.device for *_, alias in plan}
             self.inside = True
             try:
-                devices = self._step_zero_copy(optimizer, step, args, kwargs, params, plan)
+                self._step_zero_copy(optimizer, step, args, kwargs, params, plan)
             except BaseException:
-                self.finish(self.offload())
+                self.finish(devices | self.offload())
                 raise
             finally:
                 self.inside = False
