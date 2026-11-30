@@ -623,6 +623,8 @@ _OVERRIDE_INCLUDE = re.compile(r"^(\s*(?:-r|-c|--requirement|--constraint)(?:\s+
 _TORCH_TRIO_LINE = re.compile(r"^\s*torch(vision|audio)?([\s<>=!~;@\[]|$)", re.IGNORECASE)
 # True while _FreezeNewTorchForCoreUpdate's UV_OVERRIDE is the only thing keeping the trio.
 _TORCH_FREEZE_ACTIVE = False
+_AMD_MPS_EXCLUDES_PATH: str | None = None
+_AMD_MPS_EXCLUDES = ("torch", "torchvision", "torchaudio", "bitsandbytes")
 
 
 def _restrict_to_current_user(path: str) -> bool:
@@ -683,6 +685,47 @@ def _write_space_free_override(text: str) -> tuple[str, str | None]:
     return "", None
 
 
+def _has_amd_mps_torch() -> bool:
+    """Recognize the same patched torch capability as install.sh, without requiring a GPU."""
+    if not IS_MAC_INTEL or NO_TORCH or _resident_torch_release() is None:
+        return False
+    try:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-IB",
+                "-c",
+                'import torch; raise SystemExit(not hasattr(torch.backends.mps, "matmul"))',
+            ],
+            stdout = subprocess.DEVNULL,
+            stderr = subprocess.DEVNULL,
+            timeout = 15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
+@contextlib.contextmanager
+def _preserve_amd_mps_torch():
+    """Keep the installed wheel pair out of every dependency resolve in the pass."""
+    global _AMD_MPS_EXCLUDES_PATH
+    if not _has_amd_mps_torch():
+        yield
+        return
+    name, safe = _write_space_free_override("\n".join(_AMD_MPS_EXCLUDES) + "\n")
+    if safe is None:
+        _step("error", "no writable directory without spaces for AMD MPS uv excludes", _red)
+        raise SystemExit(1)
+    previous = _AMD_MPS_EXCLUDES_PATH
+    _AMD_MPS_EXCLUDES_PATH = safe
+    try:
+        yield
+    finally:
+        _AMD_MPS_EXCLUDES_PATH = previous
+        Path(name).unlink(missing_ok = True)
+
+
 class _FreezeNewTorchForCoreUpdate:
     """Pin the resident torch trio via UV_OVERRIDE while unsloth / unsloth-zoo re-resolve.
 
@@ -695,7 +738,7 @@ class _FreezeNewTorchForCoreUpdate:
     emulated x64 one there is frozen like any x64 install. Apple Silicon is frozen on every
     release: only a new install or UNSLOTH_TORCH_UPGRADE=1 through install.sh picks its torch,
     and an update moving it either way (2.13 back under a cap, 2.11 up under a floor) is never
-    wanted there. Intel macOS has no torch past 2.2.2 to move to and resolves as before.
+    wanted there. Patched Intel macOS wheels are handled separately by _preserve_amd_mps_torch.
     """
 
     def __enter__(self):
@@ -7672,6 +7715,15 @@ NO_TORCH_SKIP_PACKAGES = {
     "librosa",
 }
 
+# Intel AMD MPS keeps timm. Skip audio roots that would need torchaudio or a
+# numba/llvmlite source build, and the DLPack extension with no Intel macOS wheel.
+AMD_MPS_SKIP_PACKAGES = {
+    "torch-stoi",
+    "torch-c-dlpack-ext",
+    "openai-whisper",
+    "librosa",
+}
+
 # No wheel on PyPI at any version, so always built from source (antlr4 arrives via omegaconf).
 # A package-scoped --no-binary keeps a user's binary-only policy everywhere else.
 # Keep in sync with .github/scripts/clean-machine-assert.sh and .github/scripts/assert-nobuild.ps1.
@@ -8877,6 +8929,11 @@ def _build_uv_cmd(args: tuple[str, ...]) -> list[str]:
     if UV_NEEDS_SYSTEM:
         cmd.append("--system")
     cmd.extend(["--python", sys.executable])
+    if _AMD_MPS_EXCLUDES_PATH is not None:
+        # An explicit flag makes older uv releases fail before resolving instead of
+        # silently ignoring an unrecognized environment variable.
+        for path in [*os.environ.get("UV_EXCLUDE", "").split(), _AMD_MPS_EXCLUDES_PATH]:
+            cmd.extend(["--excludes", path])
     cmd.extend(_translate_pip_args_for_uv(args))
     # No --torch-backend by default, and never on a pinned index: it would defeat the pin.
     _tb = os.environ.get("UV_TORCH_BACKEND", "")
@@ -9481,6 +9538,9 @@ def pip_install_try(
     ``req`` goes through ``_effective_requirements`` exactly as in pip_install, so a file
     installed through either entry point is the same file the install-manifest gate audits.
     """
+    # Staged core-wheel recovery can still use pip with no dependency resolution.
+    if _AMD_MPS_EXCLUDES_PATH is not None and (not USE_UV or force_pip) and "--no-deps" not in args:
+        return False
     # This installs torch too (Windows AMD ROCm trio), so drop the memoized classification.
     _invalidate_torch_runtime_probe()
     # Counted before the command: a failed install can still have moved metadata.
@@ -9878,6 +9938,9 @@ def _pip_install_once(
                     _safe_print(_redact_install_output(result.stdout))
                 return
             _failed_install_output = result.stdout or b""
+            if _AMD_MPS_EXCLUDES_PATH is not None:
+                _note("Keeping the AMD MPS wheels requires uv's package exclusions.")
+                _report_failed_command(label, result)
             if _woa_overrides_are_load_bearing():
                 _step("error", f"{label} failed and pip cannot stand in for it", _red)
                 _safe_print(
@@ -9910,6 +9973,9 @@ def _pip_install_once(
             if result.stdout:
                 _safe_print(_redact_install_output(result.stdout))
 
+        elif _AMD_MPS_EXCLUDES_PATH is not None:
+            _step("error", f"{label} needs uv to keep the AMD MPS wheels", _red)
+            sys.exit(1)
         elif _TORCH_FREEZE_ACTIVE:
             _step("error", f"{label} needs uv to keep the installed torch", _red)
             _safe_print(
@@ -10651,6 +10717,9 @@ def _effective_requirements(req: Path) -> "tuple[Path, list[Path]]":
             temps.append(actual)
     if NO_TORCH and NO_TORCH_SKIP_PACKAGES:
         actual = _filter_requirements(actual, NO_TORCH_SKIP_PACKAGES)
+        temps.append(actual)
+    elif _AMD_MPS_EXCLUDES_PATH is not None and req.name in ("extras.txt", "extras-no-deps.txt"):
+        actual = _filter_requirements(actual, AMD_MPS_SKIP_PACKAGES)
         temps.append(actual)
     if PLATFORM_LACKS_TORCHCODEC_WHEEL and not _wheelhouse_hosts("torchcodec"):
         # No torchcodec wheel on these hosts; step 13b installs a wheelhouse copy itself.
@@ -11753,6 +11822,7 @@ def _under_pass_lock(func):
 
 
 @_under_pass_lock
+@_preserve_amd_mps_torch()
 def install_python_stack() -> int:
     global USE_UV, _STEP, _TOTAL, _PROGRESS_LINE_ACTIVE
     global _INSTALL_ACTIONS, _PASS_EVIDENCE, _CONSTRAINTS_CACHE, _CLOSURE_INDEX_CACHE
