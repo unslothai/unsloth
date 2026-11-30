@@ -1307,6 +1307,54 @@ def test_overlapping_lookups_keep_the_newest_release(
     assert json.loads(live_release_lookup.read_text()) == {"version": "9.2.0"}
 
 
+def test_reload_waiting_on_npm_commits_its_newer_catalog(monkeypatch, live_release_lookup):
+    """A reload asks npm for 9.2.0 while a plain listing starts on the cached 9.1.0; the reload shows
+    gpt-6.3, so its catalog must be the one committed, else saving gpt-6.3 is refused."""
+    monkeypatch.setattr(codex_client, "_client_version_cache", (time.time() + 3600, "9.1.0"))
+    forget_subscription_models("provider-race")
+
+    class FakeClient:
+        def __init__(self, gate):
+            self.gate = gate
+
+        async def get(
+            self,
+            url,
+            headers = None,
+            params = None,
+            timeout = None,
+        ):
+            if url == codex_auth.OPENAI_CODEX_RELEASE_URL:
+                await self.gate.wait()
+                return httpx.Response(200, json = {"version": "9.2.0"})
+            slugs = ["gpt-6.2-sol"]
+            if params == {"client_version": "9.2.0"}:
+                slugs.insert(0, "gpt-6.3")
+            return httpx.Response(
+                200, json = {"models": [{"slug": slug, "visibility": "list"} for slug in slugs]}
+            )
+
+        async def aclose(self):
+            return None
+
+    async def run():
+        gate = asyncio.Event()
+        monkeypatch.setattr(codex_client, "_create_http_client", lambda: FakeClient(gate))
+        reload = asyncio.create_task(
+            list_subscription_models("provider-race", "secret-token", "acct-1", force = True)
+        )
+        for _ in range(3):
+            await asyncio.sleep(0)
+        await list_subscription_models("provider-race", "secret-token", "acct-1")
+        gate.set()
+        return await reload
+
+    shown = asyncio.run(run())
+    assert [model["id"] for model in shown] == ["gpt-6.3", "gpt-6.2-sol"]
+    assert offered_subscription_model_ids("provider-race") == {"gpt-6.3", "gpt-6.2-sol"}
+    forget_subscription_models("provider-race")
+
+
 def test_client_version_survives_a_restart_with_npm_down(monkeypatch, live_release_lookup):
     """A restart while npm is down must not shrink the catalog: the smaller plan catalog is saved and
     sends to a model it drops are refused."""

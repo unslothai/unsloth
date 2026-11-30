@@ -491,9 +491,12 @@ async def list_subscription_models(
         if cached is not None:
             return cached
 
+    # Before the ticket: a reload waiting on npm for a newer release must not hold an older ticket, or a
+    # listing that starts meanwhile on the cached version claims a newer one and the reload's catalog,
+    # whose models it shows, is never committed, so saving one of them is refused.
+    client_version = await codex_client_version(force = force)
     ticket = _begin_catalog_request(provider_id)
     url = _validated_models_url()
-    client_version = await codex_client_version(force = force)
 
     def _headers(token: str, account: str) -> dict[str, str]:
         return {
