@@ -167,7 +167,7 @@ export function ComposerFormatRows() {
         label={t("composerSettings.draftPreview")}
         description={t("composerSettings.draftPreviewDescription")}
       >
-        {/* Shown as the preview it turns on; the stored preference stays plainTextComposer. */}
+        {/* Inverted: the stored preference is plainTextComposer. */}
         <Switch
           aria-label={t("composerSettings.draftPreview")}
           checked={!prefs.plainTextComposer}

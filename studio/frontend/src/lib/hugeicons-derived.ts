@@ -148,7 +148,6 @@ export const LineWrapDisableIcon: IconSvgElement = [
   ["path", { d: "M7.5 11.5C7.5 11.5 4 14.08 4 15C4 15.92 7.5 18.5 7.5 18.5", ...wrapStroke, key: "2" }],
 ];
 
-// Personalization: a one-eyed smile in a circle.
 export const PersonalizationIcon: IconSvgElement = [
   ["circle", { cx: "12", cy: "12", r: "9.25", ...speechStroke, key: "0" }],
   ["path", { d: "M8.75 14.25C10.75 16.5 14.25 16.25 15.75 12.75", ...speechStroke, key: "1" }],
