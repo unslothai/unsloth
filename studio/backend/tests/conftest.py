@@ -337,6 +337,12 @@ def _cpu_test_host_is_not_a_cpu_only_studio(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _no_real_codex_release_lookup(monkeypatch):
+    # The Codex catalog would ask npm for the latest CLI release; tests of that lookup delete this env.
+    monkeypatch.setenv("UNSLOTH_CODEX_CLIENT_VERSION", "0.172.0")
+
+
+@pytest.fixture(autouse = True)
 def _no_real_mxc_drive_aliases(monkeypatch):
     # Windows hosts would map real drive letters; MXC tests opt back in.
     monkeypatch.setenv("UNSLOTH_MXC_DRIVE_ALIAS", "0")
