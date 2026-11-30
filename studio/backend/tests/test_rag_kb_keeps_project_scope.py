@@ -124,7 +124,11 @@ def test_exact_filename_prioritizes_the_named_document_in_its_scope(rag_conn, bo
     )
     assert [source["documentId"] for source in similar] == ["other"]
 
-    result = tool.search_for_autoinject(query = query, scope_kb_id = "K", top_k = 1, mode = "lexical")
+    # Nothing clears the floor, so the caller's unfloored retry is what reserves the named file.
+    assert tool.search_for_autoinject(query = query, scope_kb_id = "K", top_k = 1, mode = "lexical") is None
+    result = tool.search_for_autoinject(
+        query = query, scope_kb_id = "K", top_k = 1, mode = "lexical", min_dense_score = None
+    )
     assert result is not None
     assert [source["documentId"] for source in result[1]] == ["named"]
 
@@ -205,3 +209,35 @@ def test_named_document_passage_is_ranked_with_the_original_words(rag_conn):
         query = "Straße (plan.pdf)", scope_kb_id = "K", top_k = 1, mode = "lexical"
     )
     assert [source["text"] for source in sources] == ["Die Straße ist gesperrt."]
+
+
+def test_each_named_file_gets_a_slot_before_a_same_named_copy(rag_conn):
+    _add_doc(rag_conn, "kb_K", "kb_report", "report.pdf", "alpha company policy")
+    _add_doc(rag_conn, "project_P", "project_report", "report.pdf", "customer deployment endpoint")
+    _add_doc(rag_conn, "project_P", "details", "details.pdf", "bravo thread notes")
+
+    _, sources = tool.search_knowledge_base_with_sources(
+        query = "Compare report.pdf with details.pdf",
+        scope_kb_id = "K",
+        scope_project_id = "P",
+        top_k = 2,
+        mode = "lexical",
+    )
+    ids = [source["documentId"] for source in sources]
+    assert len(ids) == 2 and "details" in ids
+
+
+def test_kb_autoinject_below_the_floor_keeps_the_unfloored_retry(rag_conn, bow_embeddings):
+    from core.inference import tools as inf_tools
+
+    _add_doc(rag_conn, "kb_K", "report", "report.pdf", "alpha company")
+    _add_doc(rag_conn, "kb_K", "first", "first.pdf", "bravo customer")
+    _add_doc(rag_conn, "kb_K", "second", "second.pdf", "alpha customer")
+
+    result = inf_tools.build_rag_autoinject(
+        [{"role": "user", "content": "Explain alpha and bravo using report.pdf"}],
+        {"kb_id": "K", "autoinject": True, "mode": "hybrid"},
+    )
+    injected = next(m for m in result["messages"] if m.get("role") == "tool")["content"]
+    assert injected.index("alpha company") < injected.index("customer")
+    assert "bravo customer" in injected and "alpha customer" in injected

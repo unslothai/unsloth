@@ -16385,7 +16385,6 @@ def _build_rag_autoinject(
                     top_k = 1,
                     min_dense_score = floor,
                     mode = "dense",
-                    name_thread_documents = False,
                 )
             )
         except Exception:  # noqa: BLE001 - an unavailable dense leg keeps the plain top-k
@@ -16418,7 +16417,6 @@ def _build_rag_autoinject(
                     scope_thread_id = thread_id,
                     scope_project_id = rag_scope.get("project_id"),
                     min_dense_score = floor,
-                    name_thread_documents = not whole_doc_requested,
                     **_scope_retrieval_kwargs(rag_scope),
                 )
                 # Do not let project hits crowd out the attachment.

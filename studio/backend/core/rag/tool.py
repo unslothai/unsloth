@@ -220,16 +220,18 @@ def _prioritize_named_documents(conn, scope, query, hits, limit):
             ranks.get(mention[2]["id"], len(hits)),
         )
     )
-    matches, named, span = [], set(), (-1, -1)
+    matches, copies, named, span = [], [], set(), (-1, -1)
     for start, end, document in mentions:
         if start < span[1] and (start, end) != span:
             continue
-        span = (start, end)
         if document["id"] not in named:
             named.add(document["id"])
-            matches.append((start, end, document))
+            # Same-named files in other scopes wait until every distinct mention has a slot.
+            (copies if (start, end) == span else matches).append(document)
+        span = (start, end)
+    matches += copies
     preferred = []
-    for start, end, document in matches:
+    for document in matches:
         document_id = document["id"]
         chosen = next(
             (
@@ -318,7 +320,6 @@ def search_for_autoinject(
     min_dense_score: float | None = 0.70,
     model_name: str | None = None,
     mode: str = "hybrid",
-    name_thread_documents: bool = True,
 ) -> tuple[str, list[dict]] | None:
     """Returns None, meaning inject nothing, unless some hit's cosine clears min_dense_score."""
     if not query or not query.strip():
@@ -346,10 +347,6 @@ def search_for_autoinject(
                 h for h in hits if h.dense_score is not None and h.dense_score >= min_dense_score
             ][:k]
         )
-        named_scopes = [scope] if isinstance(scope, str) else scope
-        if not name_thread_documents and scope_thread_id:
-            # The caller grounds attachments itself (opening, unfloored search); a reserved slot would preempt it.
-            named_scopes = [s for s in named_scopes if s != thread_scope(scope_thread_id)]
         if min_dense_score is not None and not strong and hits and mode == "lexical":
             probe = retrieval.retrieve_dense(conn, scope, query, 1, model_name = model_name)
             if (
@@ -358,7 +355,9 @@ def search_for_autoinject(
                 and (probe[0].dense_score >= min_dense_score)
             ):
                 strong = hits[:k]
-        strong = _prioritize_named_documents(conn, named_scopes, query, strong, k)
+        if strong:
+            # Below the floor callers fall back to unfloored searches, which reserve the named file themselves.
+            strong = _prioritize_named_documents(conn, scope, query, strong, k)
         if not strong:
             return None
         rows = store_rows(conn, strong)
