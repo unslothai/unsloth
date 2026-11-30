@@ -686,7 +686,7 @@ function SkippedNotice({
       }}
       data-testid="llama-update-skipped"
     >
-      <div className="toast-surface flex items-center gap-1 rounded-2xl bg-white py-2 pl-5 pr-2 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:bg-card dark:shadow-[0_8px_28px_-6px_var(--background)]">
+      <div className="toast-surface relative flex items-center gap-1 rounded-[calc(var(--radius-lg)+2px)] bg-white py-2.5 pl-5 pr-[calc(44px*var(--ui-space-scale,1))] shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:bg-card dark:shadow-[0_8px_28px_-6px_var(--background)]">
         {/* <output> carries the implicit status role, so screen readers announce the skip. */}
         <output
           className="mr-2 block min-w-0 grow truncate text-ui-13 text-foreground"
@@ -708,10 +708,11 @@ function SkippedNotice({
           type="button"
           onClick={onExpire}
           aria-label={t("common.close")}
-          className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          // Sonner's toast close button, as Toaster styles it (index.css [data-close-button]).
+          className="absolute top-[calc(11px*var(--ui-space-scale,1))] right-3 flex size-5 items-center justify-center rounded-full text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-testid="llama-update-skipped-close"
         >
-          <HugeiconsIcon icon={Cancel01Icon} aria-hidden="true" className="size-4" strokeWidth={2} />
+          <HugeiconsIcon icon={Cancel01Icon} aria-hidden="true" className="size-3" strokeWidth={2.25} />
         </button>
       </div>
     </div>
