@@ -35,6 +35,7 @@ from typing import Any, Optional
 
 from core.inference.context_window import (
     _COMPACTION_HEADROOM_RATIO,
+    _IMAGE_PART_TYPES,
     clamp_compaction_headroom_ratio,
     estimate_message_tokens,
     group_turns,
@@ -350,6 +351,17 @@ def _append_to_system(messages: list[dict], block: str) -> list[dict]:
     return [{"role": "system", "content": block}, *out]
 
 
+def _previous_image_user(messages: list[dict]) -> dict | None:
+    users = [message for message in messages if message.get("role") == "user"]
+    for user in reversed(users[:-1]):
+        content = user.get("content")
+        if isinstance(content, list) and any(
+            isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES for part in content
+        ):
+            return user
+    return None
+
+
 def _live_turn_groups(messages: list[dict]) -> list[list[dict]]:
     """The tool exchanges of the turn in progress, oldest first: the groups after the newest user
     message, minus the last group, which `truncate_oldest_messages` always keeps."""
@@ -476,6 +488,7 @@ def fit_checkpoint_context(
     sticky_tool_answer: bool = False,
     checkpoint_source: Optional[list[dict]] = None,
     replay_only: bool = False,
+    keep_previous_image: bool = False,
     on_evict: Optional[Callable[[], None]] = None,
 ) -> tuple[list[dict], Optional[dict[str, Any]]]:
     """can_reset=False blocks new epochs (unsearchable reset loses data) but still replays one in force.
@@ -487,6 +500,12 @@ def fit_checkpoint_context(
     initial_tokens = count_tokens(list(messages))
     if initial_tokens <= prompt_target and sticky_dropped <= 0 and not force_reset:
         return messages, None
+    image_user = (
+        _previous_image_user(messages)
+        if keep_previous_image and not (force_reset or sticky_manual)
+        else None
+    )
+    protected = protected_message_ids or set()
 
     budget = min(MAX_TOKENS, max(0, int(prompt_target * MAX_FRACTION)))
     ratio = clamp_compaction_headroom_ratio(headroom_ratio)
@@ -539,6 +558,16 @@ def fit_checkpoint_context(
             estimate_message = estimate_message,
         )
         if replayed:
+            if image_user is not None and all(message is not image_user for message in candidate):
+                retained, retained_dropped = truncate_oldest_messages(
+                    messages,
+                    1.0,
+                    protected_message_ids = protected | {id(image_user)},
+                    min_dropped = sticky_dropped,
+                    estimate_message = estimate_message,
+                )
+                if retained_dropped and count_tokens(_project(retained)[0]) <= prompt_target:
+                    candidate, replayed = retained, retained_dropped
             fitted = candidate
             dropped = replayed
     if replay_only and not dropped:
@@ -609,6 +638,27 @@ def fit_checkpoint_context(
 
     if dropped == 0 and current_tokens <= prompt_target:
         return messages, None
+
+    if (
+        image_user is not None
+        and is_new_epoch
+        and current_tokens <= hold_target
+        and all(message is not image_user for message in fitted)
+    ):
+        retained, retained_dropped = truncate_oldest_messages(
+            messages,
+            0.0,
+            protected_message_ids = {id(message) for message in fitted} | {id(image_user)},
+            estimate_message = estimate_message,
+        )
+        if retained_dropped:
+            retained_prompt, retained_block = _project(retained)
+            retained_tokens = count_tokens(retained_prompt)
+            if retained_tokens <= hold_target:
+                fitted, dropped = retained, retained_dropped
+                projected, block = retained_prompt, retained_block
+                current_tokens, measured = retained_tokens, retained_prompt
+
     if dropped == 0:
         # Must reach the refusal below: consumers read None as "no truncation".
         projected = list(messages)

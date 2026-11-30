@@ -3589,6 +3589,61 @@ def _image_turn(text, *, payload = 30000):
     }
 
 
+def test_checkpoint_keeps_a_recent_screenshot_and_replays_it_with_the_saved_boundary():
+    from core.inference import llama_cpp
+    from core.inference.context_window import messages_with_priced_images
+
+    older = _image_turn("The first screenshot.", payload = 1)
+    image = _image_turn("The depot sign.", payload = 2)
+    response = {"role": "assistant", "content": "Image received."}
+    followup = {"role": "user", "content": "What number was on the depot sign?"}
+    messages = [older, response, image, dict(response), *_thread()[1:], followup]
+
+    def priced_count(messages):
+        return count(messages_with_priced_images(messages, lambda _part: 35))
+
+    fitted, truncation = _fit(messages, keep_previous_image = True, count_tokens = priced_count)
+
+    assert truncation["checkpoint_started"]
+    assert any(message is image for message in fitted)
+    assert all(message is not older for message in fitted)
+    assert truncation["prompt_tokens_after"] == priced_count(fitted)
+
+    boundary = llama_cpp._boundary_metadata(fitted, messages)
+    next_user = {"role": "user", "content": "And what color was it?"}
+    replayed, details = _fit(
+        [*messages, {"role": "assistant", "content": "731"}, next_user],
+        keep_previous_image = True,
+        count_tokens = priced_count,
+        sticky_dropped = boundary["boundary_messages"],
+    )
+    assert not details["checkpoint_started"]
+    assert any(message is image for message in replayed)
+    assert all(message is not older for message in replayed)
+    assert replayed[-1] is next_user
+
+
+@pytest.mark.parametrize("manual, image_price", [(True, 30), (False, 1000)])
+def test_checkpoint_still_drops_screenshots_when_they_cannot_be_kept(manual, image_price):
+    from core.inference.context_window import messages_with_priced_images
+
+    image = _image_turn("The depot sign.", payload = 2)
+    messages = [image, {"role": "assistant", "content": "Received."}, *_thread()[1:]]
+    messages.append({"role": "user", "content": "What number was on the depot sign?"})
+
+    fitted, truncation = _fit(
+        messages,
+        keep_previous_image = True,
+        force_reset = manual,
+        count_tokens = lambda rows: count(
+            messages_with_priced_images(rows, lambda _part: image_price)
+        ),
+    )
+
+    assert truncation["fits"]
+    assert all(message is not image for message in fitted)
+
+
 def test_an_instruction_typed_beside_an_image_is_still_carried():
     items = carried_forward_items([_image_turn(INSTRUCTION)], max_tokens = 1024)
 
