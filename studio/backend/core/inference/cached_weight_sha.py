@@ -16,6 +16,9 @@ from typing import Iterable, Optional
 
 ENV_DISABLE = "UNSLOTH_REUSE_CACHED_PICKLE_WEIGHTS"
 _CHUNK = 8 * 1024 * 1024
+# "0": hash in one thread, reading each chunk only after the previous one is hashed (the old serial pass).
+ENV_READ_AHEAD = "UNSLOTH_WEIGHT_SHA256_READ_AHEAD"
+_READ_AHEAD_CHUNKS = 4
 # Hub misses retry after _MISS_TTL_S, branch answers after _MUTABLE_TTL_S; commit-id answers never expire.
 _MISS_TTL_S = 60.0
 _MUTABLE_TTL_S = 300.0
@@ -138,6 +141,91 @@ def _save_persisted(data: dict) -> None:
         pass
 
 
+def read_ahead_enabled() -> bool:
+    return (os.environ.get(ENV_READ_AHEAD) or "").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _digest_serial(real: str) -> Optional[str]:
+    digest = hashlib.sha256()
+    try:
+        with open(real, "rb") as handle:
+            for chunk in iter(lambda: handle.read(_CHUNK), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+def _digest_file(real: str) -> Optional[str]:
+    """sha256 of ``real``'s bytes. A reader thread fills the next chunks while this one hashes: both drop the GIL,
+    so the pass runs at the slower of disk and hash speed, not their sum (one chunk read, then hashed, then the
+    next). Every byte is still hashed once, in order."""
+    if not read_ahead_enabled():
+        return _digest_serial(real)
+    import queue
+
+    try:
+        handle = open(real, "rb", buffering = 0)
+    except OSError:
+        return None
+    try:
+        if hasattr(os, "posix_fadvise"):
+            try:
+                os.posix_fadvise(handle.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
+            except OSError:
+                pass  # a hint only
+        free: queue.Queue = queue.Queue()
+        full: queue.Queue = queue.Queue()
+        for _ in range(_READ_AHEAD_CHUNKS):
+            free.put(bytearray(_CHUNK))
+        stop = threading.Event()
+
+        def _reader() -> None:
+            try:
+                while not stop.is_set():
+                    buf = free.get()
+                    if buf is None:
+                        return
+                    view = memoryview(buf)
+                    got = 0
+                    # fill the whole buffer: a short read is not the end of the file
+                    while got < _CHUNK:
+                        n = handle.readinto(view[got:])
+                        if not n:
+                            break
+                        got += n
+                    full.put((buf, got))
+                    if got < _CHUNK:
+                        full.put(None)
+                        return
+            except BaseException as exc:  # noqa: BLE001 - handed to the hashing thread
+                full.put(exc)
+
+        worker = threading.Thread(target = _reader, name = "weight-sha256-read", daemon = True)
+        worker.start()
+        digest = hashlib.sha256()
+        try:
+            while True:
+                item = full.get()
+                if item is None:
+                    break
+                if isinstance(item, BaseException):
+                    return None
+                buf, got = item
+                if got:
+                    digest.update(memoryview(buf)[:got])
+                free.put(buf)
+        finally:
+            stop.set()
+            free.put(None)
+            worker.join()
+        return digest.hexdigest()
+    except OSError:
+        return None
+    finally:
+        handle.close()
+
+
 def file_sha256(path: str) -> Optional[str]:
     """The sha256 of ``path``'s bytes (symlinks followed), from the record when the size and mtime still match."""
     try:
@@ -154,14 +242,9 @@ def file_sha256(path: str) -> Optional[str]:
         if rec and int(rec[0]) == key[1] and int(rec[1]) == key[2]:
             _local[key] = str(rec[2])
             return str(rec[2])
-    digest = hashlib.sha256()
-    try:
-        with open(real, "rb") as handle:
-            for chunk in iter(lambda: handle.read(_CHUNK), b""):
-                digest.update(chunk)
-    except OSError:
+    sha = _digest_file(real)
+    if sha is None:
         return None
-    sha = digest.hexdigest()
     with _lock:
         _local[key] = sha
         data = _load_persisted()
