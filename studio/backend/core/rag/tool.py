@@ -365,7 +365,7 @@ def search_for_autoinject(
             ):
                 admitted = hits
         strong = admitted[:k]
-        if strong:
+        if strong or min_dense_score is None:
             # Below the floor callers fall back to unfloored searches, which reserve the named file themselves.
             named_scopes = [scope] if isinstance(scope, str) else scope
             if not name_thread_documents and scope_thread_id:

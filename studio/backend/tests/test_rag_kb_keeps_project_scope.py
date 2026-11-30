@@ -308,3 +308,13 @@ def test_a_longer_filename_still_indexing_keeps_its_shorter_prefix_unnamed(rag_c
         query = "signed total in report.pdf (signed).pdf", scope_kb_id = "K", top_k = 1, mode = "lexical"
     )
     assert [source["documentId"] for source in sources] == ["other"]
+
+
+def test_unfloored_autoinject_reserves_a_named_file_no_passage_matches(rag_conn):
+    _add_doc(rag_conn, "kb_K", "report", "report.pdf", "alpha bravo")
+
+    result = tool.search_for_autoinject(
+        query = "Summarize report.pdf", scope_kb_id = "K", mode = "lexical", min_dense_score = None
+    )
+    assert result is not None
+    assert [source["documentId"] for source in result[1]] == ["report"]
