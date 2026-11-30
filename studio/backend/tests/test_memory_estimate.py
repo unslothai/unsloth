@@ -872,19 +872,79 @@ class TestExpertOffloadIsPlaced:
         auto = estimate(llama_extra_args = [*ot, "--moe-cache-mib", "auto"])
         assert auto.gpu_bytes == base.gpu_bytes
 
+    @staticmethod
+    def _gpus(
+        monkeypatch,
+        *ids,
+        backend = "cuda",
+        **flags,
+    ):
+        import time
+
+        devices = [dict(index = i, visible_ordinal = o, **flags) for o, i in enumerate(ids)]
+        inventory = dict(available = True, backend = backend, devices = devices)
+        main = SimpleNamespace(_system_gpu_cache = (time.monotonic(), (inventory, inventory)))
+        monkeypatch.setitem(sys.modules, "main", main)
+
+    _AUTO_FIT = ["--fit", "on", "--moe-cache-mib"]
+
     @pytest.mark.parametrize("flag", ["auto", "-1"])
-    def test_auto_moe_cache_keeps_only_the_dense_weights_on_the_gpu(self, estimate, flag):
+    def test_auto_moe_cache_keeps_only_the_dense_weights_on_the_gpu(
+        self, estimate, monkeypatch, flag
+    ):
+        self._gpus(monkeypatch, 0)
         base = estimate(gpu_memory_mode = "auto")
-        resp = estimate(gpu_memory_mode = "auto", llama_extra_args = ["--moe-cache-mib", flag])
-        # Auto launches --fit on: every routed expert goes to host RAM; op offload stages one block.
+        resp = estimate(gpu_memory_mode = "auto", llama_extra_args = [*self._AUTO_FIT, flag])
+        # The fitter runs: every routed expert goes to host RAM; op offload stages one block.
         assert resp.moe_offload_unmodelled is False
         assert resp.gpu_bytes == base.gpu_bytes - (_MOE_BLOCKS - 1) * _EXPS_BYTES
         assert resp.compute_bytes == base.compute_bytes + _EXPS_BYTES
 
-    def test_auto_moe_cache_needs_the_fitter(self, estimate):
+    def test_auto_moe_cache_needs_the_fitter(self, estimate, monkeypatch):
+        self._gpus(monkeypatch, 0)
         base = estimate()
         # Manual launches --fit off (and /load drops a --fit in extras), so llama.cpp ignores auto.
-        resp = estimate(llama_extra_args = ["--fit", "on", "--moe-cache-mib", "auto"])
+        resp = estimate(llama_extra_args = [*self._AUTO_FIT, "auto"])
+        assert resp.gpu_bytes == base.gpu_bytes
+        # Auto runs the fitter only when the model does not fit, which free VRAM decides at load.
+        base = estimate(gpu_memory_mode = "auto")
+        resp = estimate(gpu_memory_mode = "auto", llama_extra_args = ["--moe-cache-mib", "auto"])
+        assert resp.gpu_bytes == base.gpu_bytes
+        resp = estimate(
+            gpu_memory_mode = "auto",
+            llama_extra_args = ["--fit", "on", "--moe-cache-mib", "auto", "--fit", "off"],
+        )
+        assert resp.gpu_bytes == base.gpu_bytes
+
+    @pytest.mark.parametrize(
+        "gpus, pin, cached",
+        [
+            ((0, 1), None, False),
+            ((0, 1), [1], True),
+            ((0, 1), [0, 1], False),
+            ((0,), None, True),
+            ((), None, False),
+        ],
+    )
+    def test_auto_moe_cache_is_single_device(self, estimate, monkeypatch, gpus, pin, cached):
+        self._gpus(monkeypatch, *gpus)
+        kw = dict(gpu_memory_mode = "auto", selected_gpu_ids = pin)
+        base = estimate(**kw)
+        resp = estimate(**kw, llama_extra_args = [*self._AUTO_FIT, "auto"])
+        assert (resp.gpu_bytes < base.gpu_bytes) is cached
+
+    @pytest.mark.parametrize(
+        "inventory",
+        [dict(backend = "vulkan"), dict(unified_memory = True), None],
+        ids = ["vulkan", "unified", "no_inventory"],
+    )
+    def test_auto_moe_cache_needs_a_known_discrete_gpu(self, estimate, monkeypatch, inventory):
+        if inventory is None:
+            monkeypatch.delitem(sys.modules, "main", raising = False)
+        else:
+            self._gpus(monkeypatch, 0, **inventory)
+        base = estimate(gpu_memory_mode = "auto")
+        resp = estimate(gpu_memory_mode = "auto", llama_extra_args = [*self._AUTO_FIT, "auto"])
         assert resp.gpu_bytes == base.gpu_bytes
 
     @pytest.mark.parametrize("scales", [True], ids = ["scaled"], indirect = True)
