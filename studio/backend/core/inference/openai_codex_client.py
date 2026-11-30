@@ -250,9 +250,9 @@ def _validated_models_url() -> str:
 
 
 _CLIENT_VERSION_ENV = "UNSLOTH_CODEX_CLIENT_VERSION"
-_CLIENT_VERSION_TTL_SECONDS = 24 * 60 * 60
-# A failed lookup serves the bundled version and retries sooner, so a flaky start does not pin it for a day.
-_CLIENT_VERSION_RETRY_SECONDS = 60 * 60
+_CLIENT_VERSION_TTL_SECONDS = 60 * 60
+# A failed lookup retries sooner, so a flaky start does not pin the bundled version for the hour.
+_CLIENT_VERSION_RETRY_SECONDS = 10 * 60
 _CLIENT_VERSION_PATTERN = re.compile(r"(\d{1,4})\.(\d{1,4})\.(\d{1,4})")
 _client_version_cache: tuple[float, str] | None = None
 
@@ -262,17 +262,20 @@ def _version_key(version: str) -> tuple[int, ...] | None:
     return tuple(int(part) for part in match.groups()) if match else None
 
 
-async def codex_client_version() -> str:
-    """client_version for the model catalog: the latest stable Codex CLI release, never below the bundled one."""
+async def codex_client_version(*, force: bool = False) -> str:
+    """client_version for the model catalog: the latest stable Codex CLI release, never below the bundled one.
+    ``force`` (the model list's reload) asks npm again, so a model released minutes ago shows on refresh."""
     global _client_version_cache
     override = os.environ.get(_CLIENT_VERSION_ENV, "").strip()
     if _version_key(override):
         return override
     now = time.time()
-    if _client_version_cache is not None and _client_version_cache[0] > now:
+    if not force and _client_version_cache is not None and _client_version_cache[0] > now:
         return _client_version_cache[1]
 
-    version, ttl = OPENAI_CODEX_CLIENT_VERSION, _CLIENT_VERSION_RETRY_SECONDS
+    # A failed lookup keeps the last release it read: a refresh while npm is down must not hide models.
+    version = _client_version_cache[1] if _client_version_cache else OPENAI_CODEX_CLIENT_VERSION
+    ttl = _CLIENT_VERSION_RETRY_SECONDS
     try:
         client = _create_http_client()
         try:
@@ -287,8 +290,11 @@ async def codex_client_version() -> str:
         latest_key = _version_key(latest) if isinstance(latest, str) else None
         if latest_key is not None:
             ttl = _CLIENT_VERSION_TTL_SECONDS
-            if latest_key > _version_key(OPENAI_CODEX_CLIENT_VERSION):
-                version = latest
+            version = (
+                latest
+                if latest_key > _version_key(OPENAI_CODEX_CLIENT_VERSION)
+                else OPENAI_CODEX_CLIENT_VERSION
+            )
     except (httpx.HTTPError, ValueError, AttributeError):
         # npm unreachable or unreadable: the bundled version still lists every model it was released with.
         pass
@@ -443,7 +449,7 @@ async def list_subscription_models(
 
     ticket = _begin_catalog_request(provider_id)
     url = _validated_models_url()
-    client_version = await codex_client_version()
+    client_version = await codex_client_version(force = force)
 
     def _headers(token: str, account: str) -> dict[str, str]:
         return {

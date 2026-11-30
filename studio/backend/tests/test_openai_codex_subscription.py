@@ -1203,7 +1203,7 @@ def test_client_version_falls_back_to_the_bundled_floor(
     )
 
 
-def test_client_version_retries_a_failed_lookup_within_the_hour(monkeypatch, live_release_lookup):
+def test_client_version_retries_a_failed_lookup_within_minutes(monkeypatch, live_release_lookup):
     offline = _release_client(error = httpx.ConnectError("offline"))
     monkeypatch.setattr(codex_client, "_create_http_client", lambda: offline)
     now = time.time()
@@ -1214,8 +1214,33 @@ def test_client_version_retries_a_failed_lookup_within_the_hour(monkeypatch, liv
 
     online = _release_client(httpx.Response(200, json = {"version": "9.1.0"}))
     monkeypatch.setattr(codex_client, "_create_http_client", lambda: online)
-    monkeypatch.setattr(codex_client.time, "time", lambda: now + 61 * 60)
+    monkeypatch.setattr(codex_client.time, "time", lambda: now + 11 * 60)
     assert asyncio.run(codex_client.codex_client_version()) == "9.1.0"
+
+
+def test_client_version_force_asks_npm_again(monkeypatch, live_release_lookup):
+    """The settings reload must see a Codex release from minutes ago, not wait out the hour."""
+    first = _release_client(httpx.Response(200, json = {"version": "9.1.0"}))
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: first)
+    assert asyncio.run(codex_client.codex_client_version()) == "9.1.0"
+
+    second = _release_client(httpx.Response(200, json = {"version": "9.2.0"}))
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: second)
+    assert asyncio.run(codex_client.codex_client_version()) == "9.1.0"
+    assert second.calls == []
+    assert asyncio.run(codex_client.codex_client_version(force = True)) == "9.2.0"
+    assert second.calls == [codex_auth.OPENAI_CODEX_RELEASE_URL]
+
+
+def test_client_version_failed_refresh_keeps_the_last_release(monkeypatch, live_release_lookup):
+    online = _release_client(httpx.Response(200, json = {"version": "9.1.0"}))
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: online)
+    assert asyncio.run(codex_client.codex_client_version()) == "9.1.0"
+
+    offline = _release_client(error = httpx.ConnectError("offline"))
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: offline)
+    # Dropping to the bundled floor here would hide every model released since it.
+    assert asyncio.run(codex_client.codex_client_version(force = True)) == "9.1.0"
 
 
 def test_client_version_env_override_skips_the_lookup(monkeypatch, live_release_lookup):
@@ -1240,6 +1265,25 @@ def test_subscription_model_list_sends_the_resolved_client_version(monkeypatch):
 
     assert fake.calls[0][1] == {"client_version": "0.180.0"}
     forget_subscription_models("provider-version")
+
+
+def test_subscription_model_reload_forces_the_release_lookup(monkeypatch):
+    seen = []
+
+    async def resolve(*, force = False):
+        seen.append(force)
+        return codex_auth.OPENAI_CODEX_CLIENT_VERSION
+
+    fake = _models_response({"models": [{"slug": "gpt-6.2-sol", "visibility": "list"}]})
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: fake)
+    monkeypatch.setattr(codex_client, "codex_client_version", resolve)
+    forget_subscription_models("provider-reload")
+
+    asyncio.run(list_subscription_models("provider-reload", "secret-token", "acct-1"))
+    asyncio.run(list_subscription_models("provider-reload", "secret-token", "acct-1", force = True))
+
+    assert seen == [False, True]
+    forget_subscription_models("provider-reload")
 
 
 def test_subscription_catalog_is_dropped_when_the_account_changes(monkeypatch):
