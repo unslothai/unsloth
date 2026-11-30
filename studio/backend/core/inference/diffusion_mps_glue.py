@@ -1,30 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused Metal glue kernels for eager MPS (Apple Silicon) diffusion: FLUX.2 and Qwen-Image-2.1.
-
-Eager MPS runs every pointwise op of the DiT glue as its own kernel with a bf16 round trip in between. On an M5 Max
-(torch 2.14.1, 1024 px) the glue was 22% (FLUX.2 klein 4B) and 19% (Qwen-Image-2.1) of the transformer op time.
-Three ``torch.mps.compile_shader`` kernels replace it:
-
-- ``ln_mod``: LayerNorm (no affine) then the AdaLN modulate, ``(1 + scale) * LN(x) [+ shift]``, in one pass. FLUX.2
-  double / single blocks (with shift) and Qwen-Image-2.1 blocks (scale only).
-- ``rope``: RoPE on ``[B, S, H, D]`` with interleaved pairs, from FLUX.2's real cos / sin tables or Qwen-Image-2.1's
-  complex64 table, optionally after the q / k RMSNorm (Qwen-Image-2.1's ``norm_q`` / ``norm_k`` + RoPE in one kernel).
-
-Every kernel computes in float32 and rounds once, where eager rounds to bf16 after each op: the result is closer to
-an fp32 reference but not bit-identical to eager. So the patches install only on MPS and never on an explicit speed
-``off`` (Auto, eager, default and max engage). Inputs may be strided in every dim but the last (q / k slices of a
-fused projection are read in place, no contiguous copy); the output is contiguous, as eager's is.
-
-Anything unsupported runs the stock code: a non-MPS tensor, a dtype other than bf16 / fp16 / fp32, grad, a compiled
-region, unexpected shapes or table layouts, a diffusers function that differs from the audited one, a torch without
-``torch.mps.compile_shader``, a shader that fails to compile or fails the one-time self-check (numerics and strided
-binding against torch on tiny tensors), or a launch that raises (the rest of the process then runs stock).
-
-Kill switch ``UNSLOTH_DIFFUSION_MPS_GLUE=0``. ``STATS`` counts fused calls per kernel and stock fallbacks inside an
-engaged block; ``status()`` reports them with what is installed.
-"""
+"""Fused Metal glue kernels for eager MPS FLUX.2 / Qwen-Image-2.1; fp32 inside, not bit-identical to eager."""
 
 from __future__ import annotations
 
@@ -37,7 +14,7 @@ from typing import Any, Callable, Optional
 from .diffusion_autoopt.patches import source_digest
 
 MPS_GLUE_ENV = "UNSLOTH_DIFFUSION_MPS_GLUE"
-# Qwen-Image-2.1 is opt-in: its LPIPS non-inferiority gate against an fp32 reference has not passed yet (FLUX.2 has).
+# Qwen-Image-2.1 is opt-in until its LPIPS gate against fp32 passes (FLUX.2 has).
 MPS_GLUE_Q21_ENV = "UNSLOTH_DIFFUSION_MPS_GLUE_QWEN21"
 
 _FLUX2_MODULE = "diffusers.models.transformers.transformer_flux2"
@@ -45,8 +22,7 @@ _Q21_MODULE = "diffusers.models.transformers.transformer_qwenimage21"
 _FLUX2_CLASS = "Flux2Transformer2DModel"
 _Q21_CLASS = "QwenImage21Transformer2DModel"
 
-# source_digest of the stock diffusers code the copies below were taken from (diffusers 0.42.1; the Qwen-Image-2.1
-# prepare digests are the 0.41.0 / 0.42.1 pair diffusion_qwenimage21_rope audits too).
+# source_digest of the stock diffusers code these copies come from (diffusers 0.42.1; prepare also 0.41.0).
 _FINGERPRINTS: dict[str, frozenset] = {
     "flux2.apply_rotary_emb": frozenset({"bc906783c8746f59"}),
     "flux2.Flux2TransformerBlock.forward": frozenset({"a87cbb93bf2fd084"}),
@@ -61,11 +37,9 @@ _FINGERPRINTS: dict[str, frozenset] = {
 STATS = {"adaln": 0, "rope": 0, "qk_norm_rope": 0, "fallback": 0}
 
 _LOCK = threading.RLock()
-# key -> (owner, attr, previous value); restored in reverse install order.
 _INSTALLED: dict = {}
-# Library state: [lib or None, error string or None, compiled-and-checked flag].
+# [lib or None, error reason or None, compiled-and-checked flag]
 _LIB: list = [None, None, False]
-# Set by the first failed launch: the rest of the process runs stock instead of one failing launch per call.
 _FAILED = [False]
 _PARAMS: dict = {}
 _PARAMS_MAX = 512
@@ -87,7 +61,6 @@ def _log() -> logging.Logger:
     return logging.getLogger(__name__)
 
 
-# ---------------------------------------------------------------------------------------------------------- Metal
 METAL_SRC = r"""
 #include <metal_stdlib>
 using namespace metal;
@@ -220,7 +193,6 @@ _ROPE_ROWS_PER_GROUP = 8
 
 
 def metal_available() -> bool:
-    """True when this torch can build Metal kernels on an available MPS device (torch >= 2.6 has compile_shader)."""
     try:
         import torch
         return bool(torch.backends.mps.is_available()) and callable(
@@ -236,7 +208,6 @@ def _suffix(dtype: Any) -> Optional[str]:
 
 
 def _const(vals: tuple, dtype: Any, device: Any) -> Any:
-    """A small cached device tensor of ``vals`` (kernel parameters, eps, dummy buffers)."""
     import torch
 
     key = (str(dtype), str(device), vals)
@@ -249,7 +220,7 @@ def _const(vals: tuple, dtype: Any, device: Any) -> Any:
 
 
 def _launch_ln_mod(x: Any, scale: Any, shift: Any, eps: float) -> Any:
-    """``x`` [B, N, C] with stride(-1) == 1; ``scale`` / ``shift`` expanded to x's shape (stride(-1) == 1)."""
+    """Needs stride(-1) == 1 on x and the expanded scale / shift: the kernel reads raw memory."""
     import torch
 
     B, N, C = x.shape
@@ -286,7 +257,7 @@ def _launch_ln_mod(x: Any, scale: Any, shift: Any, eps: float) -> Any:
 def _launch_rope(
     x: Any, ta: Any, tb: Any, ta_ss: int, tb_ss: int, mode: int, weight: Any, norm: int, eps: float
 ) -> Any:
-    """``x`` [B, S, H, D] with stride(-1) == 1; tables already validated by the caller."""
+    """Needs stride(-1) == 1 on x; the caller validates the tables (the kernel reads raw memory)."""
     import torch
 
     B, S, H, D = x.shape
@@ -311,8 +282,6 @@ def _launch_rope(
 
 
 def _self_check() -> Optional[str]:
-    """Run each kernel once on tiny strided MPS tensors (storage offsets included) against torch; the reason on a
-    mismatch, else None. Guards numerics and buffer binding across torch versions."""
     import torch
     import torch.nn.functional as F
 
@@ -320,16 +289,14 @@ def _self_check() -> Optional[str]:
     g = torch.Generator().manual_seed(0)
     for dtype, tol in ((torch.float32, 1e-4), (torch.bfloat16, 2e-2), (torch.float16, 4e-3)):
         base = torch.randn(2, 5, 80, generator = g).to(dev, dtype)
-        x = base[:, 1:, 3:67]  # [2, 4, 64], strided, storage offset 83
+        x = base[:, 1:, 3:67]
         mod = (torch.randn(2, 1, 192, generator = g) * 0.3).to(dev, dtype)
         scale, shift = mod[..., 64:128], mod[..., 128:]
         got = _launch_ln_mod(x, scale.expand(x.shape), shift.expand(x.shape), 1e-6).float()
         ref = (1 + scale.float()) * F.layer_norm(x.float(), (64,), eps = 1e-6) + shift.float()
         if not torch.allclose(got, ref, rtol = tol, atol = tol):
             return f"ln_mod self-check mismatch ({dtype}, max {float((got - ref).abs().max()):.3g})"
-        q = torch.randn(2, 3, 2, 4, 40, generator = g).to(dev, dtype)[
-            :, :, 1, :, 4:36
-        ]  # [2, 3, 4, 32], strided
+        q = torch.randn(2, 3, 2, 4, 40, generator = g).to(dev, dtype)[:, :, 1, :, 4:36]
         ang = torch.rand(3, 16, generator = g) * 6.2831853
         cos = torch.cos(ang).repeat_interleave(2, -1).to(dev)
         sin = torch.sin(ang).repeat_interleave(2, -1).to(dev)
@@ -356,7 +323,6 @@ def _self_check() -> Optional[str]:
 
 
 def _library() -> Any:
-    """The compiled, self-checked kernel library, or None (reason in ``_LIB[1]``). Built once per process."""
     if _LIB[2]:
         return _LIB[0]
     with _LOCK:
@@ -366,7 +332,7 @@ def _library() -> Any:
             import torch
             _LIB[0] = torch.mps.compile_shader(METAL_SRC)
             why = _self_check()
-        except Exception as exc:  # noqa: BLE001 - no Metal compiler / bfloat support: stock ops
+        except Exception as exc:  # noqa: BLE001
             why = f"{type(exc).__name__}: {exc}"
         if why is not None:
             _LIB[0] = None
@@ -388,27 +354,24 @@ def _launch_failed(what: str, exc: BaseException) -> None:
     )
 
 
-# ---------------------------------------------------------------------------------------------------- eligibility
 def _is_mps(t: Any) -> bool:
     return t.device.type == "mps"
 
 
 def _active(x: Any) -> bool:
-    """Whether a patched site should try the kernels for this activation (cheap: checked once per block call)."""
     import torch
 
     if not _INSTALLED or _FAILED[0] or not torch.is_tensor(x) or not _is_mps(x):
         return False
     if torch.compiler.is_compiling():
         return False
-    # The kernels record no autograd graph: a trainable modulation or norm weight would silently get no gradient.
+    # No autograd graph is recorded: trainable inputs would silently get no gradient.
     if torch.is_grad_enabled():
         return False
     return _suffix(x.dtype) is not None and _library() is not None
 
 
 def _plain_layer_norm(norm: Any) -> Optional[float]:
-    """eps of a stock affine-free ``nn.LayerNorm`` over one dim, else None."""
     import torch
 
     if type(norm) is not torch.nn.LayerNorm:
@@ -421,7 +384,6 @@ def _plain_layer_norm(norm: Any) -> Optional[float]:
 
 
 def _mod_operand(t: Any, x: Any) -> Optional[Any]:
-    """``t`` broadcast to x's [B, N, C] as a stride-0 view, or None when it cannot be read in place."""
     import torch
 
     if not torch.is_tensor(t) or t.dtype != x.dtype or t.device != x.device or t.dim() > 3:
@@ -435,12 +397,11 @@ def _mod_operand(t: Any, x: Any) -> Optional[Any]:
     if e.stride(-1) != 1 and e.shape[-1] != 1:
         return None
     if e.shape[-1] == 1 and x.shape[-1] != 1:
-        return None  # a per-row scalar broadcast over C has stride 0 in C
+        return None  # broadcast over C (stride 0): the kernel needs stride 1
     return e
 
 
 def _fused_ln_mod(norm: Any, x: Any, scale: Any, shift: Any) -> Optional[Any]:
-    """``(1 + scale) * norm(x) [+ shift]`` in one kernel, or None to run the stock ops."""
     eps = _plain_layer_norm(norm)
     if (
         eps is None
@@ -460,7 +421,7 @@ def _fused_ln_mod(norm: Any, x: Any, scale: Any, shift: Any) -> Optional[Any]:
         return None
     try:
         out = _launch_ln_mod(x, sc, sh, eps)
-    except Exception as exc:  # noqa: BLE001 - never fail a render over the fast path
+    except Exception as exc:  # noqa: BLE001
         _launch_failed("ln_mod", exc)
         return None
     STATS["adaln"] += 1
@@ -480,7 +441,6 @@ def _rope_input_ok(x: Any) -> bool:
 
 
 def _real_tables(x: Any, freqs_cis: Any) -> Optional[tuple]:
-    """FLUX.2's (cos, sin) fp32 [S, D] tables, validated against x [B, S, H, D]."""
     import torch
 
     if not isinstance(freqs_cis, (tuple, list)) or len(freqs_cis) != 2:
@@ -499,7 +459,6 @@ def _real_tables(x: Any, freqs_cis: Any) -> Optional[tuple]:
 
 
 def _complex_table(x: Any, freqs: Any) -> Optional[Any]:
-    """Qwen-Image-2.1's complex64 [S, D / 2] table as its float32 [S, D / 2, 2] view."""
     import torch
 
     if (
@@ -517,7 +476,6 @@ def _complex_table(x: Any, freqs: Any) -> Optional[Any]:
     return table
 
 
-# ------------------------------------------------------------------------------------------------------- FLUX.2
 def _make_flux2_rope(prev: Callable) -> Callable:
     def apply_rotary_emb(
         x,
@@ -558,7 +516,6 @@ def _make_flux2_rope(prev: Callable) -> Callable:
 
 
 def _addcmul_form(cls: type) -> bool:
-    """Whether ``cls.forward`` is Studio's per-arch addcmul fusion (diffusion_arch_patches) rather than stock."""
     try:
         from . import diffusion_arch_patches as arch
     except Exception:  # noqa: BLE001
@@ -589,9 +546,6 @@ def _residual(h: Any, gate: Any, y: Any, addcmul: bool) -> Any:
 
 
 def _make_flux2_double(prev: Callable, split: Callable, addcmul: bool) -> Callable:
-    """``Flux2TransformerBlock.forward`` with the four LayerNorm + modulate sites fused; everything else as ``prev``
-    (stock, or the arch patch's addcmul form when that was installed)."""
-
     def forward(
         self,
         hidden_states,
@@ -702,13 +656,12 @@ def _make_flux2_single(prev: Callable, split: Callable, addcmul: bool) -> Callab
     return forward
 
 
-# ---------------------------------------------------------------------------------------------- Qwen-Image-2.1
 def _audited(key: str, fn: Any) -> bool:
-    """``source_digest(fn)`` is in ``_FINGERPRINTS[key]``, memoised per function object (hot path: per q / k call)."""
+    """Memoised source_digest(fn) in _FINGERPRINTS[key]: this runs on every q / k call."""
     memo = (key, fn)
     try:
         hit = _AUDITED.get(memo)
-    except TypeError:  # unhashable callable
+    except TypeError:
         return source_digest(fn) in _FINGERPRINTS[key]
     if hit is None:
         if len(_AUDITED) >= _PARAMS_MAX:
@@ -718,8 +671,6 @@ def _audited(key: str, fn: Any) -> bool:
 
 
 def _stock_rmsnorm(norm: Any, mod: Any) -> bool:
-    """diffusers' RMSNorm running its stock forward, or the eager tier's (diffusion_eager_patches), whose math the
-    fused kernel replaces alike."""
     if type(norm) is not getattr(mod, "RMSNorm", None):
         return False
     return _rmsnorm_class_ok(mod)
@@ -740,7 +691,6 @@ def _rmsnorm_class_ok(mod: Any) -> bool:
 
 
 def _rmsnorm_weight(norm: Any, x: Any) -> tuple:
-    """(norm mode, float32 weight or None) for the rope kernel, or (None, None) when unsupported."""
     import torch
 
     if getattr(norm, "bias", None) is not None:
@@ -754,9 +704,7 @@ def _rmsnorm_weight(norm: Any, x: Any) -> tuple:
     # Cached per module: a [D] cast per call would be one more launch per q / k.
     try:
         version = weight._version
-    except (
-        RuntimeError
-    ):  # an inference tensor has no version counter (and cannot be changed in place)
+    except RuntimeError:  # inference tensors have no version counter (and cannot change in place)
         version = None
     key = (weight.data_ptr(), version, weight.dtype)
     cached = norm.__dict__.get("_unsloth_mps_glue_w32")
@@ -782,7 +730,7 @@ def _fused_norm_rope(x: Any, norm: Any, table: Any, mod: Any) -> Optional[Any]:
 
 
 def _stock_q21_rope(fn: Any) -> bool:
-    """diffusers' apply_rotary_emb_qwen, or Studio's per-row wrapper (2-D tables keep the stock complex path)."""
+    """Stock apply_rotary_emb_qwen, or Studio's per-row wrapper while it is not armed."""
     if getattr(fn, "__unsloth_real_rope__", False):
         from . import diffusion_qwenimage21_rope as q21_rope
         return not q21_rope._ARMED[0]
@@ -790,8 +738,6 @@ def _stock_q21_rope(fn: Any) -> bool:
 
 
 def _make_q21_prepare(mod: Any, stock: Callable) -> Callable:
-    """``_qwenimage21_prepare_qkv`` with ``norm_q`` / ``norm_k`` + RoPE in one kernel each; the stock body otherwise."""
-
     def _qwenimage21_prepare_qkv(
         attn, hidden_states, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
     ):
@@ -844,7 +790,6 @@ def _make_q21_prepare(mod: Any, stock: Callable) -> Callable:
 
 
 def _make_q21_block(mod: Any, prev: Callable) -> Callable:
-    """``QwenImage21TransformerBlock.forward`` with LayerNorm * (1 + scale) fused at both sites."""
     select = mod._select_modulation_rows
 
     def modulate(block, norm, x, mod_params, target_token_mask):
@@ -913,7 +858,6 @@ def _make_q21_block(mod: Any, prev: Callable) -> Callable:
     return forward
 
 
-# ---------------------------------------------------------------------------------------------------- lifecycle
 def _digest_ok(key: str, fn: Any) -> bool:
     return fn is not None and source_digest(fn) in _FINGERPRINTS[key]
 
@@ -1012,8 +956,7 @@ def install_for_pipe(
     *,
     explicit_off: Optional[bool] = None,
 ) -> dict:
-    """Install the glue kernels for an MPS FLUX.2 load (Qwen-Image-2.1 only with ``MPS_GLUE_Q21_ENV`` set) off an
-    explicit speed ``off``; otherwise restore stock. Returns ``{part: engaged}`` (empty when nothing applies). Never raises."""
+    """Install on an MPS load (else restore stock); returns {part: engaged}. Never raises."""
     transformer = getattr(pipe, "transformer", None)
     name = type(transformer).__name__
     module = type(transformer).__module__
@@ -1036,12 +979,11 @@ def install_for_pipe(
         uninstall()
         return {}
     with _LOCK:
-        # One family per load: restore the other family's patches before installing this one's.
         for key in [k for k in _INSTALLED if not k.startswith(family + ".")]:
             _restore(key)
         try:
             got = _install_flux2(logger) if family == "flux2" else _install_q21(logger)
-        except Exception as exc:  # noqa: BLE001 - optimisation only
+        except Exception as exc:  # noqa: BLE001
             uninstall()
             if logger is not None:
                 logger.warning("diffusion.mps_glue: install failed: %s", exc)
@@ -1068,7 +1010,6 @@ def _restore(key: str) -> None:
 
 
 def uninstall() -> None:
-    """Restore everything this module patched (idempotent, reverse order)."""
     with _LOCK:
         for key in reversed(list(_INSTALLED)):
             _restore(key)

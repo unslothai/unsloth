@@ -646,7 +646,7 @@ def _builtin_specs() -> list[PatchSpec]:
             backends = ("image",),
             env = "UNSLOTH_DIFFUSION_FUSED_ROPE",
         ),
-        # MPS only, one rounding instead of eager's several (not bit-identical): every tier but an explicit off.
+        # Not bit-identical to eager (one rounding, not per op); engages on every tier but an explicit off.
         PatchSpec(
             "mps_glue",
             STAGE_LOAD,

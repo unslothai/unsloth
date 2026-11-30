@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for ``diffusion_mps_glue.py`` on CPU: the Metal glue kernels install only for an MPS FLUX.2 / Qwen-Image-2.1
-load off an explicit speed ``off``, honour the kill switch, fall back to stock (bit-identical) for every
-non-MPS tensor, compile failure, launch failure and audited-source drift, and restore exactly. The engaged path runs
-with the Metal library replaced by a CPU emulation of the kernels that reads the same parameter buffers, so the
-host-side plumbing (strides, storage offsets, broadcast modulation, tables, eps, weights) is checked against stock."""
+"""Tests for diffusion_mps_glue on CPU: install gates, stock fallbacks, and the engaged path via a kernel emulation."""
 
 from __future__ import annotations
 
@@ -38,14 +34,12 @@ def _assert_stock() -> None:
     assert q21.QwenImage21TransformerBlock.__dict__["forward"] is _STOCK["q21_block"]
 
 
-# ------------------------------------------------------------------------------------- CPU emulation of the kernels
 def _view(t, size, stride):
     return torch.as_strided(t, size, stride, t.storage_offset())
 
 
 class _EmulatedLib:
-    """Stands in for ``torch.mps.compile_shader(METAL_SRC)``: each kernel reads its buffers exactly as the Metal code
-    does (base pointer = the tensor's storage offset, element strides from the parameter buffer)."""
+    """Stands in for ``compile_shader``: each kernel reads its buffers as the Metal code does (offset, strides)."""
 
     def __init__(self):
         self.calls = []
@@ -93,7 +87,7 @@ class _EmulatedLib:
 def _clean(monkeypatch):
     monkeypatch.delenv(G.MPS_GLUE_ENV, raising = False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_PATCH_MPS_GLUE", raising = False)
-    # Most Qwen-Image-2.1 tests exercise the opt-in path; test_q21_is_opt_in covers the default
+    # Q21 tests opt in; the default is covered by test_q21_is_opt_in.
     monkeypatch.setenv(G.MPS_GLUE_Q21_ENV, "1")
     G.uninstall()
     G.reset_stats()
@@ -112,7 +106,6 @@ def _clean(monkeypatch):
 
 @pytest.fixture
 def fake_metal(monkeypatch):
-    """A Mac with a working Metal compiler, as far as the install gates can tell (the kernels themselves never run)."""
     monkeypatch.setattr(G, "metal_available", lambda: True)
     G._LIB[:] = [_EmulatedLib(), None, True]
     G._FAILED[0] = False
@@ -121,7 +114,6 @@ def fake_metal(monkeypatch):
 
 @pytest.fixture
 def engaged(fake_metal, monkeypatch):
-    """CPU tensors count as MPS: the patched code takes the kernel path into the emulated library."""
     monkeypatch.setattr(G, "_is_mps", lambda t: True)
     return fake_metal
 
@@ -139,7 +131,6 @@ def _q21_pipe():
     return _Pipe(type(G._Q21_CLASS, (), {"__module__": G._Q21_MODULE})())
 
 
-# --------------------------------------------------------------------------------------------------- tiny modules
 def _flux2_blocks(dtype):
     torch.manual_seed(0)
     double = (
@@ -227,7 +218,6 @@ def _run_q21(block, inputs, **kw):
         return block(hs, modulation, rotary_emb = freqs, **kw)
 
 
-# ---------------------------------------------------------------------------------------------------------- gates
 def test_metal_source_instantiates_every_kernel_the_host_calls():
     for kernel in ("ln_mod", "rope"):
         for suffix in ("bf16", "f16", "f32"):
@@ -260,10 +250,9 @@ def test_audited_sources_match_the_installed_diffusers():
 def test_installs_on_mps_auto_and_restores(fake_metal, pipe, parts):
     got = G.install_for_pipe(
         pipe(), "mps", "off", None, explicit_off = False
-    )  # Auto: unset resolves to off
+    )  # Auto: speed "off" without explicit_off
     assert got == parts
     assert G.is_installed()
-    # idempotent
     assert G.install_for_pipe(pipe(), "mps", "off", None, explicit_off = False) == parts
     G.uninstall()
     _assert_stock()
@@ -281,11 +270,11 @@ def test_installs_on_every_speed_tier(fake_metal, speed):
             "device": "mps",
             "speed_mode": "off",
             "explicit_off": True,
-        },  # explicit off: bit-exact tier
+        },
         {
             "device": "mps",
             "speed_mode": "off",
-        },  # explicit_off unknown: speed off counts as explicit
+        },  # explicit_off unset: speed off still counts as explicit
         {"device": "cuda", "speed_mode": "default", "explicit_off": False},
         {"device": "cpu", "speed_mode": "default", "explicit_off": False},
         {"device": None, "speed_mode": "default", "explicit_off": False},
@@ -307,7 +296,6 @@ def test_declines_other_families(fake_metal):
         )()
     )
     assert G.install_for_pipe(pipe, "mps", "default", None) == {}
-    # a class with the FLUX.2 name from another module is not FLUX.2
     pipe = _Pipe(type(G._FLUX2_CLASS, (), {"__module__": "somewhere.else"})())
     assert G.install_for_pipe(pipe, "mps", "default", None) == {}
     _assert_stock()
@@ -376,7 +364,6 @@ def test_self_check_mismatch_declines(monkeypatch):
 
 
 def test_self_check_passes_on_the_emulation(monkeypatch):
-    """The self-check's references agree with a correct kernel (CPU stands in for the MPS device)."""
     monkeypatch.setattr(torch.Tensor, "to", _cpu_to(torch.Tensor.to))
     G._LIB[:] = [_EmulatedLib(), None, False]
     assert G._self_check() is None
@@ -416,7 +403,6 @@ def test_restore_leaves_a_later_layers_patch(fake_metal):
         f2.apply_rotary_emb = _STOCK["rope"]
 
 
-# ----------------------------------------------------------------------------------------------------- registry
 def test_registry_spec_gates_on_explicit_off(fake_metal):
     spec = {s.name: s for s in ap.specs()}["mps_glue"]
     assert spec.stage == ap.STAGE_LOAD and spec.group == ap.GROUP_FUSED_DIT and not spec.speed_only
@@ -428,7 +414,7 @@ def test_registry_spec_gates_on_explicit_off(fake_metal):
 
     assert run(speed_mode = "off", explicit_off = True) == {}
     _assert_stock()
-    assert run(speed_mode = "off", explicit_off = False)["rope"]  # Auto
+    assert run(speed_mode = "off", explicit_off = False)["rope"]
     assert run(speed_mode = "default", explicit_off = False)["adaln"]
     ap.uninstall_group(ap.GROUP_FUSED_DIT)
     _assert_stock()
@@ -452,7 +438,6 @@ def test_status_field(fake_metal):
     assert set(st["counts"]) == {"adaln", "rope", "qk_norm_rope", "fallback"}
 
 
-# ----------------------------------------------------------------------------------- installed, but not on MPS
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_flux2_cpu_tensors_bit_identical_when_installed(fake_metal, dtype):
     double, single = _flux2_blocks(dtype)
@@ -479,7 +464,6 @@ def test_q21_cpu_tensors_bit_identical_when_installed(fake_metal, dtype):
     assert sum(G.STATS.values()) == 0 and fake_metal.calls == []
 
 
-# ---------------------------------------------------------------------------- engaged path (emulated kernels)
 @pytest.mark.parametrize("batch", [1, 2])
 def test_flux2_engaged_matches_stock_in_fp32(engaged, batch):
     double, single = _flux2_blocks(torch.float32)
@@ -506,7 +490,6 @@ def test_flux2_engaged_bf16_close_to_stock(engaged):
 
 
 def test_flux2_strided_query_is_read_in_place(engaged):
-    """A q / k slice of a fused projection (strided heads, storage offset) needs no contiguous copy."""
     G.install_for_pipe(_flux2_pipe(), "mps", "default", None)
     g = torch.Generator().manual_seed(3)
     fused = torch.randn(2, 5, 3 * 64, generator = g)
@@ -524,7 +507,7 @@ def test_flux2_strided_query_is_read_in_place(engaged):
 @pytest.mark.parametrize(
     "call",
     [
-        lambda q, rope: f2.apply_rotary_emb(q, rope, sequence_dim = 2),  # [B, H, S, D] layout
+        lambda q, rope: f2.apply_rotary_emb(q, rope, sequence_dim = 2),
         lambda q, rope: f2.apply_rotary_emb(q, rope, use_real_unbind_dim = -2, sequence_dim = 1),
         lambda q, rope: f2.apply_rotary_emb(q, tuple(t.double() for t in rope), sequence_dim = 1),
         lambda q, rope: f2.apply_rotary_emb(q, tuple(t[:-1] for t in rope), sequence_dim = 1),
@@ -538,7 +521,7 @@ def test_flux2_rope_unsupported_layouts_run_stock(engaged, call):
     rope = f2.Flux2PosEmbed(theta = 2000, axes_dim = [8, 8, 8, 8])(ids)
     try:
         call(q, rope)
-    except Exception:  # noqa: BLE001 - stock may reject a mismatched table itself; it must still be stock that ran
+    except Exception:  # noqa: BLE001 - stock may reject the table itself
         pass
     assert G.STATS["rope"] == 0
     assert engaged.calls == []
@@ -550,7 +533,7 @@ def test_q21_engaged_matches_stock_in_fp32(engaged, with_mask):
     inputs = _q21_inputs(torch.float32, batch = 2 if not with_mask else 1)
     kw = {}
     if with_mask:
-        # causal condition: batch + 1 modulation rows, text tokens take the trailing t = 0 row (per-token scale)
+        # batch + 1 modulation rows: text tokens take the trailing row (per-token scale)
         hs, modulation, freqs = inputs
         inputs = (hs, torch.cat([modulation, modulation.flip(-1)], 0), freqs)
         kw["target_token_mask"] = torch.tensor([False, False, True, True, True, True])
@@ -559,7 +542,7 @@ def test_q21_engaged_matches_stock_in_fp32(engaged, with_mask):
     got = _run_q21(block, inputs, **kw)
     torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-5)
     assert G.STATS["adaln"] == 2 and G.STATS["qk_norm_rope"] == 2 and G.STATS["fallback"] == 0
-    assert ("rope", 1, 2) in engaged.calls  # complex table, RMSNorm with weight
+    assert ("rope", 1, 2) in engaged.calls
 
 
 def test_q21_engaged_bf16_close_to_stock(engaged):
@@ -573,12 +556,11 @@ def test_q21_engaged_bf16_close_to_stock(engaged):
 
 
 def test_q21_per_row_tables_run_stock(engaged):
-    """Mixed prompt lengths hand per-row [B, S, D/2] tables: the stock RoPE handles them."""
     block = _q21_block(torch.float32)
     hs, modulation, freqs = _q21_inputs(torch.float32)
     G.install_for_pipe(_q21_pipe(), "mps", "default", None)
     with torch.inference_mode():
-        with pytest.raises(Exception):  # noqa: B017 - stock apply_rotary_emb_qwen rejects 3-D tables itself
+        with pytest.raises(Exception):  # noqa: B017 - stock rejects 3-D tables
             block(hs, modulation, rotary_emb = freqs[None])
     assert G.STATS["qk_norm_rope"] == 0 and G.STATS["fallback"] == 1
 
@@ -593,7 +575,7 @@ def test_q21_weight_cast_is_cached(engaged):
     _run_q21(block, inputs)
     assert block.attn.norm_q.__dict__["_unsloth_mps_glue_w32"][1] is first
     with torch.no_grad():
-        block.attn.norm_q.weight.add_(1)  # an in-place weight change bumps _version: re-cast
+        block.attn.norm_q.weight.add_(1)  # in-place change bumps _version: re-cast
     _run_q21(block, inputs)
     assert block.attn.norm_q.__dict__["_unsloth_mps_glue_w32"][1] is not first
 
@@ -628,8 +610,6 @@ def test_grad_and_unsupported_dtype_run_stock(engaged):
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_addcmul_arch_form_is_kept(fake_metal, monkeypatch, dtype):
-    """Over Studio's arch patch (speed tiers): a non-MPS call runs the arch forward bit for bit, the engaged path
-    keeps its addcmul residuals, and uninstall hands the arch forward back."""
     from core.inference import diffusion_arch_patches as arch
 
     double, single = _flux2_blocks(dtype)
@@ -659,7 +639,6 @@ def test_addcmul_arch_form_is_kept(fake_metal, monkeypatch, dtype):
 
 
 def test_hot_path_audits_each_function_once(engaged, monkeypatch):
-    """The per-call source checks are memoised: no inspect / tokenize work per q / k call."""
     block = _q21_block(torch.bfloat16)
     inputs = _q21_inputs(torch.bfloat16)
     G.install_for_pipe(_q21_pipe(), "mps", "default", None)
@@ -668,7 +647,7 @@ def test_hot_path_audits_each_function_once(engaged, monkeypatch):
     monkeypatch.setattr(G, "source_digest", lambda fn: calls.append(fn) or real(fn))
     _run_q21(block, inputs)
     first = len(calls)
-    assert first <= 2  # RMSNorm.forward and apply_rotary_emb_qwen at most once each
+    assert first <= 2
     for _ in range(2):
         _run_q21(block, inputs)
     assert G.STATS["qk_norm_rope"] == 6
@@ -676,8 +655,6 @@ def test_hot_path_audits_each_function_once(engaged, monkeypatch):
 
 
 def test_q21_bounded_math_processor_reaches_the_glue(engaged):
-    """On MPS Studio swaps every Qwen-Image-2.1 processor for the bounded-math one, built before the glue installs:
-    it must still route through the fused prepare (and through stock when the glue is not installed)."""
     from core.inference import diffusion_qwenimage21_math as qmath
 
     block = _q21_block(torch.float32)
@@ -696,7 +673,6 @@ def test_q21_bounded_math_processor_reaches_the_glue(engaged):
 
 
 def test_grad_enabled_never_engages(engaged):
-    """A trainable modulation (x itself frozen) must keep its autograd graph: stock ops whenever grad is on."""
     double, single = _flux2_blocks(torch.float32)
     hs, ehs, ti, tt, ts, rope = _flux2_inputs(torch.float32)
     ti.requires_grad_(True)
@@ -708,7 +684,6 @@ def test_grad_enabled_never_engages(engaged):
 
 
 def test_wrappers_inert_after_uninstall(engaged):
-    """A wrapper some other layer kept a reference to runs stock once the glue is uninstalled."""
     G.install_for_pipe(_flux2_pipe(), "mps", "default", None)
     kept = f2.apply_rotary_emb
     G.uninstall()
@@ -731,7 +706,6 @@ def test_q21_installs_over_the_eager_tier_rmsnorm(fake_metal, monkeypatch):
 
 
 def test_unsupported_second_stream_dtype_falls_back_once(engaged):
-    """An fp64 tensor reaching a fused site (not the block's first input) falls back without latching the glue off."""
     G.install_for_pipe(_flux2_pipe(), "mps", "default", None)
     ln = torch.nn.LayerNorm(8, elementwise_affine = False)
     assert (
@@ -746,7 +720,6 @@ def test_unsupported_second_stream_dtype_falls_back_once(engaged):
     assert not G._FAILED[0]
 
 
-# ------------------------------------------------------------------------------- real Metal kernels (Mac only)
 needs_mps = pytest.mark.skipif(
     not G.metal_available(), reason = "needs MPS with torch.mps.compile_shader"
 )
@@ -779,7 +752,7 @@ def test_mps_flux2_blocks_track_fp32(dtype):
     _real_metal()
     double, single = _flux2_blocks(torch.float32)
     inputs = _flux2_inputs(torch.float32, batch = 2)
-    ref = _run_flux2(double, single, inputs)  # fp32 on CPU
+    ref = _run_flux2(double, single, inputs)
     double, single = double.to("mps", dtype), single.to("mps", dtype)
     mps_inputs = tuple(
         tuple(t.to("mps") for t in x) if isinstance(x, tuple) else x.to("mps", dtype)

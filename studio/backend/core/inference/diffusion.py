@@ -1149,13 +1149,13 @@ def _render_engagement(pipe: Any) -> Optional[dict]:
 
 
 def _mps_glue_status() -> Optional[dict]:
-    """The Metal glue kernels' install + per-kernel call counts; None until a load imported the module (no torch)."""
+    """Metal glue install state and call counts; None unless a load already imported the module."""
     mod = sys.modules.get(f"{__package__}.diffusion_mps_glue")
     if mod is None:
         return None
     try:
         return mod.status()
-    except Exception:  # noqa: BLE001 - status never fails over a counter
+    except Exception:  # noqa: BLE001
         return None
 
 

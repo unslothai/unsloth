@@ -111,7 +111,7 @@ def _processor_class():
     )
 
     def prepare_qkv(*args):
-        # The stock function captured here, unless diffusion_mps_glue's fused q / k prepare is installed (MPS only)
+        # Read per call so an installed diffusion_mps_glue prepare is picked up.
         current = q21_module._qwenimage21_prepare_qkv
         if getattr(current, "__unsloth_mps_glue__", False):
             return current(*args)
