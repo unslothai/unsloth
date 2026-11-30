@@ -78,8 +78,7 @@ UNET_CFG_PARALLEL_ENV = "UNSLOTH_DIFFUSION_CFG_PARALLEL_UNET"
 AUTO_CFG_PARALLEL_ENV = "UNSLOTH_DIFFUSION_CFG_PARALLEL_AUTO"
 # A card counts as idle when no more than this is in use on it (driver + another process's context).
 AUTO_CFG_PARALLEL_IDLE_USED_MIB = 1024
-# WDDM (Windows, and WSL, whose cards the Windows driver owns) counts a display as used memory and busy;
-# which card drives a display is unknown, so both limits allow one.
+# WDDM counts a display as used memory and busy; which card drives it is unknown, so both limits allow one.
 WINDOWS_DISPLAY_BASELINE_MIB = 2048
 WINDOWS_IDLE_UTIL_PCT = 15.0
 IDLE_USED_MIB_ENV = "UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_USED_MIB"
@@ -187,7 +186,7 @@ def automatic_partner(
       - not the primary;
       - the same card model as the primary (same kernels, so the branches agree and neither card waits on a slower
         one; a mixed pair such as a 4090 with a 3060 is never paired automatically, ``force`` overrides);
-      - idle: at most :func:`idle_used_limit_mib` in use and at most :func:`idle_util_limit_pct` utilisation;
+      - idle: at most :func:`idle_used_limit_mib` in use and :func:`idle_util_limit_pct` utilisation;
       - able to hold the replica plus its reserve beside what this load places there.
     Among candidates: the most usable free memory, then a peer-to-peer link to the primary, then the lowest ordinal.
     A static rule, not a trial: on identical idle cards the measured gains are 1.46x to 1.79x (well beyond A/A)."""
