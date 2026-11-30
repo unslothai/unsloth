@@ -16,7 +16,6 @@ from typing import Iterable, Optional
 
 ENV_DISABLE = "UNSLOTH_REUSE_CACHED_PICKLE_WEIGHTS"
 _CHUNK = 8 * 1024 * 1024
-# "0" restores the serial read-then-hash loop.
 ENV_READ_AHEAD = "UNSLOTH_WEIGHT_SHA256_READ_AHEAD"
 _READ_AHEAD_CHUNKS = 4
 # Hub misses retry after _MISS_TTL_S, branch answers after _MUTABLE_TTL_S; commit-id answers never expire.
@@ -157,7 +156,7 @@ def _digest_serial(real: str) -> Optional[str]:
 
 
 def _digest_file(real: str) -> Optional[str]:
-    """sha256 of ``real``; a reader thread fills the next chunks while this one hashes (both drop the GIL)."""
+    """sha256 of ``real``; reads overlap hashing on a thread because both release the GIL."""
     if not read_ahead_enabled():
         return _digest_serial(real)
     import queue
@@ -171,7 +170,7 @@ def _digest_file(real: str) -> Optional[str]:
             try:
                 os.posix_fadvise(handle.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
             except OSError:
-                pass  # a hint only
+                pass
         free: queue.Queue = queue.Queue()
         full: queue.Queue = queue.Queue()
         for _ in range(_READ_AHEAD_CHUNKS):

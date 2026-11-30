@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``file_sha256`` overlaps reads with hashing; ``UNSLOTH_WEIGHT_SHA256_READ_AHEAD=0`` restores the serial pass."""
-
 from __future__ import annotations
 
 import hashlib
@@ -37,7 +35,7 @@ def test_sha256_matches_hashlib_at_chunk_boundaries(sha_store):
 
 
 def _overlap_probe(monkeypatch, path) -> tuple:
-    """Peak count of 20 ms-held reads / hash updates in flight at once: 2 only when they overlap."""
+    """Return (sha, peak in-flight calls); the 20 ms hold makes overlap observable."""
     import time
 
     lock = threading.Lock()
