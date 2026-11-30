@@ -1783,7 +1783,10 @@ class ExportBackend:
                     else save_directory
                 )
                 if is_compressed:
+                    from core.export.reap import _register_staging, sweep_reap_staging
+
                     destination = Path(final_dir)
+                    sweep_reap_staging()
                     try:
                         staging = tempfile.TemporaryDirectory(
                             prefix = "unsloth-compressed-", dir = destination.parent
@@ -1791,6 +1794,8 @@ class ExportBackend:
                     except OSError:
                         # A pre-created output under a read-only parent still worked before staging.
                         staging = _staging_dir(destination.parent)
+                    # Cancel kills the worker before TemporaryDirectory can clean up, so the orchestrator sweeps it.
+                    _register_staging(staging.name)
                     with staging as work_dir:
                         staged = Path(work_dir) / Path(save_directory).name
                         self.current_model.save_pretrained_merged(

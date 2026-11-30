@@ -250,3 +250,44 @@ def test_compressed_export_stages_elsewhere_when_the_parent_is_read_only(tmp_pat
     assert (mount / "saved-fp8" / "model.safetensors").read_bytes() == b"FP8"
     assert (mount / "saved" / "model.safetensors").read_bytes() == b"existing 16-bit weights"
     assert sorted(p.name for p in mount.iterdir()) == ["saved", "saved-fp8"]
+
+
+def test_compressed_staging_is_swept_when_the_worker_is_killed(tmp_path, monkeypatch):
+    backend = _CASES._non_mlx_backend(monkeypatch, "test_export_compressed_killed_backend", [], {})
+    export_module = sys.modules[type(backend).__module__]
+    save = sys.modules["unsloth.save"]
+    from core.export import reap
+
+    monkeypatch.setattr(reap, "_registry", lambda: tmp_path / "reap_staging.json")
+    monkeypatch.setattr(export_module, "_has_nvidia_gpu", lambda: True)
+    monkeypatch.setattr(export_module, "_compressed_export_supported", lambda: True)
+    monkeypatch.setattr(
+        save, "_COMPRESSED_QUANTIZE_PYTHONPATH_ENV", "TEST_COMPRESSOR_PATH", raising = False
+    )
+    monkeypatch.setattr(
+        save, "_transformers_exceeds_llm_compressor_ceiling", lambda: (False, "5.0"), raising = False
+    )
+    monkeypatch.setattr(
+        save, "_normalize_compressed_method", lambda _: (None, None, "fp8"), raising = False
+    )
+    swept = []
+
+    def save_merged(directory, tokenizer, save_method):
+        Path(directory).mkdir()
+        (Path(directory) / "model.safetensors").write_bytes(b"16-bit merge")
+        # What the orchestrator runs once Cancel has killed this worker.
+        reap.sweep_reap_staging(dead_pid = os.getpid())
+        swept.append(not Path(directory).parent.exists())
+        raise RuntimeError("worker killed")
+
+    monkeypatch.setattr(backend.current_model, "save_pretrained_merged", save_merged)
+    exports = tmp_path / "exports"
+    exports.mkdir()
+
+    ok, message, output = backend.export_merged_model(
+        str(exports / "saved"), compressed_method = "fp8"
+    )
+
+    assert not ok and "worker killed" in message
+    assert swept == [True]
+    assert list(exports.iterdir()) == []
