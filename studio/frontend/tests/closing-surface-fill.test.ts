@@ -15,7 +15,6 @@ const RULE =
 test("a closing surface holds its last exit frame until it unmounts", () => {
   const at = CSS.indexOf(RULE);
   assert.ok(at >= 0, "the closed-state fill-mode rule is present");
-  // Unlayered, so it outranks the animate-out utility's `none` in the utilities layer.
   const before = CSS.slice(0, at).replace(/\/\*[\s\S]*?\*\//g, "");
   assert.equal(before.split("{").length, before.split("}").length);
 });
