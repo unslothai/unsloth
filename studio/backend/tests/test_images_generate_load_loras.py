@@ -107,6 +107,43 @@ def test_the_chat_generate_image_tool_keeps_the_baked_set(baked):
     assert baked.backend.seen == [[("tarot-lora", 0.8)]]
 
 
+def test_the_chat_generate_image_tool_sends_explicit_loras(baked):
+    from core.inference.generate_image_tool import _build_request, generate_image_schema
+    from routes.inference import _generate_diffusion_image_core
+
+    status = baked.backend.status()
+    schema = generate_image_schema(status)["function"]["parameters"]["properties"]["loras"]
+    assert schema["maxItems"] == 8
+    assert schema["items"]["required"] == ["id"]
+
+    request = _build_request(
+        {"loras": [{"id": "tarot-lora", "weight": 0.5}]},
+        "trtcrd a sloth",
+        status,
+    )
+    assert [(lora.id, lora.weight) for lora in request.loras or []] == [("tarot-lora", 0.5)]
+    asyncio.run(_generate_diffusion_image_core(request))
+    assert baked.backend.seen == [[("tarot-lora", 0.5)]]
+
+
+def test_the_chat_generate_image_tool_can_turn_loras_off(baked):
+    from core.inference.generate_image_tool import _build_request
+    from routes.inference import _generate_diffusion_image_core
+
+    request = _build_request({"loras": []}, "trtcrd a sloth", baked.backend.status())
+    assert request.loras == []
+    asyncio.run(_generate_diffusion_image_core(request))
+    assert baked.backend.seen == [None]
+
+
+def test_the_chat_generate_image_tool_hides_loras_when_the_load_cannot_apply_them(baked):
+    from core.inference.generate_image_tool import generate_image_schema
+
+    status = {**baked.backend.status(), "supports_lora": False}
+    properties = generate_image_schema(status)["function"]["parameters"]["properties"]
+    assert "loras" not in properties
+
+
 def test_an_xy_cell_with_every_weight_at_0_renders_without_the_baked_set(baked):
     """A cell whose only adapter is swept to 0 must stay adapter-free."""
     from core.inference import diffusion_xy

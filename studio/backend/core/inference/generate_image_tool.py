@@ -88,6 +88,32 @@ def generate_image_schema(status: dict) -> dict:
             "type": "string",
             "description": "What the image should not show.",
         }
+    if status.get("supports_lora", True):
+        properties["loras"] = {
+            "type": "array",
+            "maxItems": 8,
+            "description": (
+                "LoRA adapters to apply for this image, by discovery id and weight from 0 to 2. "
+                "Omit this to use the adapters the model was loaded with; pass an empty array "
+                "to apply none."
+            ),
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "LoRA discovery id, such as a repo id or local adapter name.",
+                    },
+                    "weight": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 2,
+                        "description": "Adapter strength. Default 1; 0 disables the adapter.",
+                    },
+                },
+                "required": ["id"],
+            },
+        }
     from core.inference.chat_media_swap import swap_enabled
 
     description = _DESCRIPTION if swap_enabled() else _DESCRIPTION + _NO_SWAP_NOTE
@@ -139,6 +165,8 @@ def _build_request(arguments: dict, prompt: str, status: dict):
     negative = arguments.get("negative_prompt")
     if status.get("supports_negative_prompt") and isinstance(negative, str) and negative.strip():
         fields["negative_prompt"] = negative.strip()
+    if arguments.get("loras") is not None:
+        fields["loras"] = arguments["loras"]
     return DiffusionGenerateRequest(**fields)
 
 

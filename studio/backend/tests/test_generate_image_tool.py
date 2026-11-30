@@ -241,6 +241,19 @@ def test_managed_account_run_lands_in_its_own_gallery(
     assert keepwarm == {"begin": 1, "end": 1}
 
 
+def test_loras_reach_the_loaded_image_model(engine, server_loop, keepwarm, monkeypatch, tmp_path):
+    monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(tmp_path / "w"))
+    result = _in_thread(
+        OWNER,
+        tools.execute_tool,
+        "generate_image",
+        {"prompt": "p", "loras": [{"id": "org/tarot-lora", "weight": 0.5}]},
+        session_id = "s",
+    )
+    assert result.startswith("Generated a 1024x1024 image"), result
+    assert engine.calls[0]["loras"] == [("org/tarot-lora", 0.5)]
+
+
 @pytest.mark.parametrize(
     "status, expected",
     [
