@@ -8066,7 +8066,7 @@ def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypat
     )
     monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: case == "degraded")
     monkeypatch.setattr(
-        llama_cpp, "_sticky_compaction_details", lambda *_a, **_kw: (0, True, False)
+        llama_cpp, "_sticky_compaction_details", lambda *_a, **_kw: (0, True, False, False)
     )
     monkeypatch.setattr(llama_cpp, "_keeps_compaction_boundary", lambda thread_id: bool(thread_id))
     monkeypatch.setattr(llama_cpp, "_conversation_recall_reserve", lambda _thread_id: 0)

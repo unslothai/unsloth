@@ -44434,7 +44434,7 @@ class LlamaCppBackend:
                                         and _result_budget
                                         < int(self._effective_context_length * _PAGE_CONTEXT_SHARE)
                                         and not forced_name
-                                        and not _has_unpriced_media(conversation)
+                                        and not has_unpriced_media(conversation)
                                     ):
                                         from core.inference.checkpoint import fit_checkpoint_context
 
