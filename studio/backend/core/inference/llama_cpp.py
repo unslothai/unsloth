@@ -1739,7 +1739,7 @@ def _branch_boundary_anchor(conversation: list[dict], branch: Optional[list[dict
         and not messages[first].get("tool_calls")
         and messages[first + 1].get("role") == "user"
     ):
-        # A kept final answer survives its dropped tool exchanges; anchor its follow-up instead.
+        # Tool exchanges dropped: anchor on the kept answer's follow-up.
         first += 1
     return _anchor_text(messages[first]) if first < len(messages) else ""
 
@@ -2062,7 +2062,6 @@ def _sticky_compaction_state(
     can_reset: bool = True,
     compaction_headroom_ratio: Optional[float] = None,
 ) -> tuple[int, bool]:
-    """`_sticky_compaction_details` without the manual and tool-answer flags."""
     return _sticky_compaction_details(
         thread_id,
         branch_messages,
@@ -2080,8 +2079,7 @@ def _sticky_compaction_details(
     compaction_headroom_ratio: Optional[float] = None,
 ) -> tuple[int, bool, bool, bool]:
     """How many leading messages this thread last compacted away, who compacted them, and
-    whether the user asked for it (/compact), which replays even while the prompt fits, and
-    whether that epoch kept the preceding tool-assisted answer.
+    whether the user asked for it (/compact), and whether that epoch kept the tool answer.
 
     The provenance decides which fitter may consume the count. A rolling boundary handed
     to `fit_checkpoint_context` reads as an epoch already in force, so the fit returns

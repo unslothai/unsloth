@@ -370,7 +370,6 @@ def _tool_answer_before(
     followup: int,
     source: Optional[list[dict]] = None,
 ) -> Optional[int]:
-    """Index of the request whose tool-assisted final answer directly precedes ``followup``."""
     if followup < 2:
         return None
     answer = messages[followup - 1]
@@ -390,7 +389,7 @@ def _tool_answer_before(
                 return None
             if used_tools:
                 return index
-            # A refit can see the same pair after its tool exchanges were removed.
+            # A refit sees the pair without its tool exchanges; `source` is the original branch.
             for original in range(len(source or ()) - 1, 0, -1):
                 if source[original] == answer:
                     previous = _tool_answer_before(source, original + 1)
@@ -426,7 +425,7 @@ def _with_completed_tool_answer(
         if source and followup not in source_users and answer not in source_answers:
             continue
         if id(answer) in positions:
-            continue  # A later turn of an already compacted epoch.
+            continue
         question = _tool_answer_before(messages, index, source)
         if question is not None and all(
             id(message) not in positions for message in messages[question : index - 1]
@@ -447,15 +446,12 @@ def _try_completed_tool_answer(
     source: Optional[list[dict]] = None,
 ) -> Optional[tuple[list[dict], str, int]]:
     kept = _with_completed_tool_answer(messages, fitted, source = source)
-    # Uncounted audio or video would occupy the room the pair is sized into.
     if kept is None or has_unpriced_media(kept):
         return None
-    # Projected with the request live, so X does not quote it a second time.
     candidate, block = project(kept)
     try:
         tokens = count_tokens(candidate)
     except (RuntimeError, ValueError):
-        # A strict template may reject the shortened exchange.
         return None
     return (candidate, block, tokens) if 0 < tokens <= limit else None
 
@@ -467,7 +463,6 @@ def fit_checkpoint_context(
     max_tokens: Optional[int],
     count_tokens: Callable[[list[dict]], int],
     protected_message_ids: Optional[set[int]] = None,
-    # Held back only from a kept tool answer: trading X's instructions for recall loses.
     reserve_tokens: int = 0,
     sticky_dropped: int = 0,
     keeps_boundary: bool = False,
@@ -498,7 +493,6 @@ def fit_checkpoint_context(
     hold_target = prompt_target - int(
         prompt_target * (_COMPACTION_HEADROOM_RATIO if ratio is None else ratio)
     )
-    # A kept pair leaves the next tool round its headroom, and recall its reserve.
     pair_target = hold_target - max(0, int(reserve_tokens or 0))
 
     def _project(kept: list[dict]) -> tuple[list[dict], str]:
@@ -529,7 +523,6 @@ def fit_checkpoint_context(
         return _append_to_system(kept, text), text
 
     def _reproject(kept: list[dict]) -> tuple[list[dict], str]:
-        # A block dropped so the turn fits stays dropped.
         return _project(kept) if block else (_without_block(kept), "")
 
     # Replay the epoch in force, only when the prompt does not already fit; else each resend resets.
@@ -566,7 +559,6 @@ def fit_checkpoint_context(
         and block
         and current_tokens > prompt_target
     ):
-        # The reset dropped X to keep the pair; a replay that cannot fit X does the same.
         restored = _try_completed_tool_answer(
             messages, fitted, lambda kept: (_without_block(kept), ""), count_tokens, pair_target
         )

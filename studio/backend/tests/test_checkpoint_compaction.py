@@ -345,7 +345,6 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
         assert not report["checkpoint_started"]
         assert tool_answer is True and report["boundary_tool_answer"] is True
 
-    # A replay leaves the next round its headroom and recall reserve rather than keep the pair.
     replayed, report = _fit(
         later, sticky_dropped = depth, sticky_tool_answer = True, reserve_tokens = 740
     )
@@ -353,7 +352,6 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
     assert report["boundary_tool_answer"] is False
 
 
-# X that quotes only the request is gone once it is kept; a larger X is dropped to fit.
 @pytest.mark.parametrize("instructed, chars, headroom", [(False, 2600, 0.25), (True, 3500, 0.0)])
 def test_a_reset_keeps_a_tool_answer_that_fits_without_x(instructed, chars, headroom):
     request = {"role": "user", "content": "Inspect the repository and propose a migration plan."}

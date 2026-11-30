@@ -820,11 +820,11 @@ def archive_turns(
 
 
 def _evicted_groups(evicted: list[dict], branch: Optional[list[dict]]):
-    # Same grouper as the evictor so units match the window; lazy import avoids a cycle.
+    # Lazy import: avoids a cycle with core.inference.context_window.
     from core.inference.context_window import group_turns
     positions = {id(message): index for index, message in enumerate(branch or ())}
     for group in group_turns(evicted):
-        # Dropping a kept pair's tool exchanges makes it adjacent; archive it as the branch has it.
+        # Adjacent only once tool exchanges are dropped; archive the branch's answer.
         if (
             len(group) == 2
             and group[0].get("role") == "user"

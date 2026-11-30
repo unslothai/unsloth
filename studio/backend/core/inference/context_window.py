@@ -329,7 +329,6 @@ def messages_without_unpriced_media(messages: list[dict]) -> list[dict]:
 
 
 def has_unpriced_media(messages: list[dict]) -> bool:
-    """Audio or video, which every fit leaves uncounted; images are priced."""
     uncounted = _UNPRICED_MEDIA_TYPES - _IMAGE_PART_TYPES
     return any(
         isinstance(part, dict) and part.get("type") in uncounted
