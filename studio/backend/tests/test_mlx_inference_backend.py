@@ -9180,16 +9180,26 @@ def test_the_mlx_mcp_snapshot_is_taken_under_the_same_guard_the_gguf_count_uses(
 
     for fn in (route._mlx_count_chat_tokens, route.chat_count_tokens):
         tree = ast.parse(inspect.getsource(fn))
-        guard, = (
-            node for node in ast.walk(tree) if isinstance(node, ast.AsyncWith)
-            and any(ast.unparse(item.context_expr) == "mcp_server_snapshot_guard()" for item in node.items)
+        (guard,) = (
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.AsyncWith)
+            and any(
+                ast.unparse(item.context_expr) == "mcp_server_snapshot_guard()"
+                for item in node.items
+            )
         )
-        snapshot, = (
-            call for call in ast.walk(tree) if isinstance(call, ast.Call)
-            and ast.unparse(call.func) == "asyncio.to_thread" and call.args
+        (snapshot,) = (
+            call
+            for call in ast.walk(tree)
+            if isinstance(call, ast.Call)
+            and ast.unparse(call.func) == "asyncio.to_thread"
+            and call.args
             and ast.unparse(call.args[0]) == "cached_mcp_tools"
         )
-        assert snapshot in ast.walk(guard), "read scoped rows and the cached catalog under the same guard"
+        assert snapshot in ast.walk(
+            guard
+        ), "read scoped rows and the cached catalog under the same guard"
 
 
 @pytest.fixture(autouse = True)

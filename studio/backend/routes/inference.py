@@ -46535,7 +46535,9 @@ async def _mlx_count_chat_tokens(
 
             # A database read, so off the loop; guarded like the GGUF count, or an interleaving edit pairs a new row with a stale schema
             async with mcp_server_snapshot_guard():
-                _mcp_tools, _mcp_complete = await asyncio.to_thread(cached_mcp_tools, inventory = inventory)
+                _mcp_tools, _mcp_complete = await asyncio.to_thread(
+                    cached_mcp_tools, inventory = inventory
+                )
             if not _mcp_complete:
                 raise HTTPException(
                     status_code = 503,
@@ -46718,7 +46720,9 @@ async def _mlx_count_chat_tokens(
         if instructions and _tools_to_use and not tools:
             instructions = _without_tool_nudge(instructions, _nudge)
         if omit_text:
-            instructions, count_messages = _omit_context_section(instructions, count_messages, omit_text)
+            instructions, count_messages = _omit_context_section(
+                instructions, count_messages, omit_text
+            )
         # The completion refuses instructions alone, so price the next send minus the user's text.
         if not any(m.get("role") not in ("system", "developer") for m in count_messages):
             count_messages = [*count_messages, {"role": "user", "content": ""}]
@@ -46735,7 +46739,13 @@ async def _mlx_count_chat_tokens(
     try:
         if payload.breakdown:
             count, breakdown = await asyncio.to_thread(
-                _count_breakdown, _count, messages, _tools_to_use, memory_text, skill_sections, inventory
+                _count_breakdown,
+                _count,
+                messages,
+                _tools_to_use,
+                memory_text,
+                skill_sections,
+                inventory,
             )
         else:
             count, breakdown = await asyncio.to_thread(_count, messages, _tools_to_use), None
@@ -46768,6 +46778,7 @@ async def _mlx_count_chat_tokens(
 
 def _omit_context_section(instructions, messages, text):
     """Remove one injected block from the system channel of a counterfactual render."""
+
     def without(content):
         before, found, after = content.rpartition(text)
         return before.rstrip() + after if found else content
@@ -46776,14 +46787,25 @@ def _omit_context_section(instructions, messages, text):
         return without(instructions), messages
     for index, msg in enumerate(messages):
         content = msg.get("content")
-        if msg.get("role") in ("system", "developer") and isinstance(content, str) and text in content:
+        if (
+            msg.get("role") in ("system", "developer")
+            and isinstance(content, str)
+            and text in content
+        ):
             reduced = without(content)
             replacement = [{**msg, "content": reduced}] if reduced else []
-            return instructions, messages[:index] + replacement + messages[index + 1:]
+            return instructions, messages[:index] + replacement + messages[index + 1 :]
     return instructions, messages
 
 
-def _count_breakdown(count, messages, tools, memory_text=None, skill_sections=(), inventory=None):
+def _count_breakdown(
+    count,
+    messages,
+    tools,
+    memory_text = None,
+    skill_sections = (),
+    inventory = None,
+):
     """Marginal costs from the same template and tokenizer. Keep legacy totals inclusive."""
     total = count(messages, tools)
     without_tools = count(messages, None) if tools else total
@@ -46809,9 +46831,7 @@ def _count_breakdown(count, messages, tools, memory_text=None, skill_sections=()
         mcp_names = set(inventory["active_names"]).intersection(parts["tool_names"])
         if mcp_names:
             others = [t for t in tools if t["function"]["name"] not in mcp_names]
-            without_mcp = (
-                count(messages, others, omit_text = skill_text) if others else without_tools
-            )
+            without_mcp = count(messages, others, omit_text = skill_text) if others else without_tools
             parts["mcp_tokens"] = min(
                 tool_tokens - parts.get("skill_tokens", 0), max(0, without_skills - without_mcp)
             )
@@ -46863,7 +46883,17 @@ def _count_model_id(model_id, via_api_key):
     ]
 
 
-def _count_chat_context_tokens(backend, payload, messages, tools, template_kwargs, nudge, memory_text=None, skill_sections=(), inventory=None):
+def _count_chat_context_tokens(
+    backend,
+    payload,
+    messages,
+    tools,
+    template_kwargs,
+    nudge,
+    memory_text = None,
+    skill_sections = (),
+    inventory = None,
+):
     """``(total, parts, prompt)``; parts and the rendered prompt only for a breakdown."""
     from core.inference.llama_cpp import (
         _can_reset_epoch,
@@ -47063,7 +47093,9 @@ async def chat_count_tokens(
     if not llama_backend.is_loaded:
         # The refusals above are about the request and so are shared; the ones below are
         # llama.cpp's own render concerns, so this returns rather than falling through.
-        _mlx_count = await _mlx_count_chat_tokens(payload, request, via_api_key = via_api_key, memory_text = memory_text)
+        _mlx_count = await _mlx_count_chat_tokens(
+            payload, request, via_api_key = via_api_key, memory_text = memory_text
+        )
         if _mlx_count is not None:
             return _mlx_count
         raise HTTPException(
@@ -47166,7 +47198,9 @@ async def chat_count_tokens(
 
         # Keep the SQLite read off-loop while coordinating the row/cache snapshot with edits.
         async with mcp_server_snapshot_guard():
-            _mcp_tools, _mcp_complete = await asyncio.to_thread(cached_mcp_tools, inventory = inventory)
+            _mcp_tools, _mcp_complete = await asyncio.to_thread(
+                cached_mcp_tools, inventory = inventory
+            )
         if not _mcp_complete:
             raise HTTPException(
                 status_code = 503,

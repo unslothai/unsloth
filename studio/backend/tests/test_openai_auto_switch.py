@@ -6394,14 +6394,26 @@ def test_breakdown_attributes_only_selected_context_and_preserves_the_total():
     ]
     tools = [{"function": {"name": name}} for name in ("python", "docs")]
 
-    def count(candidate, active, *, include_system=True, omit_text=None):
+    def count(
+        candidate,
+        active,
+        *,
+        include_system = True,
+        omit_text = None,
+    ):
         instruction = skills if active else ""
         if omit_text:
-            instruction, candidate = inference_route._omit_context_section(instruction, candidate, omit_text)
+            instruction, candidate = inference_route._omit_context_section(
+                instruction, candidate, omit_text
+            )
         return len(instruction) + sum(len(m["content"]) for m in candidate) + 8 * len(active or [])
 
     total, parts = inference_route._count_breakdown(
-        count, messages, tools, memory, [skills],
+        count,
+        messages,
+        tools,
+        memory,
+        [skills],
         {"active_names": ["docs"], "servers": ["Docs"], "deferred_names": ["search"]},
     )
     assert total == parts["tools"] + parts["system"] + parts["messages"]
@@ -6738,15 +6750,24 @@ def test_chat_count_reports_memory_skills_and_only_rendered_mcp_tools(tmp_path, 
     monkeypatch.setattr(chat_memory, "context", lambda *_: {"text": "one stored fact"})
     monkeypatch.setattr(inference_route, "_skill_tool_tip", lambda **_: "sample skill catalog")
     monkeypatch.setattr(inference_route, "_select_request_tools", _select_only("read_skill"))
-    _enabled_mcp_server(tmp_path, monkeypatch, cached = [
-        *MCP_TOOL_PAYLOAD, {**MCP_TOOL_PAYLOAD[0], "name": "scan"},
-    ])
+    _enabled_mcp_server(
+        tmp_path,
+        monkeypatch,
+        cached = [
+            *MCP_TOOL_PAYLOAD,
+            {**MCP_TOOL_PAYLOAD[0], "name": "scan"},
+        ],
+    )
     # A deterministic listing with one deferred schema, using the real server scope/cache.
     monkeypatch.setattr(tools_mod, "_mcp_listing", lambda listed: listed[0][2][:1])
-    body = _counted_body(_count_request(
-        [{"role": "user", "content": "one stored fact"}],
-        enable_tools = True, mcp_enabled = True, breakdown = True,
-    ))
+    body = _counted_body(
+        _count_request(
+            [{"role": "user", "content": "one stored fact"}],
+            enable_tools = True,
+            mcp_enabled = True,
+            breakdown = True,
+        )
+    )
     parts = body["breakdown"]
     assert parts["memory_tokens"] == 3
     assert parts["skill_tokens"] == 3
