@@ -179,6 +179,17 @@ test("translating as you type keeps one history entry per draft", async () => {
   );
 });
 
+test("translating as you type keeps the entry made before a settings change", async () => {
+  state().setSource("Hello");
+  await state().translate({ auto: true });
+  state().setPrefs({ tone: "formal" });
+  await state().translate({ auto: true });
+  assert.deepEqual(
+    state().history.map((entry: { source: string }) => entry.source),
+    ["Hello", "Hello"],
+  );
+});
+
 test("a typed draft that could not be saved still replaces its saved draft later", async () => {
   state().setSource("The quick");
   await state().translate({ auto: true });
