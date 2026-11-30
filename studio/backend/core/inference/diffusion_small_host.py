@@ -1038,8 +1038,7 @@ def prepare_streamed_encoder_(
     host_table = _host_table_owner(module) if keep_mapping and first_owner is not None else None
     table_want = _want(first_owner) if first_owner is not None else None
     if host_table is not None and host_table[0] == first_owner and table_want != torch.bfloat16:
-        # Qwen3 (FLUX.2 klein): the token table leaves the parameter set below, so ``module.dtype`` reads the next
-        # float parameter; take its owner only if it converts to the dtype the table would have
+        # module.dtype reads the next float param once the table leaves; take that owner only if it casts to table_want
         nxt = next(((o, p) for o, p in floats if o != first_owner), None)
         if (
             nxt is not None
@@ -1089,7 +1088,6 @@ HOST_TABLE_ATTR = "_unsloth_host_token_table"
 
 
 def _host_table_owner(module: Any) -> Optional[tuple[str, Any]]:
-    """(name, Embedding) whose bf16 table ``_host_token_table_`` can take out of the parameter set, else None."""
     import torch
 
     try:

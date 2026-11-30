@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.2 klein text encoders (Qwen3ForCausalLM): the token table is the first float parameter, so ``module.dtype``
-used to pin it as an up-front float16 copy (1187 MiB on klein 9B). An untied table now takes the host gather."""
-
 from __future__ import annotations
 
 import pytest
@@ -43,7 +40,7 @@ def _pair(tie: bool):
 
 
 def _encode(model, ids):
-    # what Flux2KleinPipeline._get_qwen3_prompt_embeds reads
+    # reads hidden states like Flux2KleinPipeline._get_qwen3_prompt_embeds; 1-3 are all this 3-layer model has
     with torch.no_grad():
         out = model(input_ids = ids, attention_mask = torch.ones_like(ids), output_hidden_states = True)
     dtype = model.dtype
@@ -79,7 +76,7 @@ def test_first_layer_and_lm_head_still_handled():
     head_ptr = enc.lm_head.weight.data_ptr()
     sh.prepare_streamed_encoder_(enc, torch.float16)
     layer0 = enc.model.layers[0]
-    # the new first owner converts like the table did; the rest of layer 0 keeps its host copy in storage dtype
+    # q_proj (new first owner) converts to fp16; the rest of layer 0 stays a host copy in storage dtype
     assert layer0.self_attn.q_proj.weight.dtype == torch.float16
     assert layer0.self_attn.k_proj.weight.dtype == torch.bfloat16
     assert getattr(layer0.self_attn.k_proj, "_unsloth_mmap_streamed", False)
