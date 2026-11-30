@@ -10,6 +10,8 @@ import asyncio
 from contextlib import asynccontextmanager
 import hashlib
 import json
+import os
+import re
 import secrets
 import threading
 import time
@@ -27,6 +29,7 @@ from core.inference.openai_codex_auth import (
     OPENAI_CODEX_COMPATIBILITY_INSTRUCTIONS,
     OPENAI_CODEX_MODELS_URL,
     OPENAI_CODEX_ORIGINATOR,
+    OPENAI_CODEX_RELEASE_URL,
     OPENAI_CODEX_RESPONSES_URL,
     OPENAI_CODEX_USER_AGENT,
     CodexReauthorizationRequired,
@@ -246,6 +249,53 @@ def _validated_models_url() -> str:
     return OPENAI_CODEX_MODELS_URL
 
 
+_CLIENT_VERSION_ENV = "UNSLOTH_CODEX_CLIENT_VERSION"
+_CLIENT_VERSION_TTL_SECONDS = 24 * 60 * 60
+# A failed lookup serves the bundled version and retries sooner, so a flaky start does not pin it for a day.
+_CLIENT_VERSION_RETRY_SECONDS = 60 * 60
+_CLIENT_VERSION_PATTERN = re.compile(r"(\d{1,4})\.(\d{1,4})\.(\d{1,4})")
+_client_version_cache: tuple[float, str] | None = None
+
+
+def _version_key(version: str) -> tuple[int, ...] | None:
+    match = _CLIENT_VERSION_PATTERN.fullmatch(version)
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+async def codex_client_version() -> str:
+    """client_version for the model catalog: the latest stable Codex CLI release, never below the bundled one."""
+    global _client_version_cache
+    override = os.environ.get(_CLIENT_VERSION_ENV, "").strip()
+    if _version_key(override):
+        return override
+    now = time.time()
+    if _client_version_cache is not None and _client_version_cache[0] > now:
+        return _client_version_cache[1]
+
+    version, ttl = OPENAI_CODEX_CLIENT_VERSION, _CLIENT_VERSION_RETRY_SECONDS
+    try:
+        client = _create_http_client()
+        try:
+            response = await client.get(
+                OPENAI_CODEX_RELEASE_URL,
+                headers = {"Accept": "application/json", "User-Agent": OPENAI_CODEX_USER_AGENT},
+                timeout = 10.0,
+            )
+        finally:
+            await client.aclose()
+        latest = response.json().get("version") if response.status_code == 200 else None
+        latest_key = _version_key(latest) if isinstance(latest, str) else None
+        if latest_key is not None:
+            ttl = _CLIENT_VERSION_TTL_SECONDS
+            if latest_key > _version_key(OPENAI_CODEX_CLIENT_VERSION):
+                version = latest
+    except (httpx.HTTPError, ValueError, AttributeError):
+        # npm unreachable or unreadable: the bundled version still lists every model it was released with.
+        pass
+    _client_version_cache = (now + ttl, version)
+    return version
+
+
 _MODELS_CACHE_TTL_SECONDS = 600
 _MODELS_CACHE_MAX_ENTRIES = 32
 _models_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
@@ -393,6 +443,7 @@ async def list_subscription_models(
 
     ticket = _begin_catalog_request(provider_id)
     url = _validated_models_url()
+    client_version = await codex_client_version()
 
     def _headers(token: str, account: str) -> dict[str, str]:
         return {
@@ -408,7 +459,7 @@ async def list_subscription_models(
         response = await client.get(
             url,
             headers = _headers(access_token, account_id),
-            params = {"client_version": OPENAI_CODEX_CLIENT_VERSION},
+            params = {"client_version": client_version},
         )
         if response.status_code == 401:
             # Upstream may reject a token before expiry; one forced refresh like the responses transport, else the editor cannot load a catalog.
@@ -429,7 +480,7 @@ async def list_subscription_models(
             response = await client.get(
                 url,
                 headers = _headers(access_token, account_id),
-                params = {"client_version": OPENAI_CODEX_CLIENT_VERSION},
+                params = {"client_version": client_version},
             )
         if response.status_code == 401:
             # Record rejection against that token under the write guard, or a concurrent rotation is overwritten and auth_status keeps reporting connected.

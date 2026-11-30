@@ -1142,6 +1142,97 @@ def test_subscription_model_list_keeps_only_listable_slugs(monkeypatch):
     assert offered_subscription_model_ids("provider-1") == set()
 
 
+def _release_client(response = None, error = None):
+    class FakeClient:
+        def __init__(self):
+            self.calls = []
+
+        async def get(self, url, headers = None, timeout = None):
+            self.calls.append(url)
+            if error is not None:
+                raise error
+            return response
+
+        async def aclose(self):
+            return None
+
+    return FakeClient()
+
+
+@pytest.fixture
+def live_release_lookup(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_CODEX_CLIENT_VERSION", raising = False)
+    monkeypatch.setattr(codex_client, "_client_version_cache", None)
+
+
+def test_client_version_follows_the_latest_codex_release(monkeypatch, live_release_lookup):
+    """A newer release lifts client_version, else the catalog hides models it gates on minimal_client_version."""
+    fake = _release_client(httpx.Response(200, json = {"name": "@openai/codex", "version": "9.1.0"}))
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: fake)
+
+    assert asyncio.run(codex_client.codex_client_version()) == "9.1.0"
+    assert asyncio.run(codex_client.codex_client_version()) == "9.1.0"
+    assert fake.calls == [codex_auth.OPENAI_CODEX_RELEASE_URL]
+
+
+@pytest.mark.parametrize(
+    "response, error",
+    [
+        (httpx.Response(200, json = {"version": "0.1.0"}), None),
+        (httpx.Response(200, json = {"version": "0.180.0-alpha.3"}), None),
+        (httpx.Response(200, json = ["0.180.0"]), None),
+        (httpx.Response(200, text = "<html>"), None),
+        (httpx.Response(503, json = {"version": "0.180.0"}), None),
+        (None, httpx.ConnectError("offline")),
+    ],
+    ids = ["older", "prerelease", "not-an-object", "not-json", "unavailable", "offline"],
+)
+def test_client_version_falls_back_to_the_bundled_floor(
+    monkeypatch, live_release_lookup, response, error
+):
+    fake = _release_client(response, error)
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: fake)
+
+    assert asyncio.run(codex_client.codex_client_version()) == codex_auth.OPENAI_CODEX_CLIENT_VERSION
+
+
+def test_client_version_retries_a_failed_lookup_within_the_hour(monkeypatch, live_release_lookup):
+    offline = _release_client(error = httpx.ConnectError("offline"))
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: offline)
+    now = time.time()
+    monkeypatch.setattr(codex_client.time, "time", lambda: now)
+    assert asyncio.run(codex_client.codex_client_version()) == codex_auth.OPENAI_CODEX_CLIENT_VERSION
+
+    online = _release_client(httpx.Response(200, json = {"version": "9.1.0"}))
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: online)
+    monkeypatch.setattr(codex_client.time, "time", lambda: now + 61 * 60)
+    assert asyncio.run(codex_client.codex_client_version()) == "9.1.0"
+
+
+def test_client_version_env_override_skips_the_lookup(monkeypatch, live_release_lookup):
+    fake = _release_client(httpx.Response(200, json = {"version": "9.1.0"}))
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: fake)
+    monkeypatch.setenv("UNSLOTH_CODEX_CLIENT_VERSION", "0.170.0")
+    assert asyncio.run(codex_client.codex_client_version()) == "0.170.0"
+    assert fake.calls == []
+
+    # A malformed override is ignored rather than sent upstream, which answers it with a 400.
+    monkeypatch.setenv("UNSLOTH_CODEX_CLIENT_VERSION", "latest")
+    assert asyncio.run(codex_client.codex_client_version()) == "9.1.0"
+
+
+def test_subscription_model_list_sends_the_resolved_client_version(monkeypatch):
+    fake = _models_response({"models": [{"slug": "gpt-6.2-sol", "visibility": "list"}]})
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: fake)
+    monkeypatch.setenv("UNSLOTH_CODEX_CLIENT_VERSION", "0.180.0")
+    forget_subscription_models("provider-version")
+
+    asyncio.run(list_subscription_models("provider-version", "secret-token", "acct-1"))
+
+    assert fake.calls[0][1] == {"client_version": "0.180.0"}
+    forget_subscription_models("provider-version")
+
+
 def test_subscription_catalog_is_dropped_when_the_account_changes(monkeypatch):
     """Drop the catalog on account change, else the old plan's slugs serve for the whole TTL."""
     first = _models_response({"models": [{"slug": "gpt-5.4", "visibility": "list"}]})
