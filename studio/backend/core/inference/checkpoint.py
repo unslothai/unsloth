@@ -354,6 +354,8 @@ def _append_to_system(messages: list[dict], block: str) -> list[dict]:
 
 def _with_evicted_image_turn(messages: list[dict], kept: list[dict]) -> Optional[list[dict]]:
     """Copies, so the turn still counts as evicted and the saved boundary keeps its full depth."""
+    if has_unpriced_media(kept):
+        return None
     alive = {id(message) for message in kept}
     order = {id(message): index for index, message in enumerate(messages)}
     for group in reversed(group_turns(messages)):

@@ -3752,15 +3752,17 @@ def test_a_kept_screenshot_never_displaces_the_saved_tool_answer(replay, image_p
     assert report["prompt_tokens_after"] == priced_count(fitted)
 
 
+@pytest.mark.parametrize("video_in_newest_turn", [False, True])
 @pytest.mark.parametrize("replay", [False, True])
-def test_a_screenshot_sent_with_a_video_is_not_restored(replay):
+def test_a_screenshot_is_not_restored_beside_a_video(replay, video_in_newest_turn):
     from core.inference import llama_cpp
-    from core.inference.context_window import has_unpriced_media, messages_with_priced_images
+    from core.inference.context_window import messages_with_priced_images
 
-    clip = _image_turn("The depot sign.", payload = 2)
-    clip["content"].append({"type": "input_video", "input_video": {"data": "AAAA"}})
-    messages = [clip, {"role": "assistant", "content": "Received."}, *_thread()[1:]]
-    messages.append({"role": "user", "content": "What number was on the depot sign?"})
+    video = {"type": "input_video", "input_video": {"data": "AAAA"}}
+    image = _image_turn("The depot sign.", payload = 2)
+    newest = {"role": "user", "content": [{"type": "text", "text": "What number was on it?"}]}
+    (newest if video_in_newest_turn else image)["content"].append(video)
+    messages = [image, {"role": "assistant", "content": "Received."}, *_thread()[1:], newest]
 
     def priced_count(rows):
         return count(messages_with_priced_images(rows, lambda _part: 35))
@@ -3781,7 +3783,7 @@ def test_a_screenshot_sent_with_a_video_is_not_restored(replay):
         )
 
     assert report["fits"]
-    assert not has_unpriced_media(fitted)
+    assert not any(message.get("content") == image["content"] for message in fitted)
 
 
 def test_an_instruction_typed_beside_an_image_is_still_carried():
