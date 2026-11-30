@@ -51,7 +51,7 @@ export function FullAccessBanner({
       )}
     >
       <ShieldAlertGlyph
-        className="mx-2.5 size-6 shrink-0 text-muted-foreground"
+        className="mx-2.5 size-5 shrink-0 text-muted-foreground"
         strokeWidth={2}
       />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
