@@ -36,6 +36,7 @@ from typing import Any, Optional
 from core.inference.context_window import (
     _COMPACTION_HEADROOM_RATIO,
     _IMAGE_PART_TYPES,
+    _OMITTED_TOOL_EXCHANGE,
     clamp_compaction_headroom_ratio,
     estimate_message_tokens,
     group_turns,
@@ -351,14 +352,35 @@ def _append_to_system(messages: list[dict], block: str) -> list[dict]:
     return [{"role": "system", "content": block}, *out]
 
 
-def _previous_image_user(messages: list[dict]) -> dict | None:
-    users = [message for message in messages if message.get("role") == "user"]
-    for user in reversed(users[:-1]):
+def _with_evicted_image_turn(messages: list[dict], kept: list[dict]) -> Optional[list[dict]]:
+    """Copies, so the turn still counts as evicted and the saved boundary keeps its full depth."""
+    alive = {id(message) for message in kept}
+    order = {id(message): index for index, message in enumerate(messages)}
+    for group in reversed(group_turns(messages)):
+        user = group[0]
         content = user.get("content")
-        if isinstance(content, list) and any(
-            isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES for part in content
+        if (
+            user.get("role") != "user"
+            or id(user) in alive
+            or not isinstance(content, list)
+            or not any(
+                isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES
+                for part in content
+            )
         ):
-            return user
+            continue
+        at = next(
+            (
+                index
+                for index, message in enumerate(kept)
+                if order.get(id(message), -1) > order[id(user)]
+            ),
+            len(kept),
+        )
+        turn = [dict(message) for message in group]
+        if turn[-1].get("role") == "user" and at < len(kept) and kept[at].get("role") == "user":
+            turn.append({"role": "assistant", "content": _OMITTED_TOOL_EXCHANGE})
+        return [*kept[:at], *turn, *kept[at:]]
     return None
 
 
@@ -500,12 +522,7 @@ def fit_checkpoint_context(
     initial_tokens = count_tokens(list(messages))
     if initial_tokens <= prompt_target and sticky_dropped <= 0 and not force_reset:
         return messages, None
-    image_user = (
-        _previous_image_user(messages)
-        if keep_previous_image and not (force_reset or sticky_manual)
-        else None
-    )
-    protected = protected_message_ids or set()
+    keep_image = keep_previous_image and not (force_reset or sticky_manual)
 
     budget = min(MAX_TOKENS, max(0, int(prompt_target * MAX_FRACTION)))
     ratio = clamp_compaction_headroom_ratio(headroom_ratio)
@@ -558,16 +575,13 @@ def fit_checkpoint_context(
             estimate_message = estimate_message,
         )
         if replayed:
-            if image_user is not None and all(message is not image_user for message in candidate):
-                retained, retained_dropped = truncate_oldest_messages(
-                    messages,
-                    1.0,
-                    protected_message_ids = protected | {id(image_user)},
-                    min_dropped = sticky_dropped,
-                    estimate_message = estimate_message,
-                )
-                if retained_dropped and count_tokens(_project(retained)[0]) <= prompt_target:
-                    candidate, replayed = retained, retained_dropped
+            if keep_image:
+                retained = _with_evicted_image_turn(messages, candidate)
+                if (
+                    retained is not None
+                    and count_tokens(_project(retained)[0]) <= prompt_target
+                ):
+                    candidate = retained
             fitted = candidate
             dropped = replayed
     if replay_only and not dropped:
@@ -639,23 +653,13 @@ def fit_checkpoint_context(
     if dropped == 0 and current_tokens <= prompt_target:
         return messages, None
 
-    if (
-        image_user is not None
-        and is_new_epoch
-        and current_tokens <= hold_target
-        and all(message is not image_user for message in fitted)
-    ):
-        retained, retained_dropped = truncate_oldest_messages(
-            messages,
-            0.0,
-            protected_message_ids = {id(message) for message in fitted} | {id(image_user)},
-            estimate_message = estimate_message,
-        )
-        if retained_dropped:
+    if keep_image and is_new_epoch and current_tokens <= hold_target:
+        retained = _with_evicted_image_turn(messages, fitted)
+        if retained is not None:
             retained_prompt, retained_block = _project(retained)
             retained_tokens = count_tokens(retained_prompt)
             if retained_tokens <= hold_target:
-                fitted, dropped = retained, retained_dropped
+                fitted = retained
                 projected, block = retained_prompt, retained_block
                 current_tokens, measured = retained_tokens, retained_prompt
 

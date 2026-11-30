@@ -3605,8 +3605,8 @@ def test_checkpoint_keeps_a_recent_screenshot_and_replays_it_with_the_saved_boun
     fitted, truncation = _fit(messages, keep_previous_image = True, count_tokens = priced_count)
 
     assert truncation["checkpoint_started"]
-    assert any(message is image for message in fitted)
-    assert all(message is not older for message in fitted)
+    assert image in fitted
+    assert older not in fitted
     assert truncation["prompt_tokens_after"] == priced_count(fitted)
 
     boundary = llama_cpp._boundary_metadata(fitted, messages)
@@ -3618,9 +3618,69 @@ def test_checkpoint_keeps_a_recent_screenshot_and_replays_it_with_the_saved_boun
         sticky_dropped = boundary["boundary_messages"],
     )
     assert not details["checkpoint_started"]
-    assert any(message is image for message in replayed)
-    assert all(message is not older for message in replayed)
+    assert image in replayed
+    assert older not in replayed
     assert replayed[-1] is next_user
+
+
+def test_a_later_screenshot_does_not_move_the_saved_boundary():
+    from core.inference import llama_cpp
+    from core.inference.context_window import messages_with_priced_images
+
+    first = _image_turn("The depot sign.", payload = 2)
+    second = _image_turn("The invoice.", payload = 3)
+    messages = [first, {"role": "assistant", "content": "Image received."}, *_thread()[1:], second]
+
+    def priced_count(messages):
+        return count(messages_with_priced_images(messages, lambda _part: 35))
+
+    fitted, truncation = _fit(messages, keep_previous_image = True, count_tokens = priced_count)
+
+    assert truncation["checkpoint_started"]
+    assert first in fitted
+    boundary = llama_cpp._boundary_metadata(fitted, messages)
+    assert boundary["boundary_messages"] == len(messages) - 1
+
+    next_user = {"role": "user", "content": "What number was on the depot sign?"}
+    replayed, details = _fit(
+        [*messages, {"role": "assistant", "content": "Both received."}, next_user],
+        keep_previous_image = True,
+        count_tokens = priced_count,
+        sticky_dropped = boundary["boundary_messages"],
+    )
+
+    assert not details["checkpoint_started"]
+    assert first in replayed and second in replayed
+    assert not any("Section" in str(message.get("content")) for message in replayed)
+
+
+def test_a_boundary_saved_without_a_screenshot_replays_without_evicting_live_turns():
+    from core.inference import llama_cpp
+    from core.inference.context_window import messages_with_priced_images
+
+    image = _image_turn("The depot sign.", payload = 2)
+    question = {"role": "user", "content": "What changed in the last section?"}
+    messages = [image, {"role": "assistant", "content": "Image received."}, *_thread()[1:], question]
+
+    def priced_count(messages):
+        return count(messages_with_priced_images(messages, lambda _part: 35))
+
+    fitted, _ = _fit(messages, count_tokens = priced_count)
+    boundary = llama_cpp._boundary_metadata(fitted, messages)
+    answer = {"role": "assistant", "content": "Nothing changed."}
+    next_user = {"role": "user", "content": "What number was on the depot sign?"}
+
+    replayed, details = _fit(
+        [*messages, answer, next_user],
+        keep_previous_image = True,
+        count_tokens = priced_count,
+        sticky_dropped = boundary["boundary_messages"],
+    )
+
+    assert not details["checkpoint_started"]
+    assert any(message is question for message in replayed)
+    assert any(message is answer for message in replayed)
+    assert image in replayed
 
 
 @pytest.mark.parametrize("manual, image_price", [(True, 30), (False, 1000)])
@@ -3641,7 +3701,7 @@ def test_checkpoint_still_drops_screenshots_when_they_cannot_be_kept(manual, ima
     )
 
     assert truncation["fits"]
-    assert all(message is not image for message in fitted)
+    assert image not in fitted
 
 
 def test_an_instruction_typed_beside_an_image_is_still_carried():
