@@ -3334,9 +3334,10 @@ export const zhCN = {
         saveError: "无法更新当前日期设置",
       },
       globalSystemPrompt: {
-        label: "所有模型的系统提示词",
+        label: "全局系统提示词",
         description: "发送给每个模型，位于运行设置中的系统提示词之前。",
-        edit: "编辑",
+        edit: "打开编辑器",
+        placeholder: "例如：用英式英语回答，回复保持简短。",
         dialogTitle: "全局系统提示词",
         dialogDescription: "适用于所有对话和模型，位于各模型自己的系统提示词之前。",
         helperText: "保存后，从每个对话的下一条消息开始生效。",

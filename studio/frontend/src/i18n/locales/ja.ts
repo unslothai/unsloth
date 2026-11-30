@@ -3363,9 +3363,10 @@ export const ja = {
         saveError: "現在の日付の設定を更新できませんでした",
       },
       globalSystemPrompt: {
-        label: "すべてのモデル用のシステムプロンプト",
+        label: "グローバルシステムプロンプト",
         description: "実行設定のシステムプロンプトの前に、すべてのモデルへ送信されます。",
-        edit: "編集",
+        edit: "エディターを開く",
+        placeholder: "例: イギリス英語で、簡潔に答えてください。",
         dialogTitle: "グローバルシステムプロンプト",
         dialogDescription: "すべてのチャットとモデルに、各モデル固有のシステムプロンプトより前に適用されます。",
         helperText: "保存すると、各チャットの次のメッセージから適用されます。",

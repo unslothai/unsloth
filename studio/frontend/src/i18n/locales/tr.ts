@@ -3634,9 +3634,10 @@ export const tr = {
         saveError: "Geçerli tarih ayarları güncellenemedi",
       },
       globalSystemPrompt: {
-        label: "Tüm modeller için sistem istemi",
+        label: "Genel sistem istemi",
         description: "Çalıştırma ayarlarındaki sistem isteminden önce her modele gönderilir.",
-        edit: "Düzenle",
+        edit: "Düzenleyiciyi aç",
+        placeholder: "Örneğin: İngiliz İngilizcesiyle ve kısa yanıt ver.",
         dialogTitle: "Genel sistem istemi",
         dialogDescription: "Her sohbet ve modelde, modelin kendi sistem isteminden önce uygulanır.",
         helperText: "Kaydetme, her sohbette bir sonraki mesajdan itibaren geçerlidir.",

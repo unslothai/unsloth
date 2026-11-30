@@ -3411,9 +3411,10 @@ export const es = {
         saveError: "No se pudieron actualizar los ajustes de fecha actual",
       },
       globalSystemPrompt: {
-        label: "Prompt del sistema para todos los modelos",
+        label: "Prompt del sistema global",
         description: "Se envía a cada modelo antes del prompt del sistema de los ajustes de ejecución.",
-        edit: "Editar",
+        edit: "Abrir editor",
+        placeholder: "Por ejemplo: Responde en inglés británico y sé breve.",
         dialogTitle: "Prompt del sistema global",
         dialogDescription: "Se aplica a todos los chats y modelos, antes del prompt del sistema propio de cada modelo.",
         helperText: "Al guardar, se aplica desde el siguiente mensaje en cada chat.",

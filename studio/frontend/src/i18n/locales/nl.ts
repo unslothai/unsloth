@@ -3678,9 +3678,10 @@ export const nl = {
         saveError: "Kan instellingen voor de huidige datum niet bijwerken",
       },
       globalSystemPrompt: {
-        label: "Systeemprompt voor alle modellen",
+        label: "Globale systeemprompt",
         description: "Wordt naar elk model gestuurd, vóór de systeemprompt in de uitvoerinstellingen.",
-        edit: "Bewerken",
+        edit: "Editor openen",
+        placeholder: "Bijvoorbeeld: Antwoord in Brits Engels en houd antwoorden kort.",
         dialogTitle: "Globale systeemprompt",
         dialogDescription: "Geldt voor elke chat en elk model, vóór de eigen systeemprompt van het model.",
         helperText: "Opslaan geldt vanaf het volgende bericht in elke chat.",

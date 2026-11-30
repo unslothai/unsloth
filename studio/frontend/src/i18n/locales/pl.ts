@@ -3674,9 +3674,10 @@ export const pl = {
         saveError: "Nie udało się zaktualizować ustawień bieżącej daty",
       },
       globalSystemPrompt: {
-        label: "Prompt systemowy dla wszystkich modeli",
+        label: "Globalny prompt systemowy",
         description: "Wysyłany do każdego modelu przed promptem systemowym z ustawień uruchamiania.",
-        edit: "Edytuj",
+        edit: "Otwórz edytor",
+        placeholder: "Na przykład: Odpowiadaj brytyjską angielszczyzną i krótko.",
         dialogTitle: "Globalny prompt systemowy",
         dialogDescription: "Dotyczy każdego czatu i modelu, przed własnym promptem systemowym modelu.",
         helperText: "Zapis obowiązuje od następnej wiadomości w każdym czacie.",

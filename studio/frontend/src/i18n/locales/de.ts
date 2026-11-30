@@ -3420,9 +3420,10 @@ export const de = {
         saveError: "Einstellungen zum aktuellen Datum konnten nicht aktualisiert werden",
       },
       globalSystemPrompt: {
-        label: "System-Prompt für alle Modelle",
+        label: "Globaler System-Prompt",
         description: "Wird an jedes Modell gesendet, vor dem System-Prompt in den Ausführungseinstellungen.",
-        edit: "Bearbeiten",
+        edit: "Editor öffnen",
+        placeholder: "Zum Beispiel: Antworte auf britischem Englisch und halte Antworten kurz.",
         dialogTitle: "Globaler System-Prompt",
         dialogDescription: "Gilt für jeden Chat und jedes Modell, vor dem eigenen System-Prompt des Modells.",
         helperText: "Gespeicherte Änderungen gelten ab der nächsten Nachricht in jedem Chat.",
