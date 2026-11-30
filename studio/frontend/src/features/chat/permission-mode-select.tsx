@@ -267,8 +267,8 @@ function SandboxLevelMenuPicker({ onOsSandboxMissing }: { onOsSandboxMissing?: (
         <DropdownMenuLabel className="flex items-start justify-between gap-3">
           <span className="min-w-0">{t("settings.sandbox.levelPickerTitle")}</span>
           <DropdownMenuPrimitive.Item
-            // my-0!: drops the menu item margin so it lines up with the question.
-            className="my-0! shrink-0 cursor-pointer rounded-sm font-normal text-muted-foreground underline decoration-muted-foreground/50 underline-offset-[3px] outline-hidden transition-colors hover:text-foreground hover:decoration-foreground/60 data-[highlighted]:text-foreground data-[highlighted]:decoration-foreground/60"
+            // my-0!: lines up with the question. shadow-none!: a text link, so no glass highlight rim.
+            className="my-0! shrink-0 cursor-pointer rounded-sm font-normal text-muted-foreground shadow-none! underline decoration-muted-foreground/50 underline-offset-[3px] outline-hidden transition-colors hover:text-foreground hover:decoration-foreground/60 data-[highlighted]:text-foreground data-[highlighted]:decoration-foreground/60"
             onSelect={() => openExternalLink(SANDBOX_DOCS_URL)}
           >
             {t("settings.sandbox.learnMore")}
