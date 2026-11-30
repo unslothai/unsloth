@@ -198,7 +198,6 @@ def test_qkrope_uninstall_restores_only_the_helper_it_patched(monkeypatch):
         assert qmod._qwenimage21_prepare_qkv is not stock
         qf.uninstall()
         assert qmod._qwenimage21_prepare_qkv is stock
-        # a declined install (CPU-resident norms) leaves the helper as it found it
         monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
         monkeypatch.setattr(qkrope, "_triton_available", lambda: True)
         attn = qmod.QwenImage21Attention(dim = 384, heads = 3, dim_head = 128)

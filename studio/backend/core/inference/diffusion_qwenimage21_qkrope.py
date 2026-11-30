@@ -26,7 +26,7 @@ _VERDICTS: dict = {}
 _ARMED: list = [()]
 _MARKED: list = []
 _PENDING: list = []
-_ROPE: list = [None, None]  # (diffusers module, apply_rotary_emb_qwen seen at install)
+_ROPE: list = [None, None]
 STATS = {"fused": 0, "stock": 0, "failed": 0}
 
 

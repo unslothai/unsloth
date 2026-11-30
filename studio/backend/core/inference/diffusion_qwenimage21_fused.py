@@ -224,7 +224,6 @@ def _restore_prepare() -> None:
 
 
 def release_prepare(owner: str) -> None:
-    """Drop ``owner``'s claim on the QKV helper; restore the stock one once no other install uses it."""
     with _LOCK:
         owners = _STATE.get("owners")
         if owners is None or owner not in owners:
