@@ -28,7 +28,7 @@ import { useTrainingConfigStore } from "@/features/training";
 import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, useState } from "react";
+import { type ReactElement, useId, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ParamsRow, ParamsSliderRow } from "./params-section-controls";
 import { TrainingMemoryParams } from "./training-memory-params";
@@ -122,6 +122,8 @@ export function TrainingHyperparametersSection({
   const [lastCheckpointLimit, setLastCheckpointLimit] = useState(
     DEFAULT_HYPERPARAMS.saveTotalLimit,
   );
+  const checkpointToggleId = useId();
+  const checkpointLimitId = useId();
   const limitsCheckpoints = store.saveTotalLimit > 0;
   const savesCheckpoints = store.saveSteps > 0;
   const isMac = platformDeviceType === "mac";
@@ -378,13 +380,14 @@ export function TrainingHyperparametersSection({
               </ParamsRow>
             )}
             {!store.isDecision && (
-              <ParamsRow
-                label={t("studio.params.keepLatestCheckpoints")}
-                tooltip={t("studio.params.keepLatestCheckpointsTooltip")}
-              >
-                <div className="flex items-center gap-2">
+              <>
+                <ParamsRow
+                  label={t("studio.params.keepLatestCheckpoints")}
+                  htmlFor={checkpointToggleId}
+                  tooltip={t("studio.params.keepLatestCheckpointsTooltip")}
+                >
                   <Switch
-                    aria-label={t("studio.params.keepLatestCheckpoints")}
+                    id={checkpointToggleId}
                     checked={limitsCheckpoints}
                     disabled={!savesCheckpoints}
                     onCheckedChange={(checked) => {
@@ -397,14 +400,19 @@ export function TrainingHyperparametersSection({
                       );
                     }}
                   />
-                  {limitsCheckpoints && (
+                </ParamsRow>
+                {limitsCheckpoints && (
+                  <ParamsRow
+                    label={t("studio.params.checkpointLimit")}
+                    htmlFor={checkpointLimitId}
+                  >
                     <Input
+                      id={checkpointLimitId}
                       type="number"
                       inputMode="numeric"
                       min={1}
                       max={100}
                       step={1}
-                      aria-label={t("studio.params.checkpointLimit")}
                       disabled={!savesCheckpoints}
                       value={checkpointLimitDraft ?? store.saveTotalLimit}
                       onChange={(event) => {
@@ -420,9 +428,9 @@ export function TrainingHyperparametersSection({
                       onBlur={() => setCheckpointLimitDraft(null)}
                       className="w-28 font-mono"
                     />
-                  )}
-                </div>
-              </ParamsRow>
+                  </ParamsRow>
+                )}
+              </>
             )}
             <ParamsRow
               label={t("studio.params.evalSteps")}

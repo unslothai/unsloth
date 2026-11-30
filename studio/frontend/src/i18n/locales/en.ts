@@ -4559,7 +4559,7 @@ export const en = {
       keepLatestCheckpoints: "Limit Checkpoints",
       keepLatestCheckpointsTooltip:
         "Keep the specified number of latest checkpoints and delete older ones. Turn off to keep every checkpoint.",
-      checkpointLimit: "Checkpoints to keep",
+      checkpointLimit: "Checkpoints to Keep",
       evalSteps: "Eval Steps",
       evalStepsTooltip:
         "Fraction of total training steps between evaluations (0-1). Set to 0 to disable evaluation. E.g. 0.01 = evaluate every 1% of steps.",
