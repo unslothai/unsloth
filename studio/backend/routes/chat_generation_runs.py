@@ -201,14 +201,20 @@ def _admit_saved_connection(raw: dict[str, Any], request: Request | None) -> Non
     ):
         raise HTTPException(status_code = 400, detail = EXTERNAL_LEGACY_DETAIL)
     # The proxy's subscription gate is narrower than the saved-key one: an `unsloth start` key passes the latter.
-    if (
-        provider["provider_type"] == "openai_codex"
-        and _request_has_api_key(request)
-        and not _request_is_saved_credential_workflow(request)
-    ):
+    via_agent_key = _request_has_api_key(request) and not _request_is_saved_credential_workflow(
+        request
+    )
+    if provider["provider_type"] == "openai_codex" and via_agent_key:
         raise HTTPException(
             status_code = 403,
             detail = "ChatGPT subscriptions are available only to Unsloth UI and internal workflows.",
+        )
+    if provider["provider_type"] == "claude_agent" and (
+        via_agent_key or account_access.managed_account()
+    ):
+        raise HTTPException(
+            status_code = 403,
+            detail = "Claude Agent is available only to the installation owner in the Studio UI.",
         )
     account_access.require_connection_model_allowed(provider, external_model)
 

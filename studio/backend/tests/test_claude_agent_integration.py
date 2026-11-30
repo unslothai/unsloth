@@ -636,3 +636,45 @@ def test_the_scheduler_request_is_admitted_as_the_owner_ui():
     request = scheduler._producer_request(None, "run-1", threading.Event(), "UTC")
     # The proxy refuses Claude Agent to API keys and keyless callers; a scheduled run is neither.
     assert inference._request_has_api_key(request) is False
+
+
+@pytest.mark.parametrize("provider_type, sent", [("claude_agent", None), ("openai", "t1")])
+def test_a_summary_call_never_joins_the_claude_session(claude_agent_row, provider_type, sent):
+    from models.inference import ChatCompletionRequest
+
+    inference = claude_agent_row
+    seen = {}
+
+    class Client:
+        api_type = None
+
+        def stream_chat_completion(self, **kwargs):
+            seen.update(kwargs)
+
+            async def lines():
+                yield 'data: {"error": {"message": "stop here"}}'
+
+            return lines()
+
+    client = Client()
+    client.provider_type = provider_type
+    older = [{"role": "user", "content": "one"}, {"role": "assistant", "content": "two"}]
+    plan = object.__new__(inference._ExternalCompactionPlan)
+    for name in inference._ExternalCompactionPlan.__slots__:
+        setattr(plan, name, None)
+    plan.messages = plan.body = plan.current = older + [{"role": "user", "content": "three"}]
+    plan.to_summarise = older
+    plan.cut = 2
+    plan.auto = False
+    plan.summarise = True
+    plan.summary_failed = False
+    payload = ChatCompletionRequest(
+        messages = [{"role": "user", "content": "three"}],
+        provider_id = "c" * 16,
+        external_model = "opus",
+        stream = True,
+        thread_id = "t1",
+    )
+    asyncio.run(inference._finish_external_compaction(plan, payload, client = client, model = "opus"))
+    assert "thread_id" in seen
+    assert seen["thread_id"] == sent

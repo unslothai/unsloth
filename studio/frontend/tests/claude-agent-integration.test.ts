@@ -359,3 +359,11 @@ test("the Claude Agent switch lives in Developer mode and resyncs connections", 
     /if \(patch\.claudeAgent !== undefined\) void bootstrapPersistedCredentials\(\);/,
   );
 });
+
+test("the Max Tokens slider is hidden for Claude Agent, which ignores it", () => {
+  const sheet = readSrc("features/chat/chat-settings-sheet.tsx");
+  assert.match(
+    sheet,
+    /externalProviderType !== "claude_agent" \? \(\s*<ParamSlider\s*label="Max Tokens"/,
+  );
+});

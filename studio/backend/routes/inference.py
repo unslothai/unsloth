@@ -31856,7 +31856,12 @@ async def _finish_external_compaction(
                         getattr(client, "provider_type", None),
                         getattr(client, "api_type", None),
                     ),
-                    thread_id = payload.thread_id,
+                    # A summary never joins the chat's Claude session.
+                    thread_id = (
+                        None
+                        if getattr(client, "provider_type", None) == "claude_agent"
+                        else payload.thread_id
+                    ),
                     # Past collect_summary's own timers, so a stall reads as timed out.
                     read_timeout = first_line_timeout + cloud_compaction.SUMMARY_IDLE_TIMEOUT_S,
                 ),
