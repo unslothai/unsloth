@@ -820,11 +820,11 @@ def archive_turns(
 
 
 def _evicted_groups(evicted: list[dict], branch: Optional[list[dict]]):
+    # Same grouper as the evictor so units match the window; lazy import avoids a cycle.
     from core.inference.context_window import group_turns
     positions = {id(message): index for index, message in enumerate(branch or ())}
     for group in group_turns(evicted):
-        # A checkpoint can make the request and final answer adjacent by dropping their tool
-        # exchanges. Archive them separately if the source branch still separates them.
+        # Dropping a kept pair's tool exchanges makes it adjacent; archive it as the branch has it.
         if (
             len(group) == 2
             and group[0].get("role") == "user"
@@ -833,7 +833,7 @@ def _evicted_groups(evicted: list[dict], branch: Optional[list[dict]]):
             start, end = (positions.get(id(message)) for message in group)
             if start is not None and end is not None and end > start + 1:
                 yield group[:1]
-                yield group[1:]
+                yield group_turns(branch[start + 1 : end + 1])[-1]
                 continue
         yield group
 

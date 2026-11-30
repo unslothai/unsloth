@@ -4840,8 +4840,9 @@ def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branc
     )
     call = _assistant_call("terminal", '{"command":"cat rollout.txt"}', id = "rollout-log")
     result = {"role": "tool", "tool_call_id": "rollout-log", "content": "Deployment log."}
+    first = [_assistant_call("terminal", "{}", id = "queue"), {"role": "tool", "content": "Queue."}]
     followup = {"role": "user", "content": "Implement that plan."}
-    branch = [question, call, result, answer, followup]
+    branch = [question, *first, call, result, answer, followup]
     fitted = [question, answer, followup]
     _save_thread(THREAD, fitted)
 
@@ -4853,8 +4854,6 @@ def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branc
         style = "inline",
         recall_done = True,
     )
-    before = conversation_archive.recall(THREAD, "ZQX-9915", branch_messages = branch)
-    assert before is None or "ZQX-9915" not in before[0]
 
     _archive_and_recall(
         [followup],
@@ -4865,8 +4864,12 @@ def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branc
         recall_done = True,
     )
     recalled = conversation_archive.recall(THREAD, "ZQX-9915", branch_messages = branch)
-    assert recalled is not None
-    assert "ZQX-9915" in recalled[0]
+    chunk = next(c for c in recalled[0].split("<chunk ") if "ZQX-9915" in c)
+    assert "Deployment log." in chunk and "Queue." not in chunk
+    assert (
+        "propose a plan"
+        in conversation_archive.recall(THREAD, "Inspect", branch_messages = branch)[0]
+    )
 
 
 def test_a_batch_mixing_a_search_with_an_ordinary_tool_keeps_its_transcript_span(conn):
