@@ -11,6 +11,7 @@ import {
   OFF_LEVEL,
   type PickerRow,
   RECOMMENDED_TAB,
+  canUpdateGgufVariant,
   chooseQuant,
   dedupeRows,
   downloadedQuants,
@@ -29,6 +30,7 @@ import {
   pickerWidth,
   pickerZoomOut,
   repoSection,
+  rowUpdatableVariant,
   sectionsHaveRows,
   sliderLevels,
   sliderValue,
@@ -1980,5 +1982,86 @@ test("each pinned quant of a repo with two loaded quants is its own loaded copy"
       ["Q8_0", true, q8.id],
       ["Q2_K", false, undefined],
     ],
+  );
+});
+
+test("canUpdateGgufVariant enables Hub updates for Discover GGUF and cached GGUF rows only", () => {
+  const updatable = { update_available: true };
+  const current = { update_available: false };
+
+  assert.equal(
+    canUpdateGgufVariant({ kind: "gguf", format: "gguf" }, updatable),
+    true,
+  );
+  assert.equal(
+    canUpdateGgufVariant({ kind: "hub", format: "gguf" }, updatable),
+    true,
+  );
+  assert.equal(
+    canUpdateGgufVariant({ kind: "hub", format: "gguf" }, updatable, false),
+    false,
+  );
+  assert.equal(
+    canUpdateGgufVariant({ kind: "hub", format: "mlx" }, updatable),
+    false,
+  );
+  assert.equal(
+    canUpdateGgufVariant({ kind: "hub", format: "checkpoint" }, updatable),
+    false,
+  );
+  assert.equal(
+    canUpdateGgufVariant({ kind: "localGguf", format: "gguf" }, updatable),
+    false,
+  );
+  assert.equal(
+    canUpdateGgufVariant({ kind: "local", format: "gguf" }, updatable),
+    false,
+  );
+  assert.equal(
+    canUpdateGgufVariant({ kind: "gguf", format: "gguf" }, current),
+    false,
+  );
+  assert.equal(
+    canUpdateGgufVariant({ kind: "hub", format: "gguf" }, undefined),
+    false,
+  );
+});
+
+test("rowUpdatableVariant picks an unambiguous updatable quant for repo and favorite rows", () => {
+  const q4 = { quant: "Q4_K_M", update_available: false };
+  const q4xl = { quant: "UD-Q4_K_XL", update_available: true };
+  const q8 = { quant: "Q8_0", update_available: true };
+
+  assert.equal(rowUpdatableVariant([q4xl]), q4xl);
+  assert.equal(rowUpdatableVariant([q4, q4xl]), q4xl);
+  assert.equal(rowUpdatableVariant([q4xl, q8]), undefined);
+  assert.equal(rowUpdatableVariant([q4]), undefined);
+  assert.equal(rowUpdatableVariant([]), undefined);
+
+  assert.equal(rowUpdatableVariant([q4, q4xl], "ud-q4_k_xl"), q4xl);
+  assert.equal(rowUpdatableVariant([q4xl, q8], "Q8_0"), q8);
+  assert.equal(rowUpdatableVariant([q4, q4xl], "Q4_K_M"), undefined);
+});
+
+test("Discover and multi-quant model picker rows wire Update into their three-dot menus", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    picker,
+    /canUpdateGgufVariant\(row, variant, isGguf\) && variant/,
+  );
+  assert.match(
+    picker,
+    /const rowUpdateVariant = rowUpdatableVariant\(\s*updateCandidates,\s*row\.favoriteQuant,\s*\);/,
+  );
+  assert.match(picker, /update=\{updateFor\(row, rowUpdateVariant\)\}/);
+  assert.match(
+    picker,
+    /const quantUpdate = onDisk \? updateFor\(row, variant, isGguf\) : undefined;/,
+  );
+  assert.match(
+    picker,
+    /const showQuantMenu =[\s\S]*?Boolean\(quantUpdate\);/,
   );
 });

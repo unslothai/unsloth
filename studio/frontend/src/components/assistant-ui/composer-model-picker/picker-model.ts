@@ -668,3 +668,47 @@ export function ejectTargetId(
     ? row.loadedId
     : undefined;
 }
+
+export interface UpdatableQuant {
+  quant: string;
+  update_available?: boolean;
+}
+
+/** Whether a model picker row and quant can trigger a Hub GGUF update from its menu. */
+export function canUpdateGgufVariant(
+  row: Pick<PickerRow, "kind" | "format">,
+  variant: Pick<UpdatableQuant, "update_available"> | undefined,
+  isGguf = true,
+): boolean {
+  if (!isGguf || variant?.update_available !== true) {
+    return false;
+  }
+  return row.kind === "gguf" || (row.kind === "hub" && row.format === "gguf");
+}
+
+/**
+ * Picks the unambiguous updatable quant for a collapsed row's menu:
+ * - A pinned favorite quant row targets only that quant.
+ * - Otherwise, returns the sole downloaded quant with `update_available`,
+ *   even when other up-to-date quants of the same repo are also on disk.
+ */
+export function rowUpdatableVariant<T extends UpdatableQuant>(
+  onDisk: readonly T[],
+  favoriteQuant?: string,
+): T | undefined {
+  if (favoriteQuant) {
+    const target = favoriteQuant.toLowerCase();
+    const match = onDisk.find((v) => v.quant.toLowerCase() === target);
+    return match?.update_available === true ? match : undefined;
+  }
+  let found: T | undefined;
+  for (const variant of onDisk) {
+    if (variant.update_available === true) {
+      if (found !== undefined) {
+        return undefined;
+      }
+      found = variant;
+    }
+  }
+  return found;
+}
