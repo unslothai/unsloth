@@ -12847,7 +12847,6 @@ class _AutoCheckpointSkip:
 
     @staticmethod
     def _fraction_limit(device, total):
-        """Bytes torch.cuda.set_per_process_memory_fraction lets this process hold (the card when uncapped)."""
         get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
         try:
             fraction = float(get_fraction(device)) if get_fraction is not None else 1.0
@@ -12856,9 +12855,7 @@ class _AutoCheckpointSkip:
         return int(total * fraction) if fraction < 1.0 else int(total)
 
     def _card_margin(self, device):
-        """5% of the memory this process can use, at least MARGIN: allocator fragmentation and one-layer
-        measurement error grow with batch. Usable = the card minus other processes, capped by
-        set_per_process_memory_fraction, as in usable_cuda_bytes; 5% of the whole card can exceed a capped budget."""
+        """5% of usable memory (card minus others, under any fraction cap), at least MARGIN; not 5% of the card."""
         try:
             total = int(torch.cuda.get_device_properties(device).total_memory)
         except Exception:
@@ -12889,7 +12886,6 @@ class _AutoCheckpointSkip:
             other = max(0, int(total) - int(free) - int(torch.cuda.memory_reserved(device)))
         except Exception:
             return
-        # Room left = what this process may hold (card minus others, under any fraction cap) minus the peak.
         limit = min(int(total) - other, self._fraction_limit(device, int(total)))
         shortfall = s["margin"] - (limit - peak)
         if shortfall <= 0:

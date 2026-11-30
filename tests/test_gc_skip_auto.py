@@ -1339,8 +1339,7 @@ def test_auto_caps_a_saturated_planning_forward_that_peaks_inside_the_margin(mon
 
 @pytest.mark.parametrize("fraction, kept", [(None, 0), (0.2, 2)])
 def test_auto_margin_is_five_percent_of_the_fraction_capped_memory(monkeypatch, fraction, kept):
-    """Under set_per_process_memory_fraction the margin is 5% of the capped memory, not of the card: an 8 GiB cap
-    on a 40 GiB card has a 1 GiB margin, so 2 GiB usable still keeps layers (uncapped: 2 GiB margin, none)."""
+    """Margin is 5% of the capped memory, not the card's: 8 GiB gives 0.4 GiB, floored to the 1 GiB MARGIN."""
     ns, found = _load()
     gib = 1 << 30
     memory = _fake_cuda(monkeypatch, ns, usable = 2 * gib + (1 << 20))
@@ -1366,7 +1365,6 @@ def test_auto_margin_is_five_percent_of_the_fraction_capped_memory(monkeypatch, 
 def test_card_margin_follows_the_fraction_cap_under_tensor_pipeline_parallel_and_fsdp2(
     monkeypatch, layout
 ):
-    """The distributed layouts share _card_margin: a 0.2 cap on a 40 GiB card keeps layers with 2 GiB usable."""
     import types
 
     planner, votes, model = _layout_planner(monkeypatch, layout, stage_index = 1)
@@ -1385,7 +1383,6 @@ def test_card_margin_follows_the_fraction_cap_under_tensor_pipeline_parallel_and
 
 
 def test_auto_fits_to_a_peak_inside_the_margin_of_the_fraction_cap(monkeypatch):
-    """A peak within the margin of the 8 GiB fraction cap (far below the 40 GiB card) cuts the kept layers."""
     ns, found = _load()
     gib = 1 << 30
     total = 40 * gib
