@@ -1816,9 +1816,7 @@ html.pointer-cursors
 	cursor: pointer;
 }
 
-/* Hold a closing surface (or collapsing panel) at its last exit frame until it unmounts. Radix Presence pins fill-mode
-   forwards only until a setTimeout(0); when React's unmount commits later (WebKit, a heavy dialog
-   like Settings) the surface snaps back to full opacity for a frame and flashes back on screen. */
+/* Radix Presence pins fill-mode forwards only until a setTimeout(0): an unmount committed later flashes the surface back. */
 :is([data-state="closed"], [data-closed]:not([data-closed="false"])):is([class*="animate-out"], [class*="animate-collapsible-up"], [class*="animate-accordion-up"]) {
 	animation-fill-mode: forwards;
 }
