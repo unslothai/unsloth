@@ -3459,6 +3459,15 @@ export const he = {
         loadError: "טעינת הגדרות התאריך הנוכחי נכשלה",
         saveError: "עדכון הגדרות התאריך הנוכחי נכשל",
       },
+      globalSystemPrompt: {
+        label: "הנחיית מערכת גלובלית",
+        description: "נשלחת לכל מודל, לפני הנחיית המערכת בהגדרות ההרצה.",
+        edit: "פתיחת העורך",
+        placeholder: "לדוגמה: ענה באנגלית בריטית ושמור על תשובות קצרות.",
+        dialogTitle: "הנחיית מערכת גלובלית",
+        dialogDescription: "חלה על כל שיחה וכל מודל, לפני הנחיית המערכת של המודל עצמו.",
+        helperText: "השמירה חלה החל מההודעה הבאה בכל שיחה.",
+      },
       tools: {
         visibility: "קריאות לכלים",
         visibilityDescription:

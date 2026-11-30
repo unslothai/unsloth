@@ -3651,6 +3651,15 @@ export const cs = {
         loadError: "Nastavení aktuálního data se nepodařilo načíst",
         saveError: "Nastavení aktuálního data se nepodařilo aktualizovat",
       },
+      globalSystemPrompt: {
+        label: "Globální systémový prompt",
+        description: "Odesílá se každému modelu před systémovým promptem v nastavení spuštění.",
+        edit: "Otevřít editor",
+        placeholder: "Například: Odpovídej britskou angličtinou a stručně.",
+        dialogTitle: "Globální systémový prompt",
+        dialogDescription: "Platí pro každý chat a model, před vlastním systémovým promptem modelu.",
+        helperText: "Uložení platí od další zprávy v každém chatu.",
+      },
       tools: {
         visibility: "Volání nástrojů",
         visibilityDescription:

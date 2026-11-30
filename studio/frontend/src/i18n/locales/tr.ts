@@ -3634,6 +3634,15 @@ export const tr = {
         loadError: "Geçerli tarih ayarları yüklenemedi",
         saveError: "Geçerli tarih ayarları güncellenemedi",
       },
+      globalSystemPrompt: {
+        label: "Genel sistem istemi",
+        description: "Çalıştırma ayarlarındaki sistem isteminden önce her modele gönderilir.",
+        edit: "Düzenleyiciyi aç",
+        placeholder: "Örneğin: İngiliz İngilizcesiyle ve kısa yanıt ver.",
+        dialogTitle: "Genel sistem istemi",
+        dialogDescription: "Her sohbet ve modelde, modelin kendi sistem isteminden önce uygulanır.",
+        helperText: "Kaydetme, her sohbette bir sonraki mesajdan itibaren geçerlidir.",
+      },
       tools: {
         visibility: "Araç çağrıları",
         visibilityDescription:

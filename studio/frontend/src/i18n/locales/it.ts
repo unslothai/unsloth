@@ -3286,6 +3286,15 @@ export const it = {
         loadError: "Impossibile caricare le impostazioni della data corrente",
         saveError: "Impossibile aggiornare le impostazioni della data corrente",
       },
+      globalSystemPrompt: {
+        label: "Prompt di sistema globale",
+        description: "Inviato a ogni modello, prima del prompt di sistema nelle impostazioni del run.",
+        edit: "Apri editor",
+        placeholder: "Ad esempio: Rispondi in inglese britannico e sii breve.",
+        dialogTitle: "Prompt di sistema globale",
+        dialogDescription: "Si applica a ogni chat e modello, prima del prompt di sistema proprio del modello.",
+        helperText: "Il salvataggio vale dal messaggio successivo in ogni chat.",
+      },
       tools: {
         visibility: "Chiamate agli strumenti",
         visibilityDescription:

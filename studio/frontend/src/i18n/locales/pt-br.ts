@@ -3393,6 +3393,15 @@ export const ptBR = {
         loadError: "Não foi possível carregar as configurações de data atual",
         saveError: "Não foi possível atualizar as configurações de data atual",
       },
+      globalSystemPrompt: {
+        label: "Prompt de sistema global",
+        description: "Enviado a todos os modelos, antes do prompt de sistema das configurações de execução.",
+        edit: "Abrir editor",
+        placeholder: "Por exemplo: Responda em inglês britânico e seja breve.",
+        dialogTitle: "Prompt de sistema global",
+        dialogDescription: "Vale para todos os chats e modelos, antes do prompt de sistema próprio de cada modelo.",
+        helperText: "Ao salvar, vale a partir da próxima mensagem em cada chat.",
+      },
       tools: {
         visibility: "Chamadas de ferramentas",
         visibilityDescription:

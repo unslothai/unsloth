@@ -3476,6 +3476,15 @@ export const zhTW = {
         loadError: "無法載入目前日期設定",
         saveError: "無法更新目前日期設定",
       },
+      globalSystemPrompt: {
+        label: "全域系統提示詞",
+        description: "傳送給每個模型，位於執行設定中的系統提示詞之前。",
+        edit: "開啟編輯器",
+        placeholder: "例如：以英式英文回答，回覆保持簡短。",
+        dialogTitle: "全域系統提示詞",
+        dialogDescription: "適用於所有對話和模型，位於各模型自己的系統提示詞之前。",
+        helperText: "儲存後，從每個對話的下一則訊息開始生效。",
+      },
       tools: {
         visibility: "工具呼叫",
         visibilityDescription:

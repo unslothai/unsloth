@@ -3637,6 +3637,15 @@ export const id = {
         loadError: "Gagal memuat pengaturan tanggal saat ini",
         saveError: "Gagal memperbarui pengaturan tanggal saat ini",
       },
+      globalSystemPrompt: {
+        label: "Prompt sistem global",
+        description: "Dikirim ke setiap model, sebelum prompt sistem di pengaturan jalankan.",
+        edit: "Buka editor",
+        placeholder: "Contoh: Jawab dalam bahasa Inggris Britania dan buat balasan singkat.",
+        dialogTitle: "Prompt Sistem Global",
+        dialogDescription: "Berlaku untuk setiap chat dan model, sebelum prompt sistem milik masing-masing model.",
+        helperText: "Perubahan berlaku mulai pesan berikutnya di setiap chat.",
+      },
       tools: {
         visibility: "Panggilan alat",
         visibilityDescription:

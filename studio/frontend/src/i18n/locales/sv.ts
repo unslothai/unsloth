@@ -3542,6 +3542,15 @@ export const sv = {
         saveError:
           "Det gick inte att uppdatera inställningarna för aktuellt datum",
       },
+      globalSystemPrompt: {
+        label: "Global systemprompt",
+        description: "Skickas till varje modell, före systemprompten i körningsinställningarna.",
+        edit: "Öppna redigeraren",
+        placeholder: "Till exempel: Svara på brittisk engelska och håll svaren korta.",
+        dialogTitle: "Global systemprompt",
+        dialogDescription: "Gäller varje chatt och modell, före modellens egen systemprompt.",
+        helperText: "Sparade ändringar gäller från nästa meddelande i varje chatt.",
+      },
       tools: {
         visibility: "Verktygsanrop",
         visibilityDescription:

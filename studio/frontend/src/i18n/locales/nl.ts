@@ -3678,6 +3678,15 @@ export const nl = {
         loadError: "Kan instellingen voor de huidige datum niet laden",
         saveError: "Kan instellingen voor de huidige datum niet bijwerken",
       },
+      globalSystemPrompt: {
+        label: "Globale systeemprompt",
+        description: "Wordt naar elk model gestuurd, vóór de systeemprompt in de uitvoerinstellingen.",
+        edit: "Editor openen",
+        placeholder: "Bijvoorbeeld: Antwoord in Brits Engels en houd antwoorden kort.",
+        dialogTitle: "Globale systeemprompt",
+        dialogDescription: "Geldt voor elke chat en elk model, vóór de eigen systeemprompt van het model.",
+        helperText: "Opslaan geldt vanaf het volgende bericht in elke chat.",
+      },
       tools: {
         visibility: "Toolaanroepen",
         visibilityDescription:

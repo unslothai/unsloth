@@ -3402,6 +3402,15 @@ export const en = {
         loadError: "Failed to load current date settings",
         saveError: "Failed to update current date settings",
       },
+      globalSystemPrompt: {
+        label: "Global system prompt",
+        description: "Sent to every model, before the system prompt in run settings.",
+        edit: "Open editor",
+        placeholder: "For example: Answer in British English and keep replies short.",
+        dialogTitle: "Global System Prompt",
+        dialogDescription: "Applies to every chat and model, before each model's own system prompt.",
+        helperText: "Save applies from the next message in every chat.",
+      },
       tools: {
         visibility: "Tool calls",
         visibilityDescription:

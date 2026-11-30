@@ -3633,6 +3633,15 @@ export const vi = {
         loadError: "Không thể tải cài đặt ngày hiện tại",
         saveError: "Không thể cập nhật cài đặt ngày hiện tại",
       },
+      globalSystemPrompt: {
+        label: "Lời nhắc hệ thống chung",
+        description: "Được gửi tới mọi mô hình, trước lời nhắc hệ thống trong cài đặt chạy.",
+        edit: "Mở trình chỉnh sửa",
+        placeholder: "Ví dụ: Trả lời bằng tiếng Anh kiểu Anh và giữ câu trả lời ngắn gọn.",
+        dialogTitle: "Lời nhắc hệ thống chung",
+        dialogDescription: "Áp dụng cho mọi cuộc trò chuyện và mô hình, trước lời nhắc hệ thống riêng của từng mô hình.",
+        helperText: "Khi lưu, thay đổi áp dụng từ tin nhắn tiếp theo trong mọi cuộc trò chuyện.",
+      },
       tools: {
         visibility: "Lệnh gọi công cụ",
         visibilityDescription:
