@@ -189,12 +189,11 @@ function reconcileStoredTopology(
   storedMessages: readonly MessageRecord[],
   confirmedAtRead: ReadonlySet<string>,
 ): ExportedMessageRepository | null {
-  const stored = new Map(storedMessages.map((message) => [message.id, message]));
+  const stored = new Set(storedMessages.map(({ id }) => id));
   const oldParents = new Map(exported.messages.map((item) => [item.message.id, item.parentId]));
   const removed = new Set(
     [...oldParents.keys()].filter((id) => confirmedAtRead.has(id) && !stored.has(id)),
   );
-  const hasStoredParents = storedMessages.some((message) => message.parentId != null);
   const survivingParent = (id: string | null | undefined) => {
     const seen = new Set<string>();
     while (id && removed.has(id) && !seen.has(id)) {
@@ -205,16 +204,8 @@ function reconcileStoredTopology(
   };
   let changed = removed.size > 0;
   const remaining = exported.messages.filter(({ message }) => !removed.has(message.id));
-  const remainingIds = new Set(remaining.map(({ message }) => message.id));
   const messages = remaining.map((item) => {
-    const latest = stored.get(item.message.id);
-    const savedParent = latest?.parentId;
-    const parentId =
-      savedParent !== undefined &&
-      (savedParent !== null || hasStoredParents || removed.has(item.parentId ?? "")) &&
-      (savedParent === null || remainingIds.has(savedParent))
-        ? savedParent
-        : survivingParent(item.parentId);
+    const parentId = survivingParent(item.parentId);
     if (item.parentId === parentId) return item;
     changed = true;
     return { ...item, parentId };

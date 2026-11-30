@@ -565,3 +565,36 @@ test("confirmed remote deletion removes an open reply and re-parents surviving t
   ]);
   assert.equal(output.headId, "pending");
 });
+
+test("a mixed legacy thread keeps its loaded chain when nothing was deleted", () => {
+  const initial = {
+    headId: "a2",
+    messages: [
+      { parentId: null, message: userRuntime("u1", "u1") },
+      { parentId: "u1", message: assistantRuntime("a1", "a1") },
+      { parentId: "a1", message: userRuntime("u2", "u2") },
+      { parentId: "u2", message: assistantRuntime("a2", "a2") },
+    ],
+  };
+  const server = [
+    stored("u1", "user", null, 1),
+    stored("a1", "assistant", null, 2),
+    stored("u2", "user", "a1", 3),
+    stored("a2", "assistant", "u2", 4),
+  ];
+  let imported = false;
+  const view = {
+    threadListItem: () => ({ getState: () => ({ remoteId: "thread-1" }) }),
+    thread: () => ({
+      export: () => initial,
+      import: () => { imported = true; },
+    }),
+  };
+  const changed = reconcileOrdinarySavedMessagesInView(view as never, "thread-1", server, {
+    editingMessageId: null,
+    toThreadMessage: toRuntime,
+    topology: { messages: server, confirmedAtRead: new Set(["u1", "a1", "u2", "a2"]) },
+  });
+  assert.equal(changed, false);
+  assert.equal(imported, false);
+});
