@@ -291,3 +291,54 @@ def test_compressed_staging_is_swept_when_the_worker_is_killed(tmp_path, monkeyp
     assert not ok and "worker killed" in message
     assert swept == [True]
     assert list(exports.iterdir()) == []
+
+
+def _worker_with_a_converter(pid_file):
+    import subprocess
+    import time
+
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    Path(pid_file).write_text(str(child.pid))
+    time.sleep(120)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "fork start method")
+@pytest.mark.parametrize("stop", ["cancel", "shutdown"])
+def test_stopping_the_export_worker_also_stops_its_converter(tmp_path, monkeypatch, stop):
+    import multiprocessing
+    import time
+
+    import psutil
+    from core.export import orchestrator as orchestrator_module
+    from core.export import reap
+
+    monkeypatch.setattr(reap, "sweep_reap_staging", lambda dead_pid = None: None)
+    pid_file = tmp_path / "converter.pid"
+    worker = multiprocessing.get_context("fork").Process(
+        target = _worker_with_a_converter, args = (str(pid_file),), daemon = True
+    )
+    worker.start()
+    deadline = time.monotonic() + 30
+    while not (pid_file.exists() and pid_file.read_text()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    converter = psutil.Process(int(pid_file.read_text()))
+    orch = orchestrator_module.ExportOrchestrator()
+    orch._proc = worker
+    try:
+        if stop == "cancel":
+            assert orch._terminate_worker() is True
+        else:
+            monkeypatch.setattr(orch, "_drain_queue", lambda: None)
+            orch._cmd_queue = type("Q", (), {"put": lambda self, item: None})()
+            assert orch._shutdown_subprocess(timeout = 0) is True
+        try:
+            converter.wait(timeout = 10)
+        except psutil.TimeoutExpired:
+            pass
+        assert not converter.is_running() or converter.status() == psutil.STATUS_ZOMBIE
+    finally:
+        orch._proc = None
+        if converter.is_running():
+            converter.kill()
+        if worker.is_alive():
+            worker.kill()
