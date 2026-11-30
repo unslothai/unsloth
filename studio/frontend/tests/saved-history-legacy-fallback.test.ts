@@ -39,7 +39,7 @@ const legacyRow: MessageRecord = {
 function loadStorage(backend: {
   getChatThread: () => Promise<unknown>;
   listChatMessages: () => Promise<MessageRecord[]>;
-}): Storage {
+}, legacy: MessageRecord[] = [legacyRow]): Storage {
   return loadWithStubs<Storage>(
     new URL(
       "../src/features/chat/utils/chat-history-storage.ts",
@@ -58,7 +58,7 @@ function loadStorage(backend: {
         db: {
           threads: {},
           messages: {
-            where: () => ({ equals: () => ({ toArray: async () => [legacyRow] }) }),
+            where: () => ({ equals: () => ({ toArray: async () => legacy }) }),
           },
           transaction: async () => undefined,
         },
@@ -126,4 +126,17 @@ test("an empty backend thread still shows the legacy copy after the import hint 
   const { messages, fromBackend } = await storage.readStoredChatMessages("thread-1");
   assert.equal(fromBackend, true);
   assert.deepEqual(messages.map((m) => m.id), ["assistant-1"]);
+});
+
+test("an empty list with a failed thread lookup still reports the deletion", async () => {
+  const storage = loadStorage({
+    getChatThread: async () => {
+      throw new Error("timeout");
+    },
+    listChatMessages: async () => [],
+  }, []);
+  const { messages, fromBackend, backendMessages } = await storage.readStoredChatMessages("thread-1");
+  assert.equal(fromBackend, true);
+  assert.deepEqual(messages, []);
+  assert.deepEqual(backendMessages, []);
 });

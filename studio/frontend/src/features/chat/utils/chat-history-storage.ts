@@ -838,7 +838,7 @@ export async function readStoredChatMessages(
     isLegacyChatImportDone() &&
     legacyMessages.length === 0
   ) {
-    return { messages: [], fromBackend: true };
+    return { messages: [], fromBackend: true, backendMessages };
   }
   return {
     messages: legacyMessages.filter(
