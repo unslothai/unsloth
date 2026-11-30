@@ -476,12 +476,10 @@ test("Spotlight component wires loaded models, MCP, skills, safe permissions, an
   );
   assert.match(spotlightSource, /useLoadedModels\(\s*isOpen,?\s*\)/);
   assert.doesNotMatch(spotlightSource, /useLoadedModels\(\s*isOpen,\s*false/);
-  // Don't double-curry onSelect handlers: () => runAndClose(...) never runs the action.
   assert.doesNotMatch(
     spotlightSource,
     /const handle(?:UnloadAll|ManageMcpServers|SwitchModel|ToggleMcp|ToggleSkills) = \(\) =>\s*runAndClose\(/,
   );
-  // Sidebar, Find and model-picker must defer via runAfterClose, not useShortcutAvailable (refuses while a modal is open).
   assert.doesNotMatch(paletteSource, /useShortcutAvailable\("toggleSidebar"/);
   assert.doesNotMatch(paletteSource, /useShortcutAvailable\("findInPage"/);
   assert.doesNotMatch(spotlightSource, /useShortcutAvailable\("openModelPicker"/);
@@ -509,7 +507,6 @@ test("Spotlight component wires loaded models, MCP, skills, safe permissions, an
     /useScheduledTasksStore\s*\.getState\(\)\s*\.runNow\(task\.id\)/,
   );
   assert.match(spotlightSource, /useUnseenScheduledRuns\.getState\(\)\.clearTask\(task\.id\)/);
-  // No English-only cmdk value slugs: they would make localized labels unsearchable.
   assert.doesNotMatch(spotlightSource, /value="switch-chat-model"/);
   assert.doesNotMatch(spotlightSource, /value="toggle-mcp-for-chat"/);
   assert.doesNotMatch(spotlightSource, /value="manage-mcp-servers"/);

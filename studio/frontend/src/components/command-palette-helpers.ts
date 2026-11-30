@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Pure and React-free so node --test can import them directly.
-
-// eslint-disable-next-line no-restricted-imports -- Type-only leaf import; avoids pulling chat barrel.
+// eslint-disable-next-line no-restricted-imports
 import type { PermissionMode } from "@/features/chat/stores/chat-runtime-store";
 import type { LoadedModelEntry } from "@/features/loaded-models";
-// eslint-disable-next-line no-restricted-imports -- Type-only leaf import; scheduled-tasks barrel is startup-only.
+// eslint-disable-next-line no-restricted-imports
 import type { ScheduledTask } from "@/features/scheduled-tasks/api";
 
 /** Excludes "full" so the palette never bypasses the Full Access confirmation dialog. */
@@ -40,7 +38,7 @@ function isEjectFreed(outcome: EjectOutcomeLike): boolean {
   return outcome.status === "ejected" || outcome.status === "alreadyFree";
 }
 
-/** Ejects one at a time and never throws, so stop-chat prompts can't cancel each other or one failure hide the rest. */
+/** Ejects sequentially so stop-chat prompts can't cancel each other. */
 export async function unloadAllLoadedModels(
   entries: readonly LoadedModelEntry[],
   eject: (entry: LoadedModelEntry) => Promise<EjectOutcomeLike>,
@@ -56,7 +54,6 @@ export async function unloadAllLoadedModels(
   for (const entry of targets) {
     try {
       const outcome = await eject(entry);
-      // Declined stop-chats prompt is not a failure.
       if (outcome && outcome.status === "declined") {
         declined += 1;
       } else if (isEjectFreed(outcome)) {
@@ -133,7 +130,7 @@ export function scheduledTaskKeywords(
   return keywords;
 }
 
-/** Runs action once the modal has closed. Uses wall-clock time, not frame count, so 120-240 Hz displays never expire before the 180 ms exit animation. */
+/** Wall-clock deadline so 120-240 Hz displays don't expire before the 180 ms exit animation. */
 export function scheduleAfterModalClose(
   action: () => void,
   isModalStillOpen: () => boolean,

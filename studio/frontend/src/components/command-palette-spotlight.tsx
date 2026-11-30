@@ -7,13 +7,13 @@ import {
   CommandSeparator,
   CommandShortcut,
 } from "@/components/ui/command";
-// eslint-disable-next-line no-restricted-imports -- Leaf hook; not exported from chat barrel.
+// eslint-disable-next-line no-restricted-imports
 import { useSkillsSwitch } from "@/features/chat/skills-composer-button";
-// eslint-disable-next-line no-restricted-imports -- Leaf store; avoids pulling full chat barrel.
+// eslint-disable-next-line no-restricted-imports
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
-// eslint-disable-next-line no-restricted-imports -- Leaf store; not exported from chat barrel.
+// eslint-disable-next-line no-restricted-imports
 import { useMcpServersDialogStore } from "@/features/chat/stores/mcp-servers-dialog-store";
-// eslint-disable-next-line no-restricted-imports -- Leaf helpers; not exported from loaded-models barrel.
+// eslint-disable-next-line no-restricted-imports
 import {
   type LoadedModelEntry,
   type LoadedModelKind,
@@ -21,16 +21,16 @@ import {
   loadedModelKindLabel,
   loadedModelLabel,
 } from "@/features/loaded-models/loaded-models-sources";
-// eslint-disable-next-line no-restricted-imports -- Leaf API; avoids per-row toast duplication during batch unload.
+// eslint-disable-next-line no-restricted-imports
 import { ejectLoadedModel } from "@/features/loaded-models/loaded-models-api";
-// eslint-disable-next-line no-restricted-imports -- Leaf hook; not exported from loaded-models barrel.
+// eslint-disable-next-line no-restricted-imports
 import { useLoadedModels } from "@/features/loaded-models/use-loaded-models";
-// eslint-disable-next-line no-restricted-imports -- Type-only leaf import; scheduled-tasks barrel is startup-only.
+// eslint-disable-next-line no-restricted-imports
 import type { ScheduledTask } from "@/features/scheduled-tasks/api";
-// eslint-disable-next-line no-restricted-imports -- Leaf store; scheduled-tasks barrel is startup-only.
+// eslint-disable-next-line no-restricted-imports
 import { useScheduledTasksStore } from "@/features/scheduled-tasks/store";
 import { useUnseenScheduledRuns } from "@/features/scheduled-tasks";
-// eslint-disable-next-line no-restricted-imports -- Leaf hook; avoids pulling settings barrel.
+// eslint-disable-next-line no-restricted-imports
 import {
   triggerShortcut,
   useShortcutAvailable,
