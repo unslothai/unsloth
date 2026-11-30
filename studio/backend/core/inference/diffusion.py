@@ -5614,7 +5614,6 @@ class DiffusionBackend:
             changed.notify_all()
 
     def _next_render_prelaunch(self) -> bool:
-        """True while the slot holds an unstepped generation, or is free with a turn queued (not just reserved)."""
         if getattr(self, "_prelaunch", None):
             return True
         if self._generate_lock.locked():
@@ -5623,7 +5622,7 @@ class DiffusionBackend:
             return any(turn not in self._unclaimed_turns for turn in self._slot_turns)
 
     def wait_render_host(self, timeout: float) -> float:
-        """Block until the next render's first denoise step, at most timeout seconds; returns the seconds waited."""
+        """Wait up to timeout seconds while a render is pending its first denoise step."""
         changed = getattr(self, "_prelaunch_changed", None)
         if timeout <= 0 or changed is None:
             return 0.0
@@ -5634,7 +5633,7 @@ class DiffusionBackend:
                 left = deadline - time.monotonic()
                 if left <= 0:
                     break
-                # The hand-off is not notified: poll it briefly.
+                # Hand-off is not notified: poll briefly.
                 changed.wait(timeout = min(left, 0.005))
         return time.monotonic() - start
 

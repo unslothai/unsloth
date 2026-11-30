@@ -304,7 +304,7 @@ _PERSIST_YIELD_DEFAULT_S = 1.0
 
 
 def _yield_to_next_render(backend: Any) -> None:
-    """Let the next render reach its first denoise step before this GIL-holding persist work runs."""
+    """Yield to the next render's first denoise step (bounded) before GIL-holding persist work."""
     wait = getattr(backend, "wait_render_host", None)
     if wait is None:
         return

@@ -60,7 +60,7 @@ def test_waits_until_the_admitted_render_issues_its_first_step():
     waiter.start()
     time.sleep(0.3)
     assert waiter.is_alive(), "the persist went ahead while the next render had not stepped"
-    backend._set_prelaunch(cancel, False)  # what the render's first step callback does
+    backend._set_prelaunch(cancel, False)
     waiter.join(5)
     try:
         assert not waiter.is_alive()
@@ -149,7 +149,7 @@ def test_fifo_order_is_unchanged_by_the_prelaunch_bookkeeping():
         th = threading.Thread(target = run, args = (i,), daemon = True)
         th.start()
         threads.append(th)
-        time.sleep(0.15)  # arrival order
+        time.sleep(0.15)
     gate.set()
     for th in threads:
         th.join(10)
