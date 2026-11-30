@@ -192,7 +192,6 @@ def _whole_document_token_count(row) -> int:
 
 
 def _prioritize_named_documents(conn, scope, query, hits, limit):
-    """Reserve a passage for an exact filename mention within the selected document scopes."""
     if limit <= 0:
         return hits
     folded = query.casefold()
