@@ -3337,3 +3337,26 @@ def test_padded_media_rows_keep_their_tokens(tmp_path, trl_has_guard, column):
     assert trainer.train_dataset[0]["input_ids"] == ids
     assert trainer.eval_dataset[0]["input_ids"] == ids
     assert trainer.get_eval_dataloader().dataset[0]["input_ids"] == ids
+
+
+def test_padded_media_eval_rows_still_drop_unsupervised_rows(tmp_path, trl_has_guard):
+    from datasets import Dataset
+
+    ids = list(range(3, 3 + 2 * _MODEL_MAX_SEQ_LENGTH))
+    rows = Dataset.from_list(
+        [
+            {"input_ids": ids, "labels": ids, "pixel_values": [[0.0]]},
+            {"input_ids": ids, "labels": [-100] * len(ids), "pixel_values": [[0.0]]},
+        ]
+    )
+    trainer = _build(
+        tmp_path,
+        dataset = lambda tok: rows,
+        eval_dataset = rows,
+        padding_free = False,
+        remove_unused_columns = False,
+    )
+
+    capped = trainer.get_eval_dataloader().dataset
+    assert len(capped) == 1
+    assert capped[0]["input_ids"] == ids

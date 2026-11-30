@@ -1895,8 +1895,8 @@ def _wrap_sft_evaluate_cap(trainer_cls):
         if packs_late and _eval_packing_on(args):
             # Left FOR the packer, so it is not capped and must not be marked as if it were. TRL only prepares a split PASSED to evaluate, so a stored split or string key arrives here untouched; where it really packs, it hands back a NEW object.
             return dataset
-        if any(m in str(name) for name in names for m in _MEDIA_COLUMN_MARKERS):
-            return _mark_capped(dataset, cap, drop_unsupervised)
+        # Media rows are never cut, but still lose rows with no supervised token.
+        media = any(m in str(name) for name in names for m in _MEDIA_COLUMN_MARKERS)
         # A packed split carries document lengths, not tokens: slicing input_ids under a seq_lengths that still describes the longer row builds position ids for tokens the row no longer has.
         if "seq_lengths" in names:
             return _mark_capped(dataset, cap, drop_unsupervised)
@@ -1910,13 +1910,19 @@ def _wrap_sft_evaluate_cap(trainer_cls):
                     "keep_start / keep_end, so this split is left uncapped."
                 )
                 return dataset
-            cut = slice(-cap, None) if mode == "keep_end" else slice(None, cap)
+            cut = (
+                slice(None)
+                if media
+                else slice(-cap, None)
+                if mode == "keep_end"
+                else slice(None, cap)
+            )
             per_token = _sliceable_per_token(dataset, names, cap, probed)
             # Never on the predict path: dropping rows is right for a loss and wrong for predict, whose contract is one prediction per row IN ORDER.
             supervision = _supervision_columns(args, names) if drop_unsupervised else []
             # A stream has no length, cannot be rewound, and on datasets 4.x dataset[0] reads 0 as a COLUMN name rather than failing. Use map(), which is lazy over every row it will yield.
-            overlength = True
-            if not _is_stream(dataset):
+            overlength = not media
+            if not media and not _is_stream(dataset):
                 try:
                     overlength = max(len(r) for r in dataset["input_ids"]) > cap
                 except Exception:
