@@ -67,8 +67,9 @@ The same body is served at `/api/unsloth/capabilities`.
 untouched, so a plain OpenAI client sees exactly what it saw before.
 
 A client that does not recognise the shape ignores all of it. A client that gets a 404 (an instance
-older than this handshake) treats **no** capability as advertised: the connection still works over
-`/v1/chat/completions`, and the features stay off rather than failing mid-turn.
+older than this handshake) has learned nothing - which is not the same as being refused. The connection
+carries on over `/v1/chat/completions` under the normal rules, and only an advertised `false` switches a
+control off.
 
 ### What each flag means
 
@@ -94,9 +95,10 @@ tools or vision still comes from its own row, exactly as it does locally.
 
 Honest list for reviewers; each item needs its own slice:
 
-- The composer's per-feature toggles (web search, deep research, compaction, image generation) are
-  not yet gated on these flags in the UI. Until they are, a remote connection advertises correctly and
-  the local side does not yet act on the advertisement for every control.
+- Compaction and image generation are not gated on these flags yet: compaction runs locally whatever
+  the peer advertises, and the Images pill stays off for a remote connection rather than offering a path
+  that is not wired. Everything else above - tools, code execution, web search, RAG, MCP, deep research,
+  image attachments and the Thinking controls - does act on the answer.
 - Streaming tool-extras parity across **every** Studio tool over `/v1` is only as good as the existing
   external-provider path; some tools that need host-side state (browser, computer use) are not usable
   through a remote instance yet.

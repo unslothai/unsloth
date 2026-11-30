@@ -494,7 +494,7 @@ export async function listProviderModelCapabilities(payload: {
 /** Mirrors `RemoteUnslothCapabilitiesResponse` on the backend (unslothai/unsloth#20442). */
 export interface RemoteUnslothCapabilityProbe {
   provider_id: string;
-  status: "advertised" | "no_handshake" | "unreachable";
+  status: "advertised" | "no_handshake" | "unauthorized" | "unreachable";
   checked_at: number;
   protocol_version?: number | null;
   instance_id?: string;

@@ -41112,11 +41112,6 @@ async def _openai_catalog_with_aliases(quant_pins: bool = False) -> list[dict]:
     return [o for o in objects if str(o.get("id", "")).lower() not in shadowed] + aliases
 
 
-# Some OpenAI-compatible clients (notably DEVONthink) probe ``/v1/models/``
-# literally and do not follow FastAPI's automatic slash redirect. Register the
-# slash form directly so model discovery reaches authentication and returns the
-# catalog in one response. Keep it out of the schema because it is only a wire
-# compatibility alias for the canonical OpenAI path.
 def _unsloth_advertised_rows(rows: list) -> list:
     """Stamp our own catalog with the Unsloth metadata block (unslothai/unsloth#20442).
 
@@ -41134,6 +41129,11 @@ def _unsloth_advertised_rows(rows: list) -> list:
         return rows
 
 
+# Some OpenAI-compatible clients (notably DEVONthink) probe ``/v1/models/``
+# literally and do not follow FastAPI's automatic slash redirect. Register the
+# slash form directly so model discovery reaches authentication and returns the
+# catalog in one response. Keep it out of the schema because it is only a wire
+# compatibility alias for the canonical OpenAI path.
 @router.get("/models/", include_in_schema = False)
 @router.get("/models")
 @in_scan_memo
