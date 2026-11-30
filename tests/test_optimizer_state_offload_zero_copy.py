@@ -349,6 +349,52 @@ def test_error_inside_a_zero_copy_step_leaves_state_on_host(monkeypatch):
     assert not offloader.inside and offloader.zero_copy_steps == _n(1)
 
 
+def _sr_run(
+    monkeypatch,
+    zero_copy,
+    overlap,
+    steps = 4,
+):
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_OVERLAP", "1" if overlap else "0")
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_ZERO_COPY", "1" if zero_copy else "0")
+    monkeypatch.delenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", raising = False)
+    path = os.path.join(_ROOT, "unsloth", "optimizers", "bf16_stochastic_rounding.py")
+    spec = importlib.util.spec_from_file_location("_unsloth_sr_zero_copy", path)
+    sr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sr)
+    module = _module()
+    generator = torch.Generator(device = "cuda").manual_seed(0)
+    # One trained weight: every step is a single chunk, the case the zero-copy path would take.
+    params = [
+        torch.nn.Parameter(
+            (torch.randn((1024, 512), device = "cuda", generator = generator) * 0.05).to(torch.bfloat16)
+        )
+    ]
+    optimizer = torch.optim.AdamW(params, lr = 1e-3, weight_decay = 0.01)
+    offloader = module.offload_optimizer_state(optimizer, chunk_bytes = 1 << 20)
+    assert sr.enable_bf16_stochastic_rounding(optimizer, verbose = False) == 1
+    for _ in range(steps):
+        for p in params:
+            p.grad = (torch.randn(p.shape, device = "cuda", generator = generator) * 1e-3).to(
+                torch.bfloat16
+            )
+        optimizer.step()
+    torch.cuda.synchronize()
+    return [p.detach().clone() for p in params], optimizer, offloader
+
+
+@needs_cuda
+@pytest.mark.parametrize("overlap", [False, True])
+def test_stochastic_rounding_keeps_its_own_step(monkeypatch, overlap):
+    p0, o0, _ = _sr_run(monkeypatch, zero_copy = False, overlap = overlap)
+    p1, o1, off1 = _sr_run(monkeypatch, zero_copy = True, overlap = overlap)
+    for a, b in zip(p0, p1):
+        assert torch.equal(a, b)
+    for a, b in zip(_host_state(o0), _host_state(o1)):
+        assert torch.equal(a, b) if isinstance(a, torch.Tensor) else a == b
+    assert off1.zero_copy_steps == 0
+
+
 def test_zero_copy_env_parsing(monkeypatch):
     module = _module()
     for value, expected in (("1", True), ("on", True), ("0", False), ("", False), ("off", False)):

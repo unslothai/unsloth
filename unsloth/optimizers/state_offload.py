@@ -917,6 +917,10 @@ class _StateOffloader:
             return None
         if getattr(torch.version, "hip", None) or not torch.cuda.is_available():
             return None
+        # bfloat16 stochastic rounding replaces the instance's step with its own rounded update, which
+        # the class step below would bypass; it keeps its per-weight ring.
+        if getattr(optimizer, "_unsloth_bf16_stochastic_rounding", None) is not None:
+            return None
         # Only torch's own steps: their kernels take the state as plain device tensors.
         for cls in type(optimizer).__mro__:
             if "step" in vars(cls):
