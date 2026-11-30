@@ -208,7 +208,6 @@ def _project_sources_for_overview(conn, query, project_id, limit):
 
 
 def _cover_project_sources(conn, documents, candidates, ranked, limit):
-    """Lead with one passage per requested project file, then retain the remaining ranked passages."""
     missing = {document["id"]: document for document in documents}
     rows = store_rows(conn, candidates)
     selected = []
