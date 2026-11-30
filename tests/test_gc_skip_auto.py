@@ -1335,3 +1335,76 @@ def test_auto_caps_a_saturated_planning_forward_that_peaks_inside_the_margin(mon
     model(torch.zeros(1, 16, 4))
     assert len(planner.kept) < 8, planner.kept
     monkeypatch.undo()
+
+
+@pytest.mark.parametrize("fraction, kept", [(None, 0), (0.2, 2)])
+def test_auto_margin_is_five_percent_of_the_fraction_capped_memory(monkeypatch, fraction, kept):
+    """Under set_per_process_memory_fraction the margin is 5% of the capped memory, not of the card: an 8 GiB cap
+    on a 40 GiB card has a 1 GiB margin, so 2 GiB usable still keeps layers (uncapped: 2 GiB margin, none)."""
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 2 * gib + (1 << 20))
+    _fake_card(monkeypatch, 40 * gib, [0])
+    if fraction is not None:
+        monkeypatch.setattr(
+            torch.cuda,
+            "get_per_process_memory_fraction",
+            lambda device = None: fraction,
+            raising = False,
+        )
+    model = _FakeModel([gib // 16] * 8, memory, trainable = True)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    _fake_step(model, rows = 16)
+    model(torch.zeros(1, 16, 4))
+    assert planner.sizing["margin"] == (2 * gib if fraction is None else gib)
+    assert len(planner.kept) == kept, planner.kept
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize("layout", ["tp", "pp", "fsdp2"])
+def test_card_margin_follows_the_fraction_cap_under_tensor_pipeline_parallel_and_fsdp2(
+    monkeypatch, layout
+):
+    """The distributed layouts share _card_margin: a 0.2 cap on a 40 GiB card keeps layers with 2 GiB usable."""
+    import types
+
+    planner, votes, model = _layout_planner(monkeypatch, layout, stage_index = 1)
+    monkeypatch.setitem(type(planner).plan.__globals__, "usable_cuda_bytes", lambda device: 2 << 30)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda device: types.SimpleNamespace(total_memory = 40 << 30),
+    )
+    monkeypatch.setattr(
+        torch.cuda, "get_per_process_memory_fraction", lambda device = None: 0.2, raising = False
+    )
+    _layout_step(planner, model, layout)
+    assert len(planner.kept) >= 1, planner.kept
+    monkeypatch.undo()
+
+
+def test_auto_fits_to_a_peak_inside_the_margin_of_the_fraction_cap(monkeypatch):
+    """A peak within the margin of the 8 GiB fraction cap (far below the 40 GiB card) cuts the kept layers."""
+    ns, found = _load()
+    gib = 1 << 30
+    total = 40 * gib
+    memory = _fake_cuda(monkeypatch, ns, usable = 4 * gib + (1 << 20))
+    peak = [2 * gib]
+    _fake_card(monkeypatch, total, peak)
+    monkeypatch.setattr(
+        torch.cuda, "get_per_process_memory_fraction", lambda device = None: 0.2, raising = False
+    )
+    model = _FakeModel([gib // 16] * 8, memory, trainable = True)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    planner.target_batch = 4
+    _fake_step(model, rows = 16)
+    model(torch.zeros(1, 16, 4))
+    planned = planner.planned
+    assert planned >= 1, planner.kept
+    peak[0] = 8 * gib - gib // 4
+    _backward(model)
+    model(torch.zeros(1, 16, 4))
+    assert planner.planned < planned, (planner.planned, planned)
+    monkeypatch.undo()
