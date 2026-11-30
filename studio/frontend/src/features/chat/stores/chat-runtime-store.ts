@@ -6100,7 +6100,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       if (!modelId) return state;
       const keys = new Set<string>(SAVED_SAMPLING_KEYS);
       const row = state.paramsByModel[modelId];
-      if (row && state.params.checkpoint === modelId) {
+      // A chat still loading its settings has none of these values yet.
+      const chatOpen =
+        state.activeThreadId !== null &&
+        state.activeThreadId === threadScopedSettingsThreadId;
+      if (row && chatOpen && state.params.checkpoint === modelId) {
         for (const key of SAVED_SAMPLING_KEYS) {
           if (row[key] !== undefined) captureThreadScopedEdit(key);
         }

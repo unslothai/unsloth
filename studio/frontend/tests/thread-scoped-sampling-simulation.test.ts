@@ -424,6 +424,39 @@ test("forgetting sampling keeps the open chat's inherited values through a statu
   assert.equal(w.store().params.temperature, MODEL_DEFAULTS.temperature);
 });
 
+test("Forget while a chat's settings are still loading leaves that chat's stored values alone", async (t) => {
+  enableCountedTimers(t);
+  const tick = (ms: number) => t.mock.timers.tick(ms);
+  for (const stored of [{ temperature: 0.9 }, null]) {
+    const w = await raceWorld();
+    await w.store().hydratePersistedSettings();
+    const loadQwen = () =>
+      w
+        .store()
+        .setParams(
+          { ...w.store().params, ...MODEL_DEFAULTS, checkpoint: QWEN },
+          { fromModelDefaults: true },
+        );
+    loadQwen();
+    w.store().setRememberedParamsForModel(QWEN, {
+      temperature: 0.23,
+      topP: 0.62,
+    });
+    w.open("B");
+    await settle(w.mod, tick);
+    w.beginOpen("A");
+    w.store().forgetRememberedSamplingForModel(QWEN);
+    loadQwen();
+    w.finishOpen("A", stored);
+    await settle(w.mod, tick);
+    if (stored) assert.equal(w.store().params.temperature, 0.9);
+    const row = threadRows.rows.get("A") as Record<string, unknown> | undefined;
+    assert.notEqual(row?.temperature, MODEL_DEFAULTS.temperature);
+    assert.notEqual(row?.temperature, 0.23);
+    assert.equal(row?.topP, undefined);
+  }
+});
+
 test("leaving a model with forgotten sampling still remembers its other settings", async (t) => {
   enableCountedTimers(t);
   const tick = (ms: number) => t.mock.timers.tick(ms);
