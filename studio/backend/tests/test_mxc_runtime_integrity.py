@@ -13,6 +13,14 @@ import pytest
 
 from core.inference import mxc_runtime
 
+
+@pytest.fixture(autouse = True)
+def _no_npm_registry_env(monkeypatch):
+    # pin.url follows an npm mirror; these tests assert the public registry URL.
+    for name in mxc_runtime._NPM_REGISTRY_ENVS:
+        monkeypatch.delenv(name, raising = False)
+
+
 _WXC = b"official-wxc-test-payload"
 
 

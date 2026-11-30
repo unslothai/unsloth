@@ -949,7 +949,7 @@ def test_prepare_host_reads_the_pin_beside_a_custom_install_dir(tmp_path, monkey
     assert seen == [tmp_path / "custom" / "studio"]
 
 
-_REGISTRY_ENVS = ("UNSLOTH_NPM_REGISTRY", "NPM_CONFIG_REGISTRY", "npm_config_registry")
+_REGISTRY_ENVS = installer.mxc_runtime._NPM_REGISTRY_ENVS
 
 
 @pytest.fixture
