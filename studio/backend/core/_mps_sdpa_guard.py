@@ -21,6 +21,9 @@ from typing import Any, Optional
 # Same bound as Qwen-Image-2.1's bounded attention (diffusion_qwenimage21_math.MPS_SCORE_ELEMENTS): half the size
 # where macOS 15 / torch 2.11 SDPA starts returning wrong values.
 MPS_SCORE_ELEMENTS = 2**28
+# 4 GB discrete AMD MPS runs FP32 math SDPA: 2^28 elements = 1.07 GiB (+ MPSGraph intermediates > 2 GiB)
+# OOMs at 768x1152 / 1024x1024 on Z-Image/FLUX. Cap each chunk to 2^24 elements (64 MiB in fp32) + periodic sync.
+DISCRETE_MPS_SCORE_ELEMENTS = 2**24
 GUARD_ENV = "UNSLOTH_MPS_ATTENTION_GUARD"
 _GUARD_ATTR = "_unsloth_mps_large_attention_guard"
 _ARG_NAMES = ("attn_mask", "dropout_p", "is_causal", "scale", "enable_gqa")
@@ -62,6 +65,18 @@ def _broadcast_lead(a: tuple, b: tuple) -> Any:
     return lead
 
 
+def _score_element_cap() -> int:
+    cap = MPS_SCORE_ELEMENTS
+    try:
+        from core.inference.diffusion_device import mps_is_discrete
+
+        if mps_is_discrete():
+            cap = min(cap, DISCRETE_MPS_SCORE_ELEMENTS)
+    except Exception:  # noqa: BLE001
+        pass
+    return cap
+
+
 def chunk_rows(query: Any, key: Any) -> Optional[int]:
     """Query rows per call when ``query`` x ``key`` exceeds the score cap, else None (one call)."""
     q_shape, k_shape = tuple(query.shape), tuple(key.shape)
@@ -69,9 +84,10 @@ def chunk_rows(query: Any, key: Any) -> Optional[int]:
         return None
     sq, sk = q_shape[-2], k_shape[-2]
     lead = _broadcast_lead(q_shape[:-2], k_shape[:-2])
-    if sq <= 1 or lead * sq * sk <= MPS_SCORE_ELEMENTS:
+    cap = _score_element_cap()
+    if sq <= 1 or lead * sq * sk <= cap:
         return None
-    return max(1, MPS_SCORE_ELEMENTS // max(lead * sk, 1))
+    return max(1, cap // max(lead * sk, 1))
 
 
 def _split(sdpa: Any, query: Any, key: Any, value: Any, rows: int, kwargs: dict) -> Any:
@@ -81,6 +97,39 @@ def _split(sdpa: Any, query: Any, key: Any, value: Any, rows: int, kwargs: dict)
     mask = kwargs.pop("attn_mask", None)
     causal = bool(kwargs.pop("is_causal", False))
     sliced_mask = mask is not None and mask.dim() >= 2 and mask.shape[-2] != 1
+    sync_mps = False
+    if getattr(getattr(query, "device", None), "type", None) == "mps":
+        try:
+            from core.inference.diffusion_device import mps_is_discrete
+
+            sync_mps = bool(
+                mps_is_discrete()
+                and hasattr(torch, "mps")
+                and hasattr(torch.mps, "synchronize")
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    if sync_mps and not _compiling():
+        # Pre-allocate one output buffer on discrete MPS so hundreds of small chunks do not bloat
+        # the MPS small pool or double peak VRAM during torch.cat (which triggers extra 1 GiB heaps).
+        out_lead = torch.broadcast_shapes(query.shape[:-2], key.shape[:-2], value.shape[:-2])
+        out = torch.empty((*out_lead, sq, value.shape[-1]), dtype = query.dtype, device = query.device)
+        for idx, start in enumerate(range(0, sq, rows)):
+            end = min(start + rows, sq)
+            part_mask = mask[..., start:end, :] if sliced_mask else mask
+            if causal:
+                part_mask = (
+                    torch.arange(sk, device = query.device)[None, :]
+                    <= torch.arange(start, end, device = query.device)[:, None]
+                )
+            out[..., start:end, :] = sdpa(
+                query[..., start:end, :], key, value, attn_mask = part_mask, **kwargs
+            )
+            if (idx & 1) == 1:
+                # Flush Metal command buffer every 2 chunks so MPSGraph recycles temporary score
+                # buffers instead of piling >1 GiB into the private pool on 4 GB discrete GPUs.
+                torch.mps.synchronize()
+        return out
     outputs = []
     for start in range(0, sq, rows):
         end = min(start + rows, sq)
@@ -153,9 +202,9 @@ def install_mps_large_attention_guard(log: Any = None) -> bool:
             return True
         F.scaled_dot_product_attention = guard_sdpa(F.scaled_dot_product_attention)
         (log or logger).info(
-            "Apple Silicon: MPS attention calls past %d score elements without the prefill kernel run in "
+            "MPS: attention calls past %d score elements without the prefill kernel run in "
             "query chunks (torch %s)",
-            MPS_SCORE_ELEMENTS,
+            _score_element_cap(),
             torch.__version__,
         )
         return True

@@ -38,7 +38,16 @@ ENCODE_RAMP_LATENTS = 16
 
 
 def wide_tiles_disabled() -> bool:
-    return (os.environ.get(WIDE_TILES_ENV) or "").strip().lower() in ("0", "off", "false", "no")
+    raw = (os.environ.get(WIDE_TILES_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no"):
+        return True
+    if raw in ("1", "on", "true", "yes"):
+        return False
+    # Discrete MPS cards (e.g. 4 GB AMD RDNA1) OOM on 32-latent wide tiles; going straight
+    # to stock 16-latent tiles avoids failed allocations and macOS swap pressure.
+    from .diffusion_device import mps_is_discrete
+
+    return mps_is_discrete()
 
 
 def tile_starts(

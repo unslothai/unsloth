@@ -1274,6 +1274,17 @@ def snapshot_device_memory(target: Any) -> DeviceMemory:
         free, total = _xpu_memory()
         return DeviceMemory(backend, device, "discrete_vram", free, total)
     if device == "mps":
+        from .diffusion_device import mps_is_discrete
+
+        if mps_is_discrete():
+            working_set, in_use = _metal_working_set_mib()
+            if working_set is None:
+                return DeviceMemory(backend, device, "discrete_vram", None, None)
+            # Reserve 512 MiB for macOS WindowServer / compositor on discrete GPUs (driver_allocated_memory only counts this process).
+            ws_free = max(0, working_set - in_use - 512)
+            return DeviceMemory(
+                backend, device, "discrete_vram", ws_free, working_set, metal_working_set_mib = working_set
+            )
         # One CPU/GPU pool, so offload is pointless. The device is Metal's recommended working set (what the GPU holds
         # with good performance; allocations past it succeed and page), bounded by the RAM available right now.
         total, free = _system_memory_mib()
@@ -1495,7 +1506,8 @@ def settled_snapshot_device_memory(
         try:
             import torch
             empty_cache = getattr(getattr(torch, "mps", None), "empty_cache", None)
-            if callable(empty_cache):
+            mps_backend = getattr(getattr(torch, "backends", None), "mps", None)
+            if callable(empty_cache) and mps_backend is not None and mps_backend.is_available():
                 empty_cache()
         except Exception:  # noqa: BLE001 - settle is best-effort; the snapshot below still runs
             pass
@@ -2793,7 +2805,7 @@ def mps_plan_tight(plan: Any) -> bool:
     """Whether an Apple MPS plan, which stays resident whatever it needs (unified memory), needs more than the 0.85
     share of its budget a discrete plan stays resident in. False on every other device or when a size is unknown."""
     try:
-        if plan.device_memory.device != "mps":
+        if plan.device_memory.device != "mps" or not plan.device_memory.is_unified:
             return False
         required = plan.estimates.get("resident_required_mib")
         budget = plan.estimates.get("safe_device_budget_mib")
@@ -2894,7 +2906,7 @@ def _unified_oversize_source() -> str:
 def unified_capacity_memory(memory: DeviceMemory) -> DeviceMemory:
     """Unified memory: free = total; mps RAM is re-read so residents don't shrink the pick."""
     capacity = replace(memory, free_mib = memory.total_mib)
-    if getattr(memory, "device", None) != "mps" or memory.metal_working_set_mib is None:
+    if getattr(memory, "device", None) != "mps" or not memory.is_unified or memory.metal_working_set_mib is None:
         return capacity
     try:
         total, _free = _system_memory_mib()
@@ -3124,13 +3136,27 @@ def plan_diffusion_memory(
             and resident_transformer_floor <= budget
         )
 
+    def _single_component_exceeds_budget() -> bool:
+        t_backend = getattr(target, "backend", None) or getattr(target, "device", None)
+        if t_backend != "mps" or budget is None or device_memory.is_unified:
+            return False
+        if text_encoder_dense_mib is not None and int(text_encoder_dense_mib) > int(budget):
+            return True
+        if (
+            model_dense_mib is not None
+            and companion_dense_mib is not None
+            and (int(model_dense_mib) - int(companion_dense_mib)) > int(budget)
+        ):
+            return True
+        return False
+
     # Speed order: group, group + streamed encoders, then whole-module offload (per-step paging).
     def _offload_tier() -> tuple[str, bool, bool]:
         if _resident_transformer_fits():
             return OFFLOAD_GROUP, True, False
         if _group_fits():
             return OFFLOAD_GROUP, False, True
-        if _group_fits_streamed_te():
+        if _group_fits_streamed_te() or _single_component_exceeds_budget():
             return OFFLOAD_GROUP, True, True
         return OFFLOAD_MODEL, False, True
 
@@ -3203,6 +3229,13 @@ def plan_diffusion_memory(
         policy = OFFLOAD_GROUP
         stream_text_encoders = True
         reasons.append(_STREAMED_TE_REASON)
+    elif _single_component_exceeds_budget():
+        policy = OFFLOAD_GROUP
+        stream_text_encoders = True
+        stream_transformer = True
+        reasons.append(
+            "a single component (text encoder or denoiser) exceeds device VRAM; streaming both denoiser blocks and text-encoder layers"
+        )
     else:
         policy = OFFLOAD_MODEL
         # An UNKNOWN companion split fails the group tiers too; don't report it as 'exceeds budget'.
@@ -9408,6 +9441,411 @@ def _skip_top_level_copy_back(module: Any, logger: Any = None) -> bool:
         return False
 
 
+_DISCRETE_MPS_SYNC_THRESHOLD_BYTES = 256 << 20
+_DISCRETE_MPS_EMBED_MIN_ELEMS = 16_000_000
+_MADV_SEQUENTIAL = 2
+_LIBC_DARWIN: Any = None
+
+
+def _madvise_sequential_darwin(t: Any) -> None:
+    """Hint macOS VM to aggressively prefetch and drop pages behind sequential mmap reads."""
+    global _LIBC_DARWIN
+    if sys.platform != "darwin":
+        return
+    try:
+        nbytes = int(t.numel()) * int(t.element_size())
+        if nbytes < (1 << 20):
+            return
+        if _LIBC_DARWIN is None:
+            import ctypes
+
+            lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+            lib.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+            lib.madvise.restype = ctypes.c_int
+            _LIBC_DARWIN = lib
+        import ctypes
+
+        ptr = int(t.data_ptr())
+        aligned = ptr & ~4095
+        sz = (ptr - aligned) + nbytes
+        _LIBC_DARWIN.madvise(ctypes.c_void_p(aligned), ctypes.c_size_t(sz), _MADV_SEQUENTIAL)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _discrete_mps_vae_dtype(torch: Any) -> Any:
+    raw = (os.environ.get("UNSLOTH_MPS_DISCRETE_VAE_DTYPE") or "").strip().lower()
+    if raw in ("fp32", "float32", "f32"):
+        return torch.float32
+    if raw in ("bf16", "bfloat16"):
+        return torch.bfloat16
+    return torch.float16
+
+
+def _discrete_mps_sync_and_reclaim(*, empty_cache: bool = False) -> None:
+    try:
+        import torch
+        from .diffusion_device import mps_synchronize
+
+        mps_synchronize()
+        if empty_cache:
+            ec = getattr(getattr(torch, "mps", None), "empty_cache", None)
+            if callable(ec):
+                ec()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _install_discrete_mps_zero_copy_groups(
+    module: Any,
+    logger: Any = None,
+    *,
+    sequential_hint: bool = False,
+) -> int:
+    """Replace diffusers' non-stream D2H offload copy on MPS with zero-copy CPU shadow re-pointing.
+
+    Without CUDA streams, ModuleGroup._offload_to_memory() calls ``group_module.to('cpu')`` which
+    copies read-only weights back over PCIe into dirty anonymous host RAM (breaking mmap). Keeping
+    the original CPU tensors and re-pointing ``.data`` makes offload instantaneous (0 ms, 0 D2H)
+    and preserves file-backed mmap pages. A periodic MPS synchronize bounds in-flight Metal buffers.
+    """
+    import types
+
+    groups = _offload_groups(module)
+    if not groups:
+        return 0
+    sync_state = [0]
+    patched = 0
+    for group in groups:
+        if getattr(group, "_unsloth_mps_zero_copy", False):
+            continue
+        shadow: dict[int, Any] = {}
+        group_bytes = 0
+
+        def _record(t: Any) -> None:
+            nonlocal group_bytes
+            if t is None or id(t) in shadow:
+                return
+            data = t.data
+            if data.device.type != "cpu":
+                data = data.to("cpu")
+                t.data = data
+            if sequential_hint:
+                _madvise_sequential_darwin(data)
+            shadow[id(t)] = data
+            group_bytes += int(data.numel()) * int(data.element_size())
+
+        for gm in group.modules:
+            for p in gm.parameters():
+                _record(p)
+            for b in gm.buffers():
+                _record(b)
+        for p in group.parameters:
+            _record(p)
+        for b in group.buffers:
+            _record(b)
+
+        def _make_offload(grp: Any, sh: dict[int, Any], gbytes: int):
+            def _offload_zero_copy(self_grp: Any) -> None:
+                for gm in self_grp.modules:
+                    for p in gm.parameters():
+                        cpu_t = sh.get(id(p))
+                        if cpu_t is not None:
+                            p.data = cpu_t
+                    for b in gm.buffers():
+                        cpu_t = sh.get(id(b))
+                        if cpu_t is not None:
+                            b.data = cpu_t
+                for p in self_grp.parameters:
+                    cpu_t = sh.get(id(p))
+                    if cpu_t is not None:
+                        p.data = cpu_t
+                for b in self_grp.buffers:
+                    cpu_t = sh.get(id(b))
+                    if cpu_t is not None:
+                        b.data = cpu_t
+                sync_state[0] += gbytes
+                if sync_state[0] >= _DISCRETE_MPS_SYNC_THRESHOLD_BYTES:
+                    sync_state[0] = 0
+                    _discrete_mps_sync_and_reclaim(empty_cache = False)
+
+            return types.MethodType(_offload_zero_copy, grp)
+
+        group._offload_to_memory = _make_offload(group, shadow, group_bytes)
+        group._unsloth_mps_zero_copy = True
+        patched += 1
+    if patched and logger is not None:
+        logger.info(
+            "diffusion.memory: discrete MPS zero-copy CPU-shadow offload enabled on %s (%d group(s))",
+            type(module).__name__,
+            patched,
+        )
+    return patched
+
+
+def _install_discrete_mps_cpu_embedding(
+    encoder: Any, compute_dtype: Any = None, logger: Any = None
+) -> int:
+    """Keep huge token embedding tables (>= 16M elems, e.g. Qwen3-VL 1.24 GB) on CPU on discrete MPS,
+    running the index lookup on CPU and transferring only the tiny [B, S, H] output tensor to MPS."""
+    import torch
+    import torch.nn.functional as F
+
+    pinned = 0
+    for name, sub in encoder.named_modules():
+        if not isinstance(sub, torch.nn.Embedding):
+            continue
+        weight = getattr(sub, "weight", None)
+        if weight is None or int(weight.numel()) < _DISCRETE_MPS_EMBED_MIN_ELEMS:
+            continue
+        if getattr(sub, "_unsloth_mps_cpu_embed", False):
+            continue
+        # Remove any group-offloading hook on this embedding so it is never copied to VRAM.
+        _remove_group_offload_hooks(sub)
+        if weight.device.type != "cpu":
+            weight.data = weight.data.to("cpu")
+        out_dtype = compute_dtype if compute_dtype is not None else weight.dtype
+
+        def _make_forward(emb_mod: Any, target_dt: Any):
+            def _cpu_embed_forward(input_ids: Any) -> Any:
+                out_dev = input_ids.device
+                ids_cpu = input_ids.to("cpu") if out_dev.type != "cpu" else input_ids
+                out = F.embedding(
+                    ids_cpu,
+                    emb_mod.weight,
+                    emb_mod.padding_idx,
+                    emb_mod.max_norm,
+                    emb_mod.norm_type,
+                    emb_mod.scale_grad_by_freq,
+                    emb_mod.sparse,
+                )
+                return out.to(device = out_dev, dtype = target_dt)
+
+            return _cpu_embed_forward
+
+        sub.forward = _make_forward(sub, out_dtype)
+        sub._unsloth_mps_cpu_embed = True
+        pinned += 1
+        if logger is not None:
+            logger.info(
+                "diffusion.memory: discrete MPS keeping %s (%.2f GB %s) on CPU for zero-VRAM lookup",
+                name or "embed_tokens",
+                weight.numel() * weight.element_size() / (1024**3),
+                str(weight.dtype).replace("torch.", ""),
+            )
+    return pinned
+
+
+def _install_discrete_mps_vae_phase_offload(
+    comp: Any, onload: Any, logger: Any = None
+) -> bool:
+    """Keep VAE (or other large non-streamed companion) on CPU during encode/denoise on discrete MPS,
+    moving it to MPS in FP16 only for decode/encode and dropping back via zero-copy CPU shadows."""
+    import functools
+    import torch
+
+    if getattr(comp, "_unsloth_mps_phase_offload", False):
+        return True
+    methods = [m for m in ("decode", "encode") if callable(getattr(comp, m, None))]
+    if not methods:
+        comp.to(onload)
+        return False
+
+    # Large VAEs (>= 512 MiB in fp32, e.g. Qwen-Image-2.1 1.30 GB) use fp16 to stay well under 4 GB VRAM;
+    # small VAEs (e.g. Z-Image / FLUX 0.32 GB AutoencoderKL, which can overflow in fp16) stay fp32 unless overridden.
+    raw_bytes_fp32 = sum(
+        int(t.numel()) * (4 if t.is_floating_point() else int(t.element_size()))
+        for t in (*comp.parameters(), *comp.buffers())
+    )
+    vae_env_set = bool((os.environ.get("UNSLOTH_MPS_DISCRETE_VAE_DTYPE") or "").strip())
+    if vae_env_set or raw_bytes_fp32 >= (512 << 20):
+        vae_dtype = _discrete_mps_vae_dtype(torch)
+    else:
+        vae_dtype = torch.float32
+    shadow: dict[int, Any] = {}
+    total_bytes = 0
+    for t in (*comp.parameters(), *comp.buffers()):
+        data = t.data
+        target_dt = vae_dtype if data.is_floating_point() else data.dtype
+        needs_nchw = data.ndim == 4 and not data.is_contiguous(memory_format = torch.contiguous_format)
+        if data.device.type != "cpu" or data.dtype != target_dt or needs_nchw:
+            if data.ndim == 4:
+                data = data.to(device = "cpu", dtype = target_dt, memory_format = torch.contiguous_format)
+            else:
+                data = data.to(device = "cpu", dtype = target_dt)
+            t.data = data
+        shadow[id(t)] = data
+        total_bytes += int(data.numel()) * int(data.element_size())
+
+    state = {"depth": 0, "on_device": False}
+
+    def _move_to_device() -> None:
+        if state["on_device"]:
+            return
+        _discrete_mps_sync_and_reclaim(empty_cache = True)
+        for t in (*comp.parameters(), *comp.buffers()):
+            cpu_t = shadow.get(id(t))
+            if cpu_t is not None:
+                t.data = cpu_t.to(onload)
+            elif t.data.device != onload:
+                t.data = t.data.to(onload)
+        state["on_device"] = True
+
+    def _drop_to_cpu() -> None:
+        if not state["on_device"]:
+            return
+        _discrete_mps_sync_and_reclaim(empty_cache = False)
+        for t in (*comp.parameters(), *comp.buffers()):
+            cpu_t = shadow.get(id(t))
+            if cpu_t is not None:
+                t.data = cpu_t
+            elif t.data.device.type != "cpu":
+                t.data = t.data.to("cpu")
+        state["on_device"] = False
+        _discrete_mps_sync_and_reclaim(empty_cache = True)
+
+    def _cast_in(obj: Any, seen_dt: list[Any]) -> Any:
+        if isinstance(obj, torch.Tensor) and obj.is_floating_point():
+            if not seen_dt:
+                seen_dt.append(obj.dtype)
+            if obj.dtype != vae_dtype:
+                obj = obj.to(vae_dtype)
+            if obj.ndim == 4 and not obj.is_contiguous(memory_format = torch.contiguous_format):
+                obj = obj.contiguous(memory_format = torch.contiguous_format)
+            return obj
+        return obj
+
+    def _cast_out(obj: Any, out_dt: Any) -> Any:
+        if out_dt is None or out_dt == vae_dtype:
+            return obj
+        if isinstance(obj, torch.Tensor) and obj.is_floating_point():
+            return obj.to(out_dt)
+        if isinstance(obj, tuple):
+            return tuple(_cast_out(x, out_dt) for x in obj)
+        if hasattr(obj, "sample") and isinstance(obj.sample, torch.Tensor) and obj.sample.is_floating_point():
+            obj.sample = obj.sample.to(out_dt)
+            return obj
+        return obj
+
+    for method_name in methods:
+        orig = getattr(comp, method_name)
+
+        def _make_wrapped(fn: Any, mname: str):
+            @functools.wraps(fn)
+            def _wrapped(*args: Any, **kwargs: Any) -> Any:
+                state["depth"] += 1
+                try:
+                    _move_to_device()
+                    seen_dt: list[Any] = []
+                    c_args = tuple(_cast_in(a, seen_dt) for a in args)
+                    c_kwargs = {k: _cast_in(v, seen_dt) for k, v in kwargs.items()}
+                    res = fn(*c_args, **c_kwargs)
+                    if mname == "decode" and seen_dt:
+                        res = _cast_out(res, seen_dt[0])
+                    return res
+                finally:
+                    state["depth"] -= 1
+                    if state["depth"] == 0:
+                        _drop_to_cpu()
+
+            return _wrapped
+
+        setattr(comp, method_name, _make_wrapped(orig, method_name))
+
+    tile_note = ""
+    if vae_dtype is torch.float32:
+        # 4 GB discrete MPS keeps small AutoencoderKL VAEs (Z-Image/FLUX/SDXL) in fp32.
+        # At 512px/64-latent, up_blocks[-1] allocates 256 MiB tensors (peak ~1.8 GiB) which opens
+        # a 3rd 1 GiB MPS heap and OOMs at 1360x2048+ once MPSGraph caches ~700 MiB of DiT graphs.
+        # Capping to 256px/32-latent caps largest conv tensor to 64 MiB (~0.65 GiB total, 1 heap).
+        cur_sample = getattr(comp, "tile_sample_min_size", None)
+        cur_latent = getattr(comp, "tile_latent_min_size", None)
+        if (
+            isinstance(cur_sample, int)
+            and isinstance(cur_latent, int)
+            and cur_sample > 256
+            and cur_latent > 0
+            and cur_sample % cur_latent == 0
+        ):
+            scale = cur_sample // cur_latent
+            new_sample = 256
+            new_latent = max(16, new_sample // scale)
+            comp.tile_sample_min_size = new_sample
+            comp.tile_latent_min_size = new_latent
+            tile_note = f"; {new_sample}px/{new_latent}-latent tiles"
+
+    comp._unsloth_mps_phase_offload = True
+    comp._unsloth_mps_phase_drop = _drop_to_cpu
+    if logger is not None:
+        logger.info(
+            "diffusion.memory: discrete MPS phase-offload enabled on %s (%.2f GB %s%s; 0 MB VRAM during encode/denoise)",
+            type(comp).__name__,
+            total_bytes / (1024**3),
+            str(vae_dtype).replace("torch.", ""),
+            tile_note,
+        )
+    return True
+
+
+def reclaim_discrete_mps_offloaded(pipe: Any, *extra_pipes: Any) -> int:
+    """Force-offload any discrete MPS zero-copy groups / phase-offloaded VAEs stranded on MPS
+    (e.g. after an OOM or cancel interrupted ``post_forward``) and flush Metal's allocator pool."""
+    import gc
+    from .diffusion_device import mps_is_discrete
+
+    if not mps_is_discrete():
+        return 0
+    reclaimed = 0
+    seen_mods: set[int] = set()
+    mods: list[Any] = []
+    for candidate in (pipe, *extra_pipes):
+        if candidate is None:
+            continue
+        comps = getattr(candidate, "components", None)
+        if isinstance(comps, dict):
+            for comp in comps.values():
+                if comp is not None and id(comp) not in seen_mods:
+                    seen_mods.add(id(comp))
+                    mods.append(comp)
+        for attr in (
+            "transformer",
+            "transformer_2",
+            "unet",
+            "text_encoder",
+            "text_encoder_2",
+            "text_encoder_3",
+            "vae",
+        ):
+            comp = getattr(candidate, attr, None)
+            if comp is not None and id(comp) not in seen_mods:
+                seen_mods.add(id(comp))
+                mods.append(comp)
+    for mod in mods:
+        drop_fn = getattr(mod, "_unsloth_mps_phase_drop", None)
+        if callable(drop_fn):
+            try:
+                drop_fn()
+                reclaimed += 1
+            except Exception:  # noqa: BLE001
+                pass
+        if not callable(getattr(mod, "modules", None)):
+            continue
+        try:
+            groups = _offload_groups(mod)
+        except Exception:  # noqa: BLE001
+            continue
+        for group in groups:
+            if getattr(group, "_unsloth_mps_zero_copy", False):
+                try:
+                    group._offload_to_memory()
+                    reclaimed += 1
+                except Exception:  # noqa: BLE001
+                    pass
+    gc.collect()
+    _discrete_mps_sync_and_reclaim(empty_cache = True)
+    return reclaimed
+
+
 def _apply_group_offload(
     pipe: Any,
     device: str,
@@ -9470,6 +9908,9 @@ def _apply_group_offload(
                     streamed_encoders[name] = comp
 
         onload = torch.device(device)
+        from .diffusion_device import mps_is_discrete
+
+        discrete_mps = onload.type == "mps" and mps_is_discrete()
         # overlap H2D copies with compute; a stream makes diffusers pin, so not on an integrated GPU
         use_stream = onload.type == "cuda" and host_pinning_allowed(onload)
         gkwargs: dict[str, Any] = {
@@ -9603,7 +10044,10 @@ def _apply_group_offload(
             if name in streamed or name in streamed_encoders or name in companions:
                 continue
             if isinstance(comp, torch.nn.Module):
-                comp.to(onload)
+                if discrete_mps:
+                    _install_discrete_mps_vae_phase_offload(comp, onload, logger = logger)
+                else:
+                    comp.to(onload)
         # Encoders the plan pins count against the same budget as any torchao denoiser pinned below.
         pinned_mib = [
             sum(enc_pin_mib(m) for m in streamed_encoders.values())
@@ -9644,6 +10088,8 @@ def _apply_group_offload(
                 _skip_top_level_copy_back(module, logger)
             if use_stream and gkwargs.get("record_stream"):
                 install_group_prefetch(module, onload, logger)
+            if discrete_mps:
+                _install_discrete_mps_zero_copy_groups(module, logger = logger)
         if resident_transformer_mib:
             room = int(resident_transformer_mib)
             for module in streamed.values():
@@ -9697,6 +10143,21 @@ def _apply_group_offload(
                     _apply_group_offloading_packed(apply_group_offloading, module, ekwargs, logger)
                 installed += 1
                 _pin_vision_embedding_device(module)
+                if discrete_mps:
+                    _enc_dt = None  # Dense encoders keep the same embedding dtype as native torch.
+                    if not getattr(module, "_unsloth_mps_native_dense_te", False):
+                        _enc_dt = getattr(getattr(pipe, "transformer", None), "dtype", None)
+                        if _enc_dt not in (torch.float32, torch.bfloat16, torch.float16):
+                            from .diffusion_device import mps_discrete_dtype
+                            _enc_dt = mps_discrete_dtype(torch)
+                    _install_discrete_mps_cpu_embedding(module, compute_dtype = _enc_dt, logger = logger)
+                    _install_discrete_mps_zero_copy_groups(module, logger = logger, sequential_hint = True)
+                    # Reclaim Metal pools cleanly after every full encoder forward pass.
+                    if not getattr(module, "_unsloth_mps_enc_reclaim", False):
+                        module.register_forward_hook(
+                            lambda _m, _a, _o: _discrete_mps_sync_and_reclaim(empty_cache = True)
+                        )
+                        module._unsloth_mps_enc_reclaim = True
                 if te_room > 0:
                     te_room -= _keep_groups_resident(module, te_room, onload, logger)
                 if getattr(pipe, "_unsloth_small_host", None):

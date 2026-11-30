@@ -75,8 +75,16 @@ def tile_attrs(vae: Any) -> dict:
 def _empty_cache(device: Any) -> None:
     try:
         import torch
-        if getattr(device, "type", None) == "cuda":
+        dev_type = getattr(device, "type", None)
+        if dev_type == "cuda":
             torch.cuda.empty_cache()
+        elif dev_type == "mps":
+            sync = getattr(getattr(torch, "mps", None), "synchronize", None)
+            if callable(sync):
+                sync()
+            ec = getattr(getattr(torch, "mps", None), "empty_cache", None)
+            if callable(ec):
+                ec()
     except Exception:  # noqa: BLE001
         pass
 

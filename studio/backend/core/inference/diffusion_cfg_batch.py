@@ -20,6 +20,27 @@ COMPILED_RESIDENT_ENV = "UNSLOTH_DIFFUSION_CFG_BATCH_COMPILED"
 # 0: any graph a paired call compiles turns pairing off for the load, the first render included
 CFG_PAIR_COMPILE_WARMUP_ENV = "UNSLOTH_DIFFUSION_CFG_PAIR_COMPILE_WARMUP"
 
+
+def _empty_device_cache(torch: Any) -> None:
+    from .diffusion_device import mps_is_discrete
+
+    try:
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        elif (
+            mps_is_discrete()
+            and getattr(getattr(torch, "backends", None), "mps", None) is not None
+            and torch.backends.mps.is_available()
+        ):
+            sync = getattr(getattr(torch, "mps", None), "synchronize", None)
+            if callable(sync):
+                sync()
+            ec = getattr(getattr(torch, "mps", None), "empty_cache", None)
+            if callable(ec):
+                ec()
+    except Exception:  # noqa: BLE001
+        pass
+
 # FLUX.3 pairs CFG only when both prompts fit one 80-token window (padding changes its output);
 # diffusers 0.42.1 pipelines; a shorter negative stays plain; see test_diffusion_cfg_batch_policy.
 STATELESS_CLASSES = frozenset(
@@ -986,10 +1007,7 @@ class CfgBatchRouter:
             return
         except Exception as exc:  # noqa: BLE001 - the shape stays plain; the render's own calls already ran
             if _is_oom(exc):
-                try:
-                    torch.cuda.empty_cache()
-                except Exception:  # noqa: BLE001
-                    pass
+                _empty_device_cache(torch)
                 self._shape_off(shape, "out of memory on the timed doubled call", _OFF_TRANSIENT)
                 return
             self.disable(f"the doubled call failed ({type(exc).__name__}: {exc})")
@@ -1122,10 +1140,7 @@ class CfgBatchRouter:
         except Exception as exc:  # noqa: BLE001 - the merge and snapshots allocate too
             if not _is_oom(exc):
                 raise
-            try:
-                torch.cuda.empty_cache()
-            except Exception:  # noqa: BLE001
-                pass
+            _empty_device_cache(torch)
             self._shape_off(shape, "out of memory preparing the doubled call", _OFF_TRANSIENT)
             return None
         graphs = _graph_count()
@@ -1136,10 +1151,7 @@ class CfgBatchRouter:
         except Exception as exc:  # noqa: BLE001 - the branch reruns plain
             del b_args, b_kwargs
             if _is_oom(exc):
-                try:
-                    torch.cuda.empty_cache()
-                except Exception:  # noqa: BLE001
-                    pass
+                _empty_device_cache(torch)
                 self._shape_off(shape, "out of memory on the doubled call", _OFF_TRANSIENT)
                 return None
             if isinstance(exc, _NotBatchable):
@@ -1192,10 +1204,7 @@ class CfgBatchRouter:
             return None
         except Exception as exc:  # noqa: BLE001 - the branch reruns plain
             if _is_oom(exc):
-                try:
-                    torch.cuda.empty_cache()
-                except Exception:  # noqa: BLE001
-                    pass
+                _empty_device_cache(torch)
                 self._shape_off(shape, "out of memory on the paired call", _OFF_TRANSIENT)
                 return None
             self.disable(f"the paired call failed ({type(exc).__name__}: {exc})")

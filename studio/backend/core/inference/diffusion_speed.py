@@ -658,9 +658,15 @@ def apply_speed_optims(
         except Exception as exc:  # noqa: BLE001 - contiguous weights stay
             _warn(logger, "rocm weight pitch", exc)
     applied["vae_single_frame"] = _vae_single_frame(pipe, logger)
-    # Lossless: a channels-last VAE speeds up its convs with no numeric change.
-    applied["channels_last"] = _vae_channels_last(
-        pipe, logger, fused = on_cuda and _fused_vae_planned(pipe)
+    # Lossless on CUDA/Apple Silicon; skip on discrete AMD MPS where MPSGraph Conv2d miscomputes/hangs on NHWC.
+    from .diffusion_device import mps_is_discrete
+
+    applied["channels_last"] = (
+        False
+        if (getattr(target, "backend", None) == "mps" and mps_is_discrete())
+        else _vae_channels_last(
+            pipe, logger, fused = on_cuda and _fused_vae_planned(pipe), target = target
+        )
     )
     # Near-lossless, not bit-identical, so never on "off" (returned above).
     applied["vae_fp16_decode"] = _video_vae_half_decode(pipe, target, family, logger)
@@ -1045,10 +1051,16 @@ def _vae_channels_last(
     logger: Any,
     *,
     fused: bool = False,
+    target: Any = None,
 ) -> bool:
     vae = getattr(pipe, "vae", None)
     if vae is None or not hasattr(vae, "to"):
         return False
+    if target is not None and getattr(target, "backend", None) == "mps":
+        from .diffusion_device import mps_is_discrete
+
+        if mps_is_discrete():
+            return False
     if type(vae).__name__ in _VAE_CHANNELS_LAST_DENY and not fused:
         return False
     try:

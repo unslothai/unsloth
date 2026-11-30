@@ -24,6 +24,10 @@ def mps_score_budget() -> int:
             return max(0, int(float(raw) * 2**20))
         except (ValueError, OverflowError):
             pass
+    from .diffusion_device import mps_is_discrete
+
+    if mps_is_discrete():
+        return 64 * 2**20
     try:
         import torch
         total = int(torch.mps.recommended_max_memory())
@@ -36,8 +40,12 @@ def _query_rows(query, key, budget: Optional[int]) -> int:
     if budget is None:
         return QUERY_CHUNK_SIZE
     per_row = max(query.shape[0] * query.shape[2] * key.shape[1], 1)
-    # The element cap is a correctness bound, so it also wins over the 512-row floor (batched 2048x2048).
-    rows = max(QUERY_CHUNK_SIZE, budget // (per_row * query.element_size()))
+    from .diffusion_device import mps_is_discrete
+
+    # On discrete 4 GB MPS, honour the tight byte budget down to 64 query rows instead of flooring at 512.
+    floor_rows = 64 if (mps_is_discrete() and budget <= (128 * 2**20)) else QUERY_CHUNK_SIZE
+    # The element cap is a correctness bound, so it also wins over the floor (batched 2048x2048).
+    rows = max(floor_rows, budget // (per_row * query.element_size()))
     return max(1, min(rows, MPS_SCORE_ELEMENTS // per_row))
 
 
@@ -59,6 +67,31 @@ def _bounded_attention(
     if mps_prefill_attention(query, key, value, mask, seq_dim = 1):
         # Decided per call: the prefill kernel never builds the scores, so neither budget nor element cap applies.
         rows = max(1, query.shape[1])
+    from .diffusion_device import mps_is_discrete, mps_synchronize
+
+    sync_chunks = (
+        query.device.type == "mps"
+        and rows < query.shape[1]
+        and mps_is_discrete()
+    )
+    if sync_chunks:
+        out = query.new_empty((*query.shape[:-1], value.shape[-1]))
+        for chunk_idx, start in enumerate(range(0, query.shape[1], rows)):
+            end = min(start + rows, query.shape[1])
+            part = query[:, start:end]
+            part_mask = mask
+            if mask is not None and mask.shape[-2] != 1:
+                part_mask = mask[..., start:end, :]
+            if causal_offset is not None:
+                causal = torch.arange(key.shape[1], device = query.device)[None, :] <= (
+                    causal_offset + start + torch.arange(part.shape[1], device = query.device)[:, None]
+                )
+                causal = causal[None, None]
+                part_mask = causal if part_mask is None else causal & part_mask
+            out[:, start:end] = dispatch(part, key, value, attn_mask = part_mask, dropout_p = 0.0, **kwargs)
+            if (chunk_idx & 1) == 1:
+                mps_synchronize()
+        return out
     outputs = []
     for start in range(0, query.shape[1], rows):
         part = query[:, start : start + rows]
@@ -148,6 +181,7 @@ def _processor_class():
             query, key, value, seq_len_q = prepare_qkv(
                 attn, hidden_states, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
             )
+            q_dtype = query.dtype
             if segments is None:
                 output = _bounded_attention(
                     query,
@@ -189,7 +223,9 @@ def _processor_class():
                     )
                 )
                 output = torch.cat(outputs, dim = 1)
-            output = output[:, :seq_len_q].flatten(2, 3).type_as(query)
+                del outputs
+            del query, key, value
+            output = output[:, :seq_len_q].flatten(2, 3).to(q_dtype)
             return attn.to_out[1](attn.to_out[0](output))
 
     return BoundedMathQwenImage21AttnProcessor

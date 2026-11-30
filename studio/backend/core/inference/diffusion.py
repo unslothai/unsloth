@@ -122,8 +122,10 @@ from .diffusion_device import (
     apply_diffusion_device_ordinal,
     diffusion_device_scope,
     diffusion_device_target_from_torch_device,
+    log_discrete_mps_capabilities,
     install_frame_pad_fix,
     install_vae_sync,
+    mps_is_discrete,
     pin_cuda_ordinal,
     placed_cuda_ordinal,
     auto_cuda_ordinal_for_load,
@@ -10328,8 +10330,9 @@ class DiffusionBackend:
         discovered_components = active_component_overrides()
         if discovered_components is not None and discovered_components.discovered:
             text_encoder_quant_requested = discovered_components.te_quant_request
+        target = self._target_for_ordinal(fam, gpu_ordinal)
         text_encoder_quant, text_encoder_quant_auto = resolve_te_quant_request(
-            text_encoder_quant, getattr(fam, "te_quant_auto", None)
+            text_encoder_quant, getattr(fam, "te_quant_auto", None), target = target
         )
         te_bf16_auto_engaged = bool(_te_bf16_auto and text_encoder_quant_auto)
         if te_bf16_auto_engaged:
@@ -10356,10 +10359,14 @@ class DiffusionBackend:
         checkpoint_base = _checkpoint_base or base_repo
         # ``base`` is the upstream id for reports; ``fetch_base`` is the only id handed to downloads.
         fetch_base = _fetch_base or prefer_ungated_mirror(base, hf_token)
-        target = self._target_for_ordinal(fam, gpu_ordinal)
         # Dedicated worker thread: the pin is permanent, so placement, offload and state.device share a card.
         apply_diffusion_device_ordinal(target)
         device, dtype = target.device, target.dtype
+
+        if device == "mps" and mps_is_discrete():
+            import torch
+
+            log_discrete_mps_capabilities(torch, logger)
 
         # Must run before the first import of diffusers (pulls in torch._dynamo); later consumers would see a module poisoned by a concurrent import race.
         try:
@@ -12075,6 +12082,21 @@ class DiffusionBackend:
                                         pipe_kwargs["torch_dtype"] = small_host_torch_dtype_map(
                                             small_host, dtype
                                         )
+                                    elif (
+                                        target.backend == "mps"
+                                        and mps_is_discrete()
+                                        and not isinstance(pipe_kwargs.get("torch_dtype"), dict)
+                                    ):
+                                        import torch as _torch
+
+                                        if dtype is _torch.float32:
+                                            pipe_kwargs["torch_dtype"] = {
+                                                "default": dtype,
+                                                "text_encoder": _torch.bfloat16,
+                                                "text_encoder_2": _torch.bfloat16,
+                                                "text_encoder_3": _torch.bfloat16,
+                                                "text_encoder_4": _torch.bfloat16,
+                                            }
                                     if _fp16_variant_eligible:
                                         # Final kwargs: a dtype map or a supplied component (a default-only cached
                                         # file it replaces blocked the first check) changes what twins must cover.
@@ -12527,6 +12549,21 @@ class DiffusionBackend:
                                     pipe_kwargs["torch_dtype"] = small_host_torch_dtype_map(
                                         small_host, dtype
                                     )
+                                elif (
+                                    target.backend == "mps"
+                                    and mps_is_discrete()
+                                    and not isinstance(pipe_kwargs.get("torch_dtype"), dict)
+                                ):
+                                    import torch as _torch
+
+                                    if dtype is _torch.float32:
+                                        pipe_kwargs["torch_dtype"] = {
+                                            "default": dtype,
+                                            "text_encoder": _torch.bfloat16,
+                                            "text_encoder_2": _torch.bfloat16,
+                                            "text_encoder_3": _torch.bfloat16,
+                                            "text_encoder_4": _torch.bfloat16,
+                                        }
                                 with _converted_shards_pread(
                                     dtype, small_host, _load_device(target)
                                 ):
@@ -13236,6 +13273,17 @@ class DiffusionBackend:
                     from .diffusion_mps_fp16 import install_mps_fp16
 
                     install_mps_fp16(getattr(pipe, "transformer", None), target, logger = logger)
+                    if device == "mps" and mps_is_discrete():
+                        from .diffusion_mps_chunking import (
+                            install_discrete_mps_chunked_attention,
+                            install_discrete_mps_chunked_mlp,
+                            install_discrete_mps_flux3_const_mod,
+                        )
+
+                        for _d_attr, _d_mod in denoiser_modules(pipe):
+                            install_discrete_mps_chunked_mlp(_d_mod, logger = logger)
+                            install_discrete_mps_chunked_attention(_d_mod, logger = logger)
+                            install_discrete_mps_flux3_const_mod(_d_mod, logger = logger)
                     # After quantization, before compile and placement: the modulation weights go to the host,
                     # so neither the planner's loaded-weight refinement nor an offloader ever sees or streams them.
                     try:
@@ -16506,7 +16554,7 @@ class DiffusionBackend:
         """A prior txt2img decode can leave the VAE upcast to fp32; re-align it to the denoiser's dtype."""
         denoiser = getattr(pipe, denoiser_attr, None)
         vae = getattr(pipe, "vae", None)
-        if denoiser is None or vae is None:
+        if denoiser is None or vae is None or getattr(vae, "_unsloth_mps_phase_offload", False):
             return
         try:
             # Read dtype from parameters: a compiled nn.Module may hide .dtype; take the first floating one.
@@ -16528,7 +16576,11 @@ class DiffusionBackend:
     def _make_vae_encode_dtype_safe(pipe: Any) -> None:
         """Casts encode inputs to the VAE dtype; the TE dtype can mismatch (16375)."""
         vae = getattr(pipe, "vae", None)
-        if vae is None or getattr(vae, "_unsloth_dtype_safe_encode", False):
+        if (
+            vae is None
+            or getattr(vae, "_unsloth_dtype_safe_encode", False)
+            or getattr(vae, "_unsloth_mps_phase_offload", False)
+        ):
             return
         try:
             import torch
@@ -18562,6 +18614,13 @@ class DiffusionBackend:
                                 # Admitted only at this size (a seeded cohort, a race arm): the caller decides.
                                 raise
                             # OOM backoff: halve the failed chunk and retry; per-image seeds keep every retry reproducible.
+                            if state.device == "mps" and mps_is_discrete():
+                                try:
+                                    from .diffusion_memory import reclaim_discrete_mps_offloaded
+
+                                    reclaim_discrete_mps_offloaded(state.pipe, pipe)
+                                except Exception:  # noqa: BLE001 - best-effort cleanup
+                                    pass
                             empty_cache = getattr(getattr(torch, "cuda", None), "empty_cache", None)
                             if callable(empty_cache):
                                 empty_cache()
@@ -18590,6 +18649,13 @@ class DiffusionBackend:
                             # runs compiled: report it on every exit, cancel and error included, so status, LoRA gating
                             # and the compile-cache shape registry stop treating it as compiled.
                             settle_compile_fallback(state, state.pipe, logger)
+                            if state.device == "mps" and mps_is_discrete():
+                                try:
+                                    from .diffusion_memory import reclaim_discrete_mps_offloaded
+
+                                    reclaim_discrete_mps_offloaded(state.pipe, pipe)
+                                except Exception:  # noqa: BLE001 - best-effort cleanup
+                                    pass
                         if cancel.is_set():
                             raise RuntimeError(DIFFUSION_CANCELLED_MSG)
                         if layer_count:

@@ -75,9 +75,22 @@ def _groups_stream(module: Any, slots: dict) -> bool:
         return True
 
 
+def _discrete_mps_active() -> bool:
+    try:
+        from .diffusion_device import mps_is_discrete
+
+        return bool(mps_is_discrete())
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _declined_now(module: Any) -> Optional[str]:
     slots = getattr(module, "__dict__", {})
-    if slots.get(_POLICY_ATTR) == _GROUP_POLICY and _groups_stream(module, slots):
+    if (
+        slots.get(_POLICY_ATTR) == _GROUP_POLICY
+        and _groups_stream(module, slots)
+        and not _discrete_mps_active()
+    ):
         return "denoiser blocks stream (group offload)"
     # FBCache keeps one residual per cache_context; two calls in one context would compare cond against uncond.
     if getattr(module, "_unsloth_step_cache", None):
@@ -203,6 +216,13 @@ def _empty_cache() -> None:
         import torch
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+        elif getattr(getattr(torch, "backends", None), "mps", None) is not None and torch.backends.mps.is_available():
+            sync = getattr(getattr(torch, "mps", None), "synchronize", None)
+            if callable(sync):
+                sync()
+            ec = getattr(getattr(torch, "mps", None), "empty_cache", None)
+            if callable(ec):
+                ec()
     except Exception:  # noqa: BLE001 - best effort
         pass
 
@@ -236,6 +256,9 @@ def _records_for_compile(denoiser: Any) -> bool:
 
 def _eager_now(pipe: Any, denoiser: Any, slots: dict) -> bool:
     """compiled_only, nothing compiled/graphed/recording and no active router: stays batched (split on OOM)."""
+    if _discrete_mps_active():
+        # 4 GB discrete MPS cannot hold batch=2 guided activations cleanly; split directly.
+        return False
     return (
         bool(slots.get(_COMPILED_ONLY_ATTR))
         and not _graphs_engaged(pipe, denoiser)

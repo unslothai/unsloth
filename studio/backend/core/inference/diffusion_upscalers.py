@@ -346,10 +346,24 @@ def tiled_apply(
     out = None
     weight = torch.zeros((1, 1, h * scale, w * scale), device = out_dev, dtype = torch.float32)
     ramp = overlap * scale
-    for x0, y0, x1, y1 in boxes:
+    sync_mps = False
+    if image.device.type == "mps":
+        try:
+            from core.inference.diffusion_device import mps_is_discrete
+
+            sync_mps = bool(
+                mps_is_discrete()
+                and hasattr(torch, "mps")
+                and hasattr(torch.mps, "synchronize")
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    for idx, (x0, y0, x1, y1) in enumerate(boxes):
         if cancel is not None and cancel.is_set():
             _raise_cancelled()
         piece = fn(image[:, :, y0:y1, x0:x1]).float().to(out_dev)
+        if sync_mps and (idx & 3) == 3:
+            torch.mps.synchronize()
         if out is None:
             out = torch.zeros(
                 (image.shape[0], piece.shape[1], h * scale, w * scale),
@@ -374,15 +388,35 @@ _model_lock = threading.Lock()
 _resident: dict[tuple, Any] = {}
 
 
+def _empty_device_cache(torch: Any, device: Any = None) -> None:
+    dev_type = getattr(device, "type", str(device) if device is not None else "")
+    try:
+        if (not dev_type or dev_type == "cuda") and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        if (not dev_type or dev_type == "mps") and getattr(
+            getattr(torch, "backends", None), "mps", None
+        ) is not None and torch.backends.mps.is_available():
+            sync = getattr(getattr(torch, "mps", None), "synchronize", None)
+            if callable(sync):
+                sync()
+            ec = getattr(getattr(torch, "mps", None), "empty_cache", None)
+            if callable(ec):
+                ec()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def release_models() -> int:
     with _model_lock:
         count = len(_resident)
         _resident.clear()
     if count:
         try:
+            import gc
             import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
+
+            gc.collect()
+            _empty_device_cache(torch)
         except Exception:  # noqa: BLE001
             pass
     return count
@@ -502,6 +536,15 @@ def upscale_with_model(
     t0 = time.perf_counter()
     path = resolve_model_path(upscaler_id, cancel = cancel)
     dev = torch.device(device) if not isinstance(device, torch.device) else device
+    if dev.type == "mps":
+        try:
+            from core.inference.diffusion_device import mps_is_discrete
+
+            if mps_is_discrete():
+                # 4 GB discrete AMD MPS runs FP32 4x ESRGAN; 512/256 px tiles OOM before retrying 128 px.
+                tile = min(tile, OOM_MIN_TILE)
+        except Exception:  # noqa: BLE001
+            pass
     st = path.stat()
     # The file's size and mtime too: a drop-in overwritten in place loads again (A1111 reloads on every upscale).
     key = (str(path), int(st.st_size), int(st.st_mtime_ns), str(dev), "auto")
@@ -548,8 +591,7 @@ def upscale_with_model(
                         logger.info(
                             "diffusion.upscaler: out of memory, retrying with %d px tiles", tile
                         )
-                        if dev.type == "cuda":
-                            torch.cuda.empty_cache()
+                        _empty_device_cache(torch, dev)
                         boxes = tile_boxes(x.shape[3], x.shape[2], tile, overlap)
         finally:
             if not keep_resident:
@@ -563,8 +605,11 @@ def upscale_with_model(
     result = Image.fromarray(out, mode = "RGB")
     del x, y
     released = not keep_resident
-    if released and dev.type == "cuda":
-        torch.cuda.empty_cache()
+    if released and dev.type in ("cuda", "mps"):
+        import gc
+
+        gc.collect()
+        _empty_device_cache(torch, dev)
     return UpscaleOutcome(
         image = result,
         model_scale = scale,

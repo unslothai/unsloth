@@ -363,7 +363,13 @@ def install(
         if not wants_install(vae, target):
             return 0
         mps = getattr(target, "backend", None) == "mps"
-        n = patch_attention_modules(vae, MPS_SCORE_BUDGET_MB if mps else DEFAULT_SCORE_BUDGET_MB)
+        if mps:
+            from .diffusion_device import mps_is_discrete
+
+            budget_mb = 64 if mps_is_discrete() else MPS_SCORE_BUDGET_MB
+        else:
+            budget_mb = DEFAULT_SCORE_BUDGET_MB
+        n = patch_attention_modules(vae, budget_mb)
         if n and logger is not None:
             logger.info(
                 "diffusion.vae_attn_chunked: %d %s attention modules chunk SDPA calls no fused kernel takes",
