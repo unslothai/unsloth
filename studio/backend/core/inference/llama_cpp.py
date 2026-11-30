@@ -39016,10 +39016,10 @@ class LlamaCppBackend:
                 n_ubatch = self._n_ubatch,
                 flash_attn = self._flash_attn_enabled,
             )
-            # The estimate prices the whole window, but a slot file holds only the cached
-            # tokens, so it bounds the disk check and the cap is enforced on real bytes below.
-            # A 0 estimate means unknown, so require room for the whole cap.
-            required = min(estimate or _SLOT_SAVE_MAX_BYTES, _SLOT_SAVE_MAX_BYTES) + (1 << 30)
+            # The estimate prices the whole window, the most a slot file can hold, so it sizes the
+            # disk check; the cap is enforced on the bytes actually written below. A 0 estimate
+            # means unknown, so require room for the whole cap.
+            required = (estimate if estimate > 0 else _SLOT_SAVE_MAX_BYTES) + (1 << 30)
             if shutil.disk_usage(save_dir).free < required:
                 logger.debug("Skipping slot save: insufficient free disk")
                 return None
