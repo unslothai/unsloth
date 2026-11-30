@@ -6,6 +6,7 @@
 import contextvars
 import functools
 import os
+from numbers import Number
 
 from .cells import cell_text, content_text
 from .iterable import is_streaming_dataset
@@ -280,6 +281,22 @@ def normalize_chatml_roles(
 _SOURCE_COLUMN = "__unsloth_source_row"
 
 
+def _numbers(*values):
+    # NaN marks a missing cell, so it is not a number answer.
+    return [value for value in values if isinstance(value, Number) and value == value]
+
+
+def _chat_turn_text(msg):
+    content, value = msg.get("content"), msg.get("value")
+    text = content_text(content or value)
+    # Present content without text (e.g. image-only parts) stays blank; `value` is then metadata.
+    if text or (content and content == content):
+        return text
+    # 0 or False with no text beside it is the answer, not a blank turn.
+    numbers = _numbers(content, value)
+    return cell_text(numbers[0]) if numbers else ""
+
+
 def convert_chatml_to_alpaca(
     dataset,
     batch_size = 1000,
@@ -303,7 +320,7 @@ def convert_chatml_to_alpaca(
         turns = []
         for msg in convo or []:
             role = roles.get(_normalize_role_alias(msg.get("role") or msg.get("from")))
-            content = content_text(msg.get("content") or msg.get("value"))
+            content = _chat_turn_text(msg)
             if role is None or not content:
                 continue
             if turns and turns[-1][0] == role:
@@ -1214,6 +1231,18 @@ def convert_video_to_vlm_format(
     return converted
 
 
+def _sharegpt_turn_text(msg):
+    value, content = msg.get("value"), msg.get("content")
+    for text in (value, content):
+        if text and not isinstance(text, Number):
+            return text
+    # Without text, a number in the turn's own key (ShareGPT `value`, ChatML `content`) is the
+    # answer, 0 and False too; the other key's number is metadata unless the own key is missing.
+    own, other = (value, content) if msg.get("from") else (content, value)
+    numbers = _numbers(own) or (_numbers(other) if own is None or own != own else [])
+    return cell_text(numbers[0]) if numbers else ""
+
+
 def convert_sharegpt_with_images_to_vlm_format(
     dataset,
     image_column = "image",
@@ -1326,10 +1355,7 @@ def convert_sharegpt_with_images_to_vlm_format(
         conversation = sample[messages_column]
         is_image_list = isinstance(image_data, list)
         if is_image_list:
-            marker_count = sum(
-                (msg.get("value") or msg.get("content") or "").count("<image>")
-                for msg in conversation
-            )
+            marker_count = sum(_sharegpt_turn_text(msg).count("<image>") for msg in conversation)
             if not image_data or len(image_data) != marker_count:
                 raise ValueError(
                     f"Image list has {len(image_data)} images but conversation has "
@@ -1344,7 +1370,7 @@ def convert_sharegpt_with_images_to_vlm_format(
         for msg in conversation:
             role_raw = msg.get("from") or msg.get("role", "user")
             role = _ROLE_MAP.get(role_raw.lower(), role_raw.lower())
-            text = msg.get("value") or msg.get("content") or ""
+            text = _sharegpt_turn_text(msg)
 
             if "<image>" in text:
                 parts = text.split("<image>")

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import threading
+import weakref
 from functools import lru_cache
 from typing import Any, Optional
 
@@ -24,6 +25,7 @@ _LOCK = threading.Lock()
 _VERDICTS: dict = {}
 _ARMED: list = [()]
 _MARKED: list = []
+_PENDING: list = []
 STATS = {"fused": 0, "stock": 0, "failed": 0}
 
 
@@ -358,7 +360,7 @@ def eligible(
         if cached_k.shape[1] != cached_v.shape[1]:
             return False
     if torch.is_grad_enabled() and any(
-        t is not None and t.requires_grad for t in (q, k, v, wq, wk, cached_k, cached_v)
+        t is not None and t.requires_grad for t in (q, k, v, wq, wk, freqs, cached_k, cached_v)
     ):
         return False
     return True
@@ -683,11 +685,18 @@ def install(
     if resident_cuda_cards(transformer):
         return install_modules(transformer, logger)
     run_on_first_call(transformer, "q21_qkrope", lambda t: install_modules(t, logger))
+    with _LOCK:
+        _PENDING.append(weakref.ref(transformer))
     return None
 
 
 def uninstall() -> None:
+    from .diffusion_int8_fused import cancel_first_call
     with _LOCK:
+        while _PENDING:
+            module = _PENDING.pop()()
+            if module is not None:
+                cancel_first_call(module, "q21_qkrope")
         _ARMED[0] = ()
         while _MARKED:
             attn = _MARKED.pop()
