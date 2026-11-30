@@ -582,7 +582,6 @@ def exercise_permission_mode_controls(page, shoot):
     if saved != "true":
         fail(f"Full access was not saved for the next launch: flag={saved!r}")
 
-    # Full access is kept across a reload; picking another level below clears it.
     reload_and_wait_for_pill()
     expect_mode("Full access")
 

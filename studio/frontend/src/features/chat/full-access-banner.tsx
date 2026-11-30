@@ -15,7 +15,6 @@ import {
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
 
-// The close button hides it until the next launch; "Don't show again" for good.
 let closedThisSession = false;
 
 function hiddenForGood(): boolean {
@@ -26,7 +25,6 @@ function hiddenForGood(): boolean {
   }
 }
 
-/** In-conversation reminder that Full access is in force. */
 export function FullAccessBanner({
   className,
 }: { className?: string }): ReactElement | null {
@@ -80,7 +78,7 @@ export function FullAccessBanner({
           try {
             localStorage.setItem(FULL_ACCESS_BANNER_HIDDEN_KEY, "true");
           } catch {
-            // Storage unavailable: still hide it for this session.
+            // Storage unavailable.
           }
           closedThisSession = true;
           setHidden(true);

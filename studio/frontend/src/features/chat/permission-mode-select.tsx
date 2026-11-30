@@ -408,7 +408,7 @@ export function useActivePermissionMode() {
   return permissionModeOption(useAccountPermissionMode().permissionMode);
 }
 
-/** Settings: shows and sets the default new chats and the next launch start with, not the open chat's level. */
+/** Settings: the new-chat default, not the open chat's level. */
 export function usePermissionModeChoice() {
   const { fullAccessAllowed } = useAccountPermissionMode();
   const saved = useSyncExternalStore(

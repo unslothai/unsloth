@@ -164,7 +164,7 @@ const PREFS_KEYS: string[] = [
   CHAT_PROJECT_ATTACHMENT_TARGET_KEY,
   "unsloth_chat_auto_title",
   "unsloth_chat_permission_mode",
-  // A reset must not bring back an unsandboxed session. Spelled out for the import cycle; pinned by a test.
+  // Spelled out for the import cycle; pinned by a test.
   "unsloth_chat_full_access_saved",
   "unsloth_full_access_banner_hidden",
   "unsloth_chat_sandbox_level",

@@ -2250,7 +2250,6 @@ function savePermissionMode(mode: PermissionMode): void {
   persistSetting(CHAT_PERMISSION_MODE_KEY, mode);
 }
 
-/** Full access, once accepted through its dialog, is where the next session starts too. */
 function rememberFullAccess(on: boolean): void {
   if (on) {
     writeStorageValue(CHAT_FULL_ACCESS_SAVED_KEY, "true");
@@ -2274,7 +2273,6 @@ export function loadSavedFullAccess(): boolean {
   );
 }
 
-/** What new chats and the next launch start with, whatever the open chat holds. */
 export function loadDefaultPermissionMode(): PermissionMode {
   return loadSavedFullAccess() ? "full" : loadPermissionMode();
 }
@@ -3077,7 +3075,6 @@ type ChatRuntimeStore = {
   setConfirmToolCalls: (enabled: boolean) => void;
   setBypassPermissions: (enabled: boolean) => void;
   setPermissionMode: (mode: PermissionMode) => void;
-  /** Settings: also the new-chat default; "full" is kept in this browser, not the server mirror. */
   setDefaultPermissionMode: (mode: PermissionMode) => void;
   grantChatFullAccess: (grant: ChatFullAccessGrant) => void;
   adoptChatFullAccessRun: (runId: string, threadId: string) => void;
