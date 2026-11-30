@@ -247,6 +247,7 @@ import {
   getStoredChatThread,
   getStoredChatThreadReadResult,
   isExpectedBackgroundChatStorageError,
+  isThreadIncognito,
   readStoredChatMessages,
   listStoredChatThreads,
   markThreadIncognito,
@@ -307,6 +308,7 @@ import { sanitizeThreadScopedSettings } from "./utils/thread-scoped-settings";
 import { VideoAttachmentAdapter } from "./video-attachment-adapter";
 
 const pendingHistoryAppendByMessageId = new Map<string, Promise<void>>();
+const unsettledHistoryAppendIds = new Set<string>();
 const pendingRunStartReadyByMessageId = new Map<
   string,
   Promise<string | undefined>
@@ -2345,7 +2347,11 @@ function trackHistoryAppend(
   write: Promise<void>,
 ): Promise<void> {
   pendingHistoryAppendByMessageId.set(messageId, write);
+  unsettledHistoryAppendIds.add(messageId);
   const cleanup = () => {
+    if (pendingHistoryAppendByMessageId.get(messageId) === write) {
+      unsettledHistoryAppendIds.delete(messageId);
+    }
     setTimeout(() => {
       if (pendingHistoryAppendByMessageId.get(messageId) === write) {
         pendingHistoryAppendByMessageId.delete(messageId);
@@ -2550,7 +2556,7 @@ function useStudioRuntimeAdapters(
         const thread = aui.thread();
         runningAtRead = thread.getState().isRunning;
         parentsAtRead = new Map(thread.export().messages.map((item) => [item.message.id, item.parentId]));
-        if ([...parentsAtRead.keys()].some((id) => pendingHistoryAppendByMessageId.has(id))) {
+        if ([...parentsAtRead.keys()].some((id) => unsettledHistoryAppendIds.has(id))) {
           return Promise.resolve(false);
         }
       } catch {
@@ -2578,7 +2584,7 @@ function useStudioRuntimeAdapters(
                 current.length !== parentsAtRead.size ||
                 current.some(({ message, parentId }) =>
                   parentsAtRead.get(message.id) !== parentId ||
-                  pendingHistoryAppendByMessageId.has(message.id),
+                  unsettledHistoryAppendIds.has(message.id),
                 )
               ) return false;
             }
@@ -3163,6 +3169,7 @@ function useStudioRuntimeAdapters(
             await throwIfHistoryWasCleared(remoteId);
             return;
           }
+          const persisted = !isThreadIncognito(remoteId);
           await saveStoredChatMessage({
             id: message.id,
             threadId: remoteId,
@@ -3174,7 +3181,7 @@ function useStudioRuntimeAdapters(
             createdAt,
           });
           await throwIfHistoryWasCleared(remoteId);
-          rememberConfirmed(remoteId, [message.id]);
+          if (persisted) rememberConfirmed(remoteId, [message.id]);
         })();
         return trackHistoryAppend(message.id, write);
       },
