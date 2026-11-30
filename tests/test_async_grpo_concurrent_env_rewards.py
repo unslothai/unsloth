@@ -266,7 +266,7 @@ def test_async_grader_bound(monkeypatch):
 
 def test_rl_wires_the_worker():
     # The trainer process's AsyncRolloutWorker subclass installs the spawn entry after TRL's __init__.
-    src = open(os.path.join(ROLLOUT_DIR, os.pardir, "rl.py")).read()
+    src = open(os.path.join(ROLLOUT_DIR, os.pardir, "rl.py"), encoding = "utf-8").read()
     worker = src[src.index("class AsyncRolloutWorker(async_module.AsyncRolloutWorker):") :]
     worker = worker[: worker.index("async_module.AsyncRolloutWorker = AsyncRolloutWorker")]
     assert worker.index("super().__init__(*args, **kwargs)") < worker.index(
