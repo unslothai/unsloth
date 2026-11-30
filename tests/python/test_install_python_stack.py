@@ -350,7 +350,9 @@ class TestAmdMpsStudioSetup:
 
     @pytest.mark.parametrize("active, no_torch", [(True, False), (False, True), (False, False)])
     def test_optional_roots_follow_install_mode(self, tmp_path, monkeypatch, active, no_torch):
-        monkeypatch.setattr(ips, "_AMD_MPS_EXCLUDES_PATH", "/tmp/setup-excludes.txt" if active else None)
+        monkeypatch.setattr(
+            ips, "_AMD_MPS_EXCLUDES_PATH", "/tmp/setup-excludes.txt" if active else None
+        )
         monkeypatch.setattr(ips, "NO_TORCH", no_torch)
         monkeypatch.setattr(ips, "IS_WINDOWS", False)
         monkeypatch.setattr(ips, "PLATFORM_LACKS_TORCHCODEC_WHEEL", True)
