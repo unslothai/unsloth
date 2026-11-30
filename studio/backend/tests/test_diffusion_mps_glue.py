@@ -831,7 +831,9 @@ def test_q21_hooked_norm_runs_stock(engaged):
     block = _q21_block(torch.float32)
     inputs = _q21_inputs(torch.float32)
     seen = []
-    block.attn.norm_q.register_forward_hook(lambda m, a, out: seen.append(1) or torch.zeros_like(out))
+    block.attn.norm_q.register_forward_hook(
+        lambda m, a, out: seen.append(1) or torch.zeros_like(out)
+    )
     want = _run_q21(block, inputs)
     seen.clear()
     G.install_for_pipe(_q21_pipe(), "mps", "default", None)
