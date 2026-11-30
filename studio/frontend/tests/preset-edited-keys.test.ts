@@ -435,3 +435,12 @@ test("an older `modified` read from browser storage keeps every key", async () =
     localStorageFake.delete("unsloth_chat_active_preset_source");
   }
 });
+
+test("an unsaved system prompt edit is held by the panel, so the compact-layout switch keeps it", () => {
+  const sheet = readSrc("features/chat/chat-settings-sheet.tsx");
+  assert.match(sheet, /draft=\{systemPromptEditorDraft\}\s*onDraftChange=\{setSystemPromptEditorDraft\}/);
+  assert.match(sheet, /function openSystemPromptEditor\(\) \{\s*setSystemPromptEditorDraft\(null\);/);
+  const dialog = readSrc("features/chat/components/system-prompt-editor-dialog.tsx");
+  assert.match(dialog, /useState\(\s*draft\?\.systemPrompt \?\? systemPrompt,?\s*\)/);
+  assert.match(dialog, /useState\(\s*draft\?\.systemVariables \?\? systemVariables,?\s*\)/);
+});
