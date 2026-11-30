@@ -786,13 +786,15 @@ export async function listStoredChatMessages(
   return (await readStoredChatMessages(threadId)).messages;
 }
 
-export async function readStoredChatMessages(
-  threadId: string,
-): Promise<{
+type StoredChatMessagesRead = {
   messages: MessageRecord[];
   fromBackend: boolean;
   backendMessages?: MessageRecord[];
-}> {
+};
+
+export async function readStoredChatMessages(
+  threadId: string,
+): Promise<StoredChatMessagesRead> {
   if (isThreadIncognito(threadId)) return { messages: [], fromBackend: false };
   if (isChatThreadDeleted(threadId)) return { messages: [], fromBackend: false };
   if (isPendingNewThread(threadId)) return { messages: [], fromBackend: false };

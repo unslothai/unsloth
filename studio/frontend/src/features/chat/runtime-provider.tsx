@@ -247,7 +247,6 @@ import {
   getStoredChatThread,
   getStoredChatThreadReadResult,
   isExpectedBackgroundChatStorageError,
-  listStoredChatMessages,
   readStoredChatMessages,
   listStoredChatThreads,
   markThreadIncognito,
