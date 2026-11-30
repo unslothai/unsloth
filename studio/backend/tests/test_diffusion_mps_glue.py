@@ -802,3 +802,18 @@ def test_mps_strided_rope_matches_stock():
     assert G.STATS["rope"] == 1
     # one rounding of the same fp32 math: at most one bf16 ulp apart
     torch.testing.assert_close(got.float().cpu(), want.float().cpu(), rtol = 8e-3, atol = 8e-3)
+
+
+def test_installers_import_the_modules_the_pipe_check_names():
+    """_install_flux2 / _install_q21 import by written-out name (risky-loader lint); keep them on the constants' modules."""
+    import ast
+    import inspect
+
+    for fn, module in ((G._install_flux2, G._FLUX2_MODULE), (G._install_q21, G._Q21_MODULE)):
+        imports = [
+            f"{node.module}.{alias.name}"
+            for node in ast.walk(ast.parse(inspect.getsource(fn)))
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+        ]
+        assert module in imports, (fn.__name__, imports)
