@@ -196,7 +196,7 @@ def test_device_rule(monkeypatch, capability, hip, ok):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
     monkeypatch.setattr(torch.version, "hip", hip)
-    if hip is None:  # a ROCm host also names itself in the version tag (is_rocm_torch's fallback)
+    if hip is None:  # Also drop the ROCm version tag: is_rocm_torch falls back to it.
         monkeypatch.setattr(
             torch.version, "__version__", str(torch.version.__version__).split("+")[0] + "+cu128"
         )
@@ -210,7 +210,6 @@ def test_device_rule_reads_the_recipe_gate(monkeypatch):
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.version, "hip", None)
-    # A ROCm host also names itself in the version tag (is_rocm_torch's fallback): drop it too.
     monkeypatch.setattr(
         torch.version, "__version__", str(torch.version.__version__).split("+")[0] + "+cu128"
     )

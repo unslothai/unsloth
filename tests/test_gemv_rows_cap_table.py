@@ -14,8 +14,7 @@ def _fresh(monkeypatch, arch):
     monkeypatch.setattr(U, "_GEMV_ROWS_BNB_FROM", {})
     monkeypatch.setattr(U, "_GEMV_MAX_ROWS", 4)
     monkeypatch.setattr(torch.version, "hip", None)
-    # A ROCm build also names itself in its version tag (is_rocm_torch's fallback): drop it too, or a ROCm host
-    # still reads as ROCm and never sees the faked CUDA architecture.
+    # Also drop the ROCm version tag: is_rocm_torch falls back to it.
     monkeypatch.setattr(
         torch.version, "__version__", str(torch.version.__version__).split("+")[0] + "+cu128"
     )
