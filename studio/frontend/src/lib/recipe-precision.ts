@@ -1,63 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// What "Restore these settings" puts back for the build: the precision a saved image or clip ran with, and
-// whether its model is the resident one (a different model is named for the user to reload, never loaded).
-
-import { type ResolvedControl, resolvedSelectValue } from "./resolved-precision.ts";
-
-export const TRANSFORMER_QUANT_CHOICES = ["auto", "none", "int8", "fp8", "nvfp4", "mxfp8"] as const;
-export type TransformerQuantChoice = (typeof TRANSFORMER_QUANT_CHOICES)[number];
-
-export const TEXT_ENCODER_QUANT_CHOICES = ["auto", "none", "fp8", "fp8_dynamic", "int8", "nvfp4"] as const;
-export type TextEncoderQuantChoice = (typeof TEXT_ENCODER_QUANT_CHOICES)[number];
-
-function choice<T extends string>(options: readonly T[], value: string): T | null {
-  const v = value.trim().toLowerCase();
-  // The engaged value spells "no quant" as "off"; the option is "none".
-  return options.find((o) => o === v || (o === "none" && v === "off")) ?? null;
-}
-
-/** The Precision option a loaded build's resolved record seeds, or null to leave the select alone. */
-export function seededTransformerQuant(resolved: ResolvedControl | null | undefined): TransformerQuantChoice | null {
-  return resolvedSelectValue(resolved, (v) => choice(TRANSFORMER_QUANT_CHOICES, v));
-}
-
-/** The Text encoder precision option a loaded build's record seeds; "off" is Dense, NOT Default. */
-export function seededTextEncoderQuant(resolved: ResolvedControl | null | undefined): TextEncoderQuantChoice | null {
-  return resolvedSelectValue(resolved, (v) => choice(TEXT_ENCODER_QUANT_CHOICES, v));
-}
-
 interface RecipeBuild {
   model?: string | null;
   model_kind?: string | null;
-  transformer_quant?: string | null;
-  text_encoder_quant?: string | null;
-}
-
-/** The Precision a recipe ran with, or null to leave the select alone. Only a recorded scheme counts: the gallery
- * API sends a missing field as null too, so a null cannot tell a dense run from a record older than the field. */
-export function recipeTransformerQuant(recipe: RecipeBuild): TransformerQuantChoice | null {
-  const engaged = recipe.transformer_quant;
-  if (typeof engaged === "string" && engaged.trim()) {
-    const picked = choice(TRANSFORMER_QUANT_CHOICES, engaged);
-    return picked === "auto" ? null : picked;
-  }
-  return null;
-}
-
-/** The Text encoder precision a recipe ran with, or null to leave the select alone (null on record is ambiguous, as
- * for Precision). */
-export function recipeTextEncoderQuant(recipe: RecipeBuild): TextEncoderQuantChoice | null {
-  const engaged = recipe.text_encoder_quant;
-  if (typeof engaged !== "string" || !engaged.trim()) return null;
-  const picked = choice(TEXT_ENCODER_QUANT_CHOICES, engaged);
-  return picked === "auto" ? null : picked;
-}
-
-function sameModel(a: string | null | undefined, b: string | null | undefined): boolean {
-  const x = (a ?? "").trim().toLowerCase();
-  return x !== "" && x === (b ?? "").trim().toLowerCase();
+  gguf_filename?: string | null;
 }
 
 interface ResidentBuild {
@@ -69,36 +16,40 @@ interface ResidentBuild {
   gguf_variant?: string | null;
 }
 
-function basename(path: string): string {
-  const norm = path.replace(/\\/g, "/");
-  return norm.slice(norm.lastIndexOf("/") + 1).trim().toLowerCase();
+function norm(value: string | null | undefined): string {
+  return (value ?? "").trim().toLowerCase();
 }
 
-/** Whether the resident build runs the recipe's checkpoint: same repo, and for a GGUF recipe the same file (or,
- * where the status names only the quant, the same quant). `variantOf` maps a GGUF filename to its quant label. */
+function basename(path: string): string {
+  const p = path.replace(/\\/g, "/");
+  return norm(p.slice(p.lastIndexOf("/") + 1));
+}
+
+/** Same repo, same build kind, and for a GGUF recipe the same file (or quant, when the status names only that). */
 function residentRunsRecipe(
   model: string,
-  recipe: RecipeBuild & { gguf_filename?: string | null },
+  recipe: RecipeBuild,
   status: ResidentBuild,
   variantOf?: (filename: string) => string,
 ): boolean {
-  if (!status.loaded || !(sameModel(model, status.repo_id) || sameModel(model, status.display_repo_id))) return false;
-  const kind = (recipe.model_kind ?? "").trim().toLowerCase();
-  const residentKind = (status.model_kind ?? "").trim().toLowerCase();
+  const repo = norm(model);
+  if (!status.loaded || (repo !== norm(status.repo_id) && repo !== norm(status.display_repo_id))) return false;
+  const kind = norm(recipe.model_kind);
+  const residentKind = norm(status.model_kind);
   if (kind && residentKind && kind !== residentKind) return false;
   const file = recipe.gguf_filename?.trim();
   if (kind !== "gguf" || !file) return true;
   if (status.gguf_filename?.trim()) return basename(status.gguf_filename) === basename(file);
-  if (status.gguf_variant?.trim() && variantOf) {
-    return variantOf(basename(file)).toLowerCase() === status.gguf_variant.trim().toLowerCase();
-  }
+  if (status.gguf_variant?.trim() && variantOf) return norm(variantOf(basename(file))) === norm(status.gguf_variant);
   return true;
 }
 
-/** The recipe's model when the resident build does not run its checkpoint (another repo, another GGUF file of the
- * same repo, or nothing loaded), else null. Connection runs and records without a model never ask for a reload. */
+/**
+ * The recipe's model when the resident build does not run its checkpoint (another repo, another GGUF file of the same
+ * repo, or nothing loaded), else null. Restore names it for the user to load; it never loads it.
+ */
 export function recipeModelToReload(
-  recipe: RecipeBuild & { gguf_filename?: string | null },
+  recipe: RecipeBuild,
   status: ResidentBuild | null | undefined,
   variantOf?: (filename: string) => string,
 ): string | null {
@@ -106,4 +57,9 @@ export function recipeModelToReload(
   if (!model || recipe.model_kind === "connection") return null;
   if (status && residentRunsRecipe(model, recipe, status, variantOf)) return null;
   return model;
+}
+
+export function recipeModelReloadNote(recipe: RecipeBuild, what: "image" | "clip"): string {
+  const file = recipe.model_kind === "gguf" && recipe.gguf_filename ? `${recipe.gguf_filename} is not loaded. ` : "";
+  return `${file}Load it from the model picker to reproduce this ${what}; the restored precision applies to that load.`;
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useIsAccountOwner } from "@/features/auth";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import { generationFailureLogsAction } from "@/features/settings/lib/view-logs-action";
 import { isRetiredCopySnapshot, readImageModel, retiredSnapshotAsLoaded, rememberImageModel, matchesRememberedModel, componentFilesMatch, componentFieldsOwnerAfterLoad, componentFilesForModel, forgetStaleImageComponents, forgetStaleResidentComponents, recalledComponentFiles, reconcileRememberedComponents, rememberLoadedImageComponents, recoveredComponentFields, seedImageComponents, rememberPendingImageLoad, clearPendingImageLoad, finishedLoadTarget, type ImageComponentFiles, type ImageModelKey, type RememberedImageModel } from "./image-model-recall";
@@ -115,21 +116,23 @@ import {
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import {
   useDenseQuantSchemes,
-  useGpuDeviceCount,
   useHostClass,
   useNvfp4Diffusion,
   useNvfp4DiffusionKnown,
 } from "@/hooks/use-host-class";
-import { nvfp4SelectionFallback, withNvfp4Option } from "@/lib/nvfp4-options";
+import { reseedAction } from "@/lib/failed-load-reseed";
+import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
+import { recipeModelReloadNote, recipeModelToReload } from "@/lib/recipe-precision";
 import { ggufQuantLabel } from "@/features/model-picker";
-import { pickFamily, precisionAdvisoryReasons, precisionDisabledReasons } from "@/lib/precision-availability";
 import {
-  recipeModelToReload,
-  recipeTextEncoderQuant,
-  recipeTransformerQuant,
-  seededTextEncoderQuant,
-  seededTransformerQuant,
-} from "@/lib/recipe-precision";
+  activePrecisionDenials,
+  deniedSelectionFallback,
+  gpuSelectionKey,
+  type PlannedPrecision,
+  precisionResidentKey,
+  withPrecisionDenials,
+} from "@/lib/precision-denials";
+import { nvfp4SelectionFallback, type SelectOption, withNvfp4Option } from "@/lib/nvfp4-options";
 import type {
   ExternalModelOption,
   ModelOption,
@@ -185,6 +188,7 @@ import {
   WORKFLOW_EXAMPLE_PROMPTS,
   WORKFLOW_TABS,
   recipeWorkflowLabel,
+  recipeWorkflowTab,
   type WorkflowId,
 } from "./workflows";
 import {
@@ -337,6 +341,7 @@ import {
 
 import {
   type ControlNetSpecInput,
+  type ChatImageSwapSetting,
   type DiffusionControlNetInfo,
   type DiffusionGenerateProgress,
   type DiffusionGenerateRequest,
@@ -352,6 +357,7 @@ import {
   GenerateResponseLostError,
   cancelDiffusionGeneration,
   cancelDiffusionQueueJob,
+  chatImageSwapSetting,
   clearDiffusionQueue,
   deleteGalleryImage,
   enqueueDiffusionImage,
@@ -495,6 +501,15 @@ import {
   withEnhanceChoice,
 } from "./lib/prompt-enhance";
 import { EnhancedPromptRecipeRow, EnhancePromptControls } from "./prompt-enhance-panel";
+import {
+  LORA_FUSE_CONTROL_HINT,
+  LORA_FUSE_CONTROL_LABEL,
+  LORA_FUSE_OPTIONS,
+  loraFuseLabel,
+  loraFuseSelection,
+  type LoraFuseChoice,
+} from "./lib/lora-fuse";
+import { MULTI_GPU_BATCH_NOTE, multiGpuPlacementRow } from "@/lib/multi-gpu-placement";
 import {
   ENGINE_HINT,
   ENGINE_HINT_CPU_ONLY,
@@ -1067,8 +1082,6 @@ function AdvancedSelect({
   value,
   onValueChange,
   options,
-  disabledReasons,
-  advisoryReasons,
 }: {
   label: string;
   hint?: ReactNode;
@@ -1076,14 +1089,8 @@ function AdvancedSelect({
   desc?: string;
   value: string;
   onValueChange: (v: string) => void;
-  options: Array<[string, string]>;
-  /** Options that cannot load here, keyed by value; shown disabled with the reason as their tooltip. */
-  disabledReasons?: Record<string, string>;
-  /** Reasons that apply to the loaded model only (the next pick may differ): a tooltip and a note, never disabled. */
-  advisoryReasons?: Record<string, string>;
+  options: ReadonlyArray<SelectOption>;
 }) {
-  const selectedReason = disabledReasons?.[value];
-  const selectedAdvice = selectedReason ? undefined : advisoryReasons?.[value];
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-center justify-between gap-2">
@@ -1097,32 +1104,25 @@ function AdvancedSelect({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {options.map(([v, l]) => (
-              <SelectItem
-                key={v}
-                value={v}
-                disabled={disabledReasons?.[v] !== undefined && v !== value}
-                title={disabledReasons?.[v] ?? advisoryReasons?.[v]}
-                // Disabled items keep pointer events so the reason tooltip still shows on hover.
-                className="text-xs data-[disabled]:pointer-events-auto data-[disabled]:cursor-not-allowed"
-              >
-                {l}
+            {options.map(([v, l, disabledReason]) => (
+              <SelectItem key={v} value={v} className="text-xs" disabled={!!disabledReason}>
+                {disabledReason ? (
+                  // Disabled items take no pointer events, so the reason is shown inline rather than as a tooltip.
+                  <span className="flex flex-col items-start gap-0.5">
+                    <span>{l}</span>
+                    <span className="max-w-[calc(16rem*var(--ui-space-scale,1))] whitespace-normal text-ui-10 leading-snug text-muted-foreground">
+                      {disabledReason}
+                    </span>
+                  </span>
+                ) : (
+                  l
+                )}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
       </div>
       {desc && <p className="text-ui-11 leading-snug text-muted-foreground/70">{desc}</p>}
-      {selectedReason && (
-        <p role="status" className="text-ui-11 leading-snug text-amber-600 dark:text-amber-400">
-          Cannot load here: {selectedReason}
-        </p>
-      )}
-      {selectedAdvice && (
-        <p role="status" className="text-ui-11 leading-snug text-amber-600 dark:text-amber-400">
-          Not for the loaded model: {selectedAdvice}
-        </p>
-      )}
     </div>
   );
 }
@@ -1605,6 +1605,8 @@ function LoadedBuildSummary({ status }: { status: DiffusionStatus | null }) {
   if (!status?.loaded) return null;
   const offload = status.offload_policy ?? "none";
   const placement = offload === "group" ? denoiserPlacement(status.denoiser_offload) : null;
+  const loraFuse = loraFuseLabel(status.lora_fuse);
+  const multiGpu = multiGpuPlacementRow(status.multi_gpu);
   return (
     <div className="flex flex-col gap-1 rounded-lg border border-border/60 px-2.5 py-2 text-ui-11">
       <div className="flex items-center gap-1 pb-0.5 text-xs font-medium text-muted-foreground">
@@ -1654,6 +1656,20 @@ function LoadedBuildSummary({ status }: { status: DiffusionStatus | null }) {
           label="Placement"
           value={placement.label}
           badge={<InfoHint>{placement.detail}</InfoHint>}
+        />
+      ) : null}
+      {multiGpu ? (
+        <BuildRow
+          label="Multi-GPU"
+          value={multiGpu.label}
+          badge={<InfoHint>{multiGpu.detail}</InfoHint>}
+        />
+      ) : null}
+      {loraFuse ? (
+        <BuildRow
+          label="LoRA"
+          value={loraFuse.label}
+          badge={<InfoHint>{loraFuse.detail}</InfoHint>}
         />
       ) : null}
       <BuildRow
@@ -1713,6 +1729,7 @@ type LoadAdvanced = Pick<
   | "text_encoder_quant"
   | "attention_backend"
   | "int8_attention"
+  | "lora_fuse"
   | "memory_mode"
   | "transformer_cache"
   | "family_override"
@@ -1875,7 +1892,6 @@ export function ImagesPage({
   const { isMobile, pinned } = useSidebar();
   const hostClass = useHostClass();
   const denseQuantSchemes = useDenseQuantSchemes();
-  const gpuCount = useGpuDeviceCount();
   const nvfp4Diffusion = useNvfp4Diffusion();
   const nvfp4DiffusionKnown = useNvfp4DiffusionKnown();
   const imageModels = useImageModels(hostClass, denseQuantSchemes);
@@ -2118,8 +2134,12 @@ export function ImagesPage({
   const [engineChoice, setEngineChoice] = useState<EngineChoice>("auto");
   // The loaded build the Engine select was last seeded from; cleared by a failed load to force a reseed.
   const [engineSeed, setEngineSeed] = useState("");
-  // Bumped by a refused or failed load: the resident record did not change, so the Precision selects reseed from it.
-  const [precisionReseed, setPrecisionReseed] = useState(0);
+  // Bumped once a failed load's status re-read lands: the resident record did not move, so without it Precision and
+  // the other Advanced selects would keep showing the refused pick while Generate runs the resident build.
+  const [failedLoadReseed, setFailedLoadReseed] = useState(0);
+  const handledFailedLoadReseed = useRef(0);
+  // The last picked model's per-scheme refusals from its download plan, for the Precision select before it loads.
+  const [plannedPrecisionOptions, setPlannedPrecisionOptions] = useState<PlannedPrecision>(null);
   const [transformerQuant, setTransformerQuant] = useState<
     "none" | "auto" | "int8" | "fp8" | "nvfp4" | "mxfp8"
   >("auto");
@@ -2130,6 +2150,7 @@ export function ImagesPage({
     "auto",
   );
   const [int8Attention, setInt8Attention] = useState<Int8AttentionChoice>("auto");
+  const [loraFuse, setLoraFuse] = useState<LoraFuseChoice>("auto");
   useEffect(() => {
     setTransformerQuant((v) => nvfp4SelectionFallback(v, nvfp4DiffusionKnown, nvfp4Diffusion));
     setTextEncoderQuant((v) => nvfp4SelectionFallback(v, nvfp4DiffusionKnown, nvfp4Diffusion));
@@ -2204,6 +2225,34 @@ export function ImagesPage({
   // Background tabs clamp setInterval, so returning fires one immediate poll.
   const genVisibilityListener = useRef<(() => void) | null>(null);
   const [status, setStatus] = useState<DiffusionStatus | null>(null);
+  const isOwner = useIsAccountOwner();
+  const [swapSetting, setSwapSetting] = useState<ChatImageSwapSetting | null>(null);
+  const [savingSwap, setSavingSwap] = useState(false);
+  useEffect(() => {
+    if (!isOwner || !advancedOpen) return;
+    const request = new AbortController();
+    setSwapSetting(null);
+    void chatImageSwapSetting(undefined, request.signal)
+      .then((value) => {
+        if (!request.signal.aborted) setSwapSetting(value);
+      })
+      .catch((error) => {
+        if (!request.signal.aborted) {
+          toast.error("Could not load chat image swapping", { description: String(error) });
+        }
+      });
+    return () => request.abort();
+  }, [advancedOpen, isOwner]);
+  async function toggleChatImageSwap(on: boolean) {
+    setSavingSwap(true);
+    try {
+      setSwapSetting(await chatImageSwapSetting(on));
+    } catch (error) {
+      toast.error("Could not save chat image swapping", { description: String(error) });
+    } finally {
+      setSavingSwap(false);
+    }
+  }
   const residentReconciledFor = useRef<DiffusionStatus | null>(null);
   const reconcileResidentComponents = useCallback(
     (loaded: DiffusionStatus) => {
@@ -2221,15 +2270,6 @@ export function ImagesPage({
     reconcileResidentComponents(status);
   }, [status, reconcileInitialComponents, reconcileResidentComponents]);
   const { familyOverride, setFamilyOverride, familySelect, opaqueKind, selectorModelId } = useFamilyOverride(status, status?.supported_families);
-  // What the Precision select can load: the host's probed scheme ladder and the next load's family deny list.
-  const precisionAvailability = {
-    denseQuantSupported: hostClass === "dense-quant",
-    denseQuantSchemes,
-    gpuCount,
-    // Disabling needs a known target: only an explicit override names the next load's family.
-    family: pickFamily(familyOverride, false, null),
-    denials: status?.transformer_quant_denials,
-  };
   // A connection is not bound by the resident model's size grid or presets.
   const conditioning = !external && status?.loaded ? (status.conditioning ?? null) : null;
   const sizeLimits = useMemo(() => sizeLimitsFrom(conditioning), [conditioning]);
@@ -3150,7 +3190,15 @@ export function ImagesPage({
   );
 
   // `via`: "import" names what was not applied in its own toast; "vary" restores silently for the Vary run.
-  const restoreSettings = useCallback((image: GalleryImage, exactCaption = false, via: "restore" | "import" | "vary" = "restore") => {
+  const restoreSettings = useCallback((image: GalleryImage, exactCaption = false, via: "restore" | "import" | "vary" = "restore"): boolean => {
+    // An unsupported tab would fall back to Create and pair these settings with Create's draft.
+    const reopened = recipeWorkflowTab(image.workflow);
+    if (!isWorkflowEnabled(reopened, supported)) {
+      toast.warning(`This image was made with ${recipeWorkflowLabel(image.workflow)}, which the loaded model cannot run`, {
+        description: "Load a model that supports it, then restore its settings again.",
+      });
+      return false;
+    }
     const viaConnection = image.model_kind === "connection";
     // Negative prompt only applies when guidance>0 (the base pass's, or Hires CFG's for the refine pass); do not
     // restore a hidden value.
@@ -3172,6 +3220,12 @@ export function ImagesPage({
     // Restore from the BASE batch seed, not this image's derived seed, or a replay with batch_size
     // advances it again.
     if (!viaConnection) setSeed(String(image.batch_seed ?? image.seed));
+    if (via === "restore" && !viaConnection) {
+      const precision = clipPrecisionSelection(image.transformer_quant, image.model_kind);
+      if (precision) setTransformerQuant(precision);
+      const encoderPrecision = clipTextEncoderPrecisionSelection(image.text_encoder_quant, image.model_kind);
+      if (encoderPrecision) setTextEncoderQuant(encoderPrecision);
+    }
     // A Hires fix image records its output size; the Width / Height controls take the base pass.
     const base = hiresBaseSize(image) ?? xyGridCellSize(image) ?? { width: image.width, height: image.height };
     const restored = restorableSize(base.width, base.height, image.workflow, sizeLimits);
@@ -3197,13 +3251,6 @@ export function ImagesPage({
       if (id && Number.isFinite(weight)) restoredLoras.push({ id, weight });
     }
     setLoras(restoredLoras);
-    if (via === "restore") {
-      // The build it ran with: Precision and Text encoder precision apply to the next load (Reapply or a pick).
-      const restoredQuant = recipeTransformerQuant(image);
-      if (restoredQuant) setTransformerQuant(restoredQuant);
-      const restoredEncoder = recipeTextEncoderQuant(image);
-      if (restoredEncoder) setTextEncoderQuant(restoredEncoder);
-    }
     if (typeof image.strength === "number") {
       if (image.workflow === "upscale") setUpscaleStrength(image.strength);
       else setStrength(image.strength);
@@ -3216,11 +3263,6 @@ export function ImagesPage({
     if (maskOptions.maskBlur !== undefined) setMaskBlur(maskOptions.maskBlur);
     if (maskOptions.onlyMasked !== undefined) setInpaintOnlyMasked(maskOptions.onlyMasked);
     if (maskOptions.padding !== undefined) setInpaintPadding(maskOptions.padding);
-    // Conditioning images are not persisted, so every upload is cleared. Edit and Reference reopen
-    // their own workflow, so Generate stays blocked until the inputs are supplied again instead of
-    // replaying as text-to-image; the others return to Create.
-    const reopened: WorkflowId =
-      image.workflow === "edit" ? "edit" : image.workflow === "reference" ? "reference" : "create";
     setWorkflow(reopened);
     // An enhanced run restores the user's prompt with Enhance prompt on, or (exactCaption) the caption it ran with
     // the toggle off. Records without an outcome leave the toggle alone.
@@ -3247,7 +3289,7 @@ export function ImagesPage({
         : undefined;
     const conditioned =
       restoreInputsNote(image) ?? CONDITIONED_WORKFLOW_INPUTS[image.workflow ?? ""];
-    if (via === "vary") return;
+    if (via === "vary") return true;
     if (conditioned) {
       toast.success(`Settings restored. Add ${conditioned} again to reproduce this image.`, rescaled);
     } else {
@@ -3271,14 +3313,12 @@ export function ImagesPage({
         description: `Not applied: ${notApplied.join(", ")}. This model or build does not support them.`,
       });
     }
-    // A different model is offered as a reload, never loaded behind the user's back.
     const reloadModel = via === "restore" ? recipeModelToReload(image, status, ggufQuantLabel) : null;
     if (reloadModel) {
-      toast.info(`This image was made with ${reloadModel}`, {
-        description: `${image.gguf_filename && image.model_kind === "gguf" ? `${image.gguf_filename} is not loaded. ` : ""}Load it from the model picker to reproduce this image; the restored precision applies to that load.`,
-      });
+      toast.info(`This image was made with ${reloadModel}`, { description: recipeModelReloadNote(image, "image") });
     }
-  }, [changeSamplerChoice, samplerOptions.length, sdCaps, setDetailerOptions, setEnhanceOverride, setPromptFor, setShiftValue, setFastCfgOn, setWorkflow, sizeLimits, status, detailerReady, cfgIntervalSupported]);
+    return true;
+  }, [changeSamplerChoice, samplerOptions.length, sdCaps, setDetailerOptions, setEnhanceOverride, setPromptFor, setShiftValue, setFastCfgOn, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported]);
 
   // Like dropping an image on ComfyUI: Unsloth's recipe first, else AUTOMATIC1111 / ComfyUI metadata.
   const importFileRef = useRef<HTMLInputElement>(null);
@@ -3351,13 +3391,12 @@ export function ImagesPage({
           : recipe;
       const settings = recipeSettings(merged, { width, height, steps, guidance });
       const localized = settings.localized_edit;
-      restoreSettings(
+      const restoredOk = restoreSettings(
         {
           ...settings,
           id: "",
           url: "",
           seed: settings.seed ?? 0,
-          batch_index: 0,
           created_at: 0,
           localized_edit:
             localized === "annotate" || localized === "paint" || localized === "mask" ? localized : null,
@@ -3365,6 +3404,7 @@ export function ImagesPage({
         false,
         "import",
       );
+      if (!restoredOk) return false;
       if (settings.seed === null && settings.model_kind !== "connection") setSeed("");
       // A variation seed this model or workflow cannot apply is named below, not left armed (the backend refuses it).
       if (!variationApplies(merged, sdCaps))
@@ -3768,9 +3808,9 @@ export function ImagesPage({
         // And for the Engine select: a worker that failed before publishing leaves the resident provenance, so the
         // seed would not move and the next Reapply would replay the failed pick.
         setEngineSeed("");
-        setPrecisionReseed((n) => n + 1);
-        // A failed load may have freed a previously-loaded model, so resync to the real backend state.
-        void refreshStatus();
+        // A failed load may have freed a previously-loaded model, so resync to the real backend state, then snap the
+        // Advanced selects to what that state says is loaded.
+        void refreshStatus().finally(() => setFailedLoadReseed((n) => n + 1));
         return;
       }
       if (p.phase === null) {
@@ -4067,16 +4107,57 @@ export function ImagesPage({
   // engaged and Precision never advertises a scheme the model is not running. Keyed on the
   // LOAD-TIME half of the record: the backend rewrites the speed/attention/cache entries at
   // GENERATION time, and the whole record threw away a Precision picked but not yet loaded.
+  // Schemes the loaded (else last planned) family or card refuses: disabled in Precision with the reason, and a held
+  // one falls back to Auto rather than being refused at load.
+  // A plan's denials die with the resident it was made beside: a load landing, an eject or an eviction drops them.
+  const residentPrecisionKey = precisionResidentKey(status);
+  useEffect(() => {
+    setPlannedPrecisionOptions(null);
+  }, [residentPrecisionKey]);
+  // And with a failed load, which abandons the pick it planned (the selects snap back to the resident build).
+  useEffect(() => {
+    if (failedLoadReseed > 0) setPlannedPrecisionOptions(null);
+  }, [failedLoadReseed]);
+  const precisionDenials = activePrecisionDenials(
+    status,
+    plannedPrecisionOptions,
+    selectedGpu !== "auto" && gpuChoices.some((d) => String(d.index) === selectedGpu) ? selectedGpu : "auto",
+  );
+  useEffect(() => {
+    setTransformerQuant((v) => deniedSelectionFallback(v, precisionDenials));
+  }, [precisionDenials, transformerQuant]);
+
   const resolvedKey = status?.loaded ? resolvedSeedKey(status.resolved) : null;
   useEffect(() => {
     const record = status?.loaded ? status.resolved : null;
-    if (!record) return;
+    const afterFailedLoad = failedLoadReseed !== handledFailedLoadReseed.current;
+    handledFailedLoadReseed.current = failedLoadReseed;
+    const action = reseedAction(status, record != null, afterFailedLoad);
+    if (action === "auto") {
+      setTransformerQuant("auto");
+      setTextEncoderQuant("auto");
+      setMemoryMode("auto");
+      setAttentionBackend("auto");
+      setInt8Attention("auto");
+      setLoraFuse("auto");
+      return;
+    }
+    if (action !== "record" || !record) return;
     const family = resolvedFamilyOverrideSelection(record.family_override);
     if (family) setFamilyOverride(family);
-    const quant = seededTransformerQuant(record.transformer_quant);
+    const quant = resolvedSelectValue(record.transformer_quant, (v) =>
+      // The engaged value spells "no quant" as "off"; the option is "none".
+      (["auto", "none", "int8", "fp8", "nvfp4", "mxfp8"] as const).find(
+        (o) => o === v || (o === "none" && v === "off"),
+      ) ?? null,
+    );
     if (quant) setTransformerQuant(quant);
-    // "off" maps to Dense, NOT Default, or a pinned Dense would silently take the family scheme.
-    const encoder = seededTextEncoderQuant(record.text_encoder_quant);
+    const encoder = resolvedSelectValue(record.text_encoder_quant, (v) =>
+      // "off" maps to Dense, NOT Default, or a pinned Dense would silently take the family scheme.
+      (["auto", "none", "fp8", "fp8_dynamic", "int8", "nvfp4"] as const).find(
+        (o) => o === v || (o === "none" && v === "off"),
+      ) ?? null,
+    );
     if (encoder) setTextEncoderQuant(encoder);
     const memory = resolvedSelectValue(record.memory_mode, (v) =>
       (["auto", "fast", "balanced", "low_vram"] as const).find((o) => o === v) ?? null,
@@ -4090,20 +4171,10 @@ export function ImagesPage({
     if (attention) setAttentionBackend(attention);
     const int8 = int8AttentionSelection(record.int8_attention);
     if (int8) setInt8Attention(int8);
+    const fuse = loraFuseSelection(record.lora_fuse);
+    if (fuse) setLoraFuse(fuse);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- resolvedKey stands for the record
-  }, [resolvedKey]);
-  // A refused or failed load leaves the resident record (and so resolvedKey) as it was: put the Precision selects
-  // back on what is loaded, or they keep advertising the scheme that never engaged.
-  useEffect(() => {
-    if (precisionReseed === 0) return;
-    const record = status?.loaded ? status.resolved : null;
-    if (!record) return;
-    const quant = seededTransformerQuant(record.transformer_quant);
-    if (quant) setTransformerQuant(quant);
-    const encoder = seededTextEncoderQuant(record.text_encoder_quant);
-    if (encoder) setTextEncoderQuant(encoder);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per failure, on the record as it is then
-  }, [precisionReseed]);
+  }, [resolvedKey, failedLoadReseed]);
 
   const bakedLorasFor = useCallback(
     (repoId: string, preserveSelection = false): LoraSpecInput[] => {
@@ -4127,6 +4198,8 @@ export function ImagesPage({
         attention_backend: attentionBackend === "auto" ? undefined : attentionBackend,
         // Always sent: the backend reads "auto" as no per-load override.
         int8_attention: int8Attention,
+        // Only an explicit choice: auto leaves the env switch in charge, as on an older backend.
+        lora_fuse: loraFuse === "auto" ? undefined : loraFuse,
         memory_mode: memoryMode === "auto" ? undefined : memoryMode,
         transformer_cache: transformerCache === "auto" ? undefined : transformerCache,
         family_override: familyOverrideRequired ? explicitFamily(familyOverride) : undefined,
@@ -4151,6 +4224,7 @@ export function ImagesPage({
       textEncoderQuant,
       attentionBackend,
       int8Attention,
+      loraFuse,
       memoryMode,
       transformerCache,
       familyOverride,
@@ -4253,6 +4327,7 @@ export function ImagesPage({
           text_encoder_quant: advanced.text_encoder_quant,
           attention_backend: advanced.attention_backend,
           int8_attention: advanced.int8_attention,
+          lora_fuse: advanced.lora_fuse,
           memory_mode: advanced.memory_mode,
           transformer_cache: advanced.transformer_cache,
           family_override: advanced.family_override,
@@ -4273,11 +4348,10 @@ export function ImagesPage({
         // A refused load keeps the resident model and its provenance, so the seed would not move: reseed the
         // Engine select from the resident build rather than replay the refused pick on the next Reapply.
         setEngineSeed("");
-        setPrecisionReseed((n) => n + 1);
         dismissLoadToast();
         if (!offerLoadAnywayFor(err)) reportLoadFailure(err, "Failed to start load");
         setBusy(null);
-        void refreshStatus();
+        void refreshStatus().finally(() => setFailedLoadReseed((n) => n + 1));
         return settle(false);
       } finally {
         savePoll.stop();
@@ -4472,6 +4546,8 @@ export function ImagesPage({
       pickToast.dismiss(pendingStagedLoad.current?.toastId);
       pendingStagedLoad.current = null;
       stagedLoadDeferred.current = false;
+      // The canceled pick planned the Precision denials; the resident build's status describes the next load again.
+      setPlannedPrecisionOptions(null);
       // Staging starts no load, so the optimistic label must be reverted here, for this job's pick only.
       if (quantRevert.current && quantRevert.current === stagedQuantRevert.current) {
         revertPick(quantRevert.current);
@@ -4668,6 +4744,13 @@ export function ImagesPage({
           pickToast.dismiss(pickToastId);
           dropReleasedPick(ownRevert);
           return true;
+        }
+        if (!downloadOnly) {
+          setPlannedPrecisionOptions({
+            gpu: gpuSelectionKey(advanced.gpu_ids),
+            options: plan.precision_options ?? null,
+            repos: [repoId, opts.displayRepoId],
+          });
         }
         if (downloadOnly && plan.plan_failed) {
           throw new Error("Required asset metadata is incomplete. Retry when it is available.");
@@ -6439,32 +6522,26 @@ export function ImagesPage({
           && !isNativeEngineStatus(status)) ? (
         <AdvancedSelect
           label="Precision"
-          hint="How the model computes. Auto picks the fastest precision the hardware supports (INT8 on every capable GPU, then FP8 where the card has it) and quantises the transformer onto low-precision tensor cores. A GGUF pick reaches it by loading the FULL base model instead of the GGUF, and falls back to the GGUF as-is when the device, VRAM or disk can't take it; an official pipeline is already dense and is quantised in place, falling back to plain BF16. Off runs the checkpoint as-is."
+          hint="How the model computes. Auto picks per model and GPU: usually INT8 (or FP8 where the card has it), quantising the transformer onto low-precision tensor cores, but it keeps BF16 for models where quantising was measured as no faster or visibly different, so Auto is not always the fastest choice. The loaded build reports what Auto picked. A GGUF pick reaches it by loading the FULL base model instead of the GGUF, and falls back to the GGUF as-is when the device, VRAM or disk can't take it; an official pipeline is already dense and is quantised in place, falling back to plain BF16. Off runs the checkpoint as-is."
           badge={<ResolvedBadge status={status} controlKey="transformer_quant" />}
           value={transformerQuant}
           onValueChange={(v) => setTransformerQuant(v as typeof transformerQuant)}
-          disabledReasons={precisionDisabledReasons(
-            [["fp8", "FP8"], ["int8", "INT8"], ["nvfp4", "NVFP4"], ["mxfp8", "MXFP8"]],
-            precisionAvailability,
-          )}
-          advisoryReasons={precisionAdvisoryReasons(
-            [["fp8", "FP8"], ["int8", "INT8"], ["nvfp4", "NVFP4"], ["mxfp8", "MXFP8"]],
-            status?.loaded ? status.family : null,
-            status?.transformer_quant_denials,
-          )}
           options={[
-            ["auto", "Auto (fastest for GPU)"],
+            ["auto", "Auto (per model and GPU)"],
             ["none", "Off (run the checkpoint as-is)"],
             // Mac and CPU-only hosts cannot run the dense tensor-core path these schemes need.
             ...(hostOffersDensePrecision(hostClass)
-              ? withNvfp4Option(
-                  [
-                    ["fp8", "FP8"],
-                    ["int8", "INT8"],
-                    ["nvfp4", "NVFP4 (Blackwell)"],
-                    ["mxfp8", "MXFP8 (Blackwell)"],
-                  ] as [string, string][],
-                  nvfp4Diffusion,
+              ? withPrecisionDenials(
+                  withNvfp4Option(
+                    [
+                      ["fp8", "FP8"],
+                      ["int8", "INT8"],
+                      ["nvfp4", "NVFP4 (Blackwell)"],
+                      ["mxfp8", "MXFP8 (Blackwell)"],
+                    ] as SelectOption[],
+                    nvfp4Diffusion,
+                  ),
+                  precisionDenials,
                 )
               : []),
           ]}
@@ -6494,7 +6571,7 @@ export function ImagesPage({
             ["fp8_dynamic", "FP8 (compute)"],
             ["int8", "INT8"],
             ["nvfp4", "NVFP4"],
-          ] as [string, string][],
+          ] as SelectOption[],
           nvfp4Diffusion,
         )}
       />
@@ -6554,7 +6631,7 @@ export function ImagesPage({
       {gpuChoices.length > 0 && (
         <AdvancedSelect
           label="GPU"
-          hint="Which card this model loads on. Auto uses whichever device torch is pointing at, which on a mixed box is not necessarily the largest. An image model is never split across cards, so this is one choice, not a pool."
+          hint={`Which card this model loads on. Auto starts on whichever device torch is pointing at, which on a mixed box is not necessarily the largest, and on a computer with several GPUs may put the text encoder, or a copy of the model for the guidance pass, on a second card. Picking a card keeps the whole model on that card. Multi-GPU means the cards inside this one computer: using two machines (for example two DGX Sparks) for one image is not part of this release. ${MULTI_GPU_BATCH_NOTE}`}
           value={selectedGpu}
           onValueChange={setSelectedGpu}
           options={[
@@ -6590,6 +6667,22 @@ export function ImagesPage({
         </span>
         <Switch checked={cpuOffload} onCheckedChange={setCpuOffload} />
       </div>
+      {isOwner && swapSetting && (
+        <div className="flex items-center justify-between">
+          <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+            Swap models for chat images
+            <InfoHint>{swapSetting.managed_by_env
+              ? "Configured by UNSLOTH_CHAT_IMAGE_SWAP."
+              : "Let chat load an image generator when you ask for an image, then resume with the same chat model."}</InfoHint>
+          </span>
+          <Switch
+            aria-label="Swap models for chat images"
+            checked={swapSetting.enabled}
+            disabled={savingSwap || swapSetting.managed_by_env}
+            onCheckedChange={toggleChatImageSwap}
+          />
+        </div>
+      )}
       <div className="flex items-center justify-between">
         <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
           {ALLOW_OVERSIZED_LABEL}
@@ -7522,6 +7615,16 @@ export function ImagesPage({
                       Folders
                     </Button>
                   </div>
+                </div>
+                <div className="mt-2">
+                  <AdvancedSelect
+                    label={LORA_FUSE_CONTROL_LABEL}
+                    hint={LORA_FUSE_CONTROL_HINT}
+                    badge={<ResolvedBadge status={status} controlKey="lora_fuse" />}
+                    value={loraFuse}
+                    onValueChange={(v) => setLoraFuse(v as LoraFuseChoice)}
+                    options={LORA_FUSE_OPTIONS}
+                  />
                 </div>
                 <OnDeviceFoldersDialog
                   open={loraFoldersOpen}
