@@ -29,11 +29,7 @@ import {
   useShortcutLabel,
 } from "@/features/settings/hooks/use-shortcut";
 import { useT, type TranslationKey } from "@/i18n";
-import {
-  haystackHasTerms,
-  searchHaystack,
-  searchTerms,
-} from "@/lib/search-match";
+import { paletteFilter } from "@/lib/palette-filter";
 import { cn } from "@/lib/utils";
 import { useCommandPaletteStore } from "@/stores/command-palette";
 import {
@@ -58,7 +54,7 @@ import { AiSpeechIcon, Settings01Icon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { Command as CommandPrimitive, defaultFilter } from "cmdk";
+import { Command as CommandPrimitive } from "cmdk";
 import { type ComponentProps, useEffect, useState } from "react";
 
 // Surface, header and rows follow chat search (chat-search-dialog.tsx).
@@ -226,31 +222,6 @@ function WorkspaceItem({
       {label && <PaletteShortcut>{label}</PaletteShortcut>}
     </PaletteItem>
   );
-}
-
-const paletteHaystacks = new Map<string, string>();
-function paletteHaystack(value: string, keywords: readonly string[]): string {
-  const key = `${value}\n${keywords.join("\n")}`;
-  let haystack = paletteHaystacks.get(key);
-  if (haystack === undefined) {
-    if (paletteHaystacks.size > 500) {
-      paletteHaystacks.clear();
-    }
-    haystack = searchHaystack(value, ...keywords);
-    paletteHaystacks.set(key, haystack);
-  }
-  return haystack;
-}
-
-function paletteFilter(value: string, search: string, keywords?: string[]) {
-  const terms = searchTerms(search);
-  if (terms.length === 0) {
-    return 1;
-  }
-  if (haystackHasTerms(paletteHaystack(value, keywords ?? []), terms)) {
-    return defaultFilter(value, search, keywords) || 0.001;
-  }
-  return defaultFilter(value, search);
 }
 
 function PaletteContent() {

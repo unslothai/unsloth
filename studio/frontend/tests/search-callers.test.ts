@@ -72,7 +72,7 @@ test("search boxes use the shared word matcher", () => {
     "features/scheduled-tasks/tasks-page.tsx",
     "features/settings/components/recent-dictations-view.tsx",
     "features/recipe-studio/components/block-sheet.tsx",
-    "components/command-palette.tsx",
+    "lib/palette-filter.ts",
   ]) {
     assert.match(readSrc(file), /searchTerms\(/, file);
   }
@@ -82,6 +82,6 @@ test("search boxes use the shared word matcher", () => {
   );
   assert.match(
     readSrc("components/command-palette.tsx"),
-    /defaultFilter\(value, search, keywords\) \|\| 0\.001/,
+    /filter=\{paletteFilter\}/,
   );
 });
