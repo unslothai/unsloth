@@ -34,8 +34,6 @@ export const PLUS_MENU_ORDER: PlusMenuItemId[] = [
   "projects",
 ];
 
-// Chat with files and Skills sit at the top level; everything else, MCP and Memory included, lives
-// under "More". Projects is a workspace the user opts into, not a per-message attachment.
 const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
   deepResearch: true,
   chatWithFiles: true,

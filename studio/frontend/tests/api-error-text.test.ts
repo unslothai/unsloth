@@ -172,7 +172,6 @@ test("a learned memory error without a JSON body shows the fallback", async () =
     },
   }).outputText;
   const requestMemory = runInNewContext(`${code}; requestLearnedMemory`, {
-    // The declaration is exported; the transpiled module assigns it here.
     exports: {},
     authFetch,
     formatApiErrorBody: formatFastApiError.formatApiErrorBody,

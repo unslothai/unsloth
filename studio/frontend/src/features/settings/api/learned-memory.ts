@@ -54,7 +54,6 @@ function parseMemory(body: unknown): LearnedMemory {
   };
 }
 
-/** Reads, or with `patch` writes, the memory a project (or personal, with no project_id) holds. */
 export async function requestLearnedMemory(
   query: string,
   patch?: object,
