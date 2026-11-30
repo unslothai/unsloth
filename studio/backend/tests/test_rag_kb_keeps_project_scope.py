@@ -153,3 +153,24 @@ def test_comparing_both_project_reports_keeps_both_sources(rag_conn, bow_embeddi
     )
     assert len(fact_sources) == 5
     assert {s["documentId"] for s in fact_sources} == {"plan"}
+
+
+@pytest.mark.parametrize(
+    "query, scope",
+    [
+        ("Compare both attached documents on the thread upload.", {"scope_thread_id": "T"}),
+        ("Compare all reports in the knowledge base on company policy.", {"scope_kb_id": "K"}),
+    ],
+)
+def test_attachment_or_kb_comparison_does_not_pull_project_sources(rag_conn, query, scope):
+    _add_doc(rag_conn, "thread_T", "t1", "thread one.pdf", "thread upload alpha")
+    _add_doc(rag_conn, "thread_T", "t2", "thread two.pdf", "thread upload bravo")
+    _add_doc(rag_conn, "kb_K", "k1", "company one.pdf", "company policy alpha")
+    _add_doc(rag_conn, "kb_K", "k2", "company two.pdf", "company policy bravo")
+    _add_doc(rag_conn, "project_P", "p1", "project one.pdf", "unrelated roadmap")
+    _add_doc(rag_conn, "project_P", "p2", "project two.pdf", "unrelated budget")
+
+    _, sources = tool.search_knowledge_base_with_sources(
+        query = query, scope_project_id = "P", top_k = 2, mode = "lexical", **scope
+    )
+    assert {s["documentId"] for s in sources} & {"p1", "p2"} == set()
