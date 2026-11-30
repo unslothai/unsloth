@@ -1102,3 +1102,730 @@ def test_portable_resume_loads_cpu_moments_on_the_host():
     s = w.engine.slots[id(p)]
     assert torch.equal(s.exp_avg, saved["state"][name]["exp_avg"]) and float(s.step) == 1
     w.close()
+
+
+# Gradient accumulation offload: each micro-batch's gradient goes to a host accumulator and is freed on the GPU.
+
+
+def _run_ga_offload(
+    m,
+    steps,
+    clip,
+    ga,
+    dtype = torch.float32,
+    model = None,
+    data = None,
+    check_freed = True,
+):
+    model = model if model is not None else _model()
+    opt = _optimizer(model)
+    final = {"v": True}
+    wrapper = m.CpuOptimizerStep(
+        opt,
+        max_grad_norm = clip,
+        is_final = lambda: final["v"],
+        model = model,
+        threads = 2,
+        seed = SEED,
+        accumulate = True,
+        accumulator_dtype = dtype,
+    )
+    data = data if data is not None else _batches(steps * ga)
+    norms = []
+    for s in range(steps):
+        for k in range(ga):
+            final["v"] = k == ga - 1
+            x, y = data[s * ga + k]
+            _loss(model, x, y, ga).backward()
+            if check_freed:
+                assert all(p.grad is None for p in wrapper.owned.values())
+        if clip > 0:
+            norms.append(float(wrapper.flush(clip)))
+        opt.step()
+        opt.zero_grad(set_to_none = True)
+    torch.cuda.synchronize()
+    return model, opt, wrapper, norms
+
+
+def _run_reference_fp32_acc(steps, clip, ga):
+    """Standard gradient accumulation with float32 gradients for the large weights (summed in micro-batch order,
+    rounded to bfloat16 once), stepped by zoo's CPU SR AdamW; the small weights accumulate on the GPU as usual."""
+    zoo = _zoo()
+    model = _model()
+    opt = _optimizer(model)
+    big = [(p, g) for g in opt.param_groups for p in g["params"] if p.numel() >= 4096]
+    masters = [torch.nn.Parameter(p.detach().cpu().clone()) for p, _ in big]
+    cpu_opt = torch.optim.AdamW(
+        [dict(params = [q], weight_decay = g["weight_decay"]) for q, (_, g) in zip(masters, big)],
+        lr = LR,
+        betas = (0.9, 0.99),
+        eps = 1e-8,
+        fused = True,
+    )
+    assert zoo.enable_cpu_bf16_stochastic_rounding(cpu_opt, seed = SEED)
+    data = _batches(steps * ga)
+    norms = []
+    for s in range(steps):
+        acc = [None] * len(big)
+        for k in range(ga):
+            x, y = data[s * ga + k]
+            _loss(model, x, y, ga).backward()
+            for i, (p, _) in enumerate(big):
+                g = p.grad.detach().cpu().float()
+                acc[i] = g if acc[i] is None else acc[i].add_(g)
+                p.grad = None
+        small = [p for g in opt.param_groups for p in g["params"] if p.grad is not None]
+        total = sum(float(torch.linalg.vector_norm(a, dtype = torch.float32)) ** 2 for a in acc)
+        total += float(
+            torch.stack(
+                [
+                    n * n
+                    for n in torch._foreach_norm([p.grad for p in small], 2, dtype = torch.float32)
+                ]
+            ).sum()
+        )
+        norms.append(math.sqrt(total))
+        c = min(1.0, clip / (math.sqrt(total) + 1e-6)) if clip > 0 else 1.0
+        cpu_opt.grad_scale = torch.tensor(1.0 / c, dtype = torch.float32) if c != 1.0 else None
+        for q, a in zip(masters, acc):
+            q.grad = a.to(torch.bfloat16)
+        cpu_opt.step()
+        if c != 1.0:
+            torch._foreach_mul_([p.grad for p in small], c)
+        opt.step()
+        with torch.no_grad():
+            for q, (p, _) in zip(masters, big):
+                p.copy_(q.detach().to("cuda"))
+        opt.zero_grad(set_to_none = True)
+    return model, norms
+
+
+@cuda
+@pytest.mark.gpu
+@native_and_eager
+def test_ga_offload_bfloat16_is_bitwise_standard_accumulation(monkeypatch, native):
+    # bfloat16 host accumulation adds in the order and rounding of autograd's GPU accumulation: bitwise.
+    _zoo()
+    monkeypatch.setenv("UNSLOTH_CPU_SR_NATIVE", native)
+    _native_or_skip(native)
+    m = _load()
+    model, opt, wrapper, _ = _run_ga_offload(m, 4, 0.0, 4, dtype = torch.bfloat16)
+    ref, *_ = _run_reference(m, 4, clip = 0.0, ga = 4)
+    kept, _, kept_wrapper, _ = _run_cpu_step(
+        m, 4, clip = 0.0, ga = 4
+    )  # today's path: gradients on the GPU
+    engine = wrapper.engine
+    assert (
+        engine.acc_adds == 4 * 4 * 2 and engine.acc_steps == 4 * 2 and wrapper.hook_steps == 4 * 2
+    )
+    assert (
+        engine.acc_direct == 4 * 2
+    )  # each step's first micro-batch lands in the accumulator itself
+    assert kept_wrapper.engine.acc_adds == 0
+    route = engine.sr_native_updates if native == "1" else engine.sr_eager_updates
+    assert route == 8
+    for a, b, c in zip(model.parameters(), ref.parameters(), kept.parameters()):
+        assert _same(a, b) and _same(a, c)
+
+
+@cuda
+@pytest.mark.gpu
+def test_ga_offload_float32_is_bitwise_float32_accumulation():
+    m = _load()
+    model, opt, wrapper, _ = _run_ga_offload(m, 4, 0.0, 4)
+    ref, _ = _run_reference_fp32_acc(4, 0.0, 4)
+    assert wrapper.engine.acc_dtype == torch.float32 and wrapper.engine.acc_steps == 8
+    assert all(
+        s.grad is None and s.acc.dtype == torch.float32 for s in wrapper.engine.slots.values()
+    )
+    for a, b in zip(model.parameters(), ref.parameters()):
+        assert _same(a, b)
+
+
+@cuda
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16], ids = ["fp32", "bf16"])
+def test_ga_offload_clips_the_accumulated_gradient(dtype):
+    # The first step clips with the exact norm of the accumulated gradients (bitwise vs the reference); later
+    # steps estimate it during backward like the GA = 1 path, and every flush returns the exact norm.
+    m = _load()
+    one, _, w1, n1 = _run_ga_offload(m, 1, 0.05, 4, dtype = dtype)
+    if dtype == torch.float32:
+        ref, ref_norms = _run_reference_fp32_acc(1, 0.05, 4)
+    else:
+        ref, *_, ref_norms = _run_reference(m, 1, clip = 0.05, ga = 4)
+    assert ref_norms[0] > 0.05 * 2, "the clip is not active: this check would prove nothing"
+    for a, b in zip(one.parameters(), ref.parameters()):
+        assert _same(a, b)
+    assert abs(n1[0] - ref_norms[0]) <= 1e-5 * ref_norms[0]
+    assert w1.engine.acc_steps == 2 and w1.hook_steps == 2  # stepped at optimizer.step()
+    model, _, w, norms = _run_ga_offload(m, 6, 0.05, 4, dtype = dtype)
+    if dtype == torch.float32:
+        _, ref6 = _run_reference_fp32_acc(6, 0.05, 4)
+        assert all(abs(a - b) <= 1e-2 * b for a, b in zip(norms, ref6)), (norms, ref6)
+    assert w.engine.acc_steps == 12 and w.engine.updates == 12
+    assert all(torch.isfinite(p).all() for p in model.parameters())
+
+
+def _f32_model(seed = 0):
+    """bfloat16 weights computed in float64: every row is independent, so a batch split in micro-batches changes only
+    how the weight gradients are rounded (to bfloat16, per micro-batch or once)."""
+
+    class Lin(torch.nn.Linear):
+        def forward(self, x):
+            return torch.nn.functional.linear(x.double(), self.weight.double(), self.bias.double())
+
+    torch.manual_seed(seed)
+    model = torch.nn.Sequential(
+        Lin(64, 128), torch.nn.GELU(), Lin(128, 96), torch.nn.GELU(), Lin(96, 32)
+    )
+    return model.to("cuda", torch.bfloat16)
+
+
+def _token_batches(
+    steps,
+    ga,
+    rows = 16,
+):
+    """Uneven micro-batches: the loss is a sum over rows normalized by the rows in the whole step (num_items_in_batch)."""
+    g = torch.Generator().manual_seed(2)
+    out = []
+    for _ in range(steps):
+        sizes = [rows // ga + (k - ga // 2) for k in range(ga)]  # e.g. 2, 3, 4, 5 rows
+        for n in sizes:
+            out.append(
+                (
+                    torch.randn(n, 64, generator = g).to("cuda"),
+                    torch.randn(n, 32, generator = g).to("cuda"),
+                )
+            )
+    return out
+
+
+def _bf16_ulp(t):
+    t = t.float().abs()
+    return torch.where(
+        t > 0,
+        torch.exp2(torch.floor(torch.log2(t.clamp_min(1e-30))) - 7),
+        torch.full_like(t, 2.0**-133),
+    )
+
+
+@cuda
+@pytest.mark.gpu
+def test_ga4_equals_ga1_with_4x_batch_within_rounding():
+    """GA 4 (micro-batches of 2..5 rows, loss / num_items_in_batch) vs GA 1 on the same 14 rows at once.
+    Derived bound per element of the gradient that reaches the step: each micro-batch gradient is rounded to bfloat16
+    (unit roundoff 2^-8 each), the float32 sum is rounded once more, the GA 1 gradient once: so
+    |G4 - G1| <= 2^-8 * sum_k |g_k| + ulp(G1) (the float64 forward's own error is far below that). One AdamW step moves a
+    weight by at most lr * (1 + wd * |w|) (|m / sqrt(v)| = 1 on the first step) plus under one bfloat16 spacing of
+    stochastic rounding, so the two runs' weights differ by at most twice that."""
+    _zoo()
+    m = _load()
+    ga, lr, wd = 4, 1e-5, 0.05
+    data = _token_batches(1, ga)
+    num = sum(int(x.shape[0]) for x, _ in data)
+
+    def loss_of(model, x, y):
+        return (model(x) - y.double()).pow(2).sum() / num
+
+    def train(accumulate):
+        model = _f32_model()
+        opt = torch.optim.AdamW(_groups(model), lr = lr, betas = (0.9, 0.99), eps = 1e-8, fused = True)
+        final = {"v": True}
+        w = m.CpuOptimizerStep(
+            opt,
+            is_final = lambda: final["v"],
+            model = model,
+            threads = 2,
+            seed = SEED,
+            accumulate = accumulate,
+            accumulator_dtype = torch.float32 if accumulate else None,
+        )
+        total, accs = 0.0, None
+        if accumulate:
+            for k, (x, y) in enumerate(data):
+                final["v"] = k == ga - 1
+                loss = loss_of(model, x, y)
+                loss.backward()
+                total += float(loss.detach())
+            w.engine.wait_all()
+            accs = [w.engine.slots[id(p)].acc.clone() for p in w.owned.values()]
+        else:
+            loss = loss_of(model, torch.cat([c[0] for c in data]), torch.cat([c[1] for c in data]))
+            loss.backward()
+            total = float(loss)
+        opt.step()
+        opt.zero_grad(set_to_none = True)
+        torch.cuda.synchronize()
+        return model, w, accs, total
+
+    ga4, w4, accs, loss4 = train(True)
+    ga1, w1, _, loss1 = train(False)
+    assert w4.engine.acc_adds == ga * len(w4.owned) == 8 and w1.engine.acc_adds == 0
+    assert abs(loss4 - loss1) <= 1e-12 * abs(loss1)
+    # The accumulated gradient against the GA 1 gradient, from the same starting weights.
+    model = _f32_model()
+    loss_of(model, torch.cat([c[0] for c in data]), torch.cat([c[1] for c in data])).backward()
+    big = [p for p in model.parameters() if p.numel() >= 4096]
+    g1 = [p.grad.float().cpu() for p in big]
+    parts = []
+    for cx, cy in data:
+        model.zero_grad(set_to_none = True)
+        loss_of(model, cx, cy).backward()
+        parts.append([p.grad.float().abs().cpu() for p in big])
+    assert len(accs) == len(g1) == 2
+    for i, (acc, want) in enumerate(zip(accs, g1)):
+        bound = 2.0**-8 * sum(part[i] for part in parts) + _bf16_ulp(want)
+        got = acc.to(torch.bfloat16).float()
+        assert bool(((got - want).abs() <= bound).all()), float(((got - want).abs() - bound).max())
+    for a, b in zip(ga1.parameters(), ga4.parameters()):
+        if a.numel() < 4096:
+            continue
+        step = lr * (1 + wd * a.float().abs())
+        bound = 2 * (step + _bf16_ulp(a.float().abs() + step))
+        assert bool(((a.float() - b.float()).abs() <= bound).all())
+
+
+@cuda
+@pytest.mark.gpu
+def test_ga_offload_frees_gpu_gradients_between_micro_batches():
+    m = _load()
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(*[torch.nn.Linear(2048, 2048, bias = False) for _ in range(4)]).to(
+        "cuda", torch.bfloat16
+    )
+    grads = sum(p.numel() * 2 for p in model.parameters())
+    x = torch.randn(4, 2048, device = "cuda", dtype = torch.bfloat16)
+
+    def peak(accumulate):
+        opt = torch.optim.AdamW(model.parameters(), lr = 1e-4)
+        final = {"v": False}
+        w = m.CpuOptimizerStep(
+            opt, is_final = lambda: final["v"], model = model, threads = 1, accumulate = accumulate
+        )
+        for k in range(3):
+            final["v"] = k == 2
+            model(x).float().pow(2).mean().backward()
+            torch.cuda.synchronize()
+            if k == 1:
+                held = torch.cuda.memory_allocated()
+        opt.step()
+        opt.zero_grad(set_to_none = True)
+        torch.cuda.synchronize()
+        w.close()
+        return held
+
+    kept, freed = peak(False), peak(True)
+    assert kept - freed >= grads * 0.95, (kept, freed, grads)
+
+
+@cuda
+@pytest.mark.gpu
+def test_ga_offload_resume_matches_uninterrupted():
+    m = _load()
+    data = _batches(6 * 4)
+    full, *_ = _run_ga_offload(m, 6, 0.0, 4, data = data)
+    model, opt, wrapper, _ = _run_ga_offload(m, 3, 0.0, 4, data = data)
+    saved = opt.state_dict()
+    weights = [p.detach().clone() for p in model.parameters()]
+    wrapper.close()
+    resumed = _model()
+    with torch.no_grad():
+        for p, w in zip(resumed.parameters(), weights):
+            p.copy_(w)
+    opt2 = _optimizer(resumed)
+    final = {"v": True}
+    w2 = m.CpuOptimizerStep(
+        opt2,
+        is_final = lambda: final["v"],
+        model = resumed,
+        threads = 2,
+        seed = SEED,
+        accumulate = True,
+        accumulator_dtype = torch.float32,
+    )
+    opt2.load_state_dict(saved)
+    for s in range(3, 6):
+        for k in range(4):
+            final["v"] = k == 3
+            x, y = data[s * 4 + k]
+            _loss(resumed, x, y, 4).backward()
+        opt2.step()
+        opt2.zero_grad(set_to_none = True)
+    torch.cuda.synchronize()
+    for a, b in zip(resumed.parameters(), full.parameters()):
+        assert _same(a, b)
+    assert w2.engine.acc_steps == 3 * 2
+
+
+@cuda
+@pytest.mark.gpu
+def test_ga_offload_abandoned_accumulation_is_reset_by_zero_grad():
+    m = _load()
+    data = _batches(8)
+    model = _model()
+    opt = _optimizer(model)
+    final = {"v": False}
+    w = m.CpuOptimizerStep(
+        opt,
+        is_final = lambda: final["v"],
+        model = model,
+        threads = 1,
+        seed = SEED,
+        accumulate = True,
+        accumulator_dtype = torch.float32,
+    )
+    for x, y in data[:2]:
+        _loss(model, x, y, 4).backward()
+    opt.zero_grad(set_to_none = True)  # abandoned: the next step must not see these micro-batches
+    assert all(s.acc_n == 0 for s in w.engine.slots.values())
+    for k, (x, y) in enumerate(data[4:8]):
+        final["v"] = k == 3
+        _loss(model, x, y, 4).backward()
+    opt.step()
+    torch.cuda.synchronize()
+    want = _model()
+    wopt = _optimizer(want)
+    wfinal = {"v": False}
+    ww = m.CpuOptimizerStep(
+        wopt,
+        is_final = lambda: wfinal["v"],
+        model = want,
+        threads = 1,
+        seed = SEED,
+        accumulate = True,
+        accumulator_dtype = torch.float32,
+    )
+    for k, (x, y) in enumerate(data[4:8]):
+        wfinal["v"] = k == 3
+        _loss(want, x, y, 4).backward()
+    wopt.step()
+    torch.cuda.synchronize()
+    for a, b in zip(model.parameters(), want.parameters()):
+        assert _same(a, b)
+    w.close()
+    ww.close()
+
+
+@cuda
+@pytest.mark.gpu
+def test_ga_offload_weight_without_a_last_micro_batch_gradient_still_steps():
+    # A weight used only in earlier micro-batches (an unrouted expert) is stepped at optimizer.step().
+    m = _load()
+    model = _model()
+    opt = _optimizer(model)
+    final = {"v": False}
+    w = m.CpuOptimizerStep(
+        opt,
+        is_final = lambda: final["v"],
+        model = model,
+        threads = 1,
+        seed = SEED,
+        accumulate = True,
+        accumulator_dtype = torch.float32,
+    )
+    last = model[3].weight
+    before = last.detach().clone()
+    x, y = _batches(1)[0]
+    _loss(model, x, y).backward()
+    final["v"] = True
+    last.requires_grad_(False)
+    _loss(model, x, y).backward()
+    last.requires_grad_(True)
+    opt.step()
+    torch.cuda.synchronize()
+    assert w.late_steps == 1 and w.engine.acc_steps == 2 and not torch.equal(before, last)
+    w.close()
+
+
+def test_ga_offload_kill_switch_and_accumulator_dtype(monkeypatch):
+    m = _load()
+    monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD", raising = False)
+    planned, unplanned = types.SimpleNamespace(), types.SimpleNamespace()
+    planned.__dict__[m._GA_FLAG] = True
+    assert m.ga_offload_mode() == "auto"
+    assert (
+        m.ga_offload_enabled(planned)
+        and not m.ga_offload_enabled(unplanned)
+        and not m.ga_offload_enabled()
+    )
+    for off in ("0", "false", "off"):
+        monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD", off)
+        assert not m.ga_offload_enabled(planned)
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD", "1")
+    assert m.ga_offload_enabled(unplanned)
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE", "bf16")
+    assert m.ga_accumulator_dtype(10) == torch.bfloat16
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE", "float32")
+    fake = types.SimpleNamespace(virtual_memory = lambda: types.SimpleNamespace(available = 64 << 30))
+    monkeypatch.setitem(sys.modules, "psutil", fake)
+    assert m.ga_accumulator_dtype(10) == torch.float32
+    # float32 would not fit the host's RAM:
+    assert m.ga_accumulator_dtype(1 << 60) == torch.bfloat16
+    monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE")
+    assert (
+        m.ga_accumulator_dtype(10) == torch.bfloat16
+    )  # standard accumulation's rounding by default
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_STAGE_MB", "64")
+    assert m._stage_numel() == 64 << 19
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_STAGE_MB", "x")
+    assert m._stage_numel() is None
+
+
+def test_ring_hands_out_regions_first_in_first_out():
+    m = _load()
+    ring = m._Ring(10)
+    a, _ = ring.take(4)
+    b, _ = ring.take(4)
+    assert (a, b) == (0, 4)
+    ring.give(a)
+    c, _ = ring.take(4)  # does not fit after b (8 + 4 > 10): wraps to the start, before b
+    assert c == 0
+    ring.give(c)  # given back before b (an error before its job was queued): reclaimed only after b
+    assert [r[0] for r in ring.live] == [4, 0]
+    ring.give(b)
+    assert not ring.live
+    big, view = ring.take(16)  # larger than the arena: regrown once empty
+    assert big == 0 and view.numel() == 16 and ring.size == 16
+
+
+@cuda
+@pytest.mark.gpu
+@pytest.mark.parametrize("ga_offload", ["1", "0", "auto", "auto_planned"])
+def test_installer_engages_ga_offload_by_gradient_accumulation(monkeypatch, ga_offload):
+    _zoo()
+    m = _load()
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP", "1")
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_THREADS", "1")
+    if ga_offload in ("1", "0"):
+        monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD", ga_offload)
+    else:
+        monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD", raising = False)
+    on = ga_offload in ("1", "auto_planned")
+    monkeypatch.delenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE", raising = False)
+    model = _model()
+
+    class Trainer:
+        def create_scheduler(
+            self,
+            num_training_steps,
+            optimizer = None,
+        ):
+            return None
+
+    accelerator = types.SimpleNamespace(clip_grad_norm_ = lambda *a, **k: torch.tensor(0.0))
+    accelerator.gradient_state = types.SimpleNamespace(sync_gradients = False)
+    trainer = Trainer()
+    trainer.model, trainer.accelerator = model, accelerator
+    trainer.args = types.SimpleNamespace(
+        max_grad_norm = 0.0, seed = 1, fp16 = False, gradient_accumulation_steps = 4
+    )
+    if ga_offload == "auto_planned":
+        trainer.__dict__[m._GA_FLAG] = (
+            True  # what the auto-fit planner sets when only the offload fits
+        )
+    m.install_cpu_optimizer_step(trainer)
+    opt = _optimizer(model)
+    trainer.create_scheduler(1, optimizer = opt)
+    w = trainer._unsloth_cpu_optimizer_step
+    assert w.accumulate == on
+    data = _batches(4)
+    for k, (x, y) in enumerate(data):
+        accelerator.gradient_state.sync_gradients = k == 3
+        _loss(model, x, y, 4).backward()
+        if k < 3:
+            held = [p.grad is not None for p in w.owned.values()]
+            assert all(not h for h in held) if on else all(held)
+    opt.step()
+    torch.cuda.synchronize()
+    assert w.engine.acc_adds == (4 * 2 if on else 0) and w.engine.updates == 2
+    w.close()
+
+
+def _load_auto_fit():
+    m = _load()  # the stub package's cpu_offload_step, for auto_fit's relative import
+    spec = importlib.util.spec_from_file_location("_g163_opt.auto_fit", PATH.parent / "auto_fit.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return m, module
+
+
+class _PlanArgs:
+    def __init__(self, **kw):
+        self.gradient_accumulation_steps = 4
+        self.world_size = 1
+        self.n_gpu = 1
+        self.fp16 = False
+        self.optim = "adamw_torch_fused"
+        self.max_grad_norm = 1.0
+        self.per_device_train_batch_size = 1
+        self.max_length = 512
+        self.__dict__.update(kw)
+
+
+class _PlanTrainer:
+    def __init__(self, **kw):
+        self.args = _PlanArgs(**kw)
+        self.optimizer_cls_and_kwargs = None
+
+
+def _plan_model():
+    model = torch.nn.Sequential(
+        *[torch.nn.Linear(1000, 1000, bias = False, dtype = torch.bfloat16) for _ in range(24)]
+    )
+    model._unsloth_full_finetuning = True
+    return model
+
+
+def _fake_psutil(monkeypatch, available):
+    fake = types.SimpleNamespace(virtual_memory = lambda: types.SimpleNamespace(available = available))
+    monkeypatch.setitem(sys.modules, "psutil", fake)
+
+
+def test_auto_fit_leaves_gradient_accumulation_to_the_cpu_step(monkeypatch):
+    """GA > 1 in one process and a step predicted not to fit: without the CPU step auto-fit can only say "use GA 1"
+    (and at GA 1 it falls back to LOMO's update, or to nothing); with UNSLOTH_CPU_OPTIMIZER_STEP=1 it leaves the step
+    to the CPU step, which keeps the user's AdamW and no GPU gradient of its weights."""
+    m, af = _load_auto_fit()
+    _fake_psutil(
+        monkeypatch, 64 << 30
+    )  # host RAM for the CPU step's buffers (refusal checked below)
+    for name in (
+        "UNSLOTH_AUTO_FIT_OPTIMIZER",
+        "UNSLOTH_OFFLOAD_OPTIMIZER_STATE",
+        "UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD",
+    ):
+        monkeypatch.delenv(name, raising = False)
+    plan = af.plan_auto_fit(_PlanTrainer(), _plan_model(), usable_bytes = 0)
+    assert plan["cpu_step"] <= plan["lomo"] < plan["standard"]
+    tight = (
+        (plan["cpu_step"] + plan["lomo"]) // 2 if plan["cpu_step"] < plan["lomo"] else plan["lomo"]
+    )
+    between = (plan["in_backward"] + plan["standard"]) // 2
+    monkeypatch.setattr(af, "_usable_bytes", lambda params: between)
+    monkeypatch.setattr(af, "_lomo_available", lambda: True)
+    monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP", raising = False)
+    tier, message = af._decide(_PlanTrainer(), _plan_model(), "auto")
+    assert (
+        tier is None and "gradient_accumulation_steps = 1" in message
+    )  # today: a hint, then out of memory
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP", "1")
+    trainer = _PlanTrainer()
+    tier, message = af._decide(trainer, _plan_model(), "auto")
+    assert tier == "cpu_step" and "UNSLOTH_CPU_OPTIMIZER_STEP=1" in message
+    assert trainer.__dict__[m._GA_FLAG] is False  # the kept gradients fit: no offload (faster)
+    # GA 1, where not even LOMO's update fits: the CPU step does, with AdamW (its first clipped step holds the
+    # gradients, so it is planned without clipping here).
+    monkeypatch.setattr(af, "_usable_bytes", lambda params: tight)
+    assert af._decide(
+        _PlanTrainer(gradient_accumulation_steps = 1, max_grad_norm = 0.0), _plan_model(), "auto"
+    )[0] == ("cpu_step")
+    monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP")
+    tier, message = af._decide(
+        _PlanTrainer(gradient_accumulation_steps = 1, max_grad_norm = 0.0), _plan_model(), "auto"
+    )
+    assert tier is None and "Neither" in message  # not even LOMO's update fits today
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP", "1")
+    # Only the offload fits (the kept micro-batch gradients sit beside the activations): auto engages it, =1 too,
+    # and the kill switch =0 leaves today's hint.
+    assert plan["cpu_step_kept"] == plan["cpu_step"] + plan["grads"]
+    room = (plan["cpu_step"] + plan["cpu_step_kept"]) // 2
+    monkeypatch.setattr(af, "_usable_bytes", lambda params: room)
+    for env, want in (("", True), ("1", True), ("0", None)):
+        monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD", env)
+        trainer = _PlanTrainer()
+        tier, message = af._decide(trainer, _plan_model(), "auto")
+        if want is None:
+            assert tier is None and "gradient_accumulation_steps = 1" in message
+            assert m._GA_FLAG not in trainer.__dict__
+        else:
+            assert (
+                tier == "cpu_step" and "offload" in message and trainer.__dict__[m._GA_FLAG] is True
+            )
+            assert m.ga_offload_enabled(trainer)
+    monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD")
+    # Forced tiers, other blockers and LoRA stay as they were.
+    assert (
+        af._decide(_PlanTrainer(gradient_accumulation_steps = 1), _plan_model(), "in_backward")[0]
+        == "in_backward"
+    )
+    for blocked in (dict(fp16 = True), dict(world_size = 2), dict(torch_compile = True)):
+        assert af._decide(_PlanTrainer(**blocked), _plan_model(), "auto")[0] != "cpu_step", blocked
+    model = _plan_model()
+    model._unsloth_full_finetuning = False
+    assert af._decide(_PlanTrainer(), model, "auto")[0] != "cpu_step"
+    # Host RAM too small for the CPU step's buffers: no CPU tier.
+    _fake_psutil(monkeypatch, 1 << 30)
+    assert af._decide(_PlanTrainer(), _plan_model(), "auto")[0] != "cpu_step"
+    _fake_psutil(monkeypatch, 64 << 30)
+    # Planned again on the weights the optimizer's groups let it own (L2-decay Adam groups stay on the GPU).
+    model = _plan_model()
+    half = list(model.parameters())[:12]
+    plan_half = af.plan_auto_fit(_PlanTrainer(), model, usable_bytes = 0, cpu_owned = half)
+    assert plan_half["cpu_step"] > plan["cpu_step"] + plan["grads"] // 2
+    # Weights it would not step (float32) keep their gradient and state on the GPU: no CPU tier for them.
+    model = _plan_model().float()
+    model._unsloth_full_finetuning = True
+    assert af.plan_auto_fit(_PlanTrainer(), model, usable_bytes = 0)["cpu_step"] is None
+    assert af._decide(_PlanTrainer(), model, "auto")[0] != "cpu_step"
+
+
+def test_auto_fit_create_optimizer_falls_back_when_the_cpu_step_declines(monkeypatch):
+    m, af = _load_auto_fit()
+    monkeypatch.delenv("UNSLOTH_AUTO_FIT_OPTIMIZER", raising = False)
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP", "1")
+    calls = []
+    monkeypatch.setattr(
+        af,
+        "_decide",
+        lambda trainer, model, mode, cpu_step = True: calls.append(cpu_step)
+        or (("cpu_step", "cpu message") if cpu_step else (None, "fallback message")),
+    )
+    model = _plan_model()
+
+    class Trainer:
+        def __init__(self):
+            self.args = _PlanArgs()
+            self.model = model
+            self.optimizer = None
+
+        def create_optimizer(self):
+            self.optimizer = torch.optim.AdamW(model.parameters(), lr = 1e-3)
+            return self.optimizer
+
+    seen = []
+    for why, owned, fits, want in (
+        (None, True, True, [True]),
+        ("no CUDA device", True, True, [True, False]),
+        (
+            None,
+            False,
+            True,
+            [True, False],
+        ),  # nothing it would step (float32 weights, L2-decay Adam groups)
+        (None, True, False, [True, False]),  # what it really owns does not fit once planned again
+    ):
+        calls.clear()
+        monkeypatch.setattr(m, "_blocker", lambda trainer, optimizer, why = why: why)
+        monkeypatch.setattr(
+            m,
+            "_select_owned",
+            lambda optimizer, model, owned = owned: [(p, None) for p in model.parameters()][:3]
+            if owned
+            else [],
+        )
+        monkeypatch.setattr(
+            af,
+            "_cpu_step_tier",
+            lambda trainer, model, blocker, owned = None, fits = fits: (
+                seen.append(len(owned or [])) or (("cpu_step", "checked") if fits else None)
+            ),
+        )
+        trainer = Trainer()
+        af.install_auto_fit_optimizer(trainer)
+        optimizer = trainer.create_optimizer()
+        assert calls == want and type(optimizer) is torch.optim.AdamW
+        assert getattr(trainer, "_unsloth_auto_fit_tier", None) == "standard"
+    assert seen == [3, 3]  # planned again on exactly the selected weights
