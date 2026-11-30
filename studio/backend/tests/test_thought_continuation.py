@@ -545,6 +545,32 @@ def test_the_tool_passthrough_resumes_the_thought(monkeypatch):
     assert body["continue_final_message"] is True
     assert body["add_generation_prompt"] is False
     assert body["messages"][-1]["reasoning_content"] == _THOUGHT
+    assert "thinking_budget_tokens" not in body
+    # The server's own budget would be spent in the prefill, which then runs through the forced
+    # close: the partial is charged so the budget runs out as generation starts.
+    backend._reasoning_budget = 2
+    monkeypatch.setattr(backend, "_llama_post_json", lambda *_a: {"tokens": list(range(9))})
+    body = _build_openai_passthrough_body(payload, llama_backend = backend)
+    assert body["thinking_budget_tokens"] == 10
+    # An overflow retry that clips the partial re-sizes it, and with no server budget sends none.
+    from routes.inference import _size_resumed_thought_budget
+
+    monkeypatch.setattr(backend, "_llama_post_json", lambda *_a: {"tokens": [0]})
+    _size_resumed_thought_budget(body, backend)
+    assert body["thinking_budget_tokens"] == 2
+    backend._reasoning_budget = -1
+    _size_resumed_thought_budget(body, backend)
+    assert "thinking_budget_tokens" not in body
+    # Only truncate_middle clips reasoning, so only its retry re-sizes the budget.
+    import asyncio
+
+    from routes.inference import _resize_resumed_thought_budget
+
+    backend._reasoning_budget = 2
+    asyncio.run(_resize_resumed_thought_budget(body, backend, "truncate_oldest"))
+    assert "thinking_budget_tokens" not in body
+    asyncio.run(_resize_resumed_thought_budget(body, backend, "truncate_middle"))
+    assert body["thinking_budget_tokens"] == 2
 
 
 def test_an_older_llama_server_refuses_a_thought_in_the_tool_passthrough(monkeypatch):
