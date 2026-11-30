@@ -209,6 +209,32 @@ def test_recall_returns_the_gold_turn(conn):
     assert sources
 
 
+@pytest.mark.parametrize("forced", [False, True])
+def test_recall_finds_a_paraphrased_answer_among_keyword_matches(conn, monkeypatch, forced):
+    from core.rag import embeddings
+
+    query = "What is the project budget limit?"
+    amount = "$8,500"
+
+    def encode(texts, **_kwargs):
+        return [
+            ([1.0, 0.0] if text == query or amount in text else [0.6, 0.8]) + [0.0] * 30
+            for text in texts
+        ]
+
+    monkeypatch.setattr(embeddings, "encode", encode)
+    turns = _turn("How much are we allowed to spend?", f"Finance approved a maximum of {amount}.")
+    for topic in ("folder", "chart", "worksheet", "meeting"):
+        turns += _turn(f"Where is the project budget {topic}?", "Ask the finance team.")
+    assert _archive(turns) == 5
+
+    text, sources = conversation_archive.recall(THREAD, query, branch_messages = turns, forced = forced)
+
+    assert amount in text
+    assert len(sources) == config.CONVERSATION_ARCHIVE_TOP_K
+    assert [source["turn"] for source in sources] == sorted(source["turn"] for source in sources)
+
+
 def test_recall_degrades_to_lexical_when_dense_retrieval_raises(monkeypatch, conn):
     """No embedder must mean weaker recall, never a broken chat."""
     _archive(_turn("how do I bake sourdough", "start a starter"))

@@ -55,6 +55,7 @@ _CUT_THOUGHT_DOCUMENT = "earlier turn (thinking)"
 _BRANCH_FILTER_OVERFETCH = 4
 # Long abandoned branches can fill any fixed window, so widen and re-ask, up to this bound: a chat request, not a crawl.
 _BRANCH_FILTER_MAX_CANDIDATES = 256
+_SEMANTIC_RECALL_MIN_SCORE = 0.70
 
 # Bumped after every archive write in this process; a recall session drops its memos when it moves.
 _write_generation = 0
@@ -2654,7 +2655,16 @@ def _recall_transcript(branch_messages, thread_id: str):
     return entry[0], entry[1], entry[2]
 
 
-def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str) -> list:
+def _candidates(
+    conn,
+    scope: str,
+    query: str,
+    model,
+    fetch: int,
+    thread_id: str,
+    *,
+    semantic: bool = False,
+) -> list:
     """Lexical runs twice with an identifier: requiring it, then over content words for order, so an empty filter is not read as an empty archive."""
     hits: list = []
     seen: set = set()
@@ -2664,9 +2674,9 @@ def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str)
             seen.add(hit.chunk_id)
         if len(hits) >= fetch:
             break
-    if len(hits) < fetch:
+    if len(hits) < fetch or semantic:
         try:
-            seen = {hit.chunk_id for hit in hits}
+            lexical_hits = {hit.chunk_id: hit for hit in hits}
             # Legs sized to the fetch: at the default 30 each, widening past 60 reads as an exhausted archive.
             legs = max(fetch, config.TOP_K_LEXICAL, config.TOP_K_DENSE)
             for hit in retrieval.retrieve_hybrid(
@@ -2679,10 +2689,14 @@ def _candidates(conn, scope: str, query: str, model, fetch: int, thread_id: str)
                 lexical_k = legs,
                 dense_k = legs,
             ):
-                if hit.chunk_id not in seen:
+                lexical = lexical_hits.get(hit.chunk_id)
+                strong = semantic and (hit.dense_score or 0.0) >= _SEMANTIC_RECALL_MIN_SCORE
+                if lexical is not None and strong:
+                    lexical.dense_score = hit.dense_score
+                elif hit.chunk_id not in seen and (len(hits) < fetch or strong):
                     hits.append(hit)
                     seen.add(hit.chunk_id)
-                if len(hits) >= fetch:
+                if len(hits) >= fetch and not semantic:
                     break
         except embeddings.EmbeddingModelDownloadRequiredError as exc:
             _log_embedder_pending(model, exc)
@@ -2703,7 +2717,7 @@ def recall(
     extra_queries: Optional[list[str]] = None,
     forced: bool = False,
 ) -> Optional[tuple[str, list[dict]]]:
-    """Lexical first, since recall is mostly exact match; no relevance floor, as weak matches beat none."""
+    """Prefer identifiers for exact lookups and make room for strong semantic matches otherwise."""
     with retrieval.query_vector_memo(), recall_session():
         return _recall(
             thread_id,
@@ -2785,11 +2799,14 @@ def _recall(
         model = config.effective_embedding_model()
         # Request's branch first; stored rows are the whole DAG, a fallback that still beats no filtering.
         transcript, index, live_documents = _recall_transcript(branch_messages, thread_id)
+        semantic = config.CONVERSATION_QUERY_FOCUS and not store.conversation_identifier_terms(
+            query
+        )
         fetch = limit * _BRANCH_FILTER_OVERFETCH
         rows: dict = {}
         hits: list = []
         while True:
-            fetched = _candidates(conn, scope, query, model, fetch, thread_id)
+            fetched = _candidates(conn, scope, query, model, fetch, thread_id, semantic = semantic)
             if not fetched:
                 return None
             # Floor filters candidates before the limit cut; exhausted reads the raw fetch.
@@ -2807,7 +2824,7 @@ def _recall(
                 continue
             rows = store.chunks_by_id(conn, [hit.chunk_id for hit in candidates])
             if not transcript:
-                hits = candidates[:limit]
+                hits = candidates
                 break
             hits = [
                 hit
@@ -2826,11 +2843,17 @@ def _recall(
                 )
             # Stop on enough hits or no wider fetch: an abandoned branch can outrank the live one, not forever.
             if len(hits) >= limit or exhausted or fetch >= _BRANCH_FILTER_MAX_CANDIDATES:
-                hits = hits[:limit]
                 break
             fetch = min(_BRANCH_FILTER_MAX_CANDIDATES, fetch * _BRANCH_FILTER_OVERFETCH)
         if not hits:
             return None
+        if semantic:
+            strongest = max(hits, key = lambda hit: hit.dense_score or 0.0)
+            if (
+                strongest.dense_score or 0.0
+            ) >= _SEMANTIC_RECALL_MIN_SCORE and strongest not in hits[:limit]:
+                hits = [strongest] + [hit for hit in hits if hit is not strongest]
+        hits = hits[:limit]
         if config.CONVERSATION_RECALL_ORDER == "chronological":
             # Keep rank: rounded scores tie, so the merge refill would take the oldest.
             rank_of = {hit.chunk_id: rank for rank, hit in enumerate(hits)}

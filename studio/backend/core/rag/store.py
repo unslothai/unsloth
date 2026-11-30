@@ -126,14 +126,19 @@ def _is_identifier(token: str, raw_tokens: frozenset[str]) -> bool:
     return len(token) >= 3 and token.upper() in raw_tokens
 
 
+def conversation_identifier_terms(query: str, tokens: list[str] | None = None) -> list[str]:
+    if tokens is None:
+        tokens = list(dict.fromkeys(_TOKEN.findall(query.lower())))
+    raw_tokens = frozenset() if query == query.upper() else frozenset(_TOKEN.findall(query))
+    return [token for token in tokens if _is_identifier(token, raw_tokens)]
+
+
 def conversation_match_queries(query: str) -> list[str]:
     """Identifier tokens are required first (ORed), then content words, as BM25 rewards incidental words."""
     tokens = list(dict.fromkeys(_TOKEN.findall(query.lower())))
     if not tokens:
         return []
-    # All-caps queries disable the capitals rule: every word would pass it.
-    raw_tokens = frozenset() if query == query.upper() else frozenset(_TOKEN.findall(query))
-    identifiers = [t for t in tokens if _is_identifier(t, raw_tokens)]
+    identifiers = conversation_identifier_terms(query, tokens)
     # Quoted words are the subject even if stopwords; quoted tokens stay out of identifiers.
     quoted = frozenset(
         token
