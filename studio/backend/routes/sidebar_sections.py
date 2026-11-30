@@ -20,6 +20,7 @@ RowId = Annotated[str, Field(min_length = 1)]
 class Section(BaseModel):
     name: Annotated[str, Field(min_length = 1, max_length = 60)]
     sort: Literal["manual", "updated"]
+    parentId: Optional[SectionId] = None
     createdAt: Optional[FiniteFloat] = None
     modifiedAt: Optional[FiniteFloat] = None
 

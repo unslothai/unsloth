@@ -704,7 +704,7 @@ test("the sidebar filing menu records deliberate returns for both kinds of pinne
   store.getState().setChatsSection(["chat"], section);
   store.getState().setProjectsSection(["project"], section);
   const source = readSrc("components/app-sidebar.tsx");
-  const handlers = source.slice(source.indexOf("function fileChatsInSection("), source.indexOf("function removeCustomSection("));
+  const handlers = source.slice(source.indexOf("function revealFiledSection("), source.indexOf("function removeCustomSection("));
   const { outputText } = ts.transpileModule(handlers, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   });
@@ -714,6 +714,7 @@ test("the sidebar filing menu records deliberate returns for both kinds of pinne
     useSidebarOrganizationStore: store,
     pinnedIdSet: new Set(["chat"]), pinnedProjectIdSet: new Set(["project"]),
     setPinnedChats: () => {}, toggleProjectPin: () => {},
+    sectionById: new Map(store.getState().customSections.map((s) => [s.id, s])),
     setSectionHidden: () => {}, setCustomSectionOpen: () => {},
   };
   new Function(...Object.keys(dependencies), "section", outputText +
