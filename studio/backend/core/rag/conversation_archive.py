@@ -824,7 +824,6 @@ def _evicted_groups(
     branch: Optional[list[dict]],
     superseded: Optional[list] = None,
 ):
-    # Lazy import: avoids a cycle with core.inference.context_window.
     from core.inference.context_window import group_turns
     positions = {id(message): index for index, message in enumerate(branch or ())}
     for group in group_turns(evicted):
@@ -876,7 +875,6 @@ def _digest_of(group: list[dict]) -> Optional[str]:
 
 
 def _retire_superseded(thread_id: str, superseded: list, branch) -> None:
-    """An earlier reset archived a kept answer's tool exchanges alone; drop that copy once the whole turn is stored."""
     conn = None
     try:
         # A retry sibling may share the tool exchanges and still need that copy.

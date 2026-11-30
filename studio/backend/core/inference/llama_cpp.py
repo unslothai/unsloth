@@ -1739,7 +1739,6 @@ def _branch_boundary_anchor(conversation: list[dict], branch: Optional[list[dict
         and not messages[first].get("tool_calls")
         and messages[first + 1].get("role") == "user"
     ):
-        # Tool exchanges dropped: anchor on the kept answer's follow-up.
         first += 1
     return _anchor_text(messages[first]) if first < len(messages) else ""
 

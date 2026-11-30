@@ -10,8 +10,8 @@ while the same instruction in plain view was obeyed every time.
 
 So compaction is an EVENT, not a slope. When the next turn will not fit, context resets to
 ``[system prompt + X] + [newest user turn]``, with everything earlier reachable through
-`search_conversation`; the preceding tool turn's request and final answer stay when they fit.
-X is a bounded verbatim record of the user's standing instructions
+`search_conversation`, except a preceding tool turn if it fits. X is a bounded verbatim record
+of standing instructions
 from the dropped turns, built deterministically so there is no summariser to fail.
 
 X lives in the SYSTEM message: unevictable by construction, needs no chat-template support,
@@ -389,7 +389,7 @@ def _tool_answer_before(
                 return None
             if used_tools:
                 return index
-            # A refit sees the pair without its tool exchanges; `source` is the original branch.
+            # A refit lacks the tool exchanges; `source` is the original branch.
             for original in range(len(source or ()) - 1, 0, -1):
                 if source[original] == answer:
                     previous = _tool_answer_before(source, original + 1)
@@ -408,7 +408,7 @@ def _with_completed_tool_answer(
     source: Optional[list[dict]] = None,
 ) -> Optional[list[dict]]:
     positions = {id(message): index for index, message in enumerate(kept)}
-    # By value: the external tool loop fits copies of the request's messages.
+    # By value, not identity: the external tool loop passes copies.
     original_turns = source or []
     source_users = [message for message in original_turns if message.get("role") == "user"]
     source_answers = [
@@ -421,7 +421,7 @@ def _with_completed_tool_answer(
         if followup.get("role") != "user" or id(followup) not in positions:
             continue
         answer = messages[index - 1]
-        # Tool-loop notices are role=user too; a follow-up copied by inline recall keeps its answer.
+        # Tool-loop notices are role=user too; an inline-recalled follow-up keeps its answer.
         if source and followup not in source_users and answer not in source_answers:
             continue
         if id(answer) in positions:
