@@ -3709,6 +3709,81 @@ def test_checkpoint_still_drops_screenshots_when_they_cannot_be_kept(manual, ima
     assert image not in fitted
 
 
+@pytest.mark.parametrize("replay, image_price, reserve", [(False, 400, 200), (True, 600, 0)])
+def test_a_kept_screenshot_never_displaces_the_saved_tool_answer(replay, image_price, reserve):
+    from core.inference import llama_cpp
+    from core.inference.context_window import messages_with_priced_images
+
+    image = _image_turn("The depot sign.", payload = 2)
+    request = {"role": "user", "content": "Inspect the repository and propose a migration plan."}
+    answer = {"role": "assistant", "content": "Migrate the pending jobs first."}
+    followup = {"role": "user", "content": "Implement that plan."}
+    branch = [
+        image,
+        {"role": "assistant", "content": "Image received."},
+        request,
+        *_exchange(1, "log " * 1000),
+        answer,
+        followup,
+    ]
+
+    def priced_count(rows):
+        return count(messages_with_priced_images(rows, lambda _part: image_price))
+
+    fitted, report = _fit(
+        branch,
+        keep_previous_image = True,
+        count_tokens = priced_count,
+        checkpoint_source = branch,
+        reserve_tokens = reserve,
+    )
+    if replay:
+        depth = llama_cpp._boundary_metadata(fitted, branch)["boundary_messages"]
+        fitted, report = _fit(
+            [*branch, {"role": "assistant", "content": "ok"}, {"role": "user", "content": "Next."}],
+            keep_previous_image = True,
+            count_tokens = priced_count,
+            sticky_dropped = depth,
+            sticky_tool_answer = True,
+        )
+
+    assert report["fits"] and report["boundary_tool_answer"] is True
+    assert request in fitted and answer in fitted
+    assert report["prompt_tokens_after"] == priced_count(fitted)
+
+
+@pytest.mark.parametrize("replay", [False, True])
+def test_a_screenshot_sent_with_a_video_is_not_restored(replay):
+    from core.inference import llama_cpp
+    from core.inference.context_window import has_unpriced_media, messages_with_priced_images
+
+    clip = _image_turn("The depot sign.", payload = 2)
+    clip["content"].append({"type": "input_video", "input_video": {"data": "AAAA"}})
+    messages = [clip, {"role": "assistant", "content": "Received."}, *_thread()[1:]]
+    messages.append({"role": "user", "content": "What number was on the depot sign?"})
+
+    def priced_count(rows):
+        return count(messages_with_priced_images(rows, lambda _part: 35))
+
+    fitted, report = _fit(messages, keep_previous_image = True, count_tokens = priced_count)
+    assert report["checkpoint_started"]
+    if replay:
+        depth = llama_cpp._boundary_metadata(fitted, messages)["boundary_messages"]
+        fitted, report = _fit(
+            [
+                *messages,
+                {"role": "assistant", "content": "731"},
+                {"role": "user", "content": "And?"},
+            ],
+            keep_previous_image = True,
+            count_tokens = priced_count,
+            sticky_dropped = depth,
+        )
+
+    assert report["fits"]
+    assert not has_unpriced_media(fitted)
+
+
 def test_an_instruction_typed_beside_an_image_is_still_carried():
     items = carried_forward_items([_image_turn(INSTRUCTION)], max_tokens = 1024)
 

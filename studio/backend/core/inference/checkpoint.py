@@ -363,6 +363,7 @@ def _with_evicted_image_turn(messages: list[dict], kept: list[dict]) -> Optional
             user.get("role") != "user"
             or id(user) in alive
             or not isinstance(content, list)
+            or has_unpriced_media(group)
             or not any(
                 isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES for part in content
             )
@@ -486,7 +487,7 @@ def _try_completed_tool_answer(
         tokens = count_tokens(candidate)
     except (RuntimeError, ValueError):
         return None
-    return (candidate, block, tokens) if 0 < tokens <= limit else None
+    return (candidate, block, tokens, kept) if 0 < tokens <= limit else None
 
 
 def fit_checkpoint_context(
@@ -574,10 +575,6 @@ def fit_checkpoint_context(
             estimate_message = estimate_message,
         )
         if replayed:
-            if keep_image:
-                retained = _with_evicted_image_turn(messages, candidate)
-                if retained is not None and count_tokens(_project(retained)[0]) <= prompt_target:
-                    candidate = retained
             fitted = candidate
             dropped = replayed
     if replay_only and not dropped:
@@ -602,8 +599,17 @@ def fit_checkpoint_context(
             messages, fitted, lambda kept: (_without_block(kept), ""), count_tokens, pair_target
         )
     if restored is not None:
-        (projected, block, current_tokens), retained_tool_answer = restored, True
+        projected, block, current_tokens, fitted = restored
+        retained_tool_answer = True
         dropped -= 2
+    if keep_image and dropped:
+        retained = _with_evicted_image_turn(messages, fitted)
+        if retained is not None:
+            retained_prompt, retained_block = _reproject(retained)
+            retained_tokens = count_tokens(retained_prompt)
+            if retained_tokens <= prompt_target:
+                fitted, projected, block = retained, retained_prompt, retained_block
+                current_tokens = retained_tokens
 
     if replay_only:
         return projected, {
@@ -649,16 +655,6 @@ def fit_checkpoint_context(
     if dropped == 0 and current_tokens <= prompt_target:
         return messages, None
 
-    if keep_image and is_new_epoch and current_tokens <= hold_target:
-        retained = _with_evicted_image_turn(messages, fitted)
-        if retained is not None:
-            retained_prompt, retained_block = _project(retained)
-            retained_tokens = count_tokens(retained_prompt)
-            if retained_tokens <= hold_target:
-                fitted = retained
-                projected, block = retained_prompt, retained_block
-                current_tokens, measured = retained_tokens, retained_prompt
-
     if dropped == 0:
         # Must reach the refusal below: consumers read None as "no truncation".
         projected = list(messages)
@@ -692,8 +688,18 @@ def fit_checkpoint_context(
             messages, fitted, _reproject, count_tokens, pair_target, source = checkpoint_source
         )
         if restored is not None:
-            (projected, block, current_tokens), retained_tool_answer = restored, True
+            projected, block, current_tokens, fitted = restored
+            retained_tool_answer = True
             dropped -= 2
+
+    if keep_image and is_new_epoch:
+        retained = _with_evicted_image_turn(messages, fitted)
+        if retained is not None:
+            retained_prompt, retained_block = _project(retained)
+            retained_tokens = count_tokens(retained_prompt)
+            if retained_tokens <= hold_target:
+                fitted, projected, block = retained, retained_prompt, retained_block
+                current_tokens = retained_tokens
 
     return projected, {
         "dropped_messages": dropped,
