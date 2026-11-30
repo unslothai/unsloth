@@ -213,7 +213,8 @@ export function mergeContextTruncation(
     ...spreadSum("recalled_chunks", current.recalled_chunks, incoming.recalled_chunks),
   };
 
-  // Boundary fields describe the same fit, including a switch to rolling eviction.
+  // boundary_messages is absolute: keep the latest fit's value, with boundary_anchor from the same fit.
+  // A rolling fit keeps no tool answer, so it must not inherit an earlier fit's flag.
   if (
     incoming.boundary_messages !== undefined &&
     incoming.boundary_tool_answer === undefined

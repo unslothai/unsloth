@@ -146,7 +146,7 @@ test("the compaction boundary takes the latest value, never the sum", () => {
     mergeContextTruncation(undefined, {
       dropped_messages: 4,
       boundary_messages: 4,
-      boundary_tool_answer: "retained-pair-key",
+      boundary_tool_answer: true,
       fits: true,
     }),
     { dropped_messages: 4, boundary_messages: 4, fits: true },

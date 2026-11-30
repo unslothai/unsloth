@@ -303,8 +303,8 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
     }
     followup = {"role": "user", "content": "Implement that plan."}
     messages = [
-        dict(followup),
-        dict(answer),
+        {"role": "user", "content": "Hi."},
+        {"role": "assistant", "content": "Hello."},
         request,
         *_exchange(1, "file contents " * 1000),
         *_exchange(2, "search results " * 1000),
@@ -321,7 +321,6 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
     assert recorded == reset["dropped_messages"] == 6
     assert reset["prompt_tokens_after"] == count(fitted)
 
-    assert request["content"] in fitted[0]["content"]
     reply = {"role": "assistant", "content": "Jobs migrated."}
     next_user = {"role": "user", "content": "Now switch the reader."}
     later = [*(messages[2:] if delete_older_turn else messages), reply, next_user]
@@ -333,9 +332,15 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
         "t1", later, context_policy = "checkpoint"
     )
     assert depth == recorded and is_checkpoint and not manual
-    for recount in (True, False):
+    unflagged = {k: v for k, v in {**reset, **boundary}.items() if k != "boundary_tool_answer"}
+    _stub_studio_db(monkeypatch, [{**reply, "metadata": {"contextTruncation": unflagged}}])
+    assert (
+        llama_cpp._sticky_compaction_details("t1", later, context_policy = "checkpoint")[3] is False
+    )
+    assert _fit(later, sticky_dropped = depth)[0][1:] == [followup, reply, next_user]
+    for replay_only in (True, False):
         replayed, report = _fit(
-            later, sticky_dropped = depth, sticky_tool_answer = tool_answer, replay_only = recount
+            later, sticky_dropped = depth, sticky_tool_answer = tool_answer, replay_only = replay_only
         )
         assert replayed[1:] == [request, answer, followup, reply, next_user]
         if not delete_older_turn:
@@ -343,79 +348,18 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
         assert report["dropped_messages"] == recorded - (2 if delete_older_turn else 0)
         assert report["prompt_tokens_after"] == count(replayed)
         assert not report["checkpoint_started"]
-        assert tool_answer and report["boundary_tool_answer"]
-        if not delete_older_turn:
-            assert report["boundary_tool_answer"] == tool_answer
+        assert tool_answer is True and report["boundary_tool_answer"] is True
 
-
-@pytest.mark.parametrize(
-    ("second_call", "older_turn"),
-    [(1, None), (2, None), (1, "attachment"), (1, "deleted")],
-)
-def test_saved_tool_answer_distinguishes_repeated_tool_turns(monkeypatch, second_call, older_turn):
-    from core.inference import llama_cpp
-
-    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
-
-    def fit(messages, **state):
-        return llama_cpp._fit_with_instruction_pins(
-            messages,
-            context_length = 1200,
-            max_tokens = 200,
-            count_tokens = count,
-            context_policy = "checkpoint",
-            can_reset = True,
-            **state,
-        )
-
-    question = {"role": "user", "content": "Check the rollout status."}
-    answer = {"role": "assistant", "content": "The rollout is ready."}
-    followup = {"role": "user", "content": "Continue."}
-    older = []
-    if older_turn:
-        opening = "Hi."
-        if older_turn == "attachment":
-            opening += "\n" + SANDBOX_NOTE + "\n[PDF: contract.pdf]\n" + CONTRACT
-        older = [{"role": "user", "content": opening}, {"role": "assistant", "content": "Hello."}]
-    log = "Deployment log " * 1000
-    request_branch = [
-        *older,
-        dict(question),
-        *_exchange(1, log if older_turn == "attachment" else "Ready."),
-        dict(answer),
-        dict(followup),
-        {"role": "assistant", "content": "Standing by."},
-        question,
-        *_exchange(second_call, log),
-        answer,
-        followup,
-    ]
-    # Studio resends the stored attachment text even when the preceding fit clipped it.
-    resent = [{**m} for m in older] + request_branch[len(older) :]
-    fitted, report = fit(request_branch)
-    if older_turn == "attachment":
-        assert "too long for the context window" in older[0]["content"]
-    assert fitted[-3:] == [question, answer, followup]
-    assert fitted[-2] is answer
-    metadata = {**report, **llama_cpp._boundary_metadata(fitted, request_branch)}
-    reply = {"role": "assistant", "content": "Proceeding."}
-    next_user = {"role": "user", "content": "Check the rollout again."}
-    branch = [*(resent[len(older) :] if older_turn == "deleted" else resent), reply, next_user]
-    _stub_studio_db(
-        monkeypatch,
-        [{**reply, "metadata": {"contextTruncation": metadata}}],
+    # A replay leaves the next round its headroom and recall reserve rather than keep the pair.
+    replayed, report = _fit(
+        later, sticky_dropped = depth, sticky_tool_answer = True, reserve_tokens = 740
     )
-    depth, _, _, tool_answer = llama_cpp._sticky_compaction_details(
-        "t1", branch, context_policy = "checkpoint"
-    )
-    replayed, replay = fit(branch, sticky_dropped = depth, sticky_tool_answer = tool_answer)
-    assert replayed[-5:] == [question, answer, followup, reply, next_user]
-    assert replayed[-4] is answer
-    assert not replay["checkpoint_started"]
+    assert answer not in replayed and report["fits"] and not report["checkpoint_started"]
+    assert report["boundary_tool_answer"] is False
 
 
-@pytest.mark.parametrize("deferred_nudge", [False, True])
-def test_a_second_tool_loop_reset_keeps_the_completed_tool_answer(deferred_nudge):
+@pytest.mark.parametrize("variant", ["plain", "deferred_nudge", "inline_recall", "copied_source"])
+def test_a_second_tool_loop_reset_keeps_the_completed_tool_answer(variant):
     from core.inference import llama_cpp
     from core.inference.context_window import prompt_budget, tool_result_budget, turn_is_servable
     from core.inference.tool_loop_controller import append_deferred_nudges
@@ -433,8 +377,11 @@ def test_a_second_tool_loop_reset_keeps_the_completed_tool_answer(deferred_nudge
     branch = [request, *_exchange(1, "log " * 5000), answer, followup]
     limits = {"context_length": 4096, "max_tokens": 1024}
     fitted, first = _fit(branch, **limits, count_tokens = price, protected_message_ids = {id(followup)})
-    assert first["checkpoint_started"]
+    assert first["checkpoint_started"] and first["boundary_tool_answer"] is True
     assert fitted[-3:] == [request, answer, followup]
+    if variant == "inline_recall":
+        followup = llama_cpp._prefix_user_text(followup, "Recalled: the queue was drained.\n")
+        fitted[-1] = followup
 
     call, result = _exchange(2, "log " * 2700)
     assert price([result]) <= tool_result_budget(
@@ -452,18 +399,19 @@ def test_a_second_tool_loop_reset_keeps_the_completed_tool_answer(deferred_nudge
     assert turn_is_servable(**limits, prompt_tokens = price(before))
     assert tool_result_budget(**limits, prompt_tokens = price(before)) == 0
 
-    if deferred_nudge:
+    if variant in ("deferred_nudge", "copied_source"):
         append_deferred_nudges(before, [{"content": "Finish with a final answer."}])
+    source = [dict(message) for message in branch] if variant == "copied_source" else branch
 
     fitted, second = _fit(
         before,
         **limits,
         count_tokens = price,
-        checkpoint_source = branch,
+        checkpoint_source = source,
         protected_message_ids = {id(followup)},
     )
     assert second["checkpoint_started"]
-    if deferred_nudge:
+    if variant in ("deferred_nudge", "copied_source"):
         assert fitted[-1] is before[-1]
         at = next(index for index, message in enumerate(fitted) if message is followup)
         assert fitted[at - 2 : at] == [request, answer]
@@ -473,28 +421,28 @@ def test_a_second_tool_loop_reset_keeps_the_completed_tool_answer(deferred_nudge
     assert llama_cpp._boundary_metadata(fitted, branch)["boundary_messages"] == 2
 
 
-def test_completed_tool_answer_cannot_spend_the_reset_headroom():
-    request = {"role": "user", "content": "Inspect the repository."}
-    answer = {"role": "assistant", "content": "plan " * 700}
-    followup = {"role": "user", "content": "Implement it."}
-    messages = [request, *_exchange(1, "log " * 2000), answer, followup]
-
-    fitted, reset = _fit(messages)
-    assert reset["checkpoint_started"]
-    assert answer not in fitted
-    assert reset["dropped_messages"] == 4
-    assert _fit(messages, sticky_dropped = 4, replay_only = True)[0] == fitted
-
-
-@pytest.mark.parametrize("case", ["manual", "unanswered", "newer_plain_turn", "media", "template"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "manual",
+        "unanswered",
+        "no_final_text",
+        "newer_plain_turn",
+        "media",
+        "template",
+        "audio",
+        "reserve",
+        "pinned_request",
+    ],
+)
 def test_checkpoint_keeps_its_whole_turn_boundary_when_no_tool_answer_should_survive(case):
     request = {"role": "user", "content": "Inspect the repository."}
     answer = {"role": "assistant", "content": "Migrate the pending jobs first."}
     messages = [request, *_exchange(1, "log " * 2000), answer]
     if case == "media":
         request["content"] = [
-            {"type": "text", "text": "Inspect this video."},
-            {"type": "video_url", "video_url": {"url": "file:///clip.mp4"}},
+            {"type": "text", "text": "Inspect this screenshot."},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,cGljdHVyZQ=="}},
         ]
     if case == "newer_plain_turn":
         messages += [
@@ -503,17 +451,36 @@ def test_checkpoint_keeps_its_whole_turn_boundary_when_no_tool_answer_should_sur
         ]
     if case == "unanswered":
         messages.pop()
+    if case == "no_final_text":
+        answer["content"] = ""
     followup = {"role": "user", "content": "Continue."}
+    if case == "audio":
+        followup["content"] = [
+            {"type": "text", "text": "Continue."},
+            {"type": "input_audio", "input_audio": {"data": "", "format": "wav"}},
+        ]
 
     def render(candidate):
         has_tools = any(m["role"] == "tool" for m in candidate)
         if case == "template" and answer in candidate and not has_tools:
-            raise ValueError("Template rejects the shortened exchange")
+            raise RuntimeError("llama-server tokenizer failed")
         return count(candidate)
 
-    fitted, reset = _fit([*messages, followup], force_reset = case == "manual", count_tokens = render)
+    branch = [*messages, followup]
+    fitted, reset = _fit(
+        branch,
+        checkpoint_source = branch,
+        force_reset = case == "manual",
+        count_tokens = render,
+        reserve_tokens = 740 if case == "reserve" else 0,
+        protected_message_ids = {id(request)} if case == "pinned_request" else None,
+    )
     assert reset["checkpoint_started"]
-    assert [m for m in fitted if m["role"] != "system"] == [followup]
+    if case == "pinned_request":
+        kept = [m for m in fitted if m is request or m is answer or m is followup]
+        assert kept == [request, followup]
+    else:
+        assert [m for m in fitted if m["role"] != "system"] == [followup]
 
 
 def test_a_reset_inside_a_tool_loop_leaves_room_for_the_next_tool_call():

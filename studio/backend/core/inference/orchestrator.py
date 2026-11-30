@@ -3372,7 +3372,7 @@ class InferenceOrchestrator:
                     compaction_headroom_ratio = compaction_headroom_ratio,
                 )
                 if replay_boundary
-                else (0, False, False, None)
+                else (0, False, False, False)
             )
             fit_kwargs = dict(
                 max_tokens = fit_max_tokens,

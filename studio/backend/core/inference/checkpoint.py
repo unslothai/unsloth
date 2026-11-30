@@ -10,8 +10,7 @@ while the same instruction in plain view was obeyed every time.
 
 So compaction is an EVENT, not a slope. When the next turn will not fit, context resets to
 ``[system prompt + X] + [newest user turn]``, with everything earlier reachable through
-`search_conversation`. An automatic reset can also keep the preceding tool turn's question
-and final answer when they fit in the remaining space after reserving headroom.
+`search_conversation`; the preceding tool turn's request and final answer stay when they fit.
 X is a bounded verbatim record of the user's standing instructions
 from the dropped turns, built deterministically so there is no summariser to fail.
 
@@ -29,8 +28,6 @@ searchable history that is gone), and needs `search_conversation` to be offerabl
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import re
 from collections.abc import Callable
@@ -38,11 +35,10 @@ from typing import Any, Optional
 
 from core.inference.context_window import (
     _COMPACTION_HEADROOM_RATIO,
-    _SANDBOX_ATTACHMENT_NOTE_KEY,
-    _cut_content,
     clamp_compaction_headroom_ratio,
     estimate_message_tokens,
     group_turns,
+    has_unpriced_media,
     prompt_budget,
     truncate_oldest_messages,
 )
@@ -369,41 +365,12 @@ def _live_turn_groups(messages: list[dict]) -> list[list[dict]]:
     return [] if newest is None else groups[newest + 1 : -1]
 
 
-def _checkpoint_text(message: dict) -> str:
-    text = _text_of(message)
-    if message.get("role") == "user" and _SANDBOX_ATTACHMENT_NOTE_KEY in text:
-        # Fit may already have replaced an older inline attachment with its sandbox path.
-        content = _cut_content(message.get("content"), 0, excerpt = False)
-        return _text_of({"content": content})
-    return text
-
-
-def _tool_result_key(message: dict) -> str:
-    return hashlib.sha256(_text_of(message).encode("utf-8", "surrogatepass")).hexdigest()
-
-
-def _tool_answer_key(
-    question: dict,
-    answer: dict,
-    call_id: str = "",
-) -> str:
-    # The call ID distinguishes identical questions and answers in different turns.
-    parts = [_checkpoint_text(question), _text_of(answer)]
-    if call_id:
-        parts.append(call_id)
-    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
-
-
-def _matches_tool_answer(saved: str, key: str, question: dict, answer: dict) -> bool:
-    # Older checkpoints hashed only the text of the pair.
-    return saved == key or saved == _tool_answer_key(question, answer)
-
-
 def _tool_answer_before(
     messages: list[dict],
     followup: int,
     source: Optional[list[dict]] = None,
-) -> Optional[tuple[int, str, str]]:
+) -> Optional[int]:
+    """Index of the request whose tool-assisted final answer directly precedes ``followup``."""
     if followup < 2:
         return None
     answer = messages[followup - 1]
@@ -414,96 +381,25 @@ def _tool_answer_before(
         or not _text_of(answer).strip()
     ):
         return None
-    results = None
-    call_id = ""
+    used_tools = False
     for index in range(followup - 2, -1, -1):
         message = messages[index]
         role = message.get("role")
         if role == "user":
             if _has_non_text_part(message):
                 return None
-            if results is not None:
-                return index, _tool_answer_key(message, answer, call_id), results.hexdigest()
+            if used_tools:
+                return index
             # A refit can see the same pair after its tool exchanges were removed.
-            if source is not None:
-                for original in range(len(source) - 1, 0, -1):
-                    if source[original] is answer:
-                        previous = _tool_answer_before(source, original + 1)
-                        if previous is not None and source[previous[0]] is message:
-                            return index, previous[1], previous[2]
-                        break
-            break
+            for original in range(len(source or ()) - 1, 0, -1):
+                if source[original] == answer:
+                    previous = _tool_answer_before(source, original + 1)
+                    return index if previous is not None and source[previous] == message else None
+            return None
         if role not in ("assistant", "tool"):
-            break
-        if role == "tool":
-            if results is None:
-                results = hashlib.sha256()
-            results.update(_tool_result_key(message).encode())
-        elif results is not None and not call_id:
-            # The branch normalizer retains call IDs on assistant messages.
-            call_id = next(
-                (
-                    str(call["id"])
-                    for call in reversed(message.get("tool_calls") or [])
-                    if isinstance(call, dict) and call.get("id")
-                ),
-                "",
-            )
+            return None
+        used_tools = used_tools or role == "tool"
     return None
-
-
-def _branch_message_bytes(message: dict) -> bytes:
-    role = message.get("role")
-    if role == "tool":
-        return b"tool:" + _tool_result_key(message).encode()
-    if role in ("user", "assistant") and not message.get("tool_calls"):
-        return json.dumps((role, _checkpoint_text(message))).encode()
-    return b""
-
-
-def _tool_answer_replay_key(
-    key: str, result_key: str, answer: dict, messages: list[dict], source: Optional[list[dict]]
-) -> str:
-    # A refit may already have dropped earlier messages. Use the same original prefix.
-    original = source if source and any(message is answer for message in source) else messages
-    prefix = hashlib.sha256()
-    for message in original:
-        prefix.update(_branch_message_bytes(message))
-        if message is answer:
-            break
-    return f"{key}:{prefix.hexdigest()}:{result_key}"
-
-
-def saved_tool_answer_boundary(messages: list[dict], key: str) -> Optional[int]:
-    """Find the saved pair's follow-up, counted without system and developer messages."""
-    pair_key, _, suffix = key.partition(":")
-    saved_prefix, _, saved_result = suffix.partition(":")
-    prefix = hashlib.sha256()
-    first_match = None
-    first_result_match = None
-    position = 0
-    for index, message in enumerate(messages):
-        role = message.get("role")
-        if role in ("system", "developer"):
-            continue
-        if role == "user":
-            pair = _tool_answer_before(messages, index)
-            if pair is not None:
-                question, candidate_key, result_key = pair
-                if _matches_tool_answer(
-                    pair_key, candidate_key, messages[question], messages[index - 1]
-                ):
-                    if not saved_result or result_key == saved_result:
-                        if not saved_prefix or prefix.hexdigest() == saved_prefix:
-                            return position
-                        if first_result_match is None:
-                            first_result_match = position
-                    if first_match is None:
-                        first_match = position
-        prefix.update(_branch_message_bytes(message))
-        position += 1
-    # A history edit changes the prefix. Prefer a matching result, then the earliest pair.
-    return first_match if first_result_match is None else first_result_match
 
 
 def _with_completed_tool_answer(
@@ -511,43 +407,34 @@ def _with_completed_tool_answer(
     kept: list[dict],
     *,
     source: Optional[list[dict]] = None,
-    expected_key: Optional[str] = None,
-) -> tuple[list[dict], str]:
-    """Rejoin the question and answer immediately before the surviving history."""
+) -> Optional[list[dict]]:
     positions = {id(message): index for index, message in enumerate(kept)}
+    # By value: the external tool loop fits copies of the request's messages.
     original_turns = source or []
-    source_users = {id(message) for message in original_turns if message.get("role") == "user"}
-    source_answers = {
-        id(answer)
+    source_users = [message for message in original_turns if message.get("role") == "user"]
+    source_answers = [
+        answer
         for answer, followup in zip(original_turns, original_turns[1:])
-        if answer.get("role") == "assistant" and id(followup) in source_users
-    }
-    source_turns = source_users | source_answers
-    known_request = any(id(message) in source_turns for message in messages)
-    expected_pair = expected_key.partition(":")[0] if expected_key is not None else None
+        if answer.get("role") == "assistant" and followup.get("role") == "user"
+    ]
     for index in range(len(messages) - 1, 0, -1):
         followup = messages[index]
         if followup.get("role") != "user" or id(followup) not in positions:
             continue
         answer = messages[index - 1]
-        # Tool-loop notices also use role=user. Inline recall can copy a genuine follow-up,
-        # so its preceding answer is a second way to identify that request.
-        if known_request and id(followup) not in source_users and id(answer) not in source_answers:
+        # Tool-loop notices are role=user too; a follow-up copied by inline recall keeps its answer.
+        if source and followup not in source_users and answer not in source_answers:
             continue
         if id(answer) in positions:
             continue  # A later turn of an already compacted epoch.
-        pair = _tool_answer_before(messages, index, source)
-        if pair is not None:
-            question, key, result_key = pair
-            if all(id(message) not in positions for message in messages[question : index - 1]) and (
-                expected_pair is None
-                or _matches_tool_answer(expected_pair, key, messages[question], answer)
-            ):
-                at = positions[id(followup)]
-                replay_key = _tool_answer_replay_key(key, result_key, answer, messages, source)
-                return [*kept[:at], messages[question], answer, *kept[at:]], replay_key
-        break
-    return kept, ""
+        question = _tool_answer_before(messages, index, source)
+        if question is not None and all(
+            id(message) not in positions for message in messages[question : index - 1]
+        ):
+            at = positions[id(followup)]
+            return [*kept[:at], messages[question], answer, *kept[at:]]
+        return None
+    return None
 
 
 def _try_completed_tool_answer(
@@ -557,20 +444,17 @@ def _try_completed_tool_answer(
     limit: int,
     *,
     source: Optional[list[dict]] = None,
-    expected_key: Optional[str] = None,
-) -> tuple[list[dict], str, int]:
-    candidate, key = _with_completed_tool_answer(
-        messages, projected, source = source, expected_key = expected_key
-    )
-    if key:
-        try:
-            tokens = count_tokens(candidate)
-        except (RuntimeError, ValueError):
-            # A strict template may reject the shortened exchange.
-            tokens = 0
-        if 0 < tokens <= limit:
-            return candidate, key, tokens
-    return projected, "", 0
+) -> Optional[tuple[list[dict], int]]:
+    candidate = _with_completed_tool_answer(messages, projected, source = source)
+    # Uncounted audio or video would occupy the room the pair is sized into.
+    if candidate is None or has_unpriced_media(candidate):
+        return None
+    try:
+        tokens = count_tokens(candidate)
+    except (RuntimeError, ValueError):
+        # A strict template may reject the shortened exchange.
+        return None
+    return (candidate, tokens) if 0 < tokens <= limit else None
 
 
 def fit_checkpoint_context(
@@ -580,7 +464,7 @@ def fit_checkpoint_context(
     max_tokens: Optional[int],
     count_tokens: Callable[[list[dict]], int],
     protected_message_ids: Optional[set[int]] = None,
-    # Unused: after a reset nothing is left to trim but X, and trading instructions for recall loses.
+    # Held back only from a kept tool answer: trading X's instructions for recall loses.
     reserve_tokens: int = 0,
     sticky_dropped: int = 0,
     keeps_boundary: bool = False,
@@ -591,7 +475,7 @@ def fit_checkpoint_context(
     headroom_ratio: Optional[float] = None,
     force_reset: bool = False,
     sticky_manual: bool = False,
-    sticky_tool_answer: Optional[str] = None,
+    sticky_tool_answer: bool = False,
     checkpoint_source: Optional[list[dict]] = None,
     replay_only: bool = False,
     on_evict: Optional[Callable[[], None]] = None,
@@ -607,6 +491,12 @@ def fit_checkpoint_context(
         return messages, None
 
     budget = min(MAX_TOKENS, max(0, int(prompt_target * MAX_FRACTION)))
+    ratio = clamp_compaction_headroom_ratio(headroom_ratio)
+    hold_target = prompt_target - int(
+        prompt_target * (_COMPACTION_HEADROOM_RATIO if ratio is None else ratio)
+    )
+    # A kept pair leaves the next tool round its headroom, and recall its reserve.
+    pair_target = hold_target - max(0, int(reserve_tokens or 0))
 
     def _project(kept: list[dict]) -> tuple[list[dict], str]:
         alive = {id(message) for message in kept}
@@ -639,7 +529,7 @@ def fit_checkpoint_context(
     fitted = list(messages)
     dropped = 0
     is_new_epoch = False
-    retained_tool_answer = ""
+    retained_tool_answer = False
     if sticky_dropped > 0 and (initial_tokens > prompt_target or sticky_manual) and not force_reset:
         candidate, replayed = truncate_oldest_messages(
             fitted,
@@ -657,19 +547,14 @@ def fit_checkpoint_context(
         projected, block = _project(fitted)
         current_tokens = count_tokens(projected)
 
-    # Legacy checkpoints only recorded the count. A saved key can restore the same
-    # pair even if deleting a different turn changed the whole-turn eviction count.
-    if (
-        dropped
-        and not sticky_manual
-        and (sticky_tool_answer or (sticky_tool_answer is None and dropped == sticky_dropped + 2))
-    ):
-        restored, key, tokens = _try_completed_tool_answer(
-            messages, projected, count_tokens, prompt_target, expected_key = sticky_tool_answer
-        )
-        if key:
-            projected, current_tokens, retained_tool_answer = restored, tokens, key
-            dropped -= 2
+    restored = (
+        _try_completed_tool_answer(messages, projected, count_tokens, pair_target)
+        if dropped and sticky_tool_answer
+        else None
+    )
+    if restored is not None:
+        (projected, current_tokens), retained_tool_answer = restored, True
+        dropped -= 2
 
     if replay_only:
         return projected, {
@@ -693,10 +578,6 @@ def fit_checkpoint_context(
         if on_evict is not None:
             on_evict()
         live = _live_turn_groups(messages)
-        ratio = clamp_compaction_headroom_ratio(headroom_ratio)
-        hold_target = prompt_target - int(
-            prompt_target * (_COMPACTION_HEADROOM_RATIO if ratio is None else ratio)
-        )
         for released in range(len(live) + 1):
             held = {id(message) for group in live[released:] for message in group}
             candidate, reset_dropped = truncate_oldest_messages(
@@ -710,7 +591,6 @@ def fit_checkpoint_context(
             fitted = candidate
             dropped = reset_dropped
             is_new_epoch = True
-            retained_tool_answer = ""
             projected, block = _project(fitted)
             current_tokens = count_tokens(projected)
             measured = projected
@@ -747,12 +627,12 @@ def fit_checkpoint_context(
             "prompt_target": prompt_target,
         }
 
-    if is_new_epoch and not force_reset and current_tokens < hold_target:
-        restored, key, tokens = _try_completed_tool_answer(
-            messages, projected, count_tokens, hold_target, source = checkpoint_source
+    if is_new_epoch and not force_reset and current_tokens < pair_target:
+        restored = _try_completed_tool_answer(
+            messages, projected, count_tokens, pair_target, source = checkpoint_source
         )
-        if key:
-            projected, current_tokens, retained_tool_answer = restored, tokens, key
+        if restored is not None:
+            (projected, current_tokens), retained_tool_answer = restored, True
             dropped -= 2
 
     return projected, {
