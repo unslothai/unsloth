@@ -9,7 +9,8 @@ from xml.sax.saxutils import quoteattr
 
 from storage import rag_db
 
-from . import config, retrieval
+from . import config, retrieval, store
+from .document_query import requested_document_set_size
 from .store import (
     all_chunks_for_scope,
     conversation_archive_scope,
@@ -190,6 +191,39 @@ def _whole_document_token_count(row) -> int:
     return max(0, int(token_count)) if token_count is not None else _row_token_count(row)
 
 
+def _project_sources_for_overview(conn, query, project_id, limit):
+    if not project_id or limit < 2:
+        return []
+    requested_size = requested_document_set_size(query, project = True)
+    if requested_size is None:
+        return []
+    documents = [
+        document
+        for document in store.list_documents(conn, project_scope(project_id))
+        if document["status"] == "completed" and document["num_chunks"]
+    ]
+    if not 1 < len(documents) <= limit or requested_size not in (0, len(documents)):
+        return []
+    return documents
+
+
+def _cover_project_sources(conn, documents, candidates, ranked, limit):
+    """Lead with one passage per requested project file, then retain the remaining ranked passages."""
+    missing = {document["id"]: document for document in documents}
+    rows = store_rows(conn, candidates)
+    selected = []
+    for hit in candidates:
+        row = rows.get(hit.chunk_id)
+        if row is not None and missing.pop(row["document_id"], None) is not None:
+            selected.append(hit)
+    for document in missing.values():
+        opening = opening_chunks(conn, document["scope"], 1, document["id"], max_chunks = 1)
+        if opening and store.chunks_by_id(conn, [opening[0]["id"]]):
+            selected.append(retrieval.Hit(opening[0]["id"], 0.0))
+    selected_ids = {hit.chunk_id for hit in selected}
+    return (selected + [hit for hit in ranked if hit.chunk_id not in selected_ids])[:limit]
+
+
 def search_knowledge_base_with_sources(
     *,
     query: str,
@@ -209,18 +243,26 @@ def search_knowledge_base_with_sources(
     if scope is None:
         return "No documents are attached to this chat.", []
 
+    limit = int(top_k or config.TOP_K_HYBRID)
     conn = rag_db.get_connection()
     try:
+        documents = _project_sources_for_overview(
+            conn, query, None if scope_conversation_id else scope_project_id, limit
+        )
+        candidate_limit = (
+            max(limit, config.TOP_K_LEXICAL + config.TOP_K_DENSE) if documents else limit
+        )
         hits = retrieval.retrieve_hybrid(
             conn,
             scope,
             query,
-            k = top_k or config.TOP_K_HYBRID,
+            k = candidate_limit,
             model_name = model_name,
             mode = mode,
             min_score = min_score,
         )
-        hits = retrieval.filter_min_score(hits, min_score)
+        ranked = retrieval.filter_min_score(hits, min_score)
+        hits = _cover_project_sources(conn, documents, hits, ranked, limit) if documents else ranked
         rows = store_rows(conn, hits)
     finally:
         conn.close()
@@ -228,7 +270,6 @@ def search_knowledge_base_with_sources(
 
 
 def store_rows(conn, hits):
-    from . import store
     return store.chunks_by_id(conn, [h.chunk_id for h in hits])
 
 
@@ -249,16 +290,22 @@ def search_for_autoinject(
     scope = _resolve_scope(scope_kb_id, scope_thread_id, scope_project_id)
     if scope is None:
         return None
-    k = top_k or config.TOP_K_HYBRID
+    k = int(top_k or config.TOP_K_HYBRID)
     # Floor before cap: fused keyword-only hits carry no cosine and would take capped slots.
     fused = mode == "hybrid" and min_dense_score is not None
     conn = rag_db.get_connection()
     try:
+        documents = _project_sources_for_overview(conn, query, scope_project_id, k)
+        candidate_limit = (
+            max(k, config.TOP_K_LEXICAL + config.TOP_K_DENSE)
+            if documents
+            else (config.TOP_K_LEXICAL + config.TOP_K_DENSE if fused else k)
+        )
         hits = retrieval.retrieve_hybrid(
             conn,
             scope,
             query,
-            k = config.TOP_K_LEXICAL + config.TOP_K_DENSE if fused else k,
+            k = candidate_limit,
             model_name = model_name,
             mode = mode,
         )
@@ -269,6 +316,8 @@ def search_for_autoinject(
                 h for h in hits if h.dense_score is not None and h.dense_score >= min_dense_score
             ][:k]
         )
+        if documents:
+            strong = _cover_project_sources(conn, documents, hits, strong, k)
         if min_dense_score is not None and not strong and hits and mode == "lexical":
             probe = retrieval.retrieve_dense(conn, scope, query, 1, model_name = model_name)
             if (

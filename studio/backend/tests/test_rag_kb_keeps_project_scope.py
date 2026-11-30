@@ -102,3 +102,54 @@ def test_roster_with_kb_also_names_project(rag_conn):
         )
     )
     assert '"company.pdf"' in out and '"customer.pdf"' in out and '"thread.pdf"' not in out
+
+
+def test_comparing_both_project_reports_keeps_both_sources(rag_conn, bow_embeddings, monkeypatch):
+    from core.inference import tools
+    from storage import rag_db
+
+    texts = [
+        f"office relocation schedule equipment starts September {day}. " * 5 for day in range(1, 7)
+    ]
+    store.create_document(
+        rag_conn, scope = "project_P", filename = "move plan.pdf", sha256 = "plan", document_id = "plan"
+    )
+    chunks = [
+        Chunk(text, len(text.split()), None, index, index, 0, len(text))
+        for index, text in enumerate(texts)
+    ]
+    store.add_chunks(rag_conn, "project_P", "plan", chunks, [_embed(text) for text in texts])
+    rag_conn.execute("UPDATE documents SET status='completed', num_chunks=6 WHERE id='plan'")
+    rag_conn.commit()
+    _add_doc(
+        rag_conn, "project_P", "notice", "facilities notice.pdf", "Equipment moves in October."
+    )
+    monkeypatch.setattr(rag_db, "RAG_AVAILABLE", True, raising = False)
+    monkeypatch.setattr(rag_db, "rag_available", lambda: True, raising = False)
+    scope = {
+        "project_id": "P",
+        "thread_id": "T",
+        "autoinject": True,
+        "mode": "lexical",
+    }
+
+    comparison = "Compare both reports on the office relocation schedule and equipment dates."
+    overview = "Summarize both reports."
+    fact = "When does the office relocation schedule start?"
+    for query in (comparison, overview):
+        built = tools.build_rag_autoinject([{"role": "user", "content": query}], scope)
+        assert built is not None
+        serialized = json.dumps(built)
+        assert "move plan.pdf" in serialized and "Equipment moves in October." in serialized
+
+        _, manual_sources = tool.search_knowledge_base_with_sources(
+            query = query, scope_project_id = "P", top_k = 5, mode = "lexical"
+        )
+        assert {s["documentId"] for s in manual_sources} == {"plan", "notice"}
+        assert len(manual_sources) <= 5
+
+    _, fact_sources = tool.search_knowledge_base_with_sources(
+        query = fact, scope_project_id = "P", top_k = 5, mode = "lexical"
+    )
+    assert len(fact_sources) == 5
+    assert {s["documentId"] for s in fact_sources} == {"plan"}
