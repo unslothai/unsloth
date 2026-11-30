@@ -3276,7 +3276,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             )
             # TRL >= 1.0.0 refuses padding-free without packing while max_length is set, and Unsloth auto-enables padding-free, so move the resolved length to where it is enforced: max_seq_length when prep tokenizes, else padding-free off. Unconditional copy, since no TRL from 0.22.2 to 1.9.2 declares max_seq_length on SFTConfig and a hasattr() gate would skip every pristine config. Must be None, not 0: TRL's guard reads `args.max_length is not None`.
             # TRL >= 1.18 dropped that refusal: its own _prepare_dataset truncates, but Zoo's prep replaces it and leaves
-            # pre-tokenized rows alone, so the cap is still applied here, to every split that is not packed.
+            # pre-tokenized rows alone, so the cap is still applied here.
             if "`max_length` is not enforced" in old_RLTrainer_source or trl_version >= Version(
                 "1.18.0"
             ):
@@ -3316,7 +3316,6 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "    except Exception:\n"
                     "        _unsloth_prep_truncates = False\n"
                     # Already-tokenized rows are not a dead end: TRL's _prepare_dataset truncates them and its LM collator passes no max_length, so that truncation is the only thing enforcing the cap (skip_prepare_dataset is the exception). Only a MATERIALISED tokenized dataset, judged per DATASET since splits differ: with_transform yields input_ids while column_names still says ["text"], raw conversational rows would be sliced into corrupted turns, and a transform's rows are rebuilt on every read.
-                    # The packer cuts a packed train split; only its unpacked eval split is capped here.
                     "    if getattr(args, 'packing', False): _unsloth_prep_truncates = True\n"
                     "    def _unsloth_truncatable(_ds):\n"
                     "        if _ds is None or not hasattr(_ds, 'map'): return False\n"
@@ -3331,7 +3330,6 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "                _cols = [_c for _v in _cols.values() for _c in (_v or [])]\n"
                     # A packed split is out: TRL skips truncation when packing (`if args.max_length is not None and not packing`), and cutting input_ids under a seq_lengths that still describes the old row is worse than not cutting.
                     "            if 'seq_lengths' in (_cols or ()): return False\n"
-                    # Vision and audio rows are left whole: a cut can drop tokens their features still expect.
                     "            if any(str(_c).startswith(('pixel_', 'input_features', 'input_values')) for _c in (_cols or ())): return False\n"
                     "            return bool(_cols) and 'input_ids' in _cols\n"
                     "        except Exception:\n"
@@ -3563,7 +3561,6 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "        _unsloth_attest_splits = list(_unsloth_attest_eval.values()) if isinstance(_unsloth_attest_eval, dict) else [_unsloth_attest_eval]\n"
                     "        if _unsloth_attests(train_dataset) and all(_unsloth_attests(_s) for _s in _unsloth_attest_splits):\n"
                     "            _unsloth_prep_truncates = True\n"
-                    # Only padding-free refuses a set max_length: padded and packed runs keep it.
                     "    if getattr(args, 'padding_free', False) is not True or getattr(args, 'packing', False):\n"
                     "        pass\n"
                     "    elif _unsloth_prep_truncates:\n"

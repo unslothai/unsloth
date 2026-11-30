@@ -3275,7 +3275,6 @@ def test_the_rank_window_degrades_to_a_no_op():
 
 @pytest.mark.parametrize("mode", ["keep_start", "keep_end"])
 def test_padded_pretokenized_rows_are_truncated(tmp_path, trl_has_guard, mode):
-    """padding_free = False (also what a custom data_collator sets) left every pre-tokenized row whole."""
     if not trl_has_guard:
         pytest.skip("no guard in this TRL: the block under test is not generated at all")
     ids = list(range(3, 3 + 2 * _MODEL_MAX_SEQ_LENGTH))
@@ -3312,7 +3311,6 @@ def test_an_unpacked_eval_split_beside_a_packed_train_split_is_truncated(tmp_pat
 
 @pytest.mark.parametrize("column", ["pixel_values", "input_features", "input_values"])
 def test_padded_media_rows_keep_their_tokens(tmp_path, trl_has_guard, column):
-    """A cut drops placeholder tokens the media features still expect, at construction and at evaluate."""
     from datasets import Dataset
 
     ids = list(range(3, 3 + 2 * _MODEL_MAX_SEQ_LENGTH))
