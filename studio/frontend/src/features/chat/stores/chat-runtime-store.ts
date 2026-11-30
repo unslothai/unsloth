@@ -204,12 +204,11 @@ export const MODELS_FIT_ON_DEVICE_ONLY_KEY =
   "unsloth_models_fit_on_device_only";
 export const CHAT_BYPASS_PERMISSIONS_KEY = "unsloth_chat_bypass_permissions";
 export const CHAT_PERMISSION_MODE_KEY = "unsloth_chat_permission_mode";
-/** This browser only: the server mirror takes ask/auto/off, so Full access is a flag over that level. */
+/** Browser-only flag: the server mirror holds ask/auto/off, never full. */
 export const CHAT_FULL_ACCESS_SAVED_KEY = "unsloth_chat_full_access_saved";
 export const FULL_ACCESS_BANNER_HIDDEN_KEY = "unsloth_full_access_banner_hidden";
 export const CHAT_SANDBOX_LEVEL_KEY = "unsloth_chat_sandbox_level";
 
-/** "ask" every call, "auto" high-risk only, "off" never, "full" no sandbox. */
 export type PermissionMode = "ask" | "auto" | "off" | "full";
 /** "high" adds the OS sandbox (bubblewrap, Seatbelt, MXC) to the software safeguards; "low" uses only those. */
 export type SandboxLevel = "high" | "low";
@@ -2262,10 +2261,9 @@ function rememberFullAccess(on: boolean): void {
   }
 }
 
-/** login-client's LOGIN_MODE_HINT_KEY, spelled out: its value must not be read while this module loads. */
+/** Spelled out: login-client's LOGIN_MODE_HINT_KEY must not be read while this module loads. */
 export const FULL_ACCESS_LOGIN_HINT_KEY = "unsloth.auth-login-mode.v1";
 
-/** A multi-user or restricted hint means Full access is not this account's to restore. */
 export function loadSavedFullAccess(): boolean {
   return (
     readStorageValue(CHAT_FULL_ACCESS_SAVED_KEY) === "true" &&
@@ -2277,7 +2275,6 @@ export function loadDefaultPermissionMode(): PermissionMode {
   return loadSavedFullAccess() ? "full" : loadPermissionMode();
 }
 
-/** Settings' level: Full access covers the whole session, saved or not (a multi-user owner's never is). */
 export function settingsPermissionMode(
   live: PermissionMode,
   saved: PermissionMode,
@@ -3986,7 +3983,7 @@ function getHydratedSettingsState(
   }
   for (const key of SCALAR_SETTING_KEYS) {
     const value = settings[key];
-    // The mirror never holds "full"; its stored level must not drop the accepted bypass.
+    // The mirror never holds "full"; don't let its level override an accepted bypass.
     if (
       state.permissionMode === "full" &&
       (key === "permissionMode" || key === "confirmToolCalls")
@@ -6214,7 +6211,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       };
     }),
   setDefaultPermissionMode: (permissionMode) => {
-    // Saved before the store notifies: Settings reads the default back on that notification.
+    // Saved first: Settings reads the default back when the store notifies.
     if (permissionMode === "full") {
       get().setPermissionMode(permissionMode);
       return;
@@ -6228,7 +6225,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     if (globalThreadScopedDefaults !== null) {
       globalThreadScopedDefaults = { ...globalThreadScopedDefaults, permissionMode };
     }
-    // A loading chat restores the pre-window default on pairing, so move that copy too.
+    // A loading chat restores this copy on pairing, so update it too.
     if (pairingWindowDefaults !== null) {
       pairingWindowDefaults = { ...pairingWindowDefaults, permissionMode };
     }

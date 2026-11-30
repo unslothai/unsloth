@@ -408,7 +408,6 @@ export function useActivePermissionMode() {
   return permissionModeOption(useAccountPermissionMode().permissionMode);
 }
 
-/** Settings: the new-chat default, not the open chat's level. */
 export function usePermissionModeChoice() {
   const { fullAccessAllowed } = useAccountPermissionMode();
   const saved = useSyncExternalStore(
