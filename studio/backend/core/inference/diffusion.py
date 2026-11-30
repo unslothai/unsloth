@@ -5398,8 +5398,6 @@ class DiffusionBackend:
         self._slot_turn_changed = threading.Condition(threading.Lock())
         self._slot_listeners: list[Callable[[], None]] = []
         self._unclaimed_turns: set = set()
-        # Generations holding the slot that have not issued a denoise step yet: the device waits on their host, so a
-        # finished image's host work (PNG, base64, response) waits for that step (wait_render_host).
         self._prelaunch: set = set()
         self._prelaunch_changed = threading.Condition(threading.Lock())
         self._state: Optional[_LoadState] = None
@@ -5616,8 +5614,7 @@ class DiffusionBackend:
             changed.notify_all()
 
     def _next_render_prelaunch(self) -> bool:
-        """A generation holds the slot without having issued a denoise step, or the slot is free while a claimed turn
-        waits at the head (the hand-off between two queued renders)."""
+        """True while the slot holds an unstepped generation, or is free with a turn queued (not just reserved)."""
         if getattr(self, "_prelaunch", None):
             return True
         if self._generate_lock.locked():
@@ -5626,9 +5623,7 @@ class DiffusionBackend:
             return any(turn not in self._unclaimed_turns for turn in self._slot_turns)
 
     def wait_render_host(self, timeout: float) -> float:
-        """Block, without the GIL, while the next render has not issued its first denoise step, at most ``timeout`` s;
-        returns the seconds waited. Until that step the device idles on that render's host (setup, text encode, the
-        first launches), so a finished image's PNG, base64 and response, which hold the GIL, would delay it."""
+        """Block until the next render's first denoise step, at most timeout seconds; returns the seconds waited."""
         changed = getattr(self, "_prelaunch_changed", None)
         if timeout <= 0 or changed is None:
             return 0.0

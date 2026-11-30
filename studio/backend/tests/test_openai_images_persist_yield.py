@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""POST /v1/images/generations persists a finished image only after asking the engine to let the next queued render
-reach its first denoise step (wait_render_host), bounded by UNSLOTH_IMAGE_PERSIST_YIELD_S; 0 turns it off and an
-engine without the method is persisted as before. Backend and gallery faked, so no GPU."""
-
 from __future__ import annotations
 
 import sys
@@ -99,7 +95,7 @@ def test_zero_turns_the_wait_off(monkeypatch, value):
 def test_an_engine_without_the_wait_persists_as_before(monkeypatch):
     monkeypatch.delenv(inference_routes._PERSIST_YIELD_ENV, raising = False)
     order: list = []
-    backend = _FakeBackend()  # sd.cpp / MLX engines have no wait_render_host
+    backend = _FakeBackend()
     cli = _client(monkeypatch, backend, order)
     resp = cli.post("/v1/images/generations", json = {"prompt": "a sloth", "size": "256x256"})
     assert resp.status_code == 200, resp.text
@@ -135,7 +131,6 @@ def test_the_wait_is_capped(monkeypatch):
     assert backend.waits == [10.0]
 
 
-# The Images page's own route (/api/inference/images/generate) persists through the same wait.
 from test_diffusion_routes import _post_load, client  # noqa: E402, F401
 
 

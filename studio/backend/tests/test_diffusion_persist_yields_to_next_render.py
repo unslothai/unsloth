@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A finished image's persist waits for the next queued render's first denoise step (wait_render_host)."""
-
 from __future__ import annotations
 
 import threading
@@ -67,7 +65,6 @@ def test_waits_until_the_admitted_render_issues_its_first_step():
     try:
         assert not waiter.is_alive()
         assert 0.25 <= out["wall"] < 1.5
-        # Stepped: a later persist does not wait while the render keeps the slot.
         assert backend.wait_render_host(2.0) < 0.05
     finally:
         release.set()
@@ -104,7 +101,7 @@ def test_leaving_the_slot_without_a_step_ends_the_wait():
     waiter = threading.Thread(target = _timed_wait, args = (backend, 5.0, out), daemon = True)
     waiter.start()
     time.sleep(0.2)
-    release.set()  # a failed or cancelled render exits before any step
+    release.set()
     holder.join(10)
     waiter.join(5)
     assert not waiter.is_alive()
@@ -113,10 +110,9 @@ def test_leaving_the_slot_without_a_step_ends_the_wait():
 
 
 def test_the_hand_off_to_a_queued_render_counts_as_not_stepped():
-    """Slot free for an instant while the next render's turn waits at the head: the persist still waits."""
     backend = DiffusionBackend()
     turn = backend.reserve_slot_turn()
-    backend._unclaimed_turns.discard(turn)  # claimed: a generation is about to take it
+    backend._unclaimed_turns.discard(turn)
     try:
         assert backend.wait_render_host(0.2) >= 0.18
     finally:
@@ -126,9 +122,7 @@ def test_the_hand_off_to_a_queued_render_counts_as_not_stepped():
 
 def test_an_unclaimed_reserved_turn_does_not_hold_a_persist():
     backend = DiffusionBackend()
-    turn = (
-        backend.reserve_slot_turn()
-    )  # a coalescing leader's reservation: no render is about to start
+    turn = backend.reserve_slot_turn()
     try:
         assert backend.wait_render_host(2.0) < 0.05
     finally:
@@ -164,7 +158,6 @@ def test_fifo_order_is_unchanged_by_the_prelaunch_bookkeeping():
 
 
 def test_a_backend_built_without_init_never_waits():
-    """Test doubles made with __new__ carry none of the bookkeeping: the hooks are no-ops, nothing raises."""
     backend = DiffusionBackend.__new__(DiffusionBackend)
     backend._set_prelaunch(threading.Event(), True)
     assert backend.wait_render_host(2.0) == 0.0

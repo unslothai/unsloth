@@ -299,15 +299,12 @@ _IMAGE_GENERATE_EXECUTOR = ThreadPoolExecutor(max_workers = 32, thread_name_pref
 _IMAGE_BATCH_EXECUTOR = ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "image-batch")
 
 
-# Seconds a finished image's persist may wait for the next queued render's first denoise step; 0 = never wait.
 _PERSIST_YIELD_ENV = "UNSLOTH_IMAGE_PERSIST_YIELD_S"
 _PERSIST_YIELD_DEFAULT_S = 1.0
 
 
 def _yield_to_next_render(backend: Any) -> None:
-    """First thing in a persist thread. The PNG encode, base64 and response hold the GIL; overlapping the next queued
-    render's setup, text encode and first launches, they stall it while its device sits idle. During the denoise
-    steps the device is a step ahead of the host, so the same work costs that render nothing."""
+    """Let the next render reach its first denoise step before this GIL-holding persist work runs."""
     wait = getattr(backend, "wait_render_host", None)
     if wait is None:
         return
