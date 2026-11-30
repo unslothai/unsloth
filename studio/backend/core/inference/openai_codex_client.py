@@ -296,23 +296,7 @@ def _save_client_version(version: str) -> None:
         pass
 
 
-async def codex_client_version(*, force: bool = False) -> str:
-    """client_version for the model catalog: the latest stable Codex CLI release, never below the bundled one.
-    ``force`` (the model list's reload) asks npm again, so a model released minutes ago shows on refresh."""
-    global _client_version_cache
-    override = os.environ.get(_CLIENT_VERSION_ENV, "").strip()
-    if _version_key(override):
-        return override
-    now = time.time()
-    if not force and _client_version_cache is not None and _client_version_cache[0] > now:
-        return _client_version_cache[1]
-
-    # A failed lookup keeps the last release read, across restarts: a lower client_version shrinks the catalog,
-    # and that smaller plan catalog is saved, so sends to a model it drops would be refused.
-    version = _at_least_bundled(
-        _client_version_cache[1] if _client_version_cache else _saved_client_version()
-    )
-    ttl = _CLIENT_VERSION_RETRY_SECONDS
+async def _latest_codex_release() -> str | None:
     try:
         client = _create_http_client()
         try:
@@ -324,15 +308,41 @@ async def codex_client_version(*, force: bool = False) -> str:
         finally:
             await client.aclose()
         latest = response.json().get("version") if response.status_code == 200 else None
-        if _version_key(latest):
-            ttl = _CLIENT_VERSION_TTL_SECONDS
-            version = _at_least_bundled(latest)
-            if version != _saved_client_version():
-                _save_client_version(version)
     except (httpx.HTTPError, ValueError, AttributeError):
-        # npm unreachable or unreadable: keep the version chosen above.
-        pass
-    _client_version_cache = (now + ttl, version)
+        return None
+    return latest if _version_key(latest) else None
+
+
+async def codex_client_version(*, force: bool = False) -> str:
+    """client_version for the model catalog: the latest stable Codex CLI release, never below the bundled one.
+    ``force`` (the model list's reload) asks npm again, so a model released minutes ago shows on refresh."""
+    global _client_version_cache
+    override = os.environ.get(_CLIENT_VERSION_ENV, "").strip()
+    if _version_key(override):
+        return override
+    now = time.time()
+    if not force and _client_version_cache is not None and _client_version_cache[0] > now:
+        return _client_version_cache[1]
+
+    started = _client_version_cache
+    latest = await _latest_codex_release()
+    # A lower client_version shrinks the catalog, and that smaller plan catalog is saved, so sends to a
+    # model it drops are refused. Read the cache after the await: an overlapping lookup may have stored a
+    # newer release meanwhile, which neither a failure nor a slower, older answer may replace.
+    concurrent = _client_version_cache if _client_version_cache is not started else None
+    if latest is None:
+        if concurrent is not None:
+            return concurrent[1]
+        # npm unreachable or unreadable: the last release read, across restarts, then the bundled floor.
+        version = _at_least_bundled(started[1] if started else _saved_client_version())
+        _client_version_cache = (now + _CLIENT_VERSION_RETRY_SECONDS, version)
+        return version
+    version = _at_least_bundled(latest)
+    if concurrent is not None and _version_key(concurrent[1]) > _version_key(version):
+        return concurrent[1]
+    if version != _saved_client_version():
+        _save_client_version(version)
+    _client_version_cache = (now + _CLIENT_VERSION_TTL_SECONDS, version)
     return version
 
 

@@ -1246,6 +1246,67 @@ def test_client_version_failed_refresh_keeps_the_last_release(monkeypatch, live_
     assert asyncio.run(codex_client.codex_client_version(force = True)) == "9.1.0"
 
 
+def _gated_release_client(
+    gate,
+    response = None,
+    error = None,
+):
+    class FakeClient:
+        async def get(
+            self,
+            url,
+            headers = None,
+            timeout = None,
+        ):
+            await gate.wait()
+            if error is not None:
+                raise error
+            return response
+
+        async def aclose(self):
+            return None
+
+    return FakeClient()
+
+
+@pytest.mark.parametrize(
+    "later_response, later_error",
+    [
+        (None, httpx.ConnectError("offline")),
+        (httpx.Response(200, json = {"version": "9.1.0"}), None),
+    ],
+    ids = ["later-lookup-fails", "later-lookup-reads-an-older-release"],
+)
+def test_overlapping_lookups_keep_the_newest_release(
+    monkeypatch, live_release_lookup, later_response, later_error
+):
+    """Two model-list reads past the expiry overlap; the one that finishes last must not cache the
+    expired 9.1.0 (or a stale mirror's answer) over the 9.2.0 the other just read."""
+    monkeypatch.setattr(codex_client, "_client_version_cache", (0.0, "9.1.0"))
+
+    async def run():
+        first_gate, later_gate = asyncio.Event(), asyncio.Event()
+        clients = iter(
+            [
+                _gated_release_client(first_gate, httpx.Response(200, json = {"version": "9.2.0"})),
+                _gated_release_client(later_gate, later_response, later_error),
+            ]
+        )
+        monkeypatch.setattr(codex_client, "_create_http_client", lambda: next(clients))
+        first = asyncio.create_task(codex_client.codex_client_version())
+        later = asyncio.create_task(codex_client.codex_client_version())
+        for _ in range(3):
+            await asyncio.sleep(0)
+        first_gate.set()
+        first_version = await first
+        later_gate.set()
+        return first_version, await later
+
+    assert asyncio.run(run()) == ("9.2.0", "9.2.0")
+    assert codex_client._client_version_cache[1] == "9.2.0"
+    assert json.loads(live_release_lookup.read_text()) == {"version": "9.2.0"}
+
+
 def test_client_version_survives_a_restart_with_npm_down(monkeypatch, live_release_lookup):
     """A restart while npm is down must not shrink the catalog: the smaller plan catalog is saved and
     sends to a model it drops are refused."""
