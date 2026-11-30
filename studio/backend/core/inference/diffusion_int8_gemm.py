@@ -3313,10 +3313,11 @@ def shared_rotq_linears(
         return [lora_output(m, sp[1], x, y) for m, sp, y in zip(linears, splits, outs)]
     if linears and rdna_native_rotated(linears[0]):
         return _rdna_shared(x, linears)
-    if x.dtype != torch.bfloat16 or not x.is_cuda or x.numel() < _MIN_ROWS * x.shape[-1]:
-        return None
+    # records first: an unswapped Linear must bail before the row-count guard or the trace specializes on rows
     recs = [_swapped_rec(m) for m in linears]
     if any(r is None or not r[2] for r in recs):
+        return None
+    if x.dtype != torch.bfloat16 or not x.is_cuda or x.numel() < _MIN_ROWS * x.shape[-1]:
         return None
     kind, group = recs[0][0], recs[0][1]
     if any(r[0] != kind or r[1] != group for r in recs):

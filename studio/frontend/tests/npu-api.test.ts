@@ -8,6 +8,7 @@ import type * as NpuApi from "../src/features/npu/api.ts";
 import * as runtimeVersions from "../src/features/npu/runtime-versions.ts";
 import * as displayName from "../src/features/npu/display-name.ts";
 import * as formatFastApiError from "../src/lib/format-fastapi-error.ts";
+import * as searchMatch from "../src/lib/search-match.ts";
 import * as sseJsonEvents from "../src/lib/sse-json-events.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -24,6 +25,7 @@ function client(response: () => Response) {
       },
       "@/lib/format-fastapi-error": formatFastApiError,
       "./display-name": displayName,
+      "@/lib/search-match": searchMatch,
       "@/lib/sse-json-events": sseJsonEvents,
       "./runtime-versions": runtimeVersions,
     },

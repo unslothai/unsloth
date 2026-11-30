@@ -87,8 +87,7 @@ class _EmulatedLib:
 def _clean(monkeypatch):
     monkeypatch.delenv(G.MPS_GLUE_ENV, raising = False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_PATCH_MPS_GLUE", raising = False)
-    # Q21 tests opt in; the default is covered by test_q21_is_opt_in.
-    monkeypatch.setenv(G.MPS_GLUE_Q21_ENV, "1")
+    monkeypatch.delenv(G.MPS_GLUE_Q21_ENV, raising = False)
     G.uninstall()
     G.reset_stats()
     saved_lib, saved_failed = list(G._LIB), list(G._FAILED)
@@ -309,12 +308,21 @@ def test_switching_family_restores_the_other(fake_metal):
     assert q21._qwenimage21_prepare_qkv is not _STOCK["prepare"]
 
 
-@pytest.mark.parametrize("value", [None, "", "0", "off"])
-def test_q21_is_opt_in(fake_metal, monkeypatch, value):
+@pytest.mark.parametrize("value", [None, "", "1"])
+def test_q21_is_on_by_default(fake_metal, monkeypatch, value):
     if value is None:
         monkeypatch.delenv(G.MPS_GLUE_Q21_ENV, raising = False)
     else:
         monkeypatch.setenv(G.MPS_GLUE_Q21_ENV, value)
+    assert G.install_for_pipe(_q21_pipe(), "mps", "default", None) == {
+        "adaln": True,
+        "qk_norm_rope": True,
+    }
+
+
+@pytest.mark.parametrize("value", ["0", "off", "false", "no"])
+def test_q21_kill_switch_keeps_flux2(fake_metal, monkeypatch, value):
+    monkeypatch.setenv(G.MPS_GLUE_Q21_ENV, value)
     G.install_for_pipe(_flux2_pipe(), "mps", "default", None)
     assert G.install_for_pipe(_q21_pipe(), "mps", "default", None) == {}
     _assert_stock()
@@ -817,3 +825,62 @@ def test_installers_import_the_modules_the_pipe_check_names():
             for alias in node.names
         ]
         assert module in imports, (fn.__name__, imports)
+
+
+def test_q21_hooked_norm_runs_stock(engaged):
+    block = _q21_block(torch.float32)
+    inputs = _q21_inputs(torch.float32)
+    seen = []
+    block.attn.norm_q.register_forward_hook(
+        lambda m, a, out: seen.append(1) or torch.zeros_like(out)
+    )
+    want = _run_q21(block, inputs)
+    seen.clear()
+    G.install_for_pipe(_q21_pipe(), "mps", "default", None)
+    got = _run_q21(block, inputs)
+    assert seen and torch.equal(got, want)
+    assert G.STATS["qk_norm_rope"] == 0 and G.STATS["fallback"] == 1
+
+
+def test_q21_k_only_hook_launches_nothing(engaged):
+    block = _q21_block(torch.float32)
+    inputs = _q21_inputs(torch.float32)
+    block.attn.norm_k.register_forward_hook(lambda m, a, out: torch.zeros_like(out))
+    want = _run_q21(block, inputs)
+    G.install_for_pipe(_q21_pipe(), "mps", "default", None)
+    assert torch.equal(_run_q21(block, inputs), want)
+    assert G.STATS["qk_norm_rope"] == 0 and G.STATS["fallback"] == 1
+
+
+def test_flux2_hooked_layer_norm_runs_stock(engaged):
+    double, single = _flux2_blocks(torch.float32)
+    inputs = _flux2_inputs(torch.float32)
+    G.install_for_pipe(_flux2_pipe(), "mps", "default", None)
+    _run_flux2(double, single, inputs)
+    unhooked = G.STATS["adaln"]
+    G.reset_stats()
+    calls = []
+    double.norm1.register_forward_pre_hook(lambda m, a: calls.append(1))
+    _run_flux2(double, single, inputs)
+    assert calls == [1] and G.STATS["adaln"] == unhooked - 1
+
+
+def test_q21_conjugated_table_matches_stock(engaged):
+    block = _q21_block(torch.float32)
+    hs, modulation, freqs = _q21_inputs(torch.float32)
+    inputs = (hs, modulation, freqs.conj())
+    want = _run_q21(block, inputs)
+    G.install_for_pipe(_q21_pipe(), "mps", "default", None)
+    got = _run_q21(block, inputs)
+    torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-5)
+    assert G.STATS["qk_norm_rope"] == 2
+
+
+def test_autocast_runs_stock(engaged, monkeypatch):
+    G.install_for_pipe(_q21_pipe(), "mps", "default", None)
+    real = torch.is_autocast_enabled
+    monkeypatch.setattr(
+        torch, "is_autocast_enabled", lambda *a: True if a == ("mps",) else real(*a)
+    )
+    _run_q21(_q21_block(torch.float32), _q21_inputs(torch.float32))
+    assert engaged.calls == [] and G.STATS["qk_norm_rope"] == 0

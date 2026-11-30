@@ -177,6 +177,11 @@ import {
 } from "./utils/auto-compaction";
 import { SettingsSection } from "@/features/settings/components/settings-section";
 import {
+  compactHaystackHasTerms,
+  compactSearchHaystack,
+  compactSearchTerms,
+} from "@/lib/search-match";
+import {
   learnModelDisplayNames,
   providerModelDisplayName,
   useModelDisplayNamesVersion,
@@ -690,13 +695,14 @@ export function ChatProvidersSettings({
   const [showOlderModels, setShowOlderModels] = useState(false);
   const catalogVersion = useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
   const filteredAvailableModels = useMemo(() => {
-    const query = modelSearchQuery.trim().toLowerCase();
-    if (query) {
+    const terms = compactSearchTerms(modelSearchQuery);
+    if (terms.length > 0) {
       // A search reaches the folded older models too.
-      return availableModels.filter(
-        (model) =>
-          model.toLowerCase().includes(query) ||
-          providerModelDisplayName(providerType, model).toLowerCase().includes(query),
+      return availableModels.filter((model) =>
+        compactHaystackHasTerms(
+          compactSearchHaystack(model, providerModelDisplayName(providerType, model)),
+          terms,
+        ),
       );
     }
     if (showOlderModels) return availableModels;

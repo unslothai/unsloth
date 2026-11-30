@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import {
+  createHaystackCache,
+  haystackHasTerms,
+  searchTerms,
+} from "../../lib/search-match.ts";
 import { TRANSLATE_LANGUAGES } from "./languages.ts";
 
 export type TranslateHistoryEntry = {
@@ -79,16 +84,19 @@ export function addHistoryEntry(
   ]);
 }
 
+const historyHaystack = createHaystackCache<TranslateHistoryEntry>((entry) => [
+  entry.source,
+  entry.output,
+]);
+
 export function searchHistory(
   history: readonly TranslateHistoryEntry[],
   query: string,
 ): TranslateHistoryEntry[] {
-  const needle = query.trim().toLocaleLowerCase();
-  if (!needle) return [...history];
-  return history.filter(
-    (entry) =>
-      entry.source.toLocaleLowerCase().includes(needle) ||
-      entry.output.toLocaleLowerCase().includes(needle),
+  const terms = searchTerms(query);
+  if (terms.length === 0) return [...history];
+  return history.filter((entry) =>
+    haystackHasTerms(historyHaystack(entry), terms),
   );
 }
 
