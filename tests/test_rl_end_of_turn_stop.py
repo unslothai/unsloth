@@ -312,6 +312,61 @@ def test_extra_args_code_runs_in_trainer_init(helpers, tiny_tokenizer, monkeypat
     assert helpers["rl_trainer_end_of_turn_stop"]("grpo_trainer")("model = model", "") == ""
 
 
+def _trl_loads(monkeypatch, tokenizer):
+    """The names TRL <= 1.19's trainer module loads processing_class with when the caller passes none."""
+    module = sys.modules["trl.trainer.grpo_trainer"]
+    loaded = []
+
+    def from_pretrained(model_id, **kwargs):
+        loaded.append(model_id)
+        return tokenizer
+
+    auto = types.SimpleNamespace(from_pretrained = from_pretrained)
+    monkeypatch.setattr(module, "AutoTokenizer", auto, raising = False)
+    monkeypatch.setattr(module, "AutoProcessor", auto, raising = False)
+    monkeypatch.setattr(module, "model_accepts_images", lambda model: False, raising = False)
+    monkeypatch.setattr(module, "get_config_model_id", lambda config: "org/base", raising = False)
+    return loaded
+
+
+@pytest.mark.parametrize("missing", ["processing_class", "train_dataset"])
+def test_stop_added_when_trl_fills_in_the_argument(
+    helpers, tiny_tokenizer, monkeypatch, tmp_path, missing
+):
+    # TRL loads the tokenizer from the model id when none is passed, and builds a placeholder dataset of
+    # empty chat prompts for an environment_factory run without one.
+    tokenizer = _qwen_base_tokenizer(tiny_tokenizer)
+    eot = tokenizer.convert_tokens_to_ids("<|im_end|>")
+    _fake_trl(monkeypatch, tmp_path, "aware")
+    loaded = _trl_loads(monkeypatch, tokenizer)
+    code = helpers["rl_trainer_end_of_turn_stop"]("grpo_trainer")(
+        "model = model, processing_class = processing_class, train_dataset = train_dataset, args = args",
+        "",
+    )
+    model = _model(tokenizer.eos_token_id)
+    model.config = None
+    scope = {
+        "_unsloth_rl_end_of_turn_stop": helpers["_unsloth_rl_end_of_turn_stop"],
+        "model": model,
+        "processing_class": None if missing == "processing_class" else tokenizer,
+        "train_dataset": None if missing == "train_dataset" else CONV,
+        "environment_factory": object if missing == "train_dataset" else None,
+        "args": _args(),
+    }
+    exec(code, scope, scope)
+    assert model.generation_config.eos_token_id == [tokenizer.eos_token_id, eot]
+    assert loaded == (["org/base"] if missing == "processing_class" else [])
+
+
+def test_no_dataset_without_environment_factory(helpers, tiny_tokenizer, monkeypatch, tmp_path):
+    tokenizer = _qwen_base_tokenizer(tiny_tokenizer)
+    _fake_trl(monkeypatch, tmp_path, "aware")
+    model = _model(tokenizer.eos_token_id)
+    stop = helpers["_unsloth_rl_end_of_turn_stop"]
+    assert stop("grpo_trainer", model, tokenizer, None, _args()) is None
+    assert model.generation_config.eos_token_id == tokenizer.eos_token_id
+
+
 def test_registered_for_grpo_and_rloo():
     text = SOURCE_PATH.read_text(encoding = "utf-8")
     assert 'for _eot_trainer_file in ("grpo_trainer", "rloo_trainer"):' in text
