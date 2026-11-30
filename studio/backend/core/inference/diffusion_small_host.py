@@ -1038,7 +1038,7 @@ def prepare_streamed_encoder_(
     host_table = _host_table_owner(module) if keep_mapping and first_owner is not None else None
     table_want = _want(first_owner) if first_owner is not None else None
     if host_table is not None and host_table[0] == first_owner and table_want != torch.bfloat16:
-        # module.dtype reads the next float param once the table leaves; take that owner only if it casts to table_want
+        # module.dtype reads the next float param once the table leaves
         nxt = next(((o, p) for o, p in floats if o != first_owner), None)
         if (
             nxt is not None
@@ -1079,7 +1079,7 @@ def prepare_streamed_encoder_(
             _convert(sub, want)
     if keep_mapping:
         if not _host_token_table_(module) and host_table is not None:
-            _convert(host_table[1], _want(host_table[0]))  # keep ``module.dtype`` as before
+            _convert(host_table[1], _want(host_table[0]))
         _host_resident_first_layer_(module)
     return streamed // _MIB
 
