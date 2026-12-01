@@ -13,9 +13,15 @@ next step's collectives: the job hangs and leaves a checkpoint with only the inc
 Here the timer only marks the request as pending, and every check first takes the maximum of the pending flags
 over all ranks (one int all_reduce on a CPU gloo group; every rank reaches the same checks in the same order), so
 either every rank saves at that check or none does. A single process keeps transformers' behaviour.
+
+SIGUSR1 requests the same save at once (no kill wait): Slurm's `--signal=USR1@<seconds>` sends it ahead of the
+time limit, so the job saves and stops before SIGTERM / SIGKILL. Installed only while SIGUSR1 has its default
+action (which would kill the process) and restored at train end; UNSLOTH_JIT_CHECKPOINT_SIGUSR1=0 turns it off.
 """
 
 import os
+import signal
+import threading
 
 import torch
 
@@ -88,6 +94,45 @@ def _patch_manager(manager):
     manager._unsloth_jit_agreement = True
 
 
+def _sigusr1_wanted():
+    return (
+        hasattr(signal, "SIGUSR1")
+        and os.environ.get("UNSLOTH_JIT_CHECKPOINT_SIGUSR1", "1").strip().lower()
+        not in ("0", "false", "no", "off")
+        and threading.current_thread() is threading.main_thread()
+    )
+
+
+def _install_sigusr1(callback):
+    """SIGUSR1 marks the save pending through the same rank-agreed checks. Only over the default action."""
+    if getattr(callback, "_unsloth_sigusr1_previous", None) is not None or not _sigusr1_wanted():
+        return False
+    try:
+        if signal.getsignal(signal.SIGUSR1) is not signal.SIG_DFL:
+            return False  # a handler someone else installed (or one outside Python) stays
+
+        def _sigusr1_handler(signum, frame):
+            manager = getattr(callback, "jit_manager", None)
+            if manager is not None and not getattr(manager, "_unsloth_jit_done", False):
+                manager._enable_checkpoint()
+
+        callback._unsloth_sigusr1_previous = signal.signal(signal.SIGUSR1, _sigusr1_handler)
+        return True
+    except (ValueError, OSError):  # not the main thread of the main interpreter
+        return False
+
+
+def _restore_sigusr1(callback):
+    previous = getattr(callback, "_unsloth_sigusr1_previous", None)
+    if previous is None:
+        return
+    callback._unsloth_sigusr1_previous = None
+    try:
+        signal.signal(signal.SIGUSR1, previous)
+    except (ValueError, OSError):
+        pass
+
+
 def _wrap_hook(callback, name):
     original = getattr(callback, name, None)
     if original is None or getattr(original, "_unsloth_jit_agreement", False):
@@ -115,10 +160,26 @@ def _wrap_train_begin(callback):
         if manager is not None:
             manager._unsloth_jit_done = False
             setattr(manager, _PENDING, False)
+        _install_sigusr1(callback)  # restored by the previous train end
         return original(*args, **kwargs)
 
     on_train_begin._unsloth_jit_agreement = True
     setattr(callback, "on_train_begin", on_train_begin)
+
+
+def _wrap_train_end(callback):
+    original = getattr(callback, "on_train_end", None)
+    if original is None or getattr(original, "_unsloth_jit_agreement", False):
+        return
+
+    def on_train_end(*args, **kwargs):
+        try:
+            return original(*args, **kwargs)
+        finally:
+            _restore_sigusr1(callback)
+
+    on_train_end._unsloth_jit_agreement = True
+    setattr(callback, "on_train_end", on_train_end)
 
 
 def install_jit_checkpoint_agreement(trainer):
@@ -144,5 +205,7 @@ def install_jit_checkpoint_agreement(trainer):
         for name in _HOOKS:
             _wrap_hook(callback, name)
         _wrap_train_begin(callback)
+        _wrap_train_end(callback)
+        _install_sigusr1(callback)
         done = True
     return done
