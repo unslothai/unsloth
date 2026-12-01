@@ -84,7 +84,14 @@ class _ChatLora:
 def _hub_lora_cached(entry) -> bool:
     try:
         from huggingface_hub import try_to_load_from_cache
-        return isinstance(try_to_load_from_cache(entry.repo_id, entry.weight_name), str)
+
+        from utils.hf_cache_settings import get_hf_cache_paths
+
+        # The cache generation downloads into, which Settings can move after import.
+        cache_dir = str(get_hf_cache_paths().hub_cache)
+        return isinstance(
+            try_to_load_from_cache(entry.repo_id, entry.weight_name, cache_dir = cache_dir), str
+        )
     except Exception:  # noqa: BLE001
         return False
 
@@ -144,6 +151,9 @@ def chat_loras(status: Optional[dict]) -> list[_ChatLora]:
     for entry in entries:
         # Pairs are video-only; step-distill needs the Images page's steps and guidance.
         if entry.weight_name_2 or entry.recommended_steps is not None:
+            continue
+        # diffusers and MLX refuse GGUF adapters; only sd.cpp takes them.
+        if entry.fmt != "safetensors" and status.get("engine") != "sd_cpp":
             continue
         if entry.source != "local" and (managed or not _hub_lora_cached(entry)):
             continue

@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -32,9 +33,10 @@ def _install(
     families = ("z-image",),
     trigger = None,
     weight_default = None,
+    ext = ".safetensors",
 ) -> Path:
     root = diffusion_lora.loras_dir()
-    path = root / f"{stem}.safetensors"
+    path = root / f"{stem}{ext}"
     path.write_bytes(b"\0" * 16)
     meta: dict = {"families": list(families), "kind": "diffusion-lora"}
     if trigger is not None:
@@ -104,6 +106,38 @@ def test_a_baked_build_offers_only_its_baked_adapters(engine):
     loras = _props(status)["loras"]
     assert loras["items"]["properties"]["id"]["enum"] == ["home-renovator"]
     assert 'trigger "hmrnv style"' in loras["description"]
+
+
+def test_gguf_adapters_are_offered_only_on_sd_cpp(engine):
+    _install("home-renovator")
+    _install("gguf-style", ext = ".gguf")
+    enum = lambda status: _props(status)["loras"]["items"]["properties"]["id"]["enum"]
+    assert enum(LORA_STATUS) == ["home-renovator"]
+    assert set(enum({**LORA_STATUS, "engine": "sd_cpp"})) == {"home-renovator", "gguf-style"}
+
+
+def test_hub_cache_lookup_reads_the_active_studio_cache(monkeypatch, tmp_path):
+    import huggingface_hub
+    from utils import hf_cache_settings
+
+    seen = {}
+
+    def lookup(
+        repo_id,
+        filename,
+        cache_dir = None,
+        **_kwargs,
+    ):
+        seen["cache_dir"] = cache_dir
+        return str(tmp_path / filename)
+
+    monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", lookup)
+    monkeypatch.setattr(
+        hf_cache_settings, "get_hf_cache_paths", lambda: SimpleNamespace(hub_cache = tmp_path / "hub")
+    )
+    entry = SimpleNamespace(repo_id = "org/lora", weight_name = "lora.safetensors")
+    assert tool._hub_lora_cached(entry) is True
+    assert seen["cache_dir"] == str(tmp_path / "hub")
 
 
 def test_hub_catalog_adapters_are_offered_only_once_downloaded(engine, monkeypatch):
