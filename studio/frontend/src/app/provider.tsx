@@ -49,7 +49,11 @@ import {
   useInterfaceScaleStore,
 } from "@/features/settings/stores/interface-scale-store";
 import { notifyRendererReady } from "@/features/settings/api/gpu-rendering";
-import { usePalette, useTheme } from "@/features/settings/stores/theme-store";
+import {
+  syncBrowserThemeColor,
+  usePalette,
+  useTheme,
+} from "@/features/settings/stores/theme-store";
 import { SttDownloadPrompt } from "@/features/settings/components/stt-download-prompt";
 import { TauriRepairContext } from "@/hooks/tauri-repair-context";
 import { TauriUpdateContext } from "@/hooks/tauri-update-context";
@@ -1208,6 +1212,7 @@ function AppearanceCustomizationEffect() {
   const interfaceScale = useInterfaceScaleStore((s) => s.scale);
   useEffect(() => {
     applyCustomizationToDocument(customization, resolved, palette);
+    syncBrowserThemeColor();
   }, [customization, resolved, palette]);
   useEffect(() => {
     if (!isTauri) return;
