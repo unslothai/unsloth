@@ -49,6 +49,7 @@ _NS = _load_functions(
     "_compressed_tensors_format",
     "_decompress_compressed_tensors_model",
     "_remove_same_device_compressed_tensors_offload",
+    "_note_fp8_decompressed_for_lora",
 )
 _prepare_compressed_tensors_model = _NS["_prepare_compressed_tensors_model"]
 
@@ -72,7 +73,7 @@ class _Compressor:
         lin.quantization_status = None
 
 
-def _model(fails = False):
+def _model(fails = False, fmt = "pack-quantized"):
     model = torch.nn.Module()
     model.lin = torch.nn.Linear(8, 4, bias = False)
     del model.lin.weight
@@ -83,7 +84,7 @@ def _model(fails = False):
     model.lin.weight_shape = torch.nn.Parameter(torch.tensor([4, 8]), requires_grad = False)
     model.lin.quantization_status = _Status()
     model.config = types.SimpleNamespace(
-        quantization_config = {"quant_method": "compressed-tensors", "format": "pack-quantized"},
+        quantization_config = {"quant_method": "compressed-tensors", "format": fmt},
         _name_or_path = "tiny-compressed",
     )
     model.hf_quantizer = types.SimpleNamespace(compressor = _Compressor(fails))
@@ -125,3 +126,18 @@ def test_non_compressed_tensors_models_are_left_alone():
     model.config = types.SimpleNamespace(quantization_config = {"quant_method": "bitsandbytes"})
     assert _NS["_prepare_compressed_tensors_full_finetuning"](model) == 0
     assert "idx" in dict(model.named_parameters())
+
+
+@pytest.mark.parametrize("fmt, says", [("float-quantized", True), ("pack-quantized", False)])
+def test_lora_on_a_decompressed_fp8_checkpoint_says_so(capsys, fmt, says):
+    # FP8 compressed-tensors (RedHatAI ...-FP8-dynamic) trains LoRA on 16-bit weights unless
+    # UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS=1: the load prints that, other formats keep their silence.
+    model = _model(fmt = fmt)
+    _NS["_route_compressed_tensors_fp8_to_unsloth"] = lambda model: False
+    try:
+        _prepare_compressed_tensors_model(model, full_finetuning = False)
+    finally:
+        _NS["_route_compressed_tensors_fp8_to_unsloth"] = lambda model: True
+    out = capsys.readouterr().out
+    assert ("UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS=1" in out) is says
+    assert model.lin.weight.dtype == torch.bfloat16  # decompressed either way
