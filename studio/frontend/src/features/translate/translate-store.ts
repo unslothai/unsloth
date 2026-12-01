@@ -56,7 +56,6 @@ import {
 } from "./translate-text";
 
 const PREFS_KEY = "unsloth_translate_prefs";
-/** Where history lived before the server kept it; imported once, then removed. */
 const LEGACY_HISTORY_KEY = "unsloth_translate_history";
 const RECENT_LANGUAGES = 3;
 export const AUTO_SOURCE = "auto";
@@ -103,7 +102,6 @@ type TranslateState = {
   error: TranslateError | null;
   result: Result | null;
   attempt: Result | null;
-  /** The server did not save the shown translation's history entry. */
   historyUnsaved: boolean;
   /** Models that served a translation this session: translating as you type never starts a download. */
   readyModels: string[];
@@ -120,7 +118,6 @@ type TranslateState = {
   stop: () => void;
   clear: () => void;
   restore: (entry: TranslateHistoryEntry) => void;
-  /** Loads the history every browser shares, first adding this browser's older local entries. */
   syncHistory: () => Promise<void>;
   removeHistory: (id: string) => void;
   clearHistory: () => void;
@@ -273,7 +270,6 @@ function queueHistory(task: () => Promise<void>): Promise<void> {
   return next;
 }
 
-/** Applies `change` at once; when the server rejects it and cannot be reached, puts the list back. */
 function mutateHistory(
   change: (history: TranslateHistoryEntry[]) => TranslateHistoryEntry[],
   request: () => Promise<unknown>,
@@ -568,7 +564,6 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
           );
           if (!historyAllowed()) return;
           const history = parseHistory(saved);
-          // The server keeps the list as it was when its cap cannot keep this entry.
           const stays = history.some((entry) => entry.id === added[0].id);
           if (stays) autoEntryId = auto ? added[0].id : null;
           set({
@@ -654,8 +649,8 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
           if (!historyAllowed()) return;
           saved = await loadTranslateHistory();
           if (!historyAllowed()) return;
-          // The import may have committed with its reply lost: re-importing later would undo a delete.
-          // It merges all or nothing, and the cap may have trimmed some rows, so one kept id proves it.
+          // A lost reply may hide a committed import; re-importing would undo a delete.
+          // Merges all or nothing, and the cap may trim rows, so one kept id proves it.
           const ids = new Set(parseHistory(saved).map((entry) => entry.id));
           if (legacy.some((entry) => ids.has(entry.id)))
             removeStorage(LEGACY_HISTORY_KEY);

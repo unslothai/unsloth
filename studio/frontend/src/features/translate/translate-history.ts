@@ -83,7 +83,6 @@ export function addHistoryEntryUncapped(
   ];
 }
 
-/** Newest first; translating the same text into the same language again replaces the older entry. */
 export function addHistoryEntry(
   history: readonly TranslateHistoryEntry[],
   entry: Omit<TranslateHistoryEntry, "id" | "at">,

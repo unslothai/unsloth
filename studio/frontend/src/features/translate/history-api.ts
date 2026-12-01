@@ -22,8 +22,7 @@ async function entries(
   return ((await res.json()) as { entries?: unknown }).entries;
 }
 
-// A 401 replay after another tab signs in would carry this account's history to the next one;
-// the epoch only sees this tab's sign-ins, the account markers see the other tabs'.
+// The epoch covers this tab's sign-ins, the account markers the other tabs': a 401 retry must not cross accounts.
 function send(method: string, path: string, body?: unknown) {
   const epoch = getAuthSessionEpoch();
   const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);

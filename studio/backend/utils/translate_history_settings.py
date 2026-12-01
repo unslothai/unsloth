@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Translate history kept per account, so every browser and address sees the same list."""
-
 from __future__ import annotations
 
 from typing import Callable, Iterable
@@ -55,7 +53,7 @@ def get_translate_history() -> list[dict]:
 
 
 def add_translate_history(entry: dict, removes: Iterable[str] = ()) -> list[dict]:
-    """Adds one entry after dropping the entries it replaces; changes nothing when the cap would drop it."""
+    """Changes nothing when the cap would drop the new entry."""
     dropped = set(removes)
 
     def change(entries: list[dict]) -> list[dict]:
@@ -66,7 +64,6 @@ def add_translate_history(entry: dict, removes: Iterable[str] = ()) -> list[dict
 
 
 def import_translate_history(entries: list[dict]) -> list[dict]:
-    """Merges a browser's own entries into the shared list."""
     return _update(lambda stored: _merged(stored, entries))
 
 
