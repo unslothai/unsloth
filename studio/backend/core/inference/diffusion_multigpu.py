@@ -1841,12 +1841,40 @@ def _sequence_split_layout_refusal(denoiser: Any, request: Any, selection: Any) 
     scaled = per_call_scaled(denoiser)
     if scaled is not None:
         return f"per-call activation scaling ({scaled}) never splits by tokens"
+    # The router splits calls from this load's floor (sp.min_tokens), priced here on the primary's measured GEMM rate:
+    # a request smaller than the default must not leave the replica idle where a split still pays (slow cards).
+    floor = sequence_split_floor(denoiser, selection)
+    sp.note_min_tokens(denoiser, floor)
     if not request.tokens or not request.text_tokens:
         return "the default request's token count is unknown"
     tokens = int(request.tokens) + int(request.text_tokens)
-    if sp.mode() != "force" and tokens < sp.MIN_TOKENS:
-        return f"the default request has {tokens} tokens, under {sp.MIN_TOKENS}"
+    if sp.mode() != "force" and tokens < floor:
+        return f"the default request has {tokens} tokens, under {floor}"
     return None
+
+
+def _split_floor_note(denoiser: Any, selection: Any) -> str:
+    from . import diffusion_sequence_parallel as sp
+    if sp.mode() == "force":
+        return ""
+    return (
+        f" (steps of {sp.min_tokens(denoiser)} tokens or more; smaller ones run whole on cuda:"
+        f"{int(selection.primary)})"
+    )
+
+
+def sequence_split_floor(denoiser: Any, selection: Any) -> int:
+    """Fewest tokens per call worth a token split of ``denoiser`` on the selection's primary
+    (``diffusion_sequence_parallel.priced_min_tokens``); MIN_TOKENS when the card's GEMM rate is unmeasured."""
+    from . import diffusion_sequence_parallel as sp
+    try:
+        from .diffusion_memory import _DIT_COMPUTE_EFFICIENCY
+        tflops = _gemm_tflops(int(selection.primary), _denoiser_compute_dtype(denoiser))
+        return sp.priced_min_tokens(
+            logical_weight_elements(denoiser), tflops, _DIT_COMPUTE_EFFICIENCY
+        )
+    except Exception:  # noqa: BLE001 - unpriced: the shipped floor
+        return sp.MIN_TOKENS
 
 
 def replica_layout(
@@ -1934,6 +1962,7 @@ def replica_layout(
             "the default request is guided, so each step runs its second branch on the replica at the same time"
             if request.guided
             else "the default request has one branch per step, so each step runs half its tokens on the replica"
+            + _split_floor_note(denoiser, selection)
         )
         return (
             f"one card plus a CFG replica on cuda:{partner} ({need} MiB fits there; {runs})"
@@ -2023,6 +2052,7 @@ def replica_layout(
             "the default request is guided, so the replica runs the second branch beside the first"
             if request.guided
             else "the default request has one branch per step, so the replica runs half of each step's tokens"
+            + _split_floor_note(denoiser, selection)
         )
         return (
             f"one card plus a CFG replica on cuda:{partner}: {runs}; predicted {priced}; "
@@ -4405,6 +4435,7 @@ class CfgParallelRouter:
         }
         # why this load's calls are never split by tokens (set once a split failed), else None
         self.sequence_split_off: Optional[str] = None
+        self._split_skip_logged: Optional[str] = None
         # the last render ran one call per step (no guidance branches): a batch can split from its first step
         self.last_render_single = False
         # source prefix-KV cache id -> (source cache, the tensors it held when copied, the replica's copy)
@@ -4736,6 +4767,15 @@ class CfgParallelRouter:
                 why = f"per-call activation scaling ({self._split_scaled[0]})"
         if why is not None:
             self.stats["sequence_split_skip"] = why
+            if why != self._split_skip_logged and self.logger is not None:
+                # the status says what runs: this load's single-branch steps stay whole on the primary
+                self._split_skip_logged = why
+                self.logger.info(
+                    "diffusion.multigpu: single-branch steps run whole on %s, %s idle (no token split: %s)",
+                    self.primary,
+                    self.secondary,
+                    why,
+                )
             return None
         self._drop_pending()
         self.template = None
@@ -5607,6 +5647,20 @@ def _resident_graph(module: Any) -> Any:
     return None
 
 
+def _token_split_clause(denoiser: Any) -> str:
+    """The armed log's token split condition: what the router will actually split (diffusion_sequence_parallel)."""
+    try:
+        from . import diffusion_sequence_parallel as sp
+
+        if sp.mode() == "off" or sp.read_plan(type(denoiser)) is None:
+            return ""
+        if sp.mode() == "force":
+            return ", or a single-branch step splits by tokens (forced)"
+        return f", or a single-branch step of {sp.min_tokens(denoiser)} tokens or more splits by tokens"
+    except Exception:  # noqa: BLE001 - log text only
+        return ""
+
+
 def install_cfg_parallel(
     pipe: Any,
     *,
@@ -5776,8 +5830,9 @@ def install_cfg_parallel(
                 if logger is not None:
                     logger.info(
                         "diffusion.multigpu: CFG-parallel armed (replica on cuda:%s when guidance runs two branches or"
-                        " an even batch splits%s)",
+                        " an even batch splits%s%s)",
                         best,
+                        _token_split_clause(denoiser),
                         "; U-Net batch split" if router_cls is UnetCfgParallelRouter else "",
                     )
                 return None

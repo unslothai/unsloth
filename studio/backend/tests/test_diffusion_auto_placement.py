@@ -16,6 +16,8 @@ import dataclasses
 import inspect
 from typing import Optional
 
+import types
+
 import pytest
 import torch
 
@@ -938,6 +940,49 @@ def test_unguided_flux2_with_per_call_activation_scaling_keeps_the_layer_split(m
 
 # a default request whose size clears MIN_TOKENS, priced like the Wan 5B fixture (5070 tokens) plus a 512-token prompt
 _KLEIN_1024 = {"tokens": 5070, "text_tokens": 512}
+
+
+def test_klein_replica_placed_for_the_token_split_also_splits_a_smaller_request(monkeypatch):
+    # Kaggle 2x T4, klein 9B: placement took the replica over the layer split for a token split priced at the 1024 px
+    # default, but a 512 px render (1024 + 512 tokens) was refused by the router's fixed 4096 floor: cuda:1 held the
+    # replica's slot and ran nothing (1.46 s/step against 1.17 s/step when split). The router's floor is this load's
+    # priced one, so the request the placement gave the layer split up for splits too.
+    from core.inference import diffusion_sequence_parallel as sp
+
+    _flux2_plan(monkeypatch)
+    monkeypatch.delenv(sp.SP_ENV, raising = False)
+    monkeypatch.setattr(mg, "logical_weight_elements", lambda module: 9e9)  # klein 9B
+    d = _wan5b(monkeypatch, guided = False, cls = Flux2Transformer2DModel, **_KLEIN_1024)
+    recorded = _recorded(d)
+    assert recorded.chosen == "cfg_replica", recorded
+    denoiser = d.pipe.transformer
+    with torch.no_grad():
+        assert sp.refusal(denoiser, 1024 + 512) is None
+    floor = sp.min_tokens(denoiser)
+    # 0.25 s at 25 TFLOPS for 2 x 9e9 FLOPs per token
+    assert floor == sp.priced_min_tokens(9e9, 25.0) == 348 < sp.MIN_TOKENS
+    with torch.no_grad():
+        assert sp.refusal(denoiser, 256 + 64) == f"{256 + 64} tokens, under {floor}"
+    # the placement says which steps split, and what runs below that
+    assert f"steps of {floor} tokens or more; smaller ones run whole on cuda:0" in recorded.summary
+
+
+def test_unmeasured_card_keeps_the_shipped_split_floor(monkeypatch):
+    from core.inference import diffusion_sequence_parallel as sp
+
+    _flux2_plan(monkeypatch)
+    monkeypatch.delenv(sp.SP_ENV, raising = False)
+    monkeypatch.setattr(mg, "logical_weight_elements", lambda module: 9e9)
+    _priced(monkeypatch, need_mib = 9582, compute_s = 2.65, tokens = 5070)
+    monkeypatch.setattr(mg, "_gemm_tflops", lambda o, d: None)
+    pipe = _DitPipe(Flux2Transformer2DModel())
+    mg.note_default_request(pipe, guided = False, steps = 4, **_KLEIN_1024)
+    selection = types.SimpleNamespace(primary = 0)
+    assert (
+        mg._sequence_split_layout_refusal(pipe.transformer, mg.default_request(pipe), selection)
+        is None
+    )
+    assert sp.min_tokens(pipe.transformer) == sp.MIN_TOKENS
 
 
 @pytest.mark.parametrize(
