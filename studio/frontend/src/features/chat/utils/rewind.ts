@@ -62,6 +62,17 @@ function messageText(content: unknown): string {
     .join(" ");
 }
 
+/** Single-line text for a prompt heading; an attachment-only message has no text. */
+export function userPromptText(content: unknown): string {
+  return messageText(content).replace(/\s+/g, " ").trim();
+}
+
+export function userPromptPreview(singleLineText: string): string {
+  return singleLineText.length > PREVIEW_MAX_CHARS
+    ? `${singleLineText.slice(0, PREVIEW_MAX_CHARS - 1).trimEnd()}…`
+    : singleLineText;
+}
+
 /** One line per user message on the branch, newest first; an empty preview is attachment-only. */
 export function rewindPickerEntries(
   branch: readonly BranchMessage[],
@@ -69,15 +80,12 @@ export function rewindPickerEntries(
   return branch
     .filter((message) => message.role === "user")
     .map((message) => {
-      const line = messageText(message.content).replace(/\s+/g, " ").trim();
+      const line = userPromptText(message.content);
       return {
         id: message.id,
         // Untruncated, for the confirm dialog's line-clamped quote.
         text: line,
-        preview:
-          line.length > PREVIEW_MAX_CHARS
-            ? `${line.slice(0, PREVIEW_MAX_CHARS - 1).trimEnd()}…`
-            : line,
+        preview: userPromptPreview(line),
       };
     })
     .reverse();

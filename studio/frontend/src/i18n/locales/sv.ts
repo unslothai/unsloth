@@ -947,6 +947,9 @@ export const sv = {
     compactUnsupported: "Komprimering kräver en GGUF- eller MLX-modell med verktygsstöd",
   },
   chatFiles: {
+    search: "Sök i filnamn eller uppmaningar",
+    otherFiles: "Övriga filer",
+    preview: "Förhandsgranska {name}",
     title: "Filer i den här chatten",
     code: "Kodavsnitt",
     showInChat: "Visa i chatten",

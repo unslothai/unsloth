@@ -895,6 +895,9 @@ export const ar = {
     compactUnsupported: "ضغط المحادثة يتطلب نموذج GGUF أو MLX يدعم الأدوات",
   },
   chatFiles: {
+    search: "البحث في أسماء الملفات أو الموجّهات",
+    otherFiles: "ملفات أخرى",
+    preview: "معاينة {name}",
     title: "الملفات في هذه المحادثة",
     code: "مقتطفات التعليمات البرمجية",
     showInChat: "إظهار في المحادثة",

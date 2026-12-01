@@ -987,6 +987,9 @@ export const tr = {
       "Sıkıştırma için araç desteği olan bir GGUF veya MLX modeli gerekir",
   },
   chatFiles: {
+    search: "Dosya adlarında veya istemlerde ara",
+    otherFiles: "Diğer dosyalar",
+    preview: "{name} için önizlemeyi göster",
     title: "Bu sohbetteki dosyalar",
     code: "Kod parçacıkları",
     showInChat: "Sohbette göster",

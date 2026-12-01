@@ -1002,6 +1002,9 @@ export const nl = {
       "Comprimeren vereist een GGUF- of MLX-model met toolondersteuning",
   },
   chatFiles: {
+    search: "Zoeken in bestandsnamen of prompts",
+    otherFiles: "Overige bestanden",
+    preview: "Voorbeeld van {name} bekijken",
     title: "Bestanden in deze chat",
     code: "Codefragmenten",
     showInChat: "Tonen in chat",

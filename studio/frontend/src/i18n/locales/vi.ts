@@ -993,6 +993,9 @@ export const vi = {
       "Cần mô hình GGUF hoặc MLX có hỗ trợ công cụ để thu gọn",
   },
   chatFiles: {
+    search: "Tìm trong tên tệp hoặc lời nhắc",
+    otherFiles: "Các tệp khác",
+    preview: "Xem trước {name}",
     title: "Tệp trong cuộc trò chuyện này",
     code: "Đoạn mã",
     showInChat: "Hiển thị trong cuộc trò chuyện",

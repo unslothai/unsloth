@@ -6,6 +6,7 @@ import test from "node:test";
 
 import {
   collectChatFiles,
+  groupChatFiles,
   scheduleChatFiles,
   settledMessageCount,
 } from "../src/features/chat/lib/chat-files.ts";
@@ -25,6 +26,93 @@ const python = (id: string, result: unknown) => ({
   id,
   role: "assistant",
   content: [{ type: "tool-call", toolName: "python", args: {}, result }],
+});
+
+const user = (id: string, text: string) => ({
+  id,
+  role: "user",
+  content: [{ type: "text", text }],
+});
+
+test("the latest prompt referencing a sandbox file owns it; names and batch order stay stable", () => {
+  const messages = [
+    user("u1", "continue"),
+    python(
+      "a1",
+      sandboxResult("t", ["one/chart.png", "two/chart.png", "old.txt"]),
+    ),
+    user("u2", "continue"),
+    python("a2", sandboxResult("t", ["table.csv", "one/chart.png"])),
+    python("a3", sandboxResult("t", ["notes.txt", "table.csv"])),
+  ];
+  const files = collectChatFiles(messages, [
+    { sessionId: "t", names: ["one/chart.png", "upload.png"] },
+  ]);
+  const names = (newestFirst: boolean) =>
+    groupChatFiles(files, "", newestFirst).map((group) => [
+      group.promptId,
+      group.files.map((f) => f.name),
+    ]);
+  const latest = ["u2", ["table.csv", "chart.png", "notes.txt"]];
+  const previous = ["u1", ["chart-2.png", "old.txt"]];
+  const other = [null, ["upload.png"]];
+  assert.deepEqual(names(true), [latest, previous, other]);
+  assert.deepEqual(names(false), [previous, latest, other]);
+  assert.equal(
+    files.find((file) => file.name === "chart.png")?.messageId,
+    "a2",
+  );
+  assert.equal(
+    files.find((file) => file.name === "table.csv")?.messageId,
+    "a3",
+  );
+});
+
+test("search matches full prompts, filenames or paths; a dot extension filters only files", () => {
+  const prompt = `${"Extract these files ".repeat(8)}\nfrom the .pdf appendix`;
+  const files = collectChatFiles([
+    user("u", prompt),
+    python(
+      "a",
+      sandboxResult("t", ["figures/plot.PNG", "raw.pdf.csv", "table.PDF"]),
+    ),
+  ]);
+  const names = (query: string) =>
+    groupChatFiles(files, query, true).flatMap((group) =>
+      group.files.map((file) => file.name),
+    );
+  assert.deepEqual(names(" APPENDIX "), [
+    "plot.PNG",
+    "raw.pdf.csv",
+    "table.PDF",
+  ]);
+  assert.deepEqual(names("figures/"), ["plot.PNG"]);
+  assert.deepEqual(names("raw.pdf"), ["raw.pdf.csv"]);
+  assert.deepEqual(names(".pDf"), ["table.PDF"]);
+  assert.deepEqual(names(".xls"), []);
+});
+
+test("attachment-only prompts stay distinct from unlinked files when a branch is replaced", () => {
+  const folders = [
+    { sessionId: "t", names: ["old.png", "new.png", "shared.png"] },
+  ];
+  const userOnly = {
+    id: "attachment",
+    role: "user",
+    content: [{ type: "image", image: "opaque" }],
+  };
+  const active = [userOnly, python("retry", sandboxResult("t", ["new.png"]))];
+  assert.deepEqual(
+    groupChatFiles(collectChatFiles(active, folders), "", true).map((group) => [
+      group.promptId,
+      group.promptText,
+      group.files.map((file) => file.name),
+    ]),
+    [
+      ["attachment", "", ["new.png"]],
+      [null, "", ["old.png", "shared.png"]],
+    ],
+  );
 });
 
 test("lists tool files, render_html pages, generated images and fenced code", () => {

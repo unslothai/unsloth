@@ -11,8 +11,11 @@ import {
 } from "../../../components/assistant-ui/sandbox-files.ts";
 import { isRenderableRenderHtmlToolPart } from "../artifacts/html-fences.ts";
 import { getArtifactFilename } from "../artifacts/types.ts";
+import { userPromptText } from "../utils/rewind.ts";
 
 export type ChatFileKind = "code" | "html" | "image" | "file";
+
+type FilePrompt = { id: string; text: string };
 
 export type ChatFile = {
   id: string;
@@ -20,6 +23,7 @@ export type ChatFile = {
   kind: ChatFileKind;
   /** null: in the chat folder, but no message names it (uploaded, or written by a tool that did not list it). */
   messageId: string | null;
+  prompt: FilePrompt | null;
   text?: string;
   dataUrl?: string;
   sandbox?: { sessionId: string; name: string };
@@ -44,6 +48,7 @@ type MessageLike = {
 };
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i;
+const EXTENSION_QUERY = /^\.[\w-]+(?:\.[\w-]+)*$/;
 // Cheap gate before parsing: a fence opener or an indented code line.
 const MAY_HOLD_CODE_RE = /```|~~~|^(?: {4}|\t)/m;
 
@@ -155,9 +160,18 @@ function uniqueName(
   return candidate;
 }
 
-type Found = Omit<ChatFile, "name"> & { name: string };
+type Found = Omit<ChatFile, "prompt">;
 
 const messageCache = new WeakMap<object, Found[]>();
+const promptCache = new WeakMap<MessageLike, FilePrompt>();
+
+function filePrompt(message: MessageLike): FilePrompt {
+  const cached = promptCache.get(message);
+  if (cached) return cached;
+  const prompt = { id: message.id, text: userPromptText(message.content) };
+  promptCache.set(message, prompt);
+  return prompt;
+}
 
 function sandboxFound(
   id: string,
@@ -276,32 +290,51 @@ function collectMessageFiles(message: MessageLike): Found[] {
   return found;
 }
 
-const sandboxKey = (sessionId: string, name: string) =>
-  `${sessionId}\u0000${name}`;
-
 /**
- * Everything downloadable from a chat, in message order, then folder files no message names.
+ * Name files at first sight, but show a repeated sandbox path under the latest
+ * prompt that referenced it. Folder scans cannot establish which prompt wrote a file.
  */
 export function collectChatFiles(
   messages: readonly MessageLike[],
   folders: readonly ChatFolder[] = [],
 ): ChatFile[] {
-  const seen = new Set<string>();
-  const found: Found[] = [];
-  const add = (file: Found) => {
+  const files = new Map<string, ChatFile>();
+  const used = new Set<string>();
+  const next = new Map<string, number>();
+  const add = (file: Found, prompt: FilePrompt | null) => {
     const key = file.sandbox
-      ? sandboxKey(file.sandbox.sessionId, file.sandbox.name)
-      : null;
-    if (key === null || !seen.has(key)) {
-      found.push(file);
+      ? `sandbox:${file.sandbox.sessionId}\u0000${file.sandbox.name}`
+      : `message:${file.id}`;
+    const previous = files.get(key);
+    if (
+      previous &&
+      (file.messageId === null || previous.messageId === file.messageId)
+    ) {
+      return;
     }
-    if (key !== null) {
-      seen.add(key);
+    // Keep the first position within a prompt, even across multiple tool calls.
+    if (previous && previous.prompt?.id !== prompt?.id) {
+      files.delete(key);
     }
+    files.set(key, {
+      ...file,
+      id: previous?.id ?? file.id,
+      name: previous?.name ?? uniqueName(file.name, used, next),
+      prompt,
+    });
   };
+  let user: MessageLike | null = null;
   for (const message of messages) {
-    if (message.role === "assistant") {
-      collectMessageFiles(message).forEach(add);
+    if (message.role === "user") {
+      user = message;
+    } else if (message.role === "assistant") {
+      const found = collectMessageFiles(message);
+      if (found.length) {
+        const prompt = user ? filePrompt(user) : null;
+        for (const file of found) {
+          add(file, prompt);
+        }
+      }
     }
   }
   for (const folder of folders) {
@@ -313,15 +346,57 @@ export function collectChatFiles(
           folder.sessionId,
           name,
         ),
+        null,
       );
     }
   }
-  const used = new Set<string>();
-  const next = new Map<string, number>();
-  return found.map((file) => ({
-    ...file,
-    name: uniqueName(file.name, used, next),
-  }));
+  return [...files.values()];
+}
+
+export type ChatFileGroup = {
+  promptId: string | null;
+  promptText: string;
+  files: ChatFile[];
+};
+
+export function groupChatFiles(
+  files: readonly ChatFile[],
+  query: string,
+  newestFirst: boolean,
+): ChatFileGroup[] {
+  const groups = new Map<string | null, ChatFileGroup>();
+  for (const file of files) {
+    const promptId = file.prompt?.id ?? null;
+    let group = groups.get(promptId);
+    if (!group) {
+      group = { promptId, promptText: file.prompt?.text ?? "", files: [] };
+      groups.set(promptId, group);
+    }
+    group.files.push(file);
+  }
+  const ungrouped = groups.get(null);
+  groups.delete(null);
+  const ordered = [...groups.values()];
+  if (newestFirst) ordered.reverse();
+  if (ungrouped) ordered.push(ungrouped);
+
+  const needle = query.trim().toLowerCase();
+  if (!needle) return ordered;
+  const extension = EXTENSION_QUERY.test(needle);
+  return ordered.flatMap((group) => {
+    if (!extension && group.promptText.toLowerCase().includes(needle)) {
+      return [group];
+    }
+    const matches = group.files.filter((file) => {
+      const name = file.name.toLowerCase();
+      if (extension) return name.endsWith(needle);
+      return (
+        name.includes(needle) ||
+        file.sandbox?.name.toLowerCase().includes(needle)
+      );
+    });
+    return matches.length ? [{ ...group, files: matches }] : [];
+  });
 }
 
 export function settledMessageCount(thread: {

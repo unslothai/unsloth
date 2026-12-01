@@ -895,6 +895,9 @@ export const fr = {
     compactUnsupported: "Le compactage nécessite un modèle GGUF ou MLX prenant en charge les outils",
   },
   chatFiles: {
+    search: "Rechercher dans les noms de fichiers ou les invites",
+    otherFiles: "Autres fichiers",
+    preview: "Afficher un aperçu de {name}",
     title: "Fichiers de cette discussion",
     code: "Extraits de code",
     showInChat: "Afficher dans la discussion",

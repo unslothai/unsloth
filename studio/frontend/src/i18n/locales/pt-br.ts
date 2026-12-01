@@ -895,6 +895,9 @@ export const ptBR = {
     compactUnsupported: "A compactação requer um modelo GGUF ou MLX com suporte a ferramentas",
   },
   chatFiles: {
+    search: "Pesquisar em nomes de arquivos ou prompts",
+    otherFiles: "Outros arquivos",
+    preview: "Pré-visualizar {name}",
     title: "Arquivos nesta conversa",
     code: "Trechos de código",
     showInChat: "Mostrar na conversa",

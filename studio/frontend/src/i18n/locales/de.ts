@@ -895,6 +895,9 @@ export const de = {
     compactUnsupported: "Die Komprimierung erfordert ein GGUF- oder MLX-Modell mit Tool-Unterstützung",
   },
   chatFiles: {
+    search: "Dateinamen oder Prompts durchsuchen",
+    otherFiles: "Weitere Dateien",
+    preview: "Vorschau für {name} anzeigen",
     title: "Dateien in diesem Chat",
     code: "Code-Schnipsel",
     showInChat: "Im Chat anzeigen",

@@ -895,6 +895,9 @@ export const hi = {
     compactUnsupported: "कॉम्पैक्शन के लिए टूल सपोर्ट वाला GGUF या MLX मॉडल आवश्यक है",
   },
   chatFiles: {
+    search: "फ़ाइल नामों या प्रॉम्प्ट में खोजें",
+    otherFiles: "अन्य फ़ाइलें",
+    preview: "{name} का प्रीव्यू देखें",
     title: "इस चैट की फ़ाइलें",
     code: "कोड स्निपेट",
     showInChat: "चैट में दिखाएँ",

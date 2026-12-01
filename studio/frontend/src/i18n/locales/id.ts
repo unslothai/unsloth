@@ -991,6 +991,9 @@ export const id = {
       "Pemadatan memerlukan model GGUF atau MLX yang mendukung alat",
   },
   chatFiles: {
+    search: "Cari nama file atau prompt",
+    otherFiles: "File lainnya",
+    preview: "Pratinjau {name}",
     title: "File di obrolan ini",
     code: "Cuplikan kode",
     showInChat: "Tampilkan di obrolan",
