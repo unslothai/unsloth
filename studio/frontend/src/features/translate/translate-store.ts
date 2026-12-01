@@ -692,9 +692,9 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       set({ history: parseHistory(saved) });
     }).catch(() => undefined),
 
-  syncModel: () =>
-    queueHistory(async () => {
-      const picks = modelPicks;
+  syncModel: () => {
+    const picks = modelPicks;
+    return queueHistory(async () => {
       const remote =
         (await loadTranslateModel()) as Partial<SharedModel> | null;
       // A pick made meanwhile is newer and its save is already queued.
@@ -714,7 +714,8 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       if (sameModel(next, prefs)) return;
       set({ prefs: next });
       writeJson(PREFS_KEY, next);
-    }).catch(() => undefined),
+    }).catch(() => undefined);
+  },
 
   removeHistory: (id) =>
     mutateHistory(

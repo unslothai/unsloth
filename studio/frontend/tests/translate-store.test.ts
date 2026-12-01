@@ -540,3 +540,19 @@ test("a model pick that failed to save is sent again instead of being replaced b
   assert.equal(state().prefs.modelId, models.CUSTOM_TRANSLATE_MODEL);
   assert.deepEqual(shared.translate, { modelId: models.CUSTOM_TRANSLATE_MODEL, customModel: gemma });
 });
+
+test("a sync queued before a model pick does not undo the pick", async () => {
+  await resetModel();
+  shared.translate = { modelId: models.DEFAULT_TRANSLATE_MODEL, customModel: null };
+  let release = () => {};
+  server.hook = () => new Promise<void>((resolve) => (release = resolve));
+  const busy = state().syncHistory();
+  const sync = state().syncModel();
+  state().setPrefs({ modelId: models.CUSTOM_TRANSLATE_MODEL, customModel: gemma });
+  server.hook = null;
+  release();
+  await Promise.all([busy, sync]);
+  await settle();
+  assert.equal(state().prefs.modelId, models.CUSTOM_TRANSLATE_MODEL);
+  assert.equal((shared.translate as { modelId: string }).modelId, models.CUSTOM_TRANSLATE_MODEL);
+});
