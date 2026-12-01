@@ -229,6 +229,12 @@ export function LinkedModelsPanel({
     return ids;
   }, [inventory.gguf, inventory.models]);
 
+  // A cached vendor checkout stands in for its unsloth mirror, as in the local picker.
+  const cachedIdOf = (artifact: ModelArtifact): string | null =>
+    [artifact.repoId, artifact.upstreamRepoId].find(
+      (id): id is string => !!id && cachedIds.has(id.toLowerCase()),
+    ) ?? null;
+
   const isSelected = (repoId: string) =>
     !!value && value.toLowerCase().startsWith(repoId.toLowerCase());
 
@@ -236,7 +242,8 @@ export function LinkedModelsPanel({
     const key = `${group.canonicalId}::${artifact.repoId}`;
     const gguf = artifact.loadKind === "gguf";
     const open = expanded === key;
-    const downloaded = cachedIds.has(artifact.repoId.toLowerCase());
+    const cachedId = cachedIdOf(artifact);
+    const downloaded = cachedId !== null;
     const base: ModelSelectorChangeMeta = {
       source: "hub",
       isLora: false,
@@ -251,7 +258,7 @@ export function LinkedModelsPanel({
               ? `${artifact.label} · ${artifact.approxSizeGb} GB`
               : artifact.label
           }
-          selected={!open && isSelected(artifact.repoId)}
+          selected={!open && (isSelected(artifact.repoId) || (cachedId !== null && isSelected(cachedId)))}
           downloaded={downloaded}
           alignMeta="hub"
           vramStatus={
@@ -266,7 +273,7 @@ export function LinkedModelsPanel({
           onClick={() =>
             gguf
               ? setExpanded(open ? null : key)
-              : onPickImage(artifact.repoId, {
+              : onPickImage(cachedId ?? artifact.repoId, {
                   ...base,
                   isDownloaded: downloaded,
                 })
@@ -316,9 +323,7 @@ export function LinkedModelsPanel({
         ? groups
             .map((g) => ({
               group: g,
-              artifacts: g.artifacts.filter((a) =>
-                cachedIds.has(a.repoId.toLowerCase()),
-              ),
+              artifacts: g.artifacts.filter((a) => cachedIdOf(a) !== null),
             }))
             .filter((g) => g.artifacts.length > 0)
         : groups.map((g) => ({ group: g, artifacts: g.artifacts }));

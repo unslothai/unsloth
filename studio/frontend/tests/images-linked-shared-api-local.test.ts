@@ -205,3 +205,10 @@ test("a Hub arrival loads on this machine, where it downloads, or is refused whi
   assert.ok(routed.indexOf("switchImagesMachineRef.current(null);") < routed.indexOf("loadGgufRepoPick("));
   assert.match(page, /switchImagesMachineRef\.current = switchImagesMachine;/);
 });
+
+test("a linked machine's cached vendor checkout counts as its catalog row, as in the local picker", () => {
+  const panel = readSrc("features/model-picker/linked/linked-models-panel.tsx");
+  assert.match(panel, /\[artifact\.repoId, artifact\.upstreamRepoId\]\.find\(/);
+  assert.match(panel, /artifacts: g\.artifacts\.filter\(\(a\) => cachedIdOf\(a\) !== null\),/);
+  assert.match(panel, /onPickImage\(cachedId \?\? artifact\.repoId, \{/);
+});
