@@ -88,13 +88,10 @@ def _route(trainer, model):
 
 
 def _gather_chunk(n_rows, K, H):
-    # fp32 [chunk, K, H] gathered head rows stay under about 64 MB.
     return max(1, min(n_rows, (1 << 24) // max(K * H, 1)))
 
 
 class _GatheredLogits(torch.autograd.Function):
-    """x[n, k] = hidden[n] . weight[ids[n, k]] + bias[ids[n, k]] in fp32, without a [N, K, H] autograd buffer."""
-
     @staticmethod
     def forward(ctx, hidden, weight, bias, ids):
         N, K = ids.shape
@@ -141,8 +138,6 @@ class _GatheredLogits(torch.autograd.Function):
 
 
 def _transformed_logits(hidden, head, ids, temperature, multiply, divide, softcap):
-    """The fused kernel's logits at ``ids`` [N, K]: ``(hidden @ W.T + b)`` * logit scale, then tanh softcap, then
-    / temperature, in the order and scalars of ``fused_linear_logprobs``."""
     bias = head.bias.reshape(-1) if head.bias is not None else None
     x = _GatheredLogits.apply(hidden, head.weight, bias, ids)
     scale = 1.0
@@ -185,8 +180,7 @@ def _student_support_logps(trainer, route, hidden, ids):
         rows = hidden.unsqueeze(2).expand(B, T, K, H).reshape(B * T * K, H)
         logps = _kernel()(rows.to(device), head.weight, ids.reshape(-1).to(device), **kwargs)
     else:
-        # log p_k = log p_r + z_k - z_r, r = in-support argmax so z_k - z_r <= 0. fp32 rows: both gradient terms
-        # of a row add in fp32 and round once.
+        # log p_k = log p_r + z_k - z_r, r = in-support argmax (shift <= 0). fp32 rows: grads sum in fp32, round once.
         rows = hidden.reshape(B * T, H).to(device)
         if rows.dtype in (torch.float16, torch.bfloat16):
             rows = rows.float()
@@ -202,7 +196,6 @@ def _student_support_logps(trainer, route, hidden, ids):
         logp_ref = _kernel()(rows, head.weight, ref, **kwargs)
         shift = z - z.gather(-1, pick)
         logps = logp_ref.to(z.dtype).unsqueeze(-1) + shift
-        # The kernel returns 0 for an out-of-range target.
         logps = torch.where(valid, logps, torch.zeros_like(logps))
     if not torch.compiler.is_compiling():
         trainer.__dict__["_unsloth_server_distillation_kernel_rows"] = trainer.__dict__.get(

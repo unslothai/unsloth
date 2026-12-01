@@ -379,9 +379,6 @@ def test_installed_trainer_is_routed():
     assert getattr(cls.compute_loss, "_unsloth_server_distillation", False)
 
 
-# One vocabulary pass per token: log p_k = log p_r + z_k - z_r from a K-row gather.
-
-
 def _dense_support_logps(h, w, b, ids, temperature, multiply, divide, softcap):
     z = h @ w.t()
     if b is not None:
@@ -464,7 +461,6 @@ def test_one_pass_support_logps_and_grads(kernel, K, bias, dup, transform):
     if b is not None:
         torch.testing.assert_close(head.bias.grad.double(), ref_b.grad, atol = tol, rtol = tol)
     B, T = ids.shape[:2]
-    # Engagement: the kernel scores one row per token, not one per support id.
     assert t._unsloth_server_distillation_kernel_rows == B * T
 
 
@@ -504,7 +500,6 @@ def test_trl_parity_biased_and_softcapped_head(kernel, tail, beta, K, head):
 
 @pytest.mark.parametrize("beta,K", [(0.0, 8), (1.0, 1)])
 def test_trl_parity_sampled_is_top1_and_duplicate_ids(kernel, beta, K):
-    # Every sampled token equals the teacher top-1 (support [t, t] at beta > 0); at beta 0 the teacher repeats ids.
     model = _Model(bias = True)
     inputs = _batch()
     teacher = _teacher(inputs, K, 1.0, False)
@@ -517,7 +512,6 @@ def test_trl_parity_sampled_is_top1_and_duplicate_ids(kernel, beta, K):
 
 
 def test_trainable_half_head_keeps_per_id_rows(kernel):
-    # A trainable 16-bit head stays on the per-id path (its reference-row gradient would cancel in 16 bits).
     h, w, b, ids = _support_case(4, True, False)
     head = torch.nn.Linear(H, V, dtype = torch.bfloat16)
     head.weight.data = w.to(torch.bfloat16)
