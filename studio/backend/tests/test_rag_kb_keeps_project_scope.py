@@ -453,3 +453,16 @@ def test_project_comparison_topic_naming_kb_keeps_both_sources(rag_conn):
         mode = "lexical",
     )
     assert {s["documentId"] for s in sources} == {"bench", "notes"}
+
+
+def test_project_comparison_naming_one_file_keeps_both_and_leads_with_it(rag_conn):
+    _add_doc(rag_conn, "project_P", "plan", "move plan.pdf", "relocation relocation schedule")
+    _add_doc(rag_conn, "project_P", "notice", "notice.pdf", "Equipment moves in October.")
+
+    _, sources = tool.search_knowledge_base_with_sources(
+        query = "Compare both project reports on relocation, starting with notice.pdf",
+        scope_project_id = "P",
+        top_k = 2,
+        mode = "lexical",
+    )
+    assert [s["documentId"] for s in sources] == ["notice", "plan"]
