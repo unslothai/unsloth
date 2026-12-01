@@ -2194,6 +2194,14 @@ def _release_render_on_unload(method):
     return wrapped
 
 
+def _is_warmup_render(
+    count_before: int, deferred_engaged: bool, compiled_inline: bool, waited_for_bg: bool
+) -> bool:
+    if waited_for_bg:
+        return True
+    return bool(compiled_inline) and (count_before == 0 or bool(deferred_engaged))
+
+
 # Why the attached LoRA set is or is not folded into the denoiser weights (Loaded build panel); None without LoRAs.
 LORA_FUSE_FUSED = "fused"
 LORA_FUSE_PENDING = "pending"
@@ -16879,15 +16887,14 @@ class DiffusionBackend:
             except Exception:  # noqa: BLE001 - reset is best-effort, never fail a generation
                 pass
 
-    def _engage_deferred_speed(self, state: _LoadState) -> None:
-        """The deferred `default` profile plus its auto static skip; a failed profile takes the skip back off."""
+    def _engage_deferred_speed(self, state: _LoadState) -> bool:
         object.__setattr__(state, "speed_deferred", False)
         if getattr(getattr(state, "pipe", None), "_unsloth_unet_streamed", False):
             logger.info(
                 "diffusion.speed: deferred profile skipped (the UNet streams leaf by leaf; its weights must stay "
                 "under the offload hooks)"
             )
-            return
+            return False
         short = _deferred_profile_headroom_short(state)
         if short is not None:
             # declined before anything is patched: this load keeps rendering exactly as speed_mode=off
@@ -16903,7 +16910,7 @@ class DiffusionBackend:
                 entry["reason"] = (
                     f"auto: compiled profile declined, it does not fit on the card ({short})"
                 )
-            return
+            return False
         plan = state.deferred_static_plan
         object.__setattr__(state, "deferred_static_plan", None)
         tc = (state.resolved or {}).get("transformer_cache")
@@ -16944,6 +16951,7 @@ class DiffusionBackend:
         drop_displaced_cfg_router(
             state.pipe, "the deferred speed profile replaced the denoiser's forward", logger
         )
+        return True
 
     # Outside load_pipeline (3rd generation): its own probe scope, so one OOM is not re-probed by plan and apply.
     @rocm_probe_load_scoped
@@ -17285,7 +17293,9 @@ class DiffusionBackend:
         ):
             # Wait outside the state lock so status polls keep answering.
             pending_bg = getattr(self._state, "bg_compile", None)
+            bg_was_compiling = bool(pending_bg is not None and pending_bg.compiling())
             paused_bg = _wait_or_pause_bg_compile(pending_bg, self._state, loras, cancel)
+            waited_for_bg = bg_was_compiling and paused_bg is None
             try:
                 with self._lock:
                     state = self._state
@@ -17356,6 +17366,8 @@ class DiffusionBackend:
                     )
                     variation_seed_list = sd_controls_mod.variation_seeds(base_variation, len(jobs))
 
+                warmup_count_before = state.generation_count
+                deferred_engaged = False
                 # Deferred speed auto compiles on the 3rd image, but never with LoRA (compile rejects LoRA).
                 lora_requested = _has_active_lora(loras)
                 # Stay eager while prior adapters are attached: compiling would bake them in.
@@ -17376,7 +17388,7 @@ class DiffusionBackend:
                     and not loras_attached
                 ):
                     try:
-                        self._engage_deferred_speed(state)
+                        deferred_engaged = self._engage_deferred_speed(state) is True
                     except Exception as exc:  # noqa: BLE001 - speed is best-effort
                         logger.warning(
                             "diffusion.speed: deferred engagement failed, staying eager: %s",
@@ -18750,6 +18762,13 @@ class DiffusionBackend:
                     "inpaint_only_masked": True if inpaint_padding_applied is not None else None,
                     "inpaint_padding": inpaint_padding_applied,
                     "cfg_interval_end": cfg_interval_applied,
+                    "warmup_render": _is_warmup_render(
+                        warmup_count_before,
+                        deferred_engaged,
+                        "compiled" in tuple(getattr(state, "speed_optims", None) or ())
+                        and not bg_eager,
+                        waited_for_bg,
+                    ),
                 }
                 if upscale_model and workflow == "upscale":
                     result["upscale_model"] = upscale_model
