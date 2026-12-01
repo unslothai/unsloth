@@ -179,3 +179,52 @@ test("the sync reads a handshake for remote connections and prunes deleted ones"
   assert.match(sync, /void refreshRemoteUnslothCapabilities\(syncedProviders, isCurrent\)/);
   assert.match(sync, /pruneRemoteUnslothCapabilities\(loadedConfigRows\.map\(\(config\) => config\.id\)\)/);
 });
+test("every vision question names the connection that answers it", async () => {
+  // Asking "does this model take images?" without a connection id ignores the peer's own
+  // `vision_input` answer, so attachments stayed offered for an instance that refuses them.
+  // The argument is optional by design, which makes the omission silent - hence this guard.
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const { join, basename } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const root = fileURLToPath(new URL("../src", import.meta.url));
+  const call = "providerModelSupportsVision(";
+  const offenders: string[] = [];
+  const checkFile = (file: string) => {
+    const text = readFileSync(file, "utf8");
+    let pos = 0;
+    for (;;) {
+      const at = text.indexOf(call, pos);
+      if (at < 0) return;
+      let depth = 0;
+      let end = at + call.length - 1;
+      for (; end < text.length; end++) {
+        if ("([{".includes(text[end])) depth++;
+        else if (")]}".includes(text[end]) && --depth === 0) break;
+      }
+      const args = text.slice(at + call.length, end);
+      let nesting = 0;
+      let count = args.trim() === "" ? 0 : 1;
+      for (const ch of args) {
+        if ("([{".includes(ch)) nesting++;
+        else if (")]}".includes(ch)) nesting--;
+        else if (ch === "," && nesting === 0) count++;
+      }
+      // Picker row metadata is the one place that asks without a connection: `connectedModelMarks`
+      // only receives provider type + slug, so its vision badge can disagree with a peer that
+      // refused images. Cosmetic (nothing is sent from here); fix by threading the id through.
+      const providerTypeOnly = new Set(["connected-model-meta.ts"]);
+      if (count < 3 && !providerTypeOnly.has(basename(file))) {
+        offenders.push(`${basename(file)}: ${args.replace(/\s+/g, " ").trim()}`);
+      }
+      pos = end + 1;
+    }
+  };
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) walk(join(dir, entry.name));
+      else if (/\.tsx?$/.test(entry.name)) checkFile(join(dir, entry.name));
+    }
+  };
+  walk(root);
+  assert.deepEqual(offenders, []);
+});

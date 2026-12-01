@@ -5798,6 +5798,7 @@ export function createOpenAIStreamAdapter(
           externalSupportsVision: providerModelSupportsVision(
             externalProvider?.providerType,
             externalSelection?.modelId,
+            externalProvider?.id,
           ),
           externalModelLabel: externalSelection?.modelId ?? null,
           loadedIsMultimodal: runtime.loadedIsMultimodal,
