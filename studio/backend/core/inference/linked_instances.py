@@ -287,6 +287,14 @@ async def forward(
     body_overrides: Optional[dict] = None,
 ) -> Response:
     instance, remote_model = target
+    from core.inference.llama_keepwarm import (
+        untrack_current_media_request,
+        untrack_current_request,
+    )
+
+    # The remote runs it: local keep-warm, preview ownership and media swaps must not count it.
+    untrack_current_request(request.scope)
+    untrack_current_media_request(request.scope)
     body = await request.json()
     entry_id = api_monitor.start(
         endpoint = request.url.path,
