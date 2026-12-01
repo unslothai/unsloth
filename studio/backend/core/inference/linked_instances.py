@@ -527,7 +527,16 @@ _PROXY_ROUTES = (
     (re.compile(r"api/hub/(cached-gguf|cached-models|gguf-variants)"), {"GET"}),
     (re.compile(r"api/inference/images/[A-Za-z0-9_./-]+"), {"GET", "POST", "PATCH", "DELETE"}),
 )
-_PROXY_REQUEST_HEADERS = ("content-type", "accept", "x-unsloth-hf-token")
+_PROXY_REQUEST_HEADERS = (
+    "content-type",
+    "accept",
+    "x-unsloth-hf-token",
+    # Multi-run generation holds queued jobs until the sequence ends.
+    "x-unsloth-run-sequence",
+    "x-unsloth-more-runs",
+)
+# The Images page reads these to offer "Generate anyway" or retry a refused load.
+_PROXY_RESPONSE_HEADERS = ("x-unsloth-refusal", "retry-after")
 
 
 _GALLERY_PREFIX = "/api/inference/images/"
@@ -576,6 +585,7 @@ async def proxy(request: Request, instance: dict, path: str) -> Response:
         ) from exc
 
     media_type = upstream.headers.get("content-type", "application/json")
+    kept = {k: v for k in _PROXY_RESPONSE_HEADERS if (v := upstream.headers.get(k)) is not None}
     if media_type.startswith("application/json"):
         try:
             content = await upstream.aread()
@@ -592,7 +602,9 @@ async def proxy(request: Request, instance: dict, path: str) -> Response:
                 headers = {**_RELAY_SAFETY_HEADERS, "Content-Disposition": "attachment"},
             )
         prefix = f"/api/linked-instances/{instance['id']}/proxy"
-        return JSONResponse(_rewrite_urls(payload, prefix), status_code = upstream.status_code)
+        return JSONResponse(
+            _rewrite_urls(payload, prefix), status_code = upstream.status_code, headers = kept
+        )
 
     async def relay():
         try:
@@ -612,7 +624,7 @@ async def proxy(request: Request, instance: dict, path: str) -> Response:
         relay(),
         status_code = upstream.status_code,
         media_type = relayed,
-        headers = {**passthrough, **_RELAY_SAFETY_HEADERS},
+        headers = {**kept, **passthrough, **_RELAY_SAFETY_HEADERS},
     )
 
 

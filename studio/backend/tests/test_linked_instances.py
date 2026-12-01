@@ -1130,6 +1130,41 @@ def test_proxy_sends_the_key_and_rewrites_gallery_urls(monkeypatch):
     assert image["prompt"] == "/api/x"
 
 
+def test_proxy_carries_the_run_sequence_and_the_refusal_headers(monkeypatch):
+    instance = linked_instances_db.create_instance("colab", "https://remote.example", REMOTE_KEY)
+    seen = {}
+
+    def handler(request: httpx.Request):
+        seen.update(
+            seq = request.headers.get("x-unsloth-run-sequence"),
+            more = request.headers.get("x-unsloth-more-runs"),
+        )
+        return httpx.Response(
+            400,
+            json = {"detail": "too big"},
+            headers = {"X-Unsloth-Refusal": "memory-estimate", "Retry-After": "5", "X-Other": "x"},
+        )
+
+    _remote(handler, monkeypatch)
+    request = _proxy_request(
+        "POST",
+        body = b"{}",
+        headers = {
+            "content-type": "application/json",
+            "x-unsloth-run-sequence": "seq-1",
+            "x-unsloth-more-runs": "1",
+        },
+    )
+    response = asyncio.run(
+        linked_instances.proxy(request, instance, "api/inference/images/generate")
+    )
+    assert seen == {"seq": "seq-1", "more": "1"}
+    assert response.status_code == 400
+    assert response.headers["x-unsloth-refusal"] == "memory-estimate"
+    assert response.headers["retry-after"] == "5"
+    assert "x-other" not in response.headers
+
+
 def test_proxy_keeps_the_query_and_streams_binary(monkeypatch):
     instance = linked_instances_db.create_instance("colab", "https://remote.example", REMOTE_KEY)
     seen = {}
