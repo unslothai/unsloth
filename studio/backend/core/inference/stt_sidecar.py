@@ -344,7 +344,6 @@ def ensure_stt_available(*, mlx: bool = False) -> None:
         import av  # noqa: F401
         if mlx:
             from core.inference.stt_mlx import mlx_stt_available
-
             if not mlx_stt_available():
                 raise ImportError("mlx-audio is unavailable")
         else:
@@ -353,8 +352,7 @@ def ensure_stt_available(*, mlx: bool = False) -> None:
     except Exception as exc:
         packages = "MLX Audio, Transformers, and PyAV" if mlx else "PyTorch, Transformers, and PyAV"
         raise SttUnavailableError(
-            f"Speech-to-text needs {packages}. "
-            "Run `unsloth studio update` to install them."
+            f"Speech-to-text needs {packages}. Run `unsloth studio update` to install them."
         ) from exc
 
 
@@ -1606,7 +1604,11 @@ class WhisperSttSidecar:
                 self._raise_if_load_cancelled(cancel_event)
                 if cached.is_mlx:
                     ensure_stt_available(mlx = True)
-                    device = "cpu" if audio_device_forces_cpu(preference) or _training_active() else "mps"
+                    device = (
+                        "cpu"
+                        if audio_device_forces_cpu(preference) or _training_active()
+                        else "mps"
+                    )
                     dtype = "float32"
                 else:
                     if model_id not in STT_MODELS:
