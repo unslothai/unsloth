@@ -382,3 +382,25 @@ def test_two_rank_ddp_gloo(tmp_path):
     for name in _checkpoints(tmp_path / "sync"):
         _equal(_checkpoint(tmp_path / "sync" / name), _checkpoint(tmp_path / "async" / name), name)
     _no_temp_files(tmp_path / "async")
+
+
+def test_peft_adapter_is_deferred_and_matches_sync(async_on, monkeypatch, tmp_path):
+    peft = pytest.importorskip("peft")
+    real_model = _model
+    lora = lambda: peft.get_peft_model(
+        real_model(), peft.LoraConfig(r = 4, target_modules = ["q_proj", "v_proj"])
+    )
+    monkeypatch.setattr(sys.modules[__name__], "_model", lora)
+    m = async_on
+    _trainer(tmp_path / "sync", use_async = False).train()
+    _slow_writes(monkeypatch, m)
+    _trainer(tmp_path / "async", use_async = True).train()
+    # adapter_model.safetensors + optimizer.pt per non-final save
+    assert m.ASYNC_CHECKPOINT_STATS["deferred_files"] == 4, m.ASYNC_CHECKPOINT_STATS
+    for name in _checkpoints(tmp_path / "sync"):
+        _equal(
+            _checkpoint(tmp_path / "sync" / name),
+            _checkpoint(tmp_path / "async" / name),
+            name,
+        )
+    _no_temp_files(tmp_path / "async")

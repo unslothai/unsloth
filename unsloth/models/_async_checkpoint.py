@@ -203,6 +203,7 @@ class _Deferral:
         for name in (
             "transformers.modeling_utils",
             "transformers.trainer",
+            "peft.peft_model",
             "peft.utils.save_and_load",
         ):
             module = sys.modules.get(name)
