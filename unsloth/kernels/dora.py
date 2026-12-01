@@ -319,10 +319,21 @@ def _cached_norm(weight, lora_A_weight, lora_B_weight, base_weight, scaling, dty
 _OPS = torch.ops.unsloth.__dict__ if hasattr(torch, "ops") else {}
 _OPS["_dora_norm_impl"] = _cached_norm
 _HAS_NORM_OP = bool(_OPS.get("_dora_norm_ready", False))
-if not _HAS_NORM_OP and hasattr(torch.library, "custom_op"):
+# A CUDA graph replay would skip the Python check and keep returning the norm of the captured step, so the op is
+# tagged cudagraph_unsafe (cudagraph trees partition around it or run that graph without one). Older torch has no
+# such tag: a traced forward then recomputes the norm in the graph as before, and only eager calls are cached.
+if (
+    not _HAS_NORM_OP
+    and hasattr(torch.library, "custom_op")
+    and hasattr(torch.Tag, "cudagraph_unsafe")
+):
     try:
 
-        @torch.library.custom_op("unsloth::dora_cached_weight_norm", mutates_args = ())
+        @torch.library.custom_op(
+            "unsloth::dora_cached_weight_norm",
+            mutates_args = (),
+            tags = (torch.Tag.cudagraph_unsafe,),
+        )
         def _dora_norm_op(
             weight: torch.Tensor,
             lora_A_weight: torch.Tensor,

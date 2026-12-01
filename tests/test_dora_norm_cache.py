@@ -204,6 +204,8 @@ def test_kill_switch(dora_mod, monkeypatch):
 @pytest.mark.parametrize("backend", ["eager", "aot_eager"])
 def test_compiled_forward_reads_the_cache(dora_mod, backend):
     mod = dora_mod
+    if not mod._HAS_NORM_OP:
+        pytest.skip("no cudagraph_unsafe tag on this torch: a traced forward recomputes the norm")
     mod._NORM_CACHE = True
     model = _model()
     ids = torch.randint(0, 128, (2, 12), generator = torch.Generator().manual_seed(2))
