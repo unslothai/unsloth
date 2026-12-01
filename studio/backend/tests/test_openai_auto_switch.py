@@ -14207,3 +14207,21 @@ def test_build_index_keeps_a_folded_ollama_mlx_checkpoint_by_its_path(tmp_path, 
 
     assert index[copy.id.lower()].load_path == copy.id
     assert index["ollama/llama3:latest"].load_path == listed.id
+
+
+def test_a_folded_lmstudio_copy_keeps_its_quant_qualified_name(tmp_path, monkeypatch):
+    first, second = tmp_path / "lm-a", tmp_path / "lm-b"
+    small = first / "publisher" / "Model" / "Model-Q4_K_M.gguf"
+    large = second / "publisher" / "Model" / "Model-Q8_0.gguf"
+    for path, size in ((small, 64), (large, 256)):
+        path.parent.mkdir(parents = True)
+        path.write_bytes(b"GGUF" + b"x" * size)
+    _local_sources(monkeypatch, tmp_path, lm_dirs = (first, second))
+    monkeypatch.setattr(studio_db, "list_scan_folders", lambda: [])
+
+    index = resolver._build_index()
+
+    q4 = resolver._resolve_from_index("publisher/Model:Q4_K_M", index)
+    q8 = resolver._resolve_from_index("publisher/Model:Q8_0", index)
+    assert q4 is not None and q4[1] == "Q4_K_M" and q4[0].startswith(str(first))
+    assert q8 is not None and q8[1] == "Q8_0" and q8[0].startswith(str(second))

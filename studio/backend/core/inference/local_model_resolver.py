@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 from core.inference.model_ids import public_model_id
@@ -901,6 +901,18 @@ def _build_index() -> dict[str, _LocalGgufEntry]:
         for key, alias_entry in aliases[:2] if hf_copy else aliases:
             if key and alias_entry is not None:
                 index.setdefault(key.strip().lower(), alias_entry)
+        # A folded copy's quants the listed row lacks still answer to "<name>:<quant>".
+        if id(info) in copies and not hf_copy and id(info) not in exact_only:
+            for key, _ in aliases[2:4]:
+                listed = key and index.get(key.strip().lower())
+                if not listed or listed is entry:
+                    continue
+                have = {v.lower() for v in listed.variants}
+                for v in entry.variants:
+                    if v.lower() not in have:
+                        index.setdefault(
+                            f"{key}:{v}".strip().lower(), replace(entry, variants = (v,))
+                        )
         # Sibling revisions keep their own weights, so a pin survives a newer Hugging Face snapshot.
         if entry.is_gguf:
             for name, sibling_entry in _sibling_revision_entries(raw_id, loader_id):
