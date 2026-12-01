@@ -27,6 +27,7 @@ def _run(
     tmp_path: Path,
     dump: str,
     update_fails: int = 0,
+    attempt_rc: int = 0,
     **env,
 ) -> tuple:
     bin_dir = tmp_path / "bin"
@@ -55,7 +56,7 @@ def _run(
         f'echo "apt-get $*" >> "{calls}"\nn=$(cat "{fails}" 2>/dev/null || echo 0)\n'
         f'[ "$n" -lt {update_fails} ] && {{ echo $((n + 1)) > "{fails}"; exit 100; }}\nexit 0\n',
     )
-    _stub(bin_dir, "attempt", f'echo attempt >> "{calls}"\n')
+    _stub(bin_dir, "attempt", f'echo attempt >> "{calls}"\nexit {attempt_rc}\n')
     for name in ("pkill", "fuser", "sleep"):
         _stub(bin_dir, name, "exit 0\n")
 
@@ -116,23 +117,41 @@ def test_the_list_form_is_recognised(tmp_path):
     assert log == ["apt-get update -qq --error-on=any", "attempt"]
 
 
-def test_a_failed_refresh_restores_the_variant_and_still_runs_the_command(tmp_path):
+def test_a_failed_refresh_still_runs_the_command(tmp_path):
+    # The command's own `apt-get update` may still recover the indexes.
     proc, log, conf = _run(tmp_path, VARIANT, update_fails = 1)
     assert proc.returncode == 0
     assert log == ["apt-get update -qq --error-on=any", "attempt"]
+    assert conf.exists()
+    assert (
+        "::warning::apt-get update after clearing the apt architecture variant failed"
+        in proc.stdout
+    )
+
+
+def test_a_refresh_that_never_succeeds_restores_the_variant(tmp_path):
+    proc, log, conf = _run(tmp_path, VARIANT, update_fails = 2, attempt_rc = 100, RETRY_ATTEMPTS = "2")
+    assert proc.returncode == 1
+    assert log == ["apt-get update -qq --error-on=any", "attempt"] * 2
     assert not conf.exists()
-    assert "::warning::apt-get update after clearing the variant failed" in proc.stdout
     (tmp_path / "calls.log").unlink()
     _, log, conf = _run(tmp_path, VARIANT)
     assert conf.exists()
     assert log == ["apt-get update -qq --error-on=any", "attempt"]
 
 
-def test_a_transient_refresh_failure_is_retried(tmp_path):
-    proc, log, conf = _run(tmp_path, VARIANT, update_fails = 1, RETRY_ATTEMPTS = "2")
-    assert proc.returncode == 0
+def test_the_refresh_is_retried_inside_the_attempts_until_it_succeeds(tmp_path):
+    # Shares each attempt's timeout, so callers' step budgets still cover the helper.
+    proc, log, conf = _run(tmp_path, VARIANT, update_fails = 1, attempt_rc = 100, RETRY_ATTEMPTS = "3")
+    assert proc.returncode == 1
+    assert log == [
+        "apt-get update -qq --error-on=any",
+        "attempt",
+        "apt-get update -qq --error-on=any",
+        "attempt",
+        "attempt",
+    ]
     assert conf.exists()
-    assert log == ["apt-get update -qq --error-on=any"] * 2 + ["attempt"]
 
 
 def test_the_opt_out_keeps_the_variant(tmp_path):
