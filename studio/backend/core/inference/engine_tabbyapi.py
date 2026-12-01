@@ -135,7 +135,9 @@ class TabbyAPI(ServerEngine):
         template_vars = dict(body.get("chat_template_kwargs") or {})
         if body.get("tools"):
             template_vars["tools"] = body["tools"]
-        request = {"text": text, "template_vars": template_vars} if template_vars else {"text": text}
+        request = (
+            {"text": text, "template_vars": template_vars} if template_vars else {"text": text}
+        )
         return int(post("/v1/token/encode", request)["length"])
 
     def progress(self, line: str):
