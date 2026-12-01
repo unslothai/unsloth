@@ -733,7 +733,6 @@ def test_an_out_of_memory_skip_never_exhausts_the_variant(cold, monkeypatch):
 
 
 def test_a_self_check_out_of_memory_never_exhausts_the_self_check(cold, monkeypatch):
-    # _selfcheck re-raises OOM; the child must report it, not die and leave the attempt charged
     monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
     monkeypatch.setattr(R, "_child_device", lambda _t, _i: torch.device("cpu"))
     in_child = [False]
@@ -758,7 +757,7 @@ def test_a_self_check_out_of_memory_never_exhausts_the_self_check(cold, monkeypa
         try:
             R._prebuild_child(job)
             exitcode = 0
-        except Exception:  # noqa: BLE001 - the child process would die here
+        except Exception:
             exitcode = 1
         in_child[0] = False
         R._child_exit(exitcode)

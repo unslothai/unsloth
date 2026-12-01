@@ -201,13 +201,12 @@ def _count_host_syncs(monkeypatch) -> list:
 
 
 def test_fp16_overflow_check_syncs_once_per_call_not_per_chunk(monkeypatch):
-    # an MPS host sync drains the queue: one per call, however many chunks
     geom = (8, 16, (3, 3, 3), (1, 1, 1), (1, 1, 1), (1, 1, 1), 1, 11, 12, 12)
     x, w, b = _inputs(geom, torch.float16, batch = 1)
     _, _, _, s, p, d, g, *_ = geom
-    chunk = 16 * 12 * 12 * 4 * 2  # two fp32 output frames: six chunks
+    chunk = 16 * 12 * 12 * 4 * 2
     big = x.clone()
-    big[:, :, 4] = 6e4  # overflows one middle chunk only
+    big[:, :, 4] = 6e4
     ref = F.conv3d(big.double(), w.double(), b.double(), s, p, d, g).to(torch.float16)
     dtypes = []
     real = F.conv2d
@@ -221,9 +220,7 @@ def test_fp16_overflow_check_syncs_once_per_call_not_per_chunk(monkeypatch):
     syncs.clear()
     over = P.pertap_conv3d(big, w, b, s, p, d, g, chunk_bytes = chunk)
     assert len(syncs) <= 1, syncs
-    assert (
-        0 < dtypes.count(torch.float32) < dtypes.count(torch.float16)
-    )  # only overflowed chunks redone
+    assert 0 < dtypes.count(torch.float32) < dtypes.count(torch.float16)
     monkeypatch.undo()
     assert torch.equal(torch.isfinite(over), torch.isfinite(ref))
     assert torch.isfinite(got).all()

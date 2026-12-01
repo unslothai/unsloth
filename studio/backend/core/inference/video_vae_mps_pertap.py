@@ -146,7 +146,6 @@ def pertap_conv3d(
             finite.append(torch.isfinite(acc).all())
         _store(t0, n, acc)
         del acc
-    # One host sync per call (it drains the MPS queue), not one per chunk; only overflowed chunks are redone.
     redo = (
         [span for span, ok in zip(spans, torch.stack(finite).tolist()) if not ok] if finite else []
     )
