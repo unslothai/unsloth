@@ -182,29 +182,31 @@ test("a send and a pick share one queue per chat, the later one wins", async () 
   const rows = new Map<string, ThreadRecord>([
     ["thread", testThread("thread", { modelId: "model-c" })],
   ]);
-  let releaseSendRead!: () => void;
-  const sendRead = new Promise<void>((resolve) => {
-    releaseSendRead = resolve;
+  let releaseFirstWrite!: () => void;
+  const firstWrite = new Promise<void>((resolve) => {
+    releaseFirstWrite = resolve;
   });
   const writes: string[] = [];
   const persist = createChatModelSelectionPersistence(
     (threadId) => Promise.resolve(rows.get(threadId)),
-    (threadId, patch) => {
+    async (threadId, patch) => {
       writes.push(patch.modelId);
+      if (writes.length === 1) await firstWrite;
       const current = rows.get(threadId);
       if (current) rows.set(threadId, { ...current, ...patch });
-      return Promise.resolve();
     },
   );
-  const send = persist("thread", "model-a", null, (threadId) =>
-    sendRead.then(() => rows.get(threadId)),
-  );
-  const pick = persist("thread", "model-b", null);
+  // B's save is still in flight when A is picked and then sent on: the send reads after B lands.
+  const pickB = persist("thread", "model-b", null);
+  await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const pickA = persist("thread", "model-a", null);
+  const sendA = persist("thread", "model-a", null);
   const settled = persist.whenSettled("thread");
-  releaseSendRead();
-  await Promise.all([send, pick, settled]);
-  assert.deepEqual(writes, ["model-b"]);
-  assert.equal(rows.get("thread")?.modelId, "model-b");
+  releaseFirstWrite();
+  await Promise.all([pickB, pickA, sendA, settled]);
+  assert.deepEqual(writes, ["model-b", "model-a"]);
+  assert.equal(rows.get("thread")?.modelId, "model-a");
   assert.equal(persist.isPending("thread"), false);
   await persist.whenSettled("thread");
 });
@@ -736,7 +738,7 @@ test("a send records the model and GGUF variant it ran on", () => {
   // The picker's per-chat queue, so the later of a send and a pick is the one saved.
   assert.match(
     persistence,
-    /await persistChatModelSelection\(\s*resolvedThreadId,\s*modelId,\s*modelGgufVariant,\s*readThreadRecord \? \(\) => readThreadRecord\(\) : undefined,\s*\);/,
+    /await persistChatModelSelection\(\s*resolvedThreadId,\s*modelId,\s*modelGgufVariant,\s*\);/,
   );
   assert.match(adapter, /activeGgufVariant: state\.activeGgufVariant/);
   assert.match(adapter, /activeGgufVariant: status\.gguf_variant \?\? null/);

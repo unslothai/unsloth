@@ -4782,12 +4782,11 @@ export function createOpenAIStreamAdapter(
         if (!resolvedThreadId || !modelId) {
           return;
         }
-        // Queued with picker saves for this chat, so the later of a send and a pick is what stays.
+        // Queued with picker saves and read fresh at the head of the queue: the later of a send and a pick stays.
         await persistChatModelSelection(
           resolvedThreadId,
           modelId,
           modelGgufVariant,
-          readThreadRecord ? () => readThreadRecord() : undefined,
         );
       };
       if (queuedRunSettings) {

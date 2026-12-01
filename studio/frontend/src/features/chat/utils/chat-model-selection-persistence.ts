@@ -44,7 +44,6 @@ export function createChatModelSelectionPersistence(
   threadId: string,
   modelId: string,
   modelGgufVariant: string | null,
-  read?: ReadThread,
 ) => Promise<void>) & {
   isPending: (threadId: string) => boolean;
   whenSettled: (threadId: string) => Promise<void>;
@@ -56,7 +55,6 @@ export function createChatModelSelectionPersistence(
     threadId: string,
     modelId: string,
     modelGgufVariant: string | null,
-    read: ReadThread = readThread,
   ): Promise<void> => {
     const ticket = (tickets.get(threadId) ?? 0) + 1;
     tickets.set(threadId, ticket);
@@ -67,7 +65,7 @@ export function createChatModelSelectionPersistence(
         if (tickets.get(threadId) !== ticket) {
           return;
         }
-        const thread = await read(threadId);
+        const thread = await readThread(threadId);
         if (tickets.get(threadId) !== ticket) {
           return;
         }
