@@ -6933,6 +6933,7 @@ class MLXInferenceBackend:
         max_tokens = None,
         limit = None,
         enable_thinking = None,
+        resumes_thought = False,
     ):
         """Reasoning budget for templated replies; a thinking reply is also capped to the window's room."""
         if not isinstance(prompt, str):
@@ -6966,6 +6967,7 @@ class MLXInferenceBackend:
             markers,
             prompt,
             close = getattr(self, "_thought_close", "") if prompt else "",
+            resumed = resumes_thought,
         )
 
     def _prefill_step_kwargs(
@@ -8767,7 +8769,11 @@ class MLXInferenceBackend:
                     prompt_tokens,
                     cached_n,
                 ) = self._prepare_prompt_cache(prompt, _adapter_state, lend = True)
-            budget_kwargs = dict(max_tokens = max_new_tokens, enable_thinking = enable_thinking)
+            budget_kwargs = dict(
+                max_tokens = max_new_tokens,
+                enable_thinking = enable_thinking,
+                resumes_thought = _resumes_thought(messages, continue_final_message),
+            )
             max_new_tokens, prompt_n = self._sized_generation(prompt, max_new_tokens, prompt_tokens)
             budget = self._reasoning_budget_processor(
                 prompt,
@@ -9103,6 +9109,7 @@ class MLXInferenceBackend:
                 constraint,
                 max_tokens = max_new_tokens,
                 enable_thinking = enable_thinking,
+                resumes_thought = _resumes_thought(messages, continue_final_message),
             ),
         )
 
@@ -9404,7 +9411,11 @@ class MLXInferenceBackend:
             sequences = _mlx_stop_sequences(stop),
             normalizer = normalizer,
         )
-        budget_kwargs = dict(max_tokens = max_new_tokens, enable_thinking = enable_thinking)
+        budget_kwargs = dict(
+            max_tokens = max_new_tokens,
+            enable_thinking = enable_thinking,
+            resumes_thought = _resumes_thought(messages, continue_final_message),
+        )
         max_new_tokens, prompt_n = self._media_sized_generation(
             prompt, max_new_tokens, prompt_ids, images, videos
         )
@@ -9550,7 +9561,11 @@ class MLXInferenceBackend:
         # Matched on the sampled text, for the reason _generate_text gives.
         sequences = _mlx_stop_sequences(stop)
         stopped = False
-        budget_kwargs = dict(max_tokens = max_new_tokens, enable_thinking = enable_thinking)
+        budget_kwargs = dict(
+            max_tokens = max_new_tokens,
+            enable_thinking = enable_thinking,
+            resumes_thought = _resumes_thought(messages, continue_final_message),
+        )
         max_new_tokens, prompt_n = self._media_sized_generation(
             prompt, max_new_tokens, prompt_ids, images, videos
         )
