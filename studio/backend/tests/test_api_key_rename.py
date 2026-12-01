@@ -31,13 +31,19 @@ def test_rename_keeps_the_credential_and_metadata(keys):
     raw, original = storage.create_api_key(
         "unsloth", "development", access = "inference", expires_at = "2099-01-01T00:00:00+00:00"
     )
-    response = keys.patch(
-        f"/api/auth/api-keys/{original['id']}", json = {"name": "  Production  "}
-    )
+    response = keys.patch(f"/api/auth/api-keys/{original['id']}", json = {"name": "  Production  "})
     assert response.status_code == 200, response.text
     updated = response.json()
     assert updated["name"] == "Production"
-    for field in ("id", "key_prefix", "created_at", "last_used_at", "expires_at", "access", "purpose"):
+    for field in (
+        "id",
+        "key_prefix",
+        "created_at",
+        "last_used_at",
+        "expires_at",
+        "access",
+        "purpose",
+    ):
         assert updated[field] == original[field]
     assert "key" not in updated and "key_hash" not in updated
     assert storage.validate_api_key_account(raw, touch = False)[0]["key_access"] == "inference"
@@ -71,10 +77,19 @@ def test_access_updates_still_work_and_combined_updates_are_supported(keys):
     assert storage.set_api_key_access("unsloth", original["id"], "inference")["name"] == "after"
 
 
-@pytest.mark.parametrize("body", [
-    {}, {"name": ""}, {"name": "   "}, {"name": None}, {"name": "x" * 129},
-    {"access": None}, {"name": "valid", "access": None}, {"access": "admin"},
-])
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"name": ""},
+        {"name": "   "},
+        {"name": None},
+        {"name": "x" * 129},
+        {"access": None},
+        {"name": "valid", "access": None},
+        {"access": "admin"},
+    ],
+)
 def test_invalid_updates_are_rejected_without_changes(keys, body):
     _raw, original = storage.create_api_key("unsloth", "before")
     assert keys.patch(f"/api/auth/api-keys/{original['id']}", json = body).status_code == 422
@@ -83,7 +98,9 @@ def test_invalid_updates_are_rejected_without_changes(keys, body):
 
 def test_internal_revoked_and_other_users_keys_cannot_be_renamed(keys):
     for username, internal, revoked in [
-        ("unsloth", True, False), ("unsloth", False, True), ("other", False, False),
+        ("unsloth", True, False),
+        ("unsloth", False, True),
+        ("other", False, False),
     ]:
         _raw, original = storage.create_api_key(username, "before", internal = internal)
         if revoked:

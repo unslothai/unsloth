@@ -870,7 +870,10 @@ async def update_api_key(
             detail = "This key name is reserved for `unsloth start`.",
         )
     row = storage.update_api_key(
-        current_subject, key_id, access = payload.access, name = payload.name,
+        current_subject,
+        key_id,
+        access = payload.access,
+        name = payload.name,
         account_id = _key_account_scope(),
     )
     if row is None:
