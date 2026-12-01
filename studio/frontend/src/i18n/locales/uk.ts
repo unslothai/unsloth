@@ -5498,7 +5498,7 @@ export const uk = {
       auto: "Перекладати під час введення",
       autoDescription: "Запускається автоматично, коли модель завантажено.",
       saveHistory: "Зберігати історію",
-      saveHistoryDescription: "Зберігається в Unsloth Studio і доступна на всіх ваших пристроях.",
+      saveHistoryDescription: "Зберігається в Unsloth і доступна на всіх ваших пристроях.",
       showPrompt: "Показувати промпт",
       showPromptDescription: "Переглянути точні інструкції, надіслані моделі.",
       keepNames: "Зберігати оригінальні імена",

@@ -5147,7 +5147,7 @@ export const ptBR = {
       auto: "Traduzir ao digitar",
       autoDescription: "Começa automaticamente quando o modelo é carregado.",
       saveHistory: "Salvar histórico",
-      saveHistoryDescription: "Salvo no Unsloth Studio e compartilhado em todos os seus dispositivos.",
+      saveHistoryDescription: "Salvo no Unsloth e compartilhado em todos os seus dispositivos.",
       showPrompt: "Mostrar prompt",
       showPromptDescription: "Veja as instruções exatas enviadas ao modelo.",
       keepNames: "Manter nomes originais",

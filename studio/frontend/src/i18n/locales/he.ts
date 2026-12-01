@@ -5199,7 +5199,7 @@ export const he = {
       auto: "תרגום תוך כדי הקלדה",
       autoDescription: "מתחיל אוטומטית כשהמודל נטען.",
       saveHistory: "שמירת היסטוריה",
-      saveHistoryDescription: "נשמרת ב-Unsloth Studio ומשותפת בכל המכשירים שלך.",
+      saveHistoryDescription: "נשמרת ב-Unsloth ומשותפת בכל המכשירים שלך.",
       showPrompt: "הצג פרומפט",
       showPromptDescription: "הצגת ההוראות המדויקות שנשלחות למודל.",
       keepNames: "שמירת שמות מקוריים",

@@ -5455,7 +5455,7 @@ export const vi = {
       auto: "Dịch khi bạn nhập",
       autoDescription: "Tự động bắt đầu khi mô hình đã được tải.",
       saveHistory: "Lưu lịch sử",
-      saveHistoryDescription: "Được lưu trong Unsloth Studio và dùng chung trên mọi thiết bị của bạn.",
+      saveHistoryDescription: "Được lưu trong Unsloth và dùng chung trên mọi thiết bị của bạn.",
       showPrompt: "Hiển thị lời nhắc",
       showPromptDescription: "Xem hướng dẫn chính xác được gửi đến mô hình.",
       keepNames: "Giữ tên gốc",

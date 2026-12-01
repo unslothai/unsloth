@@ -5477,7 +5477,7 @@ export const cs = {
       auto: "Překládat při psaní",
       autoDescription: "Spustí se automaticky po načtení modelu.",
       saveHistory: "Ukládat historii",
-      saveHistoryDescription: "Uloženo v Unsloth Studio a sdíleno všemi vašimi zařízeními.",
+      saveHistoryDescription: "Uloženo v Unsloth a sdíleno všemi vašimi zařízeními.",
       showPrompt: "Zobrazit prompt",
       showPromptDescription: "Zobrazit přesné pokyny odeslané modelu.",
       keepNames: "Zachovat původní jména",

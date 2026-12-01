@@ -56,7 +56,7 @@ import {
 } from "./translate-text";
 
 const PREFS_KEY = "unsloth_translate_prefs";
-/** Where history lived before Unsloth Studio kept it; imported once, then removed. */
+/** Where history lived before the server kept it; imported once, then removed. */
 const LEGACY_HISTORY_KEY = "unsloth_translate_history";
 const RECENT_LANGUAGES = 3;
 export const AUTO_SOURCE = "auto";
@@ -103,7 +103,7 @@ type TranslateState = {
   error: TranslateError | null;
   result: Result | null;
   attempt: Result | null;
-  /** Unsloth Studio did not save the shown translation's history entry. */
+  /** The server did not save the shown translation's history entry. */
   historyUnsaved: boolean;
   /** Models that served a translation this session: translating as you type never starts a download. */
   readyModels: string[];
@@ -674,7 +674,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     ),
 
   clearHistory: () => {
-    // This browser's entries that never reached Unsloth Studio go too, or the next sync adds them back.
+    // This browser's entries that never reached the server go too, or the next sync adds them back.
     if (historyAllowed()) removeStorage(LEGACY_HISTORY_KEY);
     mutateHistory(() => [], clearTranslateHistory);
   },

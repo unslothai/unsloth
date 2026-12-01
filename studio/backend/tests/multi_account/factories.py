@@ -84,6 +84,21 @@ def seed_api_key(account) -> dict[str, str]:
     return {"key_id": str(row["id"])}
 
 
+@seeder("translate-history")
+def seed_translate_history(account) -> dict[str, str]:
+    from utils.translate_history_settings import add_translate_history
+
+    entry = {
+        "id": "matrix-translation",
+        "at": 1,
+        "source": SENTINEL,
+        "output": SENTINEL,
+        "target": "fr",
+    }
+    run_as(account, add_translate_history, {**entry, "from": None, "model": None})
+    return {"entry_id": entry["id"]}
+
+
 @seeder("mcp")
 def seed_mcp(account) -> dict[str, str]:
     from storage import mcp_servers_db
@@ -125,6 +140,14 @@ def seed_skill(account) -> dict[str, str]:
 
 
 CORE_FACTORIES = {
+    "routes.settings:DELETE:/translate-history/{entry_id}": Factory(
+        "translate-history",
+        fragment = '"entries":[]',
+        absent = SENTINEL,
+        owner = (200,),
+        wrong = (200,),
+        reason = "deleting an id the caller does not have leaves its own list unchanged and returns it",
+    ),
     "routes.chat_history:GET:/threads/{thread_id}": Factory("chat", fragment = SENTINEL),
     "routes.chat_history:PATCH:/threads/{thread_id}": Factory(
         "chat", {"title": EDITED}, fragment = EDITED

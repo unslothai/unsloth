@@ -5507,7 +5507,7 @@ export const nl = {
       auto: "Vertalen tijdens het typen",
       autoDescription: "Start automatisch zodra het model is geladen.",
       saveHistory: "Geschiedenis opslaan",
-      saveHistoryDescription: "Opgeslagen in Unsloth Studio en gedeeld met al je apparaten.",
+      saveHistoryDescription: "Opgeslagen in Unsloth en gedeeld met al je apparaten.",
       showPrompt: "Prompt tonen",
       showPromptDescription: "Bekijk de exacte instructies die naar het model gaan.",
       keepNames: "Originele namen behouden",

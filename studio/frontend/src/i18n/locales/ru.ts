@@ -5146,7 +5146,7 @@ export const ru = {
       auto: "Переводить по мере ввода",
       autoDescription: "Запускается автоматически, когда модель загружена.",
       saveHistory: "Сохранять историю",
-      saveHistoryDescription: "Хранится в Unsloth Studio и доступна на всех ваших устройствах.",
+      saveHistoryDescription: "Хранится в Unsloth и доступна на всех ваших устройствах.",
       showPrompt: "Показать промпт",
       showPromptDescription: "Посмотреть точные инструкции, отправленные модели.",
       keepNames: "Сохранять исходные имена",

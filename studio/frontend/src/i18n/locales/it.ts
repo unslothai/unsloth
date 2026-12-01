@@ -5187,7 +5187,7 @@ export const it = {
       auto: "Traduci mentre scrivi",
       autoDescription: "Si avvia automaticamente quando il modello è caricato.",
       saveHistory: "Salva cronologia",
-      saveHistoryDescription: "Salvata in Unsloth Studio e condivisa su tutti i tuoi dispositivi.",
+      saveHistoryDescription: "Salvata in Unsloth e condivisa su tutti i tuoi dispositivi.",
       showPrompt: "Mostra prompt",
       showPromptDescription: "Vedi le istruzioni esatte inviate al modello.",
       keepNames: "Mantieni i nomi originali",

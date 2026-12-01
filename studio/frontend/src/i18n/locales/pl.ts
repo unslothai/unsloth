@@ -5508,7 +5508,7 @@ export const pl = {
       auto: "Tłumacz podczas pisania",
       autoDescription: "Uruchamia się automatycznie po załadowaniu modelu.",
       saveHistory: "Zapisuj historię",
-      saveHistoryDescription: "Zapisywana w Unsloth Studio i wspólna dla wszystkich Twoich urządzeń.",
+      saveHistoryDescription: "Zapisywana w Unsloth i wspólna dla wszystkich Twoich urządzeń.",
       showPrompt: "Pokaż prompt",
       showPromptDescription: "Zobacz dokładne instrukcje wysyłane do modelu.",
       keepNames: "Zachowaj oryginalne nazwy",

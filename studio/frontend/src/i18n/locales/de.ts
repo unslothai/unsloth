@@ -5192,7 +5192,7 @@ export const de = {
       auto: "Beim Tippen übersetzen",
       autoDescription: "Startet automatisch, sobald das Modell geladen ist.",
       saveHistory: "Verlauf speichern",
-      saveHistoryDescription: "In Unsloth Studio gespeichert und auf allen deinen Geräten verfügbar.",
+      saveHistoryDescription: "In Unsloth gespeichert und auf allen deinen Geräten verfügbar.",
       showPrompt: "Prompt anzeigen",
       showPromptDescription: "Genaue Anweisungen an das Modell anzeigen.",
       keepNames: "Originalnamen beibehalten",

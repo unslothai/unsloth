@@ -5457,7 +5457,7 @@ export const tr = {
       auto: "Yazarken çevir",
       autoDescription: "Model yüklendiğinde otomatik olarak başlar.",
       saveHistory: "Geçmişi kaydet",
-      saveHistoryDescription: "Unsloth Studio'da saklanır ve tüm cihazlarınızda paylaşılır.",
+      saveHistoryDescription: "Unsloth'ta saklanır ve tüm cihazlarınızda paylaşılır.",
       showPrompt: "İstemi göster",
       showPromptDescription: "Modele gönderilen talimatların tam halini görün.",
       keepNames: "Orijinal adları koru",

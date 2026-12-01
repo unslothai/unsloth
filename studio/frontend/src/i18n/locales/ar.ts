@@ -5118,7 +5118,7 @@ export const ar = {
       auto: "الترجمة أثناء الكتابة",
       autoDescription: "يبدأ تلقائيًا عند تحميل النموذج.",
       saveHistory: "حفظ السجل",
-      saveHistoryDescription: "محفوظ في Unsloth Studio ومشترك بين كل أجهزتك.",
+      saveHistoryDescription: "محفوظ في Unsloth ومشترك بين كل أجهزتك.",
       showPrompt: "إظهار الموجّه",
       showPromptDescription: "اطّلع على التعليمات الدقيقة المرسلة إلى النموذج.",
       keepNames: "الاحتفاظ بالأسماء الأصلية",

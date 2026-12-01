@@ -5129,7 +5129,7 @@ export const hi = {
       auto: "टाइप करते ही अनुवाद करें",
       autoDescription: "मॉडल लोड होने पर अपने-आप शुरू होता है।",
       saveHistory: "हिस्ट्री सहेजें",
-      saveHistoryDescription: "Unsloth Studio में सहेजी जाती है और आपके सभी डिवाइस के बीच साझा की जाती है।",
+      saveHistoryDescription: "Unsloth में सहेजी जाती है और आपके सभी डिवाइस के बीच साझा की जाती है।",
       showPrompt: "प्रॉम्प्ट दिखाएँ",
       showPromptDescription: "मॉडल को भेजे गए सटीक निर्देश देखें।",
       keepNames: "मूल नाम रखें",

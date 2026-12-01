@@ -5189,7 +5189,7 @@ export const zhTW = {
       auto: "邊輸入邊翻譯",
       autoDescription: "模型載入後自動開始。",
       saveHistory: "儲存記錄",
-      saveHistoryDescription: "儲存在 Unsloth Studio 中，你的所有裝置共用。",
+      saveHistoryDescription: "儲存在 Unsloth 中，你的所有裝置共用。",
       showPrompt: "顯示提示詞",
       showPromptDescription: "查看傳送給模型的確切指示。",
       keepNames: "保留原名",

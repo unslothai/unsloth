@@ -5018,7 +5018,7 @@ export const zhCN = {
       auto: "边输入边翻译",
       autoDescription: "模型加载后自动开始。",
       saveHistory: "保存历史记录",
-      saveHistoryDescription: "保存在 Unsloth Studio 中，你的所有设备共享。",
+      saveHistoryDescription: "保存在 Unsloth 中，你的所有设备共享。",
       showPrompt: "显示提示词",
       showPromptDescription: "查看发送给模型的确切指令。",
       keepNames: "保留原名",

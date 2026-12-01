@@ -5107,7 +5107,7 @@ export const ko = {
       auto: "입력하는 대로 번역",
       autoDescription: "모델이 로드되면 자동으로 시작됩니다.",
       saveHistory: "기록 저장",
-      saveHistoryDescription: "Unsloth Studio에 저장되며 모든 기기에서 공유됩니다.",
+      saveHistoryDescription: "Unsloth에 저장되며 모든 기기에서 공유됩니다.",
       showPrompt: "프롬프트 표시",
       showPromptDescription: "모델에 보내는 정확한 지시를 확인합니다.",
       keepNames: "원래 이름 유지",

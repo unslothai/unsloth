@@ -5432,7 +5432,7 @@ export const fa = {
       auto: "ترجمه هنگام تایپ",
       autoDescription: "وقتی مدل بارگذاری شد، خودکار شروع می‌شود.",
       saveHistory: "ذخیرهٔ سابقه",
-      saveHistoryDescription: "در Unsloth Studio ذخیره می‌شود و در همهٔ دستگاه‌های شما در دسترس است.",
+      saveHistoryDescription: "در Unsloth ذخیره می‌شود و در همهٔ دستگاه‌های شما در دسترس است.",
       showPrompt: "نمایش پرامپت",
       showPromptDescription: "دستورالعمل‌های دقیق ارسال‌شده به مدل را ببینید.",
       keepNames: "حفظ نام‌های اصلی",

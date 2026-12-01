@@ -5067,7 +5067,7 @@ export const ja = {
       auto: "入力と同時に翻訳",
       autoDescription: "モデルが読み込まれると自動的に開始します。",
       saveHistory: "履歴を保存",
-      saveHistoryDescription: "Unsloth Studio に保存され、すべてのデバイスで共有されます。",
+      saveHistoryDescription: "Unsloth に保存され、すべてのデバイスで共有されます。",
       showPrompt: "プロンプトを表示",
       showPromptDescription: "モデルに送られる正確な指示を表示します。",
       keepNames: "元の名前を残す",

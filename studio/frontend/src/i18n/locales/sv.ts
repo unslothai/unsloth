@@ -5332,7 +5332,7 @@ export const sv = {
       auto: "Översätt medan du skriver",
       autoDescription: "Startar automatiskt när modellen har laddats.",
       saveHistory: "Spara historik",
-      saveHistoryDescription: "Sparas i Unsloth Studio och delas mellan alla dina enheter.",
+      saveHistoryDescription: "Sparas i Unsloth och delas mellan alla dina enheter.",
       showPrompt: "Visa prompt",
       showPromptDescription: "Se exakta instruktioner som skickas till modellen.",
       keepNames: "Behåll ursprungliga namn",

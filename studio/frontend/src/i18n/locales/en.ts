@@ -5143,7 +5143,7 @@ export const en = {
       auto: "Translate as you type",
       autoDescription: "Starts automatically when model is loaded.",
       saveHistory: "Save history",
-      saveHistoryDescription: "Saved in Unsloth Studio and shared by every device you use.",
+      saveHistoryDescription: "Saved in Unsloth and shared by every device you use.",
       showPrompt: "Show prompt",
       showPromptDescription: "See exact instructions sent to the model.",
       keepNames: "Keep original names",

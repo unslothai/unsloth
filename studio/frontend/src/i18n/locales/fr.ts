@@ -5202,7 +5202,7 @@ export const fr = {
       auto: "Traduire pendant la saisie",
       autoDescription: "Démarre automatiquement une fois le modèle chargé.",
       saveHistory: "Enregistrer l'historique",
-      saveHistoryDescription: "Enregistré dans Unsloth Studio et partagé entre tous vos appareils.",
+      saveHistoryDescription: "Enregistré dans Unsloth et partagé entre tous vos appareils.",
       showPrompt: "Afficher le prompt",
       showPromptDescription: "Voir les instructions exactes envoyées au modèle.",
       keepNames: "Conserver les noms d'origine",

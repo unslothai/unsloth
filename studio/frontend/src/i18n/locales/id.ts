@@ -5460,7 +5460,7 @@ export const id = {
       auto: "Terjemahkan saat mengetik",
       autoDescription: "Mulai otomatis saat model dimuat.",
       saveHistory: "Simpan riwayat",
-      saveHistoryDescription: "Disimpan di Unsloth Studio dan dibagikan ke semua perangkat Anda.",
+      saveHistoryDescription: "Disimpan di Unsloth dan dibagikan ke semua perangkat Anda.",
       showPrompt: "Tampilkan prompt",
       showPromptDescription: "Lihat instruksi persis yang dikirim ke model.",
       keepNames: "Pertahankan nama asli",

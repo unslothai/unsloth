@@ -5231,7 +5231,7 @@ export const th = {
       auto: "แปลขณะพิมพ์",
       autoDescription: "เริ่มอัตโนมัติเมื่อโหลดโมเดลแล้ว",
       saveHistory: "บันทึกประวัติ",
-      saveHistoryDescription: "บันทึกไว้ใน Unsloth Studio และใช้ร่วมกันในทุกอุปกรณ์ของคุณ",
+      saveHistoryDescription: "บันทึกไว้ใน Unsloth และใช้ร่วมกันในทุกอุปกรณ์ของคุณ",
       showPrompt: "แสดงพรอมต์",
       showPromptDescription: "ดูคำสั่งที่ส่งไปยังโมเดลอย่างละเอียด",
       keepNames: "คงชื่อดั้งเดิมไว้",
