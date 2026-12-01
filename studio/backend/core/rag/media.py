@@ -18,6 +18,12 @@ UNSUPPORTED_MESSAGE = (
 )
 
 
+PROJECTOR_FAILED_MESSAGE = (
+    "The embedding model's vision projector could not be loaded, so images and videos cannot be "
+    "embedded. Text search keeps working; see the Studio log."
+)
+
+
 class MediaEmbeddingUnsupported(ValueError):
     def __init__(self, message: str = UNSUPPORTED_MESSAGE) -> None:
         super().__init__(message)

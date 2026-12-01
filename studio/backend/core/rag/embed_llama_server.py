@@ -204,6 +204,8 @@ class LlamaServerBackend:
         self._api_key: str | None = None
         self._media_wanted = False
         self._mmproj_path: str | None = None
+        # The model whose projector failed to load: its media is refused without two more restarts.
+        self._mmproj_broken: str | None = None
         atexit.register(self._shutdown)
 
     @contextmanager
@@ -1265,7 +1267,7 @@ class LlamaServerBackend:
     ):
         import base64
 
-        from .media import MediaEmbeddingUnsupported
+        from .media import PROJECTOR_FAILED_MESSAGE, MediaEmbeddingUnsupported
 
         self._served_identity_local.value = None
         if self._mmproj_path is None and self._model_path is not None:
@@ -1275,6 +1277,8 @@ class LlamaServerBackend:
                 self._resolve_mmproj(self._model_path)
         with self._operation(), self._serve_lock:
             self._ensure_ready(model_name)
+            if self._mmproj_path is None and self._mmproj_broken == self._model_path:
+                raise MediaEmbeddingUnsupported(PROJECTOR_FAILED_MESSAGE)
             if self._mmproj_path is None:
                 # Fetch before restarting: spawn only looks locally, and a refusal skips the restart.
                 self._resolve_mmproj(self._model_path)
@@ -1286,7 +1290,8 @@ class LlamaServerBackend:
                     self._restart(model_name)
                     raise
                 if not self._media_wanted:
-                    raise RuntimeError("llama-server could not load the vision projector")
+                    self._mmproj_broken = self._model_path
+                    raise MediaEmbeddingUnsupported(PROJECTOR_FAILED_MESSAGE)
                 if self._mmproj_path is None:
                     raise MediaEmbeddingUnsupported()
             rows: list = []

@@ -542,6 +542,23 @@ def test_a_start_that_fails_before_the_projector_is_not_retried_forever(monkeypa
         backend._spawn()
 
 
+def test_a_broken_projector_is_unsupported_once_and_not_retried(monkeypatch):
+    backend, posted, restarts = _fake_backend(monkeypatch, mmproj = None)
+    monkeypatch.setattr(backend, "_resolve_mmproj", lambda path, *, fetch = True: "p.gguf")
+
+    def restart_falls_back(model_name = None):
+        # What _spawn does when the projector will not load: text comes back without it.
+        restarts.append(1)
+        backend._media_wanted = False
+
+    monkeypatch.setattr(backend, "_restart", restart_falls_back)
+    for _ in range(2):
+        with pytest.raises(media.MediaEmbeddingUnsupported, match = "projector could not be loaded"):
+            backend.encode_media([b"a"])
+    assert restarts == [1] and posted == []
+    backend._shutdown()
+
+
 def test_media_follows_a_backend_retired_mid_document(monkeypatch):
     old = LlamaServerBackend.__new__(LlamaServerBackend)
     new = LlamaServerBackend.__new__(LlamaServerBackend)
