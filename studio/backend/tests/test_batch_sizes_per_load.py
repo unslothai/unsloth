@@ -695,6 +695,9 @@ def test_launched_batch_sizes_apply_llama_defaults_and_clamps():
     assert _launched_batch_sizes(base, env, None, causal = True) == (4096, 1024)
     cmd = [*base, "--batch-size", "1024", "--ubatch-size", "2048", "-b", "512", "-ub", "0"]
     assert _launched_batch_sizes(cmd, env, None, causal = True) == (512, 512)
+    # The cap uses the launched -c, not /props' padded per-slot context.
+    assert _launched_batch_sizes([*base, "-c", "1000"], {}, 1024, causal = True) == (1000, 512)
+    assert _launched_batch_sizes([*base, "-c", "0"], {}, 1024, causal = True) == (1024, 512)
     # An embedding or rerank server runs the whole batch in one micro-batch.
     emb = [*base, "--embedding"]
     assert _launched_batch_sizes(emb, {}, 8192, causal = False) == (512, 512)

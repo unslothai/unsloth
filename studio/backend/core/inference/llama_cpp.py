@@ -7572,6 +7572,11 @@ def _launched_batch_sizes(
     if ubatch and batch > ubatch and any(_flag_name(a) in embedding for a in args):
         batch = ubatch
     ubatch = ubatch or batch
+    # A positive -c is the unpadded n_ctx llama_context caps with (--fit only changes -c 0).
+    try:
+        n_ctx = parse_ctx_override(args) or n_ctx
+    except ValueError:
+        pass
     if causal and n_ctx and n_ctx > 0:
         batch = min(batch, int(n_ctx))
     return batch, min(batch, ubatch)
