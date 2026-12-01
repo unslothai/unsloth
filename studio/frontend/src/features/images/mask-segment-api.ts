@@ -15,6 +15,7 @@ import {
   type SegmentRequest,
   type SegmentResult,
 } from "./lib/mask-from-text";
+import { ip } from "./api";
 
 async function parseJson<T>(response: Response): Promise<T> {
   if (!response.ok) {
@@ -25,7 +26,7 @@ async function parseJson<T>(response: Response): Promise<T> {
 
 export async function getSegmenterStatus(signal?: AbortSignal): Promise<SegmenterStatus> {
   const status = parseSegmenterStatus(
-    await parseJson<unknown>(await authFetch(MASK_SEGMENT_ROUTES.status, { signal })),
+    await parseJson<unknown>(await authFetch(ip(MASK_SEGMENT_ROUTES.status), { signal })),
   );
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(SEGMENTER_STATUS_EVENT, { detail: status }));
@@ -36,7 +37,7 @@ export async function getSegmenterStatus(signal?: AbortSignal): Promise<Segmente
 /** Start the background download of the active segmenter variant. Progress is read back from the status route. */
 export async function startSegmenterDownload(hfToken?: string): Promise<void> {
   await parseJson<unknown>(
-    await authFetch(MASK_SEGMENT_ROUTES.download, {
+    await authFetch(ip(MASK_SEGMENT_ROUTES.download), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(hfToken ? { hf_token: hfToken } : {}),
@@ -46,14 +47,14 @@ export async function startSegmenterDownload(hfToken?: string): Promise<void> {
 
 /** Stop the download. Partial files stay cached, so a later download resumes. */
 export async function cancelSegmenterDownload(): Promise<void> {
-  await parseJson<unknown>(await authFetch(MASK_SEGMENT_ROUTES.cancel, { method: "POST" }));
+  await parseJson<unknown>(await authFetch(ip(MASK_SEGMENT_ROUTES.cancel), { method: "POST" }));
 }
 
 /** The mask for ``prompt`` on ``image``, at the image's own size. */
 export async function segmentImage(body: SegmentRequest, signal?: AbortSignal): Promise<SegmentResult> {
   return parseSegmentResult(
     await parseJson<unknown>(
-      await authFetch(MASK_SEGMENT_ROUTES.segment, {
+      await authFetch(ip(MASK_SEGMENT_ROUTES.segment), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -66,6 +67,6 @@ export async function segmentImage(body: SegmentRequest, signal?: AbortSignal): 
 /** The painter closed: free the segmenter now instead of holding it for its keep-alive. Best effort. */
 export function releaseSegmenter(): Promise<void> {
   return (async () => {
-    await parseJson<unknown>(await authFetch(MASK_SEGMENT_ROUTES.release, { method: "POST" }));
+    await parseJson<unknown>(await authFetch(ip(MASK_SEGMENT_ROUTES.release), { method: "POST" }));
   })();
 }

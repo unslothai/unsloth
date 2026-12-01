@@ -138,3 +138,9 @@ test("a Library arrival opens on this machine, and a stale load's compensating u
   assert.ok(routed.indexOf("switchImagesMachine(null);") < routed.indexOf("loadGalleryUntil("));
   assert.match(page, /if \(startLoad === loadSeq\.current && getImagesMachine\(\) === loadMachine\) \{/);
 });
+
+test("SAM 3 readiness and segmentation follow the Images page's machine", () => {
+  const segment = readSrc("features/images/mask-segment-api.ts");
+  assert.equal((segment.match(/authFetch\(ip\(/g) ?? []).length, (segment.match(/authFetch\(/g) ?? []).length);
+  assert.match(page, /useDetailerSegmenter\(detailerCapable, `\$\{imagesMachine \?\? ""\}\|/);
+});

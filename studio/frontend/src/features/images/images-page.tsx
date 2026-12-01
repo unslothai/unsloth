@@ -2735,7 +2735,8 @@ export function ImagesPage({
     saveDetailerOptions(next);
   }, []);
   const detailerCapable = detailerModelCapable(status, Boolean(external));
-  const detailerSegmenter = useDetailerSegmenter(detailerCapable, loadedModelKey(status) ?? "");
+  // Keyed by machine too: SAM 3 readiness is per machine, and both may hold the same model.
+  const detailerSegmenter = useDetailerSegmenter(detailerCapable, `${imagesMachine ?? ""}|${loadedModelKey(status) ?? ""}`);
   const detailerReady = detailerAvailable(status, Boolean(external), detailerSegmenter);
   // Hires CFG or the Detailer's CFG can turn CFG on for that pass alone; it then reads the negative prompt.
   const negativeEngaged =
