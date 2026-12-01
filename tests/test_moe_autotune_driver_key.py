@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The persisted MoE autotune config is keyed on the GPU driver: a driver update can change which tile wins,
-so the entry tuned under the old driver is a miss (one retune), while the same driver keeps hitting. A host
-whose driver is unreadable keeps the earlier key."""
-
 import importlib
 import sys
 import types
@@ -79,7 +75,7 @@ def _tuned():
 
 
 def _new_process(ac, monkeypatch, driver):
-    """Fresh in-memory caches, as after a restart, on a host whose driver reads as ``driver``."""
+    """Simulates a restart: in-memory caches cleared, the on-disk cache kept."""
     ac.clear_cache()
     monkeypatch.setattr(ac, "_DRIVER_VERSION", [driver], raising = False)
     calls = []
@@ -95,15 +91,15 @@ def _new_process(ac, monkeypatch, driver):
 def test_driver_change_misses_the_disk_cache(ac, monkeypatch):
     calls = _new_process(ac, monkeypatch, "590.48.01")
     ac.get_or_autotune_moe_kernels(dtype = torch.bfloat16, **DIMS)
-    assert calls == [1]  # cold: tuned and saved
+    assert calls == [1]
 
     calls = _new_process(ac, monkeypatch, "590.48.01")
     ac.get_or_autotune_moe_kernels(dtype = torch.bfloat16, **DIMS)
-    assert calls == []  # same driver: disk hit
+    assert calls == []
 
     calls = _new_process(ac, monkeypatch, "595.12")
     ac.get_or_autotune_moe_kernels(dtype = torch.bfloat16, **DIMS)
-    assert calls == [1]  # driver update: the old entry is not reused
+    assert calls == [1]
 
 
 def test_driver_is_part_of_the_key_only_when_known(ac, monkeypatch):

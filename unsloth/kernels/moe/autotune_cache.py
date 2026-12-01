@@ -302,15 +302,11 @@ _DRIVER_VERSION: List[Optional[str]] = []
 
 
 def _parse_nvrm_version(line: str) -> Optional[str]:
-    """'NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  590.48.01  Release Build ...' -> '590.48.01'."""
     match = re.search(r"\s(\d+\.\d+(?:\.\d+)*)\s", line)
     return match.group(1) if match else None
 
 
 def _driver_version() -> Optional[str]:
-    """The NVIDIA kernel driver version (e.g. "590.48.01"), else the CUDA driver API version, else None. A
-    driver update can change which tile wins, so the persisted tuning keys on it like the bnb probe verdict.
-    UNSLOTH_MOE_AUTOTUNE_DRIVER_KEY=0 leaves it out of the key."""
     if os.environ.get("UNSLOTH_MOE_AUTOTUNE_DRIVER_KEY", "1").strip().lower() in (
         "0",
         "false",
@@ -340,8 +336,7 @@ def _driver_version() -> Optional[str]:
 
 
 def _device_model(device = None) -> Optional[Tuple[Any, ...]]:
-    """(name, major, minor, SM count, driver) of the card, as grouped_gemm.interface keys its caches; None if
-    unreadable. The driver is appended only when known, so a host without one keeps its earlier keys."""
+    """Adds the driver when known: a driver update can change which tile wins; driverless hosts keep their old keys."""
     try:
         index = torch.cuda.current_device() if device is None else _cuda_index(device)
     except Exception:
