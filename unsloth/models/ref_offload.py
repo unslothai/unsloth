@@ -88,6 +88,9 @@ def _decline_reason(trainer, ref_model):
         trainer, "is_fsdp_enabled", False
     ):
         return "DeepSpeed / FSDP manage the reference parameters"
+    if any(name in vars(trainer) for name in _SCORING_METHODS):
+        # Context parallelism binds its own scoring methods per instance, shadowing the class wrapper.
+        return "the scoring methods are instance-bound (context parallelism)"
     if getattr(getattr(trainer, "args", None), "sync_ref_model", False):
         return "sync_ref_model updates the reference on the GPU"
     if getattr(ref_model, "peft_config", None):

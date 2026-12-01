@@ -119,6 +119,10 @@ def test_env_off_installs_nothing(monkeypatch):
         (lambda t: setattr(t.args, "sync_ref_model", True), "sync_ref_model"),
         (lambda t: setattr(t, "is_deepspeed_enabled", True), "DeepSpeed"),
         (lambda t: setattr(t.ref_model, "peft_config", {"default": object()}), "PEFT"),
+        (
+            lambda t: vars(t).update(_get_per_token_logps_and_entropies = lambda *a: None),
+            "instance-bound",
+        ),
     ],
 )
 def test_unsupported_setups_keep_the_reference_resident(monkeypatch, capsys, setup, reason):
