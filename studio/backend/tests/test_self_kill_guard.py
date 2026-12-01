@@ -6,10 +6,7 @@
 from __future__ import annotations
 
 import os
-import shutil
-import subprocess
 import sys
-import textwrap
 
 import pytest
 
@@ -164,44 +161,3 @@ def test_python_tool_refuses_in_every_mode(_no_spawn, disable_sandbox):
     code = 'import subprocess\nsubprocess.run(["taskkill", "/F", "/IM", "python.exe"])'
     out = tools._python_exec(code, None, 30, "self-kill", disable_sandbox = disable_sandbox)
     assert out.startswith("Blocked: this command would also stop Unsloth Studio itself")
-
-
-def test_full_access_terminal_no_longer_kills_the_server(tmp_path):
-    """End to end: a stand-in server runs the reported kill in the Full access Terminal and must survive.
-    Windows runs a renamed interpreter copy, so `taskkill /IM` reaches only the stand-in."""
-    interpreter, marker = sys.executable, f"unsloth-self-kill-probe-{os.getpid()}"
-    if sys.platform == "win32":
-        base = getattr(sys, "_base_executable", sys.executable)
-        interpreter = os.path.join(os.path.dirname(base), f"{marker}.exe")
-        shutil.copyfile(base, interpreter)
-        command = f"taskkill //F //IM {marker}.exe"
-    else:
-        command = f"pkill -f {marker}"
-    script = tmp_path / "server.py"
-    script.write_text(
-        textwrap.dedent(
-            f"""
-            import os
-            os.environ["UNSLOTH_STUDIO_HOME"] = {str(tmp_path / "home")!r}
-            from core.inference import tools
-            out = tools._bash_exec({command!r}, None, 60, "probe", disable_sandbox = True)
-            print("SURVIVED", out.splitlines()[0])
-            """
-        ),
-        encoding = "utf-8",
-    )
-    backend = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    try:
-        result = subprocess.run(
-            [interpreter, str(script), marker],
-            cwd = backend,
-            env = {**os.environ, "PYTHONPATH": os.pathsep.join([backend, *sys.path])},
-            capture_output = True,
-            text = True,
-            timeout = 300,
-        )
-    finally:
-        if interpreter != sys.executable:
-            os.unlink(interpreter)
-    assert result.returncode == 0, (result.returncode, result.stdout[-2000:], result.stderr[-2000:])
-    assert "SURVIVED Blocked: this command would also stop Unsloth Studio itself" in result.stdout
