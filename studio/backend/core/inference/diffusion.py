@@ -524,6 +524,7 @@ from .diffusion_sampler import (
     apply_pipeline_prediction_type,
     start_root_single_marks,
     build_scheduler,
+    flow_solvers_allowed,
     sampler_options,
 )
 from . import diffusion_sd_controls as sd_controls_mod
@@ -17684,7 +17685,10 @@ class DiffusionBackend:
 
                 # No scheduler means no samplers; default keeps it, others are refused.
                 swapped, resolved_schedule = build_scheduler(
-                    getattr(pipe, "scheduler", None), sampler, schedule_type
+                    getattr(pipe, "scheduler", None),
+                    sampler,
+                    schedule_type,
+                    flow_solvers = _state_flow_solvers(state),
                 )
                 if swapped is not None:
                     restore_scheduler = (pipe, pipe.scheduler)
@@ -19620,7 +19624,9 @@ class DiffusionBackend:
             "supports_cfg_interval": _cfg_interval_supported(state),
             "supports_live_preview": _live_preview_available(state),
             "prompt_hint": state.family.prompt_hint,
-            "samplers": sampler_options(getattr(state.pipe, "scheduler", None)),
+            "samplers": sampler_options(
+                getattr(state.pipe, "scheduler", None), _state_flow_solvers(state)
+            ),
             "sd_controls": sd_controls_mod.status_fields(state.family, state.pipe),
             # Hidden for a checkpoint that ships its own sampling grid (the load-time ComfyUI shift skips it too).
             "shift_control": None
@@ -19842,6 +19848,11 @@ def _checkpoint_variant_pipeline(state: Any) -> Optional[str]:
     except Exception:  # noqa: BLE001 - unreadable: the family's own workflows stand
         return None
     return variant if variant and variant != getattr(fam, "pipeline_class", None) else None
+
+
+def _state_flow_solvers(state: Any) -> bool:
+    """The load is a checkpoint the flow-matching solvers were gated on (diffusion_sampler.FLOW_SOLVER_BASES)."""
+    return flow_solvers_allowed(getattr(state, "repo_id", None), getattr(state, "base_repo", None))
 
 
 def _state_workflows(state: Any) -> list[str]:
