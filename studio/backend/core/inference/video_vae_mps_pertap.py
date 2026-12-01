@@ -132,18 +132,27 @@ def pertap_conv3d(
             acc = torch.zeros((B, n, O, ho, wo), device = x.device, dtype = acc_dtype)
         return acc
 
-    for t0 in range(0, tout, chunk):
-        n = min(tout, t0 + chunk) - t0
-        acc = _chunk(t0, n, taps, x.dtype)
-        if recheck and not bool(torch.isfinite(acc).all()):
-            del acc
-            if taps32 is None:
-                taps32 = [t.to(acc_dtype) for t in taps]
-            acc = _chunk(t0, n, taps32, acc_dtype)
+    def _store(t0: int, n: int, acc: Any) -> None:
         if bias32 is not None:
             acc.add_(bias32)
         out[:, :, t0 : t0 + n] = acc.transpose(1, 2)
+
+    spans, finite = [], []
+    for t0 in range(0, tout, chunk):
+        n = min(tout, t0 + chunk) - t0
+        acc = _chunk(t0, n, taps, x.dtype)
+        if recheck:
+            spans.append((t0, n))
+            finite.append(torch.isfinite(acc).all())
+        _store(t0, n, acc)
         del acc
+    redo = (
+        [span for span, ok in zip(spans, torch.stack(finite).tolist()) if not ok] if finite else []
+    )
+    for t0, n in redo:
+        if taps32 is None:
+            taps32 = [t.to(acc_dtype) for t in taps]
+        _store(t0, n, _chunk(t0, n, taps32, acc_dtype))
     return out
 
 

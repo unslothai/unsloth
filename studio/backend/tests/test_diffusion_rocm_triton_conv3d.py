@@ -732,6 +732,38 @@ def test_an_out_of_memory_skip_never_exhausts_the_variant(cold, monkeypatch):
     assert not R._read_manifest(R._manifest_path()).get("keys")
 
 
+def test_a_self_check_out_of_memory_never_exhausts_the_self_check(cold, monkeypatch):
+    monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
+    monkeypatch.setattr(R, "_child_device", lambda _t, _i: torch.device("cpu"))
+    in_child = [False]
+    real = R._selfcheck
+
+    def selfcheck(*a, **k):
+        if in_child[0]:
+            raise torch.OutOfMemoryError("HIP out of memory")
+        return real(*a, **k)
+
+    monkeypatch.setattr(R, "_selfcheck", selfcheck)
+    vae = _vae()
+    R.install(vae)
+    x = _x((1, 8, 3, 6, 6))
+    for attempt in range(MAX := R.MAX_ATTEMPTS + 2):
+        with torch.no_grad():
+            vae.conv(x)
+        assert R._kick() is True, f"attempt {attempt + 1}/{MAX} was never handed to a child"
+        job = cold.kicks[-1]
+        assert job["selfcheck"] == ["bfloat16"], job
+        in_child[0] = True
+        try:
+            R._prebuild_child(job)
+            exitcode = 0
+        except Exception:
+            exitcode = 1
+        in_child[0] = False
+        R._child_exit(exitcode)
+    assert not R._read_manifest(R._manifest_path()).get("selfcheck")
+
+
 def test_unload_restores_the_attempt_budget(cold, monkeypatch):
     vae = _cold_variant(cold, monkeypatch)
     x = _x((1, 8, 3, 6, 6))

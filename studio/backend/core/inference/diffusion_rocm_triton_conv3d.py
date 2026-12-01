@@ -981,6 +981,9 @@ def _report_oom(path: Optional[str], oom: list, key: str) -> None:
     if not path:
         return
     try:
+        os.makedirs(
+            os.path.dirname(path), exist_ok = True
+        )  # a first child may OOM before any manifest write
         tmp = f"{path}.tmp"
         with open(tmp, "w", encoding = "utf-8") as f:
             json.dump(oom, f)
@@ -1003,8 +1006,14 @@ def _prebuild_child(job: dict) -> None:
     oom: list = []
     for name in job.get("selfcheck", []):
         dtype = getattr(torch, name)
-        ok = _selfcheck(torch, mod, dev, dtype)
-        _merge_manifest(path, selfcheck = {_sc_key(mod, dtype, arch): ok})
+        sk = _sc_key(mod, dtype, arch)
+        try:
+            ok = _selfcheck(torch, mod, dev, dtype)
+        except torch.OutOfMemoryError:  # no verdict: reported, so the parent refunds the attempt
+            torch.cuda.empty_cache()
+            _report_oom(job.get("oom_report"), oom, "selfcheck|" + sk)
+            continue
+        _merge_manifest(path, selfcheck = {sk: ok})
     with torch.no_grad():
         for spec in job.get("specs", []):
             dtype = getattr(torch, spec["dtype"])
