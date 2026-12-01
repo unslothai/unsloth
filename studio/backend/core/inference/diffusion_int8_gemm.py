@@ -2260,7 +2260,9 @@ def _run16(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
     if tile is not None:
         try:
             return cut.launch(a, w, xs, ws, bias, _CUT_FAMILY[index], tile, torch.float16)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                raise  # the eager reference needs more memory: keep the plan, as ``_run`` does
             _CUT_PLAN.pop(index, None)
     return cut.reference(a, w, xs, ws, bias, torch.float16)
 
