@@ -212,3 +212,10 @@ test("a linked machine's cached vendor checkout counts as its catalog row, as in
   assert.match(panel, /artifacts: g\.artifacts\.filter\(\(a\) => cachedIdOf\(a\) !== null\),/);
   assert.match(panel, /onPickImage\(cachedId \?\? artifact\.repoId, \{/);
 });
+
+test("a resumed progress poll that outlives its run or machine leaves the next run alone", () => {
+  const resume = page.slice(page.indexOf("const resumeGeneratePoll = useCallback("));
+  const fence = resume.indexOf("if (runToken.current !== token || getImagesMachine() !== machine) return;");
+  assert.ok(fence > 0 && fence < resume.indexOf('setBusy((prev) => (prev === "generating" ? null : prev));'));
+  assert.ok(resume.indexOf("const token = runToken.current;") < fence);
+});

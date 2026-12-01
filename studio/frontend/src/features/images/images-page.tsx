@@ -3932,11 +3932,15 @@ export function ImagesPage({
     if (genVisibilityListener.current)
       document.removeEventListener("visibilitychange", genVisibilityListener.current);
     let pollInFlight = false;
+    // A reply that outlives its run (a machine fallback, a newer run) must not touch the next one.
+    const token = runToken.current;
+    const machine = getImagesMachine();
     const pollGenerateOnce = async () => {
       if (pollInFlight) return;
       pollInFlight = true;
       try {
         const p = await getGenerateProgress();
+        if (runToken.current !== token || getImagesMachine() !== machine) return;
         if (p.active) runTarget.current = p.target ?? undefined;
         if (!p.active) {
           if (genPollTimer.current) clearInterval(genPollTimer.current);
