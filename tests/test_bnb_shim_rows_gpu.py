@@ -152,7 +152,6 @@ def test_fp16_bias_cancelling_a_large_sum_stays_finite():
     for M, took, ref_finite, equal, sample in out["cases"]:
         assert ref_finite, M
         if out["mma"] and M <= 4:
-            # 2 to 4 rows keep the faster rows GEMV, which adds the bias after rounding (like the 1-row GEMV).
             assert took == ["gemv"], (M, took, sample)
         elif out["mma"]:
             assert took == ["mma"] and equal, (M, took, sample)
