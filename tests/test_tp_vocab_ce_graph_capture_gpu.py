@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Vocab-parallel CE (ignored-row compaction on by default) captured fwd + bwd in torch.cuda.graph
-on a single-rank NCCL group: capture must not hit the host-syncing nonzero, and replay must match eager."""
-
 import os
 import sys
 
@@ -68,7 +65,7 @@ def test_vocab_ce_cuda_graph_capture(nccl_group, monkeypatch, compact):
             eager_rows = tpn.VOCAB_PARALLEL_CALLS["rows"] - rows0
     torch.cuda.current_stream().wait_stream(side)
     torch.cuda.synchronize()
-    # Eager still compacts when enabled: 2 x 11 shifted labels, 4 kept per row.
+    # 4 non-ignored shifted labels per row survive compaction: 8 of 24 rows.
     assert eager_rows == (8 if compact == "1" else 24)
     eager_loss, eager_grad = eager.detach().clone(), x.grad.clone()
 
