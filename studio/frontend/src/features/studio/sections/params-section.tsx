@@ -122,7 +122,7 @@ export function ParamsSection({
       });
       const resolved = resolveRecommendedContextLength(response);
       if (!resolved) {
-        toast.error("Could not determine context length from dataset");
+        toast.error(t("studio.params.autoDetectFailed"));
         return;
       }
       store.setContextLength(resolved.recommended);
@@ -130,14 +130,20 @@ export function ParamsSection({
         contextLength: resolved.recommended,
         value: String(resolved.recommended),
       });
-      toast.success(
-        `Context length set to ${resolved.recommended.toLocaleString()} (max sampled row: ${resolved.maxTokens.toLocaleString()} tokens)`,
-      );
+      const formatArgs = {
+        length: resolved.recommended.toLocaleString(),
+        tokens: resolved.maxTokens.toLocaleString(),
+      };
+      if (resolved.maxTokens > resolved.recommended) {
+        toast.warning(t("studio.params.autoDetectTruncatedWarning", formatArgs));
+      } else {
+        toast.success(t("studio.params.autoDetectSuccess", formatArgs));
+      }
     } catch (error) {
       toast.error(
         error instanceof Error
           ? error.message
-          : "Could not auto-detect context length",
+          : t("studio.params.autoDetectError"),
       );
     } finally {
       setDetectingContextLength(false);
@@ -436,6 +442,7 @@ export function ParamsSection({
                     <TooltipTrigger asChild={true}>
                       <button
                         type="button"
+                        aria-label={t("studio.params.contextLengthHelp")}
                         className="text-foreground/70 hover:text-foreground"
                       >
                         <HugeiconsIcon
@@ -469,17 +476,17 @@ export function ParamsSection({
                       {detectingContextLength ? (
                         <>
                           <Spinner className="size-3" />
-                          Detecting…
+                          {t("studio.params.autoDetecting")}
                         </>
                       ) : (
-                        "Auto-detect"
+                        t("studio.params.autoDetect")
                       )}
                     </button>
                   </TooltipTrigger>
                   <TooltipContent>
                     {hasSelectedDataset
-                      ? "Tokenize a sample of the selected dataset with the model's tokenizer and set Context Length to fit the longest row"
-                      : "Select a model and dataset first to auto-detect context length"}
+                      ? t("studio.params.autoDetectTooltip")
+                      : t("studio.params.autoDetectNeedDataset")}
                   </TooltipContent>
                 </Tooltip>
               </div>

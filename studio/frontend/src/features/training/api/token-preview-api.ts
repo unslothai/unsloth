@@ -38,7 +38,7 @@ export type TokenPreviewResponse = {
   recommended_max_seq_length?: number | null;
 };
 
-/** Smallest standard CONTEXT_LENGTHS bucket covering `maxTokens` (#18236). */
+/** Smallest standard CONTEXT_LENGTHS bucket covering `maxTokens`, capped at `modelMaxLength` when provided (#18236). */
 export function recommendContextLengthForTokenCount(
   maxTokens: number | null | undefined,
   modelMaxLength?: number | null,
