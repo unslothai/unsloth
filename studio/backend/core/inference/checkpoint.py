@@ -51,7 +51,6 @@ CONTEXT_POLICY = os.environ.get("UNSLOTH_CONTEXT_POLICY", "checkpoint").strip().
 # Oversized instructions are excluded whole: half an instruction reads as complete.
 MAX_TOKENS = int(os.environ.get("UNSLOTH_CHECKPOINT_MAX_TOKENS", "1024"))
 MAX_FRACTION = float(os.environ.get("UNSLOTH_CHECKPOINT_MAX_FRACTION", "0.10"))
-# Newest tool exchanges of the answered turn a reset keeps, up to this share of the prompt (#20305).
 TOOL_TAIL_FRACTION = max(
     0.0, min(0.9, float(os.environ.get("UNSLOTH_CHECKPOINT_TOOL_TAIL_FRACTION", "0.3")))
 )
@@ -411,7 +410,6 @@ def _completed_tool_answer(
     *,
     source: Optional[list[dict]] = None,
 ) -> Optional[tuple[int, int, int]]:
-    """(insert position in kept, request index, answer index) of the tool turn before the follow-up."""
     positions = {id(message): index for index, message in enumerate(kept)}
     # By value, not identity: the external tool loop passes copies.
     original_turns = source or []
@@ -441,7 +439,6 @@ def _completed_tool_answer(
 
 
 def _tool_tail_sizes(messages: list[dict], question: int, answer: int) -> list[int]:
-    """Lengths of the turn's newest tool exchanges, cut only where a tool call starts, shortest first."""
     section = messages[question + 1 : answer]
     return [
         len(section) - start
@@ -461,8 +458,6 @@ def _try_completed_tool_answer(
     tail: Optional[int] = None,
     tail_limit: int = 0,
 ) -> Optional[tuple[list[dict], str, int, int]]:
-    """Request + answer, plus the newest tool exchanges: exactly `tail` messages on a replay,
-    else as many as fit `tail_limit`. Returns (prompt, block, tokens, tail)."""
     found = _completed_tool_answer(messages, fitted, source = source)
     if found is None:
         return None
@@ -487,7 +482,6 @@ def _try_completed_tool_answer(
         return (candidate, block, tokens, size) if 0 < tokens <= cap else None
 
     if tail and tail in sizes:
-        # A replay re-keeps exactly what the epoch kept, so the prefix stays cached.
         return _build(tail, limit)
     best = _build(0, limit)
     if best is None or tail_limit <= 0:
@@ -520,7 +514,7 @@ def fit_checkpoint_context(
     headroom_ratio: Optional[float] = None,
     force_reset: bool = False,
     sticky_manual: bool = False,
-    # True or 2 = request + answer were kept; 2 + n = also their newest n tool messages.
+    # True = 2 (request + answer kept); 2 + n also keeps the newest n tool messages.
     sticky_tool_answer: Union[bool, int] = False,
     checkpoint_source: Optional[list[dict]] = None,
     replay_only: bool = False,
@@ -598,7 +592,7 @@ def fit_checkpoint_context(
         projected, block = _project(fitted)
         current_tokens = count_tokens(projected)
 
-    # A kept answer is part of the epoch in force: it stays until the prompt overflows, not the headroom line.
+    # On replay the kept answer stays until the prompt overflows, not at the headroom line.
     replay_tail = max(0, sticky_kept - 2)
     restored = (
         _try_completed_tool_answer(
@@ -622,7 +616,6 @@ def fit_checkpoint_context(
             prompt_target,
             tail = replay_tail,
         )
-    # The kept tool exchanges outgrew the window: that ends the epoch, rather than shrinking it unannounced.
     tail_overflow = bool(
         restored is None
         and replay_tail > 0
@@ -686,7 +679,7 @@ def fit_checkpoint_context(
                 or _completed_tool_answer(messages, fitted, source = checkpoint_source) is None
             ):
                 break
-            # The answer the turn acts on outranks the turn's oldest tool exchange.
+            # The turn's answer outranks its oldest tool exchange.
             first_fit = first_fit or (fitted, dropped, projected, block, current_tokens)
             if (
                 _try_completed_tool_answer(

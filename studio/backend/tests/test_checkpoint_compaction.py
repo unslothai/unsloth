@@ -345,7 +345,6 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
         assert not report["checkpoint_started"]
         assert tool_answer == 2 and report["boundary_tool_answer"] is True
 
-    # The recall reserve shapes a new epoch only; it never evicts the answer an epoch already kept.
     replayed, report = _fit(
         later, sticky_dropped = depth, sticky_tool_answer = True, reserve_tokens = 740
     )
@@ -354,7 +353,6 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
 
 
 def test_the_followup_tool_loop_keeps_the_answer_past_the_headroom_line():
-    """#20305: the answer dropped between the headroom line and a full window, mid follow-up."""
     request = {"role": "user", "content": "Inspect the repository and propose a migration plan."}
     answer = {"role": "assistant", "content": "The rollout identifier is ZQX-9915."}
     followup = {"role": "user", "content": "Implement that plan."}
@@ -388,7 +386,6 @@ def _long_tool_turn(exchanges = 30, chars = 400):
 
 
 def test_a_reset_keeps_the_newest_tool_exchanges_of_the_answered_turn(monkeypatch):
-    """#20305: one long tool turn is split at tool calls, newest kept, so its findings survive."""
     from core.inference import llama_cpp
 
     request, tools, answer, followup = _long_tool_turn()
@@ -454,7 +451,6 @@ def test_kept_tool_exchanges_that_outgrow_the_window_start_a_new_epoch():
 
 @pytest.mark.parametrize("chars", [160, 240, 400])
 def test_a_mid_turn_reset_keeps_the_answer_over_the_oldest_live_exchange(chars):
-    """Small results fill the hold line exactly; the answer the turn acts on must still fit."""
     request, tools, answer, followup = _long_tool_turn(exchanges = 4, chars = 4000)
     answer["content"] += " Steps: " + "migrate the jobs, " * 80
     branch = [request, *tools, answer, followup]
