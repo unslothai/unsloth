@@ -878,7 +878,7 @@ def test_a_vulkan_crash_replayed_on_cpu_runs_at_the_asked_count(
     def staged_cpu_runtime(*args, **kwargs):
         backend, gguf = make(*args, **kwargs)
         backend._cpu_isolated_binary = lambda _binary: "/fake/llama-server"
-        backend._llama_server_env_for_binary = lambda _binary: {placement._loader_path_var(): ""}
+        backend._llama_server_env_for_binary = lambda _binary, **_kw: {placement._loader_path_var(): ""}
         # The fixture answers "not Vulkan" on the instance.
         backend._is_vulkan_backend = lambda _binary = None: True
         return backend, gguf
@@ -942,7 +942,7 @@ def test_a_vulkan_with_no_device_starts_on_cpu_at_the_asked_count(
         backend, gguf = make(*args, **kwargs)
         backend._is_vulkan_backend = lambda _binary = None: True
         backend._cpu_isolated_binary = lambda _binary: "/fake/llama-server"
-        backend._llama_server_env_for_binary = lambda _binary: {placement._loader_path_var(): ""}
+        backend._llama_server_env_for_binary = lambda _binary, **_kw: {placement._loader_path_var(): ""}
         return backend, gguf
 
     monkeypatch.setattr(placement, "_moe_backend", staged_cpu_runtime)
@@ -973,7 +973,7 @@ def _vulkan_cpu_host(monkeypatch, *, staged = True):
         # The fixture answers "not Vulkan" on the instance.
         backend._is_vulkan_backend = lambda _binary = None: True
         backend._cpu_isolated_binary = lambda _binary: "/fake/llama-server" if staged else None
-        backend._llama_server_env_for_binary = lambda _binary: {placement._loader_path_var(): ""}
+        backend._llama_server_env_for_binary = lambda _binary, **_kw: {placement._loader_path_var(): ""}
         # Checkpoints big enough that the host caps them below the build's default.
         backend._ctx_checkpoint_bytes = lambda *_a, **_k: _GIB // 4
         backend._host_memory_capacity_mib = lambda: 32 * 1024

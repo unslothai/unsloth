@@ -1,19 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Mixed image / text micro-batches under native FSDP2.
-
-When one rank's micro-batch has images and another's does not, only the image rank runs the vision
-tower: its units all-gather on that rank alone and NCCL pairs the collectives wrongly (hang), and
-FSDP2 reduce-scatters only parameters whose gradient is not None, so even a vision tower held in the
-root unit (fit layout) desyncs at the reduce-scatter. Here a rank without images runs the vision
-encoder on a minimal dummy input before the language model (same collective order as an image rank)
-and adds `0.0 * sum(outputs)` to the multimodal model's output, so every vision parameter gets a zero
-gradient on that rank. No collective and no host sync is added (the decision is local: is
-`pixel_values` given). Installed only by `fsdp2_native.shard_model`, and only when some vision tower
-or projector parameter issues a gradient collective (FSDP2-managed, or replicated with an all-reduce
-hook). `UNSLOTH_FSDP2_VISION_DUMMY=0` turns it off (then every rank's micro-batch must carry an image).
-"""
+"""Image-less ranks run a dummy vision pass (else NCCL hangs); UNSLOTH_FSDP2_VISION_DUMMY=0
+disables, then every rank micro-batch must carry an image."""
 
 import inspect
 import os
@@ -66,8 +55,7 @@ _AUDIO_PROJECTOR_NAMES = (
 # `visual` (Qwen-VL) also runs the video path; VideoLlava has separate `image_tower` / `video_tower`.
 _TOWER_NAMES = ("visual", "vision_tower", "vision_model", "vision_encoder", "vision", "image_tower")
 _VIDEO_TOWER_NAMES = ("video_tower",)
-# Generic encoder attribute names (Phi-4 multimodal `image_embed` / `audio_embed`, `*_encoder`,
-# `*_model`), matched on registered children after the known names above.
+# Generic encoder names (`*_encoder`, `*_model`, `image_embed`), matched after the known names.
 _SUFFIXES = r"(_(embed|embedding|embeddings|encoder|tower|model|processor))?"
 _VISION_TOWER_RE = re.compile(r"^(image|vision|visual|img)" + _SUFFIXES + "$")
 _AUDIO_TOWER_RE = re.compile(r"^(audio|speech)" + _SUFFIXES + "$")
@@ -103,8 +91,7 @@ def _takes(fn, name):
 
 
 def _forward_signature(module):
-    """The forward's signature; a `(*args, **kwargs)` wrapper (zoo temporary patches wrap Gemma4Model's)
-    is looked through to the function it wraps when that one names `pixel_values`."""
+    """Forward signature, through (*args, **kwargs) zoo wrappers if inner takes pixel_values."""
     forward = type(module).forward
     try:
         unwrapped = inspect.unwrap(forward)
@@ -191,8 +178,6 @@ def _given(
     names,
     tensors_only = False,
 ):
-    """Whether this forward call passes a non-None value (a tensor value with `tensors_only`) for any
-    of `names`."""
     check = _is_media_value if tensors_only else (lambda v: v is not None)
     if any(check(kwargs.get(name)) for name in names):
         return True
@@ -210,8 +195,7 @@ def _agree_counts(
     device,
     mesh = None,
 ):
-    """Elementwise sum of `flags` over the ranks of `mesh` (the model's; the world when None), and
-    their number: one small all-reduce per mesh dimension."""
+    """Sum of `flags` over `mesh` ranks (world when None) and the rank count, via all-reduce."""
     import torch.distributed as dist
 
     if not (dist.is_available() and dist.is_initialized()):
@@ -226,8 +210,7 @@ def _agree_counts(
 
 
 def _missing_required(fn, inputs):
-    """Parameters of `fn` with no default (not *args / **kwargs) that `inputs` does not supply. A
-    signature that cannot be read counts as unknown: ["?"]."""
+    """Required params of `fn` (not *args/**kwargs) that `inputs` omits; ["?"] if unreadable."""
     try:
         signature = inspect.signature(inspect.unwrap(fn))
     except (TypeError, ValueError):
@@ -288,13 +271,7 @@ def _install_presence_agreement(
     device_of,
     mesh = None,
 ):
-    """Every forward of `host`, before any encoder runs: one all-reduce over [present per input,
-    cannot-run-a-dummy per modality]. Each input is encoded by its own call, so an input present on
-    some ranks only makes the ranks without it run the modality's dummy (`run_dummy`, the image inputs
-    a dummy stands in for), or, when there is no dummy for that input or it cannot be built on some
-    rank lacking it, raises on every rank alike (the ranks with it would otherwise wait in
-    collectives the others never enter). A dummy that cannot be built is found before the
-    collective, so that failure is agreed too."""
+    """Ranks agree first; no-dummy inputs raise on every rank, so none waits in a collective."""
     signature = _forward_signature(host)
     plan = [(m, m.groups(signature)) for m in modalities]
     slots = [
@@ -384,11 +361,8 @@ def _audio_tower(module):
 
 
 def _audio_host(model, vision_host = None):
-    """The module whose forward receives the audio input on every rank: the outermost one taking an
-    audio input with an audio tower in its subtree. An inner module taking it too may run only on some
-    ranks (PeAudioVideoModel calls `audio_model` only when no video is given), and an agreement hook
-    there would leave the other ranks out of its collective. The vision host is reused when it takes an
-    audio input and holds the tower (Gemma3n / Gemma4), so one collective covers both."""
+    """Outermost module taking audio with an audio tower in its subtree (inner ones may run on some
+    ranks only); the vision host is reused when it takes audio and holds the tower."""
     candidates = [vision_host] if vision_host is not None else []
     candidates += list(model.modules())
     for module in candidates:
@@ -537,10 +511,7 @@ def _float_sum(obj, acc = None):
         return acc
     fields = getattr(obj, "__dataclass_fields__", None)
     if fields or isinstance(obj, dict):
-        # ModelOutput: Gemma4 assigns pooler_output (the embed_vision projection) to a
-        # BaseModelOutputWithPast after building it, so it is neither a field nor a dict item, only an
-        # instance attribute. Read the dict items, the fields and the instance attributes (a tensor
-        # counted twice only adds another 0 times it).
+        # Gemma4 sets pooler_output only as an instance attribute; read __dict__ values too.
         values = list(obj.values()) if isinstance(obj, dict) else []
         values += [getattr(obj, name, None) for name in fields or ()]
         values += list(getattr(obj, "__dict__", {}).values())
@@ -568,9 +539,7 @@ def _vision_modules(mm, tower):
 
 
 def _managed_by_fsdp(*modules):
-    """Some parameter of `modules` issues a gradient collective: a DTensor (FSDP2 reduce-scatters it,
-    but only where its gradient is not None), or a replicated trainable one whose gradient is averaged
-    by the all-reduce hook `fsdp2_save.reduce_unsharded_trainable_grads` installed."""
+    """Param issues a grad collective if DTensor with grad, or replicated trainable with hook."""
     try:
         from torch.distributed.tensor import DTensor
     except ImportError:
@@ -596,8 +565,7 @@ def _in_generate():
 
 
 def _vision_plan(model):
-    """(host, image modality or None, dummy tower or None, [separate video modality]) for the vision
-    encoders, or None when none issues collectives."""
+    """(host, image, dummy tower, video) for vision encoders; None if none issue collectives."""
     mm = _multimodal_module(model)
     if mm is None:
         inline = _inline_multimodal_module(model)
@@ -658,8 +626,7 @@ def _audio_plan(model, vision_host = None):
     return host, _Modality("audio", names, "runs an audio tower Unsloth has no dummy for")
 
 
-# Forward arguments that are text (or control) inputs, never a media encoder's: everything else a
-# multimodal model's forward takes is a candidate media input of the generic agreement.
+# Text and control forward args; all other args of a multimodal forward are media candidates.
 _TEXT_KWARGS = frozenset(
     (
         "input_ids",
@@ -693,8 +660,7 @@ _TEXT_KWARGS = frozenset(
         "args",
     )
 )
-# Media inputs by name (the ones above in this module, Fuyu's image_patches, ...) or by shape of the
-# name, for models whose config carries no media sub-config.
+# Media inputs are matched by name, or by name pattern for models without a media sub-config.
 _MEDIA_KWARG_RE = re.compile(
     r"(pixel|image|img|video|audio|speech|patch|wave|mel|spectrogram|_features$|_values$)"
 )
@@ -703,8 +669,7 @@ _BACKBONE_NAMES = ("language_model", "text_model", "text_decoder")
 
 
 def _forward_chain(model):
-    """The outermost module and the wrapped models its forward hands kwargs to (PeftModel ->
-    LoraModel -> the transformers model), outermost first."""
+    """Model and the wrapped models its forward passes kwargs to, outermost first."""
     chain = [model]
     for _ in range(6):
         current = chain[-1]
@@ -740,8 +705,7 @@ def _media_candidates(chain):
 
 
 def _is_multimodal(chain, candidates):
-    """A media sub-config (vision_config, audio_config, audio_encoder_config, ...) on the model's
-    config, or a media-looking input in its forward."""
+    """Has a media sub-config (vision_config, audio_config, ...) or a media-looking input."""
     for module in chain:
         config = getattr(module, "config", None)
         if config is None:
@@ -754,9 +718,7 @@ def _is_multimodal(chain, candidates):
 
 
 def _outside_backbone(model, chain):
-    """Parameters outside the language model that are trainable or FSDP-managed (a DTensor): the
-    ones a media input alone reaches. The text backbone (`language_model` / `text_model`, else the
-    decoder) and the input / output embeddings do not count."""
+    """Trainable/DTensor params outside LM reached only by media; not backbone or embeddings."""
     try:
         from torch.distributed.tensor import DTensor
     except ImportError:
@@ -795,11 +757,8 @@ def _outside_backbone(model, chain):
 
 
 def _generic_media_plan(model, named):
-    """The outermost forward agrees on every media input whenever a multimodal model has trainable
-    or FSDP-managed parameters outside its language model: one bit per candidate input (a fixed,
-    sorted list of forward argument names read now). Inputs a named modality covers keep its dummy;
-    the others have none, so a mismatch raises on every rank. Returns (host, leftover modality or
-    None), or None (text-only model, or nothing outside the backbone)."""
+    """Outermost forward agrees per media input (1 bit per sorted name) when trainable or FSDP
+    params outside LM; no-dummy mismatches raise on all ranks; returns (host, leftover) or None."""
     chain = _forward_chain(model)
     candidates = _media_candidates(chain)
     if not candidates or not _is_multimodal(chain, candidates):
@@ -822,12 +781,9 @@ def _generic_media_plan(model, named):
 
 
 def install_vision_dummy(model):
-    """Per-modality presence agreement on a natively sharded `model` (vision and audio encoders that
-    issue gradient / gather collectives). Every forward agrees over ranks, with one small all-reduce,
-    which encoder inputs each rank has; a modality present on some ranks only runs a dummy on the
-    others (images, when a dummy input with every required argument can be built) or raises on every
-    rank. Models with no such encoder get no hook and pay nothing. Returns the host module (the vision
-    one when there is one), or None."""
+    """Per-forward all-reduce so ranks agree on which encoder inputs they have; a modality on some
+    ranks only runs a dummy (images, if buildable) on the rest or raises everywhere; no hook
+    without such an encoder; returns the host module or None."""
     if os.environ.get("UNSLOTH_FSDP2_VISION_DUMMY", "1").strip().lower() in (
         "0",
         "false",
@@ -849,8 +805,7 @@ def install_vision_dummy(model):
         else _generic_media_plan(model, [m for _, ms in hosts.values() for m in ms])
     )
     if generic is not None:
-        # One agreement, on the outermost forward (every rank runs it, and the media kwargs pass
-        # through it by name): the named modalities (and their dummies) plus every other media input.
+        # Every rank agrees on the outermost forward: named modalities plus other media inputs.
         named = [m for _, ms in hosts.values() for m in ms]
         hosts = {id(generic[0]): (generic[0], named + ([generic[1]] if generic[1] else []))}
     if not hosts:
@@ -916,9 +871,7 @@ def install_vision_dummy(model):
         return None
 
     def embed_hook(module, args, output):
-        # Into the language model's input, like an image rank's masked_scatter: the decoder units' inputs
-        # then require grad on every rank, so FSDP2 runs their post-backward (reduce-scatter) at the same
-        # point of the backward everywhere instead of deferring it to the final callback on this rank.
+        # Decoder inputs need grad on all ranks, so FSDP2 reduce-scatters in the same backward.
         total = state["pending"]
         if total is None or not isinstance(output, torch.Tensor):
             return None

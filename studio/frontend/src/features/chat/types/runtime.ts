@@ -44,13 +44,18 @@ export type ChatModelRow = ChatModelSummary & SeedGateFlags;
 
 export function modelReadsSamplingSeed(
   activeModel: SeedGateFlags | null | undefined,
+  loadedEngine?: InferenceParams["engine"],
 ): boolean {
   // Audio-output models use generateAudio, whose request carries no seed.
   if (activeModel?.isAudio && !activeModel.hasAudioInput) {
     return false;
   }
-  // The transformers backend declares no `seed` kwarg, so worker.py drops it.
-  return activeModel?.isGguf === true || activeModel?.isMlx === true;
+  // SGLang needs --enable-deterministic-inference for seed; transformers has no seed kwarg.
+  return (
+    activeModel?.isGguf === true ||
+    activeModel?.isMlx === true ||
+    (activeModel != null && loadedEngine === "vllm")
+  );
 }
 
 export type PersistedInferenceParams = Partial<
@@ -97,6 +102,7 @@ export interface ChatModelSummary {
   audioType?: string | null;
   hasAudioInput?: boolean;
   hasVideoInput?: boolean;
+  speaks?: boolean;
 }
 
 export interface ChatLoraSummary {

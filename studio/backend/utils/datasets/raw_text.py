@@ -50,6 +50,16 @@ def resolve_column_names(dataset) -> list[str]:
 
 def _string_columns(dataset: Dataset) -> list[str]:
     feature_map = getattr(dataset, "features", {}) or {}
+    if not feature_map:
+        # Older supported datasets releases leave streamed JSON/CSV schemas unset.
+        # Probe only the same prefix used for column choice; iteration starts afresh for training.
+        rows = list(islice(dataset, 100))
+        return [
+            col
+            for col in resolve_column_names(dataset)
+            if any(isinstance(row.get(col), str) for row in rows)
+            and all(row.get(col) is None or isinstance(row.get(col), str) for row in rows)
+        ]
     string_cols: list[str] = []
     for col in resolve_column_names(dataset):
         feature = feature_map.get(col)
@@ -93,13 +103,11 @@ def _drop_invalid_text_rows(
     split_scope: str,
     allow_empty: bool = False,
 ) -> tuple[Dataset, list[RawTextNotice]]:
-    # Drops rows whose 'text' is null, non-string or blank before tokenizing; also works when streaming.
-    filtered_dataset = dataset.filter(
-        lambda ex: isinstance(ex["text"], str) and bool(ex["text"].strip())
-    )
-
-    # Streaming datasets have no __len__, so skip the len()-based diagnostics.
+    # Drops rows whose 'text' is null, non-string or blank. Streaming has no __len__: filter per row, no counts.
     if not hasattr(dataset, "__len__"):
+        filtered_dataset = dataset.filter(
+            lambda ex: isinstance(ex["text"], str) and bool(ex["text"].strip())
+        )
         return filtered_dataset, [
             RawTextNotice(
                 message = (
@@ -110,6 +118,11 @@ def _drop_invalid_text_rows(
             )
         ]
 
+    filtered_dataset = dataset.filter(
+        lambda texts: [isinstance(text, str) and bool(text.strip()) for text in texts],
+        input_columns = "text",
+        batched = True,
+    )
     dropped_rows = len(dataset) - len(filtered_dataset)
     if not dropped_rows:
         return filtered_dataset, []
@@ -210,6 +223,13 @@ def prepare_raw_text_dataset(
                 text = ex["text"]
                 return {"text": text if text.endswith(_eos) else text + _eos}
 
-            dataset = dataset.map(_append_eos)
+            def _append_eos_batch(texts, _eos = eos_token):
+                return {"text": [text if text.endswith(_eos) else text + _eos for text in texts]}
+
+            # Map-style only: a batched streaming filter + map iterates ~10x slower.
+            if hasattr(dataset, "__len__"):
+                dataset = dataset.map(_append_eos_batch, input_columns = "text", batched = True)
+            else:
+                dataset = dataset.map(_append_eos)
 
     return RawTextPreparationResult(dataset = dataset, notices = notices, source_column = renamed_col)

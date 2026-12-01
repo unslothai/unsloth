@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unsloth dependency checks shared by the CLI commands.
-
-The wheel ships studio/ and studio.backend*, so train / export / chat /
-inference / studio all work after a plain `pip install unsloth` right up to the
-point they import the backend. studio_backend_imports() turns the resulting
-traceback into one sentence and the two commands that fix it.
-
-Also loads studio/install_manifest.py for `unsloth studio verify-install`.
-"""
+"""Dependency checks: studio_backend_imports() explains import failures; loads install_manifest.py."""
 
 from __future__ import annotations
 
@@ -118,15 +110,7 @@ def _venv_executables(root: Path) -> tuple[Path, ...]:
 
 
 def _venv_site_packages(root: Path) -> List[Path]:
-    """The site-packages roots used by this venv's active interpreter.
-
-    A venv upgraded in place can retain lib/pythonX.Y directories from older
-    interpreters. Globbing all of them makes ordinary packages look duplicated,
-    even though only the active interpreter's directory is importable.
-    Deduplicated by real path: purelib hardcodes `lib` while platlib follows
-    sys.platlibdir, so a lib64 build (Fedora, SuSE) names one directory twice
-    through venv's lib64 -> lib symlink.
-    """
+    """Active site-packages (upgrades leave stale lib/pythonX.Y); dedupe by real path (lib64)."""
 
     def existing_inside_root(values) -> List[Path]:
         resolved_root = _resolved(root)
@@ -200,12 +184,7 @@ def _venv_site_packages(root: Path) -> List[Path]:
 
 
 def _managed_root(extra_roots: Sequence[Path]) -> Optional[Path]:
-    """A requested venv that is not the one this CLI runs in.
-
-    The wheel ships studio/, so a CLI installed outside the managed venv always
-    finds its own copy of the helper first; without this it would then verify
-    its own prefix instead of the venv it was asked about.
-    """
+    """First extra pyvenv.cfg root not this venv; wheel ships studio/, so it would self-verify."""
     running = _resolved(Path(sys.prefix))
     for root in extra_roots:
         if (root / "pyvenv.cfg").is_file() and _resolved(root) != running:
@@ -213,14 +192,50 @@ def _managed_root(extra_roots: Sequence[Path]) -> Optional[Path]:
     return None
 
 
-def _distributions_in(root: Path) -> Optional[tuple[Dict[str, str], set[str]]]:
-    """Installed versions and metadata conflicts inside another venv.
+# Mirror of studio/install_manifest.py (loaded by path, not importable here); a test pins them.
+_METADATA_TEXT_FILES = frozenset(("METADATA", "PKG-INFO", ""))
+_SINGLE_READ_TYPE = None
 
-    importlib.metadata reports the running interpreter only, so a foreign
-    site-packages has to be handed to the finder explicitly. Keep multiplicity
-    beside the single-version map: collapsing it here would let a foreign venv
-    with ambiguous core metadata pass manifest verification.
-    """
+
+def _header_block(text: str) -> str:
+    cut = -1
+    for separator in ("\n\n", "\r\n\r\n"):
+        at = text.find(separator)
+        if at != -1 and (cut == -1 or at + len(separator) < cut):
+            cut = at + len(separator)
+    return text if cut == -1 else text[:cut]
+
+
+def _single_read(dist):
+    global _SINGLE_READ_TYPE
+    from importlib.metadata import PathDistribution
+
+    if type(dist) is not PathDistribution:
+        return dist
+    if _SINGLE_READ_TYPE is None:
+
+        class _SingleReadDistribution(PathDistribution):
+            def read_text(self, filename):
+                text = super().read_text(filename)
+                if text and filename in _METADATA_TEXT_FILES:
+                    return _header_block(text)
+                return text
+
+            @property
+            def metadata(self):
+                cached = self.__dict__.get("_unsloth_metadata")
+                if cached is None:
+                    cached = super().metadata
+                    self.__dict__["_unsloth_metadata"] = cached
+                return cached
+
+        _SINGLE_READ_TYPE = _SingleReadDistribution
+    return _SINGLE_READ_TYPE(dist._path)
+
+
+def _distributions_in(root: Path) -> Optional[tuple[Dict[str, str], set[str]]]:
+    """Versions and conflicts for another venv, passed in because importlib.metadata sees only the
+    running interpreter; collapsing multiplicity would let ambiguous metadata pass."""
     paths = [str(path) for path in _venv_site_packages(root)]
     if not paths:
         return None
@@ -231,6 +246,7 @@ def _distributions_in(root: Path) -> Optional[tuple[Dict[str, str], set[str]]]:
     for dist in Distribution.discover(context = DistributionFinder.Context(path = paths)):
         path = getattr(dist, "_path", None)
         stem = os.path.basename(os.fspath(path)) if path is not None else ""
+        dist = _single_read(dist)
         try:
             name = dist.metadata.get("Name")
             if name:
@@ -364,15 +380,8 @@ def install_state(extra_roots: Sequence[Path] = (), deep: bool = False) -> dict:
 
 
 def _scan_paths() -> Dict[str, list]:
-    """`path=` kwarg limiting a distribution scan to this interpreter's own tree.
-
-    Empty when the interpreter's site-packages cannot be resolved, which leaves
-    the scan at its default of the whole sys.path: over-scanning is the safe
-    direction here, since the alternative is looking at nothing. Deduplicated
-    by real path, because purelib hardcodes `lib` while platlib follows
-    sys.platlibdir, so a lib64 build (Fedora, SuSE) names one directory twice
-    and scanning both reports every package as duplicated.
-    """
+    """`path=` kwarg limiting a scan to this interpreter's tree; empty if unresolvable, so all of
+    sys.path is scanned (over-scanning is safe); dedupe by real path for lib64 builds."""
     import sysconfig
 
     paths = []
@@ -395,8 +404,7 @@ def _scan_paths() -> Dict[str, list]:
     return {"path": paths} if paths else {}
 
 
-# Top-level dirs several wheels write into (einx and torchao both ship test/conftest.py), so one
-# uninstall deletes another's files.
+# Shared dirs (einx and torchao both ship test/conftest.py); uninstall would delete others'.
 _SHARED_NON_RUNTIME_ROOTS = frozenset(
     (
         "test",
@@ -415,6 +423,8 @@ _SHARED_NON_RUNTIME_ROOTS = frozenset(
 
 # setup.ps1/setup.sh run `npm install` inside the installed tree, shrinking the lockfile.
 _INSTALLER_REWRITTEN_NAMES = frozenset(("package-lock.json",))
+
+_MANAGED_LAUNCHER_NAME = "unsloth.exe"
 
 
 def _shared_non_runtime(rel: str) -> bool:
@@ -437,12 +447,19 @@ def _shared_non_runtime(rel: str) -> bool:
 
 
 def _installer_rewritten(rel: str) -> bool:
-    """A file our own setup rewrites in place, so its recorded size drifts.
-
-    Only the size is unreliable. The file disappearing is still damage, so the
-    row is kept and only its size dropped.
-    """
-    return rel.replace("\\", "/").rsplit("/", 1)[-1] in _INSTALLER_REWRITTEN_NAMES
+    """Setup-rewritten files drop only the size check, not existence; so does Scripts/unsloth.exe,
+    whose staged copy an older uv may have written smaller than RECORD (#16897)."""
+    parts = [p for p in rel.replace("\\", "/").split("/") if p and p != "."]
+    if not parts:
+        return False
+    if parts[-1] in _INSTALLER_REWRITTEN_NAMES:
+        return True
+    return (
+        len(parts) >= 2
+        and ".." in parts
+        and parts[-2].lower() == "scripts"
+        and parts[-1].lower() == _MANAGED_LAUNCHER_NAME
+    )
 
 
 def _installed_distribution_groups():
@@ -460,6 +477,7 @@ def _installed_distribution_groups():
 
     groups: Dict[str, list] = {}
     for dist in distributions(**_scan_paths()):
+        dist = _single_read(dist)
         try:
             name = dist.metadata.get("Name")
         except Exception:
@@ -621,11 +639,7 @@ def damaged_installed_files(limit: int = 8) -> List[str]:
 
 
 def running_outside_managed_venv(extra_roots: Sequence[Path] = ()) -> bool:
-    """True when this interpreter is not the managed venv the caller means.
-
-    A pip-installed CLI can drive an update into a venv it does not live in, and
-    anything answered from this interpreter would then describe the wrong tree.
-    """
+    """True outside the managed venv; a pip-installed CLI can drive updates into another venv."""
     if not (Path(sys.prefix) / "pyvenv.cfg").is_file():
         # Not a venv: on Colab the system Python RECORDs legitimately list files the distro never installed.
         return True

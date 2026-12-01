@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 denoisers in ComfyUI's layout for ``load_comfy_quant_transformer``: key map (fused qkv split by thirds,
-``mlp.fc1`` ``[gate; value]`` -> SwiGLU ``[value; gate]``, rows move whole so codes and scales stay exact), the pruned
-curve adaLN from ``adaln_t_table``'s shape, and the float32 tensors the pruned model keeps. The partition (fl2va /
-ref2va) is not in the tensors, so it comes from the file name."""
+"""MiniMax-H3 ComfyUI denoisers: fused qkv split in thirds, fc1 gate/value swapped by whole rows
+(exact codes/scales), pruned adaLN curve from adaln_t_table, float32 kept, file-name partition."""
 
 from __future__ import annotations
 
@@ -52,14 +50,15 @@ def is_h3_comfy_name(filename: Optional[str]) -> bool:
         return False
     if any(token in name for token in ("qwen", "vae", "text_encoder", "controlnet", "lora")):
         return False
-    # Packed w6a8 / nvfp4 / mxfp files have no Studio runtime.
+    # Packed W6A8 / W4A8 run as int8 ConvRot (diffusion_grouped_int8); nvfp4 / mxfp / W4A4 files have no H3 runtime.
+    if any(t in name for t in ("w6a8", "w4a8")):
+        return not any(t in name for t in ("nvfp4", "mxfp", "w4a4"))
     return any(t in name for t in ("int8", "fp8", "bf16", "fp16")) and not any(
-        t in name for t in ("w6a8", "w4a", "nvfp4", "mxfp")
+        t in name for t in ("w4a", "nvfp4", "mxfp")
     )
 
 
 def h3_comfy_task(filename: Optional[str]) -> str:
-    """The workflow partition a ComfyUI H3 denoiser file serves, from its name: ``ref2va`` or ``fl2va``."""
     return "ref2va" if "ref2va" in os.path.basename(str(filename or "")).lower() else "fl2va"
 
 
@@ -107,8 +106,7 @@ def h3_comfy_keep_dtype(key: str, pruned: bool = True) -> Optional[Any]:
 
 
 def h3_comfy_curve_metadata(path: str) -> Optional[dict]:
-    """``apply_h3_adaln_curve`` metadata for a pruned (curve-form) ComfyUI H3 file, from its header; None for a
-    dense one (no ``adaln_t_table``)."""
+    """Curve-form apply_h3_adaln_curve metadata from a pruned file's header; None if dense."""
     from .diffusion_comfy_quant import _read_header
 
     header, _ = _read_header(path)
@@ -152,8 +150,7 @@ def _h3_prepare_model(
     heads: int,
     logger: Any = None,
 ) -> Any:
-    """The ``prepare_model`` hook for one H3 file: curve adaLN for a pruned file, the stacked PDD head bank for a
-    ``with_heads`` one, None when the stock model already matches."""
+    """Curve adaLN for pruned files, PDD heads if with_heads; None when stock already matches."""
     if metadata is None and heads <= 1:
         return None
 
@@ -188,7 +185,7 @@ def load_h3_comfy_transformer(
     fp8_backend: Optional[str],
     target: Any = None,
     logger: Any = None,
-    # H3's pin / stream / residency path is built on torchao weights: dequantize what torchao does not take
+    # fp8 layers no fp8 runtime takes stay 1-byte codes widened per layer (``h3_comfy_backends``); False dequantizes
     fp8_storage: Optional[bool] = False,
 ) -> Any:
     """The H3 denoiser of a ComfyUI-quantized file, int8 / fp8 codes kept, curve adaLN installed."""
@@ -198,7 +195,10 @@ def load_h3_comfy_transformer(
     metadata = h3_comfy_curve_metadata(path)
     # Header only, before any tensor is read: a PDD trunk without its head bank is refused here.
     heads = h3_pdd_heads_in_file(path)
-    return load_comfy_quant_transformer(
+    prepare, fp32_buffers = _keep_fp32_init_buffers(
+        transformer_cls, _h3_prepare_model(metadata, heads, logger = logger)
+    )
+    model = load_comfy_quant_transformer(
         transformer_cls,
         path,
         scan,
@@ -217,6 +217,44 @@ def load_h3_comfy_transformer(
         target = target,
         logger = logger,
         key_map = h3_comfy_key_map,
-        prepare_model = _h3_prepare_model(metadata, heads, logger = logger),
+        prepare_model = prepare,
         keep_dtype = functools.partial(h3_comfy_keep_dtype, pruned = metadata is not None),
     )
+    _restore_fp32_init_buffers(model, fp32_buffers)
+    return model
+
+
+def _keep_fp32_init_buffers(transformer_cls: Any, prepare: Any) -> tuple:
+    """``prepare_model`` that also snapshots the float32 ``__init__`` buffers of ``_keep_in_fp32_modules``: the loader
+    casts unloaded buffers to the compute dtype, and a bf16 rope ``inv_freq`` drifts the clip off the hosted one's."""
+    keep = getattr(transformer_cls, "_keep_in_fp32_modules", None) or []
+    if isinstance(keep, str):
+        keep = [keep]
+    saved: dict = {}
+
+    def hook(model: Any) -> None:
+        import torch
+
+        if prepare is not None:
+            prepare(model)
+        saved.clear()
+        for name, module in model.named_modules():
+            if not name or not any(k in name.split(".") for k in keep):
+                continue
+            for buffer_name, buffer in module._buffers.items():
+                if (
+                    buffer is not None
+                    and buffer.dtype == torch.float32
+                    and buffer.device.type != "meta"
+                ):
+                    saved[(name, buffer_name)] = buffer.detach().clone()
+
+    return hook, saved
+
+
+def _restore_fp32_init_buffers(model: Any, saved: dict) -> None:
+    for (name, buffer_name), value in saved.items():
+        module = model.get_submodule(name)
+        current = module._buffers.get(buffer_name)
+        if current is not None and current.dtype != value.dtype and current.shape == value.shape:
+            module._buffers[buffer_name] = value.to(current.device)

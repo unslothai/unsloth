@@ -1,16 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""
-Training backend — subprocess orchestrator.
-
-Each job runs in a fresh spawn subprocess (solving transformers version-switching);
-the in-process UnslothTrainer singleton is only used inside the worker. This file
-orchestrates the subprocess lifecycle, pumps events from the worker's mp.Queue, and
-exposes the same API to routes/training.py. Pattern follows data_recipe/jobs/manager.py.
-"""
+"""Each job runs in a fresh spawn subprocess so transformers versions can switch between jobs."""
 
 from core.inference.inference_gate import pauses_background_embedding
+from core.training.early_stopping import EARLY_STOPPING_SNAPSHOT_PREFIX
 from core.training.account_jobs import (
     account_is_retired,
     account_process_spec,
@@ -25,6 +19,7 @@ from core.training.account_jobs import (
     worker_alive,
 )
 from utils.account_context import account_thread, current_account, run_as
+from utils.process_memory_peaks import merge_memory_peaks
 import json as _json
 import math
 import multiprocessing as mp
@@ -268,6 +263,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "training_type": values.get("training_type", "LoRA/QLoRA"),
         "hf_token": values.get("hf_token", ""),
         "load_in_4bit": values.get("load_in_4bit", True),
+        "load_in_4bit_forced_16bit": bool(values.get("load_in_4bit_forced_16bit", False)),
         "max_seq_length": values.get("max_seq_length", 2048),
         "vision_image_size": values.get("vision_image_size"),
         "hf_dataset": values.get("hf_dataset", ""),
@@ -278,6 +274,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "model_revision": values.get("model_revision"),
         "actual_model_repo_id": values.get("actual_model_repo_id"),
         "resume_model_load_mode": values.get("resume_model_load_mode"),
+        "resume_expected_model": values.get("resume_expected_model"),
         "dataset_known_cached": values.get("dataset_known_cached", False),
         "dataset_local_path": values.get("dataset_local_path"),
         "dataset_snapshot_path": values.get("dataset_snapshot_path"),
@@ -285,6 +282,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "local_datasets": values.get("local_datasets"),
         "local_eval_datasets": values.get("local_eval_datasets"),
         "format_type": values.get("format_type", ""),
+        "prefer_native_alpaca": values.get("prefer_native_alpaca", False),
         "subset": values.get("subset"),
         "train_split": values.get("train_split", "train"),
         "eval_split": values.get("eval_split"),
@@ -301,6 +299,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "is_decision": values.get("is_decision", False),
         "model_subfolder": values.get("model_subfolder"),
         "decision_layout": values.get("decision_layout"),
+        "decision_head": values.get("decision_head"),
         "num_epochs": values.get("num_epochs", 3),
         "learning_rate": values.get("learning_rate", "2e-4"),
         "embedding_learning_rate": values.get("embedding_learning_rate"),
@@ -324,7 +323,9 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
             values.get("cast_norm_output_to_input_dtype"), True
         ),
         "random_seed": _coerce_seed(values.get("random_seed")),
-        "packing": values.get("packing", False),
+        "packing": values.get(
+            "packing", not (values.get("is_embedding") or values.get("is_decision"))
+        ),
         "optim": optimizer,
         "lr_scheduler_type": values.get("lr_scheduler_type", "linear"),
         "use_lora": values.get("use_lora", True),
@@ -340,7 +341,16 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "use_rslora": values.get("use_rslora", False),
         "use_loftq": values.get("use_loftq", False),
         "use_dora": values.get("use_dora", False),
-        "train_on_completions": values.get("train_on_completions", False),
+        "train_on_completions": values.get(
+            "train_on_completions",
+            not (
+                values.get("is_embedding")
+                or values.get("is_decision")
+                or values.get("dataset_streaming")
+                or values.get("training_type") == "Continued Pretraining"
+                or values.get("format_type") in ("raw", "raw_text")
+            ),
+        ),
         "finetune_vision_layers": values.get("finetune_vision_layers", True),
         "finetune_language_layers": values.get("finetune_language_layers", True),
         "finetune_attention_modules": values.get("finetune_attention_modules", True),
@@ -367,6 +377,8 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
     for key in ("output_dir", "allow_external_output_dir"):
         if key in values:
             config[key] = values.get(key)
+    if values.get("parallel"):
+        config["parallel"] = values["parallel"]
     if config["training_type"] == "Full Finetuning":
         config["load_in_4bit"] = False
     # The parent's detected backend: the worker's apply_gpu_ids() uses it without probing torch.
@@ -589,9 +601,16 @@ def _apply_cache_pins(config: dict[str, Any]) -> None:
 
     hf_dataset = config.get("hf_dataset") or ""
     requested_ds_pin = config.get("dataset_snapshot_path")
+    requested_revision = config.get("dataset_revision")
     ds_claimed = bool(config.get("dataset_known_cached") or config.get("dataset_local_path"))
     config["dataset_revision"] = None
-    if not hf_dataset or config.get("dataset_streaming"):
+    if hf_dataset and config.get("dataset_streaming"):
+        config["dataset_snapshot_path"] = None
+        # A resume replays the commit the route took from its run; a new run pins the current one.
+        config["dataset_revision"] = (
+            requested_revision if resume else _hub_dataset_commit(config, hf_dataset, warnings)
+        )
+    elif not hf_dataset:
         config["dataset_snapshot_path"] = None
     elif resume and requested_ds_pin:
         from hub.utils.dataset_cache import (
@@ -644,6 +663,35 @@ def _apply_cache_pins(config: dict[str, Any]) -> None:
     config["cache_pin_warnings"] = warnings
 
 
+def _hub_dataset_commit(
+    config: dict[str, Any], hf_dataset: str, warnings: list[str]
+) -> Optional[str]:
+    """The commit a new streaming run reads, so a resume can replay the same rows."""
+    from huggingface_hub import HfApi
+
+    token = hf_token_arg(
+        config.get("hf_token") or "", allow_ambient_token = config.get("allow_ambient", True)
+    )
+    try:
+        commit = HfApi().dataset_info(hf_dataset, token = token, timeout = 15).sha
+    except Exception as exc:
+        logger.info("Could not resolve the commit of streamed dataset %s: %s", hf_dataset, exc)
+        commit = None
+    if not commit:
+        warnings.append(
+            f"Streaming {hf_dataset} from its latest revision, so this run cannot be resumed."
+        )
+    return commit
+
+
+def _finite_or_none(value: Any) -> Optional[float]:
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
 def _s3_dataset_name(s3_dataset: Any) -> Optional[str]:
     if not isinstance(s3_dataset, dict):
         return None
@@ -654,8 +702,10 @@ def _s3_dataset_name(s3_dataset: Any) -> Optional[str]:
     return f"s3://{bucket}/{prefix}" if prefix else f"s3://{bucket}"
 
 
-def _cleanup_cancelled_checkpoints(output_dir: Union[str, os.PathLike]) -> None:
-    """Deletes only tmp-checkpoint-<step> partials and skips symlinks, so nothing outside output_dir."""
+def _cleanup_cancelled_checkpoints(
+    output_dir: Union[str, os.PathLike], *, partials: bool = True
+) -> None:
+    """Deletes tmp-checkpoint-<step> partials (if ``partials``) and early-stopping snapshots; skips symlinks."""
     if account_is_retired():
         return
     out = Path(output_dir)
@@ -679,18 +729,22 @@ def _cleanup_cancelled_checkpoints(output_dir: Union[str, os.PathLike]) -> None:
     for entry in out.iterdir():
         if not entry.is_dir() or entry.is_symlink():
             continue
-        if not _HF_TMP_CHECKPOINT_RE.match(entry.name):
+        if not (
+            (partials and _HF_TMP_CHECKPOINT_RE.match(entry.name))
+            or entry.name.startswith(EARLY_STOPPING_SNAPSHOT_PREFIX)
+        ):
             continue
         try:
             shutil.rmtree(entry, ignore_errors = False)
             removed += 1
         except OSError as exc:
             logger.warning("Could not remove %s: %s", entry, exc)
-    logger.info(
-        "Cancelled-run cleanup removed %d in-flight tmp-checkpoint dir(s) under %s",
-        removed,
-        out,
-    )
+    if removed:
+        logger.info(
+            "Stopped-run cleanup removed %d in-flight dir(s) under %s",
+            removed,
+            out,
+        )
 
 
 _CTX = mp.get_context("spawn")
@@ -722,6 +776,8 @@ class TrainingProgress:
     peak_memory_gb: Optional[float] = None
     # BlockSwap.stats() from the last logged step, for the live offload panel.
     offload: Optional[dict] = None
+    # The training process's own peaks (utils.process_memory_peaks), bytes; None until reported.
+    memory_peaks: Optional[dict] = None
     output_dir: Optional[str] = None
     # Run summary has no step loss so the progress filter drops it, yet holds the only full elapsed time.
     is_run_summary: bool = False
@@ -951,13 +1007,6 @@ class _MLXTrainerAdapter:
             return False
         if not self._dataset_config:
             self._update_progress(error = "Dataset not loaded")
-            return False
-        if self.is_cpt:
-            self._update_progress(
-                error = "Continued Pretraining is not supported for MLX training yet.",
-                is_training = False,
-                is_completed = False,
-            )
             return False
 
         config = self._build_worker_config(training_args)
@@ -1264,6 +1313,8 @@ class TrainingBackend:
         self._db_total_steps_set: bool = False
         self._db_config: Optional[dict] = None
         self._db_started_at: Optional[str] = None
+        # Multi-LoRA batch: run_id -> member state; the batch id itself never gets a DB row.
+        self._batch_members: dict[str, dict] = {}
 
         # Xet -> HTTP model-load fallback state (config kept for the respawn).
         self._last_full_config: Optional[dict] = None
@@ -1290,6 +1341,7 @@ class TrainingBackend:
         self.current_job_id = self.current_start_request_id = None
         self._status_start_request_id = self._output_dir = None
         self.eval_enabled = False
+        self.parallel_plan = None
 
     def _require_start_request_account(self, start_request_id):
         record = self._start_requests.get(start_request_id)
@@ -1696,10 +1748,13 @@ class TrainingBackend:
         before_spawn = None,
         resume_source_run_id: Optional[str] = None,
         start_request_id: Optional[str] = None,
+        batch_members: Optional[list] = None,
         **kwargs,
     ) -> bool:
         # Reserve first: compare-and-set stops two concurrent requests reaching the spawn.
         validate_job_paths(kwargs, cached_resources = True)
+        for member in batch_members or ():
+            validate_job_paths(member, cached_resources = True)
         with self._new_job_spawn_reservation(job_id) as spawn_reserved:
             if not spawn_reserved:
                 logger.warning("Training subprocess already running")
@@ -1723,6 +1778,7 @@ class TrainingBackend:
                     resume_source_run_id = resume_source_run_id,
                     start_request_id = start_request_id,
                     spawn_already_reserved = True,
+                    batch_members = batch_members,
                     **kwargs,
                 )
 
@@ -1734,6 +1790,7 @@ class TrainingBackend:
         resume_source_run_id: Optional[str] = None,
         start_request_id: Optional[str] = None,
         spawn_already_reserved: bool = False,
+        batch_members: Optional[list] = None,
         **kwargs,
     ) -> bool:
         """before_spawn runs after validation but before GPU auto-selection, so refused starts free
@@ -1762,6 +1819,19 @@ class TrainingBackend:
         self._pump_running = False
 
         config = _build_training_worker_config(kwargs)
+        if batch_members:
+            config["batch_id"] = job_id
+            config["batch_members"] = [
+                {
+                    "run_id": member["run_id"],
+                    "config": _sanitize_db_config(
+                        _build_training_worker_config(
+                            {k: v for k, v in member.items() if k != "run_id"}
+                        )
+                    ),
+                }
+                for member in batch_members
+            ]
         hf_token = hf_token_arg(
             config["hf_token"], allow_ambient_token = config.get("allow_ambient", True)
         )
@@ -1781,9 +1851,14 @@ class TrainingBackend:
             hf_token = hf_token,
             training_type = config["training_type"],
             load_in_4bit = config["load_in_4bit"],
-            batch_size = config.get("batch_size", 4),
+            # A batch (its members include this first one) trains every member's rows and adapter at once.
+            batch_size = sum(int(m.get("batch_size") or 4) for m in batch_members)
+            if batch_members
+            else config.get("batch_size", 4),
             max_seq_length = config.get("max_seq_length", 2048),
-            lora_rank = config.get("lora_r", 16),
+            lora_rank = sum(int(m.get("lora_r") or 16) for m in batch_members)
+            if batch_members
+            else config.get("lora_r", 16),
             target_modules = config.get("target_modules"),
             gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
             optimizer = config.get("optim", DEFAULT_TRAINING_OPTIMIZER),
@@ -1817,10 +1892,9 @@ class TrainingBackend:
                     "retry when it completes."
                 )
 
-            if (
-                config.get("require_exact_resume_resources")
-                or config.get("require_exact_model_resource")
-            ) and config.get("load_in_4bit"):
+            from .provenance import resume_requires_original_load_mode
+
+            if resume_requires_original_load_mode(config) and config.get("load_in_4bit"):
                 from .provenance import effective_training_load_in_4bit
                 effective_training_load_in_4bit(
                     config,
@@ -1971,6 +2045,7 @@ class TrainingBackend:
             self.eval_loss_history.clear()
             self.eval_step_history.clear()
             self.eval_enabled = False
+            self.parallel_plan = config.get("parallel")
             self._output_dir = config.get("output_dir") if resume_source_run_id else None
             self._progress.output_dir = self._output_dir
             self._resume_source_run_id = resume_source_run_id
@@ -1980,8 +2055,12 @@ class TrainingBackend:
             self._db_run_created = False
             self._db_create_in_progress = False
             self._db_total_steps_set = False
-            self._db_config = _sanitize_db_config(config)
+            self._db_config = None if batch_members else _sanitize_db_config(config)
             self._db_started_at = datetime.now(timezone.utc).isoformat()
+            self._batch_members = {
+                member["run_id"]: self._new_batch_member(member["config"], self._db_started_at)
+                for member in config.get("batch_members") or ()
+            }
             # Start each job Xet-first; keep config so a stall can respawn over HTTP.
             self._last_full_config = config
             self._last_hf_cache_env = cache_env
@@ -2049,7 +2128,14 @@ class TrainingBackend:
                 if not expected_job_id or self.current_job_id != expected_job_id:
                     return False
                 run_id = self.current_job_id
-            if not save and run_id:
+                batch = bool(self._batch_members)
+            if not save and run_id and batch:
+                self._cancel_batch_members()
+                with self._lock:
+                    if self.current_job_id != run_id:
+                        return False
+                    self._should_stop = self._cancel_requested = True
+            elif not save and run_id:
                 persist_error: Optional[Exception] = None
                 for attempt in range(_DB_FINALIZE_RETRIES):
                     try:
@@ -2159,6 +2245,7 @@ class TrainingBackend:
                 self.grad_norm_step_history.clear()
                 self._needs_xet_respawn = False
                 self._status_start_request_id = None
+                self.parallel_plan = None
             return "reset"
 
     def _start_stop_watchdog(
@@ -2277,6 +2364,9 @@ class TrainingBackend:
             elif status != "completed":
                 self._progress.status_message = "Training stopped."
             # A completed run keeps its message; reaping a wedged worker must not relabel it.
+        if self._batch_members:
+            self._finalize_batch_members(status, error_message, clear_output_dir)
+        # Creates the row if a start-time create failed; a pump mid-create records it instead.
         self._ensure_db_run_created()
         with self._provenance_lock:
             with self._lock:
@@ -2301,6 +2391,7 @@ class TrainingBackend:
                         final_loss = None
                     duration = self._progress.elapsed_seconds
                     loss_history = list(self.loss_history)
+                    memory_peaks = self._progress.memory_peaks
                     config_json = (
                         _json.dumps(_sanitize_db_config(self._db_config))
                         if self._db_config is not None
@@ -2308,6 +2399,7 @@ class TrainingBackend:
                     )
                 else:
                     config_json = None
+                    memory_peaks = None
             if claim:
                 self._finish_stopped_run(
                     run_id,
@@ -2322,6 +2414,7 @@ class TrainingBackend:
                     clear_output_dir = clear_output_dir,
                     resume_blocked = resume_blocked,
                     config_json = config_json,
+                    memory_peaks = memory_peaks,
                 )
         with self._lock:
             if target_proc is None or self._proc is target_proc:
@@ -2341,6 +2434,7 @@ class TrainingBackend:
         clear_output_dir: bool = False,
         resume_blocked: bool = False,
         config_json: Optional[str] = None,
+        memory_peaks: Optional[dict] = None,
     ) -> None:
         """Retries transient DB errors, since the watchdog is the only finalizer once _proc is dropped."""
         for attempt in range(_DB_FINALIZE_RETRIES):
@@ -2364,6 +2458,7 @@ class TrainingBackend:
                     clear_output_dir = clear_output_dir,
                     resume_blocked = resume_blocked,
                     config_json = config_json,
+                    memory_peaks = memory_peaks,
                 )
                 return
             except Exception:
@@ -2418,9 +2513,8 @@ class TrainingBackend:
         return True
 
     def force_terminate(self, target_proc: "Optional[mp.Process]" = None) -> None:
-        """Force-kill the training subprocess so state can be reset immediately. With
-        ``target_proc``, terminate only that handle and no-op if a new run has replaced
-        it, so the watchdog can never kill a fresh worker."""
+        """Force-kill the subprocess to reset state; with target_proc only that handle is killed,
+        and a superseded run is a no-op so the watchdog can never kill a fresh worker."""
         with self._lock:
             proc = self._proc
             if target_proc is not None and proc is not target_proc:
@@ -2446,12 +2540,12 @@ class TrainingBackend:
         if self._pump_thread is not None and self._pump_thread.is_alive():
             self._pump_thread.join(timeout = 8.0)
 
-        if cancelled and output_dir and not account_is_retired():
+        if output_dir and not account_is_retired():
             try:
-                _cleanup_cancelled_checkpoints(output_dir)
+                _cleanup_cancelled_checkpoints(output_dir, partials = cancelled)
             except Exception:
                 logger.exception(
-                    "Failed to clean up cancelled-run checkpoints under %s",
+                    "Failed to clean up in-flight dirs under %s",
                     output_dir,
                 )
 
@@ -2459,7 +2553,12 @@ class TrainingBackend:
         """First model-load stall respawns the worker over HTTP; later stalls surface as errors."""
         msg = event.get("message", "Download stalled")
         with self._lock:
-            recover = self._in_model_load and not self._xet_fallback_used
+            # A stall queued behind an error or completion must not respawn a finished run.
+            recover = (
+                self._in_model_load
+                and not self._xet_fallback_used
+                and not self._complete_seen.is_set()
+            )
             proc = self._proc
             run_id = self.current_job_id
             if recover:
@@ -2658,6 +2757,10 @@ class TrainingBackend:
                     self._model_download_repo_id = None
                     self._event_queue = event_queue
                     self._stop_queue = stop_queue
+                    # Member stops sent to the stalled worker's queue died with it; under the lock no new one is lost.
+                    for run_id, member in self._batch_members.items():
+                        if member["stop_requested"] and not member["terminal"]:
+                            stop_queue.put({"type": "stop_member", "run_id": run_id, "save": True})
                     self._proc = new_proc
                     self._spawn_in_progress = False
                     self._pump_thread = new_pump
@@ -2703,6 +2806,13 @@ class TrainingBackend:
             return False
         with self._lock:
             return self._run_finished_locked()
+
+    def wait_for_finished_worker(self, timeout: float = _STOP_GRACE_S) -> None:
+        with self._lock:
+            proc = self._proc
+            if proc is None or not self._run_finished_locked():
+                return
+        proc.join(timeout = timeout)
 
     def is_training_active(self) -> bool:
         # A spawn past its sidecar-swap recheck counts as active even before _proc is recorded.
@@ -2932,11 +3042,20 @@ class TrainingBackend:
                     return
 
                 with self._lock:
+                    cleanup_output_dir = self._output_dir or self._cancel_cleanup_output_dir
                     report_exit = (
                         self._progress.is_training
                         and not self._should_stop
                         and not self._progress.error
                     )
+                if cleanup_output_dir and not account_is_retired():
+                    try:
+                        _cleanup_cancelled_checkpoints(cleanup_output_dir, partials = False)
+                    except Exception:
+                        logger.exception(
+                            "Failed to clean up early-stopping snapshots under %s",
+                            cleanup_output_dir,
+                        )
                 exit_message = self._unexpected_exit_message(proc) if report_exit else None
                 if exit_message:
                     logger.error("%s", exit_message)
@@ -2968,8 +3087,7 @@ class TrainingBackend:
             return
 
     def _has_current_resume_checkpoint(self, output_dir, step) -> bool:
-        # A valid checkpoint at the current step means the stop-and-save landed on disk even if the worker
-        # died before confirming it.
+        # A valid checkpoint at this step means the save landed, even if the worker died.
         if not output_dir or not isinstance(step, int) or step <= 0:
             return False
         from core.training.resume import get_resume_checkpoint_path
@@ -3077,8 +3195,15 @@ class TrainingBackend:
         if etype == "stall":
             self._handle_stall_event(event)
             return
+        if event.get("member_run_id"):
+            self._handle_member_event(event)
+            return
 
         with self._lock:
+            if event.get("memory_peaks") and etype in ("progress", "complete", "error"):
+                self._progress.memory_peaks = merge_memory_peaks(
+                    self._progress.memory_peaks, event["memory_peaks"]
+                )
             if etype == "progress":
                 self._progress.step = event.get("step", self._progress.step)
                 self._progress.epoch = event.get("epoch", self._progress.epoch)
@@ -3281,12 +3406,18 @@ class TrainingBackend:
                 db_action_kwargs = {
                     "status": "stopped" if stopped else "completed",
                     "output_dir": self._output_dir,
-                    "clear_output_dir": self._cancel_requested,
+                    "clear_output_dir": self._cancel_requested or event.get("saved") is False,
                     "expected_job_id": self.current_job_id,
                 }
                 self._terminal_finalize_payload = dict(db_action_kwargs)
 
             elif etype == "error":
+                from core.training.parallel_plan import plain_training_error
+
+                event = {
+                    **event,
+                    "error": plain_training_error(event.get("error", "Unknown error")),
+                }
                 self._progress.is_training = False
                 self._progress.error = event.get("error", "Unknown error")
                 # Nothing left to save: drop an in-flight watchdog to its grace, not the save backstop.
@@ -3377,9 +3508,7 @@ class TrainingBackend:
             logger.warning("Failed to persist output_dir", exc_info = True)
 
     def _log_training_progress(self) -> None:
-        """One throttled training-status line to the server log (the per-step stream
-        still goes to the UI via SSE): first step, then at most every 30s, plus the
-        final step; resyncs on a new run. Runs on the pump thread."""
+        """Throttled server-log status line: first step, then at most every 30s, plus the final step."""
         p = self._progress
         step = int(p.step or 0)
         if step <= 0:
@@ -3494,6 +3623,12 @@ class TrainingBackend:
         """Claims the finalize under the lock so the watchdog and pump cannot both finalize the same run."""
         if account_is_retired():
             return
+        if self._batch_members:
+            with self._lock:
+                if expected_job_id is not None and self.current_job_id != expected_job_id:
+                    return
+            self._finalize_batch_members(status, error_message, clear_output_dir)
+            return
         with self._provenance_lock:
             with self._lock:
                 if expected_job_id is not None and self.current_job_id != expected_job_id:
@@ -3508,6 +3643,7 @@ class TrainingBackend:
                     final_loss = None
                 duration = self._progress.elapsed_seconds
                 loss_history = list(self.loss_history)
+                memory_peaks = self._progress.memory_peaks
                 config_json = (
                     _json.dumps(_sanitize_db_config(self._db_config))
                     if self._db_config is not None
@@ -3532,6 +3668,7 @@ class TrainingBackend:
                         clear_output_dir = clear_output_dir,
                         resume_blocked = resume_blocked,
                         config_json = config_json,
+                        memory_peaks = memory_peaks,
                     )
                     return
                 except Exception:
@@ -3572,14 +3709,258 @@ class TrainingBackend:
                 loss = None
             duration = self._progress.elapsed_seconds
         try:
-            from storage.studio_db import insert_metrics_batch, update_run_progress
-            insert_metrics_batch(target, batch)
-            update_run_progress(id = target, step = step, loss = loss, duration_seconds = duration)
+            from storage.studio_db import insert_metrics_with_progress
+            insert_metrics_with_progress(
+                target, batch, step = step, loss = loss, duration_seconds = duration
+            )
         except Exception:
             # Re-queue the claimed batch at the front so it retries on the next flush.
             with self._lock:
                 self._metric_buffer[:0] = batch
             logger.warning("Failed to flush metrics to DB", exc_info = True)
+
+    @staticmethod
+    def _new_batch_member(config: dict, started_at: str) -> dict:
+        return {
+            "config": config,
+            "started_at": started_at,
+            "output_dir": None,
+            "created": False,
+            "terminal": False,
+            "stop_requested": False,
+            "cancelled": False,
+            "total_steps": None,
+            "total_steps_set": False,
+            "step": 0,
+            "loss": None,
+            "elapsed": None,
+            "loss_history": [],
+            "metrics": [],
+        }
+
+    def batch_member_ids(self) -> list[str]:
+        with self._lock:
+            return [run_id for run_id, m in self._batch_members.items() if not m["terminal"]]
+
+    @job_control
+    def stop_member(self, run_id: str) -> bool:
+        with self._lock:
+            member = self._batch_members.get(run_id)
+            if member is None or member["terminal"] or self._stop_queue is None:
+                return False
+            try:
+                self._stop_queue.put({"type": "stop_member", "run_id": run_id, "save": True})
+            except (OSError, ValueError):
+                return False
+            member["stop_requested"] = True
+        return True
+
+    def _cancel_batch_members(self) -> None:
+        from storage.studio_db import mark_run_cancel_requested
+        with self._lock:
+            running = [
+                (run_id, m) for run_id, m in self._batch_members.items() if not m["terminal"]
+            ]
+            for _, member in running:
+                member["cancelled"] = True
+        for run_id, member in running:
+            if member["created"]:
+                mark_run_cancel_requested(run_id)
+
+    def _handle_member_event(self, event: dict) -> None:
+        etype = event.get("type")
+        run_id = event["member_run_id"]
+        with self._lock:
+            member = self._batch_members.get(run_id)
+            if member is None or member["terminal"]:
+                return
+            if etype == "output_dir":
+                member["output_dir"] = event.get("output_dir")
+            elif etype == "progress":
+                step = event.get("step", 0)
+                loss = _finite_or_none(event.get("loss"))
+                if step > 0 and loss is not None:
+                    member["loss_history"].append(loss)
+                member["step"] = step
+                member["loss"] = loss
+                member["elapsed"] = event.get("elapsed_seconds", member["elapsed"])
+                member["total_steps"] = event.get("total_steps") or member["total_steps"]
+                member["metrics"].append(
+                    {
+                        "step": step,
+                        "loss": loss,
+                        "learning_rate": _finite_or_none(event.get("learning_rate")),
+                        "grad_norm": _finite_or_none(event.get("grad_norm")),
+                        "eval_loss": None,
+                        "epoch": event.get("epoch"),
+                        "num_tokens": event.get("num_tokens"),
+                        "elapsed_seconds": event.get("elapsed_seconds"),
+                    }
+                )
+                p = self._progress
+                p.is_training = True
+                p.step = step
+                p.epoch = event.get("epoch", p.epoch)
+                p.loss = loss
+                p.total_steps = event.get("total_steps", p.total_steps)
+                p.elapsed_seconds = event.get("elapsed_seconds", p.elapsed_seconds)
+                p.eta_seconds = event.get("eta_seconds", p.eta_seconds)
+                if event.get("status_message"):
+                    p.status_message = event["status_message"]
+        if etype == "output_dir":
+            self._persist_member(run_id, output_dir_changed = True)
+        elif etype == "progress":
+            self._persist_member(run_id, flush = len(member["metrics"]) >= self.FLUSH_THRESHOLD)
+        elif etype == "complete":
+            status = "stopped" if member["stop_requested"] else "completed"
+            self._finish_member(run_id, status, output_dir = event.get("output_dir"))
+        elif etype == "stopped":
+            self._finish_member(
+                run_id,
+                "stopped",
+                output_dir = event.get("output_dir"),
+                clear_output_dir = not event.get("saved", True),
+            )
+        elif etype == "error":
+            logger.error("Training error for batch member %s: %s", run_id, event.get("error"))
+            self._finish_member(run_id, "error", error_message = event.get("error", "Unknown error"))
+
+    def _persist_member(
+        self,
+        run_id: str,
+        flush: bool = False,
+        output_dir_changed: bool = False,
+    ) -> None:
+        if account_is_retired():
+            return
+        from storage.studio_db import (
+            create_run,
+            insert_metrics_with_progress,
+            update_run_output_dir,
+            update_run_total_steps,
+        )
+
+        member = self._batch_members[run_id]
+        try:
+            if not member["created"]:
+                if not member["metrics"] and not member["terminal"]:
+                    return
+                config = member["config"]
+                create_run(
+                    id = run_id,
+                    model_name = config["model_name"],
+                    dataset_name = config.get("hf_dataset")
+                    or next(iter(config.get("local_datasets") or []), None)
+                    or "unknown",
+                    config_json = _json.dumps(config),
+                    started_at = member["started_at"],
+                    total_steps = member["total_steps"],
+                    output_dir = member["output_dir"],
+                    cancel_requested = member["cancelled"],
+                )
+                member["created"] = True
+                member["total_steps_set"] = bool(member["total_steps"])
+                flush = True
+            elif output_dir_changed and member["output_dir"] and not member["cancelled"]:
+                update_run_output_dir(run_id, member["output_dir"])
+            if member["total_steps"] and not member["total_steps_set"]:
+                update_run_total_steps(run_id, member["total_steps"])
+                member["total_steps_set"] = True
+            if flush and member["metrics"]:
+                with self._lock:
+                    batch = list(member["metrics"])
+                    del member["metrics"][: len(batch)]
+                    step, loss, elapsed = member["step"], member["loss"], member["elapsed"]
+                try:
+                    insert_metrics_with_progress(
+                        run_id, batch, step = step, loss = loss, duration_seconds = elapsed
+                    )
+                except Exception:
+                    with self._lock:
+                        member["metrics"][:0] = batch
+                    raise
+        except Exception:
+            logger.warning("Failed to persist batch member %s", run_id, exc_info = True)
+
+    def _finish_member(
+        self,
+        run_id: str,
+        status: str,
+        *,
+        output_dir: Optional[str] = None,
+        error_message: Optional[str] = None,
+        clear_output_dir: bool = False,
+    ) -> None:
+        with self._lock:
+            member = self._batch_members.get(run_id)
+            if member is None or member["terminal"]:
+                return
+            member["terminal"] = True
+            if output_dir:
+                member["output_dir"] = output_dir
+            clear_output_dir = clear_output_dir or member["cancelled"]
+        # Retried like the finalize below: a member that fails before its first step needs its row created.
+        for attempt in range(_DB_FINALIZE_RETRIES):
+            self._persist_member(run_id, flush = True)
+            if member["created"] or account_is_retired() or attempt + 1 == _DB_FINALIZE_RETRIES:
+                break
+            time.sleep(_DB_FINALIZE_RETRY_S)
+        if not member["created"] or account_is_retired():
+            return
+        from storage.studio_db import finish_run
+        from utils.downsample import downsample
+
+        # Retried like a lone run's finalize: a transient SQLite lock must not leave the row running.
+        for attempt in range(_DB_FINALIZE_RETRIES):
+            try:
+                finish_run(
+                    id = run_id,
+                    status = status,
+                    ended_at = datetime.now(timezone.utc).isoformat(),
+                    final_step = member["step"],
+                    final_loss = member["loss"],
+                    duration_seconds = member["elapsed"],
+                    loss_sparkline = _json.dumps(downsample(member["loss_history"], 50)),
+                    output_dir = None if clear_output_dir else member["output_dir"],
+                    error_message = error_message,
+                    clear_output_dir = clear_output_dir,
+                )
+                return
+            except Exception:
+                if attempt + 1 < _DB_FINALIZE_RETRIES:
+                    time.sleep(_DB_FINALIZE_RETRY_S)
+                    continue
+                logger.warning("Failed to finalize batch member %s", run_id, exc_info = True)
+
+    def _finalize_batch_members(
+        self,
+        status: str,
+        error_message: Optional[str],
+        clear_output_dir: bool = False,
+    ) -> None:
+        # Process-level ending: only members without their own terminal event are finalized here.
+        with self._lock:
+            running = [
+                (run_id, m) for run_id, m in self._batch_members.items() if not m["terminal"]
+            ]
+        for run_id, member in running:
+            saved = bool(member["output_dir"]) and os.path.isfile(
+                os.path.join(member["output_dir"], "adapter_config.json")
+            )
+            if status == "error":
+                self._finish_member(
+                    run_id,
+                    "error",
+                    error_message = error_message or "Training process terminated unexpectedly",
+                )
+            elif clear_output_dir or member["cancelled"]:
+                self._finish_member(run_id, "stopped", clear_output_dir = True)
+            elif saved:
+                self._finish_member(run_id, status)
+            else:
+                self._finish_member(
+                    run_id, "error", error_message = "Training ended without saving this job."
+                )
 
     @staticmethod
     def _read_queue(q: Any, timeout_sec: float) -> Optional[dict]:
