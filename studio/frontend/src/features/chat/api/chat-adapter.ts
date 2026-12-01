@@ -2794,7 +2794,8 @@ type QueuedResolvedModelRuntime = {
   loadedIsMlx: boolean | null;
   loadedIsMultimodal: boolean;
   modelCapabilities: QueuedModelCapabilities | null;
-  sampling?: Pick<InferenceParams, RecommendedSamplingKey>;
+  sampling?: Partial<Pick<InferenceParams, RecommendedSamplingKey>>;
+  samplingThreadId?: string | null;
 };
 
 type ChatRuntimeState = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -2969,9 +2970,16 @@ function queuedResolvedModelFromStore(
     loadedIsGguf: state.loadedIsGguf,
     loadedIsMlx: state.loadedIsMlx,
     loadedIsMultimodal: state.loadedIsMultimodal,
-    sampling: Object.fromEntries(
-      RECOMMENDED_SAMPLING_KEYS.map((key) => [key, state.params[key]]),
-    ) as Pick<InferenceParams, RecommendedSamplingKey>,
+    // Only model-owned keys: the user's own edits stay as the queued snapshot took them.
+    sampling:
+      recommendedValuesForPick(
+        Object.fromEntries(
+          RECOMMENDED_SAMPLING_KEYS.map((key) => [key, state.params[key]]),
+        ) as Pick<InferenceParams, RecommendedSamplingKey>,
+        state.activePresetSource,
+        state.presetEditedKeys,
+      ) ?? undefined,
+    samplingThreadId: state.activeThreadId,
     modelCapabilities: activeModel
       ? {
           isVision: activeModel.isVision,
@@ -5269,10 +5277,13 @@ export function createOpenAIStreamAdapter(
         (liveRuntime.activeThreadId === runtimeAtSend.activeThreadId ||
           (resolvedThreadId !== undefined &&
             liveRuntime.activeThreadId === resolvedThreadId));
-      // A snapshot queued before its model resolved holds pre-load sampling; the load's applies unless the chat moved.
-      queuedEmptyModelSampling = runChatSettingsLive
-        ? queuedEmptyModelRuntime?.sampling
-        : undefined;
+      // A snapshot queued before its model resolved holds pre-load sampling; the load's applies only to that chat.
+      queuedEmptyModelSampling =
+        runChatSettingsLive &&
+        liveRuntime.activeThreadId === resolvedThreadId &&
+        queuedEmptyModelRuntime?.samplingThreadId === resolvedThreadId
+          ? queuedEmptyModelRuntime?.sampling
+          : undefined;
       runtime = queuedRunSettings
         ? queuedRunSettings.params.checkpoint
           ? { ...liveRuntime, ...queuedRunSettings }

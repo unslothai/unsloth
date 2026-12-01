@@ -196,16 +196,8 @@ for (const [index, path] of ["a cached model", "the bundled default"].entries())
 }
 
 test("a send queued before the model resolved takes the loaded model's sampling", () => {
-  const resolved = topLevelFunction("queuedResolvedModelFromStore");
-  assert.ok(resolved, "queuedResolvedModelFromStore is no longer defined");
   autoLoad(commits[1], GEMMA, GEMMA_LOAD);
-  const runtime = compile(
-    `${resolved.getText(tree)}\nreturn queuedResolvedModelFromStore(state);`,
-    {
-      state: live(),
-      RECOMMENDED_SAMPLING_KEYS: policy.RECOMMENDED_SAMPLING_KEYS,
-    },
-  ) as { sampling?: Record<string, number> };
+  const runtime = queuedRuntimeFromStore();
   assert.deepEqual(
     runtime.sampling && {
       temperature: runtime.sampling.temperature,
@@ -229,8 +221,55 @@ test("a send queued before the model resolved takes the loaded model's sampling"
   for (const params of emptySnapshotParams) {
     assert.match(params, /\.\.\.queuedRunSettings\.params,\s*\.\.\.queuedEmptyModelSampling,\s*checkpoint:/);
   }
-  assert.match(
-    source,
-    /queuedEmptyModelSampling = runChatSettingsLive\s*\?\s*queuedEmptyModelRuntime\?\.sampling\s*:\s*undefined;/,
+});
+
+function queuedRuntimeFromStore(): { sampling?: Record<string, number> } {
+  const resolved = topLevelFunction("queuedResolvedModelFromStore");
+  assert.ok(resolved, "queuedResolvedModelFromStore is no longer defined");
+  return compile(
+    `${resolved.getText(tree)}\nreturn queuedResolvedModelFromStore(state);`,
+    {
+      state: live(),
+      RECOMMENDED_SAMPLING_KEYS: policy.RECOMMENDED_SAMPLING_KEYS,
+      recommendedValuesForPick: policy.recommendedValuesForPick,
+    },
+  ) as { sampling?: Record<string, number> };
+}
+
+test("a queued send keeps sampling the user set after the load", () => {
+  autoLoad(commits[1], GEMMA, GEMMA_LOAD);
+  live().setActivePresetSource("modified", "temperature");
+  live().setParams({ ...live().params, temperature: 0.93 });
+  const runtime = queuedRuntimeFromStore();
+  assert.equal(runtime.sampling?.temperature, undefined);
+  assert.equal(runtime.sampling?.topK, 64);
+
+  live().setActivePresetSource("custom");
+  assert.equal(queuedRuntimeFromStore().sampling, undefined);
+});
+
+test("a queued send never takes another chat's sampling", () => {
+  const [assignment] = descendants(
+    tree,
+    (node) =>
+      ts.isExpressionStatement(node) &&
+      node.getText(tree).startsWith("queuedEmptyModelSampling ="),
   );
+  assert.ok(assignment, "queuedEmptyModelSampling is no longer assigned");
+  const pick = (queuedThread: string, liveThread: string, capturedThread: string) =>
+    compile(
+      `let queuedEmptyModelSampling;\n${assignment.getText(tree)}\nreturn queuedEmptyModelSampling;`,
+      {
+        runChatSettingsLive: true,
+        resolvedThreadId: queuedThread,
+        liveRuntime: { activeThreadId: liveThread, threadScopedSettingsPending: false },
+        queuedEmptyModelRuntime: {
+          sampling: { temperature: 1 },
+          samplingThreadId: capturedThread,
+        },
+      },
+    );
+  assert.deepEqual(pick("chat-a", "chat-a", "chat-a"), { temperature: 1 });
+  assert.equal(pick("chat-a", "chat-b", "chat-b"), undefined);
+  assert.equal(pick("chat-a", "chat-a", "chat-b"), undefined);
 });
