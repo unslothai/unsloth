@@ -6155,11 +6155,14 @@ def _patch_tree_recurrent_namespace(space, tree_ops):
 
     def follow_tree(name, op, tree_op):
         @torch.compiler.disable
+        def tree_call(*args, **kwargs):
+            _ASYNC_GRPO_TREE_RECURRENT_COUNTS[name] += 1
+            return tree_op(op, *args, **kwargs)
+
         def wrapper(*args, **kwargs):
             if "tree_segment_parents" not in kwargs:
                 return op(*args, **kwargs)
-            _ASYNC_GRPO_TREE_RECURRENT_COUNTS[name] += 1
-            return tree_op(op, *args, **kwargs)
+            return tree_call(*args, **kwargs)
 
         wrapper._unsloth_tree_recurrent = True
         wrapper.__name__ = wrapper.__qualname__ = name
