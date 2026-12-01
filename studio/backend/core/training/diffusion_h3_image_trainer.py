@@ -79,7 +79,7 @@ H3_IMAGE_BF16_MIN_FREE_GB = 56.0
 # "grid" (default): the 6 distilled sigmas. "continuous" (diagnostic): needs the dense AdaLN projections (+13B params).
 SIGMA_MODE_ENV = "UNSLOTH_H3_IMAGE_TRAIN_SIGMAS"
 
-# The conditioner the run encodes with: "int8" (Studio's hosted ConvRot copy, default) or "bf16" (66.7 GB).
+# The conditioner the run encodes with: "int8" (Studio's hosted ConvRot copy, default) or "bf16" (the read layers only, about 51.5 GB).
 TEXT_ENCODER_ENV = "UNSLOTH_H3_IMAGE_TRAIN_TEXT_ENCODER"
 
 
@@ -256,7 +256,7 @@ def load_text_encoder(cfg, root: Path):
             processor = AutoProcessor.from_pretrained(str(root / "processor"))
         except Exception:  # noqa: BLE001 - text-only captions do not need it on transformers 4.x
             processor = None
-    encoder, _engaged = load_h3_image_text_encoder(
+    encoder, engaged = load_h3_image_text_encoder(
         "int8" if text_encoder_scheme() == "int8" else None,
         dtype = torch.bfloat16,
         text_encoder_repo = text_encoder_repo(root),
@@ -264,6 +264,8 @@ def load_text_encoder(cfg, root: Path):
         cache_dir = hub_cache_dir(),
         local_files_only = False,
     )
+    # An unusable hosted int8 file falls back to bf16; the cache must key what actually encoded.
+    encoder._unsloth_te_scheme = "int8" if engaged == "int8" else "bf16"
     return encoder, tokenizer, processor
 
 
@@ -274,7 +276,8 @@ def release_text_encoder(encoder) -> None:
 
 
 def encode_captions(encoder, tokenizer, processor, captions, device) -> dict:
-    """caption -> ``hidden_states[50]`` ``(1, L, text_dim)`` float32 on the host, tokenized as the pipeline does."""
+    """caption -> ``hidden_states[50]`` ``(1, L, text_dim)`` on the host in the encoder's dtype (bf16 rows stay bf16:
+    exact after the cast to the compute dtype), tokenized as the pipeline does."""
     import torch
 
     from core.inference.diffusion_minimax_h3_image import (
@@ -292,7 +295,7 @@ def encode_captions(encoder, tokenizer, processor, captions, device) -> dict:
             hidden = qwen3vl_hidden_state(
                 encoder, processor, ids, {}, layer = H3_IMAGE_TEXT_ENCODER_LAYER, device = device
             )
-            out[caption] = hidden.to("cpu", torch.float32)
+            out[caption] = hidden.to("cpu")
     return out
 
 
@@ -538,7 +541,12 @@ def _free_gb(device) -> Optional[float]:
 _H3_IMAGE_LATENT_CACHE_VERSION = "1"
 
 
-def _open_h3_image_cache(cfg, root: Path, on_event):
+def _open_h3_image_cache(
+    cfg,
+    root: Path,
+    on_event,
+    scheme: Optional[str] = None,
+):
     """The persistent conditioning cache for this run, or None (switched off, or unusable: never fatal)."""
     from core.inference.diffusion_minimax_h3_image import H3_IMAGE_TEXT_ENCODER_LAYER
     from core.training.diffusion_train_extras import (
@@ -562,7 +570,7 @@ def _open_h3_image_cache(cfg, root: Path, on_event):
             "qwen3vl",
             te_repo,
             source_revision(te_repo),
-            text_encoder_scheme(),
+            scheme or text_encoder_scheme(),
             f"hs{H3_IMAGE_TEXT_ENCODER_LAYER}",
         )
         return PersistentConditioningCache(
@@ -607,11 +615,9 @@ def _cache_put(pcache, key, tensors) -> None:
 def _prepare_h3_image_conditioning(
     cfg, root, paths, texts, device, on_event, _check_stop, *, need_vae
 ):
-    """(embeds_by_text, per-picture (mean, std), vae or None), or None on a stop request.
-
-    Captions and sample prompts are served from the persistent cache when present; the conditioner loads only for
-    the misses, so a warm run never loads it. The VAE loads for latent misses and for the preview decode. Loads and
-    encodes run RNG-isolated, so a warm run and a cold run hand the same training streams on."""
+    """Returns (embeds_by_text, per-picture (mean, std), vae or None), or None on stop; a warm
+    persistent cache skips the conditioner (the VAE loads for latent misses and previews); loads
+    and encodes are RNG-isolated so warm and cold runs get the same streams."""
     from core.inference import diffusion_minimax_h3_image as h3i
     from core.training.diffusion_samples import isolated_sampling
 
@@ -627,10 +633,12 @@ def _prepare_h3_image_conditioning(
         with isolated_sampling(device, False):
             encoder, tokenizer, processor = load_text_encoder(cfg, root)
             encoder.to(device)
-            # A first run reads the conditioner revision before its download: write under the real one,
-            # dropping anything served under a namespace the load has moved away from.
+            # A first run reads the conditioner revision before its download, and an int8 load can fall back
+            # to bf16: write under the real revision and scheme, dropping anything served under another namespace.
             if pcache is not None:
-                fresh = _open_h3_image_cache(cfg, root, on_event)
+                fresh = _open_h3_image_cache(
+                    cfg, root, on_event, getattr(encoder, "_unsloth_te_scheme", None)
+                )
                 if fresh is not None and (fresh.family, fresh.text_encoder) != (
                     pcache.family,
                     pcache.text_encoder,

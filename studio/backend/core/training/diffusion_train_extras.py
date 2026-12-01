@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in extras: LoRA EMA (0.99 default decay, exported as a second adapter), conditioning cache
-(bit-identical to a fresh encode), aspect bucketing; pure helpers avoid torch at import time"""
+"""Opt-in LoRA EMA, bit-identical cond cache, aspect bucketing; helpers avoid torch at import."""
 
 from __future__ import annotations
 
@@ -242,8 +241,7 @@ def _hub_cache_roots() -> list[str]:
     return roots
 
 
-# In-place edits here must change the fingerprint; "connectors" is LTX-2's cached connector.
-# audio_vae: MiniMax-H3 caches its audio latents, so an edited local audio VAE must miss too.
+# In-place edits must change the fingerprint: connectors (LTX-2) and audio_vae (MiniMax-H3).
 _CACHE_SOURCE_SUBDIRS = ("text_encoder", "tokenizer", "vae", "audio_vae", "connectors")
 
 
@@ -300,8 +298,15 @@ _DEFAULT_COND_CACHE_MAX_GB = 20.0
 COND_CACHE_OFF_VALUES = frozenset({"off", "none", "false", "0", "no", "disabled"})
 # Under the account workspace (beside the other Studio caches), never the outputs root the run listings scan.
 DEFAULT_COND_CACHE_SUBDIR = "cache/diffusion-train-cond"
-# Only files this cache wrote are ever evicted, so a user directory holding other files is safe.
-_CACHE_ENTRY_PREFIXES = ("lat_v", "txt_v", "h3clip_v", "h3img_v")
+# Only files this cache wrote are ever evicted, so a user directory holding other files is safe: a candidate needs a
+# cache key name (kind, then ``_v`` and a version digit) and the cache's own safetensors header metadata.
+_CACHE_ENTRY_NAME = re.compile(r"^(?:lat|txt|h3clip|h3img)_v\d[^/\\]*\.safetensors$")
+# Written into every entry's header; entries from before the marker carry exactly the legacy metadata keys below.
+_CACHE_OWNER_KEY = "unsloth_cond_cache"
+_CACHE_OWNER_VALUE = "1"
+_CACHE_LEGACY_META_KEYS = frozenset({"version", "family", "none_slots", "count"})
+# Our headers list a handful of tensors; a larger header is not one of ours and is never parsed.
+_CACHE_MAX_HEADER_BYTES = 1 << 20
 # A write that would leave less than this free on the cache's disk is skipped (the run then saves its adapter).
 _COND_CACHE_DISK_RESERVE_BYTES = 2 << 30
 
@@ -316,8 +321,7 @@ def default_cond_cache_enabled() -> bool:
 
 
 def default_cond_cache_dir() -> Optional[Path]:
-    """The default persistent cache directory for the acting account, or None when the default is switched off
-    (or the Studio paths cannot be resolved here, which only ever costs the re-encode)."""
+    """Default cache dir for the account; None when off or paths unresolvable (re-encode only)."""
     if not default_cond_cache_enabled():
         return None
     try:
@@ -352,14 +356,47 @@ def cond_cache_max_bytes() -> int:
 
 
 def compact_cache_namespace(family: str, *parts: str) -> str:
-    """A short, filesystem-safe namespace: the family readable, the rest (repo ids, local paths, revisions) hashed,
-    so a long local base path cannot push a key past the 255-byte file-name limit."""
+    """Readable family, hashed rest: long local paths cannot push keys past the 255-byte limit."""
     digest = hashlib.sha256("|".join(str(p) for p in parts).encode("utf-8")).hexdigest()[:20]
     return f"{_sanitize(family)}-{digest}"
 
 
 # Longest readable namespace in a key; longer ones keep a prefix plus a hash of the whole.
 _MAX_FAMILY_CHARS = 96
+
+
+def _is_cache_entry(path: str) -> bool:
+    """True only for safetensors files this cache wrote: owner marker or exactly the legacy keys
+    over t<i> tensors; reads only the header; unreadable or unexpected files are never evicted."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(8)
+            if len(head) != 8:
+                return False
+            n = int.from_bytes(head, "little")
+            if n <= 0 or n > _CACHE_MAX_HEADER_BYTES:
+                return False
+            raw = f.read(n)
+        if len(raw) != n:
+            return False
+        header = json.loads(raw.decode("utf-8"))
+        if not isinstance(header, dict):
+            return False
+        meta = header.get("__metadata__")
+        if not isinstance(meta, dict):
+            return False
+        if meta.get(_CACHE_OWNER_KEY) == _CACHE_OWNER_VALUE:
+            return True
+        if set(meta) != _CACHE_LEGACY_META_KEYS:
+            return False
+        count = int(meta["count"])
+        slots = json.loads(meta["none_slots"])
+        names = [k for k in header if k != "__metadata__"]
+        if not isinstance(slots, list) or len(names) + len(slots) != count:
+            return False
+        return all(re.fullmatch(r"t\d+", k) for k in names)
+    except Exception:  # noqa: BLE001 -- not provably ours: keep it
+        return False
 
 
 class PersistentConditioningCache:
@@ -398,6 +435,8 @@ class PersistentConditioningCache:
         self.max_bytes = cond_cache_max_bytes() if max_bytes is None else int(max_bytes)
         # Running size of the directory, read once here and kept current by put(); None until measured.
         self._bytes: Optional[int] = None
+        # (name, inode, size) of files already confirmed as entries this cache wrote, so a rescan skips the header read.
+        self._owned: set[tuple[str, int, int]] = set()
 
     def _entries(self) -> list[tuple[float, int, Path]]:
         import os  # noqa: PLC0415
@@ -405,13 +444,15 @@ class PersistentConditioningCache:
         out = []
         with os.scandir(self.root) as it:
             for e in it:
-                if (
-                    e.name.endswith(".safetensors")
-                    and e.name.startswith(_CACHE_ENTRY_PREFIXES)
-                    and e.is_file()
-                ):
-                    st = e.stat()
-                    out.append((st.st_mtime, st.st_size, Path(e.path)))
+                if not (_CACHE_ENTRY_NAME.match(e.name) and e.is_file(follow_symlinks = False)):
+                    continue
+                st = e.stat(follow_symlinks = False)
+                ident = (e.name, st.st_ino, st.st_size)
+                if ident not in self._owned:
+                    if not _is_cache_entry(e.path):
+                        continue
+                    self._owned.add(ident)
+                out.append((st.st_mtime, st.st_size, Path(e.path)))
         return out
 
     def _account(self, added: int, keep: Path) -> None:
@@ -461,14 +502,20 @@ class PersistentConditioningCache:
         image_path: str,
         variant: tuple[float, float, bool],
         shape: Optional[tuple[int, int]] = None,
+        content_hash: Optional[str] = None,
     ) -> str:
+        """``content_hash``: ``self.content_hash(image_path)`` read once by a caller keying many variants of one image."""
         u_left, u_top, flip = variant
         geom = f"{shape[0]}x{shape[1]}" if shape else str(self.resolution)
         var = f"{u_left:.6f}_{u_top:.6f}_{int(bool(flip))}"
         return (
             f"lat_v{_LATENT_CACHE_VERSION}{_latent_cache_salt()}_{self.family}_{geom}_"
-            f"{_file_content_hash(image_path)}_{var}"
+            f"{content_hash or _file_content_hash(image_path)}_{var}"
         )
+
+    @staticmethod
+    def content_hash(image_path: str) -> str:
+        return _file_content_hash(image_path)
 
     def text_key(self, caption: str) -> str:
         encoder = f"_{self.text_encoder}" if self.text_encoder else ""
@@ -499,6 +546,7 @@ class PersistentConditioningCache:
             "family": self.family,
             "none_slots": json.dumps(none_slots),
             "count": str(len(none_slots) + len(named)),
+            _CACHE_OWNER_KEY: _CACHE_OWNER_VALUE,
         }
         final = self.path_for(key)
         tmp = final.with_suffix(".tmp")

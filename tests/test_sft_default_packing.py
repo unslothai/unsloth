@@ -132,6 +132,32 @@ def test_default_packing_stays_off(monkeypatch, case):
     assert config.packing is False and calls["pack"] == 0
 
 
+@pytest.mark.parametrize("mode, packs", [("keep_start", True), ("keep_end", False)])
+def test_default_packing_keeps_keep_end_for_pretokenized_rows(monkeypatch, mode, packs):
+    SFT, calls = _patched(monkeypatch)
+    config = _config(truncation_mode = mode)
+    rows = datasets.Dataset.from_dict({"input_ids": [[1, 2, 3], [4, 5]]})
+    SFT(model = _Model(), args = config, train_dataset = rows)
+    assert config.packing is packs and calls["pack"] == int(packs)
+
+
+@pytest.mark.parametrize("env, padding_free", [(None, True), ("padded", None)])
+def test_keep_end_rows_take_padding_free_over_a_measured_padded_choice(
+    monkeypatch, env, padding_free
+):
+    # Padded batches leave pre-tokenized rows whole; only the padding-free cap keeps their end.
+    SFT, _ = _patched(monkeypatch)
+    monkeypatch.setattr(trainer_module, "_auto_padding_choice", lambda *a, **k: (False, "measured"))
+    if env:
+        monkeypatch.setenv("UNSLOTH_PADDING_CHOICE", env)
+    else:
+        monkeypatch.delenv("UNSLOTH_PADDING_CHOICE", raising = False)
+    config = _config(truncation_mode = "keep_end")
+    rows = datasets.Dataset.from_dict({"input_ids": [[1, 2, 3], [4, 5]]})
+    SFT(model = _Model(), args = config, train_dataset = rows)
+    assert config.packing is False and config.padding_free is padding_free
+
+
 def test_a_trainer_refusing_default_packing_falls_back_to_padding_free(monkeypatch):
     SFT, calls = _patched(monkeypatch, refuse_packing = True)
     config = _config()

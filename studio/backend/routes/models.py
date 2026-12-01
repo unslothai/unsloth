@@ -2,6 +2,9 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
+import contextvars
+from concurrent.futures import ThreadPoolExecutor
+import functools
 import json
 import os
 import shutil
@@ -34,7 +37,7 @@ from hub.services.models.catalog_classification import (
     _repo_has_pipeline_index,
     _repo_is_diffusers,
 )
-from hub.services.models.common import _diffusers_pipeline_artifact_kind
+from hub.services.models.common import _diffusers_pipeline_artifact_kind, _is_decision_folder
 
 # Compat aliases for moved names; assigned via the module to satisfy verify_import_hoist.py.
 _AMBIGUOUS_DIFFUSION_GGUF_ARCHS = _catalog_classification._AMBIGUOUS_DIFFUSION_GGUF_ARCHS
@@ -141,6 +144,19 @@ from utils.hidden_models import (
 )
 
 
+def _cached_decision_repo_ids() -> set[str]:
+    """Cached Clef / Laya repos; empty for managed accounts, as the cache is shared."""
+    if account_access.managed_account():
+        return set()
+    return {
+        repo.repo_id.lower()
+        for cache in _all_hf_cache_scans()
+        for repo in cache.repos
+        if str(repo.repo_type) == "model"
+        and any(_is_decision_folder(revision.snapshot_path) for revision in repo.revisions)
+    }
+
+
 def hidden_model_matchers() -> tuple[list[str], list[str], list[str]]:
     """Substring needles, exact repo ids, and exact resolved paths identifying infra models (the RAG embedder,
     the llama.cpp install validation probe, and Decision API models) that pickers hide. A configured HF-repo embedder is
@@ -153,7 +169,7 @@ def hidden_model_matchers() -> tuple[list[str], list[str], list[str]]:
         "ggml-org/models",
         "stories260k.gguf",
     ]
-    exact_ids = sorted(decision_api_repo_ids())
+    exact_ids = sorted(decision_api_repo_ids() | _cached_decision_repo_ids())
     exact_paths: list[str] = []
     for model in (
         rag_config.effective_embedding_model(),
@@ -2592,23 +2608,31 @@ async def get_model_config(
             except Exception:
                 pass
 
-            # Fallback: raw config.json (declarative fields only) -- must never run a repo's auto_map.
-            if max_position_embeddings is None:
-                try:
-                    from utils.transformers_version import _load_config_json
-                    from types import SimpleNamespace
+            selected_snapshot = prefer_local_cache and inspection_target != model_name
+            bnb_4bit = False
+            # Raw config.json of the target the worker loads: declarative fields only, never a repo's auto_map.
+            try:
+                from utils.transformers_version import _load_config_json
+                from types import SimpleNamespace
 
-                    _cfg = _load_config_json(inspection_target, hf_token = hf_token)
-                    if _cfg is not None:
+                _cfg = _load_config_json(inspection_target, hf_token = hf_token)
+                if isinstance(_cfg, dict):
+                    quant = _cfg.get("quantization_config")
+                    bnb_4bit = (
+                        isinstance(quant, dict)
+                        and quant.get("quant_method") == "bitsandbytes"
+                        and quant.get("load_in_4bit", quant.get("_load_in_4bit")) is True
+                    )
+                if max_position_embeddings is None and _cfg is not None:
 
-                        def _to_ns(d):
-                            if isinstance(d, dict):
-                                return SimpleNamespace(**{k: _to_ns(v) for k, v in d.items()})
-                            return d
+                    def _to_ns(d):
+                        if isinstance(d, dict):
+                            return SimpleNamespace(**{k: _to_ns(v) for k, v in d.items()})
+                        return d
 
-                        max_position_embeddings = _get_max_position_embeddings(_to_ns(_cfg))
-                except Exception:
-                    pass
+                    max_position_embeddings = _get_max_position_embeddings(_to_ns(_cfg))
+            except Exception:
+                pass
 
             if (
                 as_decision
@@ -2651,9 +2675,10 @@ async def get_model_config(
                 # Keyed on the target, not the flag: an anonymous caller's bare repo id sizes as None.
                 model_size_bytes = (
                     _get_snapshot_model_size_bytes(inspection_target)
-                    if prefer_local_cache and inspection_target != model_name
+                    if selected_snapshot
                     else _get_model_size_bytes(model_name, hf_token)
                 ),
+                bnb_4bit = bnb_4bit,
             )
 
     try:
@@ -2727,6 +2752,38 @@ async def scan_model_remote_code(
             if isinstance(ref, str) and ref:
                 await asyncio.to_thread(account_access.require_model_access, ref)
         allow_ambient_token = False
+    # Blocking Hub listing / downloads / scan: own pool, off the event loop and the shared default executor.
+    return await asyncio.get_running_loop().run_in_executor(
+        _remote_code_scan_pool,
+        contextvars.copy_context().run,
+        functools.partial(
+            _scan_model_remote_code_sync,
+            model_name = model_name,
+            hf_token = hf_token,
+            prefer_local_cache = prefer_local_cache,
+            model_local_path = model_local_path,
+            model_snapshot_path = model_snapshot_path,
+            model_snapshot_repo_id = model_snapshot_repo_id,
+            allow_ambient_token = allow_ambient_token,
+            current_subject = current_subject,
+        ),
+    )
+
+
+_remote_code_scan_pool = ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "remote-code-scan")
+
+
+def _scan_model_remote_code_sync(
+    *,
+    model_name: str,
+    hf_token: Optional[str],
+    prefer_local_cache: bool,
+    model_local_path: Optional[str],
+    model_snapshot_path: Optional[str],
+    model_snapshot_repo_id: Optional[str],
+    allow_ambient_token: bool,
+    current_subject: str,
+):
     # An absent token would read as ambient-authorized and leak private cached source.
     hf_token = hf_token_arg(hf_token, allow_ambient_token = allow_ambient_token)
     # Offline the scanner reads cached config/Python and returns source snippets.
@@ -3071,7 +3128,9 @@ async def discard_remote_code_download(
         revision_hashes = [rev.commit_hash for rev in target_repo.revisions]
         if not revision_hashes:
             return {"deleted": False, "reason": "not_cached"}
-        hf_cache.delete_revisions(*revision_hashes).execute()
+        from hub.utils.inventory_scan import scan_of_repo
+
+        scan_of_repo(hf_cache, target_repo).delete_revisions(*revision_hashes).execute()
         logger.info("Discarded declined remote-code download: %s", model_name)
         return {"deleted": True}
     except Exception as e:
@@ -3192,6 +3251,7 @@ def _scan_loras_sync(
                 size_bytes = _disk_bytes(model_path, model_type),
                 audio_type = _audio_type_of_checkpoint(model_path, base_model, hf_token),
                 adapter_features = parse_adapter_features(model_path),
+                is_decision = _is_decision_folder(model_path),
             )
         )
 
@@ -3230,6 +3290,9 @@ async def scan_diffusion_loras(
     from core.inference import diffusion_lora
 
     entries = await asyncio.to_thread(diffusion_lora.list_loras, family = family)
+    # Two-expert video models take only high/low-noise pairs, others only single adapters.
+    two_expert = diffusion_lora.two_expert_family(family)
+    entries = [e for e in entries if bool(e.weight_name_2) == two_expert]
     if account_access.managed_account():
         entries = await asyncio.to_thread(account_access.filter_model_rows, entries)
     return {
@@ -3243,6 +3306,11 @@ async def scan_diffusion_loras(
                 "size_bytes": e.size_bytes,
                 "weight_default": e.weight_default,
                 "fine_tuned": e.fine_tuned,
+                # Step-distilled adapters: the publisher's steps / guidance, set as the defaults when picked.
+                "recommended_steps": e.recommended_steps,
+                "recommended_guidance": e.recommended_guidance,
+                # A two-expert pair (high- and low-noise files), baked one per expert.
+                "expert_pair": e.weight_name_2 is not None,
             }
             for e in entries
         ],
@@ -4433,9 +4501,11 @@ async def get_kv_cache_estimate(
                         _root = repo_id if is_local else None
                         _has_dspark = bool(detect_dspark_file(path, search_root = _root))
                         _has_dflash = bool(detect_dflash_file(path, search_root = _root))
-                    if (_caps.get("supports_dspark") and _has_dspark) or (
-                        _caps.get("supports_dflash") and _has_dflash
-                    ):
+                    if (
+                        _caps.get("supports_dspark")
+                        and _has_dspark
+                        and be._dspark_auto_build_allowed()
+                    ) or (_caps.get("supports_dflash") and _has_dflash):
                         spec_unpriced = True
                 except Exception as e:
                     logger.debug(f"auto sidecar probe failed for '{repo_id}' {quant}: {e}")
