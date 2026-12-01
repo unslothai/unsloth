@@ -184,6 +184,7 @@ export function appendExternalStoredTurns(
   const leaf = resolveSavedBranchHead(
     [...storedMessages],
     exported.headId ?? appended.at(-1)?.message.id,
+    { explicitParents: includeRoots },
   );
   const headId = leaf && known.has(leaf) ? leaf : (exported.headId ?? null);
   return { ...exported, headId, messages: [...exported.messages, ...appended] };

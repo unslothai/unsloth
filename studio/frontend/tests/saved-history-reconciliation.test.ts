@@ -665,3 +665,32 @@ test("a remote delete on the viewed branch keeps that branch when sibling roots 
   assert.equal(changed, true);
   assert.equal(output?.headId, "u1");
 });
+
+test("regrowing after a remote edit and delete keeps the viewed root", () => {
+  const at = <T extends object>(message: T, ms: number) => ({ ...message, createdAt: new Date(ms) });
+  const initial = {
+    headId: "a1",
+    messages: [
+      { parentId: null, message: at(userRuntime("u1", "u1"), 1) },
+      { parentId: "u1", message: at(assistantRuntime("a1", "a1"), 2) },
+    ],
+  };
+  const server = [stored("u1", "user", null, 1), stored("u1e", "user", null, 3), stored("a1e", "assistant", "u1e", 4)];
+  let output: typeof initial | undefined;
+  const view = {
+    threadListItem: () => ({ getState: () => ({ remoteId: "thread-1" }) }),
+    thread: () => ({
+      export: () => initial,
+      import: (updated: typeof initial) => { output = updated; },
+    }),
+  };
+  const changed = reconcileOrdinarySavedMessagesInView(view as never, "thread-1", server, {
+    editingMessageId: null,
+    toThreadMessage: toRuntime,
+    idsAtRead: new Set(["u1", "a1"]),
+    topology: { messages: server, confirmedAtRead: new Set(["u1", "a1"]) },
+  });
+  assert.equal(changed, true);
+  assert.deepEqual(new Set(output?.messages.map(({ message }) => message.id)), new Set(["u1", "u1e", "a1e"]));
+  assert.equal(output?.headId, "u1");
+});
