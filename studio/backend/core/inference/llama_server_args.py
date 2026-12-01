@@ -1981,13 +1981,20 @@ def translate_ngram_mod_args(
 
 
 _CHAT_TEMPLATE_KWARGS_FLAGS: frozenset[str] = frozenset({"--chat-template-kwargs"})
-# Flags llama.cpp writes into the template kwargs itself, by the key each one sets.
-_TEMPLATE_KWARG_FLAG_KEYS: dict[str, str] = {
-    "--reasoning": "enable_thinking",
-    "-rea": "enable_thinking",
-    "--reasoning-effort": "reasoning_effort",
-    "--reasoning-preserve": "preserve_reasoning",
-    "--no-reasoning-preserve": "preserve_reasoning",
+_PRESERVE_KEYS = (
+    "preserve_reasoning",
+    "preserve_thinking",
+    "clear_thinking",
+    "truncate_history_thinking",
+    "drop_thinking",
+)
+# Every template key each flag sets in llama.cpp (common/jinja/caps.cpp), so a stale one can't override it.
+_TEMPLATE_KWARG_FLAG_KEYS: dict[str, tuple[str, ...]] = {
+    "--reasoning": ("enable_thinking",),
+    "-rea": ("enable_thinking",),
+    "--reasoning-effort": ("reasoning_effort", "reasoning_strength"),
+    "--reasoning-preserve": _PRESERVE_KEYS,
+    "--no-reasoning-preserve": _PRESERVE_KEYS,
 }
 
 
@@ -2062,15 +2069,16 @@ def merge_chat_template_kwargs_argv(
             merged.update(obj)
             continue
         flag = _flag_name(tokens[i])
-        key = _TEMPLATE_KWARG_FLAG_KEYS.get(flag or "")
-        if key is None:
+        keys = _TEMPLATE_KWARG_FLAG_KEYS.get(flag or "")
+        if keys is None:
             continue
-        if key == "enable_thinking":
+        if keys[0] == "enable_thinking":
             value = tokens[i].split("=", 1)[1] if "=" in tokens[i] else tokens[i + 1]
             if value.strip() in {"auto", "-1"}:
                 continue
         # A flag between two kwargs keeps its effect: the folded flag now lands after it.
-        merged.pop(key, None)
+        for key in keys:
+            merged.pop(key, None)
     return _replace_spans(cmd_list, cmd_spans), _replace_spans(
         extras_list, user_spans, ["--chat-template-kwargs", json.dumps(merged)]
     )

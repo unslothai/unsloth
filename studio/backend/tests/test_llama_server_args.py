@@ -1595,6 +1595,28 @@ def test_merge_chat_template_kwargs_lets_a_reasoning_flag_between_them_stand():
     assert json.loads(extras[-1]) == {"a": "u1"}
 
 
+def test_merge_chat_template_kwargs_flag_clears_every_key_llama_cpp_sets_for_it():
+    import json
+
+    # llama.cpp loads the kwargs into the template after the flag's own keys, so a stale one would win.
+    merge = _lsa.merge_chat_template_kwargs_argv
+    cmd, extras = merge(
+        [
+            "--chat-template-kwargs",
+            '{"preserve_thinking":true,"clear_thinking":false,"reasoning_strength":"high"}',
+        ],
+        [
+            "--no-reasoning-preserve",
+            "--reasoning-effort",
+            "low",
+            "--chat-template-kwargs",
+            '{"a":"u1"}',
+        ],
+    )
+    assert cmd == []
+    assert json.loads(extras[-1]) == {"a": "u1"}
+
+
 def test_merge_chat_template_kwargs_keeps_an_invalid_user_value_for_llama_server():
     merge = _lsa.merge_chat_template_kwargs_argv
     cmd_in = ["--chat-template-kwargs", '{"reasoning_effort":"high"}']
