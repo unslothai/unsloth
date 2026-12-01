@@ -32,6 +32,12 @@ def _tokenizer(**kw):
     )
 
 
+def _stub_seq2seq_names(monkeypatch, names):
+    auto = types.ModuleType("transformers.models.auto.modeling_auto")
+    auto.MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES = dict.fromkeys(names)
+    monkeypatch.setitem(sys.modules, "transformers.models.auto.modeling_auto", auto)
+
+
 def _eval_app():
     cli = typer.Typer()
     cli.command()(evalmod.evaluate)
@@ -700,6 +706,10 @@ def test_hf_backend_reads_chat_template_from_the_tokenizer_lm_eval_loads(
         from_pretrained = lambda path, **kw: loaded.append((path, kw))
         or _tokenizer(chat_template = template)
     )
+    tok.AutoConfig = SimpleNamespace(
+        from_pretrained = lambda path: SimpleNamespace(model_type = "llama")
+    )
+    _stub_seq2seq_names(monkeypatch, {"t5"})
     monkeypatch.setitem(sys.modules, "transformers", tok)
     data = tmp_path / "qa.jsonl"
     data.write_text('{"question": "q", "answer": "a"}\n')
@@ -993,6 +1003,24 @@ def test_dataset_budget_counts_the_chat_template(env, tmp_path, flags, code):
     data = tmp_path / "qa.jsonl"
     _write_dataset(data, [{"question": "Repeat.", "answer": "word " * 400}])
     flags = ("--max-seq-length", "512", *flags, "-o", str(tmp_path / "out"))
+    result = _run("fake/model", "--tasks", str(data), *flags)
+    assert result.exit_code == code, result.output
+
+
+@pytest.mark.parametrize("model_type, code", [("t5", 0), ("llama", 2)])
+def test_dataset_budget_leaves_an_encoder_decoder_prompt_whole(
+    env, tmp_path, monkeypatch, model_type, code
+):
+    hf = types.ModuleType("transformers")
+    hf.AutoTokenizer = SimpleNamespace(from_pretrained = lambda path, **kw: _tokenizer())
+    hf.AutoConfig = SimpleNamespace(
+        from_pretrained = lambda path: SimpleNamespace(model_type = model_type)
+    )
+    monkeypatch.setitem(sys.modules, "transformers", hf)
+    _stub_seq2seq_names(monkeypatch, {"t5"})
+    data = tmp_path / "qa.jsonl"
+    _write_dataset(data, [{"question": "Read " * 400, "answer": "word " * 120}])
+    flags = ("--backend", "hf", "--max-seq-length", "512", "-o", str(tmp_path / "out"))
     result = _run("fake/model", "--tasks", str(data), *flags)
     assert result.exit_code == code, result.output
 

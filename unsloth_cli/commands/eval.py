@@ -486,6 +486,7 @@ def _completion_budget(
     limit: Optional[float] = None,
     num_fewshot: int = 0,
     chat_kwargs: Optional[dict] = None,
+    seq2seq: bool = False,
 ) -> int:
     def count(text, special = False):
         return len(tokenizer.encode(text, add_special_tokens = special))
@@ -515,6 +516,8 @@ def _completion_budget(
     if limit is not None:
         # same selection as lm-eval's get_sample_size: the first N rows
         sizes = sizes[: math.ceil(len(sizes) * limit) if limit < 1 else int(limit)]
+    if seq2seq:
+        return max(256, max((answer + 16 for _, answer in sizes), default = 0))
     longest_answer = longest_prompt = 0
     for number, (question, answer) in enumerate(sizes, 1):
         prompt = overhead + question
@@ -783,6 +786,21 @@ def _backend_tokenizer(eval_kwargs: dict):
     args = eval_kwargs["model_args"]
     with _silence():
         return load(args.get("tokenizer") or args["pretrained"])
+
+
+def _is_seq2seq(eval_kwargs: dict) -> bool:
+    model = eval_kwargs["model"]
+    if not isinstance(model, str):
+        return getattr(model, "backend", None) == "seq2seq"
+    if model != "hf":
+        return False
+    # HFLM's own rule: an encoder-decoder reads its prompt with the full window, apart from the answer
+    from transformers import AutoConfig
+    from transformers.models.auto.modeling_auto import MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES
+
+    with _silence():
+        config = AutoConfig.from_pretrained(eval_kwargs["model_args"]["pretrained"])
+    return getattr(config, "model_type", None) in MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES
 
 
 def _thinking_off(model_cls) -> dict:
@@ -1163,7 +1181,9 @@ def evaluate(
         eval_kwargs["apply_chat_template"] = chat_template
         import yaml
 
-        for spec_file in sorted((tmp_dir / "generated").glob("*.yaml")):
+        spec_files = sorted((tmp_dir / "generated").glob("*.yaml"))
+        seq2seq = bool(spec_files) and _is_seq2seq(eval_kwargs)
+        for spec_file in spec_files:
             spec = yaml.load(spec_file.read_text(encoding = "utf-8"), Loader = _task_yaml_loader())
             data_file = Path(spec["dataset_kwargs"]["data_files"])
             try:
@@ -1178,6 +1198,7 @@ def evaluate(
                     thinking_off
                     if chat_template and getattr(tokenizer, "chat_template", None)
                     else None,
+                    seq2seq,
                 )
             except ValueError as e:
                 _fail(str(e))
