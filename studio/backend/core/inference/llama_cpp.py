@@ -38993,8 +38993,7 @@ class LlamaCppBackend:
             if not isinstance(slots, list):
                 return None
             wanted = set(range(self.effective_parallel_slots))
-            total = 0
-            seen = 0
+            total = seen = 0
             for slot in slots:
                 if not isinstance(slot, dict) or slot.get("id") not in wanted:
                     continue
