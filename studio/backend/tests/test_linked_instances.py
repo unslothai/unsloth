@@ -1197,6 +1197,35 @@ def test_proxy_carries_the_run_sequence_and_the_refusal_headers(monkeypatch):
     assert "x-other" not in response.headers
 
 
+@pytest.mark.parametrize(
+    "method, error, lost",
+    [
+        ("POST", httpx.ReadTimeout("t"), True),
+        ("POST", httpx.RemoteProtocolError("closed"), True),
+        ("POST", httpx.ConnectError("refused"), False),
+        ("GET", httpx.ReadTimeout("t"), False),
+    ],
+)
+def test_a_write_whose_reply_is_lost_reads_as_lost_not_failed(monkeypatch, method, error, lost):
+    instance = linked_instances_db.create_instance("colab", "https://remote.example", REMOTE_KEY)
+
+    def handler(request: httpx.Request):
+        raise error
+
+    _remote(handler, monkeypatch)
+    request = _proxy_request(method, body = b"{}" if method == "POST" else b"")
+    if lost:
+        response = asyncio.run(
+            linked_instances.proxy(request, instance, "api/inference/images/generate")
+        )
+        assert response.status_code == 504
+        assert response.media_type == "text/plain"
+    else:
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(linked_instances.proxy(request, instance, "api/inference/images/generate"))
+        assert exc.value.status_code == 502
+
+
 def test_proxy_keeps_the_query_and_streams_binary(monkeypatch):
     instance = linked_instances_db.create_instance("colab", "https://remote.example", REMOTE_KEY)
     seen = {}

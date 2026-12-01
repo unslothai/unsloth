@@ -547,6 +547,22 @@ def _rewrite_urls(value: object, prefix: str) -> object:
     return value
 
 
+def _maybe_delivered(method: str, exc: httpx.HTTPError) -> bool:
+    """A write that failed after connecting may still be running there (a generation, a load)."""
+    return method != "GET" and not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+
+
+def _lost_reply(instance: dict, exc: httpx.HTTPError) -> Response:
+    # Not JSON on purpose: the Images page reads a non-JSON gateway error as "reply lost, still
+    # running" and settles it from the gallery; a JSON one would end the run as failed.
+    return Response(
+        f"Lost the reply from linked instance '{instance['name']}' ({type(exc).__name__}).",
+        status_code = 504,
+        media_type = "text/plain",
+        headers = _RELAY_SAFETY_HEADERS,
+    )
+
+
 async def proxy(request: Request, instance: dict, path: str) -> Response:
     try:
         headers = await asyncio.to_thread(_auth_headers, instance)
@@ -568,6 +584,8 @@ async def proxy(request: Request, instance: dict, path: str) -> Response:
     try:
         upstream = await client.send(upstream_request, stream = True)
     except httpx.HTTPError as exc:
+        if _maybe_delivered(request.method, exc):
+            return _lost_reply(instance, exc)
         raise HTTPException(
             status_code = 502,
             detail = f"Linked instance '{instance['name']}' is unreachable ({type(exc).__name__}).",
@@ -578,6 +596,8 @@ async def proxy(request: Request, instance: dict, path: str) -> Response:
     if media_type.startswith("application/json"):
         try:
             content = await upstream.aread()
+        except httpx.HTTPError as exc:
+            return _lost_reply(instance, exc)
         finally:
             await upstream.aclose()
         try:
