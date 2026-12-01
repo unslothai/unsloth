@@ -97,7 +97,8 @@ function InstanceCard({
         <p className="text-ui-12 text-destructive">
           {status?.error ?? "Offline"}
         </p>
-      ) : !ready ? (
+      ) : info === undefined ? (
+        // Only until the first answer: failed machine info still shows the models below.
         <div className="flex flex-col gap-1.5">
           <Skeleton className="h-3 w-2/3" />
           <Skeleton className="h-1 w-full" />
