@@ -3663,7 +3663,6 @@ VOCAB_PARALLEL_CALLS = {"gather": 0, "cross_entropy": 0, "rows": 0, "label_check
 _VOCAB_CE_COMPACT_ENV = "UNSLOTH_TP_VOCAB_CE_COMPACT"
 # UNSLOTH_TP_VOCAB_CE_CHECK_LABELS=0 skips the out-of-vocabulary label check of vocab_parallel_cross_entropy.
 _VOCAB_CE_CHECK_LABELS_ENV = "UNSLOTH_TP_VOCAB_CE_CHECK_LABELS"
-_ASSERT_ASYNC_MSG = "msg" in torch.ops.aten._assert_async.overloads()
 
 
 def _vocab_parallel_requested(config):
@@ -3844,9 +3843,8 @@ def _vocab_ce_compact():
 
 
 def _check_vocab_labels(labels, vocab):
-    """Reject a label outside [0, vocab) that is not -100, like F.cross_entropy: no rank owns it, so it would
-    silently add lse to the loss. Device-side assert on GPU or in a trace (no host sync); every rank holds the
-    same labels, so on CPU every rank raises before the first collective."""
+    """Reject labels outside [0, vocab) other than -100 like F.cross_entropy (no rank owns them: loss += lse).
+    Device assert on GPU / in a trace (no host sync); on CPU every rank holds the same labels, so all raise."""
     import os
 
     if os.environ.get(_VOCAB_CE_CHECK_LABELS_ENV, "1").strip().lower() in (
@@ -3859,14 +3857,10 @@ def _check_vocab_labels(labels, vocab):
     VOCAB_PARALLEL_CALLS["label_checks"] += 1
     bad = (labels != -100) & ((labels < 0) | (labels >= vocab))
     if labels.is_cuda or torch.compiler.is_compiling():
-        ok = torch.logical_not(bad.any())
-        if _ASSERT_ASYNC_MSG:
-            torch._assert_async(
-                ok,
-                f"Unsloth: vocab-parallel cross entropy label out of bounds for a vocabulary of {vocab}",
-            )
-        else:
-            torch._assert_async(ok)
+        torch._assert_async(
+            torch.logical_not(bad.any()),
+            f"Unsloth: vocab-parallel cross entropy label out of bounds for a vocabulary of {vocab}",
+        )
     elif bool(bad.any()):
         raise IndexError(
             f"Unsloth: vocab-parallel cross entropy label {int(labels[bad][0])} is out of bounds for a vocabulary "
@@ -3958,7 +3952,6 @@ def vocab_parallel_cross_entropy(
     ):
         # Ranks share labels, so they drop the same rows; all-ignored keeps 1 masked row for collectives and grads.
         # nonzero syncs with the host, which CUDA graph capture forbids: captured calls keep every row.
-        # nonzero syncs with the host, which CUDA graph capture forbids.
         keep = (labels != -100).nonzero().squeeze(-1)
         if keep.numel() == 0:
             keep = keep.new_zeros(1)

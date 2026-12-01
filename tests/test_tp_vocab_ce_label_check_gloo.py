@@ -129,17 +129,18 @@ def test_out_of_vocab_label_raises_on_every_rank():
         )
 
 
+_needs_gpu = pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA device assert path")
+
+
+@_needs_gpu
 def test_check_is_a_device_assert_on_cuda():
-    if not torch.cuda.is_available():
-        pytest.skip("needs a GPU")
     good = torch.tensor([3, -100, 0], device = "cuda")
     tpn._check_vocab_labels(good, 4)
     torch.cuda.synchronize()
 
 
+@_needs_gpu
 def test_out_of_vocab_label_fires_the_device_assert_on_cuda():
-    if not torch.cuda.is_available():
-        pytest.skip("needs a GPU")
     import subprocess
 
     code = (
