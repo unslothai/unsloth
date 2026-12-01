@@ -6050,7 +6050,6 @@ def _tree_gdn_callers(
 
 
 def _tree_gdn_plan(model, families):
-    # Match families per layer, not per function: transformers >= 5.25 splits a family across helpers.
     names = tuple(dict.fromkeys(name for family in families for name in family))
     plan = []
     for callers in _tree_gdn_callers(model, names, grouped = True):
