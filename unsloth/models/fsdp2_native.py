@@ -1473,6 +1473,73 @@ def _patch_mixed_dtype_accumulation_guard():
     return True
 
 
+# Unrouted ModuleList experts get no grad, so ranks desync on reduce-scatter (torch 2.14 opt-in fix:
+# set_reduce_scatter_unused_params).
+_EXPERT_FQN = re.compile(r"(?:^|\.)experts\.\d+\.")
+FSDP2_UNUSED_ZERO_FILLS = [0]
+
+
+def _mark_expert_groups(model):
+    if os.environ.get("UNSLOTH_FSDP2_ZERO_UNUSED_EXPERTS", "1").strip().lower() in (
+        "0",
+        "false",
+        "off",
+    ):
+        return 0
+    experts = {
+        id(p) for n, p in model.named_parameters() if p.requires_grad and _EXPERT_FQN.search(n)
+    }
+    if not experts:
+        return 0
+    marked = 0
+    for module in model.modules():
+        get_state = getattr(module, "_get_fsdp_state", None)
+        state = get_state() if callable(get_state) else None
+        groups = getattr(state, "_fsdp_param_groups", None)
+        if groups is None:
+            groups = [getattr(state, "_fsdp_param_group", None)]
+        for group in groups:
+            if group is not None and any(
+                id(getattr(fp, "sharded_param", None)) in experts
+                for fp in getattr(group, "fsdp_params", ())
+            ):
+                group._unsloth_zero_unused = True
+                marked += 1
+    if marked:
+        _patch_zero_unused_expert_grads()
+    return marked
+
+
+def _patch_zero_unused_expert_grads():
+    try:
+        FSDPParamGroup = _fsdp_private("_fsdp_param_group").FSDPParamGroup
+    except Exception:
+        return False
+    original = getattr(FSDPParamGroup, "post_backward", None)
+    if original is None or getattr(original, "_unsloth_zero_unused_patched", False):
+        return original is not None
+
+    @functools.wraps(original)
+    def post_backward(self, *args, **kwargs):
+        if getattr(self, "_unsloth_zero_unused", False) and getattr(self, "reduce_grads", False):
+            for p in getattr(self, "fsdp_params", ()):
+                unsharded = getattr(p, "_unsharded_param", None)
+                if (
+                    unsharded is None
+                    or not unsharded.requires_grad
+                    or unsharded.grad is not None
+                    or getattr(p, "unsharded_accumulated_grad", None) is not None
+                ):
+                    continue
+                unsharded.grad = torch.zeros_like(unsharded)
+                FSDP2_UNUSED_ZERO_FILLS[0] += 1
+        return original(self, *args, **kwargs)
+
+    post_backward._unsloth_zero_unused_patched = True
+    FSDPParamGroup.post_backward = post_backward
+    return True
+
+
 def _recompute_skips_input_cast(original):
     """torch < 2.13: FSDPState._pre_forward returns early for an activation-checkpoint recompute (training
     state PRE_BACKWARD) without the mixed precision cast of the forward inputs."""
@@ -2361,6 +2428,9 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 "weights as float16 under float16 autocast (half the bytes, bitwise the same training); "
                 "UNSLOTH_FSDP2_HALF_GATHER=0 turns it off."
             )
+    _patch_accumulated_grad_guard()
+    _patch_mixed_dtype_accumulation_guard()
+    _mark_expert_groups(model)  # before half transport binds group.post_backward per instance
     from .fsdp2_reduce import install_half_transport_reduce
 
     # Opt-in: 16-bit grads cross the wire and add in float32 (half the bytes); off by default.
@@ -2370,8 +2440,6 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     from .fsdp2_vision import install_vision_dummy
 
     install_vision_dummy(model)  # mixed image / text ranks
-    _patch_accumulated_grad_guard()
-    _patch_mixed_dtype_accumulation_guard()
     from .fsdp2_save import install_dcp_frozen_table_state_dict
 
     install_dcp_frozen_table_state_dict()  # Trainer / DCP checkpoints never hold a frozen lookup table
