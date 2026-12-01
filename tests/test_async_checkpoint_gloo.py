@@ -109,7 +109,7 @@ def _checkpoint(directory):
         if name.endswith(".safetensors"):
             out[name] = safetensors_torch.load_file(path)
         elif name == "training_args.bin":
-            out[name] = None  # holds the output_dir, which differs per run
+            out[name] = None
         elif name.endswith((".pt", ".pth", ".bin")):
             out[name] = torch.load(path, weights_only = False)
         elif name == "trainer_state.json":
@@ -243,7 +243,7 @@ def test_training_resumes_after_the_host_copy_not_after_the_write(async_on, monk
     ckpt2 = [w for w in writes if w[0] == "checkpoint-2"]
     assert len(ckpt2) == 2, writes
     write_done = max(end for _, _, end in ckpt2)
-    # Step 3 began while checkpoint-2's last file write was still running.
+    # Step 3 began before checkpoint-2's last file write started.
     assert steps[3] < write_done - delay, (steps, writes)
     stall = m.ASYNC_CHECKPOINT_STATS["snapshot_s"] / m.ASYNC_CHECKPOINT_STATS["deferred_saves"]
     write = m.ASYNC_CHECKPOINT_STATS["write_s"] / m.ASYNC_CHECKPOINT_STATS["deferred_saves"]
@@ -275,7 +275,6 @@ def test_rotation_keeps_the_last_complete_checkpoint(async_on, monkeypatch, tmp_
     real = m._atomic
 
     def watch(write, path):
-        # While checkpoint-4 is written, checkpoint-2 (the last complete one) must still be there.
         seen.append(_checkpoints(tmp_path / "async"))
         return real(write, path)
 
@@ -404,7 +403,7 @@ def test_rotation_ignores_a_newer_checkpoint_another_rank_started(tmp_path, use_
     (run_dir / "checkpoint-4" / "rng_state_1.pth").write_bytes(b"rank 1")
     now = time.time()
     os.utime(run_dir / "checkpoint-4", (now - 10, now - 10))
-    os.utime(run_dir / "checkpoint-2", (now, now))  # trainer_state.json just published
+    os.utime(run_dir / "checkpoint-2", (now, now))
     trainer = _trainer(tmp_path / "unused", use_async = False, save_total_limit = 1)
     if hasattr(trainer, "_rotate_checkpoints"):
         real = trainer._rotate_checkpoints
@@ -536,7 +535,6 @@ def test_peft_adapter_is_deferred_and_matches_sync(async_on, monkeypatch, tmp_pa
     _trainer(tmp_path / "sync", use_async = False).train()
     _slow_writes(monkeypatch, m)
     _trainer(tmp_path / "async", use_async = True).train()
-    # adapter_model.safetensors + optimizer.pt per non-final save
     assert m.ASYNC_CHECKPOINT_STATS["deferred_files"] == 4, m.ASYNC_CHECKPOINT_STATS
     for name in _checkpoints(tmp_path / "sync"):
         _equal(

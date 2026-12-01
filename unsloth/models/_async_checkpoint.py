@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_ASYNC_CHECKPOINT=1: a background thread writes large checkpoint files from host copies taken during the save.
-Files appear atomically; trainer_state.json goes last; old checkpoints rotate only after the new one completes."""
-
 import copy
 import os
 import threading
@@ -88,8 +85,7 @@ def _inactive_file(directory, key):
 
 
 def _cgroup_headroom(proc_cgroup = "/proc/self/cgroup", root = "/sys/fs/cgroup"):
-    """Bytes left under the tightest cgroup memory limit of this process and its ancestors (containers report the
-    host's MemAvailable); None when there is no limit. Reclaimable inactive page cache counts as free."""
+    """Tightest cgroup memory headroom up the tree, or None; containers otherwise report the host's MemAvailable."""
     try:
         with open(proc_cgroup) as f:
             lines = f.read().splitlines()
@@ -150,7 +146,7 @@ def _sharded(trainer):
         loaded = sys.modules.get(f"{package}.{module}")
         if loaded is not None and getattr(loaded, check, lambda m: False)(model):
             return True
-    # A trained MTP head is stitched into the saved shards right after save_pretrained returns.
+    # MTP head is stitched into saved shards after save_pretrained returns.
     save = sys.modules.get(f"{package.rsplit('.', 1)[0]}.save")
     attached = getattr(save, "_attached_mtp_head", None)
     if attached is not None and attached(model) is not None:
@@ -283,7 +279,7 @@ class _Deferral:
 
             return rotate
 
-        # transformers 4.x: Trainer method; 5.x: module-level rotate_checkpoints. Patch whichever exists.
+        # transformers 4.x: Trainer method; 5.x: module-level rotate_checkpoints.
         if hasattr(trainer, "_rotate_checkpoints"):
             self._patch(
                 trainer, "_rotate_checkpoints", recorder(trainer._rotate_checkpoints), instance = True
@@ -343,16 +339,14 @@ def _step_of(path):
 
 
 def _rotate_up_to(trainer, deferral):
-    """Rotation that ignores newer checkpoint folders: under DDP another rank may already be saving the next one,
-    which must neither be deleted nor count as the newest complete checkpoint."""
+    """Rotate only folders up to this step; under DDP another rank may already be writing a newer one."""
     real, args, kwargs = deferral.rotate
     limit = _step_of(deferral.output_dir)
 
     def only_older(sort):
         return lambda *a, **k: [c for c in sort(*a, **k) if _step_of(c) <= limit]
 
-    # 4.x sorts with Trainer._sorted_checkpoints, 5.x with trainer_utils.sort_checkpoints. Training waits for this
-    # thread before anything else on the main thread sorts or rotates checkpoints.
+    # Safe: training joins this thread before the main thread sorts or rotates checkpoints.
     namespace = getattr(real, "__globals__", None)
     if namespace is not None and callable(namespace.get("sort_checkpoints")):
         sort = namespace["sort_checkpoints"]
@@ -374,7 +368,7 @@ def _rotate_up_to(trainer, deferral):
 
 
 def _writer(trainer, deferral):
-    # The writer keeps its own reference: wait_for_async_checkpoint pops _PENDING before join().
+    # Keeps its own reference: wait_for_async_checkpoint pops _PENDING before join().
     pending = [None, None]
 
     def run():
@@ -408,7 +402,6 @@ def wait_for_async_checkpoint(trainer):
         ) from pending[1]
 
 
-# on_save callbacks that never read the checkpoint's weights / optimizer files.
 _INERT_ON_SAVE = {
     "TrackioCallback",
     "SwanLabCallback",
@@ -424,7 +417,6 @@ def _value(x):
 
 
 def _reads_checkpoint(callback):
-    """True when callback.on_save may read or upload the checkpoint directory (then the save stays synchronous)."""
     from transformers import TrainerCallback
 
     cls = type(callback)
@@ -460,8 +452,6 @@ def _final_step(trainer):
 def _callback(trainer):
     from transformers import TrainerCallback
     class _AsyncCheckpointDrain(TrainerCallback):
-        """Waits for pending writes before end-of-training code (best-model load, save_total_limit cleanup) runs."""
-
         def on_step_end(self, args, state, control, **kwargs):
             if _final_step(trainer) or control.should_training_stop:
                 wait_for_async_checkpoint(trainer)
@@ -481,7 +471,6 @@ def install_async_checkpoint(trainer):
 
     def _save_checkpoint(model, trial, *args, **kwargs):
         wait_for_async_checkpoint(trainer)
-        # Synchronous for the final checkpoint and when an on_save callback reads its files.
         if _sharded(trainer) or _final_step(trainer) or _checkpoint_readers(trainer):
             return original_save(model, trial, *args, **kwargs)
         from transformers.trainer_utils import PREFIX_CHECKPOINT_DIR
