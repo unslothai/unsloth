@@ -290,6 +290,219 @@ def test_a_reset_inside_a_tool_loop_keeps_the_turn_in_progress(results, kept):
     assert calls == [f"call-{i}" for i in kept]
 
 
+@pytest.mark.parametrize("delete_older_turn", [False, True])
+def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
+    monkeypatch, delete_older_turn
+):
+    from core.inference import llama_cpp
+
+    request = {"role": "user", "content": "Inspect the repository and propose a migration plan."}
+    answer = {"role": "assistant", "content": "Migrate the pending jobs first."}
+    followup = {"role": "user", "content": "Implement that plan."}
+    messages = [
+        {"role": "user", "content": "Hi."},
+        {"role": "assistant", "content": "Hello."},
+        request,
+        *_exchange(1, "file contents " * 1000),
+        *_exchange(2, "search results " * 1000),
+        answer,
+        followup,
+    ]
+
+    fitted, reset = _fit(messages)
+    assert reset["checkpoint_started"]
+    assert fitted[-3:] == [request, answer, followup]
+    boundary = llama_cpp._boundary_metadata(fitted, messages)
+    assert boundary["boundary_anchor"] == followup["content"]
+    recorded = boundary["boundary_messages"]
+    assert recorded == reset["dropped_messages"] == 6
+    assert reset["prompt_tokens_after"] == count(fitted)
+
+    reply = {"role": "assistant", "content": "Jobs migrated."}
+    next_user = {"role": "user", "content": "Now switch the reader."}
+    later = [*(messages[2:] if delete_older_turn else messages), reply, next_user]
+    saved = {**reset, **boundary}
+    details = lambda: llama_cpp._sticky_compaction_details("t1", later, context_policy = "checkpoint")
+    _stub_studio_db(monkeypatch, [{**reply, "metadata": {"contextTruncation": saved}}])
+    depth, is_checkpoint, manual, tool_answer = details()
+    assert depth == recorded and is_checkpoint and not manual
+    saved.pop("boundary_tool_answer")
+    assert details()[3] is False
+    assert _fit(later, sticky_dropped = depth)[0][1:] == [followup, reply, next_user]
+    expected = [request, answer, followup, reply, next_user]
+    for replay_only in (True, False):
+        replayed, report = _fit(
+            later, sticky_dropped = depth, sticky_tool_answer = tool_answer, replay_only = replay_only
+        )
+        assert [m for m in replayed if m["role"] != "system"] == expected
+        assert not any(
+            request["content"] in m["content"] for m in replayed if m["role"] == "system"
+        )
+        if not delete_older_turn:
+            assert replayed[0] == fitted[0] and fitted[0]["role"] == "system"
+        assert report["dropped_messages"] == recorded - (2 if delete_older_turn else 0)
+        assert report["prompt_tokens_after"] == count(replayed)
+        assert not report["checkpoint_started"]
+        assert tool_answer is True and report["boundary_tool_answer"] is True
+
+    replayed, report = _fit(
+        later, sticky_dropped = depth, sticky_tool_answer = True, reserve_tokens = 740
+    )
+    assert answer not in replayed and report["fits"] and not report["checkpoint_started"]
+    assert report["boundary_tool_answer"] is False
+
+
+@pytest.mark.parametrize("instructed, chars, headroom", [(False, 2600, 0.25), (True, 3500, 0.0)])
+def test_a_reset_keeps_a_tool_answer_that_fits_without_x(instructed, chars, headroom):
+    request = {"role": "user", "content": "Inspect the repository and propose a migration plan."}
+    answer = {"role": "assistant", "content": "Migrate the pending jobs first."}
+    followup = {"role": "user", "content": "Continue. " + "x" * chars}
+    opening = [{"role": "user", "content": INSTRUCTION}, {"role": "assistant", "content": "Done."}]
+    branch = [*opening[: 2 * instructed], request, *_exchange(1, "log " * 2000), answer, followup]
+    fitted, reset = _fit(branch, checkpoint_source = branch, headroom_ratio = headroom)
+    assert reset["carried_forward_chars"] == 0 and fitted == [request, answer, followup]
+
+    from core.inference import llama_cpp
+
+    reply, next_user = {"role": "assistant", "content": "ok"}, {"role": "user", "content": "Next."}
+    depth = llama_cpp._boundary_metadata(fitted, branch)["boundary_messages"]
+    for replay_only in (True, False):
+        replayed, report = _fit(
+            [*branch, reply, next_user],
+            sticky_dropped = depth,
+            sticky_tool_answer = True,
+            headroom_ratio = headroom,
+            replay_only = replay_only,
+        )
+        assert replayed == [request, answer, followup, reply, next_user]
+        assert report["fits"] and not report["checkpoint_started"]
+
+
+@pytest.mark.parametrize("variant", ["plain", "deferred_nudge", "inline_recall", "copied_source"])
+def test_a_second_tool_loop_reset_keeps_the_completed_tool_answer(variant):
+    from core.inference import llama_cpp
+    from core.inference.context_window import prompt_budget, tool_result_budget, turn_is_servable
+    from core.inference.tool_loop_controller import append_deferred_nudges
+
+    def price(messages):
+        return count(messages) + sum(
+            len(call["function"]["arguments"]) // 4
+            for message in messages
+            for call in message.get("tool_calls", ())
+        )
+
+    request = {"role": "user", "content": "Find the rollout identifier for the pending jobs."}
+    answer = {"role": "assistant", "content": "The rollout identifier is ZQX-9915."}
+    followup = {"role": "user", "content": "Implement that plan."}
+    branch = [request, *_exchange(1, "log " * 5000), answer, followup]
+    limits = {"context_length": 4096, "max_tokens": 1024}
+    fitted, first = _fit(branch, **limits, count_tokens = price, protected_message_ids = {id(followup)})
+    assert first["checkpoint_started"] and first["boundary_tool_answer"] is True
+    assert fitted[-3:] == [request, answer, followup]
+    if variant == "inline_recall":
+        followup = llama_cpp._prefix_user_text(followup, "Recalled: the queue was drained.\n")
+        fitted[-1] = followup
+
+    call, result = _exchange(2, "log " * 2700)
+    assert price([result]) <= tool_result_budget(
+        **limits, prompt_tokens = price([*fitted, call, {**result, "content": ""}])
+    )
+    conversation, report = _fit(
+        [*fitted, call, result], **limits, count_tokens = price, checkpoint_source = branch
+    )
+    assert report is None
+
+    call, result = _exchange(3, "")
+    call["tool_calls"][0]["function"]["arguments"] = '{"patch":"' + "x" * 1800 + '"}'
+    before = [*conversation, call, result]
+    assert price(before) > prompt_budget(**limits)
+    assert turn_is_servable(**limits, prompt_tokens = price(before))
+    assert tool_result_budget(**limits, prompt_tokens = price(before)) == 0
+
+    if variant in ("deferred_nudge", "copied_source"):
+        append_deferred_nudges(before, [{"content": "Finish with a final answer."}])
+    source = [dict(message) for message in branch] if variant == "copied_source" else branch
+
+    fitted, second = _fit(
+        before,
+        **limits,
+        count_tokens = price,
+        checkpoint_source = source,
+        protected_message_ids = {id(followup)},
+    )
+    assert second["checkpoint_started"]
+    if variant in ("deferred_nudge", "copied_source"):
+        assert fitted[-1] is before[-1]
+        at = next(index for index, message in enumerate(fitted) if message is followup)
+        assert fitted[at - 2 : at] == [request, answer]
+    else:
+        assert fitted[-5:] == [request, answer, followup, call, result]
+    assert second["boundary_tool_answer"] == first["boundary_tool_answer"]
+    assert llama_cpp._boundary_metadata(fitted, branch)["boundary_messages"] == 2
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "manual",
+        "unanswered",
+        "no_final_text",
+        "newer_plain_turn",
+        "media",
+        "template",
+        "audio",
+        "reserve",
+        "pinned_request",
+    ],
+)
+def test_checkpoint_keeps_its_whole_turn_boundary_when_no_tool_answer_should_survive(case):
+    request = {"role": "user", "content": "Inspect the repository."}
+    answer = {"role": "assistant", "content": "Migrate the pending jobs first."}
+    messages = [request, *_exchange(1, "log " * 2000), answer]
+    if case == "media":
+        request["content"] = [
+            {"type": "text", "text": "Inspect this screenshot."},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,cGljdHVyZQ=="}},
+        ]
+    if case == "newer_plain_turn":
+        messages += [
+            {"role": "user", "content": "Change the subject."},
+            {"role": "assistant", "content": "Let's talk about trees."},
+        ]
+    if case == "unanswered":
+        messages.pop()
+    if case == "no_final_text":
+        answer["content"] = ""
+    followup = {"role": "user", "content": "Continue."}
+    if case == "audio":
+        followup["content"] = [
+            {"type": "text", "text": "Continue."},
+            {"type": "input_audio", "input_audio": {"data": "", "format": "wav"}},
+        ]
+
+    def render(candidate):
+        has_tools = any(m["role"] == "tool" for m in candidate)
+        if case == "template" and answer in candidate and not has_tools:
+            raise RuntimeError("llama-server tokenizer failed")
+        return count(candidate)
+
+    branch = [*messages, followup]
+    fitted, reset = _fit(
+        branch,
+        checkpoint_source = branch,
+        force_reset = case == "manual",
+        count_tokens = render,
+        reserve_tokens = 740 if case == "reserve" else 0,
+        protected_message_ids = {id(request)} if case == "pinned_request" else None,
+    )
+    assert reset["checkpoint_started"]
+    if case == "pinned_request":
+        kept = [m for m in fitted if m is request or m is answer or m is followup]
+        assert kept == [request, followup]
+    else:
+        assert [m for m in fitted if m["role"] != "system"] == [followup]
+
+
 def test_a_reset_inside_a_tool_loop_leaves_room_for_the_next_tool_call():
     """At the brim, a tool loop resets again on every later call and re-prefills each time."""
     messages = _mid_turn("A" * 1200, "B" * 1200, "C" * 400)

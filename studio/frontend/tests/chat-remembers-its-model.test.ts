@@ -601,10 +601,18 @@ test("a chat remembers the model it last sent to", () => {
     ),
     false,
   );
-  // Compare panes keep the model they were opened with, and no row or no model means no write.
   assert.equal(shouldPersistRunModel({ modelId: "a", pairId: "pair-1" }, "b", null), false);
   assert.equal(shouldPersistRunModel(undefined, "b", null), false);
   assert.equal(shouldPersistRunModel({ modelId: "a" }, "", null), false);
+});
+
+test("model comparisons remember independent replacements but adapter comparisons keep their identity", () => {
+  const pair = { pairId: "compare", modelId: "original", modelGgufVariant: "Q4_K_M" };
+  assert.equal(shouldPersistRunModel({ ...pair, modelType: "model1" }, "replacement", "Q8_0"), true);
+  assert.equal(shouldPersistRunModel({ ...pair, modelType: "model2" }, "original", "Q8_0"), true);
+  assert.equal(shouldPersistRunModel({ ...pair, modelType: "model2" }, "original", "Q4_K_M"), false);
+  assert.equal(shouldPersistRunModel({ ...pair, modelType: "base" }, "replacement", null), false);
+  assert.equal(shouldPersistRunModel({ ...pair, modelType: "lora" }, "replacement", null), false);
 });
 
 // Switch back must carry the picker's metadata, or a local GGUF loads down the transformers path.
