@@ -13,6 +13,8 @@ import pytest
 
 from core.inference import mxc_adapter, mxc_policy, mxc_read_grants, mxc_runtime, os_sandbox
 
+from .test_mxc_native_windows import _stage_installed_native_runtime  # noqa: F401
+
 
 @pytest.fixture(autouse = True)
 def _dacl_journal_outside_grants(monkeypatch, tmp_path, tmp_grants_allowed):
@@ -220,6 +222,7 @@ def _require_native_mxc():
 
 
 @pytest.mark.native_mxc
+@pytest.mark.usefixtures("_stage_installed_native_runtime")
 def test_native_approved_read_and_write_hold_for_one_launch(tmp_path):
     _require_native_mxc()
     workdir = tmp_path / "workdir"

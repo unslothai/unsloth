@@ -35,7 +35,7 @@ else
 fi
 
 # pytest 9.2.0 breaks later monkeypatch undo of torch config; same cap as studio-backend-ci.yml.
-su - tester -c "python3 -m venv ~/venv && ~/venv/bin/python -m pip install -q 'pytest<9.2' pytest-timeout structlog filelock psutil huggingface_hub httpx pydantic"
+su - tester -c "python3 -m venv ~/venv && ~/venv/bin/python -m pip install -q 'pytest<9.2' pytest-timeout structlog filelock psutil huggingface_hub httpx pydantic fastapi pyjwt"
 
 tests="$*"
 set +e

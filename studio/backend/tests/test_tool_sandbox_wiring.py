@@ -148,8 +148,11 @@ class TestAutoFallsBackOnAHostThatCannotIsolate:
         capability = os_sandbox.capability_snapshot()
         assert capability.available is False
         assert capability.remediation
-        if sys.platform == "linux" and os.path.exists(
-            "/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
+        # Without bwrap the remediation is to install it first; the AppArmor step comes after.
+        if (
+            sys.platform == "linux"
+            and shutil.which("bwrap")
+            and os.path.exists("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
         ):
             blocked = (
                 subprocess.run(
