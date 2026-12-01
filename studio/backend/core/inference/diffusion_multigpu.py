@@ -186,7 +186,7 @@ def automatic_partner(
       - not the primary;
       - the same card model as the primary (same kernels, so the branches agree and neither card waits on a slower
         one; a mixed pair such as a 4090 with a 3060 is never paired automatically, ``force`` overrides);
-      - idle: at most :func:`idle_used_limit_mib` in use and :func:`idle_util_limit_pct` utilisation;
+      - idle (:func:`_idle_card`);
       - able to hold the replica plus its reserve beside what this load places there.
     Among candidates: the most usable free memory, then a peer-to-peer link to the primary, then the lowest ordinal.
     A static rule, not a trial: on identical idle cards the measured gains are 1.46x to 1.79x (well beyond A/A)."""
