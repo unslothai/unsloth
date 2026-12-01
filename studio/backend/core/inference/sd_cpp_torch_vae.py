@@ -51,9 +51,7 @@ def enabled() -> bool:
 
 
 def applies(state: Any, *, layers: Optional[int] = None) -> bool:
-    """True when this render should take the latent and decode it here: a CPU server, a FLUX.2 VAE family with
-    its VAE file on disk, a single image per latent, and torch + diffusers present. Import-light: torch is not
-    imported here."""
+    """True if a CPU render decodes here: FLUX.2 VAE on disk, one image, torch and diffusers."""
     if not enabled() or layers:
         return False
     if getattr(state, "device", None) != "cpu" or getattr(state, "server", None) is None:
@@ -107,8 +105,7 @@ def _load_decoder(vae_path: str) -> Any:
         return vae
 
 
-# Host RAM one torch decode needs: fp32 decoder activations at full resolution (the 128-channel up blocks hold a few
-# [128, H, W] tensors at once) plus the decoder weights. 4.4 GB was the whole Studio-side peak at 1024 px.
+# fp32 full-res activations (128-channel up blocks) and weights; 4.4 GB peak at 1024 px.
 _DECODE_BYTES_PER_PIXEL = 3072
 _DECODE_FIXED_BYTES = 512 << 20
 _DECODE_RESERVE_BYTES = 1 << 30
@@ -119,9 +116,8 @@ def decode_bytes(width: int, height: int) -> int:
 
 
 def fits_host_ram(width: int, height: int) -> bool:
-    """True when one image's torch decode leaves the reserve free in host RAM (unknown RAM: True). Images are
-    decoded one at a time, so the batch size does not change the need. Windows fails on commit, not on physical
-    RAM, so its commit headroom caps the reading as in the CPU VAE tiling budget."""
+    """True when one image's torch decode leaves the reserve free in host RAM (unknown RAM: True);
+    batch size does not matter, and Windows caps by commit headroom, not physical RAM."""
     try:
         from core.inference.diffusion_small_host import host_commit_mib, host_ram_mib
         available = host_ram_mib()[1]

@@ -28,6 +28,12 @@ import {
   sandboxFilePath,
 } from "@/components/assistant-ui/sandbox-files";
 
+import {
+  createHaystackCache,
+  haystackHasTerms,
+  matchesSearch,
+  searchTerms,
+} from "@/lib/search-match";
 import { cn } from "@/lib/utils";
 import { BookmarkIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import {
@@ -96,6 +102,7 @@ import type { ThreadRecord, MessageRecord } from "../types";
 import {
   buildNamedConversationsMarkdown,
   conversationExportBasename,
+  conversationModelLabel,
   createConversationMarkdownBuilder,
   createConversationMarkdownExporter,
 } from "../utils/conversation-markdown-export";
@@ -130,6 +137,9 @@ import { renderConversationPdf } from "../api/chat-export-api";
 import { planChatItemSources } from "../utils/project-source-plan";
 import { stripSearchImageTokens } from "../search-images/search-images.ts";
 import { saveMarkdownAsProjectSource } from "@/features/rag/api/save-markdown-source";
+
+const promptHaystack = createHaystackCache((entry: PromptEntry) => [entry.name, entry.text]);
+const listHaystack = createHaystackCache((entry: PromptListEntry) => [entry.name, ...entry.items]);
 
 function newId(): string {
   return crypto.randomUUID().replace(/-/g, "").slice(0, 12);
@@ -349,7 +359,10 @@ function messageToText(msg: { content: unknown; attachments?: unknown }): string
   return parts.join("\n\n");
 }
 
-function messageToMarkdown(msg: { content: unknown; attachments?: unknown }): string {
+function messageToMarkdown(
+  msg: { content: unknown; attachments?: unknown },
+  format: "markdown" | "pdf" = "markdown",
+): string {
   const normalizeToolResult = toolResultModelText;
   const blocks = contentBlocksToMarkdownBlocks(msg.content, normalizeToolResult);
   if (Array.isArray(msg.attachments)) {
@@ -367,7 +380,7 @@ function messageToMarkdown(msg: { content: unknown; attachments?: unknown }): st
       );
     }
   }
-  return renderConversationBlocks(blocks);
+  return renderConversationBlocks(blocks, format);
 }
 
 // OpenAI messages format: tool_calls + role tool, images as image_url, audio dropped.
@@ -606,17 +619,19 @@ export const exportConversationMarkdown = (
 
 async function loadConversationForHtml(
   threadId: string,
+  format: "html" | "pdf",
   title?: string,
   liveBranch?: string[] | null,
 ): Promise<NamedConversationHtml | null> {
   const messages = await loadDisplayedBranchMessages(threadId, { liveBranch });
   if (!messages) return null;
   const thread =
-    title === undefined
+    title === undefined || format === "pdf"
       ? await getStoredChatThread(threadId).catch(() => undefined)
       : undefined;
   return {
     title: title ?? (thread?.title?.trim() || "Conversation"),
+    model: format === "pdf" ? conversationModelLabel(thread?.modelId) || undefined : undefined,
     messages: await Promise.all(messages.map(async (msg) => {
       const images: string[] = [];
       const rest = {
@@ -630,7 +645,7 @@ async function loadConversationForHtml(
         content: stripSearchImageTokens(
           msg.role === "user" || msg.role === "system"
             ? messageToText(rest)
-            : messageToMarkdown(rest),
+            : messageToMarkdown(rest, format === "pdf" ? "pdf" : "markdown"),
         ),
         images,
       };
@@ -696,10 +711,14 @@ function takeDataImages(content: unknown, images: string[]): unknown {
   });
 }
 
-async function pdfBytes(title: string, body: string): Promise<Uint8Array> {
+async function pdfBytes(title: string, body: string, model?: string): Promise<Uint8Array> {
   const pending = toast.loading("Rendering PDF...");
   try {
-    return await renderConversationPdf(title, body);
+    if (body.includes('<code class="language-')) {
+      const { highlightPdfCode } = await import("../utils/pdf-code");
+      body = await highlightPdfCode(body);
+    }
+    return await renderConversationPdf(title, body, model);
   } finally {
     toast.dismiss(pending);
   }
@@ -710,7 +729,7 @@ async function exportConversationDocument(
   format: "html" | "pdf",
   liveBranch?: string[] | null,
 ): Promise<void> {
-  const conversation = await loadConversationForHtml(threadId, undefined, liveBranch);
+  const conversation = await loadConversationForHtml(threadId, format, undefined, liveBranch);
   if (!conversation) return;
   const body = buildConversationHtmlBody([conversation]);
   if (!body) { toast.info("No exportable content."); return; }
@@ -724,7 +743,7 @@ async function exportConversationDocument(
     return;
   }
   await downloadBlob(
-    await pdfBytes(conversation.title, body),
+    await pdfBytes(conversation.title, body, conversation.model),
     `${basename}.pdf`,
     CONVERSATION_PDF_MIME_TYPE,
   );
@@ -937,7 +956,7 @@ export async function exportBulkConversationsMerged(
   if (format === "html" || format === "pdf") {
     const conversations: NamedConversationHtml[] = [];
     for (const { id, title } of await titledConversations(threadIds)) {
-      const conversation = await loadConversationForHtml(id, title);
+      const conversation = await loadConversationForHtml(id, format, title);
       if (conversation) conversations.push(conversation);
     }
     const body = buildConversationHtmlBody(conversations);
@@ -946,7 +965,7 @@ export async function exportBulkConversationsMerged(
     await downloadBlob(
       format === "html"
         ? buildConversationHtmlDocument(title, body)
-        : await pdfBytes(title, body),
+        : await pdfBytes(title, body, conversations.length === 1 ? conversations[0].model : undefined),
       `${basename}.${format}`,
       exportMime(format),
     );
@@ -1042,13 +1061,13 @@ export async function exportBulkConversationsSeparate(
 
   for (const id of threadIds) {
     if (format === "html" || format === "pdf") {
-      const conversation = await loadConversationForHtml(id);
+      const conversation = await loadConversationForHtml(id, format);
       const body = conversation ? buildConversationHtmlBody([conversation]) : "";
       if (!conversation || !body) continue;
       files[`${id}.${ext}`] =
         format === "html"
           ? strToU8(buildConversationHtmlDocument(conversation.title, body))
-          : await pdfBytes(conversation.title, body);
+          : await pdfBytes(conversation.title, body, conversation.model);
       continue;
     }
     const content = await buildThreadContent(id, format);
@@ -1422,8 +1441,8 @@ async function importListsFromText(text: string, isCsv: boolean): Promise<{ coun
     for (const row of rows) {
       const cells = numbered ? row.slice(1) : row;
       const listName = cells[0]?.trim();
-      const promptText = cells[2]?.trim();
-      if (listName && promptText) {
+      const promptText = cells[2];
+      if (listName && promptText?.trim()) {
         const order = parseInt(cells[1] ?? "0", 10) || 0;
         const key = numbered ? row[0] : listName;
         if (!listMap.has(key)) listMap.set(key, { name: listName, items: [] });
@@ -2647,21 +2666,19 @@ export function PromptStorageDialog({
     [],
   );
 
+  const listTerms = useMemo(() => searchTerms(searchQuery), [searchQuery]);
+
   const filteredPrompts = useMemo(() => {
     const all = promptEntries ?? [];
-    if (!searchQuery.trim()) return all;
-    const q = searchQuery.toLowerCase();
-    return all.filter(
-      (e) => e.name.toLowerCase().includes(q) || e.text.toLowerCase().includes(q),
-    );
-  }, [promptEntries, searchQuery]);
+    if (listTerms.length === 0) return all;
+    return all.filter((e) => haystackHasTerms(promptHaystack(e), listTerms));
+  }, [promptEntries, listTerms]);
 
   const filteredLists = useMemo(() => {
     const all = promptLists ?? [];
-    if (!searchQuery.trim()) return all;
-    const q = searchQuery.toLowerCase();
-    return all.filter((e) => e.name.toLowerCase().includes(q));
-  }, [promptLists, searchQuery]);
+    if (listTerms.length === 0) return all;
+    return all.filter((e) => haystackHasTerms(listHaystack(e), listTerms));
+  }, [promptLists, listTerms]);
 
   // During render, not an effect, to avoid painting a blank pane; visible tab only.
   if (activeTab === "prompts") {
@@ -2686,15 +2703,14 @@ export function PromptStorageDialog({
   );
 
   const suggestions = useMemo(() => {
-    if (!searchQuery.trim()) return [];
-    const q = searchQuery.toLowerCase();
+    if (listTerms.length === 0) return [];
     const source: { name: string }[] =
       activeTab === "prompts" ? (promptEntries ?? []) : (promptLists ?? []);
     return source
-      .filter((e) => e.name.toLowerCase().includes(q))
+      .filter((e) => matchesSearch(listTerms, e.name))
       .slice(0, 7)
       .map((e) => e.name);
-  }, [searchQuery, activeTab, promptEntries, promptLists]);
+  }, [listTerms, activeTab, promptEntries, promptLists]);
 
   const handleUsePrompt = useCallback(
     (text: string) => {

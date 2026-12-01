@@ -128,10 +128,11 @@ def _checksum(weight):
         size = flat.element_size()
         if size == 2:
             flat = flat.view(torch.int16)
-        elif size == 4:
-            flat = flat.view(torch.int32)
         elif size == 1:
             flat = flat.view(torch.uint8)
+        else:
+            # Compare bits, not values: float64 |x| < 1 became 0, so all such weights matched.
+            flat = flat.view(torch.int32)
         total = 0
         for start in range(0, flat.numel(), _CHUNK):
             part = flat[start : start + _CHUNK].to(torch.int64).remainder_(_PRIME)
@@ -170,12 +171,28 @@ def _rewritten(quantizer, weight):
     if not isinstance(record, _RoundRecord) or record.state is None:
         quantizer.__dict__[_RECORD] = _adopted_record(weight, state)
         return False
-    return state != record.state and not _same_rounded_values(record, weight, state)
+    if state == record.state and not _unversioned_write(record, weight, state):
+        return False
+    return not _same_rounded_values(record, weight, state)
+
+
+def _unversioned_write(record, weight, state):
+    """Inference tensors have no version counter: compare values to the checksum; else False."""
+    if (
+        state is None
+        or state[1] is not None
+        or not isinstance(record, _RoundRecord)
+        or record.checksum is None
+    ):
+        return False
+    try:
+        return list(_checksum(weight)) != list(record.checksum[1])
+    except Exception:
+        return False
 
 
 def _adopted_record(weight, state):
-    """Record for a weight taken as already rounded (a loaded rounded checkpoint, a copied or unpickled model),
-    with its checksum, so a later device move of it is still recognised as rounded."""
+    """Rounded weight adopted on load, copy or unpickle; checksum survives device moves."""
     record = _RoundRecord(state)
     try:
         record.checksum = (state, _checksum(weight))
@@ -185,8 +202,7 @@ def _adopted_record(weight, state):
 
 
 def _same_rounded_values(record, weight, state):
-    """A weight with new storage or version (a device move: model.cpu(), .to()) that still holds the values
-    it was rounded to; adopts the new state when so. False without a rounding checksum to compare."""
+    """Still holds rounded values after a move: adopts new state. False without a checksum."""
     if record.checksum is None:
         return False
     try:
@@ -247,6 +263,11 @@ def _round_into(module, quantizer, weight):
     return True
 
 
+def _recipe(quantizer):
+    """The fake quantizer's type and config (dtype, granularity, mapping, ...): which grid its weight was rounded to."""
+    return f"{type(quantizer).__name__}:{getattr(quantizer, 'config', None)!r}"
+
+
 def _mark_rounded(module, state_dict, prefix, local_metadata):
     """state_dict hook on a rounded module: mark its weight as rounded while it still holds the rounded values."""
     quantizer = module._modules.get("weight_fake_quantizer")
@@ -267,7 +288,7 @@ def _mark_rounded(module, state_dict, prefix, local_metadata):
     try:
         if record.checksum is None or record.checksum[0] != state:
             record.checksum = (state, _checksum(weight))
-        local_metadata[_META] = record.checksum[1]
+        local_metadata[_META] = tuple(record.checksum[1]) + (_recipe(quantizer),)
     except Exception:
         pass
 
@@ -279,8 +300,7 @@ def _before_load(
     local_metadata = None,
     *args,
 ):
-    """load_state_dict pre hook on a rounded module: note the weight's state and whether the incoming
-    weight is already rounded (marked so by the state_dict that produced it, or the rounded one it holds)."""
+    """Notes whether the incoming weight is already rounded (marked, or held rounded)."""
     module.__dict__.pop(_SAME, None)
     quantizer = module._modules.get("weight_fake_quantizer")
     if quantizer is None or not quantizer.__dict__.get(_FLAG, False):
@@ -293,10 +313,13 @@ def _before_load(
     try:
         same = incoming.shape == weight.shape
         if same:
-            # The rounded weight state_dict() marked, unchanged since (any edit or replacement changes the
-            # checksum; checked before any dtype cast, which the checksum includes), still exact in this
-            # module's dtype, or the rounded values this module already holds.
-            marked = isinstance(marker, (tuple, list)) and list(_checksum(incoming)) == list(marker)
+            # The marker is a checksum taken before any dtype cast plus the quant recipe; a marked
+            # weight counts only if still exact in this dtype or held, not if rounded on another
+            # grid.
+            marked = isinstance(marker, (tuple, list)) and list(marker) == [
+                *_checksum(incoming),
+                _recipe(quantizer),
+            ]
             converted = incoming.to(device = weight.device, dtype = weight.dtype)
             if marked and converted.dtype != incoming.dtype:
                 marked = torch.equal(converted.to(incoming.dtype), incoming.to(converted.device))
@@ -315,11 +338,10 @@ def _after_load(module, incompatible_keys):
     same, before = info
     weight = module._parameters.get("weight")
     state = _weight_state(weight)
-    if state == before:
+    if state == before and not _unversioned_write(quantizer.__dict__.get(_RECORD), weight, state):
         return  # not written (for example a failed shape check)
     if same:
-        # Rounded values (another prepared model's state_dict, or this model's own): already on the grid. int8 /
-        # cactus fake quant is not idempotent, so rounding them again would move them.
+        # Rounded values are already on the grid; int8 / cactus fake quant is not idempotent.
         quantizer.__dict__[_RECORD] = _adopted_record(weight, state)
         return
     _unround(quantizer)

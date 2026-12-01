@@ -63,16 +63,14 @@
     queueButton() {
       return q('button[aria-label="Queue message"]');
     },
-    // Rendered under isQueueRunning && !thread.isRunning, where neither stopButton() nor
-    // queueButton() matches; without it that transient looks like a settled Send arm.
+    // Under isQueueRunning with an idle thread, stop and queue both miss; not a settled Send.
     stopQueuedButton() {
       return q('button[aria-label="Stop queued message"]');
     },
     isRunning() {
       return Boolean(D.stopButton() || D.queueButton());
     },
-    // Exactly one run-state control renders at a time and each is a different subtree, so arms
-    // showing different tokens differ in the scaffold for that reason.
+    // One run-state control renders at a time, each a different subtree, so scaffolds differ.
     runStateControl() {
       for (const name of RUN_STATE_CONTROLS) {
         if (byName("button", name)) return name;
@@ -83,8 +81,7 @@
     promptQueue() {
       return q('[aria-label^="Prompt queue,"]', D.threadRoot());
     },
-    // Narrower than isRunning(): "Queue message" also renders while a queued prompt waits on an idle
-    // thread. Research runs are deliberately invisible here; the seeder cannot start one.
+    // Narrower than isRunning: idle queued prompts show Queue; research runs are never seeded.
     generating() {
       if (D.stopButton()) return true;
       if (!D.queueButton()) return false;
@@ -452,12 +449,10 @@
   const FOLLOW_TICK_MS = 250;
   // Generous because a virtualizer with estimated heights can sit short of the bottom; under two lines.
   const FOLLOW_TOLERANCE_PX = 64;
-  // Two phases: attached (does it follow, gated) and detached after a deliberate scroll (it must
-  // not be yanked back, recorded separately). One number cannot score both.
+  // Attached (gated follow) and detached after scroll (must not be yanked) are scored apart.
   let detached = false;
   let suspended = 0;
-  // A run started after the gesture is a fresh intent to be at the end; re-attach only when such
-  // a run is seen at the bottom, since the film's scroll gesture never ends at the bottom.
+  // Re-attach only if a run started after the gesture is at bottom; gestures never end there.
   let runSeq = 0;
   let wasRunning = false;
   let detachedAtRun = 0;

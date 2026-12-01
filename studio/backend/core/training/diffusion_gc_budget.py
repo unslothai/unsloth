@@ -9,8 +9,8 @@ card idle. Step 1 measures the first block of each class; afterwards free memory
 recompute (same kernels, same inputs, so loss and gradients are unchanged). An out-of-memory error halves the kept set
 (every block checkpointed once nothing is left) and reruns the step from the same inputs.
 
-``UNSLOTH_DIFFUSION_GC_MODE``: unset or ``auto`` uses this plan on CUDA (not ROCm); ``plain`` checkpoints every block
-and ``partial`` every Nth, as before.
+``UNSLOTH_DIFFUSION_GC_MODE``: unset or ``auto`` uses this plan on CUDA and ROCm (unset leaves it off on a discrete
+Windows ROCm card, see rocm_windows_discrete); ``plain`` checkpoints every block and ``partial`` every Nth, as before.
 
 The blocks that stay checkpointed keep their long attention outputs (a selective checkpoint policy), so the backward
 recompute skips those kernels: a few percent of the card buys most of the attention forward. The plan charges every
@@ -25,6 +25,8 @@ import os
 from typing import Any, Optional
 
 GC_MODE_ENV = "UNSLOTH_DIFFUSION_GC_MODE"
+# Set on a block whose frozen weights block swap streams from host RAM (diffusion_block_swap).
+SWAPPED_ATTR = "_unsloth_block_swapped"
 # Free memory kept back after the plan: allocator fragmentation, the CUDA workspace, a preview round's VAE decode.
 _MARGIN_MIN_BYTES = 2 << 30
 _MARGIN_FRACTION = 0.10
@@ -37,12 +39,35 @@ def gc_budget_mode() -> str:
     return raw if raw in ("plain", "partial") else "auto"
 
 
-def _is_rocm() -> bool:
+def _mem_get_info() -> tuple[int, int]:
+    """(free, total) for budgets: Studio's trusted reading (Windows ROCm's WDDM free over-report capped), else torch."""
+    try:
+        from utils.hardware import trusted_mem_get_info
+    except ImportError:  # the trainer outside Studio's backend
+        import torch
+        return torch.cuda.mem_get_info()
+    return trusted_mem_get_info()
+
+
+def rocm_windows_discrete(device = "cuda") -> bool:
+    """Discrete Radeon under Windows ROCm: WDDM reports the whole card free and spills to host RAM,
+    so OOM step-down never fires; measured only on gfx1151. Never raises; unknown is False."""
+    import sys
+
+    if sys.platform != "win32":
+        return False
     try:
         import torch
-        return bool(getattr(torch.version, "hip", None))
+        from core.inference.rocm_bf16 import is_rocm_torch
+
+        if not is_rocm_torch(torch):
+            return False
+        from core.inference.host_pinning import device_integrated_status
+
+        # Positive discrete evidence only: an unreadable property must not turn an APU's budgets off.
+        return device_integrated_status(device) is False
     except Exception:  # noqa: BLE001
-        return True
+        return False
 
 
 def _owner(function: Any) -> Any:
@@ -78,8 +103,7 @@ def _memory_allocated() -> int:
 
 
 SAVE_ATTENTION_ENV = "UNSLOTH_DIFFUSION_GC_SAVE_ATTENTION"
-# Attention calls with at least this many keys keep their outputs; shorter ones (Wan's 512-token text cross-attention)
-# cost little to recompute next to the bytes they would hold.
+# Calls with >= this many keys keep outputs; Wan's 512-token text cross-attn is cheap to redo.
 _SAVE_ATTENTION_MIN_KEYS = 1024
 
 
@@ -97,8 +121,7 @@ def _attention_ops() -> frozenset:
 
 
 def _attention_bytes(args: tuple) -> int:
-    """Bytes an attention kernel's kept outputs hold: the output (query shape, value head size) and an fp32
-    logsumexp per query row."""
+    """Kept output bytes: query shape with value head size, plus fp32 logsumexp per query row."""
     q = args[0] if args else None
     v = args[2] if len(args) > 2 else None
     if getattr(q, "ndim", 0) < 2:
@@ -135,17 +158,68 @@ def save_attention_context_fn(on_save: Optional[Any] = None) -> Optional[Any]:
     if not ops:
         return None
 
+    def keeps(op: Any, args: tuple) -> bool:
+        if op not in ops:
+            return False
+        key = args[1] if len(args) > 1 else None
+        return getattr(key, "ndim", 0) >= 2 and key.shape[-2] >= _SAVE_ATTENTION_MIN_KEYS
+
     def policy(ctx: Any, op: Any, *args: Any, **kwargs: Any) -> Any:
-        if op in ops:
-            key = args[1] if len(args) > 1 else None
-            if getattr(key, "ndim", 0) >= 2 and key.shape[-2] >= _SAVE_ATTENTION_MIN_KEYS:
-                # torch 2.10 / 2.11 ask again during the recompute: count the first pass only.
-                if on_save is not None and not getattr(ctx, "is_recompute", False):
-                    on_save(_attention_bytes(args))
-                return save
+        if keeps(op, args):
+            # torch 2.10 / 2.11 ask again during the recompute: count the first pass only.
+            if on_save is not None and not getattr(ctx, "is_recompute", False):
+                on_save(_attention_bytes(args))
+            return save
         return recompute
 
-    return functools.partial(create, policy)
+    def contexts() -> tuple:
+        forward, recompute_ctx = create(policy)
+        return _private_saved_outputs(forward, keeps), recompute_ctx
+
+    return contexts
+
+
+def _private_saved_outputs(caching: Any, keeps: Any) -> Any:
+    """Hand the caller a copy of each kept output: Inductor reuses the buffer in place, corrupting the cache (pytorch #201158)."""
+    cls = _private_caching_class(type(caching))
+    if cls is None:
+        return caching
+    caching.__class__ = cls
+    caching._unsloth_keeps = keeps
+    return caching
+
+
+@functools.lru_cache(maxsize = None)
+def _private_caching_class(base: type) -> Optional[type]:
+    """Subclass (not a second stacked mode) of torch's caching mode; None if not a TorchDispatchMode."""
+    try:
+        import torch
+        from torch.utils._python_dispatch import TorchDispatchMode
+        if not (isinstance(base, type) and issubclass(base, TorchDispatchMode)):
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+
+    def _copy(t: Any) -> Any:
+        # Fake / functional tensors mean compile tracing: nothing is replayed.
+        return t.clone() if type(t) is torch.Tensor else t
+
+    class _PrivateSavedOutputs(base):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            out = super().__torch_dispatch__(func, types, args, kwargs)
+            if self._unsloth_keeps(func, args):
+                # Mode is off the stack here, so the copy is not cached.
+                return torch.utils._pytree.tree_map(_copy, out)
+            return out
+
+    _PrivateSavedOutputs.__name__ = base.__name__
+    return _PrivateSavedOutputs
 
 
 class _Checkpoint:
@@ -164,7 +238,6 @@ class _Checkpoint:
         self.saved_attention_bytes += int(nbytes)
 
     def drop_saved_attention(self) -> bool:
-        """Recompute attention again from the next call on; returns whether outputs were being kept."""
         had = self.context_fn is not None and self.saved_attention > 0
         self.context_fn = None
         return had
@@ -183,8 +256,14 @@ class _Checkpoint:
 class BudgetedCheckpoint:
     """``gradient_checkpointing_func`` for a diffusers model: checkpoints every block except those in ``keep``."""
 
-    def __init__(self, base: Optional[Any] = None):
+    def __init__(
+        self,
+        base: Optional[Any] = None,
+        swapped: Optional[Any] = None,
+    ):
         self.base = base or _Checkpoint(save_attention = True)
+        # Checkpoint for block-swapped blocks: every op recomputed, no selective policy.
+        self.swapped = swapped or _Checkpoint(save_attention = False)
         self.keep: frozenset = frozenset()
         self.probing = True
         self.planned = False
@@ -220,6 +299,10 @@ class BudgetedCheckpoint:
 
     def __call__(self, function: Any, *args: Any, **kwargs: Any) -> Any:
         owner = _owner(function)
+        if getattr(owner, SWAPPED_ATTR, False):
+            # Swapped blocks are always checkpointed (never measured or planned): swap hooks copy
+            # next block's weights in reverse on recompute, which selective checkpoints reject.
+            return self.swapped(function, *args, **kwargs)
         idx = self._block_index(owner)
         if self.probing and not self.disabled:
             cls = type(owner).__name__
@@ -287,7 +370,6 @@ class BudgetedCheckpoint:
 
     @property
     def spare_bytes(self) -> int:
-        """Planned room the kept activations leave unused (0 once disabled or stepped down)."""
         if self.disabled or self.step_downs:
             return 0
         return max(0, self.headroom - self.kept_bytes)
@@ -299,7 +381,7 @@ class BudgetedCheckpoint:
             return 0
         try:
             import torch
-            free, _total = torch.cuda.mem_get_info()
+            free, _total = _mem_get_info()
             avail = int(free) + int(torch.cuda.memory_reserved())
         except Exception:  # noqa: BLE001 -- unknown: cache nothing
             return 0
@@ -355,8 +437,7 @@ class BudgetedCheckpoint:
 
     @property
     def can_retry(self) -> bool:
-        """A fully checkpointed rerun would use less memory than this step: measuring, blocks kept, or attention
-        outputs kept for the checkpointed blocks."""
+        """True if measuring or anything is kept; a fully checkpointed rerun uses less."""
         return not self.disabled and (self.probing or bool(self.keep) or self._saving_attention)
 
     @property
@@ -455,7 +536,7 @@ def plan_from_device(
         # The optimizer's first step allocates its moments, which every later step carries.
         projected = int(fb_peak) + max(0, torch.cuda.memory_allocated() - int(alloc_before_step))
         projected += max(0, int(held_bytes))
-        free, total = torch.cuda.mem_get_info()
+        free, total = _mem_get_info()
         kept = budget.plan(
             projected, free, torch.cuda.memory_reserved(), total, max_canvas_area = max_canvas_area
         )
@@ -590,9 +671,13 @@ def is_out_of_memory(exc: BaseException) -> bool:
 
 
 def enable_budgeted_checkpointing(model: Any, device: str) -> Optional[BudgetedCheckpoint]:
-    """Install the budgeted checkpoint on a diffusers model; None when the mode, device or model does not allow it
-    (the caller then checkpoints every block as before)."""
-    if gc_budget_mode() != "auto" or device != "cuda" or _is_rocm():
+    """None when the mode, device or model disallows it; callers then checkpoint every block."""
+    if gc_budget_mode() != "auto" or device != "cuda":
+        return None
+    # Off on a discrete Windows ROCm card until measured; UNSLOTH_DIFFUSION_GC_MODE=auto (set explicitly) opts in.
+    if (os.environ.get(GC_MODE_ENV, "") or "").strip().lower() != "auto" and rocm_windows_discrete(
+        device
+    ):
         return None
     enable = getattr(model, "enable_gradient_checkpointing", None)
     if not callable(enable):
