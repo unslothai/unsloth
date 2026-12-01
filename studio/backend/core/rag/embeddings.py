@@ -1514,6 +1514,21 @@ def encode_with_identity(
     return vectors, _identity(_is_llama_backend(served), name, served, served_identity)
 
 
+def encode_media_with_identity(images: list[bytes], *, model_name: str | None = None):
+    """Image/frame JPEG bytes to vectors in the text space; only a llama-server GGUF with a vision projector can."""
+    from .media import MediaEmbeddingUnsupported
+
+    name = model_name or config.effective_embedding_model()
+    # Decided before building: a text-only backend would otherwise load (or download) just to refuse.
+    if _backend_choice(_raw_backend(), name, _forced_backends.get(name)) not in _LLAMA_ALIASES:
+        raise MediaEmbeddingUnsupported()
+    backend = _get_backend(model_name)
+    if not _is_llama_backend(backend):
+        raise MediaEmbeddingUnsupported()
+    vectors = backend.encode_media(images, model_name = model_name)
+    return vectors, _identity(True, name, backend, backend.served_embedding_identity())
+
+
 def warm(model_name: str | None = None) -> None:
     """Eagerly load the embedder so the first real request isn't slow."""
     _get_backend(model_name).warm(model_name = model_name)

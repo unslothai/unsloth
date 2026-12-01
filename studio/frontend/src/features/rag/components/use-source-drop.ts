@@ -15,9 +15,9 @@ import {
   useState,
 } from "react";
 import {
-  SUPPORTED_SOURCES_HINT,
-  isSupportedSourceName,
-  partitionSupported,
+  SUPPORTED_LIBRARY_SOURCES_HINT,
+  isSupportedLibrarySourceName,
+  partitionLibrarySupported,
 } from "./source-drop-policy";
 import { type RagUploadItem, uploadItemFromIntent } from "./use-rag-documents";
 
@@ -60,13 +60,13 @@ export function useSourceDrop({
       names.length === 1
         ? `Can't add ${names[0]}`
         : `Can't add ${names.length} files`,
-      { description: SUPPORTED_SOURCES_HINT },
+      { description: SUPPORTED_LIBRARY_SOURCES_HINT },
     );
   }, []);
 
   const addNativePaths = useCallback(
     async (paths: string[]) => {
-      const { supported, unsupported } = partitionSupported(
+      const { supported, unsupported } = partitionLibrarySupported(
         paths,
         nativeFileName,
       );
@@ -149,16 +149,16 @@ export function useSourceDrop({
         toast.info(reason);
         return;
       }
-      void filesFromDrop(event.dataTransfer, isSupportedSourceName).then(
+      void filesFromDrop(event.dataTransfer, isSupportedLibrarySourceName).then(
         ({ files, truncated, hadFolder }) => {
-          const { supported, unsupported } = partitionSupported(
+          const { supported, unsupported } = partitionLibrarySupported(
             files,
             (file) => file.name,
           );
           if (!hadFolder) reportUnsupported(unsupported);
           if (hadFolder && supported.length === 0) {
             toast.info("No supported files in that folder", {
-              description: SUPPORTED_SOURCES_HINT,
+              description: SUPPORTED_LIBRARY_SOURCES_HINT,
             });
           }
           if (truncated > 0) {

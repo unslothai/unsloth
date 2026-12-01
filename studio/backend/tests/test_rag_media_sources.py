@@ -1,0 +1,311 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Image and video RAG sources: pixels embedded by a multimodal GGUF embedder (issue 20478)."""
+
+import io
+import time
+
+import numpy as np
+import pytest
+
+from core.rag import config, embeddings, ingestion, media, reembed, store
+from core.rag.embed_llama_server import LlamaServerBackend
+from storage import rag_db
+
+
+def _png(
+    path,
+    size = (1600, 1200),
+    color = "red",
+):
+    from PIL import Image
+    Image.new("RGB", size, color).save(path)
+    return str(path)
+
+
+def _mp4(
+    path,
+    seconds = 3,
+    fps = 10,
+):
+    av = pytest.importorskip("av")
+    with av.open(str(path), "w") as out:
+        stream = out.add_stream("mpeg4", rate = fps)
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+        for i in range(seconds * fps):
+            frame = av.VideoFrame.from_ndarray(
+                np.full((48, 64, 3), (i * 7) % 255, dtype = np.uint8), format = "rgb24"
+            )
+            for packet in stream.encode(frame):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+    return str(path)
+
+
+@pytest.fixture
+def stub_media(stub_embeddings, monkeypatch):
+    calls = []
+
+    def fake(images, *, model_name = None):
+        calls.append(len(images))
+        rows = [
+            np.roll(np.eye(stub_embeddings, dtype = np.float32)[0], i) for i in range(len(images))
+        ]
+        return rows, "llama-server:stub"
+
+    monkeypatch.setattr(embeddings, "encode_media_with_identity", fake)
+    return calls
+
+
+def _wait(job_id, timeout = 30.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        status = ingestion.get_job_status(job_id)
+        if status and status["status"] in ("completed", "failed"):
+            return status
+        time.sleep(0.05)
+    raise AssertionError("ingestion did not finish")
+
+
+def test_frame_times_cap_and_spacing(monkeypatch):
+    monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 5.0)
+    monkeypatch.setattr(config, "VIDEO_MAX_FRAMES", 4)
+    assert media.frame_times(2.0) == [0.0]
+    assert media.frame_times(12.0) == [0.0, 5.0, 10.0]
+    # Long clips widen the interval rather than exceed the cap.
+    assert media.frame_times(400.0) == [0.0, 100.0, 200.0, 300.0]
+    assert media.frame_times(0.0) == [0.0]
+
+
+def test_image_items_downscale_to_jpeg(tmp_path, monkeypatch):
+    from PIL import Image
+
+    monkeypatch.setattr(config, "MEDIA_MAX_EDGE", 512)
+    items = media.items(_png(tmp_path / "a.png"), "a.png")
+    assert [i.text for i in items] == ["[Image] a.png"]
+    assert items[0].kind == "image"
+    with Image.open(io.BytesIO(items[0].jpeg)) as image:
+        assert image.format == "JPEG" and max(image.size) == 512
+
+
+def test_video_items_one_per_sampled_frame(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 1.0)
+    items = media.items(_mp4(tmp_path / "clip.mp4", seconds = 3), "clip.mp4")
+    assert [i.text for i in items] == [
+        "[Video] clip.mp4 at 0:00",
+        "[Video] clip.mp4 at 0:01",
+        "[Video] clip.mp4 at 0:02",
+    ]
+    assert {i.kind for i in items} == {"video"}
+    # Deterministic, so reembed pairs frames with stored chunks.
+    again = media.items(str(tmp_path / "clip.mp4"), "clip.mp4")
+    assert [i.jpeg for i in again] == [i.jpeg for i in items]
+
+
+def test_media_exts_stay_out_of_linked_folders_and_chat():
+    assert not (config.MEDIA_SOURCE_EXTS & config.UPLOAD_EXTS)
+    assert ".png" in config.MEDIA_SOURCE_EXTS and ".mp4" in config.MEDIA_SOURCE_EXTS
+
+
+def test_image_ingests_as_one_image_chunk(rag_home, stub_media, tmp_path):
+    path = _png(tmp_path / "beach.png")
+    scope = store.kb_scope("K1")
+    doc_id, job_id = ingestion.start_ingestion(scope, "K1", None, "beach.png", path)
+    assert _wait(job_id)["status"] == "completed"
+    conn = rag_db.get_connection()
+    try:
+        doc = store.get_document(conn, doc_id)
+        rows = conn.execute(
+            "SELECT text, kind FROM chunks WHERE document_id=?", (doc_id,)
+        ).fetchall()
+    finally:
+        conn.close()
+    assert doc["status"] == "completed" and doc["embedding_model"] == "llama-server:stub"
+    assert [(r["text"], r["kind"]) for r in rows] == [("[Image] beach.png", "image")]
+    assert stub_media == [1]
+
+
+def test_video_ingests_one_chunk_per_frame(rag_home, stub_media, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 1.0)
+    path = _mp4(tmp_path / "talk.mp4", seconds = 3)
+    scope = store.project_scope("P1")
+    doc_id, job_id = ingestion.start_ingestion(scope, None, None, "talk.mp4", path)
+    assert _wait(job_id)["status"] == "completed"
+    conn = rag_db.get_connection()
+    try:
+        kinds = [
+            r["kind"]
+            for r in conn.execute("SELECT kind FROM chunks WHERE document_id=?", (doc_id,))
+        ]
+    finally:
+        conn.close()
+    assert kinds == ["video"] * 3
+
+
+def test_text_only_embedder_fails_media_with_a_clear_message(rag_home, stub_embeddings, tmp_path):
+    # stub_embeddings pins sentence-transformers, which cannot embed pixels.
+    path = _png(tmp_path / "x.png")
+    doc_id, job_id = ingestion.start_ingestion(store.kb_scope("K1"), "K1", None, "x.png", path)
+    status = _wait(job_id)
+    assert status["status"] == "failed"
+    assert "EmbeddingGemma 2" in status["error"]
+
+
+def test_upload_routes_accept_media(rag_home):
+    from routes import rag as rag_routes
+
+    class _Up:
+        filename = "photo.JPG"
+        file = io.BytesIO(b"\xff\xd8\xff" + b"0" * 64)
+
+    stored, name, _ = rag_routes._resolve_document_upload(_Up(), None, config.MEDIA_SOURCE_EXTS)
+    assert name == "photo.JPG" and stored.endswith(".jpg")
+    from fastapi import HTTPException
+
+    class _Bad:
+        filename = "tool.exe"
+        file = io.BytesIO(b"MZ")
+
+    with pytest.raises(HTTPException):
+        rag_routes._resolve_document_upload(_Bad(), None, config.MEDIA_SOURCE_EXTS)
+
+
+def test_reembed_reloads_pixels_for_media_documents(rag_home, stub_media, tmp_path):
+    path = _png(tmp_path / "chart.png")
+    scope = store.kb_scope("K1")
+    doc_id, job_id = ingestion.start_ingestion(scope, "K1", None, "chart.png", path)
+    assert _wait(job_id)["status"] == "completed"
+    conn = rag_db.get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT id, text, kind FROM chunks WHERE document_id=?", (doc_id,)
+        ).fetchall()
+        stored = conn.execute("SELECT stored_path FROM documents WHERE id=?", (doc_id,)).fetchone()
+    finally:
+        conn.close()
+    stub_media.clear()
+    vectors, identity = reembed._media_vectors(rows, stored, None, None)
+    assert identity == "llama-server:stub" and len(vectors) == 1 and stub_media == [1]
+
+
+def test_reembed_falls_back_to_label_text_without_a_media_embedder(
+    rag_home, stub_media, tmp_path, monkeypatch
+):
+    path = _png(tmp_path / "chart.png")
+    doc_id, job_id = ingestion.start_ingestion(store.kb_scope("K1"), "K1", None, "chart.png", path)
+    assert _wait(job_id)["status"] == "completed"
+
+    def refuse(images, *, model_name = None):
+        raise media.MediaEmbeddingUnsupported()
+
+    monkeypatch.setattr(embeddings, "encode_media_with_identity", refuse)
+    conn = rag_db.get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT id, text, kind FROM chunks WHERE document_id=?", (doc_id,)
+        ).fetchall()
+        stored = conn.execute("SELECT stored_path FROM documents WHERE id=?", (doc_id,)).fetchone()
+    finally:
+        conn.close()
+    assert reembed._media_vectors(rows, stored, None, None) == (None, None)
+
+
+def test_pick_mmproj_prefers_configured_variant(monkeypatch):
+    monkeypatch.setattr(config, "EMBED_MMPROJ_VARIANT", "Q8_0")
+    names = ["m-F16.gguf", "mmproj-F16.gguf", "mmproj-Q8_0.gguf", "mmproj-BF16.gguf"]
+    assert LlamaServerBackend._pick_mmproj(names) == "mmproj-Q8_0.gguf"
+    monkeypatch.setattr(config, "EMBED_MMPROJ_VARIANT", "Q4_0")
+    assert LlamaServerBackend._pick_mmproj(names) == "mmproj-F16.gguf"
+    assert LlamaServerBackend._pick_mmproj(["model-F16.gguf"]) is None
+
+
+def test_build_cmd_adds_mmproj_only_when_given():
+    backend = LlamaServerBackend.__new__(LlamaServerBackend)
+    plain = backend._build_cmd("llama-server", "m.gguf", 1, use_gpu = False, pooling = "mean")
+    assert "--mmproj" not in plain
+    with_proj = backend._build_cmd(
+        "llama-server", "m.gguf", 1, use_gpu = False, pooling = "mean", mmproj = "p.gguf"
+    )
+    assert with_proj[-2:] == ["--mmproj", "p.gguf"]
+
+
+def test_resolve_mmproj_finds_projector_in_snapshot(tmp_path):
+    snap = tmp_path / "models--unsloth--embeddinggemma-2-GGUF" / "snapshots" / "abc"
+    (snap / "sub").mkdir(parents = True)
+    model = snap / "sub" / "embeddinggemma-2-F16.gguf"
+    model.write_bytes(b"x")
+    (snap / "mmproj-Q8_0.gguf").write_bytes(b"x")
+    backend = LlamaServerBackend.__new__(LlamaServerBackend)
+    assert backend._resolve_mmproj(str(model), fetch = False) == str(snap / "mmproj-Q8_0.gguf")
+
+
+def test_resolve_mmproj_local_dir_without_projector(tmp_path):
+    model = tmp_path / "bge.gguf"
+    model.write_bytes(b"x")
+    backend = LlamaServerBackend.__new__(LlamaServerBackend)
+    assert backend._resolve_mmproj(str(model), fetch = False) is None
+    with pytest.raises(media.MediaEmbeddingUnsupported):
+        backend._resolve_mmproj(str(model))
+
+
+def _fake_backend(monkeypatch, *, mmproj):
+    backend = LlamaServerBackend()
+    backend._model_path, backend._model_repo, backend._model_pooling = "m.gguf", "r", "mean"
+    backend._mmproj_path = mmproj
+    posted, restarts = [], []
+    monkeypatch.setattr(backend, "_ensure_ready", lambda model_name = None: None)
+    monkeypatch.setattr(backend, "_restart", lambda model_name = None: restarts.append(1))
+    monkeypatch.setattr(
+        backend,
+        "_server_props",
+        lambda: {"media_marker": "<__media_x__>", "modalities": {"vision": True}},
+    )
+
+    def post(
+        path,
+        payload,
+        model_name = None,
+    ):
+        posted.append((path, payload))
+        return [{"index": i, "embedding": [[3.0, 4.0]]} for i in range(len(payload["content"]))]
+
+    monkeypatch.setattr(backend, "_post_active", post)
+    return backend, posted, restarts
+
+
+def test_encode_media_posts_server_marker_and_normalizes(monkeypatch):
+    backend, posted, restarts = _fake_backend(monkeypatch, mmproj = "p.gguf")
+    out = backend.encode_media([b"a", b"b"])
+    assert restarts == []
+    path, payload = posted[0]
+    assert path == "/embeddings"
+    assert [c["prompt_string"] for c in payload["content"]] == ["<__media_x__>"] * 2
+    np.testing.assert_allclose(out, [[0.6, 0.8], [0.6, 0.8]], rtol = 1e-6)
+    backend._shutdown()
+
+
+def test_encode_media_refusal_leaves_the_text_server_alone(monkeypatch):
+    backend, posted, restarts = _fake_backend(monkeypatch, mmproj = None)
+
+    def refuse(path, *, fetch = True):
+        raise media.MediaEmbeddingUnsupported()
+
+    monkeypatch.setattr(backend, "_resolve_mmproj", refuse)
+    with pytest.raises(media.MediaEmbeddingUnsupported):
+        backend.encode_media([b"a"])
+    assert restarts == [] and posted == [] and backend._media_wanted is False
+    backend._shutdown()
+
+
+def test_frontend_media_list_matches_backend():
+    import re
+    from pathlib import Path
+
+    policy = (
+        Path(__file__).resolve().parents[2]
+        / "frontend/src/features/rag/components/source-drop-policy.ts"
+    ).read_text(encoding = "utf-8")
+    block = re.search(r"RAG_MEDIA_SOURCE_EXTENSIONS = \[(.*?)\]", policy, re.S).group(1)
+    assert set(re.findall(r'"(\.[a-z0-9]+)"', block)) == set(config.MEDIA_SOURCE_EXTS)
