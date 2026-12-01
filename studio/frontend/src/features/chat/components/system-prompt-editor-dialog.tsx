@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -16,7 +17,7 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { BracesIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useState } from "react";
+import { useId, useState } from "react";
 
 const PROMPT_VARIABLE_PATTERN = /{{\s*[a-zA-Z_$][a-zA-Z0-9_$.-]*\s*}}/;
 
@@ -117,6 +118,7 @@ function SystemPromptEditorBody({
   const [variablesDraft, setVariablesState] = useState(
     draft?.systemVariables ?? systemVariables,
   );
+  const clearDefaultId = useId();
   const [clearDefault, setClearDefault] = useState(draft?.clearDefault ?? false);
   const setPromptDraft = (value: string, includeDefault = false) => {
     setClearDefault(includeDefault);
@@ -179,7 +181,7 @@ function SystemPromptEditorBody({
             </Button>
           </div>
           <p className="text-ui-11 text-muted-foreground">
-            {clearDefault ? "Save clears this prompt for this chat and new chats." : helperText}
+            {helperText}
           </p>
         </div>
         {variablesOpen ? (
@@ -251,27 +253,34 @@ function SystemPromptEditorBody({
           />
         </div>
       </div>
-      <DialogFooter className="flex-wrap gap-2 sm:justify-between">
-        <Button
-          type="button"
-          variant="ghost"
-          onClick={() => setPromptDraft("")}
-          disabled={saving || (!promptDraft && !clearDefault)}
-          className="text-muted-foreground"
-        >
-          {clearLabel}
-        </Button>
-        {canClearDefault && (
+      <DialogFooter className="flex-row flex-wrap items-center gap-x-3 gap-y-2 sm:justify-between">
+        {canClearDefault && !promptDraft ? (
+          <label
+            htmlFor={clearDefaultId}
+            className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground"
+          >
+            <Checkbox
+              id={clearDefaultId}
+              autoFocus={clearDefault}
+              checked={clearDefault}
+              onCheckedChange={(checked) => setPromptDraft("", checked === true)}
+              disabled={saving}
+            />
+            Also clear for new chats
+          </label>
+        ) : (
           <Button
             type="button"
             variant="ghost"
-            onClick={() => setPromptDraft("", true)}
-            disabled={saving || clearDefault}
+            size="sm"
+            onClick={() => setPromptDraft("", canClearDefault)}
+            disabled={saving || !promptDraft}
+            className="text-muted-foreground"
           >
-            Clear for this and new chats
+            {clearLabel}
           </Button>
         )}
-        <div className="flex flex-wrap gap-2">
+        <div className="ml-auto flex gap-2">
           <Button type="button" variant="ghost" onClick={onClose} disabled={saving}>
             Cancel
           </Button>

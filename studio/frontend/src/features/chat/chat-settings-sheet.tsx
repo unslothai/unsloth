@@ -1752,7 +1752,7 @@ export function ChatSettingsPanel({
         systemPrompt={currentSystemPrompt}
         systemVariables={currentSystemVariables}
         onSave={saveSystemPromptEditor}
-        clearLabel={activeThreadId ? "Clear for this chat" : "Clear for new chats"}
+        clearLabel="Clear"
         canClearDefault={editorContext.current.inherited}
         saveDisabled={!settingsHydrated}
         draft={systemPromptEditorDraft}
