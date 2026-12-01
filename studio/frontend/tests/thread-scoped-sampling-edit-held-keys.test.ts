@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { register } from "node:module";
 import test, { type TestContext } from "node:test";
 
@@ -16,6 +17,9 @@ const { deepMerge, settingsHttp } = await import("./helpers/store-stubs/settings
 const { threadRows } = await import("./helpers/store-stubs/chat-history-storage.ts");
 const { editedSamplingKey, mergeBackendRecommendedInference } = await import(
   "../src/features/chat/presets/preset-policy.ts"
+);
+const { copyChatEditedSamplingKeys } = await import(
+  "../src/features/chat/utils/chat-edited-sampling-keys.ts"
 );
 const { sanitizeThreadScopedSettings } = await import(
   "../src/features/chat/utils/thread-scoped-settings.ts"
@@ -54,8 +58,10 @@ interface Store {
 
 let scenario = 0;
 
-async function world(t: TestContext, { reload = false } = {}) {
-  const tick = enableCountedTimers(t);
+async function world(
+  t: TestContext,
+  { reload = false, tick = enableCountedTimers(t) }: { reload?: boolean; tick?: (ms: number) => void } = {},
+) {
   scenario += 1;
   if (!reload) {
     settingsHttp.settings = {};
@@ -79,6 +85,7 @@ async function world(t: TestContext, { reload = false } = {}) {
     });
   await state().hydratePersistedSettings();
   return {
+    tick,
     state,
     drain,
     think: qwen.applyQwenThinkingParams,
@@ -275,4 +282,65 @@ test("choosing Default in a chat ends its earlier slider edits", async (t) => {
   await w.drain();
   assert.equal(w.state().params.temperature, 0.6);
   assert.equal(w.state().params.topK, 30);
+});
+
+test("Reset in a chat lets the Qwen thinking switch move the sliders again", async (t) => {
+  const w = await world(t);
+  w.open("A");
+  w.load(QWEN);
+  await w.drain();
+  w.moveTemperature(0.2);
+  await w.drain();
+  const recommended = { temperature: 0.6, topP: 0.95, topK: 20, minP: 0 };
+  w.state().setParams({ ...w.state().params, ...recommended } as never);
+  w.state().releasePresetEditedKeys(Object.keys(recommended) as never);
+  await w.drain();
+  w.think(false);
+  await w.drain();
+  assert.equal(w.state().params.temperature, 0.7);
+});
+
+test("two tabs keep each other's chat edit markers", async (t) => {
+  const one = await world(t);
+  const two = await world(t, { reload: true, tick: one.tick });
+  one.open("A");
+  one.load(QWEN);
+  await one.drain();
+  two.open("B");
+  two.load(QWEN);
+  await two.drain();
+  two.think(false);
+  await two.drain();
+  one.moveTemperature(0.7);
+  await one.drain();
+  two.move("topK", 30);
+  await two.drain();
+  assert.deepEqual(JSON.parse(localStorageFake.get("unsloth_chat_edited_sampling_keys") ?? "{}"), {
+    A: ["temperature"],
+    B: ["topK"],
+  });
+});
+
+test("a forked chat keeps the source chat's edits from the Qwen thinking switch", async (t) => {
+  const w = await world(t);
+  w.open("A");
+  w.load(QWEN);
+  await w.drain();
+  w.moveTemperature(0.7);
+  await w.drain();
+  threadRows.rows.set("F", { ...threadRows.rows.get("A") });
+  copyChatEditedSamplingKeys("A", "F");
+  assert.match(
+    readFileSync(new URL("../src/features/chat/api/chat-api.ts", import.meta.url), "utf8"),
+    /copyChatEditedSamplingKeys\(threadId, args\.newThreadId\);\s*notifyChatHistoryUpdated/,
+  );
+
+  w.open("F");
+  await w.drain();
+  w.think(false);
+  await w.drain();
+  w.think(true);
+  await w.drain();
+  assert.equal(w.state().params.temperature, 0.7);
+  assert.equal(w.state().params.topP, 0.95);
 });
