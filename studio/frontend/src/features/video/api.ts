@@ -126,8 +126,7 @@ export interface VideoStatus {
   baked_loras?: string[];
   baked_lora_specs?: LoraSpecInput[];
   lora_refusal?: string | null;
-  // "baked" when the load merged its LoRA set into the denoiser, "side_branch" when MiniMax-H3 runs it unmerged;
-  // absent on an older backend.
+  // "baked" or "side_branch" (MiniMax-H3 runs it unmerged); absent on an older backend.
   lora_fuse?: string | null;
   // Multi-card placement and why; null for a one-card load.
   multi_gpu?: MultiGpuStatus | null;

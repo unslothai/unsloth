@@ -311,7 +311,6 @@ def test_download_planners_decide_before_planning_the_denoiser():
 
 
 def test_lora_fuse_status_names_the_unmerged_side_branch(tmp_path, monkeypatch):
-    # The side branch keeps the released weights and runs the adapter math every render: status must not call it baked.
     monkeypatch.delenv(video_lora.SIDE_BRANCH_ENV, raising = False)
     path, _ = _community(tmp_path)
     pipe = torch.nn.Module()
@@ -319,7 +318,6 @@ def test_lora_fuse_status_names_the_unmerged_side_branch(tmp_path, monkeypatch):
     video_lora.attach_side_branch_(pipe.transformer, [(path, 1.0)], family = H3)
     video_lora.mark_baked(pipe, (("c", path, 1.0),), [{"id": "c", "weight": 1.0}])
     assert video_lora.lora_fuse_status(pipe) == "side_branch"
-    # The cache writers' adapted-model marker stays set on both the pipe and the denoiser.
     assert getattr(pipe, video_lora.LORAS_BAKED_ATTR) is True
     assert getattr(pipe.transformer, video_lora.LORAS_BAKED_ATTR) is True
 

@@ -114,8 +114,6 @@ def test_a_live_unknown_root_override_is_still_refused():
 
 
 def test_retired_graph_leaves_no_link_in_an_accelerate_offload_hook():
-    """Model CPU offload (accelerate add_hook_to_module) keeps the forward it wrapped in ``_old_forward``: it calls it
-    every step and puts it back as ``module.forward`` when the hook is removed, so a retired graph must not stay there."""
     acc = pytest.importorskip("accelerate.hooks", reason = "accelerate is not importable here")
 
     class Denoiser(torch.nn.Module):

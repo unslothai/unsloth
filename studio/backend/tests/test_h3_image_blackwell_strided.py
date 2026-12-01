@@ -284,7 +284,6 @@ def test_an_explicit_cudnn_pick_keeps_its_pinned_kernel_on_blackwell(monkeypatch
 
 
 def test_an_explicit_cudnn_repick_on_a_loaded_model_pins_the_existing_processors(monkeypatch):
-    # auto installs the processors unwrapped; a later explicit cuDNN pick reuses them and must pin cuDNN on each call
     _fake_card(monkeypatch, (10, 0))
     pipe, levers = _install()
     model = pipe.transformer
@@ -300,7 +299,6 @@ def test_an_explicit_cudnn_repick_on_a_loaded_model_pins_the_existing_processors
     pinned = []
 
     def recording_sdpa(q, k, v, *args, **kwargs):
-        # CPU has no cuDNN kernel: record the pin, then compute with the math reference
         pinned.append(
             not torch.backends.cuda.flash_sdp_enabled()
             and not torch.backends.cuda.math_sdp_enabled()
@@ -314,7 +312,6 @@ def test_an_explicit_cudnn_repick_on_a_loaded_model_pins_the_existing_processors
 
 
 def test_a_gradient_forward_through_the_strided_processors_keeps_a_backward(monkeypatch):
-    # the fused q/k norm + rope op has no autograd formula: gradient calls take the stock norm + rope
     _fake_card(monkeypatch, (10, 0))
     pipe, levers = _install()
     model = pipe.transformer

@@ -1492,7 +1492,6 @@ class GraphedForward:
         self.capture_error: Optional[dict] = None
         # Set when the module's branch-key hook declines a call (_branch_declined): the status names it.
         self.branch_refusal: Optional[str] = None
-        # Declines per reason, so a status over mixed reasons attributes each count to its own cause.
         self.branch_refusals: dict = {}
         self.cache: dict = {}
         self.cap_hit = False
@@ -1609,8 +1608,7 @@ class GraphedForward:
             for attr in ("forward", "original_forward"):
                 if getattr(ref, attr, None) is self:
                     setattr(ref, attr, stock)
-        # Accelerate's add_hook_to_module keeps the wrapped forward in _old_forward: it calls it every step and
-        # restores it as module.forward when the hook is removed.
+        # Accelerate's _old_forward: called every step, and restored as module.forward when the hook is removed.
         if self.module.__dict__.get("_old_forward") is self:
             self.module.__dict__["_old_forward"] = stock
         self._unlink_wrapper_metadata(stock)

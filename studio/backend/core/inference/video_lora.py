@@ -304,7 +304,7 @@ def h3_curve_replaced_target(files: Iterable[str]) -> Optional[str]:
                 if name.startswith(prefix):
                     name = name[len(prefix) :]
                     break
-            # The kohya ``lora_unet_`` spelling the factor reader accepts, so both see the same module.
+            # Kohya ``lora_unet_`` names map to the same module the factor reader resolves.
             name = h3_kohya_module(name) or name
             if _H3_CURVE_REPLACED.search(name):
                 return name
@@ -852,8 +852,6 @@ def baked_lora_specs(pipe: Any) -> list[dict]:
     return [{"id": i, "weight": w} for (i, w) in getattr(pipe, BAKED_SPECS_ATTR, ()) or ()]
 
 
-# ``lora_fuse`` status of a video load (the images status field): a load with adapters merged them into the dense
-# bf16 denoiser, except the H3 side branch, which keeps them as an unmerged low-rank branch on the released weights.
 LORA_FUSE_BAKED = "baked"
 LORA_FUSE_SIDE_BRANCH = "side_branch"
 
@@ -865,8 +863,6 @@ def _has_side_branch(pipe: Any) -> bool:
 
 
 def lora_fuse_status(pipe: Any) -> Optional[str]:
-    """``side_branch`` when the adapters run unmerged beside the denoiser, ``baked`` when the load merged them into
-    it, else None. Never raises."""
     try:
         if not baked_lora_names(pipe):
             return None

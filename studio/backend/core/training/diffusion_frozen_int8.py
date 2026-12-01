@@ -187,11 +187,10 @@ class FrozenInt8Linear(nn.Module):
         # .to() / .cuda() may swap in a new weight tensor: register it, or the backward could not find its entry.
         out = super()._apply(fn, recurse)
         self._own_weight()
-        # .float() / .half() / .to(dtype) convert floating tensors; compute_dtype is a plain attribute, so put a probe
-        # of it through the same fn. A device move or the int8 buffer's own casts leave it as it was.
+        # compute_dtype is a plain attribute, so probe it through fn: dtype casts update it, device moves don't.
         try:
             probe = fn(torch.empty(0, dtype = self.compute_dtype))
-        except Exception:  # noqa: BLE001 -- a fn that cannot take a CPU tensor (.cuda()) never changes dtype
+        except Exception:  # noqa: BLE001 -- fn that rejects a CPU tensor (.cuda()) leaves dtype alone
             probe = None
         if isinstance(probe, torch.Tensor) and probe.is_floating_point():
             self.compute_dtype = probe.dtype

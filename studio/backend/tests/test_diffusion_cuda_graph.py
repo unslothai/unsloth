@@ -1373,8 +1373,6 @@ def test_live_status_names_a_branch_key_decline_not_a_non_tensor_argument(stub_t
 
 
 def test_live_status_counts_mixed_branch_declines_under_their_own_reasons(stub_torch):
-    """One handle sees an unreadable flag, then a Krea 2 decline: each count is named by its own reason."""
-
     class Declined(RuntimeError):
         graph_decline = "declined by Krea 2 prefix K/V attention (test)"
 

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Metal VAE direct conv status must describe the argv sd.cpp is launched with, and a macOS VM (paravirtual Metal
-GPU) never takes the implicit GEMM kernel, even when ``--backend MTL0`` puts sd.cpp on Metal explicitly."""
-
 from __future__ import annotations
 
 import json
@@ -114,7 +111,6 @@ def test_paravirtual_mac_with_an_explicit_metal_backend_keeps_im2col(
 
 
 def test_paravirtual_mac_force_still_overrides(tmp_path, monkeypatch):
-    # ``=force`` is the documented escape hatch; it keeps working inside a VM.
     monkeypatch.setattr(sd_cpp_args, "metal_is_paravirtual", lambda: True)
     monkeypatch.setenv(_ENV, "force")
     binary = _binary(tmp_path)
@@ -133,7 +129,6 @@ def test_physical_mac_with_an_explicit_metal_backend_is_unchanged(tmp_path):
 
 
 def test_status_reads_the_legacy_vae_conv_direct_flag(tmp_path):
-    # sd.cpp's legacy --vae-conv-direct turns the VAE direct conv on (and Studio leaves the policy to it).
     qwen = detect_family("unsloth/Qwen-Image-2512-GGUF")
     state = SimpleNamespace(
         offload_flags = ("--backend", "MTL0", "--vae-conv-direct"),
@@ -146,7 +141,6 @@ def test_status_reads_the_legacy_vae_conv_direct_flag(tmp_path):
 
 
 def test_status_reads_a_user_diffusion_conv_direct_flag(tmp_path):
-    # A user --diffusion-conv-direct suppresses Studio's VAE flag, so the VAE stays on sd.cpp's auto (im2col).
     klein = detect_family("unsloth/FLUX.2-klein-4B-GGUF")
     state = SimpleNamespace(
         offload_flags = ("--diffusion-conv-direct",),
@@ -205,7 +199,6 @@ def test_status_matches_the_launch_argv(
     )
     got = _backend()._metal_vae_conv_status(state).get("metal_vae_conv_direct")
     if got is None:
-        # Status omits the field off Metal; the argv must not carry the Metal VAE flag either.
         assert not sd_cpp_args._runs_on_apple_metal(offload)
         return
     assert got["enabled"] is _vae_direct_in_argv(cmd), (got, cmd)

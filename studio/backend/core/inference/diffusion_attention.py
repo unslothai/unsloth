@@ -4569,8 +4569,7 @@ def _tag_dits(
 
 
 def _refresh_native_kernel(dit: Any, native_kernel: bool) -> None:
-    """Already installed strided processors copied the tag at install: a later pick must reach them too, or an
-    explicit cuDNN re-pick on a loaded model keeps calling SDPA unwrapped."""
+    """Strided processors copy the tag, so a later pick must reach them too or a cuDNN re-pick stays unwrapped."""
     modules = getattr(dit, "modules", None)
     if not callable(modules):
         return

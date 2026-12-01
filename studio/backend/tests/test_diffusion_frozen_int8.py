@@ -625,5 +625,4 @@ def test_compute_dtype_follows_an_explicit_module_dtype_conversion(convert, want
     assert m.compute_dtype == want and _compute_dtype(m) == want
     if want != torch.bfloat16:
         assert m.bias.dtype == want
-    # The int8 weight stays registered for the backward lookup after the swap.
     assert fi8._OWNERS[m.weight]() is m

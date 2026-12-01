@@ -119,7 +119,6 @@ def test_preflight_fresh_int8_run_unchanged(rocm_preflight):
 
 @pytest.mark.parametrize("family", ["minimax-h3", "minimax-h3-image"])
 def test_preflight_keeps_rocm_int8_refused_for_h3(rocm_preflight, family):
-    # The H3 trainers quantize int8 with torchao weight-only, never the W8A8 base the opt-in admits.
     reason = common.training_precision_preflight_error(family, "int8")
     assert reason is not None and _ROCM_MSG in reason
 
@@ -179,7 +178,6 @@ def test_cuda_w8a8_failure_still_falls_back_to_weight_only(int8_build, monkeypat
 def test_picker_offers_rocm_int8_where_start_accepts_it(rocm_preflight, dit_train_host, opt_in):
     if not opt_in:
         rocm_preflight.delenv(swap.ROCM_W8A8_TRAIN_ENV)
-    # What train_precision_modes returns on a bf16-capable ROCm host: no int8 (torchao is off there).
     rocm_preflight.setattr(
         common, "train_precision_modes", lambda: (["nf4", "bf16", "auto"], "auto")
     )

@@ -6345,7 +6345,6 @@ class SdCppDiffusionBackend:
         if not sd_cpp_args._runs_on_apple_metal(offload):
             return {}
         binary = getattr(state.server, "binary", None) or getattr(self._engine, "binary", None)
-        # A user flag wins over the native speed flags (``native_speed_flags`` drops its own).
         if "--conv-direct" in offload[:-1]:
             value = str(offload[offload.index("--conv-direct") + 1]).strip().lower()
             on = value in ("on", "vae=on") or "vae=on" in value.split(",")
@@ -6353,7 +6352,6 @@ class SdCppDiffusionBackend:
                 "metal_vae_conv_direct": {"enabled": on, "reason": f"user --conv-direct {value}"}
             }
         if "--vae-conv-direct" in offload:
-            # sd.cpp's legacy flag turns the VAE direct conv on.
             return {"metal_vae_conv_direct": {"enabled": True, "reason": "user --vae-conv-direct"}}
         if "--diffusion-conv-direct" in offload:
             return {

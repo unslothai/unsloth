@@ -18,8 +18,7 @@ from core.inference import diffusion_prequant as pq  # noqa: E402
 
 two = pytest.importorskip("torch.testing._internal.two_tensor")
 
-# Diffusers before 0.40 (0.36.0 is Studio's Python 3.9 pin) has group offloading but neither wrapper-tensor API, so
-# Studio keeps streamed INT8 / prequant off there; the tests of the helpers themselves need one of the APIs.
+# Diffusers < 0.40 has neither wrapper-tensor API, so streamed INT8 / prequant stay off and those tests skip.
 HAS_WRAPPER_API = go_compat.is_legacy(go) or go_compat.is_generic(go)
 needs_wrapper_api = pytest.mark.skipif(
     not HAS_WRAPPER_API, reason = "this diffusers has no wrapper-tensor group-offload API (< 0.40)"
@@ -69,8 +68,6 @@ def _generic_go():
 
 
 def test_installed_diffusers_resolves_one_api():
-    """Every diffusers Studio supports has at most one of the two APIs; a third shape must fail here, not silently.
-    With neither (diffusers < 0.40), nothing resolves and the streaming capability reads off."""
     if not HAS_WRAPPER_API:
         assert go_compat.is_wrapper_fn(go) is None and go_compat.swap_fn(go) is None
         assert not go_compat.wrapper_swap_supported(go)
