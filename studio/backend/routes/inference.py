@@ -27287,6 +27287,8 @@ async def openai_audio_speech(
     from core.inference import audio_inputs, audio_voices
 
     formats = await asyncio.to_thread(audio_inputs.speech_formats)
+    if body.response_format is None and request.url.path.startswith("/v1/") and "mp3" in formats:
+        fmt = "mp3"
     if fmt not in formats:
         _raise_unsupported_openai_parameter(
             "response_format",

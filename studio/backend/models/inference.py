@@ -7159,7 +7159,11 @@ class AudioSpeechRequest(BaseModel):
         description = "[x-unsloth] What is said in the reference, for models that use it.",
     )
     response_format: Optional[str] = Field(
-        "wav", description = "Output format: wav, mp3, flac, opus, aac or pcm."
+        None,
+        description = (
+            "Output format: wav, mp3, flac, opus, aac or pcm. Defaults to mp3 on /v1 and to wav "
+            "on /api/inference or with provider_id."
+        ),
     )
     stream_format: Optional[Literal["audio", "sse"]] = Field(
         None, description = "Only 'audio' (the whole file in one response) is supported."
