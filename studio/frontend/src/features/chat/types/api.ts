@@ -808,6 +808,7 @@ export interface OpenAIChatChunk {
     // boundary text lets the count be re-derived after deleting an already evicted prompt
     boundary_anchor?: string;
     boundary_tool_answer?: boolean;
+    boundary_tool_messages?: number;
     // discard a replayed boundary when its trim used more headroom than the current request
     boundary_headroom_ratio?: number;
     // the latest tool-loop message may be a tool result rather than a user message

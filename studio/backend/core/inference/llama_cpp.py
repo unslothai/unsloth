@@ -291,7 +291,7 @@ def _fit_context(messages, **kwargs):
     # /compact: only a checkpoint reset can honour it, since only its turns are archived.
     force_reset = bool(kwargs.pop("force_reset", False))
     sticky_manual = bool(kwargs.pop("sticky_manual", False))
-    sticky_tool_answer = bool(kwargs.pop("sticky_tool_answer", False))
+    sticky_tool_answer = kwargs.pop("sticky_tool_answer", False)
     checkpoint_source = kwargs.pop("checkpoint_source", None)
     replay_only = bool(kwargs.pop("replay_only", False))
     if replay_only and int(kwargs.get("sticky_dropped") or 0) <= 0:
@@ -1732,15 +1732,18 @@ def _branch_boundary_anchor(conversation: list[dict], branch: Optional[list[dict
         default = -1,
     )
     first = last_dropped + 1
-    if (
-        last_dropped >= 0
-        and first + 1 < len(messages)
-        and messages[last_dropped].get("role") == "tool"
-        and messages[first].get("role") == "assistant"
-        and not messages[first].get("tool_calls")
-        and messages[first + 1].get("role") == "user"
-    ):
-        first += 1
+    # A kept answer, or the newest tool exchanges before it: anchor on the follow-up, since
+    # repeated tool calls share one anchor text and would rebase the boundary to the first.
+    if last_dropped >= 0 and messages[last_dropped].get("role") in ("assistant", "tool"):
+        after = first
+        while after < len(messages) and messages[after].get("role") in ("assistant", "tool"):
+            after += 1
+        if (
+            first < after < len(messages)
+            and messages[after - 1].get("role") == "assistant"
+            and (not messages[after - 1].get("tool_calls"))
+        ):
+            first = after
     return _anchor_text(messages[first]) if first < len(messages) else ""
 
 
@@ -2077,9 +2080,10 @@ def _sticky_compaction_details(
     context_policy: Optional[str] = None,
     can_reset: bool = True,
     compaction_headroom_ratio: Optional[float] = None,
-) -> tuple[int, bool, bool, bool]:
+) -> tuple[int, bool, bool, int]:
     """How many leading messages this thread last compacted away, who compacted them, and
-    whether the user asked for it (/compact), and whether that epoch kept the tool answer.
+    whether the user asked for it (/compact), and how many messages of the answered tool turn
+    that epoch kept (0, or request + answer + `boundary_tool_messages`).
 
     The provenance decides which fitter may consume the count. A rolling boundary handed
     to `fit_checkpoint_context` reads as an epoch already in force, so the fit returns
@@ -2184,12 +2188,16 @@ def _sticky_compaction_details(
             boundaries.append(recorded)
             origins.append(recorded_checkpoint)
             manual.append(recorded_checkpoint and truncation.get("manual") is True)
+            tail = truncation.get("boundary_tool_messages")
+            tail = tail if type(tail) is int and tail > 0 else 0
             tool_answers.append(
-                recorded_checkpoint and truncation.get("boundary_tool_answer") is True
+                2 + tail
+                if recorded_checkpoint and truncation.get("boundary_tool_answer") is True
+                else 0
             )
         if not boundaries:
             return 0, False, False, False
-        return min(boundaries), all(origins), all(manual), all(tool_answers)
+        return min(boundaries), all(origins), all(manual), min(tool_answers)
     except Exception:
         return 0, False, False, False
 

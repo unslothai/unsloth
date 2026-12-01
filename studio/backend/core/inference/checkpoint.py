@@ -10,9 +10,9 @@ while the same instruction in plain view was obeyed every time.
 
 So compaction is an EVENT, not a slope. When the next turn will not fit, context resets to
 ``[system prompt + X] + [newest user turn]``, with everything earlier reachable through
-`search_conversation`, except a preceding tool turn if it fits. X is a bounded verbatim record
-of standing instructions
-from the dropped turns, built deterministically so there is no summariser to fail.
+`search_conversation`, except a preceding tool turn's request, answer and newest tool exchanges,
+if they fit. X is a bounded verbatim record of standing instructions from the dropped turns,
+built deterministically so there is no summariser to fail.
 
 X lives in the SYSTEM message: unevictable by construction, needs no chat-template support,
 and standing rules are exactly what compaction folds away. It labels itself a lossy record
@@ -31,7 +31,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Callable
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 from core.inference.context_window import (
     _COMPACTION_HEADROOM_RATIO,
@@ -51,6 +51,10 @@ CONTEXT_POLICY = os.environ.get("UNSLOTH_CONTEXT_POLICY", "checkpoint").strip().
 # Oversized instructions are excluded whole: half an instruction reads as complete.
 MAX_TOKENS = int(os.environ.get("UNSLOTH_CHECKPOINT_MAX_TOKENS", "1024"))
 MAX_FRACTION = float(os.environ.get("UNSLOTH_CHECKPOINT_MAX_FRACTION", "0.10"))
+# Newest tool exchanges of the answered turn a reset keeps, up to this share of the prompt (#20305).
+TOOL_TAIL_FRACTION = max(
+    0.0, min(0.9, float(os.environ.get("UNSLOTH_CHECKPOINT_TOOL_TAIL_FRACTION", "0.3")))
+)
 # bounded so an epoch that dropped 200 turns cannot yield 40 long-superseded instructions
 MAX_ITEMS = int(os.environ.get("UNSLOTH_CHECKPOINT_MAX_ITEMS", "8"))
 
@@ -401,12 +405,13 @@ def _tool_answer_before(
     return None
 
 
-def _with_completed_tool_answer(
+def _completed_tool_answer(
     messages: list[dict],
     kept: list[dict],
     *,
     source: Optional[list[dict]] = None,
-) -> Optional[list[dict]]:
+) -> Optional[tuple[int, int, int]]:
+    """(insert position in kept, request index, answer index) of the tool turn before the follow-up."""
     positions = {id(message): index for index, message in enumerate(kept)}
     # By value, not identity: the external tool loop passes copies.
     original_turns = source or []
@@ -430,10 +435,19 @@ def _with_completed_tool_answer(
         if question is not None and all(
             id(message) not in positions for message in messages[question : index - 1]
         ):
-            at = positions[id(followup)]
-            return [*kept[:at], messages[question], answer, *kept[at:]]
+            return positions[id(followup)], question, index - 1
         return None
     return None
+
+
+def _tool_tail_sizes(messages: list[dict], question: int, answer: int) -> list[int]:
+    """Lengths of the turn's newest tool exchanges, cut only where a tool call starts, shortest first."""
+    section = messages[question + 1 : answer]
+    return [
+        len(section) - start
+        for start in range(len(section) - 1, -1, -1)
+        if section[start].get("role") == "assistant" and section[start].get("tool_calls")
+    ]
 
 
 def _try_completed_tool_answer(
@@ -444,16 +458,49 @@ def _try_completed_tool_answer(
     limit: int,
     *,
     source: Optional[list[dict]] = None,
-) -> Optional[tuple[list[dict], str, int]]:
-    kept = _with_completed_tool_answer(messages, fitted, source = source)
-    if kept is None or has_unpriced_media(kept):
+    tail: Optional[int] = None,
+    tail_limit: int = 0,
+) -> Optional[tuple[list[dict], str, int, int]]:
+    """Request + answer, plus the newest tool exchanges: exactly `tail` messages on a replay,
+    else as many as fit `tail_limit`. Returns (prompt, block, tokens, tail)."""
+    found = _completed_tool_answer(messages, fitted, source = source)
+    if found is None:
         return None
-    candidate, block = project(kept)
-    try:
-        tokens = count_tokens(candidate)
-    except (RuntimeError, ValueError):
-        return None
-    return (candidate, block, tokens) if 0 < tokens <= limit else None
+    at, question, answer = found
+    sizes = _tool_tail_sizes(messages, question, answer)
+
+    def _build(size: int, cap: int) -> Optional[tuple[list[dict], str, int, int]]:
+        kept = [
+            *fitted[:at],
+            messages[question],
+            *messages[answer - size : answer],
+            messages[answer],
+            *fitted[at:],
+        ]
+        if has_unpriced_media(kept):
+            return None
+        candidate, block = project(kept)
+        try:
+            tokens = count_tokens(candidate)
+        except (RuntimeError, ValueError):
+            return None
+        return (candidate, block, tokens, size) if 0 < tokens <= cap else None
+
+    if tail and tail in sizes:
+        # A replay re-keeps exactly what the epoch kept, so the prefix stays cached.
+        return _build(tail, limit)
+    best = _build(0, limit)
+    if best is None or tail_limit <= 0:
+        return best
+    low, high = 0, len(sizes) - 1
+    while low <= high:
+        middle = (low + high) // 2
+        grown = _build(sizes[middle], min(limit, tail_limit))
+        if grown is None:
+            high = middle - 1
+        else:
+            best, low = grown, middle + 1
+    return best
 
 
 def fit_checkpoint_context(
@@ -473,7 +520,8 @@ def fit_checkpoint_context(
     headroom_ratio: Optional[float] = None,
     force_reset: bool = False,
     sticky_manual: bool = False,
-    sticky_tool_answer: bool = False,
+    # True or 2 = request + answer were kept; 2 + n = also their newest n tool messages.
+    sticky_tool_answer: Union[bool, int] = False,
     checkpoint_source: Optional[list[dict]] = None,
     replay_only: bool = False,
     on_evict: Optional[Callable[[], None]] = None,
@@ -494,6 +542,8 @@ def fit_checkpoint_context(
         prompt_target * (_COMPACTION_HEADROOM_RATIO if ratio is None else ratio)
     )
     pair_target = hold_target - max(0, int(reserve_tokens or 0))
+    tail_target = min(pair_target, int(prompt_target * TOOL_TAIL_FRACTION))
+    sticky_kept = 2 if sticky_tool_answer is True else max(0, int(sticky_tool_answer or 0))
 
     def _project(kept: list[dict]) -> tuple[list[dict], str]:
         alive = {id(message) for message in kept}
@@ -530,6 +580,7 @@ def fit_checkpoint_context(
     dropped = 0
     is_new_epoch = False
     retained_tool_answer = False
+    retained_tail = 0
     if sticky_dropped > 0 and (initial_tokens > prompt_target or sticky_manual) and not force_reset:
         candidate, replayed = truncate_oldest_messages(
             fitted,
@@ -547,24 +598,46 @@ def fit_checkpoint_context(
         projected, block = _project(fitted)
         current_tokens = count_tokens(projected)
 
+    # A kept answer is part of the epoch in force: it stays until the prompt overflows, not the headroom line.
+    replay_tail = max(0, sticky_kept - 2)
     restored = (
-        _try_completed_tool_answer(messages, fitted, _reproject, count_tokens, pair_target)
-        if dropped and sticky_tool_answer
+        _try_completed_tool_answer(
+            messages, fitted, _reproject, count_tokens, prompt_target, tail = replay_tail
+        )
+        if dropped and sticky_kept >= 2
         else None
     )
     if (
         restored is None
         and dropped
-        and sticky_tool_answer
+        and sticky_kept >= 2
         and block
         and current_tokens > prompt_target
     ):
         restored = _try_completed_tool_answer(
-            messages, fitted, lambda kept: (_without_block(kept), ""), count_tokens, pair_target
+            messages,
+            fitted,
+            lambda kept: (_without_block(kept), ""),
+            count_tokens,
+            prompt_target,
+            tail = replay_tail,
+        )
+    # The kept tool exchanges outgrew the window: that ends the epoch, rather than shrinking it unannounced.
+    tail_overflow = bool(
+        restored is None
+        and replay_tail > 0
+        and dropped
+        and not replay_only
+        and _resolved(can_reset)
+    )
+    if restored is None and replay_tail > 0 and dropped and not tail_overflow:
+        restored = _try_completed_tool_answer(
+            messages, fitted, _reproject, count_tokens, prompt_target
         )
     if restored is not None:
-        (projected, block, current_tokens), retained_tool_answer = restored, True
-        dropped -= 2
+        projected, block, current_tokens, retained_tail = restored
+        retained_tool_answer = True
+        dropped -= 2 + retained_tail
 
     if replay_only:
         return projected, {
@@ -576,6 +649,7 @@ def fit_checkpoint_context(
             "checkpoint": True,
             "checkpoint_started": False,
             "boundary_tool_answer": retained_tool_answer,
+            "boundary_tool_messages": retained_tail,
             "carried_forward_chars": len(block),
         }
 
@@ -584,10 +658,11 @@ def fit_checkpoint_context(
 
     # Full epoch: start anew; keep_ratio 0.0 evicts every evictable group, protecting system,
     # developer, final and newest user groups; live turn goes oldest first until headroom is free.
-    if (current_tokens > prompt_target or force_reset) and _resolved(can_reset):
+    if (current_tokens > prompt_target or force_reset or tail_overflow) and _resolved(can_reset):
         if on_evict is not None:
             on_evict()
         live = _live_turn_groups(messages)
+        first_fit = None
         for released in range(len(live) + 1):
             held = {id(message) for group in live[released:] for message in group}
             candidate, reset_dropped = truncate_oldest_messages(
@@ -604,8 +679,31 @@ def fit_checkpoint_context(
             projected, block = _project(fitted)
             current_tokens = count_tokens(projected)
             measured = projected
-            if current_tokens <= hold_target:
+            if current_tokens > hold_target:
+                continue
+            if (
+                force_reset
+                or _completed_tool_answer(messages, fitted, source = checkpoint_source) is None
+            ):
                 break
+            # The answer the turn acts on outranks the turn's oldest tool exchange.
+            first_fit = first_fit or (fitted, dropped, projected, block, current_tokens)
+            if (
+                _try_completed_tool_answer(
+                    messages,
+                    fitted,
+                    _reproject,
+                    count_tokens,
+                    pair_target,
+                    source = checkpoint_source,
+                )
+                is not None
+            ):
+                first_fit = None
+                break
+        if first_fit is not None:
+            fitted, dropped, projected, block, current_tokens = first_fit
+            measured = projected
 
     if dropped == 0 and current_tokens <= prompt_target:
         return messages, None
@@ -639,11 +737,18 @@ def fit_checkpoint_context(
 
     if is_new_epoch and not force_reset:
         restored = _try_completed_tool_answer(
-            messages, fitted, _reproject, count_tokens, pair_target, source = checkpoint_source
+            messages,
+            fitted,
+            _reproject,
+            count_tokens,
+            pair_target,
+            source = checkpoint_source,
+            tail_limit = tail_target,
         )
         if restored is not None:
-            (projected, block, current_tokens), retained_tool_answer = restored, True
-            dropped -= 2
+            projected, block, current_tokens, retained_tail = restored
+            retained_tool_answer = True
+            dropped -= 2 + retained_tail
 
     return projected, {
         "dropped_messages": dropped,
@@ -655,6 +760,7 @@ def fit_checkpoint_context(
         "checkpoint": True,
         "checkpoint_started": is_new_epoch,
         "boundary_tool_answer": retained_tool_answer,
+        "boundary_tool_messages": retained_tail,
         "carried_forward_chars": len(block),
         # Explicit on a new epoch: the client merges a reply's fits, and a stale True would outlive it.
         **({"manual": force_reset} if is_new_epoch else {"manual": True} if sticky_manual else {}),
