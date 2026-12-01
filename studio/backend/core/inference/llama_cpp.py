@@ -35,6 +35,7 @@ from loggers import get_logger
 from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_memory
 from utils import host_memory as _host_memory
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
+from utils.rocm_pal_env import strip_copy_serialize_default
 from utils.utils import hf_env_offline
 import shutil
 import signal
@@ -18830,13 +18831,8 @@ class LlamaCppBackend:
         env = child_env_without_native_path_secret()
         # Every child inherits this env, so strip an off-meaning GGML_CUDA_P2P here (ggml reads presence).
         LlamaCppBackend._sanitize_p2p_env(env)
-        # Studio's torch-only Windows ROCm defaults (#19763, #20262) are not validated for llama.cpp's HIP backend (#20432).
-        if sys.platform == "win32":
-            try:
-                from utils.rocm_pal_env import strip_studio_defaults
-                strip_studio_defaults(env)
-            except Exception:
-                pass
+        # Studio's AMD_SERIALIZE_COPY=3 is for torch renders; llama-server crashes under it on Windows ROCm (#20432).
+        strip_copy_serialize_default(env)
         # _llama_lib_dir resolves the llama-server symlink to the real build/bin.
         binary_dir = str(_llama_lib_dir(binary))
 
@@ -24556,10 +24552,9 @@ class LlamaCppBackend:
             return LlamaCppBackend._with_startup_diagnostics(
                 f"llama-server crashed with heap corruption (STATUS_HEAP_CORRUPTION, exit "
                 f"{returncode}, 0x{(returncode or 0) & 0xFFFFFFFF:X}) while loading. This is a "
-                "fault in the llama.cpp runtime or GPU driver, not a bad GGUF and not a "
-                "memory shortage. Try the Vulkan backend, a different llama.cpp build "
-                f"({LlamaCppBackend._runtime_remedy(binary)}), or a different Load mode "
-                "in the model's settings.",
+                "fault in the llama.cpp GPU runtime or driver, not a bad GGUF and not a "
+                "memory shortage. Try the Vulkan backend, or "
+                f"{LlamaCppBackend._runtime_remedy(binary)}.",
                 output,
                 log_path,
                 secrets,
@@ -25244,6 +25239,20 @@ class LlamaCppBackend:
     def _is_heap_corruption(cls, returncode: Optional[int]) -> bool:
         """Windows STATUS_HEAP_CORRUPTION (3221226356): the heap manager aborted the child on bad host memory."""
         return returncode is not None and (returncode & 0xFFFFFFFF) == cls._STATUS_HEAP_CORRUPTION
+
+    @classmethod
+    def _flash_attn_off_may_help(cls, returncode: Optional[int], stage: str) -> bool:
+        """A hard crash earns the --flash-attn off retry, except heap corruption, which the respawn repeats."""
+        if cls._is_heap_corruption(returncode):
+            logger.warning(
+                "llama-server hit heap corruption (exit %s, 0x%X) %s; skipping the "
+                "--flash-attn off retry, which does not address a host-heap fault.",
+                returncode,
+                returncode & 0xFFFFFFFF,
+                stage,
+            )
+            return False
+        return cls._is_signal_crash(returncode)
 
     @staticmethod
     def _is_abort_exit(returncode: Optional[int]) -> bool:
@@ -36084,17 +36093,9 @@ class LlamaCppBackend:
                             mla = self._target_kv_symmetry(),
                             draft_mla = self._draft_kv_symmetry(_last_spawn_cmd, env),
                         )
-                        if self._is_signal_crash(_fa_rc) and not self._is_heap_corruption(_fa_rc)
+                        if self._flash_attn_off_may_help(_fa_rc, "at startup")
                         else None
                     )
-                    if _fa_cmd is None and self._is_heap_corruption(_fa_rc):
-                        logger.warning(
-                            "llama-server hit heap corruption (STATUS_HEAP_CORRUPTION, exit %s, "
-                            "0x%X) at startup; skipping the --flash-attn off retry, which "
-                            "does not address a host-heap fault.",
-                            _fa_rc,
-                            _fa_rc & 0xFFFFFFFF,
-                        )
                     if _fa_cmd is not None:
                         logger.warning(
                             "llama-server hard-crashed at startup (exit %s) with "
@@ -36163,7 +36164,7 @@ class LlamaCppBackend:
                             mla = self._target_kv_symmetry(),
                             draft_mla = self._draft_kv_symmetry(_last_spawn_cmd, env),
                         )
-                        if self._is_signal_crash(_probe_rc)
+                        if self._flash_attn_off_may_help(_probe_rc, "on MTP's first decode")
                         else None
                     )
                     healthy = False

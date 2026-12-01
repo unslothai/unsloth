@@ -26,19 +26,16 @@ PAL_DISABLE_SDMA_ENV = "PAL_DISABLE_SDMA"
 AMD_SERIALIZE_COPY_ENV = "AMD_SERIALIZE_COPY"
 AMD_SERIALIZE_COPY_DEFAULT = "3"
 
-# Variables this process defaulted itself (an explicit user value is never listed), with the value set.
-# They fix PyTorch rendering; llama.cpp's HIP backend was never validated under them (#20432).
-_STUDIO_DEFAULTED: dict[str, str] = {}
+# Set once this process defaults AMD_SERIALIZE_COPY itself; llama-server crashes under it on Windows ROCm (#20432).
+_copy_serialize_defaulted = False
 
 
-def strip_studio_defaults(env: MutableMapping[str, str]) -> list[str]:
-    """Remove the PAL defaults Studio set for itself from a llama-server child env; a user's own value stays."""
-    removed = []
-    for name, value in _STUDIO_DEFAULTED.items():
-        if env.get(name) == value:
-            del env[name]
-            removed.append(name)
-    return removed
+def strip_copy_serialize_default(env: MutableMapping[str, str]) -> bool:
+    """Drop Studio's own ``AMD_SERIALIZE_COPY`` default from a llama-server env; a user's value stays."""
+    if _copy_serialize_defaulted and env.get(AMD_SERIALIZE_COPY_ENV) == AMD_SERIALIZE_COPY_DEFAULT:
+        del env[AMD_SERIALIZE_COPY_ENV]
+        return True
+    return False
 
 
 def _installed_torch_version() -> Optional[str]:
@@ -74,8 +71,6 @@ def apply_windows_rocm_pal_defaults(
         if not _is_rocm_torch((torch_version or _installed_torch_version)()):
             return None
         env[PAL_DISABLE_SDMA_ENV] = "1"
-        if env is os.environ:
-            _STUDIO_DEFAULTED[PAL_DISABLE_SDMA_ENV] = "1"
         return PAL_DISABLE_SDMA_ENV
     except Exception:  # noqa: BLE001 - a startup default must never stop the server
         return None
@@ -92,6 +87,7 @@ def apply_windows_rocm_copy_serialize_default(
     render identical at the same speed. Same contract as :func:`apply_windows_rocm_pal_defaults`: before HIP
     initialises, inherited by children, an explicit value (including ``0``) wins, never raises.
     """
+    global _copy_serialize_defaulted
     env = os.environ if environ is None else environ
     try:
         if (platform or sys.platform) != "win32":
@@ -102,7 +98,7 @@ def apply_windows_rocm_copy_serialize_default(
             return None
         env[AMD_SERIALIZE_COPY_ENV] = AMD_SERIALIZE_COPY_DEFAULT
         if env is os.environ:
-            _STUDIO_DEFAULTED[AMD_SERIALIZE_COPY_ENV] = AMD_SERIALIZE_COPY_DEFAULT
+            _copy_serialize_defaulted = True
         return AMD_SERIALIZE_COPY_ENV
     except Exception:  # noqa: BLE001 - a startup default must never stop the server
         return None
