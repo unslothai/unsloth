@@ -82,7 +82,7 @@ import {
   INVENTORY_FRESHNESS_WINDOW_MS,
   useDeviceInventorySources,
 } from "@/features/hub/inventory";
-import { modelIdsMatch } from "@/features/hub/lib/model-identity";
+import { modelIdsMatch, withoutNamedQuant } from "@/features/hub/lib/model-identity";
 import { ChatHeaderMenu, ChatTitleMenu } from "./components/chat-header-menu";
 import { DeleteChatFilesSwitch } from "./components/delete-chat-files-switch";
 import { chatLocalModelOptions } from "./local-model-options";
@@ -4488,14 +4488,17 @@ export function ChatPage({
           ? (view.threadId ?? newChatThreadId ?? undefined)
           : (projectChatShownId ?? undefined);
       if (value && shownThreadId) {
-        void persistChatModelSelection(
-          shownThreadId,
-          value,
+        const variant =
           meta.ggufVariant !== undefined
             ? meta.ggufVariant
             : value === currentCheckpoint
               ? (currentVariant ?? null)
-              : null,
+              : null;
+        // A loaded row passes its serving alias (repo:QUANT); save what setCheckpoint keeps.
+        void persistChatModelSelection(
+          shownThreadId,
+          withoutNamedQuant(value, variant),
+          variant,
         );
       }
       handleCheckpointChange(value, meta);

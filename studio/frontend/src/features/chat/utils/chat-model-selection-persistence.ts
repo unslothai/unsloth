@@ -12,12 +12,18 @@ type WriteThread = (
   patch: { modelId: string; modelGgufVariant: string | null },
 ) => Promise<unknown>;
 
+const THREAD_CREATION_WAIT_MS = 10_000;
+
 async function readStoredThread(
   threadId: string,
 ): Promise<ThreadRecord | null | undefined> {
-  const { getStoredChatThreadReadResult } = await import(
-    "./chat-history-storage"
-  );
+  const { awaitStoredChatThreadWrites, getStoredChatThreadReadResult } =
+    await import("./chat-history-storage");
+  // A first send may still be creating the row; without waiting the pick reads no row and is dropped.
+  await Promise.race([
+    awaitStoredChatThreadWrites(threadId).catch(() => undefined),
+    new Promise((resolve) => setTimeout(resolve, THREAD_CREATION_WAIT_MS)),
+  ]);
   // Bounded: a stalled read would hold every later pick for this thread behind it.
   return (await getStoredChatThreadReadResult(threadId, { bounded: true }))
     .thread;

@@ -111,7 +111,7 @@ test("an explicit pick is written to the open chat before any send", () => {
   );
   assert.match(
     picker,
-    /const shownThreadId =\s*view\.mode === "single"\s*\? \(view\.threadId \?\? newChatThreadId \?\? undefined\)\s*: \(projectChatShownId \?\? undefined\);\s*if \(value && shownThreadId\) \{\s*void persistChatModelSelection\(\s*shownThreadId,/,
+    /const shownThreadId =\s*view\.mode === "single"\s*\? \(view\.threadId \?\? newChatThreadId \?\? undefined\)\s*: \(projectChatShownId \?\? undefined\);\s*if \(value && shownThreadId\) \{/,
   );
   const persistAt = picker.indexOf("persistChatModelSelection(");
   const delegateAt = picker.indexOf("handleCheckpointChange(value, meta);", persistAt);
@@ -121,6 +121,8 @@ test("an explicit pick is written to the open chat before any send", () => {
     /meta\.ggufVariant !== undefined\s*\? meta\.ggufVariant\s*: value === currentCheckpoint/,
   );
   assert.match(page, /onPick: handleModelPickerChange/);
+  // A loaded row's serving alias (repo:QUANT) is saved as the repo plus its variant.
+  assert.match(picker, /persistChatModelSelection\(\s*shownThreadId,\s*withoutNamedQuant\(value, variant\),\s*variant,\s*\)/);
   const handler = slice(page, "const handleCheckpointChange", "const handleModelPickerChange");
   assert.doesNotMatch(handler, /persistChatModelSelection/);
   assert.match(page, /import \{ persistChatModelSelection \} from "\.\/utils\/chat-model-selection-persistence";/);
@@ -129,6 +131,11 @@ test("an explicit pick is written to the open chat before any send", () => {
 test("a stalled thread read cannot hold later model picks", () => {
   const helper = readText("../src/features/chat/utils/chat-model-selection-persistence.ts");
   assert.match(helper, /getStoredChatThreadReadResult\(threadId, \{ bounded: true \}\)/);
+  // A pick made while the first send still creates the row waits for it, bounded.
+  assert.match(
+    helper,
+    /await Promise\.race\(\[\s*awaitStoredChatThreadWrites\(threadId\)\.catch\(\(\) => undefined\),\s*new Promise\(\(resolve\) => setTimeout\(resolve, THREAD_CREATION_WAIT_MS\)\),\s*\]\);/,
+  );
 });
 
 test("the latest quick model pick wins the chat model write", async () => {
