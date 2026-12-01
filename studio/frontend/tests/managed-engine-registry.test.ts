@@ -70,7 +70,7 @@ const row = (patch: Partial<EngineStatus>): EngineStatus => ({
 });
 const TABBY = row({
   engine: "tabbyapi",
-  name: "TabbyAPI (ExLlamaV3)",
+  name: "ExLlamaV3",
   formats: ["exl3", "safetensors"],
   precisions: ["auto"],
 });
@@ -83,7 +83,7 @@ const VLLM = row({
 test("an engine is listed under the name the API gives it", () => {
   assert.equal(
     engineDisplayName("tabbyapi", [VLLM, TABBY]),
-    "TabbyAPI (ExLlamaV3)",
+    "ExLlamaV3",
   );
   assert.equal(engineDisplayName("vllm", [VLLM, TABBY]), "vLLM");
   // A row without a name: the two original engines keep their labels, others show the id.
@@ -99,7 +99,7 @@ test("an engine is listed under the name the API gives it", () => {
   assert.equal(engineDisplayName("toString", []), "toString");
   // Callers with no list at hand read the last response.
   rememberEngineNames([VLLM, TABBY]);
-  assert.equal(engineDisplayName("tabbyapi"), "TabbyAPI (ExLlamaV3)");
+  assert.equal(engineDisplayName("tabbyapi"), "ExLlamaV3");
   rememberEngineNames([]);
   assert.equal(engineDisplayName("tabbyapi"), "tabbyapi");
 

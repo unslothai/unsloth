@@ -305,12 +305,12 @@ client-owned tool calls and tool-call healing.
 
 | Engine | Loads | Installed from |
 |---|---|---|
-| TabbyAPI (ExLlamaV3) | EXL3 and full-precision checkpoints | pinned source commit, own environment |
+| ExLlamaV3 | EXL3 and full-precision checkpoints | TabbyAPI, its server, at a pinned commit in its own environment |
 | Strata | GGUF, for the model families Strata ships an engine for | Strata's signed release installer |
 | Project Maya | GGUF, EXL3 | not installed: it compiles from source |
 
 The engine picker lists only the engines that load the selected model's format. An
-EXL3 checkpoint, which the Default backend cannot read, is offered TabbyAPI. Server
+EXL3 checkpoint, which the Default backend cannot read, is offered ExLlamaV3. Server
 engines load a model at its stored precision and take none of the multi-GPU,
 precision, KV cache or seed options above. They run on Linux x86_64.
 

@@ -28,7 +28,7 @@ print("Downloaded TabbyAPI source")
 
 class TabbyAPI(ServerEngine):
     id = "tabbyapi"
-    name = "TabbyAPI (ExLlamaV3)"
+    name = "ExLlamaV3"
     # TabbyAPI tags no releases, so the version is the pinned commit.
     version = "220bcaa"
     commit = "220bcaaa04cd3ac13a4fc06eff0e99016e5ecb38"
@@ -57,7 +57,7 @@ class TabbyAPI(ServerEngine):
         uv = _uv_executable()
         if uv is None:
             raise RuntimeError("uv is unavailable. Repair the Unsloth installation and retry.")
-        progress("downloading", "Downloading TabbyAPI")
+        progress("downloading", "Downloading ExLlamaV3")
         run(
             [
                 sys.executable,

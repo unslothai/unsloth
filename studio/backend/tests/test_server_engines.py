@@ -402,9 +402,7 @@ def test_an_engine_is_not_offered_without_a_gpu(monkeypatch):
     monkeypatch.setattr(engine_install, "gpu_platform", lambda: "cuda")
     monkeypatch.setattr(engine_install, "_driver_rows", lambda gpu_id = None, wait = True: [])
 
-    assert (
-        engine_install.support_reason("tabbyapi") == "TabbyAPI (ExLlamaV3) requires an NVIDIA GPU."
-    )
+    assert engine_install.support_reason("tabbyapi") == "ExLlamaV3 requires an NVIDIA GPU."
     assert "built from source" in engine_install.support_reason("maya")
 
 
@@ -541,5 +539,5 @@ def test_an_offer_names_its_engines(fake):
     assert offer == {
         "quantization": "exl3",
         "engines": ["tabbyapi"],
-        "names": {"tabbyapi": "TabbyAPI (ExLlamaV3)"},
+        "names": {"tabbyapi": "ExLlamaV3"},
     }
