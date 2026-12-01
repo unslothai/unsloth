@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Several picked cards are one multi-GPU selection, not one card picked by free VRAM."""
-
 from core.inference import diffusion_multigpu, diffusion_sequence_parallel
 from models.inference import DiffusionLoadRequest, VideoLoadRequest
 
