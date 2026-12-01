@@ -10887,6 +10887,9 @@ def _prepare_tool_launch(
         return _software_safeguards_launch(plan, "user_working_folder")
     try:
         prepared = os_sandbox.prepare_tool_launch(plan)
+        if folder_sandboxed:
+            # HOME and the model cache mounts land in the user's repo; keep them out of git.
+            _git_ignore_dir(os.path.join(plan.workdir, ".cache"))
         if plan.preexec_fn is not None and prepared.preexec_fn is None:
             # Preserve setsid so timeout cleanup cannot kill the server's process group.
             logger.warning(

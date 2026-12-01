@@ -458,6 +458,34 @@ def test_a_sandboxed_users_folder_cannot_read_outside_it(env, repo_parent):
     assert "print('hi')" in inside
 
 
+@pytest.mark.skipif(
+    platform.system() not in ("Linux", "Darwin"), reason = "needs bubblewrap or Seatbelt"
+)
+def test_a_sandboxed_users_folder_keeps_the_sandbox_home_out_of_git(env):
+    import subprocess
+    from core.inference import os_sandbox
+
+    if not os_sandbox.capability_snapshot().available or not shutil.which("git"):
+        pytest.skip("needs the OS sandbox and git on this host")
+    git = ["git", "-c", "user.email=t@t", "-c", "user.name=t"]
+    subprocess.run([*git, "init", "-q"], cwd = env.repo, check = True)
+    subprocess.run([*git, "add", "main.py"], cwd = env.repo, check = True)
+    subprocess.run([*git, "commit", "-qm", "init"], cwd = env.repo, check = True)
+    _use_repo(env)
+    _keep_sandbox(env)
+    code = "import os; p = os.path.expanduser('~/.cache/pip'); os.makedirs(p); open(p + '/x', 'w').write('x')"
+    env.tools.execute_tool("python", {"code": code}, session_id = "project-p1")
+    env.tools.execute_tool("terminal", {"command": "pwd"}, session_id = "project-p1")
+    status = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"],
+        cwd = env.repo,
+        capture_output = True,
+        text = True,
+        check = True,
+    ).stdout
+    assert ".cache" not in status
+
+
 def test_a_folder_reached_through_a_new_ancestor_link_is_not_followed(env):
     _use_repo(env)
     parent = env.repo.parent
