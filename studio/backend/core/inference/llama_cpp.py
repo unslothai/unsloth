@@ -4719,20 +4719,13 @@ def _extra_args_set_spec_type(extra_args: Optional[Iterable[str]]) -> bool:
 _SPEC_DRAFT_SAMPLING_ENV = "UNSLOTH_SPEC_DRAFT_SAMPLING"
 
 
-# llama.cpp common_sampler_types_from_names lowercases each ';'-separated name (no strip) and also
-# takes the kebab-case and underscore-free alias of every canonical name with an underscore.
+# Aliases from llama.cpp's common_sampler_types_from_names; names are lowercased before lookup.
 _ADAPTIVE_P_SAMPLER_NAMES = frozenset({"adaptive_p", "adaptive-p", "adaptivep"})
 _STOI_PREFIX = re.compile(r"[ \t\n\v\f\r]*[+-]?[0-9]+")
 
 
 def _apply_sampler_setting(state: list, key: str, value: str) -> bool:
-    """Fold one --mirostat / --samplers / --sampler-seq value into ``state`` = [mirostat_on,
-    adaptive_p_on, mirostat_user_set, samplers_user_set] like llama.cpp: each occurrence
-    overwrites, --mirostat goes through std::stoi, --samplers names are lowercased per ';' part,
-    sequence chars are case-sensitive ('a' = adaptive-p). Only --mirostat and --samplers mark
-    the field user-set (common/arg.cpp user_sampling_config); --sampler-seq does not, so a GGUF
-    general.sampling.sequence still replaces it. Returns False for a value llama-server rejects
-    (callers count that as stateful)."""
+    """Fold one sampler flag into ``state`` = [mirostat_on, adaptive_p_on, mirostat_set, samplers_set]."""
     if key == "mirostat":
         state[2] = True
         match = _STOI_PREFIX.match(value)
@@ -4748,11 +4741,7 @@ def _apply_sampler_setting(state: list, key: str, value: str) -> bool:
 
 
 def _request_mirostat_on(value) -> bool:
-    """Whether a request's ``mirostat`` leaves Mirostat on: server-schema.cpp reads it as int32
-    (nlohmann get<int32_t>, so a 64-bit integer keeps its low 32 bits and a float truncates)
-    and soft-clamps it to [0, 2], so only a positive result is on. Values whose cast has no
-    defined result (beyond 64 bits, NaN, a float outside int32) count as on. nlohmann reads a
-    JSON boolean as 0 / 1, so ``true`` is Mirostat 1."""
+    """Whether ``mirostat`` is on, read as server-schema.cpp's int32; undefined casts count as on."""
     if isinstance(value, bool):
         return value
     if not isinstance(value, (int, float)):
@@ -4792,9 +4781,7 @@ def _launch_adaptive_target(
     env: Optional[Mapping[str, str]] = None,
     platform: Optional[str] = None,
 ) -> Optional[float]:
-    """The adaptive-p target llama-server starts with (default -1, disabled): config.ini's
-    ``adaptive-target`` first, then the last --adaptive-target in ``cmd`` (std::stof). None
-    when a value cannot be read the way llama.cpp reads it."""
+    """The adaptive-p target llama-server starts with; None when a value cannot be read."""
     target = -1.0
     for path in _llama_config_paths(env, platform):
         try:
@@ -4833,15 +4820,7 @@ def _float32_negative(value) -> bool:
 def _request_selects_stateful_sampler(
     body: Mapping, launch_adaptive_target: Optional[float] = None
 ) -> bool:
-    """A /v1/completions body that turns on Mirostat or adaptive-p at a positive temperature.
-
-    llama-server verifies a sampled draft by rejection sampling only above temperature 0, and
-    each draft position then advances the sampler's state on the target's own pick rather than
-    on the token kept, which drifts Mirostat's mu and adaptive-p's running target. The launch
-    side is already kept greedy for these (``_spec_draft_sampling_flags``); a request can still
-    switch one on per slot. Read like tools/server/server-schema.cpp: ``mirostat`` a number,
-    ``samplers`` an array of names or a string of sequence chars; a missing ``temperature``
-    counts as positive."""
+    """Whether a body turns on Mirostat or adaptive-p at T > 0 (sampled drafts would drift them)."""
     stateful = _request_mirostat_on(body.get("mirostat"))
     samplers = body.get("samplers")
     probe = [False, False, False, False]
@@ -4851,8 +4830,7 @@ def _request_selects_stateful_sampler(
     elif isinstance(samplers, str):
         _apply_sampler_setting(probe, "seq", samplers)
         adaptive = probe[1]
-    # adaptive-p is a plain dist draw below target 0 (llama_sampler_adaptive_p_apply). An
-    # omitted or null target is the launch's (None: unknown, so it counts as on).
+    # An omitted or null target is the launch's; an unknown launch target (None) counts as on.
     target = body.get("adaptive_target")
     if adaptive:
         if isinstance(target, (int, float)) and not isinstance(target, bool):
@@ -4869,21 +4847,14 @@ def _request_selects_stateful_sampler(
     return True
 
 
-# llama.cpp common_init_sampler_from_model (common/common.cpp) reads these after the CLI/config,
-# each one only when the user did not set that field.
+# Applied by llama.cpp's common_init_sampler_from_model only where the CLI/config left a field unset.
 _GGUF_SAMPLING_MIROSTAT_KEY = "general.sampling.mirostat"
 _GGUF_SAMPLING_SEQUENCE_KEY = "general.sampling.sequence"
 _GGUF_SAMPLING_KEYS = frozenset({_GGUF_SAMPLING_MIROSTAT_KEY, _GGUF_SAMPLING_SEQUENCE_KEY})
 
 
 def _apply_gguf_sampler_defaults(state: list, gguf_sampling: Mapping[str, Optional[str]]) -> bool:
-    """Fold the model's general.sampling.* defaults into ``state`` like common_init_sampler_from_model.
-
-    Values are llama.cpp's gguf_kv_to_str text (``None`` = a form Studio does not mirror, e.g.
-    an array). mirostat: skipped once --mirostat/config set it; snprintf into char[64], then
-    strtol base 10, taken only when it consumed a digit, narrowed to int32. sequence: skipped once
-    --samplers/config ``samplers`` set it; snprintf into char[512], split on ';', names matched
-    like --samplers. Returns False when a present value is in an unknown form."""
+    """Fold general.sampling.* defaults into ``state``; False for an unknown-form value."""
     if not state[2] and _GGUF_SAMPLING_MIROSTAT_KEY in gguf_sampling:
         value = gguf_sampling[_GGUF_SAMPLING_MIROSTAT_KEY]
         if value is None:
@@ -4910,17 +4881,7 @@ def _extra_args_select_stateful_sampler(
     base: tuple = (False, False, False, False),
     gguf_sampling: Optional[Mapping[str, Optional[str]]] = None,
 ) -> bool:
-    """Whether the extras leave Mirostat or adaptive-p in effect (neither has an env var).
-
-    Rejection verification runs the target's sampler chain, then may emit the draft or a residual
-    draw instead of that chain's pick. Mirostat updates mu inside apply on its own pick and
-    adaptive-p updates its EMA only when the emitted token is its pick, so either would drift.
-    ``base`` = (mirostat_on, adaptive_p_on, mirostat_user_set, samplers_user_set) from llama.cpp's
-    config.ini, which the CLI overrides; ``gguf_sampling`` = the model's general.sampling.* text,
-    applied last to the fields neither set (see _apply_gguf_sampler_defaults).
-    Mirrors llama.cpp's parser: the last --mirostat wins and the last of --samplers /
-    --sampler-seq / --sampling-seq sets the chain. A malformed or missing value counts as
-    stateful (llama-server rejects it)."""
+    """Whether the extras, config.ini and GGUF defaults leave Mirostat or adaptive-p in effect."""
     state = (list(base) + [False, False, False, False])[:4]
     args = [str(a) for a in (extra_args or ())]
     i = 0
@@ -4945,9 +4906,7 @@ def _extra_args_select_stateful_sampler(
     return state[0] or state[1]
 
 
-# llama.cpp (common/arg.cpp common_params_apply_system_config) applies these before the env and
-# the CLI, a later file over an earlier one: /etc/llama.cpp/config.ini (%PROGRAMDATA% on
-# Windows), then fs_get_config_directory()/config.ini.
+# Below the env and CLI; a later file wins (common/arg.cpp common_params_apply_system_config).
 _LLAMA_SYSTEM_CONFIG_PATH = "/etc/llama.cpp/config.ini"
 _INI_HEADER = re.compile(r"\[[ \t]*([^\] \t][^\]]*)\][ \t]*(?:[;#].*)?")
 _INI_KV = re.compile(r"([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*=[ \t]*(.*?)[ \t]*(?:[;#].*)?")
@@ -4961,10 +4920,7 @@ _LLAMA_CONFIG_MAX_BYTES = 16 << 20
 def _llama_config_paths(
     env: Optional[Mapping[str, str]] = None, platform: Optional[str] = None
 ) -> list[str]:
-    """The config.ini files llama-server reads, in apply order (common/common.cpp
-    fs_get_config_directory): Windows %PROGRAMDATA% then %APPDATA%; elsewhere (macOS too)
-    /etc then ${XDG_CONFIG_HOME:-$HOME/.config}, $HOME falling back to the passwd entry.
-    An unset or empty variable skips that file, as in llama.cpp."""
+    """The config.ini files llama-server reads, in apply order (llama.cpp's fs_get_config_directory)."""
     e = os.environ if env is None else env
     plat = sys.platform if platform is None else platform
     paths = []
@@ -4991,10 +4947,7 @@ def _llama_config_paths(
 
 
 def _parse_llama_config_ini(text: str) -> Optional[dict[str, dict[str, str]]]:
-    """Sections of a llama.cpp config.ini (common/preset.cpp parse_ini_from_file), or None when
-    llama.cpp would reject the file. Keys before any header land in "default"; a repeated header
-    restarts its section and a repeated key keeps the last value; a value ends at whitespace
-    followed by ';', '#' or the line end."""
+    """Sections of a llama.cpp config.ini, or None when llama.cpp would reject the file."""
     sections: dict[str, dict[str, str]] = {}
     current = "default"
     for line in re.split(r"\r\n|\n|\r", text):
@@ -5015,15 +4968,7 @@ def _parse_llama_config_ini(text: str) -> Optional[dict[str, dict[str, str]]]:
 def _llama_config_spec_settings(
     env: Optional[Mapping[str, str]] = None, platform: Optional[str] = None
 ) -> tuple[bool, tuple[bool, bool, bool, bool]]:
-    """(sets spec-draft-sampling, (mirostat_on, adaptive_p_on, mirostat_user_set,
-    samplers_user_set)) after llama-server's config files.
-
-    Each file applies its [*] section, then its default one (keys before any header or under
-    [default]); model-named sections are presets for router mode and do not apply here. A
-    missing, unreadable or unparsable file counts as absent (llama-server refuses to start on
-    an unparsable one anyway); a sampler value llama-server would reject counts as stateful. A
-    file over _LLAMA_CONFIG_MAX_BYTES reports "sets spec-draft-sampling" so nothing is emitted
-    over settings Studio did not read."""
+    """config.ini's spec-draft-sampling choice and sampler state; only [*] and [default] count."""
     sets_draft_sampling = False
     state = [False, False, False, False]
     for path in _llama_config_paths(env, platform):
@@ -5047,8 +4992,7 @@ def _llama_config_spec_settings(
             if "mirostat" in section:
                 if not _apply_sampler_setting(state, "mirostat", section["mirostat"]):
                     state[0] = True
-            # The chain keys write the same field; when one section holds several, any
-            # adaptive-p among them keeps the greedy draft.
+            # The chain keys write one field; an adaptive-p in any of them keeps the greedy draft.
             chain = [k for k in _CONFIG_SAMPLER_KEYS[1:] if k in section]
             if chain:
                 adaptive = False
@@ -5068,18 +5012,7 @@ def _spec_draft_sampling_flags(
     extra_args: Optional[Iterable[str]],
     gguf_sampling: Optional[Mapping[str, Optional[str]]] = None,
 ) -> list[str]:
-    """``--spec-draft-sampling probabilistic`` for an MTP drafter (built-in head or a separate one, except Gemma 4's).
-
-    llama-server's default drafts the argmax and accepts a drafted token only when the
-    target samples exactly that token, so at Studio's T > 0 chat defaults most drafts are
-    rejected. Probabilistic drafting samples the draft and verifies it by rejection sampling
-    (accept with min(1, p/q), else resample from max(0, p - q)): the output distribution is
-    the target's either way, and at temperature 0 llama-server keeps the greedy match.
-    Not emitted when the build lacks the flag, when the user's extras, the inherited
-    LLAMA_ARG_SPEC_DRAFT_SAMPLING or llama.cpp's config.ini already choose, when Mirostat or
-    adaptive-p stays in effect after config.ini, the extras and the model's general.sampling.*
-    defaults, or with UNSLOTH_SPEC_DRAFT_SAMPLING=greedy. ``gguf_sampling`` = those defaults
-    from a complete header read ({} = none); None (header not read) emits nothing."""
+    """Probabilistic MTP drafts at T > 0 (greedy drafts mostly reject); the output stays the target's."""
     if not caps or not caps.get("supports_spec_draft_sampling"):
         return []
     if gguf_sampling is None:
@@ -9677,11 +9610,9 @@ class LlamaCppBackend:
         self._layer_preserves_tensor_intent: bool = False
         self._reasoning_default: bool = True
         self._speculative_type: Optional[str] = None
-        # Studio's speculative flags chose --spec-draft-sampling probabilistic, and the
-        # running child was spawned with it (a recovery without speculation clears it).
+        # Set from the running child's launch; a recovery without speculation clears it.
         self._spec_draft_sampling_emitted: bool = False
         self._spec_draft_probabilistic: bool = False
-        # adaptive-p's target at launch (None: unknown), for requests that omit it.
         self._launch_adaptive_target: Optional[float] = None
         # UI mode as requested, not the resolved flag set (auto may resolve to draft-mtp).
         self._requested_spec_mode: Optional[str] = None
@@ -12090,9 +12021,7 @@ class LlamaCppBackend:
                 if _n_max_default:
                     spec_draft_n_max_default = int(_n_max_default.group(1))
 
-            # --spec-draft-sampling {greedy,probabilistic} (ggml-org/llama.cpp#27694): the draft samples
-            # and the target verifies by rejection sampling. Fails closed: a build without it exits on it,
-            # and one whose help does not list "probabilistic" is not trusted with the value.
+            # --spec-draft-sampling (ggml-org/llama.cpp#27694): trusted only when its help lists probabilistic.
             supports_spec_draft_sampling = bool(
                 probe_ok
                 and _is_real("--spec-draft-sampling")
@@ -21562,9 +21491,7 @@ class LlamaCppBackend:
 
     @staticmethod
     def _gguf_value_as_llama_text(f, vtype: int) -> Optional[str]:
-        """Read one scalar KV value as llama.cpp's gguf_kv_to_str prints it (src/llama-impl.cpp:
-        integers in decimal, floats via std::to_string = "%f", bools "true"/"false", strings
-        raw). Arrays are skipped and return None."""
+        """Read one scalar KV value as llama.cpp's gguf_kv_to_str prints it; arrays return None."""
         formats = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 10: "<Q", 11: "<q"}
         if vtype in formats:
             fmt = formats[vtype]
@@ -21965,8 +21892,7 @@ class LlamaCppBackend:
         self._is_diffusion = False
         self._gguf_header_parsed = False
         self._gguf_split_index = None
-        # general.sampling.mirostat / .sequence as llama.cpp's gguf_kv_to_str text (None = a
-        # form not mirrored); trusted only with _gguf_header_parsed.
+        # general.sampling.* as llama.cpp's gguf_kv_to_str text; None = a form not mirrored.
         self._gguf_sampling = {}
 
         try:
@@ -22682,8 +22608,7 @@ class LlamaCppBackend:
         self._requested_ctx_checkpoints = None
         self._requested_cache_ram = None
         self._idle_slot_clearing_active = False
-        # The runner never verifies sampled drafts, so the completions gate must not see
-        # the previous llama-server's.
+        # The completions gate must not see the previous llama-server's sampled-draft state.
         self._spec_draft_sampling_emitted = False
         self._spec_draft_probabilistic = False
         self._launch_adaptive_target = None
@@ -27429,8 +27354,7 @@ class LlamaCppBackend:
                 # one would relaunch on every Apply via the dedupe rules.
                 self._spec_fallback_reason = None
                 self._spec_drafter_kind = None
-                # Likewise for the sampled-draft marker: a previous MTP launch's would
-                # have /v1/completions refuse Mirostat and adaptive-p on this server.
+                # Likewise for the sampled-draft marker: a previous launch's must not linger.
                 self._spec_draft_sampling_emitted = False
                 self._spec_draft_probabilistic = False
                 self._launch_adaptive_target = None
@@ -37535,9 +37459,7 @@ class LlamaCppBackend:
                     )
             flags.extend(["--spec-type", spec_value, n_max_flag, str(draft_n_max)])
             flags.extend(ngram_knobs)
-            # Not for the Gemma 4 assistant: at Gemma's defaults (T 1.0, top-k 64) its
-            # sampled drafts were accepted less often than its argmax.
-            # By general.architecture too, so a renamed target or assistant is still caught.
+            # Gemma 4 (by name or architecture): sampled drafts are accepted less often than argmax.
             _draft_arch = None
             if mtp_draft_path:
                 _db = self._draft_backend_for(mtp_draft_path)
@@ -37548,8 +37470,7 @@ class LlamaCppBackend:
                 or getattr(self, "_architecture", None) == "gemma4"
                 or _draft_arch == "gemma4-assistant"
             ):
-                # The model's general.sampling.* defaults, only from a complete header read of
-                # this model; otherwise unknown, and nothing is emitted.
+                # general.sampling.* defaults: only from a complete header read, else unknown.
                 _gguf_sampling = None
                 if getattr(self, "_gguf_header_parsed", False) and (
                     model_path is None or getattr(self, "_gguf_path", None) == model_path

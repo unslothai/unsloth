@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MTP drafting at T > 0: Studio passes --spec-draft-sampling probabilistic (the draft is sampled and the target
-verifies it by rejection sampling, so the output distribution is unchanged) when the build lists the flag, and
-never overrides a choice the user made in the extras or the LLAMA_ARG_SPEC_DRAFT_SAMPLING env."""
+"""--spec-draft-sampling for MTP drafts: when it is emitted, and when it stays greedy."""
 
 from __future__ import annotations
 
@@ -51,7 +49,6 @@ _HELP_WITHOUT = """\
 def _no_inherited_choice(monkeypatch, tmp_path):
     monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_SAMPLING", raising = False)
     monkeypatch.delenv("UNSLOTH_SPEC_DRAFT_SAMPLING", raising = False)
-    # No real /etc or ~/.config llama.cpp config.ini leaks into the tests.
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setattr(
@@ -76,7 +73,6 @@ def _backend(monkeypatch, *, sampling = True):
     )
     backend = LlamaCppBackend()
     backend._nextn_predict_layers = None
-    # A complete header read of a model with no general.sampling.* defaults.
     backend._gguf_header_parsed = True
     backend._gguf_sampling = {}
     return backend
@@ -212,12 +208,11 @@ def test_helper_contract():
     assert _spec_draft_sampling_flags(None, None, {}) == []
     assert _spec_draft_sampling_flags({}, None, {}) == []
     assert _spec_draft_sampling_flags(caps, ["--spec-draft-sampling", "probabilistic"], {}) == []
-    # GGUF header not read: its sampler defaults are unknown, so nothing is emitted.
+    # Header unread: sampler defaults are unknown, so nothing is emitted.
     assert _spec_draft_sampling_flags(caps, None) == []
 
 
 def test_renamed_gemma_target_keeps_greedy(monkeypatch, tmp_path):
-    # general.architecture, not the file name: a renamed Gemma 4 target still drafts greedily.
     drafter = tmp_path / "mtp-custom-26B-Q8_0.gguf"
     drafter.write_bytes(b"GGUF")
     backend = _backend(monkeypatch)
@@ -252,9 +247,7 @@ def test_renamed_gemma_assistant_keeps_greedy(monkeypatch, tmp_path):
     ],
 )
 def test_stateful_sampler_keeps_greedy(monkeypatch, extra):
-    # Mirostat updates mu inside apply on the target's own draw, and adaptive-p only updates its
-    # EMA when the accepted token is that draw, so rejection sampling (which may emit another
-    # token) would corrupt their state.
+    # Rejection sampling can emit a non-target token, corrupting mirostat/adaptive-p state.
     flags = _flags(_backend(monkeypatch), "mtp", extra_args = extra)
     assert "--spec-type" in flags
     assert "--spec-draft-sampling" not in flags
@@ -269,8 +262,7 @@ def test_stateless_sampler_extras_keep_probabilistic(monkeypatch, extra):
     assert _flags_dict(flags).get("--spec-draft-sampling") == "probabilistic"
 
 
-# llama.cpp (common/sampling.cpp common_sampler_types_from_names) lowercases each ';' name and
-# accepts kebab-case and underscore-free aliases; --sampler-seq chars are case-sensitive.
+# Mirrors common_sampler_types_from_names; --sampler-seq chars are case-sensitive.
 @pytest.mark.parametrize(
     "extra",
     [
@@ -291,8 +283,7 @@ def test_stateful_sampler_detection_matches_llama_cpp(extra):
     assert _extra_args_select_stateful_sampler(extra) is True
 
 
-# Each occurrence overwrites the same field in common/arg.cpp, so the last one wins; names that
-# llama.cpp cannot match (surrounding whitespace, upper-case sequence chars) are dropped.
+# Last occurrence wins; names llama.cpp cannot match are ignored.
 @pytest.mark.parametrize(
     "extra",
     [
@@ -330,8 +321,6 @@ def test_overridden_stateful_extras_keep_probabilistic(monkeypatch):
     assert _flags_dict(flags).get("--spec-draft-sampling") == "probabilistic"
 
 
-# llama.cpp (common/arg.cpp common_params_apply_system_config) applies /etc/llama.cpp/config.ini,
-# then ${XDG_CONFIG_HOME:-~/.config}/llama.cpp/config.ini, before the env and the CLI.
 def _write_config(
     tmp_path,
     text,
@@ -371,7 +360,6 @@ def test_config_mirostat_and_greedy_choice_win(monkeypatch, tmp_path):
 def test_config_draft_sampling_choice_wins(monkeypatch, tmp_path, text):
     _write_config(tmp_path, text)
     assert not _emits(monkeypatch)
-    # Even extras that would otherwise allow it: the config already chose.
     assert not _emits(monkeypatch, ["--mirostat", "0"])
 
 
@@ -446,7 +434,6 @@ def test_home_config_used_without_xdg(monkeypatch, tmp_path):
     ],
 )
 def test_unparsable_config_is_ignored(monkeypatch, tmp_path, text):
-    # llama-server refuses to start on these, so they decide nothing here.
     _write_config(tmp_path, text)
     assert _emits(monkeypatch)
 
@@ -493,9 +480,6 @@ def test_config_over_size_cap_counts_as_unknown(monkeypatch, tmp_path):
     assert not _emits(monkeypatch)
 
 
-# llama.cpp common_init_sampler_from_model (common/common.cpp) applies general.sampling.mirostat
-# and general.sampling.sequence after the CLI and config.ini, each only when --mirostat /
-# --samplers (or their config keys) did not set the field; --sampler-seq does not count.
 def _emits_with_gguf(
     monkeypatch,
     gguf,
@@ -531,8 +515,7 @@ def test_gguf_stateful_sampler_defaults_keep_greedy(monkeypatch, gguf):
         {"general.sampling.mirostat": "0"},
         {"general.sampling.mirostat": "true"},
         {"general.sampling.mirostat": "0.900000"},
-        # strtol is 64-bit outside Windows, so this narrows to int32 0; Windows' 32-bit long
-        # saturates it to a nonzero 2147483647 (the stateful case below).
+        # strtol's 64-bit long narrows 2^32 to 0 off Windows; Windows' 32-bit long saturates it.
         pytest.param(
             {"general.sampling.mirostat": "4294967296"},
             marks = pytest.mark.skipif(sys.platform == "win32", reason = "32-bit long"),
@@ -631,7 +614,7 @@ def test_header_reader_keeps_llama_cpp_text(tmp_path):
         "general.sampling.mirostat": "2.000000",
         "general.sampling.sequence": None,
     }
-    # Truncated inside the sampler value: the walk is incomplete, so the defaults are unknown.
+    # Truncated mid-value: the walk is incomplete, so the defaults are unknown.
     path.write_bytes(
         _gguf_bytes(
             [
@@ -645,7 +628,6 @@ def test_header_reader_keeps_llama_cpp_text(tmp_path):
 
 
 def test_header_reader_stops_strings_at_the_first_nul(tmp_path):
-    # gguf_kv_to_str returns gguf_get_val_str as a C string, so llama.cpp stops at the first NUL.
     import struct
 
     path = tmp_path / "m.gguf"
@@ -664,7 +646,6 @@ def test_header_reader_stops_strings_at_the_first_nul(tmp_path):
     assert backend._gguf_sampling == {"general.sampling.sequence": "top_k;adaptive_p"}
 
 
-# A request can switch a stateful sampler on per slot, after the launch-side check above.
 @pytest.mark.parametrize(
     "body, stateful",
     [
@@ -865,8 +846,7 @@ def test_launch_adaptive_target_reads_config_then_the_command(tmp_path):
     ],
 )
 def test_launch_adaptive_target_reads_floats_like_stof(tmp_path, value, expected):
-    # std::stof is strtof: hex floats parse ("-0x1p-1" is -0.5, so adaptive-p stays off), only
-    # ASCII digits count, and an out-of-range value throws.
+    # std::stof is strtof: hex floats parse, only ASCII digits count, out-of-range throws.
     from core.inference.llama_cpp import _launch_adaptive_target, _request_selects_stateful_sampler
 
     env = {"XDG_CONFIG_HOME": str(tmp_path), "HOME": str(tmp_path)}
@@ -900,8 +880,7 @@ def test_unload_clears_the_launchs_adaptive_target(tmp_path):
 
 
 def test_a_diffusion_load_after_sampled_drafts_clears_the_marker_before_the_runner(tmp_path):
-    """load_model kills the previous server without unload_model and returns before the
-    command builder, so the diffusion branch itself must drop the MTP launch's marker."""
+    """load_model skips unload_model, so the diffusion branch must clear the marker itself."""
     placement, backend, gguf = _spec_prob_mtp_backend(tmp_path)
     placement._launch_auto_spec(backend, gguf, extra_args = ["--adaptive-target", "0.5"])
     assert backend._spec_draft_probabilistic is True
@@ -942,7 +921,6 @@ def test_the_diffusion_runner_clears_a_previous_sampled_draft_marker(monkeypatch
 
 
 def test_the_adaptive_target_is_read_with_the_childs_env(tmp_path, monkeypatch):
-    """config.ini is located from the env the child is spawned with, as its other argv reads are."""
     seen = {}
     real = _llama_cpp_mod._launch_adaptive_target
 
