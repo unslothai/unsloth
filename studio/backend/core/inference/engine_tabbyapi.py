@@ -132,7 +132,11 @@ class TabbyAPI(ServerEngine):
 
     def count_tokens(self, post, model, body) -> int:
         text = body.get("messages") if body.get("messages") is not None else body.get("prompt", "")
-        return int(post("/v1/token/encode", {"text": text})["length"])
+        template_vars = dict(body.get("chat_template_kwargs") or {})
+        if body.get("tools"):
+            template_vars["tools"] = body["tools"]
+        request = {"text": text, "template_vars": template_vars} if template_vars else {"text": text}
+        return int(post("/v1/token/encode", request)["length"])
 
     def progress(self, line: str):
         lowered = line.lower()

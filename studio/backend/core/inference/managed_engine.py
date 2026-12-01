@@ -1143,6 +1143,8 @@ class ManagedEngine:
         return [str(part) for part in command.argv], child_env, command.cwd
 
     def _local_snapshot(self, model, env, options) -> str:
+        import glob
+
         from huggingface_hub import hf_hub_download, snapshot_download
 
         self.phase = "downloading"
@@ -1150,6 +1152,13 @@ class ManagedEngine:
         cache = env.get("HF_HUB_CACHE") or None
         gguf_file = (options or {}).get("gguf_file")
         if gguf_file:
+            split = re.match(r"^(.*)-\d{5}-of-(\d{5})\.gguf$", gguf_file, re.IGNORECASE)
+            if split:
+                pattern = f"{glob.escape(split.group(1))}-?????-of-{split.group(2)}.gguf"
+                root = snapshot_download(
+                    model, allow_patterns = [pattern], token = token, cache_dir = cache
+                )
+                return str(Path(root) / gguf_file)
             return hf_hub_download(model, gguf_file, token = token, cache_dir = cache)
         return snapshot_download(model, token = token, cache_dir = cache)
 

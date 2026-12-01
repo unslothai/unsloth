@@ -452,6 +452,60 @@ def test_tabbyapi_is_ready_only_once_a_model_answers():
     )
 
 
+def test_tabbyapi_counts_the_tool_schemas_and_template_flags():
+    tabby = engine_specs.SERVER_ENGINES["tabbyapi"]
+    sent = {}
+    tools = [{"type": "function", "function": {"name": "lookup", "parameters": {}}}]
+
+    def post(path, body):
+        sent.update(body)
+        return {"tokens": [1], "length": 1}
+
+    tabby.count_tokens(
+        post,
+        "m",
+        {
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": tools,
+            "chat_template_kwargs": {"enable_thinking": False},
+        },
+    )
+    assert sent["template_vars"] == {"enable_thinking": False, "tools": tools}
+
+
+@pytest.mark.parametrize(
+    "gguf_file, pattern",
+    [
+        ("Q4_K_M/m-Q4_K_M-00001-of-00003.gguf", "Q4_K_M/m-Q4_K_M-?????-of-00003.gguf"),
+        ("m-Q8_0.gguf", None),
+    ],
+)
+def test_a_server_gguf_download_fetches_every_shard_of_a_split_variant(
+    monkeypatch, tmp_path, gguf_file, pattern
+):
+    import huggingface_hub
+
+    from core.inference.managed_engine import ManagedEngine
+
+    calls = []
+    monkeypatch.setattr(
+        huggingface_hub,
+        "snapshot_download",
+        lambda repo, **kw: calls.append(kw["allow_patterns"]) or str(tmp_path),
+    )
+    monkeypatch.setattr(
+        huggingface_hub,
+        "hf_hub_download",
+        lambda repo, name, **kw: calls.append(name) or str(tmp_path / name),
+    )
+    engine = ManagedEngine.__new__(ManagedEngine)
+
+    path = engine._local_snapshot("org/m", {}, {"gguf_file": gguf_file})
+
+    assert path == str(tmp_path / gguf_file)
+    assert calls == [[pattern] if pattern else gguf_file]
+
+
 def test_strata_keeps_its_state_inside_the_install_and_reads_the_key_from_env(tmp_path):
     launch = _launch(tmp_path, model_path = str(tmp_path / "m.gguf"))
 

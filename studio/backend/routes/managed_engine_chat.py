@@ -513,6 +513,10 @@ async def managed_tool_chat(
                             and choice.get("finish_reason") == "stop"
                         ):
                             choice["finish_reason"] = "tool_calls"
+                    if isinstance(message, dict) and payload.parallel_tool_calls is False:
+                        calls = message.get("tool_calls")
+                        if isinstance(calls, list) and len(calls) > 1:
+                            message["tool_calls"] = calls[:1]
                 if truncation_line and isinstance(data, dict):
                     data["context_truncated"] = json.loads(truncation_line[5:])["context_truncated"]
                 api._monitor_openai_chunk(monitor_id, data, streaming = False)

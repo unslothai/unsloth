@@ -309,6 +309,15 @@ def test_a_managed_engine_miss_heals_in_the_parsers_own_format(engine, stream):
 
 
 @pytest.mark.parametrize("stream", [False, True])
+def test_a_managed_engine_heal_keeps_one_call_when_parallel_calls_are_off(engine, stream):
+    second = LOOKUP_TEXT.split("\n", 1)[1].replace("cats", "dogs")
+    choice = engine(stream, text = LOOKUP_TEXT + "\n" + second, parallel_tool_calls = False)
+
+    [call] = choice["message"]["tool_calls"]
+    assert json.loads(call["function"]["arguments"]) == {"q": "cats"}
+
+
+@pytest.mark.parametrize("stream", [False, True])
 def test_managed_engine_healing_can_be_switched_off(engine, stream):
     choice = engine(stream, auto_heal_tool_calls = False)
 
