@@ -510,6 +510,7 @@ def _offloads(device_map, names) -> bool:
     if not isinstance(device_map, dict):
         return False
     offloaded = {"disk", "meta"}
+    # accelerate dispatches cpu modules only when the map also has an accelerator
     if {str(v) for v in device_map.values()} - {"cpu", "disk", "meta"}:
         offloaded.add("cpu")
     for key, value in device_map.items():
