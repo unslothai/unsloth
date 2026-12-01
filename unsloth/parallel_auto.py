@@ -13,11 +13,9 @@ fully_shard(ignored_params)); a built model with packed weights on such a torch 
 
 A LoRA / QLoRA load that does not fit takes DDP + from_pretrained(offload_layers = "auto") instead of FSDP2
 when block swap can stream it: at most half of the weights over the GPU budget, no NVLink between the GPUs
-(NVML; unknown keeps FSDP2), one node, and enough host RAM per local rank. Sharded FSDP2 all-gathers the
-other ranks' frozen weights over the same PCIe link twice per micro-batch, while block swap copies only
-the part that does not fit, once per step with layer-major GA (Kaggle 2x T4, Qwen3-8B 16-bit LoRA, GA 4:
-12.3 s/step vs 18.8 s/step). UNSLOTH_PARALLEL_AUTO_OFFLOAD=0 keeps FSDP2. An explicit offload_layers = N
-(block swap, which native FSDP2 refuses) takes DDP.
+(NVML; on ROCm, KFD's XGMI topology; unknown keeps FSDP2), one node, enough host RAM per local rank, and
+UNSLOTH_PARALLEL_AUTO_OFFLOAD not 0. Streaming beats sharded FSDP2 on Kaggle 2x T4 (Qwen3-8B 16-bit LoRA:
+12.3 vs 18.8 s/step). An explicit offload_layers = N takes DDP, as native FSDP2 refuses block swap.
 """
 
 from __future__ import annotations
@@ -372,6 +370,62 @@ def _nvlink_active():
             pass
 
 
+# Link type 11 is CRAT_IOLINK_TYPE_XGMI (drivers/gpu/drm/amd/amdkfd/kfd_crat.h).
+_KFD_TOPOLOGY = "/sys/class/kfd/kfd/topology/nodes"
+_KFD_LINK_XGMI = 11
+
+
+def _kfd_properties(path):
+    props = {}
+    try:
+        with open(path, encoding = "ascii", errors = "replace") as f:
+            lines = f.read().splitlines()
+    except PermissionError:
+        # kfd_topology.c answers EPERM for nodes the device cgroup hides.
+        return props
+    for line in lines:
+        parts = line.split()
+        if len(parts) == 2:
+            try:
+                props[parts[0]] = int(parts[1])
+            except ValueError:
+                pass
+    return props
+
+
+def _xgmi_active(root = None):
+    """True if two AMD GPUs here share an XGMI link, False if none do, None when KFD's topology cannot tell."""
+    root = root or _KFD_TOPOLOGY
+    try:
+        nodes = {int(name): os.path.join(root, name) for name in os.listdir(root) if name.isdigit()}
+        gpus = {
+            node
+            for node, path in nodes.items()
+            if _kfd_properties(os.path.join(path, "properties")).get("simd_count", 0) > 0
+        }
+        if not gpus:
+            return None
+        for node in gpus:
+            for kind in ("io_links", "p2p_links"):
+                links = os.path.join(nodes[node], kind)
+                if not os.path.isdir(links):
+                    continue
+                for link in os.listdir(links):
+                    props = _kfd_properties(os.path.join(links, link, "properties"))
+                    if props.get("type") == _KFD_LINK_XGMI and props.get("node_to") in gpus:
+                        return True
+        return False
+    except (OSError, ValueError):
+        return None
+
+
+def _gpu_link():
+    from .rocm_build import is_rocm_torch
+    if is_rocm_torch():
+        return _xgmi_active(), "XGMI link", "KFD's topology"
+    return _nvlink_active(), "NVLink", "NVML"
+
+
 def _local_world():
     try:
         return max(int(os.environ.get("LOCAL_WORLD_SIZE", "1") or "1"), 1)
@@ -389,12 +443,10 @@ def _host_share():
 
 
 def _discrete_cuda_why():
-    """None when block swap has a discrete CUDA GPU to stream to, else why not."""
     import torch
-    from .rocm_build import is_rocm_torch
 
-    if not torch.cuda.is_available() or is_rocm_torch(torch):
-        return "block swap here needs an NVIDIA CUDA GPU"
+    if not torch.cuda.is_available():
+        return "block swap here needs a CUDA or ROCm GPU"
     try:
         from .models._uma_safetensors import is_integrated_unified_memory_gpu
         if is_integrated_unified_memory_gpu():
@@ -514,11 +566,11 @@ def _offload_plan(weights, need, capacity, refusal):
             False,
             f"host RAM per local rank is {_gib(host)}, streaming {_gib(over)} needs {_gib(want)}",
         )
-    nvlink = _nvlink_active()
-    if nvlink is None:
-        return False, "NVML could not tell whether the GPUs share an NVLink"
-    if nvlink:
-        return False, "the GPUs share an NVLink, so FSDP2's all-gathers are cheap"
+    linked, link, source = _gpu_link()
+    if linked is None:
+        return False, f"{source} could not tell whether the GPUs share an {link}"
+    if linked:
+        return False, f"the GPUs share an {link}, so FSDP2's all-gathers are cheap"
     return True, f"{_gib(over)} streams from host RAM over PCIe"
 
 
