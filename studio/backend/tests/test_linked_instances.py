@@ -17,6 +17,7 @@ from storage import credential_secrets, linked_instances_db
 
 REMOTE_KEY = "sk-unsloth-" + "a" * 32
 LAN_ADDRESS = {"remote": "192.168.1.20"}
+_REAL_MAY_USE_LINKED = linked_instances._may_use_linked
 
 
 @pytest.fixture(autouse = True)
@@ -240,6 +241,36 @@ def test_unknown_instance_is_a_404_and_a_forwarded_request_never_forwards_again(
         asyncio.run(linked_instances.resolve(hopped, "@nope/a"))
     assert exc.value.status_code == 403
     assert asyncio.run(linked_instances.catalog_objects(hopped)) == []
+
+
+@pytest.mark.parametrize(
+    "managed, keyless, hop, allowed",
+    [
+        (False, False, False, True),
+        (True, False, False, False),
+        (False, True, False, False),
+        (False, False, True, False),
+    ],
+)
+def test_only_the_owner_with_a_credential_reaches_linked_models(
+    monkeypatch, managed, keyless, hop, allowed
+):
+    import auth.authentication as authentication
+    from hub.services.models import account_access
+
+    monkeypatch.setattr(linked_instances, "_may_use_linked", _REAL_MAY_USE_LINKED)
+    monkeypatch.setattr(account_access, "managed_account", lambda: managed)
+    monkeypatch.setattr(authentication, "request_admitted_without_credential", lambda r: keyless)
+    linked_instances_db.create_instance("remote", "http://remote:8888", REMOTE_KEY)
+    request = _request({}, {linked_instances.HOP_HEADER: "1"} if hop else {})
+    if allowed:
+        instance, model = asyncio.run(linked_instances.resolve(request, "@remote/a"))
+        assert (instance["name"], model) == ("remote", "a")
+    else:
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(linked_instances.resolve(request, "@remote/a"))
+        assert exc.value.status_code == 403
+        assert asyncio.run(linked_instances.catalog_objects(request)) == []
 
 
 def test_local_model_ids_are_not_routed():
