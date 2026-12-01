@@ -46,8 +46,10 @@ class ManagedToolTransport:
         message_fitter = None,
         continuing = False,
         reply_cap = None,
+        native_tool_format = None,
     ):
         self.client, self.engine, self.body = client, engine, body
+        self.native_tool_format = native_tool_format
         self._continuing = continuing
         self._preserve_thinking = preserve_thinking
         self._message_fitter = message_fitter
@@ -431,6 +433,7 @@ async def managed_tool_chat(
             ),
             continuing = continuing,
             reply_cap = cap_reply,
+            native_tool_format = heal_native,
         )
         stripper = api.ServerToolCallStripper()
         stream = None

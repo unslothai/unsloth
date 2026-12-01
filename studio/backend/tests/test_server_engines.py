@@ -605,3 +605,28 @@ def test_the_hub_lists_exl3_models_only_where_an_engine_can_load_them(monkeypatc
         engine_install, "support_reason", lambda name = "vllm", gpu_id = None, *, wait = True: "no GPU"
     )
     assert main._engine_checkpoint_formats() == []
+
+
+@pytest.mark.parametrize("engine", ["strata", "auto"])
+def test_a_strata_gguf_skips_llama_cpp_gpu_placement(monkeypatch, engine):
+    import asyncio
+
+    import utils.hardware as hardware
+    from fastapi import HTTPException
+    from models.inference import LoadRequest
+    from routes import inference as api
+
+    backend = SimpleNamespace(is_vulkan_build = lambda: False, _backend_lacks_gpu_lib = lambda: True)
+    monkeypatch.setattr(api, "get_llama_cpp_backend", lambda: backend)
+    monkeypatch.setattr(api, "_classify_diffusion_gguf", lambda config: False)
+    monkeypatch.setattr(hardware, "get_device", lambda: hardware.DeviceType.CUDA)
+    config = SimpleNamespace(is_gguf = True, is_lora = False, gguf_file = "/m/x.gguf")
+    request = LoadRequest(model_path = "/m/x.gguf", engine = engine, gpu_ids = [1])
+
+    placement = api._prepare_load_placement(config, request, None)
+    if engine == "auto":
+        with pytest.raises(HTTPException, match = "CPU-only build"):
+            asyncio.run(placement)
+        return
+    placement = asyncio.run(placement)
+    assert placement.requested_gpu_ids == [1] and placement.resolved_gpu_ids is None

@@ -18124,7 +18124,7 @@ async def _prepare_load_placement(
     extra_args: Optional[list[str]],
 ) -> _LoadPlacement:
     requested = request.gpu_ids or None
-    if not config.is_gguf:
+    if not config.is_gguf or _server_engine_takes_gguf(request, config):
         return _LoadPlacement(requested, None, False, False)
     diffusion_kind = _classify_diffusion_gguf(config)
     resolved, is_vulkan = await _resolve_gguf_gpu_ids_for_request(

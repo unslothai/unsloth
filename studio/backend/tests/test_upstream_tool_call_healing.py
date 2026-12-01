@@ -263,7 +263,7 @@ def engine(monkeypatch):
         reply["text"] = text
         backend.models["sf-model"]["engine_tool_parser"] = parser
         payload = route_test._request(
-            tools = [route_test.LOOKUP_TOOL], stream = stream, enable_tools = False, **overrides
+            tools = [route_test.LOOKUP_TOOL], stream = stream, **{"enable_tools": False, **overrides}
         )
 
         async def request():
@@ -306,6 +306,22 @@ def test_a_managed_engine_miss_heals_in_the_parsers_own_format(engine, stream):
 
     assert choice["finish_reason"] == "tool_calls"
     assert [c["function"]["name"] for c in choice["message"]["tool_calls"]] == ["lookup"]
+
+
+def test_the_managed_studio_tool_loop_heals_in_the_parsers_own_format(engine, monkeypatch):
+    from routes import managed_engine_chat
+
+    seen = []
+
+    async def loop(transport, **kwargs):
+        seen.append(getattr(transport, "native_tool_format", None))
+        yield "data: " + json.dumps({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+
+    monkeypatch.setattr(managed_engine_chat, "stream_with_studio_tools", loop)
+    engine(True, text = DEEPSEEK, parser = "deepseek_v3", enable_tools = True)
+
+    [native] = seen
+    assert native is not None and native.open == "<｜tool▁calls▁begin｜>"
 
 
 @pytest.mark.parametrize("stream", [False, True])
