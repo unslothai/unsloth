@@ -57201,7 +57201,8 @@ async def openai_image_generations(
     With media auto-switch on, ``model`` names the image model to serve on and is loaded
     when it is not the resident one; with it off ``model`` stays informational."""
     if linked := await linked_instances.resolve(request, body.model):
-        if body.response_format == "b64_json" or body.stream:
+        # jpeg / webp come back inline (or are refused for url) as they would here: the remote decides.
+        if body.response_format == "b64_json" or body.stream or body.output_format != "png":
             return await _forward_linked(request, "images/generations", linked, current_subject)
         # Remote URLs name a host callers here may not reach: serve the pixels from this gallery.
         response = await linked_instances.forward(
