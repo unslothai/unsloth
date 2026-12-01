@@ -86,7 +86,6 @@ def test_installed_compatible_loras_are_listed_with_their_trigger(engine):
         {**STATUS, "supports_lora": True, "loaded": False},
         {},
         {**STATUS, "supports_lora": True, "family": "minimax-h3-image"},
-        # Quantized with nothing baked: a new adapter needs a reload.
         {**STATUS, "supports_lora": True, "transformer_quant": "int8"},
     ],
 )

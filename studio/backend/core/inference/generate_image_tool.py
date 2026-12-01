@@ -68,7 +68,7 @@ _MAX_REQUEST_LORAS = 8
 _MAX_LISTED_LORAS = 24
 _LORA_TRIGGER_CHARS = 80
 _LORA_MAX_WEIGHT = 2.0
-# Must mirror diffusion._apply_loras's load-time bake: these builds offer only baked adapters (others need a reload).
+# Must mirror diffusion._apply_loras's load-time bake; unbaked adapters need a reload.
 _BAKING_SCHEMES = frozenset({"int8", "fp8", "nvfp4", "mxfp8"})
 _MERGES_LORAS_AT_LOAD = frozenset({"minimax-h3-image"})
 
@@ -87,7 +87,7 @@ def _hub_lora_cached(entry) -> bool:
 
         from utils.hf_cache_settings import get_hf_cache_paths
 
-        # The cache generation downloads into, which Settings can move after import.
+        # Read per call: Settings can move the hub cache after import.
         cache_dir = str(get_hf_cache_paths().hub_cache)
         return isinstance(
             try_to_load_from_cache(entry.repo_id, entry.weight_name, cache_dir = cache_dir), str
@@ -160,7 +160,6 @@ def chat_loras(status: Optional[dict]) -> list[_ChatLora]:
         offers[entry.id] = _ChatLora(
             entry.id, entry.display_name, float(entry.weight_default or 1.0), _trigger_of(entry)
         )
-    # Already resolved at load, so pickable even when the catalog omits them.
     for lora_id, weight in _load_specs(status, "load_lora_specs"):
         offers.setdefault(lora_id, _ChatLora(lora_id, lora_id, weight or 1.0))
     return list(offers.values())
