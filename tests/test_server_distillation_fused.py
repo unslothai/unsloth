@@ -208,7 +208,8 @@ def _exact_kernel(
     logit_softcapping = 0.0,
     **kw,
 ):
-    z = hidden @ weight.t()
+    # The zoo kernel multiplies in the head dtype whatever the hidden dtype.
+    z = hidden.to(weight.dtype) @ weight.t()
     if bias is not None:
         z = z + bias
     if logit_scale_multiply:
@@ -513,3 +514,20 @@ def test_trl_parity_sampled_is_top1_and_duplicate_ids(kernel, beta, K):
     if K > 1:
         teacher["topk_token_ids"][..., 1] = teacher["topk_token_ids"][..., 0]
     _check(model, inputs, teacher, tol = kernel, beta = beta, K = K, tail = True, temperature = 1.0)
+
+
+def test_trainable_half_head_keeps_per_id_rows(kernel):
+    # A trainable 16-bit head stays on the per-id path (its reference-row gradient would cancel in 16 bits).
+    h, w, b, ids = _support_case(4, True, False)
+    head = torch.nn.Linear(H, V, dtype = torch.bfloat16)
+    head.weight.data = w.to(torch.bfloat16)
+    head.bias.data = b.to(torch.bfloat16)
+    t = type("T", (), {})()
+    t.temperature = 1.0
+    usd._student_support_logps(t, (None, head, (0.0, 0.0, 0.0)), h.to(torch.bfloat16), ids)
+    assert t._unsloth_server_distillation_kernel_rows == ids.numel()
+    head.requires_grad_(False)
+    t = type("T", (), {})()
+    t.temperature = 1.0
+    usd._student_support_logps(t, (None, head, (0.0, 0.0, 0.0)), h.to(torch.bfloat16), ids)
+    assert t._unsloth_server_distillation_kernel_rows == ids.shape[0] * ids.shape[1]

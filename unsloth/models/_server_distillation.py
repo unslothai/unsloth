@@ -169,7 +169,17 @@ def _student_support_logps(trainer, route, hidden, ids):
         logit_scale_divide = divide,
         logit_softcapping = softcap,
     )
-    one_pass = K > 1 and os.environ.get("UNSLOTH_SERVER_DISTILLATION_ONE_PASS", "1") != "0"
+    # A trainable 16-bit head keeps one pass per id: its gradient on the reference row would be the difference of
+    # two 16-bit gradients (the kernel's and the gather's), a few ulps worse than the per-id path.
+    half_head_grad = torch.is_grad_enabled() and any(
+        p is not None and p.requires_grad and p.dtype in (torch.float16, torch.bfloat16)
+        for p in (head.weight, head.bias)
+    )
+    one_pass = (
+        K > 1
+        and not half_head_grad
+        and os.environ.get("UNSLOTH_SERVER_DISTILLATION_ONE_PASS", "1") != "0"
+    )
     if not one_pass:
         rows = hidden.unsqueeze(2).expand(B, T, K, H).reshape(B * T * K, H)
         logps = _kernel()(rows.to(device), head.weight, ids.reshape(-1).to(device), **kwargs)
