@@ -4745,7 +4745,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 f"Unsloth: Could not add the label_smoothing check to {RLTrainer_name}: {e}"
             )
     if trainer_file in ("grpo_trainer", "rloo_trainer"):
-        # Full fine-tuning with beta != 0: the reference lives in host memory between scoring calls (UNSLOTH_OFFLOAD_REF_MODEL, ref_offload.py).
+        # UNSLOTH_OFFLOAD_REF_MODEL, ref_offload.py
         try:
             from .ref_offload import wrap_reference_offload
             wrap_reference_offload(getattr(created_module, f"Unsloth{RLTrainer_name}"))

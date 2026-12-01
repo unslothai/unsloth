@@ -1,18 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Host-resident reference model for full fine-tuning GRPO / RLOO with ``beta != 0``.
+"""UNSLOTH_OFFLOAD_REF_MODEL=1: full fine-tuning GRPO / RLOO keeps the frozen reference in pinned host memory
+and copies it bit for bit onto the GPU only for each reference scoring call.
 
-TRL loads a second 16-bit copy of the policy as the frozen reference and keeps it on the GPU for the
-whole run, yet only scores rollouts with it once per generation batch. With ``UNSLOTH_OFFLOAD_REF_MODEL=1``
-its parameters live in pinned host memory instead: each reference scoring call copies them to the GPU and
-drops the GPU copy when it returns, so the optimizer step and backward never hold them. The weights are
-copied bit for bit, so the reference log-probs (and the KL term) are unchanged.
-
-Only plain dense parameters on one CUDA device are moved: DeepSpeed, FSDP, ``device_map`` dispatch,
-quantized or DTensor parameters, and ``sync_ref_model`` (which updates the reference in place on the GPU)
-keep the reference resident. ``ENGAGED_COUNT`` counts reference calls served from host memory.
-"""
+Declined (reference stays resident): DeepSpeed, FSDP, sync_ref_model, PEFT, multi-device or hooked
+dispatch, and non-dense / quantized / meta parameters."""
 
 from __future__ import annotations
 

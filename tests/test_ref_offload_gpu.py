@@ -18,7 +18,9 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 torch = pytest.importorskip("torch")
 if not torch.cuda.is_available() or getattr(torch.cuda, "_unsloth_consolidated_spoof", False):
-    pytest.skip("needs a real CUDA GPU", allow_module_level = True)
+    pytest.skip(
+        "needs a real CUDA GPU: the offload copies weights host to device", allow_module_level = True
+    )
 pytest.importorskip("trl")
 
 MODEL = os.environ.get(
