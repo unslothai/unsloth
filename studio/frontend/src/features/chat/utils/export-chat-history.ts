@@ -42,12 +42,14 @@ function pushJson(parts: string[], value: unknown): void {
 }
 
 // Per message: a backup with videos can outgrow the browser's longest string.
-export function chatExportBlob({ messages, threads, ...rest }: ChatExportData): Blob {
-  const selectedThreads = threads.map((thread) => {
-    if (!thread || typeof thread !== "object" || !("id" in thread) || typeof thread.id !== "string") {
-      return thread;
-    }
-    const branchHeadId = readBranchHead(thread.id);
+export function chatExportBlob({
+  messages,
+  threads,
+  ...rest
+}: ChatExportData): Blob {
+  const selectedThreads = (threads as Array<{ id?: unknown }>).map((thread) => {
+    const branchHeadId =
+      typeof thread?.id === "string" ? readBranchHead(thread.id) : null;
     return branchHeadId ? { ...thread, branchHeadId } : thread;
   });
   const parts = [

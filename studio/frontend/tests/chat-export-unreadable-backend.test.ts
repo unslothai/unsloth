@@ -166,7 +166,7 @@ test("a chat backup writes strings longer than one slice as the same JSON", asyn
     chatExportBlob: (data: unknown) => Blob;
   }>(new URL("../src/features/chat/utils/export-chat-history.ts", import.meta.url), {
     "@/lib/native-files": { downloadBlobStreaming: async () => undefined },
-    "./branch-head": { readBranchHead: (threadId: string) => threadId === "t1" ? "m1" : null },
+    "./branch-head": { readBranchHead: (threadId: string) => (threadId === "t2" ? "m2" : null) },
     "./archived-chat-export": { filterArchivedChatExport: () => undefined },
     "./chat-history-storage": { buildStoredChatExport: async () => undefined },
   });
@@ -175,9 +175,9 @@ test("a chat backup writes strings longer than one slice as the same JSON", asyn
   const backup = {
     exportedAt: "x",
     version: 1,
-    threadCount: 1,
+    threadCount: 2,
     projects: [],
-    threads: [{ id: "t1" }],
+    threads: [{ id: "t1" }, { id: "t2" }],
     messages: [
       { id: "m1", content: [{ type: "video", data }], skip: undefined },
       { id: "m2", content: "short" },
@@ -186,6 +186,6 @@ test("a chat backup writes strings longer than one slice as the same JSON", asyn
   const text = await chatExportBlob(backup).text();
   assert.deepEqual(JSON.parse(text), JSON.parse(JSON.stringify({
     ...backup,
-    threads: [{ id: "t1", branchHeadId: "m1" }],
+    threads: [{ id: "t1" }, { id: "t2", branchHeadId: "m2" }],
   })));
 });
