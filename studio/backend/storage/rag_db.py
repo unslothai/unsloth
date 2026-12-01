@@ -28,6 +28,14 @@ except Exception as exc:  # noqa: BLE001 - any import failure disables RAG
 
 _RAG_UNAVAILABLE_MSG = "RAG unavailable: sqlite-vec extension could not be loaded"
 
+# Han, Kana and Hangul. unicode61 keeps an unspaced run as one token, so chunks_fts holds them one per token.
+CJK = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff66-\uff9f\U00020000-\U0002fa1f"
+_CJK_CHAR = re.compile(f"[{CJK}]")
+
+
+def fts_text(text: str) -> str:
+    return _CJK_CHAR.sub(r" \g<0> ", text)
+
 
 class RagExtensionUnavailable(RuntimeError):
     """sqlite-vec is installed but its native library will not load (a missing vec0 binary in the venv is the
@@ -78,8 +86,7 @@ def rag_available() -> bool:
 
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:
-    """Create the RAG tables if absent (once per process). ``chunks_vec`` is skipped: its column type needs the
-    embedding dim, so ensure_vec() makes it lazily at first ingest."""
+    """Creates RAG tables once per process; chunks_vec is deferred to ensure_vec() for the dim."""
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(
         """
@@ -206,6 +213,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             deleted INTEGER NOT NULL DEFAULT 0,
             renamed INTEGER NOT NULL DEFAULT 0,
             failed INTEGER NOT NULL DEFAULT 0,
+            up_to_date INTEGER NOT NULL DEFAULT 0,
+            checked INTEGER NOT NULL DEFAULT 0,
             error TEXT,
             successor_kind TEXT,
             created_at TEXT NOT NULL,
@@ -282,12 +291,55 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "ON documents(linked_folder_id) WHERE linked_folder_id IS NOT NULL"
     )
     ensure_linked_folder_columns(conn)
+    _ensure_fts_scope_index(conn)
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 1:
+        conn.executemany(
+            "UPDATE chunks_fts SET text=? WHERE rowid=?",
+            [
+                (fts_text(text), rowid)
+                for rowid, text in conn.execute("SELECT rowid, text FROM chunks_fts")
+                if text and _CJK_CHAR.search(text)
+            ],
+        )
+        conn.execute("PRAGMA user_version = 1")
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 2:
+        from core.rag.embed_connection import stamp_legacy_identities
+        try:
+            stamp_legacy_identities(conn)
+        except Exception:  # noqa: BLE001 - an unstamped row is only offered for re-embedding
+            logger.warning("Could not stamp connection embedding identities", exc_info = True)
+        conn.execute("PRAGMA user_version = 2")
     conn.commit()
 
 
+# B-tree on the FTS5 content table's scope column (c2); FTS5 never reads it, so bm25 is unchanged.
+FTS_SCOPE_INDEX = "idx_chunks_fts_content_scope"
+
+
+def _ensure_fts_scope_index(conn: sqlite3.Connection) -> None:
+    """Skipped if the columns are not (text, chunk_id, scope); search then keeps the unindexed filter."""
+    columns = [r[1] for r in conn.execute("PRAGMA table_info(chunks_fts)").fetchall()]
+    if columns != ["text", "chunk_id", "scope"]:
+        return
+    try:
+        conn.execute(f"CREATE INDEX IF NOT EXISTS {FTS_SCOPE_INDEX} ON chunks_fts_content(c2)")
+    except sqlite3.OperationalError as exc:
+        logger.info("RAG lexical scope index unavailable (%s)", exc)
+
+
+def fts_scope_index_exists(conn: sqlite3.Connection) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name=? "
+            "AND tbl_name='chunks_fts_content'",
+            (FTS_SCOPE_INDEX,),
+        ).fetchone()
+        is not None
+    )
+
+
 def ensure_linked_folder_columns(conn: sqlite3.Connection) -> None:
-    """Adds linked-folder columns missing from older builds; also called on the metadata connection,
-    which skips _ensure_schema so scope retirement works without the vector extension"""
+    """Adds missing linked-folder columns; also run on metadata connections without vec."""
     job_cols = {r[1] for r in conn.execute("PRAGMA table_info(linked_folder_sync_jobs)").fetchall()}
     # the queued follow-up request; it replaced a flag that only recorded rebuilds
     if job_cols and "successor_kind" not in job_cols:
@@ -297,6 +349,14 @@ def ensure_linked_folder_columns(conn: sqlite3.Connection) -> None:
                 "UPDATE linked_folder_sync_jobs SET successor_kind='rebuild' "
                 "WHERE rebuild_requested=1"
             )
+    if job_cols and "up_to_date" not in job_cols:
+        conn.execute(
+            "ALTER TABLE linked_folder_sync_jobs ADD COLUMN up_to_date INTEGER NOT NULL DEFAULT 0"
+        )
+    if job_cols and "checked" not in job_cols:
+        conn.execute(
+            "ALTER TABLE linked_folder_sync_jobs ADD COLUMN checked INTEGER NOT NULL DEFAULT 0"
+        )
     # vanished paths already granted their one grace pass before removal
     folder_cols = {r[1] for r in conn.execute("PRAGMA table_info(linked_folders)").fetchall()}
     if folder_cols and "withheld_paths" not in folder_cols:
@@ -601,25 +661,44 @@ def vec_table_exists(conn: sqlite3.Connection) -> bool:
     return row is not None
 
 
+# Under the oldest SQLITE_MAX_VARIABLE_NUMBER (999).
+_DOC_ID_BATCH = 900
+
+
+def _id_batches(ids):
+    ids = list(dict.fromkeys(ids))
+    for start in range(0, len(ids), _DOC_ID_BATCH):
+        batch = ids[start : start + _DOC_ID_BATCH]
+        yield batch, ",".join("?" * len(batch))
+
+
 def _delete_document_chunks(conn, document_id: str) -> None:
-    """Deletes chunk rows, keeps the documents row; retrieval filters by scope, so leftovers stay
-    citable."""
-    if (
-        conn.execute("SELECT 1 FROM chunks WHERE document_id=? LIMIT 1", (document_id,)).fetchone()
-        is None
-    ):
-        return
-    # chunk_id is unindexed in fts5 and vec0: one IN scan per table, not one scan per chunk.
-    owned = "SELECT id FROM chunks WHERE document_id=?"
-    conn.execute(f"DELETE FROM chunks_fts WHERE chunk_id IN ({owned})", (document_id,))
-    if vec_table_exists(conn):
-        conn.execute(f"DELETE FROM chunks_vec WHERE chunk_id IN ({owned})", (document_id,))
-    conn.execute("DELETE FROM chunks WHERE document_id=?", (document_id,))
+    """Deletes chunk rows only; retrieval filters by scope, so leftovers stay citable."""
+    _delete_documents_chunks(conn, [document_id])
+
+
+def _delete_documents_chunks(
+    conn,
+    document_ids,
+    *,
+    vec: bool = True,
+) -> None:
+    """chunk_id is unindexed in fts5 and vec0: one full scan per id batch, not per document."""
+    has_vec = None if vec else False
+    for batch, marks in _id_batches(document_ids):
+        owned = f"SELECT id FROM chunks WHERE document_id IN ({marks})"
+        if conn.execute(f"{owned} LIMIT 1", batch).fetchone() is None:
+            continue
+        conn.execute(f"DELETE FROM chunks_fts WHERE chunk_id IN ({owned})", batch)
+        if has_vec is None:
+            has_vec = vec_table_exists(conn)
+        if has_vec:
+            conn.execute(f"DELETE FROM chunks_vec WHERE chunk_id IN ({owned})", batch)
+        conn.execute(f"DELETE FROM chunks WHERE document_id IN ({marks})", batch)
 
 
 def reconcile_orphaned_ingestion_jobs() -> int:
-    """Fails crash-orphaned ingestion jobs so they can re-run; another live backend's work is left
-    alone until its lease expires; no-op without RAG"""
+    """Fails crash-orphaned ingestion jobs (live leases are respected); no-op without RAG."""
     # rag_available(): the package may be installed without the vec0 binary.
     if not rag_available():
         return 0

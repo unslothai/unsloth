@@ -124,7 +124,7 @@ def main():
         label("Message")
         driver.execute_script("localStorage.clear()")
         driver.refresh()
-        label(en_string("composerSettings.plainText")).click()
+        label(en_string("composerSettings.draftPreview")).click()
         editor = label("Message")
         driver.execute_script(
             "window.composerInputTrace = []; for (const type of ['keydown', 'keyup', 'input']) document.addEventListener(type, e => window.composerInputTrace.push({type, key:e.key, meta:e.metaKey, ctrl:e.ctrlKey, value:e.target.value, label:e.target.getAttribute('aria-label')}), true)"
@@ -151,7 +151,8 @@ def main():
         )
         driver.refresh()
         assert (
-            label(en_string("composerSettings.plainText")).get_attribute("aria-checked") == "false"
+            label(en_string("composerSettings.draftPreview")).get_attribute("aria-checked")
+            == "true"
         )
         assert (
             label(en_string("composerSettings.showContext")).get_attribute("aria-checked")
