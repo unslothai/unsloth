@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import time
 
 import pytest
 
@@ -352,3 +353,41 @@ def test_no_nvml_still_keys(src, monkeypatch):
     getattr(g8, "_POWER_LIMIT_W", {}).clear()
     key = g8._cut_cache_key(0)
     assert key and "power_w=|" in key
+
+
+def test_a_power_limit_change_in_this_process_reaches_the_next_load(src, monkeypatch):
+    import types
+
+    from core.inference import diffusion_probe_cache as probe_cache
+
+    props = types.SimpleNamespace(uuid = "5d3a0c1e-0000-1111-2222-333344445555")
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda index: props)
+    nvml = _FakeNvml("GPU-5d3a0c1e-0000-1111-2222-333344445555", 72000)
+    monkeypatch.setattr(g8, "_nvml_library", lambda: nvml, raising = False)
+    monkeypatch.setattr(probe_cache, "_driver_identity", lambda hip: "nvrm570.86")
+    getattr(g8, "_POWER_LIMIT_W", {}).clear()
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    first = g8._cut_cache_key(0)
+    assert first and "power_w=72|" in first
+    inits = nvml.inits
+    nvml.mw = 90000
+    assert g8._cut_cache_key(0) == first and nvml.inits == inits  # within the TTL: no NVML call
+    clock[0] += 60.0  # the next load
+    recapped = g8._cut_cache_key(0)
+    assert "power_w=90|" in recapped and recapped != first
+
+
+def test_eviction_keeps_a_verdicts_inheritance_record(tmp_path, monkeypatch):
+    path = tmp_path / "cut.json"
+    monkeypatch.setattr(g8, "_cut_cache_path", lambda: path)
+    ckey, skey = "card|race key", "(28672, 5376)"
+    table = {g8._inherit_cache_key(ckey): {skey: {"576": 512}}, ckey: {skey: {"512": 2, "576": 2}}}
+    table.update({f"other{i}": {} for i in range(g8._CUT_CACHE_MAX - 1)})
+    table[ckey] = table.pop(ckey)  # newest, its record one entry older: at the cut
+    g8._cut_cache_write(table)
+    back = g8._cut_cache_read()
+    assert ckey in back and g8._inherited_sources(back, ckey) == {skey: {"576": 512}}
+    monkeypatch.setenv(cut.DECIDED_ROWS_ENV, "0")
+    hit = {int(b): t for b, t in back[ckey][skey].items()}
+    assert g8._sift_inherited(hit, g8._inherited_sources(back, ckey)[skey])[0] == {512: 2}

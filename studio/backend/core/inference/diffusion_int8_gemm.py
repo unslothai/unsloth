@@ -1106,7 +1106,10 @@ def _today_tiles(index: int) -> str:
     return f"today={cfg}+{_DEVICE_TILES.get(index, ())}+fix={_prefetch_fix_key()}"
 
 
+# index -> (watts as a string, monotonic read time): a cap set mid-process (nvidia-smi -pl) keys the next race; the
+# TTL spares an NVML init per shape of one load
 _POWER_LIMIT_W: dict = {}
+_POWER_LIMIT_TTL_S = 5.0
 
 
 def _nvml_library() -> Any:
@@ -1122,8 +1125,12 @@ def _nvml_library() -> Any:
 
 
 def _card_power_limit_w(index: int) -> str:
-    if index in _POWER_LIMIT_W:
-        return _POWER_LIMIT_W[index]
+    import time
+
+    now = time.monotonic()
+    hit = _POWER_LIMIT_W.get(index)
+    if hit is not None and now - hit[1] < _POWER_LIMIT_TTL_S:
+        return hit[0]
     found = ""
     try:
         import ctypes
@@ -1150,7 +1157,7 @@ def _card_power_limit_w(index: int) -> str:
                 lib.nvmlShutdown()
     except Exception:  # noqa: BLE001
         found = ""
-    _POWER_LIMIT_W[index] = found
+    _POWER_LIMIT_W[index] = (found, now)
     return found
 
 
@@ -1235,7 +1242,13 @@ def _cut_cache_write(table: dict) -> None:
     try:
         import json
 
-        table = dict(list(table.items())[-_CUT_CACHE_MAX:])
+        kept = dict(list(table.items())[-_CUT_CACHE_MAX:])
+        # a kept verdict keeps its inheritance record: without it inherited buckets read as raced winners
+        for ckey in list(kept):
+            ikey = _inherit_cache_key(ckey)
+            if ikey not in kept and ikey in table:
+                kept[ikey] = table[ikey]
+        table = kept
         path.parent.mkdir(parents = True, exist_ok = True)
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps(table), encoding = "utf-8")
