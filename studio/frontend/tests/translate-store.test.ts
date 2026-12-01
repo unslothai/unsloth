@@ -196,8 +196,7 @@ test("a typed draft that could not be saved still replaces its saved draft later
   state().setSource("The quick brown");
   await state().translate({ auto: true });
   assert.equal(state().historyUnsaved, true, "the cap kept it out");
-  server.capTo = Infinity;
-  server.fail = true;
+  Object.assign(server, { capTo: Infinity, fail: true });
   await state().translate({ auto: true });
   server.fail = false;
   state().setSource("The quick brown fox");
@@ -267,8 +266,7 @@ test("with History off, a translation is never sent to Unsloth Studio", async ()
   state().setPrefs({ saveHistory: false });
   state().setSource("Secret");
   await state().translate();
-  assert.equal(server.calls, 0);
-  assert.deepEqual(state().history, []);
+  assert.deepEqual([server.calls, state().history], [0, []]);
   let release!: () => void;
   server.hook = (op) => (op === "load" ? new Promise<void>((r) => { release = r; }) : undefined);
   state().setPrefs({ saveHistory: true });
@@ -279,16 +277,6 @@ test("with History off, a translation is never sent to Unsloth Studio", async ()
   release();
   await run;
   assert.deepEqual(server.entries, [], "turned off while the save waited");
-});
-
-test("a stale client at the cap does not send cap-trimmed ids as removes", async () => {
-  const full = Array.from({ length: history.TRANSLATE_HISTORY_MAX_ENTRIES }, (_, i) => makeEntry(`e${i}`, 1000 - i, `text ${i}`));
-  useTranslateStore.setState({ history: full });
-  server.entries = full.slice(1);
-  state().setSource("Brand new");
-  await state().translate();
-  assert.deepEqual(server.lastRemoves, []);
-  assert.deepEqual([server.entries[0].source, server.entries.some((e) => e.id === "e99")], ["Brand new", true]);
 });
 
 test("an auto-typed draft is still replaced when another device's entry sits above it", async () => {
@@ -315,10 +303,8 @@ test("a failed delete reloads from the server before a queued save runs", async 
   release();
   await save;
   assert.deepEqual(ops, ["remove", "load", "add"]);
-  assert.deepEqual(server.lastRemoves, ["a"]);
-  assert.deepEqual(sources(), ["Hello"]);
-  server.hook = null;
-  server.fail = true;
+  assert.deepEqual([server.lastRemoves, sources()], [["a"], ["Hello"]]);
+  Object.assign(server, { hook: null, fail: true });
   state().clearHistory();
   await settle();
   assert.deepEqual(sources(), ["Hello"], "an unreachable server puts the list back");

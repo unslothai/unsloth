@@ -88,14 +88,8 @@ def seed_api_key(account) -> dict[str, str]:
 def seed_translate_history(account) -> dict[str, str]:
     from utils.translate_history_settings import add_translate_history
 
-    entry = {
-        "id": "matrix-translation",
-        "at": 1,
-        "source": SENTINEL,
-        "output": SENTINEL,
-        "target": "fr",
-    }
-    run_as(account, add_translate_history, {**entry, "from": None, "model": None})
+    entry = {"id": "matrix-translation", "at": 1, "target": "fr", "from": None, "model": None}
+    run_as(account, add_translate_history, {**entry, "source": SENTINEL, "output": SENTINEL})
     return {"entry_id": entry["id"]}
 
 
