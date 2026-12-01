@@ -1584,6 +1584,7 @@ def _single_frame_conv_forward(
     lever: str = LEVER_ROCM_SINGLE_FRAME_ENCODER,
 ) -> Any:
     """``conv.forward`` with T = 1 calls lowered to a Conv2d over the last temporal tap."""
+    import torch
     import torch.nn.functional as F
 
     stock = conv.forward
@@ -1612,9 +1613,11 @@ def _single_frame_conv_forward(
                 dilation = tuple(conv.dilation[1:]),
                 groups = conv.groups,
             )
-            conv._unsloth_rocm_single_frame_calls += 1
-            if calls is not None:
-                calls[lever] = calls.get(lever, 0) + 1
+            # counters only in eager: dynamo guards on them, so a bump under compile recompiles every call
+            if not torch.compiler.is_compiling():
+                conv._unsloth_rocm_single_frame_calls += 1
+                if calls is not None:
+                    calls[lever] = calls.get(lever, 0) + 1
             return out.unsqueeze(2)
         return stock(hidden_states)
 
