@@ -3551,6 +3551,8 @@ export function ImagesPage({
   useEffect(
     () =>
       subscribeModelEjected("image", () => {
+        // A local eject says nothing about the linked machine's model.
+        if (getImagesMachine()) return;
         dropResidentState();
         // That eject cancelled the replacement load, and its progress poll is the only thing that clears
         // `busy`, which dropResidentState just stopped; leaving it set locks the page. Narrowed to
@@ -5138,6 +5140,14 @@ export function ImagesPage({
         toast.error("Finish the current model load before deploying the adapter.");
         return;
       }
+      if (getImagesMachine()) {
+        if (queueWaiting || queueRunningId !== null) {
+          toast.error("Finish the queued runs on the linked machine before deploying the adapter.");
+          return;
+        }
+        // The adapter was trained on this machine, so it deploys here.
+        switchImagesMachine(null);
+      }
       // The picker keys a local adapter by its filename stem (see diffusion_lora scan).
       const base = args.catalogPath.replace(/\\/g, "/").split("/").pop() ?? "";
       const stem = base.replace(/\.(safetensors|gguf)$/i, "");
@@ -5180,6 +5190,9 @@ export function ImagesPage({
     [
       applyImageModelDefaults,
       busy,
+      queueWaiting,
+      queueRunningId,
+      switchImagesMachine,
       currentLoadAdvanced,
       handleLoad,
       loras,

@@ -86,3 +86,10 @@ test("a download-only pick never moves the page, and the first linked load drops
   assert.match(page, /const baked = adaptersMachine\.current === machine \? bakedLorasFor\(repoId, preserveSelection\) : \[\];/);
   assert.match(page, /!machine &&\s+selectedGpu !== "auto" &&\s+localGpuChoices\.some/);
 });
+
+test("a trained adapter deploys on this machine, and local ejects leave a linked load alone", () => {
+  const deploy = page.slice(page.indexOf("const handleDeployAdapter = useCallback("));
+  const toLocal = deploy.indexOf("switchImagesMachine(null);");
+  assert.ok(toLocal > 0 && toLocal < deploy.indexOf("void handleLoad("));
+  assert.match(page, /subscribeModelEjected\("image", \(\) => \{\s+\/\/[^\n]*\n\s+if \(getImagesMachine\(\)\) return;\s+dropResidentState\(\);/);
+});
