@@ -5206,6 +5206,9 @@ export function ImagesPage({
     (machine: string | null) => {
       setImagesMachine(machine);
       setImagesMachineState(machine);
+      // The old machine's resident is not this one's: no model actions until the new status answers.
+      statusTicket.current += 1;
+      setStatus(null);
       // Adapters and component files live on one machine: a pick here may not exist there.
       setLoras([]);
       setControlnetId("");
@@ -6522,9 +6525,10 @@ export function ImagesPage({
       await handleGenerate();
       return;
     }
-    if (!rememberedModel || !prompt.trim()) {
+    // The recall is this machine's build; a linked machine needs a model picked there.
+    if (getImagesMachine() || !rememberedModel || !prompt.trim()) {
       toast.info(
-        rememberedModel
+        rememberedModel && !getImagesMachine()
           ? "Enter a prompt first."
           : "Pick an image model first.",
       );

@@ -152,3 +152,10 @@ test("Generate leaves this machine's recall alone, and Settings edits refresh th
   const section = readSrc("features/settings/components/linked-instances-section.tsx");
   assert.equal((section.match(/void refreshLinkedMachines\(true\);/g) ?? []).length, 4);
 });
+
+test("a linked machine never loads this machine's recalled build, and a switch drops the old resident status", () => {
+  assert.match(page, /if \(getImagesMachine\(\) \|\| !rememberedModel \|\| !prompt\.trim\(\)\) \{/);
+  const at = page.indexOf("const switchImagesMachine = useCallback(");
+  const helper = page.slice(at, page.indexOf("[loadGallery, refreshStatus]", at));
+  assert.ok(helper.includes("statusTicket.current += 1;") && helper.includes("setStatus(null);"));
+});
