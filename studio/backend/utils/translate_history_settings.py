@@ -12,12 +12,17 @@ MAX_ENTRIES = 100
 MAX_TOTAL_CHARS = 1_000_000
 
 
+def _units(text: str) -> int:
+    # The page counts JavaScript string length (UTF-16 code units), where an emoji is 2.
+    return len(text.encode("utf-16-le")) // 2
+
+
 def _cap(entries: list[dict]) -> list[dict]:
     """Newest first; always keeps the newest entry, like the page's own cap."""
     chars = 0
     kept: list[dict] = []
     for entry in entries[:MAX_ENTRIES]:
-        chars += len(entry["source"]) + len(entry["output"])
+        chars += _units(entry["source"]) + _units(entry["output"])
         if chars > MAX_TOTAL_CHARS and kept:
             break
         kept.append(entry)

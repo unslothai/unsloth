@@ -352,8 +352,11 @@ def test_translate_history_keeps_the_newest_entries_within_its_caps(client):
     ids = _ids(client.get(_HISTORY))
     assert len(ids) == sync_history.MAX_ENTRIES
     assert ids[0] == "new" and "e0" not in ids and "e1" in ids
-    _add(client, "big", 2000, source = "x" * (sync_history.MAX_TOTAL_CHARS // 2))
+    _add(client, "big", 2000, source = "\U0001f600" * (sync_history.MAX_TOTAL_CHARS // 4))
     assert _ids(client.get(_HISTORY)) == ["big"]
+    assert _ids(_add(client, "tiny", 1, source = "y")) == [
+        "big"
+    ], "an emoji counts as 2, as on the page"
     client.delete(_HISTORY)
     _add(client, "older", 1, source = "y" * 20_000)
     _add(client, "newer", 3, source = "y" * 475_000)
