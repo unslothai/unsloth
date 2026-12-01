@@ -75,7 +75,7 @@ def console_output_decoder(fallback: str) -> type[codecs.IncrementalDecoder]:
         def __init__(self, errors: str = "replace") -> None:
             super().__init__(errors)
             self._pending = b""
-            # A capped line already flushed in ``fallback`` stays in it until its line end.
+            # A capped line flushed in ``fallback`` stays in it until its line end.
             self._fallback_line = False
 
         def decode(
@@ -93,7 +93,6 @@ def console_output_decoder(fallback: str) -> type[codecs.IncrementalDecoder]:
                         raise UnicodeDecodeError("utf-8", b"", 0, 1, "line already in fallback")
                     data[start:cut].decode("utf-8")
                 except UnicodeDecodeError:
-                    # Cut on a fallback character boundary (cp932 lead bytes) instead.
                     partial = codecs.getincrementaldecoder(fallback)("replace")
                     partial.decode(data[start:])
                     cut = len(data) - len(partial.getstate()[0])

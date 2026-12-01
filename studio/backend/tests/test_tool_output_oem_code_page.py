@@ -127,7 +127,6 @@ def non_ascii_word():
 
 @_WINDOWS
 def test_cmd_writes_a_pipe_that_plain_utf8_cannot_read(non_ascii_word):
-    """Control: plain UTF-8 must misread this output, or the cmd tests below pass vacuously."""
     import subprocess
 
     if child_stdio._oem_codec() == "utf-8":
