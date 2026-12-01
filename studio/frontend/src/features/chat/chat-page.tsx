@@ -4170,6 +4170,8 @@ export function ChatPage({
 
   // Every user pick, staged and no-op included: an automatic switch dispatched earlier must not land after it.
   const userPickCountRef = useRef(0);
+  // User picks still before or inside their load: the intent epoch alone does not publish them.
+  const localPicksInFlightRef = useRef(0);
   const noticeOpenKey =
     active && view.mode === "single"
       ? (view.threadId ?? newChatThreadId ?? null)
@@ -4402,6 +4404,8 @@ export function ChatPage({
         return;
       }
       useChatRuntimeStore.setState({ lastOpenRouterChosenModel: null });
+      const userPick = !meta?.adoptOnly;
+      if (userPick) localPicksInFlightRef.current += 1;
       // Restore the chat's own effort where the load applies its fields: anything after can abort.
       void (async () => {
         let showImageCompatibilityWarning = false;
@@ -4451,7 +4455,9 @@ export function ChatPage({
           stillWanted: meta?.stillWanted,
         };
         await stageOrLoad(selection);
-      })();
+      })().finally(() => {
+        if (userPick) localPicksInFlightRef.current -= 1;
+      });
     },
     [
       activeThreadId,
@@ -4480,7 +4486,7 @@ export function ChatPage({
       const shownThreadId =
         view.mode === "single"
           ? (view.threadId ?? newChatThreadId ?? undefined)
-          : undefined;
+          : (projectChatShownId ?? undefined);
       if (value && shownThreadId) {
         void persistChatModelSelection(
           shownThreadId,
@@ -4494,7 +4500,7 @@ export function ChatPage({
       }
       handleCheckpointChange(value, meta);
     },
-    [handleCheckpointChange, newChatThreadId, view],
+    [handleCheckpointChange, newChatThreadId, projectChatShownId, view],
   );
 
   useEffect(() => {
@@ -4915,6 +4921,7 @@ export function ChatPage({
         stillWanted: () =>
           stillWanted() &&
           userPickCountRef.current === picks &&
+          localPicksInFlightRef.current === 0 &&
           !(openThreadId && persistChatModelSelection.isPending(openThreadId)),
       });
       return true;

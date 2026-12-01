@@ -111,7 +111,7 @@ test("an explicit pick is written to the open chat before any send", () => {
   );
   assert.match(
     picker,
-    /const shownThreadId =\s*view\.mode === "single"\s*\? \(view\.threadId \?\? newChatThreadId \?\? undefined\)\s*: undefined;\s*if \(value && shownThreadId\) \{\s*void persistChatModelSelection\(\s*shownThreadId,/,
+    /const shownThreadId =\s*view\.mode === "single"\s*\? \(view\.threadId \?\? newChatThreadId \?\? undefined\)\s*: \(projectChatShownId \?\? undefined\);\s*if \(value && shownThreadId\) \{\s*void persistChatModelSelection\(\s*shownThreadId,/,
   );
   const persistAt = picker.indexOf("persistChatModelSelection(");
   const delegateAt = picker.indexOf("handleCheckpointChange(value, meta);", persistAt);
@@ -377,9 +377,15 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
     /if \(openThreadId && persistChatModelSelection\.isPending\(openThreadId\)\) \{\s*return false;\s*\}\s*handleCheckpointChange\(/,
   );
   assert.match(notice, /if \(!dispatched\) autoSwitchRef\.current = \{ threadId, settled: false \};/);
+  // A user pick still in its preflight has published no loading flag yet; it counts as in flight.
+  assert.match(page, /const userPick = !meta\?\.adoptOnly;\s*if \(userPick\) localPicksInFlightRef\.current \+= 1;/);
+  assert.match(
+    page,
+    /await stageOrLoad\(selection\);\s*\}\)\(\)\.finally\(\(\) => \{\s*if \(userPick\) localPicksInFlightRef\.current -= 1;\s*\}\);/,
+  );
   assert.match(
     auto,
-    /stillWanted: \(\) =>\s*stillWanted\(\) &&\s*userPickCountRef\.current === picks &&\s*!\(openThreadId && persistChatModelSelection\.isPending\(openThreadId\)\),/,
+    /stillWanted: \(\) =>\s*stillWanted\(\) &&\s*userPickCountRef\.current === picks &&\s*localPicksInFlightRef\.current === 0 &&\s*!\(openThreadId && persistChatModelSelection\.isPending\(openThreadId\)\),/,
   );
   // Counted from the open, so a pick made before the saved model was read still wins.
   assert.match(auto, /const picks = picksAtOpenRef\.current;/);
