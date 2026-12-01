@@ -12,7 +12,7 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-const { cancelDiffusionGeneration, generateDiffusionImage, GenerateResponseLostError } = await import(
+const { cancelDiffusionGeneration, generateDiffusionImage, GenerateResponseLostError, setImagesMachine } = await import(
   "../src/features/images/api.ts"
 );
 
@@ -59,6 +59,19 @@ test("Stop on a connection run targets the connection, a local Stop does not", a
   assert.deepEqual(urls, [
     "/api/inference/images/generate/cancel?target=connection",
     "/api/inference/images/generate/cancel",
+  ]);
+  // On a linked machine both go there, never to this machine's runs.
+  urls.length = 0;
+  setImagesMachine("m1");
+  try {
+    await cancelConnectionImageGeneration();
+    await cancelDiffusionGeneration();
+  } finally {
+    setImagesMachine(null);
+  }
+  assert.deepEqual(urls, [
+    "/api/linked-instances/m1/proxy/api/inference/images/generate/cancel?target=connection",
+    "/api/linked-instances/m1/proxy/api/inference/images/generate/cancel",
   ]);
 });
 
