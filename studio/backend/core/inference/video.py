@@ -2633,7 +2633,12 @@ def _h3_offloaded_render_flags(
         )
     slot = getattr(runtime, "server_slot", None)
     live = slot.alive_signature() if slot is not None else None
-    if reuse_live_server and live is not None and "--offload-to-cpu" in live[2]:
+    if (
+        reuse_live_server
+        and live is not None
+        and "--offload-to-cpu" in live[2]
+        and _h3_server_admits(slot, inputs, live[2], compute_bytes)
+    ):
         # A reading now would count the server's own weights; check only the per-render host RAM.
         _h3_check_render_overhead()
         return list(live[2])
@@ -2648,6 +2653,37 @@ def _h3_offloaded_render_flags(
         hint = H3_NATIVE_RENDER_RUNNING_HINT if released == "pending" else "",
         compute_bytes = compute_bytes,
     )
+
+
+def _h3_server_admits(
+    slot: Any, inputs: Any, live_flags: "Sequence[str]", compute_bytes: Optional[int]
+) -> bool:
+    """Whether a live offloaded server may take this render without a fresh fit. A discrete card on a pageable-offload
+    build charges activations free VRAM cannot hold to GTT at launch, so its server only takes clips no larger than
+    the one its launch fit admitted; a larger one is released and fitted afresh. Every other device keeps reuse."""
+    if compute_bytes is None or not (
+        inputs.check_gtt and inputs.pageable_offload and not inputs.uma
+    ):
+        return True
+    admitted = getattr(slot, "h3_admitted_launch", None)
+    return (
+        admitted is not None
+        and tuple(admitted[0]) == tuple(live_flags)
+        and admitted[1] is not None
+        and int(compute_bytes) <= int(admitted[1])
+    )
+
+
+def _h3_record_admitted_launch(
+    runtime: Any, flags: "Sequence[str]", compute_bytes: Optional[int]
+) -> None:
+    slot = getattr(runtime, "server_slot", None)
+    if slot is None:
+        return
+    try:
+        slot.h3_admitted_launch = (tuple(flags), compute_bytes)
+    except Exception:  # noqa: BLE001 - no record: a discrete pageable server is refitted for every clip
+        pass
 
 
 def _h3_check_render_overhead(hint: str = "") -> None:
@@ -2693,9 +2729,13 @@ def _h3_launch_flags(
         logger.info("video.h3_native_memory_fit (launch): %s", fit.note)
     if mode != "auto":
         # The placement is the mode's; only a UMA device's --max-vram reserve is applied.
-        return h3_native_with_max_vram(render_flags, fit.max_vram)
-    flags = tuple(fit.flags)
-    return list(flags + tuple(device_backend_flags(inputs.device_name, list(flags))))
+        out = h3_native_with_max_vram(render_flags, fit.max_vram)
+    else:
+        flags = tuple(fit.flags)
+        out = list(flags + tuple(device_backend_flags(inputs.device_name, list(flags))))
+    # The clip size this launch was fitted for: a reused server is held to it (_h3_server_admits).
+    _h3_record_admitted_launch(runtime, out, compute_bytes)
+    return out
 
 
 def _h3_budgeted_launch_flags(
