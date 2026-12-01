@@ -1938,7 +1938,7 @@ def _shim_rows_linear(
     quant_state,
     bias = None,
 ):
-    """X (M, K), 2 <= M <= 16 -> X @ dequant(W).T + bias as (M, 1, N), or None; GEMV adds the bias after rounding."""
+    """X @ dequant(W).T + bias as (M, 1, N), or None; GEMV rounds before adding the bias."""
     M, K = X.shape
     if (
         not _SHIM_ROWS
@@ -1960,7 +1960,7 @@ def _shim_rows_linear(
     if _shim_autocast_mismatch(X) or (not compiling and _shim_rows_declined(X)):
         return None
     gemv_ok = compiling or _TRITON_GEMV_EAGER
-    # Up to 4 rows stay on the GEMV for any bias (tl.dot was slower on L4), so a cancelled fp16 sum can still be inf.
+    # M <= 4 uses GEMV even with a bias (tl.dot was slower on L4), so a bias-cancelled fp16 sum can still be inf.
     if M <= 4:
         if not gemv_ok:
             return None
