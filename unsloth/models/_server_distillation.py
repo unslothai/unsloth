@@ -109,6 +109,62 @@ def _student_support_logps(trainer, route, hidden, ids):
     return logps.float() if logps.dtype in (torch.float16, torch.bfloat16) else logps
 
 
+_TEACHER_KEYS = ("input_ids", "attention_mask", "labels", "prompt_attention_mask")
+
+
+def _teacher_overlap_enabled():
+    return os.environ.get("UNSLOTH_SERVER_DISTILLATION_OVERLAP", "1") != "0"
+
+
+def _teacher_call(trainer, inputs, prompt_length):
+    # No grad, as on the main thread under the trainer: grad mode is per thread.
+    with torch.no_grad():
+        return trainer._get_teacher_token_logprobs_from_server(inputs, prompt_length)
+
+
+def _start_teacher(trainer, inputs, prompt_length):
+    """Send the teacher request on a worker thread before the student forward, so the server's latency
+    hides behind it. The worker only sees CPU copies of the ids and masks, so it never syncs on the
+    student's queued GPU work (that would hold the request until the forward ends). None: run inline."""
+    if not _teacher_overlap_enabled():
+        return None
+    import concurrent.futures
+
+    pool = trainer.__dict__.get("_unsloth_server_distillation_teacher_pool")
+    if pool is None:
+        pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers = 1, thread_name_prefix = "unsloth-teacher"
+        )
+        trainer.__dict__["_unsloth_server_distillation_teacher_pool"] = pool
+    cpu_inputs = dict(inputs)
+    for key in _TEACHER_KEYS:
+        value = cpu_inputs.get(key)
+        if torch.is_tensor(value):
+            cpu_inputs[key] = value.to("cpu")
+    return pool.submit(_teacher_call, trainer, cpu_inputs, prompt_length)
+
+
+def _finish_teacher(future):
+    # A failed step still waits for its request, so it never runs into the next batch's.
+    if future is not None:
+        try:
+            future.result()
+        except BaseException:
+            pass
+
+
+def _join_teacher(trainer, future, inputs, prompt_length, device):
+    if future is None:
+        return trainer._get_teacher_token_logprobs_from_server(inputs, prompt_length)
+    result = future.result()
+    trainer.__dict__["_unsloth_server_distillation_teacher_overlapped"] = (
+        trainer.__dict__.get("_unsloth_server_distillation_teacher_overlapped", 0) + 1
+    )
+    return {
+        key: value.to(device) if torch.is_tensor(value) else value for key, value in result.items()
+    }
+
+
 def _fused_compute_loss(self, model, inputs, route):
     from ._fused_rl_logprobs import hidden_states_forward
     from .rl_replacements import _unsloth_pref_returns_hidden_states
@@ -129,20 +185,26 @@ def _fused_compute_loss(self, model, inputs, route):
         "prompt_attention_mask": prompt_mask,
     }
 
-    with hidden_states_forward():
-        student_outputs = model(input_ids = input_ids, attention_mask = attention_mask)
-    hidden = student_outputs.logits
-    unwrapped, head, _ = route
-    dense = not _unsloth_pref_returns_hidden_states(unwrapped, hidden, head.weight)
-    if dense:
-        # Forward ignored the hidden-state flag and returned logits: score densely and stop asking.
-        self.__dict__["_unsloth_server_distillation_fused_off"] = True
-        _fallback(self, "forward returned logits, not hidden states")
-
+    # The request depends only on the batch: start it first and join it before support scoring.
     prompt_length = self._compute_prompt_length(inputs)
-    labels = inputs["labels"][:, prompt_length:]
-    completion_tokens = inputs["input_ids"][:, prompt_length:]
-    teacher_result = self._get_teacher_token_logprobs_from_server(inputs, prompt_length)
+    pending = _start_teacher(self, inputs, prompt_length)
+    try:
+        with hidden_states_forward():
+            student_outputs = model(input_ids = input_ids, attention_mask = attention_mask)
+        hidden = student_outputs.logits
+        unwrapped, head, _ = route
+        dense = not _unsloth_pref_returns_hidden_states(unwrapped, hidden, head.weight)
+        if dense:
+            # Forward ignored the hidden-state flag and returned logits: score densely and stop asking.
+            self.__dict__["_unsloth_server_distillation_fused_off"] = True
+            _fallback(self, "forward returned logits, not hidden states")
+
+        labels = inputs["labels"][:, prompt_length:]
+        completion_tokens = inputs["input_ids"][:, prompt_length:]
+        teacher_result = _join_teacher(self, pending, inputs, prompt_length, input_ids.device)
+    except BaseException:
+        _finish_teacher(pending)
+        raise
 
     comp_len = teacher_result["actual_logprobs"].shape[1]
     completion_tokens = completion_tokens[:, :comp_len]
