@@ -1577,7 +1577,6 @@ def _ep_load(auto, repo, **kwargs):
 
 
 def test_ep_headers_size_like_the_hub_checkpoints(clean):
-    """Synthetic headers price like the real Hub safetensors headers (4-bit weights, GiB)."""
     _, _, auto = clean
     want = {"Qwen/Qwen3-30B-A3B": 15.94, "allenai/OLMoE-1B-7B-0125-Instruct": 3.70,
             "mistralai/Mixtral-8x7B-v0.1": 23.41}  # fmt: skip
@@ -1590,7 +1589,6 @@ def test_ep_headers_size_like_the_hub_checkpoints(clean):
 
 
 def test_ep_picked_when_ddp_does_not_fit_and_half_the_experts_do(clean):
-    """Qwen3-30B-A3B 4-bit LoRA on 2x 24 GiB: DDP needs about 34 GiB, ep=2 about 20 GiB."""
     mp, env, auto = clean
     _ep_env(mp, auto, "Qwen/Qwen3-30B-A3B", budget_gib = 24)
     got, reason = _ep_load(auto, "Qwen/Qwen3-30B-A3B")
@@ -1636,7 +1634,6 @@ def test_ep_not_picked_when_half_the_experts_still_do_not_fit(clean):
 
 
 def test_moe_that_fits_stays_ddp(clean):
-    """OLMoE-1B-7B 4-bit LoRA fits a 15 GiB GPU (Kaggle 2x T4 peak 6.55 GiB under DDP): DDP, no ep."""
     mp, _, auto = clean
     _ep_env(mp, auto, "allenai/OLMoE-1B-7B-0125-Instruct", budget_gib = 15)
     got, reason = _ep_load(auto, "allenai/OLMoE-1B-7B-0125-Instruct")
@@ -1709,7 +1706,6 @@ def test_ep_load_refusal_reasons(clean):
 
 
 def test_tp_env_load_resolves_auto_before_reading_the_ep_size(clean, monkeypatch):
-    """Auto resolves before the wrapper reads UNSLOTH_EP_SIZE: an ep pick made inside would load in full per rank."""
     mp, _, auto = clean
     tp_env = importlib.import_module("unsloth.models.tp_env")
     ep_native = importlib.import_module("unsloth.models.ep_native")

@@ -18,9 +18,6 @@ other ranks' frozen weights over the same PCIe link twice per micro-batch, while
 the part that does not fit, once per step with layer-major GA (Kaggle 2x T4, Qwen3-8B 16-bit LoRA, GA 4:
 12.3 s/step vs 18.8 s/step). UNSLOTH_PARALLEL_AUTO_OFFLOAD=0 keeps FSDP2. An explicit offload_layers = N
 (block swap, which native FSDP2 refuses) takes DDP.
-
-A MoE LoRA / QLoRA load that does not fit under DDP takes expert parallel over FSDP2 and block swap when a rank's
-1 / ep of the routed experts fits (UNSLOTH_EP_SIZE = ep, UNSLOTH_FSDP2=0); UNSLOTH_PARALLEL_AUTO_EP=0 turns it off.
 """
 
 from __future__ import annotations
@@ -639,7 +636,6 @@ def _resolve(
 
 
 def _resolve_ep(entries, ep):
-    """Every rank fits at `ep`, not all under DDP: set UNSLOTH_EP_SIZE before the load reads it."""
     tight = min(entries, key = lambda e: e["capacity"] - e["ep_need"])
     over = max(entries, key = lambda e: e.get("need", 0) - e.get("capacity", 0))
     reason = (
@@ -1013,7 +1009,7 @@ def _ep_probe(probe, call, name, revision, tensors, model_types, base, sizing, w
     probe["ep"] = dict(
         size = ep,
         experts = experts,
-        weights = weights - gone_weights - 4 * gone_lora,  # float32 expert LoRA
+        weights = weights - gone_weights - 4 * gone_lora,
         state = training_state_bytes(ep_trainable, grad_itemsize = 4),
     )
 
