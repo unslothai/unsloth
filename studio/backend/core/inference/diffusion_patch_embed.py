@@ -109,7 +109,8 @@ def patch_conv_as_linear(x: Any, weight: Any, bias: Any) -> Any:
     """``F.conv3d(x, weight, bias, stride = kernel)`` for x of shape [N, *weight.shape[1:]], as a matmul."""
     import torch.nn.functional as F
 
-    out = F.linear(x.reshape(x.shape[0], -1), weight.reshape(weight.shape[0], -1), bias)
+    # flatten(1), not reshape(N, -1): an empty patch batch [0, C, kt, kh, kw] keeps its width.
+    out = F.linear(x.flatten(1), weight.flatten(1), bias)
     return out.view(x.shape[0], weight.shape[0], 1, 1, 1)
 
 
