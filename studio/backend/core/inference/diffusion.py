@@ -17327,6 +17327,9 @@ class DiffusionBackend:
             try:
                 self._state_device_target(state)
                 apply_cpu_render_threads(state.device)
+                prebuild = sys.modules.get(f"{__package__}.diffusion_vae_prebuild")
+                if prebuild is not None:
+                    prebuild.yield_to_render("image", logger)
                 # Local `state` keeps the pipe alive past unload() nulling _state; resolve (prompt, seed) jobs first.
                 jobs, seed = resolve_batch_jobs(
                     prompt = prompt,

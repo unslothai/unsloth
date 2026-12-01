@@ -134,6 +134,53 @@ def test_pertap_half_error_within_stock_mps(dtype, geom):
     assert _rel_l2(got, ref) <= MPS_STOCK_REL_L2[dtype]
 
 
+@pytest.mark.parametrize(
+    "frames, taps",
+    [
+        ((256.0, 256.0, 256.0), (256.0, -256.0, 0.0)),
+        ((40000.0, 40000.0), (2.0, -2.0)),
+        ((60000.0, 60000.0), (2.0, 2.0)),
+        ((30000.0, 30000.0, 1.0), (4.0, -4.0, 0.5)),
+    ],
+)
+def test_fp16_tap_overflow_matches_stock(on_cpu, frames, taps):
+    conv = torch.nn.Conv3d(1, 1, (len(taps), 1, 1), bias = False).half()
+    with torch.no_grad():
+        conv.weight.copy_(torch.tensor(taps).view(1, 1, -1, 1, 1))
+    x = torch.tensor(frames, dtype = torch.float16).view(1, 1, -1, 1, 1)
+    with torch.no_grad():
+        stock = conv(x)
+        oracle = F.conv3d(x.double(), conv.weight.double()).to(torch.float16)
+        assert P.install(conv, torch_version = OLD_TORCH) == 1
+        got = conv(x)
+    assert P.pertap_calls(conv) == 1
+    assert torch.equal(stock, oracle)
+    assert torch.equal(got, stock), (got, stock)
+
+
+def test_fp16_recompute_only_when_a_tap_overflows(monkeypatch):
+    geom = (16, 24, (3, 3, 3), (1, 1, 1), (0, 1, 1), (1, 1, 1), 1, 7, 10, 12)
+    x, w, b = _inputs(geom, torch.float16, batch = 1)
+    _, _, _, s, p, d, g, *_ = geom
+    dtypes = []
+    real = F.conv2d
+
+    def spy(inp, *a, **k):
+        dtypes.append(inp.dtype)
+        return real(inp, *a, **k)
+
+    monkeypatch.setattr(F, "conv2d", spy)
+    P.pertap_conv3d(x, w, b, s, p, d, g)
+    assert dtypes and set(dtypes) == {torch.float16}
+    dtypes.clear()
+    big = x.clone()
+    big[:, :, 0] = 6e4
+    got = P.pertap_conv3d(big, w, b, s, p, d, g)
+    assert torch.float32 in dtypes
+    ref = F.conv3d(big.double(), w.double(), b.double(), s, p, d, g).to(torch.float16)
+    assert torch.equal(torch.isfinite(got), torch.isfinite(ref))
+
+
 def test_chunking_bounds_every_op(monkeypatch):
     geom = (8, 16, (3, 3, 3), (1, 1, 1), (1, 1, 1), (1, 1, 1), 1, 11, 12, 12)
     x, w, b = _inputs(geom, torch.float32, batch = 1)
