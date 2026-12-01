@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tests retry-with-apt-lock.sh clearing an apt architecture variant, with apt and sudo stubbed."""
-
 import os
 import stat
 import subprocess
@@ -118,7 +116,6 @@ def test_the_list_form_is_recognised(tmp_path):
 
 
 def test_a_failed_refresh_still_runs_the_command(tmp_path):
-    # The command's own `apt-get update` may still recover the indexes.
     proc, log, conf = _run(tmp_path, VARIANT, update_fails = 1)
     assert proc.returncode == 0
     assert log == ["apt-get update -qq --error-on=any", "attempt"]
@@ -141,7 +138,6 @@ def test_a_refresh_that_never_succeeds_restores_the_variant(tmp_path):
 
 
 def test_the_refresh_is_retried_inside_the_attempts_until_it_succeeds(tmp_path):
-    # Shares each attempt's timeout, so callers' step budgets still cover the helper.
     proc, log, conf = _run(tmp_path, VARIANT, update_fails = 1, attempt_rc = 100, RETRY_ATTEMPTS = "3")
     assert proc.returncode == 1
     assert log == [
@@ -161,7 +157,6 @@ def test_the_opt_out_keeps_the_variant(tmp_path):
 
 
 def test_the_refresh_runs_after_the_fail_fast_options_and_before_the_loop():
-    """The extra `apt-get update` must not stall on apt's 120s idle timeout, nor run after the command."""
     source = HELPER.read_text(encoding = "utf-8")
     fail_fast = source.index("\nconfigure_apt_fail_fast\n")
     baseline = source.index("\nuse_baseline_apt_arch\n")

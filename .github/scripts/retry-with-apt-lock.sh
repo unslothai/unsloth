@@ -166,19 +166,19 @@ use_baseline_apt_arch() {
   variants="$(apt-config dump 2> /dev/null \
     | sed -n 's/^APT::Architecture-Variants[: ]*"\([^"]\{1,\}\)";$/\1/p' | paste -sd' ')"
   [ -n "$variants" ] || return 0
-  # zz- sorts after the image's own file, so this #clear drops the variant that file sets.
+  # zz- sorts after the image's file, so this #clear drops the variant it sets.
   if ! printf '#clear APT::Architecture-Variants;\n' | sudo tee "$APT_VARIANT_CONF" > /dev/null 2>&1; then
     echo "::warning::could not write ${APT_VARIANT_CONF}; apt keeps the ${variants} variant"
     return 0
   fi
   echo "apt architecture variant ${variants} cleared; each attempt refreshes the indexes first until one succeeds"
-  # Indexes fetched under the variant name its files, so apt locates nothing until a refresh succeeds.
+  # Cached indexes carry the variant name, so apt finds none until a refresh succeeds; restored below if none does.
   BASELINE_REFRESHED="${RUNNER_TEMP:-/tmp}/unsloth-apt-baseline-refreshed.$$"
   rm -f "$BASELINE_REFRESHED"
 }
 
-# Plain `apt-get update` exits 0 on fetch failures, hence --error-on=any. Runs inside the attempt's
-# own timeout, so the refresh shares the callers' step budget.
+# Plain `apt-get update` exits 0 on fetch failures, hence --error-on=any. Runs inside the
+# attempt's timeout so callers' step budgets still cover the helper.
 REFRESH_THEN_RUN='if [ ! -e "$0" ]; then
   if sudo apt-get update -qq --error-on=any; then : > "$0"
   else echo "::warning::apt-get update after clearing the apt architecture variant failed"; fi
@@ -219,7 +219,6 @@ for attempt in $(seq 1 "$ATTEMPTS"); do
   release_apt_locks
 done
 
-# Baseline indexes that did arrive still serve apt with the variant back; the next call retries.
 if [ -n "${BASELINE_REFRESHED:-}" ] && [ ! -e "$BASELINE_REFRESHED" ]; then
   sudo rm -f "$APT_VARIANT_CONF" > /dev/null 2>&1 || true
   echo "::warning::the baseline index refresh never succeeded; apt keeps the ${variants} variant"
