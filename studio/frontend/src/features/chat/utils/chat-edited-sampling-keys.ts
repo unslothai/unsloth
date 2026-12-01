@@ -3,8 +3,7 @@
 
 const STORAGE_KEY = "unsloth_chat_edited_sampling_keys";
 
-/** Sliders moved in each chat: its saved values cannot tell them from a writer's. Read fresh:
- *  another tab may have written since. */
+// Read fresh each time: another tab may have written since.
 function editedSamplingKeysByChat(): Record<string, unknown> {
   try {
     const stored: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}");
@@ -29,11 +28,10 @@ export function setChatEditedSamplingKeys(threadId: string, keys: ReadonlySet<st
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(byChat));
   } catch {
-    // Without storage the Think toggle compares values instead.
+    // Falls back to comparing values.
   }
 }
 
-/** A fork copies the chat's saved sampling, so it takes over which of those values were edits. */
 export function copyChatEditedSamplingKeys(fromThreadId: string, toThreadId: string): void {
   setChatEditedSamplingKeys(toThreadId, chatEditedSamplingKeys(fromThreadId));
 }
