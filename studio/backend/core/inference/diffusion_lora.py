@@ -574,7 +574,6 @@ _CACHE_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar(
 
 @contextlib.contextmanager
 def cache_only_loras():
-    """LoRAs resolved in this context (and copies of it) come from the local cache only; a miss is refused."""
     token = _CACHE_ONLY.set(True)
     try:
         yield

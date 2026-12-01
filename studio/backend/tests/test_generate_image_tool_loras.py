@@ -258,8 +258,6 @@ def test_the_loads_own_adapters_stay_pickable(engine):
 
 
 class _HubSeam:
-    """Hub download helper stand-in; ``cached=False`` is an evicted cache."""
-
     def __init__(
         self,
         tmp_path,
