@@ -62,6 +62,23 @@ _WRAPPERS = frozenset(
         "until",
     }
 )
+_INTERPRETERS = frozenset({"bash", "sh", "zsh", "dash", "cmd", "powershell", "pwsh", "wsl", "py"})
+# Counts, durations, priorities and cpu masks between a wrapper and its command.
+_NUMERIC_RE = re.compile(r"(0x[0-9a-f]+|[0-9][0-9.,:-]*[smhd]?)", re.IGNORECASE)
+_WRAPPER_VALUE_OPTIONS = {
+    "sudo": ("-u", "-g", "-c", "-d", "-h", "-p", "-r", "-t", "-u"),
+    "doas": ("-u", "-c"),
+    "xargs": ("-n", "-l", "-p", "-s", "-d", "-e", "-i", "-a"),
+    "nice": ("-n",),
+    "ionice": ("-c", "-n", "-p"),
+    "timeout": ("-s", "-k", "--signal", "--kill-after"),
+    "env": ("-u", "-c", "-s", "--unset", "--chdir"),
+    "watch": ("-n", "-d", "--interval"),
+    "taskset": ("-c",),
+    "powershell": ("-executionpolicy", "-ep", "-windowstyle", "-w", "-file", "-f"),
+    "pwsh": ("-executionpolicy", "-ep", "-windowstyle", "-w", "-file", "-f"),
+    "wsl": ("-d", "-u", "--distribution", "--user", "--cd"),
+}
 _PAYLOAD_WORDS = frozenset({"eval", "invoke-expression", "iex", "powershell", "pwsh"})
 # Python calls that hand a string or argv to the OS.
 _PY_EXEC_CALLS = frozenset(
@@ -267,31 +284,27 @@ _PKILL_VALUE_OPTIONS = frozenset(
 
 def _pgrep_like(args, prot) -> bool:
     full = exact = False
-    skip = None
+    skip, pattern = None, None
     for arg in args:
         if skip:
             # -P keeps only children of the listed parents; Studio is the child of an ancestor only.
             if skip in ("-P", "--parent") and not _pid_hits(arg, prot):
                 return False
             skip = None
-            continue
-        if arg in _PKILL_VALUE_OPTIONS:
+        elif arg in _PKILL_VALUE_OPTIONS:
             skip = arg
-            continue
-        if arg in ("--full",):
+        elif arg == "--full":
             full = True
-            continue
-        if arg in ("--exact",):
+        elif arg == "--exact":
             exact = True
-            continue
-        if arg.startswith("-") and len(arg) > 1:
+        elif arg.startswith("-") and len(arg) > 1:
             letters = arg[1:]
             if letters.isalpha() and letters.islower():
                 full = full or "f" in letters
                 exact = exact or "x" in letters
-            continue
-        return _regex_hits(arg.strip("'\""), prot, full, exact)
-    return False
+        elif pattern is None:
+            pattern = arg.strip("'\"")
+    return pattern is not None and _regex_hits(pattern, prot, full, exact)
 
 
 def _killall(args, prot) -> bool:
@@ -379,10 +392,21 @@ def _lister_hits(word, args, prot) -> bool:
     return False
 
 
-def _runs_payload(previous: str) -> bool:
+def _runs_payload(previous: str, stage_cmd: str) -> bool:
     flag = previous.lower()
     flag = flag[1:] if flag.startswith("//") else flag
-    return flag in _PAYLOAD_FLAGS or _word(previous) in _PAYLOAD_WORDS
+    interpreter = stage_cmd in _INTERPRETERS or stage_cmd.startswith("python")
+    return (interpreter and flag in _PAYLOAD_FLAGS) or _word(previous) in _PAYLOAD_WORDS
+
+
+def _is_wrapper_option(wrapper: str, token: str) -> bool:
+    if token.startswith("-") or token == "" or _NUMERIC_RE.fullmatch(token):
+        return True
+    return wrapper in ("cmd", "start") and token.startswith("/")
+
+
+def _takes_value(wrapper: str, token: str) -> bool:
+    return token.lower() in _WRAPPER_VALUE_OPTIONS.get(wrapper, ())
 
 
 def _probe_only(word, args) -> bool:
@@ -404,7 +428,7 @@ def _scan(text: str, prot: Protected, depth: int) -> bool:
         has_killer = lister = has_ps = False
         greps = []
         # Only a word in command position runs: `echo pkill python` prints, it does not kill.
-        stage_start, wrapped = True, False
+        stage_start, pending, skip_value, stage_cmd = True, None, False, ""
         for i, token in enumerate(tokens):
             if token in _SEPARATORS:
                 if token not in _PIPELINE_TOKENS:
@@ -412,20 +436,24 @@ def _scan(text: str, prot: Protected, depth: int) -> bool:
                         return True
                     has_killer = lister = has_ps = False
                     greps = []
-                stage_start, wrapped = True, False
+                stage_start, pending, skip_value, stage_cmd = True, None, False, ""
                 continue
-            # Only executed payloads (bash -c, cmd /c, powershell -Command, python -c, eval), not quoted data.
-            if depth < _MAX_DEPTH and i and _runs_payload(tokens[i - 1]):
+            # Only payloads an interpreter executes (bash -c, cmd /c, powershell -Command, python -c, eval).
+            if depth < _MAX_DEPTH and i and _runs_payload(tokens[i - 1], stage_cmd):
                 if _scan(token, prot, depth + 1) or python_kills_studio(token, prot):
                     return True
             word = _word(token)
-            at_command = stage_start or wrapped or token.startswith(("`", "$("))
-            if not (stage_start and _ASSIGNMENT_RE.match(token)):
-                stage_start = False
-            if word in _WRAPPERS:
-                wrapped = True
+            if stage_start:
+                at_command = not _ASSIGNMENT_RE.match(token)
+            elif pending:
+                at_command = not (skip_value or _is_wrapper_option(pending, token))
+                skip_value = not at_command and not skip_value and _takes_value(pending, token)
+            else:
+                at_command = token.startswith(("`", "$("))
             if not at_command:
                 continue
+            stage_start, stage_cmd, skip_value = False, word, False
+            pending = word if word in _WRAPPERS else None
             args = _args_after(tokens, i + 1)
             if word in _KILLERS:
                 has_killer = has_killer or not _probe_only(word, args)
