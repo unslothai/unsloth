@@ -18,6 +18,26 @@ _KILLERS = frozenset(
 )
 _SEPARATORS = frozenset({";", "&", "&&", "|", "||", "(", ")", ";;", "|&"})
 _MAX_DEPTH = 3
+_PIPELINE_TOKENS = frozenset({"|", "|&", "(", ")"})
+_PAYLOAD_FLAGS = frozenset({"-c", "/c", "/k", "-lc", "-ic", "-ec", "-command", "-cmd"})
+_PAYLOAD_WORDS = frozenset({"eval", "invoke-expression", "iex", "powershell", "pwsh"})
+# Python calls that hand a string or argv to the OS.
+_PY_EXEC_CALLS = frozenset(
+    {
+        "system",
+        "popen",
+        "run",
+        "call",
+        "check_call",
+        "check_output",
+        "Popen",
+        "getoutput",
+        "getstatusoutput",
+        "create_subprocess_shell",
+        "create_subprocess_exec",
+        "startfile",
+    }
+)
 
 
 @dataclass(frozen = True)
@@ -299,19 +319,37 @@ def _lister_hits(word, args, prot) -> bool:
     return False
 
 
+def _runs_payload(previous: str) -> bool:
+    flag = previous.lower()
+    flag = flag[1:] if flag.startswith("//") else flag
+    return flag in _PAYLOAD_FLAGS or _word(previous) in _PAYLOAD_WORDS
+
+
+def _group_kills(has_killer, lister, has_ps, greps, prot) -> bool:
+    if has_killer and lister:
+        return True
+    return bool(
+        has_killer and has_ps and greps and all(_regex_hits(g, prot, True, False) for g in greps)
+    )
+
+
 def _scan(text: str, prot: Protected, depth: int) -> bool:
     for tokens in _tokenizations(text):
-        has_killer = lister = False
-        greps, has_ps = [], False
+        # Per pipeline: in `pgrep python; kill 1234` the listing feeds no kill.
+        has_killer = lister = has_ps = False
+        greps = []
         for i, token in enumerate(tokens):
             if token in _SEPARATORS:
+                if token not in _PIPELINE_TOKENS:
+                    if _group_kills(has_killer, lister, has_ps, greps, prot):
+                        return True
+                    has_killer = lister = has_ps = False
+                    greps = []
                 continue
-            if (
-                depth < _MAX_DEPTH
-                and any(c.isspace() for c in token)
-                and _scan(token, prot, depth + 1)
-            ):
-                return True
+            # Only executed payloads (bash -c, cmd /c, powershell -Command, python -c, eval), not quoted data.
+            if depth < _MAX_DEPTH and i and _runs_payload(tokens[i - 1]):
+                if _scan(token, prot, depth + 1) or python_kills_studio(token, prot):
+                    return True
             word = _word(token)
             args = _args_after(tokens, i + 1)
             if word in _KILLERS:
@@ -326,14 +364,7 @@ def _scan(text: str, prot: Protected, depth: int) -> bool:
                 patterns = [a for a in args if not a.startswith("-") and not a.startswith("/")]
                 if "-v" not in args and patterns:
                     greps.append(patterns[0])
-        if has_killer and lister:
-            return True
-        if (
-            has_killer
-            and has_ps
-            and greps
-            and all(_regex_hits(g, prot, True, False) for g in greps)
-        ):
+        if _group_kills(has_killer, lister, has_ps, greps, prot):
             return True
     return False
 
@@ -357,14 +388,21 @@ def python_kills_studio(code: str, prot: "Protected | None" = None) -> bool:
         return False
     texts = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            texts.append(node.value)
-        elif (
-            isinstance(node, (ast.List, ast.Tuple))
-            and node.elts
-            and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts)
-        ):
-            texts.append(shlex.join(e.value for e in node.elts))
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        if not (name in _PY_EXEC_CALLS or name.startswith(("spawn", "exec"))):
+            continue
+        for arg in [*node.args, *(k.value for k in node.keywords)]:
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                texts.append(arg.value)
+            elif (
+                isinstance(arg, (ast.List, ast.Tuple))
+                and arg.elts
+                and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in arg.elts)
+            ):
+                texts.append(shlex.join(e.value for e in arg.elts))
     return any(kills_studio(text, prot) for text in texts)
 
 

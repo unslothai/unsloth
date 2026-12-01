@@ -42,6 +42,8 @@ _KILLS_WINDOWS = (
     'taskkill /F /FI "IMAGENAME ne explorer.exe"',
     "tskill python",
     'cmd /c "taskkill /F /IM python.exe"',
+    'cmd //c "taskkill /F /IM python.exe"',
+    'powershell "Stop-Process -Name python"',
     'powershell -Command "Stop-Process -Name python -Force"',
     "Stop-Process -Name python,node -Force",
     f"Stop-Process -Id {_SERVER_PID}",
@@ -66,6 +68,9 @@ _KILLS_POSIX = (
     "ps aux | grep python | awk '{print $2}' | xargs kill",
     "bash -c 'pkill python'",
     "sleep 1; pkill -f studio",
+    "sh -lc 'sleep 1; pkill python'",
+    "eval 'pkill python'",
+    "python -c \"import os; os.system('pkill python')\"",
 )
 _ALLOWED_WINDOWS = (
     "taskkill /F /PID 1234",
@@ -90,6 +95,11 @@ _ALLOWED_POSIX = (
     "ps aux | grep python",
     "ps aux | grep python | grep harvest | awk '{print $2}' | xargs kill",
     "echo skill issue",
+    "echo 'pkill python'",
+    "rg 'pkill python' .",
+    "git commit -m 'stop using taskkill /IM python.exe'",
+    "pgrep python; kill 1234",
+    "kill 1234 && ps aux | grep python",
     "python -m pytest tests/test_kill_switch.py",
 )
 
@@ -122,6 +132,13 @@ def test_posix_targeted_commands_pass(command):
         ('import subprocess\nsubprocess.run(["taskkill", "/F", "/PID", "1234"])', False),
         ('import subprocess\nsubprocess.run(["pkill", "-f", "harvest.py"])', False),
         ("print('kill python')", False),
+        ("print('pkill python')", False),
+        ('script = "taskkill /F /IM python.exe"\nprint(script)', False),
+        ('import subprocess\nsubprocess.run(["bash", "-c", "pkill python"])', True),
+        (
+            'import subprocess\nsubprocess.Popen(args = "taskkill /F /IM python.exe", shell = True)',
+            True,
+        ),
     ],
 )
 def test_python_code_is_screened(code, hit):
