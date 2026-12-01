@@ -165,10 +165,9 @@ function InstanceCard({
                       </span>
                     ))}
                   </div>
-                  {/* One cell per card, so a busy or full card stands out at any count. */}
                   <div
                     className="grid gap-[3px]"
-                    // Rows of up to 8, so 4, 8 and 16 cards all land on even rows.
+                    // Max 8 columns so 4, 8 and 16 cards fill whole rows.
                     style={{
                       gridTemplateColumns: `repeat(${Math.min(gpus.length, 8)}, minmax(0, 1fr))`,
                     }}
@@ -230,7 +229,6 @@ function InstanceCard({
   );
 }
 
-/** Linked machines in a slim column beside the monitor; click one for its details. */
 export function LinkedInstancesRail({
   overview,
   className,
