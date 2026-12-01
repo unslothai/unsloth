@@ -1883,8 +1883,14 @@ def _moe_post_hook(module, args, output):
 # Uneven E is padded with zero experts the router never selects; inexact blocks keep the replicated path.
 _MOE_SHARD_ENV = "UNSLOTH_TP_MOE_SHARD"
 _EXPERT_CALL = ("hidden_states", "top_k_index", "top_k_weights")
-# Other names for the same experts call: gpt-oss (hidden_states, router_indices, routing_weights).
-_EXPERT_CALL_ALIASES = {"router_indices": "top_k_index", "routing_weights": "top_k_weights"}
+# Other names for the same experts call: gpt-oss (hidden_states, router_indices, routing_weights); unsloth_zoo's
+# Mxfp4StackedExperts (remote DeepSeek / Kimi MXFP4 experts) takes moe_infer's (hidden_states, topk_idx, topk_weight).
+_EXPERT_CALL_ALIASES = {
+    "router_indices": "top_k_index",
+    "routing_weights": "top_k_weights",
+    "topk_idx": "top_k_index",
+    "topk_weight": "top_k_weights",
+}
 _EXPERT_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
 # Frozen block-FP8 expert codes (transformers FP8Experts; e8m0 scale grids): sliced by expert, never computed on here.
 _EXPERT_CODE_DTYPES = tuple(
