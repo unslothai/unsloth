@@ -208,6 +208,7 @@ const sharedModel = ({ modelId, customModel }: SharedModel): SharedModel => ({
 const sameModel = (a: SharedModel, b: SharedModel) =>
   JSON.stringify(sharedModel(a)) === JSON.stringify(sharedModel(b));
 let modelPicks = 0;
+let unsentPick = false;
 
 function loadPrefs(): TranslatePrefs {
   const saved = (readJson(PREFS_KEY) ?? {}) as Partial<TranslatePrefs>;
@@ -421,9 +422,14 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     writeJson(PREFS_KEY, prefs);
     if (sameModel(prefs, before)) return;
     modelPicks += 1;
-    void queueHistory(() => saveTranslateModel(sharedModel(prefs))).catch(
-      () => undefined,
-    );
+    void queueHistory(async () => {
+      try {
+        await saveTranslateModel(sharedModel(prefs));
+        unsentPick = false;
+      } catch {
+        unsentPick = true;
+      }
+    });
   },
 
   setFrom: (from) => {
@@ -694,9 +700,10 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       // A pick made meanwhile is newer and its save is already queued.
       if (!historyAllowed() || picks !== modelPicks) return;
       const { prefs } = get();
-      if (remote == null) {
-        if (prefs.modelId !== DEFAULT_TRANSLATE_MODEL)
+      if (unsentPick || remote == null) {
+        if (unsentPick || prefs.modelId !== DEFAULT_TRANSLATE_MODEL)
           await saveTranslateModel(sharedModel(prefs));
+        unsentPick = false;
         return;
       }
       const customModel =

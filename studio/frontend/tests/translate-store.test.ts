@@ -73,11 +73,12 @@ const historyApi = {
     return translate;
   },
   saveTranslateModel: async (translate: unknown) => {
+    if (shared.failSave) throw new Error("offline");
     shared.saves.push(structuredClone(translate));
     shared.translate = structuredClone(translate);
   },
 };
-const shared = { translate: null as unknown, saves: [] as unknown[], hook: null as (() => unknown) | null };
+const shared = { translate: null as unknown, saves: [] as unknown[], hook: null as (() => unknown) | null, failSave: false };
 const sources = () => state().history.map((entry: Entry) => entry.source);
 
 type Store = {
@@ -128,7 +129,7 @@ const gemma = { id: "unsloth/gemma-4-26B-A4B-it-GGUF", name: "Gemma 4 26B", vari
 const resetModel = async () => {
   state().setPrefs({ modelId: models.DEFAULT_TRANSLATE_MODEL, customModel: null });
   await settle();
-  Object.assign(shared, { translate: null, saves: [], hook: null });
+  Object.assign(shared, { translate: null, saves: [], hook: null, failSave: false });
 };
 
 test("a device adopts the Translate model picked on another device without sending it back", async () => {
@@ -526,4 +527,16 @@ test("a model picked while the shared one loads is kept, and adopting a model fi
   await state().syncModel();
   assert.equal(state().prefs.modelId, models.DEFAULT_TRANSLATE_MODEL);
   assert.ok(languages.translatesLanguage(state().prefs.target, true), state().prefs.target);
+});
+
+test("a model pick that failed to save is sent again instead of being replaced by the account's", async () => {
+  await resetModel();
+  shared.translate = { modelId: models.DEFAULT_TRANSLATE_MODEL, customModel: null };
+  shared.failSave = true;
+  state().setPrefs({ modelId: models.CUSTOM_TRANSLATE_MODEL, customModel: gemma });
+  await settle();
+  shared.failSave = false;
+  await state().syncModel();
+  assert.equal(state().prefs.modelId, models.CUSTOM_TRANSLATE_MODEL);
+  assert.deepEqual(shared.translate, { modelId: models.CUSTOM_TRANSLATE_MODEL, customModel: gemma });
 });
