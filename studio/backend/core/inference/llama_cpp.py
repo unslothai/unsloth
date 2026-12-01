@@ -39000,7 +39000,8 @@ class LlamaCppBackend:
                 if type(n) is not int or n < 0:
                     return None
                 total += n
-            return total if seen else None
+            # A saved slot missing from the reply would be counted as empty.
+            return total if seen == len(wanted) else None
         except Exception:
             return None
 

@@ -906,12 +906,13 @@ def test_save_free_disk_check_uses_scaled_estimate(monkeypatch, tmp_path, free_g
         ([{"id": 0, "id_task": 1}], 200),  # a build without n_prompt_tokens
         ([{"id": 0, "id_task": 1, "n_prompt_tokens": "35000"}], 200),
         ([{"id": 5, "id_task": 1, "n_prompt_tokens": 10}], 200),  # no slot we save
+        ([{"id": 0, "id_task": 1, "n_prompt_tokens": 10}], 200),  # slot 1 missing
     ],
 )
 def test_save_falls_back_to_whole_window_when_slot_tokens_unknown(
     monkeypatch, tmp_path, slots, status_code
 ):
-    backend = _long_context_backend(tmp_path, monkeypatch)
+    backend = _long_context_backend(tmp_path, monkeypatch, n_slots = 2)
     _fake_disk(monkeypatch)
     _fake_slots(monkeypatch, slots, status_code = status_code)
     posts = _record_posts(monkeypatch)
