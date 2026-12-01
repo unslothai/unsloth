@@ -285,6 +285,12 @@ def _forward(self, input):
 _CLASS = []
 
 
+def _apply(self, fn, *args, **kwargs):
+    # .to() / .cpu() / .half() do not touch a __dict__ entry: release the fp8 copy with its device memory.
+    _drop(self)
+    return super(_cached_class(), self)._apply(fn, *args, **kwargs)
+
+
 def _cached_class():
     """A Float8Linear subclass, so isinstance and MRO checks still see Float8Linear."""
     if not _CLASS:
@@ -296,6 +302,7 @@ def _cached_class():
                 {
                     "forward": _forward,
                     "_unsloth_float8_original_forward": Float8Linear.forward,
+                    "_apply": _apply,
                     "__module__": __name__,
                     "__doc__": "torchao Float8Linear casting its weight once per optimizer step.",
                 },

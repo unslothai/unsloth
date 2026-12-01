@@ -166,6 +166,21 @@ def test_eval_inplace_write_and_compile(monkeypatch, weight_casts):
     assert all(torch.isfinite(p.grad).all() for p in model.parameters())
 
 
+def test_moving_the_model_releases_the_cache(monkeypatch):
+    from unsloth.models import _float8_weight_cache as cache
+
+    monkeypatch.setenv("UNSLOTH_FLOAT8_WEIGHT_CACHE", "1")
+    model = _mlp()
+    f8t.convert_model_to_float8_training(model, _config(), size_filter = False)
+    _train(model, 2, False)
+    assert cache._ENTRY in model[0].__dict__
+    held = cache.float8_weight_cache_stats()["bytes"]
+    mine = sum(cache._nbytes(m.__dict__[cache._ENTRY]) for m in model if cache._ENTRY in m.__dict__)
+    model.cpu()
+    assert all(cache._ENTRY not in m.__dict__ for m in model)
+    assert cache.float8_weight_cache_stats()["bytes"] == held - mine
+
+
 def _convert(model, monkeypatch, mode):
     monkeypatch.setenv("UNSLOTH_FLOAT8_WEIGHT_CACHE", mode)
     f8t.convert_model_to_float8_training(model, _config(), size_filter = False)
