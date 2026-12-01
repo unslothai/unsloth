@@ -7661,6 +7661,27 @@ print(path if path.is_file() else '')
 
 _bootstrap_packaged_mlx_override
 
+# No mlx / bitsandbytes wheel below macOS 14 or Python 3.10, and uv would fall back to an unsloth without Studio.
+_drop_unavailable_mlx_override() {
+    [ "$OS" = "macos" ] && [ "$_ARCH" = "arm64" ] || return 0
+    _dum_major=$(_macos_product_major)
+    if [ -n "$_dum_major" ] && [ "$_dum_major" -ge 14 ] \
+       && "$_VENV_PY" -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+        return 0
+    fi
+    if [ -z "$_UV_OVERRIDE_TMPDIR" ]; then
+        _dum_tmp_root=${TMPDIR:-/tmp}
+        case "$_dum_tmp_root" in *[[:space:]]*) _dum_tmp_root=/tmp ;; esac
+        _UV_OVERRIDE_TMPDIR=$(mktemp -d "$_dum_tmp_root/unsloth_uv.XXXXXX" 2>/dev/null) \
+            || { _UV_OVERRIDE_TMPDIR=""; return 0; }
+    fi
+    printf '%s; sys_platform == "never"\n' mlx mlx-lm mlx-vlm bitsandbytes \
+        > "$_UV_OVERRIDE_TMPDIR/overrides-darwin-arm64-no-mlx.txt" || return 0
+    export UV_OVERRIDE="${UV_OVERRIDE:+$UV_OVERRIDE }$_UV_OVERRIDE_TMPDIR/overrides-darwin-arm64-no-mlx.txt"
+}
+
+_drop_unavailable_mlx_override
+
 # -I hides a PYTHONPATH torch from the install but not from `import torch` at runtime: say so once.
 _TORCH_SHADOW_WARNED=false
 _warn_torch_shadowed() {
