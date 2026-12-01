@@ -28,8 +28,12 @@ are involved: the composer acts on an answer up to 15 minutes old (`REMOTE_CAPAB
 and a persisted answer older than 24 hours is treated as never asked
 (`REMOTE_UNSLOTH_CAPABILITY_MAX_AGE_MS`).
 
-- **A `false` turns the control off**, with a tooltip naming the instance: tools and code execution,
-  web search, RAG, MCP tools, image attachments, and the Thinking pill.
+- **A `false` turns the control off**: tools and code execution, web search, RAG, MCP tools, image
+  attachments, and the Thinking pill. Each refusal carries a sentence explaining it, offered as the
+  control's tooltip. Whether the user actually sees that sentence depends on the control still being
+  hoverable, and a control switched off by a refusal is exactly the case where browsers stop showing
+  tooltips - so the reliable part of the contract is the control going off, not the explanation
+  arriving with it. Surfacing the reason is still open work.
 - **No answer turns nothing off.** An older build without the handshake route, an offline host, or a
   key the remote does not accept all leave the normal rules in place. Unknown is never read as
   incapable - that would be the same silent degradation the connection exists to avoid.
