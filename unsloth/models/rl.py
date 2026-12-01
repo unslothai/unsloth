@@ -1162,9 +1162,7 @@ def _park_optimizer_to_host(trainer):
                 grads.append((param, park(grad, (id(param), ".grad"))))
     if not states and not grads:
         return None
-    # The fused 8-bit AdamW (flat_adamw8bit) must not step parked state: drop its packed chunk
-    # buffers with the state and hold it off until the restore, which re-enables it (the next step
-    # rebuilds the plans and repacks the restored state).
+    # Hold flat_adamw8bit off while parked: its plans go too, and the next step rebuilds them.
     optimizer.__dict__.pop("_unsloth_flat_plans", None)
     flat_owner = None
     if "_unsloth_flat_disabled" not in optimizer.__dict__:
@@ -1193,7 +1191,6 @@ def _restore_optimizer_from_host(record):
     for param, host in grads:
         param.grad = restored[id(host)]
     if flat_owner is not None:
-        # State is back on the device: the fused 8-bit AdamW may step it again.
         flat_owner.__dict__.pop("_unsloth_flat_disabled", None)
 
 

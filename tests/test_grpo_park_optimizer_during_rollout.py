@@ -252,7 +252,6 @@ def test_park_under_outer_inference_mode_restores_ordinary_tensors(monkeypatch):
 
 
 def _flat_adamw8bit_on_cpu(monkeypatch):
-    """unsloth/optimizers/flat_adamw8bit.py with bitsandbytes >= 0.50's CPU 8-bit kernels."""
     import importlib.util
 
     bnb = pytest.importorskip("bitsandbytes")
@@ -278,9 +277,7 @@ def _flat_adamw8bit_on_cpu(monkeypatch):
 
 @pytest.mark.parametrize("pending_grads", [False, True])
 def test_flat_adamw8bit_fused_again_after_park_and_bitwise_stock(monkeypatch, pending_grads):
-    # Parking used to leave _unsloth_flat_disabled set for the rest of the run, so every later
-    # step ran stock. After the restore the fused step must run again, bitwise equal to a
-    # stock optimizer that was never parked.
+    # Regression: parking used to leave _unsloth_flat_disabled set, so every later step ran stock.
     bnb, flat = _flat_adamw8bit_on_cpu(monkeypatch)
     fns, _ = _load()
     shapes = [(16, 256), (256, 16), (16, 512), (32, 256), (16, 256), (512, 16)] * 2
@@ -325,11 +322,11 @@ def test_flat_adamw8bit_fused_again_after_park_and_bitwise_stock(monkeypatch, pe
     park_steps = (2, 3, 5)
     for step in range(6):
         if step in park_steps and not pending_grads:
-            assert trainer._generate_and_score_completions("x") == "x"  # between steps
+            assert trainer._generate_and_score_completions("x") == "x"
         grads(pa, step)
         grads(pb, step)
         if step in park_steps and pending_grads:
-            assert trainer._generate_and_score_completions("x") == "x"  # mid-accumulation
+            assert trainer._generate_and_score_completions("x") == "x"
         stock.step()
         fused.step()
         stock.zero_grad(set_to_none = True)
