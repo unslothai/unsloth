@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import re
 import socket
 import time
 from typing import Optional
@@ -13,7 +14,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from fastapi import HTTPException, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from core.inference.api_monitor import api_monitor
 from loggers import get_logger
@@ -508,6 +509,132 @@ _RELAY_SAFETY_HEADERS = {
 def relayed_media_type(upstream_type: str) -> str:
     base = (upstream_type or "").split(";")[0].strip().lower()
     return base if base.startswith(_RELAYABLE_TYPES) else _OPAQUE_TYPE
+
+
+_PROXY_ROUTES = (
+    (re.compile(r"api/models/diffusion-(loras|controlnets|embeddings)"), {"GET"}),
+    (re.compile(r"api/hub/(cached-gguf|cached-models|gguf-variants)"), {"GET"}),
+    (re.compile(r"api/inference/images/[A-Za-z0-9_./-]+"), {"GET", "POST", "PATCH", "DELETE"}),
+)
+_PROXY_REQUEST_HEADERS = (
+    "content-type",
+    "accept",
+    "x-unsloth-hf-token",
+    # Multi-run generation holds queued jobs until the sequence ends.
+    "x-unsloth-run-sequence",
+    "x-unsloth-more-runs",
+)
+# The Images page reads these to offer "Generate anyway" or retry a refused load.
+_PROXY_RESPONSE_HEADERS = ("x-unsloth-refusal", "retry-after")
+
+
+_GALLERY_PREFIX = "/api/inference/images/"
+
+
+def proxy_allowed(method: str, path: str) -> bool:
+    return ".." not in path and any(
+        pattern.fullmatch(path) and method in methods for pattern, methods in _PROXY_ROUTES
+    )
+
+
+def _rewrite_urls(value: object, prefix: str) -> object:
+    if isinstance(value, dict):
+        return {k: _rewrite_urls(v, prefix) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_rewrite_urls(v, prefix) for v in value]
+    if isinstance(value, str) and value.startswith(_GALLERY_PREFIX):
+        return prefix + value
+    return value
+
+
+def _maybe_delivered(method: str, exc: httpx.HTTPError) -> bool:
+    """A write that failed after connecting may still be running there (a generation, a load)."""
+    return method != "GET" and not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+
+
+def _lost_reply(instance: dict, exc: httpx.HTTPError) -> Response:
+    # Not JSON on purpose: the Images page reads a non-JSON gateway error as "reply lost, still
+    # running" and settles it from the gallery; a JSON one would end the run as failed.
+    return Response(
+        f"Lost the reply from linked instance '{instance['name']}' ({type(exc).__name__}).",
+        status_code = 504,
+        media_type = "text/plain",
+        headers = _RELAY_SAFETY_HEADERS,
+    )
+
+
+async def proxy(request: Request, instance: dict, path: str) -> Response:
+    try:
+        headers = await asyncio.to_thread(_auth_headers, instance)
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code = 502, detail = str(exc)) from exc
+    for name in _PROXY_REQUEST_HEADERS:
+        if value := request.headers.get(name):
+            headers[name] = value
+    client = _client()
+    upstream_request = client.build_request(
+        request.method,
+        f"{instance['base_url']}/{path}",
+        params = request.query_params,
+        content = await request.body(),
+        headers = headers,
+        # Loads download first and generations run for minutes.
+        timeout = httpx.Timeout(3600.0, connect = 10.0),
+    )
+    try:
+        upstream = await client.send(upstream_request, stream = True)
+    except httpx.HTTPError as exc:
+        if _maybe_delivered(request.method, exc):
+            return _lost_reply(instance, exc)
+        raise HTTPException(
+            status_code = 502,
+            detail = f"Linked instance '{instance['name']}' is unreachable ({type(exc).__name__}).",
+        ) from exc
+
+    media_type = upstream.headers.get("content-type", "application/json")
+    kept = {k: v for k in _PROXY_RESPONSE_HEADERS if (v := upstream.headers.get(k)) is not None}
+    if media_type.startswith("application/json"):
+        try:
+            content = await upstream.aread()
+        except httpx.HTTPError as exc:
+            return _lost_reply(instance, exc)
+        finally:
+            await upstream.aclose()
+        try:
+            payload = json.loads(content)
+        except ValueError:
+            # It claimed JSON and wasn't: hand it back as an opaque download, never as a document.
+            return Response(
+                content,
+                status_code = upstream.status_code,
+                media_type = _OPAQUE_TYPE,
+                headers = {**_RELAY_SAFETY_HEADERS, "Content-Disposition": "attachment"},
+            )
+        prefix = f"/api/linked-instances/{instance['id']}/proxy"
+        return JSONResponse(
+            _rewrite_urls(payload, prefix), status_code = upstream.status_code, headers = kept
+        )
+
+    async def relay():
+        try:
+            async for chunk in upstream.aiter_bytes():
+                yield chunk
+        finally:
+            await upstream.aclose()
+
+    relayed = relayed_media_type(media_type)
+    passthrough = {k: v for k, v in upstream.headers.items() if k.lower() == "cache-control"}
+    # Never let the remote's filename pick the handler: opaque bodies always download.
+    if relayed == _OPAQUE_TYPE:
+        passthrough["Content-Disposition"] = "attachment"
+    elif value := upstream.headers.get("content-disposition"):
+        passthrough["Content-Disposition"] = value
+    return StreamingResponse(
+        relay(),
+        status_code = upstream.status_code,
+        media_type = relayed,
+        headers = {**kept, **passthrough, **_RELAY_SAFETY_HEADERS},
+    )
 
 
 _INFO_PATHS = {

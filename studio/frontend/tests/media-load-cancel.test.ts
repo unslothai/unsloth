@@ -158,7 +158,7 @@ for (const [page, path] of PAGES) {
     );
     // The compensating unload names no load, so it must not fire once a newer load owns the page.
     assert.match(body, /const startLoad = \+\+loadSeq\.current;/);
-    assert.match(raced, /if \(startLoad === loadSeq\.current\) \{/);
+    assert.match(raced, /if \(startLoad === loadSeq\.current(?: && getImagesMachine\(\) === loadMachine)?\) \{/);
   });
 
   test(`the ${page} cancelled poll leaves the status read to the unload`, () => {

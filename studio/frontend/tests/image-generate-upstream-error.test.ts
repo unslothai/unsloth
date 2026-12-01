@@ -12,7 +12,7 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-const { cancelDiffusionGeneration, generateDiffusionImage, GenerateResponseLostError } = await import(
+const { cancelDiffusionGeneration, generateDiffusionImage, GenerateResponseLostError, setImagesMachine } = await import(
   "../src/features/images/api.ts"
 );
 
@@ -60,6 +60,19 @@ test("Stop on a connection run targets the connection, a local Stop does not", a
     "/api/inference/images/generate/cancel?target=connection",
     "/api/inference/images/generate/cancel",
   ]);
+  // On a linked machine both go there, never to this machine's runs.
+  urls.length = 0;
+  setImagesMachine("m1");
+  try {
+    await cancelConnectionImageGeneration();
+    await cancelDiffusionGeneration();
+  } finally {
+    setImagesMachine(null);
+  }
+  assert.deepEqual(urls, [
+    "/api/linked-instances/m1/proxy/api/inference/images/generate/cancel?target=connection",
+    "/api/linked-instances/m1/proxy/api/inference/images/generate/cancel",
+  ]);
 });
 
 test("a connected pick retires a staged local pick and skips the hidden seed", async () => {
@@ -92,5 +105,5 @@ test("a connected pick hides ControlNet without clearing the local setup", async
   const page = readSrc("features/images/images-page.tsx");
   const effect = page.slice(page.indexOf("setAvailableControlNets([]);") - 120);
   assert.match(effect.slice(0, 160), /if \(!controlnetSupported\) \{/);
-  assert.match(page, /\}, \[controlnetSupported, status\?\.family\]\);/);
+  assert.match(page, /\}, \[controlnetSupported, status\?\.family, imagesMachine\]\);/);
 });

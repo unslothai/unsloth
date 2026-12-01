@@ -233,7 +233,7 @@ test("an explicit choice is persisted from any accepted loaded status, not only 
   assert.equal(rememberLoadedEngine(stored, { loaded: false }), stored);
   assert.equal(rememberLoadedEngine(stored, { ...explicit, model_kind: "pipeline" }), stored);
   const source = readSrc("features/images/images-page.tsx");
-  assert.match(source, /setStatus\(next\);[\s\S]{0,160}setEngineChoices\(\(all\) => rememberLoadedEngine\(all, next\)\)/);
+  assert.match(source, /setStatus\(next\);[\s\S]{0,260}setEngineChoices\(\(all\) => rememberLoadedEngine\(all, next\)\)/);
 });
 
 test("a resident load that reports Auto clears the stored explicit choice: the latest load wins", () => {
@@ -288,7 +288,7 @@ test("an engine-changing reload is planned and staged, a same-engine Reapply loa
   assert.equal(reloadSource("C:\\models\\klein"), "local");
   const source = readSrc("features/images/images-page.tsx");
   // Both the note's native reload and an engine-changing Reapply go through loadOrStage, loading even under Download only.
-  assert.equal(source.match(/reloadSource\(l\.repoId\),?\s*undefined,\s*true,\s*undefined,\s*true,?\s*\)/g)?.length, 2);
+  assert.equal(source.match(/(?:linkedOrR|r)eloadSource\(l\.repoId\),?\s*undefined,\s*true,\s*undefined,\s*true,?\s*\)/g)?.length, 2);
   assert.match(source, /if \(reapplyChangesEngine\(engineChoice, status\)\) \{\s*void loadOrStage\(/);
   assert.match(source, /downloadSnapshot !== undefined \|\| \(!forceLoad && modelSelectionAction === "download"\)/);
 });
@@ -393,6 +393,6 @@ test("the Images page renders and sends the engine through the host filter", () 
   assert.match(source, /options=\{engineOptionsFor\(status\)\}/);
   assert.match(source, /value=\{hostEngineChoice\(engineChoice, status\) \?\? "auto"\}/);
   assert.match(source, /engineRequestField\(hostEngineChoice\(advanced\.engine, hostStatus\)\)/);
-  assert.match(source, /engineRequestField\(hostEngineChoice\(target && target === key \? choice : stored\[target\], hostStatus\)\)/);
+  assert.match(source, /engineRequestField\(hostEngineChoice\(target && target === key \? choice : (?:machine \? undefined : )?stored\[target\], hostStatus\)\)/);
   assert.doesNotMatch(source, /options=\{ENGINE_OPTIONS\}/);
 });

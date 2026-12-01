@@ -46,6 +46,7 @@ import {
 } from "../api/linked-instances";
 import { LinkedInstanceDetailsDialog } from "./linked-instance-details-dialog";
 import { acceleratorLabel, formatGb, gpuPool } from "./linked-instance-format";
+import { refreshLinkedMachines } from "@/features/model-picker/linked/linked-machines";
 
 const MODELS_SHOWN = 4;
 
@@ -504,6 +505,7 @@ export function LinkedInstancesSection() {
     setToolsTarget(null);
     try {
       await updateLinkedInstance(instance.id, { allow_tools: next });
+      void refreshLinkedMachines(true);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : null);
@@ -515,6 +517,8 @@ export function LinkedInstancesSection() {
     setRemoving(true);
     try {
       await deleteLinkedInstance(removeTarget.id);
+      // Pages following this instance (Images) read the shared list; let them see it go.
+      void refreshLinkedMachines(true);
       setRemoveTarget(null);
       await load();
     } catch (err) {
@@ -604,6 +608,7 @@ export function LinkedInstancesSection() {
             setInstances((prev) => [...(prev ?? []), instance]);
             void check(instance.id);
             void loadInfo();
+            void refreshLinkedMachines(true);
           }}
         />
       ) : null}
@@ -629,6 +634,7 @@ export function LinkedInstancesSection() {
                   );
                   void check(saved.id);
                   void loadInfo();
+                  void refreshLinkedMachines(true);
                 }}
               />
             ) : (

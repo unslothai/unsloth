@@ -23,6 +23,7 @@ function polls(calls: string[]): { image: Poll; video: Poll } {
     "@/lib/format-fastapi-error": { readFastApiError: async () => "" },
     "@/lib/multi-model-refusal": { parseLoadJson: async () => ({}) },
     "@/lib/unified-memory-load-refusal": { withAllowOversizedLoad: (body: unknown) => body },
+    "@/features/model-picker/linked/linked-id": { linkedProxyPath: (_id: string, path: string) => path },
     "@/features/settings/api/vram-budget": {
       dropVramBudgetRetry: () => {},
       loadVramBudgetSettings: async () => null,

@@ -308,7 +308,7 @@ test("the upsampler warms only while Enhance is on and its files are ready", () 
   assert.match(panel, /if \(wasEnabled\.current && !enabled\) releasePromptUpsampler\(\)/);
   // A warm start waits for a release still in flight, so a quick off / on cannot stop the server it asked for.
   const api = readSrc("features/images/prompt-upsampler-api.ts");
-  assert.match(api, /warmPromptUpsampler[\s\S]{0,200}await pendingRelease;[\s\S]{0,120}authFetch\(PROMPT_UPSAMPLER_ROUTES\.warm/);
+  assert.match(api, /warmPromptUpsampler[\s\S]{0,200}await pendingRelease;[\s\S]{0,120}authFetch\(ip\(PROMPT_UPSAMPLER_ROUTES\.warm\)/);
   assert.match(api, /pendingRelease = release\.catch/);
   // A reload of the same repo and file stops the upsampler, so the key carries the load too.
   const page = readSrc("features/images/images-page.tsx");

@@ -25,6 +25,7 @@ test("gallery delete accepts an externally removed image but still reports real 
         return new Response(null, { status });
       },
       readFastApiError: async () => `HTTP ${status}`,
+      at: (_machine: string | null, path: string) => path,
     };
     runInNewContext(code, context);
     const deletion = context.exports.deleteGalleryImage("missing-png");

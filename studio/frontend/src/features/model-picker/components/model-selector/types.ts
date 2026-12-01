@@ -63,6 +63,7 @@ export interface ModelSelectorChangeMeta {
   familyOverrideRequired?: boolean;
   audioType?: string | null;
   nativePathExpiresAtMs?: number | null;
+  linkedInstanceId?: string;
 }
 
 export interface ModelDownloadFootprint {

@@ -97,6 +97,11 @@ import { usePersistedChoice } from "@/hooks/use-persisted-choice";
 import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { ModelSelector } from "@/features/model-picker/components/model-selector";
 import {
+  refreshLinkedMachines,
+  useLinkedMachinesStore,
+} from "@/features/model-picker/linked/linked-machines";
+import { hasLinkedConsent } from "@/features/model-picker/linked/linked-consent";
+import {
   explicitFamily,
   resolvedFamilyOverrideSelection,
   useFamilyOverride,
@@ -359,7 +364,6 @@ import {
   cancelDiffusionQueueJob,
   chatImageSwapSetting,
   clearDiffusionQueue,
-  deleteGalleryImage,
   enqueueDiffusionImage,
   fetchGalleryBlob,
   fetchGalleryResponse,
@@ -367,19 +371,18 @@ import {
   galleryThumbnailUrl,
   generateDiffusionImage,
   getDiffusionLoadProgress,
-  getDiffusionStatus,
-  getGallery,
-  getGenerateProgress,
-  listDiffusionLoras,
-  setGalleryImageFlags,
   getDiffusionDownloadPlan,
+  getImagesMachine,
+  onImagesMachine,
+  setImagesMachine,
+  getGenerateProgress,
   withSettledVramBudget,
   VramBudgetSaveError,
   loadDiffusionModel,
   moveDiffusionQueueJob,
   type ImageQueueJob,
-  unloadDiffusionModel,
 } from "./api";
+
 import { GenerationQueuePanel } from "./generation-queue-panel";
 import { collectGalleryWindow } from "./lib/gallery-window";
 import { promptBoundaryIds } from "./lib/prompt-boundaries";
@@ -557,6 +560,21 @@ import {
   type TrainFamilyOption,
 } from "./train/train-base-selector";
 import { ExpandArrowsIcon } from "@/lib/expand-icons";
+
+const {
+  deleteGalleryImage,
+  getDiffusionStatus,
+  getGallery,
+  listDiffusionLoras,
+  setGalleryImageFlags,
+  unloadDiffusionModel,
+} = onImagesMachine;
+
+// A linked machine fetches what its load needs; staging would download to this one.
+const linkedOrReloadSource = (repoId: string) =>
+  getImagesMachine() ? ("local" as const) : reloadSource(repoId);
+
+const NO_GPU_CHOICES: ReturnType<typeof useDiffusionGpuChoices> = [];
 
 function withEngagedFamily(
   { repoId, kind, filename, textEncoderFiles, vaeFile }: RememberedImageModel,
@@ -1758,11 +1776,14 @@ interface StripTileActions {
   select: (id: string) => void;
   setMenuId: (id: string | null) => void;
   togglePin: (id: string, pinned: boolean) => void;
-  archive: (id: string) => void;
+  // Settings > Archived lists and restores only this machine's gallery.
+  archive?: (id: string) => void;
   remove: (id: string) => void;
   download: (image: GalleryImage) => void;
-  addToProject: (id: string, projectId: string) => Promise<{ already: boolean }>;
-  toggleFavorite: (key: string) => void;
+  // Unset on a linked machine: its gallery ids and this Studio's projects live in different databases.
+  addToProject?: (id: string, projectId: string) => Promise<{ already: boolean }>;
+  // Library favorites resolve only this machine's gallery.
+  toggleFavorite?: (key: string) => void;
   editImage: (image: GalleryImage) => void;
 }
 
@@ -1869,18 +1890,26 @@ const GalleryStripTile = memo(function GalleryStripTile({
           pinned={Boolean(image.pinned)}
           archived={Boolean(image.archived)}
           favorite={favorite}
-          onToggleFavorite={() => actions.get().toggleFavorite(`image:${id}`)}
+          onToggleFavorite={actions.get().toggleFavorite ? () => actions.get().toggleFavorite!(`image:${id}`) : undefined}
           onTogglePin={() => actions.get().togglePin(id, !image.pinned)}
-          onToggleArchive={() => actions.get().archive(id)}
+          onToggleArchive={actions.get().archive ? () => actions.get().archive!(id) : undefined}
           onDelete={() => actions.get().remove(id)}
           onDownload={() => actions.get().download(image)}
-          onAddToProject={(projectId) => actions.get().addToProject(id, projectId)}
+          onAddToProject={
+            actions.get().addToProject
+              ? (projectId) => actions.get().addToProject!(id, projectId)
+              : undefined
+          }
           leadingItems={<EditImageMenuItem onClick={() => actions.get().editImage(image)} />}
         />
       </div>
     </div>
   );
 });
+
+function refuseLinkedDownloadOnly(): void {
+  toast.error("Download only fetches to this machine. Load a linked model to get it there.");
+}
 
 export function ImagesPage({
   active = true,
@@ -2049,6 +2078,13 @@ export function ImagesPage({
   const [localizedColor, setLocalizedColor] = useState(ANNOTATION_COLORS[0].value);
   const [localizedColors, setLocalizedColors] = useState<string[]>([]);
   const [localizedResetKey, setLocalizedResetKey] = useState(0);
+  const [imagesMachine, setImagesMachineState] = useState(getImagesMachine);
+  const nvfp4Offered = imagesMachine !== null || nvfp4Diffusion;
+  // The machine the LoRA and component file picks belong to; it trails a switch by one render.
+  const adaptersMachine = useRef(imagesMachine);
+  useEffect(() => {
+    adaptersMachine.current = imagesMachine;
+  }, [imagesMachine]);
   const [loras, setLoras] = useState<LoraSpecInput[]>([]);
   const [availableLoras, setAvailableLoras] = useState<DiffusionLoraInfo[]>([]);
   // The family availableLoras was fetched for; undefined while none is current (loading, failed, no model).
@@ -2121,6 +2157,8 @@ export function ImagesPage({
   const followingJob = useRef<string | null>(null);
   const localRun = useRef(false);
   const queuedHere = useRef(new Set<string>());
+  // Queue submissions still on the wire: the page keeps its machine until they land.
+  const enqueuing = useRef(0);
   // Server time of the run behind sessionSeed, so a late queue poll never replaces a newer direct run's seed.
   const sessionSeedAt = useRef(0);
   const [sdChoice, setSdChoice] = useState<SdControlsChoice>(DEFAULT_SD_CONTROLS);
@@ -2158,12 +2196,15 @@ export function ImagesPage({
   const [int8Attention, setInt8Attention] = useState<Int8AttentionChoice>("auto");
   const [loraFuse, setLoraFuse] = useState<LoraFuseChoice>("auto");
   useEffect(() => {
+    // This machine's NVFP4 support says nothing about a linked one, which refuses what it cannot run.
+    if (imagesMachine) return;
     setTransformerQuant((v) => nvfp4SelectionFallback(v, nvfp4DiffusionKnown, nvfp4Diffusion));
     setTextEncoderQuant((v) => nvfp4SelectionFallback(v, nvfp4DiffusionKnown, nvfp4Diffusion));
-  }, [nvfp4Diffusion, nvfp4DiffusionKnown, transformerQuant, textEncoderQuant]);
+  }, [nvfp4Diffusion, nvfp4DiffusionKnown, transformerQuant, textEncoderQuant, imagesMachine]);
   const [memoryMode, setMemoryMode] = useState<"auto" | "fast" | "balanced" | "low_vram">("auto");
+  // A restored linked target starts with empty fields: the recall holds this machine's paths.
   const [initialComponents] = useState<ImageComponentFiles>(() =>
-    rememberedModel ? seedImageComponents(rememberedModel) : {},
+    rememberedModel && !getImagesMachine() ? seedImageComponents(rememberedModel) : {},
   );
   const componentFieldsOwner = useRef(initialComponents);
   const [textEncoderFiles, setTextEncoderFiles] = useState((initialComponents.textEncoderFiles ?? []).join("\n"));
@@ -2175,6 +2216,16 @@ export function ImagesPage({
   const pickComponentFiles = useCallback(
     (model: ImageModelKey): ImageComponentFiles => {
       const typed = { textEncoderFiles: splitComponentFileList(textEncoderFiles), vaeFile: vaeFile.trim() };
+      const machine = getImagesMachine();
+      // The fields still show the previous machine's paths until the switch renders.
+      if (adaptersMachine.current !== machine) return {};
+      // Saved paths are this machine's files; on a linked one only what was typed for it goes.
+      if (machine) {
+        return {
+          ...(typed.textEncoderFiles.length > 0 ? { textEncoderFiles: typed.textEncoderFiles } : {}),
+          ...(typed.vaeFile ? { vaeFile: typed.vaeFile } : {}),
+        };
+      }
       const pick = componentFilesForModel(typed, componentFieldsOwner.current, model);
       componentFieldsOwner.current = pick.owner;
       if (pick.replaceEncoders) setTextEncoderFiles((pick.files.textEncoderFiles ?? []).join("\n"));
@@ -2188,7 +2239,8 @@ export function ImagesPage({
   const [generateProbed, setGenerateProbed] = useState(false);
   const reconcileInitialComponents = useCallback(
     (loaded: DiffusionStatus) => {
-      if (componentsReconciled.current || initialLoadProbe === "pending") return;
+      // A linked machine's build says nothing about this machine's saved component paths.
+      if (getImagesMachine() || componentsReconciled.current || initialLoadProbe === "pending") return;
       componentsReconciled.current = true;
       if (initialLoadProbe === "loading" || !rememberedModel) return;
       const bare = reconcileRememberedComponents(rememberedModel, loaded);
@@ -2205,7 +2257,7 @@ export function ImagesPage({
     "unsloth_image_gpu_choice",
     "auto",
   );
-  const gpuChoices = useDiffusionGpuChoices();
+  const localGpuChoices = useDiffusionGpuChoices();
   const imageGpuDevices = useGpuDevices(true);
   const [transformerCache, setTransformerCache] = useState<"auto" | "off" | "fbcache" | "static">("auto");
   const [cpuOffload, setCpuOffload] = useState(false);
@@ -2262,7 +2314,7 @@ export function ImagesPage({
   const residentReconciledFor = useRef<DiffusionStatus | null>(null);
   const reconcileResidentComponents = useCallback(
     (loaded: DiffusionStatus) => {
-      if (initialLoadProbe === "pending" || busy === "loading") return;
+      if (getImagesMachine() || initialLoadProbe === "pending" || busy === "loading") return;
       if (residentReconciledFor.current === loaded) return;
       residentReconciledFor.current = loaded;
       const bare = forgetStaleResidentComponents(loaded);
@@ -2602,7 +2654,7 @@ export function ImagesPage({
     return () => {
       cancelled = true;
     };
-  }, [loraCapable, status?.family, loraRefreshKey]);
+  }, [loraCapable, status?.family, loraRefreshKey, imagesMachine]);
 
   // torchao int8/fp8 builds take adapters only at load time, so drop the selection rather than 400.
   const residentBuildKey = `${status?.repo_id ?? ""}|${String(
@@ -2691,7 +2743,8 @@ export function ImagesPage({
     saveDetailerOptions(next);
   }, []);
   const detailerCapable = detailerModelCapable(status, Boolean(external));
-  const detailerSegmenter = useDetailerSegmenter(detailerCapable, loadedModelKey(status) ?? "");
+  // Keyed by machine too: SAM 3 readiness is per machine, and both may hold the same model.
+  const detailerSegmenter = useDetailerSegmenter(detailerCapable, `${imagesMachine ?? ""}|${loadedModelKey(status) ?? ""}`);
   const detailerReady = detailerAvailable(status, Boolean(external), detailerSegmenter);
   // Hires CFG or the Detailer's CFG can turn CFG on for that pass alone; it then reads the negative prompt.
   const negativeEngaged =
@@ -2759,7 +2812,7 @@ export function ImagesPage({
     return () => {
       cancelled = true;
     };
-  }, [controlnetSupported, status?.family]);
+  }, [controlnetSupported, status?.family, imagesMachine]);
 
   const controlTypeOptions = useMemo(() => {
     const cn = availableControlNets.find((c) => c.id === controlnetId);
@@ -3086,7 +3139,9 @@ export function ImagesPage({
       });
       try {
         // The server stamps `pinned_at` on PATCH, so requests run one at a time to follow click order.
-        await serializeById("image-pin", () => setGalleryImageFlags(id, { pinned }));
+        // Captured now: a queued PATCH must not run against a machine the page switched to meanwhile.
+        const machine = getImagesMachine();
+        await serializeById("image-pin", () => setGalleryImageFlags(id, { pinned }, machine));
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "Failed to pin image");
         if (pinAttempt.current.get(id) === attempt) {
@@ -3126,7 +3181,8 @@ export function ImagesPage({
       galleryCache.images = next;
       setImages(next);
       try {
-        const record = await serializeById("image-pin", () => moveGalleryImage(id, afterId));
+        const machine = getImagesMachine();
+        const record = await serializeById("image-pin", () => moveGalleryImage(id, afterId, machine));
         if (pinAttempt.current.get(id) !== attempt) return;
         pinAttempt.current.delete(id);
         setImages((prev) => {
@@ -3624,10 +3680,22 @@ export function ImagesPage({
       if (ticket !== statusTicket.current) return;
       setStatus(next);
       // Any accepted status, not only the poll's ready branch: a load that finished while the page was closed.
-      setEngineChoices((all) => rememberLoadedEngine(all, next));
+      // The saved history is this machine's: a linked load must not rewrite it.
+      if (!getImagesMachine()) setEngineChoices((all) => rememberLoadedEngine(all, next));
     },
     [],
   );
+
+  // These are this machine's cards; a linked machine picks its own.
+  const gpuChoices = imagesMachine ? NO_GPU_CHOICES : localGpuChoices;
+  const imagesMachineName = useLinkedMachinesStore((state) =>
+    imagesMachine
+      ? state.instances.find((i) => i.id === imagesMachine)?.name
+      : undefined,
+  );
+  useEffect(() => {
+    if (imagesMachine) void refreshLinkedMachines(true);
+  }, [imagesMachine]);
 
   const refreshStatus = useCallback(async () => {
     // A read during teardown can still see the resident and supersede the unload response.
@@ -3691,6 +3759,8 @@ export function ImagesPage({
   useEffect(
     () =>
       subscribeModelEjected("image", () => {
+        // A local eject says nothing about the linked machine's model.
+        if (getImagesMachine()) return;
         dropResidentState();
         // That eject cancelled the replacement load, and its progress poll is the only thing that clears
         // `busy`, which dropResidentState just stopped; leaving it set locks the page. Narrowed to
@@ -3728,7 +3798,8 @@ export function ImagesPage({
 
   // Poll load-progress until the background load reaches "ready" or "error", updating the persistent toast in place.
   const rememberFinishedLoad = useCallback((target: LastLoad, loaded: DiffusionStatus, recovered = false) => {
-    if (!matchesRememberedModel(target, loaded)) return;
+    // The recall and its component paths describe this machine's loads.
+    if (getImagesMachine() || !matchesRememberedModel(target, loaded)) return;
     const remembered = withEngagedFamily(target, loaded);
     rememberImageModel(remembered);
     setRememberedModel(remembered);
@@ -3756,7 +3827,7 @@ export function ImagesPage({
           return;
         }
         setStatusIfNewest(ticket, loaded);
-        if (loaded.loaded && loaded.model_kind === "gguf") {
+        if (!getImagesMachine() && loaded.loaded && loaded.model_kind === "gguf") {
           const key = engineModelKey(loaded.repo_id, loaded.gguf_filename);
           setEngineChoices((all) => withEngineChoice(all, key, loadedEngineChoice(loaded)));
         }
@@ -3868,11 +3939,15 @@ export function ImagesPage({
     if (genVisibilityListener.current)
       document.removeEventListener("visibilitychange", genVisibilityListener.current);
     let pollInFlight = false;
+    // A reply that outlives its run (a machine fallback, a newer run) must not touch the next one.
+    const token = runToken.current;
+    const machine = getImagesMachine();
     const pollGenerateOnce = async () => {
       if (pollInFlight) return;
       pollInFlight = true;
       try {
         const p = await getGenerateProgress();
+        if (runToken.current !== token || getImagesMachine() !== machine) return;
         if (p.active) runTarget.current = p.target ?? undefined;
         if (!p.active) {
           if (genPollTimer.current) clearInterval(genPollTimer.current);
@@ -3919,7 +3994,7 @@ export function ImagesPage({
       sessionSeedAt.current = latest.finished_at ?? 0;
       setSessionSeed(latest.seed_used);
     }
-  });
+  }, imagesMachine);
   const queueRunningId = runningJob(imageQueue.jobs)?.id ?? null;
   const queueWaiting = queuedJobs(imageQueue.jobs).length > 0;
   if (
@@ -4092,19 +4167,22 @@ export function ImagesPage({
   }
   const engineForced = status?.engine_forced ?? null;
   const engineStatus = status;
-  const engineSelection = useRef({ key: loadedEngineKey, choice: engineChoice, stored: engineChoices, forced: engineForced, status: engineStatus });
+  const engineSelection = useRef({ key: loadedEngineKey, choice: engineChoice, stored: engineChoices, forced: engineForced, status: engineStatus, machine: imagesMachine });
   useEffect(() => {
-    engineSelection.current = { key: loadedEngineKey, choice: engineChoice, stored: engineChoices, forced: engineForced, status: engineStatus };
-  }, [loadedEngineKey, engineChoice, engineChoices, engineForced, engineStatus]);
+    engineSelection.current = { key: loadedEngineKey, choice: engineChoice, stored: engineChoices, forced: engineForced, status: engineStatus, machine: imagesMachine };
+  }, [loadedEngineKey, engineChoice, engineChoices, engineForced, engineStatus, imagesMachine]);
   // A load's engine: an explicit one it was handed, else the Engine select for the loaded checkpoint, else
   // the choice that checkpoint last loaded with. GGUF only; Auto omits the field.
   const engineFor = useCallback(
     (repoId: string, opts: ImageLoadOptions, advanced: LoadAdvanced) => {
       if (!sendsEngine(opts.kind, opts.filename)) return undefined;
-      const { key, choice, stored, status: hostStatus } = engineSelection.current;
+      const { key, choice, stored, status: hostStatus, machine } = engineSelection.current;
+      // Still the previous machine's status and select: the destination routes the engine itself.
+      if (machine !== getImagesMachine()) return undefined;
       if (advanced.engine) return engineRequestField(hostEngineChoice(advanced.engine, hostStatus));
       const target = engineModelKey(repoId, opts.filename);
-      return engineRequestField(hostEngineChoice(target && target === key ? choice : stored[target], hostStatus));
+      // Saved per-checkpoint choices are this machine's: a linked one keeps its own routing.
+      return engineRequestField(hostEngineChoice(target && target === key ? choice : machine ? undefined : stored[target], hostStatus));
     },
     [],
   );
@@ -4195,7 +4273,10 @@ export function ImagesPage({
 
   const currentLoadAdvanced = useCallback(
     (repoId: string, familyOverrideRequired = true, preserveSelection = false): LoadAdvanced => {
-      const baked = bakedLorasFor(repoId, preserveSelection);
+      const machine = getImagesMachine();
+      // Read from the module, not state: a pick that just switched machines loads before the next render.
+      const samePicks = adaptersMachine.current === machine;
+      const baked = samePicks ? bakedLorasFor(repoId, preserveSelection) : [];
       return {
         cpu_offload: cpuOffload,
         speed_mode: speedMode === "auto" ? undefined : speedMode,
@@ -4211,15 +4292,17 @@ export function ImagesPage({
         family_override: familyOverrideRequired ? explicitFamily(familyOverride) : undefined,
         loras: baked.length > 0 ? baked : undefined,
         gpu_ids:
+          !machine &&
           selectedGpu !== "auto" &&
-          gpuChoices.some((d) => String(d.index) === selectedGpu)
+          localGpuChoices.some((d) => String(d.index) === selectedGpu)
             ? [Number(selectedGpu)]
             : undefined,
         text_encoder_file: (() => {
+          if (!samePicks) return undefined;
           const files = splitComponentFileList(textEncoderFiles);
           return files.length > 0 ? files : undefined;
         })(),
-        vae_file: vaeFile.trim() || undefined,
+        vae_file: (samePicks && vaeFile.trim()) || undefined,
       };
     },
     [
@@ -4235,7 +4318,7 @@ export function ImagesPage({
       transformerCache,
       familyOverride,
       selectedGpu,
-      gpuChoices,
+      localGpuChoices,
       textEncoderFiles,
       vaeFile,
     ],
@@ -4254,6 +4337,7 @@ export function ImagesPage({
       if (pollTimer.current) clearTimeout(pollTimer.current);
       // Read BEFORE the start request: a Cancel's unload can reach the backend first and stop nothing.
       const startSeq = cancelSeq.current;
+      const loadMachine = getImagesMachine();
       const startLoad = ++loadSeq.current;
       if (pendingRecalledGeneration.current?.load === "next") pendingRecalledGeneration.current.load = startLoad;
       // An older pick's Load anyway prompt would retry a model this load supersedes.
@@ -4344,8 +4428,11 @@ export function ImagesPage({
         });
         const answer = await startRequest;
         pendingEvicted.current = evictedSlotsFrom(answer);
-        resyncEvicted(pendingEvicted.current, "image");
+        // A linked load evicts on its own machine: nothing local was ejected.
+        if (!getImagesMachine()) resyncEvicted(pendingEvicted.current, "image");
       } catch (err) {
+        // The machine fallback already retired this load; its failure must not tear down the next one.
+        if (getImagesMachine() !== loadMachine) return settle(false);
         pendingEvicted.current = [];
         clearPendingImageLoad();
         lastLoad.current = prevLastLoad;
@@ -4367,7 +4454,8 @@ export function ImagesPage({
         // Cancelled during the start request: the unload it sent may have landed before this load
         // registered, leaving it running with no toast and no Cancel. The load exists as of this
         // line, so unload once more, unless a NEWER load has taken the page.
-        if (startLoad === loadSeq.current) {
+        // Never on another machine: a removed link's fallback must not unload this one's model.
+        if (startLoad === loadSeq.current && getImagesMachine() === loadMachine) {
           try {
             await unloadDiffusionModel();
           } catch {
@@ -4462,11 +4550,11 @@ export function ImagesPage({
       select: pickImage,
       setMenuId: setTileMenuId,
       togglePin: (id, pinned) => void handleTogglePin(id, pinned),
-      archive: (id) => void handleArchive(id),
+      archive: imagesMachine ? undefined : (id) => void handleArchive(id),
       remove: (id) => void handleDelete(id),
       download: (image) => void handleQuickDownload(image),
-      addToProject: addGalleryImageToProject,
-      toggleFavorite,
+      addToProject: imagesMachine ? undefined : addGalleryImageToProject,
+      toggleFavorite: imagesMachine ? undefined : toggleFavorite,
       editImage: (image) => void editGalleryImage(image),
     });
   });
@@ -4618,6 +4706,7 @@ export function ImagesPage({
   }, [active, runStagedLoad]);
 
   // Image models can need a separate text encoder/VAE repo, so plan on every Hub pick.
+  // Always this machine's plan: staging downloads here, and linked loads never stage.
   const requestDownloadPlan = useCallback(
     (
       repoId: string,
@@ -4962,6 +5051,8 @@ export function ImagesPage({
   const routeSearch = useSearch({ from: "/images", shouldThrow: false });
   const navigateSelf = useNavigate();
   const handledRouteModel = useRef<string | null>(null);
+  // Set once switchImagesMachine exists below.
+  const switchImagesMachineRef = useRef<(machine: string | null) => void>(() => {});
   useEffect(() => {
     if (!active) return;
     if (!imagePresets.hydrated) return;
@@ -4983,6 +5074,15 @@ export function ImagesPage({
       void navigateSelf({ to: "/images", search: {}, replace: true });
       confirmLinkedModel(wanted, () => void navigateSelf({ to: "/images", search: linked, replace: true }));
       return;
+    }
+    // A Hub pick downloads and stages on this machine, so it loads here too.
+    if (getImagesMachine()) {
+      if (busy !== null || queueWaiting || queueRunningId !== null || enqueuing.current > 0) {
+        void navigateSelf({ to: "/images", search: {}, replace: true });
+        toast.error("Finish the work on the linked machine before loading a model from this machine's Hub.");
+        return;
+      }
+      switchImagesMachineRef.current(null);
     }
     // A Download only arrival owns nothing and must leave a staging load its claim.
     const downloadOnlyPick = modelSelectionAction === "download";
@@ -5042,6 +5142,9 @@ export function ImagesPage({
     pickGuard,
     quant,
     revertPick,
+    busy,
+    queueWaiting,
+    queueRunningId,
   ]);
 
   // A counter, not effect cleanup, retires a lookup: clearing the query must not cancel its own.
@@ -5050,29 +5153,6 @@ export function ImagesPage({
   useEffect(() => {
     if (!active) routedLookup.current += 1;
   }, [active]);
-  useEffect(() => {
-    if (!routedItem) return;
-    const lookup = ++routedLookup.current;
-    void navigateSelf({ to: "/images", search: {}, replace: true });
-    void loadGalleryUntil({
-      has: () => galleryCache.images.some((entry) => entry.id === routedItem),
-      count: () => galleryCache.images.length,
-      hasMore: () => galleryCache.hasMore,
-      refresh: loadGallery,
-      loadMore,
-      busy: () => loadingMore.current,
-      cancelled: () => lookup !== routedLookup.current,
-    }).then((found) => {
-      if (lookup !== routedLookup.current) return;
-      if (found) {
-        pickImage(routedItem);
-      } else {
-        toast(translate("library.toast.imageNotFound"), {
-          description: translate("library.toast.notFoundDescription"),
-        });
-      }
-    });
-  }, [routedItem, navigateSelf, loadGallery, loadMore, pickImage]);
 
   // `keepLoras` carries the selection even when this page did not load the resident model.
   const reapplyLoad = useCallback((keepLoras: boolean): boolean => {
@@ -5082,7 +5162,7 @@ export function ImagesPage({
     const opts = { kind: l.kind, filename: l.filename, displayRepoId: l.displayRepoId, baseRepo: l.baseRepo };
     // An engine change reads the other engine's companion files: plan and stage them first.
     if (reapplyChangesEngine(engineChoice, status)) {
-      void loadOrStage(l.repoId, opts, reloadSource(l.repoId), undefined, true, undefined, true).then((started) => {
+      void loadOrStage(l.repoId, opts, linkedOrReloadSource(l.repoId), undefined, true, undefined, true).then((started) => {
         // A stage that never loads must not leave a Generate waiting for some later load.
         if (!started && pendingRecalledGeneration.current?.load === "next") pendingRecalledGeneration.current = null;
       });
@@ -5149,13 +5229,99 @@ export function ImagesPage({
     void loadOrStage(
       l.repoId,
       { kind: l.kind, filename: l.filename, displayRepoId: l.displayRepoId, baseRepo: l.baseRepo },
-      reloadSource(l.repoId),
+      linkedOrReloadSource(l.repoId),
       undefined,
       true,
       undefined,
       true,
     );
   }, [loadOrStage, status]);
+
+  const switchImagesMachine = useCallback(
+    (machine: string | null) => {
+      setImagesMachine(machine);
+      setImagesMachineState(machine);
+      // The old machine's resident is not this one's: no model actions until the new status answers.
+      statusTicket.current += 1;
+      setStatus(null);
+      // Adapters and component files live on one machine: a pick here may not exist there.
+      setLoras([]);
+      setControlnetId("");
+      setTextEncoderFiles("");
+      setVaeFile("");
+      componentFieldsOwner.current = {};
+      // Drop the old shelf; the epoch bump fences any listing still in flight.
+      stripEpoch.current += 1;
+      galleryCache.images = [];
+      galleryCache.hasMore = false;
+      setImages([]);
+      setHasMore(false);
+      void loadGallery();
+      void refreshStatus();
+    },
+    [loadGallery, refreshStatus],
+  );
+  useLayoutEffect(() => {
+    switchImagesMachineRef.current = switchImagesMachine;
+  }, [switchImagesMachine]);
+
+  useEffect(() => {
+    if (!routedItem) return;
+    // Library items are this machine's images.
+    if (getImagesMachine()) {
+      if (busy !== null || queueWaiting || queueRunningId !== null || enqueuing.current > 0) {
+        void navigateSelf({ to: "/images", search: {}, replace: true });
+        toast.error("Finish the work on the linked machine before opening a local image.");
+        return;
+      }
+      switchImagesMachine(null);
+    }
+    const lookup = ++routedLookup.current;
+    void navigateSelf({ to: "/images", search: {}, replace: true });
+    void loadGalleryUntil({
+      has: () => galleryCache.images.some((entry) => entry.id === routedItem),
+      count: () => galleryCache.images.length,
+      hasMore: () => galleryCache.hasMore,
+      refresh: loadGallery,
+      loadMore,
+      busy: () => loadingMore.current,
+      cancelled: () => lookup !== routedLookup.current,
+    }).then((found) => {
+      if (lookup !== routedLookup.current) return;
+      if (found) {
+        pickImage(routedItem);
+      } else {
+        toast(translate("library.toast.imageNotFound"), {
+          description: translate("library.toast.notFoundDescription"),
+        });
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs per arrival, not per busy change
+  }, [routedItem, navigateSelf, loadGallery, loadMore, pickImage, switchImagesMachine]);
+
+  // Wait for the list to load: before that, every stored id looks removed. A changed address needs
+  // the notice again, which only a fresh pick shows.
+  const imagesMachineGone = useLinkedMachinesStore((state) => {
+    if (imagesMachine === null || state.loadedAt === 0) return false;
+    const instance = state.instances.find((i) => i.id === imagesMachine);
+    return !instance || !hasLinkedConsent(instance);
+  });
+  // A removed or re-addressed machine is not the one this work was started on: its requests would
+  // fail, or reach a new address without the notice, so retire the work's tracking and fall back now.
+  useEffect(() => {
+    if (!imagesMachineGone) return;
+    dropResidentState();
+    // Retires an in-flight run: its late cleanup then leaves alone whatever starts next.
+    resetStopState();
+    if (genPollTimer.current) clearInterval(genPollTimer.current);
+    genPollTimer.current = null;
+    if (genVisibilityListener.current) document.removeEventListener("visibilitychange", genVisibilityListener.current);
+    genVisibilityListener.current = null;
+    setGenDone(null);
+    setGenStep(null);
+    setBusy(null);
+    switchImagesMachine(null);
+  }, [imagesMachineGone, switchImagesMachine, dropResidentState, resetStopState]);
 
   // Every pick supersedes the previous one; direct-local branches bypass loadOrStage.
   const abandonPick = useCallback(() => {
@@ -5167,9 +5333,25 @@ export function ImagesPage({
   }, [revertPick]);
 
   const handleModelSelect = useCallback(
-    (id: string, meta: ModelSelectorChangeMeta) => {
+    (id: string, pickMeta: ModelSelectorChangeMeta) => {
+      const machine = pickMeta.linkedInstanceId ?? null;
       // A Download only selection does not take over the page, or a staged load never loads.
       const downloadOnlyPick = modelSelectionAction === "download";
+      if (downloadOnlyPick && machine) {
+        refuseLinkedDownloadOnly();
+        return;
+      }
+      if (!downloadOnlyPick && machine !== getImagesMachine()) {
+        if (busy !== null || queueWaiting || queueRunningId !== null || enqueuing.current > 0) return;
+        switchImagesMachine(machine);
+      }
+      const meta: ModelSelectorChangeMeta = machine
+        ? {
+            ...pickMeta,
+            source: "local",
+            ggufVariant: pickMeta.ggufFilename ?? pickMeta.ggufVariant,
+          }
+        : pickMeta;
       // The backend 409s a second load; download-only picks submit none, so allow them.
       if (busy !== null && !downloadOnlyPick) return;
       if (meta.source === "external") {
@@ -5350,7 +5532,10 @@ export function ImagesPage({
       pickGuard,
       pickToast,
       quant,
+      queueRunningId,
+      queueWaiting,
       revertPick,
+      switchImagesMachine,
     ],
   );
 
@@ -5365,6 +5550,14 @@ export function ImagesPage({
       if (busy !== null) {
         toast.error("Finish the current model load before deploying the adapter.");
         return;
+      }
+      if (getImagesMachine()) {
+        if (queueWaiting || queueRunningId !== null) {
+          toast.error("Finish the queued runs on the linked machine before deploying the adapter.");
+          return;
+        }
+        // The adapter was trained on this machine, so it deploys here.
+        switchImagesMachine(null);
       }
       // The picker keys a local adapter by its filename stem (see diffusion_lora scan).
       const base = args.catalogPath.replace(/\\/g, "/").split("/").pop() ?? "";
@@ -5410,6 +5603,9 @@ export function ImagesPage({
     [
       applyImageModelDefaults,
       busy,
+      queueWaiting,
+      queueRunningId,
+      switchImagesMachine,
       currentLoadAdvanced,
       handleLoad,
       loras,
@@ -6017,7 +6213,9 @@ export function ImagesPage({
     saveLastPrompt(`images:${workflow}`, prompt);
     if (toQueue && !compare && !external) {
       try {
-        for (let i = 0; i < runs; i++) queuedHere.current.add((await enqueueDiffusionImage(requestFor(i))).id);
+        const queueMachine = getImagesMachine();
+        for (let i = 0; i < runs && getImagesMachine() === queueMachine; i++)
+          queuedHere.current.add((await enqueueDiffusionImage(requestFor(i))).id);
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "Could not queue the generation");
       }
@@ -6035,7 +6233,7 @@ export function ImagesPage({
     cancelInFlight.current = null;
     cancelAbort.current?.abort();
     cancelAbort.current = null;
-    runToken.current += 1;
+    const myRun = ++runToken.current;
     runTarget.current = external ? "connection" : undefined;
     // Poll the backend's per-step progress across the whole run. A named poll body also serves the
     // visibilitychange listener, so a throttled tab catches up when visible.
@@ -6058,13 +6256,19 @@ export function ImagesPage({
     };
     if (genVisibilityListener.current)
       document.removeEventListener("visibilitychange", genVisibilityListener.current);
-    genVisibilityListener.current = () => {
+    if (genPollTimer.current) clearInterval(genPollTimer.current);
+    const onVisible = () => {
       if (document.visibilityState === "visible") void pollGenerateOnce();
     };
-    document.addEventListener("visibilitychange", genVisibilityListener.current);
-    genPollTimer.current = setInterval(() => void pollGenerateOnce(), 300);
+    genVisibilityListener.current = onVisible;
+    document.addEventListener("visibilitychange", onVisible);
+    const pollTimer = setInterval(() => void pollGenerateOnce(), 300);
+    genPollTimer.current = pollTimer;
     // Captured BEFORE the first POST: settleLostGeneration needs a record outside it as proof.
     const knownIds = new Set(galleryCache.images.map((image) => image.id));
+    // A fallback off a removed linked machine ends the sequence; its late replies belong to no gallery here.
+    const runMachine = getImagesMachine();
+    const sameMachine = () => getImagesMachine() === runMachine;
     try {
       // Not crypto.randomUUID: a LAN Studio over plain http is not a secure context.
       const sequenceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
@@ -6072,6 +6276,7 @@ export function ImagesPage({
         // Stop issuing more GPU generations once the page unmounted or Stop was pressed: the backend
         // cancel only reaches the denoise in flight, so a count > 1 request would run on.
         if (
+          !sameMachine() ||
           !shouldContinueGenerating({
             mounted: isMounted.current,
             stopRequested: cancelRequested.current,
@@ -6092,9 +6297,10 @@ export function ImagesPage({
           res = await generateDiffusionImage(requestFor(i), { id: sequenceId, more: i < runTotal - 1 });
         } catch (err) {
           // The tunnel caps the response near 100s; retrying would duplicate the work.
+          if (!sameMachine()) break;
           if (!(err instanceof GenerateResponseLostError)) throw err;
           await settleLostGeneration(() => isMounted.current, probeBaseline);
-          if (!isMounted.current) break;
+          if (!isMounted.current || !sameMachine()) break;
           await loadGallery();
           // A compare cell takes its record from what the gallery gained (matched by seed in compare/).
           const gained = galleryCache.images.filter((image) => !knownIds.has(image.id));
@@ -6111,7 +6317,7 @@ export function ImagesPage({
           setGenDone(i + 1);
           continue;
         }
-        if (!isMounted.current) break;
+        if (!isMounted.current || !sameMachine()) break;
         // Sorted, not prepended: new images are unpinned and go after the pinned group.
         stripEpoch.current += 1;
         // Deduplicated: a resync may already have fetched the record.
@@ -6176,19 +6382,20 @@ export function ImagesPage({
       } else if (report)
         modelErrorToast(msg, { action: generationFailureLogsAction(msg) });
     } finally {
-      if (genPollTimer.current) clearInterval(genPollTimer.current);
-      genPollTimer.current = null;
-      if (genVisibilityListener.current) {
-        document.removeEventListener("visibilitychange", genVisibilityListener.current);
+      clearInterval(pollTimer);
+      document.removeEventListener("visibilitychange", onVisible);
+      // A run retired by a machine fallback leaves the shared state to the run that replaced it.
+      if (runToken.current === myRun) {
+        genPollTimer.current = null;
         genVisibilityListener.current = null;
+        cancelRequested.current = false;
+        // Await on EVERY exit: a run can change status (compile, cancelled native run), so Generate could 409.
+        if (isMounted.current) await refreshStatus();
+        setBusy((prev) => (prev === "generating" ? null : prev));
+        setGenDone(null);
+        setGenStep(null);
+        setStopping(false);
       }
-      cancelRequested.current = false;
-      // Await on EVERY exit: a run can change status (compile, cancelled native run), so Generate could 409.
-      if (isMounted.current) await refreshStatus();
-      setBusy((prev) => (prev === "generating" ? null : prev));
-      setGenDone(null);
-      setGenStep(null);
-      setStopping(false);
     }
   }, [external, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, maskBlur, inpaintOnlyMasked, inpaintPadding, status?.supports_inpaint_only_masked, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions]);
 
@@ -6227,8 +6434,14 @@ export function ImagesPage({
 
   const handleQueue = useCallback(async () => {
     if (!imagePresets.hydrated) return;
-    await handleGenerate(true);
-    await imageQueue.refresh();
+    // Held until the queue shows the new jobs, or a switch could leave them untracked.
+    enqueuing.current += 1;
+    try {
+      await handleGenerate(true);
+      await imageQueue.refresh();
+    } finally {
+      enqueuing.current -= 1;
+    }
   }, [handleGenerate, imagePresets.hydrated, imageQueue.refresh]);
   const queueAction = useCallback(
     async (action: () => Promise<unknown>) => {
@@ -6326,7 +6539,9 @@ export function ImagesPage({
     }
     if (status?.loaded) {
       const kind = status.model_kind;
+      // The recall is this machine's: a linked build must not replace it.
       if (
+        !getImagesMachine() &&
         status.repo_id &&
         (kind === "pipeline" ||
           ((kind === "gguf" || kind === "single_file") && status.gguf_filename))
@@ -6350,9 +6565,10 @@ export function ImagesPage({
       await handleGenerate();
       return;
     }
-    if (!rememberedModel || !prompt.trim()) {
+    // The recall is this machine's build; a linked machine needs a model picked there.
+    if (getImagesMachine() || !rememberedModel || !prompt.trim()) {
       toast.info(
-        rememberedModel
+        rememberedModel && !getImagesMachine()
           ? "Enter a prompt first."
           : "Pick an image model first.",
       );
@@ -6536,7 +6752,8 @@ export function ImagesPage({
             ["auto", "Auto (per model and GPU)"],
             ["none", "Off (run the checkpoint as-is)"],
             // Mac and CPU-only hosts cannot run the dense tensor-core path these schemes need.
-            ...(hostOffersDensePrecision(hostClass)
+            // A linked machine's capabilities are its own: it refuses what it cannot run.
+            ...(imagesMachine !== null || hostOffersDensePrecision(hostClass)
               ? withPrecisionDenials(
                   withNvfp4Option(
                     [
@@ -6545,7 +6762,7 @@ export function ImagesPage({
                       ["nvfp4", "NVFP4 (Blackwell)"],
                       ["mxfp8", "MXFP8 (Blackwell)"],
                     ] as SelectOption[],
-                    nvfp4Diffusion,
+                    nvfp4Offered,
                   ),
                   precisionDenials,
                 )
@@ -6564,7 +6781,7 @@ export function ImagesPage({
       )}
       <AdvancedSelect
         label="Text encoder precision"
-        hint={`Shrinks the text encoder to save memory, at some cost to image quality. Default lets the model choose, which on Qwen-Image 2.1 means its hosted FP8 encoder (8.75 GB rather than 16.3); pick Dense (bf16) to pin the released encoder. FP8 (storage) is the safe pick and the only one that works with CPU offload. FP8 (compute) needs an RTX 40 series or newer.${nvfp4Diffusion ? " NVFP4 is the smallest." : ""} The loaded build below reports what was applied.`}
+        hint={`Shrinks the text encoder to save memory, at some cost to image quality. Default lets the model choose, which on Qwen-Image 2.1 means its hosted FP8 encoder (8.75 GB rather than 16.3); pick Dense (bf16) to pin the released encoder. FP8 (storage) is the safe pick and the only one that works with CPU offload. FP8 (compute) needs an RTX 40 series or newer.${nvfp4Offered ? " NVFP4 is the smallest." : ""} The loaded build below reports what was applied.`}
         badge={<ResolvedBadge status={status} controlKey="text_encoder_quant" />}
         value={textEncoderQuant}
         onValueChange={(v) => setTextEncoderQuant(v as typeof textEncoderQuant)}
@@ -6578,7 +6795,7 @@ export function ImagesPage({
             ["int8", "INT8"],
             ["nvfp4", "NVFP4"],
           ] as SelectOption[],
-          nvfp4Diffusion,
+          nvfp4Offered,
         )}
       />
       <AdvancedTextField
@@ -6618,7 +6835,7 @@ export function ImagesPage({
         onValueChange={(v) => setInt8Attention(v as Int8AttentionChoice)}
         options={INT8_ATTENTION_OPTIONS}
       />
-      {!external && imageGpuDevices.length > 0 && (
+      {!external && !imagesMachine && imageGpuDevices.length > 0 && (
         <VramBudgetControl image modelLoading={busy === "loading"} />
       )}
       <AdvancedSelect
@@ -6827,6 +7044,8 @@ export function ImagesPage({
               />
             ) : (
               <ModelSelector
+                linkedPicker="image"
+                linkedMachine={imagesMachineName}
                 triggerDataTour="images-model"
                 models={imageModels}
                 externalModels={externalModels}
@@ -7471,6 +7690,7 @@ export function ImagesPage({
             </Field>
             {upsamplerCapability.supported && (
               <EnhancePromptControls
+                key={imagesMachine ?? ""}
                 enabled={enhanceOn}
                 onEnabledChange={changeEnhancePrompt}
                 modelKey={`${status?.repo_id ?? ""}|${status?.gguf_filename ?? ""}|${loadEpoch}`}
@@ -7796,6 +8016,7 @@ export function ImagesPage({
               <p className="pt-2 text-xs text-muted-foreground">{status.hires_unavailable_reason}</p>
             ) : null}
             <EmbeddingsField
+              key={imagesMachine ?? ""}
               family={status?.family}
               enabled={embeddingsEnabled}
               onInsert={insertEmbedding}
@@ -8011,8 +8232,10 @@ export function ImagesPage({
                   ? { label: revealLabel, onClick: () => revealInFolder(`image:${viewerImage.id}`) }
                   : undefined,
                 favorite: isFavorite(`image:${viewerImage.id}`),
-                onToggleFavorite: () => toggleFavorite(`image:${viewerImage.id}`),
-                onAddToProject: (projectId) => addGalleryImageToProject(viewerImage.id, projectId),
+                onToggleFavorite: imagesMachine ? undefined : () => toggleFavorite(`image:${viewerImage.id}`),
+                onAddToProject: imagesMachine
+                  ? undefined
+                  : (projectId) => addGalleryImageToProject(viewerImage.id, projectId),
                 onDelete: () => {
                   setViewerId(null);
                   void handleDelete(viewerImage.id);
@@ -8106,14 +8329,18 @@ export function ImagesPage({
                     pinned={Boolean(selected.pinned)}
                     archived={Boolean(selected.archived)}
                     favorite={isFavorite(`image:${selected.id}`)}
-                    onToggleFavorite={() => toggleFavorite(`image:${selected.id}`)}
+                    onToggleFavorite={imagesMachine ? undefined : () => toggleFavorite(`image:${selected.id}`)}
                     onTogglePin={() =>
                       void handleTogglePin(selected.id, !selected.pinned)
                     }
-                    onToggleArchive={() => void handleArchive(selected.id)}
+                    onToggleArchive={imagesMachine ? undefined : () => void handleArchive(selected.id)}
                     onDelete={() => void handleDelete(selected.id)}
                     onDownload={() => void handleQuickDownload(selected)}
-                    onAddToProject={(projectId) => addGalleryImageToProject(selected.id, projectId)}
+                    onAddToProject={
+                      imagesMachine
+                        ? undefined
+                        : (projectId) => addGalleryImageToProject(selected.id, projectId)
+                    }
                     leadingItems={editImageItem(selected)}
                   />
                 </div>
