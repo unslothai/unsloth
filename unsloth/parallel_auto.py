@@ -61,6 +61,11 @@ _OFFLOAD_MAX_SHARE = 0.5
 # a load stages a layer beside its pinned copy.
 _OFFLOAD_HOST_FACTOR = 1.5
 _OFFLOAD_HOST_RESERVE = 4 * 1024**3
+# Bytes the streamed load keeps free for training (exported beside OFFLOAD_RESOLVED for a child's first load):
+# the training state + activation margin + fresh adapter the fit check above counted. The block swap planner's
+# own default reserve assumes adamw_8bit and no DDP bucket copy, so it streamed less than the check said must
+# leave the card (Kaggle 2x T4, OLMoE 16-bit LoRA: 3.13 of 4.24 GiB, OOM at the first AdamW step).
+OFFLOAD_RESERVE = "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESERVE"
 _FALSY = ("0", "false", "no", "off")
 
 _STATE = {"choice": None, "reason": None, "offload": False, "offload_pending": False}
@@ -522,6 +527,46 @@ def _offload_plan(weights, need, capacity, refusal):
     return True, f"{_gib(over)} streams from host RAM over PCIe"
 
 
+def _offload_reserve(entry, offload):
+    """This rank's bytes to keep free beside the resident weights under streamed DDP: need - weights (training
+    state + activation margin) plus the fresh adapter, which the planner's meta model does not hold; 0 unknown."""
+    try:
+        reserve = (
+            int(entry["need"]) - int(entry["weights"]) + int((offload or {}).get("adapter", 0))
+        )
+    except (KeyError, TypeError, ValueError):
+        return 0
+    return max(reserve, 0)
+
+
+def _reserve_streamed_load(loader, args, kwargs):
+    """Pass the streamed DDP reserve (OFFLOAD_RESERVE) to offload_layers = "auto" as
+    device_map_planner_kwargs["reserve_bytes"], unless the caller set one or the loader takes no such argument."""
+    try:
+        reserve = int(str(os.environ.get(OFFLOAD_RESERVE, "") or "0").strip())
+    except ValueError:
+        return
+    if reserve <= 0:
+        return
+    key = "device_map_planner_kwargs"
+    try:
+        import inspect
+        signature = inspect.signature(loader)
+        positional = key in signature.bind_partial(*args).arguments
+    except (TypeError, ValueError):
+        return
+    takes = key in signature.parameters or any(
+        p.kind == p.VAR_KEYWORD for p in signature.parameters.values()
+    )
+    planner = kwargs.get(key)
+    if positional or not takes or not (planner is None or isinstance(planner, dict)):
+        return  # the caller's value stays as passed
+    planner = planner or {}
+    if planner.get("reserve_bytes") is not None:
+        return
+    kwargs["device_map_planner_kwargs"] = {**planner, "reserve_bytes": reserve}
+
+
 def _gib(n):
     return f"{n / _GiB:.2f} GiB" if n >= _GiB / 10 else f"{n / 1024**2:.1f} MiB"
 
@@ -581,10 +626,15 @@ def _resolve(
     os.environ["UNSLOTH_FSDP2"] = "1" if choice == FSDP2 else "0"
     os.environ[RESOLVED] = choice
     _STATE.update(choice = choice, reason = reason, offload = streamed, offload_pending = False)
+    reserve = _offload_reserve(entry, offload) if streamed else 0
     if streamed:
         os.environ[OFFLOAD_RESOLVED] = "1"
     else:
         os.environ.pop(OFFLOAD_RESOLVED, None)
+    if reserve:
+        os.environ[OFFLOAD_RESERVE] = str(reserve)
+    else:
+        os.environ.pop(OFFLOAD_RESERVE, None)
     from .fsdp2_launch import apply_unsloth_fsdp2_launch_env
 
     apply_unsloth_fsdp2_launch_env()
@@ -861,6 +911,8 @@ def resolve_for_load(loader, args, kwargs):
             _STATE["offload_pending"] = False
             if _STATE["choice"] == DDP:
                 kwargs.setdefault("offload_layers", "auto")
+                if kwargs["offload_layers"] == "auto":
+                    _reserve_streamed_load(loader, args, kwargs)
         return _STATE["choice"]
     probe = {}
 
@@ -1009,8 +1061,10 @@ def resolve_for_load(loader, args, kwargs):
             numel = sum(math.prod(shape) if shape else 1 for _, _, shape in adapter)
             weights += 4 * numel
             trainable = trainable if full else numel
+            probe["adapter"] = 4 * numel
         elif not full:
             weights += 4 * trainable  # the fresh adapter's float32 parameters
+            probe["adapter"] = 4 * trainable
         state = training_state_bytes(
             trainable,
             grad_itemsize = dtype_bytes if full else 4,
@@ -1026,6 +1080,13 @@ def resolve_for_load(loader, args, kwargs):
     ):
         # The streamed DDP layout: this load keeps what does not fit in host RAM (the loader plans how much).
         kwargs["offload_layers"] = "auto"
+    if (
+        choice == DDP
+        and _STATE.get("offload")
+        and kwargs.get("offload_layers", kwargs.get("block_swap_layers")) == "auto"
+    ):
+        # Keeping free the reserve the fit check counted, not the planner's smaller default.
+        _reserve_streamed_load(loader, args, kwargs)
     return choice
 
 
