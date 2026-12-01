@@ -630,6 +630,12 @@ export const zhCN = {
       clearDataFailed: "无法清除网站数据。请重试。",
     },
   },
+  toolApproval: {
+    sandboxed: "仍在系统沙盒中运行。仅可见：{paths}。",
+    sandboxedNoPaths: "仍在系统沙盒中运行。所列路径对其保持隐藏。",
+    readOnly: "{path}（只读）",
+    writable: "{path}（可写）",
+  },
   computerUse: {
     label: "电脑操作",
     pill: "电脑",

@@ -630,6 +630,12 @@ export const fr = {
       clearDataFailed: "Impossible d'effacer les données des sites. Réessayez.",
     },
   },
+  toolApproval: {
+    sandboxed: "Reste dans le bac à sable du système. Il ne voit que : {paths}.",
+    sandboxedNoPaths: "Reste dans le bac à sable du système. Les chemins cités lui restent cachés.",
+    readOnly: "{path} (lecture seule)",
+    writable: "{path} (modifiable)",
+  },
   computerUse: {
     label: "Utilisation de l'ordinateur",
     pill: "Ordinateur",

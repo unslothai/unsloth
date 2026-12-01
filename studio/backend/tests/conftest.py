@@ -117,6 +117,24 @@ def tmp_cache_home_allowed(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(scan_folders, "is_denied_system_path", is_denied_system_path)
 
 
+@pytest.fixture
+def tmp_grants_allowed(monkeypatch, tmp_path_factory):
+    """Lets an approved sandbox grant name a path under pytest's base temp (macOS denies /private/var)."""
+    from storage import studio_db
+
+    base = os.path.realpath(str(tmp_path_factory.getbasetemp()))
+    real = studio_db.is_denied_system_path
+
+    def is_denied_system_path(path):
+        try:
+            inside = os.path.commonpath([base, path]) == base
+        except ValueError:
+            inside = False
+        return False if inside else real(path)
+
+    monkeypatch.setattr(studio_db, "is_denied_system_path", is_denied_system_path)
+
+
 @pytest.fixture(scope = "session", autouse = True)
 def _plain_structlog_tracebacks():
     """Without setup_logging, structlog's default rich formatter lexes each frame's file from line 1:
