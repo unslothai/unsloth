@@ -16,6 +16,7 @@ registerStoreStubResolver();
 installLocalStorageFake();
 
 const {
+  ggufOnManagedEngine,
   engineForModel,
   engineLoadsModel,
   engineDisplayName,
@@ -81,10 +82,7 @@ const VLLM = row({
 });
 
 test("an engine is listed under the name the API gives it", () => {
-  assert.equal(
-    engineDisplayName("tabbyapi", [VLLM, TABBY]),
-    "ExLlamaV3",
-  );
+  assert.equal(engineDisplayName("tabbyapi", [VLLM, TABBY]), "ExLlamaV3");
   assert.equal(engineDisplayName("vllm", [VLLM, TABBY]), "vLLM");
   // A row without a name: the two original engines keep their labels, others show the id.
   assert.equal(
@@ -115,12 +113,12 @@ test("an engine is listed under the name the API gives it", () => {
   const dialog = readSrc(
     "features/model-picker/components/managed-engine-offer-dialog.tsx",
   );
+  assert.match(dialog, /Load with \{nameOf\(engine\.engine\)\}/);
+  // The offer carries the names, so the title is right before the engine list loads.
   assert.match(
     dialog,
-    /Load with \{nameOf\(engine\.engine\)\}/,
+    /offer\?\.names\?\.\[id\] \?\? engineDisplayName\(id, engines\)/,
   );
-  // The offer carries the names, so the title is right before the engine list loads.
-  assert.match(dialog, /offer\?\.names\?\.\[id\] \?\? engineDisplayName\(id, engines\)/);
   assert.match(dialog, /exl3: "EXL3"/);
   assert.match(
     readSrc("features/model-picker/hooks/use-engines.ts"),
@@ -457,5 +455,45 @@ test("a GGUF model keeps and sends its engine id", () => {
       standing,
     ),
     false,
+  );
+});
+
+test("a GGUF model on Default keeps the llama.cpp controls; another engine hides them", () => {
+  for (const engine of ["auto", undefined, "", "vllm", "sglang"]) {
+    assert.equal(ggufOnManagedEngine(true, engine), false);
+  }
+  assert.equal(ggufOnManagedEngine(true, "strata"), true);
+  for (const engine of ["auto", "vllm", "strata", "tabbyapi"]) {
+    assert.equal(ggufOnManagedEngine(false, engine), false);
+  }
+
+  const page = readSrc(
+    "features/model-picker/components/model-config-page.tsx",
+  );
+  assert.match(
+    page,
+    /const onManagedEngine = ggufOnManagedEngine\(\s*target\.isGguf,\s*configState\.engine,\s*\);/,
+  );
+  // Estimate, loaded placement, the Advanced toggle and its llama.cpp groups all follow the flag.
+  assert.match(
+    page,
+    /\{!onManagedEngine && \(memoryEstimateRequest != null \|\| estimateAwaitingProbe\)/,
+  );
+  assert.match(
+    page,
+    /isActiveModel && target\.isGguf && !onManagedEngine && !audioRuntimeGguf \? \(/,
+  );
+  assert.match(page, /\{!onManagedEngine && \(\s*<AdvancedSettingsToggle/);
+  assert.match(page, /const showAdvanced =\s*!onManagedEngine &&/);
+  assert.match(page, /\{showAdvanced && \(\s*<GgufAdvancedSettings/);
+  assert.equal(page.match(/<GgufAdvancedSettings/g)?.length, 1);
+  // Context length and the engine picker are not gated on it.
+  assert.match(
+    page,
+    /\{target\.isGguf && !audioRuntimeGguf && \(\s*<>\s*<GgufContextLengthSetting/,
+  );
+  assert.match(
+    page,
+    /\{!targetIsMlx && !targetIsNpu && !classifiedIsDiffusion && !target\.meta\.isLora && !target\.meta\.audioType && \(\s*<InferenceEnginePicker/,
   );
 });

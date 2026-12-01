@@ -56,3 +56,8 @@ export function engineForModel(
   if (!isManagedEngineId(engine)) return "auto";
   return isGguf && isStackEngine(engine) ? "auto" : engine;
 }
+
+/** A GGUF model on an engine other than llama.cpp: the llama.cpp launch controls do not apply. */
+export function ggufOnManagedEngine(isGguf: boolean, engine: unknown): boolean {
+  return isGguf && engineForModel(engine, true) !== "auto";
+}

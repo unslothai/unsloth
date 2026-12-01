@@ -7,7 +7,7 @@ import { VramBudgetControl } from "@/features/settings/components/vram-budget-co
 import { ArrowTurnBackwardIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { InferenceEnginePicker } from "./inference-engines";
-import { engineForModel } from "@/lib/managed-engine";
+import { engineForModel, ggufOnManagedEngine } from "@/lib/managed-engine";
 import { looksLikeLocalPath } from "@/lib/local-path";
 import { modelDisplayName } from "../model-config/model-identity";
 import {
@@ -3088,8 +3088,13 @@ export function ModelConfigPage({
   const autoOpenForNpuFlm = targetIsNpu && initialNpuFlm;
   // Opened to change one field: show its section for this visit, leaving the saved switch alone.
   const [revealForFocus, setRevealForFocus] = useState(focusField != null);
+  const onManagedEngine = ggufOnManagedEngine(
+    target.isGguf,
+    configState.engine,
+  );
   const showAdvanced =
-    revealForFocus ||
+    !onManagedEngine &&
+    (revealForFocus ||
     (advancedPreference ??
       (autoOpenAdvanced ||
         autoOpenForMlxKvQuant ||
@@ -3097,7 +3102,7 @@ export function ModelConfigPage({
         autoOpenForMlxAnePrefill ||
         autoOpenForMlxFastVerify ||
         autoOpenForMlxOffload ||
-        autoOpenForNpuFlm));
+        autoOpenForNpuFlm)));
   const toggleAdvanced = (open: boolean) => {
     setRevealForFocus(false);
     saveAdvancedSettingsOpen(open);
@@ -4560,7 +4565,7 @@ export function ModelConfigPage({
             once it is loaded.
           </p>
         ) : null}
-        {(memoryEstimateRequest != null || estimateAwaitingProbe) && !audioRuntimeGguf && (
+        {!onManagedEngine && (memoryEstimateRequest != null || estimateAwaitingProbe) && !audioRuntimeGguf && (
           <MemoryEstimateRow
             estimate={memoryEstimate.estimate}
             loading={memoryEstimate.loading || estimateAwaitingProbe}
@@ -4597,7 +4602,7 @@ export function ModelConfigPage({
             onExpandedChange={setMemoryBreakdownOpen}
           />
         )}
-        {isActiveModel && target.isGguf && !audioRuntimeGguf ? (
+        {isActiveModel && target.isGguf && !onManagedEngine && !audioRuntimeGguf ? (
           // The same pool the estimate above names: "Unified" on Apple Silicon, "Shared" on other one-pool machines.
           <LoadedPlacementRow
             pool={singleMemoryPool ? (isAppleUnifiedMemory ? "unified" : "shared") : null}
@@ -4652,10 +4657,12 @@ export function ModelConfigPage({
               }
             />
 
-            <AdvancedSettingsToggle
-              checked={showAdvanced}
-              onCheckedChange={toggleAdvanced}
-            />
+            {!onManagedEngine && (
+              <AdvancedSettingsToggle
+                checked={showAdvanced}
+                onCheckedChange={toggleAdvanced}
+              />
+            )}
 
             {showAdvanced && (
               <GgufAdvancedSettings
