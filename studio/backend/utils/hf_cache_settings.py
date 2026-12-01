@@ -435,7 +435,6 @@ def download_cache_paths(download_dir: Optional[str]) -> HuggingFaceCachePaths:
 
 
 def paths_for_known_hub_cache(hub_cache: Path) -> HuggingFaceCachePaths:
-    """Build worker paths for a cache that the caller already resolved against the known roots."""
     active = get_hf_cache_paths()
     if _canonical(active.hub_cache) == hub_cache:
         return active

@@ -242,7 +242,7 @@ def _gguf_update_cache_paths(repo_id: str, variant: Optional[str], cache_path: s
         )
     active = get_hf_cache_paths()
     if account_access.managed_account() and root != active.hub_cache.resolve():
-        # A managed account cannot write outside the Models folder, so it keeps updating there.
+        # Managed accounts can only write to the Models folder.
         return active, None
     expected = repo_cache_dir_name("model", repo_id).lower()
     resolved = Path(path).expanduser().resolve(strict = False)
