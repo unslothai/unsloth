@@ -20,10 +20,7 @@ import { Slider } from "@/components/ui/slider";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import {
-  audioCppSizeLabel,
-  isAudioCppFolderId,
-} from "@/features/audio/audio-cpp-catalog";
+import { isAudioCppFolderId } from "@/features/audio/audio-cpp-catalog";
 import { useAudioVoicesStore } from "@/features/audio/stores/audio-voices-store";
 import { useIsAccountOwner } from "@/features/auth";
 import { useUserProfileStore } from "@/features/profile/stores/user-profile-store";import {
