@@ -112,7 +112,8 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
         if stream.duration is not None and stream.time_base is not None:
             duration = float(stream.duration * stream.time_base)
         else:
-            duration = (container.duration or 0) / 1_000_000
+            # Not container.duration: it counts a longer audio track and a nonzero start time.
+            duration = 0.0
         start = (
             float(stream.start_time * stream.time_base)
             if stream.start_time and stream.time_base
