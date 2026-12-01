@@ -30246,9 +30246,8 @@ class LlamaCppBackend:
                     use_fit = False
                     cmd.extend(["--gpu-layers", str(gpu_layers), "--fit", "off"])
                     if self.n_moe_layers > 0 and self.n_layers and 0 < gpu_layers <= self.n_layers:
-                        # Whole MoE layers on the CPU also move their attention and
-                        # recurrent state there: Qwen3.6-35B-A3B on a 16 GB card, 27 GPU
-                        # layers 67.7 tok/s vs 175.1 with --fit (experts only on the CPU).
+                        # Whole layers on the CPU take their attention and recurrent state
+                        # with them; --fit / --n-cpu-moe spill only experts.
                         logger.warning(
                             "Manual GPU layers on a MoE model put whole layers on the CPU; "
                             "keeping all layers on the GPU with 'MoE layers on CPU' "
@@ -30698,10 +30697,8 @@ class LlamaCppBackend:
                         and self._nextn_predict_layers
                         and self._ssm_inner_size is not None
                         and self._full_attention_interval is not None
-                        # MoE targets keep MTP: measured on Qwen3.6-35B-A3B UD-Q4_K_XL with
-                        # experts spilled (b11696-mix-7baeb9a, 3 reps), MTP 3 vs off decode
-                        # tok/s: G4 16 GB fit 231.7 vs 175.1, Manual 27 layers 117.2 vs 67.7,
-                        # G4 24 GB 289 vs 227, L4 22 GB 68.8 vs 56.2.
+                        # MoE targets keep MTP: spilled experts leave the layers on the
+                        # GPU, and MTP still wins decode there (#14121).
                         and self.n_moe_layers <= 0
                         and not launch_mtp_draft_path
                         and not _extra_args_set_spec_type(extra_args)

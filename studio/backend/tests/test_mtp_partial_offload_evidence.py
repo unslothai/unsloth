@@ -600,9 +600,7 @@ def _hybrid_mtp_moe_backend(tmp_path, *, partial_offload):
     ids = ["layer_count", "planner_verdict"],
 )
 def test_a_partially_offloaded_moe_target_keeps_mtp(tmp_path, partial_offload, extra_args):
-    """--fit moves experts, not whole layers, so the rollback copies do not push
-    layers off the card, and MTP wins on MoE: Qwen3.6-35B-A3B UD-Q4_K_XL spilled,
-    MTP 3 vs off decode tok/s 231.7 vs 175.1 on a 16 GB card."""
+    """--fit moves experts, not whole layers, so MoE targets keep MTP."""
     backend, gguf = _hybrid_mtp_moe_backend(tmp_path, partial_offload = partial_offload)
     result = _launch(
         backend,
@@ -639,8 +637,7 @@ def test_the_dense_hybrid_still_stands_mtp_down(tmp_path):
     [(42, 0, True), (42, 1, True), (42, 20, True), (65, 0, True), (66, 0, False), (99, 0, False)],
 )
 def test_manual_partial_layers_on_a_moe_warn(tmp_path, monkeypatch, gpu_layers, n_cpu_moe, warns):
-    """Whole layers stay on the CPU whatever --n-cpu-moe does to the experts of the
-    layers that are on the GPU, so the warning fires with expert offload too."""
+    """--n-cpu-moe moves experts only, so the warning fires with it too."""
     import core.inference.llama_cpp as llama_cpp
 
     warnings = []
@@ -659,6 +656,5 @@ def test_manual_partial_layers_on_a_moe_warn(tmp_path, monkeypatch, gpu_layers, 
         n_cpu_moe = n_cpu_moe,
         n_ctx = 4096,
     )
-    # 65 of 65 blocks still leaves the output layer on the CPU (llama.cpp offloads it only
-    # above block_count), the same boundary _partially_offloads_layers uses.
+    # i_gpu_start = n_layer + 1 - ngl, so ngl == block_count still leaves block 0 on the CPU.
     assert any("Manual GPU layers on a MoE model" in w for w in warnings) is warns
