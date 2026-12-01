@@ -20,6 +20,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -500,6 +501,68 @@ def probe_timeout(address: str, use_oauth: bool) -> float:
     return _STDIO_PROBE_TIMEOUT if is_stdio(address) else _HTTP_PROBE_TIMEOUT
 
 
+_STDIO_STDERR: contextvars.ContextVar[Optional[Any]] = contextvars.ContextVar(
+    "_STDIO_STDERR", default = None
+)
+_STDERR_TAIL_CHARS = 600
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+class StdioStderr:
+    tail = ""
+
+
+@contextmanager
+def capture_stdio_stderr(url: str, captured: StdioStderr):
+    try:
+        sink = tempfile.TemporaryFile() if is_stdio(url) else None
+    except OSError:
+        sink = None
+    if sink is None:
+        yield
+        return
+    token = _STDIO_STDERR.set(sink)
+    try:
+        yield
+    finally:
+        _STDIO_STDERR.reset(token)
+        text = ""
+        try:
+            sink.seek(0)
+            text = sink.read().decode("utf-8", "replace")
+            sink.close()
+            if text and sys.stderr is not None:
+                sys.stderr.write(text)
+        except (OSError, ValueError):
+            pass
+        from utils.native_path_leases import redact_native_paths
+
+        # Redact first: whitespace folding or truncation can split a registered path.
+        text = " ".join(_ANSI_ESCAPE.sub("", redact_native_paths(text)).split())
+        if len(text) > _STDERR_TAIL_CHARS:
+            text = "..." + text[-_STDERR_TAIL_CHARS:]
+        captured.tail = text
+
+
+def stdio_probe_error(url: str, detail: str, captured: StdioStderr) -> str:
+    if not is_stdio(url):
+        return detail
+    notes = [detail.rstrip(". ")]
+    if captured.tail:
+        notes.append(f"Server stderr: {captured.tail}")
+    try:
+        arguments = parse_stdio_command(url)[1:]
+    except ValueError:
+        arguments = []
+    padded = [str(i) for i, arg in enumerate(arguments, 1) if arg.strip() and arg != arg.strip()]
+    if padded:
+        notes.append(
+            f"Argument {', '.join(padded)} starts or ends with a space; "
+            "remove it unless the server expects it"
+        )
+    return ". ".join(notes)
+
+
 def parse_server_headers(server: dict) -> Optional[dict]:
     """Parsed headers_json; for stdio servers this dict is the process env, not HTTP headers."""
     raw = server.get("headers_json")
@@ -913,12 +976,14 @@ def _client(
         # keep_alive=False tears the subprocess down so a one-shot call leaves no orphan.
         env = _stdio_env(headers, parts[0])
         argv = _stdio_argv(parts, env)
+        sink = _STDIO_STDERR.get()
         return Client(
             StdioTransport(
                 command = argv[0],
                 args = argv[1:],
                 env = env,
                 keep_alive = False,
+                **({"log_file": sink} if sink is not None else {}),
             )
         )
 

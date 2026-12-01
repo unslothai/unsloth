@@ -4963,6 +4963,10 @@ export const tr = {
       saveSteps: "Kaydetme Adımları",
       saveStepsTooltip:
         "Her N adımda bir kontrol noktası kaydeder. Devre dışı bırakmak için 0.",
+      keepLatestCheckpoints: "Kontrol noktalarını sınırla",
+      keepLatestCheckpointsTooltip:
+        "Belirtilen sayıda en yeni kontrol noktasını tutar ve eskilerini siler. Tüm kontrol noktalarını tutmak için kapatın.",
+      checkpointLimit: "Tutulacak kontrol noktası sayısı",
       evalSteps: "Değerlendirme Adımları",
       evalStepsTooltip:
         "Değerlendirmeler arasındaki adımların toplam eğitim adımlarına oranı (0-1). Değerlendirmeyi devre dışı bırakmak için 0 ayarlayın. Örn. 0.01 = adımların her %1'inde değerlendir.",

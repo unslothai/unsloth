@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import type { ThreadRecord } from "../types";
 
 const QUEUED_SETTING_KEYS = [
   "activeGgufVariant",
@@ -100,22 +101,20 @@ export function resolveDeferredQueuedModelSettings(
   };
 }
 
-/** A chat remembers the model it last sent to, so reopening it offers that one back. Compare panes
- *  keep the model they were opened with: their labels and pairing read it. An unknown variant
- *  never clears a saved one for the same model. */
 export function shouldPersistRunModel(
   storedThread:
-    | {
-        modelId?: string | null;
-        modelGgufVariant?: string | null;
-        pairId?: string | null;
-      }
+    | Partial<Pick<ThreadRecord, "modelId" | "modelGgufVariant" | "pairId" | "modelType">>
     | null
     | undefined,
   modelId: string,
   modelGgufVariant: string | null,
 ): boolean {
-  if (!storedThread || !modelId || storedThread.pairId) return false;
+  if (!storedThread || !modelId) return false;
+  if (
+    storedThread.pairId &&
+    storedThread.modelType !== "model1" &&
+    storedThread.modelType !== "model2"
+  ) return false;
   if (storedThread.modelId !== modelId) return true;
   return (
     modelGgufVariant != null &&

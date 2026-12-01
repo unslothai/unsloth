@@ -910,3 +910,51 @@ def test_a_step_veto_published_after_inheritance_drops_the_inherited_buckets(mon
     cached = disk["modelled card|race key"][repr(key)]
     assert all(str(b) not in cached for b in moved), cached
     assert str(point) in cached  # the point's own verdict stays; the step veto covers it
+
+
+def _inherited_disk(monkeypatch) -> tuple:
+    disk: dict = {}
+    s = _Studio(monkeypatch, "capped_wins", disk)
+    s.load()
+    _prefix_render(s, _QWEN_TE_IDS[0])
+    s.idle()
+    _prefix_render(s, 222)
+    s.idle()
+    key = g8._cut_key(28672, 5376, torch.float32, torch.bfloat16, False)
+    moved = cut.row_bucket(_IMAGE_ROWS + 222)
+    point = cut.slot_point(_IMAGE_ROWS + 222, g8._CUT_PLAN[0][key])
+    assert point != moved and str(moved) in disk["modelled card|race key"][repr(key)]
+    return disk, key, moved, point
+
+
+def test_decided_rows_zero_races_the_buckets_an_earlier_load_inherited(monkeypatch):
+    disk, key, moved, _point = _inherited_disk(monkeypatch)
+    monkeypatch.setenv(cut.DECIDED_ROWS_ENV, "0")
+    s2 = _Studio(monkeypatch, "capped_wins", disk)
+    s2.load()
+    _prefix_render(s2, 222)
+    s2.idle()
+    assert s2.races["in_render"] == 0
+    assert s2.races["outside"] > 0, "the inherited buckets were read back as measured winners"
+    marked = disk.get("modelled card|race key|inherited", {}).get(repr(key), {})
+    assert str(moved) not in marked
+    s3 = _Studio(monkeypatch, "capped_wins", disk)
+    s3.load()
+    _prefix_render(s3, 222)
+    s3.idle()
+    assert s3.races == {"in_render": 0, "outside": 0}
+
+
+def test_a_step_veto_in_a_later_load_drops_the_buckets_inherited_from_its_point(monkeypatch):
+    disk, key, moved, point = _inherited_disk(monkeypatch)
+    s2 = _Studio(monkeypatch, "capped_wins", disk)
+    s2.load()
+    assert s2.races == {"in_render": 0, "outside": 0}
+    assert moved in g8._CUT_PLAN[0][key]
+    read_back = [moved]
+    g8._step_back(0, [(key, point)])
+    cached = disk["modelled card|race key"][repr(key)]
+    assert all(str(b) not in cached for b in read_back), cached
+    assert str(point) in cached
+    plan = g8._CUT_PLAN.get(0) or {}
+    assert all(cut.slot(b, plan.get(key) or {}) is None for b in read_back)

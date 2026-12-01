@@ -4719,6 +4719,10 @@ export const fr = {
       saveSteps: "Étapes de sauvegarde",
       saveStepsTooltip:
         "Enregistrer un checkpoint toutes les N étapes. 0 pour désactiver.",
+      keepLatestCheckpoints: "Limiter les checkpoints",
+      keepLatestCheckpointsTooltip:
+        "Conserve le nombre indiqué de checkpoints les plus récents et supprime les plus anciens. Désactivez cette option pour tous les conserver.",
+      checkpointLimit: "Nombre de checkpoints à conserver",
       evalSteps: "Étapes d'évaluation",
       evalStepsTooltip:
         "Fraction du nombre total d'étapes d'entraînement entre les évaluations (0-1). Définissez 0 pour désactiver l'évaluation. Ex. 0,01 = évaluer tous les 1 % d'étapes.",

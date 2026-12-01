@@ -461,19 +461,30 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       if (state.prefs.saveHistory) {
         const stored = storedHistory();
         const previous = stored[0];
+        const from = prefs.from === AUTO_SOURCE ? null : prefs.from;
+        const settings = JSON.stringify([
+          request.modelKey,
+          request.mode,
+          request.tone,
+          request.keepNames,
+          request.custom,
+        ]);
         const replaces =
           auto &&
           previous !== undefined &&
           previous.id === autoEntryId &&
           previous.target === prefs.target &&
+          previous.from === from &&
+          previous.settings === settings &&
           sameDraft(previous.source, source);
         const rest = replaces ? stored.slice(1) : stored;
         const added = addHistoryEntry(rest, {
           source,
           output,
           target: prefs.target,
-          from: prefs.from === AUTO_SOURCE ? null : prefs.from,
+          from,
           model,
+          settings,
         });
         if (added[0] !== rest[0]) {
           const saved = saveHistory(added);

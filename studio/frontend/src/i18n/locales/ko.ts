@@ -4638,6 +4638,10 @@ export const ko = {
         "데이터셋을 완전히 순회하는 횟수입니다. 최대 스텝으로 실행하려면 0으로 설정하세요.",
       saveSteps: "저장 스텝",
       saveStepsTooltip: "N 스텝마다 체크포인트를 저장합니다. 0이면 비활성화됩니다.",
+      keepLatestCheckpoints: "체크포인트 보관 개수 제한",
+      keepLatestCheckpointsTooltip:
+        "지정한 개수의 최신 체크포인트를 보관하고 이전 체크포인트는 삭제합니다. 모든 체크포인트를 보관하려면 끄세요.",
+      checkpointLimit: "보관할 체크포인트 개수",
       evalSteps: "평가 스텝",
       evalStepsTooltip:
         "평가 사이의 간격을 전체 학습 스텝 수의 비율로 나타냅니다(0-1). 0으로 설정하면 평가가 비활성화됩니다. 예: 0.01 = 스텝의 1%마다 평가.",

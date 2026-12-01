@@ -736,7 +736,15 @@ def paired_cost_us(fns: dict, base_name: str) -> dict:
     video: the CUTLASS tiles won every H3 shape alone, sustained, yet the step ran 13% slower on them (SM clock 1240 ->
     1035 MHz at the same 291 W)."""
     base = fns[base_name]
-    pairs = {name: (lambda fn = fn: (fn(), base())) for name, fn in fns.items()}
+
+    def pair(fn: Callable) -> Callable:
+        def run() -> None:
+            fn()
+            base()
+
+        return run
+
+    pairs = {name: pair(fn) for name, fn in fns.items()}
     t = time_sustained_us(pairs)
     half = t[base_name] / 2.0
     return {name: (half if name == base_name else us - half) for name, us in t.items()}
