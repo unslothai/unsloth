@@ -189,6 +189,8 @@ export default function SamplingFooter({
       if (stillOn()) {
         setSaved(null);
       }
+      // The moved-value check needs this account's model memory loaded.
+      await store.getState().hydratePersistedSettings().catch(() => undefined);
       store.getState().forgetRememberedSamplingForModel(modelId, forgotten);
       notify.success("Saved sampling forgotten for this model.");
       const read = forgotten && stillOn() ? await readRecommended() : null;

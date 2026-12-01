@@ -646,6 +646,7 @@ test("Forget inside a chat returns only the next new chat's forgotten sliders", 
   await settle(w.mod, tick);
   w.open("A");
   w.store().setParams({ ...w.store().params, temperature: 0.23 });
+  w.store().setActivePresetSource("modified", "temperature");
   await settle(w.mod, tick);
 
   const newChatThinking = w.store().reasoningEnabled;
@@ -659,6 +660,8 @@ test("Forget inside a chat returns only the next new chat's forgotten sliders", 
   // The next new chat is reset, so its thinking mode picks the recommendation, not this chat's.
   assert.deepEqual(asked, [newChatThinking]);
   assert.equal(w.store().params.temperature, 0.23);
+  // Still protected from the Think toggle's recommendation.
+  assert.ok(w.store().presetEditedKeys.includes("temperature"));
   await settle(w.mod, tick);
   w.open("B");
   assert.equal(w.store().params.temperature, MODEL_DEFAULTS.temperature);

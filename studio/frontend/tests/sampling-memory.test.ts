@@ -121,6 +121,11 @@ test("a save or forget that finishes after a model switch leaves the new model's
     footer,
     /await writeSavedSampling\(modelId, null\);\s*if \(stillOn\(\)\) \{\s*setSaved\(null\);/,
   );
+  // Forget picks the keys to drop from model memory only once that memory has loaded.
+  assert.match(
+    footer,
+    /await store\.getState\(\)\.hydratePersistedSettings\(\)[^;]*;\s*store\.getState\(\)\.forgetRememberedSamplingForModel\(/,
+  );
 });
 
 test("Reset layers Qwen3's thinking-mode table over the base recommendation", async () => {

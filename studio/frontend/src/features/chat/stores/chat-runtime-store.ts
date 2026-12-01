@@ -6220,7 +6220,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       saveSettingsPatch({ inferenceParams: returned });
       noteThreadScopedDefaults(returned);
     }
-    get().releasePresetEditedKeys(stale.map(([key]) => key));
+    // Inside a chat only the next new chat moved: the open chat keeps its edit protection.
+    if (newChat) get().releasePresetEditedKeys(stale.map(([key]) => key));
   },
   setReasoningEffort: (reasoningEffort) => {
     const checkpoint = useChatRuntimeStore.getState().params.checkpoint;
