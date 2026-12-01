@@ -729,3 +729,18 @@ def test_grouped_expert_route_matches_the_per_expert_loop(fixture):
     torch.testing.assert_close(out, want, rtol = 1e-5, atol = 1e-6 * float(want.abs().max()))
     want.sum().backward()
     torch.testing.assert_close(gx, x.grad, rtol = 1e-5, atol = 1e-6 * float(x.grad.abs().max()))
+
+
+def test_evicted_packed_weights_keep_their_shape(fixture):
+    """offload_layers swaps a block's packed parameters for empty placeholders until the layer is fetched: a packed
+    Linear and an expert stack still report their logical shape (PEFT and the load hooks read it then)."""
+    tmp, paths, dense, engram_rows, config = fixture
+    model = _gguf_load(paths)
+    attn = model.model.layers[0].self_attn.q_b_proj
+    experts = model.model.layers[0].mlp.experts
+    shape, dims = attn.shape, experts.gate_up_proj.packed_dims()
+    attn.weight_packed.data = torch.empty(0, dtype = torch.uint8)
+    experts.gate_up_proj.data = torch.empty(0, dtype = torch.uint8)
+    assert attn.shape == shape
+    assert attn.weight.device.type == "meta" and tuple(attn.weight.shape) == tuple(shape)
+    assert experts.gate_up_proj.packed_dims() == dims

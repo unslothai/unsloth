@@ -376,6 +376,9 @@ class UnslothGGUFLinear(nn.Linear):
     @property
     def shape(self):
         packed = self._parameters["weight_packed"]
+        if packed.dim() != 2:
+            # offload_layers evicted the blocks to host RAM (an empty placeholder until the layer is fetched).
+            return (self.out_features, self.in_features)
         block_elems, block_bytes = _ref.GGML_BLOCK[self.ggml_type]
         return (packed.shape[0], packed.shape[1] // block_bytes * block_elems)
 
@@ -398,6 +401,9 @@ class UnslothGGUFLinear(nn.Linear):
     @property
     def weight(self):
         # A fresh decode per read, never kept: writes are lost (merges densify first).
+        if self._parameters["weight_packed"].dim() != 2:
+            # Evicted by offload_layers: only the shape and dtype are known until the layer is fetched.
+            return torch.empty(self.shape, dtype = self.compute_dtype, device = "meta")
         return self.dequantize_weight()
 
     def forward(self, x):
@@ -574,7 +580,7 @@ def gguf_expert_param_class():
             return param
 
         def packed_dims(self):
-            E, N, _ = self.data.shape
+            E, N, _ = self._original_shape
             return E, N, self.packed_cols
 
         def packed_grouped_mm(self, x, counts, transpose_b):
