@@ -86,12 +86,10 @@ class GaLoreProjector:
         self.scale = scale
         self.proj_type = proj_type
 
-        # Quantization settings for the projection matrix
         self.quant = quant
         self.quant_group_size = group_size
         self.quant_n_bit = n_bit
 
-        # Adaptive update scheduling state
         self.cos_threshold = cos_threshold
         self.gamma_proj = gamma_proj
         self.queue_size = queue_size
@@ -100,7 +98,6 @@ class GaLoreProjector:
         self.svd_count = 0
         self._ortho_float_cache = None
 
-        # Projection matrix state
         self.ortho_matrix = None
         self.ortho_matrix_scales = None
         self.ortho_matrix_zeros = None
@@ -178,14 +175,7 @@ class GaLoreProjector:
         return low_rank_grad
 
     def project_back(self, low_rank_grad: torch.Tensor) -> torch.Tensor:
-        """Project a low-rank update back to full rank.
-
-        Args:
-            low_rank_grad: The low-rank gradient/update tensor.
-
-        Returns:
-            The full-rank update scaled by ``self.scale``.
-        """
+        """Project a low-rank update back to full rank, scaled by `self.scale`."""
         float_ortho = self._ortho_float_cache
         self._ortho_float_cache = None
         if float_ortho is None:
@@ -200,16 +190,7 @@ class GaLoreProjector:
 
     @staticmethod
     def _compute_orthogonal(weights: torch.Tensor, rank: int, side: str) -> torch.Tensor:
-        """Compute the top-``rank`` orthogonal matrix via truncated SVD.
-
-        Args:
-            weights: 2-D tensor (typically the gradient).
-            rank: Number of singular vectors to keep.
-            side: ``'left'`` returns U[:, :rank], ``'right'`` returns Vh[:rank, :].
-
-        Returns:
-            Orthogonal matrix of shape ``(rank, N)`` (right) or ``(M, rank)`` (left).
-        """
+        """Truncated-SVD orthogonal factor: U[:, :rank] for side 'left', Vh[:rank, :] for 'right'."""
         original_dtype = weights.dtype
         original_device = weights.device
 
@@ -256,7 +237,6 @@ class GaLoreProjector:
         self.past_ortho_vector = current_vector.clone()
 
     def _store_ortho(self, float_ortho: torch.Tensor) -> None:
-        """Store the orthogonal matrix, optionally quantized."""
         if self.quant:
             q, scales, zeros, shape = _quantize(
                 float_ortho,
@@ -271,7 +251,6 @@ class GaLoreProjector:
             self.ortho_matrix = float_ortho
 
     def _load_ortho(self) -> torch.Tensor:
-        """Load the orthogonal matrix, dequantizing if necessary."""
         if self.quant:
             return _dequantize(
                 self.ortho_matrix,

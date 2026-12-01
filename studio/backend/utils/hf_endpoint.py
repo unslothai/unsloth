@@ -1,19 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Centralised HuggingFace endpoint configuration.
-
-Backend code that constructs HF URLs directly (i.e. *outside* of
-``huggingface_hub`` calls) should use :func:`get_hf_endpoint` instead of
-hard-coding ``https://huggingface.co``. The value is read through
-:func:`utils.utils.hf_endpoint_url` — the single source of truth for
-``HF_ENDPOINT`` parsing — so both entry points stay in lockstep.
-
-The datasets-server base URL is independent from the Hub mirror: most Hub
-mirrors do not proxy the datasets-server API, so a mirrored ``HF_ENDPOINT``
-never implicitly redirects datasets-server traffic.  Operators who do run a
-mirrored datasets-server must set ``HF_DATASETS_SERVER`` explicitly.
-"""
+"""Build URLs via get_hf_endpoint; datasets-server ignores HF_ENDPOINT, so only an operator running
+a mirrored datasets-server needs HF_DATASETS_SERVER set"""
 
 from __future__ import annotations
 
@@ -46,7 +35,6 @@ _FORBIDDEN_CHARS = frozenset(" \t\r\n\f\v;,'\"\\")
 
 
 def _split(candidate: str):
-    """``urlsplit`` that answers None instead of raising on a malformed host."""
     try:
         return urlsplit(candidate)
     except ValueError:
@@ -188,8 +176,7 @@ def client_reachable_endpoint(client_host: str | None) -> str:
 
 
 def _canonical(parts, folded: str) -> str:
-    """Compresses IPv6 literals: CSP host-sources match as strings, and browsers send the compressed
-    form."""
+    """Compress IPv6 hosts: CSP host-sources match as strings; browsers send compressed form."""
     host = parts.hostname
     if not host or ":" not in host:
         return folded
@@ -252,8 +239,7 @@ def get_hf_endpoint() -> str:
 
 
 def browser_hf_endpoint() -> str:
-    """The endpoint the browser uses. The ModelScope adapter's loopback listener is for
-    this process only; the browser reaches ModelScope through its authenticated mount."""
+    """Browser reaches ModelScope via its authenticated mount, not this process's loopback."""
     from utils.hub_settings import MODELSCOPE, active_source
     return _DEFAULT_HF_ENDPOINT if active_source() == MODELSCOPE else get_hf_endpoint()
 

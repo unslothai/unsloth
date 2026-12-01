@@ -1,31 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One canonical memory estimate, and the two legacy shapes projected from it.
-
-Studio answers "how much memory would this load take" on two routes:
-
-* ``POST /api/inference/estimate-memory`` -- the Load Model panel
-* ``GET  /api/models/kv-cache-estimate``  -- the Hub memory bar
-
-They already share the ``_gguf_memory_breakdown`` planner, so the arithmetic
-cannot drift. What used to drift is everything around it, and the sharp edge is
-that ``weights_bytes`` exists on both, is an ``int`` on both, and means
-different things: every resident file on the inference route, the quant file
-alone on the models route. Nothing in the type system separates those, so a
-caller reading the wrong one is simply wrong, quietly.
-
-This module is the fix. :func:`build_memory_estimate` turns a planner breakdown
-into the canonical :class:`MemoryEstimate`, whose two unambiguous fields replace
-that one ambiguous one. The two ``project_*`` functions then map the canonical
-model back onto each route's existing wire shape, byte for byte, so no client
-sees a change. The legacy meaning of ``weights_bytes`` is applied in exactly one
-place per route, right here, where the two sit next to each other and the
-difference is impossible to miss.
-
-Everything here is pure: no I/O, no probing, no network. The planner does that
-work; this only renames and reshapes what it returned.
-"""
+"""Canonical memory estimate projected byte for byte onto POST /api/inference/estimate-memory and
+GET /api/models/kv-cache-estimate; no client change; weights_bytes differs by route; pure."""
 
 from __future__ import annotations
 
@@ -129,6 +106,8 @@ def build_memory_estimate(
             if isinstance(gpu_bytes, _Unset)
             else (None if gpu_bytes is None else int(gpu_bytes))
         ),
+        per_gpu = getattr(breakdown, "per_gpu", None),
+        per_gpu_basis = getattr(breakdown, "per_gpu_basis", None),
         gpu_floor_bytes = None if gpu_floor_bytes is None else int(gpu_floor_bytes),
         floor_can_offload = bool(floor_can_offload),
         kv_estimable = bool(getattr(breakdown, "kv_estimable", True)),
@@ -167,7 +146,6 @@ def project_estimate_memory_response(estimate: MemoryEstimate) -> dict:
     return {
         "available": estimate.available,
         "reason": estimate.reason,
-        # The aggregate meaning. See the module docstring.
         "weights_bytes": estimate.resident_files_bytes,
         "kv_bytes": estimate.kv_bytes,
         "kv_checkpoint_bytes": estimate.kv_checkpoint_bytes,
@@ -179,6 +157,8 @@ def project_estimate_memory_response(estimate: MemoryEstimate) -> dict:
         "adapters_unsized": estimate.adapters_unsized,
         "total_bytes": estimate.total_bytes,
         "gpu_bytes": estimate.gpu_bytes or 0,
+        "per_gpu": estimate.per_gpu,
+        "per_gpu_basis": estimate.per_gpu_basis,
         "kv_estimable": estimate.kv_estimable,
         "kv_on_gpu": estimate.kv_on_gpu,
         "n_ctx": estimate.n_ctx,
@@ -208,7 +188,6 @@ def project_kv_cache_estimate(
 ) -> dict:
     """weights_bytes is the quant file alone, and None (not 0) means no such term for this route."""
     return {
-        # The quant-file meaning. See the module docstring.
         "weights_bytes": estimate.quant_file_bytes or None,
         # Off the GPU and inside weights_bytes, so the bar can take it off the VRAM segment.
         "lookup_table_bytes": estimate.lookup_table_bytes or None,

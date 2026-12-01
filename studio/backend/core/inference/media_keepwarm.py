@@ -1,22 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in idle auto-unload for the diffusion image and video backends.
-
-The image and video pipelines are the largest thing Unsloth holds in VRAM, and until now only
-the chat GGUF was freed when the user walked away: one generation and a navigate-away left
-several GB resident forever. This is the same mechanism rather than a second one -- the same
-in-flight bookkeeping (``LlamaKeepWarmMiddleware`` already tracks the generate routes) and one
-step per tick of ``llama_keepwarm.idle_unload_loop``. The TTL is its own setting, off by
-default, so nothing here runs until the user asks for it: the tick returns before it resolves
-a backend, which is also what keeps torch out of an Unsloth that never opened these pages.
-
-Each backend owns its teardown barrier, so this decides only WHEN: it calls the same
-``unload()`` the arbiter's evictor calls, resolved through ``get_active_diffusion_engine()``
-so a native sd.cpp selection stops the sd-server instead of a diffusers pipeline that was
-never loaded. Device-agnostic on purpose: CUDA, ROCm, XPU and MPS free VRAM, and a CPU load
-frees the host RAM the same weights occupy there, which is just as much the user's.
-"""
+"""Opt-in idle unload for image/video backends, off by default; torch stays out while off."""
 
 from __future__ import annotations
 
@@ -154,9 +139,8 @@ def other_request_count(
     return max(0, total - 1) if current_request_counted else total
 
 
-# Exact mounted paths only (unauthenticated 404s must not count); progress/cancel polls excluded.
-# Load routes count since a load registers with the backend only part way through its POST.
-# test_media_keepwarm asserts each is a real mounted route.
+# Exact mounted paths only (unauthenticated 404s must not count); progress/cancel polls excluded;
+# loads count since they register mid-POST; test_media_keepwarm checks each is mounted.
 _TRACKED_PATHS = {
     # studio_router, mounted at /api/inference only.
     "/api/inference/images/generate": DIFFUSION,
@@ -172,7 +156,6 @@ _TRACKED_PATHS = {
 
 
 def owner_for_path(path: str) -> Optional[str]:
-    """Which media backend a tracked inference path generates or loads on, if any."""
     return _TRACKED_PATHS.get(path)
 
 
@@ -209,8 +192,7 @@ async def begin_request(owner: str) -> None:
 
 
 def end_request(owner: str, *, counted: bool = True) -> None:
-    """Count a generation request out. ``counted`` False drops it without stamping
-    activity, for a request rejected before it ever reached the backend."""
+    """counted=False drops a request rejected before the backend, without stamping activity."""
     _TRACKERS[owner].note_end(counted = counted)
 
 
@@ -298,8 +280,7 @@ async def _tick(tracker: _Tracker, ttl: float) -> None:
             tracker.note_activity()
             return
         if identity != tracker.seen:
-            # A (re)loaded model counts as activity so it survives at least one TTL before its first generation: loads
-            # never pass through the request middleware.
+            # Loads count as activity (one TTL of grace); they bypass the request middleware.
             tracker.seen = identity
             if identity is not None:
                 tracker.note_activity()

@@ -1,23 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Resolve a chat model's assistant-turn-end stop tokens.
-
-Some checkpoints set eos_token_id to a bare document terminator (Qwen3.5 ships
-config eos ``<|endoftext|>`` though chat turns end with ``<|im_end|>``, and its
-small chat variants ship no generation_config), so generation runs past the turn
-and loops -- re-emitting tool calls or hallucinating ``<|im_start|>`` turns.
-
-Turn-end markers are derived from the tokenizer's ``chat_template`` (the tokens it
-actually uses to end a turn), not raw vocab membership: a base/coder model can
-carry ChatML control tokens in a shared vocab without using them, and a loader
-may have synced ``eos_token`` to the document terminator. Dependency-light (no
-torch / unsloth) so it is unit-testable without the full inference stack.
-"""
+"""Turn-end stop tokens for chat models; eos may be a bare document terminator, so generation runs
+past <|im_end|>; markers from chat_template, not vocab (base models may carry unused ChatML)."""
 
 from typing import Optional
 
-# Canonical assistant-turn-end markers per chat family.
 _CHAT_TURN_END_TOKENS = (
     "<|im_end|>",
     "<|eot_id|>",
@@ -72,9 +60,7 @@ def resolve_chat_turn_end_eos_ids_using(template_tokenizer, id_tokenizer) -> lis
 
 
 def resolve_chat_turn_end_eos_ids(tokenizer) -> list:
-    """tokenizer.eos plus any canonical turn-end marker the model's chat_template
-    actually uses. Cheap (convert_tokens_to_ids per marker, no get_vocab); intended
-    to be resolved once at load. Returns eos unchanged for harmony templates."""
+    """tokenizer.eos plus turn-end markers the chat_template uses; resolve at load, harmony keeps eos."""
     return resolve_chat_turn_end_eos_ids_using(tokenizer, tokenizer)
 
 

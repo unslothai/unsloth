@@ -47,7 +47,6 @@ if [[ $ROCM -eq 1 ]]; then
     IMAGE_NAME="${IMAGE_NAME:-unsloth-rocm}"
     # 7.2 is the floor: rocm6.4 tops out below what unsloth-zoo needs, and RDNA4 needs 7.x.
     ROCM_VERSION="${ROCM_VERSION:-7.2.4}"
-    # the index follows the base unless named (7.2.4 -> rocm7.2)
     TORCH_INDEX_URL="${TORCH_INDEX_URL:-https://download.pytorch.org/whl/rocm${ROCM_VERSION%.*}}"
 else
     IMAGE_NAME="${IMAGE_NAME:-unsloth-blackwell}"
@@ -55,19 +54,19 @@ else
     UBUNTU_VERSION="${UBUNTU_VERSION:-24.04}"
 fi
 
-# Resolve refs to a commit: docker caches RUN layers by command string, so "main" would
-# never rebuild.
+# Resolve refs to commits: docker caches RUN layers by command string, so main never rebuilds.
 resolve_git_ref() {
     local repo="$1" ref="$2" ls_out sha
     printf '%s' "$ref" | grep -Eq '^[0-9a-f]{40}$' && { printf '%s' "$ref"; return 0; }
     command -v git >/dev/null 2>&1 || { printf '%s' "$ref"; return 0; }
     # ls-remote fails only when the remote is unreachable; warn and pass the name through.
-    if ! ls_out="$(git ls-remote "$repo" "$ref" 2>/dev/null)"; then
+    # Also ask for ${ref}^{}: an annotated tag's own sha is not a commit, so uv refuses it.
+    if ! ls_out="$(git ls-remote "$repo" "$ref" "${ref}^{}" 2>/dev/null)"; then
         echo "warning: ${repo} unreachable; passing mutable ref '${ref}' (docker may reuse a cached layer)" >&2
         printf '%s' "$ref"
         return 0
     fi
-    sha="$(printf '%s\n' "$ls_out" | awk 'NR==1{print $1}')"
+    sha="$(printf '%s\n' "$ls_out" | awk 'NR==1{s=$1; r=$2} $2==r"^{}"{s=$1} END{print s}')"
     [ -n "$sha" ] || sha="$ref"     # not a branch/tag: a short sha or already-gone ref
     printf '%s' "$sha"
 }

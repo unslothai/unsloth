@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Per-call tool-call confirmation gate.
-
-When a chat request sets ``confirm_tool_calls``, the agentic loop pauses before executing each tool and waits here for the user's decision, which arrives via ``POST /api/inference/tool-confirm`` on a separate connection.
-
-Each gated call is identified by a unique ``approval_id`` (minted with ``new_approval_id``) that the loop registers here and echoes in the ``tool_start`` stream event. The frontend sends that exact id back, so a stale or duplicate confirmation, or a second tool awaiting a decision in the same session, can never resolve the wrong call; ``session_id`` is kept alongside purely as a scope check.
-
-The slot is registered with ``begin_tool_decision`` *before* the loop yields ``tool_start``, closing the race where a fast confirmation (or an auto "Always allow") could arrive before the waiter exists. ``wait_tool_decision`` then blocks and cleans up its own slot.
-"""
+"""Per-call approval gate keyed by approval_id; begin_tool_decision registers before tool_start"""
 
 import os
 import secrets
@@ -54,7 +47,6 @@ _LEASE_RENEW_EVERY_S = 30.0
 # Fed to the model as the tool result when the user denies a call, so it can adapt instead of the turn ending abruptly.
 TOOL_REJECTED_MESSAGE = "The user declined to run this tool call."
 
-# Distinct from TOOL_REJECTED_MESSAGE: the user never declined it.
 TOOL_APPROVAL_EXPIRED_MESSAGE = (
     "This tool call was not run: nobody answered the approval request in time."
 )
@@ -78,15 +70,53 @@ _lock = threading.Lock()
 _pending: dict[str, dict] = {}
 
 
+class LiveToolPermissions:
+    """One live tool loop's upgrade, never a process/session-wide permission grant."""
+
+    def __init__(
+        self,
+        session_id,
+        cancel_event = None,
+    ):
+        from utils.account_context import current_account
+
+        self.session_id = session_id or ""
+        self.account = current_account()
+        self.account_id = self.account.account_id
+        self.cancel_event = cancel_event
+        self._full = threading.Event()
+
+    def apply(self, permission_mode, bypass_permissions):
+        if self._full.is_set():
+            return "full", True
+        return permission_mode, bypass_permissions
+
+
+def bind_permission_upgrade(
+    slot,
+    permissions,
+    *,
+    eligible = True,
+):
+    """Bind before yielding the approval card; image disclosure alone never grants full access."""
+    if not isinstance(slot, dict) or not eligible or permissions is None:
+        return
+    with _lock:
+        if slot.get("session") == permissions.session_id and permissions.session_id:
+            slot["permission_upgrade"] = permissions
+
+
 def new_approval_id() -> str:
-    """Mint an unguessable id for one pending tool-call confirmation."""
     return secrets.token_urlsafe(16)
 
 
 def begin_tool_decision(session_id, approval_id) -> dict:
     """Register a pending decision slot and return it. Call this *before* yielding the ``tool_start`` event so the waiter always exists by the time the user's confirmation can arrive."""
+    from utils.account_context import current_account_id
+
     slot = {
         "event": threading.Event(),
+        "account_id": current_account_id(),
         "decision": None,
         "session": session_id or "",
         # Filled in by wait_tool_decision; read back with decision_reason().
@@ -114,7 +144,6 @@ def note_host_access(approval_id, tool_name, arguments) -> None:
 
 
 def tool_decision_grants_host_access(approval_id, session_id = None) -> bool:
-    """True when allowing this pending call would let it reach host paths (``note_host_access``)."""
     if not approval_id:
         return False
     with _lock:
@@ -140,7 +169,12 @@ def wait_tool_decision(
     renew_lease = getattr(cancel_event, "renew_lease", None)
 
     def _settle(verdict, reason):
-        if isinstance(slot, dict):
+        if not isinstance(slot, dict):
+            return verdict
+        # Under the resolver's lock: an Allow committed first wins, else the resolver sees the reason and refuses.
+        with _lock:
+            if slot["event"].is_set():
+                verdict, reason = slot["decision"] or "deny", DECISION_ANSWERED
             slot["reason"] = reason
         return verdict
 
@@ -219,6 +253,8 @@ def resolve_tool_decision(
     approval_id,
     decision,
     session_id = None,
+    *,
+    full_access = False,
 ) -> bool:
     """Record the user's "allow"/"deny" decision and unblock the loop. Returns ``True`` if a pending call matched, ``False`` otherwise (a stale or duplicate confirmation, or a session-scope mismatch). The first decision wins: once a slot's event is set, a later confirmation for the same id is rejected without mutating the recorded decision, so an Allow can never be flipped to Deny in the window before the waiter reads ``slot["decision"]`` and pops the slot."""
     if not approval_id:
@@ -229,8 +265,32 @@ def resolve_tool_decision(
             return False
         if session_id is not None and slot["session"] != (session_id or ""):
             return False
-        if slot["event"].is_set():
+        from utils.account_context import current_account_id
+
+        if (
+            slot.get("account_id") != current_account_id()
+            or slot["event"].is_set()
+            or slot.get("reason") is not None
+        ):
             return False
+        if full_access:
+            permissions = slot.get("permission_upgrade")
+            if (
+                decision != "allow"
+                or not session_id
+                or permissions is None
+                or permissions.account_id != current_account_id()
+                or permissions.session_id != session_id
+                or (permissions.cancel_event is not None and permissions.cancel_event.is_set())
+            ):
+                return False
+            from state.tool_policy import require_tool_access
+            from utils.account_context import run_as
+
+            require_tool_access("full")
+            # The tool worker keeps the run's API/UI identity: never acknowledge a grant it would refuse.
+            run_as(permissions.account, require_tool_access, "full")
+            permissions._full.set()
         slot["decision"] = decision
         slot["event"].set()
     return True

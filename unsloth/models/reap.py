@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""REAP expert pruning (Router-weighted Expert Activation Pruning, arXiv:2510.13999).
-
-Same saliency, expert selection and schedule as llm-compressor's ``REAPPruningModifier``: each
-decoder layer is calibrated on the outputs of the already pruned layers before it, its lowest
-saliency experts are dropped, and the pruned layer produces the next layer's inputs. Expert
-outputs come from the model's own fused experts kernel (one call with every routed (token, slot)
-pair as its own row) instead of per-expert Linear modules, so no extra dependency is needed.
-"""
+"""REAP expert pruning (llm-compressor REAPPruningModifier), layer by layer on already-pruned inputs."""
 
 import inspect
 import json
@@ -189,8 +182,7 @@ def _row_text(row, tokenizer, chat):
 
 
 def _text_tokenizer(tokenizer):
-    """The text tokenizer of a processor. Only a processor is unwrapped: MistralCommonBackend is
-    itself an HF tokenizer but keeps its raw mistral_common backend in ``.tokenizer``."""
+    """Only processors unwrap; MistralCommonBackend is an HF tokenizer with a raw .tokenizer."""
     try:
         from transformers import ProcessorMixin
     except ImportError:
@@ -237,8 +229,7 @@ def _calibration_ids(dataset, tokenizer, num_samples, max_seq_length):
 
 
 def _batches(ids, max_batch_tokens, pad_id):
-    """Length-sorted right-padded batches. Right padding cannot change real tokens in a causal
-    model, so no attention mask is passed and padded positions are only masked out of saliency."""
+    """Right padding cannot change causal outputs, so no attention mask; saliency masks pads."""
     order = sorted(range(len(ids)), key = lambda i: -len(ids[i]))
     batches, current = [], []
     for i in order:
@@ -298,8 +289,7 @@ def _tensor_bytes(obj, seen = None):
 
 
 def _capture_inputs(owner, layers, input_ids):
-    """Embedding output plus the per-layer kwargs (masks, rotary embeddings, ...) the model
-    passes to each decoder layer, by running the model with every layer stubbed out."""
+    """Embedding output and per-layer kwargs, captured with every decoder layer stubbed out."""
     captured = [None] * len(layers)
     first = {}
     originals = []
@@ -420,8 +410,7 @@ class _Saliency:
         self.count.index_add_(0, expert_ids, ones)
 
     def all_reduce(self):
-        """Sum over the ranks of a distributed job, so every rank keeps the same experts (a DDP
-        job with sharded calibration data would otherwise pair unrelated experts across ranks)."""
+        """Sum over ranks so all keep the same experts; sharded data would pair unrelated ones."""
         dist = torch.distributed
         if not (dist.is_available() and dist.is_initialized()) or dist.get_world_size() < 2:
             return
@@ -515,8 +504,7 @@ class _ExpertsTap:
     ):
         self.experts = experts
         self.saliency = saliency
-        # Nemotron-H latent MoE maps the summed expert output back to the hidden size after the
-        # experts, so ||f_j|| is measured after that shared Linear (without its bias, added once).
+        # Nemotron-H latent MoE: ||f_j|| after its shared Linear, bias excluded (added once).
         self.post = post
         self.valid = None
         self.stop = False
@@ -602,8 +590,7 @@ def _resolve_dataset(dataset, tokenizer):
                 f"Unsloth: REAP got a dataset with the splits {sorted(dataset)}; pass one of them, "
                 "e.g. `dataset['validation']`."
             )
-    # A dataset name (or the default) is text; other rows are checked as they are read, since a
-    # streaming dataset built from a generator declares no columns.
+    # Text (name or None) is checked here; other rows as read, since streams have no columns.
     if (dataset is None or isinstance(dataset, str)) and tokenizer is None:
         raise ValueError("Unsloth: REAP needs a tokenizer unless the dataset has `input_ids`.")
     return dataset
@@ -634,6 +621,16 @@ def _model_parallel_layout(model):
     if isinstance(tp_size, int) and tp_size > 1:
         return "tensor parallel"
     return None
+
+
+def _has_unmerged_adapters(model):
+    # PEFT < 0.19 leaves `peft_config` on the model after `merge_and_unload`, so look for modules whose
+    # class (or a base, as for custom LoRA layers) comes from PEFT: PeftModel, tuners, adapter wrappers.
+    return any(
+        (cls.__module__ or "").split(".", 1)[0] == "peft"
+        for module in model.modules()
+        for cls in type(module).__mro__
+    )
 
 
 @torch.no_grad()
@@ -680,7 +677,7 @@ def reap_prune(
     """
     if not 0.0 < float(sparsity) < 1.0:
         raise ValueError(f"Unsloth: REAP sparsity must be in (0, 1), got {sparsity}.")
-    if hasattr(model, "peft_config"):
+    if _has_unmerged_adapters(model):
         raise RuntimeError(
             "Unsloth: run REAP on the base model before `get_peft_model`, or merge the LoRA "
             "adapters first (`model = model.merge_and_unload()`)."
@@ -1016,6 +1013,11 @@ def reap_prune(
             )
         raise
     finally:
+        # Through train(), not only the flag: Int4PackedLinear syncs its quant_state there and
+        # PreTrainedModel re-kernelizes under use_kernels. modules() is parent-first, so the children's
+        # own calls undo each recursion; the flags then cover a child shared by two parents.
+        for module, training in modes:
+            module.train(training)
         for module, training in modes:
             module.training = training
 
@@ -1076,6 +1078,7 @@ def reap_prune(
                 module.name_or_path = save_directory
         if getattr(model, "_unsloth_modelscope_snapshot", None):
             model._unsloth_modelscope_snapshot = save_directory
+        model._unsloth_peft_unloaded = False
     model._unsloth_reap_saved = save_directory
     if report_path is not None:
         error = None
@@ -1100,8 +1103,7 @@ def reap_prune(
 
 
 def raise_if_unsaved_reap(model):
-    """LoRA adapters and merged saves record the base checkpoint on disk, which still holds every
-    expert after an in-memory prune."""
+    """Saves record the on-disk base, which keeps all experts after an in-memory prune."""
     if getattr(model, "_unsloth_reap_report", None) and not getattr(
         model, "_unsloth_reap_saved", None
     ):
@@ -1111,13 +1113,3 @@ def raise_if_unsaved_reap(model):
             'expert. Call `reap_prune(..., save_directory = "pruned_model")` (or save the pruned '
             "model and load it again) before `get_peft_model`."
         )
-
-
-def _is_token_rows(dataset):
-    if isinstance(dataset, (list, tuple)) and dataset:
-        first = dataset[0]
-        return isinstance(first, (list, tuple)) or (
-            isinstance(first, dict) and "input_ids" in first
-        )
-    column_names = getattr(dataset, "column_names", None)
-    return bool(column_names) and "input_ids" in column_names
