@@ -1009,7 +1009,13 @@ def media_fit_kwargs(
 
 
 def _evict_or_refuse_locked(
-    names, policy, allow_evict, acting, evicted, *, spare_chat: bool = False
+    names,
+    policy,
+    allow_evict,
+    acting,
+    evicted,
+    *,
+    spare_chat: bool = False,
 ) -> None:
     if not names:
         return
