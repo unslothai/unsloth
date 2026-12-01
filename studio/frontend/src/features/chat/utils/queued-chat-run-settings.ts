@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import type { ThreadRecord } from "../types";
 
 const QUEUED_SETTING_KEYS = [
   "activeGgufVariant",
@@ -23,6 +24,7 @@ const QUEUED_SETTING_KEYS = [
   "confirmToolCalls",
   "bypassPermissions",
   "permissionMode",
+  "chatFullAccessPreviousMode",
   "sandboxLevel",
   "webFetchToolsEnabled",
   "deepResearchEnabled",
@@ -36,10 +38,7 @@ const QUEUED_SETTING_KEYS = [
   "ragAutoInject",
   "ragAutoInjectMinScore",
   "loadedContextLength",
-  // Beside the window it describes: selecting an external model clears the live residency
-  // fields without unloading, and a queued local turn is still served by the model it was
-  // queued against. Without this an Ollama or native-path GGUF, which reports no quant and
-  // no .gguf suffix, reads as non-GGUF and loses its compaction policy.
+  // A queued local turn is served by the model it was queued against; keeps GGUF compaction policy.
   "loadedIsGguf",
   "loadedIsMlx",
   "loadedEngine",
@@ -102,22 +101,20 @@ export function resolveDeferredQueuedModelSettings(
   };
 }
 
-/** A chat remembers the model it last sent to, so reopening it offers that one back. Compare panes
- *  keep the model they were opened with: their labels and pairing read it. An unknown variant
- *  never clears a saved one for the same model. */
 export function shouldPersistRunModel(
   storedThread:
-    | {
-        modelId?: string | null;
-        modelGgufVariant?: string | null;
-        pairId?: string | null;
-      }
+    | Partial<Pick<ThreadRecord, "modelId" | "modelGgufVariant" | "pairId" | "modelType">>
     | null
     | undefined,
   modelId: string,
   modelGgufVariant: string | null,
 ): boolean {
-  if (!storedThread || !modelId || storedThread.pairId) return false;
+  if (!storedThread || !modelId) return false;
+  if (
+    storedThread.pairId &&
+    storedThread.modelType !== "model1" &&
+    storedThread.modelType !== "model2"
+  ) return false;
   if (storedThread.modelId !== modelId) return true;
   return (
     modelGgufVariant != null &&
@@ -185,13 +182,10 @@ export function consumeQueuedChatRunSettings(
   const index = threadId
     ? pendingSettings.findIndex((entry) => entry.threadIds.has(threadId))
     : -1;
-  // Never consume another chat's snapshot as a fallback. Multiple queued chats can start
-  // concurrently, so a "sole pending entry" is not proof that it belongs to this adapter run.
+  // Never consume another chat's snapshot: queued chats can start concurrently.
   if (index < 0) {
     return null;
   }
-  // Tool calls can invoke the adapter multiple times for one assistant run. Keep the snapshot
-  // available until the owning prompt queue observes that the whole run is idle, then discard it
-  // through its registration id.
+  // Tool calls invoke the adapter repeatedly per run; the owning queue discards it when idle.
   return pendingSettings[index].settings;
 }

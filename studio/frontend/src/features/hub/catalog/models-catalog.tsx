@@ -70,7 +70,6 @@ export interface ModelsCatalogState {
   manualFetchAvailable: boolean;
   hasActiveFilters: boolean;
   typeFilterActive: boolean;
-  /** Format dots only add information when the list mixes formats. */
   showFormatDots: boolean;
 }
 
@@ -99,6 +98,7 @@ export const ModelsCatalog = memo(function ModelsCatalog({
   handlers,
   header,
   downloadedHeader,
+  scrollHeader,
   suppressEmptyState = false,
   resetScrollKey,
   discoverView,
@@ -109,6 +109,7 @@ export const ModelsCatalog = memo(function ModelsCatalog({
   handlers: ModelsCatalogHandlers;
   header?: ReactNode;
   downloadedHeader?: ReactNode;
+  scrollHeader?: ReactNode;
   suppressEmptyState?: boolean;
   resetScrollKey?: string;
   discoverView: AllModelsView;
@@ -161,7 +162,7 @@ export const ModelsCatalog = memo(function ModelsCatalog({
   const [downloadedScrollEl, setDownloadedScrollEl] =
     useState<HTMLDivElement | null>(null);
   const activeTabRef = useRef(tab);
-  // Per-tab scroll positions: some browsers drop the hidden pane's scrollTop, so mirror it live.
+  // Some browsers drop the hidden pane's scrollTop, so mirror it live.
   const savedScrollTopsRef = useRef<Record<ModelsTab, number>>({
     discover: 0,
     downloaded: 0,
@@ -188,8 +189,7 @@ export const ModelsCatalog = memo(function ModelsCatalog({
     setDownloadedScrollEl(node);
   }, []);
 
-  // Restore the incoming pane's scrollTop and rebind scrollRef. Don't read scrollTop off the
-  // outgoing pane: overflow toggling can clamp it to 0 first, so trust the live listener mirror.
+  // Don't read scrollTop off the outgoing pane: overflow toggling can clamp it to 0 first.
   useLayoutEffect(() => {
     let restoreFrame: number | null = null;
     const previousTab = activeTabRef.current;
@@ -235,7 +235,7 @@ export const ModelsCatalog = memo(function ModelsCatalog({
   useEffect(() => {
     const discoverEl = discoverScrollRef.current;
     const downloadedEl = downloadedScrollRef.current;
-    // Mirror scrollTop ONLY from the active pane; the inactive pane can fire spurious 0 events.
+    // Only mirror the active pane; the inactive one can fire spurious 0 events.
     const onDiscoverScroll = () => {
       if (!discoverEl || activeTabRef.current !== "discover") {
         return;
@@ -332,7 +332,6 @@ export const ModelsCatalog = memo(function ModelsCatalog({
   }, [tab, header]);
 
   useEffect(() => {
-    // Only the Discover tab drives the streaming loading bar.
     if (tab !== "discover") {
       previousScannedCountRef.current = scannedCount;
       previousLoadingIntentRef.current = loadingIntentCount;
@@ -367,10 +366,7 @@ export const ModelsCatalog = memo(function ModelsCatalog({
   }, [tab, isLoading, isLoadingMore, scannedCount, loadingIntentCount]);
 
   const showDiscoverLoading = tab === "discover" && streamingActive;
-  // overflow-y stays `auto` on BOTH panes: toggling to `hidden` clamps the inactive pane's
-  // scrollTop to 0 and corrupts the mirror, so visibility + pointer-events-none hides it instead.
-  // Non-split reserves an equal `both-edges` gutter so the centered --hub-measure column stays
-  // symmetric; split mode pins a narrow master left, so it reserves only the right gutter.
+  // Keep overflow-y auto on both panes: `hidden` clamps scrollTop to 0 and corrupts the mirror.
   const scrollPaneClassName =
     "absolute inset-0 min-h-0 overflow-x-hidden overflow-y-auto pb-6 pt-0 [overflow-anchor:none] [scrollbar-width:thin] max-md:[scrollbar-gutter:auto] " +
     (discoverView === "split"
@@ -381,6 +377,9 @@ export const ModelsCatalog = memo(function ModelsCatalog({
   const columnClassName = splitView
     ? "mx-auto w-full max-w-[var(--hub-measure)] px-5 sm:px-8 lg:pr-2"
     : "mx-auto w-full max-w-[var(--hub-measure)] px-5 sm:px-8";
+  const controls = scrollHeader && (
+    <div className="-mx-5 sm:-mx-8">{scrollHeader}</div>
+  );
   const discoverActive = tab === "discover";
   const downloadedActive = tab === "downloaded";
   const discoverInactiveHeight = Math.max(
@@ -398,7 +397,7 @@ export const ModelsCatalog = memo(function ModelsCatalog({
 
   return (
     <div className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden">
-      {/* Banner sits outside the scroll container so toggling it never shifts virtualized rows. */}
+      {/* Outside the scroll container so toggling it never shifts virtualized rows. */}
       {downloadedActive && inventoryWarning && (
         <InventoryWarningRow
           isDataset={isDataset}
@@ -418,12 +417,15 @@ export const ModelsCatalog = memo(function ModelsCatalog({
           tabIndex={discoverActive ? undefined : -1}
           className={cn(
             scrollPaneClassName,
-            discoverActive ? "visible" : "pointer-events-none invisible",
+            !discoverActive && "pointer-events-none invisible",
           )}
         >
           {discoverActive ? (
             <div className={columnClassName}>
-              {header ? <div ref={headerRef}>{header}</div> : null}
+              <div ref={headerRef}>
+                {controls}
+                {header}
+              </div>
               <DiscoverList
                 discoverRows={discoverRows}
                 onSelect={onSelect}
@@ -466,11 +468,12 @@ export const ModelsCatalog = memo(function ModelsCatalog({
           tabIndex={downloadedActive ? undefined : -1}
           className={cn(
             scrollPaneClassName,
-            downloadedActive ? "visible" : "pointer-events-none invisible",
+            !downloadedActive && "pointer-events-none invisible",
           )}
         >
           {downloadedActive ? (
             <div className={columnClassName}>
+              {controls}
               {downloadedHeader ? (
                 <div className="flex flex-col gap-3 pt-6">
                   {downloadedHeader}

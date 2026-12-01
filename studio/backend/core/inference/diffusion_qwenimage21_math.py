@@ -53,8 +53,12 @@ def _bounded_attention(
     **kwargs,
 ):
     import torch
+    from .diffusion_attention import mps_prefill_attention
 
     rows = _query_rows(query, key, budget)
+    if mps_prefill_attention(query, key, value, mask, seq_dim = 1):
+        # Decided per call: the prefill kernel never builds the scores, so neither budget nor element cap applies.
+        rows = max(1, query.shape[1])
     outputs = []
     for start in range(0, query.shape[1], rows):
         part = query[:, start : start + rows]
@@ -99,11 +103,19 @@ def _eligible(processor, hidden_states, attention_mask, segments):
 @functools.lru_cache(maxsize = 1)
 def _processor_class():
     import torch
+    from diffusers.models.transformers import transformer_qwenimage21 as q21_module
     from diffusers.models.transformers.transformer_qwenimage21 import (
         QwenImage21AttnProcessor,
         _qwenimage21_prepare_qkv,
         dispatch_attention_fn,
     )
+
+    def prepare_qkv(*args):
+        # Read per call so an installed diffusion_mps_glue prepare is picked up.
+        current = q21_module._qwenimage21_prepare_qkv
+        if getattr(current, "__unsloth_mps_glue__", False):
+            return current(*args)
+        return _qwenimage21_prepare_qkv(*args)
 
     class BoundedMathQwenImage21AttnProcessor(QwenImage21AttnProcessor):
         # None: fixed QUERY_CHUNK_SIZE rows (math-only ROCm). Bytes: split only past that score size (MPS).
@@ -133,7 +145,7 @@ def _processor_class():
                     segments,
                     key_valid,
                 )
-            query, key, value, seq_len_q = _qwenimage21_prepare_qkv(
+            query, key, value, seq_len_q = prepare_qkv(
                 attn, hidden_states, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
             )
             if segments is None:

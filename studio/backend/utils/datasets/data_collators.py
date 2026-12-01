@@ -56,16 +56,7 @@ class DeepSeekOCRDataCollator:
     ignore_index: int = -100
 
     def __call__(self, batch: List[dict]) -> dict:
-        """
-        Collate a batch of samples.
-
-        Args:
-            batch: List of dicts, each with 'messages' containing
-                   [{'role': 'user', 'content': [...]}, {'role': 'assistant', 'content': [...]}]
-
-        Returns:
-            dict with input_ids, attention_mask, labels, pixel_values, etc.
-        """
+        """Samples hold 'messages': a user and an assistant turn, content as lists of parts."""
         from PIL import Image
 
         all_messages = []
@@ -156,7 +147,6 @@ class VLMDataCollator:
 
         labels = inputs["input_ids"].clone()
 
-        # Mask padding.
         if hasattr(self.processor, "tokenizer"):
             pad_token_id = self.processor.tokenizer.pad_token_id
         else:

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The "Mask from text" segmenter routes, kept out of api.ts like the prompt upsampler's: only the lazily loaded Images
-// page uses them.
+// Segmenter routes for Mask from text; kept out of api.ts, only the Images page uses them.
 
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
@@ -10,6 +9,7 @@ import { readFastApiError } from "@/lib/format-fastapi-error";
 import {
   MASK_SEGMENT_ROUTES,
   parseSegmenterStatus,
+  SEGMENTER_STATUS_EVENT,
   parseSegmentResult,
   type SegmenterStatus,
   type SegmentRequest,
@@ -24,9 +24,13 @@ async function parseJson<T>(response: Response): Promise<T> {
 }
 
 export async function getSegmenterStatus(signal?: AbortSignal): Promise<SegmenterStatus> {
-  return parseSegmenterStatus(
+  const status = parseSegmenterStatus(
     await parseJson<unknown>(await authFetch(MASK_SEGMENT_ROUTES.status, { signal })),
   );
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(SEGMENTER_STATUS_EVENT, { detail: status }));
+  }
+  return status;
 }
 
 /** Start the background download of the active segmenter variant. Progress is read back from the status route. */

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Files that run code when opened always ask before downloading, whatever a site's remembered answer or
-// the Ask before downloading setting.
+// Files that run code always ask before downloading, whatever a site's answer or the setting.
 
 import policy from "./dangerous-file-types.json" with { type: "json" };
 
@@ -91,6 +90,36 @@ const COMMON_TYPES: Record<string, string> = {
   "video/quicktime": "mov",
   "application/zip": "zip",
   "application/gzip": "gz",
+  "image/svg+xml": "svg",
+  "image/bmp": "bmp",
+  "image/tiff": "tiff",
+  "image/x-icon": "ico",
+  "image/vnd.microsoft.icon": "ico",
+  "image/heic": "heic",
+  "application/epub+zip": "epub",
+  "application/xml": "xml",
+  "text/xml": "xml",
+  "application/rtf": "rtf",
+  "text/rtf": "rtf",
+  "text/calendar": "ics",
+  "application/msword": "doc",
+  "application/vnd.ms-excel": "xls",
+  "application/vnd.ms-powerpoint": "ppt",
+  "application/vnd.oasis.opendocument.text": "odt",
+  "application/vnd.oasis.opendocument.spreadsheet": "ods",
+  "application/vnd.oasis.opendocument.presentation": "odp",
+  "application/x-7z-compressed": "7z",
+  "application/x-tar": "tar",
+  "application/vnd.rar": "rar",
+  "application/x-rar-compressed": "rar",
+  "application/x-bzip2": "bz2",
+  "application/x-xz": "xz",
+  "application/zstd": "zst",
+  "audio/webm": "webm",
+  "font/woff": "woff",
+  "font/woff2": "woff2",
+  "font/ttf": "ttf",
+  "font/otf": "otf",
 };
 
 export function withTypeExtension(name: string, contentType: string, includeCommonTypes = false): string {

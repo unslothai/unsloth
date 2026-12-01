@@ -1,27 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 Image Klein prompt upsampling through a llama.cpp sidecar.
-
-FLUX.3 was trained on ~250-word captions, and a short request ("a gymnast doing a backflip") renders broken
-anatomy. BFL ships a prompt upsampler (a Qwen3.5-9B fine-tune) that rewrites the request into such a caption;
-ComfyUI's FLUX.3 templates run it by default. Studio runs a GGUF of it in one ``llama-server`` on an ephemeral
-127.0.0.1 port, loaded on demand and unloaded after the dictation keep-alive (or right after the call when VRAM is
-tight, so the DiT and text encoder never denoise next to it). The diffusers graph's own ``prompt_upsampler`` step
-stays dropped (``diffusion_flux3.flux3_blocks``); this replaces it.
-
-Prompts and sampling follow ComfyUI's FLUX.3 templates. The system prompts are BFL's ``system_prompts.json``
-(black-forest-labs/flux-3-image-klein-pup at commit 8b069751), byte-identical to ``SYSTEM_PROMPTS`` in diffusers'
-``modular_pipelines/flux3/prompt_upsampler.py`` at d42ebf9c6e (huggingface/diffusers#15058). The reference
-preparation is adapted from that file's ``get_reference_size`` / ``prepare_reference`` (Apache-2.0).
-
-Weights only ever come from the unsloth GGUF repo below or a local override; nothing is fetched implicitly by a
-generate call, the UI drives the download. Any failure leaves the prompt as typed.
-"""
+"""FLUX.3 prompt upsampler via llama-server; weights never fetched by generate, failures keep prompt"""
 
 from __future__ import annotations
 
 import collections
+import contextvars
 import hashlib
 import http.client
 import io
@@ -50,10 +35,17 @@ UPSAMPLER_MODEL_FILES = {
     "Q4_K_M": "flux-3-image-klein-pup-Q4_K_M.gguf",
     "Q8_0": "flux-3-image-klein-pup-Q8_0.gguf",
 }
-# Unsloth Dynamic 4-bit with an imatrix: against BF16 on the upsampler's own captions, about 39% lower mean KL
-# divergence than the imatrix Q4_K_M for 6% more bytes, at the same speed.
+# Unsloth Dynamic 4-bit: against BF16 on the upsampler's own captions, about 39% lower mean KL divergence than
+# Q4_K_M for 6% more bytes, at the same speed.
 UPSAMPLER_DEFAULT_QUANT = "UD-Q4_K_XL"
 UPSAMPLER_MODEL_FILE = UPSAMPLER_MODEL_FILES[UPSAMPLER_DEFAULT_QUANT]
+# What a run reads, best first: an install holding Q4_K_M (the default until UD-Q4_K_XL) keeps enhancing offline.
+UPSAMPLER_CACHED_FALLBACK_QUANTS = ("Q8_0", "Q4_K_M")
+UPSAMPLER_MODEL_FILE_PREFERENCE = (UPSAMPLER_MODEL_FILE,) + tuple(
+    UPSAMPLER_MODEL_FILES[quant] for quant in UPSAMPLER_CACHED_FALLBACK_QUANTS
+)
+# Q8_0 is closer to BF16 than the default: a complete Q8_0 pair is not offered a smaller download "for better captions".
+UPSAMPLER_SUPERSEDED_FILES = frozenset((UPSAMPLER_MODEL_FILES["Q4_K_M"],))
 # Vision projector, needed only for edits (reference images).
 UPSAMPLER_MMPROJ_FILE = "mmproj-F16.gguf"
 # Expected sizes of the files as built, for the UI before the download starts (the download reads the real ones).
@@ -71,6 +63,8 @@ ENV_SERVER_LOG = "UNSLOTH_FLUX3_UPSAMPLER_SERVER_LOG"
 
 FLUX3_UPSAMPLER_FAMILIES = {"flux.3-klein": "distilled", "flux.3-klein-base": "base"}
 VARIANTS = ("distilled", "base")
+# Families whose prompt enhancer is another model on the same sidecar (core.inference.h3_image_prompt_enhancer).
+H3_IMAGE_ENHANCER_FAMILIES = frozenset(("minimax-h3-image",))
 
 # ── prompts (ComfyUI FLUX.3 templates; BFL system_prompts.json, verbatim) ───────────────────────────────────────────
 SYSTEM_PROMPTS = {
@@ -273,21 +267,53 @@ JPEG_QUALITY = 92
 _MAX_UPLOAD_SIDE = 4096
 
 # ── server ──────────────────────────────────────────────────────────────────────────────────────────────────────────
-# Holds the system prompt (~1k tokens), up to ten references (256-1024 image tokens each) and the 3584-token caption.
-# The model's own 262k default would allocate a KV cache many times the weights.
+# 16k fits the system prompt, ten references and caption; the 262k default bloats the KV cache.
 _CONTEXT_TOKENS = 16384
 _SERVER_START_TIMEOUT_SECONDS = 180.0
 _REQUEST_TIMEOUT_SECONDS = 600.0
 _NUM_LAYERS = 32
 # KV cache (8 full-attention layers at 16k), recurrent state and compute buffers on top of the weights.
 _GPU_OVERHEAD_MIB = 2560
+# Qwen3.5-9B's f16 KV cache per context token: 8 full-attention layers x 4 KV heads x 256 dims x (K + V) x 2 bytes.
+_KV_BYTES_PER_TOKEN = 8 * 4 * 256 * 2 * 2
+
+
+def _context_kwargs(context_tokens: Optional[int]) -> dict:
+    """``context_tokens`` as a keyword only when one is asked for, so the default start's arguments are unchanged."""
+    return {} if context_tokens is None else {"context_tokens": context_tokens}
+
+
+def _overhead_mib(context_tokens: Optional[int] = None) -> float:
+    """KV / compute overhead of a server started with ``context_tokens`` (the 16k default when None)."""
+    extra = max(0, int(context_tokens or _CONTEXT_TOKENS) - _CONTEXT_TOKENS)
+    return _GPU_OVERHEAD_MIB + extra * _KV_BYTES_PER_TOKEN / (1024 * 1024)
+
+
 # Fewer layers than this on the GPU is not worth the split.
 _MIN_GPU_LAYERS = 4
-# After a call, keep the server resident only when at least this much accelerator memory stays free; else unload it
-# before the DiT denoises.
+# Unload after a call unless this much accelerator memory stays free, before the DiT denoises.
 _TIGHT_FREE_MIB = 6144
 _TIGHT_FREE_FRACTION = 0.20
 _CACHE_ENTRIES = 128
+
+# UNSLOTH_PROMPT_UPSAMPLER_PARTIAL_OFFLOAD=1 lets a generate start with only part of the upsampler
+# on the GPU; by default it is skipped (status unavailable) when free memory is too low for the
+# whole GGUF, since CPU layers decode too slowly to be worth it for a short render.
+ENV_ALLOW_PARTIAL_OFFLOAD = "UNSLOTH_PROMPT_UPSAMPLER_PARTIAL_OFFLOAD"
+# Set by enhance_for_generation: the start (or reuse) has to hold every layer on the accelerator.
+_GENERATE_NEEDS_FULL_OFFLOAD: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "flux3_prompt_upsampler_generate_needs_full_offload", default = False
+)
+
+
+def _partial_offload_allowed() -> bool:
+    return (os.environ.get(ENV_ALLOW_PARTIAL_OFFLOAD) or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
 
 STATUS_APPLIED = "applied"
 STATUS_OFF = "off"
@@ -309,7 +335,12 @@ class UpsamplerCancelledError(RuntimeError):
 
 # ── family defaults ─────────────────────────────────────────────────────────────────────────────────────────────────
 def supports_family(family_name: Optional[str]) -> bool:
-    return family_name in FLUX3_UPSAMPLER_FAMILIES
+    return family_name in FLUX3_UPSAMPLER_FAMILIES or uses_h3_image_enhancer(family_name)
+
+
+def uses_h3_image_enhancer(family_name: Optional[str]) -> bool:
+    """MiniMax-H3-Image: its reference workflow's Qwen3.5-9B enhancer, not the FLUX.3 upsampler."""
+    return family_name in H3_IMAGE_ENHANCER_FAMILIES
 
 
 def variant_for_family(family_name: Optional[str]) -> str:
@@ -318,8 +349,7 @@ def variant_for_family(family_name: Optional[str]) -> str:
 
 
 def resolve_enhance(family_name: Optional[str], enhance_prompt: Optional[bool]) -> bool:
-    """Whether a generate call upsamples: None is the family default (on for every FLUX.3 Klein family), and every
-    other family ignores the flag."""
+    """None = on for FLUX.3 Klein and MiniMax-H3-Image (templates ship it); others ignore it."""
     if not supports_family(family_name):
         return False
     return True if enhance_prompt is None else bool(enhance_prompt)
@@ -359,8 +389,7 @@ def get_reference_size(width: int, height: int, num_references: int) -> tuple[in
 
 
 def prepare_reference(image: Any, num_references: int) -> bytes:
-    """One reference as the upsampler saw them in training, as JPEG bytes: EXIF-upright, RGB over white, LANCZOS to
-    the size budget, JPEG quality 92."""
+    """JPEG bytes as in training: EXIF-upright, RGB over white, LANCZOS to budget, quality 92."""
     from PIL import Image, ImageOps
 
     image = ImageOps.exif_transpose(image)
@@ -724,19 +753,46 @@ def _cached_at_any_revision(filename: str, hub_cache: Optional[Path] = None) -> 
     return None
 
 
-def _cached_pair(hub_cache: Optional[Path] = None) -> tuple[Optional[str], Optional[str]]:
-    """The model and projector from ONE revision (the recorded one first), as the downloader pins them; a model
-    with no projector at its revision when no revision holds both."""
+def _pair_at(
+    hub_cache: Optional[Path], model_file: str, *, need_mmproj: bool
+) -> Optional[tuple[str, Optional[str]]]:
+    """``model_file`` and the projector from ONE revision (the recorded one first); without ``need_mmproj``, the model
+    alone when no revision holds both."""
     model_only = None
     for revision in _candidate_revisions(hub_cache):
-        model = _cached_file(UPSAMPLER_MODEL_FILE, hub_cache = hub_cache, revision = revision)
+        model = _cached_file(model_file, hub_cache = hub_cache, revision = revision)
         if model is None:
             continue
         mmproj = _cached_file(UPSAMPLER_MMPROJ_FILE, hub_cache = hub_cache, revision = revision)
         if mmproj is not None:
             return model, mmproj
         model_only = model_only or model
-    return model_only, None
+    return (model_only, None) if model_only is not None and not need_mmproj else None
+
+
+def _cached_pair(
+    hub_cache: Optional[Path] = None, model_files: tuple = UPSAMPLER_MODEL_FILE_PREFERENCE
+) -> tuple[Optional[str], Optional[str]]:
+    """The model and projector from one revision, in ``model_files`` order. A complete pair of any of them beats a
+    model alone, so an interrupted default download does not cost edits their reference images. Without *hub_cache*,
+    each quant is searched in every cache before the next, so the current quant anywhere beats an older active one.
+    Only Hub caches count: ``mmproj-F16.gguf`` is a common name."""
+    from core.inference.model_cache_search import find_in_hub_caches
+
+    for need_mmproj in (True, False):
+        for model_file in model_files:
+            if hub_cache is not None:
+                found = _pair_at(hub_cache, model_file, need_mmproj = need_mmproj)
+            else:
+                found = find_in_hub_caches(
+                    UPSAMPLER_REPO,
+                    lambda root, model_file = model_file, need_mmproj = need_mmproj: _pair_at(
+                        root, model_file, need_mmproj = need_mmproj
+                    ),
+                )
+            if found is not None:
+                return found
+    return None, None
 
 
 def _cached_download_paths(
@@ -745,7 +801,7 @@ def _cached_download_paths(
     hub_cache: Optional[Path] = None,
     revision: Optional[str] = None,
 ) -> Optional[tuple[str, str]]:
-    """Both repo files at one revision, or None (the download state's completion check)."""
+    """Both repo files at one revision or None; pinned checks the default quant, else any cached quant."""
     if revision is None:
         model, mmproj = _cached_pair(hub_cache)
     else:
@@ -768,8 +824,12 @@ def mmproj_path() -> Optional[str]:
     if (os.environ.get(ENV_MMPROJ_OVERRIDE) or "").strip():
         return _env_path(ENV_MMPROJ_OVERRIDE)
     if _overridden():
+        from core.inference.model_cache_search import find_in_hub_caches
+
         # Beside a local model file there is no revision to match.
-        return _cached_at_any_revision(UPSAMPLER_MMPROJ_FILE)
+        return find_in_hub_caches(
+            UPSAMPLER_REPO, lambda root: _cached_at_any_revision(UPSAMPLER_MMPROJ_FILE, root)
+        )
     return _cached_pair()[1]
 
 
@@ -827,25 +887,45 @@ def status() -> dict:
     """The prompt-upsampler status route body."""
     model = model_path()
     mmproj = mmproj_path()
-    model_name = (
-        Path(model).name if model and os.environ.get(ENV_MODEL_OVERRIDE) else UPSAMPLER_MODEL_FILE
-    )
+    model_name = Path(model).name if model else UPSAMPLER_MODEL_FILE
     size = None
     if model:
         with suppress(OSError):
             size = os.path.getsize(model)
+    overridden = _overridden()
+    # Not the unpinned _cached_download_paths: any cached quant completes that one.
+    current_downloaded = (
+        overridden
+        or None not in _cached_pair(model_files = (UPSAMPLER_MODEL_FILE,))
+        or (mmproj is not None and model_name not in UPSAMPLER_SUPERSEDED_FILES)
+    )
+    # Bytes still to fetch from the active cache (the download writes there): any cached revision's blob is reused.
+    missing = (
+        []
+        if current_downloaded
+        else [
+            name
+            for name in (UPSAMPLER_MODEL_FILE, UPSAMPLER_MMPROJ_FILE)
+            if _cached_at_any_revision(name) is None
+        ]
+    )
     return {
         "supported": find_llama_server_binary() is not None,
         "downloaded": model is not None,
         "loaded": get_sidecar().loaded,
         "repo": UPSAMPLER_REPO,
         "filename": model_name,
-        "size_bytes": size or UPSAMPLER_FILE_SIZES.get(UPSAMPLER_MODEL_FILE),
+        "size_bytes": size
+        or UPSAMPLER_FILE_SIZES.get(model_name)
+        or UPSAMPLER_FILE_SIZES.get(UPSAMPLER_MODEL_FILE),
         "mmproj_filename": UPSAMPLER_MMPROJ_FILE,
         "mmproj_size_bytes": UPSAMPLER_FILE_SIZES.get(UPSAMPLER_MMPROJ_FILE),
         "mmproj_downloaded": mmproj is not None,
+        "current_filename": UPSAMPLER_MODEL_FILE,
+        "current_downloaded": current_downloaded,
+        "current_missing_bytes": sum(UPSAMPLER_FILE_SIZES.get(name, 0) for name in missing),
         # Local files from the env overrides: the repo download is not offered beside them.
-        "override": _overridden(),
+        "override": overridden,
         "download": download_status(),
     }
 
@@ -864,8 +944,7 @@ def _resident_cuda_ordinal() -> Optional[int]:
 
 
 def _child_device_mask(ordinal: Optional[int]) -> dict:
-    """Pin llama-server to the image model's card: left alone it splits layers over every visible GPU, onto a card the
-    memory probe never read."""
+    """Pin llama-server to the image model's card, else it splits layers over unprobed cards."""
     # LLAMA_ARG_DEVICE is the user's own pick, and names devices a narrowed mask would renumber.
     if ordinal is None or ordinal < 0 or str(os.environ.get("LLAMA_ARG_DEVICE", "")).strip():
         return {}
@@ -897,27 +976,34 @@ def _child_device_mask(ordinal: Optional[int]) -> dict:
 
 _VULKAN_ROWS_TTL_S = 120.0
 _vulkan_rows_memo: dict = {}
+# One probe at a time: concurrent prefetches read the answer the first one cached.
+_vulkan_rows_lock = threading.Lock()
 
 
-def _vulkan_rows(binary: str, retry_empty: bool = False) -> list:
-    """Vulkan probe rows, cached briefly; ``retry_empty`` re-probes a cached (maybe transient) empty answer."""
+def _vulkan_rows(
+    binary: str,
+    retry_empty: bool = False,
+    throttle_retry: bool = False,
+) -> list:
+    """Vulkan probe rows, cached briefly; ``retry_empty`` re-probes a cached (maybe transient) empty answer. With
+    ``throttle_retry`` (a speculative prefetch) an empty answer that already was a retry stands until the window ends."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     try:
         key = (binary, os.path.getmtime(binary))
     except OSError:
         key = (binary, None)
-    hit = _vulkan_rows_memo.get(key)
-    if (
-        hit is not None
-        and time.monotonic() - hit[1] < _VULKAN_ROWS_TTL_S
-        and (hit[0] or not retry_empty)
-    ):
-        return hit[0]
-    rows = list(LlamaCppBackend._run_vulkan_probe(binary) or [])
-    _vulkan_rows_memo.clear()
-    _vulkan_rows_memo[key] = (rows, time.monotonic())
-    return rows
+    with _vulkan_rows_lock:
+        hit = _vulkan_rows_memo.get(key)
+        live = hit is not None and time.monotonic() - hit[1] < _VULKAN_ROWS_TTL_S
+        # Only a speculative prefetch is throttled: a real launch always asks again.
+        if live and (hit[0] or not retry_empty or (throttle_retry and len(hit) > 2 and hit[2])):
+            return hit[0]
+        rows = list(LlamaCppBackend._run_vulkan_probe(binary) or [])
+        _vulkan_rows_memo.clear()
+        # (rows, probed at, this probe retried a live empty answer)
+        _vulkan_rows_memo[key] = (rows, time.monotonic(), live)
+        return rows
 
 
 def _user_device_pick(binary: Optional[str] = None) -> bool:
@@ -938,13 +1024,128 @@ def _user_device_pick(binary: Optional[str] = None) -> bool:
         return True
 
 
-def _prefetch_vulkan_rows(binary: str) -> None:
+def _vulkan_pin_possible(binary: str, torch) -> bool:
+    """Whether a Vulkan pin is worth the probe: a torch card, a Vulkan build, nothing the user picked."""
+    from core.inference.llama_cpp import LlamaCppBackend
+    return (
+        torch.cuda.device_count() >= 1
+        and not _user_device_pick()
+        and not str(os.environ.get("GGML_BACKEND_PATH", "")).strip()
+        and bool(LlamaCppBackend._is_vulkan_backend(binary))
+        and not (
+            (os.environ.get("HIP_VISIBLE_DEVICES") or "").strip()
+            and not LlamaCppBackend._torch_is_rocm(torch)
+        )
+    )
+
+
+def _prefetch_vulkan_rows(binary: str, cancel: Optional[threading.Event] = None) -> None:
+    """Probe before the render slot, cancellably: its 15 s timeout must not block an unload."""
     try:
-        from core.inference.llama_cpp import LlamaCppBackend
-        if not _user_device_pick() and LlamaCppBackend._is_vulkan_backend(binary):
-            _vulkan_rows(binary)
+        import torch
+        if not _vulkan_pin_possible(binary, torch):
+            return
     except Exception:  # noqa: BLE001
-        pass
+        return
+
+    def _work() -> None:
+        try:
+            # An empty answer (cached or fresh) is retried once, as the launch it stands in for did.
+            rows = _vulkan_rows(binary, retry_empty = True, throttle_retry = True) or _vulkan_rows(
+                binary, retry_empty = True, throttle_retry = True
+            )
+            # One row on one torch card launches unpinned, so it needs no card lookup.
+            if rows and (len(rows) > 1 or torch.cuda.device_count() > 1):
+                ordinal = _resident_cuda_ordinal()
+                if ordinal is not None and ordinal >= 0:
+                    _vulkan_card_name(ordinal, torch)
+        except Exception:  # noqa: BLE001
+            pass
+
+    # A maintenance pass that cancelled this start before the probe began must not find one running.
+    if cancel is not None and cancel.is_set():
+        raise UpsamplerCancelledError("Cancelled.")
+    worker = threading.Thread(target = _work, name = "flux3-pup-vulkan-probe", daemon = True)
+    # Registered once started: joining a thread that has not started raises.
+    worker.start()
+    _vulkan_probe_workers[:] = [w for w in _vulkan_probe_workers if w.is_alive()] + [worker]
+    while worker.is_alive():
+        worker.join(0.1)
+        if cancel is not None and cancel.is_set():
+            raise UpsamplerCancelledError("Cancelled.")
+
+
+_vulkan_probe_workers: list = []
+
+
+def _wait_for_vulkan_probe(timeout: float = 20.0) -> None:
+    """Join prefetches cancelled warm starts abandoned: their probes can still hold the llama.cpp tree's libraries."""
+    deadline = time.monotonic() + timeout
+    for worker in list(_vulkan_probe_workers):
+        worker.join(max(0.0, deadline - time.monotonic()))
+
+
+def _vulkan_rows_came_back_empty(binary: str) -> bool:
+    """Empty cached Vulkan probe on a multi-GPU host: warm start would stay unpinned for good."""
+    try:
+        import torch
+        return (
+            torch.cuda.device_count() > 1
+            and _vulkan_pin_possible(binary, torch)
+            and not _vulkan_rows(binary)
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _vulkan_card_name(ordinal: int, torch) -> tuple:
+    """``physical_card_name`` on ROCm. A CUDA torch reads no HIP/ROCR mask and its cards are not amd-smi's, so that
+    lookup would place it by an AMD card's position: name it in torch order, unplaced under a CUDA mask (Vulkan still
+    lists the cards it hides)."""
+    from core.inference.llama_cpp import LlamaCppBackend
+    from core.inference.sd_cpp_backend import physical_card_name
+
+    if LlamaCppBackend._torch_is_rocm(torch):
+        return physical_card_name(ordinal)
+    if not torch.cuda.is_available() or not 0 <= ordinal < torch.cuda.device_count():
+        return None, None
+    names = [
+        (torch.cuda.get_device_name(i) or "").strip() for i in range(torch.cuda.device_count())
+    ]
+    name = names[ordinal]
+    if not name:
+        return None, None
+    if (os.environ.get("CUDA_VISIBLE_DEVICES") or "").strip():
+        return name, None
+    # Between identical cards only PCI order matches Vulkan's; FASTEST_FIRST (CUDA's default) may not.
+    if names.count(name) > 1 and os.environ.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID":
+        return name, None
+    return name, names[:ordinal].count(name)
+
+
+# Vendor by positive evidence: older NVIDIA drivers name Vulkan devices "Tesla T4" or "GeForce GTX 1080 Ti".
+_VULKAN_VENDOR_RES = (
+    ("nvidia", re.compile(r"\b(?:nvidia|geforce|quadro|tesla|titan|rtx)\b")),
+    ("amd", re.compile(r"\b(?:amd|radeon|radv|instinct|firepro)\b")),
+    ("intel", re.compile(r"\b(?:intel|arc|iris|uhd)\b")),
+    ("software", re.compile(r"\b(?:llvmpipe|lavapipe|swiftshader)\b")),
+)
+
+
+def _vulkan_row_vendor(row_name: str) -> Optional[str]:
+    """``nvidia`` / ``amd`` / ``intel`` / ``software`` when the Vulkan row names one, else None (unknown)."""
+    name = str(row_name or "").lower()
+    return next((vendor for vendor, pattern in _VULKAN_VENDOR_RES if pattern.search(name)), None)
+
+
+def _vulkan_row_is_another_vendor(row_name: str, torch) -> bool:
+    """A CUDA torch's card is NVIDIA's and a ROCm torch's AMD's: a Vulkan row is another card only when it names
+    another vendor. A row naming no vendor at all is not evidence either way."""
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    vendor = _vulkan_row_vendor(row_name)
+    expected = "amd" if LlamaCppBackend._torch_is_rocm(torch) else "nvidia"
+    return vendor is not None and vendor != expected
 
 
 def _vulkan_device_args(
@@ -952,55 +1153,54 @@ def _vulkan_device_args(
     ordinal: Optional[int],
     retry_empty: bool = False,
 ) -> Optional[list]:
-    """``--device Vulkan<i>`` for the image model's card (Vulkan ignores visibility masks); [] unpinned, None unknown."""
+    """``--device Vulkan<i>`` for the image model's card (Vulkan ignores visibility masks); [] unpinned, None unknown.
+    One torch card and one Vulkan device launch as before Vulkan pinning; non-Vulkan builds never probe."""
     if ordinal is None or ordinal < 0:
         return []
     try:
-        from core.inference.llama_cpp import LlamaCppBackend
-
         import torch
 
-        # The user's own device pick wins (a Vulkan mask renumbers what the probe lists).
-        if _user_device_pick():
+        count = torch.cuda.device_count()
+        if count < 1 or _user_device_pick():
             return []
-        # Backends loaded from GGML_BACKEND_PATH are not the ones beside the binary the probe would list.
-        if str(os.environ.get("GGML_BACKEND_PATH", "")).strip():
-            return None if torch.cuda.device_count() > 1 else []
-        if not LlamaCppBackend._is_vulkan_backend(binary):
-            return []
-        # The card lookup reads HIP masks, which only a ROCm torch applies: elsewhere one could name the wrong card.
-        if (
-            os.environ.get("HIP_VISIBLE_DEVICES") or ""
-        ).strip() and not LlamaCppBackend._torch_is_rocm(torch):
-            return None if torch.cuda.device_count() > 1 else []
-        # Vulkan sees every physical GPU (an iGPU, cards a mask hides), so torch's count says nothing here.
+        if not _vulkan_pin_possible(binary, torch):
+            # Backends from GGML_BACKEND_PATH are not the ones the probe lists; a HIP mask on a CUDA torch steers nothing.
+            from core.inference.llama_cpp import LlamaCppBackend
+            if count == 1 or not (
+                str(os.environ.get("GGML_BACKEND_PATH", "")).strip()
+                or LlamaCppBackend._is_vulkan_backend(binary)
+            ):
+                return []
+            return None
+        # Vulkan also lists an iGPU and cards a mask hides (ggml's default takes discrete AND integrated GPUs).
         rows = _vulkan_rows(binary, retry_empty = retry_empty)
         if not rows:
-            return None if torch.cuda.device_count() > 1 else []
+            return None if count > 1 else []
+        if len(rows) == 1 and count == 1:
+            # Nothing to choose, so no name match (a renamed card never declines a single-GPU host),
+            # unless that one device is plainly another vendor's: then it is not the image model's card.
+            return None if _vulkan_row_is_another_vendor(rows[0]["name"], torch) else []
     except Exception:  # noqa: BLE001
         return []
     try:
         from core.inference.sd_cpp_backend import (
             _normalized_card_name,
             _without_driver_tag,
-            physical_card_name,
             sd_cpp_device_named,
         )
 
         # By name, as the image engine pins its Vulkan build: no torch ordinal maps onto Vulkan's index.
         listing = "".join(f"Vulkan{row['index']}\t{row['name']}\n" for row in rows)
-        name, position = physical_card_name(ordinal)
+        name, position = _vulkan_card_name(ordinal, torch)
         device = sd_cpp_device_named(binary, name, position = position, listing = listing)
         if not device:
             return None
         # Exact model match: containment takes an `RX 7600 XT` for an `RX 7600`.
-        import torch
-
         matched = next((row["name"] for row in rows if f"Vulkan{row['index']}" == device), "")
         exact = bool(name) and _normalized_card_name(
             _without_driver_tag(matched)
         ) == _normalized_card_name(name)
-        if not exact and (len(rows) > 1 or torch.cuda.device_count() > 1):
+        if not exact:
             return None
         return [] if len(rows) == 1 else ["--device", device]
     except Exception:  # noqa: BLE001
@@ -1042,6 +1242,7 @@ def plan_gpu_layers(
     mmproj_bytes: int = 0,
     device: str = "cuda",
     training: bool = False,
+    overhead_mib: Optional[float] = None,
 ) -> int:
     """How many layers to offload: all when free memory holds weights + overhead, a share of them when it holds some,
     else none. Unknown memory offloads all (llama.cpp's own default); a CPU-only host and training get none."""
@@ -1050,7 +1251,8 @@ def plan_gpu_layers(
     if device == "mps" or free_mib is None:
         return 99
     model_mib = model_bytes / (1024 * 1024)
-    budget = free_mib - _GPU_OVERHEAD_MIB - mmproj_bytes / (1024 * 1024)
+    overhead = _GPU_OVERHEAD_MIB if overhead_mib is None else overhead_mib
+    budget = free_mib - overhead - mmproj_bytes / (1024 * 1024)
     if budget >= model_mib:
         return 99
     layers = int(_NUM_LAYERS * max(0.0, budget) / max(1.0, model_mib))
@@ -1083,6 +1285,8 @@ class PromptUpsamplerSidecar:
         self._api_key: Optional[str] = None
         self._key: Optional[tuple] = None
         self._gpu_layers: Optional[int] = None
+        # The running server sits partly (or wholly) on the CPU although an accelerator holds the image model.
+        self._split_on_accelerator = False
         self._penalize_prompt_supported = False
         self._loading = False
         self._starting_process: Optional[subprocess.Popen] = None
@@ -1095,6 +1299,8 @@ class PromptUpsamplerSidecar:
         self._stop_epoch = 0
         self._stopping = 0
         self._gpu_ordinal: Optional[int] = None
+        # The context the running server was started with (None = the 16k default).
+        self._context_tokens: Optional[int] = None
         # A warm start owns the load in progress: a teardown, an unenhanced render or a Stop cancels it.
         self._warming = False
 
@@ -1117,7 +1323,6 @@ class PromptUpsamplerSidecar:
     def holds_vram(self) -> bool:
         return self.loaded and bool(self._gpu_layers)
 
-    # keep-alive
     def _cancel_idle_locked(self) -> None:
         if self._idle_timer is not None:
             self._idle_timer.cancel()
@@ -1153,7 +1358,9 @@ class PromptUpsamplerSidecar:
             self._api_key = None
             self._key = None
             self._gpu_layers = None
+            self._split_on_accelerator = False
             self._penalize_prompt_supported = False
+            self._context_tokens = None
 
     def unload(self, wait: bool = True) -> None:
         """Stop the server. ``wait=False`` leaves a busy one alone."""
@@ -1194,27 +1401,79 @@ class PromptUpsamplerSidecar:
         self._update_in_progress = True
         try:
             self.cancel_pending_load()
-            with self._request_lock, self._lock:
-                was_active = self.loaded
-                self._release_locked()
-                yield was_active
+            _wait_for_vulkan_probe()
+            with self._request_lock:
+                # Again once no warm start can still be about to start one.
+                _wait_for_vulkan_probe()
+                with self._lock:
+                    was_active = self.loaded
+                    self._release_locked()
+                    yield was_active
         finally:
             self._update_in_progress = False
 
-    def _launch(self, binary: str, model: str, mmproj: Optional[str]) -> None:
+    def _launch(
+        self,
+        binary: str,
+        model: str,
+        mmproj: Optional[str],
+        context_tokens: Optional[int] = None,
+    ) -> None:
         """Start llama-server for (model, mmproj). Called under ``_request_lock``."""
         # Published before the training probe: training that starts after it finds a load to cancel.
         self._load_cancel.clear()
         with self._lock:
             self._loading = True
+        slot = None
         try:
-            self._spawn_server(binary, model, mmproj)
+            # Offloaded layers size to free memory read at spawn, so wait for the generation slot a
+            # render still peaking holds; call ahead of a request's render, never inside one.
+            slot = self._wait_for_render_slot()
+            self._spawn_server(binary, model, mmproj, **_context_kwargs(context_tokens))
         finally:
+            if slot is not None:
+                slot.release()
             with self._lock:
                 self._loading = False
                 self._starting_process = None
 
-    def _spawn_server(self, binary: str, model: str, mmproj: Optional[str]) -> None:
+    def _wait_for_render_slot(self) -> Any:
+        """Image engine's acquired generation lock, or None where a start would not offload
+        (training, no GPU owner, CPU-only) or an unreadable engine; cancellable via _load_cancel."""
+        from core.inference.stt_sidecar import _training_active
+
+        if _training_active() or _gpu_unowned():
+            return None
+        if _accelerator_memory_mib(_resident_cuda_ordinal())[2] == "cpu":
+            return None
+        try:
+            from core.inference.diffusion_engine_router import get_active_diffusion_engine
+            engine = get_active_diffusion_engine()
+            lock = getattr(engine, "_generate_lock", None)
+        except Exception:  # noqa: BLE001 -- unreadable: start as before rather than fail the enhancement
+            return None
+        if lock is None:
+            return None
+        while not lock.acquire(timeout = 0.2):
+            if self._load_cancel.is_set():
+                raise UpsamplerCancelledError("The prompt upsampler load was cancelled.")
+        if self._load_cancel.is_set():
+            lock.release()
+            raise UpsamplerCancelledError("The prompt upsampler load was cancelled.")
+        if _engine_loading(engine) or not _image_model_owns_gpu():
+            # The model this caption is for is leaving: the run goes as typed (or retries with the new model).
+            lock.release()
+            raise UpsamplerUnavailableError("The image model is being replaced.")
+        return lock
+
+    def _spawn_server(
+        self,
+        binary: str,
+        model: str,
+        mmproj: Optional[str],
+        *,
+        context_tokens: Optional[int] = None,
+    ) -> None:
         from core.inference.stt_mtmd_sidecar import (
             MtmdSttSidecar,
             _llama_server_child_env,
@@ -1235,7 +1494,21 @@ class PromptUpsamplerSidecar:
         training = _training_active()
         # Nobody holds the GPU (a CPU image load, no model): offloaded layers would sit outside every eviction.
         cpu_only = training or _gpu_unowned()
-        layers = plan_gpu_layers(free_mib, model_bytes, mmproj_bytes, device, cpu_only)
+        layers = plan_gpu_layers(
+            free_mib,
+            model_bytes,
+            mmproj_bytes,
+            device,
+            cpu_only,
+            overhead_mib = _overhead_mib(context_tokens),
+        )
+        split = not cpu_only and device == "cuda" and free_mib is not None and layers != 99
+        if split and _GENERATE_NEEDS_FULL_OFFLOAD.get() and not _partial_offload_allowed():
+            raise UpsamplerUnavailableError(
+                f"{Path(model).name} does not fit in the {free_mib} MiB the image model leaves free on the GPU "
+                f"(-ngl {layers} of {_NUM_LAYERS}); a partly CPU caption takes minutes, so this render skips it. "
+                f"{ENV_ALLOW_PARTIAL_OFFLOAD}=1 runs it anyway"
+            )
         sock, port = MtmdSttSidecar._reserve_free_port()
         cmd = [
             binary,
@@ -1248,7 +1521,7 @@ class PromptUpsamplerSidecar:
             "--parallel",
             "1",
             "-c",
-            str(_CONTEXT_TOKENS),
+            str(context_tokens or _CONTEXT_TOKENS),
             "-ngl",
             str(layers),
             "--jinja",
@@ -1258,7 +1531,8 @@ class PromptUpsamplerSidecar:
             if layers == 0:
                 cmd.append("--no-mmproj-offload")
         if layers:
-            cmd += _vulkan_device_args(binary, ordinal, retry_empty = True) or []
+            # A warm start probed just before its slot: re-probing an empty answer here would run it twice.
+            cmd += _vulkan_device_args(binary, ordinal, retry_empty = not self._warming) or []
         sock.close()
         if is_process_shutting_down():
             raise UpsamplerUnavailableError("Unsloth is shutting down.")
@@ -1286,8 +1560,7 @@ class PromptUpsamplerSidecar:
         )
         if self._load_cancel.is_set():
             raise UpsamplerCancelledError("The prompt upsampler load was cancelled.")
-        # Undrained pipes would block llama-server once its log fills them, so its output goes nowhere unless a log
-        # file is asked for.
+        # Undrained pipes would block llama-server; output is dropped unless a log file is set.
         log_path = (os.environ.get(ENV_SERVER_LOG) or "").strip()
         log_file = open(log_path, "ab") if log_path else None
         try:
@@ -1329,7 +1602,9 @@ class PromptUpsamplerSidecar:
                 self._penalize_prompt_supported = penalize_prompt_supported
                 self._key = (binary, model, mmproj)
                 self._gpu_layers = layers
+                self._split_on_accelerator = split
                 self._gpu_ordinal = ordinal
+                self._context_tokens = context_tokens
                 self._generation += 1
         finally:
             if log_file is not None:
@@ -1344,8 +1619,10 @@ class PromptUpsamplerSidecar:
         model: str,
         mmproj: Optional[str],
         cancel_event: Optional[threading.Event] = None,
+        context_tokens: Optional[int] = None,
     ) -> str:
-        """Run one chat completion and return the raw text, (re)starting the server for these files."""
+        """Run one chat completion and return the raw text, (re)starting the server for these files (and at least
+        ``context_tokens`` of context, the 16k default when None)."""
         if self._update_in_progress:
             raise UpsamplerUnavailableError("llama.cpp is being updated.")
         epoch = self._stop_epoch
@@ -1355,28 +1632,37 @@ class PromptUpsamplerSidecar:
             with self._lock:
                 self._cancel_idle_locked()
                 current = self._key if self.loaded else None
-                # A server with the vision projector also serves text-only requests, so a t2i after an edit does
-                # not relaunch.
-                if current is not None and not (
-                    current[:2] == (binary, model) and (mmproj is None or current[2] == mmproj)
+                # Projector server also serves text-only, so t2i after an edit won't relaunch.
+                if current is not None and not self._serves_locked(
+                    binary, model, mmproj, context_tokens
                 ):
                     self._release_locked()
                 if self._stopping or epoch != self._stop_epoch:
-                    # Queued behind a request a training start or GPU handover drained: starting now would sit beside
-                    # the new owner.
+                    # Drained by training or handover: starting now sits beside the new owner.
                     raise UpsamplerUnavailableError(
                         "The prompt upsampler was stopped for another GPU user."
                     )
                 # Claimed under the same lock: an idle callback already waiting on it then sees the request.
                 self._active_requests += 1
             try:
+                if (
+                    self.loaded
+                    and self._split_on_accelerator
+                    and _GENERATE_NEEDS_FULL_OFFLOAD.get()
+                    and not _partial_offload_allowed()
+                ):
+                    # Started split by a preview or an opt-in: as slow for this render as a fresh split start.
+                    raise UpsamplerUnavailableError(
+                        f"the running server holds only -ngl {self._gpu_layers} of {_NUM_LAYERS} layers on the GPU; "
+                        f"{ENV_ALLOW_PARTIAL_OFFLOAD}=1 uses it anyway"
+                    )
                 if not self.loaded:
                     if not _image_model_owns_gpu():
                         # Chat or video took the GPU after this request read the FLUX.3 status: starting now would
                         # sit beside the new owner for the keep-alive.
                         raise UpsamplerUnavailableError("The image model no longer holds the GPU.")
                     with _forward_cancel(cancel_event, self.cancel_pending_load):
-                        self._launch(binary, model, mmproj)
+                        self._launch(binary, model, mmproj, **_context_kwargs(context_tokens))
                 with self._lock:
                     port, api_key = self._port, self._api_key
                     generated_only = self._penalize_prompt_supported
@@ -1390,8 +1676,7 @@ class PromptUpsamplerSidecar:
 
     @contextmanager
     def _request_slot(self, cancel_event: Optional[threading.Event]) -> Iterator[None]:
-        """The request lock, waited for cancellably: a Stop on a request queued behind a warm start cancels that start
-        instead of waiting it out."""
+        """Waits for the request lock; a Stop cancels any warm start it is queued behind."""
         while not self._request_lock.acquire(timeout = 0.2):
             if cancel_event is not None and cancel_event.is_set():
                 if self._warming:
@@ -1424,19 +1709,34 @@ class PromptUpsamplerSidecar:
 
     @property
     def stop_epoch(self) -> int:
-        """Bumped by every blocking unload (a GPU handover, a training start). A warm start scheduled under an older
-        epoch never starts."""
+        """Bumped by every blocking unload; a warm start from an older epoch never starts."""
         return self._stop_epoch
 
-    def serves(self, binary: str, model: str, mmproj: Optional[str]) -> bool:
-        """Up for these files (a vision server also serves a text-only ask)."""
-        with self._lock:
-            current = self._key if self.loaded else None
+    def _serves_locked(
+        self,
+        binary: str,
+        model: str,
+        mmproj: Optional[str],
+        context_tokens: Optional[int] = None,
+    ) -> bool:
+        current = self._key if self.loaded else None
         return (
             current is not None
             and current[:2] == (binary, model)
             and (mmproj is None or current[2] == mmproj)
+            and (self._context_tokens or _CONTEXT_TOKENS) >= (context_tokens or _CONTEXT_TOKENS)
         )
+
+    def serves(
+        self,
+        binary: str,
+        model: str,
+        mmproj: Optional[str],
+        context_tokens: Optional[int] = None,
+    ) -> bool:
+        """Up for these files (a vision server also serves a text-only ask, a longer context a shorter one)."""
+        with self._lock:
+            return self._serves_locked(binary, model, mmproj, context_tokens)
 
     def warm(
         self,
@@ -1445,6 +1745,7 @@ class PromptUpsamplerSidecar:
         model: str,
         mmproj: Optional[str],
         expected_epoch: Optional[int] = None,
+        context_tokens: Optional[int] = None,
     ) -> str:
         """Start the server ahead of the first enhanced run, so that run skips the ~20 s start. Never waits on a
         request: one in flight already starts or holds the server. Declines where a call would not keep it resident
@@ -1458,11 +1759,7 @@ class PromptUpsamplerSidecar:
         try:
             with self._lock:
                 current = self._key if self.loaded else None
-                if (
-                    current is not None
-                    and current[:2] == (binary, model)
-                    and (mmproj is None or current[2] == mmproj)
-                ):
+                if self._serves_locked(binary, model, mmproj, context_tokens):
                     # Already up for these files: the toggle counts as use, so the keep-alive restarts.
                     self._schedule_idle_locked()
                     return "loaded"
@@ -1472,7 +1769,14 @@ class PromptUpsamplerSidecar:
                 # Counted as a request while it starts, as generate does: a non-blocking unload leaves it alone.
                 self._active_requests += 1
             try:
-                return self._warm_start(binary, model, mmproj, epoch, replace = current is not None)
+                return self._warm_start(
+                    binary,
+                    model,
+                    mmproj,
+                    epoch,
+                    replace = current is not None,
+                    context_tokens = context_tokens,
+                )
             finally:
                 with self._lock:
                     self._active_requests -= 1
@@ -1484,27 +1788,32 @@ class PromptUpsamplerSidecar:
             self._request_lock.release()
 
     def _warm_start(
-        self, binary: str, model: str, mmproj: Optional[str], epoch: int, *, replace: bool
+        self,
+        binary: str,
+        model: str,
+        mmproj: Optional[str],
+        epoch: int,
+        *,
+        replace: bool,
+        context_tokens: Optional[int] = None,
     ) -> str:
         from core.inference.stt_sidecar import _training_active
 
-        # Published before the training and owner probes, as _launch does: a training start that passes them finds a
-        # load to cancel (free_prompt_upsampler_for_training reads is_loading).
+        # Published before the probes, as in _launch: a training start finds a load to cancel.
         self._load_cancel.clear()
         with self._lock:
             self._loading = True
             self._warming = True
         slot_held = None
         try:
-            # The image model must hold the GPU: with nobody on it the server would start CPU-only and stay outside
-            # every eviction.
+            # With nobody on the GPU the server starts CPU-only, outside every eviction.
             if _gpu_unowned() or not _image_model_owns_gpu() or _training_active():
                 return "gpu"
             # A user-picked device is not the card the memory probe reads; its first enhanced run starts it.
             if _user_device_pick(binary) and _cuda_device_count() > 1:
                 return "placement"
             # The Vulkan probe can take its full timeout, so it runs before the slot that renders queue behind.
-            _prefetch_vulkan_rows(binary)
+            _prefetch_vulkan_rows(binary, self._load_cancel)
             # The engine's generation slot, held until the server is up: a render or model transition that arrives
             # meanwhile queues behind the start instead of overlapping it (a load cancels it first through
             # stop_for_handover). Not taken while one runs or a load is in flight.
@@ -1512,6 +1821,9 @@ class PromptUpsamplerSidecar:
             if slot is None:
                 return why
             slot_held = slot
+            # An empty (maybe transient) probe would leave the server unpinned for good; a real launch re-probes.
+            if _vulkan_rows_came_back_empty(binary):
+                return "placement"
             ordinal = _resident_cuda_ordinal()
             # Unpinnable on a multi-GPU host (the native engine records its card elsewhere): the server would split
             # over every visible card and the probe below would read the wrong one. Its first enhanced run starts it.
@@ -1522,11 +1834,16 @@ class PromptUpsamplerSidecar:
             free_mib, total_mib, device = _accelerator_memory_mib(ordinal)
             if free_mib is None or device not in ("cuda", "mps"):
                 return "memory"
-            need_mib = _footprint_mib(model, mmproj)
+            need_mib = _footprint_mib(model, mmproj, context_tokens = context_tokens)
             # A replaced server's memory comes back before the new one loads: free memory already excludes it.
             reclaim_mib = 0.0
             if replace and self._gpu_layers and self._key is not None:
-                reclaim_mib = _footprint_mib(self._key[1], self._key[2], self._gpu_layers)
+                reclaim_mib = _footprint_mib(
+                    self._key[1],
+                    self._key[2],
+                    self._gpu_layers,
+                    context_tokens = self._context_tokens,
+                )
             # The same floor release_if_tight applies after a call: a server that floor would unload is not started.
             if vram_is_tight(int(free_mib + reclaim_mib - need_mib), total_mib):
                 return "tight"
@@ -1536,9 +1853,8 @@ class PromptUpsamplerSidecar:
                 if replace:
                     # Up for other files (text-only, and an edit needs the projector): replaced only once starting.
                     self._release_locked()
-            self._spawn_server(binary, model, mmproj)
-            # Revalidate once up: a load published or a handover made while the server came up means it now serves a
-            # model that is leaving.
+            self._spawn_server(binary, model, mmproj, **_context_kwargs(context_tokens))
+            # Once up: a load or handover during startup means it serves a leaving model.
             with self._lock:
                 stale = self._load_cancel.is_set() or self._stopping or epoch != self._stop_epoch
             if stale or _active_engine_loading():
@@ -1561,6 +1877,8 @@ def _footprint_mib(
     model: str,
     mmproj: Optional[str],
     gpu_layers: Optional[int] = None,
+    *,
+    context_tokens: Optional[int] = None,
 ) -> float:
     """What a server holds on the accelerator: its share of the GGUF (all of it by default, ``gpu_layers`` of
     _NUM_LAYERS for a partial offload), the projector (offloaded with any GPU layer) and the KV / compute overhead."""
@@ -1573,7 +1891,7 @@ def _footprint_mib(
         return 0
 
     share = 1.0 if gpu_layers is None else min(max(gpu_layers, 0), _NUM_LAYERS) / _NUM_LAYERS
-    return (_size(model) * share + _size(mmproj)) / (1024 * 1024) + _GPU_OVERHEAD_MIB
+    return (_size(model) * share + _size(mmproj)) / (1024 * 1024) + _overhead_mib(context_tokens)
 
 
 def _cuda_device_count() -> int:
@@ -1585,9 +1903,7 @@ def _cuda_device_count() -> int:
 
 
 def cancel_warm_start() -> bool:
-    """Cancel a warm start still launching (it holds the image engine's generation slot until its server is up), for
-    a teardown, a model switch or an unenhanced render that would otherwise wait it out. Never creates the sidecar,
-    never blocks."""
+    """Cancel a launching warm start (holds the generation slot); never creates the sidecar or blocks."""
     sidecar = _sidecar
     return sidecar is not None and sidecar.cancel_warm_start()
 
@@ -1748,8 +2064,7 @@ def get_sidecar() -> PromptUpsamplerSidecar:
 
 
 def stop_for_handover() -> None:
-    """The image model the server serves is leaving the GPU: stop every run still enhancing and the server, blocking,
-    so nothing of it outlives the DIFFUSION claim."""
+    """Blocking stop of enhancing runs and the server so nothing outlives the DIFFUSION claim."""
     cancel_active()
     unload_sidecar(wait = True)
 
@@ -1776,6 +2091,9 @@ def warm_for_family(
     handover or model swap before the worker runs cancels it. Returns ``scheduled`` or why not."""
     if not supports_family(family_name):
         return "unsupported"
+    if uses_h3_image_enhancer(family_name):
+        from core.inference import h3_image_prompt_enhancer as h3pe
+        return h3pe.warm(expected_epoch = expected_epoch, resident = resident)
     binary = find_llama_server_binary()
     model = model_path()
     if binary is None:
@@ -1785,8 +2103,7 @@ def warm_for_family(
     sidecar = get_sidecar()
     mmproj = mmproj_path()
     if sidecar.is_loading() or sidecar.serves(binary, model, mmproj):
-        # Starting, or up for these files (the call refreshes its keep-alive): nothing to wait for on a thread. A
-        # server for other files is replaced on the thread below, so the route never waits for a start.
+        # Already starting or up: nothing to wait for; other files are replaced off the route.
         return sidecar.warm(
             binary = binary, model = model, mmproj = mmproj, expected_epoch = expected_epoch
         )
@@ -1959,13 +2276,16 @@ def enhance_for_generation(
     reference_images: Optional[list] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> EnhanceOutcome:
-    """Captions for each distinct prompt of a generate call. Never raises except on cancel: anything that stops the
-    upsampler leaves the prompt as typed and says why in the status."""
+    """Captions each prompt; raises only on cancel, else leaves it as typed with a status."""
     if not supports_family(family_name):
         return EnhanceOutcome(status = None)
     if not resolve_enhance(family_name, enhance_prompt):
         return EnhanceOutcome(status = STATUS_OFF)
-    if find_llama_server_binary() is None or model_path() is None:
+    h3pe = None
+    if uses_h3_image_enhancer(family_name):
+        from core.inference import h3_image_prompt_enhancer as h3pe
+    resident_model = h3pe.model_path() if h3pe is not None else model_path()
+    if find_llama_server_binary() is None or resident_model is None:
         logger.warning(
             "flux3.prompt_upsampler: unavailable (%s); generating with the prompt as typed",
             "llama-server not found"
@@ -1976,28 +2296,41 @@ def enhance_for_generation(
     variant = variant_for_family(family_name)
     distinct = list(dict.fromkeys(p for p in prompts if isinstance(p, str)))
     cancel_event = cancel_event or threading.Event()
+    from core.inference.generation_ticket import bind_generation_cancel
+
+    # A queued job's or chat image's own Stop reaches its captioning too, not only the denoise.
+    bind_generation_cancel(cancel_event)
     outcome = EnhanceOutcome(status = STATUS_APPLIED)
     sidecar = get_sidecar()
+    full_offload = _GENERATE_NEEDS_FULL_OFFLOAD.set(True)
     # On every exit, a Stop included: a retry with enhancement off must not denoise beside a tight server.
     try:
         with _tracking(len(distinct), cancel_event) as tracked:
             for index, prompt in enumerate(distinct):
                 if cancel_event.is_set():
                     raise UpsamplerCancelledError("Cancelled.")
-                if is_finished_layout_caption(prompt):
+                if h3pe is None and is_finished_layout_caption(prompt):
                     # Already an upsampler caption with its box table: rewriting it would only drop the boxes.
                     outcome.statuses[prompt] = STATUS_OFF
                     _advance(tracked)
                     continue
                 systemic = None
                 try:
-                    caption = upsample(
-                        prompt,
-                        variant = variant,
-                        reference_images = reference_images,
-                        cancel_event = cancel_event,
-                        sidecar = sidecar,
-                    )
+                    if h3pe is not None:
+                        caption = h3pe.upsample(
+                            prompt,
+                            reference_images = reference_images,
+                            cancel_event = cancel_event,
+                            sidecar = sidecar,
+                        )
+                    else:
+                        caption = upsample(
+                            prompt,
+                            variant = variant,
+                            reference_images = reference_images,
+                            cancel_event = cancel_event,
+                            sidecar = sidecar,
+                        )
                 except UpsamplerCancelledError:
                     raise
                 except UpsamplerUnavailableError as exc:
@@ -2015,16 +2348,15 @@ def enhance_for_generation(
                         outcome.captions[prompt] = caption
                         outcome.statuses[prompt] = STATUS_APPLIED
                 if systemic is not None:
-                    # The runtime itself failed (a start that timed out, a dead server): the rest of the batch would wait
-                    # out the same timeout each, so they run as typed now.
+                    # Failed runtime: the rest would each wait out the timeout; run as typed.
                     for rest in distinct[index:]:
                         outcome.statuses[rest] = systemic
                     break
                 _advance(tracked)
     finally:
+        _GENERATE_NEEDS_FULL_OFFLOAD.reset(full_offload)
         with suppress(Exception):
             sidecar.release_if_tight()
     if outcome.statuses and not outcome.captions:
-        # Nothing applied: the batch-level status is the first reason.
         outcome.status = next(iter(outcome.statuses.values()))
     return outcome
