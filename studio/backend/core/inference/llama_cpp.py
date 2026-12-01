@@ -4383,9 +4383,7 @@ _AUTO_OFFLOAD_CTX = 8192
 # Auto context on unified memory; 65536 is the floor unsloth start agents need.
 _APPLE_AUTO_CTX = 65536
 
-# Auto ctx for a spilled MoE (experts on host, attention + KV on the GPU): the 8192 clamp prices layer
-# offload, so raise toward llama.cpp's fit keep (32768) while dense + KV + MTP + compute fit beside the floor.
-# UNSLOTH_MOE_CACHE_AUTO_CTX: 0 = keep 8192, N = ceiling.
+# 32768 is llama.cpp's --fit keep for a spilled MoE; UNSLOTH_MOE_CACHE_AUTO_CTX=0 disables the raise.
 _MOE_CACHE_AUTO_CTX = 32768
 _MOE_CACHE_AUTO_CTX_FLOOR_MIB = 2048.0
 
@@ -27387,7 +27385,6 @@ class LlamaCppBackend:
                 _moe_experts_on_host = _moe_spill_discrete_gpu = False
                 _moe_cache_candidate = False
                 _moe_cache_ram_ok = False
-                # Auto ctx before the 8192 offload clamp; None = no clamp.
                 _auto_offload_ctx_from: Optional[int] = None
                 _moe_table_bytes = 0
                 _moe_cache_lazy_table = False
@@ -30782,7 +30779,7 @@ class LlamaCppBackend:
                         and self.n_moe_layers > 0
                         and (_spill_ctx_ceiling := _moe_cache_auto_ctx_ceiling()) > effective_ctx
                     ):
-                        # Before the MTP / drafter reserves, spill planner and load mode, so they price it.
+                        # Before the MTP/drafter reserves and spill planner, so they price the raised ctx.
                         _cache_dev = [g for g in (_detected_gpus or ()) if g is not None]
                         _expert_scan = self._gguf_tensor_scan(model_path) or (None, {}, 0)
                         _expert_bytes = _expert_scan[2] or 0

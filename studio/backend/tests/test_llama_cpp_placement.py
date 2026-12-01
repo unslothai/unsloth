@@ -7685,8 +7685,6 @@ def test_the_checkpoint_discount_removes_only_the_checkpoints():
     assert without[1] is False and without[2] < 8
 
 
-# Auto context under the MoE cache: a model no card holds (Flash-Next UD-Q4_K_XL, 111 GB, on a 32 GB card)
-# took the 8192 offload fallback. With --moe-cache-mib auto only the dense part and the KV are on the card.
 _NOFIT_CARD = [(0, 30_000, 32_000)]
 
 
@@ -7730,7 +7728,6 @@ def _ctx(cmd):
 def test_auto_context_under_the_moe_cache_is_not_the_offload_fallback(
     tmp_path, monkeypatch, _moe_cache_host
 ):
-    # The share is under the admission band here, so the cache is asked for by name.
     cmd = _nofit_cache_launch(tmp_path, monkeypatch, env = {"UNSLOTH_MOE_CACHE": "on"})
     assert _has_moe_cache(cmd), cmd
     assert 8192 < _ctx(cmd) <= 32768, cmd
@@ -7751,8 +7748,6 @@ def test_an_explicit_context_under_the_moe_cache_is_kept(tmp_path, monkeypatch, 
 
 
 def test_the_fit_split_also_gets_the_context_back(tmp_path, monkeypatch, _moe_cache_host):
-    # 64 GiB of RAM cannot hold 95 GiB of experts pinned: no cache, the --fit split. It still
-    # offloads experts first, so the KV stays on the card.
     cmd = _nofit_cache_launch(tmp_path, monkeypatch, ram_gib = 64)
     assert not _has_moe_cache(cmd), cmd
     assert _ctx(cmd) > 8192, cmd
@@ -7765,7 +7760,6 @@ def test_a_dense_model_keeps_the_offload_fallback(tmp_path, monkeypatch, _moe_ca
 def test_the_moe_cache_auto_context_stops_where_the_kv_no_longer_fits(
     tmp_path, monkeypatch, _moe_cache_host
 ):
-    # 1 MiB of KV per token: 5 GiB dense + 2 GiB cache floor leave room for well under 32768.
     cmd = _nofit_cache_launch(tmp_path, monkeypatch, kv_per_token = 1024 * 1024)
     assert 8192 < _ctx(cmd) < 32768, cmd
 
@@ -7773,9 +7767,7 @@ def test_the_moe_cache_auto_context_stops_where_the_kv_no_longer_fits(
 def test_the_raised_context_prices_the_spill_micro_batch_compute_buffer(
     tmp_path, monkeypatch, _moe_cache_host
 ):
-    # 10 MiB of compute buffer per micro-batch token: 5 GiB at 512, 20 GiB at the spill 2048. The
-    # 5 GiB dense part, 20 GiB of compute and 256 KiB of KV per token fit 30000 MiB only up to
-    # (30000 - 25600) * 4 = 17600 tokens, even with no expert floor.
+    # 5 GiB dense + 20 GiB compute (2048 micro-batch) leave 4400 MiB: at most 17600 tokens of 256 KiB KV.
     def prepare(backend):
         backend._estimate_compute_buffer_bytes = lambda n_ubatch = 512, **k: (
             int(n_ubatch or 512) * 10 * 1024 * 1024
@@ -7794,7 +7786,6 @@ def test_the_raised_context_prices_the_spill_micro_batch_compute_buffer(
 
 
 def test_the_spill_planner_is_priced_at_the_raised_context(tmp_path, monkeypatch, _moe_cache_host):
-    # Smart offload pins its plan with --fit off, so KV it was not told about is unpriced.
     seen = []
 
     def prepare(backend):
@@ -7822,8 +7813,7 @@ def test_the_spill_planner_is_priced_at_the_raised_context(tmp_path, monkeypatch
 def test_the_drafter_reserve_is_priced_at_the_raised_context(
     tmp_path, monkeypatch, _moe_cache_host
 ):
-    # A DSpark sidecar borrows the target's tensors, so the planner carries its reserve in
-    # --fit-target; 16 KiB of draft KV per token. The spawn reprices it off the argv's -c.
+    # DSpark's reserve rides in --fit-target; the planner and the spawn must price it alike.
     priced = []
 
     def prepare(backend):
@@ -7858,18 +7848,15 @@ def test_the_drafter_reserve_is_priced_at_the_raised_context(
         dspark_draft_path = str(draft),
     )
     assert _ctx(cmd) > 8192 and "--fit-target" in cmd, cmd
-    # The planner's reserve and the spawn's agree: both at the launched context.
     assert len(priced) >= 2 and set(priced) == {priced[-1]}, priced
 
 
 def test_a_multi_gpu_host_keeps_the_offload_fallback(tmp_path, monkeypatch, _moe_cache_host):
-    # The expert floor and the KV are priced for one card; a split is left as it was.
     two = [(0, 30_000, 32_000), (1, 30_000, 32_000)]
     assert _ctx(_nofit_cache_launch(tmp_path, monkeypatch, memory = two)) == 8192
 
 
 def test_a_shared_memory_igpu_keeps_the_offload_fallback(tmp_path, monkeypatch, _moe_cache_host):
-    # A Vulkan iGPU (total 0) is the host pool itself: the experts and the KV share it.
     monkeypatch.delenv("UNSLOTH_MOE_CACHE_AUTO_CTX", raising = False)
     backend, gguf = _backend(tmp_path, vulkan = True, memory = [(0, 30_000, 0)])
     backend._get_gguf_size_bytes = lambda _path: int(100 * _GIB)
