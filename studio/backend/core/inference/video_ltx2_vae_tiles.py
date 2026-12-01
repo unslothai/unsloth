@@ -28,6 +28,9 @@ RAMP_LATENTS = 2
 # Decode peak MiB per output frame x latent pixel (bf16, B200, 2.3 VAE): measured 0.102-0.105 stock, ~0.071 fused.
 DECODE_MIB_PER_FRAME_LATENT = 0.11
 DECODE_MIB_PER_FRAME_LATENT_FUSED = 0.075
+# Fused with frame-chunked convs (diffusion_vae_fused.LTX2_FRAME_CHUNK_ENV, every upsampler chunked): two full-size
+# activations at the peak instead of four.
+DECODE_MIB_PER_FRAME_LATENT_CHUNKED = 0.045
 # Coefficients already sit ~5% over measured peaks; an OOM still retries in stock-size tiles.
 _MARGIN = 1.05
 _MARGIN_BYTES = 512 * 2**20
@@ -112,6 +115,21 @@ def output_frames(vae: Any, latent_frames: int) -> int:
     return (max(1, int(latent_frames)) - 1) * ratio + 1
 
 
+def frame_chunked(vae: Any) -> bool:
+    """The fused decoder runs frame-chunked (lever on, every upsampler on the chunked path)."""
+    from .diffusion_vae_fused import LTX2_FRAME_CHUNK_ENV, lever_on
+
+    decoder = getattr(vae, "decoder", None)
+    if decoder is None or not lever_on(LTX2_FRAME_CHUNK_ENV):
+        return False
+    ups = [m for m in decoder.modules() if type(m).__name__ == "LTX2VideoUpsampler3d"]
+    return bool(ups) and all(
+        getattr(m.__dict__.get("forward"), "_unsloth_vae_fused", False)
+        and not getattr(m, "_unsloth_vae_fused_failed", False)
+        for m in ups
+    )
+
+
 def tile_bytes(
     frames: int,
     th: int,
@@ -119,9 +137,13 @@ def tile_bytes(
     batch: int = 1,
     itemsize: int = 2,
     fused: bool = False,
+    chunked: bool = False,
 ) -> int:
     """Estimated extra bytes of one decode of a (th, tw)-latent tile over ``frames`` output frames."""
-    coef = DECODE_MIB_PER_FRAME_LATENT_FUSED if fused else DECODE_MIB_PER_FRAME_LATENT
+    if fused:
+        coef = DECODE_MIB_PER_FRAME_LATENT_CHUNKED if chunked else DECODE_MIB_PER_FRAME_LATENT_FUSED
+    else:
+        coef = DECODE_MIB_PER_FRAME_LATENT
     return int(coef * 2**20 * max(2, itemsize) / 2 * max(1, batch) * frames * th * tw)
 
 
@@ -203,10 +225,11 @@ def _plan_shape(
         return choose_tiles(height, width, lambda th, tw: False, allow_single), False
     itemsize = _itemsize(vae)
     fused = bool(getattr(vae, "_unsloth_vae_fused_installed", 0))
+    chunked = fused and frame_chunked(vae)
     accum = 4 * batch * 3 * frames * height * ratio * width * ratio
 
     def fits(th: int, tw: int) -> bool:
-        need = tile_bytes(frames, th, tw, batch, itemsize, fused) * _MARGIN + _MARGIN_BYTES
+        need = tile_bytes(frames, th, tw, batch, itemsize, fused, chunked) * _MARGIN + _MARGIN_BYTES
         return need + (0 if (th == height and tw == width) else accum) <= free
 
     tile = choose_tiles(height, width, fits, allow_single)
@@ -250,7 +273,12 @@ def admission_decode_mib(
         fused = bool(getattr(vae, "_unsloth_vae_fused_installed", 0)) and not any(
             getattr(m, "_unsloth_vae_fused_failed", False) for m in vae.modules()
         )
-        coef = DECODE_MIB_PER_FRAME_LATENT_FUSED if fused else ADMISSION_MIB_PER_FRAME_LATENT
+        if not fused:
+            coef = ADMISSION_MIB_PER_FRAME_LATENT
+        elif frame_chunked(vae):
+            coef = DECODE_MIB_PER_FRAME_LATENT_CHUNKED
+        else:
+            coef = DECODE_MIB_PER_FRAME_LATENT_FUSED
         work = coef * max(2, itemsize) / 2 * batch * out_frames * th * tw
         clip = 0.0
         if (th, tw) != (lat_h, lat_w):
