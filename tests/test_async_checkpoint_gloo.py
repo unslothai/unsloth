@@ -1,0 +1,396 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""UNSLOTH_ASYNC_CHECKPOINT=1 (models/_async_checkpoint.py) on CPU: a real transformers Trainer on a tiny Llama,
+one process and two DDP ranks (gloo). The background-written checkpoints must be byte-for-byte the tensors a
+synchronous save writes, even while the next steps change the weights during the write, and a resume from one
+must end bitwise where an uninterrupted run ends. The module is loaded on its own (no GPU)."""
+
+import importlib.util
+import json
+import multiprocessing
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+if multiprocessing.parent_process() is not None or getattr(
+    multiprocessing.current_process(), "_inheriting", False
+):
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+
+import pytest  # noqa: E402
+import torch  # noqa: E402
+
+transformers = pytest.importorskip("transformers")
+safetensors_torch = pytest.importorskip("safetensors.torch")
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+STEPS = 6
+SAVE_STEPS = 2
+
+
+def _module():
+    name = "_test_async_checkpoint"
+    if name in sys.modules:
+        return sys.modules[name]
+    path = Path(__file__).resolve().parents[1] / "unsloth/models/_async_checkpoint.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+class _Data(torch.utils.data.Dataset):
+    def __init__(self):
+        g = torch.Generator().manual_seed(0)
+        self.ids = torch.randint(0, 128, (64, 16), generator = g)
+
+    def __len__(self):
+        return len(self.ids)
+
+    def __getitem__(self, i):
+        return {"input_ids": self.ids[i], "labels": self.ids[i]}
+
+
+def _model():
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    torch.manual_seed(0)
+    config = LlamaConfig(
+        vocab_size = 128,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        max_position_embeddings = 64,
+    )
+    return LlamaForCausalLM(config)
+
+
+def _trainer(
+    output_dir,
+    use_async,
+    ddp = False,
+    **overrides,
+):
+    from transformers import Trainer, TrainingArguments
+
+    kwargs = dict(
+        output_dir = str(output_dir),
+        per_device_train_batch_size = 4,
+        max_steps = STEPS,
+        save_strategy = "steps",
+        save_steps = SAVE_STEPS,
+        learning_rate = 1e-2,
+        optim = "adamw_torch",
+        lr_scheduler_type = "linear",
+        warmup_steps = 2,
+        logging_steps = 1,
+        report_to = "none",
+        seed = 3407,
+        data_seed = 3407,
+        use_cpu = True,
+        dataloader_num_workers = 0,
+        disable_tqdm = True,
+    )
+    if ddp:
+        kwargs["ddp_backend"] = "gloo"
+    kwargs.update(overrides)
+    trainer = Trainer(model = _model(), args = TrainingArguments(**kwargs), train_dataset = _Data())
+    if use_async:
+        assert _module().install_async_checkpoint(trainer)
+    return trainer
+
+
+def _checkpoint(directory):
+    """{file: tensors or json} for a checkpoint directory (rng state files are per run, also compared)."""
+    out = {}
+    for name in sorted(os.listdir(directory)):
+        path = os.path.join(directory, name)
+        if name.endswith(".safetensors"):
+            out[name] = safetensors_torch.load_file(path)
+        elif name == "training_args.bin":
+            out[name] = None  # holds the output_dir: presence only
+        elif name.endswith((".pt", ".pth", ".bin")):
+            out[name] = torch.load(path, weights_only = False)
+        elif name == "trainer_state.json":
+            with open(path) as f:
+                out[name] = json.load(f)
+        else:
+            out[name] = None  # config / args: presence only
+    return out
+
+
+def _equal(
+    a,
+    b,
+    where = "",
+):
+    if isinstance(a, torch.Tensor):
+        assert isinstance(b, torch.Tensor) and a.dtype == b.dtype and a.shape == b.shape, where
+        assert torch.equal(a, b), f"{where}: tensors differ"
+    elif isinstance(a, dict):
+        assert isinstance(b, dict) and set(a) == set(b), f"{where}: keys {set(a) ^ set(b)}"
+        for key in a:
+            _equal(a[key], b[key], f"{where}/{key}")
+    elif isinstance(a, (list, tuple)):
+        assert len(a) == len(b), where
+        for i, (x, y) in enumerate(zip(a, b)):
+            _equal(x, y, f"{where}[{i}]")
+    elif type(a).__module__ == "numpy" and hasattr(a, "shape"):
+        import numpy as np
+        assert np.array_equal(a, b), where
+    elif isinstance(a, float) and a != a:
+        assert b != b, where
+    else:
+        assert a == b, f"{where}: {a!r} != {b!r}"
+
+
+def _checkpoints(root):
+    return sorted(
+        (p for p in os.listdir(root) if p.startswith("checkpoint-")),
+        key = lambda p: int(p.split("-")[1]),
+    )
+
+
+def _no_temp_files(root):
+    for dirpath, _, files in os.walk(root):
+        assert not [f for f in files if f.endswith(".unsloth-tmp")], (dirpath, files)
+
+
+@pytest.fixture
+def async_on(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_ASYNC_CHECKPOINT", "1")
+    m = _module()
+    for key in m.ASYNC_CHECKPOINT_STATS:
+        m.ASYNC_CHECKPOINT_STATS[key] = type(m.ASYNC_CHECKPOINT_STATS[key])(0)
+    return m
+
+
+def _slow_writes(
+    monkeypatch,
+    m,
+    seconds = 0.3,
+):
+    """Each background file write starts late, so the next steps change the live weights during the write."""
+    real = m._atomic
+    threads = []
+
+    def slow(write, path):
+        threads.append(threading.current_thread().name)
+        time.sleep(seconds)
+        return real(write, path)
+
+    monkeypatch.setattr(m, "_atomic", slow)
+    return threads
+
+
+def test_off_by_default(monkeypatch, tmp_path):
+    monkeypatch.delenv("UNSLOTH_ASYNC_CHECKPOINT", raising = False)
+    trainer = _trainer(tmp_path / "off", use_async = False)
+    assert _module().install_async_checkpoint(trainer) is False
+    assert "_save_checkpoint" not in trainer.__dict__
+
+
+def test_async_files_match_sync_while_training_moves_on(async_on, monkeypatch, tmp_path):
+    m = async_on
+    sync = _trainer(tmp_path / "sync", use_async = False)
+    sync.train()
+    threads = _slow_writes(monkeypatch, m)
+    run = _trainer(tmp_path / "async", use_async = True)
+    run.train()
+    # Steps 2 and 4 are written in the background (model + optimizer each); step 6 ends the run and is synchronous.
+    assert m.ASYNC_CHECKPOINT_STATS["deferred_saves"] == 2, m.ASYNC_CHECKPOINT_STATS
+    assert m.ASYNC_CHECKPOINT_STATS["deferred_files"] == 4, m.ASYNC_CHECKPOINT_STATS
+    assert threads and set(threads) == {"unsloth-async-checkpoint"}, threads
+    assert (
+        _checkpoints(tmp_path / "sync")
+        == _checkpoints(tmp_path / "async")
+        == [
+            "checkpoint-2",
+            "checkpoint-4",
+            "checkpoint-6",
+        ]
+    )
+    for name in _checkpoints(tmp_path / "sync"):
+        a = _checkpoint(tmp_path / "sync" / name)
+        b = _checkpoint(tmp_path / "async" / name)
+        _equal(a, b, name)
+    _no_temp_files(tmp_path / "async")
+
+
+def test_training_resumes_after_the_host_copy_not_after_the_write(async_on, monkeypatch, tmp_path):
+    """The step after a background save must run while that save's files are still being written: training
+    waits for the device-to-host copy only. A synchronous save (the base) finishes its writes first."""
+    from transformers import TrainerCallback
+
+    m = async_on
+    delay = 1.0
+    writes = []  # (path, start, end) of each background file write
+    real = m._atomic
+
+    def slow(write, path):
+        start = time.perf_counter()
+        time.sleep(delay)
+        real(write, path)
+        writes.append((os.path.basename(os.path.dirname(path)), start, time.perf_counter()))
+
+    monkeypatch.setattr(m, "_atomic", slow)
+    steps = {}
+
+    class Clock(TrainerCallback):
+        def on_step_begin(self, args, state, control, **kwargs):
+            steps.setdefault(state.global_step + 1, time.perf_counter())
+
+    run = _trainer(tmp_path / "async", use_async = True)
+    run.add_callback(Clock())
+    run.train()
+    ckpt2 = [w for w in writes if w[0] == "checkpoint-2"]
+    assert len(ckpt2) == 2, writes  # model.safetensors + optimizer.pt
+    write_done = max(end for _, _, end in ckpt2)
+    # Step 3 started (and step 4 ran) before checkpoint-2's files were written.
+    assert steps[3] < write_done - delay, (steps, writes)
+    stall = m.ASYNC_CHECKPOINT_STATS["snapshot_s"] / m.ASYNC_CHECKPOINT_STATS["deferred_saves"]
+    write = m.ASYNC_CHECKPOINT_STATS["write_s"] / m.ASYNC_CHECKPOINT_STATS["deferred_saves"]
+    print("ASYNC_STALL_PER_SAVE_S", round(stall, 4), "WRITE_PER_SAVE_S", round(write, 4))
+    assert stall < delay <= write, m.ASYNC_CHECKPOINT_STATS
+
+
+def test_resume_from_background_checkpoint_is_bitwise(async_on, monkeypatch, tmp_path):
+    m = async_on
+    full = _trainer(tmp_path / "full", use_async = False)
+    full.train()
+    _slow_writes(monkeypatch, m)
+    first = _trainer(tmp_path / "async", use_async = True)
+    first.train()
+    assert m.ASYNC_CHECKPOINT_STATS["deferred_saves"] == 2
+    resumed = _trainer(tmp_path / "async", use_async = True)
+    resumed.train(resume_from_checkpoint = str(tmp_path / "async" / "checkpoint-4"))
+    for (name, a), b in zip(full.model.state_dict().items(), resumed.model.state_dict().values()):
+        assert torch.equal(a, b), name
+    losses = lambda t: [h["loss"] for h in t.state.log_history if "loss" in h]  # noqa: E731
+    assert losses(resumed) == losses(full)[-len(losses(resumed)) :]
+
+
+def test_rotation_keeps_the_last_complete_checkpoint(async_on, monkeypatch, tmp_path):
+    m = async_on
+    sync = _trainer(tmp_path / "sync", use_async = False, save_total_limit = 1)
+    sync.train()
+    seen = []
+    real = m._atomic
+
+    def watch(write, path):
+        # While checkpoint-4 is written, checkpoint-2 (the last complete one) must still be there.
+        seen.append(_checkpoints(tmp_path / "async"))
+        return real(write, path)
+
+    monkeypatch.setattr(m, "_atomic", watch)
+    run = _trainer(tmp_path / "async", use_async = True, save_total_limit = 1)
+    run.train()
+    assert ["checkpoint-2", "checkpoint-4"] in seen, seen
+    assert _checkpoints(tmp_path / "async") == _checkpoints(tmp_path / "sync") == ["checkpoint-6"]
+
+
+def test_ram_budget_falls_back_to_a_synchronous_write(async_on, monkeypatch, tmp_path):
+    m = async_on
+    monkeypatch.setenv("UNSLOTH_ASYNC_CHECKPOINT_RAM_FRACTION", "0")
+    sync = _trainer(tmp_path / "sync", use_async = False)
+    sync.train()
+    run = _trainer(tmp_path / "async", use_async = True)
+    run.train()
+    assert m.ASYNC_CHECKPOINT_STATS["deferred_files"] == 0, m.ASYNC_CHECKPOINT_STATS
+    assert m.ASYNC_CHECKPOINT_STATS["sync_files"] >= 4, m.ASYNC_CHECKPOINT_STATS
+    for name in _checkpoints(tmp_path / "sync"):
+        _equal(_checkpoint(tmp_path / "sync" / name), _checkpoint(tmp_path / "async" / name), name)
+
+
+def test_writer_error_is_raised(async_on, monkeypatch, tmp_path):
+    m = async_on
+
+    def fail(write, path):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(m, "_atomic", fail)
+    run = _trainer(tmp_path / "async", use_async = True)
+    with pytest.raises(RuntimeError, match = "background checkpoint write failed"):
+        run.train()
+
+
+def _ddp_worker(rank, world, port, out, root):
+    os.environ.update(
+        MASTER_ADDR = "127.0.0.1",
+        MASTER_PORT = str(port),
+        RANK = str(rank),
+        LOCAL_RANK = str(rank),
+        WORLD_SIZE = str(world),
+        UNSLOTH_ASYNC_CHECKPOINT = "1",
+    )
+    try:
+        m = _module()
+        import torch.distributed as dist
+
+        sync = _trainer(os.path.join(root, "sync"), use_async = False, ddp = True)
+        sync.train()
+        run = _trainer(os.path.join(root, "async"), use_async = True, ddp = True)
+        assert run.args.parallel_mode.name == "DISTRIBUTED", run.args.parallel_mode
+        real = m._atomic
+
+        def slow(write, path):
+            time.sleep(0.3)
+            return real(write, path)
+
+        m._atomic = slow
+        run.train()
+        # transformers' DDP resume maps optimizer.pt to args.device, which on CPU is "cpu:0": torch.load
+        # cannot restore that location (a sync checkpoint fails the same way). Map to "cpu" instead.
+        real_load = torch.load
+
+        def load(
+            *args,
+            map_location = None,
+            **kwargs,
+        ):
+            if isinstance(map_location, torch.device) and map_location.type == "cpu":
+                map_location = "cpu"
+            return real_load(*args, map_location = map_location, **kwargs)
+
+        torch.load = load
+        resumed = _trainer(os.path.join(root, "async"), use_async = True, ddp = True)
+        resumed.train(resume_from_checkpoint = os.path.join(root, "async", "checkpoint-4"))
+        same = all(
+            torch.equal(a, b)
+            for a, b in zip(sync.model.state_dict().values(), resumed.model.state_dict().values())
+        )
+        dist.barrier()
+        out.put(
+            dict(
+                rank = rank,
+                stats = dict(m.ASYNC_CHECKPOINT_STATS),
+                resume_bitwise = same,
+            )
+        )
+    except BaseException as exc:  # noqa: BLE001
+        import traceback
+        out.put(dict(rank = rank, error = f"{exc!r}\n{traceback.format_exc()}"))
+        raise
+
+
+def test_two_rank_ddp_gloo(tmp_path):
+    from test_fsdp2_native_layout_agree_gloo import _spawn
+
+    results = {r["rank"]: r for r in _spawn(_ddp_worker, str(tmp_path))}
+    assert sorted(results) == [0, 1], results
+    for r in results.values():
+        assert "error" not in r, r["error"]
+        assert r["resume_bitwise"], r
+    # Only the writing rank has large files to defer (two saves x model + optimizer).
+    assert results[0]["stats"]["deferred_files"] == 4, results
+    assert results[1]["stats"]["deferred_files"] == 0, results
+    for name in _checkpoints(tmp_path / "sync"):
+        _equal(_checkpoint(tmp_path / "sync" / name), _checkpoint(tmp_path / "async" / name), name)
+    _no_temp_files(tmp_path / "async")
