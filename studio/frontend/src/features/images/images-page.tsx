@@ -121,6 +121,9 @@ import {
   useNvfp4DiffusionKnown,
 } from "@/hooks/use-host-class";
 import { reseedAction } from "@/lib/failed-load-reseed";
+import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
+import { recipeModelReloadNote, recipeModelToReload } from "@/lib/recipe-precision";
+import { ggufQuantLabel } from "@/features/model-picker";
 import {
   activePrecisionDenials,
   deniedSelectionFallback,
@@ -3217,6 +3220,12 @@ export function ImagesPage({
     // Restore from the BASE batch seed, not this image's derived seed, or a replay with batch_size
     // advances it again.
     if (!viaConnection) setSeed(String(image.batch_seed ?? image.seed));
+    if (via === "restore" && !viaConnection) {
+      const precision = clipPrecisionSelection(image.transformer_quant, image.model_kind);
+      if (precision) setTransformerQuant(precision);
+      const encoderPrecision = clipTextEncoderPrecisionSelection(image.text_encoder_quant, image.model_kind);
+      if (encoderPrecision) setTextEncoderQuant(encoderPrecision);
+    }
     // A Hires fix image records its output size; the Width / Height controls take the base pass.
     const base = hiresBaseSize(image) ?? xyGridCellSize(image) ?? { width: image.width, height: image.height };
     const restored = restorableSize(base.width, base.height, image.workflow, sizeLimits);
@@ -3303,6 +3312,10 @@ export function ImagesPage({
       toast.warning("Some settings in this image were not applied", {
         description: `Not applied: ${notApplied.join(", ")}. This model or build does not support them.`,
       });
+    }
+    const reloadModel = via === "restore" ? recipeModelToReload(image, status, ggufQuantLabel) : null;
+    if (reloadModel) {
+      toast.info(`This image was made with ${reloadModel}`, { description: recipeModelReloadNote(image, "image") });
     }
     return true;
   }, [changeSamplerChoice, samplerOptions.length, sdCaps, setDetailerOptions, setEnhanceOverride, setPromptFor, setShiftValue, setFastCfgOn, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported]);

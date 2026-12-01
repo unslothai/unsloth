@@ -13367,6 +13367,11 @@ class DiffusionBackend:
                     from .diffusion_vae_noclone import install_on_pipe as install_vae_noclone
 
                     install_vae_noclone(pipe, logger)
+                    from .diffusion_vae_frame_cache import (
+                        install_on_pipe as install_vae_frame_cache,
+                    )
+
+                    install_vae_frame_cache(pipe, logger)
                     # Before the speed optims so their decode compile lands inside the non-finite check; `off` keeps fp32.
                     vae_fp16 = (
                         str(speed_mode or "").strip().lower() != SPEED_OFF
@@ -15776,7 +15781,7 @@ class DiffusionBackend:
                 info["components"][name] = "converted"
             elif getattr(decision, "dense_denoiser", False):
                 # the float16 weights each call sees are the ones the dense load converts once, so output is unchanged
-                mib = prepare_streamed_encoder_(module, dtype)
+                mib = prepare_streamed_encoder_(module, dtype, keep_mapping = False)
                 info["components"][name] = (
                     f"{MAPPED_DENOISER_PREFIX} {decision.storage_dtypes[name]}, layerwise cast to "
                     f"{str(dtype).replace('torch.', '')} ({mib} MiB)"
@@ -16792,20 +16797,6 @@ class DiffusionBackend:
         if not quant_baked:
             if not specs:
                 return  # no adapters baked, none requested
-            if str(getattr(state, "transformer_quant", None) or "").strip().lower() == "nvfp4":
-                from core.inference import diffusion_lora
-
-                # A per-layer NVFP4 policy base cannot take adapters at load either: give the status's reason, not a
-                # reload that would fail the same way.
-                refused = diffusion_lora.lora_unavailable_reason(
-                    engine = "diffusers",
-                    family = getattr(getattr(state, "family", None), "name", None),
-                    model_kind = getattr(state, "kind", None),
-                    transformer_quant = state.transformer_quant,
-                    base_repo = getattr(state, "base_repo", None),
-                )
-                if refused:
-                    raise LoraSelectionError(refused)
             raise LoraReloadRequiredError(
                 f"This {_quant_build_label(state)} build was loaded without LoRA adapters, and a quantized "
                 "transformer takes adapters only when it loads. " + LORA_RELOAD_REMEDY
@@ -17341,6 +17332,9 @@ class DiffusionBackend:
             try:
                 self._state_device_target(state)
                 apply_cpu_render_threads(state.device)
+                prebuild = sys.modules.get(f"{__package__}.diffusion_vae_prebuild")
+                if prebuild is not None:
+                    prebuild.yield_to_render("image", logger)
                 # Local `state` keeps the pipe alive past unload() nulling _state; resolve (prompt, seed) jobs first.
                 jobs, seed = resolve_batch_jobs(
                     prompt = prompt,

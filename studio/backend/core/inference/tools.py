@@ -16158,27 +16158,6 @@ def build_rag_autoinject(
         )
 
 
-_ATTACHMENT_OVERVIEW = re.compile(
-    r"^\s*(?:(?:can|could|would) you\s+)?(?:please\s+)?"
-    r"(?:summari[sz]e|compare|contrast|review|analy[sz]e)\s+"
-    r"(?:(?P<quantifier>all|both|each)(?: of)?(?: the| these| my)? |"
-    r"(?:these |the |my )?(?P<two>two) |"
-    # A bare "the documents" may mean knowledge-base or project files.
-    r"these |my |the (?=attached |attachments\b))(?:attached )?"
-    r"(?:files|docs|documents|attachments|pdfs|reports)\b"
-    r"(?=\s*(?:[.!?]?\s*$|(?:on|about|regarding|in|with respect to|and)\b))"
-    r"|^\s*what\s+are\s+(?:these|my|the attached)\s+"
-    r"(?:files|docs|documents|attachments|pdfs|reports)\s+about\s*\??\s*$",
-    re.IGNORECASE,
-)
-_ATTACHMENT_OVERVIEW_EXCLUSION = re.compile(
-    r"(?:[.!?;\n]\s*|\band\s+)(?:please\s+)?"
-    r"(?:ignore|exclude|omit|skip|leave out|do not (?:include|cover))\b"
-    r"|\b(?:except|excluding|other than)\b",
-    re.IGNORECASE,
-)
-
-
 def _cover_thread_attachments(
     query,
     thread_id,
@@ -16191,15 +16170,9 @@ def _cover_thread_attachments(
     """Keep one hit per attachment and preserve any project hits."""
     if not thread_docs or not 1 < len(thread_docs) <= top_k:
         return None
-    request = _ATTACHMENT_OVERVIEW.match(query)
-    if (
-        not request
-        or _ATTACHMENT_OVERVIEW_EXCLUSION.search(query)
-        or (
-            len(thread_docs) != 2
-            and (request.group("two") or (request.group("quantifier") or "").lower() == "both")
-        )
-    ):
+    from core.rag.document_query import requested_document_set_size
+
+    if requested_document_set_size(query) not in (0, len(thread_docs)):
         return None
     if ranked_thread_lead is not None:
         lead_id = ranked_thread_lead.get("chunkId")

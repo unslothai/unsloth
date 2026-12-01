@@ -53,6 +53,28 @@ def _sweep_reap_staging_of(pid: Optional[int]) -> None:
         logger.warning("Could not sweep REAP staging after the export worker stopped: %s", exc)
 
 
+def _collect_worker_descendants(proc) -> list:
+    """Collect before terminating the worker: children are reparented once it exits."""
+    if not isinstance(proc, mp.process.BaseProcess):
+        return []
+    try:
+        from utils.process_lifetime import collect_descendants
+        return collect_descendants(proc.pid)
+    except Exception as exc:  # noqa: BLE001 - cleanup must never block a stop
+        logger.warning("Could not collect the export worker's child processes: %s", exc)
+        return []
+
+
+def _terminate_worker_descendants(descendants) -> None:
+    if not descendants:
+        return
+    try:
+        from utils.process_lifetime import terminate_descendants
+        terminate_descendants(descendants)
+    except Exception as exc:  # noqa: BLE001 - cleanup must never block a stop
+        logger.warning("Could not stop the export worker's child processes: %s", exc)
+
+
 class ExportOrchestrator:
     """Export backend orchestrator, subprocess-based. Same API surface as ExportBackend so
     routes/export.py needs minimal changes."""
@@ -228,6 +250,7 @@ class ExportOrchestrator:
             "Export cancel requested: terminating export subprocess (pid=%s)",
             proc.pid,
         )
+        descendants = _collect_worker_descendants(proc)
         try:
             proc.terminate()
             proc.join(timeout = 5)
@@ -240,6 +263,7 @@ class ExportOrchestrator:
                 proc.join(timeout = 3)
             except Exception:
                 pass
+        _terminate_worker_descendants(descendants)
         if not proc.is_alive():
             _sweep_reap_staging_of(proc.pid)
         return True
@@ -354,6 +378,7 @@ class ExportOrchestrator:
 
         if self._proc is not None and self._proc.is_alive():
             logger.warning("Export subprocess did not exit gracefully, terminating")
+            descendants = _collect_worker_descendants(self._proc)
             try:
                 self._proc.terminate()
                 self._proc.join(timeout = 5)
@@ -366,6 +391,7 @@ class ExportOrchestrator:
                     self._proc.join(timeout = 3)
                 except Exception:
                     pass
+            _terminate_worker_descendants(descendants)
 
         if self._proc is not None and self._proc.is_alive():
             # Survived SIGKILL: keep the handle so callers and the pre-swap guard see a live worker.

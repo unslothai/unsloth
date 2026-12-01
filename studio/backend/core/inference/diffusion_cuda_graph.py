@@ -1492,6 +1492,7 @@ class GraphedForward:
         self.capture_error: Optional[dict] = None
         # Set when the module's branch-key hook declines a call (_branch_declined): the status names it.
         self.branch_refusal: Optional[str] = None
+        self.branch_refusals: dict = {}
         self.cache: dict = {}
         self.cap_hit = False
         self._warmed: dict = {}
@@ -1607,6 +1608,9 @@ class GraphedForward:
             for attr in ("forward", "original_forward"):
                 if getattr(ref, attr, None) is self:
                     setattr(ref, attr, stock)
+        # Accelerate's hook calls _old_forward every step and restores it on removal.
+        if self.module.__dict__.get("_old_forward") is self:
+            self.module.__dict__["_old_forward"] = stock
         self._unlink_wrapper_metadata(stock)
         return self
 
@@ -2070,6 +2074,8 @@ class GraphedForward:
         start) or an unreadable flag. Counted apart from non-tensor arguments, named in the status, logged once."""
         self.stats["refused_branch"] = self.stats.get("refused_branch", 0) + 1
         reason = branch_decline_reason(exc)
+        counts = self.__dict__.setdefault("branch_refusals", {})
+        counts[reason] = counts.get(reason, 0) + 1
         if getattr(self, "branch_refusal", None) != reason:
             self.branch_refusal = reason
             if self.logger is not None:
@@ -3791,11 +3797,14 @@ def never_engaged(handles: Any) -> Optional[str]:
         if s[field]
     ]
     if s["refused_branch"]:
-        declined = next(
-            (str(h.branch_refusal) for h in handles if getattr(h, "branch_refusal", None)),
-            "declined by the denoiser's branch key",
-        )
-        parts.append(f"{s['refused_branch']} {declined}")
+        by_reason: dict = {}
+        for h in handles:
+            for reason, count in (getattr(h, "branch_refusals", None) or {}).items():
+                by_reason[str(reason)] = by_reason.get(str(reason), 0) + int(count)
+        unnamed = s["refused_branch"] - sum(by_reason.values())
+        if unnamed > 0:
+            by_reason["declined by the denoiser's branch key"] = unnamed
+        parts.extend(f"{count} {reason}" for reason, count in by_reason.items())
     detail = ", ".join(parts) if parts else "bypassed"
     return f"armed, but all {s['eager_calls']} denoiser call(s) so far ran eager ({detail})"
 
