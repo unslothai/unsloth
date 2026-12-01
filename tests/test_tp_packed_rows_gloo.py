@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed rows under apply_tensor_parallel on a gloo CPU world (2 ranks) vs the same model in one process, fp32:
-one row holding three documents (position_ids restart per document, the first label of each is -100), so
-attention is block diagonal by document and the loss skips the cross-document targets. Covers the replicated
-and the vocab-parallel lm_head, num_items_in_batch, and vocab_parallel_cross_entropy on packed labels."""
+"""Packed rows under TP (2 gloo CPU ranks) match one process: three documents per row, attention block-diagonal."""
 
 import multiprocessing
 import os
@@ -12,7 +9,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -31,7 +28,7 @@ def _packed(vocab):
     ids = torch.randint(0, vocab, (1, sum(_DOCS)), generator = g)
     position_ids = torch.cat([torch.arange(n) for n in _DOCS])[None]
     labels = ids.clone()
-    labels[position_ids == 0] = -100  # TRL's padding-free collator
+    labels[position_ids == 0] = -100
     return ids, position_ids, labels
 
 
@@ -74,12 +71,10 @@ def _case(rank, world, tmp, vocab_parallel):
                 input_ids = ids, labels = labels, position_ids = position_ids, num_items_in_batch = n_items
             ),
         ),
-        ("one_document", dict(input_ids = ids, labels = labels)),  # no position_ids: plain causal mask
+        ("one_document", dict(input_ids = ids, labels = labels)),
     ):
         out[name] = (_step(ref, **kwargs), _step(model, **kwargs))
 
-    # Documents one by one through the reference: the packed loss must equal their token-weighted mean, so
-    # the packed forward really kept the documents apart (block-diagonal attention, not one long causal row).
     total, start = 0.0, 0
     with torch.no_grad():
         for n in _DOCS:
@@ -93,8 +88,7 @@ def _case(rank, world, tmp, vocab_parallel):
     per_document = total / n_items
     ce = None
     if vocab_parallel:
-        # Unsloth's causal LM loss path: raw labels already masked at document starts (what
-        # mask_packed_boundary_labels leaves them as), then the vocab-parallel CE shifting them itself.
+        # Raw labels, not shifted: vocab_parallel_cross_entropy shifts them itself (ref shifts by hand).
         raw = labels
         valid = int((raw[:, 1:] != -100).sum())
         ce = {}
@@ -189,7 +183,6 @@ def test_tp2_packed_rows_match_one_process(vocab_parallel):
                 torch.testing.assert_close(
                     grads[key], ref_grads[key], rtol = 1e-4, atol = 1e-6, msg = f"{name} {key}"
                 )
-        # The packed forward kept the documents apart (same loss as running them one by one), unlike one long row.
         assert out["packed"][0][1] == pytest.approx(res["per_document"], rel = 1e-5)
         assert abs(out["one_document"][0][1] - res["per_document"]) > 1e-4
         if vocab_parallel:

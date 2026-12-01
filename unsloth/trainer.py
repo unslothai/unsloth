@@ -534,8 +534,7 @@ def _env_size_above_one(name) -> bool:
 
 
 def _tp_cp_env_requested(cp_size = 1) -> bool:
-    """UNSLOTH_TP_SIZE and context parallel both above 1 (UNSLOTH_PARALLEL writes the env): cp x tp refuses
-    packed / padding-free rows. Tensor parallel alone trains them like one GPU (test_tp_packed_rows_gloo.py)."""
+    """cp x tp (both above 1) refuses packed rows; TP alone does not (test_tp_packed_rows_gloo.py)."""
     cp = (isinstance(cp_size, int) and cp_size > 1) or _env_size_above_one("UNSLOTH_CP_SIZE")
     return cp and _env_size_above_one("UNSLOTH_TP_SIZE")
 
@@ -2449,8 +2448,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
         ) == "1" or _wants_eval_logits(original_init, args, kwargs)
         # UNSLOTH_PP_SIZE: packed rows are not carried between pipeline stages yet (models/pp_env.py).
         is_pipeline_parallel_env = _pipeline_parallel_env_requested()
-        # cp x tp refuses packed rows: never turn them on here. An explicit packing / padding_free = True
-        # stays, so the capability check refuses it with the alternative.
+        # Auto-off only: an explicit packing / padding_free = True is left for the capability check to refuse.
         auto_off_cp_tp = (
             _tp_cp_env_requested(cp_size)
             and not getattr(config_arg, "packing", False)
