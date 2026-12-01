@@ -391,6 +391,13 @@ def _run_inference_request(run: dict) -> dict[str, Any]:
     return (run.get("config") or {}).get("inferenceRequest") or {}
 
 
+def _uses_local_marco(run: dict) -> bool:
+    inference = _run_inference_request(run)
+    return not _external_provider_run(inference) and is_marco_deepresearch(
+        inference.get("model") or run["config"].get("model")
+    )
+
+
 def _served_window_key(inference: dict[str, Any]) -> tuple[Any, Any]:
     return inference.get("providerId"), inference.get("externalModel")
 
@@ -1732,7 +1739,7 @@ class ResearchSupervisor:
         config = run["config"]
         inference = config.get("inferenceRequest") or {}
         model = inference.get("model") or config.get("model") or ""
-        local_marco = not _external_provider_run(inference) and is_marco_deepresearch(model)
+        local_marco = _uses_local_marco(run)
         marco_report = False
         if local_marco and phase in ("synthesis", "synthesis_recovery"):
             from routes.inference import get_llama_cpp_backend
@@ -2403,31 +2410,42 @@ class ResearchSupervisor:
                 planning_total, len(planner_system) + len(planning_question), _MAX_CONTEXT_CHARS
             )
         ]
-        response, planning_reasoning, _finish_reason, _usage = await self._stream_completion(
-            run,
-            [
-                {
-                    "role": "system",
-                    "content": planner_system,
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        "Prior conversation context as JSON (oldest to newest; use it only to "
-                        "resolve references in the latest request):\n"
-                        f"{_shield_untrusted(planning_context)}\n\n"
-                        f"Latest research request:\n{_shield_untrusted(planning_question)}"
-                    ),
-                },
-            ],
-            json_mode = True,
-            report_progress = False,
-            phase = "planning",
-            max_tokens = 4096,
-            enable_thinking = False,
-            preview_labels = True,
-        )
-        plan = _parse_and_validate_plan(response, planning_reasoning, max_steps)
+        messages = [
+            {"role": "system", "content": planner_system},
+            {
+                "role": "user",
+                "content": (
+                    "Prior conversation context as JSON (oldest to newest; use it only to "
+                    "resolve references in the latest request):\n"
+                    f"{_shield_untrusted(planning_context)}\n\n"
+                    f"Latest research request:\n{_shield_untrusted(planning_question)}"
+                ),
+            },
+        ]
+        attempts = 2 if _uses_local_marco(run) else 1
+        for attempt in range(attempts):
+            response, planning_reasoning, _finish_reason, _usage = await self._stream_completion(
+                run,
+                messages,
+                json_mode = True,
+                report_progress = False,
+                phase = "planning",
+                max_tokens = 4096,
+                enable_thinking = False,
+                preview_labels = True,
+            )
+            try:
+                plan = _parse_and_validate_plan(response, planning_reasoning, max_steps)
+                break
+            except ValueError:
+                if attempt == attempts - 1:
+                    raise
+                # Marco can satisfy the shape with punctuation in every string.
+                await self._check_active(run["id"])
+                messages[1]["content"] += (
+                    "\n\nFill in the plan now. Write a descriptive title for each step and "
+                    "a concrete public search query. Do not use punctuation placeholders."
+                )
         try:
             result = await asyncio.to_thread(
                 db.set_plan,
