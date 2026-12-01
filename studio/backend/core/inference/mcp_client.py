@@ -514,8 +514,6 @@ class StdioStderr:
 
 @contextmanager
 def capture_stdio_stderr(url: str, captured: StdioStderr):
-    """Sets ``captured.tail`` to a probed stdio child's stderr, then echoes it to ours as before.
-    A failed launch otherwise reads only "Connection closed" (#20490)."""
     try:
         sink = tempfile.TemporaryFile() if is_stdio(url) else None
     except OSError:
@@ -546,7 +544,6 @@ def capture_stdio_stderr(url: str, captured: StdioStderr):
 
 
 def stdio_probe_error(url: str, detail: str, captured: StdioStderr) -> str:
-    """A failed stdio probe's error plus the child's stderr and any space-padded argument."""
     if not is_stdio(url):
         return detail
     notes = [detail.rstrip(". ")]
