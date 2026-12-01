@@ -255,16 +255,39 @@ def _pads_ulysses_heads(model) -> bool:
     )
 
 
+def _auto_padded_ulysses_enabled() -> bool:
+    # Kill switch: UNSLOTH_CP_AUTO_PADDED_ULYSSES=0 restores ring for heads that do not split over cp.
+    import os
+    value = os.environ.get("UNSLOTH_CP_AUTO_PADDED_ULYSSES", "1").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
+def packs_rows(config) -> Optional[bool]:
+    """False only when the trainer arguments turn both packing and padding-free off; None when unknown."""
+    if config is None:
+        return None
+    if isinstance(config, dict):
+        packing, padding_free = config.get("packing"), config.get("padding_free")
+    else:
+        packing = getattr(config, "packing", None)
+        padding_free = getattr(config, "padding_free", None)
+    if packing is False and padding_free is False:
+        return False
+    return True if (packing or padding_free) else None
+
+
 def resolve_cp_backend(
     backend,
     size: int,
     model = None,
     tp: int = 1,
     rl: bool = False,
+    packed: Optional[bool] = None,
 ) -> str:
     """context_parallel_backend = 'auto' (the default): Ulysses, which keeps packing, hybrids, RL, T4 / V100
-    and needs no flash kernels; ring only when the attention heads (per tensor parallel rank) cannot be split
-    over cp. An explicit backend is returned as given (the checks then honour or refuse it)."""
+    and needs no flash kernels. Heads (per tensor parallel rank) that do not split over cp are padded by
+    Unsloth's attention forwards (utils/ulysses.py); ring only when they cannot be, or with `packed = False`.
+    An explicit backend is returned as given (the checks then honour or refuse it)."""
     backend = backend or "auto"
     if backend != "auto" or size <= 1:
         return backend
@@ -273,7 +296,13 @@ def resolve_cp_backend(
     try:
         _ulysses_head_plans(model, size, tp)
     except ValueError:
-        # Ring does no padding FLOPs. The pick never reads this rank's GPU: ranks on mixed GPUs must agree.
+        # Ring drops packed rows and needs sm >= 8.0. Never read this rank's GPU: mixed-GPU ranks must agree.
+        if packed is not False and _auto_padded_ulysses_enabled() and _pads_ulysses_heads(model):
+            try:
+                _ulysses_head_plans(model, size, tp, padded = True)
+            except ValueError:
+                return "ring"
+            return "ulysses"
         return "ring"
     return "ulysses"
 
@@ -1844,7 +1873,12 @@ def _resolve_auto_backend(
             model = None
     layout = _composed_layout(size)
     resolved = resolve_cp_backend(
-        "auto", size, model, tp = layout.tp if layout is not None else 1, rl = rl
+        "auto",
+        size,
+        model,
+        tp = layout.tp if layout is not None else 1,
+        rl = rl,
+        packed = packs_rows(_effective_config(config, kwargs) if config is not None else kwargs),
     )
     if in_kwargs or config is None:
         kwargs["context_parallel_backend"] = resolved
@@ -2229,6 +2263,7 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
                 size,
                 getattr(self, "model", None),
                 tp = layout.tp if layout is not None else 1,
+                packed = packs_rows(getattr(self, "args", None)),
             )
             self.args.context_parallel_backend = backend
         if size <= 1:

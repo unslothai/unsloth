@@ -4744,11 +4744,26 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             logger.info(
                 f"Unsloth: Could not add the label_smoothing check to {RLTrainer_name}: {e}"
             )
+    if trainer_file in ("grpo_trainer", "rloo_trainer"):
+        # UNSLOTH_OFFLOAD_REF_MODEL, ref_offload.py
+        try:
+            from .ref_offload import wrap_reference_offload
+            wrap_reference_offload(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+        except Exception as e:
+            logger.info(f"Unsloth: Could not add the reference offload to {RLTrainer_name}: {e}")
     if trainer_file in ("dpo_trainer", "orpo_trainer", "cpo_trainer"):
         # Chosen and rejected share the prompt: run it once (UNSLOTH_DPO_PREFIX_SHARE, dpo_prefix_share.py).
         try:
             from .dpo_prefix_share import wrap_preference_trainer
             wrap_preference_trainer(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+        except Exception as e:
+            logger.info(
+                f"Unsloth: Could not add the shared-prefix forward to {RLTrainer_name}: {e}"
+            )
+    if trainer_file == "reward_trainer":
+        try:
+            from .dpo_prefix_share import wrap_reward_trainer
+            wrap_reward_trainer(getattr(created_module, f"Unsloth{RLTrainer_name}"))
         except Exception as e:
             logger.info(
                 f"Unsloth: Could not add the shared-prefix forward to {RLTrainer_name}: {e}"

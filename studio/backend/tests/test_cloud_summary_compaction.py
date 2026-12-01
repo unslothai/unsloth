@@ -437,7 +437,15 @@ def test_a_slow_decoder_gets_a_total_limit_sized_to_the_reply(monkeypatch):
     assert cloud_compaction.summary_total_timeout(4_096) == pytest.approx(4.096)
 
 
-def test_a_summary_that_never_ends_hits_the_total_limit_and_closes_the_stream(monkeypatch):
+@pytest.fixture(params = [False, True], ids = ["native", "py310"])
+def timeout_branch(request, monkeypatch):
+    if request.param:
+        monkeypatch.delattr(asyncio, "timeout_at", raising = False)
+
+
+def test_a_summary_that_never_ends_hits_the_total_limit_and_closes_the_stream(
+    monkeypatch, timeout_branch
+):
     monkeypatch.setattr(cloud_compaction, "SUMMARY_IDLE_TIMEOUT_S", 0.2)
     monkeypatch.setattr(cloud_compaction, "SUMMARY_TIMEOUT_S", 0.5)
     closed = []
@@ -719,7 +727,7 @@ def test_a_cloud_summary_keeps_the_providers_thinking_default():
     assert "reasoning" not in summary_call and "reasoning_effort" not in summary_call
 
 
-def test_a_server_still_reading_the_prompt_is_waited_for(monkeypatch):
+def test_a_server_still_reading_the_prompt_is_waited_for(monkeypatch, timeout_branch):
     monkeypatch.setattr(cloud_compaction, "SUMMARY_IDLE_TIMEOUT_S", 0.1)
     monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", 2.0)
 
@@ -786,7 +794,9 @@ def test_a_responses_connection_gets_the_widened_read_timeout_too(monkeypatch):
     assert seen and seen[0].read == 4_000.0
 
 
-def test_a_long_prompt_read_under_keep_alives_does_not_count_against_the_total(monkeypatch):
+def test_a_long_prompt_read_under_keep_alives_does_not_count_against_the_total(
+    monkeypatch, timeout_branch
+):
     monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", 0.2)
     monkeypatch.setattr(cloud_compaction, "SUMMARY_IDLE_TIMEOUT_S", 0.2)
     monkeypatch.setattr(cloud_compaction, "SUMMARY_TIMEOUT_S", 0.3)
@@ -798,6 +808,24 @@ def test_a_long_prompt_read_under_keep_alives_does_not_count_against_the_total(m
         yield 'data: {"choices":[{"delta":{"content":"read"},"finish_reason":"stop"}]}'
 
     assert asyncio.run(cloud_compaction.collect_summary(stream())) == "read"
+
+
+def test_stop_is_not_lost_when_it_lands_on_a_completed_read(timeout_branch):
+    async def stream():
+        for _ in range(200):
+            await asyncio.sleep(0)
+            yield 'data: {"choices":[{"delta":{"content":"more "}}]}'
+
+    async def stop_after(ticks: int) -> None:
+        summary = asyncio.create_task(cloud_compaction.collect_summary(stream()))
+        for _ in range(ticks):
+            await asyncio.sleep(0)
+        summary.cancel()
+        await summary
+
+    for ticks in range(1, 16):
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(stop_after(ticks))
 
 
 class _AnthropicAnswering(_AnthropicCompactingHandler):
