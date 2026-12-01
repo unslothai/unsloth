@@ -84,8 +84,6 @@ def test_the_list_is_short_and_explicit():
 
 
 def test_qwen3_5_2b_agreeing_on_t4_is_a_pass():
-    """Qwen3.5-2B agreed at batch 2, 4 and 8 on a T4 (both cycles of the Vision_FLA_compile leg), so its
-    #9708 entry is gone and that record must pass rather than ask for the entry to be deleted."""
     assert "unsloth/Qwen3.5-2B" not in KNOWN_BATCHED_GENERATION_BREAKAGE
     agreeing = _record(
         singles = ["__UNSLOTH__!!!"] * 8,
