@@ -14123,3 +14123,51 @@ def test_text_repo_prefers_active_cache_across_formats(tmp_path, monkeypatch):
         str(previous_snapshot),
         None,
     )
+
+
+def _write_ollama_tag(root, blob_byte):
+    digest = blob_byte * 64
+    blob = root / "blobs" / f"sha256-{digest}"
+    blob.parent.mkdir(parents = True)
+    blob.write_bytes(b"GGUF" + blob_byte.encode() * 32)
+    tag = root / "manifests" / "registry.ollama.ai" / "library" / "llama3" / "latest"
+    tag.parent.mkdir(parents = True)
+    tag.write_text(
+        json.dumps(
+            {
+                "config": {},
+                "layers": [
+                    {
+                        "mediaType": "application/vnd.ollama.image.model",
+                        "digest": f"sha256:{digest}",
+                    }
+                ],
+            }
+        ),
+        encoding = "utf-8",
+    )
+
+
+def test_build_index_keeps_a_folded_ollama_store_by_manifest_id(tmp_path, monkeypatch):
+    first, second = tmp_path / "ollama-a", tmp_path / "ollama-b"
+    _write_ollama_tag(first, "a")
+    _write_ollama_tag(second, "b")
+    _local_sources(monkeypatch, tmp_path)
+    from hub.storage import scan_folders
+
+    folders = [{"path": str(first)}, {"path": str(second)}]
+    monkeypatch.setattr(studio_db, "list_scan_folders", lambda: folders)
+    monkeypatch.setattr(scan_folders, "list_scan_folders", lambda: folders)
+    folded = []
+    listed = models_route.collect_local_models(
+        tmp_path / "models", materialize_ollama_links = False, folded = folded
+    )
+    refs = [m.id for m in (*listed, *folded) if m.source == "ollama"]
+    assert len(refs) == 2 and len({*refs}) == 2
+
+    index = resolver._build_index()
+
+    for ref in refs:
+        assert index[ref.lower()].load_path == ref
+    tag_entry = index["ollama/llama3:latest"]
+    assert tag_entry is index[listed[0].id.lower()]

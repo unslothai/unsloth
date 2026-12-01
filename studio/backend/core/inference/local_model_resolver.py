@@ -859,10 +859,15 @@ def _build_index() -> dict[str, _LocalGgufEntry]:
         return index
     # Folded copies (other HF caches, LM Studio / oMLX roots, scan-folder symlink aliases) keep their own names,
     # indexed after the listed rows so none takes a listed key; a scan folder's sub-build stays grouped.
+    from hub.services.models.ollama import is_ollama_manifest_ref
+
+    # A second Ollama store's copy of a tag keeps its manifest id, which saved requests may name.
+    exact_only = {id(info) for info in folded if is_ollama_manifest_ref(info.id or "")}
     copies = {
         id(info): info
         for info in folded
-        if _is_abs_path_id(info.id)
+        if id(info) in exact_only
+        or _is_abs_path_id(info.id)
         and (info.source in _STORE_SOURCES or (info.source == "custom" and _is_symlink_alias(info)))
     }
     for info in (*found, *copies.values()):
@@ -893,6 +898,8 @@ def _build_index() -> dict[str, _LocalGgufEntry]:
         )
         # Only the active cache loads by repo id, so another cache's copy answers to its snapshot path alone.
         hf_copy = id(info) in copies and info.source == "hf_cache"
+        if id(info) in exact_only:
+            aliases = aliases[:1]
         for key, alias_entry in aliases[:2] if hf_copy else aliases:
             if key and alias_entry is not None:
                 index.setdefault(key.strip().lower(), alias_entry)
