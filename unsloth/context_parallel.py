@@ -1530,29 +1530,12 @@ def _install_accelerator_state(self):
 
 
 def _model_may_skip_layers(model) -> bool:
-    """layerdrop > 0 or cross-attention a text batch never runs. Sparse per-expert MoE and media towers
-    are refused before training (_hybrid_config_blocker, _trainable_media_tower_parameters)."""
-    from .models._ddp_defaults import _configs
-
+    # Sparse per-expert MoE and media towers are refused before training (_hybrid_config_blocker).
+    from .models._ddp_defaults import _config_skips_layers
     try:
-        for c in _configs(getattr(model, "config", None)):
-            if getattr(c, "add_cross_attention", False) and not getattr(
-                c, "is_encoder_decoder", False
-            ):
-                return True
-            if getattr(c, "cross_attention_layers", None):
-                return True
-            for key, value in getattr(c, "__dict__", {}).items():
-                if (
-                    "layerdrop" in key
-                    and isinstance(value, (int, float))
-                    and not isinstance(value, bool)
-                    and value > 0
-                ):
-                    return True
+        return _config_skips_layers(getattr(model, "config", None))
     except Exception:
         return False
-    return False
 
 
 def _cp_scaler_start(trainer, accelerator) -> None:
