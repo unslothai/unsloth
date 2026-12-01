@@ -219,6 +219,7 @@ export function mergeContextTruncation(
     incoming.boundary_tool_answer === undefined
   ) {
     delete merged.boundary_tool_answer;
+    delete merged.boundary_tool_messages;
   }
 
   // The irreducible diagnosis describes one failed fit, so drop it once a later fit succeeds.

@@ -327,7 +327,7 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
     depth, is_checkpoint, manual, tool_answer = details()
     assert depth == recorded and is_checkpoint and not manual
     saved.pop("boundary_tool_answer")
-    assert details()[3] is False
+    assert details()[3] == 0
     assert _fit(later, sticky_dropped = depth)[0][1:] == [followup, reply, next_user]
     expected = [request, answer, followup, reply, next_user]
     for replay_only in (True, False):
@@ -343,13 +343,131 @@ def test_followup_keeps_the_completed_tool_answer_across_checkpoint_replay(
         assert report["dropped_messages"] == recorded - (2 if delete_older_turn else 0)
         assert report["prompt_tokens_after"] == count(replayed)
         assert not report["checkpoint_started"]
-        assert tool_answer is True and report["boundary_tool_answer"] is True
+        assert tool_answer == 2 and report["boundary_tool_answer"] is True
 
     replayed, report = _fit(
         later, sticky_dropped = depth, sticky_tool_answer = True, reserve_tokens = 740
     )
-    assert answer not in replayed and report["fits"] and not report["checkpoint_started"]
-    assert report["boundary_tool_answer"] is False
+    assert answer in replayed and report["fits"] and not report["checkpoint_started"]
+    assert report["boundary_tool_answer"] is True
+
+
+def test_the_followup_tool_loop_keeps_the_answer_past_the_headroom_line():
+    request = {"role": "user", "content": "Inspect the repository and propose a migration plan."}
+    answer = {"role": "assistant", "content": "The rollout identifier is ZQX-9915."}
+    followup = {"role": "user", "content": "Implement that plan."}
+    branch = [request, *_exchange(1, "log " * 2000), answer, followup]
+    fitted, reset = _fit(branch, checkpoint_source = branch)
+    assert reset["boundary_tool_answer"] is True
+
+    from core.inference import llama_cpp
+
+    depth = llama_cpp._boundary_metadata(fitted, branch)["boundary_messages"]
+    conversation, sizes = list(branch), []
+    for index in range(2, 40):
+        conversation += _exchange(index, "x" * 200)
+        replayed, report = _fit(
+            conversation, sticky_dropped = depth, sticky_tool_answer = True, checkpoint_source = branch
+        )
+        if report["checkpoint_started"]:
+            break
+        sizes.append(report["prompt_tokens_after"])
+        assert answer in replayed and report["boundary_tool_answer"] is True
+    assert max(sizes) > 750 and report["checkpoint_started"]
+    assert answer in replayed
+
+
+def _long_tool_turn(exchanges = 30, chars = 400):
+    request = {"role": "user", "content": "Inspect the repository and propose a migration plan."}
+    answer = {"role": "assistant", "content": "The rollout identifier is ZQX-9915."}
+    followup = {"role": "user", "content": "Implement that plan."}
+    tools = [m for index in range(exchanges) for m in _exchange(index, f"R{index} " + "x" * chars)]
+    return request, tools, answer, followup
+
+
+def test_a_reset_keeps_the_newest_tool_exchanges_of_the_answered_turn(monkeypatch):
+    from core.inference import llama_cpp
+
+    request, tools, answer, followup = _long_tool_turn()
+    branch = [request, *tools, answer, followup]
+    fitted, reset = _fit(branch, checkpoint_source = branch)
+    tail = reset["boundary_tool_messages"]
+    assert reset["checkpoint_started"] and reset["boundary_tool_answer"] is True
+    assert 0 < tail < len(tools) and tail % 2 == 0
+    assert [m for m in fitted if m["role"] != "system"] == [
+        request,
+        *tools[-tail:],
+        answer,
+        followup,
+    ]
+    assert count(fitted) <= int(1000 * 0.3) and reset["prompt_tokens_after"] == count(fitted)
+    boundary = llama_cpp._boundary_metadata(fitted, branch)
+    assert boundary["boundary_messages"] == reset["dropped_messages"] == len(tools) - tail
+
+    reply = {"role": "assistant", "content": "Migrated."}
+    next_user = {"role": "user", "content": "Now switch the reader."}
+    later = [*branch, reply, next_user]
+    _stub_studio_db(
+        monkeypatch, [{**reply, "metadata": {"contextTruncation": {**reset, **boundary}}}]
+    )
+    depth, _, _, kept = llama_cpp._sticky_compaction_details(
+        "t1", later, context_policy = "checkpoint"
+    )
+    assert kept == 2 + tail
+    for replay_only in (True, False):
+        replayed, report = _fit(
+            later, sticky_dropped = depth, sticky_tool_answer = kept, replay_only = replay_only
+        )
+        assert replayed[:-2] == fitted and replayed[-2:] == [reply, next_user]
+        assert report["boundary_tool_messages"] == tail and not report["checkpoint_started"]
+        assert report["dropped_messages"] == depth
+
+    monkeypatch.setattr(checkpoint, "TOOL_TAIL_FRACTION", 0.0)
+    fitted, reset = _fit(branch, checkpoint_source = branch)
+    assert fitted[-3:] == [request, answer, followup] and reset["boundary_tool_messages"] == 0
+
+
+def test_kept_tool_exchanges_that_outgrow_the_window_start_a_new_epoch():
+    request, tools, answer, followup = _long_tool_turn()
+    branch = [request, *tools, answer, followup]
+    fitted, reset = _fit(branch, checkpoint_source = branch)
+    kept = 2 + reset["boundary_tool_messages"]
+
+    from core.inference import llama_cpp
+
+    depth = llama_cpp._boundary_metadata(fitted, branch)["boundary_messages"]
+    conversation = list(branch)
+    for index in range(100, 140):
+        conversation += _exchange(index, "y" * 200)
+        replayed, report = _fit(
+            conversation, sticky_dropped = depth, sticky_tool_answer = kept, checkpoint_source = branch
+        )
+        assert answer in replayed and report["fits"]
+        if report["checkpoint_started"]:
+            break
+        assert report["boundary_tool_messages"] == kept - 2
+    assert report["checkpoint_started"] and request in replayed
+
+
+@pytest.mark.parametrize("chars", [160, 240, 400])
+def test_a_mid_turn_reset_keeps_the_answer_over_the_oldest_live_exchange(chars):
+    request, tools, answer, followup = _long_tool_turn(exchanges = 4, chars = 4000)
+    answer["content"] += " Steps: " + "migrate the jobs, " * 80
+    branch = [request, *tools, answer, followup]
+    conversation, first = _fit(
+        branch, checkpoint_source = branch, protected_message_ids = {id(followup)}
+    )
+    assert answer in conversation
+    for index in range(100, 200):
+        conversation = [*conversation, *_exchange(index, "z" * chars)]
+        fitted, report = _fit(
+            conversation, checkpoint_source = branch, protected_message_ids = {id(followup)}
+        )
+        if report and report["checkpoint_started"]:
+            break
+        conversation = fitted if report else conversation
+    assert report["checkpoint_started"] and report["boundary_tool_answer"] is True
+    assert answer in fitted and conversation[-1] in fitted
 
 
 @pytest.mark.parametrize("instructed, chars, headroom", [(False, 2600, 0.25), (True, 3500, 0.0)])
