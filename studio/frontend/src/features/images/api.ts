@@ -438,8 +438,11 @@ export function setImagesMachine(id: string | null): void {
   }
 }
 
-export const ip =(path: string) =>
-  imagesMachine ? linkedProxyPath(imagesMachine, path) : path;
+const at = (machine: string | null, path: string) =>
+  machine ? linkedProxyPath(machine, path) : path;
+
+/** An Images API path on the machine the page runs on. */
+export const ip = (path: string) => at(imagesMachine, path);
 
 export async function parseJson<T>(response: Response): Promise<T> {
   if (!response.ok) {
@@ -450,8 +453,9 @@ export async function parseJson<T>(response: Response): Promise<T> {
 
 export async function getDiffusionStatus(
   signal?: AbortSignal,
+  machine: string | null = null,
 ): Promise<DiffusionStatus> {
-  return parseJson(await authFetch(ip("/api/inference/images/status"), { signal }));
+  return parseJson(await authFetch(at(machine, "/api/inference/images/status"), { signal }));
 }
 
 export interface DiffusionInferenceInfo {
@@ -549,9 +553,10 @@ export interface DiffusionDownloadPlan {
 
 export async function getDiffusionDownloadPlan(
   body: DiffusionLoadRequest,
+  machine: string | null = null,
 ): Promise<DiffusionDownloadPlan> {
   return parseJson(
-    await authFetch(ip("/api/inference/images/download-plan"), {
+    await authFetch(at(machine, "/api/inference/images/download-plan"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(withAllowOversizedLoad(body)),
@@ -699,15 +704,18 @@ export async function clearDiffusionQueue(): Promise<ImageQueueJob[]> {
   return queueJobs(await parseJson(res));
 }
 
-export async function unloadDiffusionModel(): Promise<DiffusionStatus> {
-  return parseJson(await authFetch(ip("/api/inference/images/unload"), { method: "POST" }));
+export async function unloadDiffusionModel(machine: string | null = null): Promise<DiffusionStatus> {
+  return parseJson(await authFetch(at(machine, "/api/inference/images/unload"), { method: "POST" }));
 }
 
 /** List diffusion LoRA adapters, optionally filtered to a model family. */
-export async function listDiffusionLoras(family?: string): Promise<DiffusionLoraInfo[]> {
+export async function listDiffusionLoras(
+  family?: string,
+  machine: string | null = null,
+): Promise<DiffusionLoraInfo[]> {
   const qs = family ? `?family=${encodeURIComponent(family)}` : "";
   const data = await parseJson<{ loras: DiffusionLoraInfo[] }>(
-    await authFetch(ip(`/api/models/diffusion-loras${qs}`)),
+    await authFetch(at(machine, `/api/models/diffusion-loras${qs}`)),
   );
   return data.loras ?? [];
 }
@@ -717,10 +725,15 @@ export interface GalleryPage {
   has_more: boolean;
 }
 
-export async function getGallery(offset = 0, limit = 50, archived = false): Promise<GalleryPage> {
+export async function getGallery(
+  offset = 0,
+  limit = 50,
+  archived = false,
+  machine: string | null = null,
+): Promise<GalleryPage> {
   return parseJson(
     await authFetch(
-      ip(`/api/inference/images/gallery?offset=${offset}&limit=${limit}&archived=${archived}`),
+      at(machine, `/api/inference/images/gallery?offset=${offset}&limit=${limit}&archived=${archived}`),
     ),
   );
 }
@@ -729,9 +742,10 @@ export async function getGallery(offset = 0, limit = 50, archived = false): Prom
 export async function setGalleryImageFlags(
   id: string,
   flags: { pinned?: boolean; archived?: boolean },
+  machine: string | null = null,
 ): Promise<GalleryImage> {
   return parseJson(
-    await authFetch(ip(`/api/inference/images/gallery/${encodeURIComponent(id)}`), {
+    await authFetch(at(machine, `/api/inference/images/gallery/${encodeURIComponent(id)}`), {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(flags),
@@ -739,8 +753,10 @@ export async function setGalleryImageFlags(
   );
 }
 
-export async function deleteGalleryImage(id: string): Promise<void> {
-  const res = await authFetch(ip(`/api/inference/images/gallery/${encodeURIComponent(id)}`), { method: "DELETE" });
+export async function deleteGalleryImage(id: string, machine: string | null = null): Promise<void> {
+  const res = await authFetch(at(machine, `/api/inference/images/gallery/${encodeURIComponent(id)}`), {
+    method: "DELETE",
+  });
   if (!res.ok && res.status !== 404) throw new Error(await readFastApiError(res));
 }
 
@@ -756,6 +772,20 @@ export async function fetchGalleryResponse(url: string): Promise<Response> {
   if (!res.ok) throw new Error(await readFastApiError(res));
   return res;
 }
+
+/** The calls other features share, routed to the Images page's machine; the plain exports stay on this one. */
+export const onImagesMachine = {
+  getDiffusionStatus: (signal?: AbortSignal) => getDiffusionStatus(signal, imagesMachine),
+  getDiffusionDownloadPlan: (body: DiffusionLoadRequest) =>
+    getDiffusionDownloadPlan(body, imagesMachine),
+  unloadDiffusionModel: () => unloadDiffusionModel(imagesMachine),
+  listDiffusionLoras: (family?: string) => listDiffusionLoras(family, imagesMachine),
+  getGallery: (offset?: number, limit?: number, archived?: boolean) =>
+    getGallery(offset, limit, archived, imagesMachine),
+  setGalleryImageFlags: (id: string, flags: { pinned?: boolean; archived?: boolean }) =>
+    setGalleryImageFlags(id, flags, imagesMachine),
+  deleteGalleryImage: (id: string) => deleteGalleryImage(id, imagesMachine),
+};
 
 export async function fetchGalleryBlob(url: string): Promise<Blob> {
   return (await fetchGalleryResponse(url)).blob();

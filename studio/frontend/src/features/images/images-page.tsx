@@ -338,7 +338,6 @@ import {
   cancelDiffusionGeneration,
   cancelDiffusionQueueJob,
   clearDiffusionQueue,
-  deleteGalleryImage,
   enqueueDiffusionImage,
   fetchGalleryBlob,
   fetchGalleryResponse,
@@ -346,21 +345,17 @@ import {
   galleryThumbnailUrl,
   generateDiffusionImage,
   getDiffusionLoadProgress,
-  getDiffusionStatus,
   getImagesMachine,
+  onImagesMachine,
   setImagesMachine,
-  getGallery,
   getGenerateProgress,
-  listDiffusionLoras,
-  setGalleryImageFlags,
-  getDiffusionDownloadPlan,
   withSettledVramBudget,
   VramBudgetSaveError,
   loadDiffusionModel,
   moveDiffusionQueueJob,
   type ImageQueueJob,
-  unloadDiffusionModel,
 } from "./api";
+
 import { GenerationQueuePanel } from "./generation-queue-panel";
 import { collectGalleryWindow } from "./lib/gallery-window";
 import { pickReleased, queueBusy, queuedJobs, runningJob } from "./lib/generation-queue";
@@ -513,6 +508,18 @@ import {
   type TrainFamilyOption,
 } from "./train/train-base-selector";
 import { ExpandArrowsIcon } from "@/lib/expand-icons";
+
+const {
+  deleteGalleryImage,
+  getDiffusionStatus,
+  getGallery,
+  listDiffusionLoras,
+  setGalleryImageFlags,
+  getDiffusionDownloadPlan,
+  unloadDiffusionModel,
+} = onImagesMachine;
+
+const NO_GPU_CHOICES: ReturnType<typeof useDiffusionGpuChoices> = [];
 
 function withEngagedFamily(
   { repoId, kind, filename, textEncoderFiles, vaeFile }: RememberedImageModel,
@@ -1682,7 +1689,8 @@ interface StripTileActions {
   archive: (id: string) => void;
   remove: (id: string) => void;
   download: (image: GalleryImage) => void;
-  addToProject: (id: string, projectId: string) => Promise<{ already: boolean }>;
+  // Unset on a linked machine: its gallery ids and this Studio's projects live in different databases.
+  addToProject?: (id: string, projectId: string) => Promise<{ already: boolean }>;
   toggleFavorite: (key: string) => void;
   editImage: (image: GalleryImage) => void;
 }
@@ -1790,7 +1798,11 @@ const GalleryStripTile = memo(function GalleryStripTile({
           onToggleArchive={() => actions.get().archive(id)}
           onDelete={() => actions.get().remove(id)}
           onDownload={() => actions.get().download(image)}
-          onAddToProject={(projectId) => actions.get().addToProject(id, projectId)}
+          onAddToProject={
+            actions.get().addToProject
+              ? (projectId) => actions.get().addToProject!(id, projectId)
+              : undefined
+          }
           leadingItems={<EditImageMenuItem onClick={() => actions.get().editImage(image)} />}
         />
       </div>
@@ -2098,7 +2110,7 @@ export function ImagesPage({
     "unsloth_image_gpu_choice",
     "auto",
   );
-  const gpuChoices = useDiffusionGpuChoices();
+  const localGpuChoices = useDiffusionGpuChoices();
   const imageGpuDevices = useGpuDevices(true);
   const [transformerCache, setTransformerCache] = useState<"auto" | "off" | "fbcache" | "static">("auto");
   const [cpuOffload, setCpuOffload] = useState(false);
@@ -3457,6 +3469,8 @@ export function ImagesPage({
   );
 
   const [imagesMachine, setImagesMachineState] = useState(getImagesMachine);
+  // These are this machine's cards; a linked machine picks its own.
+  const gpuChoices = imagesMachine ? NO_GPU_CHOICES : localGpuChoices;
   const imagesMachineName = useLinkedMachinesStore((state) =>
     imagesMachine
       ? state.instances.find((i) => i.id === imagesMachine)?.name
@@ -4258,7 +4272,7 @@ export function ImagesPage({
       archive: (id) => void handleArchive(id),
       remove: (id) => void handleDelete(id),
       download: (image) => void handleQuickDownload(image),
-      addToProject: addGalleryImageToProject,
+      addToProject: imagesMachine ? undefined : addGalleryImageToProject,
       toggleFavorite,
       editImage: (image) => void editGalleryImage(image),
     });
@@ -7668,7 +7682,9 @@ export function ImagesPage({
                   : undefined,
                 favorite: isFavorite(`image:${viewerImage.id}`),
                 onToggleFavorite: () => toggleFavorite(`image:${viewerImage.id}`),
-                onAddToProject: (projectId) => addGalleryImageToProject(viewerImage.id, projectId),
+                onAddToProject: imagesMachine
+                  ? undefined
+                  : (projectId) => addGalleryImageToProject(viewerImage.id, projectId),
                 onDelete: () => {
                   setViewerId(null);
                   void handleDelete(viewerImage.id);
@@ -7769,7 +7785,11 @@ export function ImagesPage({
                     onToggleArchive={() => void handleArchive(selected.id)}
                     onDelete={() => void handleDelete(selected.id)}
                     onDownload={() => void handleQuickDownload(selected)}
-                    onAddToProject={(projectId) => addGalleryImageToProject(selected.id, projectId)}
+                    onAddToProject={
+                      imagesMachine
+                        ? undefined
+                        : (projectId) => addGalleryImageToProject(selected.id, projectId)
+                    }
                     leadingItems={editImageItem(selected)}
                   />
                 </div>

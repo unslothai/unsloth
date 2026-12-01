@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { readSrc } from "./helpers/kit.ts";
+
+const api = readSrc("features/images/api.ts");
+const page = readSrc("features/images/images-page.tsx");
+
+// Chat, loaded models, video, settings and the hub call these too: they must stay on this machine.
+const SHARED = [
+  "getDiffusionStatus",
+  "getDiffusionDownloadPlan",
+  "unloadDiffusionModel",
+  "listDiffusionLoras",
+  "getGallery",
+  "setGalleryImageFlags",
+  "deleteGalleryImage",
+];
+
+const body = (name: string) => {
+  const at = api.indexOf(`export async function ${name}(`);
+  assert.ok(at > 0, name);
+  return api.slice(at, api.indexOf("\n}\n", at));
+};
+
+test("shared Images calls stay on this machine unless a machine is passed", () => {
+  for (const name of SHARED) {
+    const fn = body(name);
+    assert.match(fn, /machine: string \| null = null/, name);
+    assert.ok(fn.includes("at(machine, "), name);
+    assert.ok(!/\bip\(/.test(fn), `${name} still follows the Images page's machine`);
+  }
+});
+
+test("the Images page takes the shared calls routed to its machine", () => {
+  const imported = page.slice(page.lastIndexOf("import {", page.indexOf('} from "./api";')), page.indexOf('} from "./api";'));
+  for (const name of SHARED) {
+    assert.ok(!new RegExp(`\\b${name},`).test(imported), `${name} imported unrouted`);
+    assert.ok(api.includes(`  ${name}: (`), `${name} missing from onImagesMachine`);
+  }
+  assert.match(page, /const \{[\s\S]*?\} = onImagesMachine;/);
+});
+
+test("a linked machine gets no local GPU pin and no Add to project", () => {
+  assert.match(page, /const gpuChoices = imagesMachine \? NO_GPU_CHOICES : localGpuChoices;/);
+  assert.match(page, /addToProject: imagesMachine \? undefined : addGalleryImageToProject,/);
+  assert.equal((page.match(/imagesMachine\s+\? undefined\s+: \(projectId\) => addGalleryImageToProject/g) ?? []).length, 2);
+});
