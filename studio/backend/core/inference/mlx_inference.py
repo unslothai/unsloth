@@ -9602,7 +9602,6 @@ class MLXInferenceBackend:
         prepared_image_inputs = None
         sizing_ids = prompt_ids
         if prompt_ids is None and images and not videos and self._expanded_image_context():
-            # Reuse the image-expanded token IDs for context sizing and generation.
             prepared_image_inputs = _vlm_prepared_inputs(
                 self._model, self._processor, prompt, images
             )
