@@ -566,6 +566,7 @@ from utils import gguf_names as _gguf_names
 from utils.gguf_archs import (
     SPEECH_GGUF_ARCHS as _SPEECH_GGUF_ARCHS,
     is_audio_cpp_gguf_architecture,
+    is_drafter_only_gguf_architecture,
     is_foreign_asr_gguf_architecture,
     is_speech_gguf_architecture,
 )
@@ -23524,6 +23525,19 @@ class LlamaCppBackend:
             logger.debug("Family probe failed for ambiguous image arch: %s", e)
             return True
 
+    def _drafter_only_gguf_refusal(self, arch: str) -> str:
+        """#20647: llama.cpp builds a draft head only inside its target's context, so alone it dies with 'dflash requires ctx_other to be set'."""
+        label = _DRAFTER_DISPLAY_LABELS.get(arch, arch)
+        target = getattr(self, "_base_model_name", None)
+        target_text = f"the model it drafts for ({target})" if target else "the model it drafts for"
+        return (
+            f"This is a {label} speculative-decoding drafter (architecture '{arch}'), not a "
+            f"chat model: llama.cpp can only run it next to {target_text}. Load that model "
+            "instead. To use this file as its drafter, add "
+            f"`--spec-type draft-{arch} --model-draft <path to this file>` to the custom "
+            "llama.cpp arguments."
+        )
+
     def _non_chat_gguf_refusal(self, gguf_path: str) -> Optional[str]:
         """Header-only refusal: adapter GGUFs, media architectures, or no architecture at all."""
         # Metadata, not filenames: an adapter may declare a chat arch; a merged LoRA is a full model.
@@ -23548,6 +23562,7 @@ class LlamaCppBackend:
             and not is_speech_gguf_architecture(arch)
             and not is_audio_cpp_gguf_architecture(arch)
             and not is_foreign_asr_gguf_architecture(arch)
+            and not is_drafter_only_gguf_architecture(arch)
             and not getattr(self, "_gguf_header_parsed", False)
         ):
             return None
@@ -23555,6 +23570,8 @@ class LlamaCppBackend:
             # A placeholder arch counts as no architecture, so the name-based branch below decides the page.
             arch = ""
         if arch:
+            if is_drafter_only_gguf_architecture(arch):
+                return self._drafter_only_gguf_refusal(arch)
             if is_audio_cpp_gguf_architecture(arch):
                 return (
                     "This is an audio GGUF (speech, music or transcription), which cannot run as "
