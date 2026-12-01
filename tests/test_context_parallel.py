@@ -847,7 +847,6 @@ def test_find_unused_parameters_is_off_under_cp_unless_the_user_set_it(monkeypat
     ],
 )
 def test_find_unused_parameters_stays_on_for_models_that_skip_layers(monkeypatch, config, expected):
-    # layerdrop under CP with find_unused_parameters False fails at step 2 ("Expected to have finished reduction").
     import types
 
     def ns(d):
@@ -886,7 +885,6 @@ def test_find_unused_parameters_stays_on_for_models_that_skip_layers(monkeypatch
     cp._install_accelerator_state(trainer)
     assert args.ddp_find_unused_parameters is expected
     assert handler.find_unused_parameters is expected
-    # An explicit False is the user's choice.
     args.ddp_find_unused_parameters = False
     cp._install_accelerator_state(trainer)
     assert args.ddp_find_unused_parameters is False and handler.find_unused_parameters is False

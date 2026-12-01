@@ -1519,7 +1519,7 @@ def _install_accelerator_state(self):
         _restore_parallelism_config(accelerator.state)
     _cp_scaler_start(self, accelerator)
     # PEFT makes the Trainer ask DDP for find_unused_parameters, which breaks reentrant checkpointing.
-    # A model that skips layers in a step (layerdrop, optional cross-attention) needs it: False fails at step 2.
+    # Layer-skipping models (layerdrop, cross-attention) need it on by default: False fails at step 2.
     value = getattr(self.args, "ddp_find_unused_parameters", None)
     if value in (None, False):
         value = value is None and _model_may_skip_layers(getattr(self, "model", None))

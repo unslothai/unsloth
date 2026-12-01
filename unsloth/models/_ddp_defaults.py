@@ -98,9 +98,7 @@ def _config_may_skip(config):
 
 
 def _config_skips_layers(config):
-    """Decoder layers a text step can skip: layerdrop > 0, or cross-attention without encoder / image states."""
     for c in _configs(config):
-        # GPT-2 style add_cross_attention; Mllama text cross_attention_layers.
         if getattr(c, "add_cross_attention", False) and not getattr(c, "is_encoder_decoder", False):
             return True
         if getattr(c, "cross_attention_layers", None):

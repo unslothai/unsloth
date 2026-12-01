@@ -228,7 +228,6 @@ def test_cpu_route_two_rank_cp_engages(mode, tmp_path):
 
 
 def test_cpu_route_two_rank_cp_trains_a_layerdrop_model(tmp_path):
-    # find_unused_parameters forced False failed at step 2 here ("Expected to have finished reduction").
     pytest.importorskip("trl")
     port = _free_port()
     worker = _WORKER.replace(", ddp_find_unused_parameters = False,", ",").replace(
