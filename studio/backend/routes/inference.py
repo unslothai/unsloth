@@ -35258,7 +35258,6 @@ async def produce_openai_chat_completions(
             _sf_healing_tools,
             payload.tool_choice,
             response_format = _sf_response_format,
-            # Load-time templates, as for the native formats below: they say what the model writes.
             chat_template = (
                 _sf_image_tpl,
                 (_sf_model_info.get("chat_template_info") or {}).get("template"),

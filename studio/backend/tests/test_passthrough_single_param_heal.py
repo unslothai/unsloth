@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A low-bit quant of a model that writes <function=NAME><parameter=KEY> calls often keeps the
-function and the value but garbles the parameter opener. For a declared tool with exactly one
-required string parameter the value has one place to go, so that shape is repaired; everything
-else, and every model whose template does not teach the format, keeps the behaviour it had."""
-
 from __future__ import annotations
 
 import json
