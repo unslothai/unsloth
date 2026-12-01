@@ -78,7 +78,11 @@ def test_hc_post_matches_the_reference(dtype, device, shape):
     new = _run(dsv41.hc_post, inputs, grad)
     for name, a, b in zip(("out", "dx", "dresidual", "dpost", "dcomb"), ref, new):
         assert a.dtype == b.dtype, name
-        assert torch.equal(a, b), name
+        # CUDA's torch.sum reorders an 8-wide reduction (1 ulp on A100), so only hc <= 4 is bitwise.
+        if shape.get("hc", 4) <= 4:
+            assert torch.equal(a, b), name
+        else:
+            torch.testing.assert_close(a, b, msg = name)
 
 
 @pytest.mark.parametrize("device", DEVICES)
