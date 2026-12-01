@@ -629,22 +629,73 @@ def apply_expert_parallel(model, mesh = None):
         hint = _list_exchange_hint(model, len(listed), ep)
         if hint is not None:
             print(hint)
-        note = ep_layout_note(first.experts, ep, world, first.per_rank)
+        note = ep_layout_note_for_blocks(
+            _ep_block_layouts(model, sharded + listed + fused_lists), ep, world
+        )
         if note is not None and dist.get_rank() == 0:
             print(note)
     return model
 
 
+def _ep_block_layouts(model, blocks):
+    """(name, routed experts, experts per rank) of every sharded MoE block, in module order."""
+    wanted = {id(b) for b in blocks}
+    out = []
+    for name, module in model.named_modules():
+        if id(module) not in wanted:
+            continue
+        shard = module.__dict__.get("_unsloth_tp_expert_shard") or module.__dict__.get(
+            _lists()._SHARD
+        )
+        if shard is not None:
+            out.append((name, shard.experts, shard.per_rank))
+    return out
+
+
+def ep_layout_note_for_blocks(
+    layouts,
+    ep,
+    world = None,
+):
+    """ep_layout_note over every MoE block, not just the first: a model whose blocks route different expert
+    counts (E = 8 and 6 at ep = 4) can pad only some of them. layouts: (name, experts, per_rank) per block. Warns
+    for the first padded layout, names its blocks, and picks the replacement ep from every block's count."""
+    layouts = [(n, e, p) for n, e, p in layouts if isinstance(e, int) and not isinstance(e, bool)]
+    counts = sorted({e for _, e, _ in layouts})
+    for _, experts, per_rank in layouts:
+        note = ep_layout_note(experts, ep, world, per_rank, all_experts = counts)
+        if note is None:
+            continue
+        names = [n for n, e, p in layouts if (e, p) == (experts, per_rank)]
+        if len(counts) > 1:
+            shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+            note += (
+                f" Blocks with {experts} experts ({len(names)} of {len(layouts)} MoE blocks: {shown}) are the padded "
+                f"ones; the others route {', '.join(str(c) for c in counts if c != experts)}."
+            )
+        return note
+    return None
+
+
 def ep_size_for(experts, world):
     """The expert parallel size for `experts` routed experts on `world` ranks: the largest ep dividing the world
     and the expert count with at least 2 experts per rank (world / ep replica groups), so no rank holds a
-    padding expert. None when no ep > 1 does."""
-    if not isinstance(experts, int) or not isinstance(world, int):
+    padding expert. experts may be a sequence (one count per MoE block): ep must then suit every count. None when
+    no ep > 1 does."""
+    if isinstance(experts, (list, tuple, set, frozenset)):
+        if not experts or any(not isinstance(e, int) or isinstance(e, bool) for e in experts):
+            return None
+        experts = sorted(set(experts))
+    elif isinstance(experts, int) and not isinstance(experts, bool):
+        experts = [experts]
+    else:
+        return None
+    if not isinstance(world, int):
         return None
     sizes = [
         ep
         for ep in range(2, world + 1)
-        if world % ep == 0 and experts % ep == 0 and experts // ep >= 2
+        if world % ep == 0 and all(e % ep == 0 and e // ep >= 2 for e in experts)
     ]
     return max(sizes) if sizes else None
 
@@ -654,12 +705,13 @@ def ep_layout_note(
     ep,
     world = None,
     per_rank = None,
+    all_experts = None,
 ):
     """The rank-0 warning when ep leaves ranks holding only zero padding experts (fewer experts than 2 per rank
     allows: Mixtral's 8 at ep=8 keep 2 per rank on 4 ranks); those ranks compute nothing in the MoE blocks
     while the rest run every routed row. Names ep_size_for's layout. None when every rank holds a real expert.
     per_rank: the shard's experts per rank (default the fused stacks' max(2, ceil(E / ep)); per-expert lists
-    keep ceil(E / ep))."""
+    keep ceil(E / ep)). all_experts: every MoE block's count, so the named layout suits all of them."""
     if not isinstance(experts, int) or experts < 1 or not isinstance(ep, int) or ep <= 1:
         return None
     if not isinstance(per_rank, int) or per_rank < 1:
@@ -668,7 +720,7 @@ def ep_layout_note(
     if idle <= 0:
         return None
     world = world if isinstance(world, int) and world >= ep else ep
-    best = ep_size_for(experts, world)
+    best = ep_size_for(all_experts if all_experts else experts, world)
     if best is None:
         better = "No expert parallel size divides both the world size and the expert count; data parallel avoids it."
     else:
