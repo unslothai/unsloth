@@ -23471,6 +23471,17 @@ class LlamaCppBackend:
             return True
 
     @staticmethod
+    def _foreign_arch_image_task(
+        gguf_path: Optional[str], model_identifier: Optional[str]
+    ) -> Optional[str]:
+        try:
+            from hub.services.models.catalog_classification import _foreign_arch_image_task
+            return _foreign_arch_image_task((model_identifier, os.path.basename(gguf_path or "")))
+        except Exception as e:  # noqa: BLE001 -- a failed probe keeps the arch's own refusal
+            logger.debug("Family probe failed for unrunnable media arch: %s", e)
+            return None
+
+    @staticmethod
     def _ambiguous_image_arch_is_pickable(
         gguf_path: Optional[str], model_identifier: Optional[str]
     ) -> bool:
@@ -23545,7 +23556,12 @@ class LlamaCppBackend:
                     "CSM decoder. Run the model's Transformers build (for example "
                     "unsloth/csm-1b) from the Audio page instead."
                 )
-            if arch in self._UNRUNNABLE_MEDIA_ARCHES:
+            named_task = (
+                self._foreign_arch_image_task(gguf_path, self._model_identifier)
+                if arch in self._UNRUNNABLE_MEDIA_ARCHES
+                else None
+            )
+            if arch in self._UNRUNNABLE_MEDIA_ARCHES and named_task is None:
                 return (
                     f"This is an image / video generation GGUF (architecture '{arch}'), "
                     "which cannot run as a chat model. Unsloth Studio cannot run this "
@@ -23564,8 +23580,11 @@ class LlamaCppBackend:
                     "run as a chat model. Unsloth cannot assemble this particular model "
                     "from a GGUF, so the Video page does not list it either."
                 )
-            if arch in self._IMAGE_ARCHES:
-                if self._image_arch_is_pickable(gguf_path, self._model_identifier, arch):
+            if named_task is not None or arch in self._IMAGE_ARCHES:
+                if named_task == "text-to-image" or (
+                    named_task is None
+                    and self._image_arch_is_pickable(gguf_path, self._model_identifier, arch)
+                ):
                     return (
                         f"This is an image-generation GGUF (architecture '{arch}'), which "
                         "cannot run as a chat model. Open it from the Images page instead."
@@ -24198,7 +24217,12 @@ class LlamaCppBackend:
                     "chat/completion model. Run the model's Transformers build (for example "
                     "unsloth/csm-1b) from Unsloth's Audio page instead."
                 )
-            if arch in LlamaCppBackend._UNRUNNABLE_MEDIA_ARCHES:
+            named_task = (
+                LlamaCppBackend._foreign_arch_image_task(gguf_path, model_identifier)
+                if arch in LlamaCppBackend._UNRUNNABLE_MEDIA_ARCHES
+                else None
+            )
+            if arch in LlamaCppBackend._UNRUNNABLE_MEDIA_ARCHES and named_task is None:
                 return (
                     f"'{arch}' is an image / video generation GGUF, which llama-server "
                     "cannot run as a chat/completion model. Unsloth Studio cannot run "
@@ -24218,11 +24242,17 @@ class LlamaCppBackend:
                     "model from a GGUF, so the Video page does not list it either."
                 )
             if (
-                arch in LlamaCppBackend._IMAGE_ARCHES
-                and LlamaCppBackend._image_arch_is_pickable(gguf_path, model_identifier, arch)
-            ) or (
-                arch in LlamaCppBackend._AMBIGUOUS_IMAGE_ARCHES
-                and LlamaCppBackend._ambiguous_image_arch_is_pickable(gguf_path, model_identifier)
+                named_task == "text-to-image"
+                or (
+                    arch in LlamaCppBackend._IMAGE_ARCHES
+                    and LlamaCppBackend._image_arch_is_pickable(gguf_path, model_identifier, arch)
+                )
+                or (
+                    arch in LlamaCppBackend._AMBIGUOUS_IMAGE_ARCHES
+                    and LlamaCppBackend._ambiguous_image_arch_is_pickable(
+                        gguf_path, model_identifier
+                    )
+                )
             ):
                 return (
                     f"'{arch}' is a diffusion (image-generation) GGUF, which "
@@ -24230,7 +24260,7 @@ class LlamaCppBackend:
                     "Unsloth's Images page to generate with local diffusion "
                     "GGUFs such as FLUX and Qwen-Image."
                 )
-            if arch in LlamaCppBackend._IMAGE_ARCHES:
+            if named_task is not None or arch in LlamaCppBackend._IMAGE_ARCHES:
                 return (
                     f"'{arch}' is a diffusion (image-generation) GGUF, which "
                     "llama-server cannot run as a chat/completion model. No image engine "
@@ -41212,6 +41242,57 @@ class LlamaCppBackend:
             return None
 
     def _window_thinking_budget(
+        self,
+        messages: list[dict],
+        tools: Optional[list],
+        max_tokens: Optional[int],
+        requested: Optional[int],
+        enable_thinking: Optional[bool],
+        chat_template_kwargs: Optional[dict],
+        continue_final_message: bool = False,
+        cancel_event = None,
+    ) -> Optional[int]:
+        budget = self._room_thinking_budget(
+            messages,
+            tools,
+            max_tokens,
+            requested,
+            enable_thinking,
+            chat_template_kwargs,
+            continue_final_message,
+            cancel_event,
+        )
+        if not continue_final_message or (cancel_event is not None and cancel_event.is_set()):
+            return budget
+        return self._resumed_thought_budget(messages, budget)
+
+    def _resumed_thought_budget(self, messages: list, budget: Optional[int]) -> Optional[int]:
+        """Charge a resumed partial to the budget, or prefill spends it and runs through the forced close."""
+        from core.inference.chat_template_helpers import (
+            neutralize_control_markup_in_messages,
+            trailing_assistant_resume_kind,
+        )
+
+        if trailing_assistant_resume_kind(messages) != "reasoning_content":
+            return budget
+        limit = getattr(self, "_reasoning_budget", -1) if budget is None else budget
+        if limit < 0:
+            return budget
+        # Counted as sent: sanitizing can split a quoted marker into several tokens.
+        (sent,) = neutralize_control_markup_in_messages(messages[-1:], None, self.markup_profile)
+        partial = sent["reasoning_content"]
+        tokens = (
+            self._llama_post_json(
+                "/tokenize", {"content": partial, "add_special": False, "parse_special": True}
+            )
+            or {}
+        ).get("tokens")
+        if not isinstance(tokens, list):
+            return budget
+        # One spare token covers a boundary merge: short reopens the hole, long costs one token.
+        return max(limit, len(tokens) + 1)
+
+    def _room_thinking_budget(
         self,
         messages: list[dict],
         tools: Optional[list],

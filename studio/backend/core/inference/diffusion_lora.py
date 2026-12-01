@@ -990,8 +990,7 @@ _NATIVE_LORA_FAMILY_TOKENS = (
     "stable-diffusion",
 )
 # Adapters bake on the dense transformer BEFORE torchao quantize_ + compile: peft's
-# TorchaoLoraLinear needs quantizer metadata a manual quantize_ lacks. nvfp4 bakes the same way (FLUX.2 klein 4B, G4:
-# strength 0 renders the NVFP4 base bit for bit), except on a base with a per-layer NVFP4 policy (see below).
+# TorchaoLoraLinear needs quantizer metadata a manual quantize_ lacks.
 _DIFFUSERS_LORA_BAKED_QUANT = ("int8", "fp8", "nvfp4")
 # Prototype schemes with no validated LoRA path (and no shipped families needing one).
 _DIFFUSERS_LORA_BLOCKED_QUANT = ("mxfp8",)
@@ -1017,19 +1016,6 @@ def _whole_pipeline_label(family: str) -> Optional[str]:
     if fam is None or not fam.single_file_is_pipeline:
         return None
     return fam.label or fam.name
-
-
-def _nvfp4_policy_blocks_lora(family: str, base_repo: Optional[str]) -> bool:
-    """A per-layer NVFP4 policy assigns precisions by Linear name, and PEFT's wrapping renames every adapted Linear
-    (``to_q`` -> ``to_q.base_layer``), so a policy load with adapters cannot quantize. Without a base, any policy of
-    the family counts; an unanswerable check counts as a policy."""
-    try:
-        from .diffusion_nvfp4_policy import NVFP4_POLICIES, resolve_policy
-    except Exception:  # noqa: BLE001
-        return True
-    if base_repo:
-        return resolve_policy(family, base_repo) is not None
-    return any(policy.family == family for policy in NVFP4_POLICIES)
 
 
 def lora_unavailable_reason(
@@ -1062,11 +1048,6 @@ def lora_unavailable_reason(
     if not diffusers_lora_family_supported(fam):
         return f"LoRAs are not supported for {name} yet: its pipeline has no LoRA loader."
     quant = (transformer_quant or "").lower()
-    if quant == "nvfp4" and _nvfp4_policy_blocks_lora(fam, base_repo):
-        return (
-            f"LoRAs cannot be applied to {name} at NVFP4: its per-layer NVFP4 precision plan has no LoRA path. "
-            "Load it at FP8 or INT8 to use LoRAs."
-        )
     if quant in _DIFFUSERS_LORA_BAKED_QUANT:
         return None  # load-time bake; adapters ride inside the compiled quantized build
     if quant in _DIFFUSERS_LORA_BLOCKED_QUANT:

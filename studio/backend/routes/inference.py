@@ -197,6 +197,10 @@ from core.inference.llama_cpp import (
 )
 from core.inference.model_slots import ExtraSlot as _ExtraSlot
 from core.inference.llama_video_input import shrink_video_for_llama
+from core.inference.chat_template_helpers import (
+    coalesce_consecutive_user_turns as _coalesce_consecutive_user_turns,
+    merge_user_content as _merge_user_content,
+)
 
 
 def _positive_int_or_none(value: Any) -> Optional[int]:
@@ -50945,42 +50949,6 @@ def _drop_empty_assistant_sentinels(messages: list[dict]) -> list[dict]:
     return out
 
 
-def _merge_user_content(a: Any, b: Any) -> Any:
-    """Join two user ``content`` values: strings with a blank line, else as concatenated parts."""
-    if isinstance(a, str) and isinstance(b, str):
-        if not a:
-            return b
-        if not b:
-            return a
-        return a + "\n\n" + b
-
-    def _parts(c: Any) -> list:
-        if c is None:
-            return []
-        if isinstance(c, str):
-            return [{"type": "text", "text": c}] if c else []
-        if isinstance(c, list):
-            return list(c)
-        return [{"type": "text", "text": str(c)}]
-
-    return _parts(a) + _parts(b)
-
-
-def _coalesce_consecutive_user_turns(messages: list[dict]) -> list[dict]:
-    """Merges adjacent user turns only, never assistant or tool; strict templates reject two in a row."""
-    out: list[dict] = []
-    for m in messages:
-        if m.get("role") == "user" and out and out[-1].get("role") == "user":
-            prev = dict(out[-1])
-            prev["content"] = _merge_user_content(prev.get("content"), m.get("content"))
-            if prev.get("name") != m.get("name"):
-                prev.pop("name", None)
-            out[-1] = prev
-            continue
-        out.append(m)
-    return out
-
-
 def _template_supports_tools(backend) -> bool:
     """Use passthrough, not supports_tools: folding would strip tools; unreadable backend returns True."""
     try:
@@ -51493,7 +51461,24 @@ def _build_openai_passthrough_body(
         # llama-server rejects both flags set true.
         body["continue_final_message"] = True
         body["add_generation_prompt"] = False
+        _size_resumed_thought_budget(body, llama_backend)
     return body
+
+
+async def _resize_resumed_thought_budget(body: dict, llama_backend, policy) -> None:
+    """After an overflow retry: truncate_middle can clip the resumed partial the budget was sized for."""
+    if policy == "truncate_middle" and body.get("continue_final_message"):
+        await asyncio.to_thread(_size_resumed_thought_budget, body, llama_backend)
+
+
+def _size_resumed_thought_budget(body: dict, llama_backend) -> None:
+    if llama_backend is None or not body.get("continue_final_message"):
+        return
+    budget = llama_backend._resumed_thought_budget(body["messages"], None)
+    if budget is None:
+        body.pop("thinking_budget_tokens", None)
+    else:
+        body["thinking_budget_tokens"] = budget
 
 
 async def _build_openai_passthrough_body_async(
@@ -51505,6 +51490,8 @@ async def _build_openai_passthrough_body_async(
         _request_has_image(payload)
         or _preserve_probe_pending(llama_backend)
         or is_ollama_manifest_ref(getattr(llama_backend, "model_identifier", None) or "")
+        # A resumed thought is tokenized against llama-server to size its budget.
+        or _continue_final_message(payload, thought = True)
     ):
         return await asyncio.to_thread(
             _build_openai_passthrough_body,
@@ -51859,6 +51846,7 @@ async def _openai_passthrough_stream_admitted(
                 and _apply_passthrough_truncation(err_text)
             ):
                 _truncate_budget -= 1
+                await _resize_resumed_thought_budget(body, llama_backend, _truncate_policy)
                 continue
             try:
                 await client.aclose()
@@ -52076,6 +52064,7 @@ async def _openai_passthrough_stream_admitted(
                         and _apply_passthrough_truncation(err_text)
                     ):
                         _truncate_budget -= 1
+                        await _resize_resumed_thought_budget(body, llama_backend, _truncate_policy)
                         send_task = _dispatch()
                         continue
 
@@ -52580,6 +52569,7 @@ async def _openai_passthrough_non_streaming_upstream(
                 and _apply_nonstream_truncation(resp.text)
             ):
                 _truncate_budget -= 1
+                await _resize_resumed_thought_budget(body, llama_backend, _truncate_policy)
                 continue
             api_monitor.fail(monitor_id, resp.text[:500])
             raise _openai_passthrough_error(resp.status_code, resp.text)

@@ -3939,7 +3939,7 @@ def scan_exported_models(
 
     try:
         for run_dir in exports_path.iterdir():
-            if not run_dir.is_dir() or not within_account(run_dir):
+            if run_dir.name.startswith(".") or not run_dir.is_dir() or not within_account(run_dir):
                 continue
 
             # mmproj and imatrix files beside the weights are not main models.
