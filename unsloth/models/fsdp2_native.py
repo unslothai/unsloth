@@ -2171,23 +2171,30 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         layout.replicate_frozen = False
         layout.root_only = False
         layout.reasons.append("replicate_frozen=False (fully_shard has no ignored_params)")
-    from .fsdp2_reduce import half_transport_enabled
+    from .fsdp2_reduce import half_transport_mode
 
-    # The opt-in 16-bit reduce transport changes which collective runs, so its switch rides this agreement.
-    layout.fits, layout.replicate_frozen, layout.root_only, layout.prefetch, half_transport = (
-        _agree_over_ranks(
-            dist,
-            device,
-            [
-                layout.fits,
-                layout.replicate_frozen,
-                layout.root_only,
-                layout.prefetch,
-                half_transport_enabled(),
-            ],
-            config.mesh,
-        )
+    transport_mode = half_transport_mode()
+    (
+        layout.fits,
+        layout.replicate_frozen,
+        layout.root_only,
+        layout.prefetch,
+        transport_allowed,
+        transport_forced,
+    ) = _agree_over_ranks(
+        dist,
+        device,
+        [
+            layout.fits,
+            layout.replicate_frozen,
+            layout.root_only,
+            layout.prefetch,
+            transport_mode != "off",
+            transport_mode == "on",
+        ],
+        config.mesh,
     )
+    half_transport = "on" if transport_forced else ("auto" if transport_allowed else "off")
     # reshard_after_forward is derived from `fits` (when not set by config / env): derive it again from
     # the agreed value, or a rank that fit alone keeps its blocks gathered while the others reshard, and
     # their backward collectives no longer match.
@@ -2433,7 +2440,6 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     _mark_expert_groups(model)  # before half transport binds group.post_backward per instance
     from .fsdp2_reduce import install_half_transport_reduce
 
-    # Opt-in: 16-bit grads cross the wire and add in float32 (half the bytes); off by default.
     model._unsloth_fsdp2_half_transport = install_half_transport_reduce(
         [*wrapped, *model._unsloth_fsdp2_extra_units, model], enabled = half_transport
     )
