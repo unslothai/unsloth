@@ -7560,14 +7560,12 @@ def _unsloth_grpo_truncation_warn(trainer, mode):
         return
     step = int(getattr(trainer.state, "global_step", 0))
     max_length = getattr(trainer.args, "max_completion_length", None)
-    # Explicit loss_type = 'dapo' turns masking on by default, so the usual advice may already be applied.
     masked = getattr(trainer, "mask_truncated_completions", None)
     if masked is None:
         masked = getattr(trainer.args, "mask_truncated_completions", False)
     from unsloth_zoo.log import logger as _unsloth_logger
 
     if masked and rate >= 1.0:
-        # Every row is masked out of the loss: loss and gradients are exactly 0. Warn once per run.
         if not trainer.__dict__.get("_unsloth_truncation_all_masked_warned", False):
             trainer._unsloth_truncation_all_masked_warned = True
             _unsloth_logger.warning(

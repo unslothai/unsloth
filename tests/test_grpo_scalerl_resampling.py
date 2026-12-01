@@ -292,8 +292,6 @@ def test_truncation_warning(monkeypatch, caplog):
 
 
 def test_truncation_warning_all_masked(monkeypatch, caplog):
-    # Explicit loss_type = 'dapo' turns mask_truncated_completions on: with every completion truncated
-    # the step has no tokens left, so the warning must not advise turning masking on.
     monkeypatch.delenv("UNSLOTH_GRPO_TRUNCATION_WARN", raising = False)
     from unsloth_zoo.log import logger as zl
 
@@ -306,18 +304,16 @@ def test_truncation_warning_all_masked(monkeypatch, caplog):
         assert "set mask_truncated_completions = False" in caplog.text
         assert "set mask_truncated_completions = True" not in caplog.text
         caplog.clear()
-        for step in (1, 60, 500):  # once per run, not every 50 steps
+        for step in (1, 60, 500):
             t.state.global_step = step
             R._unsloth_grpo_truncation_warn(t, "train")
         assert caplog.text == ""
-        # Masking on but some rows kept: the usual warning, without the already-applied advice.
         t = _trunc_trainer(0.5, 0)
         t.args.mask_truncated_completions = True
         R._unsloth_grpo_truncation_warn(t, "train")
         assert "50% of completions hit max_completion_length" in caplog.text
         assert "set mask_truncated_completions = True" not in caplog.text
         caplog.clear()
-        # Masking off, all truncated: unchanged advice.
         R._unsloth_grpo_truncation_warn(_trunc_trainer(1.0), "train")
         assert "set mask_truncated_completions = True" in caplog.text
         assert "learns nothing" not in caplog.text
