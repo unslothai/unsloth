@@ -1561,6 +1561,7 @@ class TestHealthWaitMeasuresStalls:
         import psutil
 
         from core.inference import llama_cpp
+
         clock = _types.SimpleNamespace(now = 0.0)
         fake_time = _types.SimpleNamespace(monotonic = lambda: clock.now)
         monkeypatch.setattr(llama_cpp, "time", fake_time)
