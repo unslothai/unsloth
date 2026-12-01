@@ -415,3 +415,51 @@ def test_dflash_compute_reserve_covers_the_measurement_without_double_counting(d
     measured = _DFLASH_MEASURED_COMPUTE_MIB[drafter]
     assert reserve >= measured
     assert reserve - max(_DFLASH_MEASURED_COMPUTE_MIB.values()) < 8
+
+
+@pytest.mark.parametrize("extras, n_cpu_moe", [(["-ot", "exps=CPU"], None), ([], 4)])
+def test_a_skipped_nextn_block_keeps_the_expert_placement(tmp_path, monkeypatch, extras, n_cpu_moe):
+    """MTP off: the tensor table still matched the file with the skipped NextN block's bytes in it,
+    so on a real model (block far above the header slack) the experts on the CPU went unplaced."""
+    from types import SimpleNamespace
+
+    import routes.inference as ri
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    arch, path = "qwen35moe", tmp_path / "qwen35moe.gguf"
+    kv = {f"{arch}.block_count": 5, f"{arch}.embedding_length": 64}
+    kv.update({f"{arch}.nextn_predict_layers": 1, f"{arch}.expert_count": 8})
+    kv[f"{arch}.expert_used_count"] = 2
+    tensors = [("token_embd.weight", 4096), ("output.weight", 4096)]
+    for block in range(4):
+        tensors += [(f"blk.{block}.attn_norm.weight", 64), (f"blk.{block}.ffn_up_exps.weight", MIB)]
+    tensors += [("blk.4.nextn.eh_proj.weight", 8192), ("blk.4.ffn_up_exps.weight", 2 * MIB)]
+    _write_gguf(path, arch, kv, tensors)
+    config = SimpleNamespace(
+        identifier = "local/model", gguf_file = str(path), is_gguf = True, gguf_mmproj_file = None
+    )
+    file_bytes = path.stat().st_size
+    monkeypatch.setattr(ri, "_gguf_resident_file_gb", lambda cfg, **kw: file_bytes / 1024**3)
+    monkeypatch.setattr(ri, "_estimate_host_has_no_gpu", lambda: False)
+    monkeypatch.setattr(ri, "_embedded_mtp_engages", lambda *a, **k: False)
+    monkeypatch.setattr(LlamaCppBackend, "probe_build_number", classmethod(lambda cls, *a: 10300))
+    # Scaled down with the model: the real block is hundreds of MiB against a 64 MiB slack.
+    monkeypatch.setattr(ri, "_TENSOR_TABLE_HEADER_SLACK", MIB)
+
+    def estimate(extras, n_cpu_moe):
+        ri._estimate_files_cache.clear()
+        return ri._gguf_memory_breakdown(
+            config,
+            str(path),
+            n_ctx = 512,
+            speculative_type = "off",
+            gpu_memory_mode = "manual",
+            gpu_layers = 99,
+            llama_extra_args = extras,
+            n_cpu_moe = n_cpu_moe,
+        )
+
+    placed = estimate(extras, n_cpu_moe)
+    assert not placed.placement_unmodelled
+    # 16 MiB of trunk experts go to the host; one block's 4 MiB is staged back for prompt processing.
+    assert estimate([], None).gpu_bytes - placed.gpu_bytes == 12 * MIB
