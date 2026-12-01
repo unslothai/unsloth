@@ -101,6 +101,23 @@ def _sigusr1_wanted():
     )
 
 
+def _os_sigusr1_is_default():
+    """Python reports SIG_DFL for handlers set outside it (faulthandler.register, C extensions): ask the OS."""
+    try:
+        import ctypes
+        import ctypes.util
+
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or None, use_errno = True)
+        old = ctypes.create_string_buffer(
+            512
+        )  # >= sizeof(struct sigaction); sa_handler comes first
+        if libc.sigaction(int(signal.SIGUSR1), None, old) != 0:
+            return True
+        return ctypes.c_void_p.from_buffer(old).value in (None, 0)
+    except Exception:
+        return True
+
+
 def _install_sigusr1(callback):
     if not _sigusr1_wanted():
         return False
@@ -111,6 +128,8 @@ def _install_sigusr1(callback):
         # Look through a leftover handler from an earlier Trainer; any other non-default handler stays.
         previous = getattr(current, "_unsloth_jit_previous", current)
         if previous is not signal.SIG_DFL:
+            return False
+        if current is signal.SIG_DFL and not _os_sigusr1_is_default():
             return False
 
         def _sigusr1_handler(signum, frame):

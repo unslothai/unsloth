@@ -256,3 +256,19 @@ def test_sigusr1_reaches_the_trainer_that_is_training():
     assert signal.getsignal(signal.SIGUSR1) is not signal.SIG_DFL
     first_cb.on_train_end(None, None, None)
     assert signal.getsignal(signal.SIGUSR1) is signal.SIG_DFL
+
+
+@sigusr1
+def test_sigusr1_keeps_a_native_handler():
+    # faulthandler.register sets SIGUSR1 outside Python: getsignal still says SIG_DFL.
+    import faulthandler
+    import signal
+
+    faulthandler.register(signal.SIGUSR1)
+    try:
+        trainer, callback = _trainer()
+        assert _module().install_jit_checkpoint_agreement(trainer)
+        assert getattr(callback, "_unsloth_sigusr1_handler", None) is None
+        assert signal.getsignal(signal.SIGUSR1) is signal.SIG_DFL
+    finally:
+        faulthandler.unregister(signal.SIGUSR1)
