@@ -21,12 +21,9 @@ PEFT's eval-time DoRA cache, DTensor / sharded weights, weights on another devic
 mismatched shapes. UNSLOTH_DORA_FACTORED_NORM=0 turns it off; UNSLOTH_DORA_TRITON=0 keeps the factored norm but
 computes the CUDA cross term with cuBLAS instead of the Triton kernel.
 
-The norm only changes when lora_A / lora_B / the base weight / the scaling change. Within one optimizer step (every
-gradient accumulation micro-batch and every gradient checkpointing recompute) it is the same value, so it is computed
-once per optimizer step and reused: keyed on the optimizer step count (fused optimizers update parameters without
-bumping _version), the _version, storage and identity of lora_A, lora_B and the base weight, the scaling and the
-output dtype. A traced forward reads it through an opaque custom op, so the check runs eagerly at run time and the
-compiled graph neither recompiles per step nor recomputes the norm. UNSLOTH_DORA_NORM_CACHE=0 recomputes it every call.
+The norm is cached per lora_A and recomputed only when the optimizer step count (fused optimizers skip _version),
+the version / storage of lora_A, lora_B or the base weight, the scaling or the dtype change. Traced forwards read it
+through an opaque custom op. UNSLOTH_DORA_NORM_CACHE=0 recomputes it every call.
 """
 
 import functools
@@ -259,7 +256,6 @@ def _count_optimizer_step(optimizer, args, kwargs):
 
 
 try:
-    # Same hook as the LoRA cast cache in kernels/utils.py, kept here so this file stays standalone.
     from torch.optim.optimizer import register_optimizer_step_post_hook
     register_optimizer_step_post_hook(_count_optimizer_step)
     _NORM_CACHE = os.environ.get("UNSLOTH_DORA_NORM_CACHE", "1") != "0"
@@ -275,7 +271,7 @@ def _version_key(t):
 
 
 def _cached_norm(weight, lora_A_weight, lora_B_weight, base_weight, scaling, dtype):
-    # Eager only. The cached tensor is replaced, never written in place: an autograd graph that saved it stays valid.
+    # Entries are replaced, never written in place, so a graph that saved one stays valid.
     if lora_A_weight.is_inference() or lora_B_weight.is_inference() or base_weight.is_inference():
         STATS["norm"] += 1
         return factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dtype)
@@ -298,6 +294,8 @@ def _cached_norm(weight, lora_A_weight, lora_B_weight, base_weight, scaling, dty
         and entry[1]() is lora_A_weight
         and entry[2]() is lora_B_weight
         and entry[3]() is base_weight
+        # A norm cached under inference_mode cannot be saved for backward outside it.
+        and (torch.is_inference_mode_enabled() or not entry[4].is_inference())
     ):
         STATS["norm_cached"] += 1
         return entry[4]

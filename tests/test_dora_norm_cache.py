@@ -192,6 +192,18 @@ def test_invalidated_by_scaling_load_adapter_merge_and_updates(dora_mod):
     assert torch.equal(out, _uncached(mod, model, ids))
 
 
+def test_inference_mode_norm_not_reused_for_training(dora_mod):
+    mod = dora_mod
+    mod._NORM_CACHE = True
+    model = _model()
+    ids = torch.randint(0, 128, (2, 12), generator = torch.Generator().manual_seed(2))
+    with torch.inference_mode():
+        model(input_ids = ids)
+    n = mod.STATS["norm"]
+    model(input_ids = ids, labels = ids).loss.backward()
+    assert mod.STATS["norm"] > n
+
+
 def test_kill_switch(dora_mod, monkeypatch):
     mod = dora_mod
     monkeypatch.setenv("UNSLOTH_DORA_NORM_CACHE", "0")
@@ -205,7 +217,9 @@ def test_kill_switch(dora_mod, monkeypatch):
 def test_compiled_forward_reads_the_cache(dora_mod, backend):
     mod = dora_mod
     if not mod._HAS_NORM_OP:
-        pytest.skip("no cudagraph_unsafe tag on this torch: a traced forward recomputes the norm")
+        pytest.skip(
+            reason = "torch without the cudagraph_unsafe tag registers no op, so there is nothing to test"
+        )
     mod._NORM_CACHE = True
     model = _model()
     ids = torch.randint(0, 128, (2, 12), generator = torch.Generator().manual_seed(2))
