@@ -254,6 +254,12 @@ test("gallery search ignores punctuation and drops empty groups", () => {
     ),
     ["openai_codex", "openai", "azure"],
   );
+  assert.deepEqual(
+    buildConnectionGallery(REGISTRY, "ai open").flatMap((group) =>
+      group.items.map((item) => item.providerType),
+    ),
+    ["openai_codex", "openai", "azure"],
+  );
   assert.deepEqual(buildConnectionGallery(REGISTRY, "zzz"), []);
 });
 
