@@ -1537,12 +1537,26 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
     def _dspark_capable(supported = True):
         """The sizing gate asks the binary whether it can run draft-dspark, so the
         probe must be stubbed or these assertions track the host's llama.cpp."""
+        from contextlib import ExitStack
+
         from core.inference.llama_cpp import LlamaCppBackend
-        return patch.object(
-            LlamaCppBackend,
-            "probe_server_capabilities",
-            classmethod(lambda cls, binary = None: {"supports_dspark": supported}),
+
+        stack = ExitStack()
+        stack.enter_context(
+            patch.object(
+                LlamaCppBackend,
+                "probe_server_capabilities",
+                classmethod(lambda cls, binary = None: {"supports_dspark": supported}),
+            )
         )
+        stack.enter_context(
+            patch.object(
+                LlamaCppBackend,
+                "_dspark_auto_build_allowed",
+                classmethod(lambda cls, binary = None: True),
+            )
+        )
+        return stack
 
     @staticmethod
     def _eagle3_capable(supported):
@@ -3032,6 +3046,7 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
                 layer_split = False,
                 flash_attn = True,
                 n_parallel = 1,
+                swa_full = False,
             ):
                 return 0
 

@@ -6,6 +6,7 @@ import test from "node:test";
 import type * as NpuApi from "../src/features/npu/api.ts";
 import * as displayName from "../src/features/npu/display-name.ts";
 import * as formatFastApiError from "../src/lib/format-fastapi-error.ts";
+import * as searchMatch from "../src/lib/search-match.ts";
 import * as sseJsonEvents from "../src/lib/sse-json-events.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -73,6 +74,7 @@ test("NPU search finds a model by its old id, its tag and its repo", () => {
       "@/features/auth": { authFetch: async () => new Response(null) },
       "@/features/auth/api": { authFetch: async () => new Response(null) },
       "@/lib/format-fastapi-error": formatFastApiError,
+      "@/lib/search-match": searchMatch,
       "@/lib/sse-json-events": sseJsonEvents,
       "./display-name": displayName,
     },
