@@ -19851,7 +19851,6 @@ def _checkpoint_variant_pipeline(state: Any) -> Optional[str]:
 
 
 def _state_flow_solvers(state: Any) -> bool:
-    """The load is a checkpoint the flow-matching solvers were gated on (diffusion_sampler.FLOW_SOLVER_BASES)."""
     return flow_solvers_allowed(getattr(state, "repo_id", None), getattr(state, "base_repo", None))
 
 

@@ -34,9 +34,7 @@ SCHEDULE_TYPES: dict[str, tuple[str, Optional[str]]] = {
     "karras": ("Karras", "use_karras_sigmas"),
     "exponential": ("Exponential", "use_exponential_sigmas"),
 }
-# Opt-in solvers for flow-matching models (diffusion_flow_solvers): id -> (label, solver kind). Offered only for
-# the checkpoints in FLOW_SOLVER_BASES, each gated on paired LPIPS at n=48 against a 4x-steps Euler reference
-# (round 16, r16-neon2#4): UniPC 2M at 21 of 25 steps sits closer to the reference than default Euler does.
+# Offered only for FLOW_SOLVER_BASES, gated on paired LPIPS at n=48 vs a 4x-step Euler reference (r16-neon2#4).
 FLOW_SAMPLERS: dict[str, tuple[str, str]] = {
     "unipc_2m": ("UniPC 2M", "unipc_2m"),
 }
@@ -96,7 +94,6 @@ def _options_for(scheduler_cls: type) -> tuple[tuple[str, str, tuple[str, ...]],
 
 
 def flow_solvers_allowed(*identifiers: Optional[str]) -> bool:
-    """True when a repo id (or its resolved base) names a checkpoint the flow solvers were gated on."""
     from .diffusion_families import canonical_base
     return any(
         identifier and canonical_base(str(identifier)).strip().lower() in FLOW_SOLVER_BASES
@@ -121,9 +118,6 @@ def _flow_options(scheduler: Any) -> list[dict[str, Any]]:
 
 
 def sampler_options(scheduler: Any, flow_solvers: bool = False) -> list[dict[str, Any]]:
-    """Empty for flow models with no compatible scheduler classes, hiding the control; cached per class.
-    ``flow_solvers``: the load is a checkpoint in FLOW_SOLVER_BASES, so a flow-matching Euler scheduler lists the
-    model default plus FLOW_SAMPLERS, each on the model's own schedule."""
     config = getattr(scheduler, "config", None) or {}
     if flow_solvers and scheduler is not None:
         flow = _flow_options(scheduler)
@@ -167,7 +161,7 @@ def build_scheduler(
     """``(scheduler, resolved schedule)`` for a request; scheduler None keeps ``resident`` as is.
 
     Built from the resident config, so prediction type and zero-SNR settings carry over. Raises
-    ValueError for a choice this model does not offer. ``flow_solvers`` as in ``sampler_options``."""
+    ValueError for a choice this model does not offer."""
     sampler = sampler or DEFAULT_SAMPLER
     schedule_type = schedule_type or AUTOMATIC_SCHEDULE
     if sampler not in SAMPLERS and sampler not in FLOW_SAMPLERS:

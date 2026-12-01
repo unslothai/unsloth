@@ -223,9 +223,6 @@ def test_route_refuses_a_sampler_the_engine_cannot_run():
     }
 
 
-# Flow-matching solvers (diffusion_flow_solvers): opt-in per checkpoint, on the model's own sigma grid.
-
-
 def _flow_euler(**kw):
     return diffusers.FlowMatchEulerDiscreteScheduler(**kw)
 
@@ -235,9 +232,7 @@ def test_flow_solvers_hidden_unless_the_checkpoint_was_gated():
     options = sampler_options(_flow_euler(shift = 3.0), flow_solvers = True)
     assert [o["id"] for o in options] == ["default", "unipc_2m"]
     assert all(o["schedule_types"] == ["automatic"] for o in options)
-    # An epsilon model keeps its own list whatever the flag says.
     assert [o["id"] for o in sampler_options(_sdxl(), flow_solvers = True)][-1] == "dpmpp_2m_sde"
-    # Stochastic flow sampling has no deterministic grid to drive.
     assert sampler_options(_flow_euler(stochastic_sampling = True), flow_solvers = True) == []
 
 
@@ -271,7 +266,6 @@ def test_flow_solver_keeps_the_resident_grid_and_signature():
     assert resolved is None
     assert isinstance(built, diffusers.FlowMatchEulerDiscreteScheduler)
     assert built.config == resident.config
-    # Pipelines pass sigmas / mu through retrieve_timesteps, which inspects the signature.
     assert {"sigmas", "mu"} <= set(inspect.signature(built.set_timesteps).parameters)
     sigmas = [1.0 - i / 20 for i in range(20)]
     resident.set_timesteps(sigmas = sigmas, mu = 0.69)

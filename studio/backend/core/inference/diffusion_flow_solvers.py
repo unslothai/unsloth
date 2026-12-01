@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Second-order multistep solvers for flow-matching models, on the model's own sigma grid.
-
-``flow_multistep(resident, kind)`` copies a ``FlowMatchEulerDiscreteScheduler`` (or a subclass such as MOSS-Image's)
-and swaps only its update rule: diffusers' ``UniPCMultistepScheduler`` (bh2, order 2) or
-``DPMSolverMultistepScheduler`` (dpmsolver++, order 2), both with ``use_flow_sigmas=True`` and
-``prediction_type="flow_prediction"``. ``set_timesteps`` (shift, dynamic mu, explicit sigma lists), ``sigmas``,
-``timesteps`` and ``scale_noise`` stay the resident's, so the pipeline samples the same grid it always does; one
-denoiser call per step, as Euler. No torch / diffusers imports at module level."""
+"""UniPC / DPM++ 2M steps on a deterministic flow-Euler scheduler's sigma grid; no torch/diffusers at module level."""
 
 from __future__ import annotations
 
@@ -19,7 +12,6 @@ _INNER_ATTR = "_unsloth_flow_inner"
 
 
 def is_flow_euler(scheduler: Any) -> bool:
-    """A deterministic FlowMatchEulerDiscreteScheduler (or subclass) the solvers can drive."""
     if scheduler is None:
         return False
     names = {c.__name__ for c in type(scheduler).__mro__}
@@ -50,14 +42,13 @@ def _inner(kind: str) -> Any:
 
 
 def _sync_inner(outer: Any) -> None:
-    """Point the solver at the outer grid (ending in sigma 0) and clear its multistep history."""
     import torch
 
     inner = getattr(outer, _INNER_ATTR)
     sigmas = outer.sigmas.detach().to("cpu", torch.float32)
     steps = int(sigmas.numel()) - 1
     inner.sigmas = sigmas
-    # Only the count matters to the solver (order warm-up and the final step); the outer timesteps drive the model.
+    # Only the step count matters to the solver; the outer timesteps drive the model.
     inner.timesteps = torch.arange(steps, dtype = torch.int64)
     inner.num_inference_steps = steps
     order = inner.config.solver_order
@@ -74,7 +65,7 @@ def _sync_inner(outer: Any) -> None:
 def _make_set_timesteps(base: type) -> Any:
     from functools import wraps
 
-    # wraps keeps the base signature: diffusers' retrieve_timesteps inspects it for ``sigmas`` / ``mu``.
+    # wraps keeps the base signature: retrieve_timesteps inspects it for sigmas / mu.
     @wraps(base.set_timesteps)
     def set_timesteps(self, *args, **kwargs):
         out = base.set_timesteps(self, *args, **kwargs)
@@ -101,7 +92,6 @@ def _step(
     if inner.num_inference_steps != int(self.sigmas.numel()) - 1:
         _sync_inner(self)
     inner._step_index = int(self.step_index)
-    # fp32 update like the Euler step; the result goes back in the model output's dtype, as Euler's does.
     prev = inner.step(
         model_output.to(torch.float32), timestep, sample.to(torch.float32), return_dict = False
     )[0]
@@ -120,7 +110,6 @@ _CLASSES: dict = {}
 
 
 def flow_multistep(resident: Any, kind: str) -> Any:
-    """A copy of ``resident`` that steps with ``kind``; raises ValueError for a scheduler it cannot drive."""
     if kind not in FLOW_SOLVER_KINDS:
         raise ValueError(f"Unknown flow solver '{kind}'.")
     if not is_flow_euler(resident):
