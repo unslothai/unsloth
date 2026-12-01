@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import test, { type TestContext } from "node:test";
+
+import { installLocalStorageFake } from "./helpers/kit.ts";
+import { drainMockedTimers, enableCountedTimers } from "./helpers/mock-timer-drain.ts";
+
+const { store: localStorageFake } = installLocalStorageFake();
+localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
+register("./thread-sampling-resolver.mjs", import.meta.url);
+
+const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
+const { threadRows } = await import("./helpers/store-stubs/chat-history-storage.ts");
+const { editedSamplingKey, mergeBackendRecommendedInference } = await import(
+  "../src/features/chat/presets/preset-policy.ts"
+);
+const { sanitizeThreadScopedSettings } = await import(
+  "../src/features/chat/utils/thread-scoped-settings.ts"
+);
+
+const STORE_URL = new URL(
+  "../src/features/chat/stores/chat-runtime-store.ts",
+  import.meta.url,
+).href;
+const QWEN_PARAMS_URL = new URL(
+  "../src/features/chat/utils/qwen-params.ts",
+  import.meta.url,
+).href;
+
+const GEMMA = "unsloth/gemma-4-E2B-it-GGUF";
+const LLAMA = "unsloth/Llama-3.2-1B-Instruct-GGUF";
+const QWEN = "unsloth/Qwen3.5-9B-GGUF";
+const CONTEXT = 8192;
+const RECOMMENDED: Record<string, Record<string, number>> = {
+  [GEMMA]: { temperature: 1, top_p: 0.95, top_k: 64, min_p: 0, presence_penalty: 0 },
+  [QWEN]: { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0, presence_penalty: 1.5 },
+  [LLAMA]: { temperature: 1.5, top_p: 0.95, top_k: -1, min_p: 0.1, presence_penalty: 0 },
+};
+
+type State = Record<string, (...args: never[]) => unknown> & {
+  params: Record<string, unknown>;
+  activePresetSource: string;
+  presetEditedKeys: string[];
+};
+
+interface Store {
+  useChatRuntimeStore: { getState: () => State };
+  beginThreadScopedPairing: (threadId: string) => void;
+  awaitStartedThreadScopedSettingsWrites: () => Promise<void>;
+}
+
+let scenario = 0;
+
+async function world(t: TestContext) {
+  const tick = enableCountedTimers(t);
+  scenario += 1;
+  settingsHttp.settings = {};
+  settingsHttp.puts.length = 0;
+  threadRows.reset();
+  const mod = (await import(`${STORE_URL}?scenario=edit-scope-${scenario}`)) as Store;
+  const qwen = (await import(`${QWEN_PARAMS_URL}?scenario=edit-scope-${scenario}`)) as {
+    applyQwenThinkingParams: (on: boolean) => void;
+  };
+  const state = () => mod.useChatRuntimeStore.getState();
+  const drain = () =>
+    drainMockedTimers(tick, {
+      label: "edit-scope drain",
+      barrier: () => mod.awaitStartedThreadScopedSettingsWrites(),
+    });
+  await state().hydratePersistedSettings();
+  return {
+    state,
+    drain,
+    think: qwen.applyQwenThinkingParams,
+    open(threadId: string) {
+      state().setActiveThreadId(threadId as never);
+      mod.beginThreadScopedPairing(threadId);
+      const row = threadRows.rows.get(threadId);
+      state().applyThreadScopedSettings(
+        threadId as never,
+        (row ? sanitizeThreadScopedSettings(row) : null) as never,
+      );
+    },
+    newChat() {
+      state().setActiveThreadId(null as never);
+      state().applyThreadScopedSettings(null as never, null as never);
+    },
+    load(modelId: string) {
+      const live = state();
+      live.setParams(
+        mergeBackendRecommendedInference({
+          current: live.params as never,
+          response: { inference: RECOMMENDED[modelId], is_gguf: true, context_length: CONTEXT },
+          modelId,
+          presetSource: live.activePresetSource as never,
+          presetEditedKeys: live.presetEditedKeys as never,
+          loadedContextLength: CONTEXT,
+        }) as never,
+        { fromModelDefaults: true, maxTokensCap: CONTEXT } as never,
+      );
+    },
+    moveTemperature(value: number) {
+      state().setActivePresetSource("modified" as never, editedSamplingKey("temperature") as never);
+      state().setParams({ ...state().params, temperature: value } as never);
+    },
+  };
+}
+
+test("a temperature set in one chat leaves the next chat's model on its own recommendation", async (t) => {
+  const w = await world(t);
+  w.open("A");
+  w.load(GEMMA);
+  await w.drain();
+  w.moveTemperature(0);
+  await w.drain();
+  assert.equal(w.state().params.temperature, 0);
+
+  w.newChat();
+  w.load(LLAMA);
+  await w.drain();
+  assert.equal(w.state().params.temperature, 1.5);
+
+  w.open("A");
+  await w.drain();
+  assert.equal(w.state().params.temperature, 0);
+  assert.equal(threadRows.rows.get("A")?.temperature, 0);
+});
+
+test("a temperature set in a chat still holds when that chat switches model", async (t) => {
+  const w = await world(t);
+  w.open("A");
+  w.load(GEMMA);
+  await w.drain();
+  w.moveTemperature(0.2);
+  await w.drain();
+  w.load(LLAMA);
+  await w.drain();
+  assert.equal(w.state().params.temperature, 0.2);
+});
+
+test("a temperature set with no chat open still carries over to the next model", async (t) => {
+  const w = await world(t);
+  w.newChat();
+  w.load(GEMMA);
+  w.moveTemperature(0.2);
+  await w.drain();
+  w.load(LLAMA);
+  await w.drain();
+  assert.equal(w.state().params.temperature, 0.2);
+  assert.deepEqual(w.state().presetEditedKeys, ["temperature"]);
+});
+
+test("the Qwen thinking switch keeps a temperature set in the open chat", async (t) => {
+  const w = await world(t);
+  w.open("A");
+  w.load(QWEN);
+  await w.drain();
+  w.moveTemperature(0.2);
+  await w.drain();
+  w.think(false);
+  await w.drain();
+  assert.equal(w.state().params.temperature, 0.2);
+  assert.equal(w.state().params.topP, 0.8);
+
+  w.open("B");
+  await w.drain();
+  w.think(false);
+  await w.drain();
+  assert.equal(w.state().params.temperature, 0.7);
+});

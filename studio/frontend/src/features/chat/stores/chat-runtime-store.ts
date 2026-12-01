@@ -1356,6 +1356,17 @@ function restoreThreadScopedParams(params: InferenceParams): InferenceParams {
   return hasKeys(kept) ? { ...params, ...kept } : params;
 }
 
+export function chatSamplingKeys(): RecommendedSamplingKey[] {
+  return RECOMMENDED_SAMPLING_KEYS.filter(
+    (key) =>
+      isThreadScopedParamKey(key) &&
+      firstSetThreadScopedValue(
+        heldThreadScopedParamValue(key),
+        threadScopedOverride(key),
+      ) !== undefined,
+  );
+}
+
 function withoutActiveThreadParams(
   state: ChatRuntimeStore,
   params: InferenceParams,
@@ -5374,6 +5385,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }),
   setActivePresetSource: (activePresetSource, editedKey) => {
     let returnedToBuiltInDefault = false;
+    const heldKey =
+      editedKey && !(threadCapturesSampling() && isThreadScopedParamKey(editedKey))
+        ? editedKey
+        : undefined;
     set((state) => {
       returnedToBuiltInDefault =
         activePresetSource === "builtin-default" &&
@@ -5384,12 +5399,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         activePresetSource,
         [
           ...state.presetEditedKeys,
-          ...(editedKey ? [editedKey] : []),
+          ...(heldKey ? [heldKey] : []),
         ],
       );
       saveSettingsPatch({
         activePresetSource,
-        presetEditedKeys: presetEditedKeysPatch(activePresetSource, editedKey),
+        presetEditedKeys: presetEditedKeysPatch(activePresetSource, heldKey),
       });
       return { activePresetSource, presetEditedKeys };
     });
