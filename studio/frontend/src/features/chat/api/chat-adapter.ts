@@ -4775,13 +4775,16 @@ export function createOpenAIStreamAdapter(
         releasePreStreamRunForThreadIds([unstable_threadId, resolvedThreadId]);
       const queuedRunSettings = consumeQueuedChatRunSettings(resolvedThreadId);
       let queuedEmptyModelRuntime: QueuedResolvedModelRuntime | null = null;
+      // Once per send: a Deep Research handoff re-entering here would overwrite a pick made mid-turn.
+      let runModelPersisted = false;
       const persistRunModel = async (
         modelId: string,
         modelGgufVariant: string | null,
       ) => {
-        if (!resolvedThreadId || !modelId) {
+        if (!resolvedThreadId || !modelId || runModelPersisted) {
           return;
         }
+        runModelPersisted = true;
         // Queued with picker saves and read fresh at the head of the queue: the later of a send and a pick stays.
         await persistChatModelSelection(
           resolvedThreadId,

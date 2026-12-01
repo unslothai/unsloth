@@ -730,8 +730,13 @@ test("a chat thread keeps the GGUF variant it started on", () => {
 test("a send records the model and GGUF variant it ran on", () => {
   const persistence = slice(
     adapter,
-    "const persistRunModel",
+    "let runModelPersisted = false;",
     "if (queuedRunSettings)",
+  );
+  // The Deep Research handoff calls it again with the turn's model; only the send's first call writes.
+  assert.match(
+    persistence,
+    /if \(!resolvedThreadId \|\| !modelId \|\| runModelPersisted\) \{\s*return;\s*\}\s*runModelPersisted = true;/,
   );
   assert.match(persistence, /modelGgufVariant: string \| null/);
   assert.match(persistence, /modelGgufVariant,/);
