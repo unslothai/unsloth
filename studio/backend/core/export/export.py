@@ -941,6 +941,40 @@ def _cached_hub_adapter_commit(checkpoint_path: str) -> Optional[str]:
     return commit if re.fullmatch(r"[0-9a-f]{40}", commit) else None
 
 
+_TRAINING_PRECISION_KEYS = ("unsloth_training_method", "unsloth_load_in_4bit")
+
+
+def _training_precision(checkpoint_path) -> dict:
+    if not checkpoint_path:
+        return {}
+    config_path = os.path.join(checkpoint_path, "adapter_config.json")
+    if not os.path.isfile(config_path):
+        try:
+            from huggingface_hub import try_to_load_from_cache
+            config_path = try_to_load_from_cache(checkpoint_path, "adapter_config.json")
+        except Exception:
+            return {}
+        if not isinstance(config_path, str):
+            return {}
+    try:
+        with open(config_path, encoding = "utf-8-sig") as f:
+            config = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(config, dict):
+        return {}
+    return {key: config[key] for key in _TRAINING_PRECISION_KEYS if key in config}
+
+
+def _stamp_training_precision(adapter_dir: str, fields: dict) -> None:
+    config_path = os.path.join(adapter_dir, "adapter_config.json")
+    with open(config_path, encoding = "utf-8") as f:
+        config = json.load(f)
+    config.update(fields)
+    with open(config_path, "w", encoding = "utf-8") as f:
+        json.dump(config, f, indent = 2)
+
+
 class ExportBackend:
     # {"layout", "adapter_only"} for a decision checkpoint (GGUF only), else None.
     decision: Optional[dict] = None
@@ -3014,6 +3048,7 @@ class ExportBackend:
                 )
             return final_ggufs
 
+        precision = _training_precision(self.current_checkpoint)
         output_path: Optional[str] = None
         save_dir_was_empty = False
         try:
@@ -3048,6 +3083,8 @@ class ExportBackend:
                     self._save_mlx_adapter(save_directory, resolved_format)
                 else:
                     self.current_model.save_pretrained(save_directory)
+                    if precision:
+                        _stamp_training_precision(save_directory, precision)
                     self.current_tokenizer.save_pretrained(save_directory)
                     self._package_drafter_lora(save_directory)
                 self._write_export_metadata(save_directory)
@@ -3109,6 +3146,18 @@ class ExportBackend:
                     self.current_model.push_to_hub(repo_id, token = hf_token, private = private)
                     self.current_tokenizer.push_to_hub(repo_id, token = hf_token, private = private)
                     self._push_drafter_lora_manifest(hf_api, repo_id)
+                    if precision:
+                        with tempfile.TemporaryDirectory() as tmp_dir:
+                            hf_api.hf_hub_download(
+                                repo_id, "adapter_config.json", local_dir = tmp_dir
+                            )
+                            _stamp_training_precision(tmp_dir, precision)
+                            hf_api.upload_file(
+                                path_or_fileobj = os.path.join(tmp_dir, "adapter_config.json"),
+                                path_in_repo = "adapter_config.json",
+                                repo_id = repo_id,
+                                repo_type = "model",
+                            )
                 logger.info(f"Adapter pushed successfully to {repo_id}")
 
             return True, "LoRA adapter exported successfully", output_path
