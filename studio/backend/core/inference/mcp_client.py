@@ -222,6 +222,14 @@ class _PostTracker:
             with self.lock:
                 self.waiting.append(slot)
 
+    def rebind(self, slot: _PostSlot) -> None:
+        with self.lock:
+            if self.bound.get(slot.rid) is slot:
+                del self.bound[slot.rid]
+            slot.token = slot.rid = None
+            if slot.key is not None and slot not in self.waiting:
+                self.waiting.append(slot)
+
     def settle(self, slot: _PostSlot, abandoned: bool) -> None:
         with self.lock:
             if slot in self.waiting:
@@ -1032,6 +1040,43 @@ def _is_session_terminated(exc: BaseException) -> bool:
     )
 
 
+# SEP-2243: a modern server rejects a tools/call (unrun) with HeaderMismatch when the client mirrored no
+# Mcp-Param-* headers; the SDK only mirrors them for tools this session listed.
+_HEADER_MISMATCH = -32020
+
+
+def _is_header_mismatch(exc: BaseException) -> bool:
+    return _is_protocol_error(exc) and getattr(exc.error, "code", None) == _HEADER_MISMATCH
+
+
+def _speaks_param_headers(client) -> bool:
+    # Protocol versions are ISO dates; Mcp-Param-* start at 2026-07-28.
+    return str(getattr(client, "protocol_version", None) or "") >= "2026-07-28"
+
+
+async def _call_tool_with_param_headers(
+    client,
+    name: str,
+    args: dict,
+    config_check = None,
+):
+    """The spec's recovery, as in the mcp and Go SDK clients: on HeaderMismatch re-list tools and resend once."""
+    try:
+        return await client.call_tool(name, args, raise_on_error = False)
+    except Exception as exc:
+        if not _is_header_mismatch(exc):
+            raise
+    logger.info("MCP tool %r rejected for missing Mcp-Param-* headers; re-listing tools", name)
+    await client.list_tools()
+    if config_check is not None and not config_check():
+        raise RuntimeError("MCP server was updated or removed during the call")
+    # The resend is a new POST: bind it to this call's slot so a Stop or timeout still counts its reply.
+    call_slot = _CALL_SLOT.get()
+    if call_slot is not None:
+        call_slot[0].rebind(call_slot[1])
+    return await client.call_tool(name, args, raise_on_error = False)
+
+
 def _transport_dead(session) -> bool:
     """Only stdio can prove a transport dead; HTTP always reads unknown, so this returns False there."""
     client = getattr(session, "client", None)
@@ -1188,6 +1233,15 @@ class _McpSession:
             await client.__aenter__()
             # No await between: close() must see the client after a racing abort.
             self.client = client
+            # Discovery lists tools on another client: list here so the first call carries Mcp-Param-*.
+            if not is_stdio(self.url) and _speaks_param_headers(client):
+                probe = getattr(client, "list_tools_mcp", None) or client.list_tools
+                try:
+                    await asyncio.wait_for(probe(), _SESSION_LIVENESS_TIMEOUT)
+                except Exception:  # noqa: BLE001
+                    logger.debug(
+                        "MCP tools/list after connect failed for %s", self.url, exc_info = True
+                    )
             return client
 
         future = asyncio.run_coroutine_threadsafe(_open(), self.loop)
@@ -2191,6 +2245,13 @@ def _lift_inline_images(text: str) -> tuple[str, list[tuple[str, str]]]:
         value = json.loads(text)
     except (ValueError, RecursionError):
         return text, []
+    lifted, found = _lift_inline_image_values(value)
+    if not found:
+        return text, []
+    return json.dumps(lifted, ensure_ascii = False), found
+
+
+def _lift_inline_image_values(value: Any) -> tuple[Any, list[tuple[str, str]]]:
     found: list[tuple[str, str]] = []
 
     def lift(node: Any) -> Any:
@@ -2204,10 +2265,39 @@ def _lift_inline_images(text: str) -> tuple[str, list[tuple[str, str]]]:
             return [lift(item) for item in node]
         return node
 
-    lifted = lift(value)
-    if not found:
-        return text, []
-    return json.dumps(lifted, ensure_ascii = False), found
+    return lift(value), found
+
+
+def _same_json_value(decoded: Any, value: Any) -> bool:
+    # Python == treats JSON booleans as 0/1, even inside lists.
+    return decoded == value and json.dumps(decoded, sort_keys = True, allow_nan = False) == json.dumps(
+        value, sort_keys = True, allow_nan = False
+    )
+
+
+def _mirrors_structured_result(text: str, structured: Any, wrapped: Any) -> bool:
+    if text == wrapped:
+        return True
+    if wrapped is _MIRRORED and not text.lstrip().startswith("{"):
+        return False
+    try:
+        decoded = json.loads(text)
+        return _same_json_value(decoded, structured) or _same_json_value(decoded, wrapped)
+    except (TypeError, ValueError, RecursionError):
+        return False
+
+
+def _mirrors_split_list(blocks: list[Any], values: list[Any]) -> bool:
+    texts = [text for block in blocks if (text := _block_text(block)) is not None]
+    if not values or len(texts) != len(values):
+        return False
+    try:
+        return all(
+            text == value or _same_json_value(json.loads(text), value)
+            for text, value in zip(texts, values)
+        )
+    except (TypeError, ValueError, RecursionError):
+        return False
 
 
 def _flatten_result(result: Any, ui_resource_uri: Optional[str] = None) -> str:
@@ -2217,16 +2307,24 @@ def _flatten_result(result: Any, ui_resource_uri: Optional[str] = None) -> str:
     unshown = []
     payloads = set()
     omitted = 0
-    has_text = False
+    structured = getattr(result, "structured_content", None)
+    # FastMCP wraps non-object results under "result".
+    wrapped = (
+        structured.get("result", _MIRRORED)
+        if isinstance(structured, dict) and len(structured) == 1
+        else _MIRRORED
+    )
     budget = MAX_IMAGE_PAYLOAD_CHARS
     lifted = []
-    for block in getattr(result, "content", None) or []:
+    blocks = getattr(result, "content", None) or []
+    for block in blocks:
         text = _block_text(block)
         if text:
+            if structured is not None and _mirrors_structured_result(text, structured, wrapped):
+                structured = None
             text, inline_images = _lift_inline_images(text)
             lifted.extend(inline_images)
             parts.append(text)
-            has_text = True
             seed.append((block, None))
             continue
         link = _block_link(block)
@@ -2252,21 +2350,28 @@ def _flatten_result(result: Any, ui_resource_uri: Optional[str] = None) -> str:
             unshown.append(note)
             if data:
                 payloads.add(data)
+    if (
+        structured is not None
+        and isinstance(wrapped, list)
+        and _mirrors_split_list(blocks, wrapped)
+    ):
+        structured = None
+    payloads.update(data for data, _ in lifted)
+    # The filesystem server mirrors binary blocks in structured_content.
+    if structured is not None and payloads:
+        structured = _strip_payloads(structured, payloads)
+    if structured is not None and structured is not _MIRRORED:
+        structured, structured_images = _lift_inline_image_values(structured)
+        lifted.extend(structured_images)
+        parts.append(str(structured))
     # After the block images: the widget hands images out positionally to the image blocks in its seed.
     for data, mime in lifted:
-        payloads.add(data)
         if len(data) > budget:
             omitted += 1
             continue
         budget -= len(data)
         images.append({"data": data, "mimeType": mime})
     body = "\n".join(parts)
-    # the filesystem server mirrors binary blocks in structured_content; keep everything else
-    structured = None if has_text else getattr(result, "structured_content", None)
-    if structured is not None and payloads:
-        structured = _strip_payloads(structured, payloads)
-    if structured is not None and structured is not _MIRRORED:
-        body = f"{structured}\n{body}" if body else str(structured)
     if images or omitted or unshown:
         notes = []
         if images:
@@ -2339,8 +2444,14 @@ async def _race_tool_call(
     raise _MCPCancelled
 
 
+_CALL_SLOT: contextvars.ContextVar[Optional[tuple]] = contextvars.ContextVar(
+    "mcp_call_slot", default = None
+)
+
+
 async def _enqueued(tracker: _PostTracker, slot: _PostSlot, call) -> Any:
     tracker.enqueue(slot)
+    _CALL_SLOT.set((tracker, slot))
     return await call
 
 
@@ -2456,7 +2567,7 @@ def _call_session_tool(
                         slot,
                         dispatch(session.client)
                         if dispatch is not None
-                        else session.client.call_tool(name, args, raise_on_error = False),
+                        else _call_tool_with_param_headers(session.client, name, args, _config_ok),
                     ),
                     rem,
                     cancel_event,
@@ -2545,7 +2656,7 @@ def call_tool_sync(
             if config_check is not None and not config_check():
                 raise RuntimeError("MCP server was updated or removed while connecting")
             # raise_on_error=False so an is_error result keeps its image content.
-            return await client.call_tool(name, args, raise_on_error = False)
+            return await _call_tool_with_param_headers(client, name, args, config_check)
 
     try:
         if is_stdio(url) or (scope and not use_oauth):
@@ -2674,7 +2785,8 @@ def _ui_request_sync(
 def call_tool_structured_sync(
     url: str, headers: Optional[dict], name: str, args: dict, **kw
 ) -> dict:
-    dispatch = lambda client: client.call_tool(name, args, raise_on_error = False)  # noqa: E731
+    guard = kw.get("config_check")
+    dispatch = lambda client: _call_tool_with_param_headers(client, name, args, guard)  # noqa: E731
     label = f"MCP tool '{name}'"
     return _structured_result(
         _ui_request_sync(url, headers, label, dispatch, rpc = ("tools/call", name), **kw)

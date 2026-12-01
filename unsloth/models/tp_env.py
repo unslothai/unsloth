@@ -54,6 +54,7 @@ __all__ = [
 
 _UNSET = object()
 _LAYOUT = _UNSET
+_LAYOUT_SIGNATURE = None  # parallel_env.layout_signature() when _LAYOUT was read
 _DEPTH = {"load": 0, "peft": 0}
 _DDP_MESH = "_unsloth_tp_ddp_mesh"
 
@@ -61,21 +62,25 @@ _DDP_MESH = "_unsloth_tp_ddp_mesh"
 from ..parallel_env import PP_SCHEDULES as _PP_SCHEDULES  # noqa: F401  (old import path)
 from ..parallel_env import ParallelLayout as TPEnvLayout
 from ..parallel_env import _int_env  # noqa: F401
+from ..parallel_env import layout_signature as _layout_signature
 from ..parallel_env import read_layout as _read_layout
 
 
 def env_layout():
     """The layout from UNSLOTH_TP_SIZE (read once), or None when tensor parallelism is not requested."""
-    global _LAYOUT
+    global _LAYOUT, _LAYOUT_SIGNATURE
     if _LAYOUT is _UNSET:
-        _LAYOUT = _read_layout()
+        layout = _read_layout()
+        _LAYOUT_SIGNATURE = _layout_signature()
+        _LAYOUT = layout
     return _LAYOUT
 
 
 def _reset_env_layout():
     """Tests: read the environment again."""
-    global _LAYOUT
+    global _LAYOUT, _LAYOUT_SIGNATURE
     _LAYOUT = _UNSET
+    _LAYOUT_SIGNATURE = None
 
 
 def env_hint():
@@ -132,6 +137,11 @@ _REFUSED_PIPELINE_LOAD_FLAGS = (
 )
 
 
+def _gguf_packed_asked(values):
+    """The loader's rule (check_gguf_packed_request): `gguf_packed = True` together with a gguf_file."""
+    return bool(values.get("gguf_packed")) and bool(values.get("gguf_file"))
+
+
 def _bound(fn, args, kwargs):
     try:
         signature = inspect.signature(fn)
@@ -171,6 +181,7 @@ def tensor_parallel_env_load(fn):
                 from .ep_native import (
                     ep_env_load,
                     ep_refuse_fast_inference,
+                    ep_refuse_offload_layers,
                     ep_refuse_per_expert_lists,
                 )
 
@@ -178,6 +189,7 @@ def tensor_parallel_env_load(fn):
 
                 values = _bound(fn, args, kwargs)
                 ep_refuse_fast_inference(values)
+                ep_refuse_offload_layers(values)
                 refused = [what_ for key, what_ in _REFUSED_EP_LOAD_FLAGS if values.get(key)]
                 if refused:
                     raise NotImplementedError(
@@ -211,6 +223,14 @@ def tensor_parallel_env_load(fn):
             layout.pp > 1
         ):  # tensor parallel alone trains these; pipeline parallel v1 trains LoRA adapters
             refused += [what_ for key, what_ in _REFUSED_PIPELINE_LOAD_FLAGS if values.get(key)]
+        if layout.tp > 1 and _gguf_packed_asked(values):
+            # Before the load: tensor parallel shards dense weights only (apply_tensor_parallel refuses them too).
+            refused.append(
+                "packed GGUF weights (gguf_packed = True; load the gguf_file without gguf_packed to dequantize it "
+                "to 16-bit for tensor parallel"
+                + (", or set UNSLOTH_TP_SIZE=1 and keep UNSLOTH_PP_SIZE" if layout.pp > 1 else "")
+                + ")"
+            )
         if refused:
             raise NotImplementedError(
                 f"Unsloth: {layout.env_vars} ({what}) does not support "
@@ -392,8 +412,9 @@ def tensor_parallel_env_peft(fn):
     def get_peft_model(*args, **kwargs):
         layout = env_layout()
         if layout is None and not _DEPTH["peft"]:
-            from .ep_native import ep_env_apply, ep_env_size
+            from .ep_native import ep_env_apply, ep_env_size, ep_refuse_offload_layers
             if ep_env_size() > 1:  # expert parallel: shard the experts once LoRA is attached
+                ep_refuse_offload_layers(_bound(fn, args, kwargs))
                 _DEPTH["peft"] += 1
                 try:
                     out = fn(*args, **kwargs)

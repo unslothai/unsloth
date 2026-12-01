@@ -88,6 +88,13 @@ def _linear(x, weight, quant_state, bias):
         if bias is not None:
             out = out + bias
         return out.reshape(*x.shape[:-1], N)
+    if _U._SHIM_ROWS and x.numel() <= 16 * K and quant_state.dtype is not torch.float32:
+        # The bitsandbytes stand-in has no fused small batch GEMM: decode rows skip the full dequantize.
+        out = _U._shim_rows_linear(x.reshape(-1, K), weight, quant_state)
+        if out is not None:
+            if bias is not None:
+                out = out + bias
+            return out.reshape(*x.shape[:-1], quant_state.shape[0])
     return F.linear(x, _U.fast_dequantize(weight, quant_state, dtype = x.dtype), bias)
 
 
@@ -307,6 +314,8 @@ def install_bnb_nf4_override():
     _BNB_PICK, _BNB_FUSED_MAX_ROWS = _bnb_fused_heuristic() if _BNB_FUSED else (None, 1536)
     _FALLBACK["forward"] = current
     Linear4bit.forward = _nf4_forward
+    if _U._SHIM_ROWS:
+        _U.shim_rows_prepare()
     return True
 
 

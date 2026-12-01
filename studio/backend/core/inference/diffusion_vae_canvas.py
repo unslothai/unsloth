@@ -30,6 +30,7 @@ import inspect
 import os
 import threading
 import types
+import weakref
 from typing import Any, Optional
 
 CANVAS_ENV = "UNSLOTH_DIFFUSION_VAE_CANVAS"
@@ -292,7 +293,50 @@ def _is_rocm() -> bool:
 
 
 class _Replica:
-    __slots__ = ("graph", "stream", "static_in", "static_out", "done", "consumed", "bytes")
+    __slots__ = ("graph", "stream", "static_in", "static_out", "done", "consumed", "bytes", "pool")
+
+
+# Live TileGraphs: their private pools stay reserved, so _graph_held_cache_bytes must not credit them as reusable.
+_LIVE_TILE_GRAPHS: "weakref.WeakSet" = weakref.WeakSet()
+
+
+def _device_index(device: Any) -> Optional[int]:
+    index = getattr(device, "index", device)
+    try:
+        return None if index is None else int(index)
+    except (TypeError, ValueError):
+        return None
+
+
+def tile_graph_pool_free_bytes(device: Optional[int] = None) -> int:
+    """Unused bytes in live tile-graph private pools on ``device`` (all when None); over-counts if segments are
+    unreadable, which only makes a guard stricter."""
+    pools: set = set()
+    recorded = 0
+    for graphs in tuple(_LIVE_TILE_GRAPHS):
+        index = _device_index(graphs.device)
+        if device is not None and index is not None and index != int(device):
+            continue
+        for rep in tuple(graphs.replicas):
+            handle = getattr(rep, "pool", None)
+            if handle is None:
+                continue
+            pools.add(tuple(handle))
+            recorded += int(getattr(rep, "bytes", 0) or 0)
+    if not pools:
+        return 0
+    try:
+        from .diffusion_cuda_graph import _allocator_segments
+
+        free = 0
+        for seg in _allocator_segments():
+            if device is not None and seg.get("device", device) != device:
+                continue
+            if tuple(seg.get("segment_pool_id") or ()) in pools:
+                free += int(seg.get("total_size", 0)) - int(seg.get("allocated_size", 0))
+        return max(0, free)
+    except Exception:  # noqa: BLE001
+        return recorded
 
 
 class TileGraphs:
@@ -305,6 +349,7 @@ class TileGraphs:
         self.replicas: list = []
         self.failed: Optional[str] = None
         self.replays = 0
+        _LIVE_TILE_GRAPHS.add(self)
 
     @property
     def pool_bytes(self) -> int:
@@ -359,6 +404,7 @@ class TileGraphs:
                         raise
                 main.wait_stream(stream)
                 rep.bytes = max(0, torch.cuda.memory_reserved(self.device) - before)
+                rep.pool = pool
                 rep.graph, rep.stream, rep.static_in, rep.static_out = (
                     graph,
                     stream,

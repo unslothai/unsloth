@@ -66,6 +66,8 @@ SPILL_DIR_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST_SPILL_DIR"
 _SPILL_DISK_MARGIN_MIB = 2048
 # host bytes quantisation holds at once (bias, scale, D2H staging)
 _SPILL_TRANSIENT_MIB = 256
+# Same-width dense encoder: room for its mapped pages beside the int8 DiT; the cast keeps them mapped (no anon growth).
+_DENSE_TE_EMBED_FACTOR = 2
 _SPILL_ALIGN = 64
 _SPILL_PREFIX = "unsloth-int8-spill-"
 # a spill here would be RAM again
@@ -670,15 +672,17 @@ def _spill_choice(
     dit = sum(c.mib // 2 for n, c in converted.items() if n in INT8_DENOISER_NAMES)
     if not dit or spill_free_mib is None or spill_disabled():
         return False, route
-    short = available is not None and route + reserve > int(available)
-    if not (short or spill_forced()) or dit + _SPILL_DISK_MARGIN_MIB > int(spill_free_mib):
-        return False, route
     # route holds a widened encoder embedding only; a same-width one joins here
     embed = sum(
         c.embed_mib * _itemsize(compute) // _itemsize(c.dtype)
         for n, c in converted.items()
         if n.startswith("text_encoder") and not _widened_embed_mib(c, compute)
     )
+    short = available is not None and route + _DENSE_TE_EMBED_FACTOR * embed + reserve > int(
+        available
+    )
+    if not (short or spill_forced()) or dit + _SPILL_DISK_MARGIN_MIB > int(spill_free_mib):
+        return False, route
     return True, route - dit + embed + _SPILL_TRANSIENT_MIB
 
 
@@ -945,12 +949,66 @@ def cast_resident_(module: Any, device: Any, compute_dtype: Any) -> None:
                 sub._buffers[bname] = b.to(dev).to(dt)
 
 
-def prepare_streamed_encoder_(module: Any, compute_dtype: Any) -> int:
+def _mapped_cast_hook_class() -> Any:
+    """Layerwise cast that keeps the mapping: the stock hook's ``module.to(storage)`` swaps in anonymous copies."""
+    import torch
+    from diffusers.hooks.layerwise_casting import LayerwiseCastingHook
+
+    class MappedCastHook(LayerwiseCastingHook):
+        def initialize_hook(self, module: Any) -> Any:
+            return module
+
+        def pre_forward(self, module: Any, *args: Any, **kwargs: Any) -> Any:
+            return args, kwargs
+
+        def post_forward(self, module: Any, output: Any) -> Any:
+            return output
+
+        def new_forward(self, module: Any, *args: Any, **kwargs: Any) -> Any:
+            if (
+                type(module) is torch.nn.Embedding
+                and module.max_norm is None
+                and module.weight.dtype == self.storage_dtype
+                and len(args) + len(kwargs) == 1
+            ):
+                ids = args[0] if args else next(iter(kwargs.values()))
+                table = module.weight
+                rows = torch.nn.functional.embedding(
+                    ids.to(table.device),
+                    table,
+                    module.padding_idx,
+                    None,
+                    module.norm_type,
+                    module.scale_grad_by_freq,
+                    module.sparse,
+                )
+                return rows.to(self.compute_dtype).to(ids.device)
+            stored = [
+                (p, p.data)
+                for p in module.parameters(recurse = False)
+                if p.dtype == self.storage_dtype
+            ]
+            try:
+                for p, data in stored:
+                    p.data = data.to(self.compute_dtype, non_blocking = self.non_blocking)
+                return self.fn_ref.original_forward(*args, **kwargs)
+            finally:
+                for p, data in stored:
+                    p.data = data
+
+    return MappedCastHook
+
+
+def prepare_streamed_encoder_(
+    module: Any,
+    compute_dtype: Any,
+    keep_mapping: bool = True,
+) -> int:
     """Layerwise-cast a memory-mapped bf16 encoder (or a denoiser kept dense, ``dense_denoiser``): Linear / Embedding
     weights keep their stored dtype, everything else converts now, including the owner of the first float parameter
-    (``module.dtype`` sets the prompt-embedding dtype). Returns the MiB left memory-mapped."""
+    (``module.dtype`` sets the prompt-embedding dtype). Returns MiB left mapped."""
     import torch
-    from diffusers.hooks import apply_layerwise_casting
+    from diffusers.hooks import HookRegistry, apply_layerwise_casting
 
     keep = _keep_fp32_patterns(module)
     streamable = (torch.nn.Linear, torch.nn.Embedding)
@@ -970,11 +1028,27 @@ def prepare_streamed_encoder_(module: Any, compute_dtype: Any) -> int:
             if b is not None and b.dtype == torch.bfloat16 and b.dtype != want:
                 sub._buffers[bname] = b.to(want)
 
-    first_owner = None
-    for pname, p in module.named_parameters():
-        if p.is_floating_point():
-            first_owner = pname.rpartition(".")[0]
-            break
+    hook_cls = _mapped_cast_hook_class() if keep_mapping else None
+    floats = [
+        (pname.rpartition(".")[0], p)
+        for pname, p in module.named_parameters()
+        if p.is_floating_point()
+    ]
+    first_owner = floats[0][0] if floats else None
+    host_table = _host_table_owner(module) if keep_mapping and first_owner is not None else None
+    table_want = _want(first_owner) if first_owner is not None else None
+    if host_table is not None and host_table[0] == first_owner and table_want != torch.bfloat16:
+        # module.dtype reads the next float param once the table leaves
+        nxt = next(((o, p) for o, p in floats if o != first_owner), None)
+        if (
+            nxt is not None
+            and (_want(nxt[0]) if nxt[1].dtype == torch.bfloat16 else nxt[1].dtype) == table_want
+        ):
+            first_owner = nxt[0]
+        else:
+            host_table = None
+    else:
+        host_table = None
     streamed = 0
     with torch.no_grad():
         for mname, sub in module.named_modules():
@@ -988,17 +1062,96 @@ def prepare_streamed_encoder_(module: Any, compute_dtype: Any) -> int:
             ):
                 storage = sub.weight.dtype
                 streamed += sub.weight.numel() * sub.weight.element_size()
-                apply_layerwise_casting(
-                    sub,
-                    storage_dtype = storage,
-                    compute_dtype = want,
-                    skip_modules_pattern = None,
-                    skip_modules_classes = None,
-                )
+                if hook_cls is not None:
+                    HookRegistry.check_if_exists_or_initialize(sub).register_hook(
+                        hook_cls(storage, want, False), "layerwise_casting"
+                    )
+                else:
+                    apply_layerwise_casting(
+                        sub,
+                        storage_dtype = storage,
+                        compute_dtype = want,
+                        skip_modules_pattern = None,
+                        skip_modules_classes = None,
+                    )
                 sub._unsloth_mmap_streamed = True
                 continue
             _convert(sub, want)
+    if keep_mapping:
+        if not _host_token_table_(module) and host_table is not None:
+            _convert(host_table[1], _want(host_table[0]))
+        _host_resident_first_layer_(module)
     return streamed // _MIB
+
+
+HOST_TABLE_ATTR = "_unsloth_host_token_table"
+
+
+def _host_table_owner(module: Any) -> Optional[tuple[str, Any]]:
+    import torch
+
+    try:
+        emb = module.get_input_embeddings()
+    except Exception:  # noqa: BLE001
+        return None
+    if type(emb) is not torch.nn.Embedding or emb.max_norm is not None:
+        return None
+    table = emb._parameters.get("weight")
+    if table is None or table.device.type != "cpu" or table.dtype != torch.bfloat16:
+        return None
+    if sum(1 for m in module.modules() for p in m._parameters.values() if p is table) != 1:
+        return None
+    return next(((n, m) for n, m in module.named_modules() if m is emb), None)
+
+
+def _host_token_table_(module: Any) -> int:
+    """Take a streamed token table out of the parameter set so offload never streams it."""
+    import torch
+
+    try:
+        emb = module.get_input_embeddings()
+    except Exception:  # noqa: BLE001
+        return 0
+    if (
+        type(emb) is not torch.nn.Embedding
+        or not getattr(emb, "_unsloth_mmap_streamed", False)
+        or emb.max_norm is not None
+        or "weight" not in emb._parameters
+    ):
+        return 0
+    table = emb._parameters["weight"]
+    if table is None or table.device.type != "cpu":
+        return 0
+    owners = sum(1 for m in module.modules() for p in m._parameters.values() if p is table)
+    if owners != 1:
+        return 0  # tied: lm_head would still stream it
+    del emb._parameters["weight"]
+    emb.__dict__["weight"] = table
+    emb.__dict__[HOST_TABLE_ATTR] = True
+    return table.numel() * table.element_size() // _MIB
+
+
+def _host_resident_first_layer_(module: Any) -> int:
+    """Give the first decoder layer a host copy: every encode starts there, so it must not wait on the file."""
+    import torch
+
+    from .diffusion_te_truncate import _find_stack
+
+    try:
+        found = _find_stack(module)
+    except Exception:  # noqa: BLE001
+        found = None
+    if not found or not len(found[1]):
+        return 0
+    copied = 0
+    for sub in found[1][0].modules():
+        if not getattr(sub, "_unsloth_mmap_streamed", False):
+            continue
+        for p in sub.parameters(recurse = False):
+            if p.device.type == "cpu":
+                p.data = p.data.clone(memory_format = torch.contiguous_format)
+                copied += p.numel() * p.element_size()
+    return copied // _MIB
 
 
 # Small hosts drop mmapped encoder pages between prompts (FLUX.1 T5 on a 31 GB T4: ~7 GB re-read, 18-24 s/prompt).

@@ -178,7 +178,12 @@ except Exception:
     ALLOW_PREQUANTIZED_MODELS = False
     ALLOW_BITSANDBYTES = False
 else:
-    if not native_kernels_ready(_bnb_probe, DEVICE_TYPE):
+    if getattr(_bnb_probe, "__unsloth_shim__", False):
+        # Unsloth's NF4 stand-in (unsloth/bnb_shim): needs a CUDA / ROCm GPU for its kernels.
+        if DEVICE_TYPE not in ("cuda", "hip"):
+            ALLOW_PREQUANTIZED_MODELS = False
+            ALLOW_BITSANDBYTES = False
+    elif not native_kernels_ready(_bnb_probe, DEVICE_TYPE):
         ALLOW_PREQUANTIZED_MODELS = False
         ALLOW_BITSANDBYTES = False
     del _bnb_probe
@@ -629,8 +634,10 @@ def get_device_stats() -> tuple[str, str, float]:
 
 def clean_gpu_cache() -> None:
     """Clear GPU cache for current device type."""
-    if _DEVICE_MODULE is not None:
-        _DEVICE_MODULE.empty_cache()
+    # torch.cpu has no empty_cache: a CPU-only host has nothing to free.
+    empty_cache = getattr(_DEVICE_MODULE, "empty_cache", None)
+    if empty_cache is not None:
+        empty_cache()
 
 
 def get_current_device() -> int:

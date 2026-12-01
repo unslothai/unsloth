@@ -120,8 +120,18 @@ H3_IMAGE_DIT_BF16_GB = 66.3
 H3_IMAGE_DIT_TABLE_BF16_GB = 40.3
 H3_IMAGE_DIT_TABLE_INT8_GB = 21.9
 H3_IMAGE_VAE_GB = 2.34
+# The whole released Qwen3-VL-32B; what a stock-class load (or a local folder's files) is priced at.
 H3_IMAGE_TE_BF16_GB = 66.7
 H3_IMAGE_TE_INT8_GB = 27.2
+
+
+def _te_read_layers_gb(stock_gb: float) -> float:
+    from .video_minimax_h3_te import h3_te_read_layers_gb
+    return h3_te_read_layers_gb(stock_gb)
+
+
+# The bf16 encoder this backend loads: only the layers hidden_states[50] reads (no layers 50+, norm or head).
+H3_IMAGE_TE_BF16_READ_GB = _te_read_layers_gb(H3_IMAGE_TE_BF16_GB)
 
 PDD_HEADS_FILE = "pdd_fused_heads.safetensors"
 PDD_CONFIG_FILE = "pdd_config.json"
@@ -137,6 +147,10 @@ H3_IMAGE_BASE_PATTERNS = (
     "processor/*",
 )
 H3_IMAGE_DENSE_DIT_PATTERNS = (PDD_HEADS_FILE, "transformer/*")
+# What the encoder load reads from the text-encoder repo: the config alone beside the hosted int8 file, or the
+# released bf16 subfolder (config + index name the shards).
+H3_IMAGE_TE_CONFIG_FILE = "text_encoder/config.json"
+H3_IMAGE_TE_INDEX_FILE = "text_encoder/model.safetensors.index.json"
 
 # "0" keeps the dense AdaLN projections (diagnostic: the table is the default and exact to the dense math).
 ADALN_TABLE_ENV = "UNSLOTH_H3_IMAGE_ADALN_TABLE"
@@ -1819,7 +1833,8 @@ def dit_gb_for(scheme: Optional[str], table: bool = True) -> float:
 
 
 def te_gb_for(scheme: Optional[str]) -> float:
-    return H3_IMAGE_TE_INT8_GB if scheme == "int8" else H3_IMAGE_TE_BF16_GB
+    # Every bf16 encoder this backend loads itself is the read-layer one (load_h3_image_text_encoder).
+    return H3_IMAGE_TE_INT8_GB if scheme == "int8" else H3_IMAGE_TE_BF16_READ_GB
 
 
 # Device-side pieces that are not in the streamed lists: the DiT's refiner, embedders and heads (bf16 refiner,
@@ -2836,7 +2851,8 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         self._interrupt = False
         images = []
         done = 0
-        refusal = self._together_refusal(len(jobs))
+        refusal = self._together_refusal(len(jobs), (width, height, steps))
+        self._unsloth_h3_together_refusal = refusal
         if refusal is None:
             done, finished = self._render_together(
                 jobs,
@@ -3295,14 +3311,24 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             return "the stock forward runs each image"
         return None
 
-    def _together_refusal(self, images: int) -> Optional[str]:
-        """Why ``images`` images cannot denoise together; None = they can."""
+    def _together_refusal(
+        self,
+        images: int,
+        shape: Optional[tuple] = None,
+    ) -> Optional[str]:
+        """Why ``images`` images cannot denoise together; None = they can. ``shape``: the call's (width, height,
+        steps), which a resident DiT's Auto batched forward needs a race verdict for."""
         if images < 2 or self._placement() == PLACE_STREAM:
             return self._lockstep_refusal(images)
         if self._placement() == PLACE_SEQUENTIAL:
             return self._sequential_refusal()
-        if not h3_batch.batched_forward_enabled():
-            return f"{h3_batch.BATCHED_ENV} is not 1"
+        mode = h3_batch.batched_mode()
+        if mode == h3_batch.MODE_OFF:
+            return "the batched forward is off (forced by the env or a race arm)"
+        if mode == h3_batch.MODE_AUTO and (
+            shape is None or self._measured_size(images, *shape) is None
+        ):
+            return "no race on this card measured the batched forward faster at this size"
         if self._placement() not in (PLACE_RESIDENT, PLACE_DIT_RESIDENT):
             return "the DiT is offloaded"
         if not h3_image_forward_active(self.transformer):
@@ -3343,10 +3369,47 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             room = max(0.0, room - _module_gb_off(self.transformer, job["device"]))
         return room
 
+    def _measured_size(
+        self,
+        images: int,
+        width: Any,
+        height: Any,
+        steps: Any,
+        canvas: Any = None,
+    ) -> Optional[int]:
+        """Auto: ``images`` when a race on this load and card measured them faster as one batched call at this shape."""
+        from .diffusion_minimax_h3_image_batch_race import measured_size
+        try:
+            return measured_size(self, width, height, steps, images, canvas)
+        except Exception:  # noqa: BLE001 - no verdict: lockstep
+            return None
+
+    def _jobs_measured_size(self, jobs: list) -> Optional[int]:
+        """``_measured_size`` for set-up jobs: one output size, step count and canvas, else None."""
+        first = jobs[0]
+        keys = {
+            (
+                tuple(job.get("out_size") or ()),
+                int(job["steps"]),
+                tuple(job["stats"].get("canvas") or ()),
+            )
+            for job in jobs
+        }
+        if len(keys) != 1 or not first.get("out_size"):
+            return None
+        out_h, out_w = first["out_size"]
+        return self._measured_size(
+            len(jobs), out_w, out_h, int(first["steps"]), first["stats"].get("canvas")
+        )
+
     def _batch_cap(self, jobs: list, room: Optional[float]) -> int:
         if room is None or len(jobs) < 2 or self._compiled_blocks():
             return 1
-        if self._placement() == PLACE_SEQUENTIAL and not h3_batch.batched_forward_enabled():
+        mode = h3_batch.batched_mode()
+        if mode == h3_batch.MODE_OFF:
+            return 1
+        measured = self._jobs_measured_size(jobs) if mode == h3_batch.MODE_AUTO else None
+        if mode == h3_batch.MODE_AUTO and measured is None:
             return 1
         config = self.transformer.config
         hidden = int(getattr(config, "hidden_size", 5376))
@@ -3378,7 +3441,9 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             )
             for job in jobs
         )
-        return h3_batch.batch_cap(len(jobs), room, state, row, max(int(job["seq"]) for job in jobs))
+        return h3_batch.batch_cap(
+            len(jobs), room, state, row, max(int(job["seq"]) for job in jobs), measured = measured
+        )
 
     def _lockstep_room(self, job: dict) -> Optional[float]:
         """GB the plan leaves for more images beside ``job`` (set up), None = not priced."""
@@ -3432,6 +3497,9 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                 self._denoise_setup(job, transformer)
             if cap > 1:
                 batches = h3_batch.batch_groups(jobs, cap)
+                if h3_batch.batched_mode() == h3_batch.MODE_AUTO and len(batches) != 1:
+                    # Auto's verdict covers one call of every image; layout groups are sizes nobody raced
+                    batches = [[j] for j in range(len(jobs))]
             statics = None
             for i, t in enumerate(jobs[0]["timesteps"]):
                 if self.interrupt:
@@ -4090,6 +4158,30 @@ def h3_image_te_scheme(requested: Optional[str]) -> Optional[str]:
     return None if str(requested or "").strip().lower() in DENSE_TE_REQUESTS else "int8"
 
 
+def h3_image_te_fetch_repo(
+    text_encoder_repo: str,
+    scheme: Optional[str],
+    cache_dir: Optional[str] = None,
+) -> str:
+    """The repo the encoder's files are fetched from: the byte-identical unsloth mirror of ``text_encoder_repo``,
+    unless the path is local, the upstream is already cached, or ``UNSLOTH_DIFFUSION_NO_MIRROR`` is set."""
+    from .diffusion_families import _root_holds_upstream, prefer_ungated_mirror
+
+    files = (
+        (H3_IMAGE_TE_CONFIG_FILE,)
+        if scheme == "int8"
+        else (H3_IMAGE_TE_CONFIG_FILE, H3_IMAGE_TE_INDEX_FILE)
+    )
+    # The loader reads the caller's cache_dir, not only the active hub cache: an upstream copy there keeps the upstream.
+    if cache_dir and not os.environ.get("UNSLOTH_DIFFUSION_NO_MIRROR", "").strip():
+        try:
+            if _root_holds_upstream(Path(cache_dir), text_encoder_repo, files):
+                return text_encoder_repo
+        except Exception:  # noqa: BLE001 - an unreadable cache_dir just means "not cached"
+            pass
+    return prefer_ungated_mirror(text_encoder_repo, files = files)
+
+
 def planned_dit_scheme(
     transformer_quant: Optional[str],
     device: Any,
@@ -4706,8 +4798,11 @@ def read_lora_deltas(loras: Sequence[tuple], into: Optional[dict] = None) -> dic
     """``{diffusers module path: [(A, B, scale * weight), ...]}`` for ``[(path, weight), ...]`` LoRA files in the
     diffusers / PEFT layout (``<module>.lora_A.weight`` + ``lora_B``, or ``lora_down`` / ``lora_up`` + ``.alpha``).
     The scale is ``lora_alpha / r`` from the file's adapter config (``/ sqrt(r)`` under rsLoRA), else ``alpha / r``
-    from an ``.alpha`` key, else 1 (alpha = r, as diffusers reads a file without either)."""
+    from an ``.alpha`` key, else 1 (alpha = r, as diffusers reads a file without either). Kohya ``lora_unet_`` names
+    read as the native module they spell."""
     from safetensors.torch import load_file
+
+    from .video_lora import h3_kohya_module
 
     out = into if into is not None else {}
     for path, weight in loras:
@@ -4729,7 +4824,9 @@ def read_lora_deltas(loras: Sequence[tuple], into: Optional[dict] = None) -> dic
             ):
                 hit = next((sfx for sfx in suffixes if name.endswith(sfx)), None)
                 if hit is not None:
-                    parts.setdefault(name[: -len(hit)], {})[slot] = tensor
+                    module = name[: -len(hit)]
+                    # musubi-tuner's kohya spelling of the native names: the same module, read as its dotted path
+                    parts.setdefault(h3_kohya_module(module) or module, {})[slot] = tensor
                     break
         if not parts:
             raise ValueError(f"{Path(str(path)).name} holds no LoRA weights this loader recognises")
@@ -4742,7 +4839,8 @@ def read_lora_deltas(loras: Sequence[tuple], into: Optional[dict] = None) -> dic
             r = int(a.shape[0])
             rank = int(_pattern_value(meta.get("rank_pattern"), module, meta.get("r", r)) or r)
             if "alpha" in slots:
-                alpha = float(slots["alpha"].float().reshape(-1)[0])
+                # kohya reads alpha 0 as alpha = rank
+                alpha = float(slots["alpha"].float().reshape(-1)[0]) or float(rank)
             else:
                 alpha = float(
                     _pattern_value(meta.get("alpha_pattern"), module, meta.get("lora_alpha", rank))
@@ -4759,6 +4857,7 @@ _NATIVE_LORA_PREFIXES = (
     "final_layer.",
     "video_patch_proj",
     "condition_proj",
+    "time_embedder.proj_",
 )
 
 
@@ -5020,17 +5119,20 @@ def load_h3_image_text_encoder(
     fallback_check: Optional[Callable[[], None]] = None,
 ) -> tuple[Any, Optional[str]]:
     """(encoder on the host, scheme engaged). int8 = Studio's hosted ConvRot conditioner (the video family's file),
-    bf16 = the released encoder; a broken hosted file falls back to bf16 (66.7 GB). ``fallback_check`` runs before
+    bf16 = the released encoder; a broken hosted file falls back to bf16 (the read layers only,
+    ``H3_IMAGE_TE_BF16_READ_GB``). ``fallback_check`` runs before
     that fallback allocates anything and raises when the plan cannot hold it."""
     if scheme == "int8":
         from .video_minimax_h3_te import load_h3_quantized_text_encoder
 
+        # The config comes from the unsloth mirror of the H3 release (h3_image_te_fetch_repo), never MiniMaxAI.
+        int8_repo = h3_image_te_fetch_repo(text_encoder_repo, "int8", cache_dir)
         # __wrapped__: this backend owns the encoder's lifetime (the low-host tier frees it after each prompt).
         loader = getattr(
             load_h3_quantized_text_encoder, "__wrapped__", load_h3_quantized_text_encoder
         )
         encoder = loader(
-            text_encoder_repo,
+            int8_repo,
             "int8",
             dtype = dtype,
             hf_token = hf_token,
@@ -5045,19 +5147,20 @@ def load_h3_image_text_encoder(
         logger.warning(
             "diffusion.minimax_h3_image: hosted int8 encoder unusable, loading the bf16 encoder"
         )
-    import transformers
-
     from .diffusion_families import pinned_revision_kwargs
+    from .video_minimax_h3_te import h3_read_layers_text_encoder_class
 
-    encoder = transformers.Qwen3VLForConditionalGeneration.from_pretrained(
-        text_encoder_repo,
+    bf16_repo = h3_image_te_fetch_repo(text_encoder_repo, None, cache_dir)
+    # Only the 50 layers hidden_states[50] reads, as the hosted int8 one: layers 50+, norm and head are never read.
+    encoder = h3_read_layers_text_encoder_class().from_pretrained(
+        bf16_repo,
         subfolder = "text_encoder",
         torch_dtype = dtype,
         token = hf_token,
         cache_dir = cache_dir,
         local_files_only = local_files_only,
         low_cpu_mem_usage = True,
-        **pinned_revision_kwargs(text_encoder_repo),
+        **pinned_revision_kwargs(bf16_repo),
     )
     encoder.eval()
     return encoder, None
@@ -6071,6 +6174,8 @@ def load_minimax_h3_image_pipeline(
     loras: Sequence[tuple] = (),
     int8_policy: Any = None,
     attention_backend: Optional[str] = None,
+    on_dit_source: Optional[Callable[[Optional[str]], None]] = None,
+    on_te_source: Optional[Callable[[str], None]] = None,
 ) -> Any:
     """A ready ``MiniMaxH3ImagePipeline`` for ``repo_id`` (Hub id or local folder) placed for ``device``.
 
@@ -6084,10 +6189,23 @@ def load_minimax_h3_image_pipeline(
 
     ``transformer_quant``: None/"auto" (int8, then fp8, then bf16), "int8", "fp8", "bf16". ``text_encoder_quant``:
     "int8" (Studio's hosted ConvRot conditioner) or None (bf16). ``text_encoder`` / ``transformer`` hand in prebuilt
-    components (tests, a hosted prequant DiT)."""
+    components (tests, a hosted prequant DiT).
+
+    ``on_dit_source(scheme)`` announces the DiT files before they are fetched (None = bf16 shards);
+    ``on_te_source(source)`` announces an encoder that is "deferred" or falls back to "bf16". Both let the
+    progress plan follow the files really read; their errors never fail the load."""
     import torch
 
     t0 = time.perf_counter()
+
+    def _announce_dit(source: Optional[str]) -> None:
+        if on_dit_source is None:
+            return
+        try:
+            on_dit_source(source)
+        except Exception as exc:  # noqa: BLE001 - progress bookkeeping only
+            logger.debug("diffusion.minimax_h3_image: DiT source hook failed: %r", exc)
+
     # What release() may empty in place: never a component the caller handed in.
     owned = (
         {"vae"}
@@ -6151,6 +6269,17 @@ def load_minimax_h3_image_pipeline(
         plan.placement,
         "; ".join(plan.reasons),
     )
+
+    def _announce_te(source: str) -> None:
+        if on_te_source is None:
+            return
+        try:
+            on_te_source(source)
+        except Exception as exc:  # noqa: BLE001 - progress bookkeeping only
+            logger.debug("diffusion.minimax_h3_image: encoder source hook failed: %r", exc)
+
+    if text_encoder is None and not plan.te_kept_on_host:
+        _announce_te("deferred")
     stats: dict = {"layout": "supplied", "quantized_linears": 0, "bytes_read": 0}
     # Any selection (a weight-0 one included) loads the release DiT, so weights 0 and 1 run the same base weights.
     lora_deltas = read_lora_deltas(list(loras)) if loras else None
@@ -6164,6 +6293,7 @@ def load_minimax_h3_image_pipeline(
         and not os.path.isdir(str(repo_id))
         and not loras
     ):
+        _announce_dit(scheme)
         transformer = load_hosted_prequant_transformer(
             scheme,
             base = repo_id,
@@ -6190,6 +6320,7 @@ def load_minimax_h3_image_pipeline(
                 "dense_conditioning_linears": densified,
             }
     if transformer is None:
+        _announce_dit(None)
         root = _hub_files(repo_id, H3_IMAGE_DENSE_DIT_PATTERNS, **hub)
         transformer, stats = load_h3_image_transformer(
             root,
@@ -6259,20 +6390,23 @@ def load_minimax_h3_image_pipeline(
         local_gb = sum(f.stat().st_size for f in local_te.glob("*.safetensors")) / 1e9
         if local_gb > plan.te_gb + 1.0:
             _encoder_fits(local_gb, "the text encoder in this model folder")
-        import transformers
+        from .video_minimax_h3_te import h3_read_layers_text_encoder_class
 
-        text_encoder = transformers.Qwen3VLForConditionalGeneration.from_pretrained(
-            str(root / "text_encoder"), torch_dtype = dtype, low_cpu_mem_usage = True
-        ).eval()
+        text_encoder = (
+            h3_read_layers_text_encoder_class()
+            .from_pretrained(str(root / "text_encoder"), torch_dtype = dtype, low_cpu_mem_usage = True)
+            .eval()
+        )
         engaged_te = None
     if text_encoder is None and plan.te_kept_on_host:
 
         def _bf16_fits() -> None:
             _encoder_fits(
-                H3_IMAGE_TE_BF16_GB,
+                H3_IMAGE_TE_BF16_READ_GB,
                 "Studio's hosted int8 text encoder could not be loaded (check the network or the Hugging Face "
                 "cache), and the bf16 encoder it would fall back to",
             )
+            _announce_te("bf16")
 
         text_encoder, engaged_te = load_h3_image_text_encoder(
             te_scheme, fallback_check = _bf16_fits, **te_kwargs
@@ -6295,7 +6429,8 @@ def load_minimax_h3_image_pipeline(
 
         def _refuse_bf16() -> None:
             raise RuntimeError(
-                "MiniMax-H3-Image: Studio's hosted int8 text encoder could not be loaded, and the 66.7 GB bf16 "
+                "MiniMax-H3-Image: Studio's hosted int8 text encoder could not be loaded, and the "
+                f"{H3_IMAGE_TE_BF16_READ_GB:.1f} GB bf16 "
                 "encoder it would fall back to does not fit this machine's memory plan (it loads the encoder "
                 "for each prompt because host memory is short). Check the network or the Hugging Face cache "
                 "and load the model again."
@@ -6309,7 +6444,8 @@ def load_minimax_h3_image_pipeline(
                 # Placed under this plan, the bf16 fallback would overrun the budget the plan made for the int8 one.
                 free_module_storage(encoder)
                 raise RuntimeError(
-                    "MiniMax-H3-Image: Studio's hosted int8 text encoder could not be loaded, and the 66.7 GB bf16 "
+                    "MiniMax-H3-Image: Studio's hosted int8 text encoder could not be loaded, and the "
+                    f"{H3_IMAGE_TE_BF16_READ_GB:.1f} GB bf16 "
                     "encoder it would fall back to does not fit this machine's memory plan (it loads the encoder "
                     "for each prompt because host memory is short). Check the network or the Hugging Face cache "
                     "and load the model again."

@@ -2395,6 +2395,60 @@ def preferred_accelerator(accelerator: Optional[str], card: Optional[str] = None
     return chosen
 
 
+_h3_mirror_vulkan_logged = False
+
+
+def h3_mirror_vulkan_preferred(accelerator: Optional[str], card: Optional[str] = None) -> bool:
+    """Whether a Windows ROCm request for MiniMax-H3 should install the mirror's Vulkan build instead.
+
+    The pinned mirror release ships no Windows ROCm bundle, so ROCm falls back to the upstream build, which lacks
+    the H3 patches (leejet/stable-diffusion.cpp#1861, #1862, #1863). Off when the user pins a repo or tag, forces
+    ROCm (``UNSLOTH_SD_CPP_WINDOWS_ROCM=1``), disables the Vulkan fallback, or Vulkan already failed here."""
+    if not _on_windows() or _accelerator_class_of(accelerator) != "rocm":
+        return False
+    if not sd_cpp_vulkan_fallback_enabled() or windows_rocm_build_mode() == "force":
+        return False
+    try:
+        import platform
+
+        inst = _installer_module()
+        if inst._repo() != inst.DEFAULT_REPO or inst._pinned_tag() != inst.DEFAULT_TAG:
+            return False
+        if not inst.is_mirror_only_tag(inst.DEFAULT_TAG):
+            return False
+        names = list(inst.PINNED_RELEASE_ASSETS.get(inst.DEFAULT_TAG) or ())
+        machine = platform.machine()
+
+        def _ships(accel: str) -> bool:
+            return bool(
+                inst.resolve_release_asset(
+                    names, system = "Windows", machine = machine, accelerator = accel
+                )
+            )
+
+        if _ships("rocm") or not _ships("vulkan"):
+            return False
+    except Exception as exc:  # noqa: BLE001 -- cannot tell -> keep the request
+        logger.debug("H3 mirror Vulkan check failed: %s", exc)
+        return False
+    return not accelerator_runtime_failed("vulkan", card)
+
+
+def h3_install_accelerator(accelerator: str, card: Optional[str] = None) -> str:
+    """The sd.cpp build MiniMax-H3 asks for: ``accelerator``, or ``vulkan`` per ``h3_mirror_vulkan_preferred``."""
+    global _h3_mirror_vulkan_logged
+    if not h3_mirror_vulkan_preferred(accelerator, card):
+        return accelerator
+    if not _h3_mirror_vulkan_logged:
+        _h3_mirror_vulkan_logged = True
+        logger.info(
+            "sd_cpp.h3_mirror_vulkan: using the Unsloth Vulkan stable-diffusion.cpp build for MiniMax-H3; the "
+            "pinned release has no Windows ROCm build, and the upstream one lacks the MiniMax-H3 fixes "
+            "(UNSLOTH_SD_CPP_WINDOWS_ROCM=1 to use it anyway)"
+        )
+    return "vulkan"
+
+
 def _incomplete_tree_replacement(exc: BaseException) -> bool:
     """A half-replaced tree must not be memoised as a failed upgrade, or the mixed tree gets served."""
     try:
@@ -3476,6 +3530,20 @@ def _family_rng_kwargs(fam: Any) -> dict[str, str]:
     return {"rng": rng} if rng else {}
 
 
+def _family_metal_vae_conv_direct(fam: Any) -> bool:
+    """True on macOS when the family's VAE takes Metal direct conv by default (``sd_cpp_metal_vae_conv_direct``).
+    Always False elsewhere, so other hosts call sd-server / sd-cli with exactly the same kwargs as before."""
+    return sys.platform == "darwin" and bool(getattr(fam, "sd_cpp_metal_vae_conv_direct", False))
+
+
+def _family_start_kwargs(fam: Any) -> dict[str, Any]:
+    """Per-family sd-server start kwargs: ``rng`` (``_family_rng_kwargs``) and the Metal VAE direct conv default."""
+    kwargs: dict[str, Any] = dict(_family_rng_kwargs(fam))
+    if _family_metal_vae_conv_direct(fam):
+        kwargs["metal_vae_conv_direct"] = True
+    return kwargs
+
+
 def _request_extra_sample_args(state: Any) -> Optional[str]:
     """Per-checkpoint ``extra_sample_args``: only MOSS-Image sends any (its negative-branch skip window)."""
     if getattr(getattr(state, "family", None), "name", None) != MOSS_IMAGE_FAMILY_NAME:
@@ -3948,6 +4016,7 @@ class SdCppDiffusionBackend:
         allow_oversized_load: bool = False,
         # Accepted for parity and ignored: sd.cpp has no Studio INT8 attention kernel.
         int8_attention: Optional[str] = None,
+        on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
     ) -> dict[str, Any]:
         """Validate, then fetch on a daemon thread, returns at once; an empty token must become None, since a literal empty string breaks the anonymous fallback."""
         hf_token = hf_token.strip() if hf_token and hf_token.strip() else None
@@ -4058,6 +4127,7 @@ class SdCppDiffusionBackend:
                 off_torch = off_torch,
                 _load_token = token,
                 _cancel_event = cancel_event,
+                on_load_ready = on_load_ready,
                 **({"_gpu_ordinals": gpu_ordinals} if gpu_ordinals else {}),
             ),
             daemon = True,
@@ -4087,6 +4157,7 @@ class SdCppDiffusionBackend:
         off_torch: Any = None,
         _load_token: int,
         _cancel_event: Optional[threading.Event] = None,
+        on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
     ) -> None:
         # This load's own event: a later load replaces self._cancel_event rather than clearing it.
         cancel_event = _cancel_event if _cancel_event is not None else self._cancel_event
@@ -4451,7 +4522,7 @@ class SdCppDiffusionBackend:
                             native_speed = native_speed,
                             threads = _default_threads(),
                             env = spawn_env,
-                            **_family_rng_kwargs(fam),
+                            **_family_start_kwargs(fam),
                         )
                         started_ok = True
                     except SdCppCancelled:
@@ -4612,6 +4683,8 @@ class SdCppDiffusionBackend:
                         # With _state, past the supersession check.
                         self._committed_loading_card = self._loading_card
                         self._loading = None
+                        if on_load_ready is not None:
+                            on_load_ready(fam)
                     # A started server stays published in _state or the pending stop, so _tree_in_use still sees it.
                     if self._pending_server is started:
                         self._pending_server = None
@@ -5444,7 +5517,7 @@ class SdCppDiffusionBackend:
             threads = state.threads,
             env = env,
             extra_args = ["--mmap"] if mmap else None,
-            **_family_rng_kwargs(state.family),
+            **_family_start_kwargs(state.family),
         )
         lane_state = replace(
             state,
@@ -5785,7 +5858,7 @@ class SdCppDiffusionBackend:
         watcher.start()
         failed = False
         try:
-            server.start(state.files, **start_kwargs, **_family_rng_kwargs(state.family))
+            server.start(state.files, **start_kwargs, **_family_start_kwargs(state.family))
         except Exception:  # noqa: BLE001 -- the original server error is the more useful one
             failed = True
         finally:
@@ -6077,6 +6150,11 @@ class SdCppDiffusionBackend:
                         env = state.spawn_env(),
                         on_log = self._on_log,
                         cancel_event = cancel,
+                        **(
+                            {"metal_vae_conv_direct": True}
+                            if _family_metal_vae_conv_direct(state.family)
+                            else {}
+                        ),
                     )
                 outputs = sd_cli_output_paths(out_path, (layers + 1) if layers else 1)
                 for path in _keep_layers(outputs, layers or 0):
@@ -6274,9 +6352,9 @@ class SdCppDiffusionBackend:
             return {
                 "metal_vae_conv_direct": {"enabled": on, "reason": f"user --conv-direct {value}"}
             }
-        if state.native_speed == "off":
-            return {"metal_vae_conv_direct": {"enabled": False, "reason": "off: speed mode off"}}
-        on, reason = sd_cpp_args.metal_vae_conv_direct_decision(offload, binary)
+        on, reason = sd_cpp_args.metal_vae_conv_direct_decision(
+            offload, binary, _family_metal_vae_conv_direct(getattr(state, "family", None))
+        )
         return {"metal_vae_conv_direct": {"enabled": on, "reason": reason}}
 
     def status(self) -> dict[str, Any]:

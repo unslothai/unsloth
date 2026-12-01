@@ -49,7 +49,7 @@ def _image_stand_in(tokens: int) -> dict:
 
 
 def _message_with_priced_images(message: dict, price_image: Callable[[dict], int]) -> dict:
-    """Counting copy only: images become stand-ins of their price, audio and video are dropped."""
+    """Counting copy only: replace images and priced audio with token stand-ins."""
     content = message.get("content")
     if not isinstance(content, list):
         return message
@@ -61,6 +61,8 @@ def _message_with_priced_images(message: dict, price_image: Callable[[dict], int
             countable.append(_image_stand_in(price_image(part)))
             changed = True
         elif kind in _UNPRICED_MEDIA_TYPES:
+            if kind == "input_audio" and (tokens := part.get("studio_audio_tokens")):
+                countable.append(_image_stand_in(tokens))
             changed = True
         else:
             countable.append(part)
@@ -74,7 +76,7 @@ def _message_with_priced_images(message: dict, price_image: Callable[[dict], int
 def messages_with_priced_images(
     messages: list[dict], price_image: Callable[[dict], int]
 ) -> list[dict]:
-    """``messages_without_unpriced_media`` with images charged instead of dropped."""
+    """Keep the text and charge media with a known token price."""
     priced = [_message_with_priced_images(message, price_image) for message in messages]
     return messages if all(before is after for before, after in zip(messages, priced)) else priced
 
@@ -84,16 +86,17 @@ def estimate_message_tokens_with_priced_images(
 ) -> int:
     """Added rather than rendered, so the estimate never serialises a long stand-in."""
     content = message.get("content")
-    images = (
-        sum(
-            price_image(part)
-            for part in content
-            if isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES
-        )
-        if isinstance(content, list)
-        else 0
-    )
-    return estimate_message_tokens_without_unpriced_media(message) + images
+    estimate = estimate_message_tokens_without_unpriced_media(message)
+    if isinstance(content, list):
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            kind = part.get("type")
+            if kind in _IMAGE_PART_TYPES:
+                estimate += price_image(part)
+            elif kind == "input_audio":
+                estimate += part.get("studio_audio_tokens", 0)
+    return estimate
 
 
 def image_dimensions(part: dict) -> Optional[tuple[int, int]]:
@@ -322,6 +325,16 @@ def messages_without_unpriced_media(messages: list[dict]) -> list[dict]:
     stripped = [_message_without_unpriced_media(message) for message in messages]
     return (
         messages if all(before is after for before, after in zip(messages, stripped)) else stripped
+    )
+
+
+def has_unpriced_media(messages: list[dict]) -> bool:
+    uncounted = _UNPRICED_MEDIA_TYPES - _IMAGE_PART_TYPES
+    return any(
+        isinstance(part, dict) and part.get("type") in uncounted
+        for message in messages
+        if isinstance(message.get("content"), list)
+        for part in message["content"]
     )
 
 
@@ -979,6 +992,7 @@ _SANDBOX_ATTACHMENT_NOTE_RE = re.compile(
     r"\[(?P<name>[^\n]*?): its text is below, so answer from it\. For calculations, the python tool has the "
     r'file at path = (?P<path>"(?:[^"\\\n]|\\.)*")(?:;[^\n]*)?\]\n'
 )
+_SANDBOX_ATTACHMENT_NOTE_KEY = ": its text is below, so answer from it. For calculations, the python tool has the file at path = "
 # The frontend's wrapper tag (attachment, pasted_text, document_annotations); the cut goes inside it.
 _ATTACHMENT_OPEN_RE = re.compile(r"<(?P<tag>[A-Za-z_][\w-]*)(?:\s[^\n]*)?>\n")
 # The browser parsers' header ("[PDF: name]", runtime-provider.tsx): their text has no closing tag.
@@ -989,11 +1003,26 @@ _ATTACHMENT_FIT_MARGIN = 0.125
 _MAX_CHARS_PER_TOKEN = 16
 
 
+def _sandbox_attachment_notes(text: str):
+    """Same matches as ``_SANDBOX_ATTACHMENT_NOTE_RE.finditer``, but linear: finditer retries from every ``[``; at most one match per line."""
+    found = text.find(_SANDBOX_ATTACHMENT_NOTE_KEY)
+    while found >= 0:
+        end = text.find("\n", found)
+        if end < 0:
+            return
+        start = text.find("[", text.rfind("\n", 0, found) + 1, end)
+        if start >= 0 and text[end - 1] == "]":
+            note = _SANDBOX_ATTACHMENT_NOTE_RE.match(text, start, end + 1)
+            if note:
+                yield note
+        found = text.find(_SANDBOX_ATTACHMENT_NOTE_KEY, end)
+
+
 def _attachment_spans(text: str):
     """(note, open tag, inner text, close tag, trailing text) per sandbox-backed attachment."""
     # A note starts an attachment only when its content follows; a file quoting the note is text (#16913).
     notes, openers, fences = [], [], []
-    for note in _SANDBOX_ATTACHMENT_NOTE_RE.finditer(text):
+    for note in _sandbox_attachment_notes(text):
         fences.append(note.start())
         opened = _ATTACHMENT_OPEN_RE.match(text, note.end())
         if opened or _LABELLED_TEXT_RE.match(text, note.end()):

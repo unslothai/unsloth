@@ -376,20 +376,26 @@ def get_visible_gpu_utilization(
         "utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw,power.limit"
     )
     try:
-        result = gpu_query.run_nvidia_smi(
-            [
-                _nvidia_smi_executable(),
-                f"--query-gpu={query_fields}",
-                "--format=csv,noheader,nounits",
-            ],
-            capture_output = True,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            timeout = 5,
-            env = child_env_without_native_path_secret(),
-            **_windows_hidden_subprocess_kwargs(),
-        )
+        # .max, not .current: an idle GPU downshifts its link (a T4 reads Gen1 at rest).
+        extended_fields = query_fields + ",memory.free,pcie.link.width.max,pcie.link.gen.max"
+        for fields in (extended_fields, query_fields):
+            result = gpu_query.run_nvidia_smi(
+                [
+                    _nvidia_smi_executable(),
+                    f"--query-gpu={fields}",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output = True,
+                text = True,
+                encoding = "utf-8",
+                errors = "replace",
+                timeout = 5,
+                env = child_env_without_native_path_secret(),
+                **_windows_hidden_subprocess_kwargs(),
+            )
+            # Retry the base query unless the driver itself is down (9 not loaded, 12 no NVML, 15 GPU lost).
+            if result.returncode in (0, 9, 12, 15):
+                break
     except (OSError, subprocess.TimeoutExpired) as e:
         logger.warning("nvidia-smi query failed in get_visible_gpu_utilization: %s", e)
         return {
@@ -441,6 +447,19 @@ def get_visible_gpu_utilization(
             continue
 
         visible_ordinal = visible_ordinals[idx] if visible_ordinals is not None else len(devices)
+        optional = {}
+        extra_fields = (
+            ("vram_free_bytes", 1024**2, 0),
+            ("pcie_link_width", 1, 1),
+            ("pcie_link_gen", 1, 1),
+        )
+        for (key, scale, minimum), raw in zip(extra_fields, parts[7 + field_offset :]):
+            try:
+                value = int(raw)
+            except ValueError:  # [N/A] on unsupported hardware.
+                continue
+            if value >= minimum:
+                optional[key] = value * scale
         devices.append(
             _build_gpu_metrics(
                 vram_used_mb = _parse_smi_value(parts[3 + field_offset]),
@@ -452,6 +471,7 @@ def get_visible_gpu_utilization(
                 visible_ordinal = visible_ordinal,
                 gpu_utilization_pct = _parse_smi_value(parts[1 + field_offset]),
                 temperature_c = _parse_smi_value(parts[2 + field_offset]),
+                **optional,
             )
         )
 
@@ -814,6 +834,63 @@ for ordinal in range(count.value):
     bus_id = bus.value.decode() if lib.cuDeviceGetPCIBusId(bus, 64, dev) == 0 and bus.value else "-"
     print(bus_id, integrated.value, total.value, name.value.decode(errors = "replace"))
 """
+
+
+# Read in a child: this process must never hold a CUDA context.
+_CUDA_FREE_MIB_SCRIPT = r"""
+import ctypes, sys
+try:
+    lib = ctypes.WinDLL("nvcuda.dll") if sys.platform == "win32" else ctypes.CDLL("libcuda.so.1")
+except OSError:
+    sys.exit(2)
+if lib.cuInit(0) != 0:
+    sys.exit(3)
+count = ctypes.c_int(0)
+if lib.cuDeviceGetCount(ctypes.byref(count)) != 0:
+    sys.exit(4)
+mem_info = lib.cuMemGetInfo_v2
+mem_info.argtypes = [ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t)]
+for ordinal in range(count.value):
+    dev, ctx = ctypes.c_int(0), ctypes.c_void_p()
+    free, total = ctypes.c_size_t(0), ctypes.c_size_t(0)
+    if (
+        lib.cuDeviceGet(ctypes.byref(dev), ordinal) != 0
+        or lib.cuDevicePrimaryCtxRetain(ctypes.byref(ctx), dev) != 0
+    ):
+        print("ERR")
+        continue
+    ok = lib.cuCtxSetCurrent(ctx) == 0 and mem_info(ctypes.byref(free), ctypes.byref(total)) == 0
+    lib.cuDevicePrimaryCtxRelease(dev)
+    print(free.value // (1024 * 1024) if ok else "ERR")
+"""
+
+
+def get_cuda_free_mib() -> Optional[list[Optional[int]]]:
+    """CUDA's own free MiB per ordinal (None: no answer), read now in a driver-API child; None if unread.
+    Uncached: free memory moves, so only call it where one launch needs the live figure."""
+    import sys
+
+    from utils.child_stdio import utf8_child_env
+
+    try:
+        child = subprocess.run(
+            [sys.executable, "-c", _CUDA_FREE_MIB_SCRIPT],
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 15,
+            env = utf8_child_env(child_env_without_native_path_secret()),
+            **_windows_hidden_subprocess_kwargs(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if child.returncode != 0:
+        return None
+    lines = [line.strip() for line in child.stdout.strip().splitlines()]
+    if not all(line == "ERR" or line.isdigit() for line in lines):
+        return None
+    return [None if line == "ERR" else int(line) for line in lines]
 
 
 _CUDA_DEVICE_INFO_RETRY_S = 60.0

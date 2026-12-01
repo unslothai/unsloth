@@ -38,6 +38,7 @@ from hub.services.models.catalog_classification import (
 )
 from hub.services.models.common import (
     _diffusers_pipeline_artifact_kind,
+    _is_decision_folder,
     _is_diffusers_pipeline_dir,
     _is_model_directory,
 )
@@ -146,6 +147,19 @@ from utils.hidden_models import (
 )
 
 
+def _cached_decision_repo_ids() -> set[str]:
+    """Cached Clef / Laya repos; empty for managed accounts, as the cache is shared."""
+    if account_access.managed_account():
+        return set()
+    return {
+        repo.repo_id.lower()
+        for cache in _all_hf_cache_scans()
+        for repo in cache.repos
+        if str(repo.repo_type) == "model"
+        and any(_is_decision_folder(revision.snapshot_path) for revision in repo.revisions)
+    }
+
+
 def hidden_model_matchers() -> tuple[list[str], list[str], list[str]]:
     """Substring needles, exact repo ids, and exact resolved paths identifying infra models (the RAG embedder,
     the llama.cpp install validation probe, and Decision API models) that pickers hide. A configured HF-repo embedder is
@@ -158,7 +172,7 @@ def hidden_model_matchers() -> tuple[list[str], list[str], list[str]]:
         "ggml-org/models",
         "stories260k.gguf",
     ]
-    exact_ids = sorted(decision_api_repo_ids())
+    exact_ids = sorted(decision_api_repo_ids() | _cached_decision_repo_ids())
     exact_paths: list[str] = []
     for model in (
         rag_config.effective_embedding_model(),
@@ -2399,6 +2413,7 @@ def _scan_loras_sync(
                 size_bytes = _disk_bytes(model_path, model_type),
                 audio_type = _audio_type_of_checkpoint(model_path, base_model, hf_token),
                 adapter_features = parse_adapter_features(model_path),
+                is_decision = _is_decision_folder(model_path),
             )
         )
 
@@ -3648,9 +3663,11 @@ async def get_kv_cache_estimate(
                         _root = repo_id if is_local else None
                         _has_dspark = bool(detect_dspark_file(path, search_root = _root))
                         _has_dflash = bool(detect_dflash_file(path, search_root = _root))
-                    if (_caps.get("supports_dspark") and _has_dspark) or (
-                        _caps.get("supports_dflash") and _has_dflash
-                    ):
+                    if (
+                        _caps.get("supports_dspark")
+                        and _has_dspark
+                        and be._dspark_auto_build_allowed()
+                    ) or (_caps.get("supports_dflash") and _has_dflash):
                         spec_unpriced = True
                 except Exception as e:
                     logger.debug(f"auto sidecar probe failed for '{repo_id}' {quant}: {e}")

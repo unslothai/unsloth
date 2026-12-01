@@ -233,6 +233,16 @@ def _default_packing_env_on() -> bool:
     return value not in ("0", "false", "no", "off")
 
 
+def _keep_end_rows(dataset, config) -> bool:
+    """Pre-tokenized rows under keep_end: TRL's packer keeps their start, only the padding-free cap keeps the end."""
+    columns = getattr(dataset, "column_names", None)
+    return (
+        isinstance(columns, (list, tuple))
+        and "input_ids" in columns
+        and getattr(config, "truncation_mode", None) == "keep_end"
+    )
+
+
 def _default_packing_dataset(dataset, config, formatting_func) -> bool:
     """A non-empty map-style text dataset in a layout TRL's packer tokenizes per document."""
     try:
@@ -244,6 +254,8 @@ def _default_packing_dataset(dataset, config, formatting_func) -> bool:
     columns = set(dataset.column_names or ())
     # Already packed: TRL's packer keeps input_ids only, so the stored documents would merge into one.
     if columns & {"seq_lengths", "position_ids"}:
+        return False
+    if _keep_end_rows(dataset, config):
         return False
     if formatting_func is not None:
         return True
@@ -527,6 +539,14 @@ def _should_auto_padding_free(config) -> bool:
     if config is None or _AUTO_PADDING_FREE_ENV_DISABLED or getattr(config, "packing", False):
         return False
     return getattr(config, "padding_free", None) is None
+
+
+def _padding_choice_mode():
+    try:
+        from unsloth.utils.padding_choice import padding_choice_mode
+        return padding_choice_mode()
+    except Exception:
+        return "auto"
 
 
 def _auto_padding_choice(
@@ -2585,6 +2605,15 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 use_padding_free, choice_reason = _auto_padding_choice(
                     original_init, model, config_arg, train_dataset, processing_class, args, kwargs
                 )
+                # Padded batches leave pre-tokenized rows whole, so keep_end rows unpacked above go padding-free.
+                if (
+                    not use_padding_free
+                    and packing_unset
+                    and not default_packing
+                    and _keep_end_rows(train_dataset, config_arg)
+                    and _padding_choice_mode() == "auto"
+                ):
+                    use_padding_free = True
                 if use_padding_free:
                     configure_padding_free(config_arg)
                     auto_padding_free_active = True
