@@ -1776,25 +1776,34 @@ class ExportBackend:
                     )
                     else {}
                 )
-                # The compressor first writes a 16-bit merge to its save_directory, so stage it away from the user's folder.
                 final_dir = (
                     f"{save_directory}-{compressed_suffix}"
                     if (is_compressed or is_torchao)
                     else save_directory
                 )
+                # The compressor first writes a 16-bit merge to its save_directory, so stage it away from the user's folder.
                 if is_compressed:
-                    from core.export.reap import _register_staging, sweep_reap_staging
-
                     destination = Path(final_dir)
-                    sweep_reap_staging()
+                    if destination.is_symlink():
+                        raise ValueError("Compressed export destination cannot be a symbolic link")
+                    try:
+                        from core.export.reap import _register_staging, sweep_reap_staging
+                    except ImportError as exc:
+                        logger.warning(f"Could not load REAP staging cleanup: {exc}")
+                        _register_staging = sweep_reap_staging = None
+                    if sweep_reap_staging is not None:
+                        sweep_reap_staging()
                     try:
                         staging = tempfile.TemporaryDirectory(
                             prefix = "unsloth-compressed-", dir = destination.parent
                         )
                     except OSError:
+                        if not destination.is_dir():
+                            raise
                         staging = _staging_dir(destination.parent)
                     # Cancel kills the worker before TemporaryDirectory can clean up, so the orchestrator sweeps it.
-                    _register_staging(staging.name)
+                    if _register_staging is not None:
+                        _register_staging(staging.name)
                     with staging as work_dir:
                         staged = Path(work_dir) / Path(save_directory).name
                         self.current_model.save_pretrained_merged(
@@ -1808,10 +1817,6 @@ class ExportBackend:
                         if not compressed.is_dir():
                             raise RuntimeError(
                                 "Compressed export did not produce its output folder"
-                            )
-                        if destination.is_symlink():
-                            raise ValueError(
-                                "Compressed export destination cannot be a symbolic link"
                             )
                         if destination.is_dir():
                             # Same stale-shard cleanup save_pretrained does when it writes in place.

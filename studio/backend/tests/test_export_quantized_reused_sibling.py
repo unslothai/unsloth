@@ -102,12 +102,9 @@ def test_fresh_quantized_sibling_is_uploaded_as_before(tmp_path, monkeypatch):
     assert not os.path.exists(tmp_path / "export-torchao-fp8" / "notes.txt")
 
 
-@pytest.mark.parametrize("conversion_fails", [False, True])
-def test_compressed_export_preserves_existing_16bit_weights(
-    tmp_path, monkeypatch, conversion_fails
-):
-    backend = _CASES._non_mlx_backend(monkeypatch, "test_export_compressed_staging_backend", [], {})
-    _real_reap(monkeypatch, tmp_path)
+def _compressed_backend(tmp_path, monkeypatch):
+    backend = _CASES._non_mlx_backend(monkeypatch, "test_export_compressed_backend", [], {})
+    reap = _real_reap(monkeypatch, tmp_path)
     export_module = sys.modules[type(backend).__module__]
     save = sys.modules["unsloth.save"]
     monkeypatch.setattr(export_module, "_has_nvidia_gpu", lambda: True)
@@ -121,6 +118,14 @@ def test_compressed_export_preserves_existing_16bit_weights(
     monkeypatch.setattr(
         save, "_normalize_compressed_method", lambda _: (None, None, "fp8"), raising = False
     )
+    return backend, export_module, reap
+
+
+@pytest.mark.parametrize("conversion_fails", [False, True])
+def test_compressed_export_preserves_existing_16bit_weights(
+    tmp_path, monkeypatch, conversion_fails
+):
+    backend, _, _ = _compressed_backend(tmp_path, monkeypatch)
     staging = []
 
     def save_merged(directory, tokenizer, save_method):
@@ -158,28 +163,11 @@ def test_compressed_export_preserves_existing_16bit_weights(
 def test_compressed_export_drops_stale_shards_from_reused_sibling(
     tmp_path, monkeypatch, sibling_on_other_device
 ):
-    backend = _CASES._non_mlx_backend(monkeypatch, "test_export_compressed_reshard_backend", [], {})
-    _real_reap(monkeypatch, tmp_path)
-    export_module = sys.modules[type(backend).__module__]
-    save = sys.modules["unsloth.save"]
-    monkeypatch.setattr(export_module, "_has_nvidia_gpu", lambda: True)
-    monkeypatch.setattr(export_module, "_compressed_export_supported", lambda: True)
-    monkeypatch.setattr(
-        save, "_COMPRESSED_QUANTIZE_PYTHONPATH_ENV", "TEST_COMPRESSOR_PATH", raising = False
-    )
-    monkeypatch.setattr(
-        save, "_transformers_exceeds_llm_compressor_ceiling", lambda: (False, "5.0"), raising = False
-    )
-    monkeypatch.setattr(
-        save, "_normalize_compressed_method", lambda _: (None, None, "fp8"), raising = False
-    )
+    backend, _, _ = _compressed_backend(tmp_path, monkeypatch)
 
     def save_merged(directory, tokenizer, save_method):
         compressed = Path(directory).with_name(Path(directory).name + "-fp8")
         compressed.mkdir(parents = True, exist_ok = True)
-        # Like save_pretrained: shards a previous save left in this folder are removed.
-        for old in compressed.glob("model-*-of-*.safetensors"):
-            old.unlink()
         (compressed / "model.safetensors").write_bytes(b"FP8")
 
     monkeypatch.setattr(backend.current_model, "save_pretrained_merged", save_merged)
@@ -218,23 +206,7 @@ def test_compressed_export_drops_stale_shards_from_reused_sibling(
 
 
 def test_compressed_export_stages_elsewhere_when_the_parent_is_read_only(tmp_path, monkeypatch):
-    backend = _CASES._non_mlx_backend(
-        monkeypatch, "test_export_compressed_ro_parent_backend", [], {}
-    )
-    _real_reap(monkeypatch, tmp_path)
-    export_module = sys.modules[type(backend).__module__]
-    save = sys.modules["unsloth.save"]
-    monkeypatch.setattr(export_module, "_has_nvidia_gpu", lambda: True)
-    monkeypatch.setattr(export_module, "_compressed_export_supported", lambda: True)
-    monkeypatch.setattr(
-        save, "_COMPRESSED_QUANTIZE_PYTHONPATH_ENV", "TEST_COMPRESSOR_PATH", raising = False
-    )
-    monkeypatch.setattr(
-        save, "_transformers_exceeds_llm_compressor_ceiling", lambda: (False, "5.0"), raising = False
-    )
-    monkeypatch.setattr(
-        save, "_normalize_compressed_method", lambda _: (None, None, "fp8"), raising = False
-    )
+    backend, export_module, _ = _compressed_backend(tmp_path, monkeypatch)
 
     def save_merged(directory, tokenizer, save_method):
         compressed = Path(directory).with_name(Path(directory).name + "-fp8")
@@ -267,22 +239,40 @@ def test_compressed_export_stages_elsewhere_when_the_parent_is_read_only(tmp_pat
     assert sorted(p.name for p in mount.iterdir()) == ["saved", "saved-fp8"]
 
 
+def test_compressed_export_fails_fast_when_parent_is_read_only_and_destination_is_missing(
+    tmp_path, monkeypatch
+):
+    backend, export_module, _ = _compressed_backend(tmp_path, monkeypatch)
+    saved = []
+    monkeypatch.setattr(
+        backend.current_model,
+        "save_pretrained_merged",
+        lambda *args, **kwargs: saved.append(args),
+    )
+    mount = tmp_path / "mnt"
+    (mount / "saved").mkdir(parents = True)
+    real_temporary_directory = export_module.tempfile.TemporaryDirectory
+
+    def read_only_mount(
+        *args,
+        dir = None,
+        **kwargs,
+    ):
+        if dir is not None and Path(dir) == mount:
+            raise PermissionError(13, "Permission denied", str(dir))
+        return real_temporary_directory(*args, dir = dir, **kwargs)
+
+    monkeypatch.setattr(export_module.tempfile, "TemporaryDirectory", read_only_mount)
+
+    ok, message, output = backend.export_merged_model(str(mount / "saved"), compressed_method = "fp8")
+
+    assert not ok and "Permission denied" in message
+    assert output is None
+    assert saved == []
+
+
 def test_compressed_staging_is_swept_when_the_worker_is_killed(tmp_path, monkeypatch):
-    backend = _CASES._non_mlx_backend(monkeypatch, "test_export_compressed_killed_backend", [], {})
-    export_module = sys.modules[type(backend).__module__]
-    save = sys.modules["unsloth.save"]
-    reap = _real_reap(monkeypatch, tmp_path)
-    monkeypatch.setattr(export_module, "_has_nvidia_gpu", lambda: True)
-    monkeypatch.setattr(export_module, "_compressed_export_supported", lambda: True)
-    monkeypatch.setattr(
-        save, "_COMPRESSED_QUANTIZE_PYTHONPATH_ENV", "TEST_COMPRESSOR_PATH", raising = False
-    )
-    monkeypatch.setattr(
-        save, "_transformers_exceeds_llm_compressor_ceiling", lambda: (False, "5.0"), raising = False
-    )
-    monkeypatch.setattr(
-        save, "_normalize_compressed_method", lambda _: (None, None, "fp8"), raising = False
-    )
+    backend, _, reap = _compressed_backend(tmp_path, monkeypatch)
     swept = []
 
     def save_merged(directory, tokenizer, save_method):
@@ -304,6 +294,30 @@ def test_compressed_staging_is_swept_when_the_worker_is_killed(tmp_path, monkeyp
     assert not ok and "worker killed" in message
     assert swept == [True]
     assert list(exports.iterdir()) == []
+
+
+def test_compressed_export_refuses_symlinked_destination_before_merge(tmp_path, monkeypatch):
+    backend, _, _ = _compressed_backend(tmp_path, monkeypatch)
+    saved = []
+    monkeypatch.setattr(
+        backend.current_model,
+        "save_pretrained_merged",
+        lambda *args, **kwargs: saved.append(args),
+    )
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    try:
+        (tmp_path / "saved-fp8").symlink_to(target, target_is_directory = True)
+    except OSError as exception:
+        pytest.skip(f"symlinks unavailable: {exception}")
+
+    ok, message, output = backend.export_merged_model(
+        str(tmp_path / "saved"), compressed_method = "fp8"
+    )
+
+    assert not ok and "symbolic link" in message
+    assert output is None
+    assert saved == []
 
 
 def _worker_with_a_converter(pid_file):
@@ -330,14 +344,16 @@ def test_stopping_the_export_worker_also_stops_its_converter(tmp_path, monkeypat
     worker = multiprocessing.get_context("fork").Process(
         target = _worker_with_a_converter, args = (str(pid_file),), daemon = True
     )
-    worker.start()
-    deadline = time.monotonic() + 30
-    while not (pid_file.exists() and pid_file.read_text()) and time.monotonic() < deadline:
-        time.sleep(0.05)
-    converter = psutil.Process(int(pid_file.read_text()))
-    orch = orchestrator_module.ExportOrchestrator()
-    orch._proc = worker
+    orch = None
+    converter = None
     try:
+        worker.start()
+        deadline = time.monotonic() + 30
+        while not (pid_file.exists() and pid_file.read_text()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        converter = psutil.Process(int(pid_file.read_text()))
+        orch = orchestrator_module.ExportOrchestrator()
+        orch._proc = worker
         if stop == "cancel":
             assert orch._terminate_worker() is True
         else:
@@ -350,8 +366,14 @@ def test_stopping_the_export_worker_also_stops_its_converter(tmp_path, monkeypat
             pass
         assert not converter.is_running() or converter.status() == psutil.STATUS_ZOMBIE
     finally:
-        orch._proc = None
-        if converter.is_running():
-            converter.kill()
+        if orch is not None:
+            orch._proc = None
+        if converter is not None:
+            try:
+                if converter.is_running():
+                    converter.kill()
+            except psutil.NoSuchProcess:
+                pass
         if worker.is_alive():
             worker.kill()
+            worker.join(timeout = 5)
