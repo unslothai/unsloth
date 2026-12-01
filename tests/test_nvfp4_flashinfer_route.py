@@ -19,6 +19,8 @@ def N(monkeypatch):
     monkeypatch.setattr(nvfp4, "_IS_HIP", False)
     monkeypatch.setattr(nvfp4, "_fused_env", lambda: ("auto", None))
     monkeypatch.setattr(nvfp4, "_FLASHINFER_CACHE", {})
+    # CPU tensors stand in for an sm_120 weight; the capability is read once per weight.
+    monkeypatch.setattr(nvfp4, "_weight_capability", lambda packed: (12, 0))
     return nvfp4
 
 
@@ -72,11 +74,11 @@ def test_operands_reproduce_the_dense_forward(N, monkeypatch, M):
     calls = []
     monkeypatch.setattr(N, "_FLASHINFER", _fake_mm(N, calls))
     packed, scale, gs = _weight(256, 512)
-    X = torch.randn(M, 512)
+    X = torch.randn(M, 512, dtype = torch.bfloat16)
     Y = N._nvfp4_matmul_fwd_flashinfer(X, packed, scale, gs)
-    ref = X @ N._nvfp4_dequantize_torch(packed, scale, gs, torch.float32).t()
-    assert calls == ["cute-dsl-native"]
-    torch.testing.assert_close(Y, ref, rtol = 1e-5, atol = 1e-4)
+    ref = X.float() @ N._nvfp4_dequantize_torch(packed, scale, gs, torch.float32).t()
+    assert calls == ["cute-dsl-native"] and Y.dtype == torch.bfloat16
+    torch.testing.assert_close(Y.float(), ref, rtol = 1e-2, atol = 1e-2)
 
 
 def test_a_flashinfer_refusal_turns_the_route_off(N, monkeypatch):
@@ -85,7 +87,8 @@ def test_a_flashinfer_refusal_turns_the_route_off(N, monkeypatch):
 
     monkeypatch.setattr(N, "_FLASHINFER", refuse)
     packed, scale, gs = _weight(128, 256)
-    assert N._nvfp4_matmul_fwd_flashinfer(torch.randn(2, 256), packed, scale, gs) is None
+    X = torch.randn(2, 256, dtype = torch.bfloat16)
+    assert N._nvfp4_matmul_fwd_flashinfer(X, packed, scale, gs) is None
     assert N._flashinfer_mm() is False
 
 
@@ -101,8 +104,10 @@ def test_operands_are_cached_and_rebuilt_on_in_place_writes(N):
     third = N._flashinfer_operands(packed, scale, gs)
     assert torch.equal(_unswizzle(third[0], 128, 16), scale.view(torch.uint8))
     # Replaced operands stay alive while the scales do (a captured CUDA graph may still read them).
-    retired = N._FLASHINFER_CACHE[id(scale)][5]
+    retired = N._FLASHINFER_CACHE[id(scale)][6]
     assert retired[0] is first and retired[1] is second
+    # A replaced packed weight rebuilds too.
+    assert N._flashinfer_operands(packed.clone(), scale, gs) is not third
 
 
 @pytest.mark.parametrize("gs", [0.0, float("inf"), float("nan")])
@@ -117,22 +122,6 @@ def test_nan_block_scale_stays_dense(N):
     assert N._flashinfer_operands(packed, scale, gs) is None
 
 
-def _rows(
-    rows,
-    width,
-    dtype = torch.bfloat16,
-):
-    t = torch.zeros((rows, width), dtype = dtype)
-    return types.SimpleNamespace(
-        is_cuda = True,
-        get_device = lambda: 0,
-        numel = t.numel,
-        dtype = t.dtype,
-        shape = t.shape,
-        device = t.device,
-    )
-
-
 def _route(
     N,
     monkeypatch,
@@ -145,11 +134,15 @@ def _route(
     available = True,
     weight = None,
 ):
-    monkeypatch.setattr(N, "_FLASHINFER", (lambda *a, **kw: None) if available else False)
+    calls = []
+    monkeypatch.setattr(N, "_FLASHINFER", _fake_mm(N, calls) if available else False)
     monkeypatch.setattr(N, "_fused_env", lambda: (mode, None))
-    monkeypatch.setattr(N, "_device_capability", lambda index: cap)
+    monkeypatch.setattr(N, "_weight_capability", lambda packed: cap)
     packed, scale, gs = weight or _weight(n, k)
-    return N._flashinfer_ok(_rows(rows, k, dtype), packed, scale, gs)
+    X = torch.randn(rows, k).to(dtype)
+    Y = N._nvfp4_matmul_fwd_flashinfer(X, packed, scale, gs)
+    assert (Y is not None) == bool(calls)
+    return bool(calls)
 
 
 def test_routes_decode_rows_on_sm120(N, monkeypatch):

@@ -712,9 +712,34 @@ def _swizzle_128x4(scale, n, k_sf):
     return out
 
 
+def _weight_capability(packed):
+    return _device_capability(packed.get_device()) if packed.is_cuda else None
+
+
+def _flashinfer_weight_ok(packed, scale, global_scale):
+    if packed.dim() != 2 or scale.dim() != 2:
+        return False
+    N, K = packed.shape[0], packed.shape[1] * 2
+    return (
+        _weight_capability(packed) in _FLASHINFER_CAPS
+        and packed.dtype == torch.uint8
+        and packed.is_contiguous()
+        and packed.data_ptr() % 4 == 0
+        and scale.dtype == torch.float8_e4m3fn
+        and scale.device == packed.device
+        and tuple(scale.shape) == (N, K // NVFP4_GROUP_SIZE)
+        and global_scale.device == packed.device
+        and global_scale.numel() >= 1
+        and K % 128 == 0
+        and N % 128 == 0
+        and N * K < 2**31
+    )
+
+
 def _flashinfer_operands(packed, scale, global_scale):
-    """(swizzled scales, alpha) for this weight, or None when FlashInfer must not take it. Built once per weight
-    (one host sync for the NaN / zero checks), rebuilt if the scales or the global scale are written in place."""
+    """(swizzled scales, alpha, K, device index) for this weight, or None when FlashInfer must not take it. The weight
+    checks run once per weight (with one host sync for the NaN / zero checks), so a decode call pays only the lookup;
+    the entry is rebuilt if the scales or the global scale are written in place or the packed weight is replaced."""
     key = id(scale)
     hit = _FLASHINFER_CACHE.get(key)
     if (
@@ -723,67 +748,57 @@ def _flashinfer_operands(packed, scale, global_scale):
         and hit[1] == scale._version
         and hit[2]() is global_scale
         and hit[3] == global_scale._version
+        and hit[4]() is packed
     ):
-        return hit[4]
+        return hit[5]
     if scale.is_cuda and torch.cuda.is_current_stream_capturing():
         return None  # the checks below sync: this call stays on the Triton path, the next eager call builds the entry
-    n, k_sf = scale.shape
-    gs = global_scale.reshape(-1)[:1].to(torch.float32)
-    # Dense computes scale / global_scale per element: NaN scale codes and a zero or non-finite global scale stay there.
-    bad = torch.isnan(scale.to(torch.float32)).any() | ~torch.isfinite(gs).all() | (gs == 0).any()
-    operands = None if bool(bad) else (_swizzle_128x4(scale, n, k_sf), (1.0 / gs).contiguous())
+    operands = None
+    if _flashinfer_weight_ok(packed, scale, global_scale):
+        n, k_sf = scale.shape
+        gs = global_scale.reshape(-1)[:1].to(torch.float32)
+        # Dense computes scale / global_scale per element: NaN scale codes and a zero or non-finite global scale
+        # stay there.
+        bad = (
+            torch.isnan(scale.to(torch.float32)).any() | ~torch.isfinite(gs).all() | (gs == 0).any()
+        )
+        if not bool(bad):
+            sf = _swizzle_128x4(scale, n, k_sf)
+            operands = (sf, (1.0 / gs).contiguous(), packed.shape[1] * 2, packed.get_device())
     # A captured CUDA graph may still read the operands this entry replaces: they live as long as the scales do.
-    retired = () if hit is None or hit[0]() is not scale else hit[5] + (hit[4],)
+    retired = () if hit is None or hit[0]() is not scale else hit[6] + (hit[5],)
     _FLASHINFER_CACHE[key] = (
         weakref.ref(scale, lambda _, key = key: _FLASHINFER_CACHE.pop(key, None)),
         scale._version,
         weakref.ref(global_scale),
         global_scale._version,
+        weakref.ref(packed),
         operands,
         retired,
     )
     return operands
 
 
-def _flashinfer_ok(X, packed, scale, global_scale):
-    if _fused_env()[0] in _FUSED_OFF or not _flashinfer_mm():
-        return False
-    K = packed.shape[-1] * 2 if packed.dim() == 2 else 0
-    if not (X.is_cuda and X.dtype == torch.bfloat16 and K and X.shape[-1] == K):
-        return False
-    M = X.numel() // K
-    N = packed.shape[0]
-    return (
-        1 <= M <= _FLASHINFER_MAX_ROWS
-        and _device_capability(X.get_device()) in _FLASHINFER_CAPS
-        and packed.dtype == torch.uint8
-        and packed.is_contiguous()
-        and packed.data_ptr() % 4 == 0
-        and packed.device == X.device
-        and scale.dtype == torch.float8_e4m3fn
-        and scale.device == X.device
-        and tuple(scale.shape) == (N, K // NVFP4_GROUP_SIZE)
-        and global_scale.device == X.device
-        and global_scale.numel() >= 1
-        and K % 128 == 0
-        and N % 128 == 0
-        and N * K < 2**31
-    )
-
-
 def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
-    operands = _flashinfer_operands(packed, scale, global_scale)
-    if operands is None:
+    """The FlashInfer forward, or None for the Triton / dense path. Cheap rejections first: training-sized rows pay
+    a few attribute reads, decode rows one dictionary lookup on top."""
+    global _FLASHINFER
+    mm = _FLASHINFER if _FLASHINFER is not None else _flashinfer_mm()
+    if not mm or X.dtype != torch.bfloat16 or packed.dim() != 2:
         return None
-    K = X.shape[-1]
-    sf, alpha = operands
+    K = packed.shape[1] * 2
+    if X.shape[-1] != K or X.numel() > _FLASHINFER_MAX_ROWS * K or X.numel() == 0:
+        return None
+    if _fused_env()[0] in _FUSED_OFF:
+        return None
+    operands = _flashinfer_operands(packed, scale, global_scale)
+    if operands is None or X.get_device() != operands[3]:
+        return None
+    sf, alpha = operands[0], operands[1]
     try:
-        Y = _flashinfer_mm()(
-            X.reshape(-1, K).contiguous(), packed, sf, alpha, backend = "cute-dsl-native"
-        )
+        Y = mm(X.reshape(-1, K).contiguous(), packed, sf, alpha, backend = "cute-dsl-native")
     except Exception as error:
         # A FlashInfer refusal (its checks run before any launch) turns the route off for the process.
-        global _FLASHINFER
         _FLASHINFER = False
         print(f"Unsloth: FlashInfer NVFP4 forward failed ({error!r}); using the Triton kernel.")
         return None
@@ -799,7 +814,7 @@ def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
 def _nvfp4_matmul_fwd(
     X: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor, global_scale: torch.Tensor
 ) -> torch.Tensor:
-    if _flashinfer_ok(X, packed, scale, global_scale):
+    if _FLASHINFER is not False:
         Y = _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale)
         if Y is not None:
             return Y
