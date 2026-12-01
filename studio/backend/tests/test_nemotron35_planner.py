@@ -231,8 +231,7 @@ def _nextn_gguf(tmp_path, arch, nextn):
         kv,
         [
             ("token_embd.weight", 256),
-            # An untied head: a tied one is loaded twice on GPU offload (placement duplicate_bytes,
-            # #19824), which would make weights_bytes != file size for reasons unrelated to NextN.
+            # Untied head: a tied one is priced twice on GPU offload (#19824), skewing weights_bytes.
             ("output.weight", 256),
             ("blk.0.attn_norm.weight", 64),
             ("blk.1.ffn_up_exps.weight", 512),
