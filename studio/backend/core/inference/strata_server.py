@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Keeps a Strata server in this process's tree. ``strata launch`` starts the server detached and
-returns; Studio owns an engine through its child process, so this adopts the server, relays its
-log, stops it on SIGTERM and exits when it does."""
+"""``strata launch`` detaches; this adopts the server so Studio owns, logs and stops it."""
 
 import ctypes
 import glob

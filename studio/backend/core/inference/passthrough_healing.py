@@ -386,7 +386,6 @@ def _native_block_calls(
     return calls
 
 
-# Engine parser names (vLLM and SGLang spellings) for the formats above.
 _NATIVE_FORMAT_PARSERS = {
     "minimax_m2": "<minimax:tool_call>",
     "minimax-m2": "<minimax:tool_call>",
@@ -399,7 +398,6 @@ _NATIVE_FORMAT_PARSERS = {
 
 
 def native_tool_format_for_parser(parser: Any) -> Optional[NativeToolFormat]:
-    """The format an engine's named tool parser reads, so its misses heal as that format."""
     marker = _NATIVE_FORMAT_PARSERS.get(parser) if isinstance(parser, str) else None
     return native_tool_format(marker) if marker else None
 
@@ -1101,15 +1099,13 @@ _THINK_CLOSE = "</think>"
 
 
 class LeadingThinkGate:
-    """Splits a stream into its leading ``<think>`` block and the answer after it. An upstream that
-    inlines reasoning into content would otherwise have a rehearsed call promoted."""
+    """Without this, a call rehearsed in inlined reasoning would be promoted."""
 
     def __init__(self) -> None:
         self._state = "start"
         self._held = ""
 
     def feed(self, text: str) -> list:
-        """``(inside_think, text)`` pieces in order."""
         if self._state == "body":
             return [(False, text)]
         self._held += text
@@ -1149,8 +1145,6 @@ def _partial_suffix_len(text: str, token: str) -> int:
 
 
 class OpenAIChunkHealer:
-    """Heals one chat.completion.chunk stream in place: text-form calls for declared tools become
-    ``delta.tool_calls`` chunks carrying the upstream id, model and created."""
 
     def __init__(
         self,
@@ -1225,7 +1219,6 @@ class OpenAIChunkHealer:
         return self.event_lines(self.healer.finalize(promote = promote))
 
     def transform(self, chunk: dict, raw_line: str) -> list:
-        """SSE lines to emit in place of one upstream line."""
         choices = chunk.get("choices")
         if not (isinstance(choices, list) and choices and isinstance(choices[0], dict)):
             return [raw_line]
@@ -1262,7 +1255,6 @@ class OpenAIChunkHealer:
         if finish:
             events += self.healer.finalize(promote = finish != "length")
         if not finish and events == [("text", content)]:
-            # Nothing held or promoted: keep the verbatim upstream bytes.
             return [raw_line]
         del delta["content"]
         prefix_lines = []
@@ -1283,7 +1275,6 @@ class OpenAIChunkHealer:
 
 
 class OpenAISSEHealer:
-    """``OpenAIChunkHealer`` over raw SSE lines, for relays that do not parse the stream themselves."""
 
     def __init__(self, chunks: OpenAIChunkHealer) -> None:
         self.chunks = chunks
@@ -1311,7 +1302,6 @@ class OpenAISSEHealer:
         return self.chunks.transform(chunk, line)
 
     def flush(self) -> list:
-        """Residue held when the stream ends without a finish chunk."""
         if self._finished:
             return []
         self._finished = True

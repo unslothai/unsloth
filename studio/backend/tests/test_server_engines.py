@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A serving engine is one ServerEngine: install, launch, readiness and token counts are shared."""
-
 import json
 import os
 import shutil
@@ -78,7 +76,6 @@ def _install(name):
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         if engine_install.status(name)["job"].get("state") != "running":
-            # Read again once the installer thread has let go of its lease.
             time.sleep(0.2)
             return engine_install.status(name)["job"]
         time.sleep(0.05)
@@ -308,7 +305,6 @@ def test_an_unknown_custom_server_keeps_the_cautious_defaults(fake, monkeypatch)
     sys.platform != "linux", reason = "the supervisor adopts through a Linux subreaper"
 )
 def test_a_launcher_that_detaches_its_server_is_still_owned_and_stopped(monkeypatch, tmp_path):
-    """Strata's launcher returns once the server is up; Studio must still own and end that server."""
     import psutil
 
     from core.inference import engine_strata, managed_engine

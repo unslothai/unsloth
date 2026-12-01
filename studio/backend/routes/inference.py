@@ -18941,7 +18941,6 @@ _MANAGED_ENGINE_QUANTIZATIONS = {
     "auto-round": ("auto_round",),
     # Plain "fp8" and ModelOpt (unsloth rewrites it to native FP8 / NVFP4) stay on Default.
     "fbgemm_fp8": ("fbgemm_gpu",),
-    # ExLlamaV3's own format: no Default backend reads it.
     "exl3": (),
 }
 _OFFERED_ENGINES = ("vllm", "sglang")
@@ -20827,7 +20826,6 @@ def _server_engine_takes_gguf(request, config) -> bool:
 
 
 def _gguf_config_for_server_engine(config, options):
-    """The same model as a plain checkpoint: a server engine opens the GGUF file itself."""
     from dataclasses import replace
 
     if config.gguf_file and not options.get("gguf_file"):
@@ -32101,7 +32099,6 @@ async def _finish_external_compaction(
 
 
 async def _upstream_native_tool_format(client, provider_type, model, managed):
-    """The call format of the model a self-hosted upstream serves, from the template it reports."""
     if managed is not None:
         return getattr(managed, "native_tool_format", None)
     if provider_type == "custom":
@@ -32114,7 +32111,6 @@ async def _upstream_native_tool_format(client, provider_type, model, managed):
 
 
 def _upstream_heal_names(payload, provider_type) -> Optional[set]:
-    """Declared tools a caller-owned turn may have healed on a self-hosted upstream."""
     if not provider_heals_text_tool_calls(provider_type):
         return None
     return heal_gate(

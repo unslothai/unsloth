@@ -100,7 +100,6 @@ _GEMINI_RESTRICTED_GENERATION = re.compile(
 _GEMINI_DUMMY_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
 _served_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
 _served_templates: dict[tuple[str, str, str], tuple[float, Optional[str]]] = {}
-# (engine id, chat template) of a custom server, by (base_url, credential, model).
 _served_engines: dict[tuple[str, str, str], tuple[float, Optional[str], Optional[str]]] = {}
 _served_versions: dict[tuple[str, str], tuple[float, bool]] = {}
 _served_vision: dict[tuple[str, str, str, str], tuple[float, Optional[bool]]] = {}
@@ -1594,7 +1593,6 @@ class ExternalProviderClient:
             ) == "/v1beta/openai":
                 self.base_url = self.base_url[: -len("/openai")]
         self.api_key = api_key
-        # The known engine behind a custom server, once ``served_engine`` has identified it.
         self._engine = None
         self._timeout = httpx.Timeout(timeout, connect = 10.0)
         # Generous read timeout for reasoning pauses, but a dead upstream must error, not hang forever.
@@ -7796,7 +7794,6 @@ class ExternalProviderClient:
         return None
 
     def _info(self) -> dict:
-        """Registry entry for this provider, with an identified engine's own request rules on top."""
         from core.inference.providers import get_provider_info
 
         info = get_provider_info(self.provider_type) or {}
@@ -7809,8 +7806,7 @@ class ExternalProviderClient:
         }
 
     async def served_engine(self, model: str) -> tuple[Optional[Any], Optional[str]]:
-        """The known engine behind a custom server and the chat template it serves ``model`` with,
-        read once a minute. An unknown server gives ``(None, template or None)``."""
+        """(engine, chat template) of a custom server, cached for a minute."""
         if self.provider_type != "custom" or self.api_type != "chat_completions":
             return None, None
         from core.inference.engine_specs import SERVER_ENGINES, identify

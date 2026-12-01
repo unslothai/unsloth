@@ -638,7 +638,6 @@ def provider_runs_local_tools(provider_type: str | None) -> bool:
 
 
 def provider_heals_text_tool_calls(provider_type: str | None) -> bool:
-    """Self-hosted servers whose tool parser can miss a call and leave it in the text."""
     if not isinstance(provider_type, str):
         return False
     info = PROVIDER_REGISTRY.get(provider_type)

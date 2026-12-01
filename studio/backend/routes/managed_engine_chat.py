@@ -316,7 +316,6 @@ async def managed_tool_chat(
             payload, ui_events, monitor_id, api._catalog_names(tools)
         )
     selected = tools or payload.tools or []
-    # The engine's own parser can miss a call; the loop heals its turns, this covers the caller's.
     heal_allowed = (
         None
         if tools

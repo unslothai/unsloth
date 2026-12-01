@@ -19,7 +19,6 @@ export const DEFAULT_ENGINE_LAUNCH_FIELDS: EngineLaunchFields = {
   engine_gpu_memory_utilization: null,
 };
 
-/** Spread last: an engine other than vLLM / SGLang takes none of the stack options. */
 export function nonStackEngineFields(engine: unknown) {
   return isManagedEngineId(engine) && !isStackEngine(engine)
     ? {

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Serving engines Studio runs as a local OpenAI-compatible server. An engine is one ``ServerEngine``
-in ``SERVER_ENGINES``; install, launch, readiness, routing, the tool loop and healing are shared."""
-
 from __future__ import annotations
 
 import hashlib
@@ -18,7 +15,6 @@ from pydantic import AfterValidator
 
 @dataclass
 class Launch:
-    """What one start needs. ``workdir`` is private to this start and removed with the engine."""
 
     env_path: Path
     model_path: str
@@ -47,15 +43,12 @@ class ServerEngine:
     name = ""
     # False for an engine Studio only recognises when the user runs it: never installed or loaded.
     managed = True
-    # Pinned upstream revision; changing it offers an update.
     version = ""
-    # Model formats the engine loads: "exl3", "gguf", "safetensors".
     formats: tuple = ()
     systems: tuple = ("Linux",)
     gpu_platforms: tuple = ("cuda",)
     health_path = "/health"
     exact_token_count = False
-    # Fingerprint of a server the user runs themselves: (path, predicate over its JSON).
     fingerprint: tuple = ()
     # Request fields a strict server would reject.
     body_omit: tuple = ()
@@ -78,12 +71,10 @@ class ServerEngine:
 
     def check_model(self, model_dir: Optional[Path], config: Any) -> None:
         """Raise ValueError for a model this engine cannot load; nothing is unloaded before this."""
-
     def command(self, launch: Launch) -> Command:
         raise NotImplementedError
 
     def ready(self, health: Any, get: Callable[[str], Any]) -> bool:
-        """Whether the model is loaded. ``get(path)`` reads another endpoint's JSON, or None."""
         return True
 
     def count_tokens(self, post: Callable[[str, dict], Any], model: str, body: dict) -> int:
@@ -97,7 +88,6 @@ class ServerEngine:
 
 
 def model_format(model_dir: Optional[Path], model_path: str = "") -> Optional[str]:
-    """ "gguf", "exl3" or "safetensors" for a local model, read from its files only."""
     if model_path.lower().endswith(".gguf"):
         return "gguf"
     if model_dir is None:
@@ -119,7 +109,6 @@ def model_format(model_dir: Optional[Path], model_path: str = "") -> Optional[st
 
 
 SERVER_ENGINES: dict[str, ServerEngine] = {}
-# Engines Studio runs on its own Python stack; every other managed engine is a ServerEngine.
 STACK_ENGINES = ("vllm", "sglang")
 
 
@@ -136,7 +125,6 @@ def managed_engine_ids() -> tuple:
 
 
 def checked_engine(name: Any, *, allow_auto: bool = True) -> str:
-    """Request-model validator: the engine must be one Studio knows."""
     if (allow_auto and name == "auto") or is_managed_engine(name):
         return name
     raise ValueError("Unknown inference engine")
@@ -160,7 +148,6 @@ def engine_names() -> dict[str, str]:
 
 
 def identify(probe: Callable[[str], Any]) -> Optional[ServerEngine]:
-    """The engine behind a user's own server. ``probe(path)`` returns its parsed JSON or None."""
     seen: dict[str, Any] = {}
     for engine in SERVER_ENGINES.values():
         if not engine.fingerprint:

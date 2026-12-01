@@ -15,7 +15,6 @@ export type InferenceEngine = InferenceEngineId;
 export interface EngineStatus {
   engine: ManagedEngineId;
   name?: string;
-  /** Model formats the engine loads, e.g. "safetensors", "exl3", "gguf". */
   formats?: string[];
   version: string;
   installed_version: string | null;
@@ -53,7 +52,6 @@ export function isEngineReady(engine: EngineStatus | undefined): boolean {
   );
 }
 
-/** The engines a model's picker lists. */
 export function enginesForModel(
   engines: readonly EngineStatus[],
   model: { isGguf: boolean },
@@ -75,7 +73,6 @@ export function precisionAfterEngineSwitch<P extends string>(
   return supportsPrecision(engine, precision) ? precision : "auto";
 }
 
-/** Whether the engine offers any precision other than the model default. */
 export function hasPrecisionChoice(engine: EngineStatus | undefined): boolean {
   if (!engine) return false;
   return isStackEngine(engine.engine) || (engine.precisions?.length ?? 0) > 1;

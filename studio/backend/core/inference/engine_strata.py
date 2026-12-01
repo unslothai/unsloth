@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Strata: GGUF models from the families it ships an engine for, on NVIDIA and AMD GPUs."""
-
 from __future__ import annotations
 
 import sys
@@ -20,7 +18,6 @@ print("Downloaded the Strata installer")
 
 
 def _homes(env_path: Path) -> dict:
-    """Strata keeps its Terminal, engines and run state under these; all inside this install."""
     return {
         "STRATA_DATA_DIR": str(env_path / "share" / "strata"),
         "STRATA_BIN_DIR": str(env_path / "bin"),

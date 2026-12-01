@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Project Maya, recognised when a user runs it themselves. It ships as source that compiles for
-20 to 40 minutes, so Studio does not install it."""
+"""Project Maya: recognised only; its 20-40 minute source build is not installed by Studio."""
 
 from __future__ import annotations
 

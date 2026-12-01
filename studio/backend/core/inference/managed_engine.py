@@ -225,7 +225,6 @@ def _model_chat_template(config, hf_token = None):
 
 
 def served_template_options(options, template, identifier) -> dict:
-    """Launch options corrected by the chat template the running engine reports."""
     options = dict(options or {})
     if not template:
         return options
@@ -243,7 +242,6 @@ def served_template_options(options, template, identifier) -> dict:
 
 
 def _hub_gguf_filename(config, hf_token) -> str:
-    """The repo file for the chosen quantization: a server engine is handed one file to open."""
     from utils.models.model_config import list_gguf_variants
 
     repo = getattr(config, "gguf_hf_repo", None) or config.identifier
@@ -256,7 +254,6 @@ def _hub_gguf_filename(config, hf_token) -> str:
 
 
 def _validate_server_model(server, config, hf_token) -> dict:
-    """A server engine reads the checkpoint itself: check only that it is a format it loads."""
     local = Path(config.path) if getattr(config, "is_local", False) else None
     found = model_format(local, str(getattr(config, "path", None) or config.identifier))
     metadata = {}
@@ -1097,14 +1094,12 @@ class ManagedEngine:
             health = None
         if not self.server.ready(health, get):
             return False
-        # What the engine really serves: a GGUF's template is otherwise unknown to Studio.
         props = get("/props")
         template = props.get("chat_template") if isinstance(props, dict) else None
         self.served_template = template if isinstance(template, str) and template.strip() else None
         return True
 
     def _server_command(self, info, env, gpu_ids, options, model, model_path, port, cancel_event):
-        """Argv, environment and working directory for a ``ServerEngine`` start."""
         import tempfile
 
         from .engine_install import engine_root
@@ -1148,7 +1143,6 @@ class ManagedEngine:
         return [str(part) for part in command.argv], child_env, command.cwd
 
     def _local_snapshot(self, model, env, options) -> str:
-        """A server engine takes a path, so a Hub model is fetched into Studio's cache first."""
         from huggingface_hub import hf_hub_download, snapshot_download
 
         self.phase = "downloading"

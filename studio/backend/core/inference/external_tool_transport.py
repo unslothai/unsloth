@@ -70,7 +70,6 @@ class OAICompatTransport:
         self._first_turn_overrides = dict(first_turn_overrides or {})
         self._reply_limit = reply_limit
         self._request_kwargs = request_kwargs
-        # The served model's own call format, so the loop heals a parser miss written in it.
         self.native_tool_format = native_tool_format
         # Anthropic can leave a hosted call pending beside a client call; its continuation accepts only tool results.
         self.tool_result_only_continuation = client.provider_type == "anthropic"

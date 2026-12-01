@@ -1705,8 +1705,7 @@ def _install(
 
 
 def _install_server(engine: str, cancel: threading.Event) -> None:
-    """Install a ``ServerEngine`` into a fresh ``env-*`` and make it active. Returns None once the
-    directory is owned by ``active.json``; a failure leaves it for the caller to remove."""
+    """Install into a fresh ``env-*``; on failure the caller removes the directory."""
     server = SERVER_ENGINES[engine]
     root = engine_root() / engine
     if root.is_symlink():
@@ -1767,7 +1766,6 @@ def _install_server(engine: str, cancel: threading.Event) -> None:
     return None
 
 
-# subprocess has no cwd in _run; the child changes directory itself, then becomes the command.
 _RUN_IN = "import os, sys; os.chdir(sys.argv[1]); os.execvp(sys.argv[2], sys.argv[2:])"
 
 

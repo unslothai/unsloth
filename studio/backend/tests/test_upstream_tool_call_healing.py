@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A self-hosted upstream that leaks a tool call as text must still hand the caller a structured call."""
-
 import json
 from types import SimpleNamespace
 
@@ -198,7 +196,6 @@ LOOKUP_TEXT = (
 
 @pytest.fixture()
 def engine(monkeypatch):
-    """A managed vLLM whose tool parser missed the call and left it in the text."""
     import sys
     from pathlib import Path
 

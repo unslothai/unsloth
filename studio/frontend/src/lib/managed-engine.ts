@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** An engine id from GET /api/engines; the backend owns the set. */
 export type ManagedEngineId = string;
 export type InferenceEngineId = "auto" | ManagedEngineId;
 
@@ -15,7 +14,7 @@ export function isManagedEngineId(value: unknown): value is ManagedEngineId {
   return typeof value === "string" && value.trim() !== "" && value !== "auto";
 }
 
-/** vLLM / SGLang: the engines that take precision, parallelism, KV cache, seed and memory options. */
+/** The engines that take precision, parallelism, KV cache, seed and memory options. */
 export function isStackEngine(value: unknown): boolean {
   return typeof value === "string" && STACK_ENGINES.includes(value);
 }
@@ -23,7 +22,6 @@ export function isStackEngine(value: unknown): boolean {
 type EngineNameRow = { engine: string; name?: string | null };
 let knownEngines: readonly EngineNameRow[] = [];
 
-/** Keeps the last /api/engines rows so callers without the list still get display names. */
 export function rememberEngineNames(engines: readonly EngineNameRow[]): void {
   knownEngines = engines;
 }
@@ -37,7 +35,6 @@ export function engineDisplayName(
   return Object.hasOwn(FALLBACK_NAMES, id) ? FALLBACK_NAMES[id] : id;
 }
 
-/** Whether the engine's `formats` cover the model; a row without them is a safetensors engine. */
 export function engineLoadsModel(
   row: { formats?: readonly string[] | null },
   model: { isGguf: boolean },

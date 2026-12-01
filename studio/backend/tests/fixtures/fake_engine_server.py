@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A stand-in OpenAI-compatible engine: answers with whatever text ``FAKE_ENGINE_REPLY`` holds, so
-a test can make it leak a tool call as text the way a real engine's parser sometimes does."""
+"""Fake engine replying with ``FAKE_ENGINE_REPLY``, e.g. a tool call leaked as text."""
 
 import argparse
 import json

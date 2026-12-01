@@ -51,8 +51,7 @@ def engine_messages(messages):
 
 
 def _with_string_arguments(message):
-    """OpenAI carries a call's arguments as a JSON string; the context fit hands back objects, which
-    a strict server rejects."""
+    """A strict server rejects object arguments; OpenAI expects a JSON string."""
     calls = message.get("tool_calls") if isinstance(message, dict) else None
     if not isinstance(calls, list) or not any(
         isinstance(call, dict)

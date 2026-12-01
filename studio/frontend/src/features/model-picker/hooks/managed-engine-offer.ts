@@ -67,7 +67,6 @@ export const useManagedEngineOfferStore = create<ManagedEngineOfferStore>()(
   }),
 );
 
-/** The engines of an offer, in the backend's order. */
 export function offeredEngines(
   offer: ManagedEngineOffer | null | undefined,
 ): ManagedEngine[] {

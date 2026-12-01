@@ -56,7 +56,6 @@ export function ManagedEngineOfferDialog() {
   const visible = offered.filter(
     (engine) => ready.length === 0 || shown.includes(engine.engine),
   );
-  // The offer names its engines, so the title is right before the engine list has loaded.
   const nameOf = (id: string) =>
     engines.some((row) => row.engine === id && row.name?.trim())
       ? engineDisplayName(id, engines)
