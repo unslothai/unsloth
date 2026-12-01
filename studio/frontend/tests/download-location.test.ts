@@ -185,7 +185,7 @@ test("Resume after a cancelled GGUF update's row expired keeps the selected copy
     etaSeconds: 0,
     error: null,
     startedAt: 1,
-    state: "downloading",
+    state: "running",
     updateCachePath,
   });
   const win = globalThis.window as unknown as Record<string, unknown>;

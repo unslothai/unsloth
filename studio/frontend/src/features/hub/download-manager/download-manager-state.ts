@@ -689,7 +689,7 @@ export function discardDeletedModelInventoryHints(
       runtimeRegistry.updateTargets.delete(key);
     }
   }
-  if (!jobKey) {
+  if (!variant || !jobKey) {
     discardDeletedInventoryHints(repoId, ["model", "gguf"]);
     return;
   }
