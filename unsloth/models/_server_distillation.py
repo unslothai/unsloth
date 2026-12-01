@@ -120,21 +120,23 @@ class _GatheredLogits(torch.autograd.Function):
         grad = grad.contiguous()
         dtype = grad.dtype
         grad_h = grad_w = grad_b = None
-        flat = ids.reshape(-1)
+        step = _gather_chunk(N, K, H)
         if ctx.needs_input_grad[0]:
             grad_h = torch.empty((N, H), device = hidden.device, dtype = hidden.dtype)
-            step = _gather_chunk(N, K, H)
             for s in range(0, N, step):
                 e = min(s + step, N)
                 rows = weight.index_select(0, ids[s:e].reshape(-1)).view(e - s, K, H).to(dtype)
                 grad_h[s:e] = torch.bmm(grad[s:e].unsqueeze(1), rows).squeeze(1).to(hidden.dtype)
         if ctx.needs_input_grad[1]:
             acc = torch.zeros(weight.shape, device = weight.device, dtype = dtype)
-            source = (grad.unsqueeze(-1) * hidden.to(dtype).unsqueeze(1)).reshape(N * K, H)
-            grad_w = acc.index_add_(0, flat, source).to(weight.dtype)
+            for s in range(0, N, step):
+                e = min(s + step, N)
+                source = grad[s:e].unsqueeze(-1) * hidden[s:e].to(dtype).unsqueeze(1)
+                acc.index_add_(0, ids[s:e].reshape(-1), source.reshape(-1, H))
+            grad_w = acc.to(weight.dtype)
         if ctx.bias_dtype is not None and ctx.needs_input_grad[2]:
             acc = torch.zeros(weight.shape[0], device = weight.device, dtype = dtype)
-            grad_b = acc.index_add_(0, flat, grad.reshape(-1)).to(ctx.bias_dtype)
+            grad_b = acc.index_add_(0, ids.reshape(-1), grad.reshape(-1)).to(ctx.bias_dtype)
         return grad_h, grad_w, grad_b, None
 
 
@@ -169,8 +171,7 @@ def _student_support_logps(trainer, route, hidden, ids):
         logit_scale_divide = divide,
         logit_softcapping = softcap,
     )
-    # A trainable 16-bit head keeps one pass per id: its gradient on the reference row would be the difference of
-    # two 16-bit gradients (the kernel's and the gather's), a few ulps worse than the per-id path.
+    # Trainable 16-bit head: its reference-row gradient would be a difference of two 16-bit gradients.
     half_head_grad = torch.is_grad_enabled() and any(
         p is not None and p.requires_grad and p.dtype in (torch.float16, torch.bfloat16)
         for p in (head.weight, head.bias)
@@ -184,11 +185,8 @@ def _student_support_logps(trainer, route, hidden, ids):
         rows = hidden.unsqueeze(2).expand(B, T, K, H).reshape(B * T * K, H)
         logps = _kernel()(rows.to(device), head.weight, ids.reshape(-1).to(device), **kwargs)
     else:
-        # One vocabulary pass per token: log p_k = log p_r + z_k - z_r, with z the kernel's transformed logits at
-        # the K support ids (a K-row gather) and r the support id the student scores highest, so every z_k - z_r <= 0
-        # and log p_r carries the full-vocabulary normaliser once.
-        # fp32 rows (the kernel still multiplies in the head's dtype): both gradient terms of each row add in fp32
-        # and round to the hidden dtype once.
+        # log p_k = log p_r + z_k - z_r, r = in-support argmax so z_k - z_r <= 0. fp32 rows: both gradient terms
+        # of a row add in fp32 and round once.
         rows = hidden.reshape(B * T, H).to(device)
         if rows.dtype in (torch.float16, torch.bfloat16):
             rows = rows.float()

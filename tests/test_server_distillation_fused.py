@@ -531,3 +531,24 @@ def test_trainable_half_head_keeps_per_id_rows(kernel):
     t.temperature = 1.0
     usd._student_support_logps(t, (None, head, (0.0, 0.0, 0.0)), h.to(torch.bfloat16), ids)
     assert t._unsloth_server_distillation_kernel_rows == ids.shape[0] * ids.shape[1]
+
+
+@pytest.mark.parametrize("bias", [False, True])
+def test_one_pass_chunked_gather_grads(kernel, monkeypatch, bias):
+    monkeypatch.setattr(usd, "_gather_chunk", lambda n_rows, K, H: 3)
+    h, w, b, ids = _support_case(4, bias, True)
+    upstream = torch.randn(
+        ids.shape, generator = torch.Generator().manual_seed(3), dtype = torch.float64
+    )
+    ref_h = h.clone().requires_grad_(True)
+    ref_w = w.clone().requires_grad_(True)
+    ref_b = b.clone().requires_grad_(True) if b is not None else None
+    ref = _dense_support_logps(ref_h, ref_w, ref_b, ids, 0.9, 0.0, 0.0, 3.0)
+    (ref * upstream).sum().backward()
+    out, hh, head, _ = _support_logps(h, w, b, ids, 0.9, 0.0, 0.0, 3.0, True)
+    (out * upstream).sum().backward()
+    torch.testing.assert_close(out.double(), ref, atol = kernel, rtol = kernel)
+    torch.testing.assert_close(hh.grad.double(), ref_h.grad, atol = kernel, rtol = kernel)
+    torch.testing.assert_close(head.weight.grad.double(), ref_w.grad, atol = kernel, rtol = kernel)
+    if b is not None:
+        torch.testing.assert_close(head.bias.grad.double(), ref_b.grad, atol = kernel, rtol = kernel)
