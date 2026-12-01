@@ -1202,7 +1202,6 @@ def enable_fp8_lora(
             if device.type != "cuda" or _is_rocm_torch(torch):
                 why = f"weight on {device}"
             elif int8:
-                # The master's GPU when offloaded (kernel support + recipe gate: sm_75 runs cuBLAS int8).
                 why = kernels._device_refusal(device)
             elif torch.cuda.get_device_capability(device) < (8, 9):
                 why = "compute capability below 8.9"

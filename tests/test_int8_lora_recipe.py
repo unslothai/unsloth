@@ -14,7 +14,7 @@ from unsloth.models import float8_training as f8t
 def test_registry_entry():
     r = P.get_recipe("int8_lora_rotated")
     assert r.kind == "frozen_base" and r.modes == ("lora",) and r.compile == "opaque"
-    for gpu in ("sm75", "sm80", "sm89", "sm120"):  # measured faster than 16-bit end to end
+    for gpu in ("sm75", "sm80", "sm89", "sm120"):
         assert r.gate(gpu).status == "explicit" and r.gate(gpu).evidence
     for gpu in ("rocm",):
         assert r.gate(gpu).status == "refused" and r.gate(gpu).reason

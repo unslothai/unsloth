@@ -65,7 +65,7 @@ INT8_LORA_STATS = {
     "x_quant": 0,  # eager activation-quant requests
     "x_quant_shared": 0,  # of those, served by the previous projection's quantization
     "x_quant_kernel": 0,  # activation quantizations actually run (eager and compiled)
-    "fwd_int_mm": 0,  # of "fwd", run as cuBLAS torch._int_mm + a Triton epilogue (sm_75)
+    "fwd_int_mm": 0,
 }
 # Below this many rows (tokens in the call) the activation quantization costs more than the int8 GEMM saves
 # (RTX PRO 6000, Qwen3 / Llama layers): those calls run the 16-bit GEMM on the 16-bit (or dequantized) weight.
@@ -98,9 +98,7 @@ def _one_pass_block(n) -> Optional[int]:
 # Triton >= 3.8's sm_8x prefetch pass splits 8-bit dots and the tiles spill (0.2x bf16 on A100); skipping it for
 # these kernels gives 1.5x bf16 on A100 / 1.7x on L4, bit-identical. Older Triton keeps it (3.2 is faster with it).
 _SKIP_PREFETCH = os.environ.get("UNSLOTH_INT8_LORA_SKIP_PREFETCH", "1") != "0"
-# sm_75 (T4, RTX 20): Triton has no int8 MMA there, so the forward runs on cuBLAS torch._int_mm, the activation
-# rotation is a cuBLAS block-diagonal GEMM, and the input gradient is a 16-bit GEMM on the dequantized (or the
-# resident 16-bit) weight. 0 keeps sm_75 refused (load_in_8bit = True then keeps bitsandbytes).
+# sm_75 has no Triton int8 MMA, so its forward runs on cuBLAS torch._int_mm; UNSLOTH_INT8_LORA_SM75=0 turns it off.
 _SM75 = os.environ.get("UNSLOTH_INT8_LORA_SM75", "1") != "0"
 
 
@@ -124,15 +122,13 @@ def _count(key):
 
 
 class _Arch(tuple):
-    """Per-device launch configuration: (prefetch_off, dgrad_tile, rowq_one_pass, rotq_one_pass, cublas)."""
-
     __slots__ = ()
 
     prefetch_off = property(lambda self: self[0])
     dgrad_tile = property(lambda self: self[1])
     rowq_one_pass = property(lambda self: self[2])
     rotq_one_pass = property(lambda self: self[3])
-    cublas = property(lambda self: self[4])  # sm_75: cuBLAS int8 forward, 16-bit input gradient
+    cublas = property(lambda self: self[4])
 
 
 def _arch_for(cap) -> _Arch:
@@ -501,11 +497,10 @@ if triton is not None:
         M,
         N,
         stride_d,
-        HAS_D: tl.constexpr,  # add d (the LoRA term) as the Triton GEMM epilogue does
+        HAS_D: tl.constexpr,
         BLOCK_M: tl.constexpr,
         BLOCK_N: tl.constexpr,
     ):
-        # c = acc * as[:, None] * bs[None, :] (+ d): the dequant of a cuBLAS int32 product (sm_75 forward).
         offs_m = tl.program_id(0).to(tl.int64) * BLOCK_M + tl.arange(0, BLOCK_M)
         offs_n = tl.program_id(1).to(tl.int64) * BLOCK_N + tl.arange(0, BLOCK_N)
         mask = (offs_m[:, None] < M) & (offs_n[None, :] < N)
@@ -523,7 +518,7 @@ if triton is not None:
 
     @triton.jit
     def _int8_dequant_rows_kernel(q_ptr, s_ptr, o_ptr, K, BLOCK: tl.constexpr):
-        # o[n, :] = q[n, :] * s[n] in o's dtype (the rotated weight, before the cuBLAS un-rotation).
+        # Rotated weight rows (q * s) in o's dtype; dequantize_weight un-rotates them with cuBLAS.
         row = tl.program_id(0).to(tl.int64)
         offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
         mask = offs < K
@@ -589,8 +584,6 @@ def _sm75_const(
     dtype,
     n = 0,
 ):
-    """sm_75 constants: ("h", ...) the Hadamard / GROUP (exact power-of-two scaling), ("hT", ...) its
-    orthonormal inverse H.T / sqrt(GROUP), ("c", ..., n) n copies of sqrt(GROUP) as fp32 column scales."""
     key = (kind, device, dtype, n)
     t = _SM75_CONST.get(key)
     if t is None:
@@ -605,9 +598,7 @@ def _sm75_const(
 
 
 def _quantize_rotated_rows_cublas(x: torch.Tensor):
-    """quantize_rotated_rows on sm_75: the block rotation as one cuBLAS GEMM over [M * K / 128, 128] rows, then
-    the one-pass row quantization. x @ (H / 128) is exact scaling of x @ H (no fp16 overflow: every output is at
-    most max|x|), and the column scale sqrt(128) gives the same codes and scales as the fused Triton kernel."""
+    """One cuBLAS GEMM by H / 128 (cannot overflow fp16); the sqrt(128) column scale restores H / sqrt(128)."""
     M, K = x.shape
     xr = torch.mm(x.reshape(-1, GROUP), _sm75_const("h", x.device, x.dtype)).view(M, K)
     return quantize_rows_scaled(xr, _sm75_const("c", x.device, torch.float32, K))
@@ -648,12 +639,11 @@ def quantize_rows_scaled(x: torch.Tensor, col_scale: torch.Tensor):
 
 
 def _mm_cublas(xq, xs, wq, ws, delta, out_dtype):
-    """sm_75 forward: int32 = xq @ wq.T on cuBLAS (torch._int_mm), then one Triton pass for the scales (+ delta)."""
     M, K = xq.shape
     N = wq.shape[0]
     if M > 16:
         acc = torch._int_mm(xq, wq.t())
-    else:  # cuBLAS int8 needs more than 16 rows (offloaded masters run int8 at any row count, e.g. decode)
+    else:  # cuBLAS int8 needs more than 16 rows: pad to 17
         padded = xq.new_zeros((17, K))
         padded[:M] = xq
         acc = torch._int_mm(padded, wq.t())[:M]
@@ -840,7 +830,7 @@ def int8_lora_dgrad(
     transposed here (1 byte per weight, a few percent of the GEMM)."""
     _count("dgrad")
     if _arch(dy.device).cublas:
-        # sm_75: no int8 input gradient (its un-rotation has no fast path there); 16-bit GEMM on the weight.
+        # sm_75: no int8 dgrad (its un-rotation has no fast path); 16-bit GEMM on the dequantized weight.
         w = dequantize_weight(wq, ws, dy.dtype)
         return torch.mm(dy, w) if delta is None else torch.addmm(delta, dy, w)
     if wqt is None:
@@ -870,7 +860,6 @@ def dequantize_weight(wq: torch.Tensor, ws: torch.Tensor, dtype):
     """The weight the int8 GEMMs use: (wq * ws) @ H.T, in `dtype`."""
     N, K = wq.shape
     if dtype in (torch.float16, torch.bfloat16) and triton is not None and _arch(wq.device).cublas:
-        # sm_75 (rebuilt every backward): one Triton pass for the scales, the un-rotation as one cuBLAS GEMM.
         wr = torch.empty((N, K), device = wq.device, dtype = dtype)
         block = 2048
         with _device_ctx(wq):
@@ -944,8 +933,7 @@ class Int8LoRABaseState(Fp8LoRABaseState):
         return out
 
     def _int8_dgrad(self, dY, W):
-        """Run the input gradient through int8_lora_dgrad? On sm_75 only when there is no usable 16-bit weight
-        (int8_lora_dgrad then dequantizes): a resident 16-bit master is the exact weight and costs nothing."""
+        """Int8 dgrad on sm_75 only without a usable 16-bit weight; a resident 16-bit master is exact and free."""
         if not self._use_fp8(dY):
             return False
         return not _arch(dY.device).cublas or (
