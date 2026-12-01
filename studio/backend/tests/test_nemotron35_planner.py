@@ -231,6 +231,8 @@ def _nextn_gguf(tmp_path, arch, nextn):
         kv,
         [
             ("token_embd.weight", 256),
+            # Untied: a tied head is placed twice (#19824), which these tests do not price.
+            ("output.weight", 256),
             ("blk.0.attn_norm.weight", 64),
             ("blk.1.ffn_up_exps.weight", 512),
             ("blk.2.nextn.eh_proj.weight", 1024),
