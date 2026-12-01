@@ -205,6 +205,11 @@ class IncrementalDecode:
         self._anchor_text = ""
         self._context_text = ""
 
+    @property
+    def stable_text(self):
+        """The prefix before the last verified split, safe to send to a streaming caller."""
+        return self._anchor_text
+
     def _decode(self, ids):
         if self._fallback is not None:
             return self._fallback(ids)
