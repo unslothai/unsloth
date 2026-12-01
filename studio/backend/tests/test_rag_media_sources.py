@@ -525,6 +525,23 @@ def test_a_projector_that_will_not_load_leaves_text_serving(monkeypatch):
     assert starts == ["mmproj-Q8_0.gguf", None] and backend._media_wanted is False
 
 
+def test_a_start_that_fails_before_the_projector_is_not_retried_forever(monkeypatch):
+    backend = LlamaServerBackend.__new__(LlamaServerBackend)
+    backend._media_wanted, backend._mmproj_path, backend._force_cpu = (
+        True,
+        "mmproj-Q8_0.gguf",
+        False,
+    )
+    monkeypatch.setattr(backend, "_use_gpu", lambda: False)
+
+    def missing_binary(use_gpu, model_name = None):
+        raise RuntimeError("llama-server binary not found")
+
+    monkeypatch.setattr(backend, "_spawn_once", missing_binary)
+    with pytest.raises(RuntimeError, match = "binary not found"):
+        backend._spawn()
+
+
 def test_media_follows_a_backend_retired_mid_document(monkeypatch):
     old = LlamaServerBackend.__new__(LlamaServerBackend)
     new = LlamaServerBackend.__new__(LlamaServerBackend)

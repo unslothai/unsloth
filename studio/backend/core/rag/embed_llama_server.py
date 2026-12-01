@@ -835,7 +835,7 @@ class LlamaServerBackend:
             if self._mmproj_path is not None:
                 # A projector that will not load (new binary, new model) must not take text down.
                 logger.warning("embed server failed with the vision projector; serving text only")
-                self._media_wanted = False
+                self._media_wanted, self._mmproj_path = False, None
                 self._spawn(model_name)
                 return
             if use_gpu and not config.embed_device_requires_gpu():
