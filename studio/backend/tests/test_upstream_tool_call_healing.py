@@ -19,6 +19,9 @@ REHEARSED = (
     '<think>maybe <tool_call>\n{"name": "Read", "arguments": {"file_path": "draft.txt"}}\n'
     "</tool_call> no</think>Nothing to read."
 )
+MISTRAL_REHEARSED = (
+    '[THINK]maybe [TOOL_CALLS]Read[ARGS]{"file_path": "draft.txt"} no[/THINK]Nothing to read.'
+)
 CHAT_TOOL = {
     "type": "function",
     "function": {"name": "Read", "description": "Read a file", "parameters": TOOL["input_schema"]},
@@ -146,8 +149,9 @@ def test_codex_still_gets_one_function_call(serve, stream):
     assert [call["name"] for call in calls] == ["Read"]
 
 
-def test_a_call_rehearsed_in_thinking_stays_text(serve):
-    resp = _chat(serve(REHEARSED), stream = True, enable_thinking = False)
+@pytest.mark.parametrize("text", [REHEARSED, MISTRAL_REHEARSED])
+def test_a_call_rehearsed_in_thinking_stays_text(serve, text):
+    resp = _chat(serve(text), stream = True, enable_thinking = False)
 
     content, calls, finish, _ = _stream_calls(resp.text)
     assert calls == []

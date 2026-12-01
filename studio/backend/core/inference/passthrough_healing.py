@@ -1094,8 +1094,7 @@ def nudge_messages(data: Any, allowed_tools: set) -> list:
     ]
 
 
-_THINK_OPEN = "<think>"
-_THINK_CLOSE = "</think>"
+_THINK_PAIRS = (("<think>", "</think>"), ("[THINK]", "[/THINK]"))
 
 
 class LeadingThinkGate:
@@ -1104,6 +1103,7 @@ class LeadingThinkGate:
     def __init__(self) -> None:
         self._state = "start"
         self._held = ""
+        self._close = ""
 
     def feed(self, text: str) -> list:
         if self._state == "body":
@@ -1111,21 +1111,22 @@ class LeadingThinkGate:
         self._held += text
         if self._state == "start":
             lead = self._held.lstrip()
-            if len(lead) < len(_THINK_OPEN) and _THINK_OPEN.startswith(lead):
+            if any(len(lead) < len(o) and o.startswith(lead) for o, _ in _THINK_PAIRS):
                 return []
-            if not lead.startswith(_THINK_OPEN):
+            close = next((c for o, c in _THINK_PAIRS if lead.startswith(o)), None)
+            if close is None:
                 held, self._held, self._state = self._held, "", "body"
                 return [(False, held)]
-            self._state = "think"
-        end = self._held.find(_THINK_CLOSE)
+            self._state, self._close = "think", close
+        end = self._held.find(self._close)
         if end < 0:
-            keep = _partial_suffix_len(self._held, _THINK_CLOSE)
+            keep = _partial_suffix_len(self._held, self._close)
             out, self._held = (
                 self._held[: len(self._held) - keep],
                 self._held[len(self._held) - keep :],
             )
             return [(True, out)] if out else []
-        end += len(_THINK_CLOSE)
+        end += len(self._close)
         think, rest = self._held[:end], self._held[end:]
         self._held, self._state = "", "body"
         return [(True, think)] + ([(False, rest)] if rest else [])
