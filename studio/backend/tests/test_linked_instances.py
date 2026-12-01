@@ -547,6 +547,119 @@ def test_stream_usage_is_requested_counted_and_hidden_unless_asked(monkeypatch, 
     assert ("append_reply", ("entry-1", "hi é"), {}) in monitor.calls
 
 
+def test_responses_api_replies_are_recorded_streamed_and_not(monkeypatch):
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    monitor = _Monitor()
+    monkeypatch.setattr(linked_instances, "api_monitor", monitor)
+    sse = (
+        b'data: {"type": "response.reasoning_text.delta", "delta": "hmm"}\n\n'
+        b'data: {"type": "response.output_text.delta", "delta": "hi"}\n\n'
+        b'data: {"type": "response.completed", "response": '
+        b'{"usage": {"input_tokens": 4, "output_tokens": 2}}}\n\n'
+    )
+    final = {
+        "object": "response",
+        "output": [
+            {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "x"}]},
+            {"type": "message", "content": [{"type": "output_text", "text": "hello"}]},
+        ],
+        "usage": {"input_tokens": 3, "output_tokens": 1},
+    }
+
+    def handler(request: httpx.Request):
+        if json.loads(request.content).get("stream"):
+            return httpx.Response(200, content = sse, headers = {"content-type": "text/event-stream"})
+        return httpx.Response(200, json = final)
+
+    _remote(handler, monkeypatch)
+
+    async def run(stream):
+        body = {"model": "@wsl/a", "stream": stream, "input": "q"}
+        request = _request(body)
+        response = await linked_instances.forward(
+            request, "responses", await linked_instances.resolve(request, body["model"])
+        )
+        if stream:
+            [chunk async for chunk in response.body_iterator]
+
+    asyncio.run(run(True))
+    asyncio.run(run(False))
+    assert ("mark_first_token", ("entry-1",), {}) in monitor.calls
+    assert ("append_reply", ("entry-1", "hi"), {}) in monitor.calls
+    assert (
+        "set_usage",
+        ("entry-1",),
+        {"prompt_tokens": 4, "completion_tokens": 2},
+    ) in monitor.calls
+    assert ("append_reply", ("entry-1", "hello"), {"stamp_first_token": False}) in monitor.calls
+    assert (
+        "set_usage",
+        ("entry-1",),
+        {"prompt_tokens": 3, "completion_tokens": 1},
+    ) in monitor.calls
+
+
+@pytest.mark.parametrize(
+    "error_line",
+    [
+        b'data: {"error": {"message": "boom"}}\n\n',
+        b'event: error\ndata: {"type": "error", "error": {"type": "api_error", "message": "boom"}}\n\n',
+        b'data: {"type": "response.failed", "response": {"error": {"message": "boom"}}}\n\n',
+    ],
+)
+def test_an_error_event_inside_a_200_stream_fails_the_monitor_entry(monkeypatch, error_line):
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    monitor = _Monitor()
+    monkeypatch.setattr(linked_instances, "api_monitor", monitor)
+    sse = b'data: {"choices": [{"delta": {"content": "hi"}}]}\n\n' + error_line
+    _remote(
+        lambda r: httpx.Response(200, content = sse, headers = {"content-type": "text/event-stream"}),
+        monkeypatch,
+    )
+    body = {
+        "model": "@wsl/a",
+        "stream": True,
+        "messages": [],
+        "stream_options": {"include_usage": True},
+    }
+    request = _request(body)
+
+    async def run():
+        response = await linked_instances.forward(
+            request, "chat/completions", await linked_instances.resolve(request, body["model"])
+        )
+        return b"".join([chunk async for chunk in response.body_iterator])
+
+    assert asyncio.run(run()) == sse
+    assert ("fail", ("entry-1", "boom"), {}) in monitor.calls
+    assert not any(name == "finish" for name, _, _ in monitor.calls)
+
+
+def test_a_reply_dropped_mid_body_is_a_502_and_fails_the_monitor_entry(monkeypatch):
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    monitor = _Monitor()
+    monkeypatch.setattr(linked_instances, "api_monitor", monitor)
+
+    class Dropping(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"choi'
+            raise httpx.ReadError("connection reset")
+
+    _remote(lambda r: httpx.Response(200, stream = Dropping()), monkeypatch)
+    body = {"model": "@wsl/a", "messages": []}
+    request = _request(body)
+
+    async def run():
+        await linked_instances.forward(
+            request, "chat/completions", await linked_instances.resolve(request, body["model"])
+        )
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(run())
+    assert exc.value.status_code == 502
+    assert any(name == "fail" for name, _, _ in monitor.calls)
+
+
 def test_the_tools_off_header_rides_until_the_owner_allows_tools(monkeypatch):
     row = linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
     seen = []

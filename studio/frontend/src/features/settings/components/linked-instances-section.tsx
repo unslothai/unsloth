@@ -603,6 +603,7 @@ export function LinkedInstancesSection() {
             setAdding(false);
             setInstances((prev) => [...(prev ?? []), instance]);
             void check(instance.id);
+            void loadInfo();
           }}
         />
       ) : null}
