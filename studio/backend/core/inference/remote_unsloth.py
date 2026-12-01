@@ -277,20 +277,6 @@ async def probe_remote_instance_status(
     return PROBE_ADVERTISED, handshake
 
 
-async def probe_remote_instance(
-    base_url: str,
-    api_key: Optional[str] = None,
-    *,
-    timeout: float = 8.0,
-    client: Any = None,
-) -> Optional[dict[str, Any]]:
-    """Ask a remote instance what it is; None means "no usable handshake"."""
-    _, handshake = await probe_remote_instance_status(
-        base_url, api_key, timeout = timeout, client = client
-    )
-    return handshake
-
-
 def _new_async_client(timeout: float):
     import httpx
     return httpx.AsyncClient(timeout = timeout, follow_redirects = False)

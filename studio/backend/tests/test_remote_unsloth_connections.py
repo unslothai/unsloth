@@ -37,7 +37,6 @@ from core.inference.remote_unsloth import (
     handshake_url,
     normalize_capabilities,
     normalize_handshake,
-    probe_remote_instance,
     probe_remote_instance_status,
     remote_unsloth_model_capabilities,
 )
@@ -213,7 +212,10 @@ def test_handshake_url_works_from_a_v1_or_a_root_base(base_url, expected):
 async def _probe_with(handler):
     """One probe against a mocked transport; the client is closed by the context manager."""
     async with httpx.AsyncClient(transport = httpx.MockTransport(handler)) as client:
-        return await probe_remote_instance("http://peer.local/v1", "sk-unsloth-x", client = client)
+        _, handshake = await probe_remote_instance_status(
+            "http://peer.local/v1", "sk-unsloth-x", client = client
+        )
+        return handshake
 
 
 def test_probe_reads_a_live_handshake():
@@ -392,8 +394,11 @@ def test_probe_borrows_a_client_without_closing_it():
         return httpx.Response(200, json = body)
 
     client = httpx.AsyncClient(transport = httpx.MockTransport(handler))
-    result = asyncio.run(probe_remote_instance("http://peer.local", None, client = client))
-    assert result is not None and seen.get("ok") is True
+    status, handshake = asyncio.run(
+        probe_remote_instance_status("http://peer.local", None, client = client)
+    )
+    assert status == PROBE_ADVERTISED
+    assert handshake is not None and seen.get("ok") is True
     # Still open for the caller's follow-up listing.
     assert not client.is_closed
     asyncio.run(client.aclose())
@@ -411,7 +416,8 @@ def test_probe_closes_a_client_it_opened(monkeypatch):
         return opened["client"]
 
     monkeypatch.setattr("core.inference.remote_unsloth._new_async_client", _client)
-    assert asyncio.run(probe_remote_instance("http://peer.local")) is not None
+    _, handshake = asyncio.run(probe_remote_instance_status("http://peer.local"))
+    assert handshake is not None
     assert opened["client"].is_closed
 
 
