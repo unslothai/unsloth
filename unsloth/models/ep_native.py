@@ -638,7 +638,7 @@ def apply_expert_parallel(model, mesh = None):
 
 
 def _ep_block_layouts(model, blocks):
-    """(name, routed experts, experts per rank) of every sharded MoE block, in module order."""
+    """(name, routed experts, experts per rank) of each sharded block in `blocks`, in module order."""
     wanted = {id(b) for b in blocks}
     out = []
     for name, module in model.named_modules():
@@ -657,9 +657,8 @@ def ep_layout_note_for_blocks(
     ep,
     world = None,
 ):
-    """ep_layout_note over every MoE block, not just the first: a model whose blocks route different expert
-    counts (E = 8 and 6 at ep = 4) can pad only some of them. layouts: (name, experts, per_rank) per block. Warns
-    for the first padded layout, names its blocks, and picks the replacement ep from every block's count."""
+    """ep_layout_note over every (name, experts, per_rank) block layout: blocks routing different counts can pad
+    only some; names the padded blocks and picks the ep from every count."""
     layouts = [(n, e, p) for n, e, p in layouts if isinstance(e, int) and not isinstance(e, bool)]
     counts = sorted({e for _, e, _ in layouts})
     for _, experts, per_rank in layouts:
@@ -680,8 +679,7 @@ def ep_layout_note_for_blocks(
 def ep_size_for(experts, world):
     """The expert parallel size for `experts` routed experts on `world` ranks: the largest ep dividing the world
     and the expert count with at least 2 experts per rank (world / ep replica groups), so no rank holds a
-    padding expert. experts may be a sequence (one count per MoE block): ep must then suit every count. None when
-    no ep > 1 does."""
+    padding expert."""
     if isinstance(experts, (list, tuple, set, frozenset)):
         if not experts or any(not isinstance(e, int) or isinstance(e, bool) for e in experts):
             return None
@@ -711,7 +709,7 @@ def ep_layout_note(
     allows: Mixtral's 8 at ep=8 keep 2 per rank on 4 ranks); those ranks compute nothing in the MoE blocks
     while the rest run every routed row. Names ep_size_for's layout. None when every rank holds a real expert.
     per_rank: the shard's experts per rank (default the fused stacks' max(2, ceil(E / ep)); per-expert lists
-    keep ceil(E / ep)). all_experts: every MoE block's count, so the named layout suits all of them."""
+    keep ceil(E / ep))."""
     if not isinstance(experts, int) or experts < 1 or not isinstance(ep, int) or ep <= 1:
         return None
     if not isinstance(per_rank, int) or per_rank < 1:

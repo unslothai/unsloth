@@ -104,7 +104,6 @@ def test_no_divisor_says_so():
 
 
 def test_planner_needs_an_ep_that_suits_every_block_count():
-    # Blocks routing 8 and 6 experts: ep=4 suits 8 (2 each) but pads 6, so the planner settles on ep=2.
     assert epn.ep_size_for(8, 4) == 4
     assert epn.ep_size_for([8, 6], 4) == 2
     assert epn.ep_size_for((8, 6, 8), 8) == 2
@@ -114,11 +113,11 @@ def test_planner_needs_an_ep_that_suits_every_block_count():
 
 def test_note_names_the_padded_layer_when_the_first_block_is_fine():
     layouts = [
-        ("model.layers.0.mlp", 8, 2),  # ep=4: 2 per rank on every rank
-        ("model.layers.1.mlp", 6, 2),  # ep=4: 2 per rank on 3 ranks, rank 3 only padding
+        ("model.layers.0.mlp", 8, 2),
+        ("model.layers.1.mlp", 6, 2),
         ("model.layers.2.mlp", 8, 2),
     ]
-    assert epn.ep_layout_note(8, 4, 4, 2) is None  # what the first block alone reports
+    assert epn.ep_layout_note(8, 4, 4, 2) is None
     note = epn.ep_layout_note_for_blocks(layouts, 4, 4)
     assert note is not None, note
     assert "ep=4 on 6 routed experts keeps 2 per rank" in note, note
@@ -126,7 +125,6 @@ def test_note_names_the_padded_layer_when_the_first_block_is_fine():
     assert "1 of 3 MoE blocks: model.layers.1.mlp" in note, note
     assert 'UNSLOTH_PARALLEL="ep=2" (2 replicas of 2 ranks' in note, note
     assert "model.layers.0.mlp" not in note
-    # every block evenly split: quiet; a single count keeps the old text
     assert epn.ep_layout_note_for_blocks([("a", 8, 2), ("b", 12, 3)], 4, 4) is None
     single = epn.ep_layout_note_for_blocks([("a", 8, 2), ("b", 8, 2)], 8, 8)
     assert single == epn.ep_layout_note(8, 8, 8, 2), single
