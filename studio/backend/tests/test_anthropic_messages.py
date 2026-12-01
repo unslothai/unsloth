@@ -2590,7 +2590,6 @@ class TestAnthropicPassthroughEmitter:
         assert parsed["delta"]["stop_reason"] == "end_turn"
 
     def test_tool_call_finished_with_stop_sets_tool_use(self):
-        # OpenAI and vLLM finish a forced named tool (tool_choice {"type": "tool"}) with "stop".
         e = AnthropicPassthroughEmitter()
         e.start("msg_1", "m")
         call = {"index": 0, "id": "c1", "type": "function"}

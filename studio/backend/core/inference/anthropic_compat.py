@@ -1352,8 +1352,7 @@ class AnthropicPassthroughEmitter:
                 )
 
         if finish_reason:
-            # OpenAI and vLLM finish a forced named tool with "stop". A missing finish or content_filter
-            # can leave the arguments cut off, so neither may ask the client to run the call.
+            # OpenAI and vLLM finish a forced named tool with "stop"; content_filter may cut its arguments.
             had_tool_calls = finish_reason == "stop" and bool(self._tool_call_states)
             self._stop_reason = openai_finish_to_anthropic_stop(finish_reason, had_tool_calls)
 
