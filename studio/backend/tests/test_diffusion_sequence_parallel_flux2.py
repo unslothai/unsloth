@@ -287,12 +287,38 @@ def test_the_default_threshold_takes_a_1024px_image_but_not_512px(monkeypatch):
 
 
 def test_priced_floor_caps_at_the_shipped_one_and_needs_a_measurement():
-    assert sp.priced_min_tokens(9e9, 48.0) == 667
-    assert sp.priced_min_tokens(4e9, 48.0) == 1500
+    assert sp.priced_min_tokens(9e9, 48.0) == 400
+    assert sp.priced_min_tokens(4e9, 48.0) == 900
     assert sp.priced_min_tokens(9e9, 600.0) == sp.MIN_TOKENS
     for tflops in (None, 0.0, float("nan"), float("inf")):
         assert sp.priced_min_tokens(9e9, tflops) == sp.MIN_TOKENS
     assert sp.priced_min_tokens(0, 48.0) == sp.MIN_TOKENS
+
+
+# logical_weight_elements of the FLUX.2 klein denoisers as loaded on a Kaggle 2x T4
+KLEIN_4B, KLEIN_9B = 3_875_544_576, 9_078_581_248
+
+
+def test_t4_floor_keeps_a_512px_klein_request_split_across_the_probe_spread():
+    # Kaggle 2x T4, klein 4B, 4 steps, split vs one card in one kernel: 0.26 / 0.20 s/step at 256 px (768 tokens),
+    # 0.26 / 0.26 at 384 px (1088), 0.26 / 0.37 at 512 px (1536). The fp16 GEMM probe reads 27-49 TFLOPS on a T4 (65 is
+    # its tensor-core peak); the floor used to be 1496-1569 tokens at a 46-49 reading, idling a card on 512 px above 47.6.
+    for tflops in (27.0, 35.0, 44.0, 46.5, 48.6, 50.0, 55.0, 60.0, 65.0):
+        for params in (KLEIN_4B, KLEIN_9B):
+            floor = sp.priced_min_tokens(params, tflops)
+            assert floor < 1024 + 512 < sp.MIN_TOKENS, (params, tflops, floor)
+
+
+def test_t4_floor_at_a_usual_reading_keeps_256px_klein_4b_on_one_card():
+    for tflops in (40.0, 44.0, 46.5, 48.6, 50.0, 55.0):
+        floor = sp.priced_min_tokens(KLEIN_4B, tflops)
+        assert 256 + 512 < floor < 1024 + 512, (tflops, floor)
+
+
+def test_fast_card_floor_stays_at_the_shipped_threshold():
+    for tflops in (600.0, 750.0, 2000.0):
+        for params in (KLEIN_4B, KLEIN_9B):
+            assert sp.priced_min_tokens(params, tflops) == sp.MIN_TOKENS
 
 
 def test_a_load_floor_lets_the_router_split_a_call_under_the_shipped_threshold(monkeypatch):
