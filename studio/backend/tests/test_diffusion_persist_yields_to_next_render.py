@@ -12,8 +12,7 @@ from core.inference.diffusion import DiffusionBackend
 
 pytestmark = pytest.mark.timeout(60)
 
-# "Returns at once" means it never entered the wait: far below the 2s timeout, with headroom for a worker
-# descheduled under -n 4 (test_backend_ci_parallel_isolation.py rejects 0.05s). A full wait still fails.
+# Half of WAIT leaves slack for a worker descheduled under -n 4.
 WAIT = 2.0
 NO_WAIT = WAIT / 2
 
