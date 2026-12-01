@@ -51461,7 +51461,24 @@ def _build_openai_passthrough_body(
         # llama-server rejects both flags set true.
         body["continue_final_message"] = True
         body["add_generation_prompt"] = False
+        _size_resumed_thought_budget(body, llama_backend)
     return body
+
+
+async def _resize_resumed_thought_budget(body: dict, llama_backend, policy) -> None:
+    """After an overflow retry: truncate_middle can clip the resumed partial the budget was sized for."""
+    if policy == "truncate_middle" and body.get("continue_final_message"):
+        await asyncio.to_thread(_size_resumed_thought_budget, body, llama_backend)
+
+
+def _size_resumed_thought_budget(body: dict, llama_backend) -> None:
+    if llama_backend is None or not body.get("continue_final_message"):
+        return
+    budget = llama_backend._resumed_thought_budget(body["messages"], None)
+    if budget is None:
+        body.pop("thinking_budget_tokens", None)
+    else:
+        body["thinking_budget_tokens"] = budget
 
 
 async def _build_openai_passthrough_body_async(
@@ -51473,6 +51490,8 @@ async def _build_openai_passthrough_body_async(
         _request_has_image(payload)
         or _preserve_probe_pending(llama_backend)
         or is_ollama_manifest_ref(getattr(llama_backend, "model_identifier", None) or "")
+        # A resumed thought is tokenized against llama-server to size its budget.
+        or _continue_final_message(payload, thought = True)
     ):
         return await asyncio.to_thread(
             _build_openai_passthrough_body,
@@ -51827,6 +51846,7 @@ async def _openai_passthrough_stream_admitted(
                 and _apply_passthrough_truncation(err_text)
             ):
                 _truncate_budget -= 1
+                await _resize_resumed_thought_budget(body, llama_backend, _truncate_policy)
                 continue
             try:
                 await client.aclose()
@@ -52044,6 +52064,7 @@ async def _openai_passthrough_stream_admitted(
                         and _apply_passthrough_truncation(err_text)
                     ):
                         _truncate_budget -= 1
+                        await _resize_resumed_thought_budget(body, llama_backend, _truncate_policy)
                         send_task = _dispatch()
                         continue
 
@@ -52548,6 +52569,7 @@ async def _openai_passthrough_non_streaming_upstream(
                 and _apply_nonstream_truncation(resp.text)
             ):
                 _truncate_budget -= 1
+                await _resize_resumed_thought_budget(body, llama_backend, _truncate_policy)
                 continue
             api_monitor.fail(monitor_id, resp.text[:500])
             raise _openai_passthrough_error(resp.status_code, resp.text)
