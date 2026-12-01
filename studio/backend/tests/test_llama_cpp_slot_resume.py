@@ -852,7 +852,7 @@ def _long_context_backend(
     # #9037: a 262k window whose whole-window KV estimate (16 GiB) passes the 10 GiB cap.
     backend = _resume_backend(tmp_path, n_slots = n_slots)
     backend._kv_cache_context_total = 262144
-    backend._estimate_kv_cache_bytes = lambda *a, **k: 16 << 30
+    backend._estimate_kv_cache_bytes = lambda ctx, *a, **k: (16 << 30) * ctx // 262144
     monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_MAX_BYTES", 10 << 30)
     return backend
 
@@ -943,3 +943,33 @@ def test_save_cap_skip_is_logged_at_info(monkeypatch, tmp_path):
     assert backend.save_slots_for_resume() is None
     assert posts == []
     assert any("exceeds cap" in m and "UNSLOTH_SLOT_SAVE_MAX_BYTES" in m for m in messages)
+
+
+def test_save_keeps_fixed_recurrent_state_in_estimate(monkeypatch, tmp_path):
+    backend = _long_context_backend(tmp_path, monkeypatch)
+    # A hybrid model: 2 GiB of recurrent state that does not shrink with the token count.
+    backend._estimate_kv_cache_bytes = lambda ctx, *a, **k: (2 << 30) + (8 << 30) * ctx // 262144
+    _fake_disk(monkeypatch, free = (5 << 30) // 4)
+    _fake_slots(monkeypatch, [{"id": 0, "id_task": 1, "n_prompt_tokens": 100}])
+    posts = _record_posts(monkeypatch)
+    assert backend.save_slots_for_resume() is None
+    assert posts == []
+
+
+def test_save_counts_tokens_restored_onto_a_slot_with_no_task(monkeypatch, tmp_path):
+    # A second reload before any reply: the restored slot has no id_task in /slots.
+    backend = _long_context_backend(tmp_path, monkeypatch, n_slots = 2)
+    _fake_disk(monkeypatch)
+    monkeypatch.setattr(
+        llama_cpp.httpx,
+        "post",
+        lambda *a, **k: _Resp(200, {"n_restored": 35000}),
+        raising = False,
+    )
+    backend.restore_slots_for_resume({"slots": [{"id": 0, "filename": "resume-slot0.bin"}]})
+    assert backend._slot_restored_tokens == {0: 35000}
+    _fake_slots(monkeypatch, [{"id": 0, "n_ctx": 131072}, {"id": 1, "n_ctx": 131072}])
+    posts = _record_posts(monkeypatch, n_saved = 35000)
+    manifest = backend.save_slots_for_resume()
+    assert [e["id"] for e in manifest["slots"]] == [0, 1]
+    assert len(posts) == 2
