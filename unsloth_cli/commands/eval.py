@@ -495,7 +495,6 @@ def _completion_budget(
     questions = ["" if row.get(input_key) is None else str(row.get(input_key)) for row in rows]
     answers = [max(_gold_options(row.get(target_key)), key = count) for row in rows]
     sizes = [(count(q), count(a)) for q, a in zip(questions, answers)]
-    # worst-case context: the longest few-shot examples, rendered the way lm-eval renders them
     shots = sorted(range(len(rows)), key = lambda i: -sum(sizes[i]))[:num_fewshot]
     if chat_kwargs is None:
         delimiter = max(_stop_sequence(data_file, target_key), "\n\n", key = len)
@@ -514,7 +513,6 @@ def _completion_budget(
         )
         overhead = count(rendered)
     if limit is not None:
-        # same selection as lm-eval's get_sample_size: the first N rows
         sizes = sizes[: math.ceil(len(sizes) * limit) if limit < 1 else int(limit)]
     if seq2seq:
         return max(256, max((answer + 16 for _, answer in sizes), default = 0))
@@ -538,7 +536,6 @@ def _completion_budget(
             f"longest prompt plus its longest answer, more than --max-seq-length {max_length}. "
             "Raise --max-seq-length so no prompt is cut to make room for the answers."
         )
-    # lm-eval's 256 default, grown to fit the longest answer
     return max(longest_answer, min(256, max_length - longest_prompt))
 
 
@@ -794,7 +791,6 @@ def _is_seq2seq(eval_kwargs: dict) -> bool:
         return getattr(model, "backend", None) == "seq2seq"
     if model != "hf":
         return False
-    # HFLM's own rule: an encoder-decoder reads its prompt with the full window, apart from the answer
     from transformers import AutoConfig
     from transformers.models.auto.modeling_auto import MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES
 
