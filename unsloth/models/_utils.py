@@ -12845,13 +12845,23 @@ class _AutoCheckpointSkip:
         self.handles.append(handle)
         weakref.finalize(self, handle.remove)
 
-    def _card_margin(self, device):
-        """5% of the card, at least MARGIN: allocator fragmentation and one-layer measurement error grow with batch."""
+    @staticmethod
+    def _fraction_limit(device, total):
+        get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
         try:
-            total = torch.cuda.get_device_properties(device).total_memory
+            fraction = float(get_fraction(device)) if get_fraction is not None else 1.0
+        except Exception:
+            fraction = 1.0
+        return int(total * fraction) if fraction < 1.0 else int(total)
+
+    def _card_margin(self, device):
+        """5% of usable memory (card minus others, under any fraction cap), at least MARGIN; not 5% of the card."""
+        try:
+            total = int(torch.cuda.get_device_properties(device).total_memory)
         except Exception:
             return self.MARGIN
-        return max(self.MARGIN, int(total) // 20)
+        capacity = min(total - _foreign_cuda_bytes(device), self._fraction_limit(device, total))
+        return max(self.MARGIN, max(0, capacity) // 20)
 
     @staticmethod
     def _reserved_peak(device):
@@ -12876,7 +12886,8 @@ class _AutoCheckpointSkip:
             other = max(0, int(total) - int(free) - int(torch.cuda.memory_reserved(device)))
         except Exception:
             return
-        shortfall = s["margin"] - (int(total) - other - peak)
+        limit = min(int(total) - other, self._fraction_limit(device, int(total)))
+        shortfall = s["margin"] - (limit - peak)
         if shortfall <= 0:
             return
         usable = s["usable"] - shortfall / self.FRACTION

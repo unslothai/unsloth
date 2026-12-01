@@ -58,6 +58,7 @@ import {
 } from "./api/chat-adapter";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
+  confirmedChatMessageIds,
   getChatProject,
   streamChatCompletions,
   uploadChatAttachmentOriginal,
@@ -154,6 +155,7 @@ import {
   useResearchRunStore,
 } from "./stores/research-run-store";
 import { usePromptQueueUI } from "./stores/prompt-queue-ui-store";
+import { useGlobalSystemPromptStore } from "./stores/global-system-prompt-store";
 import { ToolPaneScopeContext, toolPaneScope } from "./tool-output-scope";
 import { ChatProjectScopeContext } from "./chat-project-scope";
 import { readThreadCreationClaim } from "./utils/chat-thread-creation-claim";
@@ -307,6 +309,7 @@ import { sanitizeThreadScopedSettings } from "./utils/thread-scoped-settings";
 import { VideoAttachmentAdapter } from "./video-attachment-adapter";
 
 const pendingHistoryAppendByMessageId = new Map<string, Promise<void>>();
+const unsettledHistoryAppendIds = new Set<string>();
 const pendingRunStartReadyByMessageId = new Map<
   string,
   Promise<string | undefined>
@@ -2345,7 +2348,11 @@ function trackHistoryAppend(
   write: Promise<void>,
 ): Promise<void> {
   pendingHistoryAppendByMessageId.set(messageId, write);
+  unsettledHistoryAppendIds.add(messageId);
   const cleanup = () => {
+    if (pendingHistoryAppendByMessageId.get(messageId) === write) {
+      unsettledHistoryAppendIds.delete(messageId);
+    }
     setTimeout(() => {
       if (pendingHistoryAppendByMessageId.get(messageId) === write) {
         pendingHistoryAppendByMessageId.delete(messageId);
@@ -2532,18 +2539,23 @@ function useStudioRuntimeAdapters(
     const recoverCurrentThread = (): Promise<boolean> | undefined => {
       const remoteId = aui.threadListItem().getState().remoteId;
       if (!remoteId) return;
-      const generation = beginSavedHistoryReconciliation(remoteId);
-      let idsAtRead: Set<string> | undefined;
+      let parentsAtRead: Map<string, string | null> | undefined;
       let runningAtRead = false;
+      const confirmedAtRead = confirmedChatMessageIds(remoteId);
       try {
-        runningAtRead = aui.thread().getState().isRunning;
-        idsAtRead = new Set(aui.thread().export().messages.map((item) => item.message.id));
+        const thread = aui.thread();
+        runningAtRead = thread.getState().isRunning;
+        parentsAtRead = new Map(thread.export().messages.map((item) => [item.message.id, item.parentId]));
+        if ([...parentsAtRead.keys()].some((id) => unsettledHistoryAppendIds.has(id))) {
+          return Promise.resolve(false);
+        }
       } catch {
-        idsAtRead = undefined;
+        parentsAtRead = undefined;
       }
-      // False only when the server copy was never read, so the remote watcher retries.
+      // After the append barrier, so a skipped recovery cannot supersede an in-flight read.
+      const generation = beginSavedHistoryReconciliation(remoteId);
       return readStoredChatMessages(remoteId)
-        .then(({ messages, fromBackend }) => {
+        .then(({ messages, fromBackend, backendMessages }) => {
           if (isSavedHistoryReconciliationSuperseded(remoteId, generation)) {
             return true;
           }
@@ -2552,13 +2564,48 @@ function useStudioRuntimeAdapters(
           }
           // A legacy browser copy served during an outage is older, not an external update.
           if (fromBackend) {
-            reconcileOrdinarySavedMessagesInView(aui, remoteId, messages, {
+            if (backendMessages && parentsAtRead) {
+              const thread = aui.thread();
+              const current = thread.export().messages;
+              const state = thread.getState();
+              if (
+                runningAtRead || state.isRunning ||
+                state.messages.some((message) => message.composer?.isEditing) ||
+                useChatRuntimeStore.getState().editingMessageId != null ||
+                current.length !== parentsAtRead.size ||
+                current.some(({ message, parentId }) =>
+                  parentsAtRead.get(message.id) !== parentId ||
+                  unsettledHistoryAppendIds.has(message.id),
+                )
+              ) return false;
+            }
+            const applied = reconcileOrdinarySavedMessagesInView(aui, remoteId, messages, {
               editingMessageId:
                 useChatRuntimeStore.getState().editingMessageId ?? null,
               toThreadMessage,
-              idsAtRead,
+              idsAtRead: parentsAtRead && new Set(parentsAtRead.keys()),
+              ...(backendMessages && parentsAtRead && {
+                topology: { messages: backendMessages, confirmedAtRead },
+              }),
               runningAtRead,
             });
+            if (applied) {
+              try {
+                const thread = aui.thread();
+                const speakingId = thread.getState().speech?.messageId;
+                if (speakingId && !thread.export().messages.some(({ message }) => message.id === speakingId)) {
+                  thread.stopSpeaking();
+                }
+              } catch {
+                // Playback already ended.
+              }
+            }
+            if (!applied && backendMessages && parentsAtRead) {
+              const currentIds = new Set(backendMessages.map(({ id }) => id));
+              for (const id of confirmedAtRead) {
+                if (parentsAtRead.has(id) && !currentIds.has(id)) return false;
+              }
+            }
           }
           if (isSavedHistoryReconciliationSuperseded(remoteId, generation)) {
             return fromBackend;
@@ -3908,7 +3955,12 @@ function ThreadContextUsageRecount({
   const modelLoading = useChatRuntimeStore((s) => s.modelLoading);
   const reasoningSettings = useChatRuntimeStore(currentContextUsageReasoningKey);
   const browserTools = useBrowserAgentStore(() => browserAgentToolsForTurn().join(","));
-  const promptSettings = useChatRuntimeStore((state) => currentContextUsageSettingsKey(state, browserTools));
+  const globalSystemPromptKey = useGlobalSystemPromptStore((s) =>
+    JSON.stringify([s.systemPrompt, s.systemVariables]),
+  );
+  const promptSettings = useChatRuntimeStore((state) =>
+    currentContextUsageSettingsKey(state, browserTools, globalSystemPromptKey),
+  );
   const threadSettingsPending = useChatRuntimeStore((s) => s.threadScopedSettingsPending);
   const threadLoading = useAuiState(({ thread }) => thread.isLoading);
   const savedUsage = useAuiState(({ thread }) => thread.messages.at(-1)?.metadata?.custom?.contextUsage);

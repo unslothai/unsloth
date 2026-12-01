@@ -341,11 +341,15 @@ def test_mlx_fusion_failure_at_load_still_loads_the_model(monkeypatch, mlx_moe):
 
     monkeypatch.setattr(mlx_moe, "fused_moe_gate_up", refuse)
     monkeypatch.setattr(mlx_inference, "_MLX_FUSION_UNAVAILABLE", set())
+    monkeypatch.setattr(mlx_inference, "_template_reasons", lambda *_a: True)
+    monkeypatch.setattr(mlx_inference, "_thought_close", lambda *_a: "\n</think>\n\n")
     config = SimpleNamespace(identifier = "fake/text", is_vision = False, is_lora = False)
     assert backend.load_model(config) is True
     assert backend.active_model_name == "fake/text"
     assert backend._model is not None
+    assert backend._template_reasons and backend._thought_close == "\n</think>\n\n"
     assert backend.unload_model("fake/text")
+    assert (backend._template_reasons, backend._thought_close) == (False, "")
 
 
 @pytest.mark.parametrize(
@@ -4344,7 +4348,7 @@ def test_mlx_batch_rows_plan_a_raw_completion_prompt_untemplated(monkeypatch):
     assert kwargs[-1]["clean_up_tokenization_spaces"] is False
     monkeypatch.setattr(backend, "_render_vlm_prompt", lambda *_a, **_k: pytest.fail("templated"))
     monkeypatch.setattr(
-        backend, "_generation_limit", lambda prompt, limit, ids, **_k: (prompt, ids)
+        backend, "_sized_generation", lambda prompt, limit, ids, *_a, **_k: ((prompt, ids), None)
     )
     vision = backend._plan_vlm_request({"prompt_ids": [4, 5], "messages": []})
     assert (vision.prompt, vision.max_tokens) == ([4, 5], ([4, 5], [4, 5]))
@@ -8101,6 +8105,7 @@ def _drive_vlm_generation(
     session = None,
     videos = None,
     on_stream = None,
+    messages = None,
     **request,
 ):
     import sys
@@ -8135,7 +8140,7 @@ def _drive_vlm_generation(
     monkeypatch.setattr(backend, "_vlm_prompt_cache_session", lambda *_a, **_k: session)
     list(
         backend.generate_chat_response(
-            messages = [{"role": "user", "content": "hi"}],
+            messages = messages or [{"role": "user", "content": "hi"}],
             image = image,
             videos = videos,
             max_new_tokens = max_new_tokens,
@@ -8335,14 +8340,23 @@ def test_a_count_prices_one_picture_where_the_template_marks_one(monkeypatch):
     turn = {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "what"}]}
 
     def _render(messages, images, **_kwargs):
-        rendered.append((sum(len(m["content"]) == 2 for m in messages), images))
+        rendered.append(([[p["type"] for p in m["content"]] for m in messages], images))
         return "placeholder describe this picture", None, None
 
     backend._render_vlm_prompt = _render
     old, new = object(), object()
 
-    assert backend.count_chat_tokens([turn, turn], images = [old, new]) == 524
-    assert rendered == [(1, [new])]
+    from core.inference.mcp_images import placeholder_turn
+
+    # Trimmed before the merge, as generation does: the tool picture's turn drains away.
+    assert backend.count_chat_tokens([placeholder_turn(1), turn], images = [old, new]) == 524
+    assert rendered == [([["image", "text"]], [new])]
+
+    # A picture sent apart from its question renders as one turn: Gemma 3 rejects two in a row.
+    rendered.clear()
+    split = [{"role": "user", "content": [{"type": "image"}]}, {"role": "user", "content": "what"}]
+    backend.count_chat_tokens(split, images = [new])
+    assert rendered == [([["image", "text"]], [new])]
 
 
 def _soft_token_processor(monkeypatch):
@@ -8426,9 +8440,9 @@ def test_the_vlm_entry_point_hands_the_limit_a_clip_the_processor_can_read(monke
         seen.update(kwargs)
         seen["on_disk"] = [os.path.exists(clip) for clip in kwargs.get("videos") or ()]
         seen["contents"] = [Path(clip).read_bytes() for clip in kwargs.get("videos") or ()]
-        return 1
+        return 1, None
 
-    monkeypatch.setattr(backend, "_generation_limit", _limit)
+    monkeypatch.setattr(backend, "_sized_generation", _limit)
     clips = [base64.b64encode(b"not a readable clip").decode(), "BBBB"]
     with contextlib.suppress(Exception):
         _drive_vlm_generation(backend, monkeypatch, videos = clips)
@@ -8457,6 +8471,8 @@ def test_media_is_prepared_only_under_a_budget_and_only_once(monkeypatch):
     budgeted = _vision_backend()
     assert budgeted._generation_limit(prompt, None, images = [object()]) == 1024 - 524
     assert calls == [1]
+    assert unbudgeted._sized_generation(prompt, 16, images = [object()]) == (16, 4)
+    assert budgeted._sized_generation(prompt, None, images = [object()]) == (1024 - 524, 524)
 
 
 @pytest.mark.parametrize("spliced", [0, 255])
@@ -9870,7 +9886,10 @@ def test_a_fixed_vision_batch_marks_each_row_s_clips_and_shares_their_decode_bud
     backend._render_vlm_prompt = lambda messages, images, videos, **k: (
         seen.append(([p["type"] for p in messages[-1]["content"]], videos)) or ("p", None, None)
     )
-    backend._media_generation_limit = lambda p, n, ids, images, videos: seen.append(videos) or n
+    backend._media_sized_generation = lambda p, n, ids, images, videos: (
+        seen.append(videos) or n,
+        None,
+    )
     backend._kv_window_generate_kwargs, backend._generation_lock = dict, threading.Lock()
     backend._release_vlm_snapshots = lambda: seen.append("freed")
 
@@ -13611,24 +13630,319 @@ class _BudgetTokenizer:
         (1, "", ("<ch>", "</ch>"), "user<ch>", [9] * 6, [9, 7, 9, 9, 9, 9]),
         (3, "", None, "user", [9] * 6, [9] * 6),
         (1, "", None, "user", [1, 9, 9, 9, 9], [1, 9, 2, 9, 9]),
+        (3, "", None, "user<think>", [9, 2] + [9] * 6, [9, 2] + [9] * 6),
         (0, "Wrap up.", None, "user<think>", [-2, 9, 9], [2, 9, 9]),
     ],
 )
+@pytest.mark.parametrize("draft", [0, 3])
 def test_a_reasoning_budget_forces_the_closer_once_spent(
-    budget, message, markers, prompt, wants, expected
+    budget, message, markers, prompt, wants, expected, draft
 ):
     mx = pytest.importorskip("mlx.core")
     from core.inference.mlx_reasoning_budget import make_reasoning_budget_processor
 
-    make = lambda b, m: make_reasoning_budget_processor(_BudgetTokenizer(), b, message, m, prompt)
-    processor, tokens = make(budget, markers), [10, 11, 12]
-    for want in wants:
+    def logits_for(step):
+        want = wants[step]
         logits = mx.zeros((1, 16)) if want > 0 else mx.full((1, 16), -float("inf"))
         logits[:, abs(want)] = 1.0
-        tokens.append(int(mx.argmax(processor(mx.array(tokens), logits), axis = -1).item()))
+        return logits
+
+    make = lambda b, m: make_reasoning_budget_processor(_BudgetTokenizer(), b, message, m, prompt)
+    processor, tokens = make(budget, markers), [10, 11, 12]
+    pick = lambda history, step: int(
+        mx.argmax(processor(mx.array(history), logits_for(step)), axis = -1).item()
+    )
+    if not draft:
+        for step in range(len(wants)):
+            tokens.append(pick(tokens, step))
+    else:
+        tokens.append(pick(tokens, 0))
+        processor.settle(mx.array(tokens))
+        while len(tokens) - 3 < len(wants):
+            step = len(tokens) - 3
+            guess = [abs(wants[i]) for i in range(step, min(step + draft, len(wants)))]
+            chosen = [pick(tokens + guess[:j], step + j) for j in range(len(guess))]
+            kept = next(
+                (j for j, (a, b) in enumerate(zip(chosen, guess)) if a != b), len(guess) - 1
+            )
+            tokens.extend(guess[:kept] + [chosen[kept]])
+            processor.settle(mx.array(tokens))
     assert tokens[3:] == expected
     # Muse Glimmer's markers name block recipients; "user" is no closer to force.
     assert make(-1, markers) is None and make(budget, ("self", "user")) is None
+
+
+@pytest.mark.parametrize("settles", [False, True])
+def test_a_reasoning_budget_reads_no_token_until_it_can_act(settles):
+    mx = pytest.importorskip("mlx.core")
+    from core.inference.mlx_reasoning_budget import make_reasoning_budget_processor
+
+    reads = []
+
+    class Ids(list):
+        shape = property(lambda self: (len(self),))
+
+        def __getitem__(self, key):
+            got = list.__getitem__(self, key)
+            return Ids(got) if isinstance(key, slice) else got
+
+        def tolist(self):
+            reads.append(len(self))
+            return list(self)
+
+    processor = make_reasoning_budget_processor(_BudgetTokenizer(), 4, "", None, "user<think>")
+    tokens = Ids([10, 11, 12])
+    for _ in range(14):
+        logits = mx.zeros((1, 16))
+        logits[:, 9] = 1.0
+        tokens = Ids([*tokens, int(mx.argmax(processor(tokens, logits), axis = -1).item())])
+        if settles:
+            processor.settle(tokens)
+    assert tokens[3:] == [9, 9, 9, 9, 2] + [9] * 9
+    # Each read is a host sync: one when the budget can first run out, one to see the closer, none after.
+    assert reads == [4, 1]
+
+
+@pytest.mark.parametrize(
+    "budget,resumed,expected",
+    [
+        (4, True, [9, 9, 2, 9]),
+        (2, True, [2, 9, 9, 9]),
+        (1, True, [2, 9, 9, 9]),
+        (1, False, [9] * 4),
+    ],
+)
+@pytest.mark.parametrize("settles", [False, True])
+def test_a_reasoning_budget_charges_a_resumed_thought_for_its_partial(
+    monkeypatch, budget, resumed, expected, settles
+):
+    mx = pytest.importorskip("mlx.core")
+    from core.inference.mlx_reasoning_budget import make_reasoning_budget_processor
+
+    monkeypatch.setitem(_BudgetTokenizer.VOCAB, "\nso far", [9, 9, 9])
+    monkeypatch.setitem(_BudgetTokenizer.VOCAB, "<think>\nso far", [1, 9, 9])
+    prompt = "user<think>old</think>u<think>\nso far"
+    processor = make_reasoning_budget_processor(
+        _BudgetTokenizer(), budget, "", None, prompt, resumed = resumed
+    )
+    tokens = [10, 11, 12]
+    for _ in expected:
+        logits = mx.zeros((1, 16))
+        logits[:, 9] = 1.0
+        tokens.append(int(mx.argmax(processor(mx.array(tokens), logits), axis = -1).item()))
+        if settles:
+            processor.settle(mx.array(tokens))
+    assert tokens[3:] == expected
+
+
+@pytest.mark.parametrize("prompt_len", [3, 60])
+def test_a_thinking_reply_closes_its_thought_with_room_left_to_answer(monkeypatch, prompt_len):
+    from core.inference import mlx_reasoning_budget
+    from core.inference.cut_thought import window_budget
+
+    captured, made, budget = [], [], (lambda _tokens, logits: logits)
+    token_map = {"generated": [7], "p": list(range(prompt_len))}
+    backend = _install_fake_text_stack(monkeypatch, token_map, captured)
+    monkeypatch.setattr(
+        mlx_reasoning_budget,
+        "make_reasoning_budget_processor",
+        lambda _tok, n, *_args, **_k: made.append(n) or budget,
+    )
+    room = 100 - prompt_len
+    monkeypatch.setattr(
+        backend, "_sized_generation", lambda _p, n, *_a: (min(n or room, room), prompt_len)
+    )
+    backend._served_context, backend._template_reasons = 100, True
+
+    def turn(**kwargs):
+        made.clear()
+        list(backend.generate_chat_response(messages = [{"role": "user", "content": "p"}], **kwargs))
+        return made[:]
+
+    windowed = [window_budget(100, prompt_len)]
+    assert turn(max_new_tokens = None) == windowed
+    assert captured[-1]["logits_processors"][-1] is budget
+    assert turn(max_new_tokens = 100) == turn(max_new_tokens = room) == windowed
+    assert turn(max_new_tokens = room - 1) == []
+    assert turn(max_new_tokens = None, enable_thinking = False) == []
+    made.clear()
+    backend._reasoning_budget_processor("p", None, prompt_n = prompt_len, limit = 20)
+    assert made == [window_budget(prompt_len + 20, prompt_len)]
+    with monkeypatch.context() as diffusion:
+        diffusion.setattr(
+            "core.inference.mlx_inference._vlm_generation_is_diffusion", lambda _model: True
+        )
+        assert turn(max_new_tokens = None) == windowed
+        diffusion.setattr(backend, "_is_vlm", True)
+        made.clear()
+        backend._reasoning_budget_processor("p", None, prompt_n = prompt_len)
+        assert made == []
+    backend._thought_close = "\n</think>\n\n"
+    made.clear()
+    backend._reasoning_budget_processor("p<think>\n\n</think>\n\n", None, prompt_n = prompt_len)
+    backend._reasoning_budget_processor("p</think>x", None, prompt_n = prompt_len)
+    assert made == [window_budget(100, prompt_len)]
+    backend._reasoning_budget = 2
+    made.clear()
+    backend._reasoning_budget_processor("p<think>\n\n</think>\n\n", None, prompt_n = prompt_len)
+    assert made == [2]
+    backend._thought_close = ""
+    backend._reasoning_budget = 2
+    assert turn(max_new_tokens = None) == [2] and turn(max_new_tokens = 4) == [2]
+    backend._reasoning_budget, backend._template_reasons = -1, False
+    assert turn(max_new_tokens = None) == []
+
+
+@pytest.mark.parametrize("rows_take_processors", [True, False])
+def test_batched_rows_size_the_thinking_budget_from_their_own_prompt(
+    monkeypatch, rows_take_processors
+):
+    from core.inference import mlx_inference
+
+    seen = []
+    record = lambda _prompt, _markers, _constraint = None, **kw: seen.append(kw) or "B"
+    monkeypatch.setattr(mlx_inference, "_row_processors_supported", lambda: rows_take_processors)
+    vision = _vlm_backend(monkeypatch, markers = None)
+    vision._reasoning_budget_processor = record
+    vision._media_sized_generation = lambda _p, n, *_a: (40, 7) if n is None else (n, 11)
+    monkeypatch.setattr(mlx_inference, "_think_prefix", lambda *_a, **_k: "")
+    resumed = [
+        {"role": "user", "content": "p"},
+        {"role": "assistant", "content": "", "reasoning_content": "so far"},
+    ]
+    for request in (
+        {"max_new_tokens": None},
+        {"max_new_tokens": 9, "enable_thinking": False, "continue_final_message": True},
+    ):
+        row = mlx_inference._row_kwargs({"temperature": 0.7, **request})
+        plan = vision._plan_vlm_row(resumed, None, **row)
+        assert plan.processors[-1] == "B"
+    expected = [
+        dict(prompt_n = 7, limit = 40, max_tokens = None, enable_thinking = None),
+        dict(prompt_n = 11, limit = 9, max_tokens = 9, enable_thinking = False),
+    ]
+    expected[0]["resumes_thought"], expected[1]["resumes_thought"] = False, True
+    assert seen == (expected if rows_take_processors else [{}, {}])
+
+    seen.clear()
+    text = _install_fake_text_stack(monkeypatch, {"generated": [7]}, [])
+    text._reasoning_budget_processor, text._served_context = record, 50
+    row = mlx_inference._row_kwargs({"prompt_ids": [1, 2, 3], "max_new_tokens": 9})
+    plan = text._plan_text_row([], **row)
+    assert mlx_inference._with_budget(plan, list(range(30)))[-1] == "B"
+    expected = dict(prompt_n = 30, limit = 9, max_tokens = 9, enable_thinking = None)
+    assert seen == [dict(expected, resumes_thought = False)]
+    seen.clear()
+    row = mlx_inference._row_kwargs({"max_new_tokens": 9, "continue_final_message": True})
+    mlx_inference._with_budget(text._plan_text_row(resumed, **row), list(range(30)))
+    request = dict(messages = resumed, max_new_tokens = 9, continue_final_message = True)
+    list(text.generate_chat_response(**request))
+    assert [kw["resumes_thought"] for kw in seen] == [True, True]
+
+
+@pytest.mark.parametrize("keeps_slots", [True, False])
+def test_vision_rows_are_budgeted_only_where_merged_rows_keep_their_processor_slots(
+    monkeypatch, keeps_slots
+):
+    import types
+
+    from core.inference import mlx_inference
+
+    batch = type("GenerationBatch", (), {})
+    if keeps_slots:
+        batch._ensure_logits_processor_slots = lambda self, force = False: None
+    zoo_mlx = types.ModuleType("unsloth_zoo.mlx")
+    zoo_mlx.generate = types.ModuleType("unsloth_zoo.mlx.generate")
+    zoo_mlx.generate.row_logits_processors_unavailable_reason = lambda: None
+    ar = types.ModuleType("mlx_vlm.generate.ar")
+    ar.GenerationBatch = batch
+    for name, module in {
+        "unsloth_zoo.mlx": zoo_mlx,
+        "unsloth_zoo.mlx.generate": zoo_mlx.generate,
+        "mlx_vlm.generate.ar": ar,
+    }.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    assert mlx_inference._row_processors_supported() is keeps_slots
+
+
+def test_a_single_vision_reply_sizes_its_budget_from_the_limit_it_runs_with(monkeypatch):
+    from core.inference.mlx_inference import MLXInferenceBackend
+
+    backend, seen = MLXInferenceBackend(), []
+    monkeypatch.setattr(backend, "_sized_generation", lambda *_a, **_k: (2048, 5))
+    budget = lambda _tokens, logits: logits
+    backend._reasoning_budget_processor = lambda _p, _m, _c = None, **kw: seen.append(kw) or budget
+    kwargs = _drive_vlm_generation(backend, monkeypatch, max_new_tokens = None, enable_thinking = True)
+    assert kwargs["logits_processors"][-1] is budget
+    expected = dict(prompt_n = 5, limit = 2048, max_tokens = None, enable_thinking = True)
+    assert seen == [dict(expected, resumes_thought = False)]
+    pytest.importorskip("mlx.core")
+    assert list(backend.generate_completion([1, 2, 3], max_new_tokens = 4))
+    assert seen[1]["prompt_n"] is None
+    monkeypatch.setattr("core.inference.mlx_inference._think_prefix", lambda *_a, **_k: "")
+    resumed = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "", "reasoning_content": "so far"},
+    ]
+    _drive_vlm_generation(backend, monkeypatch, messages = resumed, continue_final_message = True)
+    assert seen[-1]["resumes_thought"] is True
+
+
+def test_a_template_that_thinks_is_told_apart_and_a_row_keeps_settling():
+    mx = pytest.importorskip("mlx.core")
+    from core.inference import mlx_inference
+
+    thinks = "{% if enable_thinking %}<think>\n{% endif %}{{ messages[0]['content'] }}"
+    plain = "{{ messages[0]['content'] }}"
+    named = {"default": plain, "tool_use": thinks}
+    for template, expected in ((thinks, True), (plain, False), (named, True)):
+        tokenizer = SimpleNamespace(chat_template = template)
+        assert mlx_inference._template_reasons(tokenizer, None) is expected
+    processor = SimpleNamespace(chat_template = named, apply_chat_template = lambda *_a, **_k: "")
+    assert mlx_inference._template_reasons(SimpleNamespace(chat_template = plain), processor)
+    assert mlx_inference._template_reasons(SimpleNamespace(chat_template = plain), None, thinks)
+
+    settled = []
+    budget = lambda _tokens, logits: logits
+    budget.settle = lambda tokens: settled.append(tokens.tolist())
+    (row,) = mlx_inference._row_logits_processors([budget])
+    row(mx.array([5, 6, 7]), mx.zeros((1, 4)))
+    row.settle(mx.array([5, 6, 7, 8]))
+    assert settled == [[7, 8]]
+
+
+def test_a_spent_budget_forces_what_the_template_writes_after_a_thought(monkeypatch):
+    mx = pytest.importorskip("mlx.core")
+    from core.inference import mlx_inference
+    from core.inference.mlx_reasoning_budget import make_reasoning_budget_processor
+
+    def render(messages, tokenize = False):
+        turn = messages[-1]
+        return f"u<think>{turn['reasoning_content']}\n</think>\n\n{turn['content']}"
+
+    close = mlx_inference._thought_close(SimpleNamespace(apply_chat_template = render), None)
+    assert close == "\n</think>\n\n"
+    monkeypatch.setitem(_BudgetTokenizer.VOCAB, close, [8, 2, 8])
+    processor, tokens = (
+        make_reasoning_budget_processor(_BudgetTokenizer(), 1, "", None, "user<think>", close),
+        [10],
+    )
+    for _ in range(5):
+        logits = mx.zeros((1, 16))
+        logits[:, 9] = 1.0
+        tokens.append(int(mx.argmax(processor(mx.array(tokens), logits), axis = -1).item()))
+    assert tokens[1:] == [9, 8, 2, 8, 9]
+    made = []
+    monkeypatch.setattr(
+        "core.inference.mlx_reasoning_budget.make_reasoning_budget_processor",
+        lambda *_a, close, resumed: made.append((close, resumed)),
+    )
+    backend = mlx_inference.MLXInferenceBackend()
+    backend._tokenizer, backend._reasoning_budget, backend._thought_close = None, 0, close
+    backend._reasoning_budget_processor("user", None)
+    backend._reasoning_budget_processor("", None)
+    backend._reasoning_budget_processor("user<think>so far", None, resumes_thought = True)
+    assert made == [(close, False), ("", False), (close, True)]
 
 
 def test_a_reasoning_budget_runs_last_on_a_text_reply_and_a_change_reloads(monkeypatch):
@@ -13644,7 +13958,7 @@ def test_a_reasoning_budget_runs_last_on_a_text_reply_and_a_change_reloads(monke
     monkeypatch.setattr(
         mlx_reasoning_budget,
         "make_reasoning_budget_processor",
-        lambda _tok, n, message, _markers, prompt: made.append((n, message)) or budget,
+        lambda _tok, n, message, _markers, prompt, **_k: made.append((n, message)) or budget,
     )
     for n in (-1, 3):
         backend._reasoning_budget, backend._reasoning_budget_message = n, "Wrap up."

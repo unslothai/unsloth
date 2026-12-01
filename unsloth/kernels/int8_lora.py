@@ -218,6 +218,9 @@ def int8_lora_supported(device) -> Optional[str]:
         return None
     if capability < (8, 0):
         return "needs int8 tensor cores (compute capability 7.5+)"
+    if capability[0] >= 10 and _triton_version() < (3, 3):
+        # Triton 3.2 aborts the process (an assert, past any try / except) lowering tl.dot for sm_100 / sm_120.
+        return f"Triton {triton.__version__} cannot build tl.dot for sm_{capability[0]}{capability[1]} (needs Triton 3.3+)"
     return None
 
 

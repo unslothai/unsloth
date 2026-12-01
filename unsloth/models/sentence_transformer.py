@@ -513,6 +513,28 @@ def _save_pretrained_torchao(
         pass
 
 
+def _folder_file_stamps(folder):
+    stamps = {}
+    for root, _dirs, files in os.walk(folder):
+        for name in files:
+            path = os.path.join(root, name)
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            rel = os.path.relpath(path, folder).replace(os.sep, "/")
+            stamps[rel] = (st.st_mtime_ns, st.st_size)
+    return stamps
+
+
+def _files_written_since(folder, before):
+    """Glob-escape paths: upload_folder allow_patterns are globs."""
+    import glob
+
+    after = _folder_file_stamps(folder)
+    return sorted(glob.escape(rel) for rel, stamp in after.items() if before.get(rel) != stamp)
+
+
 def _save_pretrained_gguf(
     self,
     save_directory,
@@ -528,6 +550,8 @@ def _save_pretrained_gguf(
     **kwargs,
 ):
     """Saves the SentenceTransformer model to GGUF format by saving the inner transformer model, converting it, and placing the resulting GGUF files in the save directory."""
+    # save_directory is also the repo id: snapshot so earlier exports stay out of the push.
+    before_export = _folder_file_stamps(save_directory) if push_to_hub else None
     self.save_pretrained(save_directory)
 
     # Extract the inner transformer model; PEFT merge is handled by the gguf saver.
@@ -640,6 +664,7 @@ def _save_pretrained_gguf(
                 folder_path = save_directory,
                 repo_id = repo_id,
                 commit_message = "Upload GGUF and SentenceTransformer model",
+                allow_patterns = _files_written_since(save_directory, before_export),
             )
             print(f"Unsloth: Uploaded to https://huggingface.co/{repo_id}")
         except Exception as e:

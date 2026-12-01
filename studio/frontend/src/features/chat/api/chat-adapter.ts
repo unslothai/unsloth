@@ -297,6 +297,7 @@ import {
 import { selectCodeToolNames } from "./code-tool-placement";
 import { skillToolNames } from "./skill-tools";
 import { useSkillsSwitchStore } from "../stores/skills-switch-store";
+import { useGlobalSystemPromptStore } from "../stores/global-system-prompt-store";
 import { ragScopeContextLength } from "./rag-context-length";
 import {
   type PendingImageEditReference,
@@ -353,7 +354,7 @@ import type {
   OpenAIReasoningContentPart,
   ProviderCompactionContentPart,
 } from "../types/api";
-import { modelReadsSamplingSeed, type ChatModelRow } from "../types/runtime";
+import { modelReadsSamplingSeed } from "../types/runtime";
 import { loadFallbackNotice } from "../utils/mmproj-fallback";
 import {
   getStoredChatThread,
@@ -800,6 +801,12 @@ function stringifyTemplateValue(value: unknown): string {
   } catch {
     return String(value);
   }
+}
+
+/** Read at send time, so a Settings edit applies to the next request of every chat and model. */
+function resolveGlobalSystemPrompt(): string {
+  const { systemPrompt, systemVariables } = useGlobalSystemPromptStore.getState();
+  return resolveSystemPromptVariables(systemPrompt, systemVariables);
 }
 
 function resolveSystemPromptVariables(
@@ -2323,6 +2330,7 @@ export async function buildLocalTokenCountHistory(
   const combinedSystemPrompt = composeChatInstructions({
     agentsMd,
     projectInstructions,
+    globalSystemPrompt: resolveGlobalSystemPrompt(),
     systemPrompt: safeSystemPrompt,
   });
   if (combinedSystemPrompt) {
@@ -2588,7 +2596,7 @@ export async function resolveChatInstructions(
   systemPrompt: unknown,
   systemVariables: unknown,
   readThreadRecord?: ThreadRecordReader,
-  // Only what goes to the model carries AGENTS.md; copies and exports of a chat keep its own instructions.
+  // AGENTS.md and the global prompt go only to the model, never into copies or exports.
   opts?: { agentsMd?: boolean },
 ): Promise<string> {
   const safeSystemPrompt =
@@ -2606,6 +2614,7 @@ export async function resolveChatInstructions(
   return composeChatInstructions({
     agentsMd,
     projectInstructions,
+    globalSystemPrompt: opts?.agentsMd ? resolveGlobalSystemPrompt() : "",
     systemPrompt: safeSystemPrompt,
   });
 }
@@ -4482,19 +4491,11 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             ),
           },
         );
-        const defaultModel: ChatModelRow = {
-          id: DEFAULT_CHAT_MODEL_REPO,
-          name: loadResp.display_name ?? DEFAULT_CHAT_MODEL_LABEL,
-          isVision: loadResp.is_vision ?? false,
-          isLora: false,
-          isGguf: true,
-          isMlx: false,
-          isAudio: false,
-          hasAudioInput: false,
-        };
-        if (!store.models.some((m) => m.id === DEFAULT_CHAT_MODEL_REPO)) {
-          store.setModels([...store.models, defaultModel]);
-        }
+        syncModelCapabilities(DEFAULT_CHAT_MODEL_REPO, {
+          ...loadResp,
+          display_name: loadResp.display_name ?? DEFAULT_CHAT_MODEL_LABEL,
+          is_gguf: loadResp.is_gguf ?? true,
+        });
         useChatRuntimeStore.setState({
           ...loadedContextFields(loadResp),
           supportsReasoning: loadResp.supports_reasoning ?? false,
@@ -4797,7 +4798,7 @@ export function createOpenAIStreamAdapter(
         if (queuedRunSettings) {
           runtime = { ...runtime, deepResearchEnabled: false };
         } else {
-          runtime.setDeepResearchEnabled(false);
+          runtime.setDeepResearchEnabled(false, { remember: false });
           runtime = useChatRuntimeStore.getState();
         }
       }
@@ -5337,7 +5338,7 @@ export function createOpenAIStreamAdapter(
       ) {
         deepResearchArmed = false;
         if (!queuedRunSettings) {
-          runtime.setDeepResearchEnabled(false);
+          runtime.setDeepResearchEnabled(false, { remember: false });
         }
         runtime = { ...runtime, deepResearchEnabled: false };
         toast.info("Deep Research needs a model that supports tools");

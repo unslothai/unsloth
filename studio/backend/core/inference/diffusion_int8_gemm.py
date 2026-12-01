@@ -726,6 +726,47 @@ def _rows_cache_key(ckey: str) -> str:
     return ckey + "|rows"
 
 
+def _inherit_cache_key(ckey: str) -> str:
+    return ckey + "|inherited"
+
+
+def _inherited_sources(table: dict, ckey: Optional[str]) -> dict:
+    found = table.get(_inherit_cache_key(ckey)) if ckey else None
+    return found if isinstance(found, dict) else {}
+
+
+def _sift_inherited(hit: dict, sources: Any) -> tuple:
+    from . import diffusion_int8_cutlass as cut
+
+    if not isinstance(sources, dict) or not sources:
+        return hit, {}
+    band = cut.decided_rows()
+    hit, kept = dict(hit), {}
+    for b_, p_ in sources.items():
+        try:
+            b, p = int(b_), int(p_)
+        except (TypeError, ValueError):
+            continue
+        if b not in hit:
+            continue
+        if band and abs(p - b) < band and p in hit and hit[p] == hit[b] and hit[b] != _CUT_SKIPPED:
+            kept[b] = p
+        else:
+            del hit[b]
+    return hit, kept
+
+
+def _forget_inherited(table: dict, ckey: str, skey: str, buckets: Any) -> None:
+    ikey = _inherit_cache_key(ckey)
+    sources = table.get(ikey)
+    if not isinstance(sources, dict) or not isinstance(sources.get(skey), dict):
+        return
+    for b in buckets:
+        sources[skey].pop(str(b), None)
+    if not sources[skey]:
+        sources.pop(skey)
+
+
 def _note_rows(index: int, key: tuple, m: int) -> None:
     """Record a large call's row bucket for the next load's race; writes the cache only outside capture."""
     from . import diffusion_int8_cutlass as cut
@@ -849,6 +890,7 @@ def _live_row_race(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> N
             hit = cached.get(skey) if isinstance(cached.get(skey), dict) else {}
             hit[str(b)] = r["tile"]
             cached[skey] = hit
+            _forget_inherited(table, ckey, skey, (b,))
             table.pop(ckey, None)
             table[ckey] = cached
             _cut_cache_write(table)
@@ -982,7 +1024,16 @@ _RACE_SOURCES = {
 # Called by keyed code but deliberately unkeyed (call-closure test fails on any other): key builders, the library
 # loader (file hashed by bytes) and tile-probe persistence (keyed by diffusion_probe_cache's file fingerprint).
 _RACE_UNKEYED = {
-    "diffusion_int8_gemm": ("_code", "_sources_digest", "_cut_cache_key", "_today_tiles"),
+    "diffusion_int8_gemm": (
+        "_code",
+        "_sources_digest",
+        "_cut_cache_key",
+        "_today_tiles",
+        "_inherit_cache_key",
+        "_inherited_sources",
+        "_sift_inherited",
+        "_forget_inherited",
+    ),
     "diffusion_int8_cutlass": (
         "library",
         "library_path",
@@ -1055,8 +1106,68 @@ def _today_tiles(index: int) -> str:
     return f"today={cfg}+{_DEVICE_TILES.get(index, ())}+fix={_prefetch_fix_key()}"
 
 
+_POWER_LIMIT_W: dict = {}
+_POWER_LIMIT_TTL_S = 5.0
+
+
+def _nvml_library() -> Any:
+    import ctypes
+
+    names = ("nvml.dll",) if os.name == "nt" else ("libnvidia-ml.so.1", "libnvidia-ml.so")
+    for name in names:
+        try:
+            return ctypes.CDLL(name)
+        except OSError:
+            continue
+    return None
+
+
+def _card_power_limit_w(index: int) -> str:
+    import time
+
+    now = time.monotonic()
+    hit = _POWER_LIMIT_W.get(index)
+    if hit is not None and now - hit[1] < _POWER_LIMIT_TTL_S:
+        return hit[0]
+    found = ""
+    try:
+        import ctypes
+
+        import torch
+
+        uuid = (
+            ""
+            if torch.version.hip
+            else str(getattr(torch.cuda.get_device_properties(index), "uuid", "") or "")
+        )
+        lib = _nvml_library() if uuid else None
+        if lib is not None and lib.nvmlInit_v2() == 0:
+            try:
+                uuid = uuid if uuid.startswith(("GPU-", "MIG-")) else f"GPU-{uuid}"
+                handle, mw = ctypes.c_void_p(), ctypes.c_uint(0)
+                if (
+                    lib.nvmlDeviceGetHandleByUUID(uuid.encode(), ctypes.byref(handle)) == 0
+                    and lib.nvmlDeviceGetPowerManagementLimit(handle, ctypes.byref(mw)) == 0
+                    and mw.value > 0
+                ):
+                    found = str(int(round(mw.value / 1000.0)))
+            finally:
+                lib.nvmlShutdown()
+    except Exception:  # noqa: BLE001
+        found = ""
+    _POWER_LIMIT_W[index] = (found, now)
+    return found
+
+
+def _card_driver() -> str:
+    try:
+        from .diffusion_probe_cache import _driver_identity
+        return str(_driver_identity(False) or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _cut_cache_key(index: int) -> Optional[str]:
-    """Card, toolchain, library build, today's tiles and the race code: an unrelated Studio edit keeps the verdicts."""
     try:
         import torch
 
@@ -1073,6 +1184,8 @@ def _cut_cache_key(index: int) -> Optional[str]:
             (
                 torch.cuda.get_device_name(index),
                 f"{cap[0]}.{cap[1]}",
+                f"power_w={_card_power_limit_w(index)}",
+                f"driver={_card_driver()}",
                 torch.__version__,
                 str(torch.version.cuda),
                 tv,
@@ -1127,7 +1240,13 @@ def _cut_cache_write(table: dict) -> None:
     try:
         import json
 
-        table = dict(list(table.items())[-_CUT_CACHE_MAX:])
+        kept = dict(list(table.items())[-_CUT_CACHE_MAX:])
+        # without its inheritance record, inherited buckets would read back as raced winners
+        for ckey in list(kept):
+            ikey = _inherit_cache_key(ckey)
+            if ikey not in kept and ikey in table:
+                kept[ikey] = table[ikey]
+        table = kept
         path.parent.mkdir(parents = True, exist_ok = True)
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps(table), encoding = "utf-8")
@@ -1191,6 +1310,8 @@ def _cutlass_plan(
         cached = cached if isinstance(cached, dict) else {}
         recorded = table.get(_rows_cache_key(ckey)) if ckey else None
         recorded = recorded if isinstance(recorded, dict) else {}
+        sources = _inherited_sources(table, ckey)
+        raced: dict = {}
         dev = torch.device("cuda", index)
         g = torch.Generator(device = "cpu").manual_seed(11)
         seen: dict = {}
@@ -1221,6 +1342,7 @@ def _cutlass_plan(
                 )
                 else {}
             )
+            hit, inherited = _sift_inherited(hit, sources.get(skey))
             # a cache missing a fixed point (older format) races everything again
             fixed = {min(cut._RACE_M)} | (
                 {cut._RACE_M_HUGE} if cut._RACE_M_HUGE in points else set()
@@ -1231,6 +1353,9 @@ def _cutlass_plan(
                 if fixed <= set(hit)
                 else {}
             )
+            for b, p in inherited.items():
+                if b in entry:
+                    _CUT_INHERITED.setdefault(index, {}).setdefault((key, p), set()).add(b)
             if len(entry) == len(points):
                 plan[key] = entry
                 continue
@@ -1267,6 +1392,7 @@ def _cutlass_plan(
                     r["tile"] = int(r["tile"]) if r["tile"] is not None else None
                 entry[m] = r["tile"]
                 races.setdefault(skey, {})[m] = r
+                raced.setdefault(skey, set()).add(m)
                 if m == cut._RACE_M_HUGE:
                     # hand the race's ~1-2 GB of operands / outputs back before the next shape or the first forward
                     torch.cuda.synchronize(dev)
@@ -1276,6 +1402,8 @@ def _cutlass_plan(
             del w, wsr, br
         if ckey:
             table = _cut_cache_read()
+            for skey, ms in raced.items():
+                _forget_inherited(table, ckey, skey, ms)
             table.pop(ckey, None)
             table[ckey] = cached
             _cut_cache_write(table)
@@ -1347,6 +1475,7 @@ def _cut_misses(index: int, recs: list) -> tuple:
     cached = cached if isinstance(cached, dict) else {}
     recorded = table.get(_rows_cache_key(ckey)) if ckey else None
     recorded = recorded if isinstance(recorded, dict) else {}
+    sources = _inherited_sources(table, ckey)
     stored = cut._PROBED[index] if index in cut._PROBED else cut._stored_tiles(index, fam)
 
     def known(tile: Any) -> bool:
@@ -1384,6 +1513,7 @@ def _cut_misses(index: int, recs: list) -> tuple:
             )
         except (TypeError, ValueError):
             hit = {}
+        hit = _sift_inherited(hit, sources.get(skey))[0]
         fixed = {min(cut._RACE_M)} | ({cut._RACE_M_HUGE} if cut._RACE_M_HUGE in points else set())
         if fixed <= set(hit) and all(m in hit and hit[m] != _CUT_SKIPPED for m in points):
             ready.append((module, rec))
@@ -1622,13 +1752,17 @@ def _step_store(index: int, mix: list, sig: str, verdict: dict) -> None:
 def _step_back(index: int, losers: list) -> None:
     """Send [(shape key, row bucket)] back to today's path on card ``index``."""
     plan = _CUT_PLAN.get(index) or {}
+    inherited = _CUT_INHERITED.get(index) or {}
+    dropped = [(key, ib) for key, b in losers for ib in inherited.pop((key, int(b)), ())]
     for key, b in losers:
         entry = plan.get(key)
         if entry:
             entry[int(b)] = None  # ``slot`` reads the bucket's own entry first
+    for key, b in dropped:
+        entry = plan.get(key)
+        if entry and int(b) in entry:
+            entry[int(b)] = None
     _CUT_PLAN[index] = {k_: v for k_, v in plan.items() if any(t is not None for t in v.values())}
-    inherited = _CUT_INHERITED.get(index) or {}
-    dropped = [(key, ib) for key, b in losers for ib in inherited.pop((key, int(b)), ())]
     if dropped:
         try:
             _unpersist_inherited(index, dropped)
@@ -2025,6 +2159,11 @@ def _persist_inherited(index: int, items: list) -> None:
             continue
         hit[str(b)] = hit[str(point)]
         _CUT_INHERITED.setdefault(index, {}).setdefault((key, int(point)), set()).add(int(b))
+        ikey = _inherit_cache_key(ckey)
+        sources = table.pop(ikey, None)
+        sources = sources if isinstance(sources, dict) else {}
+        sources.setdefault(repr(key), {})[str(b)] = int(point)
+        table[ikey] = sources
         changed = True
     if changed:
         table.pop(ckey, None)
@@ -2044,6 +2183,7 @@ def _unpersist_inherited(index: int, items: list) -> None:
         hit = cached.get(repr(key))
         if isinstance(hit, dict) and hit.pop(str(b), None) is not None:
             changed = True
+        _forget_inherited(table, ckey, repr(key), (b,))
     if changed:
         table.pop(ckey, None)
         table[ckey] = cached
@@ -2260,7 +2400,9 @@ def _run16(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
     if tile is not None:
         try:
             return cut.launch(a, w, xs, ws, bias, _CUT_FAMILY[index], tile, torch.float16)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                raise  # the reference needs more memory too: keep the plan, as _run does
             _CUT_PLAN.pop(index, None)
     return cut.reference(a, w, xs, ws, bias, torch.float16)
 
@@ -3313,10 +3455,11 @@ def shared_rotq_linears(
         return [lora_output(m, sp[1], x, y) for m, sp, y in zip(linears, splits, outs)]
     if linears and rdna_native_rotated(linears[0]):
         return _rdna_shared(x, linears)
-    if x.dtype != torch.bfloat16 or not x.is_cuda or x.numel() < _MIN_ROWS * x.shape[-1]:
-        return None
+    # records first: an unswapped Linear must bail before the row-count guard or the trace specializes on rows
     recs = [_swapped_rec(m) for m in linears]
     if any(r is None or not r[2] for r in recs):
+        return None
+    if x.dtype != torch.bfloat16 or not x.is_cuda or x.numel() < _MIN_ROWS * x.shape[-1]:
         return None
     kind, group = recs[0][0], recs[0][1]
     if any(r[0] != kind or r[1] != group for r in recs):

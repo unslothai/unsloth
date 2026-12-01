@@ -37,6 +37,7 @@ from core.inference.runtime_context import (
 from core.inference.chat_template_helpers import (
     # Aliased to this module's historic names; bodies moved to the shared helper (#10092).
     alternating_turns,
+    coalesce_consecutive_user_turns,
     count_structured_images as _count_vlm_images,
     count_structured_videos as _count_vlm_videos,
     detect_reasoning_channel_markers,
@@ -3701,6 +3702,48 @@ def _native_template_source(tokenizer, processor):
     return tokenizer
 
 
+def _template_reasons(tokenizer, processor, *templates):
+    """Whether a template can open a thought, by the same classifier as the UI's reasoning flags."""
+    try:
+        from core.inference.chat_template_helpers import (
+            detect_reasoning_channel_markers_from_template,
+        )
+        from core.inference.llama_cpp import detect_reasoning_flags
+
+        # Every body generation can render with counts, named ones too: tools can select another.
+        bodies = []
+        owners = (*_template_render_targets(tokenizer, processor), tokenizer)
+        for template in (*(getattr(owner, "chat_template", None) for owner in owners), *templates):
+            if isinstance(template, dict):
+                bodies.extend(template.values())
+            elif isinstance(template, (list, tuple)):
+                bodies.extend(
+                    entry.get("template") for entry in template if isinstance(entry, dict)
+                )
+            else:
+                bodies.append(template)
+        return any(
+            isinstance(body, str)
+            and body
+            and (
+                detect_reasoning_flags(body, log_level = "debug")["supports_reasoning"]
+                or detect_reasoning_channel_markers_from_template(body) is not None
+            )
+            for body in bodies
+        )
+    except Exception as exc:
+        logger.debug("MLX reasoning classification failed: %s", exc)
+        return False
+
+
+def _thought_close(tokenizer, processor):
+    from core.inference.cut_thought import close_marker_from_template
+    target = (*_template_render_targets(tokenizer, processor), tokenizer)[0]
+    return close_marker_from_template(
+        lambda messages: target.apply_chat_template(messages, tokenize = False)
+    )
+
+
 def _template_override_status(override, tokenizer, processor):
     """Resolve a requested override against this model, without applying it. Returns the targets to
     install onto and a status dict; an empty target list with a reason means the override cannot
@@ -4784,6 +4827,8 @@ def _row_logits_processors(processors):
                 state["offset"] = max(int(tokens.shape[0]) - 1, 0)
             return processor(tokens[state["offset"] :], logits)
 
+        if hasattr(processor, "settle"):
+            _narrowed.settle = lambda tokens: processor.settle(tokens[state["offset"] :])
         return _narrowed
 
     return [_shown(processor) for processor in processors]
@@ -5348,6 +5393,18 @@ def _asks_for_row_processors(request):
     )
 
 
+def _row_processors_supported():
+    try:
+        from unsloth_zoo.mlx import generate as engine
+        batch = importlib.import_module("mlx_vlm.generate.ar").GenerationBatch
+    except (ImportError, AttributeError):
+        return False
+    # mlx-vlm < 0.6.5 drops empty processor slots when rows merge: a budget row would land on another row or raise IndexError.
+    if not hasattr(batch, "_ensure_logits_processor_slots"):
+        return False
+    return _row_processor_gap(engine, (), needed = True) is None
+
+
 def _row_processor_gap(
     engine,
     requests,
@@ -5437,6 +5494,7 @@ class _TextRowPlan:
         "processors",
         "max_tokens",
         "streamed",
+        "budget",
     )
 
     def __init__(
@@ -5449,7 +5507,9 @@ class _TextRowPlan:
         processors,
         max_tokens,
         streamed = None,
+        budget = None,
     ):
+        self.budget = budget
         self.prompt = prompt
         self.think_prefix = think_prefix
         self.stream = stream
@@ -5457,6 +5517,16 @@ class _TextRowPlan:
         self.sampler = sampler
         self.processors = processors
         self.max_tokens = max_tokens
+
+
+def _length(tokens):
+    return None if tokens is None else len(tokens)
+
+
+def _with_budget(plan, all_tokens):
+    sized = getattr(plan, "budget", None)
+    budget = sized(prompt_n = len(all_tokens), limit = plan.max_tokens) if sized is not None else None
+    return [*(plan.processors or ()), budget] if budget is not None else plan.processors
 
 
 class _TextBatchRow:
@@ -5707,7 +5777,9 @@ class _TextBatchSession:
             caches = [cache],
             all_tokens = [prefix],
             samplers = [plan.sampler],
-            logits_processors = [_failing_alone(row, _row_logits_processors(plan.processors))],
+            logits_processors = [
+                _failing_alone(row, _row_logits_processors(_with_budget(plan, all_tokens)))
+            ],
         )
         if len(uids) != 1:
             self.generator.remove(list(uids))
@@ -6266,6 +6338,8 @@ class MLXInferenceBackend:
         self._experts_offloaded = False
         self._reasoning_budget = -1
         self._reasoning_budget_message = ""
+        self._template_reasons = False
+        self._thought_close = ""
         self._multi_image_marker = None
         self._media_splices = False
         self._config = {}
@@ -6723,6 +6797,20 @@ class MLXInferenceBackend:
         videos = None,
         cap = None,
     ):
+        return self._sized_generation(
+            prompt, max_new_tokens, prompt_tokens, images, audio, videos, cap
+        )[0]
+
+    def _sized_generation(
+        self,
+        prompt,
+        max_new_tokens,
+        prompt_tokens = None,
+        images = None,
+        audio = None,
+        videos = None,
+        cap = None,
+    ):
         if prompt_tokens is None and isinstance(prompt, list):
             prompt_tokens = prompt
         budget = getattr(self, "_kv_context_budget", None)
@@ -6736,13 +6824,20 @@ class MLXInferenceBackend:
                     raise
                 logger.debug("MLX prompt count for the context budget failed: %s", exc)
         if not budget:
+            if prompt_tokens is None:
+                try:
+                    prompt_tokens = range(self._count_prompt_tokens(prompt))
+                except Exception as exc:
+                    if is_metal_queue_dead(exc):
+                        raise
+                    logger.debug("MLX prompt count failed: %s", exc)
             if max_new_tokens is None:
                 max_new_tokens = self._unset_generation_budget(prompt, prompt_tokens)
                 if cap is not None:
                     max_new_tokens = min(max_new_tokens, cap)
             else:
                 self._prompt_within_window(prompt, prompt_tokens)
-            return max_new_tokens
+            return max_new_tokens, _length(prompt_tokens)
         # Max Tokens == window is the UI's "no cap"; admitting it as-is would refuse every prompt.
         if max_new_tokens is not None and int(max_new_tokens) == int(budget):
             max_new_tokens = None
@@ -6754,7 +6849,7 @@ class MLXInferenceBackend:
             # Refuse only a prompt with no room; a longer ask is cut at the budget like llama-server, since callers size from estimates
             self._check_context_budget(prompt, 1, prompt_tokens)
             max_new_tokens = max(1, min(int(max_new_tokens), int(budget) - len(prompt_tokens)))
-        return max_new_tokens
+        return max_new_tokens, _length(prompt_tokens)
 
     def _prefill_decision_scopes(self):
         """Outermost scopes of a generation, whose Int8 and Neural Engine Prefill decisions every Zoo
@@ -6833,16 +6928,46 @@ class MLXInferenceBackend:
         prompt,
         markers,
         constraint = None,
+        *,
+        prompt_n = None,
+        max_tokens = None,
+        limit = None,
+        enable_thinking = None,
+        resumes_thought = False,
     ):
-        """Reasoning budget, templated replies only; document-only grammars allow none."""
-        if not isinstance(prompt, str) or not self._budgets_reasoning():
+        """Reasoning budget for templated replies; a thinking reply is also capped to the window's room."""
+        if not isinstance(prompt, str):
             return None
         if constraint is not None and not constraint.allows_reasoning:
+            return None
+        # Diffusion does not decode a token at a time, and mlx-vlm refuses any processor there.
+        if getattr(self, "_is_vlm", False) and _vlm_generation_is_diffusion(self._model):
+            return None
+        budget = getattr(self, "_reasoning_budget", -1)
+        closed = (getattr(self, "_thought_close", "") or "").strip()
+        if (
+            prompt_n is not None
+            and enable_thinking is not False
+            and getattr(self, "_template_reasons", False)
+            and not (closed and prompt.rstrip().endswith(closed))
+        ):
+            from core.inference.cut_thought import window_budget
+            window = getattr(self, "_kv_context_budget", None) or self._served_context
+            if window_budget(window, prompt_n, max_tokens) is not None:
+                stop = min(window, prompt_n + limit) if limit else window
+                budget = window_budget(stop, prompt_n, None, budget)
+        if budget is None or budget < 0:
             return None
         from core.inference.mlx_reasoning_budget import make_reasoning_budget_processor
 
         return make_reasoning_budget_processor(
-            self._tokenizer, self._reasoning_budget, self._reasoning_budget_message, markers, prompt
+            self._tokenizer,
+            budget,
+            self._reasoning_budget_message,
+            markers,
+            prompt,
+            close = getattr(self, "_thought_close", "") if prompt else "",
+            resumed = resumes_thought,
         )
 
     def _prefill_step_kwargs(
@@ -7646,6 +7771,11 @@ class MLXInferenceBackend:
             if is_vision and _model_type_takes_several_images(self._model)
             else None
         )
+        # The shipped template too: a request an override cannot render falls back to it.
+        self._template_reasons = _template_reasons(
+            self._tokenizer, self._processor, native_template
+        )
+        self._thought_close = _thought_close(self._tokenizer, self._processor)
         # Release after the media checks: the pairs reference tokenizer and processor and would outlive the unload
         self._template_override["restore"] = []
         if self._template_override["reason"]:
@@ -8001,6 +8131,8 @@ class MLXInferenceBackend:
         self._experts_offloaded = False
         self._prompt_cache_mib = None
         self._reasoning_budget = -1
+        self._template_reasons = False
+        self._thought_close = ""
         self._model = None
         self._tokenizer = None
         self._processor = None
@@ -8086,12 +8218,14 @@ class MLXInferenceBackend:
         system_prompt,
         image,
         video = 0,
+        images = (),
     ):
         """The turns this request renders, whichever way its reply is decoded."""
         if (self._is_vlm or self._reads_vision_input()) and (image is not None or video):
             from core.inference.chat_template_helpers import (
                 chat_render_target as _chat_render_target,
             )
+
             full_messages = messages_with_attached_image(
                 messages,
                 system_prompt = system_prompt,
@@ -8102,6 +8236,10 @@ class MLXInferenceBackend:
                 image = int(image is not None),
                 video = video,
             )
+            if len(images) > 1 and not self._multi_image_marker:
+                # Generation serves the newest picture alone, trimmed before the merge.
+                trim_image_turns(full_messages, images, limit = 1, keep = (len(images) - 1,))
+            full_messages = coalesce_consecutive_user_turns(full_messages, join_text_seam = True)
         else:
             full_messages = self._with_system_prompt(messages, system_prompt)
         return full_messages
@@ -8123,11 +8261,9 @@ class MLXInferenceBackend:
         if self._model is None:
             raise RuntimeError("No model loaded")
         images = list(images or ())
-        full_messages = self._conversation_to_render(messages, system_prompt, images or None)
-        if len(images) > 1 and not self._multi_image_marker:
-            # Generation serves the newest picture alone.
-            full_messages = list(full_messages)
-            trim_image_turns(full_messages, images, limit = 1, keep = (len(images) - 1,))
+        full_messages = self._conversation_to_render(
+            messages, system_prompt, images or None, images = images
+        )
 
         if self._is_vlm:
             # One image per marker, else the structured-item check raises.
@@ -8276,6 +8412,7 @@ class MLXInferenceBackend:
                 )
                 full_messages = list(full_messages)
                 trim_image_turns(full_messages, attached, limit = 1, keep = (keep,))
+            full_messages = coalesce_consecutive_user_turns(full_messages, join_text_seam = True)
 
         if self._is_vlm:
             stream = self._generate_vlm(
@@ -8535,9 +8672,6 @@ class MLXInferenceBackend:
             grammar_constraint = constraint,
             penalty_window = penalty_window,
             penalty_prompt = prompt_ids,
-            reasoning_budget = self._reasoning_budget_processor(
-                prompt, reasoning_channel_markers, constraint
-            ),
         )
         recorded = token_logprobs = None
         if n_probs:
@@ -8635,7 +8769,23 @@ class MLXInferenceBackend:
                     prompt_tokens,
                     cached_n,
                 ) = self._prepare_prompt_cache(prompt, _adapter_state, lend = True)
-            max_new_tokens = self._generation_limit(prompt, max_new_tokens, prompt_tokens)
+            budget_kwargs = dict(
+                max_tokens = max_new_tokens,
+                enable_thinking = enable_thinking,
+                resumes_thought = _resumes_thought(messages, continue_final_message),
+            )
+            max_new_tokens, prompt_n = self._sized_generation(prompt, max_new_tokens, prompt_tokens)
+            budget = self._reasoning_budget_processor(
+                prompt,
+                reasoning_channel_markers,
+                constraint,
+                prompt_n = prompt_n,
+                limit = max_new_tokens,
+                **budget_kwargs,
+            )
+            if budget is not None:
+                # Last, so the token it forces is never penalized away.
+                logits_processors = [*(logits_processors or ()), budget]
             logger.info(
                 "Generating: prompt_len=%d, cached=%d, max_tokens=%d, model=%s, tokenizer=%s",
                 len(prompt),
@@ -8872,9 +9022,6 @@ class MLXInferenceBackend:
             grammar_constraint = constraint,
             penalty_window = penalty_window,
             penalty_prompt = prompt_ids,
-            reasoning_budget = self._reasoning_budget_processor(
-                prompt, reasoning_channel_markers, constraint
-            ),
         )
 
         normalizer = (
@@ -8954,6 +9101,16 @@ class MLXInferenceBackend:
             sampler = sampler,
             processors = logits_processors,
             max_tokens = max_tokens,
+            # Sized at admission, from the ids the row actually prefills.
+            budget = functools.partial(
+                self._reasoning_budget_processor,
+                prompt,
+                reasoning_channel_markers,
+                constraint,
+                max_tokens = max_new_tokens,
+                enable_thinking = enable_thinking,
+                resumes_thought = _resumes_thought(messages, continue_final_message),
+            ),
         )
 
     def _render_vlm_prompt(
@@ -9113,14 +9270,14 @@ class MLXInferenceBackend:
             prompt, markers = recovered.prompt, recovered.reasoning_channel_markers
         return prompt, chat_target, markers
 
-    def _media_generation_limit(self, prompt, max_new_tokens, prompt_ids, images, videos):
+    def _media_sized_generation(self, prompt, max_new_tokens, prompt_ids, images, videos):
         # Counted from a temp file (base64 is unreadable to the processor), discarded here.
         counted_clips = []
         try:
             if getattr(self, "_kv_context_budget", None):
                 for clip in videos or ():
                     counted_clips.append(_write_video_clip(clip))
-            return self._generation_limit(
+            return self._sized_generation(
                 prompt,
                 max_new_tokens,
                 prompt_ids,
@@ -9254,7 +9411,12 @@ class MLXInferenceBackend:
             sequences = _mlx_stop_sequences(stop),
             normalizer = normalizer,
         )
-        max_new_tokens = self._media_generation_limit(
+        budget_kwargs = dict(
+            max_tokens = max_new_tokens,
+            enable_thinking = enable_thinking,
+            resumes_thought = _resumes_thought(messages, continue_final_message),
+        )
+        max_new_tokens, prompt_n = self._media_sized_generation(
             prompt, max_new_tokens, prompt_ids, images, videos
         )
         vlm_kwargs = dict(
@@ -9281,7 +9443,16 @@ class MLXInferenceBackend:
             grammar_constraint = constraint,
             penalty_window = penalty_window,
             penalty_prompt = prompt_ids,
-            reasoning_budget = self._reasoning_budget_processor(prompt, markers, constraint),
+            reasoning_budget = self._reasoning_budget_processor(
+                prompt,
+                markers,
+                constraint,
+                **(
+                    dict(prompt_n = prompt_n, limit = max_new_tokens, **budget_kwargs)
+                    if _row_processors_supported()
+                    else {}
+                ),
+            ),
         )
         if processors:
             # Not the repetition_penalty shortcut: mlx-vlm would build it outside our narrowing
@@ -9390,7 +9561,12 @@ class MLXInferenceBackend:
         # Matched on the sampled text, for the reason _generate_text gives.
         sequences = _mlx_stop_sequences(stop)
         stopped = False
-        max_new_tokens = self._media_generation_limit(
+        budget_kwargs = dict(
+            max_tokens = max_new_tokens,
+            enable_thinking = enable_thinking,
+            resumes_thought = _resumes_thought(messages, continue_final_message),
+        )
+        max_new_tokens, prompt_n = self._media_sized_generation(
             prompt, max_new_tokens, prompt_ids, images, videos
         )
         logger.info(
@@ -9453,8 +9629,14 @@ class MLXInferenceBackend:
             recorder, recorded = _make_mlx_raw_logprob_recorder()
             token_logprobs = []
         draft = self._speculative_draft
-        # Not settle-able, so a budgeted reply decodes without the drafter.
-        budget = self._reasoning_budget_processor(prompt, vlm_reasoning_markers, constraint)
+        budget = self._reasoning_budget_processor(
+            prompt,
+            vlm_reasoning_markers,
+            constraint,
+            prompt_n = None if prompt_ids is not None else prompt_n,
+            limit = max_new_tokens,
+            **budget_kwargs,
+        )
         if (
             presence_penalty
             or frequency_penalty

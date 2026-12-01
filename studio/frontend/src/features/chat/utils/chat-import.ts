@@ -15,6 +15,7 @@ import {
   saveStoredChatThread,
   syncStoredChatMessages,
 } from "./chat-history-storage";
+import { writeBranchHead } from "./branch-head";
 import { COMBINED_CSV_HEADER } from "./csv-export";
 import { parseCsv } from "./csv-parse";
 import {
@@ -797,6 +798,7 @@ async function writeConversation(
     await deleteStoredChatThreads([threadId]).catch(() => {});
     throw error;
   }
+  if (conversation.branchHeadId) writeBranchHead(threadId, conversation.branchHeadId);
 }
 
 async function restoreBackupProjects(
