@@ -7876,8 +7876,7 @@ def _moe_spill_raise_keeps_experts(
     *,
     switch: str = "auto",
 ) -> bool:
-    """10% loss rule, also when nothing spilled (fully resident Flash-Next: 2k prompt +29-37%,
-    decode equal); unpriceable = yes, unless nothing spilled."""
+    """10% loss rule, also when nothing spilled; unpriceable keeps it, unless nothing spilled."""
     if switch != "auto":
         return switch == "on"
     if share_before is None:
@@ -30540,7 +30539,6 @@ class LlamaCppBackend:
                         and not intent.cpu_fallback
                         and not _device_selection_is_cpu(extra_args, os.environ)
                         and (
-                            # A trailing user --fit off: no fitter spills for the larger buffer.
                             (
                                 use_fit
                                 and fit_is_effectively_on(

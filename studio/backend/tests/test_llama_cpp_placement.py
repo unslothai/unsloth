@@ -5505,7 +5505,6 @@ def test_the_spill_raise_is_priced_against_the_resident_experts(
     tmp_path, _moe_cache_host, monkeypatch, free_mib, raised, cached
 ):
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
-    # A 48 GB card: its 3% pin reserve exceeds the fit target, so every cell takes --fit.
     backend, cmd = _cache_launch(tmp_path, memory = [(0, free_mib, 48_000)])
 
     assert cmd[cmd.index("--fit") + 1] == "on", cmd
@@ -5526,7 +5525,6 @@ def test_a_fully_resident_raise_that_pushes_experts_off_is_skipped(
 
 
 def test_a_user_fit_off_keeps_the_default_micro_batch(tmp_path, _moe_cache_host, monkeypatch):
-    """A trailing user --fit off means no fitter spill, so the raise is not taken."""
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
     backend, cmd = _cache_launch(
         tmp_path, memory = [(0, 23_000, 48_000)], extra_args = ["--fit", "off"]
@@ -6080,7 +6078,6 @@ def test_qwen38_on_a_16gib_card_launches_pinned_past_the_host_guard(
 def test_qwen38_fully_resident_keeps_the_micro_batch_raise(
     tmp_path, _moe_cache_host, free_mib, expected_fit, expected_ubatch
 ):
-    """Qwen3.8-Flash-Next on 96 GB: the 2048 micro-batch holds only while --fit is still needed."""
     backend, cmd = _cache_launch(
         tmp_path,
         size_gib = 87.25,
