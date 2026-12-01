@@ -411,6 +411,11 @@ def _with_repos_dropped_by_scan(
         return scan
 
 
+def scan_of_repo(scan, repo_info):
+    """*scan* narrowed to *repo_info*, to delete from. ``delete_revisions`` looks a commit hash up in every repo of its scan and takes the first that has it, but a hash is only a ``snapshots/`` folder name: a mirror, or anything able to write the cache (sandboxed tool code), can repeat it under another repo."""
+    return replace(scan, repos = frozenset((repo_info,)))
+
+
 @in_scan_memo
 def _compute_all_hf_cache_scans() -> list:
     from huggingface_hub import HFCacheInfo, scan_cache_dir
@@ -423,24 +428,26 @@ def _compute_all_hf_cache_scans() -> list:
             if getattr(scan, "warnings", None):
                 scan = _with_repos_dropped_by_scan(scan, cache_root)
             scans.append(scan)
-        except OSError as exc:
-            # Filesystem errors can abort a whole root (e.g. Windows reparse points); recover read-only.
-            logger.warning("Could not scan HF cache %s: %s", cache_root, exc)
+        except Exception as exc:
+            # Any error (reparse point, undecodable ref) aborts the whole root upstream: recover read-only.
+            logger.warning(
+                "Could not scan HF cache %s: %s", short_path_for_log(cache_root), scrub_paths(exc)
+            )
             empty_fields = dict(size_on_disk = 0, repos = frozenset(), warnings = [])
             # huggingface_hub 1.x added this required field; older versions lack it.
             if any(field.name == "incomplete_files" for field in fields(HFCacheInfo)):
                 empty_fields["incomplete_files"] = frozenset()
-            recovered = _with_repos_dropped_by_scan(
-                HFCacheInfo(**empty_fields),
-                cache_root,
-                scan_failed = True,
-            )
+            try:
+                recovered = _with_repos_dropped_by_scan(
+                    HFCacheInfo(**empty_fields),
+                    cache_root,
+                    scan_failed = True,
+                )
+            except Exception as recovery_exc:
+                logger.debug("HF cache recovery failed: %s", scrub_paths(recovery_exc))
+                continue
             if recovered.repos:
                 scans.append(recovered)
-        except Exception as exc:
-            logger.warning(
-                "Could not scan HF cache %s: %s", short_path_for_log(cache_root), scrub_paths(exc)
-            )
     return scans
 
 
@@ -1863,18 +1870,19 @@ def is_gguf_repo_partial(
     return has_broken and not has_clean
 
 
-def repo_listing_partial(
+def repo_partial_verdicts(
     repo_id: str,
     repo_cache_dir: Path,
     *,
     variant_state = None,
-) -> bool:
-    """``is_snapshot_partial`` or ``is_gguf_repo_partial``, reused while the repo and Hub state are unchanged."""
+) -> tuple[bool, bool]:
+    """``(is_snapshot_partial, is_gguf_repo_partial)``, reused while the repo and Hub state are unchanged."""
 
-    def compute() -> bool:
-        return is_snapshot_partial(
-            "model", repo_id, repo_cache_dir, variant_state = variant_state
-        ) or is_gguf_repo_partial(repo_id, repo_cache_dir, variant_state = variant_state)
+    def compute() -> tuple[bool, bool]:
+        return (
+            is_snapshot_partial("model", repo_id, repo_cache_dir, variant_state = variant_state),
+            is_gguf_repo_partial(repo_id, repo_cache_dir, variant_state = variant_state),
+        )
 
     key = ("listing", repo_id, variant_state is None, is_snapshot_partial, is_gguf_repo_partial)
     return partial_verdict_cache.cached_verdict(key, repo_cache_dir, compute)

@@ -8,6 +8,7 @@ import base64
 import dataclasses
 import functools
 import hashlib
+import inspect
 import io
 import json
 import logging
@@ -21,6 +22,7 @@ from fastapi import HTTPException
 
 from utils.paths import recipe_datasets_root
 
+from .huggingface import processor_folder_name_error
 from .jsonable import _is_pandas_missing, to_jsonable
 from .local_callable_validators import (
     register_oxc_local_callable_validators,
@@ -264,6 +266,68 @@ def _apply_data_designer_expression_blank_patch() -> None:
 
     ExpressionColumnGenerator.prepare_jinja2_template_renderer = _patched_prepare
     setattr(ExpressionColumnGenerator, "_unsloth_expression_blank_patch_applied", True)
+
+
+_TEMPLATE_CACHE_ATTR = "_unsloth_compiled_templates"
+_TEMPLATE_CACHE_MAX = 32
+
+
+def _apply_data_designer_template_cache_patch() -> None:
+    # Jinja2 never caches from_string, so safe_render recompiled every row. The key covers what the compiler
+    # bakes in (source, finalize, filter and test objects), so a hit runs what a fresh compile would.
+    try:
+        from jinja2 import Environment
+        from data_designer.engine.processing.ginja.environment import (  # pyright: ignore[reportMissingImports]
+            UserTemplateSandboxEnvironment,
+        )
+    except ImportError:
+        return
+
+    if getattr(UserTemplateSandboxEnvironment, "_unsloth_template_cache_patch_applied", False):
+        return
+    original_from_string = getattr(UserTemplateSandboxEnvironment, "from_string", None)
+    if original_from_string is not Environment.from_string or not callable(
+        getattr(UserTemplateSandboxEnvironment, "safe_render", None)
+    ):
+        return
+    try:
+        params = list(inspect.signature(original_from_string).parameters)
+    except (TypeError, ValueError):
+        return
+    if params != ["self", "source", "globals", "template_class"]:
+        return
+
+    @functools.wraps(original_from_string)
+    def _cached_from_string(
+        self: Any,
+        source: Any,
+        globals: Any = None,
+        template_class: Any = None,
+    ) -> Any:
+        if globals is not None or template_class is not None or not isinstance(source, str):
+            return original_from_string(self, source, globals, template_class)
+        try:
+            key = (
+                source,
+                self.finalize,
+                self.autoescape,
+                tuple(self.filters.items()),
+                tuple(self.tests.items()),
+            )
+            cache = self.__dict__.setdefault(_TEMPLATE_CACHE_ATTR, {})
+            template = cache.get(key)
+        except (AttributeError, TypeError):
+            return original_from_string(self, source, globals, template_class)
+        if template is None:
+            # A failed compile is not stored, so a broken template errors the same way every row.
+            template = original_from_string(self, source, globals, template_class)
+            if len(cache) >= _TEMPLATE_CACHE_MAX:
+                cache.clear()
+            cache[key] = template
+        return template
+
+    UserTemplateSandboxEnvironment.from_string = _cached_from_string
+    setattr(UserTemplateSandboxEnvironment, "_unsloth_template_cache_patch_applied", True)
 
 
 def _is_missing_cell(value: Any) -> bool:
@@ -793,6 +857,13 @@ def validate_recipe_names(recipe: dict[str, Any]) -> None:
             raise ValueError(
                 f"Processor names can't contain '/' or '\\', start with a drive letter, or be '.' / '..': {name!r}"
             )
+    name_error = processor_folder_name_error(
+        item["name"]
+        for item in (processors if isinstance(processors, list) else [])
+        if isinstance(item, dict) and isinstance(item.get("name"), str)
+    )
+    if name_error:
+        raise ValueError(name_error)
 
 
 def _safe_module_name(record_id: Any, column_name: str) -> str:
@@ -877,12 +948,16 @@ def create_data_designer(recipe: dict[str, Any], *, artifact_path: str | None = 
     _apply_data_designer_image_context_patch()
     _apply_data_designer_prompt_blank_patch()
     _apply_data_designer_expression_blank_patch()
+    _apply_data_designer_template_cache_patch()
     _apply_data_designer_mixed_type_parquet_patch()
     _apply_data_designer_seed_uri_quote_patch()
     _apply_data_designer_sql_inline_config_patch()
     _apply_data_designer_python_validator_path_patch()
     _apply_data_designer_local_image_route_patch()
-    from data_designer.interface.data_designer import DataDesigner  # pyright: ignore[reportMissingImports]
+    from data_designer.interface.data_designer import (  # pyright: ignore[reportMissingImports]
+        DEFAULT_SEED_READERS,
+        DataDesigner,
+    )
 
     if artifact_path is None:
         # Packaged Unsloth can run with cwd=/, so pin the artifact root.
@@ -909,6 +984,9 @@ def create_data_designer(recipe: dict[str, Any], *, artifact_path: str | None = 
         artifact_path = artifact_path,
         model_providers = model_providers,
         mcp_providers = build_mcp_providers(recipe),
+        # The defaults are shared module-level instances and attach() stores the source on them:
+        # concurrent in-process validations would read each other's (other accounts') seeds.
+        seed_readers = [type(reader)() for reader in DEFAULT_SEED_READERS],
     )
 
 

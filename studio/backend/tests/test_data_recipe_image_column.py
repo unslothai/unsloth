@@ -304,14 +304,15 @@ def fixture_inject(monkeypatch):
         image_model = IMAGE_MODEL,
         chat_loaded = True,
     ):
-        llama = SimpleNamespace(is_loaded = False, model_identifier = "", hf_variant = "")
-        backend = SimpleNamespace(active_model_name = "unsloth/Qwen3-0.6B" if chat_loaded else "")
-        monkeypatch.setitem(
-            sys.modules, "routes.inference", SimpleNamespace(get_llama_cpp_backend = lambda: llama)
+        from core.inference import model_slots
+
+        monkeypatch.setattr(model_slots, "visible", lambda: [])
+        monkeypatch.setattr(
+            route,
+            "_loaded_local_model_identity",
+            lambda: (chat_loaded, "unsloth/Qwen3-0.6B", "Q4_K_M"),
         )
-        monkeypatch.setitem(
-            sys.modules, "core.inference", SimpleNamespace(get_inference_backend = lambda: backend)
-        )
+        monkeypatch.setattr(route, "_local_chat_serves_gguf", lambda: chat_loaded)
         monkeypatch.setattr(route, "_loaded_local_image_model", lambda: image_model)
         monkeypatch.setattr(
             route, "_resolve_local_v1_endpoint", lambda request: "http://127.0.0.1:8888/v1"
@@ -355,6 +356,23 @@ def test_a_chat_and_image_recipe_explains_keeping_both_models_loaded(inject):
 
     recipe = _local_recipe(with_llm = True)
     assert inject(recipe) == 7
+
+
+def test_mixed_recipe_routes_the_image_and_pins_the_chat_quant(inject):
+    recipe = _local_recipe(with_llm = True)
+    painter, writer = recipe["model_configs"]
+    # Both presets inherit the first provider under the recipe schema.
+    painter.pop("provider")
+    writer.pop("provider")
+    writer.update(model = "unsloth/Qwen3-0.6B", gguf_variant = "Q4_K_M")
+
+    assert inject(recipe) == 7
+    assert painter["model"] == IMAGE_MODEL
+    assert painter["inference_parameters"]["extra_body"] == {
+        "steps": 1,
+        "response_format": "b64_json",
+    }
+    assert writer["model"] == "unsloth/Qwen3-0.6B:Q4_K_M"
 
 
 def test_the_loaded_image_model_is_read_from_the_active_engine(monkeypatch):

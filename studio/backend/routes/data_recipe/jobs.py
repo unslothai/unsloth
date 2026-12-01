@@ -35,7 +35,7 @@ from auth.authentication import (
     subject_for_header_or_query_token,
 )
 from auth.storage import CredentialRotated
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
@@ -67,6 +67,7 @@ from models.data_recipe import (
 from utils.client_ip import client_ip
 from utils.hf_endpoint import client_reachable_endpoint, get_hf_endpoint
 from utils.host_policy import dial_host, self_request_host
+from utils.temporary_file_response import TemporaryFileResponse
 from utils.utils import safe_error_detail, safe_curated_detail, log_and_http_error
 
 logger = get_logger(__name__)
@@ -314,20 +315,36 @@ def _loaded_local_model_identity() -> tuple[bool, str, str]:
     return False, "", ""
 
 
+def _names_quant(variant: str) -> bool:
+    from core.inference.openai_auto_download import looks_like_quant
+    return looks_like_quant(variant)
+
+
 def _ensure_selected_local_model_loaded(
     recipe: dict[str, Any], local_provider_names: set[str]
-) -> None:
+) -> tuple[Optional[str], Any]:
+    from core.inference import model_slots
+
     model_loaded, active_model, active_variant = _loaded_local_model_identity()
-    if not model_loaded:
+    copies = [
+        (slot, model, variant)
+        for slot in model_slots.visible()
+        for loaded, model, variant in [model_slots.in_slot(slot, _loaded_local_model_identity)]
+        if loaded
+    ]
+    if model_loaded:
+        copies.insert(0, (None, active_model, active_variant))
+    if not copies:
         raise ValueError("No model loaded in Chat. Load a model first, then run the recipe.")
 
     selection = _single_used_local_model_selection(recipe, local_provider_names)
     if selection is None:
-        return
+        return None, None
 
     target, gguf_variant = selection
-    variant_matches = not gguf_variant or active_variant == gguf_variant
-    if active_model.lower() != target.lower() or not variant_matches:
+    same_repo = [(slot, v) for slot, model, v in copies if model.lower() == target.lower()]
+    match = [slot for slot, v in same_repo if not gguf_variant or v == gguf_variant]
+    if not match:
         selected = f"{target} ({gguf_variant})" if gguf_variant else target
         active = f"{active_model} ({active_variant})" if active_variant else active_model
         raise ValueError(
@@ -335,6 +352,10 @@ def _ensure_selected_local_model_loaded(
             f"Selected {selected}; active {active or 'none'}. "
             "Load the selected model again, then run the recipe."
         )
+    # Named for the job's lifetime: a sibling quant loaded later would take a bare repo id.
+    pin = gguf_variant and (len(same_repo) > 1 or _names_quant(gguf_variant))
+    served = f"{target}:{gguf_variant}" if pin else None
+    return served, match[0]
 
 
 def _inject_local_structured_response_format(
@@ -429,6 +450,42 @@ def _point_image_model_config_at_studio(
     params.setdefault("timeout", _LOCAL_IMAGE_TIMEOUT_S)
 
 
+# Generation settings a recipe may send to the loaded model. Every other field Studio's own /v1 chat
+# request declares (tools, permission / sandbox level, provider rerouting, MCP) is control, not sampling:
+# a shared recipe must not set it behind a "Local model" label, nor a keyless caller reach it this way.
+_LOCAL_EXTRA_BODY_GENERATION_KEYS = frozenset(
+    {
+        "temperature",
+        "top_p",
+        "top_k",
+        "min_p",
+        "max_tokens",
+        "max_completion_tokens",
+        "presence_penalty",
+        "frequency_penalty",
+        "repetition_penalty",
+        "logit_bias",
+        "stop",
+        "seed",
+        "n",
+        "logprobs",
+        "top_logprobs",
+        "response_format",
+        "enable_thinking",
+        "reasoning_effort",
+        "preserve_thinking",
+        "thinking",
+        "continue_final_message",
+        "use_adapter",
+    }
+)
+
+
+def _local_extra_body_control_keys() -> frozenset[str]:
+    from models.inference import ChatCompletionRequest
+    return frozenset(ChatCompletionRequest.model_fields) - _LOCAL_EXTRA_BODY_GENERATION_KEYS
+
+
 def _inject_local_providers(
     recipe: dict[str, Any],
     request: Request,
@@ -457,16 +514,19 @@ def _inject_local_providers(
     # Orphan model_config nodes never reach /v1, so they must not block runs.
     local_names = {providers[i].get("name") for i in local_indices if providers[i].get("name")}
 
-    def _references_local(aliases: set[str]) -> bool:
-        return any(
-            isinstance(mc, dict)
-            and mc.get("provider") in local_names
-            and mc.get("alias") in aliases
-            for mc in recipe.get("model_configs", [])
-        )
+    # Data Designer uses the first provider when a config omits its provider.
+    first = providers[0] if isinstance(providers[0], dict) else {}
+    default_name = first.get("name")
+    local_configs = []
+    for mc in recipe.get("model_configs", []):
+        if isinstance(mc, dict) and (mc.get("provider") or default_name) in local_names:
+            if not mc.get("provider"):
+                mc["provider"] = default_name
+            local_configs.append(mc)
 
-    uses_local_chat = _references_local(_used_llm_model_aliases(recipe))
-    uses_local_image = _references_local(_used_image_model_aliases(recipe))
+    local_aliases = {mc["alias"] for mc in local_configs if isinstance(mc.get("alias"), str)}
+    uses_local_chat = bool(local_aliases & _used_llm_model_aliases(recipe))
+    uses_local_image = bool(local_aliases & _used_image_model_aliases(recipe))
 
     # Point-in-time checks; /v1 still returns a clear error if a model changes later.
     image_model: str | None = None
@@ -476,9 +536,10 @@ def _inject_local_providers(
             raise ValueError(
                 "No image model loaded. Load one on the Images page, then run the recipe."
             )
+    served, slot = None, None
     if uses_local_chat:
         try:
-            _ensure_selected_local_model_loaded(recipe, local_names)
+            served, slot = _ensure_selected_local_model_loaded(recipe, local_names)
         except ValueError as exc:
             if not uses_local_image:
                 raise
@@ -513,31 +574,34 @@ def _inject_local_providers(
         providers[i].pop("extra_body", None)
 
     # llama-server's /v1/models ids can differ from the selection, so skip the health check.
-    for mc in recipe.get("model_configs", []):
-        if not isinstance(mc, dict):
+    for mc in local_configs:
+        mc["skip_health_check"] = True
+        params = mc.get("inference_parameters")
+        if not isinstance(params, dict):
+            params = {}
+            mc["inference_parameters"] = params
+        extra_body = params.get("extra_body")
+        if not isinstance(extra_body, dict):
+            extra_body = {}
+        control = _local_extra_body_control_keys()
+        extra_body = {key: value for key, value in extra_body.items() if key not in control}
+        if _is_image_model_config(mc):
+            _point_image_model_config_at_studio(mc, params, extra_body, image_model)
             continue
-        if mc.get("provider") in local_names:
-            mc["skip_health_check"] = True
-            params = mc.get("inference_parameters")
-            if not isinstance(params, dict):
-                params = {}
-                mc["inference_parameters"] = params
-            extra_body = params.get("extra_body")
-            if not isinstance(extra_body, dict):
-                extra_body = {}
-            if _is_image_model_config(mc):
-                _point_image_model_config_at_studio(mc, params, extra_body, image_model)
-                continue
-            # Disable thinking: <think> doubles tokens and breaks data_designer's json-fence regex.
-            tpl_kwargs = extra_body.get("chat_template_kwargs")
-            if not isinstance(tpl_kwargs, dict):
-                tpl_kwargs = {}
-            tpl_kwargs["enable_thinking"] = False
-            extra_body["chat_template_kwargs"] = tpl_kwargs
-            params["extra_body"] = extra_body
+        if served:
+            mc["model"] = served
+        # Disable thinking: <think> doubles tokens and breaks data_designer's json-fence regex.
+        tpl_kwargs = extra_body.get("chat_template_kwargs")
+        if not isinstance(tpl_kwargs, dict):
+            tpl_kwargs = {}
+        tpl_kwargs["enable_thinking"] = False
+        extra_body["chat_template_kwargs"] = tpl_kwargs
+        params["extra_body"] = extra_body
 
     # Only llama.cpp has a grammar engine; other backends refuse response_format.
-    if _local_chat_serves_gguf():
+    from core.inference import model_slots
+
+    if uses_local_chat and model_slots.in_slot(slot, _local_chat_serves_gguf):
         _inject_local_structured_response_format(recipe, local_names)
 
     return internal_key_id
@@ -928,12 +992,12 @@ def download_job_dataset(
             log = logger,
         ) from exc
 
-    background_tasks.add_task(file_path.unlink, missing_ok = True)
-    return FileResponse(
+    return TemporaryFileResponse(
         file_path,
         media_type = media_type,
         filename = download_name,
         headers = {"Content-Disposition": _content_disposition_attachment(download_name)},
+        background = background_tasks,
     )
 
 

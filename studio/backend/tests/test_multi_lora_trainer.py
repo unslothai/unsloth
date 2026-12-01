@@ -360,11 +360,13 @@ def test_seed_init_is_independent_of_batch_order():
 
 def test_completion_masking_masks_the_prompt():
     tokenizer = _tokenizer()
+    tokenizer.chat_template = "{{ messages }}"
     tokenizer._unsloth_input_part = "[U]"
     tokenizer._unsloth_output_part = "[B]"
     info = {
         "dataset": Dataset.from_dict({"text": ["[U] w1 w2 w3 [B] w4 w5 [EOS]"] * 3}),
-        "final_format": "",
+        "final_format": "alpaca",
+        "dataset_template": None,
     }
     tok, rows = mlt._tokenize_member(
         info, tokenizer, {"train_on_completions": True}, "tiny/qwen3", 64
@@ -404,7 +406,14 @@ def test_completion_drops_without_a_template_keep_the_template_advice():
     assert "context length" not in str(exc.value)
 
 
-def test_batch_trains_through_sft_trainer_and_saves_checkpoints(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "limit, kept",
+    [
+        ({}, ["checkpoint-4", "checkpoint-6"]),
+        ({"save_total_limit": 0}, ["checkpoint-2", "checkpoint-4", "checkpoint-6"]),
+    ],
+)
+def test_batch_trains_through_sft_trainer_and_saves_checkpoints(monkeypatch, tmp_path, limit, kept):
     from trl import SFTTrainer
 
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
@@ -416,7 +425,7 @@ def test_batch_trains_through_sft_trainer_and_saves_checkpoints(monkeypatch, tmp
         return built[-1]
 
     monkeypatch.setattr(mlt, "_build_sft_trainer", spy)
-    events, model, pristine = _run(monkeypatch, MEMBERS[:2], save_steps = 2)
+    events, model, pristine = _run(monkeypatch, MEMBERS[:2], save_steps = 2, **limit)
     assert isinstance(built[0], SFTTrainer) and built[0].state.global_step == 6
     found = {}
     for m in MEMBERS[:2]:
@@ -426,10 +435,7 @@ def test_batch_trains_through_sft_trainer_and_saves_checkpoints(monkeypatch, tmp
         final = load_file(os.path.join(out, "adapter_model.safetensors"))
         for key, value in load_file(last).items():
             torch.testing.assert_close(value, final[key], atol = 0, rtol = 0)
-    assert found == {
-        "job_a": ["checkpoint-2"],
-        "job_b": ["checkpoint-2", "checkpoint-4", "checkpoint-6"],
-    }
+    assert found == {"job_a": ["checkpoint-2"], "job_b": kept}
 
 
 def test_gradients_are_clipped_per_member_every_step(monkeypatch, tmp_path):
@@ -792,6 +798,30 @@ def test_packing_is_ignored_where_the_single_job_ignores_it(monkeypatch, tmp_pat
     assert seen == []
     steps = max(e["step"] for e in _member_events(events, "job_a") if e["type"] == "progress")
     assert steps == 2 * math.ceil(math.ceil(12 / 2) / 2)
+
+
+def test_a_packed_raw_text_member_wraps_long_documents_into_the_next_row(monkeypatch, tmp_path):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    packed = []
+    real = mlt._pack_rows
+
+    def spy(rows, *args, **kwargs):
+        out = real(rows, *args, **kwargs)
+        packed.append((rows, out[0]))
+        return out
+
+    monkeypatch.setattr(mlt, "_pack_rows", spy)
+    texts = _texts(12, 11)
+    raw = {"dataset": Dataset.from_dict({"text": texts}), "final_format": "raw_text"}
+    events, _, _ = _run(monkeypatch, PACKED[:2], max_seq_length = 8, datasets = {"job_a": raw})
+    assert _member_events(events, "job_a")[-1]["type"] == "complete"
+    (raw_docs, raw_rows), (other_docs, _) = packed
+    full = [t for text in texts for t in _tokenizer()(text)["input_ids"]]
+    assert max(len(ids) for ids, _ in raw_docs) > 8
+    assert [t for ids, _ in raw_rows for t in ids] == full
+    assert [t for _, labels in raw_rows for t in labels] == full
+    assert max(len(ids) for ids, _ in raw_rows) == 8
+    assert max(len(ids) for ids, _ in other_docs) == 8
 
 
 @pytest.mark.parametrize("varlen", [True, False])

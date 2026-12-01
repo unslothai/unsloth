@@ -46,6 +46,7 @@ import {
   useLocale,
   useT,
 } from "@/i18n";
+import { matchesSearch, searchTerms } from "@/lib/search-match";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import type { ScheduledTask } from "./api";
@@ -348,14 +349,12 @@ export function TasksPage() {
   const [query, setQuery] = useState("");
   const [listed, setListed] = useState(false);
   const visibleTasks = useMemo(() => {
-    const needle = query.trim().toLocaleLowerCase();
+    const terms = searchTerms(query);
     return tasks
       .filter(
         (task) =>
           shown.includes(task.status) &&
-          (needle === "" ||
-            task.title.toLocaleLowerCase().includes(needle) ||
-            task.prompt.toLocaleLowerCase().includes(needle)),
+          matchesSearch(terms, task.title, task.prompt),
       )
       .sort(compareTasks);
   }, [tasks, shown, query]);
@@ -513,7 +512,7 @@ export function TasksPage() {
                     title={t("scheduledTasks.filter")}
                     className={cn(ROW_BUTTON, shown.length < STATUSES.length && "text-foreground")}
                   >
-                    <HugeiconsIcon icon={FilterMailIcon} strokeWidth={1.75} className="size-5" />
+                    <HugeiconsIcon icon={FilterMailIcon} strokeWidth={1.75} className="size-5 -translate-y-[0.5px]" />
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent
