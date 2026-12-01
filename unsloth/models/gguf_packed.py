@@ -43,6 +43,7 @@ __all__ = [
     "gguf_packed_quantization_config",
     "check_gguf_packed_request",
     "gguf_packed_load",
+    "gguf_packed_no_disk_spill",
     "convert_gguf_packed_model",
     "is_gguf_packed_model",
     "densify_gguf_packed_model",
@@ -1203,6 +1204,26 @@ def _finish_arch_tables(quantizer, model, checkpoint_file):
     metadata = read_gguf_metadata(paths[0])[0]
     hooks[2](model, paths, metadata)
     quantizer._unsloth_tables_bound = True
+
+
+@contextlib.contextmanager
+def gguf_packed_no_disk_spill(active = True):
+    """offload_layers on a packed GGUF: no disk tier during the weight load. A layer spilled there becomes a
+    placeholder that convert_gguf_packed_model would rebuild from, dropping its disk reference; a load past host RAM
+    raises the host-fit error instead."""
+    if not active:
+        yield
+        return
+    key = "UNSLOTH_OFFLOAD_DISK"
+    saved = os.environ.get(key)
+    os.environ[key] = "0"
+    try:
+        yield
+    finally:
+        if saved is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = saved
 
 
 def _check_architecture(arch, known):

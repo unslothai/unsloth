@@ -299,6 +299,7 @@ from .remote_code_shims import apply_remote_code_shims
 from .grouped_linear_lora import register_grouped_linear_lora
 from . import _decode_graphs, _generic_decode_graphs, _flex_decode, _decode_row_compaction
 from .inkling2 import inkling2_owns_modelopt_quantization
+from .gguf_packed import gguf_packed_no_disk_spill
 from .loader_utils import (
     _bnb_bits_requested,
     explain_weight_conversion_error,
@@ -4413,12 +4414,13 @@ class FastBaseModel:
                 _offload_layers,
                 "does not take a state_dict; save it as a safetensors checkpoint and load that.",
             )
-        if (
+        _gguf_packed_offload = bool(
             _offload_layers
             and kwargs.get("gguf_file")
             and kwargs.get("gguf_packed")
             and _offload_layers != "auto"
-        ):
+        )
+        if _gguf_packed_offload:
             # A packed GGUF loads layer by layer, so layers offload as they land; "auto" needs a safetensors index.
             pass
         elif _offload_layers and (
@@ -5313,6 +5315,7 @@ class FastBaseModel:
                 ):
                     try:
                         with (
+                            gguf_packed_no_disk_spill(_gguf_packed_offload),
                             begin_block_swap_load(
                                 _offload_layers, device_map, embeddings = bool(_embedding_needed)
                             ) as (_block_swap_state),

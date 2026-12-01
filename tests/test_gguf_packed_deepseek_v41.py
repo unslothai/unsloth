@@ -747,3 +747,19 @@ def test_evicted_packed_weights_keep_their_shape(fixture):
     assert attn.shape == shape
     assert attn.weight.device.type == "meta" and tuple(attn.weight.shape) == tuple(shape)
     assert experts.gate_up_proj.packed_dims() == dims
+
+
+def test_offload_load_keeps_packed_layers_off_the_disk_tier(monkeypatch):
+    """A layer spilled to disk mid-load becomes a placeholder the packed conversion would rebuild from: the packed
+    load runs with the disk tier off and leaves the caller's setting as it was."""
+    disk = pytest.importorskip("unsloth_zoo.block_swap_disk")
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_DISK", "auto")
+    with gp.gguf_packed_no_disk_spill():
+        assert disk.disk_tier_reason() == "UNSLOTH_OFFLOAD_DISK=0"
+    assert os.environ["UNSLOTH_OFFLOAD_DISK"] == "auto"
+    monkeypatch.delenv("UNSLOTH_OFFLOAD_DISK")
+    with gp.gguf_packed_no_disk_spill():
+        pass
+    assert "UNSLOTH_OFFLOAD_DISK" not in os.environ
+    with gp.gguf_packed_no_disk_spill(False):
+        assert "UNSLOTH_OFFLOAD_DISK" not in os.environ
