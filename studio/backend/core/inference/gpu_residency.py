@@ -629,8 +629,13 @@ def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
     if util.get("index_kind") != "physical":
         return None, "unmapped_gpus"
     rows: dict[int, dict] = {}
+    apus = _linux_rocm_apu_ids()
     for device in util.get("devices") or ():
         total_gb, used_gb = device.get("vram_total_gb"), device.get("vram_used_gb")
+        if device["index"] in apus:
+            # Whatever the telemetry row says, an APU's figures are not a VRAM ceiling: price the shared pool instead.
+            rows[device["index"]] = _amd_apu_pool(device["index"]) or {"unified": True}
+            continue
         if device.get("unified_memory") or device.get("shared_memory") or not total_gb:
             rows[device["index"]] = {"unified": True}
             continue
