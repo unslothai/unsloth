@@ -1356,17 +1356,25 @@ function restoreThreadScopedParams(params: InferenceParams): InferenceParams {
   return hasKeys(kept) ? { ...params, ...kept } : params;
 }
 
-/** Keys the open chat holds; a value equal to `written` came from that writer, not the user. */
+/** Sliders moved in each chat this session: its saved values cannot tell them from a writer's. */
+const chatEditedSamplingKeys = new Map<string, Set<string>>();
+
+/** Keys the open chat holds; an unedited value equal to `written` came from that writer. */
 export function chatSamplingKeys(
   written: Partial<InferenceParams> = {},
 ): RecommendedSamplingKey[] {
+  const threadId = useChatRuntimeStore.getState().activeThreadId;
+  const edited = threadId === null ? undefined : chatEditedSamplingKeys.get(threadId);
   return RECOMMENDED_SAMPLING_KEYS.filter((key) => {
     if (!isThreadScopedParamKey(key)) return false;
     const value = firstSetThreadScopedValue(
       heldThreadScopedParamValue(key),
       threadScopedOverride(key),
     );
-    return value !== undefined && !isSameThreadScopedValue(value, written[key]);
+    return (
+      value !== undefined &&
+      (edited?.has(key) === true || !isSameThreadScopedValue(value, written[key]))
+    );
   });
 }
 
@@ -5388,10 +5396,16 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }),
   setActivePresetSource: (activePresetSource, editedKey) => {
     let returnedToBuiltInDefault = false;
-    const heldKey =
-      editedKey && !(threadCapturesSampling() && isThreadScopedParamKey(editedKey))
+    const threadId = get().activeThreadId;
+    const chatKey =
+      editedKey && threadId !== null && threadCapturesSampling() && isThreadScopedParamKey(editedKey)
         ? editedKey
         : undefined;
+    if (chatKey && threadId !== null) {
+      const keys = chatEditedSamplingKeys.get(threadId) ?? new Set<string>();
+      chatEditedSamplingKeys.set(threadId, keys.add(chatKey));
+    }
+    const heldKey = chatKey ? undefined : editedKey;
     set((state) => {
       returnedToBuiltInDefault =
         activePresetSource === "builtin-default" &&

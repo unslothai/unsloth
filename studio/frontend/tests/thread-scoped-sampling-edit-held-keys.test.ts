@@ -187,3 +187,18 @@ test("the Qwen thinking switch still moves sliders the open chat never edited", 
   assert.equal(w.state().params.temperature, 0.2);
   assert.equal(w.state().params.topP, 0.95);
 });
+
+test("the Qwen thinking switch keeps a chat's temperature that matches the other mode", async (t) => {
+  const w = await world(t);
+  w.open("A");
+  w.load(QWEN);
+  await w.drain();
+  w.moveTemperature(0.7);
+  await w.drain();
+  w.think(false);
+  await w.drain();
+  w.think(true);
+  await w.drain();
+  assert.equal(w.state().params.temperature, 0.7);
+  assert.equal(w.state().params.topP, 0.95);
+});
