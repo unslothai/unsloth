@@ -9,7 +9,7 @@ import {
   restoredAssistantStatus,
 } from "./continuation";
 import { orderParentsFirst, resolveSavedBranchHead } from "./message-order";
-import { withMessageRevision } from "./saved-context-usage";
+import { revisionOf, withMessageRevision } from "./saved-context-usage";
 import {
   generationNeedsRecovery,
   generationRawContent,
@@ -113,7 +113,12 @@ export function reconcileOrdinarySavedMessagesInExport(
       return item;
     }
 
-    const imported = recoveredContentToImport(item.message.content, stored.content);
+    const custom = runtimeCustom(item.message);
+    const storedRevision = revisionOf(stored.metadata);
+    const edited = storedRevision > revisionOf(custom);
+    const imported = edited
+      ? stored.content
+      : recoveredContentToImport(item.message.content, stored.content);
     const runtimeKey = contentProjectionKey(item.message.content);
     if (
       imported === item.message.content &&
@@ -123,7 +128,6 @@ export function reconcileOrdinarySavedMessagesInExport(
       return item;
     }
 
-    const custom = runtimeCustom(item.message);
     const incomplete = readIncompleteInfo({ custom: stored.metadata });
     const statusChanged = incomplete?.reason !== readIncompleteInfo({ custom })?.reason;
     if (!statusChanged && contentProjectionKey(imported) === runtimeKey) {
@@ -131,9 +135,11 @@ export function reconcileOrdinarySavedMessagesInExport(
     }
 
     changed = true;
-    const nextCustom = statusChanged
-      ? { ...custom, incomplete: incomplete ?? undefined }
-      : custom;
+    const nextCustom = {
+      ...custom,
+      ...(statusChanged && { incomplete: incomplete ?? undefined }),
+      ...(edited && { revision: storedRevision }),
+    };
     const status = restoredAssistantStatus({ custom: nextCustom });
     return {
       ...item,

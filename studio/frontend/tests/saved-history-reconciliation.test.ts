@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import ts from "@typescript/typescript6";
 
-import type { MessageStatus } from "@assistant-ui/react";
+import type { ExportedMessageRepository, MessageStatus } from "@assistant-ui/react";
 
 import { registerBundlerResolver } from "./helpers/kit.ts";
 
@@ -124,6 +124,45 @@ test("an older checkpoint cannot clear an interruption on a longer reply", () =>
   const { changed, messages } = reconcileOrdinarySavedMessagesInExport(
     { messages: [{ parentId: "user-1", message }] },
     [storedAssistant("assistant-1", "Partial")],
+    { editingMessageId: null },
+  );
+
+  assert.equal(changed, false);
+  assert.equal(messages[0].message, message);
+});
+
+test("a reply shortened in another window replaces the longer open reply", () => {
+  const runtime = assistantRuntime("assistant-1", "Blue is a color. Violet is another.");
+  let imported: ExportedMessageRepository | undefined;
+  const view = {
+    threadListItem: () => ({ getState: () => ({ remoteId: "thread-1" }) }),
+    thread: () => ({
+      export: () => ({ headId: "assistant-1", messages: [{ parentId: "user-1", message: runtime }] }),
+      import: (data: ExportedMessageRepository) => {
+        imported = data;
+      },
+    }),
+  };
+
+  const changed = reconcileOrdinarySavedMessagesInView(
+    view,
+    "thread-1",
+    [{ ...storedAssistant("assistant-1", "Blue is a color."), metadata: { revision: 1 } }],
+    { editingMessageId: null, toThreadMessage: () => assert.fail("nothing to append") },
+  );
+
+  assert.equal(changed, true);
+  const message = imported?.messages[0].message;
+  assert.deepEqual(message?.content, [{ type: "text", text: "Blue is a color." }]);
+  assert.equal(message?.metadata.custom.revision, 1);
+});
+
+test("a shorter checkpoint at the same edit revision keeps the longer reply", () => {
+  const runtime = assistantRuntime("assistant-1", "Blue is a color. Violet is another.");
+  const message = { ...runtime, metadata: { ...runtime.metadata, custom: { revision: 1 } } };
+  const { changed, messages } = reconcileOrdinarySavedMessagesInExport(
+    { messages: [{ parentId: "user-1", message }] },
+    [{ ...storedAssistant("assistant-1", "Blue is a color."), metadata: { revision: 1 } }],
     { editingMessageId: null },
   );
 
