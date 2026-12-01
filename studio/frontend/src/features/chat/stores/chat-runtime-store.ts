@@ -1368,14 +1368,13 @@ export function chatSamplingKeys(
   const edited = threadId === null ? undefined : chatEditedSamplingKeys(threadId);
   return RECOMMENDED_SAMPLING_KEYS.filter((key) => {
     if (!isThreadScopedParamKey(key)) return false;
+    // Before the chat's snapshot arrives there is no value yet, but the marker still holds.
+    if (edited?.has(key) === true) return true;
     const value = firstSetThreadScopedValue(
       heldThreadScopedParamValue(key),
       threadScopedOverride(key),
     );
-    return (
-      value !== undefined &&
-      (edited?.has(key) === true || !isSameThreadScopedValue(value, written[key]))
-    );
+    return value !== undefined && !isSameThreadScopedValue(value, written[key]);
   });
 }
 

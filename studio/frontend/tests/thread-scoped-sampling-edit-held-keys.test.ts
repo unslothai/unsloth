@@ -85,6 +85,7 @@ async function world(
     });
   await state().hydratePersistedSettings();
   return {
+    mod,
     tick,
     state,
     drain,
@@ -343,4 +344,26 @@ test("a forked chat keeps the source chat's edits from the Qwen thinking switch"
   await w.drain();
   assert.equal(w.state().params.temperature, 0.7);
   assert.equal(w.state().params.topP, 0.95);
+});
+
+test("the Qwen thinking switch keeps a chat's edit while that chat's settings are loading", async (t) => {
+  const w = await world(t);
+  w.open("A");
+  w.load(QWEN);
+  await w.drain();
+  w.moveTemperature(0.2);
+  await w.drain();
+  w.newChat();
+  await w.drain();
+
+  w.state().setActiveThreadId("A" as never);
+  w.mod.beginThreadScopedPairing("A");
+  w.think(false);
+  w.state().applyThreadScopedSettings(
+    "A" as never,
+    sanitizeThreadScopedSettings(threadRows.rows.get("A") ?? {}) as never,
+  );
+  await w.drain();
+  assert.equal(w.state().params.temperature, 0.2);
+  assert.equal(threadRows.rows.get("A")?.temperature, 0.2);
 });
