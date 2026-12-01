@@ -2450,15 +2450,27 @@ def _experts_reduce(y, group):
     return _ReduceFromTP.apply(y, group)
 
 
+# Eager CUDA only: there index_put_ accumulate sorts the indices and sums each row in opmath, so it repeats
+# bit for bit where index_add_ / index_select's backward use atomics. CPU is the reverse (index_put_ uses
+# parallel atomics in the storage dtype; index_add_ is serial), so other devices keep the index_* ops.
+# Inductor lowers both to an atomic scatter, so compiled code needs torch.use_deterministic_algorithms.
 def _rows_gather(x, index):
-    """x[index] whose backward is a sorted accumulate; index_select's atomic index_add is not bitwise repeatable."""
+    """x.index_select(0, index); on CUDA x[index], whose backward is the sorted accumulate."""
+    if x.device.type != "cuda":
+        return x.index_select(0, index)
     return x[index]
 
 
-def _rows_sum(rows, index, src):
-    """index_add(0, index, src) into zeros, without atomics: sorted index_put_ accumulate, bitwise repeatable."""
-    out = src.new_zeros((rows, *src.shape[1:]))
+def _rows_add_(out, index, src):
+    """out.index_add_(0, index, src); on CUDA a sorted index_put_ accumulate, without atomics."""
+    if src.device.type != "cuda":
+        return out.index_add_(0, index, src)
     return out.index_put_((index,), src, accumulate = True)
+
+
+def _rows_sum(rows, index, src):
+    """index_add(0, index, src) into zeros (see _rows_add_)."""
+    return _rows_add_(src.new_zeros((rows, *src.shape[1:])), index, src)
 
 
 def _sharded_experts(shard, prior, hidden, index, weights):
