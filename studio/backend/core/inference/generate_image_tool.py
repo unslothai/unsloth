@@ -346,6 +346,7 @@ async def _generate(
 ):
     from core.inference import media_keepwarm
     from core.inference.diffusion_families import pin_checkpoint
+    from core.inference.diffusion_lora import cache_only_loras
     from core.inference.generation_ticket import generation_ticket
     from core.inference.gpu_arbiter import DIFFUSION
     from routes.inference import _generate_diffusion_image_core
@@ -354,7 +355,8 @@ async def _generate(
     if not swap_holds_admission:
         await media_keepwarm.begin_request(DIFFUSION)
     try:
-        with generation_ticket(ticket):
+        # No downloads from chat: the adapters it may pick resolve from the local cache only.
+        with generation_ticket(ticket), cache_only_loras():
             if pinned_resident is None:
                 return await _generate_diffusion_image_core(request)
             identity, filename = pinned_resident
