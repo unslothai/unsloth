@@ -40,3 +40,11 @@ test("a reconcile that removes the message being read aloud stops the reading", 
     /if \(applied\) \{[\s\S]*?speech\?\.messageId;[\s\S]*?thread\.stopSpeaking\(\);/,
   );
 });
+
+test("a recovery skipped by the append barrier does not supersede an in-flight read", () => {
+  const recover = slice("const recoverCurrentThread = ", "const unsubscribeWake");
+  const barrier = recover.indexOf("return Promise.resolve(false);");
+  const begin = recover.indexOf("beginSavedHistoryReconciliation(remoteId)");
+  assert.ok(barrier !== -1 && begin !== -1);
+  assert.ok(barrier < begin, "the generation must start after the append barrier");
+});

@@ -2539,7 +2539,6 @@ function useStudioRuntimeAdapters(
     const recoverCurrentThread = (): Promise<boolean> | undefined => {
       const remoteId = aui.threadListItem().getState().remoteId;
       if (!remoteId) return;
-      const generation = beginSavedHistoryReconciliation(remoteId);
       let parentsAtRead: Map<string, string | null> | undefined;
       let runningAtRead = false;
       const confirmedAtRead = confirmedChatMessageIds(remoteId);
@@ -2553,6 +2552,8 @@ function useStudioRuntimeAdapters(
       } catch {
         parentsAtRead = undefined;
       }
+      // After the append barrier, so a skipped recovery cannot supersede an in-flight read.
+      const generation = beginSavedHistoryReconciliation(remoteId);
       return readStoredChatMessages(remoteId)
         .then(({ messages, fromBackend, backendMessages }) => {
           if (isSavedHistoryReconciliationSuperseded(remoteId, generation)) {
