@@ -29,11 +29,21 @@ def _is_saved_dataset_dict(path: Path) -> bool:
         splits = json.loads((path / "dataset_dict.json").read_text(encoding = "utf-8")).get("splits")
     except (OSError, ValueError, AttributeError):
         return False
+    if isinstance(splits, list):
+        for split in splits:
+            _refuse_share_entry(path, split)
     return (
         isinstance(splits, list)
         and bool(splits)
         and all(isinstance(split, str) and _is_saved_dataset(path / split) for split in splits)
     )
+
+
+def _refuse_share_entry(path: Path, entry) -> None:
+    # Joining a share path replaces the folder; on Windows probing it signs in over SMB.
+    from utils.paths.path_utils import is_network_or_device_path
+    if isinstance(entry, str) and is_network_or_device_path(entry):
+        raise ValueError(f"saved dataset at {path} refers to a network or device path")
 
 
 def _require_manifest_inside(path: Path) -> None:
@@ -64,4 +74,6 @@ def _require_manifest_inside(path: Path) -> None:
         state = folder / "state.json"
         if state.is_file():
             for data_file in json.loads(state.read_text(encoding = "utf-8")).get("_data_files") or []:
-                check(folder / str(data_file.get("filename", "")))
+                filename = str(data_file.get("filename", ""))
+                _refuse_share_entry(path, filename)
+                check(folder / filename)

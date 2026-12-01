@@ -135,14 +135,15 @@ def _decode_rows(A, B, quant_state, bias):
         ):
             return None
         result = U.fast_gemv(A.reshape(1, 1, K), B, quant_state)
+        if bias is not None:
+            result = result + bias.to(result.dtype)
     else:
-        result = U._shim_rows_linear(A.reshape(rows, K), B, quant_state)
+        result = U._shim_rows_linear(
+            A.reshape(rows, K), B, quant_state, None if bias is None else bias.to(A.dtype)
+        )
         if result is None:
             return None
-    result = result.reshape(*A.shape[:-1], N)
-    if bias is not None:
-        result = result + bias.to(result.dtype)
-    return result
+    return result.reshape(*A.shape[:-1], N)
 
 
 def matmul_4bit(
