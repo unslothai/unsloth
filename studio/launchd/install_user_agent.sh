@@ -63,8 +63,14 @@ if [ ! -x "$_UNSLOTH_EXE" ]; then
     exit 1
 fi
 case "$_PORT" in
-    ''|*[!0-9]*|0) echo "ERROR: --port must be a positive integer." >&2; exit 2 ;;
+    ''|*[!0-9]*) echo "ERROR: --port must be an integer from 1 to 65535." >&2; exit 2 ;;
 esac
+# Strip leading zeroes and check length before a numeric shell comparison.
+_port_number=${_PORT#"${_PORT%%[!0]*}"}
+if [ -z "$_port_number" ] || [ "${#_port_number}" -gt 5 ] || [ "$_port_number" -gt 65535 ]; then
+    echo "ERROR: --port must be an integer from 1 to 65535." >&2
+    exit 2
+fi
 if [ -z "$_HOST" ]; then
     echo "ERROR: --host must not be empty." >&2
     exit 2
@@ -139,7 +145,7 @@ while IFS= read -r _line || [ -n "$_line" ]; do
     case "$_line" in
         *"<string>@@UNSLOTH_EXE@@</string>") printf '    <string>%s</string>\n' "$(_xml_escape "$_UNSLOTH_EXE")" ;;
         *"<string>@@HOST@@</string>") printf '    <string>%s</string>\n' "$(_xml_escape "$_HOST")" ;;
-        *"<string>@@PORT@@</string>") printf '    <string>%s</string>\n' "$_PORT" ;;
+        *"<string>@@PORT@@</string>") printf '    <string>%s</string>\n' "$_port_number" ;;
         *"<string>@@PATH@@</string>") printf '    <string>%s</string>\n' "$(_xml_escape "$_path")" ;;
         @@ENVIRONMENT_LINES@@)
             if [ -n "$_env_home" ]; then
