@@ -61,10 +61,7 @@ _OFFLOAD_MAX_SHARE = 0.5
 # a load stages a layer beside its pinned copy.
 _OFFLOAD_HOST_FACTOR = 1.5
 _OFFLOAD_HOST_RESERVE = 4 * 1024**3
-# Bytes the streamed load keeps free for training (exported beside OFFLOAD_RESOLVED for a child's first load):
-# the training state + activation margin + fresh adapter the fit check above counted. The block swap planner's
-# own default reserve assumes adamw_8bit and no DDP bucket copy, so it streamed less than the check said must
-# leave the card (Kaggle 2x T4, OLMoE 16-bit LoRA: 3.13 of 4.24 GiB, OOM at the first AdamW step).
+# Bytes a streamed DDP load keeps free; the planner's own default (adamw_8bit, no DDP bucket copy) is too small.
 OFFLOAD_RESERVE = "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESERVE"
 _FALSY = ("0", "false", "no", "off")
 
@@ -528,8 +525,7 @@ def _offload_plan(weights, need, capacity, refusal):
 
 
 def _offload_reserve(entry, offload):
-    """This rank's bytes to keep free beside the resident weights under streamed DDP: need - weights (training
-    state + activation margin) plus the fresh adapter, which the planner's meta model does not hold; 0 unknown."""
+    """Streamed-DDP bytes to keep free: need - weights, plus the fresh adapter the planner's meta model lacks."""
     try:
         reserve = (
             int(entry["need"]) - int(entry["weights"]) + int((offload or {}).get("adapter", 0))
@@ -540,8 +536,6 @@ def _offload_reserve(entry, offload):
 
 
 def _reserve_streamed_load(loader, args, kwargs):
-    """Pass the streamed DDP reserve (OFFLOAD_RESERVE) to offload_layers = "auto" as
-    device_map_planner_kwargs["reserve_bytes"], unless the caller set one or the loader takes no such argument."""
     try:
         reserve = int(str(os.environ.get(OFFLOAD_RESERVE, "") or "0").strip())
     except ValueError:
@@ -560,7 +554,7 @@ def _reserve_streamed_load(loader, args, kwargs):
     )
     planner = kwargs.get(key)
     if positional or not takes or not (planner is None or isinstance(planner, dict)):
-        return  # the caller's value stays as passed
+        return
     planner = planner or {}
     if planner.get("reserve_bytes") is not None:
         return
@@ -1085,7 +1079,6 @@ def resolve_for_load(loader, args, kwargs):
         and _STATE.get("offload")
         and kwargs.get("offload_layers", kwargs.get("block_swap_layers")) == "auto"
     ):
-        # Keeping free the reserve the fit check counted, not the planner's smaller default.
         _reserve_streamed_load(loader, args, kwargs)
     return choice
 

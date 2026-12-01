@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_PARALLEL=auto's streamed DDP layout (DDP + offload_layers = "auto") hands the block swap planner the
-reserve its own fit check counted (training state + activation margin + the fresh adapter), so the load streams
-at least what the check said does not fit.
-
-Before, the planner kept its own default reserve (adamw_8bit, no DDP bucket copy): on Kaggle 2x T4, OLMoE-1B-7B
-16-bit LoRA, auto said 4.24 GiB must stream, the loader streamed 4 layers (3.13 GiB) keeping 1.76 GiB free, and
-every run went out of memory at the first AdamW step. CPU only: fixed budgets, no GPU, no weights."""
+"""Streamed DDP loads give the block swap planner the reserve the fit check counted, not its smaller default."""
 
 import os
 import sys
@@ -30,8 +24,7 @@ _T4_GIB = 14.46  # what auto measured free on each Kaggle T4
 def streamed(clean):  # noqa: F811
     mp, env, auto = clean
     mp.delenv(RESERVE, raising = False)
-    # Where an expert parallel pick exists (UNSLOTH_PARALLEL_AUTO_EP), it would take OLMoE first: this is the
-    # DDP / block swap choice without it (transformers 4.x, or EP turned off).
+    # Expert parallel would take OLMoE first; off here to reach the DDP / block swap choice.
     mp.setenv("UNSLOTH_PARALLEL_AUTO_EP", "0")
     mp.delenv("UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESOLVED", raising = False)
     yield mp, env, auto
@@ -61,9 +54,7 @@ def test_streamed_load_keeps_the_fit_checks_reserve(streamed):
     assert kwargs["offload_layers"] == "auto"
     planner = kwargs.get("device_map_planner_kwargs") or {}
     reserve = planner.get("reserve_bytes")
-    # Everything beside the frozen weights: training state + activation margin + the float32 adapter.
     assert reserve == need - weights, (reserve, need - weights)
-    # So a plan that keeps `reserve` free streams at least what the fit check found over the budget.
     assert weights - (budget - reserve) == need - budget
     assert os.environ[RESERVE] == str(reserve)
 
@@ -77,13 +68,11 @@ def test_a_callers_planner_reserve_and_explicit_count_are_kept(streamed):
     }
     assert auto.resolve_for_load(_from_pretrained, ("org/model",), kwargs) == "ddp"
     assert kwargs["device_map_planner_kwargs"] == {"reserve_bytes": 123, "lora_rank": 8}
-    # Other planner options pass through beside the reserve.
     auto._STATE.update(choice = None, reason = None)
     kwargs = {"load_in_4bit": False, "device_map_planner_kwargs": {"lora_rank": 8}}
     auto.resolve_for_load(_from_pretrained, ("org/model",), kwargs)
     assert kwargs["device_map_planner_kwargs"]["lora_rank"] == 8
     assert kwargs["device_map_planner_kwargs"]["reserve_bytes"] > 0
-    # A load that fits streams nothing and gets no reserve.
     auto._STATE.update(choice = None, reason = None)
     _offload_env(mp, auto, budget_gib = 64)
     kwargs = {"load_in_4bit": False}
@@ -127,7 +116,7 @@ _OLMOE = dict(
 
 
 def _olmoe_checkpoint(tmp_path):
-    """allenai/OLMoE-1B-7B-0924's config.json and its tensor headers (from the meta model, no weights)."""
+    """Save _OLMOE (allenai/OLMoE-1B-7B-0924's config) as config.json; tensor headers from a meta model, no weights."""
     transformers = pytest.importorskip("transformers")
     torch = pytest.importorskip("torch")
     config = transformers.OlmoeConfig(**_OLMOE)
@@ -139,8 +128,6 @@ def _olmoe_checkpoint(tmp_path):
 
 
 def test_olmoe_on_a_t4_streams_what_does_not_fit(streamed, tmp_path):
-    """The V88 case on the real block swap planner (meta device): the plan the streamed load builds keeps free
-    what the fit check counted, so weights + training state + margin fit on the card."""
     mp, _, auto = streamed
     planner = pytest.importorskip("unsloth_zoo.device_map_planner")
     if not hasattr(planner, "plan_block_swap"):
@@ -150,7 +137,7 @@ def test_olmoe_on_a_t4_streams_what_does_not_fit(streamed, tmp_path):
     mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: tensors)
     budget = int(_T4_GIB * _GiB)
     weights, adapter, need = _fit_check(auto, tensors, budget)
-    assert need > budget  # DDP alone does not fit a T4
+    assert need > budget
     kwargs = {"load_in_4bit": False}
     assert auto.resolve_for_load(_from_pretrained, ("org/model",), kwargs) == "ddp", auto._STATE[
         "reason"
@@ -166,6 +153,5 @@ def test_olmoe_on_a_t4_streams_what_does_not_fit(streamed, tmp_path):
         dtype = torch.float16,
         **(kwargs.get("device_map_planner_kwargs") or {}),
     )
-    # Everything the fit check counted beside the frozen weights stays free, so at least the overflow streams.
     assert plan.reserve_bytes >= need - weights, (plan.describe(), need - weights)
     assert plan.swapped_bytes >= need - budget, (plan.describe(), need - budget)
