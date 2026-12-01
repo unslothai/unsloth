@@ -329,7 +329,7 @@ def test_translate_history_is_shared_newest_first_and_replaces_removed_entries(c
     _add(client, "a", 1, model = "Hy-MT2")
     _add(client, "b", 2, source = "Hi")
     body = _add(client, "c", 3, source = "Hi there", removes = ["b"]).json()["entries"]
-    assert body[1] == {**_translation("a", 1, model = "Hy-MT2"), "from": None}
+    assert body[1] == {**_translation("a", 1, model = "Hy-MT2"), "from": None, "settings": None}
     assert _ids(client.get(_HISTORY)) == ["c", "a"]
 
 
@@ -380,3 +380,15 @@ def test_client_preferences_share_the_translate_model_and_keep_other_sections(cl
     assert client.get("/api/settings/client-preferences").json()["translate"] == picked
     bad = {"translate": {"modelId": "", "customModel": None}}
     assert client.put("/api/settings/client-preferences", json = bad).status_code == 422
+
+
+def test_translate_history_keeps_the_settings_key_and_counts_it_in_the_cap(client):
+    settings = '["hy-mt3-1.8b","automatic","default",false,null]'
+    body = _add(client, "s", 1, settings = settings).json()["entries"]
+    assert body[0]["settings"] == settings
+    assert client.get(_HISTORY).json()["entries"][0]["settings"] == settings
+    client.delete(_HISTORY)
+    quarter = sync_history.MAX_TOTAL_CHARS // 4
+    _add(client, "older", 2, source = "x" * (quarter - 100))
+    _add(client, "newer", 3, source = "y", settings = "z" * (2 * quarter + 1000))
+    assert _ids(client.get(_HISTORY)) == ["newer"], "settings count toward the size cap"

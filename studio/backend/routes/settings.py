@@ -5743,6 +5743,8 @@ class TranslateHistoryEntryPayload(BaseModel):
     target: _TranslateCode
     from_: Optional[_TranslateCode] = Field(None, alias = "from")
     model: Optional[Annotated[str, Field(max_length = 512)]] = None
+    # The page's dedupe key: dropping it would keep every retranslation as a new row.
+    settings: Optional[_TranslateText] = None
 
     model_config = ConfigDict(populate_by_name = True)
 

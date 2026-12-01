@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
+import base64
 import re
 import time
 import uuid
@@ -43,6 +44,7 @@ from utils.upload_limits import VIDEO_INPUT_REFERENCE_JSON_MAX_BYTES
 from core.inference.video_families import MAX_VIDEO_NUM_FRAMES
 from picker.schemas import MAX_CHAT_TEMPLATE_BYTES
 from models.providers import ProviderReasoningConfig, normalize_provider_extra_headers
+from utils.device_sync_settings import sniff_image_type
 from utils.reasoning_budget import validate_reasoning_budget_message
 
 # A 24 MB reference audio as a base64 data URL, with room for its header.
@@ -2736,11 +2738,33 @@ class TextContentPart(BaseModel):
     text: str
 
 
+_BARE_BASE64_HEAD = re.compile(r"[A-Za-z0-9+/=_\s-]{16,64}")
+
+
+def _sniff_bare_base64_mime(head: str) -> str:
+    compact = "".join(head.split())[:16]
+    try:
+        raw = base64.b64decode(compact[: len(compact) & ~3], altchars = b"-_", validate = True)
+    except ValueError:
+        raw = b""
+    return sniff_image_type(raw) or "image/png"
+
+
 class ImageUrl(BaseModel):
     """Image URL object — supports data URIs and remote URLs."""
 
     url: str = Field(..., description = "data:image/png;base64,... or https://...")
     detail: Optional[Literal["auto", "low", "high", "original"]] = "auto"
+
+    @field_validator("url")
+    @classmethod
+    def _bare_base64_as_data_url(cls, value: str) -> str:
+        # Every backend reads data URLs; only llama-server reads a bare payload.
+        stripped = value.strip()
+        head = stripped[:64]
+        if _BARE_BASE64_HEAD.fullmatch(head):
+            return f"data:{_sniff_bare_base64_mime(head)};base64,{stripped}"
+        return value
 
 
 class ImageContentPart(BaseModel):
@@ -5253,9 +5277,14 @@ class DiffusionLoadRequest(BaseModel):
     gpu_ids: Optional[List[int]] = Field(
         None,
         description = "CUDA / ROCm physical indices this load may use, or null for automatic. "
-        "Neither engine shards a diffusion checkpoint, so a selection of several cards resolves "
-        "to the one with the most free VRAM. Refused with a 400 when an index does not exist "
-        "here; ignored on XPU / MPS / CPU, which have no applicator for a physical index.",
+        "With several cards the one with the most free VRAM is primary and the others may take "
+        "the text encoders, part of a denoiser too big for one card, or a denoiser copy for the "
+        "guidance pass or a token split; null may do the same on the other visible cards. "
+        "Component placement and the guidance split match one card bit for bit; a batch or token "
+        "split may differ in the last bits (UNSLOTH_DIFFUSION_BATCH_SPLIT=0, "
+        "UNSLOTH_DIFFUSION_CFG_PARALLEL_UNET=0 for U-Nets, UNSLOTH_DIFFUSION_SEQUENCE_PARALLEL=0 "
+        "keep those on one card). Refused with a 400 when an index does not exist here; ignored "
+        "on XPU / MPS / CPU, which have no applicator for a physical index.",
     )
 
     @field_validator("lora_fuse", mode = "before")
@@ -8037,10 +8066,14 @@ class VideoLoadRequest(BaseModel):
     gpu_ids: Optional[List[int]] = Field(
         None,
         description = "CUDA / ROCm physical indices this load may use, or null for automatic. "
-        "Neither engine shards a video checkpoint, so a selection of several cards resolves to "
-        "the one with the most free VRAM. Refused with a 400 when an index does not exist here; "
-        "ignored on XPU / MPS / CPU, which have no applicator for a physical index. Mirrors the "
-        "image backend's field.",
+        "With several cards the one with the most free VRAM is primary and the others may take "
+        "the text encoders, part of a denoiser too big for one card, or a denoiser copy for the "
+        "guidance pass or a token split; null may do the same on the other visible cards. "
+        "Component placement and the guidance split match one card bit for bit; a batch or token "
+        "split may differ in the last bits (UNSLOTH_DIFFUSION_BATCH_SPLIT=0, "
+        "UNSLOTH_DIFFUSION_SEQUENCE_PARALLEL=0 keep those on one card). Refused with a 400 when "
+        "an index does not exist here; ignored on XPU / MPS / CPU, which have no applicator for a "
+        "physical index. Mirrors the image backend's field.",
     )
 
     @field_validator("loras")

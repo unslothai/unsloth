@@ -562,6 +562,14 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
           : [...state.readyModels, request.modelKey],
       });
       if (!state.prefs.saveHistory) return;
+      const from = prefs.from === AUTO_SOURCE ? null : prefs.from;
+      const settings = JSON.stringify([
+        request.modelKey,
+        request.mode,
+        request.tone,
+        request.keepNames,
+        request.custom,
+      ]);
       await queueHistory(async () => {
         if (!get().prefs.saveHistory) return;
         const stored = get().history;
@@ -572,6 +580,8 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         const replaces =
           previous !== undefined &&
           previous.target === prefs.target &&
+          previous.from === from &&
+          previous.settings === settings &&
           sameDraft(previous.source, source);
         const rest = replaces
           ? stored.filter((entry) => entry.id !== previous.id)
@@ -580,8 +590,9 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
           source,
           output,
           target: prefs.target,
-          from: prefs.from === AUTO_SOURCE ? null : prefs.from,
+          from,
           model,
+          settings,
         });
         if (added[0] === rest[0]) return;
         const kept = new Set(added.map((entry) => entry.id));

@@ -1415,6 +1415,24 @@ def _h16_ok(
     )
 
 
+def _is_oom(exc: BaseException) -> bool:
+    try:
+        import torch
+        named = tuple(
+            t
+            for t in (
+                getattr(torch, "OutOfMemoryError", None),
+                getattr(torch.cuda, "OutOfMemoryError", None),
+            )
+            if isinstance(t, type)
+        )
+        if named and isinstance(exc, named):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return "out of memory" in str(exc).lower()
+
+
 def _rotq_run(
     x2d: Any,
     group: int,
@@ -1434,7 +1452,9 @@ def _rotq_run(
         try:
             _H16_CALLS[0] += 1
             return _h16_launch(x2d, kind, v2d)
-        except Exception:  # noqa: BLE001 - a failed launch keeps the dense kernel / stock math
+        except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                raise
             _H16_DEVICE[index] = False
     if v2d is not None:  # no dense SwiGLU kernel: the stock product, rotation and quant
         return rotquant_reference(x2d, group, kind, v2d)
@@ -1442,7 +1462,9 @@ def _rotq_run(
     if rotquant_supported(x2d, group, cfg):
         try:
             return _rotq_launch(x2d, group, kind, cfg)
-        except Exception:  # noqa: BLE001 - a failed launch keeps the stock math
+        except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                raise
             if cfg != _ROTQ_DEVICE.get(index) and _ROTQ_DEVICE_K.get(index):
                 _ROTQ_DEVICE_K[index] = ()  # drop the per-K tiles, keep the probed default
                 return _rotq_run(x2d, group, v2)
@@ -1509,7 +1531,9 @@ def _producer_run(
     if group == 256 and verdicts.get(index) and producer_layout_ok(prefix, gate, value):
         try:
             return _h16x_launch(prefix, gate, value, kind, act = act)
-        except Exception:  # noqa: BLE001 - a failed launch keeps the stock math
+        except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                raise
             verdicts[index] = False
     return rotquant_reference(
         producer_reference(prefix, gate, value, act).contiguous(), group, kind

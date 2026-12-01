@@ -222,6 +222,28 @@ test("translating the translation onward sets its language as the source", async
   assert.equal(state().output, "");
 });
 
+test("history keeps the same text translated with different models and settings", async () => {
+  state().setPrefs({ keepNames: false });
+  state().setSource("Hello");
+  await state().translate();
+
+  runner = async ({ text }) => ({
+    output: `Second: ${text}`,
+    model: "Another model",
+  });
+  await state().translate();
+  state().setPrefs({ keepNames: true });
+  await state().translate();
+  await state().translate();
+
+  const entries: Entry[] = state().history;
+  assert.deepEqual(
+    entries.map((entry) => entry.model),
+    ["Another model", "Another model", "Hy-MT2 1.8B"],
+  );
+  assert.match(history.exportHistory(entries), /FR:Hello/);
+});
+
 test("translating as you type keeps one history entry per draft", async () => {
   for (const draft of ["The quick", "The quick brown", "The quick brown fox"]) {
     state().setSource(draft);
@@ -230,6 +252,17 @@ test("translating as you type keeps one history entry per draft", async () => {
   assert.deepEqual(
     state().history.map((entry: { source: string }) => entry.source),
     ["The quick brown fox"],
+  );
+});
+
+test("translating as you type keeps the entry made before a settings change", async () => {
+  state().setSource("Hello");
+  await state().translate({ auto: true });
+  state().setPrefs({ tone: "formal" });
+  await state().translate({ auto: true });
+  assert.deepEqual(
+    state().history.map((entry: { source: string }) => entry.source),
+    ["Hello", "Hello"],
   );
 });
 
@@ -334,20 +367,21 @@ test("an auto-typed draft is still replaced when another device's entry sits abo
 });
 
 test("a failed delete reloads from the server before a queued save runs", async () => {
-  server.entries = [makeEntry("a", 1, "Hello")];
-  await state().syncHistory();
+  state().setSource("Hello");
+  await state().translate();
+  const id: string = state().history[0].id;
   const ops: string[] = [];
   let release!: () => void;
   const gate = new Promise<void>((r) => { release = r; });
   server.hook = async (op) => { ops.push(op); if (op === "remove") { await gate; throw new Error("offline"); } };
-  state().removeHistory("a");
+  state().removeHistory(id);
   state().setSource("Hello");
   const save = state().translate();
   await Promise.resolve();
   release();
   await save;
   assert.deepEqual(ops, ["remove", "load", "add"]);
-  assert.deepEqual([server.lastRemoves, sources()], [["a"], ["Hello"]]);
+  assert.deepEqual([server.lastRemoves, sources()], [[id], ["Hello"]]);
   Object.assign(server, { hook: null, fail: true });
   state().clearHistory();
   await settle();

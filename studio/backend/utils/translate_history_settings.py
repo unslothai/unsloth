@@ -19,7 +19,7 @@ def _cap(entries: list[dict]) -> list[dict]:
     chars = 0
     kept: list[dict] = []
     for entry in entries[:MAX_ENTRIES]:
-        chars += _units(entry["source"]) + _units(entry["output"])
+        chars += sum(_units(entry.get(key) or "") for key in ("source", "output", "settings"))
         if chars > MAX_TOTAL_CHARS and kept:
             break
         kept.append(entry)
