@@ -309,3 +309,40 @@ def test_frontend_media_list_matches_backend():
     ).read_text(encoding = "utf-8")
     block = re.search(r"RAG_MEDIA_SOURCE_EXTENSIONS = \[(.*?)\]", policy, re.S).group(1)
     assert set(re.findall(r'"(\.[a-z0-9]+)"', block)) == set(config.MEDIA_SOURCE_EXTS)
+
+
+def test_build_cmd_pins_the_image_token_budget_per_device(monkeypatch):
+    monkeypatch.setattr(
+        LlamaServerBackend, "_help_text", staticmethod(lambda b: "--image-max-tokens N")
+    )
+    monkeypatch.setattr(config, "EMBED_IMAGE_TOKENS", "")
+    backend = LlamaServerBackend.__new__(LlamaServerBackend)
+    cpu = backend._build_cmd("bin", "m.gguf", 1, use_gpu = False, pooling = "mean", mmproj = "p.gguf")
+    gpu = backend._build_cmd("bin", "m.gguf", 1, use_gpu = True, pooling = "mean", mmproj = "p.gguf")
+    assert cpu[-4:] == ["--image-min-tokens", "70", "--image-max-tokens", "70"]
+    assert gpu[-4:] == ["--image-min-tokens", "280", "--image-max-tokens", "280"]
+    monkeypatch.setattr(config, "EMBED_IMAGE_TOKENS", "140")
+    assert backend._build_cmd("bin", "m.gguf", 1, use_gpu = False, mmproj = "p.gguf")[-1] == "140"
+    # Text-only servers and builds without the flag are untouched.
+    assert "--image-max-tokens" not in backend._build_cmd("bin", "m.gguf", 1, use_gpu = False)
+    monkeypatch.setattr(LlamaServerBackend, "_help_text", staticmethod(lambda b: "usage"))
+    assert "--image-max-tokens" not in backend._build_cmd(
+        "bin", "m.gguf", 1, use_gpu = False, mmproj = "p"
+    )
+
+
+def test_projector_spawn_failure_restores_the_text_server(monkeypatch):
+    backend, posted, restarts = _fake_backend(monkeypatch, mmproj = None)
+    monkeypatch.setattr(backend, "_resolve_mmproj", lambda path, *, fetch = True: "p.gguf")
+    calls = []
+
+    def restart(model_name = None):
+        calls.append(backend._media_wanted)
+        if backend._media_wanted:
+            raise RuntimeError("llama-server embedder failed to become healthy")
+
+    monkeypatch.setattr(backend, "_restart", restart)
+    with pytest.raises(RuntimeError):
+        backend.encode_media([b"a"])
+    assert calls == [True, False] and backend._media_wanted is False and posted == []
+    backend._shutdown()

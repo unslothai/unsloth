@@ -715,6 +715,11 @@ class LlamaServerBackend:
         cmd += ["-ngl", "-1" if use_gpu else "0"]
         if mmproj:
             cmd += ["--mmproj", mmproj]
+            # A fixed budget: the vision tower's cost scales with it (CPU: 11.8 s per image at the
+            # default, 1.7 s at 70), and builds without the flag keep their own default.
+            tokens = config.embed_image_tokens(use_gpu)
+            if tokens and "--image-max-tokens" in self._help_text(binary):
+                cmd += ["--image-min-tokens", str(tokens), "--image-max-tokens", str(tokens)]
         return cmd
 
     def _build_env(self, binary: str, *, use_gpu: bool) -> dict[str, str]:
@@ -1255,7 +1260,13 @@ class LlamaServerBackend:
                 # Resolved (and fetched) before the text server is touched, so a refusal leaves text search as it was.
                 self._resolve_mmproj(self._model_path)
                 self._media_wanted = True
-                self._restart(model_name)
+                try:
+                    self._restart(model_name)
+                except Exception:
+                    # A build that cannot load the projector must not take text search down with it.
+                    self._media_wanted = False
+                    self._restart(model_name)
+                    raise
                 if self._mmproj_path is None:
                     raise MediaEmbeddingUnsupported()
             rows: list = []

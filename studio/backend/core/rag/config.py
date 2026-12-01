@@ -92,6 +92,15 @@ VIDEO_FRAME_INTERVAL_S = float(os.environ.get("RAG_VIDEO_FRAME_INTERVAL_S", "5")
 VIDEO_MAX_FRAMES = int(os.environ.get("RAG_VIDEO_MAX_FRAMES", "24"))
 EMBED_MMPROJ_VARIANT = os.environ.get("RAG_EMBED_MMPROJ_VARIANT", "Q8_0")
 EMBED_MEDIA_BATCH = int(os.environ.get("RAG_EMBED_MEDIA_BATCH", "8"))
+# Soft tokens per image or frame (EmbeddingGemma 2 takes 70..1120); unset: 280 on a GPU, 70 on CPU.
+EMBED_IMAGE_TOKENS = os.environ.get("RAG_EMBED_IMAGE_TOKENS", "").strip()
+
+
+def embed_image_tokens(use_gpu: bool) -> int:
+    if EMBED_IMAGE_TOKENS.isdigit():
+        return int(EMBED_IMAGE_TOKENS)
+    return 280 if use_gpu else 70
+
 
 # Caps prevent an accidentally broad linked folder from becoming an unbounded ingestion queue.
 FOLDER_SYNC_INTERVAL_S = float(os.environ.get("RAG_FOLDER_SYNC_INTERVAL_S", "30"))
