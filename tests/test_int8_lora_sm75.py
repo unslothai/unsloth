@@ -307,3 +307,12 @@ def test_int8_dgrad_state_and_kill_switch(sm75, monkeypatch):
     delta = torch.zeros((2048, 2048), device = "cuda", dtype = torch.float16)
     state.dgrad_accum(dy, w, delta)
     assert IL.INT8_LORA_STATS["dgrad_int_mm"] == 2
+
+
+def test_int8_dgrad_row_chunks_are_bit_identical(int8_dgrad, monkeypatch):
+    _, w, dy = _inputs(1000, 1024, 2048, torch.float16)
+    delta = (torch.randn((1000, 2048), device = "cuda") * 1e-4).half()
+    wq, ws = IL.quantize_weight(w)
+    whole = IL.int8_lora_dgrad(dy, wq, ws, None, delta)
+    monkeypatch.setattr(IL, "_DGRAD_ACC_BYTES", 4 * 2048 * 96)  # 96-row chunks, a 40-row tail
+    assert torch.equal(IL.int8_lora_dgrad(dy, wq, ws, None, delta), whole)

@@ -101,9 +101,7 @@ def _one_pass_block(n) -> Optional[int]:
 _SKIP_PREFETCH = os.environ.get("UNSLOTH_INT8_LORA_SKIP_PREFETCH", "1") != "0"
 # sm_75 has no Triton int8 MMA, so its forward runs on cuBLAS torch._int_mm.
 _SM75 = os.environ.get("UNSLOTH_INT8_LORA_SM75", "1") != "0"
-# sm_75 input gradient in int8: cuBLAS torch._int_mm, then one Triton pass that applies the row scales and undoes the
-# block rotation with a register Walsh-Hadamard butterfly (no tensor cores). T4 LoRA step 1.15x (Qwen3-4B) / 1.07x
-# (1.7B) over the 16-bit input gradient. UNSLOTH_INT8_LORA_SM75_DGRAD=0: the 16-bit GEMM on the (rebuilt) weight.
+# sm_75 int8 input gradient (torch._int_mm + a register Walsh-Hadamard un-rotation); 0 = 16-bit GEMM on the weight.
 _SM75_INT8_DGRAD = os.environ.get("UNSLOTH_INT8_LORA_SM75_DGRAD", "1") != "0"
 
 
@@ -447,7 +445,7 @@ if triton is not None:
         K,
         stride_d,
         HAS_D: tl.constexpr,  # add d (the running input gradient) in the epilogue
-        INV_SQRT_G: tl.constexpr,  # 1 / sqrt(G), the Hadamard normalisation
+        INV_SQRT_G: tl.constexpr,
         G: tl.constexpr,  # output columns per program = the Hadamard block, fixed 128
         BLOCK_M: tl.constexpr,  # rows of c per program
         BLOCK_R: tl.constexpr,  # reduction (N) step
@@ -558,14 +556,13 @@ if triton is not None:
         M,
         K,
         stride_d,
-        HAS_D: tl.constexpr,  # add d (the running input gradient)
-        INV_SQRT_G: tl.constexpr,  # 1 / sqrt(G), the Hadamard normalisation
-        G: tl.constexpr,  # the Hadamard block, fixed 128
+        HAS_D: tl.constexpr,
+        INV_SQRT_G: tl.constexpr,
+        G: tl.constexpr,
         LOG_G: tl.constexpr,
-        BLOCK_M: tl.constexpr,  # rows per program
+        BLOCK_M: tl.constexpr,
     ):
-        # c[m, kblock] = (as[m] * acc[m, kblock]) @ H / sqrt(G) (+ d): acc the int32 cuBLAS product of the int8
-        # codes of dY * s with the rotated weight codes; the butterfly keeps the rotation undo in fp32.
+        # c[m, kblock] = (as[m] * acc[m, kblock]) @ H / sqrt(G) (+ d), acc = int32 product of the int8 codes
         offs_m = tl.program_id(0).to(tl.int64) * BLOCK_M + tl.arange(0, BLOCK_M)
         offs_k = tl.program_id(1).to(tl.int64) * G + tl.arange(0, G)
         mask = offs_m[:, None] < M
@@ -724,6 +721,8 @@ def _mm_cublas(xq, xs, wq, ws, delta, out_dtype):
 
 
 _UNROT_BLOCK_M = 16
+# Rows per cuBLAS call: bounds the int32 product at 256 MB (long sequences would otherwise hold M x K x 4 bytes).
+_DGRAD_ACC_BYTES = 1 << 28
 
 
 def _dgrad_cublas(dy, wq, ws, wqt, delta):
@@ -731,31 +730,35 @@ def _dgrad_cublas(dy, wq, ws, wqt, delta):
     M, N = dy.shape
     K = wq.shape[1]
     dyq, dys = quantize_rows_scaled(dy, ws)
-    # cuBLAS int8 runs A row-major x B column-major: the cached wq.T if there is one, else wq.T copied here.
+    # T4 cuBLASLt rejects the int8 NN layout: B must be column-major, so wq.T (cached, else copied here).
     if wqt is None:
         wqt = _fp8.fp8_transpose(wq)
-    acc = _int_mm(dyq, wqt.t())
     out = torch.empty((M, K), device = dy.device, dtype = dy.dtype)
     if delta is not None and delta.stride(-1) != 1:
         delta = delta.contiguous()
     d = delta if delta is not None else out
     bm = _UNROT_BLOCK_M
-    with _device_ctx(dy):
-        _launch(
-            _int8_unrotate_epilogue_kernel,
-            ((M + bm - 1) // bm, K // GROUP),
-            (acc, dys, d, out, M, K, d.stride(0)),
-            4,
-            {
-                "HAS_D": delta is not None,
-                "INV_SQRT_G": 1.0 / math.sqrt(GROUP),
-                "G": GROUP,
-                "LOG_G": GROUP.bit_length() - 1,
-                "BLOCK_M": bm,
-            },
-            dy.device.index,
-            num_warps = 4,
-        )
+    rows = max(bm, _DGRAD_ACC_BYTES // (4 * K) // bm * bm)
+    for m0 in range(0, M, rows):
+        m1 = min(M, m0 + rows)
+        acc = _int_mm(dyq[m0:m1], wqt.t())
+        with _device_ctx(dy):
+            _launch(
+                _int8_unrotate_epilogue_kernel,
+                ((m1 - m0 + bm - 1) // bm, K // GROUP),
+                (acc, dys[m0:m1], d[m0:m1], out[m0:m1], m1 - m0, K, d.stride(0)),
+                4,
+                {
+                    "HAS_D": delta is not None,
+                    "INV_SQRT_G": 1.0 / math.sqrt(GROUP),
+                    "G": GROUP,
+                    "LOG_G": GROUP.bit_length() - 1,
+                    "BLOCK_M": bm,
+                },
+                dy.device.index,
+                num_warps = 4,
+            )
+        del acc
     return out
 
 
