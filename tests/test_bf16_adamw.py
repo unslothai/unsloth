@@ -451,7 +451,6 @@ def test_load_state_dict_makes_no_discarded_bf16_moment_copy(api, monkeypatch):
 
 
 def test_prepare_refuses_a_ddp_wrapped_model(api, tmp_path):
-    # The dtype swap resets AccumulateGrad, so DDP's all-reduce hooks stop firing: refuse after the wrap.
     import torch.distributed as dist
     from torch.nn.parallel import DistributedDataParallel
 
