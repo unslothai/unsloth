@@ -348,10 +348,13 @@ def test_compiled_graph_after_a_cached_rowwise_one_uses_the_dispatcher(tmp_path)
     import sys
     from pathlib import Path
 
-    if _REAL_PROBE_ROWWISE(torch.cuda.current_device()) is not True:
+    probe = _REAL_PROBE_ROWWISE(torch.cuda.current_device())
+    if probe is False:
         pytest.skip(
             "the base arm compiles torchao's row-wise fp8 GEMM, which this torch build lacks on this card"
         )
+    # None is no verdict (an OOM, an unexpected error, a wrong answer): a broken supported build must show up here.
+    assert probe is True, "the row-wise fp8 probe was inconclusive on this sm_89+ card"
     backend = Path(__file__).resolve().parents[1]
     env = {
         **os.environ,
