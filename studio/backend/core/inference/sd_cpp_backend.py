@@ -6345,16 +6345,44 @@ class SdCppDiffusionBackend:
         if not sd_cpp_args._runs_on_apple_metal(offload):
             return {}
         binary = getattr(state.server, "binary", None) or getattr(self._engine, "binary", None)
+        # A user flag wins over the native speed flags (``native_speed_flags`` drops its own).
         if "--conv-direct" in offload[:-1]:
-            # A user flag wins over the native speed flags (``native_speed_flags`` drops its own).
             value = str(offload[offload.index("--conv-direct") + 1]).strip().lower()
             on = value in ("on", "vae=on") or "vae=on" in value.split(",")
             return {
                 "metal_vae_conv_direct": {"enabled": on, "reason": f"user --conv-direct {value}"}
             }
-        on, reason = sd_cpp_args.metal_vae_conv_direct_decision(
-            offload, binary, _family_metal_vae_conv_direct(getattr(state, "family", None))
-        )
+        if "--vae-conv-direct" in offload:
+            # sd.cpp's legacy flag turns the VAE direct conv on.
+            return {"metal_vae_conv_direct": {"enabled": True, "reason": "user --vae-conv-direct"}}
+        if "--diffusion-conv-direct" in offload:
+            return {
+                "metal_vae_conv_direct": {
+                    "enabled": False,
+                    "reason": "user --diffusion-conv-direct (the VAE stays on sd.cpp's auto)",
+                }
+            }
+        family_default = _family_metal_vae_conv_direct(getattr(state, "family", None))
+        on, reason = sd_cpp_args.metal_vae_conv_direct_decision(offload, binary, family_default)
+        if on:
+            # Report what the launch argv carries: the policy can say on while the argv builder adds nothing.
+            if not (binary and sd_cpp_args.sd_cpp_supports_conv_direct_mode(binary)):
+                return {
+                    "metal_vae_conv_direct": {
+                        "enabled": False,
+                        "reason": "off: this sd.cpp build does not list --conv-direct",
+                    }
+                }
+            speed = sd_cpp_args.native_speed_flags(
+                getattr(state, "native_speed", None), offload, None, binary, family_default
+            )
+            if sd_cpp_args.METAL_VAE_CONV_DIRECT_MODE not in speed:
+                return {
+                    "metal_vae_conv_direct": {
+                        "enabled": False,
+                        "reason": "off: the speed profile launches with --diffusion-conv-direct instead",
+                    }
+                }
         return {"metal_vae_conv_direct": {"enabled": on, "reason": reason}}
 
     def status(self) -> dict[str, Any]:
