@@ -95,10 +95,11 @@ type ChatModelNoticeProps = {
   selectableModelIds: ReadonlySet<string>;
   loadedModels: readonly LoadedChatModelSlot[];
   onSwitch: (target: ChatModelSwitchTarget) => void;
+  /** false = deferred: the open stays unsettled so a later change retries. */
   onAutoSwitch: (
     target: ChatModelSwitchTarget,
     stillWanted: () => boolean,
-  ) => void;
+  ) => boolean;
 };
 
 /** Adopts a chat's model only if loaded or connected; otherwise it is offered, since a local load evicts. */
@@ -154,10 +155,11 @@ export function ChatModelNotice({
     autoSwitchRef.current = state;
     if (switchTo) {
       const key = createdKeyRef.current;
-      onAutoSwitch(
+      const dispatched = onAutoSwitch(
         switchTo,
         () => autoSwitchRef.current === state && createdKeyRef.current === key,
       );
+      if (!dispatched) autoSwitchRef.current = { threadId, settled: false };
     }
   }, [active, threadId, resident, loadedTarget, onAutoSwitch]);
   // Drop the portaled UI off-route, retaining the successful read and history subscription.

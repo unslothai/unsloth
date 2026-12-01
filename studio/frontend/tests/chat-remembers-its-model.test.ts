@@ -111,7 +111,7 @@ test("an explicit pick is written to the open chat before any send", () => {
   );
   assert.match(
     picker,
-    /const shownThreadId = view\.mode === "single" \? view\.threadId : undefined;\s*if \(value && shownThreadId\) \{\s*void persistChatModelSelection\(\s*shownThreadId,/,
+    /const shownThreadId =\s*view\.mode === "single"\s*\? \(view\.threadId \?\? newChatThreadId \?\? undefined\)\s*: undefined;\s*if \(value && shownThreadId\) \{\s*void persistChatModelSelection\(\s*shownThreadId,/,
   );
   const persistAt = picker.indexOf("persistChatModelSelection(");
   const delegateAt = picker.indexOf("handleCheckpointChange(value, meta);", persistAt);
@@ -371,6 +371,12 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
   const auto = slice(page, "const handleAutoSwitchToChatModel", "\n  );\n");
   assert.match(auto, /isDownloaded: true,\s*adoptOnly: true,/);
   // Any pick of the user's after dispatch, staged or no-op, cancels the pending adoption.
+  // A pick still being written defers the switch; the notice leaves the open unsettled to retry.
+  assert.match(
+    auto,
+    /if \(openThreadId && persistChatModelSelection\.isPending\(openThreadId\)\) \{\s*return false;\s*\}\s*handleCheckpointChange\(/,
+  );
+  assert.match(notice, /if \(!dispatched\) autoSwitchRef\.current = \{ threadId, settled: false \};/);
   assert.match(
     auto,
     /stillWanted: \(\) =>\s*stillWanted\(\) &&\s*userPickCountRef\.current === picks &&\s*!\(openThreadId && persistChatModelSelection\.isPending\(openThreadId\)\),/,

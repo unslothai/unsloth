@@ -4476,8 +4476,11 @@ export function ChatPage({
       const store = useChatRuntimeStore.getState();
       const currentCheckpoint = store.params.checkpoint;
       const currentVariant = store.activeGgufVariant;
-      // The displayed chat: activeThreadId lags it while a saved-chat switch lands.
-      const shownThreadId = view.mode === "single" ? view.threadId : undefined;
+      // The displayed chat, as the notice reads it: activeThreadId lags it while a saved-chat switch lands.
+      const shownThreadId =
+        view.mode === "single"
+          ? (view.threadId ?? newChatThreadId ?? undefined)
+          : undefined;
       if (value && shownThreadId) {
         void persistChatModelSelection(
           shownThreadId,
@@ -4491,7 +4494,7 @@ export function ChatPage({
       }
       handleCheckpointChange(value, meta);
     },
-    [handleCheckpointChange, view],
+    [handleCheckpointChange, newChatThreadId, view],
   );
 
   useEffect(() => {
@@ -4901,6 +4904,10 @@ export function ChatPage({
       // A pick since the chat opened wins, even one read late or still being written across a route round trip.
       const picks = picksAtOpenRef.current;
       const openThreadId = noticeOpenKey;
+      // Deferred, not dropped: the notice retries once the write lands and changes the saved model.
+      if (openThreadId && persistChatModelSelection.isPending(openThreadId)) {
+        return false;
+      }
       handleCheckpointChange(target.modelId, {
         ...chatModelSwitchMeta(target, loraModels),
         isDownloaded: true,
@@ -4910,6 +4917,7 @@ export function ChatPage({
           userPickCountRef.current === picks &&
           !(openThreadId && persistChatModelSelection.isPending(openThreadId)),
       });
+      return true;
     },
     [handleCheckpointChange, loraModels, noticeOpenKey],
   );
