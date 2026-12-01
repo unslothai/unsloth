@@ -6713,11 +6713,15 @@ def _converter_error_line(lines) -> str:
 
 
 def _lora_gguf_conversion_error(returncode, cause, expert_targets) -> Exception:
-    if expert_targets and "Can not map tensor" in cause and ".experts" in cause:
+    unmapped = "Can not map tensor" in cause or "Unprocessed experts" in cause
+    if expert_targets and unmapped and ".experts" in cause:
+        # "Unprocessed experts" lists every layer's tensors.
+        cause = cause if len(cause) <= 300 else cause[:300] + "..."
         return NotImplementedError(
             "Unsloth: llama.cpp's LoRA GGUF converter cannot map this adapter's MoE expert weights "
             f"(target_parameters: {', '.join(expert_targets)}) yet: {cause}. Export the merged model as "
-            "GGUF instead, or save the adapter as safetensors."
+            "GGUF instead, save the adapter as safetensors, or train without expert LoRA (target_modules "
+            '= ["q_proj", "k_proj", "v_proj", "o_proj"]), which exports.'
         )
     return RuntimeError(
         f"Unsloth: LoRA -> GGUF conversion failed (exit {returncode})"

@@ -320,3 +320,16 @@ def test_requantizing_a_packed_merge_tells_the_user_the_lora_may_be_rounded_away
         assert method in note(model, [method, "q8_0"])
     for method in ("q8_0", "q6_k", "bf16", "f16", "fast_quantized", "not_quantized"):
         assert note(model, [method]) is None, method
+
+
+def test_unprocessed_experts_is_the_same_named_refusal():
+    # The Qwen MoE converters raise this instead of "Can not map tensor", listing every layer's tensors.
+    namespace = {"re": re}
+    nodes = _load({"_lora_gguf_conversion_error"})
+    exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
+    names = [f"model.layers.{i}.mlp.experts.base_layer.weight" for i in range(40)]
+    error = namespace["_lora_gguf_conversion_error"](
+        1, f"ValueError: Unprocessed experts: {names}", _EXPERTS
+    )
+    assert isinstance(error, NotImplementedError)
+    assert "target_modules" in str(error) and len(str(error)) < 900
