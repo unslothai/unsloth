@@ -118,10 +118,14 @@ def test_kill_switch_and_scope(monkeypatch):
     from torchao.float8.float8_linear import Float8Linear
     from unsloth.models import _float8_weight_cache as cache
 
-    monkeypatch.setenv("UNSLOTH_FLOAT8_WEIGHT_CACHE", "0")
-    model = _mlp()
-    f8t.convert_model_to_float8_training(model, _config(), size_filter = False)
-    assert all(type(m) is Float8Linear for m in model if isinstance(m, Float8Linear))
+    for mode in (None, "0"):  # opt-in: off unless set
+        if mode is None:
+            monkeypatch.delenv("UNSLOTH_FLOAT8_WEIGHT_CACHE", raising = False)
+        else:
+            monkeypatch.setenv("UNSLOTH_FLOAT8_WEIGHT_CACHE", mode)
+        model = _mlp()
+        f8t.convert_model_to_float8_training(model, _config(), size_filter = False)
+        assert all(type(m) is Float8Linear for m in model if isinstance(m, Float8Linear))
     monkeypatch.setenv("UNSLOTH_FLOAT8_WEIGHT_CACHE", "auto")
     model = _mlp()
     f8t.convert_model_to_float8_training(model, _config(), size_filter = False)

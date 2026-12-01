@@ -13,7 +13,8 @@
 
 """Cast each float8_training weight to fp8 once per optimizer step; the cast is bitwise what torchao computes.
 
-UNSLOTH_FLOAT8_WEIGHT_CACHE: auto (default) bounds it by free memory after each step's peak; 0 off; 1 unbounded.
+UNSLOTH_FLOAT8_WEIGHT_CACHE: 0 (default) off; auto bounds it by free memory after each step's peak; 1 unbounded.
+Opt-in: Unsloth's compiled decoder layers never reach it, so the default path did not get faster.
 A write through .data bypasses the version counter: call clear_float8_weight_cache(model) after it."""
 
 import inspect
@@ -44,7 +45,7 @@ _SEEN = set()
 
 
 def _mode():
-    raw = os.environ.get(_ENV, "auto").strip().lower()
+    raw = os.environ.get(_ENV, "0").strip().lower()
     if raw in ("0", "off", "false", "no", "none"):
         return None
     if raw in ("1", "on", "true", "yes"):
