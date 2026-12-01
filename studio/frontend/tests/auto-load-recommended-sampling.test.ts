@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import test from "node:test";
+import ts from "@typescript/typescript6";
+
+import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
+
+const { store: localStorageFake } = installLocalStorageFake();
+localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
+register("./store-settings-resolver.mjs", import.meta.url);
+
+const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
+const { useChatRuntimeStore } = await import(
+  "../src/features/chat/stores/chat-runtime-store.ts"
+);
+const policy = await import("../src/features/chat/presets/preset-policy.ts");
+const { resolveQwenThinkingParams } = await import(
+  "../src/features/chat/utils/qwen-sampling-table.ts"
+);
+const { loadedContextFields } = await import(
+  "../src/features/model-picker/model-config/per-model-config.ts"
+);
+
+const GEMMA = "unsloth/gemma-4-E2B-it-GGUF";
+const QWEN = "unsloth/Qwen3.5-4B-GGUF";
+// Gemma 4 E2B's real load response, trimmed to what sampling reads.
+const GEMMA_LOAD = {
+  model: GEMMA,
+  is_gguf: true,
+  context_length: 131072,
+  supports_reasoning: true,
+  inference: {
+    temperature: 1.0,
+    top_p: 0.95,
+    top_k: 64,
+    min_p: 0.0,
+    presence_penalty: 0.0,
+    trust_remote_code: false,
+  },
+};
+
+const source = readSrc("features/chat/api/chat-adapter.ts");
+const tree = ts.createSourceFile("chat-adapter.ts", source, ts.ScriptTarget.Latest, true);
+
+function compile(code: string, scope: Record<string, unknown>): unknown {
+  const { outputText } = ts.transpileModule(code, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  });
+  return new Function(...Object.keys(scope), outputText)(...Object.values(scope));
+}
+
+function topLevelFunction(name: string): ts.FunctionDeclaration | undefined {
+  return tree.statements.find(
+    (node): node is ts.FunctionDeclaration =>
+      ts.isFunctionDeclaration(node) && node.name?.text === name,
+  );
+}
+
+function descendants(root: ts.Node, match: (node: ts.Node) => boolean): ts.Node[] {
+  const found: ts.Node[] = [];
+  const visit = (node: ts.Node) => {
+    if (match(node)) found.push(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(root);
+  return found;
+}
+
+const helper = topLevelFunction("withLoadRecommendedSampling");
+const withLoadRecommendedSampling = helper
+  ? compile(`${helper.getText(tree)}\nreturn withLoadRecommendedSampling;`, {
+      useChatRuntimeStore,
+      mergeBackendRecommendedInference: policy.mergeBackendRecommendedInference,
+      recommendedValuesForPick: policy.recommendedValuesForPick,
+      resolveQwenThinkingParams,
+      loadedContextFields,
+    })
+  : undefined;
+
+const cascade = topLevelFunction("autoLoadSmallestModel");
+assert.ok(cascade, "autoLoadSmallestModel is no longer defined");
+const commits = descendants(
+  cascade,
+  (node) =>
+    ts.isCallExpression(node) &&
+    node.expression.getText(tree) === "applyAutoLoadRuntimeState",
+).map((call) => {
+  const writes = descendants(
+    call,
+    (node) =>
+      ts.isCallExpression(node) && node.expression.getText(tree) === "store.setParams",
+  );
+  assert.equal(writes.length, 1, "each auto-load commit writes params once");
+  return writes[0].getText(tree);
+});
+assert.equal(commits.length, 2, "the cached-model and bundled-default auto-loads");
+
+const live = useChatRuntimeStore.getState;
+
+function autoLoad(commit: string, modelId: string, response: object): void {
+  live().setCheckpoint(modelId, "UD-Q4_K_XL", { trackQueuedSettings: true });
+  compile(`return ${commit};`, {
+    store: live(),
+    loadResp: response,
+    loadedModelId: modelId,
+    candidate: { kind: "gguf" },
+    loadedWindow: null,
+    options: undefined,
+    DEFAULT_CHAT_MODEL_REPO: modelId,
+    withLoadRecommendedSampling,
+    localMaxTokensCeiling: policy.localMaxTokensCeiling,
+    unreportedWindowMaxTokens: policy.unreportedWindowMaxTokens,
+    replayMaxTokensCap: policy.replayMaxTokensCap,
+    loadedContextFields,
+  });
+}
+
+function sampling() {
+  const { temperature, topP, topK, minP, presencePenalty } = live().params;
+  return { temperature, topP, topK, minP, presencePenalty };
+}
+
+const GEMMA_RECOMMENDED = {
+  temperature: 1,
+  topP: 0.95,
+  topK: 64,
+  minP: 0,
+  presencePenalty: 0,
+};
+
+test.before(async () => {
+  settingsHttp.settings = {};
+  await live().hydratePersistedSettings();
+  assert.equal(live().settingsHydrated, true);
+});
+
+test.beforeEach(() => {
+  live().setActiveThreadId(null);
+  live().applyThreadScopedSettings(null, null);
+  live().clearCheckpoint();
+  useChatRuntimeStore.setState({ paramsByModel: {} });
+  live().setParams(
+    policy.applyPresetForProvider(live().params, policy.BUILTIN_PRESETS[0], null),
+    { minPChoiceEdited: true, fromPreset: true, pinsSampling: false },
+  );
+  live().setActivePreset("Default");
+  live().setActivePresetSource("builtin-default");
+});
+
+for (const [index, path] of ["a cached model", "the bundled default"].entries()) {
+  test(`auto-loading ${path} on Default runs at its recommended sampling`, () => {
+    assert.equal(live().params.temperature, 0.6);
+    autoLoad(commits[index], GEMMA, GEMMA_LOAD);
+    assert.equal(live().params.checkpoint, GEMMA);
+    assert.deepEqual(sampling(), GEMMA_RECOMMENDED);
+  });
+
+  test(`auto-loading ${path} keeps a Run settings edit made before the send`, () => {
+    live().setActivePresetSource("modified", "temperature");
+    live().setParams({ ...live().params, temperature: 0.27 });
+    autoLoad(commits[index], GEMMA, GEMMA_LOAD);
+    assert.deepEqual(sampling(), { ...GEMMA_RECOMMENDED, temperature: 0.27 });
+  });
+
+  test(`auto-loading ${path} keeps the open chat's own sampling edit`, () => {
+    live().setActiveThreadId("first-chat");
+    live().applyThreadScopedSettings("first-chat", { temperature: 0.27 });
+    assert.equal(live().params.temperature, 0.27);
+    autoLoad(commits[index], GEMMA, GEMMA_LOAD);
+    assert.deepEqual(sampling(), { ...GEMMA_RECOMMENDED, temperature: 0.27 });
+  });
+
+  test(`auto-loading ${path} keeps sampling remembered for that model`, () => {
+    live().setRememberedParamsForModel(GEMMA, { topK: 7 });
+    autoLoad(commits[index], GEMMA, GEMMA_LOAD);
+    assert.deepEqual(sampling(), { ...GEMMA_RECOMMENDED, topK: 7 });
+  });
+
+  test(`auto-loading ${path} applies the Qwen thinking table like a pick`, () => {
+    autoLoad(commits[index], QWEN, {
+      ...GEMMA_LOAD,
+      model: QWEN,
+      inference: { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0 },
+    });
+    assert.deepEqual(sampling(), {
+      temperature: 0.6,
+      topP: 0.95,
+      topK: 20,
+      minP: 0,
+      presencePenalty: 1.5,
+    });
+  });
+}
+
+test("a send queued before the model resolved takes the loaded model's sampling", () => {
+  const resolved = topLevelFunction("queuedResolvedModelFromStore");
+  assert.ok(resolved, "queuedResolvedModelFromStore is no longer defined");
+  autoLoad(commits[1], GEMMA, GEMMA_LOAD);
+  const runtime = compile(
+    `${resolved.getText(tree)}\nreturn queuedResolvedModelFromStore(state);`,
+    {
+      state: live(),
+      RECOMMENDED_SAMPLING_KEYS: policy.RECOMMENDED_SAMPLING_KEYS,
+    },
+  ) as { sampling?: Record<string, number> };
+  assert.deepEqual(
+    runtime.sampling && {
+      temperature: runtime.sampling.temperature,
+      topP: runtime.sampling.topP,
+      topK: runtime.sampling.topK,
+      minP: runtime.sampling.minP,
+      presencePenalty: runtime.sampling.presencePenalty,
+    },
+    GEMMA_RECOMMENDED,
+  );
+  assert.equal(runtime.sampling?.maxTokens, live().params.maxTokens);
+
+  const emptySnapshotParams = descendants(
+    tree,
+    (node) =>
+      ts.isObjectLiteralExpression(node) &&
+      node.properties.some((p) => p.getText(tree) === "...queuedRunSettings.params") &&
+      !node.properties.some((p) => p.getText(tree) === "...queuedRunSettings"),
+  ).map((node) => node.getText(tree));
+  assert.equal(emptySnapshotParams.length, 2);
+  for (const params of emptySnapshotParams) {
+    assert.match(params, /\.\.\.queuedRunSettings\.params,\s*\.\.\.queuedEmptyModelSampling,\s*checkpoint:/);
+  }
+  assert.match(
+    source,
+    /queuedEmptyModelSampling = runChatSettingsLive\s*\?\s*queuedEmptyModelRuntime\?\.sampling\s*:\s*undefined;/,
+  );
+});
