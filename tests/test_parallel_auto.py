@@ -1576,3 +1576,23 @@ def test_rocm_unknown_topology_keeps_fsdp2(clean, tmp_path):
     kwargs = {"load_in_4bit": False}
     assert auto.resolve_for_load(_from_pretrained, ("org/model",), kwargs) == "fsdp2"
     assert "could not tell" in auto._STATE["reason"], auto._STATE["reason"]
+
+
+def test_xgmi_probe_skips_gpus_the_device_cgroup_hides(tmp_path, monkeypatch):
+    """KFD answers EPERM on a GPU node a container was not given: the visible PCIe pair still reads False."""
+    _, auto = _modules()
+    root = _kfd_tree(
+        tmp_path / "nodes",
+        3,
+        [(1, 2, PCIE, "p2p_links"), (2, 1, PCIE, "p2p_links"), (3, 1, XGMI, "io_links")],
+    )
+    hidden = os.path.join(root, "3")
+    real_open = open
+
+    def guarded_open(path, *args, **kwargs):
+        if str(path).startswith(hidden + os.sep):
+            raise PermissionError(1, "Operation not permitted", str(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", guarded_open)
+    assert auto._xgmi_active(root) is False

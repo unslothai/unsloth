@@ -355,21 +355,26 @@ _KFD_LINK_XGMI = 11
 
 def _kfd_properties(path):
     props = {}
-    with open(path, encoding = "ascii", errors = "replace") as f:
-        for line in f:
-            parts = line.split()
-            if len(parts) == 2:
-                try:
-                    props[parts[0]] = int(parts[1])
-                except ValueError:
-                    pass
+    try:
+        with open(path, encoding = "ascii", errors = "replace") as f:
+            lines = f.read().splitlines()
+    except PermissionError:
+        # kfd_topology.c answers EPERM for a GPU the device cgroup hides (a container given some GPUs): skip it.
+        return props
+    for line in lines:
+        parts = line.split()
+        if len(parts) == 2:
+            try:
+                props[parts[0]] = int(parts[1])
+            except ValueError:
+                pass
     return props
 
 
 def _xgmi_active(root = None):
     """The ROCm counterpart of _nvlink_active: True when two AMD GPUs on this host share an XGMI (Infinity
     Fabric) link, False when none do (PCIe only), None when KFD's sysfs topology cannot tell (no amdgpu
-    driver, Windows, an unreadable node)."""
+    driver, Windows, no readable GPU node)."""
     root = root or _KFD_TOPOLOGY
     try:
         nodes = {int(name): os.path.join(root, name) for name in os.listdir(root) if name.isdigit()}
