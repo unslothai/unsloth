@@ -44,11 +44,17 @@ def _oem_codec() -> Optional[str]:
     return name
 
 
-def _decode_line(line: bytes, fallback: str) -> str:
-    try:
-        return line.decode("utf-8")
-    except UnicodeDecodeError:
-        return line.decode(fallback, "replace")
+def _decode_line(
+    line: bytes,
+    fallback: str,
+    forced: bool = False,
+) -> tuple[str, bool]:
+    if not forced:
+        try:
+            return line.decode("utf-8"), False
+        except UnicodeDecodeError:
+            pass
+    return line.decode(fallback, "replace"), True
 
 
 def _without_partial_utf8(data: bytes) -> int:
@@ -69,6 +75,8 @@ def console_output_decoder(fallback: str) -> type[codecs.IncrementalDecoder]:
         def __init__(self, errors: str = "replace") -> None:
             super().__init__(errors)
             self._pending = b""
+            # A capped line already flushed in ``fallback`` stays in it until its line end.
+            self._fallback_line = False
 
         def decode(
             self,
@@ -81,25 +89,31 @@ def console_output_decoder(fallback: str) -> type[codecs.IncrementalDecoder]:
             if len(data) - cut >= _MAX_PENDING_LINE_BYTES:
                 cut = _without_partial_utf8(data)
                 try:
+                    if self._fallback_line and start == 0:
+                        raise UnicodeDecodeError("utf-8", b"", 0, 1, "line already in fallback")
                     data[start:cut].decode("utf-8")
                 except UnicodeDecodeError:
-                    # Not UTF-8: cut on a fallback character boundary (cp932 lead bytes) instead.
+                    # Cut on a fallback character boundary (cp932 lead bytes) instead.
                     partial = codecs.getincrementaldecoder(fallback)("replace")
                     partial.decode(data[start:])
                     cut = len(data) - len(partial.getstate()[0])
             self._pending = data[cut:]
-            return "".join(
-                _decode_line(line, fallback) for line in data[:cut].splitlines(keepends = True)
-            )
+            out = []
+            for i, line in enumerate(data[:cut].splitlines(keepends = True)):
+                text, used_fallback = _decode_line(line, fallback, i == 0 and self._fallback_line)
+                out.append(text)
+                self._fallback_line = used_fallback and not line.endswith((b"\n", b"\r"))
+            return "".join(out)
 
         def reset(self) -> None:
             self._pending = b""
+            self._fallback_line = False
 
         def getstate(self) -> tuple[bytes, int]:
-            return self._pending, 0
+            return self._pending, int(self._fallback_line)
 
         def setstate(self, state: tuple[bytes, int]) -> None:
-            self._pending = state[0]
+            self._pending, self._fallback_line = state[0], bool(state[1])
 
     return ConsoleOutputDecoder
 

@@ -85,6 +85,11 @@ def test_a_long_dbcs_line_is_not_cut_inside_a_character(prefix):
     assert _decode(text.encode("cp932"), "cp932", 8192) == text
 
 
+def test_a_long_line_read_in_the_code_page_stays_in_it():
+    text = "用户" + "目录" * child_stdio._MAX_PENDING_LINE_BYTES + "\n"
+    assert _decode(text.encode("cp936"), "cp936", 8192) == text
+
+
 def test_bytes_no_code_page_can_read_never_raise():
     assert "\ufffd" in _decode(b"ok \x80 \x81\n", "cp932")
 
