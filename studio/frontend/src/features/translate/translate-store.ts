@@ -207,6 +207,7 @@ const sharedModel = ({ modelId, customModel }: SharedModel): SharedModel => ({
 });
 const sameModel = (a: SharedModel, b: SharedModel) =>
   JSON.stringify(sharedModel(a)) === JSON.stringify(sharedModel(b));
+let modelPicks = 0;
 
 function loadPrefs(): TranslatePrefs {
   const saved = (readJson(PREFS_KEY) ?? {}) as Partial<TranslatePrefs>;
@@ -418,10 +419,11 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     const prefs = fitLanguages({ ...before, ...patch });
     set({ prefs });
     writeJson(PREFS_KEY, prefs);
-    if (!sameModel(prefs, before))
-      void queueHistory(() => saveTranslateModel(sharedModel(prefs))).catch(
-        () => undefined,
-      );
+    if (sameModel(prefs, before)) return;
+    modelPicks += 1;
+    void queueHistory(() => saveTranslateModel(sharedModel(prefs))).catch(
+      () => undefined,
+    );
   },
 
   setFrom: (from) => {
@@ -686,9 +688,11 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
 
   syncModel: () =>
     queueHistory(async () => {
+      const picks = modelPicks;
       const remote =
         (await loadTranslateModel()) as Partial<SharedModel> | null;
-      if (!historyAllowed()) return;
+      // A pick made meanwhile is newer and its save is already queued.
+      if (!historyAllowed() || picks !== modelPicks) return;
       const { prefs } = get();
       if (remote == null) {
         if (prefs.modelId !== DEFAULT_TRANSLATE_MODEL)
@@ -699,7 +703,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         parseCustomTranslateModel(remote.customModel) ?? prefs.customModel;
       const modelId = usableModelId(remote.modelId, customModel);
       if (!modelId) return;
-      const next = { ...prefs, modelId, customModel };
+      const next = fitLanguages({ ...prefs, modelId, customModel });
       if (sameModel(next, prefs)) return;
       set({ prefs: next });
       writeJson(PREFS_KEY, next);

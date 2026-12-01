@@ -67,13 +67,17 @@ const historyApi = {
     server.answer("import", (e) => [...e.filter((i) => !added.some((a) => a.id === i.id)), ...added]),
   removeTranslateHistory: (id: string) => server.answer("remove", (e) => e.filter((i) => i.id !== id)),
   clearTranslateHistory: () => server.answer("clear", () => []),
-  loadTranslateModel: async () => structuredClone(shared.translate),
+  loadTranslateModel: async () => {
+    const translate = structuredClone(shared.translate);
+    await shared.hook?.();
+    return translate;
+  },
   saveTranslateModel: async (translate: unknown) => {
     shared.saves.push(structuredClone(translate));
     shared.translate = structuredClone(translate);
   },
 };
-const shared = { translate: null as unknown, saves: [] as unknown[] };
+const shared = { translate: null as unknown, saves: [] as unknown[], hook: null as (() => unknown) | null };
 const sources = () => state().history.map((entry: Entry) => entry.source);
 
 type Store = {
@@ -124,7 +128,7 @@ const gemma = { id: "unsloth/gemma-4-26B-A4B-it-GGUF", name: "Gemma 4 26B", vari
 const resetModel = async () => {
   state().setPrefs({ modelId: models.DEFAULT_TRANSLATE_MODEL, customModel: null });
   await settle();
-  Object.assign(shared, { translate: null, saves: [] });
+  Object.assign(shared, { translate: null, saves: [], hook: null });
 };
 
 test("a device adopts the Translate model picked on another device without sending it back", async () => {
@@ -503,4 +507,23 @@ test("Hy-MT2 never keeps a chat-only language; a chat model offers it again", as
   } finally {
     state().setPrefs({ modelId: "hy-mt3-1.8b", customModel: null });
   }
+});
+
+test("a model picked while the shared one loads is kept, and adopting a model fits the languages", async () => {
+  await resetModel();
+  shared.translate = { modelId: models.DEFAULT_TRANSLATE_MODEL, customModel: null };
+  shared.hook = () => state().setPrefs({ modelId: models.CUSTOM_TRANSLATE_MODEL, customModel: gemma });
+  await state().syncModel();
+  await settle();
+  assert.equal(state().prefs.modelId, models.CUSTOM_TRANSLATE_MODEL);
+  assert.equal((shared.translate as { modelId: string }).modelId, models.CUSTOM_TRANSLATE_MODEL);
+  shared.hook = null;
+  const chatOnly = languages.TRANSLATE_LANGUAGES.find((l: { code: string }) => !languages.translatesLanguage(l.code, true));
+  assert.ok(chatOnly, "a language only chat models translate");
+  state().setPrefs({ target: chatOnly.code });
+  await settle();
+  shared.translate = { modelId: models.DEFAULT_TRANSLATE_MODEL, customModel: null };
+  await state().syncModel();
+  assert.equal(state().prefs.modelId, models.DEFAULT_TRANSLATE_MODEL);
+  assert.ok(languages.translatesLanguage(state().prefs.target, true), state().prefs.target);
 });
