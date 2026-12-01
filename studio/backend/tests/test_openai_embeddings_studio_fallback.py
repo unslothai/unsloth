@@ -462,9 +462,7 @@ def _resident_embedding_gguf(studio_embedder, client):
         context_length = 512,
         model_identifier = "org/E-GGUF",
     )
-    studio_embedder.setattr(
-        inference_route, "get_llama_cpp_backend", lambda: backend
-    )
+    studio_embedder.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
     return backend
 
 
@@ -479,7 +477,9 @@ def qwen_gguf_proxy(studio_embedder):
     payload = {
         "object": "list",
         "model": _QWEN_EMBEDDING_REPO,
-        "data": [{"object": "embedding", "index": i, "embedding": v} for i, v in enumerate(vectors)],
+        "data": [
+            {"object": "embedding", "index": i, "embedding": v} for i, v in enumerate(vectors)
+        ],
         "usage": {"prompt_tokens": 5, "total_tokens": 5},
     }
     upstream = SimpleNamespace(payload = payload, status = 200, forwarded = [])
@@ -530,7 +530,9 @@ def test_qwen_gguf_requested_dimensions(qwen_gguf_proxy, encoding_format, dimens
         np.testing.assert_allclose(result, expected / np.linalg.norm(expected))
 
 
-def test_qwen_gguf_loaded_from_cache_supports_shortening(qwen_gguf_proxy, studio_embedder, tmp_path):
+def test_qwen_gguf_loaded_from_cache_supports_shortening(
+    qwen_gguf_proxy, studio_embedder, tmp_path
+):
     from hub.utils import hf_cache_state
 
     _, backend = qwen_gguf_proxy

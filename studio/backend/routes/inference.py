@@ -42979,7 +42979,6 @@ def _shorten_qwen_embedding_response(data, dimensions: int, hf_repo, gguf_path) 
     # Auto-switch can load a Hub snapshot by path. A model alias alone cannot establish MRL support.
     if not hf_repo and gguf_path:
         from hub.utils.hf_cache_state import cached_repo_id_for_path
-
         hf_repo = cached_repo_id_for_path(gguf_path)
     if (hf_repo or "").casefold() != _QWEN3_EMBEDDING_GGUF_REPO:
         return None
