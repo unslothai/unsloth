@@ -1065,7 +1065,7 @@ def test_a_malformed_mirror_falls_back_and_reports_every_failed_source(
     def fake_urlopen(request, timeout):
         if request.full_url.startswith(_PUBLIC):
             raise installer.urllib.error.URLError("blocked")
-        return real_urlopen(request, timeout = timeout)  # raises before any connection
+        return real_urlopen(request, timeout = timeout)
 
     monkeypatch.setattr(installer.urllib.request, "urlopen", fake_urlopen)
     destination = tmp_path / "mxc.tgz"

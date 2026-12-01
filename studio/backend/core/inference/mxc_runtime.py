@@ -22,7 +22,7 @@ PROFILE_ID = "unsloth-mxc-windows-processcontainer-v3"
 RELEASE_REPOSITORY = "microsoft/mxc"
 _DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org/"
 _NPM_TARBALL_PATH = "@microsoft/mxc-sdk/-/mxc-sdk-{version}.tgz"
-# Unlike the frontend build, npm's own variable is honored too: the archive is pinned by size and sha256.
+# Unlike the frontend build, npm's own variable counts: the archive is pinned by size and sha256.
 _NPM_REGISTRY_ENVS = ("UNSLOTH_NPM_REGISTRY", "NPM_CONFIG_REGISTRY", "npm_config_registry")
 
 
@@ -59,7 +59,6 @@ class MxcPin:
 
     @property
     def urls(self) -> tuple[str, ...]:
-        """The configured npm mirror first, then the public registry in case the mirror lacks the package."""
         path = _NPM_TARBALL_PATH.format(version = self.version)
         return tuple(dict.fromkeys((_npm_registry() + path, _DEFAULT_NPM_REGISTRY + path)))
 

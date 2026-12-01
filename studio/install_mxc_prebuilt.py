@@ -62,7 +62,7 @@ def _download(destination: Path, pin: mxc_runtime.MxcPin) -> None:
                 os.fsync(out.fileno())
             _verify_archive(destination, pin)
             return
-        # ValueError / HTTPException: a malformed registry URL, e.g. one without a scheme.
+        # ValueError / HTTPException: malformed registry URL (no scheme, bad port).
         except (OSError, ValueError, http.client.HTTPException, MxcInstallError) as exc:
             destination.unlink(missing_ok = True)
             failures.append(f"{urllib.parse.urlsplit(url).hostname or url}: {exc}")
