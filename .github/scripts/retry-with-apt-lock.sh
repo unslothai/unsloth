@@ -175,9 +175,18 @@ use_baseline_apt_arch() {
     return 0
   fi
   echo "apt architecture variant ${variants} cleared; refreshing the indexes for the baseline builds"
-  # Indexes fetched under the variant name its files, so they must be re-read before any install.
-  timeout --signal=TERM --kill-after=30 "$ATTEMPT_TIMEOUT" sudo apt-get update -qq \
-    || echo "::warning::apt-get update after clearing the variant failed; the command's own update has to recover"
+  # Indexes fetched under the variant name its files, so apt locates nothing until a refresh
+  # succeeds; plain `apt-get update` exits 0 on fetch failures, hence --error-on=any.
+  for refresh in $(seq 1 "$ATTEMPTS"); do
+    timeout --signal=TERM --kill-after=30 "$ATTEMPT_TIMEOUT" sudo apt-get update -qq --error-on=any \
+      && return 0
+    [ "$refresh" -ge "$ATTEMPTS" ] && break
+    demote_apt_mirror
+    release_apt_locks
+  done
+  # Baseline indexes that did arrive still serve apt with the variant back; the next call retries.
+  sudo rm -f "$APT_VARIANT_CONF" > /dev/null 2>&1 || true
+  echo "::warning::apt-get update after clearing the variant failed ${ATTEMPTS} times; apt keeps the ${variants} variant"
 }
 
 prefer_fast_apt_mirror

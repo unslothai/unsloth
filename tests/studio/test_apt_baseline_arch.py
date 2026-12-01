@@ -33,7 +33,7 @@ def _stub(bin_dir: Path, name: str, body: str) -> None:
 def _run(
     tmp_path: Path,
     dump: str,
-    update_rc: int = 0,
+    update_fails: int = 0,
     **env,
 ) -> tuple:
     bin_dir = tmp_path / "bin"
@@ -57,7 +57,14 @@ def _run(
         "apt-config",
         f'if [ -f "{conf}" ]; then echo \'APT::Architecture-Variants "";\'; else cat "{dump_file}"; fi\n',
     )
-    _stub(bin_dir, "apt-get", f'echo "apt-get $*" >> "{calls}"\nexit {update_rc}\n')
+    # apt-get update fails the first `update_fails` times it runs.
+    fails = tmp_path / "update.fails"
+    _stub(
+        bin_dir,
+        "apt-get",
+        f'echo "apt-get $*" >> "{calls}"\nn=$(cat "{fails}" 2>/dev/null || echo 0)\n'
+        f'[ "$n" -lt {update_fails} ] && {{ echo $((n + 1)) > "{fails}"; exit 100; }}\nexit 0\n',
+    )
     _stub(bin_dir, "attempt", f'echo attempt >> "{calls}"\n')
     for name in ("pkill", "fuser", "sleep"):
         _stub(bin_dir, name, "exit 0\n")
@@ -91,7 +98,7 @@ def test_a_configured_variant_is_cleared_and_the_indexes_refreshed_before_the_co
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert conf.read_text(encoding = "utf-8") == "#clear APT::Architecture-Variants;\n"
     # The refresh must come first: indexes fetched under the variant name its files.
-    assert log == ["apt-get update -qq", "attempt"]
+    assert log == ["apt-get update -qq --error-on=any", "attempt"]
     assert "amd64v3 cleared" in proc.stdout
 
 
@@ -117,14 +124,27 @@ def test_no_variant_leaves_apt_alone(tmp_path, dump):
 def test_the_list_form_is_recognised(tmp_path):
     proc, log, conf = _run(tmp_path, 'APT::Architecture-Variants:: "amd64v3";\n')
     assert conf.exists()
-    assert log == ["apt-get update -qq", "attempt"]
+    assert log == ["apt-get update -qq --error-on=any", "attempt"]
 
 
-def test_a_failed_refresh_warns_and_still_runs_the_command(tmp_path):
-    proc, log, conf = _run(tmp_path, VARIANT, update_rc = 100)
+def test_a_failed_refresh_restores_the_variant_and_still_runs_the_command(tmp_path):
+    # Stale variant indexes with the variant cleared make apt unable to locate any package.
+    proc, log, conf = _run(tmp_path, VARIANT, update_fails = 1)
     assert proc.returncode == 0
-    assert log == ["apt-get update -qq", "attempt"]
+    assert log == ["apt-get update -qq --error-on=any", "attempt"]
+    assert not conf.exists()
     assert "::warning::apt-get update after clearing the variant failed" in proc.stdout
+    (tmp_path / "calls.log").unlink()
+    _, log, conf = _run(tmp_path, VARIANT)
+    assert conf.exists()
+    assert log == ["apt-get update -qq --error-on=any", "attempt"]
+
+
+def test_a_transient_refresh_failure_is_retried(tmp_path):
+    proc, log, conf = _run(tmp_path, VARIANT, update_fails = 1, RETRY_ATTEMPTS = "2")
+    assert proc.returncode == 0
+    assert conf.exists()
+    assert log == ["apt-get update -qq --error-on=any"] * 2 + ["attempt"]
 
 
 def test_the_opt_out_keeps_the_variant(tmp_path):
