@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Textarea } from "@/components/ui/textarea";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { toast } from "@/lib/toast";
+import { cn } from "@/lib/utils";
+import { BracesIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { useState } from "react";
+
+const PROMPT_VARIABLE_PATTERN = /{{\s*[a-zA-Z_$][a-zA-Z0-9_$.-]*\s*}}/;
+
+function getPromptVariablesError(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return null;
+    }
+  } catch {
+    return 'Use valid JSON, for example { "env": "staging" }.';
+  }
+  return "Variables must be a JSON object.";
+}
+
+export type SystemPromptEditorValue = {
+  systemPrompt: string;
+  systemVariables: string;
+};
+
+type SystemPromptEditorDialogProps = SystemPromptEditorValue & {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onSave: (value: SystemPromptEditorValue) => void;
+  /** An unsaved edit held by the caller, so it survives the body remounting. */
+  draft?: SystemPromptEditorValue | null;
+  onDraftChange?: (draft: SystemPromptEditorValue) => void;
+  title: string;
+  description: string;
+  helperText: string;
+};
+
+export function SystemPromptEditorDialog({
+  open,
+  onOpenChange,
+  ...bodyProps
+}: SystemPromptEditorDialogProps) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="corner-squircle dialog-soft-surface sm:max-w-3xl">
+        {/* Content remounts on every open, so the drafts start from the saved value. */}
+        <SystemPromptEditorBody
+          {...bodyProps}
+          onClose={() => onOpenChange(false)}
+        />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function SystemPromptEditorBody({
+  systemPrompt,
+  systemVariables,
+  onSave,
+  draft,
+  onDraftChange,
+  onClose,
+  title,
+  description,
+  helperText,
+}: Omit<SystemPromptEditorDialogProps, "open" | "onOpenChange"> & {
+  onClose: () => void;
+}) {
+  const [promptDraft, setPromptState] = useState(
+    draft?.systemPrompt ?? systemPrompt,
+  );
+  const [variablesDraft, setVariablesState] = useState(
+    draft?.systemVariables ?? systemVariables,
+  );
+  const setPromptDraft = (value: string) => {
+    setPromptState(value);
+    onDraftChange?.({ systemPrompt: value, systemVariables: variablesDraft });
+  };
+  const setVariablesDraft = (value: string) => {
+    setVariablesState(value);
+    onDraftChange?.({ systemPrompt: promptDraft, systemVariables: value });
+  };
+  const [variablesOpen, setVariablesOpen] = useState(
+    () =>
+      variablesDraft.trim().length > 0 ||
+      PROMPT_VARIABLE_PATTERN.test(promptDraft),
+  );
+  const variablesError = getPromptVariablesError(variablesDraft);
+  const dirty =
+    promptDraft !== systemPrompt || variablesDraft !== systemVariables;
+
+  function save() {
+    if (variablesError) {
+      toast.error("Fix prompt variables before saving", {
+        description: variablesError,
+      });
+      return;
+    }
+    onSave({
+      systemPrompt: promptDraft,
+      systemVariables: variablesDraft.trim(),
+    });
+    onClose();
+  }
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>{title}</DialogTitle>
+        <DialogDescription>{description}</DialogDescription>
+      </DialogHeader>
+      <div className="space-y-3">
+        <div className="space-y-0.5 px-0.5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="text-ui-11 font-medium">Prompt editor</div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setVariablesOpen((open) => !open)}
+              className="h-7 gap-1.5 rounded-full px-2.5 text-ui-11 text-muted-foreground"
+              aria-expanded={variablesOpen}
+            >
+              <HugeiconsIcon icon={BracesIcon} className="size-3.5" />
+              Variables
+              <HugeiconsIcon
+                icon={ChevronDownStandardIcon}
+                className={cn(
+                  "size-3.5 transition-transform",
+                  variablesOpen && "rotate-180",
+                )}
+              />
+            </Button>
+          </div>
+          <p className="text-ui-11 text-muted-foreground">
+            {helperText}
+          </p>
+        </div>
+        {variablesOpen ? (
+          <div className="space-y-2 px-0.5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="text-ui-11 font-medium">Prompt variables</div>
+                <p className="text-ui-11 text-muted-foreground">
+                  Define values as JSON below, then use each key in your
+                  prompt, like {"{{ env }}"}.
+                </p>
+              </div>
+              <div className="flex flex-col items-end gap-1">
+                <span className="text-ui-10 text-muted-foreground">
+                  Built-in, fill in automatically
+                </span>
+                <div className="flex flex-wrap justify-end gap-1">
+                  {["{{$date}}", "{{$time}}", "{{$now}}"].map((token) => (
+                    <span
+                      key={token}
+                      title={`${token} is replaced automatically when you send`}
+                      className="rounded-full bg-muted px-2 py-0.5 font-mono text-ui-10 text-muted-foreground"
+                    >
+                      {token}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+            <Textarea
+              value={variablesDraft}
+              onChange={(event) => setVariablesDraft(event.target.value)}
+              placeholder='{ "env": "staging", "version": "v2.3.1" }'
+              fieldSizing="fixed"
+              className={cn(
+                "min-h-24 font-mono text-xs leading-5 corner-squircle focus-visible:ring-0",
+                variablesError &&
+                  "ring-1 ring-destructive focus-visible:ring-destructive",
+              )}
+              rows={5}
+              aria-label="Prompt variables JSON"
+              aria-invalid={Boolean(variablesError)}
+            />
+            {variablesError ? (
+              <p className="px-1 text-ui-11 text-destructive">
+                {variablesError}
+              </p>
+            ) : (
+              <p className="px-1 text-ui-11 text-muted-foreground">
+                Names you don&apos;t define are left unchanged, so a stray
+                {" {{ typo }} "}stays visible in the prompt.
+              </p>
+            )}
+          </div>
+        ) : null}
+        {/* Squircle on the wrapper: Chrome leaves a scroll area's own
+            corners square. */}
+        <div className="corner-squircle overflow-hidden rounded-xl border border-border transition-colors focus-within:border-ring dark:border-transparent dark:focus-within:border-transparent">
+          <Textarea
+            value={promptDraft}
+            onChange={(event) => setPromptDraft(event.target.value)}
+            placeholder="You are a helpful assistant..."
+            fieldSizing="fixed"
+            className="min-h-[min(calc(20rem*var(--ui-space-scale,1)),48dvh)] max-h-[48dvh] overflow-y-auto rounded-none border-0 text-sm leading-6 focus-visible:ring-0"
+            rows={14}
+            aria-label={title}
+          />
+        </div>
+      </div>
+      <DialogFooter className="flex-wrap gap-2 sm:justify-between">
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={() => setPromptDraft("")}
+          disabled={promptDraft.length === 0}
+          className="text-muted-foreground"
+        >
+          Reset
+        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            onClick={save}
+            disabled={!dirty || Boolean(variablesError)}
+          >
+            Save
+          </Button>
+        </div>
+      </DialogFooter>
+    </>
+  );
+}
