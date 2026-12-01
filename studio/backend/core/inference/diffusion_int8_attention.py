@@ -2132,7 +2132,6 @@ def _verdict_key(key: tuple) -> str:
 
 
 def _storable(found: dict) -> bool:
-    """Exceptions, a raised block V^T long check included, are never stored: they may be transient."""
     long = found.get("long") or {}
     if found.get("error") or found.get("failed") or long.get("failed") or long.get("vblk_error"):
         return False
@@ -2170,7 +2169,6 @@ def _warm(index: int, dtype: Any, head_dim: int, impl: str, found: dict) -> None
                 and config.get("long_vblk_heads")
                 and vblk_enabled()
             ):
-                # A failure here drops the layout for this process only; the stored verdict stays.
                 q, k, v = probe_inputs(device, dtype, keys, LONG_PROBE_HEADS, head_dim, seed = keys)
                 try:
                     _run(q[:, :WARM_TOKENS], k, v, impl, config = {**config, "vblk": 1})

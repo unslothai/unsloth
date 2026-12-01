@@ -1393,7 +1393,6 @@ def test_eager_output_allocation_oom_propagates_on_an_untuned_shape(monkeypatch)
 
 
 def test_capture_key_splits_triton_specializations():
-    # Each is its own Triton binary: a warm launch of one must not admit the other into a graph capture.
     m, k, n = 64, 256, 64
     a = torch.zeros((m, k), dtype = torch.float8_e4m3fn)
     b = torch.zeros((n, k), dtype = torch.float8_e4m3fn).t()

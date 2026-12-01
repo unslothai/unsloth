@@ -309,7 +309,7 @@ class _FakeNvml:
         return 0
 
     def nvmlDeviceGetHandleByUUID(self, uuid, handle):
-        return 0 if uuid == self.uuid.encode() else 13  # NVML_ERROR_NOT_FOUND
+        return 0 if uuid == self.uuid.encode() else 13
 
     def nvmlDeviceGetPowerManagementLimit(self, handle, mw):
         mw._obj.value = self.mw

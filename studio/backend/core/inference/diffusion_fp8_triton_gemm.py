@@ -313,7 +313,7 @@ def _launch(
     try:
         c = torch.empty((m, n), device = a.device, dtype = output_dtype)
     except Exception as exc:
-        # Output-tensor OOM, not autotuning's: every fallback needs it too, so ``eager_gemm`` must not back off.
+        # Output OOM, not autotuning's: fallbacks need that memory too, so eager_gemm must not back off.
         try:
             exc._fp8_gemm_output_oom = True
         except Exception:  # noqa: BLE001
@@ -353,7 +353,7 @@ def _launch(
 def _key(
     a: Any, a_scale: Any, b: Any, b_scale: Any, bias: Optional[Any], output_dtype: Any
 ) -> tuple:
-    """Triton's JIT specialization (stride == 1, stride % 16, pointer % 16): a recorded key neither tunes nor compiles."""
+    """Keyed on Triton's JIT specialization (stride == 1, stride % 16, pointer % 16): each is its own binary."""
     return (
         a.device.index,
         _bucket(int(a.shape[0])),

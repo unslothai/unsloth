@@ -757,7 +757,6 @@ def _sift_inherited(hit: dict, sources: Any) -> tuple:
 
 
 def _forget_inherited(table: dict, ckey: str, skey: str, buckets: Any) -> None:
-    """Drops raced buckets from the inherited marks; the caller writes ``table``."""
     ikey = _inherit_cache_key(ckey)
     sources = table.get(ikey)
     if not isinstance(sources, dict) or not isinstance(sources.get(skey), dict):
@@ -1030,7 +1029,6 @@ _RACE_UNKEYED = {
         "_sources_digest",
         "_cut_cache_key",
         "_today_tiles",
-        # inherited-bucket bookkeeping, not a race input
         "_inherit_cache_key",
         "_inherited_sources",
         "_sift_inherited",
@@ -1112,7 +1110,6 @@ _POWER_LIMIT_W: dict = {}
 
 
 def _nvml_library() -> Any:
-    """The driver's own NVML via ctypes (Studio installs no NVML Python package), or None."""
     import ctypes
 
     names = ("nvml.dll",) if os.name == "nt" else ("libnvidia-ml.so.1", "libnvidia-ml.so")
@@ -1182,7 +1179,6 @@ def _cut_cache_key(index: int) -> Optional[str]:
             (
                 torch.cuda.get_device_name(index),
                 f"{cap[0]}.{cap[1]}",
-                # a verdict raced under another power limit or driver is raced again
                 f"power_w={_card_power_limit_w(index)}",
                 f"driver={_card_driver()}",
                 torch.__version__,
@@ -1754,7 +1750,7 @@ def _step_back(index: int, losers: list) -> None:
     for key, b in dropped:
         entry = plan.get(key)
         if entry and int(b) in entry:
-            entry[int(b)] = None  # read back as inherited: loses with its point
+            entry[int(b)] = None
     _CUT_PLAN[index] = {k_: v for k_, v in plan.items() if any(t is not None for t in v.values())}
     if dropped:
         try:
@@ -2152,7 +2148,6 @@ def _persist_inherited(index: int, items: list) -> None:
             continue
         hit[str(b)] = hit[str(point)]
         _CUT_INHERITED.setdefault(index, {}).setdefault((key, int(point)), set()).add(int(b))
-        # marked inherited, so a later load can tell it from a measured winner
         ikey = _inherit_cache_key(ckey)
         sources = table.pop(ikey, None)
         sources = sources if isinstance(sources, dict) else {}

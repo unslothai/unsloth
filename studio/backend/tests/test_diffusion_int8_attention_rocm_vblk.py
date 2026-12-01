@@ -246,7 +246,6 @@ def _adopt_with_real_warm(monkeypatch, long):
 
 
 def test_a_restored_layout_is_warmed_before_serving(monkeypatch):
-    """A restored layout is warmed like a fresh one, or the first long call pays the block V^T compile."""
     calls = _fake_gfx1151(monkeypatch)
     found = _adopt_with_real_warm(monkeypatch, {"ok": True, "vblk_equal": True})
     assert found and (0, HD, "torch.float32", "triton") in I._VBLK_VERIFIED
