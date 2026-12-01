@@ -295,7 +295,7 @@ def test_priced_floor_caps_at_the_shipped_one_and_needs_a_measurement():
     assert sp.priced_min_tokens(0, 48.0) == sp.MIN_TOKENS
 
 
-# logical_weight_elements of the FLUX.2 klein denoisers as loaded on a Kaggle 2x T4
+# FLUX.2 klein logical_weight_elements as loaded on Kaggle 2x T4
 KLEIN_4B, KLEIN_9B = 3_875_544_576, 9_078_581_248
 
 

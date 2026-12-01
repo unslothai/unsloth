@@ -21,7 +21,7 @@ from typing import Any, Callable, Optional
 SP_ENV = "UNSLOTH_DIFFUSION_SEQUENCE_PARALLEL"
 # Below this many tokens per call the two swaps per layer cost more than half the step saves (images, short clips).
 MIN_TOKENS = 4096
-# Min priced one-card step (2 x params x tokens / probed GEMM rate) for a split to pay; 0.15 s is measured on Kaggle 2x T4.
+# Min priced one-card step for a split to pay; 0.15 s measured on Kaggle 2x T4.
 SPLIT_MIN_STEP_S = 0.15
 _LOAD_MIN_TOKENS: "weakref.WeakKeyDictionary[Any, int]" = weakref.WeakKeyDictionary()
 # A card waiting longer than this on the other card's half gives up (both abort, the step reruns on one card).
