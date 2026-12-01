@@ -83,9 +83,7 @@ def advertised_endpoints(route_paths: Iterable[str]) -> dict[str, bool]:
     return {path: path in present for path in PROBED_ENDPOINTS}
 
 
-def instance_capability_flags(
-    *, probe_live: bool = True
-) -> tuple[dict[str, bool], dict[str, str]]:
+def instance_capability_flags(*, probe_live: bool = True) -> tuple[dict[str, bool], dict[str, str]]:
     """(flags, probe_errors). Each flag is independent and individually guarded."""
     errors: dict[str, str] = {}
 
