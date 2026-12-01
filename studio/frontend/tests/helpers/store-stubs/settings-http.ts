@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { isDeepStrictEqual } from "node:util";
-
 export const settingsHttp = {
   settings: {} as Record<string, unknown>,
   getResponses: [] as Array<
@@ -34,8 +32,7 @@ function matchesExpected(current: unknown, expected: unknown): boolean {
         matchesExpected((current as Record<string, unknown>)[key], value),
     );
   }
-  // SQLite compares a JSON array by value, including order.
-  return isDeepStrictEqual(current, expected);
+  return Object.is(current, expected);
 }
 
 function pathExists(current: unknown, path: string[]): boolean {
@@ -73,19 +70,6 @@ export function deepMerge(
     }
     current = { ...current, inferenceParamsByModel: byModel };
     patch = rest;
-  }
-  if ("editCustomPresets" in patch) {
-    const { editCustomPresets, ...settings } = patch;
-    const edits = editCustomPresets as Record<string, { name: string } | null>;
-    const presets = (current.customPresets ?? []) as Array<{ name: string }>;
-    current = {
-      ...current,
-      customPresets: [
-        ...presets.filter(({ name }) => !Object.hasOwn(edits, name)),
-        ...Object.values(edits).filter((preset) => preset !== null),
-      ],
-    };
-    patch = settings;
   }
   const merged = { ...current };
   for (const [key, value] of Object.entries(patch)) {

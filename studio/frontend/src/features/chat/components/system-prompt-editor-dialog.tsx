@@ -41,17 +41,18 @@ export type SystemPromptEditorValue = {
   systemVariables: string;
 };
 
+export type SystemPromptEditorDraft = SystemPromptEditorValue & { clearDefault?: boolean };
+
 type SystemPromptEditorDialogProps = SystemPromptEditorValue & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSave: (value: SystemPromptEditorValue) => void;
-  onReset?: () => void;
-  resetRequested?: boolean;
-  canResetDefault?: boolean;
+  onSave: (value: SystemPromptEditorValue, clearDefault?: boolean) => void | Promise<void>;
+  clearLabel?: string;
+  canClearDefault?: boolean;
   saveDisabled?: boolean;
   /** An unsaved edit held by the caller, so it survives the body remounting. */
-  draft?: SystemPromptEditorValue | null;
-  onDraftChange?: (draft: SystemPromptEditorValue) => void;
+  draft?: SystemPromptEditorDraft | null;
+  onDraftChange?: (draft: SystemPromptEditorDraft) => void;
   title: string;
   description: string;
   helperText: string;
@@ -60,14 +61,31 @@ type SystemPromptEditorDialogProps = SystemPromptEditorValue & {
 export function SystemPromptEditorDialog({
   open,
   onOpenChange,
+  onSave,
   ...bodyProps
 }: SystemPromptEditorDialogProps) {
+  const [saving, setSaving] = useState(false);
+  async function save(value: SystemPromptEditorValue, clearDefault?: boolean) {
+    setSaving(true);
+    try {
+      await onSave(value, clearDefault);
+      onOpenChange(false);
+    } catch (error) {
+      toast.error("Couldn’t save the system prompt", {
+        description: error instanceof Error ? error.message : undefined,
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => { if (!saving) onOpenChange(next); }}>
       <DialogContent className="corner-squircle dialog-soft-surface sm:max-w-3xl">
         {/* Content remounts on every open, so the drafts start from the saved value. */}
         <SystemPromptEditorBody
           {...bodyProps}
+          saving={saving}
+          onSave={save}
           onClose={() => onOpenChange(false)}
         />
       </DialogContent>
@@ -79,10 +97,10 @@ function SystemPromptEditorBody({
   systemPrompt,
   systemVariables,
   onSave,
-  onReset,
-  resetRequested,
-  canResetDefault,
+  clearLabel = "Reset",
+  canClearDefault,
   saveDisabled,
+  saving,
   draft,
   onDraftChange,
   onClose,
@@ -91,6 +109,7 @@ function SystemPromptEditorBody({
   helperText,
 }: Omit<SystemPromptEditorDialogProps, "open" | "onOpenChange"> & {
   onClose: () => void;
+  saving: boolean;
 }) {
   const [promptDraft, setPromptState] = useState(
     draft?.systemPrompt ?? systemPrompt,
@@ -98,13 +117,15 @@ function SystemPromptEditorBody({
   const [variablesDraft, setVariablesState] = useState(
     draft?.systemVariables ?? systemVariables,
   );
-  const setPromptDraft = (value: string) => {
+  const [clearDefault, setClearDefault] = useState(draft?.clearDefault ?? false);
+  const setPromptDraft = (value: string, includeDefault = false) => {
+    setClearDefault(includeDefault);
     setPromptState(value);
-    onDraftChange?.({ systemPrompt: value, systemVariables: variablesDraft });
+    onDraftChange?.({ systemPrompt: value, systemVariables: variablesDraft, clearDefault: includeDefault });
   };
   const setVariablesDraft = (value: string) => {
     setVariablesState(value);
-    onDraftChange?.({ systemPrompt: promptDraft, systemVariables: value });
+    onDraftChange?.({ systemPrompt: promptDraft, systemVariables: value, clearDefault });
   };
   const [variablesOpen, setVariablesOpen] = useState(
     () =>
@@ -113,7 +134,7 @@ function SystemPromptEditorBody({
   );
   const variablesError = getPromptVariablesError(variablesDraft);
   const dirty =
-    promptDraft !== systemPrompt || variablesDraft !== systemVariables || (resetRequested && !promptDraft);
+    promptDraft !== systemPrompt || variablesDraft !== systemVariables;
 
   function save() {
     if (variablesError) {
@@ -122,11 +143,10 @@ function SystemPromptEditorBody({
       });
       return;
     }
-    onSave({
+    void onSave({
       systemPrompt: promptDraft,
       systemVariables: variablesDraft.trim(),
-    });
-    onClose();
+    }, clearDefault);
   }
 
   return (
@@ -159,7 +179,7 @@ function SystemPromptEditorBody({
             </Button>
           </div>
           <p className="text-ui-11 text-muted-foreground">
-            {helperText}
+            {clearDefault ? "Save clears this prompt for this chat and new chats." : helperText}
           </p>
         </div>
         {variablesOpen ? (
@@ -191,6 +211,7 @@ function SystemPromptEditorBody({
             </div>
             <Textarea
               value={variablesDraft}
+              disabled={saving}
               onChange={(event) => setVariablesDraft(event.target.value)}
               placeholder='{ "env": "staging", "version": "v2.3.1" }'
               fieldSizing="fixed"
@@ -220,6 +241,7 @@ function SystemPromptEditorBody({
         <div className="corner-squircle overflow-hidden rounded-xl border border-border transition-colors focus-within:border-ring dark:border-transparent dark:focus-within:border-transparent">
           <Textarea
             value={promptDraft}
+            disabled={saving}
             onChange={(event) => setPromptDraft(event.target.value)}
             placeholder="You are a helpful assistant..."
             fieldSizing="fixed"
@@ -233,25 +255,32 @@ function SystemPromptEditorBody({
         <Button
           type="button"
           variant="ghost"
-          onClick={() => {
-            setPromptDraft("");
-            onReset?.();
-          }}
-          disabled={!promptDraft && (!canResetDefault || resetRequested)}
+          onClick={() => setPromptDraft("")}
+          disabled={saving || (!promptDraft && !clearDefault)}
           className="text-muted-foreground"
         >
-          Reset
+          {clearLabel}
         </Button>
+        {canClearDefault && (
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() => setPromptDraft("", true)}
+            disabled={saving || clearDefault}
+          >
+            Clear for this and new chats
+          </Button>
+        )}
         <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="ghost" onClick={onClose}>
+          <Button type="button" variant="ghost" onClick={onClose} disabled={saving}>
             Cancel
           </Button>
           <Button
             type="button"
             onClick={save}
-            disabled={saveDisabled || !dirty || Boolean(variablesError)}
+            disabled={saveDisabled || saving || !dirty || Boolean(variablesError)}
           >
-            Save
+            {saving ? "Saving…" : "Save"}
           </Button>
         </div>
       </DialogFooter>

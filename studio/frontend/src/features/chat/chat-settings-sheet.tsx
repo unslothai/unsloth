@@ -74,6 +74,7 @@ import {
 import { OpenAICodeExecSection } from "./components/openai-code-exec-section";
 import {
   SystemPromptEditorDialog,
+  type SystemPromptEditorDraft,
   type SystemPromptEditorValue,
 } from "./components/system-prompt-editor-dialog";
 import { PermissionModeDropdown } from "./permission-mode-select";
@@ -119,8 +120,9 @@ import {
   subscribeModelCatalog,
 } from "./provider-capabilities";
 import {
+  clearInheritedSystemPrompt,
+  inheritedSystemPrompt,
   isLocalModelPath,
-  threadScopedDefault,
   UNLIMITED_TOOL_CALLS,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
@@ -674,11 +676,9 @@ export function ChatSettingsPanel({
   const baseContext = loadedContextLength;
   const [presetNameInput, setPresetNameInput] = useState(activePreset);
   const [systemPromptEditorOpen, setSystemPromptEditorOpen] = useState(false);
-  const [promptResetRequested, setPromptResetRequested] = useState(false);
-  const promptsAtOpen = useRef({ chat: "", default: "" });
   // Held here, not in the dialog: the Sheet/aside switch at the compact breakpoint remounts it.
   const [systemPromptEditorDraft, setSystemPromptEditorDraft] =
-    useState<SystemPromptEditorValue | null>(null);
+    useState<SystemPromptEditorDraft | null>(null);
   // Raw draft until blur: clamping mid-entry would rewrite the box.
   const [seedDraft, setSeedDraft] = useState<string | null>(null);
   // Save's mousedown blurs before React re-renders, so onClick needs this pre-blur commit value.
@@ -1014,7 +1014,7 @@ export function ChatSettingsPanel({
       if (fallbackPreset) {
         setParams(
           applyPresetParamsWithinCurrentLimits(fallbackPreset),
-          { minPChoiceEdited: true, fromPreset: true, fromDeletedPreset: true },
+          { minPChoiceEdited: true, fromPreset: true },
         );
         if (fallbackPreset.loadConfig) {
           applyPresetLoadConfig(fallbackPreset.loadConfig);
@@ -1025,23 +1025,40 @@ export function ChatSettingsPanel({
     }
   }
 
+  const editorContext = useRef({ epoch: 0, checkpoint: "", prompt: "", inherited: false });
+
   function openSystemPromptEditor() {
     setSystemPromptEditorDraft(null);
-    setPromptResetRequested(false);
-    promptsAtOpen.current = { chat: currentSystemPrompt, default: threadScopedDefault("systemPrompt") ?? "" };
+    const state = useChatRuntimeStore.getState();
+    editorContext.current = {
+      epoch: state.activeThreadEpoch,
+      checkpoint: state.params.checkpoint,
+      prompt: currentSystemPrompt,
+      inherited: inheritedSystemPrompt() !== undefined,
+    };
     setSystemPromptEditorOpen(true);
   }
 
-  function saveSystemPromptEditor(value: SystemPromptEditorValue) {
-    const nextParams = { ...params, ...value };
+  async function saveSystemPromptEditor(value: SystemPromptEditorValue, clearDefault = false) {
+    const context = editorContext.current;
+    function currentParams() {
+      const state = useChatRuntimeStore.getState();
+      if (state.activeThreadEpoch !== context.epoch || state.params.checkpoint !== context.checkpoint ||
+          (state.params.systemPrompt ?? "") !== context.prompt) {
+        throw new Error("The chat or prompt changed. Reopen the editor before saving.");
+      }
+      return state.params;
+    }
+    if (clearDefault) {
+      currentParams();
+      await clearInheritedSystemPrompt(context.prompt);
+    }
+    const nextParams = { ...currentParams(), ...value };
     const nextSource = isSamePresetConfig(activePresetBaseline, nextParams)
       ? getPresetSource(activePreset)
       : "modified";
     setActivePresetSource(nextSource);
-    const resetPrompts = promptResetRequested && !value.systemPrompt
-      ? [promptsAtOpen.current.chat, promptsAtOpen.current.default]
-      : undefined;
-    setParams(nextParams, { resetPrompts });
+    setParams(nextParams);
   }
 
   useEffect(() => {
@@ -1735,15 +1752,14 @@ export function ChatSettingsPanel({
         systemPrompt={currentSystemPrompt}
         systemVariables={currentSystemVariables}
         onSave={saveSystemPromptEditor}
-        onReset={() => setPromptResetRequested(true)}
-        resetRequested={promptResetRequested}
-        canResetDefault={Boolean(promptsAtOpen.current.default)}
+        clearLabel={activeThreadId ? "Clear for this chat" : "Clear for new chats"}
+        canClearDefault={editorContext.current.inherited}
         saveDisabled={!settingsHydrated}
         draft={systemPromptEditorDraft}
         onDraftChange={setSystemPromptEditorDraft}
         title="Edit System Prompt"
         description="This prompt is part of the current configuration and saves with the preset."
-        helperText="Reset clears the prompt for this chat and new chats when you save. Insert variables with {{ env }}."
+        helperText="Changes take effect when you save. Insert variables with {{ env }}."
       />
     </>
   );

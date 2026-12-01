@@ -93,7 +93,7 @@ test("preset application clamps live Max Tokens to the active external cap", () 
   );
   assert.match(
     settings,
-    /setParams\(\s*applyPresetParamsWithinCurrentLimits\(fallbackPreset\),/,
+    /setParams\(\s*applyPresetParamsWithinCurrentLimits\(fallbackPreset\),\s*\{ minPChoiceEdited: true, fromPreset: true \},\s*\)/,
   );
 });
 
