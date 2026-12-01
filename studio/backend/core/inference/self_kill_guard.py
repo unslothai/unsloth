@@ -142,25 +142,36 @@ def _flag(arg: str) -> str:
     return arg.lower().lstrip("/-") if arg[:1] in "/-" else ""
 
 
+# Filters on these fields name a window or module, which the server never matches.
+_TASKKILL_NARROW_FIELDS = frozenset({"windowtitle", "services", "modules"})
+
+
+def _filter_admits_studio(text: str, prot) -> bool:
+    found = re.fullmatch(r"\s*(\w+)\s+(eq|ne|gt|lt|ge|le)\s+(.+?)\s*", text, re.IGNORECASE)
+    if not found:
+        return True
+    field, op, operand = (g.lower() for g in found.groups())
+    if field == "imagename" and op in ("eq", "ne"):
+        return _image_hits(operand, prot) == (op == "eq")
+    if field == "pid" and op == "eq":
+        return _pid_hits(operand, prot)
+    return not (op == "eq" and field in _TASKKILL_NARROW_FIELDS)
+
+
 def _taskkill(args, prot) -> bool:
+    """/IM and /PID select (a union), every /FI then narrows; no selector means every task."""
+    selected = any_selector = any_filter = False
+    admitted = True
     for i, arg in enumerate(args[:-1]):
-        flag, value = _flag(arg), args[i + 1]
-        if flag == "im" and _image_hits(value, prot):
-            return True
-        if flag == "pid" and _pid_hits(value, prot):
-            return True
-        if flag == "fi":
-            found = re.fullmatch(
-                r"\s*(\w+)\s+(eq|ne)\s+(.+?)\s*", value.strip("'\""), re.IGNORECASE
-            )
-            if not found:
-                continue
-            field, op, operand = found.group(1).lower(), found.group(2).lower(), found.group(3)
-            if field == "imagename" and (_image_hits(operand, prot) == (op == "eq")):
-                return True
-            if field == "pid" and op == "eq" and _pid_hits(operand, prot):
-                return True
-    return False
+        flag, value = _flag(arg), args[i + 1].strip("'\"")
+        if flag in ("im", "pid"):
+            any_selector = True
+            hit = _image_hits(value, prot) if flag == "im" else _pid_hits(value, prot)
+            selected = selected or hit
+        elif flag == "fi":
+            any_filter = True
+            admitted = admitted and _filter_admits_studio(value, prot)
+    return admitted and (selected or (any_filter and not any_selector))
 
 
 def _tskill(args, prot) -> bool:
