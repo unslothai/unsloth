@@ -2,7 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
-import { engineDisplayName, engineForModel } from "@/lib/managed-engine";
+import {
+  engineDisplayName,
+  engineForModel,
+  templateOverrideForEngine,
+} from "@/lib/managed-engine";
 import {
   DEFAULT_ENGINE_LAUNCH_FIELDS,
   engineLaunchFieldsFrom,
@@ -1920,7 +1924,10 @@ export function SharedComposer({
           is_lora: sel.isLora,
           gguf_variant: sel.ggufVariant ?? null,
           trust_remote_code: loadTrustRemoteCode,
-          chat_template_override: effectiveChatTemplateOverride,
+          chat_template_override: templateOverrideForEngine(
+            paneEngineFields.engine,
+            effectiveChatTemplateOverride,
+          ),
           cache_type_kv: ownConfig.kvCacheDtype ?? null,
           mlx_kv_quant: ownConfig.mlxKvQuant ?? null,
           mlx_int8_prefill: ownConfig.mlxInt8Prefill ?? false,

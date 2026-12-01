@@ -418,8 +418,9 @@ const SETTING_CHECKS: SettingCheck[] = [
     mlxComparable: true,
     pinned: () => true,
     agrees: (c, s) =>
+      isManagedEngineId(s.engine) ||
       cleanTemplate(c.chatTemplateOverride) ===
-      cleanTemplate(s.chat_template_override),
+        cleanTemplate(s.chat_template_override),
   },
   {
     // undefined: never read. null: cleared, agrees only with no pass-through args.

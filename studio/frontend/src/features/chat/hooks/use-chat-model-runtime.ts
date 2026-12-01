@@ -2,7 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { modelErrorToast } from "@/lib/model-error-toast";
-import { engineDisplayName, engineForModel } from "@/lib/managed-engine";
+import {
+  engineDisplayName,
+  engineForModel,
+  templateOverrideForEngine,
+} from "@/lib/managed-engine";
 import {
   CACHE_MISS_DOWNLOAD_DESCRIPTION,
   EMPTY_CACHE_MISS_WATCH,
@@ -2404,7 +2408,10 @@ export function useChatModelRuntime() {
               gguf_variant: ggufVariant ?? null,
               trust_remote_code: trustRemoteCode,
               approved_remote_code_fingerprint: approvedRemoteCodeFingerprint,
-              chat_template_override: effectiveChatTemplateOverride,
+              chat_template_override: templateOverrideForEngine(
+                engineForModel(loadEngineFields.engine, isGguf),
+                effectiveChatTemplateOverride,
+              ),
               cache_type_kv: loadKvCacheDtype,
               mlx_kv_quant: loadMlxKvQuant ?? null,
               mlx_int8_prefill: loadMlxInt8Prefill,

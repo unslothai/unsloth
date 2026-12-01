@@ -58,3 +58,10 @@ export function engineForModel(
 export function ggufOnManagedEngine(isGguf: boolean, engine: unknown): boolean {
   return isGguf && engineForModel(engine, true) !== "auto";
 }
+
+export function templateOverrideForEngine(
+  engine: unknown,
+  override: string | null,
+): string | null {
+  return isManagedEngineId(engine) ? null : override;
+}
