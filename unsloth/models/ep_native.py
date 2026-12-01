@@ -249,7 +249,6 @@ def ep_refuse_trainer_fsdp(trainer):
 
 
 _EP_VLLM_ENV = "UNSLOTH_EP_VLLM"
-# Families proven to match one all-expert engine's tokens and logprobs (DP x EP, linear placement, rank-local LoRA).
 _EP_VLLM_FAMILIES = ("qwen3_moe",)
 
 
@@ -297,7 +296,6 @@ def ep_refuse_fast_inference(values, four_bit = False):
 
 
 def ep_mark_vllm_local_experts(model, llm):
-    """Mark expert stacks as expert_parallel_loading does; PEFT sizes expert LoRA from the whole stack."""
     import torch.distributed as dist
 
     tpn = _tpn()
@@ -338,7 +336,6 @@ EP_VLLM_SYNCS = [0]
 
 
 def ep_rank_local_full_lora(model, state_dict):
-    """1-GPU-shape expert LoRA: this rank's experts, zeros elsewhere (the engine reads only its own), no collective."""
     tagged = {n: p for n, p in model.named_parameters() if getattr(p, _EP, None) is not None}
     if not tagged:
         return state_dict

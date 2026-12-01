@@ -7,7 +7,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -90,7 +90,7 @@ def _run(rank):
     live = {
         params[n].untyped_storage().data_ptr() for n in params if ".lora_A." in n or ".lora_B." in n
     }
-    # vLLM scales lora_B in place on a same-dtype tensor it keeps: the expert tensors handed over are new storage.
+    # vLLM scales lora_B in place, so expert tensors handed over must not alias live LoRA storage.
     alias = [n for n in experts if padded[n].untyped_storage().data_ptr() in live]
     return {
         "alias": alias,

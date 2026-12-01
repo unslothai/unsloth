@@ -200,7 +200,6 @@ def tensor_parallel_env_load(fn):
                     )
                 # Every branch, the whole adapter / QAT load included: apply_expert_parallel shards it later.
                 refuse_hf_distributed_kwargs(values, "expert parallel", "apply_expert_parallel")
-                # fast_inference: the experts come from this rank's expert parallel vLLM engine, already local.
                 sharded = (
                     not _is_adapter(values)
                     and values.get("qat_scheme") is None
