@@ -128,6 +128,10 @@ def clean(monkeypatch):
     monkeypatch.setattr(auto, "_peft_base_real", getattr(auto, "_peft_base", None), raising = False)
     monkeypatch.setattr(auto, "_peft_base", lambda name, call, revision: None, raising = False)
     _stub_loader_facts(auto, monkeypatch.setattr)
+    monkeypatch.setattr(
+        auto, "_discrete_cuda_why_real", getattr(auto, "_discrete_cuda_why", None), raising = False
+    )
+    monkeypatch.setattr(auto, "_gpu_link_real", getattr(auto, "_gpu_link", None), raising = False)
     # Host independent: no streamed DDP layout unless a test asks for one (a PCIe CUDA host would offer it).
     monkeypatch.setattr(
         auto,
@@ -1191,6 +1195,8 @@ def _offload_env(
     mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: _BIG)
     mp.setattr(auto, "_discrete_cuda_why", lambda: cuda, raising = False)
     mp.setattr(auto, "_nvlink_active", lambda: nvlink, raising = False)
+    # The link probe as a CUDA host answers it, also on a ROCm test host (which reads KFD instead).
+    mp.setattr(auto, "_gpu_link", lambda: (nvlink, "NVLink", "NVML"), raising = False)
     mp.setattr(auto, "_host_share", lambda: int(host_gib * _GiB), raising = False)
     mp.setattr(auto, "_local_world", lambda: local_world, raising = False)
     mp.setattr(
@@ -1295,6 +1301,7 @@ def test_offload_plan_arithmetic(clean, monkeypatch):
     _, _, auto = clean
     monkeypatch.setattr(auto, "_host_share", lambda: 16 * _GiB)
     monkeypatch.setattr(auto, "_nvlink_active", lambda: False)
+    monkeypatch.setattr(auto, "_gpu_link", lambda: (False, "NVLink", "NVML"), raising = False)
     monkeypatch.setattr(auto, "_local_world", lambda: 1)
     monkeypatch.setattr(auto, "_world", lambda environ: 1)
     # 4 GiB over of 10 GiB of weights: 1.5 x 4 + 4 = 10 GiB of host RAM, 16 available.
@@ -1308,6 +1315,7 @@ def test_offload_plan_arithmetic(clean, monkeypatch):
 def test_nvlink_probe_answers_without_raising():
     _, auto = _modules()
     assert auto._nvlink_active() in (True, False, None)
+    assert auto._gpu_link()[0] in (True, False, None)
 
 
 def _offload_worker(rank, world, port, out, nvlink_by_rank):
@@ -1328,6 +1336,7 @@ def _offload_worker(rank, world, port, out, nvlink_by_rank):
         auto._discrete_cuda_why = lambda: None
         auto._host_share = lambda: 64 * _GiB
         auto._nvlink_active = lambda: nvlink_by_rank[rank]
+        auto._gpu_link = lambda: (nvlink_by_rank[rank], "NVLink", "NVML")
         auto._checkpoint_quant_method = lambda name, call, revision: None
         auto._STATE.update(choice = None, reason = None)
         os.environ.update(UNSLOTH_PARALLEL = "auto", UNSLOTH_PARALLEL_AUTO_GB = "7.5")
@@ -1451,3 +1460,119 @@ def test_streamed_ddp_refuses_an_explicit_null_device_map(clean):
     _, _, auto = clean
     why = auto._block_swap_refusal({"device_map": None})
     assert why is not None and "device_map" in why, why
+
+
+def _kfd_tree(root, gpus, links):
+    """A KFD sysfs topology: node 0 is the CPU, nodes 1..gpus are GPUs; links = [(from, to, type, kind)]."""
+    for node in range(gpus + 1):
+        path = root / str(node)
+        (path / "io_links").mkdir(parents = True)
+        (path / "properties").write_text(
+            f"cpu_cores_count {0 if node else 16}\nsimd_count {256 if node else 0}\nmem_banks_count 1\n",
+            encoding = "ascii",
+        )
+    counts = {}
+    for src, dst, kind_type, kind in links:
+        index = counts[(src, kind)] = counts.get((src, kind), -1) + 1
+        path = root / str(src) / kind / str(index)
+        path.mkdir(parents = True)
+        (path / "properties").write_text(
+            f"type {kind_type}\nversion_major 0\nnode_from {src}\nnode_to {dst}\nweight 20\n",
+            encoding = "ascii",
+        )
+    return str(root)
+
+
+PCIE, XGMI = 2, 11
+
+
+@pytest.mark.parametrize(
+    "gpus, links, expected",
+    [
+        # Two Radeon cards on PCIe: each GPU links to the CPU, and the GPUs reach each other over PCIe.
+        (
+            2,
+            [
+                (1, 0, PCIE, "io_links"),
+                (2, 0, PCIE, "io_links"),
+                (1, 2, PCIE, "p2p_links"),
+                (2, 1, PCIE, "p2p_links"),
+            ],
+            False,
+        ),
+        # An Instinct hive: XGMI between the GPUs (KFD lists it as an io_link).
+        (
+            2,
+            [
+                (1, 0, PCIE, "io_links"),
+                (2, 0, PCIE, "io_links"),
+                (1, 2, XGMI, "io_links"),
+                (2, 1, XGMI, "io_links"),
+            ],
+            True,
+        ),
+        # Only as a p2p link.
+        (2, [(1, 0, PCIE, "io_links"), (1, 2, XGMI, "p2p_links")], True),
+        # XGMI to a CPU node (APU / CPU-attached fabric) is not a GPU-to-GPU link.
+        (1, [(1, 0, XGMI, "io_links")], False),
+        # No GPU node at all: cannot tell.
+        (0, [], None),
+    ],
+)
+def test_xgmi_probe_reads_kfd_topology(tmp_path, gpus, links, expected):
+    _, auto = _modules()
+    assert auto._xgmi_active(_kfd_tree(tmp_path / "nodes", gpus, links)) is expected
+
+
+def test_xgmi_probe_without_kfd_cannot_tell(tmp_path):
+    _, auto = _modules()
+    assert auto._xgmi_active(str(tmp_path / "missing")) is None
+
+
+def _rocm_pcie_host(mp, auto, tmp_path, link_type):
+    """A ROCm torch on a discrete (non UMA) 2-GPU host whose KFD topology links the GPUs with link_type."""
+    _offload_env(mp, auto, nvlink = None)  # NVML never answers on ROCm; the planner must not need it
+    mp.setattr(auto, "_discrete_cuda_why", auto._discrete_cuda_why_real, raising = False)
+    mp.setattr(auto, "_gpu_link", auto._gpu_link_real, raising = False)
+    mp.setattr(torch.version, "hip", "7.2.0", raising = False)
+    mp.setattr(torch.cuda, "is_available", lambda: True)
+    # A discrete card (is_integrated_unified_memory_gpu is lru_cached per process, so patch it, not the env).
+    uma = importlib.import_module("unsloth.models._uma_safetensors")
+    mp.setattr(uma, "is_integrated_unified_memory_gpu", lambda: False)
+    tree = _kfd_tree(
+        tmp_path / "nodes",
+        2,
+        [(1, 0, PCIE, "io_links"), (2, 0, PCIE, "io_links"), (1, 2, link_type, "p2p_links")],
+    )
+    mp.setattr(auto, "_KFD_TOPOLOGY", tree, raising = False)
+
+
+def test_rocm_pcie_pair_streams_under_ddp_like_a_cuda_pcie_pair(clean, tmp_path):
+    """Two discrete ROCm GPUs on PCIe, a LoRA load slightly over the budget: DDP + offload_layers = "auto",
+    the layout the NVML path picks for a PCIe CUDA pair, read from KFD's topology instead of NVML."""
+    mp, _, auto = clean
+    _rocm_pcie_host(mp, auto, tmp_path, PCIE)
+    kwargs = {"load_in_4bit": False}
+    assert auto.resolve_for_load(_from_pretrained, ("org/model",), kwargs) == "ddp", auto._STATE[
+        "reason"
+    ]
+    assert kwargs["offload_layers"] == "auto", kwargs
+    assert "PCIe" in auto._STATE["reason"], auto._STATE["reason"]
+
+
+def test_rocm_xgmi_pair_keeps_fsdp2(clean, tmp_path):
+    mp, _, auto = clean
+    _rocm_pcie_host(mp, auto, tmp_path, XGMI)
+    kwargs = {"load_in_4bit": False}
+    assert auto.resolve_for_load(_from_pretrained, ("org/model",), kwargs) == "fsdp2"
+    assert kwargs == {"load_in_4bit": False}
+    assert "XGMI" in auto._STATE["reason"], auto._STATE["reason"]
+
+
+def test_rocm_unknown_topology_keeps_fsdp2(clean, tmp_path):
+    mp, _, auto = clean
+    _rocm_pcie_host(mp, auto, tmp_path, PCIE)
+    mp.setattr(auto, "_KFD_TOPOLOGY", str(tmp_path / "missing"), raising = False)
+    kwargs = {"load_in_4bit": False}
+    assert auto.resolve_for_load(_from_pretrained, ("org/model",), kwargs) == "fsdp2"
+    assert "could not tell" in auto._STATE["reason"], auto._STATE["reason"]
