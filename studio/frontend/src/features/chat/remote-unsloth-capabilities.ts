@@ -77,8 +77,15 @@ export interface RemoteUnslothCapabilities {
 }
 
 /** Beyond this age a persisted answer is treated as never asked, so a peer that gained a
- *  feature after the last probe is not locked out until the next sync. */
+ *  feature after the last probe is not locked out until the next sync. Two other clocks sit
+ *  alongside it on purpose: REMOTE_CAPABILITIES_TTL_MS in sync-external-providers.ts (how fresh an
+ *  answer must be before the composer acts on it) and the backend's own flags cache. */
 export const REMOTE_UNSLOTH_CAPABILITY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** The one expiry test. Hydration and every read have to agree on what "too old" means. */
+function isExpired(checkedAt: number, now: number): boolean {
+  return checkedAt > 0 && now - checkedAt > REMOTE_UNSLOTH_CAPABILITY_MAX_AGE_MS;
+}
 
 const STORAGE_KEY = "unsloth_remote_unsloth_capabilities_v1";
 
@@ -166,7 +173,7 @@ function hydrate(): void {
       const record = normalizeRecord(raw);
       if (!record) continue;
       // A stale answer is worse than none: the peer may have gained the feature since.
-      if (record.checkedAt > 0 && now - record.checkedAt > REMOTE_UNSLOTH_CAPABILITY_MAX_AGE_MS) {
+      if (isExpired(record.checkedAt, now)) {
         continue;
       }
       records.set(connectionId, record);
@@ -225,10 +232,7 @@ export function remoteUnslothCapabilitiesFor(
   // Checked on read, not only at hydrate: a tab left open for days must stop acting on an answer
   // that predates an update to the peer. The sync loop reads through here too, so an expired
   // record also means "go and ask again".
-  if (
-    record.checkedAt > 0 &&
-    Date.now() - record.checkedAt > REMOTE_UNSLOTH_CAPABILITY_MAX_AGE_MS
-  ) {
+  if (isExpired(record.checkedAt, Date.now())) {
     records.delete(connectionId);
     persist();
     return null;
