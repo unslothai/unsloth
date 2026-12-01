@@ -98,6 +98,7 @@ import {
   refreshLinkedMachines,
   useLinkedMachinesStore,
 } from "@/features/model-picker/linked/linked-machines";
+import { hasLinkedConsent } from "@/features/model-picker/linked/linked-consent";
 import {
   explicitFamily,
   resolvedFamilyOverrideSelection,
@@ -1985,6 +1986,11 @@ export function ImagesPage({
   const [localizedColors, setLocalizedColors] = useState<string[]>([]);
   const [localizedResetKey, setLocalizedResetKey] = useState(0);
   const [imagesMachine, setImagesMachineState] = useState(getImagesMachine);
+  // The machine the LoRA and component file picks belong to; it trails a switch by one render.
+  const adaptersMachine = useRef(imagesMachine);
+  useEffect(() => {
+    adaptersMachine.current = imagesMachine;
+  }, [imagesMachine]);
   const [loras, setLoras] = useState<LoraSpecInput[]>([]);
   const [availableLoras, setAvailableLoras] = useState<DiffusionLoraInfo[]>([]);
   // The family availableLoras was fetched for; undefined while none is current (loading, failed, no model).
@@ -2085,6 +2091,15 @@ export function ImagesPage({
   const pickComponentFiles = useCallback(
     (model: ImageModelKey): ImageComponentFiles => {
       const typed = { textEncoderFiles: splitComponentFileList(textEncoderFiles), vaeFile: vaeFile.trim() };
+      const machine = getImagesMachine();
+      // Saved paths are this machine's files; on a linked one only what was typed for it goes.
+      if (machine) {
+        if (adaptersMachine.current !== machine) return {};
+        return {
+          ...(typed.textEncoderFiles.length > 0 ? { textEncoderFiles: typed.textEncoderFiles } : {}),
+          ...(typed.vaeFile ? { vaeFile: typed.vaeFile } : {}),
+        };
+      }
       const pick = componentFilesForModel(typed, componentFieldsOwner.current, model);
       componentFieldsOwner.current = pick.owner;
       if (pick.replaceEncoders) setTextEncoderFiles((pick.files.textEncoderFiles ?? []).join("\n"));
@@ -3473,11 +3488,6 @@ export function ImagesPage({
     [],
   );
 
-  // The machine the LoRA picks belong to; it trails a switch by one render.
-  const adaptersMachine = useRef(imagesMachine);
-  useEffect(() => {
-    adaptersMachine.current = imagesMachine;
-  }, [imagesMachine]);
   // These are this machine's cards; a linked machine picks its own.
   const gpuChoices = imagesMachine ? NO_GPU_CHOICES : localGpuChoices;
   const imagesMachineName = useLinkedMachinesStore((state) =>
@@ -4020,7 +4030,8 @@ export function ImagesPage({
     (repoId: string, familyOverrideRequired = true, preserveSelection = false): LoadAdvanced => {
       const machine = getImagesMachine();
       // Read from the module, not state: a pick that just switched machines loads before the next render.
-      const baked = adaptersMachine.current === machine ? bakedLorasFor(repoId, preserveSelection) : [];
+      const samePicks = adaptersMachine.current === machine;
+      const baked = samePicks ? bakedLorasFor(repoId, preserveSelection) : [];
       return {
         cpu_offload: cpuOffload,
         speed_mode: speedMode === "auto" ? undefined : speedMode,
@@ -4040,10 +4051,11 @@ export function ImagesPage({
             ? [Number(selectedGpu)]
             : undefined,
         text_encoder_file: (() => {
+          if (!samePicks) return undefined;
           const files = splitComponentFileList(textEncoderFiles);
           return files.length > 0 ? files : undefined;
         })(),
-        vae_file: vaeFile.trim() || undefined,
+        vae_file: (samePicks && vaeFile.trim()) || undefined,
       };
     },
     [
@@ -4898,9 +4910,12 @@ export function ImagesPage({
     (machine: string | null) => {
       setImagesMachine(machine);
       setImagesMachineState(machine);
-      // Adapters are files on one machine: a pick here may not exist there.
+      // Adapters and component files live on one machine: a pick here may not exist there.
       setLoras([]);
       setControlnetId("");
+      setTextEncoderFiles("");
+      setVaeFile("");
+      componentFieldsOwner.current = {};
       // Drop the old shelf; the epoch bump fences any listing still in flight.
       stripEpoch.current += 1;
       galleryCache.images = [];
@@ -4913,13 +4928,13 @@ export function ImagesPage({
     [loadGallery, refreshStatus],
   );
 
-  // Wait for the list to load: before that, every stored id looks removed.
-  const imagesMachineGone = useLinkedMachinesStore(
-    (state) =>
-      imagesMachine !== null &&
-      state.loadedAt > 0 &&
-      !state.instances.some((i) => i.id === imagesMachine),
-  );
+  // Wait for the list to load: before that, every stored id looks removed. A changed address needs
+  // the notice again, which only a fresh pick shows.
+  const imagesMachineGone = useLinkedMachinesStore((state) => {
+    if (imagesMachine === null || state.loadedAt === 0) return false;
+    const instance = state.instances.find((i) => i.id === imagesMachine);
+    return !instance || !hasLinkedConsent(instance);
+  });
   useEffect(() => {
     if (imagesMachineGone) switchImagesMachine(null);
   }, [imagesMachineGone, switchImagesMachine]);

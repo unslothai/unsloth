@@ -3,6 +3,7 @@
 
 import { useEffect } from "react";
 import { create } from "zustand";
+import { isAccountOwner } from "@/features/auth";
 import {
   type LinkedInstance,
   type LinkedInstanceInfo,
@@ -80,7 +81,9 @@ export function refreshLinkedMachines(force = false): Promise<void> {
         loadedAt: Date.now(),
       });
     } catch {
-      // Not the owner, or offline: the picker just shows this machine.
+      // Not the owner, or offline: the picker just shows this machine. A non-owner can never use one,
+      // so its list is final and a restored linked target falls back.
+      if (!isAccountOwner()) useLinkedMachinesStore.setState({ instances: [], loadedAt: Date.now() });
     } finally {
       useLinkedMachinesStore.setState({ loading: false });
       inFlight = null;

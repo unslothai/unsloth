@@ -83,7 +83,7 @@ test("download plans stay on this machine, where staging downloads", () => {
 
 test("a download-only pick never moves the page, and the first linked load drops local GPU and LoRA picks", () => {
   assert.match(page, /if \(!downloadOnlyPick && machine !== getImagesMachine\(\)\) \{/);
-  assert.match(page, /const baked = adaptersMachine\.current === machine \? bakedLorasFor\(repoId, preserveSelection\) : \[\];/);
+  assert.match(page, /const samePicks = adaptersMachine\.current === machine;\s+const baked = samePicks \? bakedLorasFor\(repoId, preserveSelection\) : \[\];/);
   assert.match(page, /!machine &&\s+selectedGpu !== "auto" &&\s+localGpuChoices\.some/);
 });
 
@@ -92,4 +92,21 @@ test("a trained adapter deploys on this machine, and local ejects leave a linked
   const toLocal = deploy.indexOf("switchImagesMachine(null);");
   assert.ok(toLocal > 0 && toLocal < deploy.indexOf("void handleLoad("));
   assert.match(page, /subscribeModelEjected\("image", \(\) => \{\s+\/\/[^\n]*\n\s+if \(getImagesMachine\(\)\) return;\s+dropResidentState\(\);/);
+});
+
+test("component file picks stay with their machine", () => {
+  const at = page.indexOf("const switchImagesMachine = useCallback(");
+  const helper = page.slice(at, page.indexOf("[loadGallery, refreshStatus]", at));
+  for (const line of ['setTextEncoderFiles("");', 'setVaeFile("");', "componentFieldsOwner.current = {};"]) {
+    assert.ok(helper.includes(line), line);
+  }
+  const pick = page.slice(page.indexOf("const pickComponentFiles = useCallback("));
+  assert.ok(pick.indexOf("if (adaptersMachine.current !== machine) return {};") < pick.indexOf("componentFilesForModel("));
+  assert.match(page, /if \(!samePicks\) return undefined;/);
+  assert.match(page, /vae_file: \(samePicks && vaeFile\.trim\(\)\) \|\| undefined,/);
+});
+
+test("a non-owner's restored linked target falls back to this machine", () => {
+  const machines = readSrc("features/model-picker/linked/linked-machines.ts");
+  assert.match(machines, /if \(!isAccountOwner\(\)\) useLinkedMachinesStore\.setState\(\{ instances: \[\], loadedAt: Date\.now\(\) \}\);/);
 });

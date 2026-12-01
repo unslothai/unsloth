@@ -90,6 +90,8 @@ test("a model pick fills the Advanced fields from that model, clears another mod
   const page = (fields: { te: string; vae: string }, owner: object) => {
     const state = { ...fields };
     const scope = {
+      getImagesMachine: () => null,
+      adaptersMachine: { current: null },
       useCallback: (fn: unknown) => fn,
       textEncoderFiles: fields.te,
       vaeFile: fields.vae,
@@ -158,6 +160,8 @@ test("Reapply of a resident model sends that model's files, never the fields ano
       vae_file: state.vae.trim() || undefined,
     });
     const scope = {
+      getImagesMachine: () => null,
+      adaptersMachine: { current: null },
       useCallback: (fn: unknown) => fn,
       textEncoderFiles: fields.te,
       vaeFile: fields.vae,
@@ -221,6 +225,8 @@ test("a Load-mode footprint plans the shown model with its own files, a Download
     const fields = { te: zFiles.textEncoderFiles.join("\n"), vae: zFiles.vaeFile };
     const planned: Record<string, unknown>[] = [];
     const scope = {
+      getImagesMachine: () => null,
+      adaptersMachine: { current: null },
       useCallback: (fn: unknown) => fn,
       textEncoderFiles: fields.te,
       vaeFile: fields.vae,
@@ -433,6 +439,8 @@ test("the first loaded status forgets the remembered model's stale files and cle
   const open = (fields: { te: string; vae: string }, status: object, initialLoadProbe = "idle") => {
     const state: { te: string; vae: string; remembered?: unknown } = { ...fields };
     const scope = {
+      getImagesMachine: () => null,
+      adaptersMachine: { current: null },
       useCallback: (fn: unknown) => fn,
       textEncoderFiles: fields.te,
       vaeFile: fields.vae,
@@ -547,6 +555,8 @@ test("every settled loaded status forgets the resident model's stale files, not 
     rememberImageComponents(flux, { vaeFile: "../vae/flux_ae.safetensors" });
     const setRememberedModel = (m: unknown) => (remembered = m);
     const scope = {
+      getImagesMachine: () => null,
+      adaptersMachine: { current: null },
       useCallback: (fn: unknown) => fn,
       residentReconciledFor: { current: null },
       initialLoadProbe,
@@ -703,6 +713,8 @@ test("a recovered pending load refills the Advanced fields the user has not touc
   const reopen = (shown: { textEncoderFiles?: string[]; vaeFile?: string }, owner: object, recovered = true) => {
     const state = { te: (shown.textEncoderFiles ?? []).join("\n"), vae: shown.vaeFile ?? "" };
     const scope = {
+      getImagesMachine: () => null,
+      adaptersMachine: { current: null },
       useCallback: (fn: unknown) => fn,
       matchesRememberedModel: () => true,
       withEngagedFamily: (target: object) => target,
