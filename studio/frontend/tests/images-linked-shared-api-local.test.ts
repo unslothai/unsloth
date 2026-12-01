@@ -49,3 +49,15 @@ test("a linked machine gets no local GPU pin and no Add to project", () => {
   assert.match(page, /addToProject: imagesMachine \? undefined : addGalleryImageToProject,/);
   assert.equal((page.match(/imagesMachine\s+\? undefined\s+: \(projectId\) => addGalleryImageToProject/g) ?? []).length, 2);
 });
+
+test("a machine switch drops adapter picks and refetches the adapter catalogs", () => {
+  const at = page.indexOf("const switchImagesMachine = useCallback(");
+  const helper = page.slice(at, page.indexOf("[loadGallery, refreshStatus]", at));
+  assert.ok(helper.includes("setLoras([]);") && helper.includes('setControlnetId("");'));
+  assert.match(page, /\}, \[loraCapable, status\?\.family, loraRefreshKey, imagesMachine\]\);/);
+  assert.match(page, /\}, \[controlnetSupported, status\?\.family, imagesMachine\]\);/);
+});
+
+test("the local VRAM budget slider is hidden on a linked machine", () => {
+  assert.match(page, /!external && !imagesMachine && imageGpuDevices\.length > 0 && \(\s+<VramBudgetControl/);
+});

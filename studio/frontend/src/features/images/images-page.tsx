@@ -1980,6 +1980,7 @@ export function ImagesPage({
   const [localizedColor, setLocalizedColor] = useState(ANNOTATION_COLORS[0].value);
   const [localizedColors, setLocalizedColors] = useState<string[]>([]);
   const [localizedResetKey, setLocalizedResetKey] = useState(0);
+  const [imagesMachine, setImagesMachineState] = useState(getImagesMachine);
   const [loras, setLoras] = useState<LoraSpecInput[]>([]);
   const [availableLoras, setAvailableLoras] = useState<DiffusionLoraInfo[]>([]);
   // The family availableLoras was fetched for; undefined while none is current (loading, failed, no model).
@@ -2462,7 +2463,7 @@ export function ImagesPage({
     return () => {
       cancelled = true;
     };
-  }, [loraCapable, status?.family, loraRefreshKey]);
+  }, [loraCapable, status?.family, loraRefreshKey, imagesMachine]);
 
   // torchao int8/fp8 builds take adapters only at load time, so drop the selection rather than 400.
   const residentBuildKey = `${status?.repo_id ?? ""}|${String(
@@ -2617,7 +2618,7 @@ export function ImagesPage({
     return () => {
       cancelled = true;
     };
-  }, [controlnetSupported, status?.family]);
+  }, [controlnetSupported, status?.family, imagesMachine]);
 
   const controlTypeOptions = useMemo(() => {
     const cn = availableControlNets.find((c) => c.id === controlnetId);
@@ -3468,7 +3469,6 @@ export function ImagesPage({
     [],
   );
 
-  const [imagesMachine, setImagesMachineState] = useState(getImagesMachine);
   // These are this machine's cards; a linked machine picks its own.
   const gpuChoices = imagesMachine ? NO_GPU_CHOICES : localGpuChoices;
   const imagesMachineName = useLinkedMachinesStore((state) =>
@@ -4882,6 +4882,9 @@ export function ImagesPage({
     (machine: string | null) => {
       setImagesMachine(machine);
       setImagesMachineState(machine);
+      // Adapters are files on one machine: a pick here may not exist there.
+      setLoras([]);
+      setControlnetId("");
       // Drop the old shelf; the epoch bump fences any listing still in flight.
       stripEpoch.current += 1;
       galleryCache.images = [];
@@ -6327,7 +6330,7 @@ export function ImagesPage({
         onValueChange={(v) => setInt8Attention(v as Int8AttentionChoice)}
         options={INT8_ATTENTION_OPTIONS}
       />
-      {!external && imageGpuDevices.length > 0 && (
+      {!external && !imagesMachine && imageGpuDevices.length > 0 && (
         <VramBudgetControl image modelLoading={busy === "loading"} />
       )}
       <AdvancedSelect
