@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows cmd and native programs write the OEM code page; Terminal and Python tool output must read it."""
-
 from __future__ import annotations
 
 import io
@@ -31,9 +29,7 @@ def _decode(
         ("Directory of C:\\Users\\Zoë\\résumé.txt", "cp437"),
         ("Le fichier spécifié est introuvable.", "cp850"),
         ("Каталог: C:\\Пользователи", "cp866"),
-        # 0x5C (a backslash in ASCII) is the trail byte of 表 in cp932.
         ("表示 C:\\ユーザー\\表.txt", "cp932"),
-        # Much of GBK is valid UTF-8 byte for byte: 目录 is C4 BF C2 BC, which UTF-8 reads as "Ŀ¼".
         ("目录 C:\\用户", "cp936"),
     ],
 )
@@ -108,7 +104,6 @@ def test_windows_pipes_read_through_the_console_codec():
 
 @pytest.fixture
 def non_ascii_word():
-    """A word the OEM code page holds, so cmd itself does not turn it into '?'."""
     codec = child_stdio._oem_codec()
     for word in ("café", "Каталог", "表示"):
         try:
@@ -121,7 +116,7 @@ def non_ascii_word():
 
 @_WINDOWS
 def test_cmd_writes_a_pipe_that_plain_utf8_cannot_read(non_ascii_word):
-    """Control: without it the cmd tests below would pass vacuously on a UTF-8 console."""
+    """Control: plain UTF-8 must misread this output, or the cmd tests below pass vacuously."""
     import subprocess
 
     if child_stdio._oem_codec() == "utf-8":
@@ -140,7 +135,6 @@ def test_cmd_writes_a_pipe_that_plain_utf8_cannot_read(non_ascii_word):
 def test_terminal_without_git_bash_reads_cmd_output(monkeypatch, non_ascii_word):
     from core.inference import tools
 
-    # A PC without Git for Windows: every command runs through cmd.
     monkeypatch.setattr(tools, "_windows_bash", lambda: None)
     assert tools._terminal_profile() == "cmd_fallback"
     result = tools._bash_exec(f"echo {non_ascii_word}", timeout = 60)

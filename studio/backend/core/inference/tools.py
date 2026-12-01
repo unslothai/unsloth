@@ -24716,7 +24716,7 @@ def _python_exec(
             # close_fds leaves 0-2 open, so an unset stdin would be the server's.
             stdin = subprocess.DEVNULL,
             text = True,
-            # utf-8 (PYTHONIOENCODING); os.system("dir") output reads in the OEM code page on Windows.
+            # PYTHONIOENCODING covers Python's output only; os.system() output is OEM on Windows.
             encoding = console_output_encoding(),
             errors = "replace",
         )
@@ -24978,7 +24978,6 @@ def _bash_exec(
             # See _python_exec: the server's stdin must not reach a tool call.
             stdin = subprocess.DEVNULL,
             text = True,
-            # errors=replace so the streaming reader never swallows a decode error.
             encoding = console_output_encoding(),
             errors = "replace",
         )

@@ -34,13 +34,12 @@ _ASCII_RUN = re.compile(rb"[\x00-\x7f]*")
 
 @functools.lru_cache(maxsize = None)
 def _oem_codec() -> Optional[str]:
-    """The OEM code page cmd.exe and native Windows tools write to a pipe, as a Python codec name."""
     if sys.platform != "win32":
         return None
     try:
         import ctypes
         name = codecs.lookup(f"cp{ctypes.windll.kernel32.GetOEMCP()}").name
-    except Exception:  # noqa: BLE001 - an unknown code page keeps plain UTF-8
+    except Exception:  # noqa: BLE001
         return None
     return name
 
@@ -64,10 +63,7 @@ def _without_partial_utf8(data: bytes) -> int:
 
 
 def console_output_decoder(fallback: str) -> type[codecs.IncrementalDecoder]:
-    """Reads each line as UTF-8, else in ``fallback``; never raises.
-
-    Per line, not per rejected byte: much of GBK is valid UTF-8 and a cp932 trail byte can be ASCII.
-    """
+    """UTF-8 per line, else ``fallback``; never raises. Not per byte: cp932 trail bytes can be ASCII."""
 
     class ConsoleOutputDecoder(codecs.IncrementalDecoder):
         def __init__(self, errors: str = "replace") -> None:
@@ -81,7 +77,6 @@ def console_output_decoder(fallback: str) -> type[codecs.IncrementalDecoder]:
         ) -> str:
             data = self._pending + bytes(input)
             cut = len(data) if final else max(data.rfind(b"\n"), data.rfind(b"\r")) + 1
-            # \r and leading ASCII emit now, so prompts and progress bars still stream.
             cut = _ASCII_RUN.match(data, cut).end()
             if len(data) - cut >= _MAX_PENDING_LINE_BYTES:
                 cut = _without_partial_utf8(data)
@@ -123,7 +118,6 @@ _registered = False
 
 
 def console_output_encoding() -> str:
-    """Popen ``encoding=``: on Windows also reads cmd / native program output (OEM code page)."""
     global _registered
     if _oem_codec() is None:
         return "utf-8"
