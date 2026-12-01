@@ -6863,8 +6863,6 @@ def _reference_output_within(
     height: Optional[int],
     batch_size: int = 1,
 ) -> bool:
-    """Whether a reference request's output fits the family's default edit size (``edit_output_resolution``, by
-    area; at least the 1024x1024 bucket): its denoise is then priced from its tokens, not the pixel-scaled seed."""
     pixels = (
         max(64, int(width or DEFAULT_IMAGE_WIDTH))
         * max(64, int(height or DEFAULT_IMAGE_HEIGHT))
@@ -6877,7 +6875,7 @@ def _reference_output_within(
         name = (str(family or "").split() or [""])[0].lower()
         fam = next((f for f in _FAMILIES if str(f.name).lower() == name), None)
         side = int(getattr(fam, "edit_output_resolution", None) or 0) if fam is not None else 0
-    except Exception:  # noqa: BLE001 - unreadable: the 1024 bucket only
+    except Exception:  # noqa: BLE001
         side = 0
     return pixels <= max(DEFAULT_IMAGE_WIDTH * DEFAULT_IMAGE_HEIGHT, side * side)
 
@@ -7206,8 +7204,7 @@ def _measured_request_extra_mib(
                 return found
 
             own = _own(**sized)
-            # The token price yields only to a peak this workflow recorded, not to the static whole-render seed
-            # scaled by the output's pixels: encode and decode are priced by their own hooks (2048 edit: 8704 MiB).
+            # The token price yields only to this workflow's recorded peak, never to the pixel-scaled static seed.
             own_learned = _own(**{**sized, "static_seed": False}) if own is not None else None
             if own is not None:
                 # Learned workflow peak: condition images resident, so no allowance is charged.
@@ -7228,7 +7225,6 @@ def _measured_request_extra_mib(
         and base_need is not None
         and (
             int(base_need) <= int(headroom)
-            # a default edit (Qwen-Image-2.1: 2048x2048) prices its tokens, not the seed scaled by its pixels
             or _reference_output_within(family, width, height, batch_size)
         )
     ):
