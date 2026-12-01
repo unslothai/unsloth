@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Opt-in FlashInfer W4A16 forward for decode-sized NVFP4 rows on sm_120. CPU: routing, the 128x4 scale swizzle and
-# the operand plumbing (a stand-in mm_bf16_fp4 that undoes the swizzle); sm_120 GPU: parity with dense FlashInfer.
 import importlib.util
 import os
 import types
@@ -19,13 +17,12 @@ def N(monkeypatch):
     monkeypatch.setattr(nvfp4, "_IS_HIP", False)
     monkeypatch.setattr(nvfp4, "_fused_env", lambda: ("auto", None))
     monkeypatch.setattr(nvfp4, "_FLASHINFER_CACHE", {})
-    # CPU tensors stand in for an sm_120 weight; the capability is read once per weight.
     monkeypatch.setattr(nvfp4, "_weight_capability", lambda packed: (12, 0))
     return nvfp4
 
 
 def _unswizzle(sf, n, k_sf):
-    # flashinfer.gemm.gemm_bf16_fp4._unswizzle_sf_128x4 (FlashInfer 0.7.6), the layout FlashInfer reads.
+    # Mirrors flashinfer.gemm.gemm_bf16_fp4._unswizzle_sf_128x4 (FlashInfer 0.7.6).
     pad = (k_sf + 3) // 4
     rows = torch.arange(n)[:, None]
     cols = torch.arange(k_sf)[None, :]
@@ -103,10 +100,8 @@ def test_operands_are_cached_and_rebuilt_on_in_place_writes(N):
     scale.copy_((scale.float() * 0.5).to(torch.float8_e4m3fn))
     third = N._flashinfer_operands(packed, scale, gs)
     assert torch.equal(_unswizzle(third[0], 128, 16), scale.view(torch.uint8))
-    # Replaced operands stay alive while the scales do (a captured CUDA graph may still read them).
     retired = N._FLASHINFER_CACHE[id(scale)][6]
     assert retired[0] is first and retired[1] is second
-    # A replaced packed weight rebuilds too.
     assert N._flashinfer_operands(packed.clone(), scale, gs) is not third
 
 

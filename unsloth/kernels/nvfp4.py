@@ -668,16 +668,13 @@ def _nvfp4_matmul_dx_fused(grad, packed, scale, global_scale):
 _CONFIG_HOOK = _fused_config
 
 
-# Opt-in (UNSLOTH_NVFP4_FLASHINFER=1, FlashInfer >= 0.7.6 installed): decode-sized forwards on sm_120 / sm_121 run
-# FlashInfer's W4A16 GEMM (mm_bf16_fp4, backend cute-dsl-native) instead of the Triton kernel. RTX PRO 6000, Qwen3-8B
-# projections, rows 1-16: 2.0-2.3x the fused Triton forward; at 32+ rows it is slower, so only rows <= 16 go there.
-# Costs one 128x4-swizzled copy of each weight's block scales (1/16 byte per weight), built on first use.
+# Row cap: FlashInfer's W4A16 GEMM (sm_120/121) is slower than the Triton kernel at 32+ rows.
 _FLASHINFER_ENV = "UNSLOTH_NVFP4_FLASHINFER"
 _FLASHINFER_MAX_ROWS = 16
 _FLASHINFER_CAPS = ((12, 0), (12, 1))
-_FLASHINFER = None  # None: not checked yet; False: off or unavailable; else flashinfer.mm_bf16_fp4
+_FLASHINFER = None  # None = unchecked (not off); False = off or unavailable
 _FLASHINFER_CALLS = {"fwd": 0}
-_FLASHINFER_CACHE = {}  # id(scale) -> (scale ref, version, global_scale ref, version, (sf, alpha) or None, retired)
+_FLASHINFER_CACHE = {}
 
 
 def _flashinfer_mm():
@@ -688,7 +685,7 @@ def _flashinfer_mm():
             try:
                 from flashinfer import mm_bf16_fp4
 
-                # The cute-dsl-native backend (canonical packed weights, sm_120 / sm_121) is not in every release.
+                # Not every FlashInfer release has the cute-dsl-native backend; this import is the probe.
                 import flashinfer.gemm.kernels.native_bf16_fp4.runner  # noqa: F401
                 _FLASHINFER = mm_bf16_fp4
             except Exception:
@@ -697,7 +694,6 @@ def _flashinfer_mm():
 
 
 def _swizzle_128x4(scale, n, k_sf):
-    # Row-major (N, K / 16) E4M3 scales into FlashInfer's 128x4 swizzled layout (zero padded to 128 rows, 4 columns).
     pad = (k_sf + 3) // 4
     out = torch.zeros(((n + 127) // 128) * pad * 512, dtype = torch.uint8, device = scale.device)
     rows = torch.arange(n, device = scale.device)[:, None]
@@ -737,9 +733,6 @@ def _flashinfer_weight_ok(packed, scale, global_scale):
 
 
 def _flashinfer_operands(packed, scale, global_scale):
-    """(swizzled scales, alpha, K, device index) for this weight, or None when FlashInfer must not take it. The weight
-    checks run once per weight (with one host sync for the NaN / zero checks), so a decode call pays only the lookup;
-    the entry is rebuilt if the scales or the global scale are written in place or the packed weight is replaced."""
     key = id(scale)
     hit = _FLASHINFER_CACHE.get(key)
     if (
@@ -754,20 +747,19 @@ def _flashinfer_operands(packed, scale, global_scale):
     if scale.is_inference() or global_scale.is_inference():
         return None  # inference tensors have no version counter to key the cache on
     if scale.is_cuda and torch.cuda.is_current_stream_capturing():
-        return None  # the checks below sync: this call stays on the Triton path, the next eager call builds the entry
+        return None  # the checks below sync, which graph capture forbids; the next eager call builds the entry
     operands = None
     if _flashinfer_weight_ok(packed, scale, global_scale):
         n, k_sf = scale.shape
         gs = global_scale.reshape(-1)[:1].to(torch.float32)
-        # Dense computes scale / global_scale per element: NaN scale codes and a zero or non-finite global scale
-        # stay there.
+        # Dense propagates NaN scales and a zero or non-finite global scale; keep those on the dense path.
         bad = (
             torch.isnan(scale.to(torch.float32)).any() | ~torch.isfinite(gs).all() | (gs == 0).any()
         )
         if not bool(bad):
             sf = _swizzle_128x4(scale, n, k_sf)
             operands = (sf, (1.0 / gs).contiguous(), packed.shape[1] * 2, packed.get_device())
-    # A captured CUDA graph may still read the operands this entry replaces: they live as long as the scales do.
+    # Replaced operands live as long as the scales: a captured CUDA graph may still read them.
     retired = () if hit is None or hit[0]() is not scale else hit[6] + (hit[5],)
     _FLASHINFER_CACHE[key] = (
         weakref.ref(scale, lambda _, key = key: _FLASHINFER_CACHE.pop(key, None)),
@@ -782,8 +774,6 @@ def _flashinfer_operands(packed, scale, global_scale):
 
 
 def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
-    """The FlashInfer forward, or None for the Triton / dense path. Cheap rejections first: training-sized rows pay
-    a few attribute reads, decode rows one dictionary lookup on top."""
     global _FLASHINFER
     mm = _FLASHINFER if _FLASHINFER is not None else _flashinfer_mm()
     if not mm or X.dtype != torch.bfloat16 or packed.dim() != 2:
@@ -803,7 +793,7 @@ def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
     except torch.cuda.OutOfMemoryError:
         raise
     except Exception as error:
-        # A FlashInfer refusal (its checks run before any launch) turns the route off for the process.
+        # Refusals raise before any launch, so falling back is safe; any other error disables the route.
         _FLASHINFER = False
         print(f"Unsloth: FlashInfer NVFP4 forward failed ({error!r}); using the Triton kernel.")
         return None
