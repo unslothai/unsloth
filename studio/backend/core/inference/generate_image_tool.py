@@ -124,16 +124,22 @@ def chat_loras(status: Optional[dict]) -> list[_ChatLora]:
     from core.inference import diffusion_lora
     from hub.services.models import account_access
 
-    baked = _load_specs(status, "baked_lora_specs")
-    quant = str(status.get("transformer_quant") or "").strip().lower()
-    if baked or quant in _BAKING_SCHEMES:
-        return [_ChatLora(i, i, w or 1.0) for i, w in baked]
-    managed = account_access.managed_account()
     try:
         entries = diffusion_lora.list_loras(family = family)
     except Exception as exc:  # noqa: BLE001
         logger.debug("generate_image: LoRA discovery failed: %s", exc)
         entries = []
+    baked = _load_specs(status, "baked_lora_specs")
+    quant = str(status.get("transformer_quant") or "").strip().lower()
+    if baked or quant in _BAKING_SCHEMES:
+        known = {entry.id: entry for entry in entries}
+        return [
+            _ChatLora(i, known[i].display_name, w or 1.0, _trigger_of(known[i]))
+            if i in known
+            else _ChatLora(i, i, w or 1.0)
+            for i, w in baked
+        ]
+    managed = account_access.managed_account()
     offers: dict[str, _ChatLora] = {}
     for entry in entries:
         # Pairs are video-only; step-distill needs the Images page's steps and guidance.

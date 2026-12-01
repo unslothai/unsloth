@@ -94,14 +94,16 @@ def test_loads_that_cannot_take_a_chat_lora_do_not_advertise_one(engine, status)
 
 
 def test_a_baked_build_offers_only_its_baked_adapters(engine):
-    _install("home-renovator")
+    _install("home-renovator", trigger = "hmrnv style")
     _install("other-style")
     status = {
         **LORA_STATUS,
         "transformer_quant": "int8",
         "baked_lora_specs": [{"id": "home-renovator", "weight": 1.0}],
     }
-    assert _props(status)["loras"]["items"]["properties"]["id"]["enum"] == ["home-renovator"]
+    loras = _props(status)["loras"]
+    assert loras["items"]["properties"]["id"]["enum"] == ["home-renovator"]
+    assert 'trigger "hmrnv style"' in loras["description"]
 
 
 def test_hub_catalog_adapters_are_offered_only_once_downloaded(engine, monkeypatch):
