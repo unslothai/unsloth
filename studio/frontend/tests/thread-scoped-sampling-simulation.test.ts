@@ -457,6 +457,26 @@ test("Forget while a chat's settings are still loading leaves that chat's stored
   }
 });
 
+test("a custom Min P chosen after a save that left Min P to the server survives Forget", async () => {
+  const w = await raceWorld();
+  await w.store().hydratePersistedSettings();
+  w.store().setParams(
+    { ...w.store().params, ...MODEL_DEFAULTS, checkpoint: QWEN },
+    { fromModelDefaults: true },
+  );
+  const forgotten = { temperature: 0.23, topP: 0.62 };
+  w.store().setRememberedParamsForModel(QWEN, { ...forgotten, minPMode: "server-default" });
+  w.store().setParams(
+    { ...w.store().params, minP: 0.2, minPMode: "custom" },
+    { minPChoiceEdited: true },
+  );
+  w.store().forgetRememberedSamplingForModel(QWEN, forgotten);
+  const row = w.store().paramsByModel[QWEN];
+  assert.equal(row?.minP, 0.2);
+  assert.equal(row?.minPMode, "custom");
+  assert.equal(row?.temperature, undefined);
+});
+
 test("a slider moved while the Forget request is out stays in model memory", async (t) => {
   enableCountedTimers(t);
   const w = await raceWorld();
@@ -590,6 +610,9 @@ test("Forget returns a new chat's forgotten sliders to the model's own", async (
   };
   assert.equal(saved.inferenceParams.temperature, MODEL_DEFAULTS.temperature);
   assert.equal(saved.inferenceParams.topK, 17);
+  // The returned recommendation is the model's own, not an override to replay.
+  assert.equal(w.store().paramsByModel[QWEN]?.temperature, undefined);
+  assert.equal(w.store().paramsByModel[QWEN]?.presencePenalty, undefined);
 });
 
 test("Forget inside a chat returns only the next new chat's forgotten sliders", async (t) => {

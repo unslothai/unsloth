@@ -6132,12 +6132,19 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         new Set<string>(SAVED_SAMPLING_KEYS);
       samplingForgetsInFlight.delete(modelId);
       const row = state.paramsByModel[modelId];
+      // A save leaves Min P out when the server picks it, so that counts as the saved mode.
+      const savedMinPMode = forgotten?.minP === undefined ? "server-default" : "custom";
+      const minPMoved =
+        (row?.minPMode !== undefined && row.minPMode !== savedMinPMode) ||
+        (savedMinPMode === "custom" && row?.minP !== undefined && row.minP !== forgotten?.minP);
       for (const key of forgotten && row ? [...keys] : []) {
-        const field = (key === "minPMode" ? "minP" : key) as keyof PersistedInferenceParams;
-        const saved = forgotten?.[field];
-        if (saved !== undefined && row[field] !== undefined && row[field] !== saved) {
-          keys.delete(key);
-        }
+        const moved =
+          key === "minP" || key === "minPMode"
+            ? minPMoved
+            : row[key as keyof PersistedInferenceParams] !== undefined &&
+              forgotten?.[key] !== undefined &&
+              row[key as keyof PersistedInferenceParams] !== forgotten[key];
+        if (moved) keys.delete(key);
       }
       const chatOpen =
         state.activeThreadId !== null &&
@@ -6200,12 +6207,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       stale.filter(([key, value]) => shown[key] !== value),
     ) as PersistedInferenceParams;
     if (hasKeys(returned)) {
-      if (newChat) {
-        state.setParams({ ...state.params, ...returned });
-      } else {
-        saveSettingsPatch({ inferenceParams: returned });
-        noteThreadScopedDefaults(returned);
-      }
+      // Not an edit: model memory would pin this recommendation over later ones.
+      if (newChat) state.setParams({ ...state.params, ...returned }, { persist: false });
+      saveSettingsPatch({ inferenceParams: returned });
+      noteThreadScopedDefaults(returned);
     }
     get().releasePresetEditedKeys(stale.map(([key]) => key));
   },
