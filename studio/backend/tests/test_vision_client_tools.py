@@ -1642,6 +1642,13 @@ def test_the_nudge_retry_skips_the_image_marker_on_a_text_only_fallback():
                 assert not any(p.get("type") == "image" for p in body), message
 
 
+_SHOT_CALL = {
+    "id": "c1",
+    "type": "function",
+    "function": {"name": "mcp__s__shot", "arguments": "{}"},
+}
+
+
 def test_an_earlier_attachment_keeps_its_own_turn_against_a_newer_replay():
     """An earlier attachment keeps its own image turn; pre-added markers swapped the pictures."""
     from core.inference.mcp_images import placeholder_turn
@@ -1802,3 +1809,31 @@ def test_an_image_sent_apart_from_its_question_renders_on_a_strict_template(turn
 
     [user] = [m for m in seen["messages"] if m["role"] == "user"]
     assert user["content"] == merged
+
+
+def test_a_merged_run_keeps_the_attachment_on_the_turn_that_sent_it():
+    from core.inference.mcp_images import placeholder_turn
+
+    backend, seen = _vision_probe()
+    attachment, replayed = object(), object()
+    _drain(
+        backend,
+        messages = [
+            {"role": "user", "content": "first note"},
+            {"role": "user", "content": "second note"},
+            {"role": "assistant", "content": "ok"},
+            {"role": "user", "content": "here is my photo"},
+            {"role": "assistant", "content": "", "tool_calls": [_SHOT_CALL]},
+            {"role": "tool", "tool_call_id": "c1", "content": "[1 image returned]"},
+            placeholder_turn(1, 1),
+            {"role": "user", "content": "which one is bluer?"},
+        ],
+        image = attachment,
+        images = [replayed],
+        image_ordinal = 2,
+    )
+
+    assert seen["images"] == [attachment, replayed]
+    users = [m["content"] for m in seen["messages"] if m["role"] == "user"]
+    assert users[0] == [{"type": "text", "text": "first note\n\nsecond note"}]
+    assert users[1] == [{"type": "text", "text": "here is my photo"}, {"type": "image"}]

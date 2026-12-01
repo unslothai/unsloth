@@ -2809,13 +2809,20 @@ def merge_user_content(a: Any, b: Any) -> Any:
             return list(c)
         return [{"type": "text", "text": str(c)}]
 
-    def _text(part: Any) -> Any:
-        return part.get("text") if isinstance(part, dict) and part.get("type") == "text" else None
+    def _prose(part: Any) -> Any:
+        from core.inference.mcp_images import _is_image_turn_note
+        text = part.get("text") if isinstance(part, dict) and part.get("type") == "text" else None
+        # A tool picture's note stays its own part: image trimming finds it by its prefix.
+        return (
+            text
+            if isinstance(text, str) and text.strip() and not _is_image_turn_note(text)
+            else None
+        )
 
     head, tail = _parts(a), _parts(b)
-    if head and tail and isinstance(_text(head[-1]), str) and isinstance(_text(tail[0]), str):
+    if head and tail and _prose(head[-1]) and _prose(tail[0]):
         # Templates concatenate text parts bare, which would glue the two turns' words together.
-        seam = {**head[-1], "text": _text(head[-1]) + "\n\n" + _text(tail[0])}
+        seam = {**head[-1], "text": _prose(head[-1]) + "\n\n" + _prose(tail[0])}
         return [*head[:-1], seam, *tail[1:]]
     return head + tail
 

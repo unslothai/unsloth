@@ -10667,6 +10667,11 @@ class TestMergeUserContent:
         out = _merge_user_content([img, {"type": "text", "text": "receipt."}], "Total?")
         assert out == [img, {"type": "text", "text": "receipt.\n\nTotal?"}]
 
+    @pytest.mark.parametrize("head", ["", "Images returned by the tool call above:"])
+    def test_an_empty_or_tool_note_part_is_not_joined(self, head):
+        out = _merge_user_content([{"type": "image"}, {"type": "text", "text": head}], "Total?")
+        assert out[-2:] == [{"type": "text", "text": head}, {"type": "text", "text": "Total?"}]
+
 
 class TestCoalesceConsecutiveUserTurns:
     def test_merges_two_string_user_turns(self):
