@@ -30,6 +30,8 @@ from .test_llama_cpp_tool_loop import (
     _usage_done,
 )
 from .test_sf_client_tools_passthrough import (
+    LOOKUP_TOOL,
+    _CALL_XML,
     _ScriptedBackend,
     _ToolLoopBackend,
     _call,
@@ -504,3 +506,26 @@ def test_safetensors_tool_loop_counts_reasoning_from_earlier_passes(monkeypatch)
     )
     assert body["choices"][0]["message"]["content"] == "a" * 10
     assert body["usage"]["completion_tokens_details"] == _details(30)
+
+
+def test_safetensors_nudge_keeps_the_dropped_attempts_reasoning(monkeypatch):
+    replies = iter(["<think>" + "r" * 30 + "</think>" + '<tool_call>{"name": "lookup"', _CALL_XML])
+    usage = {"prompt_tokens": 5, "completion_tokens": 20, "total_tokens": 25}
+    backend = _ScriptedBackend(
+        lambda messages, tools: [next(replies)],
+        stats = [{"usage": usage}, {"usage": usage}],
+    )
+    body = _json_body(
+        _call(
+            _request(
+                tools = [LOOKUP_TOOL], stream = False, nudge_tool_calls = True, enable_thinking = True
+            ),
+            monkeypatch,
+            backend,
+            supports_reasoning = True,
+        )
+    )
+    assert len(backend.calls) == 2
+    assert not body["choices"][0]["message"].get("reasoning_content")
+    assert body["usage"]["completion_tokens"] == 40
+    assert body["usage"]["completion_tokens_details"]["reasoning_tokens"] > 0
