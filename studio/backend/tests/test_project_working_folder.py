@@ -395,6 +395,32 @@ def test_a_null_folder_sandbox_patch_is_refused(env):
     assert err.value.status_code == 400
 
 
+def test_an_api_caller_cannot_change_the_folder_sandbox(env):
+    from routes import chat_history
+    from utils.account_context import OWNER, as_api_caller, run_as
+
+    _keep_sandbox(env)
+    for on in (False, True):
+        with pytest.raises(HTTPException) as err:
+            run_as(
+                as_api_caller(OWNER),
+                chat_history.patch_project,
+                "p1",
+                chat_history.ChatProjectPatch(sandboxWorkingFolder = on),
+                current_subject = "u",
+            )
+        assert err.value.status_code == 403
+    assert studio_db.get_chat_project("p1")["sandboxWorkingFolder"] is True
+    renamed = run_as(
+        as_api_caller(OWNER),
+        chat_history.patch_project,
+        "p1",
+        chat_history.ChatProjectPatch(name = "Renamed"),
+        current_subject = "u",
+    )
+    assert renamed.name == "Renamed"
+
+
 def test_a_project_can_keep_the_os_sandbox_in_the_users_folder(env, monkeypatch):
     from core.inference import os_sandbox
 
