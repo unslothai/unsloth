@@ -26,6 +26,16 @@ test("deep research and browser use are menu items, shown by default", () => {
   assert.equal(pins.browserUse, true);
 });
 
+test("memory starts under More, after MCP, and joins an older saved menu after skills", () => {
+  const { pins, order } = usePlusMenuPrefsStore.getInitialState();
+  assert.equal(pins.memory, false);
+  const { overflow } = splitPlusMenuItems(order, pins);
+  assert.equal(overflow[overflow.indexOf("mcp") + 1], "memory");
+  const saved = PLUS_MENU_ORDER.filter((id) => id !== "memory").reverse();
+  const restored = normalizePlusMenuOrder(saved);
+  assert.equal(restored[restored.indexOf("skills") + 1], "memory");
+});
+
 test("a saved order drops unknown ids and slots new ones after their default neighbour", () => {
   // Saved before this release: no deep research or browser use, one retired id.
   const saved = ["skills", "chatWithFiles", "retired", "mcp", "skills"];

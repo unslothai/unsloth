@@ -54,6 +54,7 @@ __all__ = [
 
 _UNSET = object()
 _LAYOUT = _UNSET
+_LAYOUT_SIGNATURE = None  # parallel_env.layout_signature() when _LAYOUT was read
 _DEPTH = {"load": 0, "peft": 0}
 _DDP_MESH = "_unsloth_tp_ddp_mesh"
 
@@ -61,21 +62,25 @@ _DDP_MESH = "_unsloth_tp_ddp_mesh"
 from ..parallel_env import PP_SCHEDULES as _PP_SCHEDULES  # noqa: F401  (old import path)
 from ..parallel_env import ParallelLayout as TPEnvLayout
 from ..parallel_env import _int_env  # noqa: F401
+from ..parallel_env import layout_signature as _layout_signature
 from ..parallel_env import read_layout as _read_layout
 
 
 def env_layout():
     """The layout from UNSLOTH_TP_SIZE (read once), or None when tensor parallelism is not requested."""
-    global _LAYOUT
+    global _LAYOUT, _LAYOUT_SIGNATURE
     if _LAYOUT is _UNSET:
-        _LAYOUT = _read_layout()
+        layout = _read_layout()
+        _LAYOUT_SIGNATURE = _layout_signature()
+        _LAYOUT = layout
     return _LAYOUT
 
 
 def _reset_env_layout():
     """Tests: read the environment again."""
-    global _LAYOUT
+    global _LAYOUT, _LAYOUT_SIGNATURE
     _LAYOUT = _UNSET
+    _LAYOUT_SIGNATURE = None
 
 
 def env_hint():
@@ -121,10 +126,20 @@ _REFUSED_LOAD_FLAGS = (
     # Refused again at Trainer init ("tp / pp x precision"); here before any shard is read.
     ("float8_training", "fp8 training (float8_training; UNSLOTH_FSDP2=1 trains it data parallel)"),
 )
+# Expert parallel (UNSLOTH_EP_SIZE): 8-bit weights and fp8 training have no ep cell in the capability registry.
+_REFUSED_EP_LOAD_FLAGS = (
+    ("load_in_8bit", "8-bit weights (load_in_8bit = True; load in 4-bit or 16-bit)"),
+    ("float8_training", "fp8 training (float8_training; UNSLOTH_FSDP2=1 trains it data parallel)"),
+)
 _REFUSED_PIPELINE_LOAD_FLAGS = (
     ("full_finetuning", "full finetuning (full_finetuning = True; use UNSLOTH_FSDP2=1 instead)"),
     ("qat_scheme", "QAT (qat_scheme)"),
 )
+
+
+def _gguf_packed_asked(values):
+    """The loader's rule (check_gguf_packed_request): `gguf_packed = True` together with a gguf_file."""
+    return bool(values.get("gguf_packed")) and bool(values.get("gguf_file"))
 
 
 def _bound(fn, args, kwargs):
@@ -163,17 +178,37 @@ def tensor_parallel_env_load(fn):
         if layout is None and not _DEPTH["load"]:
             from .ep_native import ep_env_size
             if ep_env_size() > 1:  # expert parallel (UNSLOTH_EP_SIZE): the experts load per rank
-                from .ep_native import ep_env_load, ep_refuse_fast_inference
+                from .ep_native import (
+                    ep_env_load,
+                    ep_refuse_fast_inference,
+                    ep_refuse_offload_layers,
+                    ep_refuse_per_expert_lists,
+                )
 
-                ep_refuse_fast_inference(_bound(fn, args, kwargs))
+                from .tp_native import refuse_hf_distributed_kwargs
 
                 values = _bound(fn, args, kwargs)
+                ep_refuse_fast_inference(values)
+                ep_refuse_offload_layers(values)
+                refused = [what_ for key, what_ in _REFUSED_EP_LOAD_FLAGS if values.get(key)]
+                if refused:
+                    raise NotImplementedError(
+                        f"Unsloth: UNSLOTH_EP_SIZE={ep_env_size()} (expert parallel) does not support "
+                        + "; ".join(refused)
+                        + ". Unset UNSLOTH_EP_SIZE (or ep in UNSLOTH_PARALLEL) to run this script with DDP "
+                        "or UNSLOTH_FSDP2=1."
+                    )
+                # Every branch, the whole adapter / QAT load included: apply_expert_parallel shards it later.
+                refuse_hf_distributed_kwargs(values, "expert parallel", "apply_expert_parallel")
                 sharded = not _is_adapter(values) and values.get("qat_scheme") is None
                 _DEPTH["load"] += 1
                 try:
-                    return ep_env_load(fn, args, kwargs, sharded)
+                    loaded = ep_env_load(fn, args, kwargs, sharded)
                 finally:
                     _DEPTH["load"] -= 1
+                # Refuse now, not at get_peft_model: a load_in_4bit gpt-oss has per-expert Linear4bit lists.
+                ep_refuse_per_expert_lists(loaded[0] if isinstance(loaded, tuple) else loaded)
+                return loaded
         if layout is None or _DEPTH["load"]:
             return fn(*args, **kwargs)
         values = _bound(fn, args, kwargs)
@@ -188,6 +223,14 @@ def tensor_parallel_env_load(fn):
             layout.pp > 1
         ):  # tensor parallel alone trains these; pipeline parallel v1 trains LoRA adapters
             refused += [what_ for key, what_ in _REFUSED_PIPELINE_LOAD_FLAGS if values.get(key)]
+        if layout.tp > 1 and _gguf_packed_asked(values):
+            # Before the load: tensor parallel shards dense weights only (apply_tensor_parallel refuses them too).
+            refused.append(
+                "packed GGUF weights (gguf_packed = True; load the gguf_file without gguf_packed to dequantize it "
+                "to 16-bit for tensor parallel"
+                + (", or set UNSLOTH_TP_SIZE=1 and keep UNSLOTH_PP_SIZE" if layout.pp > 1 else "")
+                + ")"
+            )
         if refused:
             raise NotImplementedError(
                 f"Unsloth: {layout.env_vars} ({what}) does not support "
@@ -223,8 +266,14 @@ def tensor_parallel_env_load(fn):
                     out = fn(*args, **kwargs)
                 else:
                     from .pp_load import _pipeline_loading
+                    from .pp_native import PPConfig
+
+                    v = getattr(layout, "stages_per_rank", None)
                     with _pipeline_loading(
-                        lambda: layout.pp_mesh, layout.schedule, None, auto = True
+                        lambda: layout.pp_mesh,
+                        layout.schedule,
+                        None if v is None else PPConfig(stages_per_rank = v),
+                        auto = True,
                     ):
                         out = fn(*args, **kwargs)
             finally:
@@ -363,8 +412,9 @@ def tensor_parallel_env_peft(fn):
     def get_peft_model(*args, **kwargs):
         layout = env_layout()
         if layout is None and not _DEPTH["peft"]:
-            from .ep_native import ep_env_apply, ep_env_size
+            from .ep_native import ep_env_apply, ep_env_size, ep_refuse_offload_layers
             if ep_env_size() > 1:  # expert parallel: shard the experts once LoRA is attached
+                ep_refuse_offload_layers(_bound(fn, args, kwargs))
                 _DEPTH["peft"] += 1
                 try:
                     out = fn(*args, **kwargs)
@@ -402,7 +452,7 @@ def _levels(model):
 def parallel_env_requested():
     return any(
         str(os.environ.get(name, "")).strip() not in ("", "1")
-        for name in ("UNSLOTH_TP_SIZE", "UNSLOTH_PP_SIZE", "UNSLOTH_CP_SIZE")
+        for name in ("UNSLOTH_TP_SIZE", "UNSLOTH_PP_SIZE", "UNSLOTH_CP_SIZE", "UNSLOTH_EP_SIZE")
     )
 
 
