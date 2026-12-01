@@ -65,6 +65,7 @@ INT8_LORA_STATS = {
     "x_quant": 0,  # eager activation-quant requests
     "x_quant_shared": 0,  # of those, served by the previous projection's quantization
     "x_quant_kernel": 0,  # activation quantizations actually run (eager and compiled)
+    "fwd_int_mm": 0,
 }
 # Below this many rows (tokens in the call) the activation quantization costs more than the int8 GEMM saves
 # (RTX PRO 6000, Qwen3 / Llama layers): those calls run the 16-bit GEMM on the 16-bit (or dequantized) weight.
@@ -97,6 +98,8 @@ def _one_pass_block(n) -> Optional[int]:
 # Triton >= 3.8's sm_8x prefetch pass splits 8-bit dots and the tiles spill (0.2x bf16 on A100); skipping it for
 # these kernels gives 1.5x bf16 on A100 / 1.7x on L4, bit-identical. Older Triton keeps it (3.2 is faster with it).
 _SKIP_PREFETCH = os.environ.get("UNSLOTH_INT8_LORA_SKIP_PREFETCH", "1") != "0"
+# sm_75 has no Triton int8 MMA, so its forward runs on cuBLAS torch._int_mm.
+_SM75 = os.environ.get("UNSLOTH_INT8_LORA_SM75", "1") != "0"
 
 
 def _triton_version():
@@ -119,14 +122,13 @@ def _count(key):
 
 
 class _Arch(tuple):
-    """Per-device launch configuration: (prefetch_off, dgrad_tile, rowq_one_pass, rotq_one_pass)."""
-
     __slots__ = ()
 
     prefetch_off = property(lambda self: self[0])
     dgrad_tile = property(lambda self: self[1])
     rowq_one_pass = property(lambda self: self[2])
     rotq_one_pass = property(lambda self: self[3])
+    cublas = property(lambda self: self[4])
 
 
 def _arch_for(cap) -> _Arch:
@@ -137,7 +139,8 @@ def _arch_for(cap) -> _Arch:
         sm8x and _SKIP_PREFETCH and _TRITON_SPLITS_8BIT_PREFETCH and _install_prefetch_skip()
     )
     dgrad_tile = _DGRAD_TILE_SM80 if prefetch_off and cap == (8, 0) else _DGRAD_TILE
-    return _Arch((prefetch_off, dgrad_tile, sm8x, cap == (8, 9)))
+    sm75 = cap == (7, 5)
+    return _Arch((prefetch_off, dgrad_tile, sm8x or sm75, cap == (8, 9), sm75))
 
 
 _ARCH = {}
@@ -206,12 +209,18 @@ def int8_lora_supported(device) -> Optional[str]:
         return "Triton is not installed (on Windows: pip install triton-windows)"
     if device.type != "cuda" or is_rocm_torch(torch):
         return f"needs an NVIDIA GPU (got {device})"
-    cap = tuple(torch.cuda.get_device_capability(device))
-    if cap < (8, 0):
-        return "needs int8 tensor cores with Triton int8 dot support (compute capability 8.0+)"
-    if cap[0] >= 10 and _triton_version() < (3, 3):
+    capability = tuple(torch.cuda.get_device_capability(device))
+    if capability == (7, 5):
+        if not _SM75:
+            return "the sm_75 cuBLAS int8 path is off (UNSLOTH_INT8_LORA_SM75=0)"
+        if not hasattr(torch, "_int_mm"):
+            return "sm_75 needs torch._int_mm (cuBLAS int8 GEMM)"
+        return None
+    if capability < (8, 0):
+        return "needs int8 tensor cores (compute capability 7.5+)"
+    if capability[0] >= 10 and _triton_version() < (3, 3):
         # Triton 3.2 aborts the process (an assert, past any try / except) lowering tl.dot for sm_100 / sm_120.
-        return f"Triton {triton.__version__} cannot build tl.dot for sm_{cap[0]}{cap[1]} (needs Triton 3.3+)"
+        return f"Triton {triton.__version__} cannot build tl.dot for sm_{capability[0]}{capability[1]} (needs Triton 3.3+)"
     return None
 
 
@@ -481,6 +490,51 @@ if triton is not None:
             c_ptr + offs_m[:, None] * K + offs_k[None, :], z.to(c_ptr.dtype.element_ty), mask = mask
         )
 
+    @triton.jit(do_not_specialize = ["M"])
+    def _int8_scale_epilogue_kernel(
+        acc_ptr,
+        as_ptr,
+        bs_ptr,
+        d_ptr,
+        c_ptr,
+        M,
+        N,
+        stride_d,
+        HAS_D: tl.constexpr,  # add d (the LoRA term)
+        BLOCK_M: tl.constexpr,  # rows per program, fixed 32
+        BLOCK_N: tl.constexpr,  # columns per program, fixed 128
+    ):
+        offs_m = tl.program_id(0).to(tl.int64) * BLOCK_M + tl.arange(0, BLOCK_M)
+        offs_n = tl.program_id(1).to(tl.int64) * BLOCK_N + tl.arange(0, BLOCK_N)
+        mask = (offs_m[:, None] < M) & (offs_n[None, :] < N)
+        acc = tl.load(acc_ptr + offs_m[:, None] * N + offs_n[None, :], mask = mask, other = 0)
+        xs = tl.load(as_ptr + offs_m, mask = offs_m < M, other = 0.0)
+        ws = tl.load(bs_ptr + offs_n, mask = offs_n < N, other = 0.0)
+        y = acc.to(tl.float32) * xs[:, None] * ws[None, :]
+        if HAS_D:
+            y += tl.load(
+                d_ptr + offs_m[:, None] * stride_d + offs_n[None, :], mask = mask, other = 0.0
+            ).to(tl.float32)
+        tl.store(
+            c_ptr + offs_m[:, None] * N + offs_n[None, :], y.to(c_ptr.dtype.element_ty), mask = mask
+        )
+
+    @triton.jit
+    def _int8_dequant_rows_kernel(
+        q_ptr,
+        s_ptr,
+        o_ptr,
+        K,
+        BLOCK: tl.constexpr,  # columns per program, fixed 2048
+    ):
+        row = tl.program_id(0).to(tl.int64)
+        offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+        mask = offs < K
+        q = tl.load(q_ptr + row * K + offs, mask = mask, other = 0).to(tl.float32)
+        tl.store(
+            o_ptr + row * K + offs, (q * tl.load(s_ptr + row)).to(o_ptr.dtype.element_ty), mask = mask
+        )
+
 
 def _device_ctx(t):
     return torch.cuda.device(t.device) if _MULTI_GPU else contextlib.nullcontext()
@@ -491,6 +545,8 @@ def quantize_rotated_rows(x: torch.Tensor):
     M, K = x.shape
     if x.stride(1) != 1:
         x = x.contiguous()
+    if _arch(x.device).cublas:
+        return _quantize_rotated_rows_cublas(x)
     q = torch.empty((M, K), device = x.device, dtype = torch.int8)
     s = torch.empty((M,), device = x.device, dtype = torch.float32)
     h = _hadamard_pm1(x.device, x.dtype)
@@ -527,6 +583,35 @@ def quantize_rotated_rows(x: torch.Tensor):
     return q, s
 
 
+_SM75_CONST = {}
+
+
+def _sm75_const(
+    kind,
+    device,
+    dtype,
+    n = 0,
+):
+    key = (kind, device, dtype, n)
+    t = _SM75_CONST.get(key)
+    if t is None:
+        if kind == "c":
+            t = torch.full((n,), math.sqrt(GROUP), device = device, dtype = torch.float32)
+        else:
+            h = _hadamard_pm1(device, torch.float32)
+            t = (h / GROUP) if kind == "h" else (h.t() / math.sqrt(GROUP))
+            t = t.to(dtype).contiguous()
+        t = _SM75_CONST[key] = t
+    return t
+
+
+def _quantize_rotated_rows_cublas(x: torch.Tensor):
+    """Rotate by H / 128 (no fp16 overflow); the sqrt(128) column scale restores H / sqrt(128)."""
+    M, K = x.shape
+    xr = torch.mm(x.reshape(-1, GROUP), _sm75_const("h", x.device, x.dtype)).view(M, K)
+    return quantize_rows_scaled(xr, _sm75_const("c", x.device, torch.float32, K))
+
+
 def quantize_rows_scaled(x: torch.Tensor, col_scale: torch.Tensor):
     """x [M, N] 16-bit, col_scale fp32 [N] -> (int8 codes of x * col_scale per row [M, N], fp32 scales [M])."""
     M, N = x.shape
@@ -561,9 +646,39 @@ def quantize_rows_scaled(x: torch.Tensor, col_scale: torch.Tensor):
     return q, s
 
 
+def _mm_cublas(xq, xs, wq, ws, delta, out_dtype):
+    M, K = xq.shape
+    N = wq.shape[0]
+    if M > 16:
+        acc = torch._int_mm(xq, wq.t())
+    else:  # cuBLAS int8 needs more than 16 rows: pad to 17
+        padded = xq.new_zeros((17, K))
+        padded[:M] = xq
+        acc = torch._int_mm(padded, wq.t())[:M]
+    out = torch.empty((M, N), device = xq.device, dtype = out_dtype)
+    if delta is not None and delta.stride(-1) != 1:
+        delta = delta.contiguous()
+    d = delta if delta is not None else out
+    bm, bn = 32, 128
+    with _device_ctx(xq):
+        _launch(
+            _int8_scale_epilogue_kernel,
+            ((M + bm - 1) // bm, (N + bn - 1) // bn),
+            (acc, xs, ws, d, out, M, N, d.stride(0)),
+            5,
+            {"HAS_D": delta is not None, "BLOCK_M": bm, "BLOCK_N": bn},
+            xq.device.index,
+            num_warps = 4,
+        )
+    return out
+
+
 def _mm(xq, xs, wq, ws, delta, out_dtype):
     M, K = xq.shape
     N = wq.shape[0]
+    if _arch(xq.device).cublas:
+        _count("fwd_int_mm")
+        return _mm_cublas(xq, xs, wq, ws, delta, out_dtype)
     out = torch.empty((M, N), device = xq.device, dtype = out_dtype)
     bm, bn, bk, gm, warps, stages = _TILE
     if delta is not None and delta.stride(-1) != 1:
@@ -722,6 +837,10 @@ def int8_lora_dgrad(
     """dy [M, N] (16-bit) @ W (+ delta [M, K]) -> [M, K] in dy.dtype. wqt: the cached wq.T (contiguous), else
     transposed here (1 byte per weight, a few percent of the GEMM)."""
     _count("dgrad")
+    if _arch(dy.device).cublas:
+        # sm_75: no int8 dgrad (no fast un-rotation); 16-bit GEMM on the dequantized weight.
+        w = dequantize_weight(wq, ws, dy.dtype)
+        return torch.mm(dy, w) if delta is None else torch.addmm(delta, dy, w)
     if wqt is None:
         wqt = _fp8.fp8_transpose(wq)
     dyq, dys = quantize_rows_scaled(dy, ws)
@@ -748,6 +867,20 @@ def quantize_weight(weight: torch.Tensor, rows_per_chunk: int = 4096):
 def dequantize_weight(wq: torch.Tensor, ws: torch.Tensor, dtype):
     """The weight the int8 GEMMs use: (wq * ws) @ H.T, in `dtype`."""
     N, K = wq.shape
+    if dtype in (torch.float16, torch.bfloat16) and triton is not None and _arch(wq.device).cublas:
+        wr = torch.empty((N, K), device = wq.device, dtype = dtype)
+        block = 2048
+        with _device_ctx(wq):
+            _launch(
+                _int8_dequant_rows_kernel,
+                (N, (K + block - 1) // block),
+                (wq, ws, wr, K),
+                3,
+                {"BLOCK": block},
+                wq.device.index,
+                num_warps = 4,
+            )
+        return torch.mm(wr.view(-1, GROUP), _sm75_const("hT", wq.device, dtype)).view(N, K)
     h = _hadamard_pm1(wq.device, torch.float32) / math.sqrt(GROUP)
     w = (wq.float() * ws[:, None]).view(N, K // GROUP, GROUP) @ h.t()
     return w.view(N, K).to(dtype)
@@ -807,6 +940,14 @@ class Int8LoRABaseState(Fp8LoRABaseState):
                 out["master_device"] = size
         return out
 
+    def _int8_dgrad(self, dY, W):
+        """Int8 dgrad, except on sm_75 with a usable resident 16-bit master (exact and free)."""
+        if not self._use_fp8(dY):
+            return False
+        return not _arch(dY.device).cublas or (
+            W is None or self.offloaded or W.device != self.device
+        )
+
     def _use_fp8(self, X):
         # Offloaded master: the 16-bit path would rebuild the dense weight every call, so any row count runs int8.
         return X.dtype in (torch.bfloat16, torch.float16) and (
@@ -821,13 +962,14 @@ class Int8LoRABaseState(Fp8LoRABaseState):
     ):
         shape = X.shape
         X2 = X.reshape(-1, shape[-1])
-        if not self._use_fp8(X2):
-            if _is_transposed(W):
+        transposed = _is_transposed(W)
+        if not self._use_fp8(X2) or (transposed and not self._int8_dgrad(X2, W)):
+            if transposed:
                 _count("dgrad_16bit")
             else:
                 _count("fwd_16bit")
             result = torch.matmul(X2, self._dense(W).t().to(X2.dtype))
-        elif _is_transposed(W):
+        elif transposed:
             result = int8_lora_dgrad(X2, self.wq, self.ws, self.wqt, None)
         else:
             result = int8_lora_fwd(X2, self.wq, self.ws)
@@ -845,17 +987,18 @@ class Int8LoRABaseState(Fp8LoRABaseState):
     ):
         delta = X.new_empty((X.shape[0], Bt.shape[1]))
         delta.addmm_(XA, Bt, alpha = alpha, beta = 0)
-        if not self._use_fp8(X):
-            _count("dgrad_16bit" if _is_transposed(W) else "fwd_16bit")
+        transposed = _is_transposed(W)
+        if not self._use_fp8(X) or (transposed and not self._int8_dgrad(X, W)):
+            _count("dgrad_16bit" if transposed else "fwd_16bit")
             result = delta.addmm_(X, self._dense(W).t().to(X.dtype))
-        elif _is_transposed(W):
+        elif transposed:
             result = int8_lora_dgrad(X, self.wq, self.ws, self.wqt, delta)
         else:
             result = int8_lora_fwd(X, self.wq, self.ws, delta)
         return result if out is None else out.copy_(result)
 
     def dgrad_accum(self, dY, W, delta):
-        if not self._use_fp8(dY):
+        if not self._int8_dgrad(dY, W):
             _count("dgrad_16bit")
             return delta.addmm_(dY, self._dense(W).to(dY.dtype))
         return int8_lora_dgrad(dY, self.wq, self.ws, self.wqt, delta)
@@ -867,7 +1010,7 @@ class Int8LoRABaseState(Fp8LoRABaseState):
     ):
         shape = dY.shape
         dY2 = dY.reshape(-1, shape[-1])
-        if not self._use_fp8(dY2):
+        if not self._int8_dgrad(dY2, W):
             _count("dgrad_16bit")
             if W is None and not self.offloaded:
                 raise RuntimeError("Unsloth: 16-bit dgrad needs the base weight")

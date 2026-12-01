@@ -4744,6 +4744,13 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             logger.info(
                 f"Unsloth: Could not add the label_smoothing check to {RLTrainer_name}: {e}"
             )
+    if trainer_file in ("grpo_trainer", "rloo_trainer"):
+        # UNSLOTH_OFFLOAD_REF_MODEL, ref_offload.py
+        try:
+            from .ref_offload import wrap_reference_offload
+            wrap_reference_offload(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+        except Exception as e:
+            logger.info(f"Unsloth: Could not add the reference offload to {RLTrainer_name}: {e}")
     if trainer_file in ("dpo_trainer", "orpo_trainer", "cpo_trainer"):
         # Chosen and rejected share the prompt: run it once (UNSLOTH_DPO_PREFIX_SHARE, dpo_prefix_share.py).
         try:
@@ -6155,11 +6162,14 @@ def _patch_tree_recurrent_namespace(space, tree_ops):
 
     def follow_tree(name, op, tree_op):
         @torch.compiler.disable
+        def tree_call(*args, **kwargs):
+            _ASYNC_GRPO_TREE_RECURRENT_COUNTS[name] += 1
+            return tree_op(op, *args, **kwargs)
+
         def wrapper(*args, **kwargs):
             if "tree_segment_parents" not in kwargs:
                 return op(*args, **kwargs)
-            _ASYNC_GRPO_TREE_RECURRENT_COUNTS[name] += 1
-            return tree_op(op, *args, **kwargs)
+            return tree_call(*args, **kwargs)
 
         wrapper._unsloth_tree_recurrent = True
         wrapper.__name__ = wrapper.__qualname__ = name

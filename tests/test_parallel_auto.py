@@ -238,6 +238,43 @@ def test_decision_and_state_arithmetic(clean):
     assert auto.decide(0, 0, 0)[0] is False  # nothing sized: never DDP
     assert auto.training_state_bytes(10, 4, "adamw_torch") == 10 * (8 + 8)
     assert auto.training_state_bytes(10, 2, "adamw_8bit") == 10 * (4 + 2)
+    assert auto.training_state_bytes(10, 2, "adamw_8bit", bucket_copy = False) == 10 * (2 + 2)
+
+
+def test_full_finetune_bucket_copy_follows_lazy_buckets(clean):
+    """Full finetuning drops the DDP bucket copy exactly when _ddp_defaults turns lazy buckets on (torch >= 2.15)
+    with gradient_as_bucket_view; either kill switch keeps it."""
+    mp, _, auto = clean
+    import inspect
+
+    has_lazy = (
+        "lazy_bucket_allocation"
+        in inspect.signature(torch.nn.parallel.DistributedDataParallel.__init__).parameters
+    )
+    mp.delenv("UNSLOTH_DDP_LAZY_BUCKETS", raising = False)
+    mp.delenv("UNSLOTH_DDP_GRADIENT_AS_BUCKET_VIEW", raising = False)
+    assert auto._full_finetune_bucket_copy() is (not has_lazy)
+    mp.setenv("UNSLOTH_DDP_LAZY_BUCKETS", "0")
+    assert auto._full_finetune_bucket_copy() is True
+    mp.delenv("UNSLOTH_DDP_LAZY_BUCKETS")
+    mp.setenv("UNSLOTH_DDP_GRADIENT_AS_BUCKET_VIEW", "0")
+    assert auto._full_finetune_bucket_copy() is True
+    mp.delenv("UNSLOTH_DDP_GRADIENT_AS_BUCKET_VIEW")
+
+    def init(
+        self,
+        module,
+        lazy_bucket_allocation = False,
+    ):
+        pass
+
+    mp.setattr(torch.nn.parallel.DistributedDataParallel, "__init__", init)
+    assert auto._full_finetune_bucket_copy() is False
+    # A full-finetuning model sized by the Trainer: gradient once (bf16) + 8-bit moments.
+    _auto_env(mp, auto, budget_mib = 1 << 20)
+    model = torch.nn.Linear(1000, 1000, bias = False).to(torch.bfloat16)
+    assert auto.resolve_for_trainer(model, types.SimpleNamespace(optim = "adamw_8bit")) == "ddp"
+    assert "training state 3.8 MiB" in auto._STATE["reason"], auto._STATE["reason"]
 
 
 def test_checkpoint_headers_size_the_load(clean):
@@ -396,6 +433,9 @@ def test_full_finetuning_counts_float32_master_weights(clean):
     tensors = [("model.layers.0.mlp.up_proj.weight", "BF16", (4096, 4096))]  # 16 Mi parameters
     # 16-bit sizing: 32 MiB + 192 MiB state fits 350 MiB (280 after the margin); float32 master: 64 + 256 does not.
     _auto_env(mp, auto, budget_mib = 350)
+    mp.setenv(
+        "UNSLOTH_DDP_LAZY_BUCKETS", "0"
+    )  # keeps the bucket copy on every torch (see the test below)
     mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: tensors)
 
     def from_pretrained(
@@ -468,7 +508,8 @@ def test_packed_lora_uses_the_hidden_size_side():
 
 def test_trainer_sizing_keeps_each_trainable_dtype(clean):
     """Mixed trainable dtypes: a float32 parameter keeps 4-byte grads and buckets even when a float16 one follows."""
-    _, _, auto = clean
+    mp, _, auto = clean
+    mp.setenv("UNSLOTH_DDP_LAZY_BUCKETS", "0")  # keeps the bucket copy on every torch
     model = torch.nn.Module()
     model.a = torch.nn.Parameter(torch.zeros(1_000_000, dtype = torch.float32))
     model.b = torch.nn.Parameter(torch.zeros(1, dtype = torch.float16))

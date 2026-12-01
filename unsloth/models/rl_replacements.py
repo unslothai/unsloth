@@ -7559,17 +7559,36 @@ def _unsloth_grpo_truncation_warn(trainer, mode):
     if rate <= threshold:
         return
     step = int(getattr(trainer.state, "global_step", 0))
+    max_length = getattr(trainer.args, "max_completion_length", None)
+    masked = getattr(trainer, "mask_truncated_completions", None)
+    if masked is None:
+        masked = getattr(trainer.args, "mask_truncated_completions", False)
+    from unsloth_zoo.log import logger as _unsloth_logger
+
+    if masked and rate >= 1.0:
+        if not trainer.__dict__.get("_unsloth_truncation_all_masked_warned", False):
+            trainer._unsloth_truncation_all_masked_warned = True
+            _unsloth_logger.warning(
+                f"Unsloth: every completion hit max_completion_length = {max_length} at step {step} and "
+                "mask_truncated_completions = True masks every row, so this step learns nothing (loss and "
+                "gradients are 0). Raise max_completion_length or set mask_truncated_completions = False. "
+                "UNSLOTH_GRPO_TRUNCATION_WARN=0 turns this warning off."
+            )
+        return
     last = trainer.__dict__.get("_unsloth_truncation_warned_step", None)
     if last is not None and step - last < 50:
         return
     trainer._unsloth_truncation_warned_step = step
-    from unsloth_zoo.log import logger as _unsloth_logger
-
+    advice = (
+        "raise max_completion_length (mask_truncated_completions = True already drops these rows from the loss)"
+        if masked
+        else "raise max_completion_length or set mask_truncated_completions = True"
+    )
     _unsloth_logger.warning(
         f"Unsloth: {rate:.0%} of completions hit max_completion_length = "
-        f"{getattr(trainer.args, 'max_completion_length', None)} at step {step} "
+        f"{max_length} at step {step} "
         f"(warning above {threshold:.0%}). Truncation rates of 10-15% destabilise RL training (ScaleRL, "
-        "arXiv 2510.13786): raise max_completion_length or set mask_truncated_completions = True. "
+        f"arXiv 2510.13786): {advice}. "
         "UNSLOTH_GRPO_TRUNCATION_WARN=0 turns this warning off."
     )
 

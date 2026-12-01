@@ -27,7 +27,10 @@ def _load():
     return module
 
 
-cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+_ROCM = bool(getattr(torch.version, "hip", None)) or "rocm" in str(torch.__version__).lower()
+cuda = pytest.mark.skipif(
+    not torch.cuda.is_available() or _ROCM, reason = "needs CUDA (the CPU step refuses ROCm)"
+)
 
 
 def _zoo():
@@ -105,6 +108,9 @@ def _gate(
 ):
     """_blocker with CUDA present and every other gate open, so only the condition under test can refuse."""
     monkeypatch.setattr(m.torch.cuda, "is_available", lambda: True)
+    # Fake a CUDA build on ROCm hosts too; the "rocm" case restores the tag.
+    monkeypatch.setattr(m.torch.version, "hip", None)
+    monkeypatch.setattr(m.torch, "__version__", "2.11.0+cu128")
     monkeypatch.setattr(m, "_zoo_sr", lambda: object())
     monkeypatch.setattr(m, "_select_owned", lambda *a, **k: [])
     for key in (

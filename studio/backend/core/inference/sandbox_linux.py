@@ -985,6 +985,28 @@ def _make_cache_mountpoints(workdir: str, names: tuple[str, ...]) -> None:
                 pass
 
 
+def _approved_grants(plan: ToolLaunchPlan, workdir: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Host paths the user approved for this launch, rechecked now: a path that moved or vanished is dropped."""
+    reads: list[str] = []
+    writes: list[str] = []
+    for paths, out in ((plan.approved_write_paths, writes), (plan.approved_read_paths, reads)):
+        for path in paths:
+            if (
+                not isinstance(path, str)
+                or not os.path.isabs(path)
+                or os.path.realpath(path) != path
+                or not os.path.exists(path)
+                or path == "/"
+            ):
+                logger.debug("approved path dropped at launch: %r", path)
+                continue
+            if _within(path, workdir):
+                continue
+            if path not in writes and path not in out:
+                out.append(path)
+    return tuple(reads), tuple(writes)
+
+
 def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
     bwrap = _trusted_bwrap_path()
     if not plan.argv:
@@ -1016,6 +1038,12 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
     # A runtime under /tmp has to be restored after the tmpfs replaces it.
     tmp_runtime_paths = tuple(path for path in runtime_paths if _within(path, "/tmp"))
     workdir_runtime_paths = _runtime_paths_under(workdir)
+    approved_reads, approved_writes = _approved_grants(plan, workdir)
+    tmp_approved = tuple(
+        path
+        for path in (*approved_reads, *approved_writes)
+        if _within(path, "/tmp") or _within(path, "/dev/shm")
+    )
 
     # --disable-userns writes /proc/sys/user/max_user_namespaces inside, which an empty /proc lacks:
     # there the seccomp filter refuses nested user namespaces instead, as on bwrap 0.6.1.
@@ -1092,12 +1120,22 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
             argv += ["--dir", inner]
         if egress:
             argv += ["--ro-bind", egress[0], _EGRESS_INNER]
+        # Approved host paths: read-only binds also make the mount points while / is still writable.
+        for path in (*approved_reads, *approved_writes):
+            if path not in tmp_approved:
+                argv += ["--ro-bind-try", path, path]
         argv += ["--remount-ro", "/"]
         argv += ["--tmpfs", "/dev/shm", "--tmpfs", "/tmp"]
         for path in tmp_runtime_paths:
             argv += ["--ro-bind", path, path]
         for root in tmp_silent_roots:
             argv += ["--ro-bind-try", root, root]
+        # Before the workdir binds, so the runtime protections below still win.
+        for path in approved_reads:
+            if path in tmp_approved:
+                argv += ["--ro-bind-try", path, path]
+        for path in approved_writes:
+            argv += ["--bind-try", path, path]
         argv += ["--bind", workdir, inner]
         if inner != workdir:
             argv += ["--bind", workdir, workdir]
