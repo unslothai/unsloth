@@ -14171,3 +14171,39 @@ def test_build_index_keeps_a_folded_ollama_store_by_manifest_id(tmp_path, monkey
         assert index[ref.lower()].load_path == ref
     tag_entry = index["ollama/llama3:latest"]
     assert tag_entry is index[listed[0].id.lower()]
+
+
+def test_build_index_keeps_a_folded_ollama_mlx_checkpoint_by_its_path(tmp_path, monkeypatch):
+    def row(store):
+        path = str(tmp_path / store / "mlx" / "llama3-latest")
+        return SimpleNamespace(
+            id = path,
+            path = path,
+            source = "ollama",
+            model_format = "safetensors",
+            model_id = "ollama/llama3:latest",
+            display_name = "llama3:latest",
+            partial = False,
+        )
+
+    listed, copy = row("a"), row("b")
+
+    def collect(
+        *_a,
+        folded = None,
+        **_k,
+    ):
+        folded.append(copy)
+        return [listed]
+
+    monkeypatch.setattr(models_route, "collect_local_models", collect)
+    monkeypatch.setattr(
+        resolver,
+        "_local_servable_entry",
+        lambda loader_id, info: resolver._LocalGgufEntry(loader_id, info.id, (), is_gguf = False),
+    )
+
+    index = resolver._build_index()
+
+    assert index[copy.id.lower()].load_path == copy.id
+    assert index["ollama/llama3:latest"].load_path == listed.id
