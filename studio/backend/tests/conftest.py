@@ -355,6 +355,13 @@ def _cpu_test_host_is_not_a_cpu_only_studio(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _linux_idle_card_limits(monkeypatch):
+    # Multi-GPU decision tables assume Linux idle limits; Windows/WSL-rule tests delete these.
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_USED_MIB", "1024")
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_UTIL_PCT", "5")
+
+
+@pytest.fixture(autouse = True)
 def _no_real_codex_release_lookup(monkeypatch):
     # The Codex catalog would ask npm for the latest CLI release; tests of that lookup delete this env.
     monkeypatch.setenv("UNSLOTH_CODEX_CLIENT_VERSION", "0.172.0")
