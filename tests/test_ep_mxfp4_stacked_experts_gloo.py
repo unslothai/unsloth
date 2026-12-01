@@ -1,12 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel (gloo CPU, 2 ranks, fp32) over unsloth_zoo's Mxfp4StackedExperts, the packed stack a remote-code
-compressed-tensors MXFP4 DeepSeek / Kimi MoE loads into: loss, every gradient and the saved adapter after one SGD
-step match one process.
-
-Its forward is (hidden_states, topk_idx, topk_weight), the DeepSeek moe_infer names, and the remote MoE shim calls it
-positionally. Expert parallel used to refuse the block on those names alone; each rank now keeps experts [lo, hi)
-of the packed codes and their scales, bitwise."""
 
 import multiprocessing
 import os
@@ -14,7 +7,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
     os.environ.setdefault(
         "UNSLOTH_ALLOW_CPU", "1"
     )  # unsloth_zoo's import on a host without an accelerator
@@ -33,7 +26,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "_sh
 H, I, E, K = 64, 64, 4, 2
 _SEQ = (7, 5)
 
-# A DeepSeek-style remote MoE port: inference-only block forward (moe_infer), gate asserting eval mode.
 MODELING = """
 import torch
 import torch.nn as nn
@@ -164,7 +156,6 @@ def _zoo_backend():
 
 
 def _base(seed = 0):
-    """The remote model with each block's experts swapped for a filled, finalized Mxfp4StackedExperts."""
     from unsloth_zoo.mxfp4_stacked_experts import Mxfp4StackedExperts
 
     mod = _remote()
@@ -177,7 +168,7 @@ def _base(seed = 0):
             E, H, I, first.act_fn, True, dtype = torch.float32, device = "cpu"
         )
         for name, param in list(experts.named_parameters()):
-            if name.endswith("scales"):  # near 1, so the decoded weights stay small
+            if name.endswith("scales"):  # small E8M0 scales (2^-9..2^-5) keep decoded weights small
                 value = torch.randint(118, 123, param.shape, dtype = torch.uint8, generator = g)
             else:
                 value = torch.randint(0, 256, param.shape, dtype = torch.uint8, generator = g)
@@ -211,9 +202,7 @@ def _lora(model):
 def _build():
     _, _, shims = _modules()
     model = _base()
-    shims.prepare_remote_moe_for_training(
-        model, verbose = False
-    )  # once per class: the second build finds it shimmed
+    shims.prepare_remote_moe_for_training(model, verbose = False)
     assert getattr(type(model.layers[0].mlp).forward, "_unsloth_remote_moe_shim", False)
     return _lora(model)
 
@@ -278,7 +267,6 @@ def _case_ep(rank, world, tmp):
     packed = _packed(model)
     whole = _packed(ref)
     lo = rank * (E // world)
-    # Bitwise: this rank's codes and scales are the one-process stack's experts [lo, hi).
     bitwise = all(
         torch.equal(p.data, whole[k].data[lo : lo + E // world])
         and torch.equal(p.mxfp4_scales, whole[k].mxfp4_scales[lo : lo + E // world])
@@ -341,7 +329,7 @@ def _worker(rank, world, tmp, case, kwargs):
     )
     try:
         res = globals()[case](rank, world, tmp, **kwargs)
-    except BaseException as exc:  # a rank must report, not vanish
+    except BaseException as exc:
         import traceback
         res = {"error": f"{type(exc).__name__}: {exc}"[:600] + traceback.format_exc()[-4000:]}
     torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
@@ -383,11 +371,11 @@ def test_ep_mxfp4_stacked_experts_match_one_process():
         )
     for r in results:
         assert r["problems"] == [None, None], r["problems"]
-        assert len(r["shapes"]) == 4, r["shapes"]  # gate_up / down of 2 layers
+        assert len(r["shapes"]) == 4, r["shapes"]
         for name, shape in r["shapes"].items():
-            assert shape[0] == E // 2, (name, shape)  # 2 of the 4 experts per rank
+            assert shape[0] == E // 2, (name, shape)
         assert r["bitwise"], "a rank's packed experts are not the one-process stack's rows"
-        assert r["ep_calls"] == 2, r["ep_calls"]  # both layers' experts went through the exchange
+        assert r["ep_calls"] == 2, r["ep_calls"]
         # The grouped GEMM sums a 2-expert stack per rank vs 4 in one process: fp32 rounding only.
         got, want = r["loss"]
         assert got == pytest.approx(want, rel = 1e-5), r["loss"]
