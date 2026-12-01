@@ -60,7 +60,66 @@ def _ram_budget():
             available = psutil.virtual_memory().available
         except Exception:
             return None
+    headroom = _cgroup_headroom()
+    if headroom is not None:
+        available = min(available, headroom)
     return int(max(0.0, min(fraction, 0.9)) * available)
+
+
+def _read_int(path):
+    try:
+        with open(path) as f:
+            text = f.read().strip()
+    except OSError:
+        return None
+    return int(text) if text.isdigit() else None
+
+
+def _inactive_file(directory, key):
+    try:
+        with open(os.path.join(directory, "memory.stat")) as f:
+            for line in f:
+                name, _, value = line.partition(" ")
+                if name == key and value.strip().isdigit():
+                    return int(value)
+    except OSError:
+        pass
+    return 0
+
+
+def _cgroup_headroom(proc_cgroup = "/proc/self/cgroup", root = "/sys/fs/cgroup"):
+    """Bytes left under the tightest cgroup memory limit of this process and its ancestors (containers report the
+    host's MemAvailable); None when there is no limit. Reclaimable inactive page cache counts as free."""
+    try:
+        with open(proc_cgroup) as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    candidates = []
+    for line in lines:
+        parts = line.split(":", 2)
+        if len(parts) != 3:
+            continue
+        if parts[0] == "0" and parts[1] == "":
+            base, files = root, ("memory.max", "memory.current", "inactive_file")
+        elif "memory" in parts[1].split(","):
+            base = os.path.join(root, "memory")
+            files = ("memory.limit_in_bytes", "memory.usage_in_bytes", "total_inactive_file")
+        else:
+            continue
+        path = parts[2].strip("/")
+        while True:
+            directory = os.path.join(base, path) if path else base
+            limit = _read_int(os.path.join(directory, files[0]))
+            usage = _read_int(os.path.join(directory, files[1]))
+            # cgroup v1 reports "no limit" as a huge page-aligned number.
+            if limit is not None and usage is not None and limit < 1 << 60:
+                usage -= min(usage, _inactive_file(directory, files[2]))
+                candidates.append(max(0, limit - usage))
+            if not path:
+                break
+            path = os.path.dirname(path)
+    return min(candidates) if candidates else None
 
 
 def _sharded(trainer):

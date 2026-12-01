@@ -421,6 +421,37 @@ def test_rotation_ignores_a_newer_checkpoint_another_rank_started(tmp_path, use_
     assert "_sorted_checkpoints" not in trainer.__dict__
 
 
+def test_cgroup_limit_caps_the_ram_budget(tmp_path, monkeypatch):
+    m = _module()
+    proc = tmp_path / "cgroup"
+    proc.write_text("0::/kubepods/pod1/ctr\n")
+    ctr = tmp_path / "fs" / "kubepods" / "pod1" / "ctr"
+    ctr.mkdir(parents = True)
+    (ctr / "memory.max").write_text("max\n")
+    (ctr / "memory.current").write_text(str(3 << 30))
+    pod = ctr.parent
+    (pod / "memory.max").write_text(str(4 << 30))
+    (pod / "memory.current").write_text(str(3 << 30))
+    (pod / "memory.stat").write_text(f"anon 1\ninactive_file {1 << 30}\n")
+    assert m._cgroup_headroom(str(proc), str(tmp_path / "fs")) == 2 << 30
+
+    v1 = tmp_path / "cgroup_v1"
+    v1.write_text("5:cpu,cpuacct:/docker/x\n4:memory:/docker/x\n")
+    mem = tmp_path / "fs1" / "memory" / "docker" / "x"
+    mem.mkdir(parents = True)
+    (mem / "memory.limit_in_bytes").write_text(str(8 << 30))
+    (mem / "memory.usage_in_bytes").write_text(str(7 << 30))
+    root = tmp_path / "fs1" / "memory"
+    (root / "memory.limit_in_bytes").write_text(str(9223372036854771712))
+    (root / "memory.usage_in_bytes").write_text(str(50 << 30))
+    assert m._cgroup_headroom(str(v1), str(tmp_path / "fs1")) == 1 << 30
+    assert m._cgroup_headroom(str(tmp_path / "missing"), str(tmp_path)) is None
+
+    monkeypatch.setenv("UNSLOTH_ASYNC_CHECKPOINT_RAM_FRACTION", "0.5")
+    monkeypatch.setattr(m, "_cgroup_headroom", lambda: 2 << 30)
+    assert m._ram_budget() == 1 << 30
+
+
 def _ddp_worker(rank, world, port, out, root):
     os.environ.update(
         MASTER_ADDR = "127.0.0.1",
