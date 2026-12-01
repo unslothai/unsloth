@@ -6,6 +6,7 @@ diffusers Flux2 transformer (double- and single-stream blocks, joint text + imag
 against one card; the joint swap's token order; and the refusals (guidance, odd token counts, KV cache, two different
 cards)."""
 
+import sys
 import threading
 
 import pytest
@@ -24,6 +25,15 @@ STEPS = 4
 IMG, TXT = 24, 16
 CH, JOINT = 8, 16
 LAYERS, SINGLE = 1, 2
+
+
+def _assert_split_matches(out, ref):
+    """A token split is bit-exact only where a CPU GEMM gives a row the same bits at any row count (the module
+    docstring); macOS Accelerate does not, so there the split must match one card to float32 rounding."""
+    if sys.platform == "darwin":
+        torch.testing.assert_close(out, ref, rtol = 1e-4, atol = 1e-5)
+    else:
+        assert torch.equal(out, ref)
 
 
 @pytest.fixture(autouse = True)
@@ -119,7 +129,7 @@ def test_single_call_steps_split_by_tokens_and_match_one_card_bit_for_bit(batche
     model = _model()
     router, built = _router(model)
     out = _loop(model, batched_ids = batched_ids)
-    assert torch.equal(out, ref)
+    _assert_split_matches(out, ref)
     # step 1 learns there is one call per step; steps 2-4 run half the text and half the image tokens on each card
     assert router.stats["sequence_splits"] == STEPS - 1, router.stats
     assert len(built) == 1
@@ -298,7 +308,7 @@ def test_a_load_floor_lets_the_router_split_a_call_under_the_shipped_threshold(m
         router, built = _router(model)
         out = _loop(model)
     assert built and router.stats["sequence_splits"] == STEPS - 1, router.stats
-    assert torch.equal(out, ref)
+    _assert_split_matches(out, ref)
     sp.note_min_tokens(model, None)
     assert sp.min_tokens(model) == sp.MIN_TOKENS
     assert sp.min_tokens(_model()) == sp.MIN_TOKENS
