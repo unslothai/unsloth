@@ -861,12 +861,26 @@ def _build_index() -> dict[str, _LocalGgufEntry]:
     # indexed after the listed rows so none takes a listed key; a scan folder's sub-build stays grouped.
     # A second Ollama store's copy of a tag keeps its own id (manifest ref, or an MLX checkpoint dir).
     exact_only = {id(info) for info in folded if info.source == "ollama" and info.id}
+    from hub.utils.gguf import local_path_physical_identity
+
+    # Overlapping scan folders find one model twice; the folded discovery keeps its own name.
+    listed_paths = {
+        local_path_physical_identity(info.path) for info in found if getattr(info, "path", None)
+    }
+
+    def same_path_custom(info) -> bool:
+        path = getattr(info, "path", None)
+        return bool(path) and local_path_physical_identity(path) in listed_paths
+
     copies = {
         id(info): info
         for info in folded
         if id(info) in exact_only
         or _is_abs_path_id(info.id)
-        and (info.source in _STORE_SOURCES or (info.source == "custom" and _is_symlink_alias(info)))
+        and (
+            info.source in _STORE_SOURCES
+            or (info.source == "custom" and (_is_symlink_alias(info) or same_path_custom(info)))
+        )
     }
     for info in (*found, *copies.values()):
         raw_id = getattr(info, "id", None)

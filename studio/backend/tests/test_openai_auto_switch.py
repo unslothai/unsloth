@@ -14228,3 +14228,19 @@ def test_a_folded_lmstudio_copy_keeps_its_quant_qualified_name(tmp_path, monkeyp
     monkeypatch.setattr(resolver, "_index", lambda: index)
     assert resolver.local_gguf_pinned_variant("publisher/Model:Q4_K_M") == "Q4_K_M"
     assert resolver.local_gguf_pinned_variant("publisher/Model:Q8_0") == "Q8_0"
+
+
+def test_overlapping_scan_folders_keep_the_publisher_qualified_name(tmp_path, monkeypatch):
+    root = tmp_path / "scan"
+    model = root / "publisher" / "Model"
+    model.mkdir(parents = True)
+    (model / "Model-Q4_K_M.gguf").write_bytes(b"GGUF" + b"x" * 64)
+    _local_sources(monkeypatch, tmp_path)
+    folders = [{"path": str(root / "publisher")}, {"path": str(root)}]
+    monkeypatch.setattr(studio_db, "list_scan_folders", lambda: folders)
+
+    index = resolver._build_index()
+
+    for name in ("publisher/Model", "Model"):
+        hit = resolver._resolve_from_index(name, index)
+        assert hit is not None and hit[0] == str(model), name
