@@ -311,3 +311,22 @@ def test_an_explicit_cudnn_repick_on_a_loaded_model_pins_the_existing_processors
     with torch.no_grad():
         model(**_inputs(model))
     assert pinned == [True] * 4
+
+
+def test_a_gradient_forward_through_the_strided_processors_keeps_a_backward(monkeypatch):
+    # the fused q/k norm + rope op has no autograd formula: gradient calls take the stock norm + rope
+    _fake_card(monkeypatch, (10, 0))
+    pipe, levers = _install()
+    model = pipe.transformer
+    assert "h3_qk_rope" in levers
+    stock = _model()
+    inputs = _inputs(model)
+    before = sum(Q.STATS.values())
+    out = model(**inputs)[0]
+    assert sum(Q.STATS.values()) == before
+    out.float().square().mean().backward()
+    stock(**inputs)[0].float().square().mean().backward()
+    for (name, p), q in zip(model.named_parameters(), stock.parameters()):
+        assert (p.grad is None) == (q.grad is None), name
+        if p.grad is not None:
+            assert torch.equal(p.grad, q.grad), name
