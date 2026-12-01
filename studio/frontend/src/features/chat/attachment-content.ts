@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { type Unzipped, strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import type { StructuredTextItem } from "unpdf";
 import {
   MAX_TEXT_ATTACHMENT_BYTES,
   TEXT_ATTACHMENT_ACCEPT,
@@ -1844,15 +1845,12 @@ const compose = (m: Matrix, n: unknown): Matrix =>
     ? multiply(m, Array.from(n as ArrayLike<number>) as Matrix)
     : m;
 
-// As the server: a page with text is a scan only under an image covering half of it, not a logo.
-function paintsPageImage(
+/** Each drawing operator with the matrix in force when it runs. */
+function* withMatrix(
   OPS: Record<string, number>,
   fnArray: number[],
   argsArray: unknown[][],
-  [left, bottom, right, top]: number[],
-  share: number,
-): boolean {
-  const images = new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject]);
+): Generator<[fn: number, args: unknown[] | undefined, ctm: Matrix]> {
   const stack: Matrix[] = [];
   let ctm: Matrix = [1, 0, 0, 1, 0, 0];
   for (const [i, fn] of fnArray.entries()) {
@@ -1866,16 +1864,153 @@ function paintsPageImage(
     } else if (fn === OPS.beginAnnotation) {
       // From the page's own space: its rect transform, then its /Matrix. Annotations come last.
       ctm = compose(compose([1, 0, 0, 1, 0, 0], args?.[2]), args?.[3]);
-    } else if (share === 0 && images.has(fn)) return true;
-    else if (images.has(fn)) {
-      const xs = [ctm[4], ctm[0] + ctm[4], ctm[2] + ctm[4], ctm[0] + ctm[2] + ctm[4]];
-      const ys = [ctm[5], ctm[1] + ctm[5], ctm[3] + ctm[5], ctm[1] + ctm[3] + ctm[5]];
-      const width = Math.min(right, Math.max(...xs)) - Math.max(left, Math.min(...xs));
-      const height = Math.min(top, Math.max(...ys)) - Math.max(bottom, Math.min(...ys));
-      if (width > 0 && height > 0 && width * height >= (right - left) * (top - bottom) * share) return true;
-    }
+    } else yield [fn, args, ctm];
+  }
+}
+
+// As the server: a page with text is a scan only under an image covering half of it, not a logo.
+function paintsPageImage(
+  OPS: Record<string, number>,
+  fnArray: number[],
+  argsArray: unknown[][],
+  [left, bottom, right, top]: number[],
+  share: number,
+): boolean {
+  const images = new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject]);
+  for (const [fn, , ctm] of withMatrix(OPS, fnArray, argsArray)) {
+    if (!images.has(fn)) continue;
+    if (share === 0) return true;
+    const xs = [ctm[4], ctm[0] + ctm[4], ctm[2] + ctm[4], ctm[0] + ctm[2] + ctm[4]];
+    const ys = [ctm[5], ctm[1] + ctm[5], ctm[3] + ctm[5], ctm[1] + ctm[3] + ctm[5]];
+    const width = Math.min(right, Math.max(...xs)) - Math.max(left, Math.min(...xs));
+    const height = Math.min(top, Math.max(...ys)) - Math.max(bottom, Math.min(...ys));
+    if (width > 0 && height > 0 && width * height >= (right - left) * (top - bottom) * share) return true;
   }
   return false;
+}
+
+type PdfRule = { x: number; bottom: number; top: number };
+type PdfLine = { em: number; y: number; cells: { left: number; right: number; text: string }[] };
+type PdfRow = { bounds: number[]; cells: string[] };
+
+// Stands for one table row while the text around it is normalized.
+const PDF_ROW_MARK = "\u0000";
+// Edges this close are one border: a thick or doubled rule, or the sides of two neighbouring cells.
+const PDF_RULE_NEAR = 3;
+
+/** The upright edges a page draws, left to right: table rules and the sides of cell boxes. */
+function pdfUprightRules(OPS: Record<string, number>, fnArray: number[], argsArray: unknown[][]): PdfRule[] {
+  const rules: PdfRule[] = [];
+  for (const [fn, args, m] of withMatrix(OPS, fnArray, argsArray)) {
+    // pdf.js 5 lists a path as [the operator that paints it, [draw codes and points], bounds]. A path that only
+    // clips paints nothing.
+    const painted = fn === OPS.constructPath && args?.[0] !== OPS.endPath;
+    const path = painted ? (args?.[1] as ArrayLike<number>[] | null)?.[0] : null;
+    if (!path) continue;
+    const edge = ([x1, y1]: number[], [x2, y2]: number[]) => {
+      const from = [m[0] * x1! + m[2] * y1! + m[4], m[1] * x1! + m[3] * y1! + m[5]];
+      const to = [m[0] * x2! + m[2] * y2! + m[4], m[1] * x2! + m[3] * y2! + m[5]];
+      if (Math.abs(from[0]! - to[0]!) > 0.5) return;
+      rules.push({ x: (from[0]! + to[0]!) / 2, bottom: Math.min(from[1]!, to[1]!), top: Math.max(from[1]!, to[1]!) });
+    };
+    let start = [0, 0];
+    let at = start;
+    for (let i = 0; i < path.length; ) {
+      // 0 moves, 1 draws a line, 2 and 3 draw curves past two and one control points, 4 closes the shape.
+      const code = path[i++];
+      if (code === 4) {
+        edge(at, start);
+        at = start;
+        continue;
+      }
+      if (code !== 0 && code !== 1 && code !== 2 && code !== 3) break;
+      i += code === 2 ? 4 : code === 3 ? 2 : 0;
+      const to = [path[i++]!, path[i++]!];
+      if (code === 1) edge(at, to);
+      else if (code === 0) start = to;
+      at = to;
+    }
+  }
+  return rules.sort((a, b) => a.x - b.x);
+}
+
+/** A line's text split at gaps wider than its type size; null unless it reads left to right. */
+function pdfLine(line: StructuredTextItem[]): PdfLine | null {
+  const words = line.filter((item) => item.str.trim());
+  const em = Math.max(0, ...words.map((item) => item.height));
+  if (!em || words.some((item) => item.dir !== "ltr")) return null;
+  const cells: PdfLine["cells"] = [];
+  let between = "";
+  for (const item of line) {
+    if (!item.str.trim()) {
+      between += item.str;
+      continue;
+    }
+    const cell = cells.at(-1);
+    const gap = cell ? item.x - cell.right : Number.POSITIVE_INFINITY;
+    // Stepping back over earlier text is rotated or overprinted type, not a row.
+    if (gap < -em) return null;
+    if (cell && gap <= em) {
+      cell.text += between + item.str;
+      cell.right = Math.max(cell.right, item.x + item.width);
+    } else {
+      cells.push({ left: item.x, right: item.x + item.width, text: item.str });
+    }
+    between = "";
+  }
+  return { em, y: words[0]!.y, cells };
+}
+
+/** A line as a table row: its text sorted into the cells that the rules crossing its baseline mark out.
+ *  Null unless a rule stands on each side of every piece of text and none runs through one. */
+function pdfTableRow({ em, y, cells }: PdfLine, rules: PdfRule[]): PdfRow | null {
+  const bounds: number[] = [];
+  // A rule shorter than the type is a glyph's stem or a tick mark, not the side of a cell.
+  for (const { x } of rules.filter((rule) => rule.bottom <= y && y <= rule.top && rule.top - rule.bottom >= em)) {
+    if (!bounds.length || x - bounds.at(-1)! > PDF_RULE_NEAR) bounds.push(x);
+  }
+  const row = bounds.slice(1).map(() => "");
+  for (const cell of cells) {
+    const slot = bounds.filter((x) => x <= cell.left).length - 1;
+    if (slot < 0 || slot >= row.length || cell.right > bounds[slot + 1]!) return null;
+    row[slot] = `${row[slot]} ${cell.text}`.replace(/\s+/g, " ").trim();
+  }
+  return { bounds, cells: row };
+}
+
+/** The plain join of a page's items, except in a ruled table that leaves a cell empty: the join drops the cell,
+ *  so the value beside it reads under the wrong heading. Each row of such a table becomes PDF_ROW_MARK and goes
+ *  to `rows` with a tab per column. A table is a run of lines between the same rules, one of them filling every
+ *  cell. `listRules` is asked only for a page with text on both sides of a wide gap. */
+async function pdfPageText(
+  page: StructuredTextItem[],
+  rows: string[],
+  listRules: () => Promise<PdfRule[]>,
+): Promise<string> {
+  const lines: StructuredTextItem[][] = [[]];
+  for (const item of page) {
+    lines.at(-1)!.push(item);
+    if (item.hasEOL) lines.push([]);
+  }
+  const text = lines.map((line) => line.map(({ str, hasEOL }) => str + (hasEOL ? "\n" : "")).join(""));
+  const read = lines.map(pdfLine);
+  const rules = read.some((line) => line && line.cells.length > 1) ? await listRules() : [];
+  const table = read.map((line) => (line && rules.length ? pdfTableRow(line, rules) : null));
+  for (let start = 0, end = 0; start < lines.length; start = Math.max(end, start + 1)) {
+    const first = table[start];
+    const beside = (row: PdfRow | null | undefined) =>
+      !!first &&
+      row?.bounds.length === first.bounds.length &&
+      row.bounds.every((x, i) => Math.abs(x - first.bounds[i]!) <= PDF_RULE_NEAR);
+    for (end = start; beside(table[end]); ) end++;
+    const block = table.slice(start, end) as PdfRow[];
+    if (!block.some((row) => row.cells.every(Boolean)) || block.every((row) => row.cells.every(Boolean))) continue;
+    block.forEach((row, offset) => {
+      rows.push(row.cells.join("\t"));
+      text[start + offset] = PDF_ROW_MARK + (lines[start + offset]!.at(-1)?.hasEOL ? "\n" : "");
+    });
+  }
+  return text.join("");
 }
 
 export async function extractPdfAttachmentText(file: File): Promise<string> {
@@ -1886,6 +2021,8 @@ export async function extractPdfAttachmentText(file: File): Promise<string> {
   ]);
   const pdf = await getDocumentProxy(buffer);
   let pages: string[];
+  let tabled: string[];
+  const rows: string[] = [];
   let hasScannedPage = false;
   try {
     // per page rather than merged: mergePages folds every newline pdf.js marks into one space
@@ -1895,18 +2032,33 @@ export async function extractPdfAttachmentText(file: File): Promise<string> {
     );
     // getAnnotations re-reads the text under each link, so only forms call it
     const hasFields = await pdf.getFieldObjects().then(Boolean, () => false);
-    pages = await Promise.all(
-      text.map(async (pageText, index) => {
+    const fields = await Promise.all(
+      text.map(async (_, index) => {
         const annotations = hasFields
           ? await pdf
               .getPage(index + 1)
               .then((page) => page.getAnnotations())
               .catch(() => [])
           : [];
-        const fields = pdfFormFieldLines(annotations);
-        return [pageText, ...fields].filter(Boolean).join("\n");
+        return pdfFormFieldLines(annotations);
       }),
     );
+    const withFields = (source: string[]) =>
+      source.map((pageText, index) => [pageText, ...fields[index]!].filter(Boolean).join("\n"));
+    pages = withFields(text);
+    const marked: string[] = [];
+    // One page at a time: listing a page's operators decodes its images.
+    for (const [index, page] of items.entries()) {
+      const listRules = async () => {
+        const [{ OPS }, { fnArray, argsArray }] = await Promise.all([
+          getResolvedPDFJS(),
+          pdf.getPage(index + 1).then((proxy) => proxy.getOperatorList()),
+        ]);
+        return pdfUprightRules(OPS, fnArray, argsArray);
+      };
+      marked.push(await pdfPageText(page, rows, () => listRules().catch(() => [])));
+    }
+    tabled = withFields(marked);
     // A scan's header or footer sits in the top or bottom tenth; any body text, even a slide title, means typed.
     const candidates = await Promise.all(
       items.map(async (page, index) => {
@@ -1948,7 +2100,11 @@ export async function extractPdfAttachmentText(file: File): Promise<string> {
       .catch(() => null);
     if (scanned !== null) return scanned;
   }
-  return normalizeExtractedText(pages.join("\n\n"));
+  const parts = rows.length ? normalizeExtractedText(tabled.join("\n\n")).split(PDF_ROW_MARK) : [];
+  // A NUL of the file's own would shift every row after it, so such a file keeps the plain join.
+  return parts.length === rows.length + 1
+    ? parts.map((part, index) => part + (rows[index] ?? "")).join("")
+    : normalizeExtractedText(pages.join("\n\n"));
 }
 
 // A text attachment's limit, in UTF-8 bytes. Cells are not capped, so the total must be.
