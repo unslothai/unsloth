@@ -29,6 +29,7 @@ from pydantic import (
 )
 
 from core.inference.audio_cpp_models import FILE_OPTIONS
+from core.inference.engine_specs import EngineChoice, EngineName
 from core.inference.audio_workflows import status_audio_workflows
 from core.inference.diffusion_conditioning import MAX_REQUEST_SIDE
 from core.inference.llama_server_args import (
@@ -120,7 +121,7 @@ class LoadRequest(BaseModel):
         description = "Upper bound on the share of each selected GPU the managed engine may claim "
         "(vLLM --gpu-memory-utilization). Unset lets Unsloth size it from free memory.",
     )
-    engine: Literal["auto", "vllm", "sglang"] = Field(
+    engine: EngineChoice = Field(
         "auto",
         description = "Inference engine to use. 'auto' selects Unsloth's default backend; "
         "'vllm' and 'sglang' require an installed optional engine.",
@@ -787,7 +788,7 @@ class ValidateModelRequest(BaseModel):
         description = "Upper bound on the share of each selected GPU the managed engine may claim "
         "(vLLM --gpu-memory-utilization). Unset lets Unsloth size it from free memory.",
     )
-    engine: Literal["auto", "vllm", "sglang"] = "auto"
+    engine: EngineChoice = "auto"
     model_path: str = Field(..., description = "Model identifier or local path")
     # The same inventory handle the picker was shown; see `resolve_inventory_handle`.
     _resolve_the_handle = field_validator("model_path")(resolve_inventory_handle)
@@ -952,8 +953,11 @@ class ManagedEngineOffer(BaseModel):
     """Optional engines that can run a checkpoint the Default engine cannot."""
 
     quantization: str = Field(..., description = "quant_method from the checkpoint's config.json")
-    engines: List[Literal["vllm", "sglang"]] = Field(
+    engines: List[EngineName] = Field(
         ..., description = "Engines this host can run, in the order to offer them"
+    )
+    names: Dict[str, str] = Field(
+        default_factory = dict, description = "Display name of each offered engine"
     )
 
 
@@ -1794,7 +1798,7 @@ class _InferenceRuntimeFields(BaseModel):
     engine_kv_cache_dtype: Literal["auto", "fp8"] = "auto"
     engine_seed: Optional[int] = None
     engine_gpu_memory_utilization: Optional[float] = None
-    engine: Literal["auto", "vllm", "sglang"] = Field(
+    engine: EngineChoice = Field(
         "auto",
         description = "Active inference engine. 'auto' denotes Unsloth's default backend; "
         "'vllm' and 'sglang' denote optional managed engines.",

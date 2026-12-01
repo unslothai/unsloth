@@ -37,6 +37,7 @@ from .engine_install import (
     stale,
     support_reason,
 )
+from .engine_specs import SERVER_ENGINES, Launch, model_format
 from .managed_engine_log import ManagedEngineLog
 from .engine_adapters import (
     ADAPTERS,
@@ -154,16 +155,22 @@ def validate_load(engine: str, request) -> list[int]:
         raise ValueError(
             f"Update {ENGINE_NAMES[engine]} in Settings > System > Inference engines first."
         )
-    if (
-        request.gguf_variant
-        or request.model_path.lower().endswith(".gguf")
-        or getattr(request, "is_lora", False)
+    server = SERVER_ENGINES.get(engine)
+    is_gguf = bool(request.gguf_variant or request.model_path.lower().endswith(".gguf"))
+    if getattr(request, "is_lora", False) or (
+        is_gguf and (server is None or "gguf" not in server.formats)
     ):
         raise ValueError(
             "Optional engines require a full model checkpoint. GGUF files and LoRA adapters use Default."
+            if server is None
+            else f"{server.name} cannot load this kind of model. Choose Default for it."
         )
     if getattr(request, "chat_template_override", None):
         raise ValueError("Optional engines do not yet support template overrides.")
+    if server is not None:
+        if getattr(request, "engine_precision", "auto") != "auto":
+            raise ValueError(f"{server.name} loads a model at its stored precision.")
+        return gpu_ids
     from .engine_adapters import _release_at_least
 
     # Refused here, before the resident model is unloaded, not when the engine command is built.
@@ -217,6 +224,96 @@ def _model_chat_template(config, hf_token = None):
     return template
 
 
+def served_template_options(options, template, identifier) -> dict:
+    """Launch options corrected by the chat template the running engine reports."""
+    options = dict(options or {})
+    if not template:
+        return options
+    parser = tool_parser_for_template(template, "vllm")
+    if parser or "tools" not in template:
+        options["tool_parser"] = parser
+    if options.get("reasoning_flags") is None and (
+        "<think>" in template or "enable_thinking" in template or "reasoning" in template
+    ):
+        from .llama_cpp import detect_reasoning_flags
+        options["reasoning_flags"] = detect_reasoning_flags(
+            template, identifier, log_source = "managed engine"
+        )
+    return options
+
+
+def _hub_gguf_filename(config, hf_token) -> str:
+    """The repo file for the chosen quantization: a server engine is handed one file to open."""
+    from utils.models.model_config import list_gguf_variants
+
+    repo = getattr(config, "gguf_hf_repo", None) or config.identifier
+    wanted = (getattr(config, "gguf_variant", None) or "").lower()
+    variants, _ = list_gguf_variants(repo, hf_token)
+    for variant in variants:
+        if not wanted or variant.quant.lower() == wanted:
+            return variant.filename
+    raise ValueError("That quantization is not in this GGUF repository.")
+
+
+def _validate_server_model(server, config, hf_token) -> dict:
+    """A server engine reads the checkpoint itself: check only that it is a format it loads."""
+    local = Path(config.path) if getattr(config, "is_local", False) else None
+    found = model_format(local, str(getattr(config, "path", None) or config.identifier))
+    metadata = {}
+    if found != "gguf":
+        try:
+            if local is not None:
+                source = local / "config.json"
+            else:
+                from huggingface_hub import hf_hub_download
+                source = Path(hf_hub_download(config.identifier, "config.json", token = hf_token))
+            metadata = json.loads(source.read_text(encoding = "utf-8"))
+        except Exception:
+            metadata = {}
+        if isinstance(metadata, dict) and metadata:
+            quant = metadata.get("quantization_config")
+            exl3 = isinstance(quant, dict) and quant.get("quant_method") == "exl3"
+            found = "exl3" if exl3 else "safetensors"
+    if getattr(config, "is_gguf", False):
+        found = "gguf"
+    if found not in server.formats:
+        wanted = " or ".join(
+            name.upper() if name != "safetensors" else name for name in server.formats
+        )
+        raise ValueError(
+            f"{server.name} loads {wanted} models, and this one is "
+            f"{(found or 'another format').upper() if found != 'safetensors' else found}. "
+            "Choose Default for this model."
+        )
+    server.check_model(local, config)
+    gguf_file = None
+    if getattr(config, "is_gguf", False) and not getattr(config, "gguf_file", None):
+        gguf_file = _hub_gguf_filename(config, hf_token)
+    try:
+        template = None if found == "gguf" else _model_chat_template(config, hf_token)
+    except Exception:
+        template = None
+    options = {
+        # The engine parses calls itself; the name only tells healing which format its misses use.
+        "tool_parser": tool_parser_for_template(template, "vllm")
+        or ("native" if template is None or "tools" in template else None),
+        "precision": "auto",
+        "parallelism": "tensor",
+        "is_vision": bool(metadata.get("vision_config") or getattr(config, "is_vision", False)),
+        "model_format": found,
+    }
+    if gguf_file:
+        options["gguf_file"] = gguf_file
+    if template is None or "<think>" in template or "enable_thinking" in template:
+        from .llama_cpp import detect_reasoning_flags
+        options["reasoning_parser"] = "native"
+        if template is not None:
+            options["reasoning_flags"] = detect_reasoning_flags(
+                template, config.identifier, log_source = "managed engine"
+            )
+    return options
+
+
 def validate_model(
     config,
     hf_token = None,
@@ -229,6 +326,8 @@ def validate_model(
     gpu_memory_utilization = None,
 ) -> dict:
     """Check plain metadata before releasing the previous resident model."""
+    if engine in SERVER_ENGINES:
+        return _validate_server_model(SERVER_ENGINES[engine], config, hf_token)
     if config.is_local:
         path = Path(config.path) / "config.json"
     else:
@@ -632,7 +731,10 @@ def fold_reasoning_into_answer(part: dict) -> None:
 class ManagedEngine:
     def __init__(self, engine: str):
         self.engine = engine
-        self.adapter = ADAPTERS[engine]
+        self.adapter = ADAPTERS.get(engine)
+        self.server = SERVER_ENGINES.get(engine)
+        self.served_template = None
+        self._workdir = None
         self.process = None
         self.model = None
         self.context = 0
@@ -794,7 +896,12 @@ class ManagedEngine:
                 self.reasoning_parser = (options or {}).get("reasoning_parser")
                 self.opens_thought = bool((options or {}).get("opens_thought"))
                 stdin = None
-                if info.get("host") == "wsl":
+                cwd = None
+                if self.server is not None:
+                    command, child_env, cwd = self._server_command(
+                        info, env, gpu_ids, options, model, model_path, port, cancel_event
+                    )
+                elif info.get("host") == "wsl":
                     command, child_env = self._wsl_command(
                         info, env, gpu_ids, options, trust_remote_code, model, model_path, port
                     )
@@ -888,6 +995,7 @@ class ManagedEngine:
                     lambda: subprocess.Popen(
                         command,
                         env = child_env,
+                        cwd = cwd,
                         stdin = stdin,
                         stdout = subprocess.PIPE,
                         stderr = subprocess.STDOUT,
@@ -943,8 +1051,12 @@ class ManagedEngine:
                         self._cancel.wait(0.25)
                         continue
                     try:
-                        response = client.get(self.base_url + "/health", headers = self.headers)
-                        if response.status_code == 200:
+                        response = client.get(
+                            self.base_url
+                            + (self.server.health_path if self.server is not None else "/health"),
+                            headers = self.headers,
+                        )
+                        if response.status_code == 200 and self._reports_ready(response):
                             self.phase = "ready"
                             if attempt_log is not None:
                                 attempt_log.write_redacted("Managed engine is ready.")
@@ -966,6 +1078,86 @@ class ManagedEngine:
             else:
                 self.stop()
             raise
+
+    def _reports_ready(self, response) -> bool:
+        if self.server is None:
+            return True
+
+        def get(path):
+            try:
+                with httpx.Client(trust_env = False, timeout = 2) as client:
+                    reply = client.get(self.base_url + path, headers = self.headers)
+                return reply.json() if reply.status_code == 200 else None
+            except (httpx.HTTPError, ValueError):
+                return None
+
+        try:
+            health = response.json()
+        except ValueError:
+            health = None
+        if not self.server.ready(health, get):
+            return False
+        # What the engine really serves: a GGUF's template is otherwise unknown to Studio.
+        props = get("/props")
+        template = props.get("chat_template") if isinstance(props, dict) else None
+        self.served_template = template if isinstance(template, str) and template.strip() else None
+        return True
+
+    def _server_command(self, info, env, gpu_ids, options, model, model_path, port, cancel_event):
+        """Argv, environment and working directory for a ``ServerEngine`` start."""
+        import tempfile
+
+        from .engine_install import engine_root
+        from utils.native_path_leases import child_env_without_native_path_secret
+
+        child_env = {k: v for k, v in env.items() if not k.startswith(("PYTHON", "UV_", "PIP_"))}
+        child_env = child_env_without_native_path_secret(child_env)
+        for name in ("VIRTUAL_ENV", "LD_PRELOAD", "LD_LIBRARY_PATH"):
+            child_env.pop(name, None)
+        if driver := driver_library_path(env):
+            child_env["LD_LIBRARY_PATH"] = driver
+        child_env["PATH"] = os.pathsep.join(
+            [info["path"] + "/bin", child_env.get("PATH", os.defpath)]
+        )
+        child_env["CUDA_VISIBLE_DEVICES"] = _child_cuda_mask(gpu_ids or [0])
+        if info.get("platform") == "rocm":
+            child_env.update(_rocm_visibility(child_env, gpu_ids or [0]))
+        child_env["PYTHONNOUSERSITE"] = "1"
+        _point_tls_at_studio_ca_bundle(child_env)
+        local = model_path or self._local_snapshot(model, env, options)
+        if self._cancel.is_set() or (cancel_event is not None and cancel_event.is_set()):
+            raise RuntimeError("Model load cancelled")
+        runs = engine_root() / self.engine / "run"
+        runs.mkdir(mode = 0o700, parents = True, exist_ok = True)
+        self._workdir = Path(tempfile.mkdtemp(prefix = "start-", dir = runs))
+        command = self.server.command(
+            Launch(
+                env_path = Path(info["path"]),
+                model_path = str(local),
+                served_name = model,
+                port = port,
+                key = self.key,
+                context = self.context,
+                # CUDA_VISIBLE_DEVICES renumbers the selection from zero.
+                gpu_ids = list(range(len(gpu_ids or [0]))),
+                workdir = self._workdir,
+                options = dict(options or {}),
+            )
+        )
+        child_env.update(command.env)
+        return [str(part) for part in command.argv], child_env, command.cwd
+
+    def _local_snapshot(self, model, env, options) -> str:
+        """A server engine takes a path, so a Hub model is fetched into Studio's cache first."""
+        from huggingface_hub import hf_hub_download, snapshot_download
+
+        self.phase = "downloading"
+        token = env.get("HF_TOKEN") or None
+        cache = env.get("HF_HUB_CACHE") or None
+        gguf_file = (options or {}).get("gguf_file")
+        if gguf_file:
+            return hf_hub_download(model, gguf_file, token = token, cache_dir = cache)
+        return snapshot_download(model, token = token, cache_dir = cache)
 
     def _cache_key(self, info, model, gpu_ids, options) -> str:
         # Compiler caches are keyed per launch config: reuse across dtype/GPU changes breaks.
@@ -1121,7 +1313,7 @@ class ManagedEngine:
             if self.engine == "vllm" and (limit := _MAMBA_SEQ_LIMIT.search(line)):
                 # Data-parallel ranks each report their own count; the tightest binds all.
                 self._mamba_blocks = min(int(limit.group(2)), self._mamba_blocks or 1 << 30)
-            stage = self.adapter.progress(line)
+            stage = (self.server or self.adapter).progress(line)
             if stage and self.phase != "ready":
                 self.phase = stage
             try:
@@ -1141,6 +1333,12 @@ class ManagedEngine:
         from utils.process_lifetime import terminate_pid, forget_pid
         with self._lock:
             if self.process is not None:
+                exited = self.process.poll()
+                if exited is not None and self._attempt_log is not None:
+                    # A crash and an outside kill both look like a stop; the code tells them apart.
+                    self._attempt_log.write_redacted(
+                        f"Managed engine exited on its own (code {exited})."
+                    )
                 graceful = False
                 if self.process.stdin is not None:
                     # WSL: closing the pipe makes the guest runner stop the engine's process group.
@@ -1173,6 +1371,10 @@ class ManagedEngine:
             if self._lease is not None:
                 self._lease.__exit__(None, None, None)
                 self._lease = None
+            if self._workdir is not None:
+                import shutil
+                shutil.rmtree(self._workdir, ignore_errors = True)
+                self._workdir = None
         return True
 
     def reasoning_fields(
@@ -1258,6 +1460,14 @@ class ManagedEngine:
 
     def _tokenize(self, body):
         with httpx.Client(trust_env = False, timeout = 30) as client:
+            if self.server is not None:
+
+                def post(path, payload):
+                    response = client.post(self.base_url + path, headers = self.headers, json = payload)
+                    response.raise_for_status()
+                    return response.json()
+
+                return int(self.server.count_tokens(post, self.model, body))
             response = client.post(
                 self.base_url + "/tokenize",
                 headers = self.headers,
@@ -1272,7 +1482,7 @@ class ManagedEngine:
         system_prompt = "",
         **kwargs,
     ):
-        if not self.adapter.exact_token_count:
+        if not (self.server or self.adapter).exact_token_count:
             raise RuntimeError("Exact prompt token counting is unavailable for this engine.")
         if system_prompt:
             messages = [{"role": "system", "content": system_prompt}, *messages]

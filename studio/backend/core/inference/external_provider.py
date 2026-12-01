@@ -100,6 +100,8 @@ _GEMINI_RESTRICTED_GENERATION = re.compile(
 _GEMINI_DUMMY_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
 _served_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
 _served_templates: dict[tuple[str, str, str], tuple[float, Optional[str]]] = {}
+# (engine id, chat template) of a custom server, by (base_url, credential, model).
+_served_engines: dict[tuple[str, str, str], tuple[float, Optional[str], Optional[str]]] = {}
 _served_versions: dict[tuple[str, str], tuple[float, bool]] = {}
 _served_vision: dict[tuple[str, str, str, str], tuple[float, Optional[bool]]] = {}
 _served_ollama: dict[tuple[str, str], tuple[float, bool]] = {}
@@ -1592,6 +1594,8 @@ class ExternalProviderClient:
             ) == "/v1beta/openai":
                 self.base_url = self.base_url[: -len("/openai")]
         self.api_key = api_key
+        # The known engine behind a custom server, once ``served_engine`` has identified it.
+        self._engine = None
         self._timeout = httpx.Timeout(timeout, connect = 10.0)
         # Generous read timeout for reasoning pauses, but a dead upstream must error, not hang forever.
         self._stream_timeout = httpx.Timeout(timeout, connect = 10.0, read = 300.0)
@@ -1868,9 +1872,7 @@ class ExternalProviderClient:
             else {}
         )
 
-        from core.inference.providers import get_provider_info
-
-        provider_info = get_provider_info(self.provider_type) or {}
+        provider_info = self._info()
         max_temperature = provider_info.get("max_temperature")
         if max_temperature is not None and temperature is not None:
             temperature = min(temperature, max_temperature)
@@ -1892,7 +1894,10 @@ class ExternalProviderClient:
         if stream and (
             self.provider_type in _USAGE_STREAM_OPTION_PROVIDERS
             # A custom server that reports a window is a llama-server or vLLM, which take the option.
-            or (self.provider_type == "custom" and self._known_served_window(model))
+            or (
+                self.provider_type == "custom"
+                and (self._engine is not None or self._known_served_window(model))
+            )
         ):
             body["stream_options"] = {"include_usage": True}
         if max_tokens is not None:
@@ -2294,9 +2299,7 @@ class ExternalProviderClient:
             body["max_tokens"] = max_tokens
 
         # Strip body fields the Kimi registry declares unusable (temperature/top_p -- see body_omit in providers.py).
-        from core.inference.providers import get_provider_info
-
-        provider_info = get_provider_info(self.provider_type) or {}
+        provider_info = self._info()
         for field in provider_info.get("body_omit", ()):
             body.pop(field, None)
         if _is_kimi_k3(self.provider_type, model):
@@ -7791,6 +7794,61 @@ class ExternalProviderClient:
                 ]
                 return min((w for w in listed if w), default = None)
         return None
+
+    def _info(self) -> dict:
+        """Registry entry for this provider, with an identified engine's own request rules on top."""
+        from core.inference.providers import get_provider_info
+
+        info = get_provider_info(self.provider_type) or {}
+        if self._engine is None:
+            return info
+        return {
+            **info,
+            "body_omit": self._engine.body_omit,
+            "supports_chat_template_kwargs": True,
+        }
+
+    async def served_engine(self, model: str) -> tuple[Optional[Any], Optional[str]]:
+        """The known engine behind a custom server and the chat template it serves ``model`` with,
+        read once a minute. An unknown server gives ``(None, template or None)``."""
+        if self.provider_type != "custom" or self.api_type != "chat_completions":
+            return None, None
+        from core.inference.engine_specs import SERVER_ENGINES, identify
+
+        now = time.monotonic()
+        key = (self.base_url, self._credential_digest(), model)
+        cached = _served_engines.get(key)
+        if cached is not None and cached[0] > now:
+            self._engine = SERVER_ENGINES.get(cached[1])
+            return self._engine, cached[2]
+        root = self.base_url.removesuffix("/v1")
+        paths = {engine.fingerprint[0] for engine in SERVER_ENGINES.values() if engine.fingerprint}
+        bodies: dict[str, Any] = {}
+        for path in sorted(paths | {"/props"}):
+            try:
+                response = await _client().get(
+                    root + path,
+                    params = {"model": model} if path == "/props" else None,
+                    headers = self._auth_headers(),
+                    timeout = _SERVED_WINDOW_TIMEOUT_S,
+                )
+                if response.status_code == 200:
+                    bodies[path] = response.json()
+            except httpx.ConnectError:
+                return None, None
+            except (httpx.HTTPError, ValueError):
+                continue
+        engine = identify(
+            lambda path: bodies.get(path) if isinstance(bodies.get(path), dict) else None
+        )
+        props = bodies.get("/props")
+        template = props.get("chat_template") if isinstance(props, dict) else None
+        template = template if isinstance(template, str) and template.strip() else None
+        for stale in [k for k, (expiry, *_) in _served_engines.items() if expiry <= now]:
+            del _served_engines[stale]
+        _served_engines[key] = (now + _SERVED_WINDOW_TTL_S, engine.id if engine else None, template)
+        self._engine = engine
+        return engine, template
 
     async def served_chat_template(self, model: str) -> Optional[str]:
         """llama-server's chat template from /props, cached for a minute like the served window."""

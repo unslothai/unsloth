@@ -1,0 +1,545 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A serving engine is one ServerEngine: install, launch, readiness and token counts are shared."""
+
+import json
+import os
+import shutil
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from core.inference import engine_install, engine_specs
+from core.inference.engine_specs import Command, Launch, ServerEngine
+
+FIXTURE = Path(__file__).parent / "fixtures" / "fake_engine_server.py"
+
+
+class FakeEngine(ServerEngine):
+    id = "fakeengine"
+    name = "Fake Engine"
+    version = "1.0"
+    formats = ("exl3",)
+    exact_token_count = True
+    fingerprint = ("/health", lambda body: body.get("service") == "fake-engine")
+
+    def support_reason(self, gpu_platform):
+        return None
+
+    def install(self, env_path, run, progress):
+        progress("installing", "Copying the server")
+        run([sys.executable, "-c", "print('Installed fake-engine')"], cwd = env_path)
+        shutil.copy(FIXTURE, env_path / "server.py")
+
+    def command(self, launch: Launch) -> Command:
+        return Command(
+            [
+                sys.executable,
+                str(launch.env_path / "server.py"),
+                "--port",
+                str(launch.port),
+                "--model",
+                launch.served_name,
+                "--requests",
+                str(launch.workdir / "requests.jsonl"),
+            ],
+            env = {"FAKE_ENGINE_KEY": launch.key},
+        )
+
+    def ready(self, health, get):
+        return bool(health and health.get("loaded"))
+
+    def count_tokens(self, post, model, body):
+        return post("/tokenize", body)["tokens"]
+
+
+@pytest.fixture()
+def fake(monkeypatch, tmp_path):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
+    engine = FakeEngine()
+    monkeypatch.setitem(engine_specs.SERVER_ENGINES, engine.id, engine)
+    monkeypatch.setitem(engine_install.ENGINE_NAMES, engine.id, engine.name)
+    monkeypatch.setattr(engine_install, "_record_manifest", lambda name: None)
+    monkeypatch.setattr(engine_install, "gpu_platform", lambda: "cuda")
+    monkeypatch.setattr(
+        engine_install, "_driver_rows", lambda gpu_id = None, wait = True: [("580.95", "8.6")]
+    )
+    return engine
+
+
+def _install(name):
+    engine_install.start_install(name)
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        if engine_install.status(name)["job"].get("state") != "running":
+            # Read again once the installer thread has let go of its lease.
+            time.sleep(0.2)
+            return engine_install.status(name)["job"]
+        time.sleep(0.05)
+    raise AssertionError("install did not finish")
+
+
+def test_an_engine_installs_reports_and_removes_through_the_shared_installer(fake):
+    before = engine_install.status(fake.id)
+    assert before["installed"] is False and before["name"] == "Fake Engine"
+    assert before["formats"] == ["exl3"] and before["precisions"] == ["auto"]
+
+    job = _install(fake.id)
+
+    assert job["state"] == "success", job
+    after = engine_install.status(fake.id)
+    assert after["installed"] and after["current"] and after["installed_version"] == "1.0"
+    assert Path(engine_install.installed(fake.id)["path"], "server.py").is_file()
+    engine_install.remove(fake.id)
+    assert engine_install.status(fake.id)["installed"] is False
+
+
+def test_a_failed_install_leaves_nothing_behind(fake, monkeypatch):
+    def broken(env_path, run, progress):
+        run([sys.executable, "-c", "raise SystemExit(3)"])
+
+    monkeypatch.setattr(fake, "install", broken)
+
+    job = _install(fake.id)
+
+    assert job["state"] == "error"
+    assert engine_install.installed(fake.id) is None
+    assert not list((engine_install.engine_root() / fake.id).glob("env-*"))
+
+
+def test_a_version_bump_offers_an_update_and_keeps_the_old_install_for_rollback(fake, monkeypatch):
+    _install(fake.id)
+    monkeypatch.setattr(fake, "version", "2.0")
+    assert engine_install.status(fake.id)["current"] is False
+
+    _install(fake.id)
+
+    status = engine_install.status(fake.id)
+    assert status["current"] and status["installed_version"] == "2.0" and status["can_rollback"]
+    engine_install.rollback(fake.id)
+    assert engine_install.status(fake.id)["installed_version"] == "1.0"
+
+
+@pytest.fixture()
+def running(fake, monkeypatch, tmp_path):
+    from core.inference import managed_engine
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    _install(fake.id)
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "config.json").write_text(
+        json.dumps({"quantization_config": {"quant_method": "exl3"}})
+    )
+    monkeypatch.setattr(managed_engine, "resolve_requested_gpu_ids", lambda ids: ids or [0])
+    monkeypatch.setattr(managed_engine, "_child_cuda_mask", lambda ids: "0")
+    engine = managed_engine.ManagedEngine(fake.id)
+    engine.start("org/model", 4096, [0], {"PATH": "/usr/bin:/bin"}, model_path = str(model))
+    try:
+        yield engine, model
+    finally:
+        engine.stop()
+
+
+def test_a_started_engine_serves_chat_and_exact_token_counts(running):
+    engine, _ = running
+
+    assert engine.phase == "ready" and engine.alive()
+    reply = httpx.post(
+        engine.base_url + "/v1/chat/completions",
+        headers = engine.headers,
+        json = {"model": engine.model, "messages": [{"role": "user", "content": "hi"}]},
+    ).json()
+    assert reply["choices"][0]["message"]["content"] == "Hello from the fake engine."
+    count, _ = engine.count_tokens([{"role": "user", "content": "one two three"}])
+    assert count > 0
+    assert httpx.get(engine.base_url + "/v1/models").status_code == 401
+
+
+def test_stopping_an_engine_ends_its_process_and_removes_its_workdir(running):
+    engine, _ = running
+    process, workdir = engine.process, engine._workdir
+    assert workdir.is_dir()
+
+    engine.stop()
+
+    assert process.poll() is not None and not workdir.exists() and not engine.alive()
+
+
+def test_the_engine_key_never_reaches_argv(running):
+    engine, _ = running
+    import psutil
+    assert engine.key not in " ".join(psutil.Process(engine.process.pid).cmdline())
+
+
+def test_a_start_waits_for_the_engine_to_report_ready(fake, monkeypatch, tmp_path):
+    from core.inference import managed_engine
+
+    _install(fake.id)
+    seen = []
+    monkeypatch.setattr(fake, "ready", lambda health, get: seen.append(health) or len(seen) >= 3)
+    monkeypatch.setattr(managed_engine, "_child_cuda_mask", lambda ids: "0")
+    engine = managed_engine.ManagedEngine(fake.id)
+    try:
+        engine.start("m", 4096, [0], {"PATH": "/usr/bin:/bin"}, model_path = str(tmp_path))
+        assert len(seen) == 3
+    finally:
+        engine.stop()
+
+
+def test_a_start_can_be_cancelled(fake, monkeypatch, tmp_path):
+    from core.inference import managed_engine
+
+    _install(fake.id)
+    monkeypatch.setattr(fake, "ready", lambda health, get: False)
+    monkeypatch.setattr(managed_engine, "_child_cuda_mask", lambda ids: "0")
+    engine = managed_engine.ManagedEngine(fake.id)
+    cancel = threading.Event()
+    threading.Timer(1.0, cancel.set).start()
+
+    with pytest.raises(RuntimeError, match = "cancelled"):
+        engine.start("m", 4096, [0], {"PATH": "/usr/bin:/bin"}, cancel, model_path = str(tmp_path))
+    assert not engine.alive()
+
+
+def test_a_model_in_another_format_is_refused_before_anything_unloads(fake, tmp_path):
+    from core.inference.managed_engine import validate_model
+
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "config.json").write_text("{}")
+    config = SimpleNamespace(is_local = True, path = str(plain), identifier = "org/plain")
+
+    with pytest.raises(ValueError, match = "Fake Engine loads EXL3 models"):
+        validate_model(config, engine = fake.id)
+
+    (plain / "config.json").write_text(
+        json.dumps({"quantization_config": {"quant_method": "exl3"}})
+    )
+    (plain / "chat_template.jinja").write_text("{{ tools }}<tool_call>{{ arguments }}")
+    options = validate_model(config, engine = fake.id)
+    assert options["model_format"] == "exl3" and options["tool_parser"] == "hermes"
+
+
+def test_an_engine_only_model_is_offered_its_engine(fake):
+    from routes.inference import _managed_engine_offer
+    offer = _managed_engine_offer(
+        {"quantization_config": {"quant_method": "exl3"}},
+        engine = "auto",
+        is_gguf = False,
+        is_lora = False,
+        is_audio = False,
+        supported = lambda name, method: True,
+    )
+
+    assert offer["quantization"] == "exl3" and "fakeengine" in offer["engines"]
+
+
+def test_load_requests_accept_any_registered_engine(fake):
+    from models.inference import LoadRequest
+    from pydantic import ValidationError
+
+    assert LoadRequest(model_path = "x", engine = "fakeengine").engine == "fakeengine"
+    assert LoadRequest(model_path = "x", engine = "vllm").engine == "vllm"
+    with pytest.raises(ValidationError):
+        LoadRequest(model_path = "x", engine = "nope")
+
+
+def test_a_users_own_server_is_identified_by_its_fingerprint(fake):
+    assert engine_specs.identify({"/health": {"service": "fake-engine"}}.get) is fake
+    assert engine_specs.identify({"/health": {"service": "other"}}.get) is None
+    assert engine_specs.identify(lambda path: None) is None
+
+
+def _probing_client(monkeypatch, routes):
+    import asyncio
+
+    from core.inference import external_provider
+
+    seen = []
+
+    def handle(request):
+        seen.append(request.url.path)
+        body = routes.get(request.url.path)
+        return httpx.Response(200, json = body) if body is not None else httpx.Response(404)
+
+    http = httpx.AsyncClient(transport = httpx.MockTransport(handle))
+    monkeypatch.setattr(external_provider, "_client", lambda: http)
+    external_provider._served_engines.clear()
+    client = external_provider.ExternalProviderClient(
+        "custom", "http://127.0.0.1:5000/v1", "key", managed_loopback = True
+    )
+    return client, seen, lambda coro: asyncio.run(coro)
+
+
+def test_a_custom_connection_recognises_the_engine_and_reads_its_template(fake, monkeypatch):
+    client, seen, run = _probing_client(
+        monkeypatch,
+        {
+            "/health": {"service": "fake-engine"},
+            "/props": {"chat_template": "{{ tools }}<arg_key>"},
+        },
+    )
+
+    engine, template = run(client.served_engine("m"))
+
+    assert engine is fake and template == "{{ tools }}<arg_key>"
+    assert client._info()["supports_chat_template_kwargs"] is True
+    assert client._info()["body_omit"] == ()
+    run(client.served_engine("m"))
+    assert seen.count("/health") == 1
+
+
+def test_an_unknown_custom_server_keeps_the_cautious_defaults(fake, monkeypatch):
+    client, _, run = _probing_client(monkeypatch, {})
+
+    assert run(client.served_engine("m")) == (None, None)
+    assert "top_k" in client._info()["body_omit"]
+    assert not client._info().get("supports_chat_template_kwargs")
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason = "the supervisor adopts through a Linux subreaper"
+)
+def test_a_launcher_that_detaches_its_server_is_still_owned_and_stopped(monkeypatch, tmp_path):
+    """Strata's launcher returns once the server is up; Studio must still own and end that server."""
+    import psutil
+
+    from core.inference import engine_strata, managed_engine
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(engine_install, "_record_manifest", lambda name: None)
+    monkeypatch.setattr(engine_install, "support_reason", lambda *a, **k: None)
+    strata = engine_specs.SERVER_ENGINES["strata"]
+
+    def install(env_path, run, progress):
+        (env_path / "bin").mkdir()
+        launcher = env_path / "bin" / "strata"
+        launcher.write_text(
+            f"#!/bin/sh\nexec {sys.executable} {FIXTURE.with_name('fake_strata_launcher.py')} \"$@\"\n"
+        )
+        launcher.chmod(0o755)
+
+    monkeypatch.setattr(strata, "install", install)
+    job = _install("strata")
+    assert job["state"] == "success", job
+    monkeypatch.setattr(managed_engine, "_child_cuda_mask", lambda ids: "0")
+    gguf = tmp_path / "model.gguf"
+    gguf.write_bytes(b"GGUF")
+    engine = managed_engine.ManagedEngine("strata")
+    engine.start("org/model", 4096, [0], {"PATH": os.environ["PATH"]}, model_path = str(gguf))
+    try:
+        assert engine.phase == "ready"
+        tree = psutil.Process(engine.process.pid).children(recursive = True)
+        server = [p for p in tree if "fake_engine_server.py" in " ".join(p.cmdline())]
+        assert len(server) == 1
+        assert engine.key not in " ".join(" ".join(p.cmdline()) for p in tree)
+        assert httpx.get(engine.base_url + "/v1/models", headers = engine.headers).status_code == 200
+    finally:
+        engine.stop()
+    assert not psutil.pid_exists(server[0].pid) or server[0].status() == psutil.STATUS_ZOMBIE
+
+
+def test_strata_counts_tokens_through_its_anthropic_endpoint():
+    strata = engine_specs.SERVER_ENGINES["strata"]
+    sent = {}
+
+    def post(path, body):
+        sent.update(path = path, body = body)
+        return {"input_tokens": 17}
+
+    count = strata.count_tokens(
+        post,
+        "m",
+        {
+            "messages": [
+                {"role": "system", "content": "be brief"},
+                {"role": "user", "content": "hi"},
+            ]
+        },
+    )
+
+    assert count == 17 and sent["path"] == "/v1/messages/count_tokens"
+    assert sent["body"] == {
+        "model": "m",
+        "system": "be brief",
+        "messages": [{"role": "user", "content": "hi"}],
+    }
+
+
+@pytest.mark.parametrize(
+    "health,expected",
+    [
+        ({"status": "ok", "loaded": True, "service": "strata"}, "strata"),
+        ({"status": "healthy", "issues": []}, "tabbyapi"),
+        ({"status": "ok", "version": "1.1.89", "mcp_tools": False, "unloaded": False}, "maya"),
+        ({"status": "ok"}, None),
+    ],
+)
+def test_each_engine_is_recognised_from_its_own_health_reply(health, expected):
+    found = engine_specs.identify({"/health": health}.get)
+
+    assert (found.id if found else None) == expected
+
+
+def test_every_registered_engine_meets_the_contract():
+    for name, engine in engine_specs.SERVER_ENGINES.items():
+        assert engine.id == name and engine.name and engine.version
+        assert set(engine.formats) <= {"gguf", "exl3", "safetensors"} and engine.formats
+        assert engine.digest() == type(engine)().digest()
+        assert name in engine_install.ENGINE_NAMES
+        status = engine_install.status(name)
+        assert status["name"] == engine.name and status["precisions"] == ["auto"]
+
+
+def test_an_engine_is_not_offered_without_a_gpu(monkeypatch):
+    monkeypatch.setattr(engine_install, "gpu_platform", lambda: "cuda")
+    monkeypatch.setattr(engine_install, "_driver_rows", lambda gpu_id = None, wait = True: [])
+
+    assert (
+        engine_install.support_reason("tabbyapi") == "TabbyAPI (ExLlamaV3) requires an NVIDIA GPU."
+    )
+    assert "built from source" in engine_install.support_reason("maya")
+
+
+def _launch(tmp_path, **overrides):
+    work = tmp_path / "work"
+    work.mkdir()
+    env = tmp_path / "env"
+    (env / "src" / "templates").mkdir(parents = True)
+    model = tmp_path / "models" / "Qwen-exl3"
+    model.mkdir(parents = True)
+    fields = dict(
+        env_path = env,
+        model_path = str(model),
+        served_name = "org/Qwen-exl3",
+        port = 40123,
+        key = "studio-secret",
+        context = 5000,
+        gpu_ids = [0, 1],
+        workdir = work,
+    )
+    return Launch(**{**fields, **overrides})
+
+
+def test_tabbyapi_gets_its_key_in_a_private_file_not_argv(tmp_path):
+    launch = _launch(tmp_path)
+
+    command = engine_specs.SERVER_ENGINES["tabbyapi"].command(launch)
+
+    argv = [str(part) for part in command.argv]
+    assert "studio-secret" not in " ".join(argv) and command.cwd == str(launch.workdir)
+    tokens = launch.workdir / "api_tokens.yml"
+    assert "api_key: studio-secret" in tokens.read_text() and tokens.stat().st_mode & 0o777 == 0o600
+    assert (launch.workdir / "templates").is_symlink()
+    assert argv[argv.index("--model-dir") + 1] == str(Path(launch.model_path).parent)
+    assert argv[argv.index("--model-name") + 1] == "Qwen-exl3"
+    assert argv[argv.index("--max-seq-len") + 1] == "5000"
+    assert argv[argv.index("--cache-size") + 1] == "5120"
+    assert argv[argv.index("--api-servers") + 1] == "OAI"
+
+
+def test_tabbyapi_is_ready_only_once_a_model_answers():
+    tabby = engine_specs.SERVER_ENGINES["tabbyapi"]
+
+    assert tabby.ready({"status": "healthy", "issues": []}, lambda path: None) is False
+    assert tabby.ready({"status": "healthy", "issues": []}, {"/v1/model": {"id": "m"}}.get) is True
+    assert (
+        tabby.count_tokens(
+            lambda path, body: {"tokens": [1, 2], "length": 2}, "m", {"prompt": "a b"}
+        )
+        == 2
+    )
+
+
+def test_strata_keeps_its_state_inside_the_install_and_reads_the_key_from_env(tmp_path):
+    launch = _launch(tmp_path, model_path = str(tmp_path / "m.gguf"))
+
+    command = engine_specs.SERVER_ENGINES["strata"].command(launch)
+
+    argv = [str(part) for part in command.argv]
+    assert (
+        "studio-secret" not in " ".join(argv) and command.env["STRATA_API_KEY"] == "studio-secret"
+    )
+    assert argv[argv.index("--api-key-env") + 1] == "STRATA_API_KEY"
+    assert argv[argv.index("--gpu") + 1] == "0,1" and argv[argv.index("--access") + 1] == "local"
+    assert all(
+        str(launch.env_path) in command.env[name]
+        for name in command.env
+        if name != "STRATA_API_KEY"
+    )
+
+
+def test_tool_call_arguments_reach_an_engine_as_a_json_string():
+    from core.inference.engine_transport import engine_messages
+
+    call = {
+        "id": "c1",
+        "type": "function",
+        "function": {"name": "get_weather", "arguments": {"city": "Paris"}},
+    }
+    kept = {
+        "id": "c2",
+        "type": "function",
+        "function": {"name": "get_weather", "arguments": '{"city": "Rome"}'},
+    }
+    history = [{"role": "assistant", "content": None, "tool_calls": [call, kept]}]
+
+    sent = engine_messages(history)[0]["tool_calls"]
+
+    assert sent[0]["function"]["arguments"] == '{"city": "Paris"}'
+    assert sent[1] is kept and call["function"]["arguments"] == {"city": "Paris"}
+
+
+def test_a_running_engines_own_template_sets_tools_reasoning_and_heal_format():
+    from core.inference.managed_engine import served_template_options
+    from core.inference.passthrough_healing import native_tool_format_for_parser
+
+    template = "{% if tools %}<｜tool▁calls▁begin｜>{% endif %}<think>{{ enable_thinking }}</think>"
+
+    options = served_template_options({"tool_parser": "native"}, template, "org/deepseek-gguf")
+
+    assert options["tool_parser"] == "deepseek_v3"
+    assert native_tool_format_for_parser(options["tool_parser"]) is not None
+    assert options["reasoning_flags"] is not None
+    assert served_template_options({"tool_parser": "native"}, None, "m") == {
+        "tool_parser": "native"
+    }
+    assert (
+        served_template_options({"tool_parser": "native"}, "{{ messages }}", "m")["tool_parser"]
+        is None
+    )
+
+
+def test_an_attach_only_engine_is_recognised_but_never_listed_or_loaded():
+    from models.inference import LoadRequest
+    from pydantic import ValidationError
+
+    assert "maya" in engine_specs.SERVER_ENGINES and "maya" not in engine_specs.managed_engine_ids()
+    assert not engine_specs.is_managed_engine("maya")
+    with pytest.raises(ValidationError):
+        LoadRequest(model_path = "x", engine = "maya")
+
+
+def test_an_offer_names_its_engines(fake):
+    from routes.inference import _managed_engine_offer
+    offer = _managed_engine_offer(
+        {"quantization_config": {"quant_method": "exl3"}},
+        engine = "auto",
+        is_gguf = False,
+        is_lora = False,
+        is_audio = False,
+        supported = lambda name, method: name == "tabbyapi",
+    )
+
+    assert offer == {
+        "quantization": "exl3",
+        "engines": ["tabbyapi"],
+        "names": {"tabbyapi": "TabbyAPI (ExLlamaV3)"},
+    }

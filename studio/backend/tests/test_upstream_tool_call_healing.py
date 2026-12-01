@@ -1,0 +1,341 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A self-hosted upstream that leaks a tool call as text must still hand the caller a structured call."""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from .test_connection_model_routes import (  # noqa: F401
+    CONNECTION_MODEL,
+    TOOL,
+    FakeExternalClient,
+    _sse,
+    v1,
+)
+
+HERMES = 'I will read it.\n<tool_call>\n{"name": "Read", "arguments": {"file_path": "a.txt"}}\n</tool_call>'
+REHEARSED = (
+    '<think>maybe <tool_call>\n{"name": "Read", "arguments": {"file_path": "draft.txt"}}\n'
+    "</tool_call> no</think>Nothing to read."
+)
+CHAT_TOOL = {
+    "type": "function",
+    "function": {"name": "Read", "description": "Read a file", "parameters": TOOL["input_schema"]},
+}
+RESPONSES_TOOL = {"type": "function", "name": "Read", "parameters": TOOL["input_schema"]}
+MESSAGES = [{"role": "user", "content": "read a.txt"}]
+
+
+@pytest.fixture()
+def serve(v1, monkeypatch):
+    import routes.inference as inf
+
+    monkeypatch.setattr(
+        inf,
+        "get_llama_cpp_backend",
+        lambda: SimpleNamespace(is_loaded = False, context_length = None, model_identifier = None),
+    )
+
+    def install(text, step = 7):
+        def stream(self, **kwargs):
+            FakeExternalClient.calls[-1]["stream"] = kwargs
+
+            async def gen():
+                for start in range(0, len(text), step):
+                    delta = {"content": text[start : start + step]}
+                    yield "data: " + json.dumps(
+                        {"id": "up-1", "choices": [{"index": 0, "delta": delta}]}
+                    )
+                yield "data: " + json.dumps(
+                    {"id": "up-1", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+                )
+                yield "data: " + json.dumps(
+                    {"choices": [], "usage": {"prompt_tokens": 11, "completion_tokens": 7}}
+                )
+                yield "data: [DONE]"
+
+            return gen()
+
+        monkeypatch.setattr(FakeExternalClient, "stream_chat_completion", stream)
+        return v1
+
+    return install
+
+
+def _chat(client, **overrides):
+    body = {"model": CONNECTION_MODEL, "messages": MESSAGES, "tools": [CHAT_TOOL], **overrides}
+    return client.post("/v1/chat/completions", json = body)
+
+
+def _stream_calls(text):
+    chunks = [c for c in _sse(text.replace("[DONE]", "{}")) if c.get("choices")]
+    deltas = [c["choices"][0]["delta"] for c in chunks]
+    content = "".join(d.get("content") or "" for d in deltas)
+    calls = [call for d in deltas for call in d.get("tool_calls") or ()]
+    finish = [
+        c["choices"][0].get("finish_reason") for c in chunks if c["choices"][0].get("finish_reason")
+    ]
+    return content, calls, finish, chunks
+
+
+def test_streamed_chat_gets_a_structured_call(serve):
+    resp = _chat(serve(HERMES), stream = True)
+
+    assert resp.status_code == 200, resp.text
+    content, calls, finish, chunks = _stream_calls(resp.text)
+    assert "<tool_call>" not in content and content.strip() == "I will read it."
+    assert [call["function"]["name"] for call in calls] == ["Read"]
+    assert json.loads(calls[0]["function"]["arguments"]) == {"file_path": "a.txt"}
+    assert finish == ["tool_calls"]
+    assert {c["id"] for c in chunks} == {"up-1"}
+
+
+def test_non_streamed_chat_gets_a_structured_call(serve):
+    resp = _chat(serve(HERMES))
+
+    assert resp.status_code == 200, resp.text
+    choice = resp.json()["choices"][0]
+    assert choice["finish_reason"] == "tool_calls"
+    assert choice["message"]["tool_calls"][0]["function"]["name"] == "Read"
+    assert "<tool_call>" not in (choice["message"].get("content") or "")
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_claude_code_gets_a_tool_use_block(serve, stream):
+    resp = serve(HERMES).post(
+        "/v1/messages",
+        json = {
+            "model": CONNECTION_MODEL,
+            "max_tokens": 64,
+            "stream": stream,
+            "messages": MESSAGES,
+            "tools": [TOOL],
+        },
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert '"tool_use"' in resp.text and "<tool_call>" not in resp.text
+    assert "a.txt" in resp.text
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_codex_still_gets_one_function_call(serve, stream):
+    resp = serve(HERMES).post(
+        "/v1/responses",
+        json = {
+            "model": CONNECTION_MODEL,
+            "stream": stream,
+            "input": "read a.txt",
+            "tools": [RESPONSES_TOOL],
+        },
+    )
+
+    assert resp.status_code == 200, resp.text
+    body = resp.text if stream else json.dumps(resp.json()["output"])
+    assert "<tool_call>" not in body
+    calls = (
+        [
+            e["item"]
+            for e in _sse(resp.text)
+            if e["type"] == "response.output_item.done" and e["item"]["type"] == "function_call"
+        ]
+        if stream
+        else [item for item in resp.json()["output"] if item["type"] == "function_call"]
+    )
+    assert [call["name"] for call in calls] == ["Read"]
+
+
+def test_a_call_rehearsed_in_thinking_stays_text(serve):
+    resp = _chat(serve(REHEARSED), stream = True, enable_thinking = False)
+
+    content, calls, finish, _ = _stream_calls(resp.text)
+    assert calls == []
+    assert finish == ["stop"]
+    assert "draft.txt" in content and content.endswith("Nothing to read.")
+
+
+def test_healing_can_be_switched_off(serve):
+    resp = _chat(serve(HERMES), stream = True, auto_heal_tool_calls = False)
+
+    content, calls, finish, _ = _stream_calls(resp.text)
+    assert calls == [] and "<tool_call>" in content and finish == ["stop"]
+
+
+def test_an_undeclared_call_stays_text(serve):
+    text = HERMES.replace('"Read"', '"Delete"')
+    resp = _chat(serve(text), stream = True)
+
+    content, calls, _, _ = _stream_calls(resp.text)
+    assert calls == [] and '"Delete"' in content
+
+
+def test_a_hosted_provider_is_relayed_untouched(serve, monkeypatch):
+    import routes.inference as inf
+
+    row = inf.providers_db.get_provider("c1")
+    monkeypatch.setattr(
+        inf.providers_db,
+        "get_provider",
+        lambda pid: {**row, "provider_type": "openai", "base_url": "https://api.openai.com/v1"},
+    )
+    resp = _chat(serve(HERMES), stream = True)
+
+    content, calls, _, _ = _stream_calls(resp.text)
+    assert calls == [] and "<tool_call>" in content
+
+
+DEEPSEEK = (
+    "ok<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>lookup<｜tool▁sep｜>"
+    '{"q": "cats"}<｜tool▁call▁end｜><｜tool▁calls▁end｜>'
+)
+LOOKUP_TEXT = (
+    'Let me look.\n<tool_call>\n{"name": "lookup", "arguments": {"q": "cats"}}\n</tool_call>'
+)
+
+
+@pytest.fixture()
+def engine(monkeypatch):
+    """A managed vLLM whose tool parser missed the call and left it in the text."""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).parent))
+    import test_sf_client_tools_passthrough as route_test
+    from core.inference.managed_engine import ManagedEngine
+    from routes import managed_engine_chat
+
+    httpx = managed_engine_chat.httpx
+    backend = route_test._ScriptedBackend(route_test._fixed("plain"))
+    backend.models["sf-model"].update(engine = "vllm", supports_tools = True)
+    real = ManagedEngine("vllm")
+    backend._managed_engine = SimpleNamespace(
+        model = "sf-model",
+        context = 4096,
+        base_url = "http://native.test",
+        headers = {"Authorization": "Bearer private"},
+        engine = "vllm",
+        reasoning_parser = None,
+        reasoning_fields = real.reasoning_fields,
+        replay_reasoning = real.replay_reasoning,
+    )
+    route_test._install(monkeypatch, backend)
+    reply = {"text": LOOKUP_TEXT}
+
+    async def handle(request):
+        body = json.loads(request.content)
+        text = reply["text"]
+        if not body.get("stream"):
+            message = {"role": "assistant", "content": text}
+            return httpx.Response(
+                200,
+                json = {
+                    "id": "native-id",
+                    "model": "sf-model",
+                    "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+                },
+            )
+        chunks = [
+            {"id": "native-id", "choices": [{"index": 0, "delta": {"content": text[i : i + 9]}}]}
+            for i in range(0, len(text), 9)
+        ] + [{"id": "native-id", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]
+        return httpx.Response(
+            200,
+            text = "".join("data: " + json.dumps(e) + "\n\n" for e in chunks) + "data: [DONE]\n\n",
+        )
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: client(transport = httpx.MockTransport(handle), **kwargs),
+    )
+
+    def ask(
+        stream,
+        text = LOOKUP_TEXT,
+        parser = None,
+        **overrides,
+    ):
+        import asyncio
+
+        from routes import inference as api
+
+        reply["text"] = text
+        backend.models["sf-model"]["engine_tool_parser"] = parser
+        payload = route_test._request(
+            tools = [route_test.LOOKUP_TOOL], stream = stream, enable_tools = False, **overrides
+        )
+
+        async def request():
+            response = await api.openai_chat_completions(payload, route_test._Request(), "u")
+            if not stream:
+                return json.loads(response.body)["choices"][0]
+            chunks = [
+                json.loads(line[5:])
+                async for line in response.body_iterator
+                if line.startswith("data:") and line[5:].strip() != "[DONE]"
+            ]
+            deltas = [c["choices"][0] for c in chunks if c.get("choices")]
+            return {
+                "message": {
+                    "content": "".join(d["delta"].get("content") or "" for d in deltas),
+                    "tool_calls": [t for d in deltas for t in d["delta"].get("tool_calls") or ()],
+                },
+                "finish_reason": [d["finish_reason"] for d in deltas if d.get("finish_reason")][-1],
+            }
+
+        return asyncio.run(request())
+
+    return ask
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_managed_engine_miss_is_healed_for_client_tools(engine, stream):
+    choice = engine(stream)
+
+    assert choice["finish_reason"] == "tool_calls"
+    [call] = choice["message"]["tool_calls"]
+    assert call["function"]["name"] == "lookup"
+    assert json.loads(call["function"]["arguments"]) == {"q": "cats"}
+    assert "<tool_call>" not in (choice["message"]["content"] or "")
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_managed_engine_miss_heals_in_the_parsers_own_format(engine, stream):
+    choice = engine(stream, text = DEEPSEEK, parser = "deepseek_v3")
+
+    assert choice["finish_reason"] == "tool_calls"
+    assert [c["function"]["name"] for c in choice["message"]["tool_calls"]] == ["lookup"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_managed_engine_healing_can_be_switched_off(engine, stream):
+    choice = engine(stream, auto_heal_tool_calls = False)
+
+    assert not choice["message"].get("tool_calls")
+    assert "<tool_call>" in choice["message"]["content"]
+
+
+def test_a_custom_server_heals_in_the_format_of_the_model_it_serves(serve, monkeypatch):
+    async def served_engine(self, model):
+        return None, "{{ tools }}<｜tool▁calls▁begin｜>"
+
+    monkeypatch.setattr(FakeExternalClient, "served_engine", served_engine)
+    text = DEEPSEEK.replace("lookup", "Read").replace('"q": "cats"', '"file_path": "a.txt"')
+
+    resp = _chat(serve(text), stream = True)
+
+    content, calls, finish, _ = _stream_calls(resp.text)
+    assert [call["function"]["name"] for call in calls] == ["Read"]
+    assert finish == ["tool_calls"] and "tool▁call" not in content
+
+
+def test_without_a_reported_template_that_format_stays_text(serve):
+    text = DEEPSEEK.replace("lookup", "Read")
+
+    content, calls, _, _ = _stream_calls(_chat(serve(text), stream = True).text)
+
+    assert calls == [] and "tool▁call" in content

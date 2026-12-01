@@ -16,8 +16,16 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
 from core.inference.engine_transport import engine_messages, engine_request_timeout
+from core.inference.engine_specs import is_managed_engine
 from core.inference.inference_gate import gated_async_client
 from core.inference.managed_engine import fold_reasoning_into_answer
+from core.inference.passthrough_healing import (
+    OpenAIChunkHealer,
+    OpenAISSEHealer,
+    heal_gate,
+    heal_openai_message,
+    native_tool_format_for_parser,
+)
 from core.inference.http_stream import closing_response_lines
 from core.inference.studio_tool_loop import ToolLoopPolicy, ToolLoopRun, stream_with_studio_tools
 from utils.api_errors import openai_error_body
@@ -141,7 +149,7 @@ def _message_fitter(
     from routes import inference as api
 
     if (
-        getattr(engine, "engine", None) not in ("vllm", "sglang")
+        not is_managed_engine(getattr(engine, "engine", None))
         or api._rolling_context_policy(payload) is None
         or not engine.context
     ):
@@ -308,6 +316,18 @@ async def managed_tool_chat(
             payload, ui_events, monitor_id, api._catalog_names(tools)
         )
     selected = tools or payload.tools or []
+    # The engine's own parser can miss a call; the loop heals its turns, this covers the caller's.
+    heal_allowed = (
+        None
+        if tools
+        else heal_gate(
+            payload.auto_heal_tool_calls,
+            payload.tools,
+            payload.tool_choice,
+            response_format = api._extract_response_format(payload),
+        )
+    )
+    heal_native = native_tool_format_for_parser(info.get("engine_tool_parser"))
     from core.inference.chat_template_helpers import forced_tool_name
 
     forced = forced_tool_name(payload.tool_choice)
@@ -482,6 +502,18 @@ async def managed_tool_chat(
                         reasoning = message.pop("reasoning")
                         if reasoning and not message.get("reasoning_content"):
                             message["reasoning_content"] = reasoning
+                    if isinstance(message, dict) and heal_allowed:
+                        if (
+                            heal_openai_message(
+                                message,
+                                heal_allowed,
+                                payload.tools,
+                                allow_incomplete = choice.get("finish_reason") != "length",
+                                native = heal_native,
+                            )
+                            and choice.get("finish_reason") == "stop"
+                        ):
+                            choice["finish_reason"] = "tool_calls"
                 if truncation_line and isinstance(data, dict):
                     data["context_truncated"] = json.loads(truncation_line[5:])["context_truncated"]
                 api._monitor_openai_chunk(monitor_id, data, streaming = False)
@@ -494,6 +526,22 @@ async def managed_tool_chat(
                     tool_choice = payload.tool_choice,
                     cancel_event = cancel,
                 )
+                if heal_allowed:
+                    stream = api._heal_upstream_sse(
+                        stream,
+                        OpenAISSEHealer(
+                            OpenAIChunkHealer(
+                                heal_allowed,
+                                payload.tools,
+                                native = heal_native,
+                                parallel_tool_calls = payload.parallel_tool_calls,
+                                model = public,
+                                created = int(time.time()),
+                                chunk_id = f"chatcmpl-{uuid.uuid4().hex}",
+                                skip_leading_think = True,
+                            )
+                        ),
+                    )
             async for line in stream:
                 if not tools:
                     line = sanitize_provider_sse_line(line)

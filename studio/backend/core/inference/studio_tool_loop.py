@@ -1660,7 +1660,16 @@ async def _stream_with_studio_tools(
         last_timings = None
         # Per turn: ids restart each turn, so a later call_0 is a new card.
         mcp_stamped_ids: set[str] = set()
-        healer = StreamToolCallHealer(heal_names, tools) if heal_names else None
+        healer = (
+            StreamToolCallHealer(
+                heal_names,
+                tools,
+                native = getattr(transport, "native_tool_format", None),
+                skip_leading_think = True,
+            )
+            if heal_names
+            else None
+        )
         # Hold the turn-ending chunk until finalize() says whether a call was promoted, then arm the headerless stripper; arming at promotion is too late.
         held_final: str | None = None
 
