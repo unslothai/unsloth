@@ -33,7 +33,7 @@ def _arch_gguf(path: Path, architecture: str) -> Path:
 
 @pytest.fixture
 def buildable(monkeypatch):
-    asked: list[str] = []
+    asked: list[tuple[str, str]] = []
     state = {"answer": True}
 
     def fake(family, *, model_kind):

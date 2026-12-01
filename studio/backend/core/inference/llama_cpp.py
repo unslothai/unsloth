@@ -23474,11 +23474,10 @@ class LlamaCppBackend:
     def _foreign_arch_image_task(
         gguf_path: Optional[str], model_identifier: Optional[str]
     ) -> Optional[str]:
-        """routes.models._arch_to_task's verdict for an unrunnable arch whose name names a native-GGUF image family."""
         try:
-            from routes.models import _foreign_arch_image_task
+            from hub.services.models.catalog_classification import _foreign_arch_image_task
             return _foreign_arch_image_task((model_identifier, os.path.basename(gguf_path or "")))
-        except Exception as e:  # noqa: BLE001 -- never lose the page over a probe failure
+        except Exception as e:  # noqa: BLE001 -- a failed probe keeps the arch's own refusal
             logger.debug("Family probe failed for unrunnable media arch: %s", e)
             return None
 
@@ -23557,20 +23556,12 @@ class LlamaCppBackend:
                     "CSM decoder. Run the model's Transformers build (for example "
                     "unsloth/csm-1b) from the Audio page instead."
                 )
-            if arch in self._UNRUNNABLE_MEDIA_ARCHES:
-                named_task = self._foreign_arch_image_task(gguf_path, self._model_identifier)
-                if named_task == "text-to-image":
-                    return (
-                        f"This is an image-generation GGUF (architecture '{arch}'), which "
-                        "cannot run as a chat model. Open it from the Images page instead."
-                    )
-                if named_task is not None:
-                    return (
-                        f"This is an image-generation GGUF (architecture '{arch}'), which "
-                        "cannot run as a chat model. No image engine installed here can build "
-                        "this model family, so the Images page does not list it either. "
-                        "Updating Unsloth may add support for it."
-                    )
+            named_task = (
+                self._foreign_arch_image_task(gguf_path, self._model_identifier)
+                if arch in self._UNRUNNABLE_MEDIA_ARCHES
+                else None
+            )
+            if arch in self._UNRUNNABLE_MEDIA_ARCHES and named_task is None:
                 return (
                     f"This is an image / video generation GGUF (architecture '{arch}'), "
                     "which cannot run as a chat model. Unsloth Studio cannot run this "
@@ -23589,8 +23580,11 @@ class LlamaCppBackend:
                     "run as a chat model. Unsloth cannot assemble this particular model "
                     "from a GGUF, so the Video page does not list it either."
                 )
-            if arch in self._IMAGE_ARCHES:
-                if self._image_arch_is_pickable(gguf_path, self._model_identifier, arch):
+            if named_task is not None or arch in self._IMAGE_ARCHES:
+                if named_task == "text-to-image" or (
+                    named_task is None
+                    and self._image_arch_is_pickable(gguf_path, self._model_identifier, arch)
+                ):
                     return (
                         f"This is an image-generation GGUF (architecture '{arch}'), which "
                         "cannot run as a chat model. Open it from the Images page instead."
