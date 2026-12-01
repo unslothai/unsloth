@@ -2434,8 +2434,8 @@ class InferenceBackend:
 
         # Scans back so a continuation ending in an assistant partial still prompts from the user turn.
         from core.inference.chat_template_helpers import (
+            coalesce_consecutive_user_turns,
             last_user_text,
-            merged_user_runs,
             messages_have_tool_history,
             messages_with_attached_image,
             render_advertising_tools,
@@ -2478,7 +2478,7 @@ class InferenceBackend:
                 attached = pixels_in_marker_order(
                     vision_messages, _prior_markers, list(images or []), image
                 )
-            vision_messages = merged_user_runs(vision_messages)
+            vision_messages = coalesce_consecutive_user_turns(vision_messages)
             if bool(tools) or has_tool_history or folded_system:
                 # The conversation the LAST render used, not the no-tools probe's (#10092).
                 rendered_with: dict = {"messages": vision_messages}

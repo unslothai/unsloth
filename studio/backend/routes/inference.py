@@ -197,6 +197,10 @@ from core.inference.llama_cpp import (
 )
 from core.inference.model_slots import ExtraSlot as _ExtraSlot
 from core.inference.llama_video_input import shrink_video_for_llama
+from core.inference.chat_template_helpers import (
+    coalesce_consecutive_user_turns as _coalesce_consecutive_user_turns,
+    merge_user_content as _merge_user_content,
+)
 
 
 def _positive_int_or_none(value: Any) -> Optional[int]:
@@ -50873,42 +50877,6 @@ def _drop_empty_assistant_sentinels(messages: list[dict]) -> list[dict]:
         normalized = _normalize_local_assistant_message(message)
         if normalized is not None:
             out.append(normalized)
-    return out
-
-
-def _merge_user_content(a: Any, b: Any) -> Any:
-    """Join two user ``content`` values: strings with a blank line, else as concatenated parts."""
-    if isinstance(a, str) and isinstance(b, str):
-        if not a:
-            return b
-        if not b:
-            return a
-        return a + "\n\n" + b
-
-    def _parts(c: Any) -> list:
-        if c is None:
-            return []
-        if isinstance(c, str):
-            return [{"type": "text", "text": c}] if c else []
-        if isinstance(c, list):
-            return list(c)
-        return [{"type": "text", "text": str(c)}]
-
-    return _parts(a) + _parts(b)
-
-
-def _coalesce_consecutive_user_turns(messages: list[dict]) -> list[dict]:
-    """Merges adjacent user turns only, never assistant or tool; strict templates reject two in a row."""
-    out: list[dict] = []
-    for m in messages:
-        if m.get("role") == "user" and out and out[-1].get("role") == "user":
-            prev = dict(out[-1])
-            prev["content"] = _merge_user_content(prev.get("content"), m.get("content"))
-            if prev.get("name") != m.get("name"):
-                prev.pop("name", None)
-            out[-1] = prev
-            continue
-        out.append(m)
     return out
 
 

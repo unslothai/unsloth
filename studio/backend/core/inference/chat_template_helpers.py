@@ -2791,29 +2791,40 @@ def alternating_turns(messages: list) -> list:
     return turns
 
 
-def merged_user_runs(messages: list) -> list:
-    def _parts(content):
-        if isinstance(content, list):
-            return list(content)
-        return [{"type": "text", "text": content}] if isinstance(content, str) and content else []
+def merge_user_content(a: Any, b: Any) -> Any:
+    """Join two user ``content`` values: strings with a blank line, else as concatenated parts."""
+    if isinstance(a, str) and isinstance(b, str):
+        if not a:
+            return b
+        if not b:
+            return a
+        return a + "\n\n" + b
 
-    merged: list = []
-    for message in messages or []:
-        prior = merged[-1] if merged else None
-        if (
-            isinstance(message, dict)
-            and isinstance(prior, dict)
-            and message.get("role") == "user"
-            and prior.get("role") == "user"
-        ):
-            if isinstance(prior.get("content"), str) and isinstance(message.get("content"), str):
-                body = "\n\n".join(t for t in (prior["content"], message["content"]) if t)
-            else:
-                body = _parts(prior.get("content")) + _parts(message.get("content"))
-            merged[-1] = {**prior, "content": body}
+    def _parts(c: Any) -> list:
+        if c is None:
+            return []
+        if isinstance(c, str):
+            return [{"type": "text", "text": c}] if c else []
+        if isinstance(c, list):
+            return list(c)
+        return [{"type": "text", "text": str(c)}]
+
+    return _parts(a) + _parts(b)
+
+
+def coalesce_consecutive_user_turns(messages: list[dict]) -> list[dict]:
+    """Merges adjacent user turns only, never assistant or tool; strict templates reject two in a row."""
+    out: list[dict] = []
+    for m in messages:
+        if m.get("role") == "user" and out and out[-1].get("role") == "user":
+            prev = dict(out[-1])
+            prev["content"] = merge_user_content(prev.get("content"), m.get("content"))
+            if prev.get("name") != m.get("name"):
+                prev.pop("name", None)
+            out[-1] = prev
             continue
-        merged.append(message)
-    return merged
+        out.append(m)
+    return out
 
 
 def messages_with_attached_image(

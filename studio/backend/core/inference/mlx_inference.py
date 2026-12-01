@@ -37,12 +37,12 @@ from core.inference.runtime_context import (
 from core.inference.chat_template_helpers import (
     # Aliased to this module's historic names; bodies moved to the shared helper (#10092).
     alternating_turns,
+    coalesce_consecutive_user_turns,
     count_structured_images as _count_vlm_images,
     count_structured_videos as _count_vlm_videos,
     detect_reasoning_channel_markers,
     make_reasoning_normalizer,
     with_thought_spans,
-    merged_user_runs,
     messages_have_tool_history as _vlm_messages_have_tool_history,
     messages_with_attached_image,
     neutralize_for_render,
@@ -8232,7 +8232,7 @@ class MLXInferenceBackend:
                 image = int(image is not None),
                 video = video,
             )
-            full_messages = merged_user_runs(full_messages)
+            full_messages = coalesce_consecutive_user_turns(full_messages)
         else:
             full_messages = self._with_system_prompt(messages, system_prompt)
         return full_messages
@@ -8407,7 +8407,7 @@ class MLXInferenceBackend:
                 )
                 full_messages = list(full_messages)
                 trim_image_turns(full_messages, attached, limit = 1, keep = (keep,))
-            full_messages = merged_user_runs(full_messages)
+            full_messages = coalesce_consecutive_user_turns(full_messages)
 
         if self._is_vlm:
             stream = self._generate_vlm(
