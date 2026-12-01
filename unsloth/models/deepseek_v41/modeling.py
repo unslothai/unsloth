@@ -459,12 +459,24 @@ def hc_pre(x, pre_mix):
     return torch.sum(pre_mix.unsqueeze(-1) * x, dim = 2).to(x.dtype)
 
 
-def hc_post(x, residual, post, comb):
-    """model.py:964-968: expand x [b, s, d] to hc copies, mixing the residual [b, s, hc, d] through comb."""
+def _hc_post_upcast(x, residual, post, comb):
+    """model.py:964-968 verbatim: builds an FP32 [b, s, hc, hc, d] product before the sum (and again in backward)."""
     y = post.unsqueeze(-1) * x.unsqueeze(-2) + torch.sum(
         comb.unsqueeze(-1) * residual.unsqueeze(-2), dim = 2
     )
     return y.type_as(x)
+
+
+def hc_post(x, residual, post, comb):
+    """model.py:964-968: expand x [b, s, d] to hc copies, mixing the residual [b, s, hc, d] through comb.
+    y[j] = post[j] * x + sum_i comb[i, j] * residual[i] as hc multiply-adds over [b, s, hc, d] slices, in the
+    reference's FP32 order, so no [b, s, hc, hc, d] temporary in forward or backward. Not a matmul: an FP32
+    matmul runs in TF32 under `tf32 = True`. Mixed-dtype products save only the bf16 residual for backward."""
+    y = post.unsqueeze(-1) * x.unsqueeze(-2)
+    mix = comb[..., 0, :].unsqueeze(-1) * residual[..., 0, :].unsqueeze(-2)
+    for i in range(1, comb.shape[-2]):
+        mix = mix + comb[..., i, :].unsqueeze(-1) * residual[..., i, :].unsqueeze(-2)
+    return (y + mix).type_as(x)
 
 
 def _window_idxs(
