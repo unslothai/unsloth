@@ -26,7 +26,7 @@ function loadParser(parts: Record<string, unknown>[], live: Map<string, string>)
   const unparsed = new Set<string>();
   const body = between("let livePreviewBuild = false;", "const buildAssistantContent =");
   const deferred: number[] = [];
-  const source = `${body}; deferLiveArgsParse = () => deferred.push(1); ({ parseLiveToolArgsFor, flushLiveToolArgs, setPreview: (v) => { livePreviewBuild = v; } })`;
+  const source = `${body}; deferLiveArgsParse = () => deferred.push(1); ({ parseLiveToolArgsFor, flushLiveToolArgs, setPreview: (v) => { livePreviewBuild = v; }, addChars: (n) => { unparsedLiveArgsChars += n; } })`;
   const compiled = ts.transpileModule(source, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
@@ -37,6 +37,7 @@ function loadParser(parts: Record<string, unknown>[], live: Map<string, string>)
     toolCallParts: parts,
     parseLiveToolArgs: (text: string) => ({ args: { code: text }, argsText: text }),
     performance: { now: () => (now += 10) },
+    MAX_HELD_CHARS: 256,
     deferred,
   });
   return { ...api, unparsed, deferred };
@@ -91,4 +92,24 @@ test("a throttled live preview defers the parse; the next final build catches up
   flushLiveToolArgs();
   assert.deepEqual(parts[0].args, { code: "ab" });
   assert.equal(unparsed.size, 0);
+});
+
+test("a cooling-down preview still parses once MAX_HELD_CHARS are unparsed", () => {
+  const handler = between('if (toolEvent.type === "tool_args") {', "continue;");
+  assert.match(handler, /unparsedLiveArgs\.add\(liveId\);\s*unparsedLiveArgsChars \+= fragment\.length;/);
+
+  const parts: Record<string, unknown>[] = [
+    { type: "tool-call", toolCallId: "c", args: {}, argsText: "" },
+  ];
+  const live = new Map([["c", "a"]]);
+  const { flushLiveToolArgs, setPreview, addChars, unparsed } = loadParser(parts, live);
+  setPreview(true);
+  unparsed.add("c");
+  addChars(1);
+  flushLiveToolArgs();
+  live.set("c", "a".repeat(300));
+  unparsed.add("c");
+  addChars(299);
+  flushLiveToolArgs();
+  assert.equal((parts[0].args as { code: string }).code.length, 300, "the cap must override the cooldown");
 });

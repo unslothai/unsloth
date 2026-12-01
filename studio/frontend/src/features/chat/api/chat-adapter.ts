@@ -410,6 +410,7 @@ import {
   stripTrailingTemplatePlaceholder,
 } from "../utils/trailing-template-placeholder";
 import {
+  MAX_HELD_CHARS,
   TRAILING_PUBLISH,
   createStreamPublishGate,
   withTrailingPublish,
@@ -6505,9 +6506,11 @@ export function createOpenAIStreamAdapter(
       // A spoken reply's audio, kept apart from the text so the player renders on its own.
       let spokenReplyPart: { type: "text"; text: string } | null = null;
       // Parsed once per publish, not per fragment: the parse walks the whole text, O(n²) per call (#20376).
-      // Live previews keep it under ~20% of the main thread; final builds always parse.
+      // Live previews keep it under ~20% of the main thread, never lagging more than MAX_HELD_CHARS (Stop keeps
+      // the last preview); final builds always parse.
       let livePreviewBuild = false;
       let nextLiveArgsParseAt = 0;
+      let unparsedLiveArgsChars = 0;
       // A skipped parse asks the run's publish gate for a trailing publish, or a pause would leave it stale.
       let deferLiveArgsParse = (): void => {};
       const parseLiveToolArgsFor = (id: string): void => {
@@ -6526,11 +6529,16 @@ export function createOpenAIStreamAdapter(
       const flushLiveToolArgs = (): void => {
         if (unparsedLiveArgs.size === 0) return;
         const startedAt = performance.now();
-        if (livePreviewBuild && startedAt < nextLiveArgsParseAt) {
+        if (
+          livePreviewBuild &&
+          startedAt < nextLiveArgsParseAt &&
+          unparsedLiveArgsChars < MAX_HELD_CHARS
+        ) {
           deferLiveArgsParse();
           return;
         }
         for (const id of [...unparsedLiveArgs]) parseLiveToolArgsFor(id);
+        unparsedLiveArgsChars = 0;
         const finishedAt = performance.now();
         nextLiveArgsParseAt = finishedAt + 4 * (finishedAt - startedAt);
       };
@@ -7984,6 +7992,7 @@ export function createOpenAIStreamAdapter(
                     if (hasCard) {
                       // Parsed at publish (buildAssistantContent), not per fragment; a held one rides the trailing publish.
                       unparsedLiveArgs.add(liveId);
+                      unparsedLiveArgsChars += fragment.length;
                       // Pace previews only; tool events carry state, so they stay ungated.
                       if (canPublish(streamedChars)) {
                         yield {

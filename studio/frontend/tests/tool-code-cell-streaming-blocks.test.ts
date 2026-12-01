@@ -78,11 +78,16 @@ test("streaming shows the whole script, with no marker; the written script rende
   }
 });
 
-test("a blank line at a block edge keeps its row while streaming", () => {
+test("a blank line at a block edge keeps its row while streaming, with no placeholder text", () => {
+  const render = (code: string) =>
+    renderToStaticMarkup(
+      React.createElement(ToolCodeCell, { label: "script", code, language: "python", downloadName: "s.py", streaming: true }),
+    );
   const lines = Array.from({ length: STREAMING_BLOCK_LINES - 1 }, (_, i) => `row ${i}`);
-  const code = [...lines, "", "after"].join("\n");
-  const html = renderToStaticMarkup(
-    React.createElement(ToolCodeCell, { label: "script", code, language: "python", downloadName: "s.py", streaming: true }),
-  );
-  assert.ok(html.includes(`row ${STREAMING_BLOCK_LINES - 2}\n\u200b</div><div>after</div>`), html.slice(-200));
+  const html = render([...lines, "", "after"].join("\n"));
+  assert.ok(html.includes(`row ${STREAMING_BLOCK_LINES - 2}\n<br/></div><div>after</div>`), html.slice(-200));
+  assert.ok(!html.includes("\u200b"));
+  // A script ending in a newline at a block edge: the empty last block draws no row, like one text node.
+  const ending = render([...lines, "x", ""].join("\n"));
+  assert.ok(ending.endsWith("<div></div></div></div></div>") || ending.includes("x\n</div><div></div>"), ending.slice(-120));
 });

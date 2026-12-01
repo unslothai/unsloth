@@ -167,11 +167,10 @@ function HighlightedCode({
         <div className="whitespace-pre p-3 font-mono text-xs text-muted-foreground">
           {plain
             ? streamingBlocks(source).map((block, i, all) => (
-                // A div draws no row for an empty text or a trailing newline; a zero-width space keeps that blank row.
+                // A div drops a trailing blank row; a <br> keeps it and copies as the newline it stands for.
                 <div key={block.key}>
-                  {block.text === "" || (i < all.length - 1 && block.text.endsWith("\n"))
-                    ? `${block.text}\u200b`
-                    : block.text}
+                  {block.text}
+                  {i < all.length - 1 && block.text.endsWith("\n") ? <br /> : null}
                 </div>
               ))
             : source}
