@@ -1,12 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+from __future__ import annotations
+
+import json
+import time
+
 from .factory_base import Factory, seeder
 
 PROVIDER_ID = "prov-openai-config"
 MIGRATE_PROVIDER_ID = "prov-openai-migrate"
+WINDOW_PROVIDER_ID = "prov-openai-window"
+WINDOW_MODEL = "prov-window-model"
 CODEX_PROVIDER_ID = "prov-codex-config"
 CODEX_FLOW_ID = "prov-codex-flow"
+COPILOT_PROVIDER_ID = "prov-copilot-config"
+COPILOT_FLOW_ID = "prov-copilot-flow"
 MCP_SERVER_ID = "prov-mcp-server"
 PROMPT_ENTRY_ID = "prov-prompt-entry"
 PROMPT_LIST_ID = "prov-prompt-list"
@@ -47,7 +56,12 @@ def _encrypt_api_key(plaintext: str) -> str:
     return base64.b64encode(ciphertext).decode("ascii")
 
 
-def _create_provider(provider_id: str, provider_type: str, display_name: str) -> None:
+def _create_provider(
+    provider_id: str,
+    provider_type: str,
+    display_name: str,
+    models: tuple[str, ...] = (),
+) -> None:
     from core.inference.providers import get_base_url
     from storage import providers_db
 
@@ -57,8 +71,8 @@ def _create_provider(provider_id: str, provider_type: str, display_name: str) ->
         provider_type = provider_type,
         display_name = display_name,
         base_url = get_base_url(provider_type),
-        models = [],
-        available_models = [],
+        models = list(models),
+        available_models = list(models),
     )
 
 
@@ -99,6 +113,15 @@ def seed_provider_without_key(account) -> dict[str, str]:
     run_as(account, _create_provider, MIGRATE_PROVIDER_ID, "openai", SENTINEL)
     MIGRATION_BODY["encrypted_api_key"] = _encrypt_api_key(MIGRATED_API_KEY)
     return {"provider_id": MIGRATE_PROVIDER_ID}
+
+
+@seeder("prov-provider-with-model")
+def seed_provider_with_model(account) -> dict[str, str]:
+    from utils.account_context import run_as
+
+    # openai reports no served window, so the route answers without a network read.
+    run_as(account, _create_provider, WINDOW_PROVIDER_ID, "openai", SENTINEL, (WINDOW_MODEL,))
+    return {"provider_id": WINDOW_PROVIDER_ID}
 
 
 @seeder("prov-codex-provider")
@@ -162,6 +185,68 @@ def seed_codex_flow(account) -> dict[str, str]:
         flow,
     )
     return {"provider_id": CODEX_PROVIDER_ID, "flow_id": CODEX_FLOW_ID}
+
+
+def _seed_copilot(
+    account,
+    *,
+    flow: dict | None = None,
+    bundle: dict | None = None,
+) -> None:
+    from routes import github_copilot_auth as copilot_auth
+    from storage import credential_secrets
+    from utils.account_context import run_as
+
+    run_as(account, _create_provider, COPILOT_PROVIDER_ID, "github_copilot", SENTINEL)
+    for kind, value in ((copilot_auth.FLOW_KIND, flow), (copilot_auth.OAUTH_KIND, bundle)):
+        if value is not None:
+            run_as(
+                account,
+                credential_secrets.upsert_secret,
+                kind,
+                COPILOT_PROVIDER_ID,
+                json.dumps(value),
+            )
+
+
+def _copilot_flow(next_poll_in: float) -> dict:
+    now = time.time()
+    return {
+        "id": COPILOT_FLOW_ID,
+        "device_code": "prov-device-code",
+        "client_id": "prov-client-id",
+        "expires_at": now + 900,
+        "interval": 5,
+        "next_poll": now + next_poll_in,
+    }
+
+
+@seeder("prov-copilot-provider")
+def seed_copilot_provider(account) -> dict[str, str]:
+    _seed_copilot(account)
+    return {"provider_id": COPILOT_PROVIDER_ID}
+
+
+@seeder("prov-copilot-connected")
+def seed_copilot_connected(account) -> dict[str, str]:
+    _seed_copilot(
+        account,
+        bundle = {
+            "client_id": "prov-client-id",
+            "access_token": "prov-access-token",
+            "expires_at": None,
+            "refresh_token": None,
+            "refresh_expires_at": None,
+        },
+    )
+    return {"provider_id": COPILOT_PROVIDER_ID}
+
+
+@seeder("prov-copilot-flow")
+def seed_copilot_flow(account) -> dict[str, str]:
+    # The next poll is due later, so the route answers from the stored flow without calling GitHub.
+    _seed_copilot(account, flow = _copilot_flow(next_poll_in = 900))
+    return {"provider_id": COPILOT_PROVIDER_ID, "flow_id": COPILOT_FLOW_ID}
 
 
 @seeder("prov-mcp-refresh")
@@ -271,6 +356,11 @@ _PROMPT_UPSERT_REASON = (
     "PUT is an upsert keyed only by id inside the caller's own database, so a foreign caller "
     "writes its own row and never sees alice's; the snapshot proves hers is untouched"
 )
+_COPILOT_START_REASON = (
+    "the test build configures no GitHub OAuth client id, so the owning account gets the 503 "
+    "that precedes any device-code request to GitHub; every other caller is refused by "
+    "_require_provider before that"
+)
 _PROMPT_DELETE_REASON = (
     "DELETE is an idempotent no-op scoped to the caller's own database, so a foreign caller "
     "gets 204 after deleting nothing; the snapshot proves alice's row survived"
@@ -307,6 +397,11 @@ FACTORIES = {
         MIGRATION_BODY,
         fragment = '"has_api_key":true',
     ),
+    "routes.providers:POST:/{provider_id}/served-window": Factory(
+        "prov-provider-with-model",
+        query = {"model": WINDOW_MODEL},
+        fragment = '"context_length":null',
+    ),
     "routes.openai_codex_auth:GET:/{provider_id}/codex/models": Factory(
         "prov-codex-provider", fragment = '"source":"curated"'
     ),
@@ -323,6 +418,20 @@ FACTORIES = {
     ),
     "routes.openai_codex_auth:DELETE:/{provider_id}/oauth/flows/{flow_id}": Factory(
         "prov-codex-flow", success = 204
+    ),
+    "routes.github_copilot_auth:POST:/{provider_id}/github/start": Factory(
+        "prov-copilot-provider",
+        success = 503,
+        reason = _COPILOT_START_REASON,
+    ),
+    "routes.github_copilot_auth:POST:/{provider_id}/github/flows/{flow_id}/poll": Factory(
+        "prov-copilot-flow", fragment = '"status":"pending"'
+    ),
+    "routes.github_copilot_auth:DELETE:/{provider_id}/github/flows/{flow_id}": Factory(
+        "prov-copilot-flow", success = 204
+    ),
+    "routes.github_copilot_auth:DELETE:/{provider_id}/github": Factory(
+        "prov-copilot-connected", success = 204
     ),
     "routes.mcp_servers:POST:/{server_id}/refresh": Factory(
         "prov-mcp-refresh", fragment = '"ok":false'

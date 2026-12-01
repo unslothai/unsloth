@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Maps an OpenAI model string to a downloaded GGUF or non-GGUF model; unknown names fall through to
-the loaded model; never triggers a download."""
+"""Maps OpenAI names to downloaded models; unknown names use the loaded one; never downloads."""
 
 from __future__ import annotations
 
@@ -332,9 +331,7 @@ def _local_gguf_entry(
     *,
     exact_snapshot: bool = False,
 ) -> Optional[_LocalGgufEntry]:
-    """Build an entry only when GGUF quants are on disk (not Transformers/
-    safetensors), listing only on-disk quants. ``load_path`` is a concrete local
-    path so /load resolves the variant locally and never fetches a remote one."""
+    """Only on-disk GGUF quants; load_path must be local so /load never fetches remotely."""
     from pathlib import Path
 
     # The lister every stored per-model setting is keyed by, so one file has one identity.
@@ -372,8 +369,7 @@ def _local_gguf_entry(
             else:
                 selected_variants, _has_vision, complete, load_dir = selected
                 variants, _ = list_local_gguf_variants(str(load_dir), require_existing_files = True)
-                # Filter even when nothing is complete: the selector can fall back to a snapshot
-                # with no whole quant, and its torn split shards must not be offered.
+                # Filter even when nothing is complete: torn split shards must not be offered.
                 complete_keys = {str(quant).casefold() for quant in complete}
                 complete_files = {
                     str(variant.filename).casefold()
@@ -616,18 +612,38 @@ def _weights_are_servable(load_dir) -> bool:
         return False
     if any((load_dir / name).is_file() for name in _ADAPTER_MARKERS):
         return False
+    # Clef / Laya models are served by the Decision API, not chat.
+    from hub.services.models.common import _is_decision_folder
+
+    if _is_decision_folder(load_dir):
+        return False
     # Same marker as is_embedding_model, minus its memo, which would pin one scan's verdict.
     return not (load_dir / "modules.json").is_file()
 
 
 def _config_is_servable_here(approval_ids, load_dir, config: dict) -> bool:
     """Only the approval boundary and category are decided here; remote code is read as data only."""
+    return _remote_code_is_servable(approval_ids, load_dir, config) and _is_generative_chat_config(
+        load_dir, config
+    )
+
+
+def _remote_code_is_servable(
+    approval_ids,
+    load_dir,
+    config: dict,
+    read = None,
+) -> bool:
+    """*read* maps a sibling config's name to its JSON, for a checkpoint not yet on disk."""
     from utils.security.remote_code_approvals import approved_local_fingerprint
     from utils.security.remote_code_scan import REMOTE_CODE_CONFIG_FILES
 
     auto_map = False
     for name in REMOTE_CODE_CONFIG_FILES:
-        candidate = config if name == "config.json" else _read_json(load_dir / name)
+        if name == "config.json":
+            candidate = config
+        else:
+            candidate = read(name) if read is not None else _read_json(load_dir / name)
         if not isinstance(candidate, dict):
             continue
         # model_file runs repo code and bypasses trust_remote_code (MLX loaders exec_module it).
@@ -635,11 +651,9 @@ def _config_is_servable_here(approval_ids, load_dir, config: dict) -> bool:
             return False
         auto_map = auto_map or bool(candidate.get("auto_map"))
     # A switch can only pass on an approval the account already gave for exactly this code.
-    if auto_map and not approved_local_fingerprint(
+    return not auto_map or approved_local_fingerprint(
         current_account().username, approval_ids, str(load_dir)
-    ):
-        return False
-    return _is_generative_chat_config(load_dir, config)
+    )
 
 
 def _host_can_serve_minimax_music3() -> bool:
@@ -735,6 +749,27 @@ def _local_servable_entry(loader_id: str, info) -> Optional[_LocalGgufEntry]:
             return None
         # No quants: an Ollama tag names one file, so there is no ":<quant>" to pin.
         return _LocalGgufEntry(loader_id, raw_id, ())
+    if (getattr(info, "source", None), getattr(info, "model_format", None)) == (
+        "ollama",
+        "safetensors",
+    ):
+        # An MLX tag's row names the checkpoint its load builds, which need not exist yet.
+        from pathlib import Path
+
+        from hub.services.models.ollama import ollama_mlx_json_reader, ollama_mlx_ref_for_path
+
+        try:
+            ref = isinstance(raw_id, str) and ollama_mlx_ref_for_path(raw_id)
+            read = ref and ollama_mlx_json_reader(ref)
+        except (OSError, ValueError):
+            ref = None
+        # Read from the manifest: the checkpoint may not be built yet.
+        config = read("config.json") if ref else None
+        if not isinstance(config, dict) or not _remote_code_is_servable(
+            (loader_id, raw_id, getattr(info, "path", None)), Path(raw_id), config, read
+        ):
+            return None
+        return _LocalGgufEntry(loader_id, raw_id, (), is_gguf = False)
     return _local_gguf_entry(loader_id, info) or _local_weights_entry(loader_id, info)
 
 
@@ -757,8 +792,7 @@ def local_servable_model(info) -> Optional[tuple[bool, tuple[str, ...]]]:
 
 
 def _advertises_this_ollama_row(info) -> bool:
-    """Whether an Ollama row's catalog id is the one the resolver loads for it: two roots can hold
-    one tag. Asks the index, so it cannot be called from inside a scan."""
+    """Whether a row is loaded for its tag (roots can share a tag); index-based, not in scans."""
     from hub.services.models.ollama import is_ollama_manifest_ref
 
     raw_id = getattr(info, "id", None)
@@ -854,8 +888,7 @@ def _build_index() -> dict[str, _LocalGgufEntry]:
             found += _scan_hf_once(omlx_dir) + _scan_lmstudio_dir(omlx_dir, source = "omlx")
     except Exception as exc:
         logger.debug("auto-switch: oMLX scan failed: %s", exc)
-    # Read-only like the LM Studio scan, so it is safe on the request path. This is the path Hermes
-    # itself takes: it downloads the GGUF, then asks Unsloth for it by name.
+    # Read-only, safe on request path; Hermes downloads the GGUF, then asks Unsloth by name.
     try:
         from hub.services.models.hermes import scan_hermes_dir
         from utils.paths import hermes_model_dirs
@@ -996,8 +1029,7 @@ def _snapshot_is_trusted(
     *,
     duty_window: Optional[float] = None,
 ) -> bool:
-    """Negative stamps are trusted only while a rebuild may still run, so a failing rebuild cannot
-    linger."""
+    """Negative stamps are trusted only while a rebuild may run; a failed one cannot linger."""
     if timestamp > 0.0:
         return now - timestamp < _CACHE_TTL_S
     if timestamp < 0.0:
@@ -1252,8 +1284,7 @@ def _resolve_from_index(
         # a listed build that cannot be served misses, never answered by a sibling or alias
         if wanted in entry.withheld:
             return None
-        # ahead of both branches below: one refuses a retired spelling, the other answers it
-        # with a different quant
+        # Must precede both branches, or a withheld build gets an alias or another quant.
         for legacy, current in (*entry.aliases, *entry.build_aliases):
             if legacy == wanted:
                 return _result(entry, current)
