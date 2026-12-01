@@ -185,8 +185,17 @@ def _raise_if_cancelled(cancel_callback: Optional[Callable[[], bool]]) -> None:
         raise S3DownloadCancelled("S3 dataset download cancelled")
 
 
-def _download_one(client, bucket, key, local_path, cancel_callback) -> None:
+def _download_one(
+    client,
+    bucket,
+    key,
+    local_path,
+    cancel_callback,
+    transfer_config = None,
+) -> None:
     download_kwargs = {}
+    if transfer_config is not None:
+        download_kwargs["Config"] = transfer_config
     if cancel_callback is not None:
         download_kwargs["Callback"] = lambda _bytes: _raise_if_cancelled(cancel_callback)
     client.download_file(bucket, key, local_path, **download_kwargs)
@@ -237,6 +246,12 @@ def _download_structured(
     # Bounded window submitted in key order. After a cancel or error nothing new starts, in-flight
     # downloads finish (or hit the cancel check), and the earliest key's error is raised, as serially.
     workers = min(max_workers, len(local_by_key))
+    # One connection per worker: s3transfer's own ranged-GET threads would multiply the pool.
+    try:
+        from boto3.s3.transfer import TransferConfig
+        transfer_config = TransferConfig(use_threads = False)
+    except ImportError:
+        transfer_config = None
     items = enumerate(local_by_key.items())
     errors: list[tuple[int, Exception]] = []
     in_flight: dict = {}
@@ -254,7 +269,7 @@ def _download_structured(
                     errors.append((position, exc))
                     break
                 future = pool.submit(
-                    _download_one, client, bucket, key, local_path, cancel_callback
+                    _download_one, client, bucket, key, local_path, cancel_callback, transfer_config
                 )
                 in_flight[future] = position
             if not in_flight:

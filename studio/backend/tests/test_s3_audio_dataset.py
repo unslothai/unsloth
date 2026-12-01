@@ -946,6 +946,26 @@ def test_manifests_download_serially_before_any_audio(monkeypatch, tmp_path):
     assert not any(threads[key] for key in _clip_keys(10))
 
 
+def test_pooled_audio_downloads_use_one_connection_each(monkeypatch, tmp_path):
+    pytest.importorskip("boto3")
+    client = _install(
+        monkeypatch,
+        ["datasets/a.jsonl", *_clip_keys(4)],
+        {"datasets/a.jsonl": _clip_manifest(4)},
+    )
+    configs = {}
+    original = client.download_file
+
+    def download_file(bucket, key, local_path, **kwargs):
+        configs[key] = kwargs.get("Config")
+        original(bucket, key, local_path, **kwargs)
+
+    client.download_file = download_file
+    s3_dataset.download_s3_dataset(_cfg(), dest_dir = str(tmp_path))
+    assert configs["datasets/a.jsonl"] is None
+    assert all(configs[key].use_threads is False for key in _clip_keys(4))
+
+
 def test_bad_manifest_fails_before_any_of_many_audio_downloads(monkeypatch, tmp_path):
     manifest = "datasets/train/rows.jsonl"
     client = _install(
