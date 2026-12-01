@@ -7562,7 +7562,7 @@ def _named_batch_sizes(
 def _launched_batch_sizes(
     cmd: Sequence[str], env: Optional[Mapping[str, str]], n_ctx: Optional[int], *, causal: bool
 ) -> tuple[int, int]:
-    """(batch, ubatch) llama_context runs for ``cmd``: batch capped at a causal n_ctx, ubatch at batch."""
+    """Mirrors llama_context: batch capped at a causal n_ctx, ubatch at batch."""
     batch, ubatch, _, _ = _named_batch_sizes([str(a) for a in cmd][1:], env)
     batch &= 0xFFFFFFFF
     ubatch = batch if ubatch == 0 else ubatch & 0xFFFFFFFF
@@ -9889,13 +9889,11 @@ class LlamaCppBackend:
 
     @property
     def effective_n_batch(self) -> Optional[int]:
-        """--batch-size the running llama-server uses, defaults and clamps applied; None when not loaded."""
         sizes = getattr(self, "_launched_batch_sizes", None)
         return sizes[0] if sizes else None
 
     @property
     def effective_n_ubatch(self) -> Optional[int]:
-        """--ubatch-size the running llama-server uses, defaults and clamps applied; None when not loaded."""
         sizes = getattr(self, "_launched_batch_sizes", None)
         return sizes[1] if sizes else None
 

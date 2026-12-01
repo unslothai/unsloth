@@ -730,7 +730,6 @@ def test_the_running_batch_sizes_are_recorded_from_the_launched_argv_and_cleared
         "self._launched_batch_sizes=_launched_batch_sizes(_last_spawn_cmd,env,"
         "self._kv_cache_context_total" in compact
     )
-    # Recorded after the context the server allocated is adopted.
     assert compact.index("self._launched_batch_sizes=_launched_batch_sizes(") > compact.index(
         "self._reconcile_effective_ctx_with_server("
     )

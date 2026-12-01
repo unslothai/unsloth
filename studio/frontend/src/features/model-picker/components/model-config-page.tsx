@@ -294,8 +294,7 @@ const SELECT_TRIGGER_CLASS = `panel-select-trigger grid h-8! min-w-0 grid-cols-[
 const NUMBER_INPUT_CLASS = `panel-field h-8 ${INPUT_WIDTH_CLASS}`;
 const TEXT_INPUT_CLASS = `panel-field h-8 ${INPUT_WIDTH_CLASS} min-w-0`;
 
-/** A blank field's placeholder and tooltip: the value the loaded model runs at, when known. The
- *  bare number, since "auto (2048)" overflows the 84px field. */
+// Bare number: "auto (2048)" overflows the 84px field.
 function autoFieldProps(served: number | null | undefined) {
   return served != null
     ? { placeholder: String(served), title: `Auto: ${served} in use` }
@@ -2237,7 +2236,7 @@ function GgufAdvancedSettings({
   onExtraArgsLoadableChange: (loadable: boolean) => void;
   draftKey: string;
   focusParallelSlots: boolean;
-  /** The loaded model's resolved values; null when this page is not the loaded model. */
+  /** Null unless this page is the loaded model. */
   served: {
     parallelSlots: number | null;
     nBatch: number | null;
