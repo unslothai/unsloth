@@ -647,7 +647,9 @@ def test_lora_grads_match_and_adapter_reloads(fixture):
         want = packed(input_ids = ids).logits
     packed.save_pretrained(tmp / "adapter")
     assert os.path.exists(tmp / "adapter" / "adapter_model.safetensors")
-    reloaded = peft.PeftModel.from_pretrained(_gguf_load(paths), tmp / "adapter").eval()
+    reloaded = peft.PeftModel.from_pretrained(
+        _gguf_load(paths), tmp / "adapter", torch_device = "cpu"
+    ).eval()
     with torch.no_grad():
         torch.testing.assert_close(reloaded(input_ids = ids).logits, want, rtol = 0, atol = 0)
 
