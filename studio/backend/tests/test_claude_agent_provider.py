@@ -283,6 +283,10 @@ def _fresh_catalog(monkeypatch):
     monkeypatch.setattr(claude_agent, "_catalog", {"version": None, "models": {}})
 
 
+# shutil.which on Windows only finds names with a PATHEXT extension.
+_CLI = "claude.exe" if sys.platform == "win32" else "claude"
+
+
 def _install(
     monkeypatch,
     tmp_path,
@@ -297,7 +301,7 @@ def _install(
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     if cli:
-        claude = bin_dir / "claude"
+        claude = bin_dir / _CLI
         claude.write_text("#!/bin/sh\n")
         claude.chmod(0o755)
     monkeypatch.setenv("PATH", str(bin_dir))
@@ -458,7 +462,7 @@ def test_options_isolate_claude_code_and_pass_model_and_effort(monkeypatch, tmp_
     )
     options = sdk.clients[-1].options
 
-    assert options.cli_path == str(tmp_path / "bin" / "claude")
+    assert options.cli_path == str(tmp_path / "bin" / _CLI)
     assert options.model == "sonnet"
     assert options.effort == "high"
     assert options.tools == []
@@ -841,7 +845,7 @@ def test_a_native_install_off_the_path_is_still_found(monkeypatch, tmp_path):
     # The native installer writes ~/.local/bin/claude, which a Studio started earlier may not have on PATH.
     _install(monkeypatch, tmp_path, cli = False)
     assert claude_agent.find_cli() is None
-    native = tmp_path / "home" / ".local" / "bin" / "claude"
+    native = tmp_path / "home" / ".local" / "bin" / _CLI
     native.parent.mkdir(parents = True)
     native.write_text("#!/bin/sh\n")
     native.chmod(0o755)
