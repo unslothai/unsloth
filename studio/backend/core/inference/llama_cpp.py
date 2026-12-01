@@ -7559,6 +7559,18 @@ def _named_batch_sizes(
     return values["batch"], values["ubatch"], named["batch"], named["ubatch"]
 
 
+def _launched_batch_sizes(
+    cmd: Sequence[str], env: Optional[Mapping[str, str]], n_ctx: Optional[int], *, causal: bool
+) -> tuple[int, int]:
+    """(batch, ubatch) llama_context runs for ``cmd``: batch capped at a causal n_ctx, ubatch at batch."""
+    batch, ubatch, _, _ = _named_batch_sizes([str(a) for a in cmd][1:], env)
+    batch &= 0xFFFFFFFF
+    ubatch = batch if ubatch == 0 else ubatch & 0xFFFFFFFF
+    if causal and n_ctx and n_ctx > 0:
+        batch = min(batch, int(n_ctx))
+    return batch, min(batch, ubatch)
+
+
 def _extra_args_n_ubatch(
     extra_args: Optional[Iterable[str]],
     env: Optional[Mapping[str, str]] = None,
@@ -9424,6 +9436,7 @@ class LlamaCppBackend:
         # Not on GgufLoadIntent: a provenance field there would force duplicate reloads.
         self._loaded_by_user_action: bool = False
         self._n_ubatch: int = self._DEFAULT_N_UBATCH
+        self._launched_batch_sizes: Optional[tuple[int, int]] = None
         self._flash_attn_enabled: bool = True
         self._effective_cache_types: tuple[str, str] = ("f16", "f16")
         # The pair this load ASKED for, before any launch-time rewrite.
@@ -9873,6 +9886,18 @@ class LlamaCppBackend:
     def requested_n_ubatch(self) -> Optional[int]:
         """--ubatch-size the last load asked for; None means llama.cpp default."""
         return self._requested_n_ubatch
+
+    @property
+    def effective_n_batch(self) -> Optional[int]:
+        """--batch-size the running llama-server uses, defaults and clamps applied; None when not loaded."""
+        sizes = getattr(self, "_launched_batch_sizes", None)
+        return sizes[0] if sizes else None
+
+    @property
+    def effective_n_ubatch(self) -> Optional[int]:
+        """--ubatch-size the running llama-server uses, defaults and clamps applied; None when not loaded."""
+        sizes = getattr(self, "_launched_batch_sizes", None)
+        return sizes[1] if sizes else None
 
     @property
     def requested_load_mode(self) -> Optional[str]:
@@ -22235,6 +22260,7 @@ class LlamaCppBackend:
         self._mixed_split_flags = []
         self._memory_pending_launch = None
         self._n_ubatch = self._DEFAULT_N_UBATCH
+        self._launched_batch_sizes = None
         self._requested_n_batch = None
         self._requested_n_ubatch = None
         # The runner passes none of these, so a previous GGUF's values must not be reported.
@@ -36571,6 +36597,12 @@ class LlamaCppBackend:
                         self._n_ubatch,
                         self._kv_cache_context_total,
                     )
+                self._launched_batch_sizes = _launched_batch_sizes(
+                    _last_spawn_cmd,
+                    env,
+                    self._kv_cache_context_total,
+                    causal = not self.is_embedding_gguf,
+                )
 
                 # Commit caller intent only after _healthy, so a failed start cannot poison the next inheritance check. None keeps prior, [] clears, list sets.
                 if extra_args is not None:
@@ -37580,6 +37612,7 @@ class LlamaCppBackend:
             self._vram_fraction_pending = None
             self._loaded_by_user_action = False
             self._n_ubatch = self._DEFAULT_N_UBATCH
+            self._launched_batch_sizes = None
             self._flash_attn_enabled = True
             self._effective_cache_types = ("f16", "f16")
             self._requested_cache_types = ("f16", "f16")
