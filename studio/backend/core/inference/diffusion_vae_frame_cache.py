@@ -7,9 +7,9 @@ no cache does. Multi-frame calls keep the cache. UNSLOTH_DIFFUSION_VAE_FRAME_CAC
 
 from __future__ import annotations
 
+import functools
 import os
 import threading
-import types
 from typing import Any
 
 FRAME_CACHE_ENV = "UNSLOTH_DIFFUSION_VAE_FRAME_CACHE"
@@ -45,8 +45,18 @@ def _gated_slot(inner: Any, gate: threading.local) -> Any:
     return call
 
 
-def _uncached_forward(part: Any, name: str, inner: Any, gate: threading.local) -> Any:
-    def forward(self: Any, x: Any, *args: Any, **kwargs: Any) -> Any:
+def _count(name: str) -> None:
+    import torch
+
+    # Eager only: Dynamo guards on the dict value it reads, so a traced count recompiles every call.
+    if not torch.compiler.is_compiling():
+        ENGAGED[name] = ENGAGED.get(name, 0) + 1
+
+
+def _uncached_forward(name: str, inner: Any, gate: threading.local) -> Any:
+    # wraps: the fused tile decoder reads first_chunk off inspect.signature(decoder.forward).
+    @functools.wraps(inner)
+    def forward(x: Any, *args: Any, **kwargs: Any) -> Any:
         if (
             not args
             and kwargs.get("feat_cache") is not None
@@ -54,10 +64,10 @@ def _uncached_forward(part: Any, name: str, inner: Any, gate: threading.local) -
             and _one_frame(x)
         ):
             kwargs["feat_cache"] = None
-            ENGAGED[name] = ENGAGED.get(name, 0) + 1
+            _count(name)
         return inner(x, *args, **kwargs)
 
-    return types.MethodType(forward, part)
+    return forward
 
 
 def install(vae: Any, logger: Any = None) -> bool:
@@ -76,7 +86,7 @@ def install(vae: Any, logger: Any = None) -> bool:
     gate = threading.local()
     try:
         for name, part in parts:
-            part.forward = _uncached_forward(part, name, part.forward, gate)
+            part.forward = _uncached_forward(name, part.forward, gate)
         for slot in slots:
             setattr(vae, slot, _gated_slot(getattr(vae, slot), gate))
         setattr(vae, MARK, True)

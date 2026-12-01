@@ -221,3 +221,44 @@ def test_image_loader_installs_it():
     src = (BACKEND / "core" / "inference" / "diffusion.py").read_text()
     noclone = src.index("install_vae_noclone(pipe, logger)")
     assert "install_vae_frame_cache(pipe, logger)" in src[noclone : noclone + 400]
+
+
+@pytest.mark.parametrize("name", list(VAES))
+def test_decoder_signature_kept_for_fused_tiles(name):
+    from core.inference.diffusion_vae_fused import _accepts_first_chunk
+
+    vae = VAES[name]()
+    stock = inspect.signature(vae.decoder.forward)
+    accepts = _accepts_first_chunk(vae.decoder)
+    frame_cache.install(vae)
+    assert inspect.signature(vae.decoder.forward) == stock
+    assert _accepts_first_chunk(vae.decoder) == accepts == (name != "qwen")
+
+
+@pytest.mark.parametrize("name", list(VAES))
+def test_compiled_calls_do_not_recompile(name):
+    graphs = {"stock": 0, "patched": 0}
+    for arm in graphs:
+        vae = VAES[name]()
+        if arm == "patched":
+            frame_cache.install(vae)
+        torch._dynamo.reset()
+
+        def backend(
+            gm,
+            example_inputs,
+            arm = arm,
+        ):
+            graphs[arm] += 1
+            return gm.forward
+
+        x = _pixels(vae, 1)
+        with torch.no_grad():
+            latent = vae.encode(x).latent_dist.mode()
+            encode = torch.compile(vae.encode, backend = backend)
+            decode = torch.compile(vae.decode, backend = backend)
+            for _ in range(3):
+                encode(x)
+                decode(latent)
+    torch._dynamo.reset()
+    assert graphs["patched"] == graphs["stock"]
