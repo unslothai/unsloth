@@ -15,7 +15,7 @@ import {
   parseExternalModelId,
 } from "@/features/chat/external-providers";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
-import { buildTitleRequest } from "@/features/chat/utils/chat-title";
+import { buildShortRequest } from "@/features/chat/utils/chat-title";
 import { prepareHfTokenForUse } from "@/features/hf-auth";
 import { DOWNLOAD_KIND } from "@/features/hub/download-manager/constants";
 import {
@@ -408,7 +408,7 @@ async function baseRequest(
       enable_thinking: false,
     };
   }
-  const base = await buildTitleRequest(requestModel, "", "");
+  const base = await buildShortRequest(requestModel, "", "");
   if (!base) throw new TranslateRunError("unavailable");
   // A provider's own minimum can sit above this cap.
   return {

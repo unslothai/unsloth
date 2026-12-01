@@ -504,7 +504,6 @@ export async function buildTitleRequest(
   systemPrompt: string = TITLE_SYSTEM_PROMPT,
 ): Promise<OpenAIChatCompletionsRequest | null> {
   const routing = resolveExternalRouting(checkpoint);
-  if (routing.kind === "unavailable") return null;
   // Each request starts a whole Claude Code process, so its chats take the local title.
   if (
     routing.kind === "external" &&
@@ -512,6 +511,17 @@ export async function buildTitleRequest(
   ) {
     return null;
   }
+  return buildShortRequest(checkpoint, prompt, systemPrompt);
+}
+
+/** A short, tool-free completion request; Translate uses it for every connection. */
+export async function buildShortRequest(
+  checkpoint: string,
+  prompt: string,
+  systemPrompt: string = TITLE_SYSTEM_PROMPT,
+): Promise<OpenAIChatCompletionsRequest | null> {
+  const routing = resolveExternalRouting(checkpoint);
+  if (routing.kind === "unavailable") return null;
 
   // The backend forwards sampling fields verbatim, so gate them as the chat request does.
   const caps =
