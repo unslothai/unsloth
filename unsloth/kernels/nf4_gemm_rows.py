@@ -48,7 +48,7 @@ def _nf4_gemm_rows_kernel(
     NESTED: tl.constexpr,  # double quantized state
     USE_MUL_RN: tl.constexpr,  # libdevice mul_rn available (CUDA)
     SPLIT_K: tl.constexpr,  # K splits; > 1 writes fp32 partials for the reduce kernel
-    HAS_BIAS: tl.constexpr,
+    HAS_BIAS: tl.constexpr,  # BIAS (N,) added in fp32 before the store
     BLOCK_M: tl.constexpr,  # every row in one tile (MAX_ROWS)
     BLOCK_N: tl.constexpr,  # output columns per program
     BLOCK_K: tl.constexpr,  # reduction step, a multiple of BLOCKSIZE
@@ -123,7 +123,7 @@ def _splitk_sum_kernel(
     M,
     N,
     SPLIT_K: tl.constexpr,  # number of partials, summed in index order
-    HAS_BIAS: tl.constexpr,
+    HAS_BIAS: tl.constexpr,  # BIAS (N,) added in fp32 after the partials
     BLOCK_M: tl.constexpr,  # every row in one tile (MAX_ROWS)
     BLOCK_N: tl.constexpr,  # output columns per program
 ):
