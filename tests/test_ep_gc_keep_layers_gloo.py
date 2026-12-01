@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Gradient checkpointing keep-layers under expert parallel (gloo CPU, 2 ranks, fp32, tiny Qwen3-MoE).
-
-The auto planner labels an expert parallel model "ep" (also when sharded through apply_expert_parallel without
-UNSLOTH_EP_SIZE), agrees one count over the ranks with a MIN, and every rank then keeps the same layers. Keeping
-layers changes no loss or gradient against all-checkpointed training, and UNSLOTH_GC_KEEP_LAYERS_EP = 0 turns it off."""
+"""GC keep-layers under expert parallel (gloo CPU, 2 ranks, tiny Qwen3-MoE): "ep" layout, MIN-agreed count."""
 
 import multiprocessing
 import os
@@ -50,8 +46,7 @@ def _decoder_layers(model):
 
 
 def _planner_ns():
-    """The planner's source from unsloth/models/_utils.py, run as part of the unsloth.models package (the gloo ranks
-    cannot import unsloth itself), so its relative imports reach the real ep_native and parallel_env."""
+    """Exec the planner as unsloth.models._utils so its relative imports resolve (ranks cannot import unsloth)."""
     src = open(os.path.join(HERE, "unsloth", "models", "_utils.py"), encoding = "utf-8").read()
     src += "\n" + open(os.path.join(HERE, "unsloth", "_gc_kwargs.py"), encoding = "utf-8").read()
     ns = {
@@ -84,7 +79,6 @@ def _train(build, tpn, epn, repo, mesh, rows, rank, keep):
     default = planner._default_layout(layout)
     kept = []
     if keep:
-        # Rank-dependent counts, as two cards with different free memory or routing would size them.
         agreed = planner._agree_across_ranks(2 if rank == 0 else 1, None)
         kept = ns["_mark_checkpoint_skips"](model, agreed)
     checkpointed = [bool(layer.gradient_checkpointing) for layer in _decoder_layers(model)]
@@ -93,7 +87,6 @@ def _train(build, tpn, epn, repo, mesh, rows, rank, keep):
     loss = _sum_loss(ddp, *rows[rank]) * len(rows) / n
     loss.backward()
     epn.ep_sync_expert_grads(model)
-    # Each rank's own expert shards and the replicated rest: both arms hold the same layout.
     grads = {k: p.grad.detach().clone() for k, p in model.named_parameters() if p.grad is not None}
     return dict(
         loss = float(loss.detach()),

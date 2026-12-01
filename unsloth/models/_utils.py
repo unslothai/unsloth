@@ -13138,8 +13138,8 @@ class _AutoCheckpointSkip:
         return values
 
     def _distributed_layout(self):
-        """'tp', 'pp', 'fsdp2', 'ep' or 'ddp'; None for context parallel, expert parallel combined with another
-        layout, DDP.join(), FSDP1 or no wrapper. Same on every rank."""
+        """'tp', 'pp', 'fsdp2', 'ep' or 'ddp'; None for cp, ep composed with another layout, DDP.join(), FSDP1
+        or no wrapper. Same on every rank."""
         try:
             from ..parallel_env import layout_signature
             env = layout_signature()
@@ -13153,9 +13153,7 @@ class _AutoCheckpointSkip:
         except Exception:
             expert_parallel = False
         if expert_parallel or (env is not None and env.get("ep", 1) != 1):
-            # Each rank holds 1/ep of the expert stacks and every layer's dispatch / combine is a collective, so all
-            # ranks must keep the same layers: the MIN agreement in _agree_across_ranks gives exactly that. EP
-            # composed with tp / pp / fsdp2 is not sized here.
+            # EP dispatch / combine are per-layer collectives: every rank keeps the same layers (MIN agreement).
             if not expert_parallel or (
                 env is not None and any(env.get(key, 1) != 1 for key in ("tp", "pp"))
             ):
