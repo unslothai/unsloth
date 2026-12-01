@@ -24455,6 +24455,14 @@ async def generate_stream(
     backend = await asyncio.to_thread(get_inference_backend)
 
     if not backend.active_model_name:
+        if await asyncio.to_thread(_loaded_slot_ident):
+            raise HTTPException(
+                status_code = 400,
+                detail = (
+                    "The currently loaded model is not served by /generate/stream. "
+                    "Use POST /v1/chat/completions."
+                ),
+            )
         raise HTTPException(
             status_code = 400,
             detail = "No model loaded. Call POST /inference/load first.",
