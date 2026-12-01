@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Refuses tool commands that would also end Studio itself, e.g. `taskkill /F /IM python.exe` to restart
-a script on Windows, where the backend is python.exe too (#20495). Checked in every mode, full access too."""
+"""Refuses tool commands that would also end Studio itself (#20495), in every mode including full access."""
 
 from __future__ import annotations
 
@@ -58,7 +57,7 @@ def _discover() -> Protected:
                 name = proc.name().lower()
             except psutil.Error:
                 continue
-            # Launchers that take the server down with them: the venv python.exe stub, unsloth.exe, Desktop.
+            # Parent launchers (venv python stub, unsloth.exe) die with the server, so protect them too.
             if index == 0 or "python" in name or "unsloth" in name:
                 names.add(name)
                 try:
@@ -150,7 +149,6 @@ def _tskill(args, prot) -> bool:
 
 
 def _powershell_stop(args, prot) -> bool:
-    """Stop-Process and its kill / spps aliases; a bare operand is an -Id."""
     mode = "id"
     for arg in args:
         low = arg.lower()
@@ -291,7 +289,6 @@ def _args_after(tokens, start):
 
 
 def _lister_hits(word, args, prot) -> bool:
-    """Name lookups whose pids a kill elsewhere in the command consumes: kill $(pgrep python)."""
     if word == "pgrep":
         return _pgrep_like(args, prot)
     if word == "pidof":
@@ -309,7 +306,6 @@ def _scan(text: str, prot: Protected, depth: int) -> bool:
         for i, token in enumerate(tokens):
             if token in _SEPARATORS:
                 continue
-            # Quoted payloads of bash -c, cmd /c, powershell -Command, python -c and the like.
             if (
                 depth < _MAX_DEPTH
                 and any(c.isspace() for c in token)
@@ -332,7 +328,6 @@ def _scan(text: str, prot: Protected, depth: int) -> bool:
                     greps.append(patterns[0])
         if has_killer and lister:
             return True
-        # ps aux | grep python | awk '{print $2}' | xargs kill: only when every grep keeps the server.
         if (
             has_killer
             and has_ps
@@ -354,7 +349,6 @@ def kills_studio(command: str, prot: "Protected | None" = None) -> bool:
 
 
 def python_kills_studio(code: str, prot: "Protected | None" = None) -> bool:
-    """Screens the command strings the code could hand to os.system or subprocess."""
     if not code or not any(k in code.lower() for k in ("kill", "stop-process", "spps", "wmic")):
         return False
     try:

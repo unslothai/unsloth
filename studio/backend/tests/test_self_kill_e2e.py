@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#20495 end to end, apart from the guard's unit tests so it also runs (and fails) on a tree without the guard."""
-
 from __future__ import annotations
 
 import glob
@@ -16,8 +14,7 @@ _BACKEND = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def test_full_access_terminal_no_longer_kills_the_server(tmp_path):
-    """End to end: a stand-in server runs the reported kill in the Full access Terminal and must survive.
-    Windows runs a renamed interpreter copy, so `taskkill /IM` reaches only the stand-in."""
+    """Windows runs a renamed interpreter copy, so `taskkill /IM` reaches only the stand-in server."""
     interpreter, marker = sys.executable, f"unsloth-self-kill-probe-{os.getpid()}"
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([_BACKEND, *sys.path])}
     if sys.platform == "win32":

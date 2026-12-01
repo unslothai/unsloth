@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tool commands must not end Studio itself (#20495: `taskkill //F //IM python.exe` killed the backend)."""
-
 from __future__ import annotations
 
 import os
@@ -33,7 +31,7 @@ _POSIX = guard.Protected(
 )
 
 _KILLS_WINDOWS = (
-    "taskkill //F //IM python.exe",  # the reported command, from Git Bash
+    "taskkill //F //IM python.exe",
     "taskkill /F /IM python.exe && python harvest.py",
     "taskkill /im PYTHON.EXE /t /f",
     "taskkill /F /IM py*",
