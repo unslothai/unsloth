@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LoRA on a tensor-parallel denoiser (diffusion_tp2.lora_view): a tiny real Krea 2 transformer split over two CPU
-"cards" takes adapters through diffusers / PEFT / Studio's loader on the full-shape skeleton, and each card runs its
-slice (column-parallel layers B's rows, row-parallel layers A's input columns, the existing all-reduce sums the
-partials). The sharded output matches the unsplit PEFT model with the same adapters, weights and unloads."""
-
 from __future__ import annotations
 
 import copy
@@ -48,8 +43,6 @@ def _lora(
     seed,
     extra = ("final_layer.linear",),
 ):
-    """diffusers-format state dict (``transformer.`` prefix) on every TP path of every block plus ``extra`` (a
-    prologue / epilogue layer, which PEFT wraps in the module tree as on one card)."""
     g = torch.Generator().manual_seed(seed)
     mods = dict(model.named_modules())
     names = [f"transformer_blocks.{i}.{p}" for i in range(BLOCKS) for p in _PATHS] + list(extra)
@@ -68,7 +61,6 @@ def _load(model, sd, name):
 
 
 def _pair(dtype = torch.float32):
-    """(unsplit reference, the same base split over two CPU cards); no adapters yet."""
     ref = (
         _model().to(dtype).requires_grad_(False)
     )  # as loaded for inference (PEFT freezes what it wraps)
@@ -89,12 +81,11 @@ def test_sharded_lora_matches_unsplit_peft():
         _load(tp, sd2, "b")
         tp.set_adapters(["a", "b"], [0.7, -0.4])
         tp2.check_loras(tp)
-    assert type(tp.transformer_blocks[0]).__name__ == "TPStack"  # the view put the stack back
-    # 8 TP layers per block, each card hooked
+    assert type(tp.transformer_blocks[0]).__name__ == "TPStack"
     assert tp2.status(tp)["lora_layers"] == BLOCKS * len(_PATHS) * 2
     want = _run(ref)
     got = _run(tp)
-    assert not torch.allclose(want, base_tp, atol = 1e-3)  # the adapters change the output
+    assert not torch.allclose(want, base_tp, atol = 1e-3)
     torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-5)
     st = tp2.status(tp)
     assert st["lora_calls"] == BLOCKS * len(_PATHS) * 2 and st["calls"] == 2
@@ -117,13 +108,11 @@ def test_slices_are_the_unsplit_factors():
     full_a = sd["transformer.transformer_blocks.1.attn.to_k.lora_A.weight"]
     full_b = sd["transformer.transformer_blocks.1.attn.to_k.lora_B.weight"]
     (a0, bb0, s0), (a1, bb1, s1) = factors(b0, "attn.to_k"), factors(b1, "attn.to_k")
-    # column parallel: A whole on both cards, B by output rows
     assert torch.equal(a0, full_a) and torch.equal(a1, full_a)
     assert torch.equal(torch.cat([bb0, bb1]), full_b) and s0 == s1 == 1.0
     full_a = sd["transformer.transformer_blocks.1.ff.down.lora_A.weight"]
     full_b = sd["transformer.transformer_blocks.1.ff.down.lora_B.weight"]
     (a0, bb0, _), (a1, bb1, _) = factors(b0, "ff.down"), factors(b1, "ff.down")
-    # row parallel: A by input columns, B whole (the all-reduce adds the two partial deltas)
     assert torch.equal(torch.cat([a0, a1], dim = 1), full_a)
     assert torch.equal(bb0, full_b) and torch.equal(bb1, full_b)
 
@@ -151,8 +140,6 @@ def test_weight_change_zero_and_unload_follow_peft():
 
 
 def test_half_precision_row_partials_carry_the_adapter():
-    """fp16 activations: the row-parallel shard returns a float32 partial (RowParallelOut); the hook adds the LoRA
-    partial to it before the all-reduce, as the unsplit layer adds the whole delta."""
     ref, tp = _pair(torch.float16)
     sd = {k: v.half() for k, v in _lora(ref, 5).items()}
     _load(ref, sd, "a")
@@ -173,8 +160,7 @@ def test_half_precision_row_partials_carry_the_adapter():
 
 
 def test_int8_shards_take_the_side_branch(monkeypatch):
-    """The small-host Int8WeightLinear (Kaggle's Krea 2 load) has no PEFT wrapper; under TP the adapters ride beside
-    it. Reference: the unsplit int8 model with the whole adapters as the same side branch."""
+    """Small-host Int8WeightLinear has no PEFT wrapper: under TP its adapters ride beside it as a side branch."""
     monkeypatch.setattr(small_host, "_INT8_MIN_ELEMENTS", 1)
     ref = _model()
     small_host.quantize_int8_weight_(
@@ -211,7 +197,6 @@ def test_int8_shards_take_the_side_branch(monkeypatch):
 def test_unsupported_adapters_are_refused_and_left_off():
     _ref, tp = _pair()
     base = _run(tp)
-    # a block layer only (the prologue's own to_q would be wrapped as on one card)
     cfg = peft.LoraConfig(
         r = 2,
         target_modules = r"transformer_blocks\.0\.attn\.to_q",
@@ -232,16 +217,13 @@ def test_kill_switch_restores_the_refusal(monkeypatch):
     assert not tp2.carries_loras(tp)
     reason = tp2.lora_block_reason(SimpleNamespace(transformer = tp))
     assert reason and tp2.TP_LORA_ENV in reason
-    with tp2.lora_view(tp):  # a no-op: PEFT still cannot see the shards
+    with tp2.lora_view(tp):
         assert type(tp.transformer_blocks[0]).__name__ == "TPStack"
     monkeypatch.delenv(tp2.TP_LORA_ENV)
     assert tp2.carries_loras(tp) and tp2.lora_block_reason(SimpleNamespace(transformer = tp)) is None
 
 
 class _Pipe:
-    """The slice of a diffusers pipeline Studio's loader calls (``load_lora_weights`` reads the file and hands the
-    transformer keys to ``load_lora_adapter``, as Krea2Pipeline does)."""
-
     _lora_loadable_modules = ("transformer",)
 
     def __init__(self, transformer):
@@ -263,7 +245,6 @@ class _Pipe:
 
 
 def test_studio_loader_through_the_view(tmp_path):
-    """Studio's Krea 2 loader (normalisation, fused-qkv split, set / unload) runs unchanged on the skeleton."""
     from safetensors.torch import save_file
 
     from core.inference import diffusion_lora_files as lora_files
@@ -292,15 +273,13 @@ def test_studio_lora_gates_follow_the_switch(monkeypatch):
     _ref, tp = _pair()
     pipe = SimpleNamespace(transformer = tp)
     assert backend_mod._lora_load_block_reason(pipe) is None
-    assert backend_mod._tp2_carries_loras_on(pipe)  # status ``tp_lora``: the chat offers adapters
+    assert backend_mod._tp2_carries_loras_on(pipe)
     monkeypatch.setenv(tp2.TP_LORA_ENV, "0")
     assert tp2.TP_LORA_ENV in (backend_mod._lora_load_block_reason(pipe) or "")
     assert not backend_mod._tp2_carries_loras_on(pipe)
 
 
 def test_backend_request_path_on_a_tp_load(monkeypatch, tmp_path):
-    """Studio's request-time path end to end: an int8-reported TP load (the Kaggle Krea 2 shape) takes a LoRA, a
-    weight change (no reload) and an empty list, each matching the unsplit PEFT model."""
     import threading
 
     from safetensors.torch import save_file
@@ -342,8 +321,6 @@ def test_backend_request_path_on_a_tp_load(monkeypatch, tmp_path):
 
 
 def test_lokr_is_refused_not_silently_dropped(tmp_path):
-    """LoKR wraps the skeleton layer in a KronLinear, which the shards never run: refuse it instead of rendering
-    without it."""
     from safetensors.torch import save_file
 
     from core.inference import diffusion_lora_files as lora_files

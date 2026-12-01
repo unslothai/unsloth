@@ -314,11 +314,9 @@ def test_engage_declines_a_companion_split_and_load_time_loras(two_cards, monkey
     split = Plan(offload_policy = "none", secondary_components = ("text_encoder",), secondary_ordinal = 1)
     assert tp2.engage_for_plan(pipe, split) is split
     plan = Plan()
-    monkeypatch.setenv(
-        tp2.TP_LORA_ENV, "0"
-    )  # adapters kept off TP: a load naming them keeps the plan
+    monkeypatch.setenv(tp2.TP_LORA_ENV, "0")
     assert tp2.engage_for_plan(pipe, plan, loras = [("style", 0.8)]) is plan and two_cards == []
-    monkeypatch.delenv(tp2.TP_LORA_ENV)  # default: the shards take them at request time (lora_view)
+    monkeypatch.delenv(tp2.TP_LORA_ENV)
     assert (
         tp2.engage_for_plan(pipe, plan, loras = [("style", 0.8)]) is not plan and len(two_cards) == 1
     )
@@ -409,7 +407,7 @@ def test_cfg_replica_and_lora_decline_a_tensor_parallel_denoiser(monkeypatch):
     assert why is not None and "tensor parallel" in why
     with pytest.raises(RuntimeError, match = "tensor-parallel"):
         mg.build_replica(m, "cpu")
-    assert tp2.lora_block_reason(SimpleNamespace(transformer = m)) is None  # lora_view carries them
+    assert tp2.lora_block_reason(SimpleNamespace(transformer = m)) is None
     monkeypatch.setenv(tp2.TP_LORA_ENV, "0")
     assert tp2.TP_ENV in tp2.lora_block_reason(SimpleNamespace(transformer = m))
     assert tp2.lora_block_reason(SimpleNamespace(transformer = _stub())) is None

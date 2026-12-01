@@ -27,7 +27,6 @@ TP_COMM_ENV = "UNSLOTH_DIFFUSION_TP_COMM"  # auto | nccl | swap | peer
 # 1 compiles each card's stages when the denoiser compiles; default eager (2x T4: no per-step gain, +58 s first image)
 TP_COMPILE_ENV = "UNSLOTH_DIFFUSION_TP_COMPILE"
 TP_REDUCE_ENV = "UNSLOTH_DIFFUSION_TP_REDUCE"  # fp32 (default on fp16 cards) | native (reduce in the model dtype)
-# 0 refuses request-time LoRA on a TP load (the pre-sharding behaviour); default on (``lora_view``)
 TP_LORA_ENV = "UNSLOTH_DIFFUSION_TP_LORA"
 GRAPH_UNSAFE_ATTR = "_unsloth_cuda_graph_unsafe"
 # Prefer NCCL unless another backend beats it by more than this (probe noise).
@@ -1473,7 +1472,6 @@ def engage_for_plan(
     if sel is None or not sel.secondaries:
         return keep("one card selected")
     if any(w for (_i, w) in _lora_pairs(loras)) and not lora_enabled():
-        # adapters attach at request time through ``lora_view``; with it off a load naming them keeps the plan
         return keep(f"the load names LoRA adapters ({TP_LORA_ENV}=0)")
     if (
         getattr(plan, "secondary_components", None)
@@ -1532,12 +1530,10 @@ def _lora_pairs(loras: Any) -> list:
 
 
 def lora_enabled() -> bool:
-    """Request-time LoRA on a tensor-parallel load (``lora_view``); ``UNSLOTH_DIFFUSION_TP_LORA=0`` refuses it."""
     return (os.environ.get(TP_LORA_ENV) or "").strip().lower() not in _OFF
 
 
 def carries_loras(transformer: Any) -> bool:
-    """A tensor-parallel denoiser whose shards take adapters through ``lora_view`` (also while it is open)."""
     return is_installed(transformer) and _tp_stack(transformer) is not None and lora_enabled()
 
 
@@ -1551,7 +1547,6 @@ def _tp_stack(transformer: Any) -> Any:
 
 
 def lora_block_reason(pipe: Any) -> Optional[str]:
-    """Why adapters cannot attach to this load (TP with ``UNSLOTH_DIFFUSION_TP_LORA=0``), or None."""
     tr = getattr(pipe, "transformer", None)
     if getattr(tr, TP_ATTR, None) is None or carries_loras(tr):
         return None
@@ -1561,21 +1556,13 @@ def lora_block_reason(pipe: Any) -> Optional[str]:
     )
 
 
-# --- LoRA on the shards -------------------------------------------------------------------------------------------
-# PEFT and Studio's LoRA loader work on module names and full layer shapes, which the shards do not have. While
-# ``lora_view`` is open the transformer's ``transformer_blocks`` is a skeleton: one copy of each block sharing the
-# first card's tensors, its tensor-parallel Linears replaced by full-shape stand-ins whose weight is a zero-stride
-# view (no memory). Every adapter operation (load, unload, weights, active set) runs there unchanged; on exit each
-# card's shard gets its slice of every PEFT layer as a forward hook: column-parallel layers B's rows of that card
-# (A whole), row-parallel layers A's input columns of that card (B whole; the partial sums meet in the existing
-# all-reduce), any other block layer the whole adapter. Prologue / epilogue layers stay in the module tree, so PEFT
-# wraps them as on one card.
+# While ``lora_view`` is open ``transformer_blocks`` is a skeleton of zero-stride stand-ins; on exit each card hooks its
+# slice: B's rows (column-parallel) or A's columns (row-parallel, partials meeting in the all-reduce).
 _SKEL_ATTR = "_lora_skeleton"
 _LORA_HANDLES_ATTR = "_unsloth_tp_lora_handles"
 
 
 def _block_shapes(stack: Any, i: int) -> dict:
-    """{path: (out_features, in_features)} of block ``i``'s tensor-parallel layers as the unsplit block has them."""
     cards = stack.shards()
     parts = len(cards)
     blk0 = cards[0][i]
@@ -1592,7 +1579,6 @@ def _block_shapes(stack: Any, i: int) -> dict:
 
 
 def _stand_in(out_f: int, in_f: int, dtype: Any) -> Any:
-    """A full-shape ``nn.Linear`` for PEFT to wrap: its weight is one zero broadcast to the shape (no storage)."""
     import torch
     from torch import nn
 
@@ -1610,7 +1596,6 @@ def _float_dtype(lin: Any, fallback: Any) -> Any:
 
 
 def _skeleton(stack: Any, transformer: Any) -> Any:
-    """The cached skeleton ``nn.ModuleList`` (built on first use)."""
     import torch
     from torch import nn
 
@@ -1640,8 +1625,6 @@ def _skeleton(stack: Any, transformer: Any) -> Any:
 
 @contextlib.contextmanager
 def lora_view(transformer: Any, logger: Any = None):
-    """Run adapter operations against the skeleton (see above), then re-slice every PEFT layer onto the shards.
-    A no-op context when ``transformer`` does not carry LoRAs under TP."""
     stack = _stack(transformer) if carries_loras(transformer) else None
     if stack is None:
         yield  # also a nested view: the outer one syncs
@@ -1659,10 +1642,9 @@ def lora_view(transformer: Any, logger: Any = None):
 
 
 def _tuner_layers(skel: Any) -> list:
-    """(block index, path inside the block, PEFT layer) for every adapter layer of the skeleton."""
     try:
         from peft.tuners.tuners_utils import BaseTunerLayer
-    except Exception:  # noqa: BLE001 - no PEFT: no adapters
+    except Exception:  # noqa: BLE001
         return []
     out = []
     for i, blk in enumerate(skel):
@@ -1673,7 +1655,6 @@ def _tuner_layers(skel: Any) -> list:
 
 
 def _layer_refusal(layer: Any, name: str) -> Optional[str]:
-    """Why this PEFT layer cannot run as a sliced side branch, or None (vanilla LoRA on a Linear only)."""
     import torch
 
     if type(layer).__name__ != "Linear" or not type(layer).__module__.startswith(
@@ -1707,8 +1688,7 @@ def _layer_refusal(layer: Any, name: str) -> Optional[str]:
 
 
 def adapter_file_refusal(path: Any) -> Optional[str]:
-    """Why a safetensors adapter file cannot run as shard side branches (``check_loras``, read from the header
-    only), or None. An unreadable header is refused: the chat offers only what it can vouch for."""
+    """An unreadable header is refused: the chat offers only what it can vouch for."""
     import json
     import struct
 
@@ -1729,7 +1709,7 @@ def adapter_file_refusal(path: Any) -> Optional[str]:
 
 
 def check_loras(transformer: Any) -> None:
-    """Raise ``ValueError`` when an adapter on the skeleton cannot run on the shards; call before rendering with it."""
+    """Call before rendering: raises ``ValueError`` for an adapter the shards cannot run."""
     stack = _tp_stack(transformer) if carries_loras(transformer) else None
     skel = None if stack is None else stack.__dict__.get(_SKEL_ATTR)
     if skel is None:
@@ -1765,8 +1745,7 @@ def check_loras(transformer: Any) -> None:
 
 
 def _side_branch(stack: Any, adapters: list) -> Callable:
-    """Forward hook adding PEFT's vanilla LoRA sum to a shard's output: ``out + B(A(x)) * scale`` per adapter in
-    the adapter dtype, cast back to the output dtype (PEFT's arithmetic, on this card's slice)."""
+    """LoRA delta in the adapter dtype, cast back to the output dtype (PEFT's arithmetic, per card slice)."""
     import torch
     import torch.nn.functional as F
 
@@ -1783,8 +1762,6 @@ def _side_branch(stack: Any, adapters: list) -> Callable:
 
 
 def sync_loras(transformer: Any, logger: Any = None) -> int:
-    """Rebuild every shard's side branches from the skeleton's PEFT state (active adapters and scales as PEFT holds
-    them). Returns the number of hooked shard modules. A layer ``check_loras`` would refuse is left off (logged)."""
     import torch
 
     stack = _stack(transformer)

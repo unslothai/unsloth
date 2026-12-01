@@ -16615,8 +16615,6 @@ class DiffusionBackend:
     def _apply_loras_with_tp_view(
         self, state: Any, loras: Optional[list[tuple[str, float]]], cancel: threading.Event
     ) -> None:
-        """``_apply_loras``; a tensor-parallel denoiser takes the adapters on a full-shape skeleton of its blocks,
-        sliced onto both cards on the way out (diffusion_tp2.lora_view)."""
         from .diffusion_tp2 import lora_view as _tp2_lora_view
         with _tp2_lora_view(getattr(state.pipe, "transformer", None), logger):
             self._apply_loras(state, loras, cancel)
@@ -19620,7 +19618,6 @@ class DiffusionBackend:
             "conditioning": conditioning_capabilities(state.family, _state_workflows(state)),
             "supports_lora": lora_reason is None,
             "lora_unavailable_reason": lora_reason,
-            # Adapters run unfolded beside the TP shards at any quant (no load-time bake): the chat may offer them.
             "tp_lora": _tp2_carries_loras_on(state.pipe),
             # Only Speed=Auto's 3rd-image compile blocks LoRA: a reload stays eager until then.
             "lora_after_reload": lora_load_ok

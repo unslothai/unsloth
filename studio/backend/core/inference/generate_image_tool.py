@@ -100,9 +100,7 @@ def _hub_lora_path(entry) -> Optional[str]:
 
 
 def _tp_refusal(entry) -> Optional[str]:
-    """Why a two-card tensor-parallel load cannot run this adapter (diffusion_tp2.check_loras), or None."""
     from core.inference.diffusion_tp2 import adapter_file_refusal
-
     path = entry.local_path if entry.source == "local" else _hub_lora_path(entry)
     return adapter_file_refusal(path) if path else "it is not downloaded"
 

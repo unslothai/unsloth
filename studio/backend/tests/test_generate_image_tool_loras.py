@@ -361,8 +361,6 @@ _PLAIN = (
 
 
 def test_a_tp_int8_load_offers_side_branch_adapters_without_a_reload(engine):
-    """A TP load runs adapters beside its shards at any quant (no load-time bake): plain LoRA is offered, LoKR /
-    DoRA / LoRA bias / unreadable files are not; the same int8 load without TP still offers nothing."""
     _install_adapter("plain", _PLAIN)
     _install_adapter(
         "kron", ("transformer.blocks.0.attn.to_q.lokr_w1", "transformer.blocks.0.attn.to_q.lokr_w2")
