@@ -1473,6 +1473,79 @@ def _patch_mixed_dtype_accumulation_guard():
     return True
 
 
+# A ModuleList expert (transformers 4.x MoE: Qwen3-MoE, Mixtral, DeepSeek, ...). An expert no token of
+# this rank reached has no gradient, so ranks would reduce-scatter different parameter sets: same sized
+# experts line up and are summed with the wrong expert (silently), others hang. Fused 3D experts always
+# get a (zero) gradient. UNSLOTH_FSDP2_ZERO_UNUSED_EXPERTS=0 turns the zero fill off.
+_EXPERT_FQN = re.compile(r"(?:^|\.)experts\.\d+\.")
+FSDP2_UNUSED_ZERO_FILLS = [0]
+
+
+def _mark_expert_groups(model):
+    """Flag every FSDP2 param group holding a trainable ModuleList expert for the zero fill."""
+    if os.environ.get("UNSLOTH_FSDP2_ZERO_UNUSED_EXPERTS", "1").strip().lower() in (
+        "0",
+        "false",
+        "off",
+    ):
+        return 0
+    experts = {
+        id(p) for n, p in model.named_parameters() if p.requires_grad and _EXPERT_FQN.search(n)
+    }
+    if not experts:
+        return 0
+    marked = 0
+    for module in model.modules():
+        get_state = getattr(module, "_get_fsdp_state", None)
+        state = get_state() if callable(get_state) else None
+        groups = getattr(state, "_fsdp_param_groups", None)
+        if groups is None:  # torch <= 2.9: one group per state
+            groups = [getattr(state, "_fsdp_param_group", None)]
+        for group in groups:
+            if group is not None and any(
+                id(getattr(fp, "sharded_param", None)) in experts
+                for fp in getattr(group, "fsdp_params", ())
+            ):
+                group._unsloth_zero_unused = True
+                marked += 1
+    if marked:
+        _patch_zero_unused_expert_grads()
+    return marked
+
+
+def _patch_zero_unused_expert_grads():
+    """Before a reducing post-backward of a flagged group, give each trainable parameter without a
+    gradient a zero one (what torch 2.14's set_reduce_scatter_unused_params does, on every torch,
+    and before the float32 accumulation guard so a zero joins accumulated float32 grads upcast)."""
+    try:
+        FSDPParamGroup = _fsdp_private("_fsdp_param_group").FSDPParamGroup
+    except Exception:
+        return False
+    original = getattr(FSDPParamGroup, "post_backward", None)
+    if original is None or getattr(original, "_unsloth_zero_unused_patched", False):
+        return original is not None
+
+    @functools.wraps(original)
+    def post_backward(self, *args, **kwargs):
+        if getattr(self, "_unsloth_zero_unused", False) and getattr(self, "reduce_grads", False):
+            for p in getattr(self, "fsdp_params", ()):
+                unsharded = getattr(p, "_unsharded_param", None)
+                if (
+                    unsharded is None
+                    or not unsharded.requires_grad
+                    or unsharded.grad is not None
+                    or getattr(p, "unsharded_accumulated_grad", None) is not None
+                ):
+                    continue
+                unsharded.grad = torch.zeros_like(unsharded)
+                FSDP2_UNUSED_ZERO_FILLS[0] += 1
+        return original(self, *args, **kwargs)
+
+    post_backward._unsloth_zero_unused_patched = True
+    FSDPParamGroup.post_backward = post_backward
+    return True
+
+
 def _recompute_skips_input_cast(original):
     """torch < 2.13: FSDPState._pre_forward returns early for an activation-checkpoint recompute (training
     state PRE_BACKWARD) without the mixed precision cast of the forward inputs."""
@@ -2372,6 +2445,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     install_vision_dummy(model)  # mixed image / text ranks
     _patch_accumulated_grad_guard()
     _patch_mixed_dtype_accumulation_guard()
+    _mark_expert_groups(model)  # after the guard: the zero fill wraps it
     from .fsdp2_save import install_dcp_frozen_table_state_dict
 
     install_dcp_frozen_table_state_dict()  # Trainer / DCP checkpoints never hold a frozen lookup table
