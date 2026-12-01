@@ -1980,6 +1980,34 @@ def _median_ms(fns: dict, rounds: int = 5) -> dict:
     return {name: sorted(ts)[len(ts) // 2] for name, ts in times.items()}
 
 
+def _long_aligned_keys(config: dict) -> int:
+    """The first long key count that fills the last key tile: ``EVEN_K`` is a constexpr and Triton specializes ints
+    divisible by 16, so production lengths (18432) run another binary than the ragged probe's."""
+    long_keys = int(config["long_keys"])
+    bn = int(select_config(config, long_keys)["bn"])
+    return -(-long_keys // bn) * bn
+
+
+def _long_aligned_check(device: Any, dtype: Any, head_dim: int, config: dict, found: dict) -> None:
+    """Triton: compile the long kernels at a full last key tile too, eagerly; the layout stays verified only where it also
+    matches there bit for bit. A long-kernel failure raises (the long check fails)."""
+    import torch
+
+    keys = _long_aligned_keys(config)
+    q, k, v = probe_inputs(device, dtype, keys, LONG_PROBE_HEADS, head_dim, seed = keys)
+    q = q[:, :LONG_PROBE_QUERIES]
+    out = int8_attention(q, k, v, config = config)
+    if found.get("vblk_equal"):
+        try:
+            same = torch.equal(int8_attention(q, k, v, config = {**config, "vblk": 1}), out)
+        except torch.OutOfMemoryError:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- the layout cannot run here: channel-major stays
+            found.update(vblk_equal = False, vblk_error = repr(exc)[:300])
+        else:
+            found["vblk_equal"] = bool(same)
+
+
 def _long_check(device: Any, dtype: Any, head_dim: int, impl: str) -> Optional[dict]:
     """The accuracy check of the card's long variant (``long_keys`` / ``long`` in its config), once per card, head
     dim, dtype and implementation, or None where the config has no long variant. It compiles that kernel here,
@@ -2018,6 +2046,8 @@ def _long_check(device: Any, dtype: Any, head_dim: int, impl: str) -> Optional[d
                 except Exception as exc:  # noqa: BLE001 -- the layout cannot run here: channel-major stays
                     found.update(vblk_equal = False, vblk_error = repr(exc)[:300])
             del out
+            if impl == "triton":
+                _long_aligned_check(device, dtype, hd, config, found)
             q, k = q * SHARP_GAIN, k * SHARP_GAIN
             sharp = int8_attention(q, k, v, config = config)
             finite = bool(torch.isfinite(sharp).all())
@@ -2159,9 +2189,13 @@ def _warm(index: int, dtype: Any, head_dim: int, impl: str, found: dict) -> None
         _run(q, k, v, impl, config = select_config(device_config(index, head_dim, impl), 0))
         if (found.get("long") or {}).get("ok"):
             config = device_config(index, head_dim, impl)
-            keys = int(config["long_keys"]) + LONG_PROBE_EXTRA
-            q, k, v = probe_inputs(device, dtype, keys, 1, head_dim, seed = keys)
-            _run(q[:, :WARM_TOKENS], k, v, impl, config = config)
+            # Triton: the ragged probe length and a full last key tile are two binaries each (EVEN_K, Sk % 16)
+            lengths = (int(config["long_keys"]) + LONG_PROBE_EXTRA,)
+            if impl == "triton":
+                lengths += (_long_aligned_keys(config),)
+            for keys in lengths:
+                q, k, v = probe_inputs(device, dtype, keys, 1, head_dim, seed = keys)
+                _run(q[:, :WARM_TOKENS], k, v, impl, config = config)
             long = found["long"]
             if (
                 impl == "triton"
@@ -2169,9 +2203,12 @@ def _warm(index: int, dtype: Any, head_dim: int, impl: str, found: dict) -> None
                 and config.get("long_vblk_heads")
                 and vblk_enabled()
             ):
-                q, k, v = probe_inputs(device, dtype, keys, LONG_PROBE_HEADS, head_dim, seed = keys)
                 try:
-                    _run(q[:, :WARM_TOKENS], k, v, impl, config = {**config, "vblk": 1})
+                    for keys in lengths:
+                        q, k, v = probe_inputs(
+                            device, dtype, keys, LONG_PROBE_HEADS, head_dim, seed = keys
+                        )
+                        _run(q[:, :WARM_TOKENS], k, v, impl, config = {**config, "vblk": 1})
                 except torch.OutOfMemoryError:
                     raise
                 except Exception as exc:  # noqa: BLE001

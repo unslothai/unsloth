@@ -91,6 +91,12 @@ def _qkv(
     return q[:, :queries], k, v
 
 
+def _launches(calls):
+    """(vblk, EVEN_K) per launch: EVEN_K (keys filling the last key tile) is a constexpr, so another binary."""
+    bn = int(I.select_config(_table(), 100000)["bn"])
+    return [(c[2].get("vblk"), c[1] % bn == 0) for c in calls]
+
+
 def _verify(monkeypatch):
     # the short kernel's own check is out of scope here: record it as passed, then run the real long check
     I._VERIFIED.add((0, HD, "torch.float32", "triton"))
@@ -124,8 +130,8 @@ def test_long_check_records_the_bit_identical_layout(monkeypatch):
     found = _verify(monkeypatch)
     assert found["vblk_equal"] is True
     assert (0, HD, "torch.float32", "triton") in I._VBLK_VERIFIED
-    # the probe's own calls: plain long, the same with vblk (the equality check), then the sharp probe
-    assert [c[2].get("vblk") for c in calls] == [None, 1, None]
+    # plain long and vblk at the ragged probe length, both again at a full last key tile (EVEN_K), then sharp
+    assert _launches(calls) == [(None, False), (1, False), (None, True), (1, True), (None, False)]
 
 
 def test_long_check_rejects_a_layout_that_differs(monkeypatch):
@@ -192,7 +198,7 @@ def test_switch_off_unverified_and_short_keep_channel_major(monkeypatch):
 
 def test_a_failed_layout_launch_drops_only_the_layout(monkeypatch):
     calls = _fake_gfx1151(
-        monkeypatch, fail = lambda config: bool(config.get("vblk")) and len(calls) > 3
+        monkeypatch, fail = lambda config: bool(config.get("vblk")) and len(calls) > 5
     )
     _verify(monkeypatch)
     native = I.STATS["native"]
@@ -205,6 +211,28 @@ def test_a_failed_layout_launch_drops_only_the_layout(monkeypatch):
     assert (
         config.get("vblk") is None and config["long_keys"] == 8000
     )  # the long kernel still serves
+
+
+def test_a_layout_that_differs_only_at_a_full_key_tile_is_not_verified(monkeypatch):
+    from core.inference import diffusion_int8_attention_triton as T
+
+    _fake_gfx1151(monkeypatch)
+    bn = int(I.select_config(_table(), 100000)["bn"])
+    real = T._int8_attention
+
+    def even_k_differs(
+        q,
+        k,
+        v,
+        config,
+        scale = None,
+    ):
+        out = real(q, k, v, config, scale = scale)
+        return out + 1 if config.get("vblk") and k.shape[1] % bn == 0 else out
+
+    monkeypatch.setattr(T, "_int8_attention", even_k_differs)
+    found = _verify(monkeypatch)
+    assert found["vblk_equal"] is False and not I._VBLK_VERIFIED
 
 
 def test_a_layout_that_raised_in_the_long_check_is_never_persisted(monkeypatch):
@@ -249,7 +277,8 @@ def test_a_restored_layout_is_warmed_before_serving(monkeypatch):
     calls = _fake_gfx1151(monkeypatch)
     found = _adopt_with_real_warm(monkeypatch, {"ok": True, "vblk_equal": True})
     assert found and (0, HD, "torch.float32", "triton") in I._VBLK_VERIFIED
-    assert [c[2].get("vblk") for c in calls] == [None, None, 1]
+    # short, then the long kernel and the layout each at the ragged and the aligned length
+    assert _launches(calls) == [(None, True), (None, False), (None, True), (1, False), (1, True)]
     calls.clear()
     I.int8_attention_impl(*_qkv(56, 9000))
     assert [c[2].get("vblk") for c in calls] == [1]
@@ -275,7 +304,7 @@ def test_a_restored_verdict_without_the_layout_warms_no_layout(monkeypatch):
     _adopt_with_real_warm(monkeypatch, {"ok": True, "vblk_equal": False})
     monkeypatch.setenv(I.VBLK_ENV, "0")
     _adopt_with_real_warm(monkeypatch, {"ok": True, "vblk_equal": True})
-    assert [c[2].get("vblk") for c in calls] == [None, None, None, None]
+    assert [c[2].get("vblk") for c in calls] == [None] * 6
 
 
 def test_the_switch_is_part_of_the_persisted_key(monkeypatch):
