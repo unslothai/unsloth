@@ -726,6 +726,53 @@ def _rows_cache_key(ckey: str) -> str:
     return ckey + "|rows"
 
 
+def _inherit_cache_key(ckey: str) -> str:
+    """{shape key: {bucket: serving point}} of the buckets ``_persist_inherited`` copied from a point's verdict."""
+    return ckey + "|inherited"
+
+
+def _inherited_sources(table: dict, ckey: Optional[str]) -> dict:
+    found = table.get(_inherit_cache_key(ckey)) if ckey else None
+    return found if isinstance(found, dict) else {}
+
+
+def _sift_inherited(hit: dict, sources: Any) -> tuple:
+    """(``hit`` without the inherited buckets their point no longer decides, {bucket: point} of the ones kept).
+
+    An inherited bucket stands only while the band still covers it (``cut.decided_rows``, so ``DECIDED_ROWS=0``
+    races it again) and its point still holds the tile it copied (a vetoed or re-raced point does not hand down)."""
+    from . import diffusion_int8_cutlass as cut
+
+    if not isinstance(sources, dict) or not sources:
+        return hit, {}
+    band = cut.decided_rows()
+    hit, kept = dict(hit), {}
+    for b_, p_ in sources.items():
+        try:
+            b, p = int(b_), int(p_)
+        except (TypeError, ValueError):
+            continue
+        if b not in hit:
+            continue
+        if band and abs(p - b) < band and p in hit and hit[p] == hit[b] and hit[b] != _CUT_SKIPPED:
+            kept[b] = p
+        else:
+            del hit[b]
+    return hit, kept
+
+
+def _forget_inherited(table: dict, ckey: str, skey: str, buckets: Any) -> None:
+    """A bucket raced for real is no longer inherited (``table`` is written by the caller)."""
+    ikey = _inherit_cache_key(ckey)
+    sources = table.get(ikey)
+    if not isinstance(sources, dict) or not isinstance(sources.get(skey), dict):
+        return
+    for b in buckets:
+        sources[skey].pop(str(b), None)
+    if not sources[skey]:
+        sources.pop(skey)
+
+
 def _note_rows(index: int, key: tuple, m: int) -> None:
     """Record a large call's row bucket for the next load's race; writes the cache only outside capture."""
     from . import diffusion_int8_cutlass as cut
@@ -849,6 +896,7 @@ def _live_row_race(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> N
             hit = cached.get(skey) if isinstance(cached.get(skey), dict) else {}
             hit[str(b)] = r["tile"]
             cached[skey] = hit
+            _forget_inherited(table, ckey, skey, (b,))
             table.pop(ckey, None)
             table[ckey] = cached
             _cut_cache_write(table)
@@ -982,7 +1030,17 @@ _RACE_SOURCES = {
 # Called by keyed code but deliberately unkeyed (call-closure test fails on any other): key builders, the library
 # loader (file hashed by bytes) and tile-probe persistence (keyed by diffusion_probe_cache's file fingerprint).
 _RACE_UNKEYED = {
-    "diffusion_int8_gemm": ("_code", "_sources_digest", "_cut_cache_key", "_today_tiles"),
+    "diffusion_int8_gemm": (
+        "_code",
+        "_sources_digest",
+        "_cut_cache_key",
+        "_today_tiles",
+        # which cached buckets were inherited: bookkeeping around the verdicts, not a race input
+        "_inherit_cache_key",
+        "_inherited_sources",
+        "_sift_inherited",
+        "_forget_inherited",
+    ),
     "diffusion_int8_cutlass": (
         "library",
         "library_path",
@@ -1191,6 +1249,8 @@ def _cutlass_plan(
         cached = cached if isinstance(cached, dict) else {}
         recorded = table.get(_rows_cache_key(ckey)) if ckey else None
         recorded = recorded if isinstance(recorded, dict) else {}
+        sources = _inherited_sources(table, ckey)
+        raced: dict = {}
         dev = torch.device("cuda", index)
         g = torch.Generator(device = "cpu").manual_seed(11)
         seen: dict = {}
@@ -1221,6 +1281,7 @@ def _cutlass_plan(
                 )
                 else {}
             )
+            hit, inherited = _sift_inherited(hit, sources.get(skey))
             # a cache missing a fixed point (older format) races everything again
             fixed = {min(cut._RACE_M)} | (
                 {cut._RACE_M_HUGE} if cut._RACE_M_HUGE in points else set()
@@ -1231,6 +1292,9 @@ def _cutlass_plan(
                 if fixed <= set(hit)
                 else {}
             )
+            for b, p in inherited.items():
+                if b in entry:  # a step veto of the point this load undoes the bucket too
+                    _CUT_INHERITED.setdefault(index, {}).setdefault((key, p), set()).add(b)
             if len(entry) == len(points):
                 plan[key] = entry
                 continue
@@ -1267,6 +1331,7 @@ def _cutlass_plan(
                     r["tile"] = int(r["tile"]) if r["tile"] is not None else None
                 entry[m] = r["tile"]
                 races.setdefault(skey, {})[m] = r
+                raced.setdefault(skey, set()).add(m)
                 if m == cut._RACE_M_HUGE:
                     # hand the race's ~1-2 GB of operands / outputs back before the next shape or the first forward
                     torch.cuda.synchronize(dev)
@@ -1276,6 +1341,8 @@ def _cutlass_plan(
             del w, wsr, br
         if ckey:
             table = _cut_cache_read()
+            for skey, ms in raced.items():
+                _forget_inherited(table, ckey, skey, ms)
             table.pop(ckey, None)
             table[ckey] = cached
             _cut_cache_write(table)
@@ -1347,6 +1414,7 @@ def _cut_misses(index: int, recs: list) -> tuple:
     cached = cached if isinstance(cached, dict) else {}
     recorded = table.get(_rows_cache_key(ckey)) if ckey else None
     recorded = recorded if isinstance(recorded, dict) else {}
+    sources = _inherited_sources(table, ckey)
     stored = cut._PROBED[index] if index in cut._PROBED else cut._stored_tiles(index, fam)
 
     def known(tile: Any) -> bool:
@@ -1384,6 +1452,7 @@ def _cut_misses(index: int, recs: list) -> tuple:
             )
         except (TypeError, ValueError):
             hit = {}
+        hit = _sift_inherited(hit, sources.get(skey))[0]
         fixed = {min(cut._RACE_M)} | ({cut._RACE_M_HUGE} if cut._RACE_M_HUGE in points else set())
         if fixed <= set(hit) and all(m in hit and hit[m] != _CUT_SKIPPED for m in points):
             ready.append((module, rec))
@@ -1622,13 +1691,19 @@ def _step_store(index: int, mix: list, sig: str, verdict: dict) -> None:
 def _step_back(index: int, losers: list) -> None:
     """Send [(shape key, row bucket)] back to today's path on card ``index``."""
     plan = _CUT_PLAN.get(index) or {}
+    inherited = _CUT_INHERITED.get(index) or {}
+    dropped = [(key, ib) for key, b in losers for ib in inherited.pop((key, int(b)), ())]
     for key, b in losers:
         entry = plan.get(key)
         if entry:
             entry[int(b)] = None  # ``slot`` reads the bucket's own entry first
+    for key, b in dropped:
+        entry = plan.get(key)
+        if entry and int(b) in entry:
+            entry[int(b)] = (
+                None  # read back as inherited at load: it loses with its point, as through ``decided_point``
+            )
     _CUT_PLAN[index] = {k_: v for k_, v in plan.items() if any(t is not None for t in v.values())}
-    inherited = _CUT_INHERITED.get(index) or {}
-    dropped = [(key, ib) for key, b in losers for ib in inherited.pop((key, int(b)), ())]
     if dropped:
         try:
             _unpersist_inherited(index, dropped)
@@ -2025,6 +2100,12 @@ def _persist_inherited(index: int, items: list) -> None:
             continue
         hit[str(b)] = hit[str(point)]
         _CUT_INHERITED.setdefault(index, {}).setdefault((key, int(point)), set()).add(int(b))
+        # marked inherited, so a later load can tell it from a measured winner
+        ikey = _inherit_cache_key(ckey)
+        sources = table.pop(ikey, None)
+        sources = sources if isinstance(sources, dict) else {}
+        sources.setdefault(repr(key), {})[str(b)] = int(point)
+        table[ikey] = sources
         changed = True
     if changed:
         table.pop(ckey, None)
@@ -2044,6 +2125,7 @@ def _unpersist_inherited(index: int, items: list) -> None:
         hit = cached.get(repr(key))
         if isinstance(hit, dict) and hit.pop(str(b), None) is not None:
             changed = True
+        _forget_inherited(table, ckey, repr(key), (b,))
     if changed:
         table.pop(ckey, None)
         table[ckey] = cached
