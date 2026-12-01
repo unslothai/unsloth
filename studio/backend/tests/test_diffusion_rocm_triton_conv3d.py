@@ -682,6 +682,53 @@ def test_manifest_listed_variant_routes_and_matches(cold, monkeypatch):
     assert torch.equal(y, F.conv3d(x, vae.conv.weight, vae.conv.bias, padding = 1))
 
 
+def _cold_variant(cold, monkeypatch):
+    """A routed conv whose self-check passed: each cold call queues its one variant."""
+    monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
+    monkeypatch.setattr(R, "_child_device", lambda _t, _i: torch.device("cpu"))
+    vae = _vae()
+    R.install(vae)
+    R._merge_manifest(R._manifest_path(), selfcheck = {R._sc_key(R._kernels(), torch.bfloat16): True})
+    return vae
+
+
+def test_an_out_of_memory_skip_never_exhausts_the_variant(cold, monkeypatch):
+    """A child that skips a variant for lack of memory leaves its attempt unspent: later cold calls retry it."""
+    vae = _cold_variant(cold, monkeypatch)
+    x = _x((1, 8, 3, 6, 6))
+    for attempt in range(MAX := R.MAX_ATTEMPTS + 2):
+        with torch.no_grad():
+            vae.conv(x)
+        assert R._kick() is True, f"attempt {attempt + 1}/{MAX} was never handed to a child"
+        job = cold.kicks[-1]
+        assert job["specs"], job
+        cold.fail = torch.OutOfMemoryError("HIP out of memory")
+        R._prebuild_child(job)
+        cold.fail = None
+        R._child_exit(0)
+    assert not R._read_manifest(R._manifest_path()).get("keys")
+
+
+def test_unload_restores_the_attempt_budget(cold, monkeypatch):
+    """Two failed children use up the budget for this load only; the next load retries the variant."""
+    vae = _cold_variant(cold, monkeypatch)
+    x = _x((1, 8, 3, 6, 6))
+    for _ in range(R.MAX_ATTEMPTS):
+        with torch.no_grad():
+            vae.conv(x)
+        assert R._kick() is True
+        R._child_exit(-11)  # crashed before writing anything
+    with torch.no_grad():
+        vae.conv(x)
+    assert not any(
+        not k.startswith("selfcheck|") for k in R._PENDING
+    )  # this load: MIOpen from now on
+    R.cancel_pending()  # unload
+    with torch.no_grad():
+        vae.conv(x)
+    assert R._kick() is True and cold.kicks[-1]["specs"]
+
+
 def test_failed_child_selfcheck_keeps_miopen(cold, monkeypatch):
     monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
     vae = _vae()

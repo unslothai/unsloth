@@ -75,7 +75,7 @@ _PB_LOCK = threading.RLock()
 KICK_DEBOUNCE_S = 3.0
 # Manifest re-read at most this often while calls are cold.
 MANIFEST_POLL_S = 1.0
-# A variant a child failed to build twice stays on MIOpen in this process.
+# A variant a child failed to build twice stays on MIOpen until the VAE unloads; an out-of-memory skip is not charged.
 MAX_ATTEMPTS = 2
 # Free memory the prebuild child needs (its HIP context plus the largest literal-shape input).
 PREBUILD_MIN_FREE = 2 << 30
@@ -777,11 +777,13 @@ def _kick(logger: Any = None) -> bool:
                 del _PENDING[k]
                 _ATTEMPTS[k] = _ATTEMPTS.get(k, 0) + 1
             mod = _kernels()
+            manifest = _manifest_path()
             job = {
                 "name": "rocm conv3d",
                 "owner": "video",
                 "device": device,
-                "manifest": _manifest_path(),
+                "manifest": manifest,
+                "oom_report": _oom_report_path(manifest),
                 "winograd": bool(getattr(mod, "ALLOW_WINOGRAD", False)),
                 "selfcheck": sorted({s["selfcheck"] for s in batch.values() if "selfcheck" in s}),
                 "specs": [dict(s, key = k) for k, s in batch.items() if "x" in s],
@@ -809,10 +811,38 @@ def _kick(logger: Any = None) -> bool:
         return False
 
 
+def _oom_report_path(manifest: Optional[str]) -> Optional[str]:
+    """Where this process's child lists the variants it skipped for lack of memory (one child at a time)."""
+    return f"{manifest}.oom.{os.getpid()}.json" if manifest else None
+
+
+def _take_oom_report() -> list:
+    import json
+
+    path = _oom_report_path(_manifest_path())
+    if path is None:
+        return []
+    try:
+        with open(path, "r", encoding = "utf-8") as f:
+            keys = json.load(f)
+    except Exception:  # noqa: BLE001 - absent: nothing was skipped
+        return []
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    return [k for k in keys if isinstance(k, str)] if isinstance(keys, list) else []
+
+
 def _child_exit(_exitcode: Any = None) -> None:
+    oom = _take_oom_report()
     with _PB_LOCK:
         _PB["live"] = False
         _PB["inflight"] = set()
+        # Out of memory says nothing about the variant: refund the attempt so a later cold call retries it.
+        for k in oom:
+            if _ATTEMPTS.get(k, 0) > 0:
+                _ATTEMPTS[k] -= 1
     _refresh(force = True)
     with _PB_LOCK:
         for k in [k for k in _PENDING if k in _READY]:
@@ -829,6 +859,8 @@ def cancel_pending() -> None:
             t.cancel()
         _PB["timer"] = None
         _PENDING.clear()
+        # A child killed by this unload (or starved of memory by this load) must not cost the next load its variants.
+        _ATTEMPTS.clear()
 
 
 def _ordered_convs(vae: Any) -> list:
@@ -909,6 +941,22 @@ def _child_device(torch: Any, index: int) -> Any:
     return torch.device("cuda", index)
 
 
+def _report_oom(path: Optional[str], oom: list, key: str) -> None:
+    """Child side: rewrite the out-of-memory list after each skip, so a later kill still reports the earlier ones."""
+    import json
+
+    oom.append(key)
+    if not path:
+        return
+    try:
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", encoding = "utf-8") as f:
+            json.dump(oom, f)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
 def _prebuild_child(job: dict) -> None:
     """Child side: compile each variant on zeros (no weights), self-check first; the manifest grows per variant."""
     import torch
@@ -919,6 +967,7 @@ def _prebuild_child(job: dict) -> None:
         return
     mod.ALLOW_WINOGRAD = bool(job.get("winograd"))
     path = job["manifest"]
+    oom: list = []
     for name in job.get("selfcheck", []):
         dtype = getattr(torch, name)
         ok = _selfcheck(torch, mod, dev, dtype)
@@ -950,6 +999,7 @@ def _prebuild_child(job: dict) -> None:
                 del x, w, b
             except torch.OutOfMemoryError:
                 torch.cuda.empty_cache()
+                _report_oom(job.get("oom_report"), oom, spec["key"])
                 continue
             except Exception:  # noqa: BLE001 - this variant stays on MIOpen
                 continue
