@@ -379,7 +379,6 @@ def metal_vae_conv_direct_decision(
     binary: Optional[str] = None,
     family_default: bool = False,
 ) -> tuple[bool, str]:
-    """Direct conv on a Metal VAE: the family default or the opt-in, Apple Silicon, implicit GEMM build (or force)."""
     import os
 
     forced = (os.environ.get("UNSLOTH_SD_CPP_CONV_DIRECT") or "").strip().lower()
@@ -396,6 +395,9 @@ def metal_vae_conv_direct_decision(
         )
     if not apple_silicon_machine():
         return False, "off: not an Apple Silicon Mac"
+    # Paravirtual Metal lacks the simdgroup ops the implicit GEMM kernel needs.
+    if opt != "force" and metal_is_paravirtual():
+        return False, "off: paravirtual Metal GPU (macOS VM)"
     if (_vae_backend(backend_args, None) or "").strip().lower() == "cpu":
         return False, "off: VAE runs on the CPU"
     if opt != "force" and not metal_implicit_gemm_conv(binary):

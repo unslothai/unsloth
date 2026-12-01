@@ -304,6 +304,7 @@ def h3_curve_replaced_target(files: Iterable[str]) -> Optional[str]:
                 if name.startswith(prefix):
                     name = name[len(prefix) :]
                     break
+            name = h3_kohya_module(name) or name
             if _H3_CURVE_REPLACED.search(name):
                 return name
     return None
@@ -850,14 +851,20 @@ def baked_lora_specs(pipe: Any) -> list[dict]:
     return [{"id": i, "weight": w} for (i, w) in getattr(pipe, BAKED_SPECS_ATTR, ()) or ()]
 
 
-# ``lora_fuse`` status of a video load (the images status field, one value here): every video LoRA merges into the
-# dense bf16 denoiser at load, so a load with adapters is always fused.
 LORA_FUSE_BAKED = "baked"
+LORA_FUSE_SIDE_BRANCH = "side_branch"
+
+
+def _has_side_branch(pipe: Any) -> bool:
+    return any(
+        getattr(getattr(pipe, name, None), SIDE_BRANCH_ATTR, 0) for name in _DENOISER_COMPONENTS
+    )
 
 
 def lora_fuse_status(pipe: Any) -> Optional[str]:
-    """``baked`` when the load merged adapters into the denoiser, else None. Never raises."""
     try:
-        return LORA_FUSE_BAKED if baked_lora_names(pipe) else None
+        if not baked_lora_names(pipe):
+            return None
+        return LORA_FUSE_SIDE_BRANCH if _has_side_branch(pipe) else LORA_FUSE_BAKED
     except Exception:  # noqa: BLE001 -- status must never fail
         return None
