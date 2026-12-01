@@ -105,6 +105,20 @@ export function chatModelLoadedTarget(
   return null;
 }
 
+/** What opening a chat may select without a load: a loaded slot, or a still connected external model. */
+export function chatModelAutoSwitchTarget(
+  createdModel: ChatModelSwitchTarget,
+  loadedModels: readonly LoadedChatModelSlot[],
+  selectableModelIds: ReadonlySet<string>,
+): ChatModelSwitchTarget | null {
+  if (isExternalModelId(createdModel.modelId)) {
+    return selectableModelIds.has(createdModel.modelId)
+      ? { modelId: createdModel.modelId, ggufVariant: null }
+      : null;
+  }
+  return chatModelLoadedTarget(createdModel, loadedModels);
+}
+
 export type ChatModelAutoSwitch = { threadId?: string; settled: boolean };
 
 /** Settles once the open chat is on its model, so a later pick inside it is never undone. */

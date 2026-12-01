@@ -31,7 +31,7 @@ import {
   type ChatModelSwitchTarget,
   type LoadedChatModelSlot,
   chatModelIsResident,
-  chatModelLoadedTarget,
+  chatModelAutoSwitchTarget,
   chatModelSelectableId,
   createChatModelHistoryReader,
   stepChatModelAutoSwitch,
@@ -101,7 +101,7 @@ type ChatModelNoticeProps = {
   ) => void;
 };
 
-/** Adopts a chat's last used model when it is still loaded, else only offers it: a local load evicts. */
+/** Adopts a chat's model when it is still loaded or connected, else only offers it: a local load evicts. */
 export function ChatModelNotice({
   active,
   threadId,
@@ -119,9 +119,13 @@ export function ChatModelNotice({
   const loadedTarget = useMemo(
     () =>
       createdModel && !resident
-        ? chatModelLoadedTarget(createdModel, loadedModels)
+        ? chatModelAutoSwitchTarget(
+            createdModel,
+            loadedModels,
+            selectableModelIds,
+          )
         : null,
-    [createdModel, resident, loadedModels],
+    [createdModel, resident, loadedModels, selectableModelIds],
   );
   // A send that moves the chat to another model before the switch lands drops the switch.
   const createdKey = createdModel

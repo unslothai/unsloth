@@ -20,6 +20,7 @@ import {
 registerBundlerResolver();
 const { store } = installLocalStorageFake();
 const {
+  chatModelAutoSwitchTarget,
   chatModelIsResident,
   chatModelLoadedTarget,
   chatModelSelectableId,
@@ -188,9 +189,9 @@ test("the notice never loads a model on its own", () => {
   assert.doesNotMatch(notice, /loadModel|setCheckpoint/);
   // A model that is not loaded is only ever switched to from the button.
   assert.match(notice, /onClick=\{\(\) => onSwitch\(switchTarget\)\}/);
-  // The one automatic switch is to a slot that is already loaded.
+  // The one automatic switch is to a slot that is already loaded or a connected external model.
   const body = notice.slice(notice.indexOf("export function ChatModelNotice"));
-  assert.match(body, /chatModelLoadedTarget\(createdModel, loadedModels\)/);
+  assert.match(body, /chatModelAutoSwitchTarget\(\s*createdModel,\s*loadedModels,\s*selectableModelIds,?\s*\)/);
   assert.match(
     body,
     /onAutoSwitch\(\s*switchTo,\s*\(\) => autoSwitchRef\.current === state && createdKeyRef\.current === key,\s*\);/,
@@ -217,6 +218,29 @@ test("a chat goes back to its model when that model is still loaded", () => {
   // A chat saved without a variant takes the quant the slot is serving.
   assert.deepEqual(
     chatModelLoadedTarget({ modelId: "unsloth/Model-A-GGUF" }, slots),
+    { modelId: "unsloth/Model-A-GGUF", ggufVariant: "Q4_K_M" },
+  );
+});
+
+test("a chat goes back to its connected model, never one whose connection is gone", () => {
+  const gpt = "external::openai-1::gpt-6.2-sol";
+  const claude = "external::anthropic-1::claude-opus-5-5";
+  const selectable = new Set([gpt, "unsloth/Model-A-GGUF"]);
+  assert.deepEqual(chatModelAutoSwitchTarget({ modelId: gpt }, [], selectable), {
+    modelId: gpt,
+    ggufVariant: null,
+  });
+  assert.equal(chatModelAutoSwitchTarget({ modelId: claude }, [], selectable), null);
+  // External ids are exact: another case is another model.
+  assert.equal(chatModelAutoSwitchTarget({ modelId: gpt.toUpperCase() }, [], selectable), null);
+  // A local model still needs a loaded slot, being listed is not enough.
+  assert.equal(chatModelAutoSwitchTarget({ modelId: "unsloth/Model-A-GGUF" }, [], selectable), null);
+  assert.deepEqual(
+    chatModelAutoSwitchTarget(
+      { modelId: "unsloth/Model-A-GGUF" },
+      [{ id: "unsloth/Model-A-GGUF", quant: "Q4_K_M", checkpoint: "unsloth/Model-A-GGUF" }],
+      selectable,
+    ),
     { modelId: "unsloth/Model-A-GGUF", ggufVariant: "Q4_K_M" },
   );
 });
@@ -315,7 +339,7 @@ test("the automatic switch runs once per chat open", () => {
     /onAutoSwitch\(\s*switchTo,\s*\(\) => autoSwitchRef\.current === state && createdKeyRef\.current === key,\s*\);/,
   );
   // Any loaded slot counts, Keep models loaded on or off: the switch only ever adopts it.
-  assert.match(body, /createdModel && !resident\s*\?\s*chatModelLoadedTarget/);
+  assert.match(body, /createdModel && !resident\s*\?\s*chatModelAutoSwitchTarget/);
   assert.doesNotMatch(body, /keepModelsLoaded/);
   // A cross-tab revision carries no thread, so the saved model is re-read; only plain Events
   // re-read (streamed chunks are CustomEvents), and a slower read never lands over a newer one.
@@ -362,13 +386,13 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
   assert.match(select, /if \(adoptOnly && \(inFlightLoad \|\| activeRun\)\) \{\s*restorePreviousConfig\(\);\s*return;/);
   // Downloads nothing, so it never opens the Hub token prompt.
   assert.match(select, /const mayReachHub =\s*!adoptOnly &&/);
-  // NPU picks always reach /load, and an external pick is never a loaded slot.
+  // NPU picks always reach /load; an external switch would cancel a load in flight.
   assert.match(
     page,
-    /if \(meta\?\.adoptOnly && \(isNpuModelId\(value\) \|\| isExternalModelId\(value\)\)\) \{\s*return;\s*\}/,
+    /meta\?\.adoptOnly &&\s*\(isNpuModelId\(value\) \|\|\s*\(isExternalModelId\(value\) &&\s*\(modelOperationInProgress \|\|\s*loadingModel \|\|\s*meta\.stillWanted\?\.\(\) === false\)\)\)\s*\) \{\s*return;\s*\}/,
   );
   assert.ok(
-    page.indexOf("if (meta?.adoptOnly && (isNpuModelId(value)") < page.indexOf("void loadNpuModel(value"),
+    page.indexOf("(isNpuModelId(value) ||") < page.indexOf("void loadNpuModel(value"),
   );
   assert.ok(
     select.indexOf("if (adoptOnly && (inFlightLoad || activeRun))") <
