@@ -1392,3 +1392,24 @@ def test_eager_output_allocation_oom_propagates_on_an_untuned_shape(monkeypatch)
     with pytest.raises(torch.cuda.OutOfMemoryError):
         tg.eager_gemm(_A(), sa, b, sb, None, torch.bfloat16)
     assert not kernels and not tg._STATE["skip"] and not tg._STATE["failed"]
+
+
+def test_capture_key_splits_triton_specializations():
+    # Stride 1 binds as a constant and stride 16 as a divisible int, and an offset view loses the 16-byte pointer
+    # hint: each is its own Triton binary, so a warm launch of one must not let the other into a graph capture.
+    m, k, n = 64, 256, 64
+    a = torch.zeros((m, k), dtype = torch.float8_e4m3fn)
+    b = torch.zeros((n, k), dtype = torch.float8_e4m3fn).t()
+    sb = torch.ones((1, n))
+    sa_one = torch.ones((m, 1))  # stride(0) == 1
+    sa_sixteen = torch.ones((m, 16))[:, :1]  # stride(0) == 16
+    assert sa_one.stride(0) == 1 and sa_sixteen.stride(0) == 16
+    key = lambda a, sa: tg._key(a, sa, b, sb, None, torch.bfloat16)  # noqa: E731
+    assert key(a, sa_one) != key(a, sa_sixteen)
+    flat = torch.zeros((m * k + 16,), dtype = torch.float8_e4m3fn)
+    aligned = flat[: m * k].view(m, k)
+    offset = flat[1 : 1 + m * k].view(m, k)
+    assert aligned.data_ptr() % 16 == 0 and offset.data_ptr() % 16 != 0
+    assert aligned.stride() == offset.stride()
+    assert key(aligned, sa_one) != key(offset, sa_one)
+    assert key(aligned, sa_one) == key(a, sa_one)  # same binary, same key
