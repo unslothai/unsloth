@@ -185,18 +185,22 @@ def _powershell_stop(args, prot) -> bool:
 def _kill(args, prot) -> bool:
     if any(a.lower() in ("-name", "-processname", "-id") for a in args):
         return _powershell_stop(args, prot)
-    operands, options_done, skip = [], False, False
+    operands, options_done, takes_signal = [], False, False
     for arg in args:
-        if skip:
-            skip = False
+        if takes_signal:
+            takes_signal = False
+            if arg == "0":
+                return False
             continue
         if not options_done and arg == "--":
             options_done = True
         elif not options_done and arg.startswith("-") and not operands:
             if arg in ("-s", "-n"):
-                skip = True
+                takes_signal = True
             elif arg not in ("-f", "-W", "-l", "-L"):
-                # The first option is the signal, so the next -N is a pid or group.
+                # Signal 0 only probes existence; otherwise the next -N is a pid or group.
+                if arg == "-0":
+                    return False
                 options_done = True
         else:
             operands.append(arg)
@@ -204,19 +208,22 @@ def _kill(args, prot) -> bool:
 
 
 _PKILL_VALUE_OPTIONS = frozenset(
-    {"-u", "-U", "-g", "-G", "-P", "-s", "-t", "-F", "--signal", "--ns", "--nslist"}
+    {"-u", "-U", "-g", "-G", "-P", "--parent", "-s", "-t", "-F", "--signal", "--ns", "--nslist"}
 )
 
 
 def _pgrep_like(args, prot) -> bool:
     full = exact = False
-    skip = False
+    skip = None
     for arg in args:
         if skip:
-            skip = False
+            # -P keeps only children of the listed parents; Studio is the child of an ancestor only.
+            if skip in ("-P", "--parent") and not _pid_hits(arg, prot):
+                return False
+            skip = None
             continue
         if arg in _PKILL_VALUE_OPTIONS:
-            skip = True
+            skip = arg
             continue
         if arg in ("--full",):
             full = True
