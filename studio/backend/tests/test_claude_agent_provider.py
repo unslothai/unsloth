@@ -1468,7 +1468,9 @@ def test_deleting_a_chat_forgets_its_claude_session(monkeypatch, tmp_path):
 
     assert _record() is None
     assert session in sdk.deleted
-    routes = (Path(__file__).resolve().parents[1] / "routes" / "chat_history.py").read_text()
+    routes = (Path(__file__).resolve().parents[1] / "routes" / "chat_history.py").read_text(
+        encoding = "utf-8"
+    )
     assert routes.count("_forget_claude_agent_sessions,") == 3
 
 
