@@ -1,0 +1,393 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Refuses tool commands that would also end Studio itself, e.g. `taskkill /F /IM python.exe` to restart
+a script on Windows, where the backend is python.exe too (#20495). Checked in every mode, full access too."""
+
+from __future__ import annotations
+
+import ast
+import fnmatch
+import os
+import re
+import shlex
+import sys
+from dataclasses import dataclass
+
+_KILLERS = frozenset(
+    {"taskkill", "tskill", "kill", "pkill", "killall", "stop-process", "spps", "wmic"}
+)
+_SEPARATORS = frozenset({";", "&", "&&", "|", "||", "(", ")", ";;", "|&"})
+_MAX_DEPTH = 3
+
+
+@dataclass(frozen = True)
+class Protected:
+    pids: frozenset
+    pgid: "int | None"
+    names: tuple
+    cmdlines: tuple
+
+
+_protected_cache: "Protected | None" = None
+
+
+def protected() -> Protected:
+    global _protected_cache
+    if _protected_cache is None:
+        _protected_cache = _discover()
+    return _protected_cache
+
+
+def _discover() -> Protected:
+    pids = {os.getpid()}
+    names = {os.path.basename(sys.executable).lower()}
+    cmdlines = []
+    try:
+        import psutil
+
+        me = psutil.Process()
+        chain = [me]
+        try:
+            chain += me.parents()
+        except psutil.Error:
+            pass
+        for index, proc in enumerate(chain):
+            pids.add(proc.pid)
+            try:
+                name = proc.name().lower()
+            except psutil.Error:
+                continue
+            # Launchers that take the server down with them: the venv python.exe stub, unsloth.exe, Desktop.
+            if index == 0 or "python" in name or "unsloth" in name:
+                names.add(name)
+                try:
+                    cmdlines.append(" ".join(proc.cmdline()))
+                except psutil.Error:
+                    pass
+    except Exception:
+        pass
+    pgid = None
+    if hasattr(os, "getpgid"):
+        try:
+            pgid = os.getpgid(0)
+        except OSError:
+            pass
+    return Protected(frozenset(pids), pgid, tuple(sorted(names)), tuple(cmdlines))
+
+
+def _bare(name: str) -> str:
+    name = name.lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _image_hits(pattern: str, prot: Protected) -> bool:
+    pattern = pattern.strip("'\"").lower()
+    if not pattern:
+        return False
+    return any(
+        fnmatch.fnmatchcase(candidate, pattern)
+        for name in prot.names
+        for candidate in (name, _bare(name))
+    )
+
+
+def _regex_hits(pattern: str, prot: Protected, full: bool, exact: bool) -> bool:
+    targets = [_bare(name) for name in prot.names] + (list(prot.cmdlines) if full else [])
+    try:
+        regex = re.compile(pattern, re.IGNORECASE)
+    except re.error:
+        return any(pattern.lower() in t.lower() for t in targets)
+    match = regex.fullmatch if exact else regex.search
+    return any(match(t) for t in targets)
+
+
+def _pid_hits(
+    text: str,
+    prot: Protected,
+    group_ok: bool = False,
+) -> bool:
+    for part in text.strip("'\"").split(","):
+        try:
+            pid = int(part)
+        except ValueError:
+            continue
+        if pid in prot.pids or pid == -1:
+            return True
+        if group_ok and pid < -1 and (-pid in prot.pids or -pid == prot.pgid):
+            return True
+    return False
+
+
+def _flag(arg: str) -> str:
+    return arg.lower().lstrip("/-") if arg[:1] in "/-" else ""
+
+
+def _taskkill(args, prot) -> bool:
+    for i, arg in enumerate(args[:-1]):
+        flag, value = _flag(arg), args[i + 1]
+        if flag == "im" and _image_hits(value, prot):
+            return True
+        if flag == "pid" and _pid_hits(value, prot):
+            return True
+        if flag == "fi":
+            found = re.fullmatch(
+                r"\s*(\w+)\s+(eq|ne)\s+(.+?)\s*", value.strip("'\""), re.IGNORECASE
+            )
+            if not found:
+                continue
+            field, op, operand = found.group(1).lower(), found.group(2).lower(), found.group(3)
+            if field == "imagename" and (_image_hits(operand, prot) == (op == "eq")):
+                return True
+            if field == "pid" and op == "eq" and _pid_hits(operand, prot):
+                return True
+    return False
+
+
+def _tskill(args, prot) -> bool:
+    operands = [a for a in args if a[:1] not in "/-"]
+    return bool(operands) and (_pid_hits(operands[0], prot) or _image_hits(operands[0], prot))
+
+
+def _powershell_stop(args, prot) -> bool:
+    """Stop-Process and its kill / spps aliases; a bare operand is an -Id."""
+    mode = "id"
+    for arg in args:
+        low = arg.lower()
+        if low.startswith("-") and not low[1:2].isdigit():
+            is_name = low == "-processname" or (len(low) > 2 and "-name".startswith(low))
+            mode = "name" if is_name else "id"
+            continue
+        for value in arg.split(","):
+            if _image_hits(value, prot) if mode == "name" else _pid_hits(value, prot):
+                return True
+    return False
+
+
+def _kill(args, prot) -> bool:
+    if any(a.lower() in ("-name", "-processname", "-id") for a in args):
+        return _powershell_stop(args, prot)
+    operands, options_done, skip = [], False, False
+    for arg in args:
+        if skip:
+            skip = False
+            continue
+        if not options_done and arg == "--":
+            options_done = True
+        elif not options_done and arg.startswith("-") and not operands:
+            if arg in ("-s", "-n"):
+                skip = True
+            elif arg not in ("-f", "-W", "-l", "-L"):
+                # The first option is the signal, so the next -N is a pid or group.
+                options_done = True
+        else:
+            operands.append(arg)
+    return any(_pid_hits(op, prot, group_ok = True) for op in operands)
+
+
+_PKILL_VALUE_OPTIONS = frozenset(
+    {"-u", "-U", "-g", "-G", "-P", "-s", "-t", "-F", "--signal", "--ns", "--nslist"}
+)
+
+
+def _pgrep_like(args, prot) -> bool:
+    full = exact = False
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+            continue
+        if arg in _PKILL_VALUE_OPTIONS:
+            skip = True
+            continue
+        if arg in ("--full",):
+            full = True
+            continue
+        if arg in ("--exact",):
+            exact = True
+            continue
+        if arg.startswith("-") and len(arg) > 1:
+            letters = arg[1:]
+            if letters.isalpha() and letters.islower():
+                full = full or "f" in letters
+                exact = exact or "x" in letters
+            continue
+        return _regex_hits(arg.strip("'\""), prot, full, exact)
+    return False
+
+
+def _killall(args, prot) -> bool:
+    regex, skip = False, False
+    names = []
+    for arg in args:
+        if skip:
+            skip = False
+            continue
+        if arg in ("-s", "--signal", "-u", "--user", "-o", "--older-than", "-y", "--younger-than"):
+            skip = True
+        elif arg in ("-r", "--regexp"):
+            regex = True
+        elif not arg.startswith("-"):
+            names.append(arg)
+    return any(_regex_hits(n, prot, False, True) if regex else _image_hits(n, prot) for n in names)
+
+
+def _wmic(args, prot) -> bool:
+    text = " ".join(args)
+    if not re.search(r"\b(delete|terminate)\b", text, re.IGNORECASE):
+        return False
+    for name in re.findall(r"\bname\s*=\s*['\"]?([^'\"\s)]+)", text, re.IGNORECASE):
+        if _image_hits(name, prot):
+            return True
+    for pid in re.findall(r"\bprocessid\s*=\s*['\"]?(\d+)", text, re.IGNORECASE):
+        if _pid_hits(pid, prot):
+            return True
+    for like in re.findall(r"\bcommandline\s+like\s+['\"]([^'\"]+)['\"]", text, re.IGNORECASE):
+        pattern = like.lower().replace("%", "*").replace("_", "?")
+        if any(fnmatch.fnmatchcase(c.lower(), pattern) for c in prot.cmdlines):
+            return True
+    return False
+
+
+_HANDLERS = {
+    "taskkill": _taskkill,
+    "tskill": _tskill,
+    "kill": _kill,
+    "pkill": _pgrep_like,
+    "killall": _killall,
+    "stop-process": _powershell_stop,
+    "spps": _powershell_stop,
+    "wmic": _wmic,
+}
+
+
+def _word(token: str) -> str:
+    token = token.strip("`$({\"'").rstrip("`)}\"'")
+    token = re.split(r"[\\/]", token)[-1].lower()
+    return token[:-4] if token.endswith(".exe") else token
+
+
+def _tokenizations(text: str):
+    flat = text.replace("\r\n", ";").replace("\n", ";").replace("\r", ";")
+    for posix in (True, False):
+        try:
+            lexer = shlex.shlex(flat, posix = posix, punctuation_chars = ";&|()")
+            lexer.whitespace_split = True
+            tokens = list(lexer)
+        except ValueError:
+            tokens = flat.split()
+        if not posix:
+            tokens = [
+                t[1:-1] if len(t) > 1 and t[0] == t[-1] and t[0] in "'\"" else t for t in tokens
+            ]
+        yield tokens
+
+
+def _args_after(tokens, start):
+    end = start
+    while end < len(tokens) and tokens[end] not in _SEPARATORS:
+        end += 1
+    return [t.strip("`") for t in tokens[start:end]]
+
+
+def _lister_hits(word, args, prot) -> bool:
+    """Name lookups whose pids a kill elsewhere in the command consumes: kill $(pgrep python)."""
+    if word == "pgrep":
+        return _pgrep_like(args, prot)
+    if word == "pidof":
+        return any(_image_hits(a, prot) for a in args if not a.startswith("-"))
+    if word in ("get-process", "gps"):
+        named = [a for a in args if not a.startswith("-")]
+        return any(_image_hits(v, prot) for a in named for v in a.split(","))
+    return False
+
+
+def _scan(text: str, prot: Protected, depth: int) -> bool:
+    for tokens in _tokenizations(text):
+        has_killer = lister = False
+        greps, has_ps = [], False
+        for i, token in enumerate(tokens):
+            if token in _SEPARATORS:
+                continue
+            # Quoted payloads of bash -c, cmd /c, powershell -Command, python -c and the like.
+            if (
+                depth < _MAX_DEPTH
+                and any(c.isspace() for c in token)
+                and _scan(token, prot, depth + 1)
+            ):
+                return True
+            word = _word(token)
+            args = _args_after(tokens, i + 1)
+            if word in _KILLERS:
+                has_killer = True
+                if _HANDLERS[word](args, prot):
+                    return True
+            elif _lister_hits(word, args, prot):
+                lister = True
+            elif word == "ps":
+                has_ps = True
+            elif word in ("grep", "findstr"):
+                patterns = [a for a in args if not a.startswith("-") and not a.startswith("/")]
+                if "-v" not in args and patterns:
+                    greps.append(patterns[0])
+        if has_killer and lister:
+            return True
+        # ps aux | grep python | awk '{print $2}' | xargs kill: only when every grep keeps the server.
+        if (
+            has_killer
+            and has_ps
+            and greps
+            and all(_regex_hits(g, prot, True, False) for g in greps)
+        ):
+            return True
+    return False
+
+
+def kills_studio(command: str, prot: "Protected | None" = None) -> bool:
+    if not command or not any(
+        k in command.lower() for k in ("kill", "stop-process", "spps", "wmic")
+    ):
+        return False
+    prot = prot or protected()
+    texts = {command, command.replace("^", "")}
+    return any(_scan(text, prot, 0) for text in texts)
+
+
+def python_kills_studio(code: str, prot: "Protected | None" = None) -> bool:
+    """Screens the command strings the code could hand to os.system or subprocess."""
+    if not code or not any(k in code.lower() for k in ("kill", "stop-process", "spps", "wmic")):
+        return False
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    texts = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            texts.append(node.value)
+        elif (
+            isinstance(node, (ast.List, ast.Tuple))
+            and node.elts
+            and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts)
+        ):
+            texts.append(shlex.join(e.value for e in node.elts))
+    return any(kills_studio(text, prot) for text in texts)
+
+
+def refusal(prot: "Protected | None" = None) -> str:
+    prot = prot or protected()
+    image = os.path.basename(sys.executable)
+    pid = os.getpid()
+    if sys.platform == "win32":
+        how = (
+            f'list candidates with `tasklist /FI "IMAGENAME eq {image}"`, then '
+            "`taskkill /PID <pid> /F` for the one you mean"
+        )
+    else:
+        how = "find it with `pgrep -af <script name>`, then `kill <pid>`"
+    return (
+        f"Blocked: this command would also stop Unsloth Studio itself ({image}, PID {pid}), "
+        "ending this chat and anything Studio is running. Stop only the process you mean, by its "
+        f"PID: {how}. Never target PID {pid}. A script you start can write os.getpid() to a file "
+        "so it is easy to stop later."
+    )

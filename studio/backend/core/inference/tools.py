@@ -60,6 +60,7 @@ from .browser_agent import (
 from .computer_use import execute_computer_tool, is_computer_tool
 from .media_chat_tools import MEDIA_CHAT_TOOLS
 from . import file_history
+from . import self_kill_guard
 
 # Window of the model serving THIS request (set by execute_tool). Unset falls back to the
 # global probe, which is wrong for external providers.
@@ -24650,6 +24651,8 @@ def _python_exec(
             code, _guard_workdir
         ) or _python_builds_a_credential_path(code, _guard_workdir):
             return _STUDIO_CREDENTIAL_BLOCKED
+        if self_kill_guard.python_kills_studio(code):
+            return self_kill_guard.refusal()
 
         source_encoding = _python_source_encoding(code)
         if source_encoding is None:
@@ -24879,6 +24882,8 @@ def _bash_exec(
             command, _tool_workdir_for_guard(session_id) if _needs_a_workdir(command) else None
         ):
             return _STUDIO_CREDENTIAL_BLOCKED
+        if self_kill_guard.kills_studio(command):
+            return self_kill_guard.refusal()
     except RecursionError:
         return _TERMINAL_TOO_DEEP_TO_SCREEN
 
