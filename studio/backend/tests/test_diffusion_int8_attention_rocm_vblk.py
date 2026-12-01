@@ -236,6 +236,53 @@ def test_persisted_verdict_restores_the_layout(monkeypatch):
     assert found and (0, HD, "torch.float32", "triton") in I._VBLK_VERIFIED
 
 
+def _adopt_with_real_warm(monkeypatch, long):
+    class Store:
+        def get(self, card, key):
+            return {"ok": True, "impl": "triton", "ms": {}, "long": long}
+
+    monkeypatch.setattr(I, "persisted", lambda: Store())
+    monkeypatch.setattr(I, "card_name", lambda index: "fake")
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda *a, **k: None)
+    return I._adopt_verdict(0, torch.float32, HD, (0, HD, "torch.float32", "triton"))
+
+
+def test_a_restored_layout_is_warmed_before_serving(monkeypatch):
+    """The fresh long check compiles the block V^T kernel eagerly; a restored verdict must too, or the first
+    56-head long call (possibly under graph capture) is its cold compile."""
+    calls = _fake_gfx1151(monkeypatch)
+    found = _adopt_with_real_warm(monkeypatch, {"ok": True, "vblk_equal": True})
+    assert found and (0, HD, "torch.float32", "triton") in I._VBLK_VERIFIED
+    assert [c[2].get("vblk") for c in calls] == [None, None, 1]
+    # served after the restore: the layout runs, no compile left for it
+    calls.clear()
+    I.int8_attention_impl(*_qkv(56, 9000))
+    assert [c[2].get("vblk") for c in calls] == [1]
+
+
+def test_a_restored_layout_that_no_longer_runs_keeps_the_long_kernel(monkeypatch):
+    calls = _fake_gfx1151(monkeypatch, fail = lambda config: bool(config.get("vblk")))
+    found = _adopt_with_real_warm(monkeypatch, {"ok": True, "vblk_equal": True})
+    key = (0, HD, "torch.float32", "triton")
+    assert found and key in I._VERIFIED and key in I._LONG_VERIFIED and key not in I._VBLK_VERIFIED
+    assert found["long"]["vblk_error"]
+    calls.clear()
+    native = I.STATS["native"]
+    I.int8_attention_impl(*_qkv(56, 9000))
+    ((_, _, config),) = calls
+    assert (
+        config.get("vblk") is None and config["long_keys"] == 8000 and I.STATS["native"] == native
+    )
+
+
+def test_a_restored_verdict_without_the_layout_warms_no_layout(monkeypatch):
+    calls = _fake_gfx1151(monkeypatch)
+    _adopt_with_real_warm(monkeypatch, {"ok": True, "vblk_equal": False})
+    monkeypatch.setenv(I.VBLK_ENV, "0")
+    _adopt_with_real_warm(monkeypatch, {"ok": True, "vblk_equal": True})
+    assert [c[2].get("vblk") for c in calls] == [None, None, None, None]
+
+
 def test_the_switch_is_part_of_the_persisted_key(monkeypatch):
     monkeypatch.setattr(I, "_library_versions", I._library_versions)
     from core.inference import diffusion_int8_attention_cuda as C

@@ -2164,6 +2164,29 @@ def _warm(index: int, dtype: Any, head_dim: int, impl: str, found: dict) -> None
             keys = int(config["long_keys"]) + LONG_PROBE_EXTRA
             q, k, v = probe_inputs(device, dtype, keys, 1, head_dim, seed = keys)
             _run(q[:, :WARM_TOKENS], k, v, impl, config = config)
+            long = found["long"]
+            if (
+                impl == "triton"
+                and long.get("vblk_equal")
+                and config.get("long_vblk_heads")
+                and vblk_enabled()
+            ):
+                # the block V^T long kernel too, as the fresh long check compiles it; a failure here drops only
+                # the layout for this process (channel-major serves), the stored verdict is left as is
+                q, k, v = probe_inputs(device, dtype, keys, LONG_PROBE_HEADS, head_dim, seed = keys)
+                try:
+                    _run(q[:, :WARM_TOKENS], k, v, impl, config = {**config, "vblk": 1})
+                except torch.OutOfMemoryError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    found["long"] = dict(long, vblk_equal = False, vblk_error = repr(exc)[:300])
+                    _log().warning(
+                        "diffusion.int8_attention: block V^T long kernel no longer runs on cuda:%d "
+                        "(head_dim=%d), channel-major runs: %s",
+                        index,
+                        int(head_dim),
+                        exc,
+                    )
         torch.cuda.synchronize(device)
 
 
