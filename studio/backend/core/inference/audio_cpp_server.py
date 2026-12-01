@@ -358,6 +358,7 @@ def compiled_backends(binary: str) -> Optional[frozenset[str]]:
 # `--list-devices` rows; the index is what the server config's "device" selects (default 0).
 _VULKAN_DEVICE_ROW = re.compile(r'^Vulkan:(\d+)\s+"([^"]*)"\s+\[(\w+)\]', re.MULTILINE)
 _AMD_DEVICE_NAME = re.compile(r"\b(?:amd|radeon)\b", re.IGNORECASE)
+_NVIDIA_DEVICE_NAME = re.compile(r"\bnvidia\b", re.IGNORECASE)
 _vulkan_rows_cache: dict[tuple[str, float], list[tuple[int, str, str]]] = {}
 
 
@@ -405,9 +406,9 @@ def vulkan_amd_device(binary: str) -> Optional[int]:
         return None
     rows = _vulkan_device_rows(binary)
     amd = [(i, kind) for i, name, kind in rows if _AMD_DEVICE_NAME.search(name)]
-    others = [i for i, name, kind in rows if kind == "GPU" and not _AMD_DEVICE_NAME.search(name)]
-    if not amd or not others:
-        if vendors is not None and others:
+    nvidia = [i for i, name, kind in rows if _NVIDIA_DEVICE_NAME.search(name)]
+    if not amd or not nvidia:
+        if vendors is not None and nvidia:
             logger.warning(
                 "audio.cpp Vulkan lists no AMD device on this NVIDIA + AMD host; using device 0"
             )
