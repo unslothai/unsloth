@@ -165,8 +165,12 @@ def _forward(original: Any) -> Any:
             else:
                 scales.append(torch.full((rank,), float(s), dtype = torch.float32, device = x.device))
         scale = scales[0] if len(scales) == 1 else torch.cat(scales)
-        h = ((x2 @ a_cat.t()).float() * scale).to(x2.dtype)
-        out = torch.addmm(out, h, b_cat.t())
+        h = x2 @ a_cat.t()
+        if h.dtype == torch.float16:
+            # h * scale can pass fp16's 65504 where PEFT's scaled delta does not: fold the scale into B instead
+            out = torch.addmm(out, h, (b_cat.float() * scale).to(h.dtype).t())
+        else:
+            out = torch.addmm(out, (h.float() * scale).to(h.dtype), b_cat.t())
         return out.view(result.shape)
 
     setattr(forward, _PATCHED, True)

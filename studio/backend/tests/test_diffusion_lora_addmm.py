@@ -321,3 +321,23 @@ def test_other_tensor_scales_run_peft(case):
         "int": torch.tensor(2),
     }[case]
     assert la._plain_adapters(m[0], torch.randn(4, 64)) is None
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_fp16_scale_does_not_overflow_the_rank_intermediate(pinned):
+    # x @ A^T fits fp16 and so does the scaled delta, but x @ A^T times the scale does not
+    m = _model(dtype = torch.float16, adapters = ("a", "b"))
+    with torch.no_grad():
+        for name in ("a", "b"):
+            m[0].lora_A[name].weight.fill_(0.5)
+            m[0].lora_B[name].weight.fill_(2**-10)
+            m[0].scaling[name] = 8.0
+    if pinned:
+        _pin(m)
+    x = torch.full((2, 64), 1500.0, dtype = torch.float16)
+    ref = _stock(m, x)
+    with torch.no_grad():
+        out = m(x)
+    assert la.CALLS == [1, 0]
+    assert torch.isfinite(ref).all() and torch.isfinite(out).all()
+    torch.testing.assert_close(out.float(), ref.float(), rtol = 2**-8, atol = 1.0)
