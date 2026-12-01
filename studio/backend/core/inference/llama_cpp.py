@@ -21543,6 +21543,7 @@ class LlamaCppBackend:
         self._architecture = None
         self._gguf_type = None
         self._decision_type = None
+        self._base_model_name = None
         self._is_diffusion = False
         self._gguf_header_parsed = False
         self._gguf_split_index = None
@@ -21783,6 +21784,9 @@ class LlamaCppBackend:
                 self._expand_loop_slots()
             elif arch in _LOOP_VISIT_ARCHS:
                 self._count_loop_weight_layers()
+
+            # A draft head names the model it drafts for here; the drafter refusal quotes it.
+            self._base_model_name = (general.get("general.base_model.0.name") or "").strip() or None
 
             # Diffusion models skip the resolver: no SWA pattern, and it can raise for them.
             if (
