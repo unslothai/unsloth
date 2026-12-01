@@ -101,7 +101,7 @@ type ChatModelNoticeProps = {
   ) => void;
 };
 
-/** Adopts a chat's model when it is still loaded or connected, else only offers it: a local load evicts. */
+/** Adopts a chat's model only if loaded or connected; otherwise it is offered, since a local load evicts. */
 export function ChatModelNotice({
   active,
   threadId,

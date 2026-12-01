@@ -105,7 +105,6 @@ export function chatModelLoadedTarget(
   return null;
 }
 
-/** What opening a chat may select without a load: a loaded slot, or a still connected external model. */
 export function chatModelAutoSwitchTarget(
   createdModel: ChatModelSwitchTarget,
   loadedModels: readonly LoadedChatModelSlot[],

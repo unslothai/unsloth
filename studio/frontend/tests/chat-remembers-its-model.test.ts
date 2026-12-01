@@ -189,7 +189,6 @@ test("the notice never loads a model on its own", () => {
   assert.doesNotMatch(notice, /loadModel|setCheckpoint/);
   // A model that is not loaded is only ever switched to from the button.
   assert.match(notice, /onClick=\{\(\) => onSwitch\(switchTarget\)\}/);
-  // The one automatic switch is to a slot that is already loaded or a connected external model.
   const body = notice.slice(notice.indexOf("export function ChatModelNotice"));
   assert.match(body, /chatModelAutoSwitchTarget\(\s*createdModel,\s*loadedModels,\s*selectableModelIds,?\s*\)/);
   assert.match(
@@ -231,9 +230,7 @@ test("a chat goes back to its connected model, never one whose connection is gon
     ggufVariant: null,
   });
   assert.equal(chatModelAutoSwitchTarget({ modelId: claude }, [], selectable), null);
-  // External ids are exact: another case is another model.
   assert.equal(chatModelAutoSwitchTarget({ modelId: gpt.toUpperCase() }, [], selectable), null);
-  // A local model still needs a loaded slot, being listed is not enough.
   assert.equal(chatModelAutoSwitchTarget({ modelId: "unsloth/Model-A-GGUF" }, [], selectable), null);
   assert.deepEqual(
     chatModelAutoSwitchTarget(
@@ -386,7 +383,6 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
   assert.match(select, /if \(adoptOnly && \(inFlightLoad \|\| activeRun\)\) \{\s*restorePreviousConfig\(\);\s*return;/);
   // Downloads nothing, so it never opens the Hub token prompt.
   assert.match(select, /const mayReachHub =\s*!adoptOnly &&/);
-  // NPU picks always reach /load; an external switch would cancel a load in flight.
   assert.match(
     page,
     /meta\?\.adoptOnly &&\s*\(isNpuModelId\(value\) \|\|\s*\(isExternalModelId\(value\) &&\s*\(modelOperationInProgress \|\|\s*loadingModel \|\|\s*meta\.stillWanted\?\.\(\) === false\)\)\)\s*\) \{\s*return;\s*\}/,
