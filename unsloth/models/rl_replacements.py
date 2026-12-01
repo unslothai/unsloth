@@ -2471,8 +2471,6 @@ def _unsloth_grpo_collective_notice(model, layout = None):
             layout = "expert parallel"
         elif attrs.get("_unsloth_tp", None) is not None:
             layout = "tensor parallel"
-        elif attrs.get("_unsloth_cp_rl_manager", None) is not None:
-            layout = "context parallel"
     print(
         f"Unsloth: GRPO {' and '.join(disabled)} turned off under {layout}: every rank must run the "
         "same forwards there, and their layout and self-verify forwards are rank-local. GRPO uses the "
