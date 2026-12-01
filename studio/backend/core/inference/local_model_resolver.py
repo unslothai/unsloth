@@ -1262,12 +1262,17 @@ def local_gguf_pinned_variant(requested: str, allow_scan: bool = True) -> Option
     if not sep:
         return None
     try:
-        entry = (_index() if allow_scan else _snapshot()[1]).get(base.strip().lower())
+        index = _index() if allow_scan else _snapshot()[1]
     except Exception:
         return None
+    wanted = wanted.strip().lower()
+    # A folded copy's quant is indexed under its exact "<name>:<quant>" key.
+    exact = index.get(requested.strip().lower())
+    if exact is not None and len(exact.variants) == 1 and exact.variants[0].lower() == wanted:
+        return exact.variants[0]
+    entry = index.get(base.strip().lower())
     if entry is None:
         return None
-    wanted = wanted.strip().lower()
     for variant in entry.variants:
         if variant.lower() == wanted:
             return variant

@@ -292,6 +292,10 @@ def _build_index(task: str) -> dict[str, MediaModelPick]:
                 if row.source == "custom"
             }
             for row in folded:
+                # The Hub may fold a loadable active-cache copy as partial; the checks below judge it.
+                if row.source == "hf_cache" and getattr(row, "active_cache", None) is True:
+                    candidates.append(row)
+                    continue
                 if row.source == "custom" and _is_symlink_alias(row):
                     folded_copies[id(row)] = row
                     continue

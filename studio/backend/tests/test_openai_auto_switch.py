@@ -14225,3 +14225,6 @@ def test_a_folded_lmstudio_copy_keeps_its_quant_qualified_name(tmp_path, monkeyp
     q8 = resolver._resolve_from_index("publisher/Model:Q8_0", index)
     assert q4 is not None and q4[1] == "Q4_K_M" and q4[0].startswith(str(first))
     assert q8 is not None and q8[1] == "Q8_0" and q8[0].startswith(str(second))
+    monkeypatch.setattr(resolver, "_index", lambda: index)
+    assert resolver.local_gguf_pinned_variant("publisher/Model:Q4_K_M") == "Q4_K_M"
+    assert resolver.local_gguf_pinned_variant("publisher/Model:Q8_0") == "Q8_0"

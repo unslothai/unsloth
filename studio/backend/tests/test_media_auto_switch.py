@@ -2852,3 +2852,30 @@ def test_media_scan_folder_symlink_keeps_its_own_alias(tmp_path, monkeypatch):
     pick = mas.resolve_local_media_model("alias:Q4_K_M", task = mas.IMAGE_TASK)
     assert pick is not None
     assert Path(pick.model_path).resolve() == checkpoint
+
+
+def test_a_folded_active_cache_copy_still_wins_when_loadable(tmp_path, monkeypatch):
+    repo = "stabilityai/stable-diffusion-xl-base-1.0"
+    inactive_repo, _ = _hf_cache_repo(tmp_path / "inactive", repo, files = ["model_index.json"])
+    active_repo, active_snapshot = _hf_cache_repo(
+        tmp_path / "active", repo, files = ["model_index.json"]
+    )
+    listed = _info(repo, inactive_repo, task = mas.IMAGE_TASK, source = "hf_cache")
+    active = _info(repo, active_repo, task = mas.IMAGE_TASK, source = "hf_cache")
+    active.active_cache, active.partial = True, True
+
+    def collect(
+        root,
+        folded = None,
+        **_kwargs,
+    ):
+        if folded is not None:
+            folded.append(active)
+        return [listed]
+
+    monkeypatch.setattr(models_route, "collect_local_models", collect)
+    monkeypatch.setattr(models_route, "_local_model_task", lambda info: info.task)
+    mas.invalidate_index()
+
+    pick = mas.resolve_local_media_model(repo, task = mas.IMAGE_TASK)
+    assert pick is not None and pick.model_path == str(active_snapshot)
