@@ -852,25 +852,40 @@ def install(vae: Any, logger: Any = None) -> bool:
         full = full_map_decode(self, z, return_dict)
         if full is not None:
             return full
-        if free_for_whole_map(self, z):
+        freed = free_for_whole_map(self, z)
+        if freed:
             full = full_map_decode(self, z, return_dict)
             if full is not None:
                 return full
         if wide_tiles_disabled() or stock_layout_ok(geometry, z.shape[-2], z.shape[-1]):
-            return _stock(z, return_dict)
+            if not freed:
+                return _stock(z, return_dict)
+            # The OOM ladder's freed rung is spent: keep its one retry (the first attempt's blocks released)
+            try:
+                return _stock(z, return_dict)
+            except Exception as exc:  # noqa: BLE001
+                if not _is_oom(exc):
+                    raise
+                _clear_partial(self, z)
+                return _stock(z, return_dict)
         if z.shape[0] > 1:
             # Per row: the tile budget and floor fit are priced for one image.
             import torch
 
-            dec = torch.cat([_wide(self, z[i : i + 1], False)[0] for i in range(z.shape[0])])
+            dec = torch.cat([_wide(self, z[i : i + 1], False, freed)[0] for i in range(z.shape[0])])
             if not return_dict:
                 return (dec,)
             from diffusers.models.autoencoders.vae import DecoderOutput
 
             return DecoderOutput(sample = dec)
-        return _wide(self, z, return_dict)
+        return _wide(self, z, return_dict, freed)
 
-    def _wide(self: Any, z: Any, return_dict: bool) -> Any:
+    def _wide(
+        self: Any,
+        z: Any,
+        return_dict: bool,
+        freed: bool = False,
+    ) -> Any:
         # Never trade an OOM for quality: floor tile cannot fit (or OOMs) -> the smaller stock tiles. Before
         # settling for them, the OOM retry frees the card (rest of the pipeline off it) and the wide tiles go again.
         for _round in range(2):
@@ -888,7 +903,7 @@ def install(vae: Any, logger: Any = None) -> bool:
                     ratio, tile, _ = _geometry(self)
                     if tuple(tried) == (min(tile, z.shape[-2]), min(tile, z.shape[-1])):
                         break
-            if _round or not oom_free_first(self, z):
+            if _round or not (freed or oom_free_first(self, z)):
                 break
         _log_stock_fallback(self, reason)
         _clear_partial(self, z)

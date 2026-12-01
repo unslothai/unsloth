@@ -788,3 +788,33 @@ def test_stock_fallback_keeps_the_fused_batched_loop_on_the_wan_family(monkeypat
     assert fused.install_wan_tile_batch(plain)
     assert getattr(plain.__dict__["tiled_decode"], "_unsloth_vae_fused", False)
     assert "_unsloth_wide_stock_decode" not in plain.__dict__
+
+
+def test_a_freed_card_keeps_one_retry_after_an_oom(monkeypatch):
+    """The pre-tiling free spends the OOM ladder's free; an OOM on the freed card still retries the wide tiles once."""
+    vae = _hunyuan_image()
+    assert vt.install(vae)
+    state = _free_first_setup(monkeypatch, vae, before = 3000.0, after = 3000.0)
+    monkeypatch.setattr(
+        vt,
+        "oom_free_first",
+        lambda v, zz = None: state.update(freed = state["freed"] + 1) or state["freed"] == 1,
+    )
+    real, calls = vt.tiled_decode, []
+
+    def flaky(
+        v,
+        zz,
+        return_dict = True,
+        max_area = "auto",
+    ):
+        calls.append(max_area)
+        if len(calls) <= 2:
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return real(v, zz, return_dict = return_dict, max_area = max_area)
+
+    monkeypatch.setattr(vt, "tiled_decode", flaky)
+    _decode_with(vae, torch.randn(1, 8, 96, 96))
+    assert state["freed"] == 1
+    assert len(calls) == 3
+    assert vae_tiles(vae) != (12, 12)
