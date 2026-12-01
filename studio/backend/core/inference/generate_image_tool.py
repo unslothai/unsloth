@@ -63,14 +63,13 @@ def _size_limits(status: dict) -> tuple[int, int, int, int]:
     return multiple, min_side, max_side, max_pixels
 
 
-# LoraSpec's own per-request ceiling, and how many installed adapters the tool description names.
+# Keep _MAX_REQUEST_LORAS equal to LoraSpec's per-request ceiling.
 _MAX_REQUEST_LORAS = 8
 _MAX_LISTED_LORAS = 24
 _LORA_TRIGGER_CHARS = 80
 _LORA_MAX_WEIGHT = 2.0
-# Backend: diffusion._apply_loras routes these schemes to the load-time bake (a new adapter needs a reload).
+# Must mirror diffusion._apply_loras's load-time bake: these builds offer only baked adapters (others need a reload).
 _BAKING_SCHEMES = frozenset({"int8", "fp8", "nvfp4", "mxfp8"})
-# Merges its adapters into the weights at load: neither the set nor a weight changes per image.
 _MERGES_LORAS_AT_LOAD = frozenset({"minimax-h3-image"})
 
 
@@ -83,16 +82,14 @@ class _ChatLora:
 
 
 def _hub_lora_cached(entry) -> bool:
-    """A catalog hub adapter whose weight file is already in the HF cache (no network)."""
     try:
         from huggingface_hub import try_to_load_from_cache
         return isinstance(try_to_load_from_cache(entry.repo_id, entry.weight_name), str)
-    except Exception:  # noqa: BLE001 - an unreadable cache offers nothing
+    except Exception:  # noqa: BLE001
         return False
 
 
 def _trigger_of(entry) -> str:
-    """The trigger prompt a Studio-trained adapter's sidecar records, on one short line."""
     if not entry.local_path:
         return ""
     from pathlib import Path
@@ -111,7 +108,7 @@ def _load_specs(status: dict, key: str) -> list[tuple[str, float]]:
     for spec in status.get(key) or ():
         try:
             lora_id, weight = str(spec["id"]).strip(), float(spec.get("weight", 1.0))
-        except Exception:  # noqa: BLE001 - a malformed status row names no adapter
+        except Exception:  # noqa: BLE001
             continue
         if lora_id:
             out.append((lora_id, weight))
@@ -119,8 +116,6 @@ def _load_specs(status: dict, key: str) -> list[tuple[str, float]]:
 
 
 def chat_loras(status: Optional[dict]) -> list[_ChatLora]:
-    """Image LoRAs the chat may pick for the loaded model: on disk already, built for its family (or untagged, as
-    the Images page lists them) and appliable per image without a reload. Never a download; empty when none."""
     if not status or not status.get("loaded") or status.get("supports_lora") is not True:
         return []
     family = str(status.get("family") or "").strip().lower()
@@ -132,17 +127,16 @@ def chat_loras(status: Optional[dict]) -> list[_ChatLora]:
     baked = _load_specs(status, "baked_lora_specs")
     quant = str(status.get("transformer_quant") or "").strip().lower()
     if baked or quant in _BAKING_SCHEMES:
-        # A baked build re-weights its baked adapters live; any other set needs a reload on the Images page.
         return [_ChatLora(i, i, w or 1.0) for i, w in baked]
     managed = account_access.managed_account()
     try:
         entries = diffusion_lora.list_loras(family = family)
-    except Exception as exc:  # noqa: BLE001 - discovery never breaks the chat turn
+    except Exception as exc:  # noqa: BLE001
         logger.debug("generate_image: LoRA discovery failed: %s", exc)
         entries = []
     offers: dict[str, _ChatLora] = {}
     for entry in entries:
-        # Pairs are video-only; step-distill adapters need the steps / guidance the Images page sets with them.
+        # Pairs are video-only; step-distill needs the Images page's steps and guidance.
         if entry.weight_name_2 or entry.recommended_steps is not None:
             continue
         if entry.source != "local" and (managed or not _hub_lora_cached(entry)):
@@ -150,7 +144,7 @@ def chat_loras(status: Optional[dict]) -> list[_ChatLora]:
         offers[entry.id] = _ChatLora(
             entry.id, entry.display_name, float(entry.weight_default or 1.0), _trigger_of(entry)
         )
-    # The load's own adapters were resolved when it loaded, so they stay pickable (for a weight change too).
+    # Already resolved at load, so pickable even when the catalog omits them.
     for lora_id, weight in _load_specs(status, "load_lora_specs"):
         offers.setdefault(lora_id, _ChatLora(lora_id, lora_id, weight or 1.0))
     return list(offers.values())
@@ -190,9 +184,8 @@ def _loras_property(offers: list[_ChatLora]) -> dict:
 
 
 def _lora_selection(raw: Any, status: dict) -> Optional[list[dict]]:
-    """The tool's ``loras`` argument checked against chat_loras(status); None keeps the load's adapters."""
     if raw is None or (isinstance(raw, list) and not raw):
-        # Models often fill an optional array with []: read it as omitted, never as "drop the load's adapters".
+        # Models often send [] for "omitted": keep the load's adapters, don't drop them.
         return None
     if not isinstance(raw, list):
         raise ValueError("loras must be a list of {id, weight} objects.")
@@ -209,7 +202,6 @@ def _lora_selection(raw: Any, status: dict) -> Optional[list[dict]]:
         )
     selection: list[dict] = []
     for item in raw:
-        # A bare id string is the adapter at its default weight.
         lora_id, weight = item, None
         if isinstance(item, dict):
             lora_id, weight = item.get("id"), item.get("weight")
@@ -235,7 +227,7 @@ def _unknown_lora(lora_id: str, offers: dict, status: dict) -> str:
     try:
         from core.inference import diffusion_lora
         entry = next((e for e in diffusion_lora.list_loras() if e.id == lora_id), None)
-    except Exception:  # noqa: BLE001 - the plain unknown message stands
+    except Exception:  # noqa: BLE001
         entry = None
     if entry is not None and entry.families and family:
         return (
@@ -246,8 +238,6 @@ def _unknown_lora(lora_id: str, offers: dict, status: dict) -> str:
 
 
 def generate_image_schema(status: dict) -> dict:
-    """The OpenAI function tool for the loaded image model; negative_prompt only when it has one, loras only when
-    an installed adapter fits it."""
     multiple, min_side, max_side, max_pixels = _size_limits(status)
     bounds = f"{min_side} to {max_side}, a multiple of {multiple}"
     if max_pixels < max_side * max_side:

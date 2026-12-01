@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The chat generate_image tool can pick installed image LoRAs for the loaded model; omitted keeps today's call."""
-
 from __future__ import annotations
 
 import json
@@ -35,7 +33,6 @@ def _install(
     trigger = None,
     weight_default = None,
 ) -> Path:
-    """A local image LoRA in <studio home>/loras/diffusion with a trainer-style sidecar."""
     root = diffusion_lora.loras_dir()
     path = root / f"{stem}.safetensors"
     path.write_bytes(b"\0" * 16)
@@ -57,9 +54,6 @@ def _run(arguments, monkeypatch, tmp_path):
     return _in_thread(OWNER, tools.execute_tool, "generate_image", arguments, session_id = "s")
 
 
-# ---- schema -------------------------------------------------------------------------------------
-
-
 def test_no_installed_lora_keeps_the_schema_unchanged(engine):
     before = tool.generate_image_schema(STATUS)
     assert "loras" not in _props(LORA_STATUS)
@@ -79,20 +73,18 @@ def test_installed_compatible_loras_are_listed_with_their_trigger(engine):
     assert "home-renovator" in loras["description"]
     assert "hmrnv style" in loras["description"]
     assert "0.8" in loras["description"]
-    # Built for another family: never offered.
     assert "flux-only" not in loras["description"]
 
 
 @pytest.mark.parametrize(
     "status",
     [
-        {**STATUS},  # supports_lora missing
+        {**STATUS},
         {**STATUS, "supports_lora": False},
         {**STATUS, "supports_lora": True, "loaded": False},
-        {},  # the swap schema: nothing loaded yet
-        # Merged into the weights at load: neither the set nor a weight can change per image.
+        {},
         {**STATUS, "supports_lora": True, "family": "minimax-h3-image"},
-        # A quantized build that baked nothing cannot add an adapter without a reload.
+        # Quantized with nothing baked: a new adapter needs a reload.
         {**STATUS, "supports_lora": True, "transformer_quant": "int8"},
     ],
 )
@@ -125,12 +117,8 @@ def test_hub_catalog_adapters_are_offered_only_once_downloaded(engine, monkeypat
 
 
 def test_step_distill_adapters_are_not_offered(engine, monkeypatch):
-    # Their steps / guidance recipe is set by the Images page picker, which the chat tool does not have.
     monkeypatch.setattr(tool, "_hub_lora_cached", lambda entry: True)
     assert "loras" not in _props({**LORA_STATUS, "family": "qwen-image"})
-
-
-# ---- execution ----------------------------------------------------------------------------------
 
 
 def test_omitted_or_empty_loras_send_the_same_request_as_before(engine):
@@ -228,7 +216,6 @@ def test_a_bare_hub_repo_id_never_triggers_a_download(engine, monkeypatch):
 
 
 def test_the_loads_own_adapters_stay_pickable(engine):
-    # Named at load (a bare hub id the catalog does not list): already resolved, so a weight change is allowed.
     status = {**LORA_STATUS, "load_lora_specs": [{"id": "org/tarot-lora", "weight": 0.8}]}
     assert _props(status)["loras"]["items"]["properties"]["id"]["enum"] == ["org/tarot-lora"]
     request = tool._build_request({"loras": [{"id": "org/tarot-lora", "weight": 0.3}]}, "p", status)
