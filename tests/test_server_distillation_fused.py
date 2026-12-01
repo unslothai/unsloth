@@ -33,6 +33,7 @@ class _Model(torch.nn.Module):
         self,
         softcap = None,
         peak = 0.0,
+        bias = False,
     ):
         super().__init__()
         from transformers import Qwen3Config
@@ -47,8 +48,10 @@ class _Model(torch.nn.Module):
         self.mix = torch.nn.Linear(H, H, dtype = d)
         self.mix.weight.data = torch.randn(H, H, generator = gen, dtype = d) / H**0.5
         self.mix.bias.data = torch.randn(H, generator = gen, dtype = d) * 0.1
-        self.lm_head = torch.nn.Linear(H, V, bias = False, dtype = d)
+        self.lm_head = torch.nn.Linear(H, V, bias = bias, dtype = d)
         self.lm_head.weight.data = torch.randn(V, H, generator = gen, dtype = d)
+        if bias:
+            self.lm_head.bias.data = torch.randn(V, generator = gen, dtype = d) * 2
         if peak:
             self.lm_head.weight.data[3] = self.lm_head.weight.data[3].sign() * peak
             self.mix.weight.data = torch.eye(H, dtype = d) * 4.0
@@ -205,7 +208,7 @@ def _exact_kernel(
     logit_softcapping = 0.0,
     **kw,
 ):
-    z = hidden @ weight.t()
+    z = hidden.to(weight.dtype) @ weight.t()
     if bias is not None:
         z = z + bias
     if logit_scale_multiply:
@@ -373,3 +376,185 @@ def test_installed_trainer_is_routed():
     if not cls.__name__.startswith("Unsloth"):
         pytest.skip("unsloth did not replace ServerDistillationTrainer in this process")
     assert getattr(cls.compute_loss, "_unsloth_server_distillation", False)
+
+
+def _dense_support_logps(h, w, b, ids, temperature, multiply, divide, softcap):
+    z = h @ w.t()
+    if b is not None:
+        z = z + b
+    if multiply:
+        z = z * multiply
+    if divide:
+        z = z / divide
+    if softcap:
+        z = softcap * torch.tanh(z / softcap)
+    lp = torch.log_softmax(z / temperature, dim = -1)
+    V_ = w.shape[0]
+    valid = (ids >= 0) & (ids < V_)
+    out = (
+        lp.unsqueeze(2)
+        .expand(*ids.shape[:2], ids.shape[2], V_)
+        .gather(-1, torch.where(valid, ids, 0).unsqueeze(-1))
+        .squeeze(-1)
+    )
+    return torch.where(valid, out, torch.zeros_like(out))
+
+
+def _support_case(
+    K,
+    bias,
+    dup,
+    seed = 0,
+    B = 2,
+    T = 5,
+):
+    gen = torch.Generator().manual_seed(seed)
+    d = torch.float64
+    h = torch.randn(B, T, H, generator = gen, dtype = d)
+    w = torch.randn(V, H, generator = gen, dtype = d) / 2
+    b = torch.randn(V, generator = gen, dtype = d) * 3 if bias else None
+    ids = torch.randint(0, V, (B, T, K), generator = gen)
+    if dup and K > 1:
+        ids[..., 1] = ids[..., 0]
+        ids[0, 0, :] = ids[0, 0, 0]
+    return h, w, b, ids
+
+
+def _support_logps(h, w, b, ids, temperature, multiply, divide, softcap, trainable):
+    head = torch.nn.Linear(H, V, bias = b is not None, dtype = torch.float64)
+    head.weight.data = w.clone()
+    if b is not None:
+        head.bias.data = b.clone()
+    head.requires_grad_(trainable)
+    hh = h.clone().requires_grad_(True)
+    t = type("T", (), {})()
+    t.temperature = temperature
+    out = usd._student_support_logps(t, (None, head, (multiply, divide, softcap)), hh, ids)
+    return out, hh, head, t
+
+
+@pytest.mark.parametrize("K", [1, 2, 8])
+@pytest.mark.parametrize("bias", [False, True])
+@pytest.mark.parametrize("dup", [False, True])
+@pytest.mark.parametrize(
+    "transform",
+    [(1.0, 0.0, 0.0, 0.0), (0.7, 0.0, 0.0, 3.0), (1.3, 0.5, 0.0, 0.0), (1.0, 0.0, 4.0, 2.5)],
+)
+def test_one_pass_support_logps_and_grads(kernel, K, bias, dup, transform):
+    temperature, multiply, divide, softcap = transform
+    h, w, b, ids = _support_case(K, bias, dup)
+    upstream = torch.randn(
+        ids.shape, generator = torch.Generator().manual_seed(7), dtype = torch.float64
+    )
+    ref_h = h.clone().requires_grad_(True)
+    ref_w = w.clone().requires_grad_(True)
+    ref_b = b.clone().requires_grad_(True) if b is not None else None
+    ref = _dense_support_logps(ref_h, ref_w, ref_b, ids, temperature, multiply, divide, softcap)
+    (ref * upstream).sum().backward()
+    out, hh, head, t = _support_logps(h, w, b, ids, temperature, multiply, divide, softcap, True)
+    (out * upstream).sum().backward()
+    tol = kernel
+    torch.testing.assert_close(out.double(), ref.double(), atol = tol, rtol = tol)
+    torch.testing.assert_close(hh.grad.double(), ref_h.grad, atol = tol, rtol = tol)
+    torch.testing.assert_close(head.weight.grad.double(), ref_w.grad, atol = tol, rtol = tol)
+    if b is not None:
+        torch.testing.assert_close(head.bias.grad.double(), ref_b.grad, atol = tol, rtol = tol)
+    B, T = ids.shape[:2]
+    assert t._unsloth_server_distillation_kernel_rows == B * T
+
+
+def test_one_pass_out_of_range_ids_and_frozen_head(kernel):
+    h, w, b, ids = _support_case(4, True, False)
+    ids[0, 1, 2] = V + 5
+    ids[1, 3, :] = V
+    ref = _dense_support_logps(h, w, b, ids, 1.0, 0.0, 0.0, 0.0)
+    out, hh, head, t = _support_logps(h, w, b, ids, 1.0, 0.0, 0.0, 0.0, False)
+    out.sum().backward()
+    torch.testing.assert_close(out.double(), ref, atol = kernel, rtol = kernel)
+    assert head.weight.grad is None and torch.isfinite(hh.grad).all()
+    assert (out[1, 3] == 0).all() and out[0, 1, 2] == 0
+
+
+@pytest.mark.parametrize("K", [2, 8])
+def test_one_pass_kill_switch_row_count(kernel, monkeypatch, K):
+    h, w, b, ids = _support_case(K, True, True)
+    out1, _, _, t1 = _support_logps(h, w, b, ids, 0.8, 0.0, 0.0, 3.0, True)
+    monkeypatch.setenv("UNSLOTH_SERVER_DISTILLATION_ONE_PASS", "0")
+    out0, _, _, t0 = _support_logps(h, w, b, ids, 0.8, 0.0, 0.0, 3.0, True)
+    B, T = ids.shape[:2]
+    assert t1._unsloth_server_distillation_kernel_rows == B * T
+    assert t0._unsloth_server_distillation_kernel_rows == B * T * K
+    torch.testing.assert_close(out1.double(), out0.double(), atol = kernel, rtol = kernel)
+
+
+@pytest.mark.parametrize("tail", [True, False])
+@pytest.mark.parametrize("beta,K", [(0.0, 2), (0.0, 8), (1.0, 1), (0.5, 1)])
+@pytest.mark.parametrize("head", ["bias", "softcap"])
+def test_trl_parity_biased_and_softcapped_head(kernel, tail, beta, K, head):
+    model = _Model(bias = head == "bias", softcap = 3.0 if head == "softcap" else None)
+    inputs = _batch()
+    teacher = _teacher(inputs, K, 1.0, True)
+    _check(model, inputs, teacher, tol = kernel, beta = beta, K = K, tail = tail, temperature = 1.0)
+
+
+@pytest.mark.parametrize("beta,K", [(0.0, 8), (1.0, 1)])
+def test_trl_parity_sampled_is_top1_and_duplicate_ids(kernel, beta, K):
+    model = _Model(bias = True)
+    inputs = _batch()
+    teacher = _teacher(inputs, K, 1.0, False)
+    valid = torch.isfinite(teacher["topk_logprobs"][..., 0])
+    width = teacher["topk_token_ids"].shape[1]
+    teacher["topk_token_ids"][..., 0] = torch.where(valid, inputs["completion_ids"][:, :width], 0)
+    if K > 1:
+        teacher["topk_token_ids"][..., 1] = teacher["topk_token_ids"][..., 0]
+    _check(model, inputs, teacher, tol = kernel, beta = beta, K = K, tail = True, temperature = 1.0)
+
+
+def test_trainable_half_head_keeps_per_id_rows(kernel):
+    h, w, b, ids = _support_case(4, True, False)
+    head = torch.nn.Linear(H, V, dtype = torch.bfloat16)
+    head.weight.data = w.to(torch.bfloat16)
+    head.bias.data = b.to(torch.bfloat16)
+    t = type("T", (), {})()
+    t.temperature = 1.0
+    usd._student_support_logps(t, (None, head, (0.0, 0.0, 0.0)), h.to(torch.bfloat16), ids)
+    assert t._unsloth_server_distillation_kernel_rows == ids.numel()
+    head.requires_grad_(False)
+    t = type("T", (), {})()
+    t.temperature = 1.0
+    usd._student_support_logps(t, (None, head, (0.0, 0.0, 0.0)), h.to(torch.bfloat16), ids)
+    assert t._unsloth_server_distillation_kernel_rows == ids.shape[0] * ids.shape[1]
+
+
+@pytest.mark.parametrize("bias", [False, True])
+def test_one_pass_chunked_gather_grads(kernel, monkeypatch, bias):
+    monkeypatch.setattr(usd, "_gather_chunk", lambda n_rows, K, H: 3)
+    h, w, b, ids = _support_case(4, bias, True)
+    upstream = torch.randn(
+        ids.shape, generator = torch.Generator().manual_seed(3), dtype = torch.float64
+    )
+    ref_h = h.clone().requires_grad_(True)
+    ref_w = w.clone().requires_grad_(True)
+    ref_b = b.clone().requires_grad_(True) if b is not None else None
+    ref = _dense_support_logps(ref_h, ref_w, ref_b, ids, 0.9, 0.0, 0.0, 3.0)
+    (ref * upstream).sum().backward()
+    out, hh, head, _ = _support_logps(h, w, b, ids, 0.9, 0.0, 0.0, 3.0, True)
+    (out * upstream).sum().backward()
+    torch.testing.assert_close(out.double(), ref, atol = kernel, rtol = kernel)
+    torch.testing.assert_close(hh.grad.double(), ref_h.grad, atol = kernel, rtol = kernel)
+    torch.testing.assert_close(head.weight.grad.double(), ref_w.grad, atol = kernel, rtol = kernel)
+    if b is not None:
+        torch.testing.assert_close(head.bias.grad.double(), ref_b.grad, atol = kernel, rtol = kernel)
+
+
+def test_one_pass_gather_ignores_autocast():
+    h, w, b, ids = _support_case(4, True, False)
+    head = torch.nn.Linear(H, V, dtype = torch.float32).requires_grad_(False)
+    head.weight.data = w.float() * 7
+    head.bias.data = b.float()
+    rows, flat = h.float().reshape(-1, H), ids.reshape(-1, ids.shape[-1])
+    ref = usd._transformed_logits(rows, head, flat, 0.9, 0.0, 0.0, 30.0)
+    with torch.autocast("cpu", dtype = torch.bfloat16):
+        out = usd._transformed_logits(rows, head, flat, 0.9, 0.0, 0.0, 30.0)
+    assert out.dtype == torch.float32
+    torch.testing.assert_close(out, ref, atol = 0, rtol = 0)
