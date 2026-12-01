@@ -1403,6 +1403,15 @@ def _is_stream(dataset):
 
 _SCAN_ROWS = 1024
 
+# Placeholder tokens live in input_ids, so media splits are never cut. Substring match also covers Phi-4's image_pixel_values / audio_input_features.
+_MEDIA_COLUMN_MARKERS = (
+    "pixel_values",
+    "input_features",
+    "input_values",
+    "audio_values",
+    "input_audio_embeds",
+)
+
 # Believe a producer's own truncation claim: scanning a with_transform split tokenizes every row in __init__, the eager pass it avoids. Only a cap at or below the enforced one counts.
 _TRUNCATION_ATTESTATION_ATTR = "_unsloth_truncated_to"
 
@@ -1914,6 +1923,7 @@ def _wrap_sft_evaluate_cap(trainer_cls):
         if packs_late and _eval_packing_on(args):
             # Left FOR the packer, so it is not capped and must not be marked as if it were. TRL only prepares a split PASSED to evaluate, so a stored split or string key arrives here untouched; where it really packs, it hands back a NEW object.
             return dataset
+        media = any(m in str(name) for name in names for m in _MEDIA_COLUMN_MARKERS)
         # A packed split carries document lengths, not tokens: slicing input_ids under a seq_lengths that still describes the longer row builds position ids for tokens the row no longer has.
         if "seq_lengths" in names:
             return _mark_capped(dataset, cap, drop_unsupervised)
@@ -1927,13 +1937,19 @@ def _wrap_sft_evaluate_cap(trainer_cls):
                     "keep_start / keep_end, so this split is left uncapped."
                 )
                 return dataset
-            cut = slice(-cap, None) if mode == "keep_end" else slice(None, cap)
+            cut = (
+                slice(None)
+                if media
+                else slice(-cap, None)
+                if mode == "keep_end"
+                else slice(None, cap)
+            )
             per_token = _sliceable_per_token(dataset, names, cap, probed)
             # Never on the predict path: dropping rows is right for a loss and wrong for predict, whose contract is one prediction per row IN ORDER.
             supervision = _supervision_columns(args, names) if drop_unsupervised else []
             # A stream has no length, cannot be rewound, and on datasets 4.x dataset[0] reads 0 as a COLUMN name rather than failing. Use map(), which is lazy over every row it will yield.
-            overlength = True
-            if not _is_stream(dataset):
+            overlength = not media
+            if not media and not _is_stream(dataset):
                 try:
                     overlength = max(len(r) for r in dataset["input_ids"]) > cap
                 except Exception:
@@ -3304,8 +3320,8 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 "1.18.0"
             ):
                 max_length_check += (
-                    "if getattr(args, 'padding_free', False) is True and not getattr(args, 'packing', False) "
-                    "and getattr(args, 'max_length', None) is not None:\n"
+                    "if getattr(args, 'max_length', None) is not None and not ("
+                    "getattr(args, 'packing', False) and getattr(args, 'eval_packing', None) is not False):\n"
                     "    _unsloth_prep_truncates = True\n"
                     "    _unsloth_skip_prepare = False\n"
                     "    try:\n"
@@ -3339,6 +3355,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "    except Exception:\n"
                     "        _unsloth_prep_truncates = False\n"
                     # Already-tokenized rows are not a dead end: TRL's _prepare_dataset truncates them and its LM collator passes no max_length, so that truncation is the only thing enforcing the cap (skip_prepare_dataset is the exception). Only a MATERIALISED tokenized dataset, judged per DATASET since splits differ: with_transform yields input_ids while column_names still says ["text"], raw conversational rows would be sliced into corrupted turns, and a transform's rows are rebuilt on every read.
+                    "    if getattr(args, 'packing', False): _unsloth_prep_truncates = True\n"
                     "    def _unsloth_truncatable(_ds):\n"
                     "        if _ds is None or not hasattr(_ds, 'map'): return False\n"
                     "        try:\n"
@@ -3352,6 +3369,9 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "                _cols = [_c for _v in _cols.values() for _c in (_v or [])]\n"
                     # A packed split is out: TRL skips truncation when packing (`if args.max_length is not None and not packing`), and cutting input_ids under a seq_lengths that still describes the old row is worse than not cutting.
                     "            if 'seq_lengths' in (_cols or ()): return False\n"
+                    "            if any(_m in str(_c) for _c in (_cols or ()) for _m in "
+                    + repr(_MEDIA_COLUMN_MARKERS)
+                    + "): return False\n"
                     "            return bool(_cols) and 'input_ids' in _cols\n"
                     "        except Exception:\n"
                     "            return False\n"
@@ -3557,7 +3577,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "                    _unsloth_capped = _unsloth_capped and _unsloth_split_ok\n"
                     "            _unsloth_prep_truncates = _unsloth_capped\n"
                     # Splits that WERE rewritten keep their truncation: it is the cap the caller asked for, as TRL's truncate_dataset would apply it. Rolling them back for a sibling that cannot be rewritten put an overlength train set back; only the claim of enforcement is dropped.
-                    "            if not _unsloth_capped:\n"
+                    "            if not _unsloth_capped and getattr(args, 'padding_free', False) is True and not getattr(args, 'packing', False):\n"
                     "                print('Unsloth: `max_length` cannot be enforced for every split here, so padding-free batching is being turned off instead.')\n"
                     "        except Exception as _unsloth_truncate_error:\n"
                     "            train_dataset = _unsloth_orig_train\n"
@@ -3582,7 +3602,9 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "        _unsloth_attest_splits = list(_unsloth_attest_eval.values()) if isinstance(_unsloth_attest_eval, dict) else [_unsloth_attest_eval]\n"
                     "        if _unsloth_attests(train_dataset) and all(_unsloth_attests(_s) for _s in _unsloth_attest_splits):\n"
                     "            _unsloth_prep_truncates = True\n"
-                    "    if _unsloth_prep_truncates:\n"
+                    "    if getattr(args, 'padding_free', False) is not True or getattr(args, 'packing', False):\n"
+                    "        pass\n"
+                    "    elif _unsloth_prep_truncates:\n"
                     "        args.max_seq_length = args.max_length\n"
                     "        args.max_length = None\n"
                     "        max_length = None\n"
@@ -6950,6 +6972,15 @@ def patch_trl_async_grpo():
                     kwargs["processing_class"] = processing_class
                 args, kwargs = _pin_async_grpo_server_url(args, kwargs)
                 super().__init__(*args, **kwargs)
+                # Environment rewards are graded serially in the spawned rollout process: start it in
+                # an Unsloth entry point (importable there without Unsloth) that grades them concurrently.
+                try:
+                    from ._async_grpo_rollout import load_rollout_module
+                    load_rollout_module().install(self, async_module)
+                except Exception as e:
+                    logger.info(
+                        f"Unsloth: Could not patch the AsyncGRPO rollout process entry: {e}"
+                    )
 
         async_module.AsyncRolloutWorker = AsyncRolloutWorker
     return

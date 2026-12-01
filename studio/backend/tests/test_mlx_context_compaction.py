@@ -315,9 +315,9 @@ def test_a_turn_that_is_not_fitted_leaves_the_saved_boundary_to_the_next(
 
     def _saved_boundary(*_args, **_kwargs):
         asked.append(1)
-        return saved, False
+        return saved, False, False, False
 
-    monkeypatch.setattr(llama_cpp, "_sticky_compaction_state", _saved_boundary)
+    monkeypatch.setattr(llama_cpp, "_sticky_compaction_details", _saved_boundary)
     first, second = ({"role": "user", "content": letter * 400} for letter in "ab")
     resumed = {"role": "assistant", "content": "Let me"}
     _, prompts, _ = _run_loop(

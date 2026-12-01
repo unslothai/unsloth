@@ -165,6 +165,9 @@ const PREFS_KEYS: string[] = [
   CHAT_PROJECT_ATTACHMENT_TARGET_KEY,
   "unsloth_chat_auto_title",
   "unsloth_chat_permission_mode",
+  // Spelled out for the import cycle; pinned by a test.
+  "unsloth_chat_full_access_saved",
+  "unsloth_full_access_banner_hidden",
   "unsloth_chat_sandbox_level",
   // Legacy confirm key: loadPermissionMode falls back to it, so clear both or a reset restores it.
   "unsloth_chat_confirm_tool_calls",
@@ -194,6 +197,7 @@ const PREFS_KEYS: string[] = [
   "unsloth_chat_active_preset",
   "unsloth_chat_system_prompts",
   "unsloth_chat_system_prompts_migrated",
+  "unsloth_global_system_prompt",
   "unsloth_training_config_v1",
   "unsloth_prev_max_steps",
   "unsloth_prev_save_steps",

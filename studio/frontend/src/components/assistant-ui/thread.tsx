@@ -192,6 +192,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { forkChatThread } from "@/features/chat/api/chat-api";
+import { FullAccessBanner } from "@/features/chat/full-access-banner";
 import { syncThreadScroll } from "@/features/chat/thread-scroll-flag";
 import {
   findLatestUserAudioBase64,
@@ -317,6 +318,7 @@ import type { TranslationKey } from "@/i18n";
 import { kimiSearchExcludesThinking } from "@/features/chat/provider-capabilities";
 import { useRagToolDisabled } from "@/features/chat/hooks/use-rag-tool-disabled";
 import { BypassPermissionsMenuItem } from "@/features/chat/bypass-permissions-menu-item";
+import { MemoryMenuItem } from "@/features/chat/memory-menu-item";
 import { PermissionModeComposerPill } from "@/features/chat/permission-mode-select";
 import {
   codeToolsOn,
@@ -2816,6 +2818,11 @@ const ThreadComposerDock: FC<{
         ref={dockInnerRef}
         className="unsloth-composer-dock-inner relative pb-[calc(1rem*var(--ui-space-scale,1))]"
       >
+        {!threadIsEmpty && (
+          <div className="pointer-events-auto mx-auto w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))]">
+            <FullAccessBanner className="mb-[calc(8px*var(--ui-space-scale,1))]" />
+          </div>
+        )}
         <div
           ref={composerColumnRef}
           className="pointer-events-auto mx-auto w-full max-w-(--thread-max-width)"
@@ -3187,7 +3194,7 @@ const Composer: FC<{
       useResearchRunStore.getState().setThreadClaimed(researchThreadId, true);
     }
     if (deepResearchEnabled) {
-      useChatRuntimeStore.getState().setDeepResearchEnabled(false);
+      useChatRuntimeStore.getState().setDeepResearchEnabled(false, { remember: false });
     }
   }, [deepResearchEnabled, hasResearchMessage, researchThreadId, researchUsed]);
   // More than 4 pills: collapse to icons only. Search, Tools, and permissions
@@ -7352,6 +7359,7 @@ const ComposerToolsMenu: FC<{
         ) : null}
       </DropdownMenuItem>
     ),
+    memory: <MemoryMenuItem threadId={activeThreadId} />,
     savedPrompts: (
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>

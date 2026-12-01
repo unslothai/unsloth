@@ -261,6 +261,11 @@
     "tests/test_llama_cpp_mtp_detection.py",
     "tests/test_llama_cpp_mtp_detection.py"
   ],
+  "core.inference.llama_cpp.download_free_bytes": [
+    "tests/test_gguf_load_cache_reuse.py",
+    "tests/test_gguf_load_cache_reuse.py",
+    "tests/test_gguf_load_cache_reuse.py"
+  ],
   "core.inference.llama_cpp.hf_hub_download_with_xet_fallback": [
     "tests/test_gguf_load_cache_reuse.py",
     "tests/test_gguf_load_cache_reuse.py",
@@ -302,9 +307,6 @@
     "tests/test_llama_cpp_tool_loop.py",
     "tests/test_llama_cpp_tool_loop.py",
     "tests/test_llama_cpp_tool_loop.py"
-  ],
-  "core.inference.llama_cpp.shutil.disk_usage": [
-    "tests/test_gguf_load_cache_reuse.py"
   ],
   "core.inference.llama_cpp.shutil.which": [
     "tests/test_llama_cpp_path_settings.py"

@@ -12312,6 +12312,7 @@ class _AutoCheckpointSkip:
         self.fresh_grads = None
         self.grad_bytes = None
         self.fsdp_params = {}
+        self.pp_multi = None
 
     @classmethod
     def _no_cuda(cls, quiet = False):
@@ -12668,12 +12669,19 @@ class _AutoCheckpointSkip:
                 self.kept = []
                 return self.kept
             vote_only = True
-        in_flight, microbatches = 1, 1
+        in_flight, microbatches, multi = 1, 1, None
         if layout == "pp":
-            in_flight, microbatches = self._pp_in_flight()
-            if in_flight is None:
+            multi = self._pp_multi_stage()
+            if multi is False:
                 self.kept = []
                 return self.kept
+            if multi is not None:
+                microbatches = max(1, int(multi["microbatches"]))
+            else:
+                in_flight, microbatches = self._pp_in_flight()
+                if in_flight is None:
+                    self.kept = []
+                    return self.kept
         allocated_start = self.started
         peak = (
             self.step_peak
@@ -12719,11 +12727,22 @@ class _AutoCheckpointSkip:
         # _fit_to_peak re-plans only in one process: a per-forward re-plan would need a collective each time.
         budget = headroom * self.FRACTION - margin
         per_layer = self.layer_bytes * scale * in_flight
-        count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
-        if vote_only:
-            count = 0
-        count = count if single else self._agree_across_ranks(count, device)
-        self.kept = _mark_checkpoint_skips(self.model, count) if count > 0 else []
+        if multi is not None:
+            counts = self._stage_counts(
+                [len(eligible) for eligible in self._stage_eligible(multi)],
+                multi["profile"],
+                budget,
+                self.layer_bytes * scale,
+            )
+            counts = self._agree_within_stage(counts, device)
+            self.kept = self._mark_stage_layers(multi, counts)
+            self.pp_multi = (multi, counts)
+        else:
+            count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
+            if vote_only:
+                count = 0
+            count = count if single else self._agree_across_ranks(count, device)
+            self.kept = _mark_checkpoint_skips(self.model, count) if count > 0 else []
         if self.kept:
             self._recount_offload()
         self.applied = self.planned = self.forward_count = len(self.kept)
@@ -12826,13 +12845,23 @@ class _AutoCheckpointSkip:
         self.handles.append(handle)
         weakref.finalize(self, handle.remove)
 
-    def _card_margin(self, device):
-        """5% of the card, at least MARGIN: allocator fragmentation and one-layer measurement error grow with batch."""
+    @staticmethod
+    def _fraction_limit(device, total):
+        get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
         try:
-            total = torch.cuda.get_device_properties(device).total_memory
+            fraction = float(get_fraction(device)) if get_fraction is not None else 1.0
+        except Exception:
+            fraction = 1.0
+        return int(total * fraction) if fraction < 1.0 else int(total)
+
+    def _card_margin(self, device):
+        """5% of usable memory (card minus others, under any fraction cap), at least MARGIN; not 5% of the card."""
+        try:
+            total = int(torch.cuda.get_device_properties(device).total_memory)
         except Exception:
             return self.MARGIN
-        return max(self.MARGIN, int(total) // 20)
+        capacity = min(total - _foreign_cuda_bytes(device), self._fraction_limit(device, total))
+        return max(self.MARGIN, max(0, capacity) // 20)
 
     @staticmethod
     def _reserved_peak(device):
@@ -12857,7 +12886,8 @@ class _AutoCheckpointSkip:
             other = max(0, int(total) - int(free) - int(torch.cuda.memory_reserved(device)))
         except Exception:
             return
-        shortfall = s["margin"] - (int(total) - other - peak)
+        limit = min(int(total) - other, self._fraction_limit(device, int(total)))
+        shortfall = s["margin"] - (limit - peak)
         if shortfall <= 0:
             return
         usable = s["usable"] - shortfall / self.FRACTION
@@ -12918,6 +12948,9 @@ class _AutoCheckpointSkip:
             if not (isinstance(key, tuple) and len(key) >= 5 and key[3]):
                 return None
             mb, m, schedule = int(key[0]), int(key[2]), str(key[4]).lower()
+            if getattr(self, "pp_multi", None) is not None:
+                # Several stages: the profile already counts in-flight micro-batches, so only rows per micro-batch grow.
+                return mb
             stages, index = int(stage.num_stages), int(stage.stage_index)
             held = min(m, stages - index) if schedule == "1f1b" and m >= stages else m
             return held * mb
@@ -12931,6 +12964,17 @@ class _AutoCheckpointSkip:
         planned_rows = getattr(self, "pp_rows", None)
         if rows is None or not planned_rows:
             return
+        multi = getattr(self, "pp_multi", None)
+        if multi is not None:
+            profile, counts = multi
+            if rows > planned_rows:
+                counts = [int(c * planned_rows // rows) for c in counts]
+            if sum(counts) != self.applied:
+                self.unmark()
+                self.kept = self._mark_stage_layers(profile, counts)
+                self.applied = len(self.kept)
+                self._recount_offload()
+            return
         count = self.planned if rows <= planned_rows else int(self.planned * planned_rows // rows)
         if count != self.applied:
             self._apply(count)
@@ -12942,6 +12986,83 @@ class _AutoCheckpointSkip:
             return pipeline_stage_of(self.model)
         except Exception:
             return None
+
+    def _pp_multi_stage(self):
+        """None: one stage per rank. False: layers stay checkpointed (opt-out or unsized). Else in_flight_profile()."""
+        stage = self._pp_stage()
+        if stage is None or int(getattr(stage, "stages_per_rank", 1) or 1) == 1:
+            return None
+        if os.environ.get("UNSLOTH_GC_KEEP_LAYERS_PP_MULTI", "1").strip().lower() in (
+            "0",
+            "false",
+            "no",
+            "off",
+        ):
+            return False
+        try:
+            multi = stage.in_flight_profile()
+        except Exception:
+            multi = None
+        if not multi or not multi.get("profile"):
+            return False
+        if not getattr(stage, "owned_layers", None):
+            return False
+        return multi
+
+    @staticmethod
+    def _stage_counts(limits, profile, budget, per_layer):
+        """Greedy kept count per local stage (capped at its limit) so the profile's joint peak stays within budget."""
+        counts = [0] * len(limits)
+        if per_layer <= 0 or budget <= 0 or not profile:
+            return counts
+
+        def peak(c):
+            return max(sum(k * h for k, h in zip(c, held)) for held in profile) * per_layer
+
+        while True:
+            best = None
+            for s in range(len(counts)):
+                if counts[s] >= limits[s]:
+                    continue
+                counts[s] += 1
+                cost = peak(counts)
+                counts[s] -= 1
+                if cost <= budget and (best is None or cost < best[0]):
+                    best = (cost, s)
+            if best is None:
+                return counts
+            counts[best[1]] += 1
+
+    def _mark_stage_layers(self, multi, counts):
+        real = dict(getattr(self._pp_stage(), "owned_layers", None) or {})
+        chosen = []
+        for eligible, count in zip(self._stage_eligible(multi), counts):
+            count = max(0, min(int(count), len(eligible)))
+            if count:
+                chosen += [eligible[(k + 1) * len(eligible) // count - 1] for k in range(count)]
+        for i in chosen:
+            _mark_layer_kept(real[i])
+        return chosen
+
+    def _stage_eligible(self, multi):
+        real = dict(getattr(self._pp_stage(), "owned_layers", None) or {})
+        swapper = getattr(self.model, "_unsloth_block_swap", None)
+        swapped = set(getattr(swapper, "indices", None) or ())
+        return [
+            [
+                i
+                for i in indices
+                if i in real and i not in swapped and hasattr(real[i], "gradient_checkpointing")
+            ]
+            for _, indices in multi["stages"]
+        ]
+
+    def _layer(self, index):
+        """The real module of decoder layer `index` (a pipeline rank with several stages swaps some out)."""
+        real = getattr(self._pp_stage(), "owned_layers", None)
+        if real and index in real:
+            return real[index]
+        return self.layers[index] if 0 <= index < len(self.layers) else None
 
     def _pp_in_flight(self):
         """(held, most): micro-batches held in flight, and the most in one step, from the steps this stage ran.
@@ -12976,13 +13097,21 @@ class _AutoCheckpointSkip:
 
     def _agree_within_stage(self, count, device):
         """MIN over this stage's ranks: one all-reduce per tp / dp mesh, entered only by this stage's ranks.
-        0 (no collective) when the meshes do not cover the stage's ranks."""
+        0 per count (no collective) when the meshes do not cover the stage's ranks."""
+        if isinstance(count, (list, tuple)):
+            counts = [int(c) for c in count]
+            agreed = self._agree_within_stage_values(counts, device)
+            return [0] * len(counts) if agreed is None else agreed
+        agreed = self._agree_within_stage_values([int(count)], device)
+        return 0 if agreed is None else agreed[0]
+
+    def _agree_within_stage_values(self, values, device):
         dist = torch.distributed
         stage = self._pp_stage()
         if stage is None:
-            return 0
+            return None
         if not bool(getattr(stage, "composed", False)):
-            return count
+            return values
         groups = []
         for mesh in (
             getattr(stage, "tp_mesh", None),
@@ -12993,19 +13122,19 @@ class _AutoCheckpointSkip:
             try:
                 groups.append(mesh.get_group())
             except Exception:
-                return 0
+                return None
         covered = 1
         for group in groups:
             covered *= dist.get_world_size(group)
         if covered * int(stage.num_stages) != dist.get_world_size():
-            return 0
+            return None
         for group in groups:
             backend = str(dist.get_backend(group))
             on = device if "nccl" in backend and device is not None else torch.device("cpu")
-            agreed = torch.tensor([int(count)], dtype = torch.int64, device = on)
+            agreed = torch.tensor(values, dtype = torch.int64, device = on)
             dist.all_reduce(agreed, op = dist.ReduceOp.MIN, group = group)
-            count = int(agreed.item())
-        return count
+            values = [int(v) for v in agreed.tolist()]
+        return values
 
     def _distributed_layout(self):
         """'tp', 'pp', 'fsdp2' or 'ddp'; None for context / expert parallel, DDP.join(), FSDP1 or no wrapper.
@@ -13131,8 +13260,9 @@ class _AutoCheckpointSkip:
         if self.kept is None:
             return
         for i in self.kept:
-            if 0 <= i < len(self.layers):
-                self.layers[i].__dict__.pop("_unsloth_skip_checkpoint", None)
+            layer = self._layer(i)
+            if layer is not None:
+                layer.__dict__.pop("_unsloth_skip_checkpoint", None)
         self.kept = []
 
     def _resize_pre_hook(self, module, args, kwargs):
@@ -13226,15 +13356,19 @@ def _mark_checkpoint_skips(model, layers):
             [eligible[(k + 1) * len(eligible) // count - 1] for k in range(count)] if count else []
         )
     for i in chosen:
-        layer = layer_list[i]
-        if not hasattr(layer, "gradient_checkpointing"):
-            continue
-        current = layer.__dict__.pop("gradient_checkpointing", None)
-        _skip_aware_flag(type(layer))
-        if current is not None:
-            layer.__dict__["_unsloth_gc_flag"] = current
-        layer.__dict__["_unsloth_skip_checkpoint"] = True
+        _mark_layer_kept(layer_list[i])
     return chosen
+
+
+def _mark_layer_kept(layer):
+    """One decoder layer keeps its activations (its gradient checkpointing flag reads False while marked)."""
+    if not hasattr(layer, "gradient_checkpointing"):
+        return
+    current = layer.__dict__.pop("gradient_checkpointing", None)
+    _skip_aware_flag(type(layer))
+    if current is not None:
+        layer.__dict__["_unsloth_gc_flag"] = current
+    layer.__dict__["_unsloth_skip_checkpoint"] = True
 
 
 from .._gc_kwargs import patch_gradient_checkpointing_enable_kwargs

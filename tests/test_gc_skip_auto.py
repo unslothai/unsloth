@@ -24,6 +24,7 @@ NAMES = (
     "_foreign_cuda_bytes",
     "_default_checkpoint_skip_allowed",
     "_mark_checkpoint_skips",
+    "_mark_layer_kept",
     "checkpoint_skip_pending",
     "_pipeline_stand_in",
     "_fsdp2_sharded",
@@ -213,9 +214,16 @@ def test_auto_without_cuda_says_so_once(monkeypatch, capsys):
     assert not hasattr(model, "_unsloth_auto_skip")
 
 
+def _small_card_margin(ns):
+    """Pin _card_margin to MARGIN: the 5% card margin exceeds the faked few-GB headroom on cards over ~60 GB."""
+    cls = ns["_AutoCheckpointSkip"]
+    cls._card_margin = lambda self, device: self.MARGIN
+
+
 @pytest.mark.skipif(not has_real_cuda(), reason = "the auto planner sizes CUDA memory")
 def test_auto_ignores_allocation_spike_before_first_step():
     ns, found = _load()
+    _small_card_margin(ns)
     ids = torch.randint(0, 128, (2, 64), generator = torch.Generator().manual_seed(1)).cuda()
     model = _model(device = "cuda")
     ns["skip_checkpointing"](model, "auto")
@@ -251,6 +259,7 @@ def _big_model():
 @pytest.mark.parametrize("optimizer_stepped", [True, False])
 def test_auto_reserves_optimizer_state_only_when_not_allocated(optimizer_stepped):
     ns, found = _load()
+    _small_card_margin(ns)
     ids = torch.randint(0, 32000, (2, 64), generator = torch.Generator().manual_seed(1)).cuda()
     model = _big_model()
     numel = sum(p.numel() for p in model.parameters())
@@ -294,6 +303,7 @@ def test_auto_with_model_off_cuda_on_a_cuda_host_installs_nothing(monkeypatch, c
 @pytest.mark.skipif(not has_real_cuda(), reason = "the auto planner sizes CUDA memory")
 def test_auto_reserves_state_for_params_the_optimizer_has_not_seen():
     ns, found = _load()
+    _small_card_margin(ns)
     ids = torch.randint(0, 32000, (2, 64), generator = torch.Generator().manual_seed(1)).cuda()
     model = _big_model()
     numel = sum(p.numel() for p in model.parameters())
@@ -319,6 +329,7 @@ def test_auto_reserves_state_for_params_the_optimizer_has_not_seen():
 @pytest.mark.skipif(not has_real_cuda(), reason = "the auto planner sizes CUDA memory")
 def test_auto_does_not_scale_persistent_grads_by_sequence_length():
     ns, found = _load()
+    _small_card_margin(ns)
     model = _big_model()
     numel = sum(p.numel() for p in model.parameters())
     model.max_seq_length = 1024
@@ -1333,4 +1344,74 @@ def test_auto_caps_a_saturated_planning_forward_that_peaks_inside_the_margin(mon
     _backward(model)
     model(torch.zeros(1, 16, 4))
     assert len(planner.kept) < 8, planner.kept
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize("fraction, kept", [(None, 0), (0.2, 2)])
+def test_auto_margin_is_five_percent_of_the_fraction_capped_memory(monkeypatch, fraction, kept):
+    """Margin is 5% of the capped memory, not the card's: 8 GiB gives 0.4 GiB, floored to the 1 GiB MARGIN."""
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 2 * gib + (1 << 20))
+    _fake_card(monkeypatch, 40 * gib, [0])
+    if fraction is not None:
+        monkeypatch.setattr(
+            torch.cuda,
+            "get_per_process_memory_fraction",
+            lambda device = None: fraction,
+            raising = False,
+        )
+    model = _FakeModel([gib // 16] * 8, memory, trainable = True)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    _fake_step(model, rows = 16)
+    model(torch.zeros(1, 16, 4))
+    assert planner.sizing["margin"] == (2 * gib if fraction is None else gib)
+    assert len(planner.kept) == kept, planner.kept
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize("layout", ["tp", "pp", "fsdp2"])
+def test_card_margin_follows_the_fraction_cap_under_tensor_pipeline_parallel_and_fsdp2(
+    monkeypatch, layout
+):
+    import types
+
+    planner, votes, model = _layout_planner(monkeypatch, layout, stage_index = 1)
+    monkeypatch.setitem(type(planner).plan.__globals__, "usable_cuda_bytes", lambda device: 2 << 30)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda device: types.SimpleNamespace(total_memory = 40 << 30),
+    )
+    monkeypatch.setattr(
+        torch.cuda, "get_per_process_memory_fraction", lambda device = None: 0.2, raising = False
+    )
+    _layout_step(planner, model, layout)
+    assert len(planner.kept) >= 1, planner.kept
+    monkeypatch.undo()
+
+
+def test_auto_fits_to_a_peak_inside_the_margin_of_the_fraction_cap(monkeypatch):
+    ns, found = _load()
+    gib = 1 << 30
+    total = 40 * gib
+    memory = _fake_cuda(monkeypatch, ns, usable = 4 * gib + (1 << 20))
+    peak = [2 * gib]
+    _fake_card(monkeypatch, total, peak)
+    monkeypatch.setattr(
+        torch.cuda, "get_per_process_memory_fraction", lambda device = None: 0.2, raising = False
+    )
+    model = _FakeModel([gib // 16] * 8, memory, trainable = True)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    planner.target_batch = 4
+    _fake_step(model, rows = 16)
+    model(torch.zeros(1, 16, 4))
+    planned = planner.planned
+    assert planned >= 1, planner.kept
+    peak[0] = 8 * gib - gib // 4
+    _backward(model)
+    model(torch.zeros(1, 16, 4))
+    assert planner.planned < planned, (planner.planned, planned)
     monkeypatch.undo()

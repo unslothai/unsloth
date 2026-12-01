@@ -5,8 +5,16 @@
 
 Weights of at least 4096 elements keep a pinned bfloat16 master and moments on the host. Each gradient is stepped there
 (zoo's stochastically rounded AdamW) once final, then the weight is copied back. Noise hashes (seed, step, weight
-index, chunk), so a resumed run draws the same noise. Clipping: the global-norm estimate of optimizers/auto_fit.py."""
+index, chunk), so a resumed run draws the same noise. Clipping: the global-norm estimate of optimizers/auto_fit.py.
 
+Gradient accumulation (gradient_accumulation_steps > 1): every micro-batch's gradient of an owned weight is copied to
+the host as soon as it is accumulated and added into a pinned accumulator (bfloat16, the rounding of standard GPU
+accumulation; float32 on request), and the GPU gradient is freed. The last micro-batch steps from the accumulator, so the GPU never holds the
+owned weights' gradients. It is engaged by UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD=1, or (unset) by the auto-fit
+planner when keeping the gradients on the GPU until the last micro-batch is predicted not to fit; =0 never.
+UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE = float32 / bfloat16 picks the accumulator."""
+
+import collections
 import math
 import os
 import queue
@@ -19,6 +27,9 @@ import torch
 
 __all__ = [
     "cpu_optimizer_step_enabled",
+    "ga_offload_mode",
+    "ga_offload_enabled",
+    "ga_accumulator_dtype",
     "cpu_step_threads",
     "CpuStepEngine",
     "CpuStepHandle",
@@ -32,10 +43,56 @@ _OFF = ("0", "false", "no", "off")
 MIN_NUMEL = 4096
 _MOMENTS = ("exp_avg", "exp_avg_sq")
 _MARK = "_unsloth_updates_in_backward"
+_DEFER = object()  # accumulated, stepped at optimizer.step() with the exact norm
 
 
 def cpu_optimizer_step_enabled():
     return os.environ.get(_ENV, "0").strip().lower() in _ON
+
+
+_GA_FLAG = "_unsloth_cpu_step_ga_offload"  # set on the trainer by the auto-fit planner
+
+
+def ga_offload_mode():
+    """UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD: 'on' (1), 'off' (0), or 'auto' (unset): offload only when the auto-fit
+    planner predicts that keeping the micro-batch gradients on the GPU would not fit. Offloading frees the owned
+    weights' gradients on the GPU but adds a host copy and add per micro-batch (slower where host memory is slow)."""
+    value = os.environ.get(_ENV + "_GA_OFFLOAD", "").strip().lower()
+    if value in _ON:
+        return "on"
+    if value in _OFF:
+        return "off"
+    return "auto"
+
+
+def ga_offload_enabled(trainer = None):
+    """Whether gradient accumulation copies each micro-batch's gradients to the host for this trainer."""
+    mode = ga_offload_mode()
+    if mode != "auto":
+        return mode == "on"
+    return bool(trainer is not None and getattr(trainer, "__dict__", {}).get(_GA_FLAG, False))
+
+
+def ga_accumulator_dtype(numel = 0):
+    """The host accumulator: bfloat16 (the rounding of standard accumulation on the GPU, bitwise in the same order),
+    or float32 with UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE=float32 (rounded once, at the step; 4 more bytes of host RAM
+    per weight and a slower add), unless float32 accumulators for numel elements would not leave 4 GiB of RAM."""
+    value = os.environ.get(_ENV + "_GA_DTYPE", "").strip().lower()
+    if value not in ("fp32", "float32"):
+        return torch.bfloat16
+    try:
+        import psutil
+        available = psutil.virtual_memory().available
+    except Exception:
+        return torch.float32
+    return torch.float32 if numel * 4 + (4 << 30) <= available else torch.bfloat16
+
+
+def _stage_numel():
+    value = os.environ.get(_ENV + "_GA_STAGE_MB", "").strip()
+    if value.isascii() and value.isdigit() and int(value) > 0:
+        return int(value) << 19  # bfloat16 elements
+    return None
 
 
 def _master_mode():
@@ -163,14 +220,63 @@ def hyperparameters(optimizer, group):
 
 
 def _pinned(shape, dtype):
-    try:
-        return torch.empty(shape, dtype = dtype, device = "cpu", pin_memory = True)
-    except RuntimeError:
-        return torch.empty(shape, dtype = dtype, device = "cpu")
+    if (
+        torch.cuda.is_available()
+    ):  # pinning without a CUDA runtime can crash (macOS), and buys nothing
+        try:
+            return torch.empty(shape, dtype = dtype, device = "cpu", pin_memory = True)
+        except RuntimeError:
+            pass
+    return torch.empty(shape, dtype = dtype, device = "cpu")
 
 
 def _host_zeros(shape, dtype):
     return _pinned(shape, dtype).zero_()
+
+
+class _Ring:
+    """A pinned bfloat16 arena handed out first in, first out: the micro-batch gradients on their way to the host.
+    take() blocks until enough of the oldest regions were given back; a region given back early (an error before its
+    job was queued) is reclaimed once every older one is."""
+
+    def __init__(self, numel):
+        self.size = max(1, int(numel))
+        self.buffer = _pinned((self.size,), torch.bfloat16)
+        self.live = collections.deque()
+        self.cond = threading.Condition()
+
+    def _place(self, n):
+        if not self.live:
+            return 0 if n <= self.size else None
+        oldest, (newest, length, _) = self.live[0][0], self.live[-1]
+        end = newest + length
+        if newest >= oldest:  # not wrapped: free after the newest and before the oldest
+            if end + n <= self.size:
+                return end
+            return 0 if n <= oldest else None
+        return end if end + n <= oldest else None
+
+    def take(self, n):
+        with self.cond:
+            if n > self.size:
+                while self.live:
+                    self.cond.wait()
+                self.size = n
+                self.buffer = _pinned((n,), torch.bfloat16)
+            while (start := self._place(n)) is None:
+                self.cond.wait()
+            self.live.append([start, n, False])
+        return start, self.buffer.narrow(0, start, n)
+
+    def give(self, start):
+        with self.cond:
+            for region in self.live:
+                if region[0] == start and not region[2]:
+                    region[2] = True
+                    break
+            while self.live and self.live[0][2]:
+                self.live.popleft()
+            self.cond.notify_all()
 
 
 class _Slot:
@@ -178,6 +284,9 @@ class _Slot:
         "param",
         "master",
         "grad",
+        "acc",
+        "acc_n",
+        "acc_final",
         "exp_avg",
         "exp_avg_sq",
         "step",
@@ -240,6 +349,14 @@ class CpuStepEngine:
         self.sr_native_updates = 0
         self.sr_eager_updates = 0
         self.master_resyncs = 0
+        self.acc_dtype = None  # set by enable_accumulation()
+        self._ring = None
+        self.acc_adds = 0
+        self.acc_steps = 0
+        self.acc_seconds = 0.0
+        self.acc_direct = 0  # first micro-batch copied straight into a bfloat16 accumulator
+        self.stage_wait_seconds = 0.0  # training thread blocked on a full staging ring
+        self.d2h_wait_seconds = 0.0  # worker waiting for a micro-batch copy to land
         self.slots = {}
         self.d2h = torch.cuda.Stream(self.device)
         self.h2d = torch.cuda.Stream(self.device)
@@ -280,7 +397,10 @@ class CpuStepEngine:
         s.step = torch.zeros((), dtype = torch.float32, device = "cpu")
         s.coef = _pinned((1,), torch.float32)
         s.h2d_done = None
-        s.busy = False
+        s.busy = 0
+        s.acc, s.acc_n, s.acc_final = None, 0, False
+        if self.acc_dtype is not None:
+            self._accumulator(s)
         s.version = p._version
         # zoo's noise key: slots are made in the optimizer's parameter order, so a resume draws alike.
         s.index = len(self.slots)
@@ -289,10 +409,46 @@ class CpuStepEngine:
         self.slots[id(p)] = s
         return s
 
+    def _accumulator(self, s):
+        if self.acc_dtype == torch.bfloat16:
+            s.acc = s.grad  # the step reads it as is
+        else:
+            s.acc = _pinned(s.master.shape, torch.float32)
+            s.grad = None  # rounded into a staging region for the step instead
+
+    def enable_accumulation(
+        self,
+        dtype = torch.float32,
+        stage_numel = None,
+    ):
+        """Micro-batch gradients go through accumulate_async() into a host accumulator per weight."""
+        if dtype not in (torch.float32, torch.bfloat16):
+            raise ValueError("Unsloth: the gradient accumulator is float32 or bfloat16.")
+        self._wait()
+        self.acc_dtype = dtype
+        for s in self.slots.values():
+            self._accumulator(s)
+        sizes = [s.master.numel() for s in self.slots.values()] or [MIN_NUMEL]
+        if stage_numel is None:
+            stage_numel = _stage_numel()
+        if stage_numel is None:
+            # Room for several weights in flight: an eighth of the owned weights, at most 256M elements.
+            stage_numel = max(2 * max(sizes), min(sum(sizes) // 8, 256 << 20))
+        self._ring = _Ring(max(int(stage_numel), max(sizes)))
+
+    def accumulated(self):
+        return [s for s in self.slots.values() if s.acc_n > 0]
+
     def _fence(self, s):
         """Wait for the previous copy back, which still reads the master."""
         if s.h2d_done is not None:
             s.h2d_done.synchronize()
+
+    def reset_accumulation(self):
+        """Drop what was accumulated (an abandoned step)."""
+        self._wait()
+        for s in self.slots.values():
+            s.acc_n, s.acc_final = 0, False
 
     def reset_state(self, s):
         self._wait([s])
@@ -372,11 +528,180 @@ class CpuStepEngine:
         copied.record(self.d2h)
         with self._cond:
             for s in slots:
-                s.busy = True
+                s.busy += 1
         if isinstance(hparams, dict):
             hparams = [hparams] * len(slots)
         self._queue.put((slots, list(hparams), copied, ready, coef is not None))
         return CpuStepHandle(self, slots)
+
+    def _stale_master(self, s, p):
+        """A weight written on the GPU since the last copy back (a model checkpoint load) refreshes its master on d2h."""
+        if p._version == s.version:
+            return False
+        self._fence(s)
+        s.master.copy_(p.detach(), non_blocking = True)
+        p.record_stream(self.d2h)
+        s.version = p._version
+        self.master_resyncs += 1
+        return True
+
+    def accumulate_async(
+        self,
+        p,
+        grad,
+        final = False,
+        hparams = None,
+        policy = None,
+        key = None,
+    ):
+        """Copy one micro-batch's gradient of p to the host and add it into p's accumulator (in order). final: the
+        last micro-batch, after which the worker steps, with the clip coefficient policy(key, squared norm) gives
+        (None: unclipped, _DEFER: keep it for step_accumulated_async)."""
+        if self._ring is None:
+            raise RuntimeError("Unsloth: accumulate_async needs enable_accumulation() first.")
+        s = self.slot(p)
+        grad = grad.detach()
+        grad = grad if grad.dtype == torch.bfloat16 else grad.to(torch.bfloat16)
+        grad = grad if grad.is_contiguous() else grad.contiguous()
+        n = s.master.numel()
+        with self._cond:
+            direct = (
+                s.acc is s.grad and s.acc_n == 0 and not s.busy
+            )  # bfloat16, first micro-batch, slot idle
+        if direct:
+            start, staged = None, s.acc
+        else:
+            began = time.perf_counter()
+            start, staged = self._ring.take(n)
+            self.stage_wait_seconds += time.perf_counter() - began
+        try:
+            compute = torch.cuda.current_stream(self.device)
+            ready = torch.cuda.Event()
+            ready.record(compute)
+            self.d2h.wait_event(ready)
+            with torch.cuda.stream(self.d2h):
+                if final:
+                    self._stale_master(s, p)
+                staged.view(s.master.shape).copy_(grad, non_blocking = True)
+                grad.record_stream(self.d2h)
+            copied = torch.cuda.Event()
+            copied.record(self.d2h)
+            with self._cond:
+                s.busy += 1
+        except BaseException:
+            if start is not None:
+                self._ring.give(start)
+            raise
+        self._queue.put(("acc", s, start, n, bool(final), hparams, policy, key, copied, ready))
+
+    def step_accumulated_async(
+        self,
+        p,
+        hparams,
+        coef = None,
+    ):
+        """Step p from its accumulator (accumulate_async with _DEFER, or micro-batches without a final one)."""
+        s = self.slot(p)
+        if s.acc_n == 0:
+            return False
+        start = None
+        if s.acc is not s.grad:
+            start, _ = self._ring.take(s.master.numel())
+        try:
+            compute = torch.cuda.current_stream(self.device)
+            ready = torch.cuda.Event()
+            ready.record(compute)
+            self.d2h.wait_event(ready)
+            with torch.cuda.stream(self.d2h):
+                self._stale_master(s, p)
+            copied = torch.cuda.Event()
+            copied.record(self.d2h)
+            with self._cond:
+                s.busy += 1
+        except BaseException:
+            if start is not None:
+                self._ring.give(start)
+            raise
+        self._queue.put(("acc_step", s, start, hparams, coef, copied, ready))
+        return True
+
+    def _process_acc(self, item):
+        start = None
+        s = item[1]
+        try:
+            if item[0] == "acc":
+                _, s, start, n, final, hp, policy, key, copied, ready = item
+                began = time.perf_counter()
+                copied.synchronize()
+                self.d2h_wait_seconds += time.perf_counter() - began
+                began = time.perf_counter()
+                staged = None
+                if start is None:  # copied straight into the accumulator
+                    self.acc_direct += 1
+                else:
+                    staged = self._ring.buffer.narrow(0, start, n).view(s.master.shape)
+                    with torch.no_grad():
+                        if s.acc_n == 0:
+                            s.acc.copy_(staged)
+                        else:
+                            s.acc.add_(staged)
+                s.acc_n += 1
+                self.acc_adds += 1
+                self.acc_seconds += time.perf_counter() - began
+                if not final:
+                    return
+                s.acc_final = True
+                square = float(torch.linalg.vector_norm(s.acc, dtype = torch.float32)) ** 2
+                coef = policy(key, square) if policy is not None else None
+                if coef is _DEFER:
+                    return
+                self._step_accumulated(s, staged, hp, coef, ready)
+            else:
+                _, s, start, hp, coef, copied, ready = item
+                copied.synchronize()
+                scratch = None
+                if start is not None:
+                    scratch = self._ring.buffer.narrow(0, start, s.master.numel()).view(
+                        s.master.shape
+                    )
+                self._step_accumulated(s, scratch, hp, coef, ready)
+        except BaseException as exc:
+            self._error = exc
+        finally:
+            try:
+                if start is not None:
+                    self._ring.give(start)
+            finally:
+                with self._cond:
+                    s.busy -= 1
+                    self._cond.notify_all()
+
+    def _step_accumulated(self, s, scratch, hp, coef, ready):
+        self._fence(s)
+        start = time.perf_counter()
+        with torch.no_grad():
+            grad = (
+                s.acc if s.acc is s.grad else scratch.copy_(s.acc)
+            )  # float32: rounded to nearest once
+            self._step_grad(s, grad, hp, coef, _native())
+        elapsed = time.perf_counter() - start
+        self.cpu_seconds += elapsed
+        s.acc_n, s.acc_final = 0, False
+        self.acc_steps += 1
+        self._copy_back([s], ready)
+        self._tune_threads([s], elapsed)
+
+    def _copy_back(self, slots, ready):
+        self.h2d.wait_event(ready)
+        with torch.cuda.device(self.device), torch.cuda.stream(self.h2d), torch.no_grad():
+            for s in slots:
+                p = s.param()
+                if p is not None:
+                    p.copy_(s.master, non_blocking = True)
+                    s.version = p._version
+                done = torch.cuda.Event()
+                done.record(self.h2d)
+                s.h2d_done = done
 
     def _trial_counts(self):
         try:
@@ -400,7 +725,10 @@ class CpuStepEngine:
             if engine is None:
                 return
             try:
-                engine._process(item)
+                if isinstance(item[0], str):
+                    engine._process_acc(item)
+                else:
+                    engine._process(item)
             finally:
                 del engine
 
@@ -416,23 +744,14 @@ class CpuStepEngine:
                     self._step_one(s, hp, has_coef, native)
             elapsed = time.perf_counter() - start
             self.cpu_seconds += elapsed
-            self.h2d.wait_event(ready)
-            with torch.cuda.device(self.device), torch.cuda.stream(self.h2d), torch.no_grad():
-                for s in slots:
-                    p = s.param()
-                    if p is not None:
-                        p.copy_(s.master, non_blocking = True)
-                        s.version = p._version
-                    done = torch.cuda.Event()
-                    done.record(self.h2d)
-                    s.h2d_done = done
+            self._copy_back(slots, ready)
             self._tune_threads(slots, elapsed)
         except BaseException as exc:
             self._error = exc
         finally:
             with self._cond:
                 for s in slots:
-                    s.busy = False
+                    s.busy -= 1
                 self._cond.notify_all()
 
     def _tune_threads(self, slots, elapsed):
@@ -462,11 +781,13 @@ class CpuStepEngine:
 
     def _step_one(self, s, hp, has_coef, native):
         self._fence(s)
+        self._step_grad(s, s.grad, hp, float(s.coef[0]) if has_coef else None, native)
+
+    def _step_grad(self, s, grad, hp, c, native):
         scale = None
-        if has_coef:
-            c = float(s.coef[0])
+        if c is not None:
             if c < 1.0 / torch.finfo(torch.float32).max:
-                s.grad.mul_(c)  # 1 / c overflows for a zero coefficient: scale directly
+                grad.mul_(c)  # 1 / c overflows for a zero coefficient: scale directly
             elif c != 1.0:
                 scale = torch.tensor(1.0 / c, dtype = torch.float32, device = "cpu")
         group = dict(
@@ -482,7 +803,7 @@ class CpuStepEngine:
         else:
             self.sr_eager_updates += 1
         self._sr_step(
-            s.master, s.grad, s.exp_avg, s.exp_avg_sq, s.step, s.index, group, scale, native
+            s.master, grad, s.exp_avg, s.exp_avg_sq, s.step, s.index, group, scale, native
         )
         self.updates += 1
 
@@ -604,6 +925,8 @@ class CpuOptimizerStep:
         min_numel = MIN_NUMEL,
         threads = None,
         seed = 3407,
+        accumulate = False,
+        accumulator_dtype = None,
     ):
         optimizer = _innermost(optimizer)
         self.optimizer = optimizer
@@ -621,6 +944,17 @@ class CpuOptimizerStep:
         )
         for p, _ in owned:
             self.engine.slot(p, optimizer.state.pop(p, None))
+        # Gradient accumulation offload: micro-batch gradients go to host accumulators (engine.accumulate_async).
+        self.accumulate = bool(accumulate) and self.engine is not None
+        if self.accumulate:
+            dtype = accumulator_dtype or ga_accumulator_dtype(sum(p.numel() for p, _ in owned))
+            self.engine.enable_accumulation(dtype)
+        self._acc_seen = 0.0
+        self._acc_prev_seen = 0.0
+        self._acc_cur_sq = {}
+        self._acc_prev_sq = {}
+        self._acc_prev_total = None
+        self._acc_live = False
         self._dispatched = set()
         self._flushed = False
         self._seen = None
@@ -680,7 +1014,9 @@ class CpuOptimizerStep:
         def zero_grad(_optimizer, *args, **kwargs):
             result = original_zero_grad(*args, **kwargs)
             this = ref()
-            if this is not None and this._dispatched and not this._flushed:
+            if this is not None and (this._dispatched or this._acc_live) and not this._flushed:
+                if this._acc_live:
+                    this.engine.reset_accumulation()
                 this._new_step()  # abandoned backward: the next step starts fresh
             return result
 
@@ -703,6 +1039,10 @@ class CpuOptimizerStep:
         self._prev_seen = None
         self._cur_sq = {}
         self._total = None
+        self._acc_seen = 0.0
+        self._acc_prev_seen = 0.0
+        self._acc_cur_sq = {}
+        self._acc_live = False
 
     def _account(self, grads, keys):
         device = self.engine.device
@@ -737,10 +1077,15 @@ class CpuOptimizerStep:
             self.engine.load_state(s, state)
             self.optimizer.state.pop(p, None)
             self._prev_total = None
+            self._acc_prev_total = None
             self.adopted_states += 1
 
     def _ready(self, p):
-        if self.engine is None or p.grad is None or not self.is_final():
+        if self.engine is None or p.grad is None:
+            return
+        if self.accumulate:
+            return self._offload(p, self.is_final())
+        if not self.is_final():
             return
         if p.grad.is_sparse:
             raise RuntimeError(
@@ -764,6 +1109,108 @@ class CpuOptimizerStep:
         self.hook_steps += 1
         p.grad = None
 
+    def _offload(self, p, final):
+        """Gradient accumulation: this micro-batch's gradient goes to p's host accumulator; the last one steps."""
+        if p.grad.is_sparse:
+            raise RuntimeError(
+                "Unsloth: the CPU optimizer step (like AdamW) does not support sparse gradients."
+            )
+        if self._flushed:
+            self._new_step()
+        if id(p) in self._dispatched:
+            raise RuntimeError(
+                "Unsloth: UNSLOTH_CPU_OPTIMIZER_STEP stepped a weight that then received a second gradient "
+                "in the same step (a weight reused across checkpointed blocks). Set UNSLOTH_CPU_OPTIMIZER_STEP=0."
+            )
+        if final:
+            self._adopt(p)
+        hp = hyperparameters(self.optimizer, self._group(p)) if final else None
+        self.engine.accumulate_async(
+            p, p.grad, final, hp, self._acc_policy if final else None, id(p)
+        )
+        self._acc_live = True
+        if final:
+            self._dispatched.add(id(p))
+            self.hook_steps += 1
+        p.grad = None
+
+    def _acc_policy(self, key, square):
+        """Worker thread, last micro-batch of an accumulated weight: its clip coefficient from this step's squares so
+        far and the previous step's share (the estimate of the in-backward path), or _DEFER on the first step."""
+        self._acc_cur_sq[key] = square
+        self._acc_seen += square
+        limit = self.max_grad_norm
+        if not 0 < limit < math.inf:
+            return None
+        prev_total = self._acc_prev_total
+        if prev_total is None:
+            return _DEFER  # first step: the exact norm at optimizer.step()
+        self._acc_prev_seen += self._acc_prev_sq.get(key, square)
+        seen, estimate = self._acc_seen, self._acc_seen
+        if self._acc_prev_seen > 0 and math.isfinite(prev_total):
+            ratio = prev_total / max(self._acc_prev_seen, 1e-30)
+            if math.isfinite(ratio):
+                estimate = max(seen, seen * ratio)
+        return min(1.0, limit / (math.sqrt(estimate) + 1e-6))
+
+    def _flush_accumulated(self, limit, clip):
+        engine = self.engine
+        for p in (
+            self.owned.values()
+        ):  # gradients that reached no hook (set by hand): the last micro-batch's
+            if p.grad is not None:
+                if p.grad.is_sparse:
+                    raise RuntimeError(
+                        "Unsloth: the CPU optimizer step (like AdamW) does not support sparse gradients."
+                    )
+                if id(p) not in self._dispatched:
+                    self._adopt(p)
+                    engine.accumulate_async(p, p.grad, True, None, self._acc_defer, id(p))
+                    self._acc_live = True
+                    self._dispatched.add(id(p))
+                    self.late_steps += 1
+                p.grad = None
+        engine.wait_all()
+        pending = []
+        for key, p in self.owned.items():
+            s = engine.slots.get(key)
+            if s is None or s.acc_n == 0:
+                continue
+            if not s.acc_final:  # accumulated, but no gradient on the last micro-batch
+                square = float(torch.linalg.vector_norm(s.acc, dtype = torch.float32)) ** 2
+                self._acc_cur_sq[key] = square
+                self._acc_seen += square
+                if key not in self._dispatched:
+                    self._adopt(p)
+                    self.late_steps += 1
+            pending.append(p)
+        small = [
+            p
+            for g in self.optimizer.param_groups
+            for p in g["params"]
+            if p.grad is not None and id(p) not in self.owned
+        ]
+        total = self._acc_seen
+        if small:
+            total += float(torch.stack([n * n for n in _norms([p.grad for p in small])]).sum())
+        coef = min(1.0, limit / (math.sqrt(total) + 1e-6)) if clip else None
+        for p in pending:
+            engine.step_accumulated_async(p, hyperparameters(self.optimizer, self._group(p)), coef)
+            self._dispatched.add(id(p))
+        if coef is not None and small:
+            for g in (p.grad for p in small):
+                g.mul_(coef)
+        self._acc_prev_sq, self._acc_prev_total = self._acc_cur_sq, total
+        self._total = torch.tensor(total, dtype = torch.float32, device = engine.device)
+        self._flushed = True
+        self.steps += 1
+        return self._total.sqrt()
+
+    def _acc_defer(self, key, square):
+        self._acc_cur_sq[key] = square
+        self._acc_seen += square
+        return _DEFER
+
     def flush(self, max_norm = None):
         """Hands the rest to the CPU, clipped by the exact norm; max_norm = inf measures only and keeps the limit."""
         if self.engine is None:
@@ -778,6 +1225,8 @@ class CpuOptimizerStep:
         if max_norm is not None and math.isfinite(limit):
             self.max_grad_norm = limit
         clip = 0 < limit < math.inf
+        if self.accumulate:
+            return self._flush_accumulated(limit, clip)
         owned = [p for p in self.owned.values() if p.grad is not None]
         for p in owned:
             if p.grad.is_sparse:
@@ -880,6 +1329,7 @@ class CpuOptimizerStep:
             if saved_id in taken:
                 self.engine.load_state(s, taken[saved_id])
         self._prev_total = None
+        self._acc_prev_total = None
         return result
 
     def load_on_host(self, load, state_dict):
@@ -1048,12 +1498,16 @@ def install_cpu_optimizer_step(trainer):
                 "_unsloth_token_budget_partial", False
             )
 
+        accumulate = int(
+            getattr(trainer.args, "gradient_accumulation_steps", 1) or 1
+        ) > 1 and ga_offload_enabled(trainer)
         wrapper = CpuOptimizerStep(
             optimizer,
             max_grad_norm = getattr(trainer.args, "max_grad_norm", 0.0) or 0.0,
             is_final = is_final,
             model = getattr(trainer, "model", None),
             seed = getattr(trainer.args, "seed", None),
+            accumulate = accumulate,
         )
         trainer._unsloth_cpu_optimizer_step = wrapper
         if wrapper.engine is None:
@@ -1073,6 +1527,12 @@ def install_cpu_optimizer_step(trainer):
                 f"Unsloth: AdamW steps {len(wrapper.owned)} bfloat16 weights on the CPU during backward ({threads}, "
                 f"stochastic rounding; {_ENV}=1). The other trained weights stay on the GPU optimizer."
             )
+            if wrapper.accumulate:
+                dtype = "float32" if wrapper.engine.acc_dtype == torch.float32 else "bfloat16"
+                print(
+                    f"Unsloth: gradient accumulation adds each micro-batch's gradients of those weights into {dtype} "
+                    f"host buffers and frees them on the GPU ({_ENV}_GA_OFFLOAD=0 keeps them on the GPU: faster when they fit)."
+                )
         return scheduler
 
     _create_scheduler_cpu_step._unsloth_cpu_step = True

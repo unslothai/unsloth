@@ -2348,6 +2348,19 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     # The replicated-gradient average and the media agreement run over this mesh's ranks only.
     model.__dict__["_unsloth_fsdp2_mesh"] = mesh
     _post_shard(model, units, device, root_only = layout.root_only)
+    if device.type != "cpu":
+        from .fsdp2_half_gather import install_half_gather
+        model._unsloth_fsdp2_half_gather = install_half_gather(
+            model,
+            param_dtype,
+            agree = lambda flag: _agree_over_ranks(dist, device, [flag], config.mesh)[0],
+        )
+        if model._unsloth_fsdp2_half_gather:
+            _print_rank0(
+                f"Unsloth: native FSDP2 all-gathers {model._unsloth_fsdp2_half_gather} float32 decoder Linear "
+                "weights as float16 under float16 autocast (half the bytes, bitwise the same training); "
+                "UNSLOTH_FSDP2_HALF_GATHER=0 turns it off."
+            )
     from .fsdp2_reduce import install_half_transport_reduce
 
     # Opt-in: 16-bit grads cross the wire and add in float32 (half the bytes); off by default.
@@ -3726,6 +3739,15 @@ def native_save_optimizer(
     return state
 
 
+def _has_shardable_optimizer_state(state):
+    """True if any per-parameter tensor is non-scalar (Adam moments, SGD momentum); `step` stays whole."""
+    for entry in (state.get("state") or {}).values():
+        values = entry.values() if isinstance(entry, dict) else (entry,)
+        if any(isinstance(v, torch.Tensor) and v.dim() > 0 for v in values):
+            return True
+    return False
+
+
 def native_load_optimizer(model, optimizer, path_or_state):
     """Collective: every rank reads the full optimizer state (CPU) and keeps only its own shards. A
     directory written by native_save_optimizer_sharded is read sharded instead (each rank its slice)."""
@@ -3749,6 +3771,8 @@ def native_load_optimizer(model, optimizer, path_or_state):
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
     rename_optimizer_state_for(inner, state)
     unstepped = _unstepped_optimizer_params(root, inner, state)
+    # Nothing to shard: torch's full-state load raises "Expected device to be set"; load it as local state.
+    full = _has_shardable_optimizer_state(state)
     # Torch refuses trainable params without state; requires_grad off keeps them stateless.
     try:
         for param in unstepped:
@@ -3757,7 +3781,7 @@ def native_load_optimizer(model, optimizer, path_or_state):
             root,
             inner,
             state,
-            options = StateDictOptions(full_state_dict = True),
+            options = StateDictOptions(full_state_dict = full),
         )
     finally:
         for param in unstepped:
