@@ -442,8 +442,7 @@ def _csv_text(value):
     return pa.scalar(value or None, type = pa.string())
 
 
-def _stop_sequence(data_file: Path, target_key: str) -> str:
-    # a newline run longer than any answer holds, so multi-line answers are generated whole
+def _dataset_rows(data_file: Path) -> list:
     text = data_file.read_text(encoding = "utf-8-sig")
     if data_file.suffix.lower() == ".csv":
         import csv
@@ -467,14 +466,47 @@ def _stop_sequence(data_file: Path, target_key: str) -> str:
                         f"Dataset file '{data_file}' line {number} is not valid JSON: {e.msg}"
                     ) from None
     rows = rows if isinstance(rows, list) else [rows]
-    values = [row.get(target_key) for row in rows if isinstance(row, dict)]
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def _stop_sequence(data_file: Path, target_key: str) -> str:
+    # a newline run longer than any answer holds, so multi-line answers are generated whole
+    values = [row.get(target_key) for row in _dataset_rows(data_file)]
     targets = [option for value in values for option in _gold_options(value)]
     longest = max((len(run) for t in targets for run in re.findall(r"\n+", t)), default = 0)
     return "\n" * (longest + 1)
 
 
+def _completion_budget(
+    data_file: Path, input_key: str, target_key: str, tokenizer, max_length: int
+) -> int:
+    def count(value):
+        return len(tokenizer.encode("" if value is None else str(value), add_special_tokens = False))
+
+    longest_answer = longest_prompt = 0
+    for number, row in enumerate(_dataset_rows(data_file), 1):
+        prompt = count(row.get(input_key))
+        # headroom for the answer tokenizing differently after the prompt
+        answer = max(map(count, _gold_options(row.get(target_key))), default = 0) + 16
+        if prompt + answer >= max_length:
+            raise ValueError(
+                f"Example {number} of '{data_file.name}' needs about {prompt + answer} tokens "
+                f"for its prompt and answer, more than --max-seq-length {max_length}. "
+                "Raise --max-seq-length so the full answer can be generated."
+            )
+        longest_answer = max(longest_answer, answer)
+        longest_prompt = max(longest_prompt, prompt)
+    # lm-eval's 256 default, grown to fit the longest answer
+    return max(longest_answer, min(256, max_length - longest_prompt))
+
+
 def make_dataset_task(
-    data_file: Path, input_key: str, target_key: str, out_dir: Path, name: str
+    data_file: Path,
+    input_key: str,
+    target_key: str,
+    out_dir: Path,
+    name: str,
+    max_gen_toks: Optional[int] = None,
 ) -> None:
     """Write an exact-match generate_until task over a .jsonl/.json/.csv file."""
     import inspect
@@ -495,6 +527,8 @@ def make_dataset_task(
         "filter_list": [{"name": "strip", "filter": [{"function": "take_first"}]}],
         "metric_list": [{"metric": "exact_match", "aggregation": "mean", "higher_is_better": True}],
     }
+    if max_gen_toks:
+        spec["generation_kwargs"]["max_gen_toks"] = max_gen_toks
     import yaml
 
     out_dir.mkdir(parents = True, exist_ok = True)
@@ -1055,12 +1089,13 @@ def evaluate(
                     **thinking_off,
                 )
 
+        tokenizer = _backend_tokenizer(eval_kwargs) if any(is_dataset) or chat_template else None
         if chat_template is None:
             # lm-eval < 0.4.10 has no enable_thinking and doubles the BOS of templates that render one
             chat_template = (
                 all(is_dataset)
                 and bool(thinking_off)
-                and bool(getattr(_backend_tokenizer(eval_kwargs), "chat_template", None))
+                and bool(getattr(tokenizer, "chat_template", None))
             )
             if all(is_dataset) and not thinking_off:
                 typer.echo(
@@ -1077,7 +1112,6 @@ def evaluate(
                     "Run them on their own to use the model's chat template, if it has one."
                 )
         elif chat_template:
-            tokenizer = _backend_tokenizer(eval_kwargs)
             # vLLM renders any HF tokenizer through its own fallback templates; its Mistral tokenizer has none
             if backend == "vllm":
                 usable = hasattr(tokenizer, "chat_template")
@@ -1088,6 +1122,24 @@ def evaluate(
                     f"--chat-template: the tokenizer --backend {backend} loads has no chat template."
                 )
         eval_kwargs["apply_chat_template"] = chat_template
+        import yaml
+
+        for spec_file in sorted((tmp_dir / "generated").glob("*.yaml")):
+            spec = yaml.load(spec_file.read_text(encoding = "utf-8"), Loader = _task_yaml_loader())
+            data_file = Path(spec["dataset_kwargs"]["data_files"])
+            try:
+                budget = _completion_budget(
+                    data_file, input_key, target_key, tokenizer, max_seq_length
+                )
+            except ValueError as e:
+                _fail(str(e))
+            if budget > 256:
+                typer.echo(
+                    f"Note: generating up to {budget} tokens per answer for '{spec['task']}'."
+                )
+            make_dataset_task(
+                data_file, input_key, target_key, spec_file.parent, spec["task"], budget
+            )
 
         engine_log = tmp_dir / "vllm.log" if backend == "vllm" else None
         try:
