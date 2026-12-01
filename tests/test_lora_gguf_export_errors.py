@@ -292,3 +292,31 @@ def test_converter_error_line_is_the_last_exception_line():
     ]
     assert line(logged) == "Model Foo is not supported"
     assert line(logged + ["Traceback (most recent call last):", _UNMAPPED]) == _UNMAPPED
+
+
+def test_requantizing_a_packed_merge_tells_the_user_the_lora_may_be_rounded_away(monkeypatch):
+    # A Q4_K_M export of a LoRA trained on packed Q4_K_M weights answered like the untrained model, silently.
+    tree = [
+        n
+        for n in _TREE.body
+        if getattr(n, "name", None) == "_packed_gguf_requant_note"
+        or (
+            isinstance(n, ast.Assign)
+            and any(getattr(t, "id", None) == "_COARSE_GGUF_QUANT" for t in n.targets)
+        )
+    ]
+    namespace = {"re": re}
+    exec(compile(ast.Module(tree, []), str(_SAVE), "exec"), namespace)
+    note = namespace["_packed_gguf_requant_note"]
+    import types
+
+    packed = types.ModuleType("unsloth.models.gguf_packed")
+    packed.is_gguf_packed_model = lambda model: getattr(model, "packed", False)
+    monkeypatch.setitem(sys.modules, "unsloth.models.gguf_packed", packed)
+    model = _Peft()
+    assert note(model, ["q4_k_m"]) is None  # not a packed base
+    model.packed = True
+    for method in ("q4_k_m", "ud-q3_k_xl", "iq4_xs", "iq1_s", "q5_k_m", "quantized", "q2_k"):
+        assert method in note(model, [method, "q8_0"])
+    for method in ("q8_0", "q6_k", "bf16", "f16", "fast_quantized", "not_quantized"):
+        assert note(model, [method]) is None, method

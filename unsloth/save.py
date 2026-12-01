@@ -5844,6 +5844,10 @@ def unsloth_save_pretrained_gguf(
             f"Unsloth: convert model to ollama format by running - ollama create model_name -f {modelfile_location}"
         )
 
+    note = _packed_gguf_requant_note(self, quantization_methods)
+    if note:
+        print(note)
+
     return {
         "save_directory": save_directory,
         "gguf_directory": gguf_directory,
@@ -5853,6 +5857,29 @@ def unsloth_save_pretrained_gguf(
         "is_vlm": is_vlm_update,
         "fix_bos_token": fix_bos_token,
     }
+
+
+# Quantizations coarse enough to lose a LoRA update here (4B and 0.6B: Q4_K_M lost it, Q5_K_M part, Q6_K and Q8_0 kept it).
+_COARSE_GGUF_QUANT = re.compile(r"^(ud-)?(i?q[1-5]|tq|mxfp4|nvfp4|quantized$)")
+
+
+def _packed_gguf_requant_note(model, quantization_methods):
+    """What to tell the user after a merged GGUF export of a model trained on packed GGUF weights, or None. The base
+    weights already sit on their quantization grid, so quantizing the merge again rounds a LoRA update smaller than
+    half a step back to the base weight: the file can answer like the untrained model. (A merge over a 16-bit base
+    lands between grid points, where rounding keeps the update on average.)"""
+    coarse = [m for m in quantization_methods if _COARSE_GGUF_QUANT.match(m)]
+    if not coarse or not getattr(model, "peft_config", None):
+        return None
+    from unsloth.models.gguf_packed import is_gguf_packed_model
+    if not is_gguf_packed_model(model):
+        return None
+    return (
+        f"Unsloth: this model was trained on packed GGUF weights. Quantizing its merge to {', '.join(coarse)} can "
+        "round the LoRA away, so test the file before using it. To keep the LoRA, export the adapter with "
+        'save_pretrained_gguf(..., save_method = "lora") and run llama.cpp with your original GGUF and '
+        '--lora <that file>, or use quantization_method = "q8_0" or "bf16".'
+    )
 
 
 # Errno 28 / ENOSPC and the wordings the various layers use for it.
