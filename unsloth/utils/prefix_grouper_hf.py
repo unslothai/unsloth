@@ -327,6 +327,21 @@ def _use_trl_kernel(tensor):
     return tensor.is_cuda and tensor.dtype in (torch.float16, torch.bfloat16)
 
 
+@functools.lru_cache(maxsize = None)
+def _trl_delta_rule_backward_broken(device_index) -> bool:
+    # TRL's vendored chunk_bwd_dqkwg raises on Hopper with Triton >= 3.4.0, < 3.7.1 (fla #640; torch 2.8 to 2.12
+    # pin Triton 3.4.0 to 3.7.0) and has no TileLang fallback, so the backward would fail after a good forward.
+    try:
+        import triton
+        from packaging.version import Version
+
+        major = torch.cuda.get_device_capability(device_index)[0]
+        version = Version(triton.__version__)
+    except Exception:
+        return False
+    return major == 9 and Version("3.4.0") <= version < Version("3.7.1")
+
+
 def tree_conv_op(conv, hidden_states, *args, **kwargs):
     ops = _trl_tree_ops()
     if ops is not None and _use_trl_kernel(hidden_states):
@@ -336,7 +351,11 @@ def tree_conv_op(conv, hidden_states, *args, **kwargs):
 
 def tree_chunk_op(chunk, query, *args, **kwargs):
     ops = _trl_tree_ops()
-    if ops is not None and _use_trl_kernel(query):
+    if (
+        ops is not None
+        and _use_trl_kernel(query)
+        and not _trl_delta_rule_backward_broken(query.device.index)
+    ):
         return ops[1](chunk, query, *args, **kwargs)
     return torch_tree_chunk_gated_delta_rule(chunk, query, *args, **kwargs)
 
@@ -380,12 +399,17 @@ def _tree_counts():
     return counts
 
 
-@torch.compiler.disable
 def _gdn_pre_hook(module, args, kwargs):
     """Pre-hook, not a forward wrapper: an instance-level forward (packing's kwargs-mode wrapper) cannot bypass it."""
-    seg = kwargs.get("prefix_seg_info", None)
-    if seg is None:
+    # Traceable no-op for ordinary calls, so an enclosing fullgraph compile never meets a disabled frame.
+    if kwargs.get("prefix_seg_info", None) is None:
         return None
+    return _gdn_tree_pre_hook(module, args, kwargs)
+
+
+@torch.compiler.disable
+def _gdn_tree_pre_hook(module, args, kwargs):
+    seg = kwargs["prefix_seg_info"]
     if kwargs.get("cache_params", None) is not None or len(args) > 1:
         raise RuntimeError(
             "PrefixGrouper: prefix_seg_info requires prefill with no recurrent cache."
@@ -400,20 +424,22 @@ def _gdn_pre_hook(module, args, kwargs):
         raise RuntimeError("PrefixGrouper: the tree-kernel dispatch counters are unavailable.")
     kwargs = {k: v for k, v in kwargs.items() if k != "prefix_seg_info" and k not in _TREE_KWARGS}
     kwargs.update(_tree_kwargs(seg, hidden.device))
-    module.__dict__.setdefault("_unsloth_pg_tree_before", []).append(
-        tuple(counts[n] for n in _GDN_OP_NAMES)
-    )
+    # One slot, not a stack: non-reentrant checkpoint recomputation can stop before the post-hook runs.
+    module.__dict__["_unsloth_pg_tree_before"] = tuple(counts[n] for n in _GDN_OP_NAMES)
     return args, kwargs
 
 
-@torch.compiler.disable
 def _gdn_post_hook(module, args, kwargs, output):
     if "tree_segment_parents" not in kwargs:
         return None
-    stack = module.__dict__.get("_unsloth_pg_tree_before")
-    if not stack:
+    return _gdn_tree_post_hook(module, args, kwargs, output)
+
+
+@torch.compiler.disable
+def _gdn_tree_post_hook(module, args, kwargs, output):
+    before = module.__dict__.pop("_unsloth_pg_tree_before", None)
+    if before is None:
         return None
-    before = stack.pop()
     counts = _tree_counts()
     if any(counts[n] - b < 1 for n, b in zip(_GDN_OP_NAMES, before)):
         raise RuntimeError(
