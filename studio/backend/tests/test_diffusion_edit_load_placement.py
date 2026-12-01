@@ -348,7 +348,7 @@ def _default_edit_side():
 
 @pytest.mark.parametrize("budget,total", [(21432, 24576), (20000, 23034), (14500, 16376)])
 def test_a_default_2048_edit_is_priced_from_its_tokens(q21, budget, total):
-    """Regression #17856: default 2048x2048 edits priced from the pixel-scaled seed hooked the resident transformer."""
+    """Regression #17856: default 2048x2048 edits must not be priced from the pixel-scaled seed."""
     side = _default_edit_side()
     plan = _refine(q21, _plan(budget, total))
     _with_reserve(q21, plan)

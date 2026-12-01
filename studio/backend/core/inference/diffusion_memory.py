@@ -7204,7 +7204,7 @@ def _measured_request_extra_mib(
                 return found
 
             own = _own(**sized)
-            # The token price yields only to this workflow's recorded peak, never to the pixel-scaled static seed.
+            # Learned peak only: the pixel-scaled static seed must not raise the token price.
             own_learned = _own(**{**sized, "static_seed": False}) if own is not None else None
             if own is not None:
                 # Learned workflow peak: condition images resident, so no allowance is charged.
