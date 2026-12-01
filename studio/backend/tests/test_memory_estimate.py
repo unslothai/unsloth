@@ -2402,7 +2402,6 @@ class TestDrafterAccounting:
     def test_a_gpu_draft_tensor_override_keeps_the_drafter_charge(
         self, config, gqa_gguf, monkeypatch, override
     ):
-        # The counterfactual must place the drafter on CPU, or both probes charge it.
         drafter_bytes = os.path.getsize(config.gguf_mtp_file)
 
         def _files(
@@ -3062,7 +3061,7 @@ class TestInheritedEnvironment:
 
     @pytest.mark.parametrize("depth", ["7.0", "7 tokens", "7abc"])
     def test_an_inherited_draft_depth_reads_like_std_stoi(self, bare, gqa_gguf, monkeypatch, depth):
-        # Parse the depth like std::stoi (arg.cpp), as the child does: int() raised on "7.0".
+        # Parse like std::stoi (arg.cpp); int() raised on "7.0".
         monkeypatch.delenv("LLAMA_ARG_DRAFT_MAX", raising = False)
         monkeypatch.setenv("LLAMA_ARG_SPEC_DRAFT_N_MAX", depth)
         owned = ["--spec-type", "draft-mtp"]

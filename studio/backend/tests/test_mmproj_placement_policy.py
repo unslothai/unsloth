@@ -44,7 +44,7 @@ KV_PER_TOKEN = 64 * 1024  # 4096 ctx -> 256 MiB, NATIVE_CTX -> 16 GiB
 
 @pytest.fixture(autouse = True)
 def _no_real_torch_device_probe(monkeypatch):
-    # A pinned launch unhides the host's GPUs; the shared-memory probe must not reach real torch.
+    # A pinned launch unhides GPUs; keep the shared-memory probe off real torch.
     from utils.hardware import nvidia
 
     real = nvidia.cuda_device_info_or_torch
@@ -1808,12 +1808,8 @@ def test_inherited_owner_paths_get_the_same_managed_check(monkeypatch, tmp_path)
         routes._resolve_inherited_extra_args(LoadRequest(model_path = fake), config, fake, None)
 
 
-# --- every device value arg.cpp parses must resolve in the child's mask -------------------
-
-
 def _drop_inherited_gpu_masks(monkeypatch):
-    # A runner that already hides its GPUs (CUDA_VISIBLE_DEVICES=-1) would otherwise
-    # pass "-1" through and read as the launcher's own mask.
+    # Inherited masks like CUDA_VISIBLE_DEVICES=-1 would otherwise read as the launcher's own.
     for name in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
         monkeypatch.delenv(name, raising = False)
 
@@ -1827,9 +1823,8 @@ def _drop_inherited_gpu_masks(monkeypatch):
     ids = ["main", "draft"],
 )
 def test_a_zero_offload_load_keeps_an_overridden_gpu_device_visible(tmp_path, monkeypatch, extras):
-    """parse_device_list (common/arg.cpp) resolves each --device / -devd value as it reads
-    it, so CUDA_VISIBLE_DEVICES=-1 fails the earlier CUDA0 with "invalid device" though
-    the final none places nothing on the card."""
+    """parse_device_list resolves each device as read, so a -1 mask fails the earlier CUDA0
+    even though the final none places nothing."""
     _drop_inherited_gpu_masks(monkeypatch)
     backend, gguf = _backend(tmp_path, memory = [(0, 12_000, 24_000)])
     env = _launch(
@@ -1839,7 +1834,6 @@ def test_a_zero_offload_load_keeps_an_overridden_gpu_device_visible(tmp_path, mo
 
 
 def test_a_zero_offload_load_with_only_none_devices_still_hides_the_gpus(tmp_path, monkeypatch):
-    # Control: nothing named a GPU, so the deliberate CPU-only mask stands.
     _drop_inherited_gpu_masks(monkeypatch)
     backend, gguf = _backend(tmp_path, memory = [(0, 12_000, 24_000)])
     env = _launch(
@@ -1867,10 +1861,8 @@ def test_a_zero_offload_load_with_only_none_devices_still_hides_the_gpus(tmp_pat
 def test_a_zero_offload_load_keeps_a_gpu_tensor_override_visible(
     tmp_path, monkeypatch, extras, inherited
 ):
-    """parse_tensor_buffer_overrides (common/arg.cpp) looks every buffer name up among the
-    devices the child enumerates and throws "unknown buffer type" on a miss, so a CPU
-    projector must not hide the GPUs an -ot / -otd value (or LLAMA_ARG_OVERRIDE_TENSOR)
-    names, the same way a device-list name keeps them visible."""
+    """A GPU named by -ot / -otd must stay visible: parse_tensor_buffer_overrides throws
+    "unknown buffer type" on a name the child does not enumerate."""
     _drop_inherited_gpu_masks(monkeypatch)
     for name, value in inherited.items():
         monkeypatch.setenv(name, value)
@@ -1892,7 +1884,6 @@ def test_a_zero_offload_load_keeps_a_gpu_tensor_override_visible(
 def test_a_zero_offload_load_with_cpu_tensor_overrides_still_hides_the_gpus(
     tmp_path, monkeypatch, extras
 ):
-    # Control: every override names the CPU buffer, which the child always enumerates.
     _drop_inherited_gpu_masks(monkeypatch)
     backend, gguf = _backend(tmp_path, memory = [(0, 12_000, 24_000)])
     env = _launch(
@@ -1910,9 +1901,8 @@ def test_a_zero_offload_load_with_cpu_tensor_overrides_still_hides_the_gpus(
     ids = ["separate", "inline"],
 )
 def test_a_pinned_mask_ignores_an_overridden_projector_device(tmp_path, extras):
-    """The final none puts the projector on the host, so the planner fits the model on
-    GPU 0 alone; arg.cpp still resolves the earlier CUDA1, which a mask of 0 hides
-    ("invalid device"). That value places nothing, so it is cleared, not widened onto."""
+    """A final none keeps the projector on the host, so the mask stays on GPU 0; Studio clears
+    the earlier CUDA1 from argv rather than widening the mask onto it."""
     backend, gguf = _backend(
         tmp_path,
         memory = [(0, 12_000, 24_000), (1, 12_000, 24_000)],
@@ -1923,7 +1913,6 @@ def test_a_pinned_mask_ignores_an_overridden_projector_device(tmp_path, extras):
     got = _launch(backend, gguf, n_ctx = 4096, extra_args = extras)
     cmd, env = got["cmd"], got["env"]
     assert env.get("CUDA_VISIBLE_DEVICES") == "0", env.get("CUDA_VISIBLE_DEVICES")
-    # The projector stays on the host and no parsed name needs the hidden card.
     flags = [a.partition("=") for a in cmd]
     values = [
         tail if eq else cmd[i + 1]
@@ -1945,8 +1934,7 @@ def test_a_pinned_mask_ignores_an_overridden_projector_device(tmp_path, extras):
 def test_a_pinned_mask_keeps_a_tensor_override_buffer_resolvable(
     tmp_path, monkeypatch, extras, env_twin
 ):
-    """The host projector lets the planner fit the model on GPU 0 alone, but a tensor
-    override still names CUDA1, which a mask of 0 fails with "unknown buffer type"."""
+    """The mask stays on GPU 0, but the override still names CUDA1, which a mask of 0 fails."""
     if env_twin is not None:
         monkeypatch.setenv("LLAMA_ARG_OVERRIDE_TENSOR", env_twin)
     backend, gguf = _backend(

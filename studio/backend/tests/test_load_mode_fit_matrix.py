@@ -1944,7 +1944,6 @@ def _placed_launch(
     mmproj_gib = 0,
     expert_gib = 0,
 ):
-    """Last --load-mode emitted by one mocked launch, or None for llama.cpp's default loader."""
     import os
     import sys
     from pathlib import Path
@@ -2023,7 +2022,7 @@ _DRAFTER = dict(target_gib = 20, draft_gib = 16, free_mib = 38_000, ram_gib = 12
     ],
 )
 def test_draft_tensors_on_the_host_keep_the_default_loader(tmp_path, monkeypatch, extra_args, env):
-    """Host-held drafter weights: mtp_bytes still charges them whole, and 16 GiB exceeds 12 GiB of RAM."""
+    """mtp_bytes still charges host-held drafter weights whole; 16 GiB does not fit 12 GiB of RAM."""
     assert _placed_launch(tmp_path, monkeypatch, extra_args = extra_args, env = env, **_DRAFTER) is None
 
 
@@ -2075,7 +2074,6 @@ def test_a_drafter_pinned_to_a_gpu_device_keeps_the_default_loader(
 def test_a_cpu_or_zero_layer_drafter_pin_is_priced_on_the_host(
     tmp_path, monkeypatch, extra_args, ram_gib, expected
 ):
-    """A drafter in host RAM (CPU pin or -ngld 0) is priced: none with room, the default without."""
     assert (
         _placed_launch(
             tmp_path, monkeypatch, extra_args = extra_args, **{**_DRAFTER, "ram_gib": ram_gib}
@@ -2132,7 +2130,7 @@ _CACHED = dict(target_gib = 80, expert_gib = 60, free_mib = 90_000, ram_gib = 16
     ],
 )
 def test_a_pass_through_moe_cache_keeps_the_default_loader(tmp_path, monkeypatch, extra_args, env):
-    """A pass-through MoE cache keeps experts in host RAM while the footprint credits them to the card."""
+    """A pass-through MoE cache keeps experts in host RAM but is credited to the card."""
     assert _placed_launch(tmp_path, monkeypatch, extra_args = extra_args, env = env, **_CACHED) is None
 
 
@@ -2189,7 +2187,6 @@ def test_a_cpu_projector_takes_none_only_when_ram_holds_it(
 def test_an_unresolved_projector_device_keeps_the_default_loader_with_room(
     tmp_path, monkeypatch, extra_args
 ):
-    """A named projector device this fit cannot place abstains, even with RAM to spare."""
     assert (
         _placed_launch(
             tmp_path, monkeypatch, extra_args = extra_args, **{**_PROJECTOR, "ram_gib": 64}

@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The MoE resident share prices the margin and projector the child really applies.
-
-Fixture: 20 GiB model, 15 GiB routed experts, one GPU with 20,000 / 32,000 MiB free,
-4096 context, 256 MiB KV, 256 GiB host RAM (``_cache_launch``). The share decides
-``--moe-cache-mib auto`` (band 0.35..0.75); an unknown share means no automatic cache.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -50,9 +43,6 @@ def _set_env(monkeypatch, env):
         monkeypatch.setenv(name, value)
 
 
-# --- per-device --fit-target ------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "extra_args, env",
     [
@@ -67,9 +57,7 @@ def _set_env(monkeypatch, env):
 def test_a_per_device_fit_target_prices_the_selected_cards_entry(
     tmp_path, _moe_cache_host, monkeypatch, extra_args, env
 ):
-    """One device in the child: llama.cpp reads margins_s[0] only (common/fit.cpp), so
-    device 0's 0 MiB margin applies, not the 6000 MiB of a device that does not exist.
-    Priced at 0 the share is ~0.598 (inside the band); at max() it was ~0.207."""
+    """llama.cpp reads only margins_s[0] (common/fit.cpp): device 0's margin applies, not the max."""
     _set_env(monkeypatch, env)
     seen = _spy_shares(monkeypatch)
     _backend, cmd = _cache_launch(tmp_path, extra_args = extra_args)
@@ -79,7 +67,6 @@ def test_a_per_device_fit_target_prices_the_selected_cards_entry(
 
 
 def test_the_selected_cards_own_entry_is_honoured(tmp_path, _moe_cache_host, monkeypatch):
-    # Control: entry 0 is 6000 here, so the card keeps 6000 MiB back and the share is low.
     _set_env(monkeypatch, {})
     seen = _spy_shares(monkeypatch)
     _backend, cmd = _cache_launch(tmp_path, extra_args = ["--fit-target", "6000,0"])
@@ -99,8 +86,7 @@ def test_the_selected_cards_own_entry_is_honoured(tmp_path, _moe_cache_host, mon
 def test_a_per_device_fit_target_without_a_provable_index_is_unpriced(
     tmp_path, _moe_cache_host, monkeypatch, extra_args
 ):
-    """A --device list of two, or an RPC server (llama.cpp puts RPC devices first), means
-    entry 0 may not be this card: the share abstains instead of guessing."""
+    """A two-device list or an RPC server (RPC devices come first) means entry 0 may not be this card."""
     _set_env(monkeypatch, {})
     seen = _spy_shares(monkeypatch)
     _backend, cmd = _cache_launch(tmp_path, extra_args = extra_args)
@@ -109,16 +95,12 @@ def test_a_per_device_fit_target_without_a_provable_index_is_unpriced(
     assert not _has_moe_cache(cmd), cmd
 
 
-# --- projector placement ------------------------------------------------------------------
-
-
 def _projector_launch(
     tmp_path,
     monkeypatch,
     extra_args,
     projector_gib = 6,
 ):
-    """_cache_launch with a sized vision projector, as the #13600 review measured it."""
     real_launch = placement._launch
 
     def launch(backend, gguf, **kwargs):
@@ -136,7 +118,6 @@ def _projector_launch(
     [
         (["--mmproj-offload", "--mmproj-device", "none"], {}),
         (["--mmproj-offload", "-mmdev=none"], {}),
-        # arg.cpp applies env before argv, and -mmdev's env twin after --mmproj-offload's.
         ([], {"LLAMA_ARG_MMPROJ_OFFLOAD": "1", "MTMD_BACKEND_DEVICE": "none"}),
         (["--mmproj-device", "none"], {"LLAMA_ARG_MMPROJ_OFFLOAD": "1"}),
         (["--no-mmproj-offload"], {}),
@@ -152,9 +133,7 @@ def _projector_launch(
 def test_a_projector_that_resolves_to_host_ram_is_not_charged_to_the_card(
     tmp_path, _moe_cache_host, monkeypatch, extra_args, env
 ):
-    """The last placement token wins (env first, then argv in order): device none clears
-    mmproj_use_gpu (common/arg.cpp), so the 6 GiB projector and its allowance leave the
-    card and the share is ~0.531 (inside the band) instead of 0.0."""
+    """Last placement token wins (env, then argv); device none clears mmproj_use_gpu (common/arg.cpp)."""
     _set_env(monkeypatch, env)
     seen = _spy_shares(monkeypatch)
     _backend, cmd = _projector_launch(tmp_path, monkeypatch, extra_args)
@@ -175,8 +154,6 @@ def test_a_projector_that_resolves_to_host_ram_is_not_charged_to_the_card(
 def test_a_projector_turned_back_on_is_charged_to_the_card(
     tmp_path, _moe_cache_host, monkeypatch, extra_args, env
 ):
-    """Controls: a later --mmproj-offload puts the projector back on the model's device
-    (mmproj_device = devices.front(), common/arg.cpp), so it stays charged there."""
     _set_env(monkeypatch, env)
     seen = _spy_shares(monkeypatch)
     _backend, cmd = _projector_launch(tmp_path, monkeypatch, extra_args)
@@ -191,7 +168,7 @@ def test_a_projector_turned_back_on_is_charged_to_the_card(
     [
         (["--no-mmproj-offload", "--mmproj-device", "CUDA0"], {}),
         (["--mmproj-device", "CUDA0"], {"LLAMA_ARG_MMPROJ_OFFLOAD": "0"}),
-        # A CPU name is a child that never starts (parse_device_list rejects CPU devices).
+        # A CPU name never starts: parse_device_list rejects CPU devices.
         (["--no-mmproj-offload", "--mmproj-device", "CPU"], {}),
     ],
     ids = [
@@ -203,10 +180,7 @@ def test_a_projector_turned_back_on_is_charged_to_the_card(
 def test_a_named_projector_device_after_offload_off_is_unpriced(
     tmp_path, _moe_cache_host, monkeypatch, extra_args, env
 ):
-    """A named --mmproj-device turns GPU offload back on (mmproj_use_gpu = true, common/arg.cpp)
-    after an earlier offload-off left the budgeted projector at 0 bytes. The named-device
-    abstention ran only when that size was positive, so the share read a full residency and
-    the -ub 2048 raise was withheld; unknown keeps the raise and adds no cache."""
+    """Abstention on a named device must not depend on a projector size that offload-off zeroed."""
     _set_env(monkeypatch, env)
     seen = _spy_shares(monkeypatch)
     _backend, cmd = _projector_launch(tmp_path, monkeypatch, extra_args)
@@ -217,17 +191,12 @@ def test_a_named_projector_device_after_offload_off_is_unpriced(
     assert not _has_moe_cache(cmd), cmd
 
 
-# --- the cache's RAM admission prices the same margin ---------------------------------------
-
-
 @pytest.mark.parametrize(
     "launch, extra_args, env",
     [
-        # 20 GiB model, 15 GiB experts, 20,000 MiB free, 26 GiB RAM: entry 0 is 0.
         (dict(ram_gib = 26), ["--fit-target", "0"], {}),
         (dict(ram_gib = 26), ["--fit-target", "0,16384"], {}),
         (dict(ram_gib = 26), [], {"LLAMA_ARG_FIT_TARGET": "0,16384"}),
-        # 8 GiB model, 4 GiB experts, 13,000 MiB free, 14 GiB RAM: entry 0 is 1024.
         (
             dict(ram_gib = 14, size_gib = 8, expert_gib = 4, memory = [(0, 13_000, 16_000)]),
             ["--fit-target", "1024"],
@@ -256,19 +225,12 @@ def test_a_named_projector_device_after_offload_off_is_unpriced(
 def test_the_cache_admission_charges_the_selected_cards_entry(
     tmp_path, _moe_cache_host, monkeypatch, launch, extra_args, env
 ):
-    """One device in the child: the fitter keeps only entry 0 free (common/fit.cpp), the
-    margin the share already priced. The RAM admission charged the largest entry, the
-    16384 / 4096 MiB of a device that does not exist, and rejected a cache that the
-    equivalent single value admits."""
     _set_env(monkeypatch, env)
     seen = _spy_shares(monkeypatch)
     _backend, cmd = _cache_launch(tmp_path, extra_args = extra_args, **launch)
 
     assert seen and seen[-1] is not None, seen
     assert _has_moe_cache(cmd), cmd
-
-
-# --- pass-through adapters ----------------------------------------------------------------
 
 
 def _adapter(tmp_path, gib):
@@ -287,11 +249,8 @@ def _adapter(tmp_path, gib):
 def test_a_pass_through_adapter_leaves_the_share_unpriced(
     tmp_path, _moe_cache_host, monkeypatch, flag, gib
 ):
-    """common/fit.cpp sizes the split before the adapters load (common_init_from_params),
-    and their tensors then land on each base layer's buffer (llama-adapter.cpp), so which
-    expert slices they displace is unknown: the share abstains, as the load-mode fit and
-    the context ceiling do. An unreadable file is unsized. Unknown keeps the -ub raise and
-    adds no cache; priced without the adapter the share read ~0.531, inside the band."""
+    """Adapter tensors land on the base layers' buffers after the split is sized
+    (llama-adapter.cpp), so which experts they displace is unknown: abstain."""
     _set_env(monkeypatch, {})
     path = _adapter(tmp_path, gib or 0)
     if gib is None:
@@ -305,16 +264,12 @@ def test_a_pass_through_adapter_leaves_the_share_unpriced(
 
 
 def test_an_empty_adapter_keeps_the_share(tmp_path, _moe_cache_host, monkeypatch):
-    # Control: a 0-byte adapter adds nothing, so the share is the adapter-free one.
     _set_env(monkeypatch, {})
     seen = _spy_shares(monkeypatch)
     _backend, cmd = _cache_launch(tmp_path / "launch", extra_args = ["--lora", _adapter(tmp_path, 0)])
 
     assert seen and seen[-1] == pytest.approx(0.53125, abs = 1e-3), seen
     assert _has_moe_cache(cmd), cmd
-
-
-# --- an explicit --fit-target the child cannot read -------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -332,9 +287,8 @@ def test_an_empty_adapter_keeps_the_share(tmp_path, _moe_cache_host, monkeypatch
 def test_an_unreadable_fit_target_leaves_the_share_unpriced(
     tmp_path, _moe_cache_host, monkeypatch, extra_args, env
 ):
-    """std::stoull throws on "foo" (common/arg.cpp) and wraps a negative to a huge margin,
-    so the margin the child keeps is unknown. Falling back to Studio's value or the env
-    priced a margin the child never applies; the share now abstains."""
+    """std::stoull throws on "foo" and wraps "-512" (common/arg.cpp): falling back to Studio's
+    value or the env would price a margin the child never applies."""
     _set_env(monkeypatch, env)
     seen = _spy_shares(monkeypatch)
     _backend, cmd = _cache_launch(tmp_path, extra_args = extra_args)
@@ -351,16 +305,12 @@ def test_an_unreadable_fit_target_leaves_the_share_unpriced(
 def test_a_readable_fit_target_keeps_the_share(
     tmp_path, _moe_cache_host, monkeypatch, extra_args, env
 ):
-    # Control: llama.cpp's own 1024 MiB default, however it is spelled.
     _set_env(monkeypatch, env)
     seen = _spy_shares(monkeypatch)
     _backend, cmd = _cache_launch(tmp_path, extra_args = extra_args)
 
     assert seen and seen[-1] == pytest.approx(0.53125, abs = 1e-3), seen
     assert _has_moe_cache(cmd), cmd
-
-
-# --- the no-spill log ------------------------------------------------------------------------
 
 
 def test_a_launch_with_nothing_spilled_says_so(tmp_path, _moe_cache_host, monkeypatch):
@@ -379,15 +329,10 @@ def test_a_launch_with_nothing_spilled_says_so(tmp_path, _moe_cache_host, monkey
     assert not any("resident share" in line for line in lines), lines
 
 
-# --- a zero-layer drafter whose tensors are overridden onto the card -----------------------
-
-
 def test_a_zero_layer_drafter_with_gpu_tensor_overrides_is_unpriced(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    """-otd places each matching drafter tensor on its named buffer whatever -ngld says, so
-    -ngld 0 -otd .*=CUDA0 keeps drafter weights on the card. Classified as a CPU drafter it
-    left the budget and skipped the draft tensor-placement guard; the share now abstains."""
+    """A GPU -otd keeps drafter weights on the card whatever -ngld says, so the share abstains."""
     _set_env(monkeypatch, {})
     _cmd, cpu = placement._drafter_cache_launch(
         tmp_path / "cpu", monkeypatch, ["-ngld", "0", "-otd", ".*=CPU"]
