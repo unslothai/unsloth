@@ -35,7 +35,7 @@ def _load_functions(*names):
     )
     tree = ast.parse(open(path, encoding = "utf-8").read())
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
-    namespace = {"torch": torch}
+    namespace = {"torch": torch, "os": os}
     exec(compile(ast.Module(body = nodes, type_ignores = []), path, "exec"), namespace)
     namespace.setdefault("_tag_compressed_tensors_modules", lambda model: None)
     namespace.setdefault("_route_compressed_tensors_nvfp4_to_unsloth", lambda model: False)
@@ -128,10 +128,19 @@ def test_non_compressed_tensors_models_are_left_alone():
     assert "idx" in dict(model.named_parameters())
 
 
-@pytest.mark.parametrize("fmt, says", [("float-quantized", True), ("pack-quantized", False)])
-def test_lora_on_a_decompressed_fp8_checkpoint_says_so(capsys, fmt, says):
-    # FP8 compressed-tensors (RedHatAI ...-FP8-dynamic) trains LoRA on 16-bit weights unless
-    # UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS=1: the load prints that, other formats keep their silence.
+@pytest.mark.parametrize(
+    "fmt, env, says",
+    [
+        ("float-quantized", None, "Set UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS=1"),
+        ("float-quantized", "1", "is set, but not every quantized layer"),
+        ("pack-quantized", None, None),
+    ],
+)
+def test_lora_on_a_decompressed_fp8_checkpoint_says_so(capsys, monkeypatch, fmt, env, says):
+    if env is None:
+        monkeypatch.delenv("UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS", env)
     model = _model(fmt = fmt)
     _NS["_route_compressed_tensors_fp8_to_unsloth"] = lambda model: False
     try:
@@ -139,5 +148,5 @@ def test_lora_on_a_decompressed_fp8_checkpoint_says_so(capsys, fmt, says):
     finally:
         _NS["_route_compressed_tensors_fp8_to_unsloth"] = lambda model: True
     out = capsys.readouterr().out
-    assert ("UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS=1" in out) is says
+    assert (says in out) if says else "FP8" not in out
     assert model.lin.weight.dtype == torch.bfloat16  # decompressed either way

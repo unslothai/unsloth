@@ -4182,10 +4182,20 @@ def _note_fp8_decompressed_for_lora(model):
     if _compressed_tensors_format(quant_config) != "float-quantized":
         return False
     name = getattr(getattr(model, "config", None), "_name_or_path", "") or "this model"
+    if os.environ.get("UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS") == "1":
+        # The route is all-or-nothing: one unroutable layer (or CPU weights, old unsloth_zoo) decompresses all.
+        hint = (
+            "UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS=1 is set, but not every quantized layer could use "
+            "the FP8 kernels (they need the weights on GPU), so none do."
+        )
+    else:
+        hint = (
+            "This trains faster than the FP8 kernels. Set UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS=1 "
+            "before loading to keep the base weights in FP8."
+        )
     print(
-        f"Unsloth: `{name}` is an FP8 compressed-tensors checkpoint. LoRA trains on its weights decompressed "
-        "to 16bit (about 2x the FP8 weight memory), which trains faster than the FP8 kernels. Set "
-        "UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS=1 before loading to keep the base weights in FP8."
+        f"Unsloth: `{name}` is an FP8 compressed-tensors checkpoint. LoRA trains on its weights "
+        f"decompressed to 16bit (about 2x the FP8 weight memory). {hint}"
     )
     return True
 
