@@ -39026,8 +39026,7 @@ async def openai_list_models(
 
     Lists every model available on this server -- the loaded model(s) plus
     locally available (downloaded/cached) models -- not only what is resident in
-    memory. Each entry carries a clean public id and a ``loaded`` flag. Models on
-    linked Unsloth Studio instances follow as ``@<instance>/<id>``.
+    memory. Each entry has a clean public id and a ``loaded`` flag; linked models are ``@<instance>/<id>``.
     """
     wanted = {m.strip() for m in (output_modalities or "").split(",")}
     data: list = []
@@ -54550,11 +54549,9 @@ async def openai_image_generations(
     With media auto-switch on, ``model`` names the image model to serve on and is loaded
     when it is not the resident one; with it off ``model`` stays informational."""
     if linked := await linked_instances.resolve(request, body.model):
-        # A streamed reply has no single body to rewrite; the remote answers it as it would here.
         if body.response_format == "b64_json" or body.stream:
             return await _forward_linked(request, "images/generations", linked, current_subject)
-        # The remote's URLs name its own host, which a caller of this machine may not reach:
-        # take the pixels and serve them from this gallery instead.
+        # Remote URLs name a host callers here may not reach: serve the pixels from this gallery.
         response = await linked_instances.forward(
             request,
             "images/generations",

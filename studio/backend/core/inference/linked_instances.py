@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Serve models from linked Unsloth Studio instances through this server's /v1 API.
-
-A linked model is addressed as ``@<instance>/<remote model id>``. HF org names cannot start
-with ``@``, so the prefix never shadows a local id. Requests are forwarded verbatim with the
-model id unwrapped, and the response (JSON or SSE) is passed back untouched.
-"""
+"""Linked models as ``@<instance>/<remote id>``; HF org names can't start with ``@``, so it never shadows a local id."""
 
 from __future__ import annotations
 
@@ -48,7 +43,6 @@ _TOOL_FIELDS = (
 
 
 def strip_tool_fields(body: dict, instance: dict) -> list[str]:
-    """Drop every tool field unless the instance is trusted with tools. Returns what was dropped."""
     if instance.get("allow_tools"):
         return []
     dropped = [f for f in _TOOL_FIELDS if body.get(f) not in (None, False)]
@@ -87,11 +81,6 @@ def _is_private_host(host: str) -> bool:
 
 
 def normalize_base_url(base_url: str) -> str:
-    """Validated origin without a trailing ``/`` or ``/v1``, so either form can be pasted.
-
-    Plain http is accepted only for loopback and private LAN hosts: the remote's key rides on
-    every request, so a public URL must be https (a Cloudflare tunnel already is).
-    """
     from core.inference.providers import validate_provider_base_url
 
     url = validate_provider_base_url(base_url)
@@ -143,8 +132,6 @@ def _may_use_linked(request: Request) -> bool:
 
 
 class LinkedToolsOffMiddleware:
-    """Receiving side of ``TOOLS_OFF_HEADER``. A caller can only take tools away from itself."""
-
     def __init__(self, app):
         self.app = app
 
@@ -161,7 +148,6 @@ class LinkedToolsOffMiddleware:
 
 
 async def resolve(request: Request, model: object) -> Optional[tuple[dict, str]]:
-    """``(instance, remote model id)`` when ``model`` names a linked instance, else ``None``."""
     parts = split_model(model)
     if parts is None:
         return None
@@ -207,7 +193,6 @@ def _record_usage(entry_id: str, usage: object) -> None:
 
 
 def _record_json(entry_id: str, payload: object) -> None:
-    """Reply text and usage from an OpenAI or Anthropic response body."""
     if not isinstance(payload, dict):
         return
     text = ""
@@ -222,7 +207,6 @@ def _record_json(entry_id: str, payload: object) -> None:
 
 
 def _record_sse_line(entry_id: str, line: str) -> Optional[dict]:
-    """Record one SSE line; returns the parsed event, if any."""
     if not line.startswith("data:"):
         return None
     try:
@@ -245,7 +229,6 @@ def _record_sse_line(entry_id: str, line: str) -> Optional[dict]:
     if isinstance(text, str) and text:
         api_monitor.append_reply(entry_id, text)
     elif thinking:
-        # A reasoning model's first tokens are thinking; without this TTFT waits for the answer.
         api_monitor.mark_first_token(entry_id)
     _record_usage(entry_id, event.get("usage") or (event.get("message") or {}).get("usage"))
     return event
@@ -264,10 +247,6 @@ async def forward(
     via_api_key: bool = False,
     body_overrides: Optional[dict] = None,
 ) -> Response:
-    """POST the caller's JSON body to ``<instance>/v1/<path>`` with the model id unwrapped.
-
-    Logged in the API monitor like local traffic, under the ``@instance/model`` id.
-    """
     instance, remote_model = target
     body = await request.json()
     entry_id = api_monitor.start(
@@ -286,7 +265,6 @@ async def forward(
             extra = {"instance": instance.get("name"), "fields": dropped},
         )
     stream = bool(body.get("stream"))
-    # Ask for stream usage for the monitor; drop the extra chunk unless the caller asked too.
     strip_usage = False
     if stream and path in ("chat/completions", "completions"):
         options = body.get("stream_options")
@@ -385,7 +363,6 @@ async def forward(
     )
 
 
-# Media models carry a task; only tasks whose endpoint forwards a linked id are advertised.
 FORWARDED_TASKS: frozenset[str] = frozenset({"text-to-image"})
 
 
@@ -452,7 +429,6 @@ async def _instance_catalog(instance: dict) -> list[dict]:
 
 
 async def catalog_objects(request: Optional[Request]) -> list[dict]:
-    """Every linked instance's models for /v1/models; an offline instance contributes none."""
     if request is None or not _may_use_linked(request):
         return []
     instances = await asyncio.to_thread(linked_instances_db.list_instances)
@@ -481,12 +457,10 @@ _RELAY_SAFETY_HEADERS = {
 
 
 def relayed_media_type(upstream_type: str) -> str:
-    """The content type we are willing to repeat from a remote, for a non-JSON body."""
     base = (upstream_type or "").split(";")[0].strip().lower()
     return base if base.startswith(_RELAYABLE_TYPES) else _OPAQUE_TYPE
 
 
-# Read-only endpoints an Unsloth Studio serves to an API key; a release without one just omits it.
 _INFO_PATHS = {
     "system": "/api/system",
     "hardware": "/api/system/hardware?include_details=true",
@@ -543,7 +517,6 @@ def _gpus(system: dict, hardware: dict) -> list[dict]:
 
 
 async def fetch_info(instance: dict) -> dict:
-    """Version, runtime and hardware of a linked instance. Each source is optional."""
     try:
         headers = await asyncio.to_thread(_auth_headers, instance)
     except httpx.HTTPError:

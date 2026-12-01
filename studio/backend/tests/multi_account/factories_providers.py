@@ -271,7 +271,6 @@ def seed_retirable_account(account) -> dict[str, str]:
 
 @seeder("prov-linked-instance")
 def seed_linked_instance(account) -> dict[str, str]:
-    """The linked-instance registry is the installation owner's, so the row goes in the owner's database whichever account the matrix seeds."""
     from storage import linked_instances_db
     from utils.account_context import OWNER, run_as
 
