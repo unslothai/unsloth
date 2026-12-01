@@ -41152,7 +41152,7 @@ async def openai_list_models(
 
     Lists every model available on this server -- the loaded model(s) plus
     locally available (downloaded/cached) models -- not only what is resident in
-    memory. Each entry has a clean public id and a ``loaded`` flag; linked models are ``@<instance>/<id>``.
+    memory.
     """
     wanted = {m.strip() for m in (output_modalities or "").split(",")}
     data: list = []
@@ -57201,10 +57201,8 @@ async def openai_image_generations(
     With media auto-switch on, ``model`` names the image model to serve on and is loaded
     when it is not the resident one; with it off ``model`` stays informational."""
     if linked := await linked_instances.resolve(request, body.model):
-        # jpeg / webp come back inline (or are refused for url) as they would here: the remote decides.
         if body.response_format == "b64_json" or body.stream or body.output_format != "png":
             return await _forward_linked(request, "images/generations", linked, current_subject)
-        # Remote URLs name a host callers here may not reach: serve the pixels from this gallery.
         response = await linked_instances.forward(
             request,
             "images/generations",
