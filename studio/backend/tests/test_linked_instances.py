@@ -660,6 +660,23 @@ def test_a_reply_dropped_mid_body_is_a_502_and_fails_the_monitor_entry(monkeypat
     assert any(name == "fail" for name, _, _ in monitor.calls)
 
 
+def test_a_forwarded_request_leaves_local_keep_warm_and_preview_ownership_alone(monkeypatch):
+    from core.inference import llama_keepwarm
+
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    _remote(lambda r: httpx.Response(200, json = {"choices": []}), monkeypatch)
+    body = {"model": "@wsl/a", "messages": []}
+    request = _request(body)
+
+    async def run():
+        await linked_instances.forward(
+            request, "chat/completions", await linked_instances.resolve(request, body["model"])
+        )
+
+    asyncio.run(run())
+    assert request.scope.get(llama_keepwarm._UNTRACKED_SCOPE_KEY) is True
+
+
 def test_the_tools_off_header_rides_until_the_owner_allows_tools(monkeypatch):
     row = linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
     seen = []
