@@ -46146,6 +46146,59 @@ def _inline_remote_image_url(
     return f"data:{mime};base64,{b64}", (len(b64) * 3) // 4
 
 
+# Chat clients resend every earlier image URL each turn; a fetched one must not spend the URL cap again.
+_REMOTE_IMAGE_CACHE: "collections.OrderedDict[str, tuple[float, str, int]]" = (
+    collections.OrderedDict()
+)
+_REMOTE_IMAGE_CACHE_MAX_CHARS = 64 * 1024 * 1024
+_REMOTE_IMAGE_CACHE_MAX_ENTRIES = 256
+_REMOTE_IMAGE_CACHE_TTL_S = 15 * 60
+_remote_image_cache_chars = 0
+_remote_image_cache_lock = threading.Lock()
+
+
+def _cached_remote_image(url: str) -> Optional[tuple[str, int]]:
+    global _remote_image_cache_chars
+    with _remote_image_cache_lock:
+        hit = _REMOTE_IMAGE_CACHE.pop(url, None)
+        if hit is None:
+            return None
+        now = time.monotonic()
+        if now - hit[0] > _REMOTE_IMAGE_CACHE_TTL_S:
+            _remote_image_cache_chars -= len(url) + len(hit[1])
+            return None
+        # Each use restarts the TTL, so a chat in use keeps its images.
+        _REMOTE_IMAGE_CACHE[url] = (now, hit[1], hit[2])
+        return hit[1], hit[2]
+
+
+def _remember_remote_image(url: str, data_url: str, size: int) -> None:
+    global _remote_image_cache_chars
+    chars = len(url) + len(data_url)
+    if chars > _REMOTE_IMAGE_CACHE_MAX_CHARS:
+        return
+    # The fetch accepts any 200 body; keep only one that decodes, so a retry refetches.
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(base64.b64decode(data_url.partition(",")[2]))) as img:
+            img.load()
+    except Exception:
+        return
+    with _remote_image_cache_lock:
+        old = _REMOTE_IMAGE_CACHE.pop(url, None)
+        if old is not None:
+            _remote_image_cache_chars -= len(url) + len(old[1])
+        _REMOTE_IMAGE_CACHE[url] = (time.monotonic(), data_url, size)
+        _remote_image_cache_chars += chars
+        while (
+            _remote_image_cache_chars > _REMOTE_IMAGE_CACHE_MAX_CHARS
+            or len(_REMOTE_IMAGE_CACHE) > _REMOTE_IMAGE_CACHE_MAX_ENTRIES
+        ):
+            key, (_, dropped, _) = _REMOTE_IMAGE_CACHE.popitem(last = False)
+            _remote_image_cache_chars -= len(key) + len(dropped)
+
+
 class _RemoteImageFetches:
     """One request's remote image budget: bytes, URL count and a shared deadline."""
 
@@ -46159,6 +46212,13 @@ class _RemoteImageFetches:
         scheme = _image_url_scheme(url)
         if not scheme:
             return url
+        cached = _cached_remote_image(url) if scheme == "https" else None
+        if cached is not None:
+            # Still spend bytes: they bound what the request inlines, fetched or not.
+            if cached[1] > self.remaining_bytes:
+                raise HTTPException(status_code = 400, detail = _REMOTE_IMAGE_FETCH_REFUSAL)
+            self.remaining_bytes -= cached[1]
+            return cached[0]
         # A zero max_bytes value means no limit to some fetch callers.
         if self.remaining_bytes <= 0 or self.remaining_fetches <= 0:
             raise HTTPException(
@@ -46174,6 +46234,7 @@ class _RemoteImageFetches:
             self.deadline = time.monotonic() + _REMOTE_IMAGE_REQUEST_DEADLINE_S
         data_url, spent = _inline_remote_image_url(url, scheme, self.remaining_bytes, self.deadline)
         self.remaining_bytes -= spent
+        _remember_remote_image(url, data_url, spent)
         return data_url
 
 
