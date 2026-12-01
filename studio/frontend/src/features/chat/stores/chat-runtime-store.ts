@@ -3145,7 +3145,6 @@ type ChatRuntimeStore = {
     modelId: string,
     forgotten?: Partial<Record<string, number>> | null,
   ) => void;
-  /** After a Forget, returns each new-chat slider still on its forgotten value to the model's own. */
   returnForgottenSamplingToModel: (
     modelId: string,
     forgotten: Partial<Record<string, number>>,
@@ -3606,7 +3605,6 @@ function getParamsByModelAfterEdit(
   return recorded ?? outgoing;
 }
 
-// An edit newer than a pending Forget is the user's latest choice, so the Forget skips it.
 function keepEditedSamplingFromForget(
   state: ChatRuntimeStore,
   modelId: string,
@@ -6134,7 +6132,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         new Set<string>(SAVED_SAMPLING_KEYS);
       samplingForgetsInFlight.delete(modelId);
       const row = state.paramsByModel[modelId];
-      // A slider moved off its saved value since is the user's newer choice, not the saved one.
       for (const key of forgotten && row ? [...keys] : []) {
         const field = (key === "minPMode" ? "minP" : key) as keyof PersistedInferenceParams;
         const saved = forgotten?.[field];
@@ -6142,7 +6139,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           keys.delete(key);
         }
       }
-      // A chat still loading its settings has none of these values yet.
       const chatOpen =
         state.activeThreadId !== null &&
         state.activeThreadId === threadScopedSettingsThreadId;

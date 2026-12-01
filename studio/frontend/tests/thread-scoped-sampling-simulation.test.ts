@@ -569,14 +569,12 @@ test("Forget returns a new chat's forgotten sliders to the model's own", async (
   const forgotten = { temperature: 0.9, topP: 0.5, topK: 12, presencePenalty: 0.6 };
   w.store().setParams({ ...w.store().params, ...forgotten });
   w.store().setRememberedParamsForModel(QWEN, forgotten);
-  // Moved off the saved value before Forget: the user's newer choice.
   w.store().setParams({ ...w.store().params, topK: 17 });
   await settle(w.mod, tick);
 
   w.store().forgetRememberedSamplingForModel(QWEN, forgotten);
   assert.equal(w.store().paramsByModel[QWEN]?.topK, 17);
   assert.equal(w.store().paramsByModel[QWEN]?.temperature, undefined);
-  // Moved while Forget was saving.
   w.store().setParams({ ...w.store().params, topP: 0.77 });
   await w.store().returnForgottenSamplingToModel(LLAMA, forgotten, MODEL_DEFAULTS);
   assert.equal(w.store().params.temperature, 0.9);

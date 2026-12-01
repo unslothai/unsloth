@@ -164,7 +164,6 @@ export default function SamplingFooter({
     if (!stillOn()) {
       return null;
     }
-    // Qwen3's recommendation depends on the thinking mode, layered on as the load paths do.
     const qwen = status.supports_reasoning
       ? qwenThinking(
           modelId,
