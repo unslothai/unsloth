@@ -12,7 +12,6 @@ const page = readSrc("features/images/images-page.tsx");
 // Chat, loaded models, video, settings and the hub call these too: they must stay on this machine.
 const SHARED = [
   "getDiffusionStatus",
-  "getDiffusionDownloadPlan",
   "unloadDiffusionModel",
   "listDiffusionLoras",
   "getGallery",
@@ -27,7 +26,7 @@ const body = (name: string) => {
 };
 
 test("shared Images calls stay on this machine unless a machine is passed", () => {
-  for (const name of SHARED) {
+  for (const name of [...SHARED, "getDiffusionDownloadPlan"]) {
     const fn = body(name);
     assert.match(fn, /machine: string \| null = null/, name);
     assert.ok(fn.includes("at(machine, "), name);
@@ -74,4 +73,16 @@ test("linked reloads skip local staging and remote evictions stay off local runt
   assert.doesNotMatch(page, /loadOrStage\([^)]*\breloadSource\(/);
   assert.equal((page.match(/linkedOrReloadSource\(l\.repoId\)/g) ?? []).length, 2);
   assert.match(page, /if \(!getImagesMachine\(\)\) resyncEvicted\(pendingEvicted\.current, "image"\);/);
+});
+
+test("download plans stay on this machine, where staging downloads", () => {
+  const imported = page.slice(page.lastIndexOf("import {", page.indexOf('} from "./api";')), page.indexOf('} from "./api";'));
+  assert.match(imported, /\bgetDiffusionDownloadPlan,/);
+  assert.doesNotMatch(page, /getDiffusionDownloadPlan,\n[^}]*\} = onImagesMachine;/);
+});
+
+test("a download-only pick never moves the page, and the first linked load drops local GPU and LoRA picks", () => {
+  assert.match(page, /if \(!downloadOnlyPick && machine !== getImagesMachine\(\)\) \{/);
+  assert.match(page, /const baked = adaptersMachine\.current === machine \? bakedLorasFor\(repoId, preserveSelection\) : \[\];/);
+  assert.match(page, /!machine &&\s+selectedGpu !== "auto" &&\s+localGpuChoices\.some/);
 });

@@ -345,6 +345,7 @@ import {
   galleryThumbnailUrl,
   generateDiffusionImage,
   getDiffusionLoadProgress,
+  getDiffusionDownloadPlan,
   getImagesMachine,
   onImagesMachine,
   setImagesMachine,
@@ -515,7 +516,6 @@ const {
   getGallery,
   listDiffusionLoras,
   setGalleryImageFlags,
-  getDiffusionDownloadPlan,
   unloadDiffusionModel,
 } = onImagesMachine;
 
@@ -3473,6 +3473,11 @@ export function ImagesPage({
     [],
   );
 
+  // The machine the LoRA picks belong to; it trails a switch by one render.
+  const adaptersMachine = useRef(imagesMachine);
+  useEffect(() => {
+    adaptersMachine.current = imagesMachine;
+  }, [imagesMachine]);
   // These are this machine's cards; a linked machine picks its own.
   const gpuChoices = imagesMachine ? NO_GPU_CHOICES : localGpuChoices;
   const imagesMachineName = useLinkedMachinesStore((state) =>
@@ -4011,7 +4016,9 @@ export function ImagesPage({
 
   const currentLoadAdvanced = useCallback(
     (repoId: string, familyOverrideRequired = true, preserveSelection = false): LoadAdvanced => {
-      const baked = bakedLorasFor(repoId, preserveSelection);
+      const machine = getImagesMachine();
+      // Read from the module, not state: a pick that just switched machines loads before the next render.
+      const baked = adaptersMachine.current === machine ? bakedLorasFor(repoId, preserveSelection) : [];
       return {
         cpu_offload: cpuOffload,
         speed_mode: speedMode === "auto" ? undefined : speedMode,
@@ -4025,8 +4032,9 @@ export function ImagesPage({
         family_override: familyOverrideRequired ? explicitFamily(familyOverride) : undefined,
         loras: baked.length > 0 ? baked : undefined,
         gpu_ids:
+          !machine &&
           selectedGpu !== "auto" &&
-          gpuChoices.some((d) => String(d.index) === selectedGpu)
+          localGpuChoices.some((d) => String(d.index) === selectedGpu)
             ? [Number(selectedGpu)]
             : undefined,
         text_encoder_file: (() => {
@@ -4048,7 +4056,7 @@ export function ImagesPage({
       transformerCache,
       familyOverride,
       selectedGpu,
-      gpuChoices,
+      localGpuChoices,
       textEncoderFiles,
       vaeFile,
     ],
@@ -4426,6 +4434,7 @@ export function ImagesPage({
   }, [active, runStagedLoad]);
 
   // Image models can need a separate text encoder/VAE repo, so plan on every Hub pick.
+  // Always this machine's plan: staging downloads here, and linked loads never stage.
   const requestDownloadPlan = useCallback(
     (
       repoId: string,
@@ -4930,7 +4939,7 @@ export function ImagesPage({
         refuseLinkedDownloadOnly();
         return;
       }
-      if (machine !== getImagesMachine()) {
+      if (!downloadOnlyPick && machine !== getImagesMachine()) {
         if (busy !== null || queueWaiting || queueRunningId !== null) return;
         switchImagesMachine(machine);
       }

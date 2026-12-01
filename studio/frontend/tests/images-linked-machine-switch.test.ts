@@ -8,7 +8,7 @@ import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 
 const src = readSrc("features/images/images-page.tsx");
-const start = src.indexOf("if (machine !== getImagesMachine()) {");
+const start = src.indexOf("if (!downloadOnlyPick && machine !== getImagesMachine()) {");
 const block = src.slice(start, src.indexOf("const meta: ModelSelectorChangeMeta", start));
 
 test("a machine switch is refused while a load, generation or queued run is active", () => {
