@@ -1092,8 +1092,6 @@ def test_fused_split_is_row_slices_of_the_same_bytes():
 
 @pytest.mark.parametrize("packed", [True, False])
 def test_gguf_only_folder_config_comes_from_the_gguf(tmp_path, packed):
-    # A GGUF-only repo (unsloth/Qwen3.5-4B-GGUF) has no usable config.json: the loaders' own
-    # `AutoConfig.from_pretrained(model_name)` probe must read the GGUF for a dense load too, not only a packed one.
     from transformers import AutoConfig
 
     _write_llama_gguf(tmp_path / "tiny.gguf")
@@ -1108,6 +1106,6 @@ def test_gguf_only_folder_config_comes_from_the_gguf(tmp_path, packed):
         kwargs[gp.GGUF_PACKED_KWARG] = True
     loader(str(tmp_path), **kwargs)
     assert seen == ["llama"]
-    # Outside the load the folder is a plain path again: no GGUF is read behind a caller's back.
+    # After the load, the folder is a plain path again: the GGUF scope must not leak.
     with pytest.raises(Exception):
         AutoConfig.from_pretrained(str(tmp_path))

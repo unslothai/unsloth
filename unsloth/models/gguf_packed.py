@@ -716,15 +716,12 @@ def check_gguf_packed_request(
     return True
 
 
-# (model name, gguf_file) of the GGUF load in progress: its configs come from the GGUF itself.
 _GGUF_CONFIG_SOURCE = contextvars.ContextVar("_unsloth_gguf_packed_config_source", default = None)
 _AUTOCONFIG_HOOKED = []
 
 
 def _install_autoconfig_hook():
-    """Within a GGUF load, `AutoConfig.from_pretrained(<that repo>)` reads the GGUF's metadata. A GGUF repo may
-    ship the source model's config.json (Qwen3.8 ships its vision-language one), whose module names the GGUF's
-    tensor map does not produce."""
+    """In a GGUF load, AutoConfig reads the GGUF for that repo: its own config.json may name modules the GGUF lacks."""
     if _AUTOCONFIG_HOOKED:
         return
     from transformers import AutoConfig
@@ -748,9 +745,7 @@ def _install_autoconfig_hook():
 
 
 def gguf_packed_config_scope(fn):
-    """Decorator for the loaders' `from_pretrained`: a `gguf_file` load, packed or dense, takes its config from
-    the GGUF. A GGUF-only repo (unsloth/Qwen3.5-4B-GGUF) has no usable config.json, so the loader's own
-    `AutoConfig.from_pretrained(model_name)` probe fails without the file."""
+    """Config for `gguf_file` loads, packed or dense, comes from the GGUF: GGUF-only repos lack a usable config.json."""
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
