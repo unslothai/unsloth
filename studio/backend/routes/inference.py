@@ -15961,7 +15961,6 @@ def _build_default_spec_draft_n_max(extras: Optional[list[str]] = None) -> int:
         None,
     )
     if inherited is not None:
-        # std::stoi, as the guard parsed it: "2 tokens" is 2.
         return _stoi_prefix(inherited)
     try:
         binary = LlamaCppBackend._exec_path_for_launch(LlamaCppBackend._find_llama_server_binary())
@@ -16233,10 +16232,8 @@ def _gguf_memory_breakdown(
     def _files_bytes_with(extra: tuple[str, ...]) -> Optional[int]:
         probe_extras = list(extras)
         if extra == _DRAFT_FORCE_CPU_ARGS:
-            # The CPU counterfactual has to BE a CPU placement: a GPU -otd keeps drafter
-            # tensors on the card whatever -ngld says (_extra_args_draft_offloaded_to_cpu
-            # reads it so), and left in, both probes charge the drafter and the
-            # difference -- the whole drafter charge -- comes out 0.
+            # The CPU counterfactual must be a real CPU placement: a GPU -otd keeps the
+            # drafter on the card whatever -ngld says, so both probes would charge it.
             from core.inference.llama_cpp import LlamaCppBackend, _DRAFT_TENSOR_OVERRIDE_FLAGS
             stripped = LlamaCppBackend._without_flags(probe_extras, _DRAFT_TENSOR_OVERRIDE_FLAGS)
             if stripped is not None:

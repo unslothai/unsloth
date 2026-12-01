@@ -997,10 +997,7 @@ def fit_target_margin_in(
 def fit_target_is_per_device(
     args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> bool:
-    """Whether the effective ``--fit-target`` (same precedence as ``fit_target_margin_in``)
-    lists different margins for different devices. llama.cpp applies such a list
-    positionally (``fit_params_target[i]``, common/arg.cpp), so which entry a given card
-    gets depends on its device index in the child."""
+    """True when the effective --fit-target differs per device (positional, common/arg.cpp)."""
     raw_value = _last_flag_value(args, _FIT_TARGET_FLAGS)
     if raw_value is None and env:
         raw_value = env.get("LLAMA_ARG_FIT_TARGET")
@@ -1016,12 +1013,7 @@ def fit_target_is_per_device(
 def fit_target_first_device_margin_in(
     args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> Optional[float]:
-    """Device 0's ``--fit-target`` margin (same precedence as ``fit_target_margin_in``).
-
-    Every occurrence writes entry 0, a single value by broadcast and a list positionally
-    (``fit_params_target[i]``, common/arg.cpp), so the last one alone decides it. A child
-    with one model device only reads ``margins_s[0]`` (common/fit.cpp). ``None`` when
-    nothing readable is set."""
+    """Entry 0 of the last --fit-target (or its broadcast value); None if unset or unreadable."""
     raw_value = _last_flag_value(args, _FIT_TARGET_FLAGS)
     if raw_value is None and env:
         raw_value = env.get("LLAMA_ARG_FIT_TARGET")

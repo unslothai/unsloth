@@ -3030,8 +3030,7 @@ class TestTheCarveOutDecidesTheUnifiedMemoryEnv:
 
 
 class TestCompanionNamesOnAnUncoveredCard:
-    """A device name in the extras on the card the gate dropped must not widen the
-    automatic pin back onto it: the child's HSA enumeration dies on that agent."""
+    """A name on a gate-dropped card must not widen the pin back on (HSA dies on that agent)."""
 
     @pytest.mark.parametrize(
         "extra",

@@ -2402,9 +2402,7 @@ class TestDrafterAccounting:
     def test_a_gpu_draft_tensor_override_keeps_the_drafter_charge(
         self, config, gqa_gguf, monkeypatch, override
     ):
-        # The CPU counterfactual must be a CPU placement: a GPU -otd left in it reads as
-        # on the card (_extra_args_draft_offloaded_to_cpu), both probes charge the
-        # drafter, and the difference -- the whole drafter charge -- came out 0.
+        # The counterfactual must place the drafter on CPU, or both probes charge it.
         drafter_bytes = os.path.getsize(config.gguf_mtp_file)
 
         def _files(
@@ -2425,7 +2423,6 @@ class TestDrafterAccounting:
         assert overridden.drafter_runtime_bytes == default.drafter_runtime_bytes
         assert overridden.total_bytes == default.total_bytes
         assert overridden.drafter_kv_unsized is default.drafter_kv_unsized
-        # The CPU counterfactual itself still prices zero layers as off the card.
         zero = ri._gguf_memory_breakdown(
             config,
             gqa_gguf,
@@ -3065,8 +3062,7 @@ class TestInheritedEnvironment:
 
     @pytest.mark.parametrize("depth", ["7.0", "7 tokens", "7abc"])
     def test_an_inherited_draft_depth_reads_like_std_stoi(self, bare, gqa_gguf, monkeypatch, depth):
-        # _is_positive_int admits std::stoi's leading digits; int() on the same value
-        # raised, so the estimate must read the 7 the child drafts at.
+        # Parse the depth like std::stoi (arg.cpp), as the child does: int() raised on "7.0".
         monkeypatch.delenv("LLAMA_ARG_DRAFT_MAX", raising = False)
         monkeypatch.setenv("LLAMA_ARG_SPEC_DRAFT_N_MAX", depth)
         owned = ["--spec-type", "draft-mtp"]

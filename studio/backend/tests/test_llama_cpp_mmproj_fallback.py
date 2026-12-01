@@ -181,16 +181,11 @@ class TestMmprojCpuOffload:
         ],
     )
     def test_a_named_device_after_an_offload_off_still_gets_the_cpu_retry(self, extra, env):
-        """A named --mmproj-device / MTMD_BACKEND_DEVICE turns GPU offload back on
-        (mmproj_use_gpu = true, common/arg.cpp), so the projector is on the card and the
-        CPU-projector retry is the rung that can keep vision. The legacy resolver read the
-        earlier offload-off and skipped it."""
+        """A named device after an offload-off re-enables GPU offload, so the CPU retry applies."""
         cmd = _VISION_CMD + extra
         retry = _mmproj_cpu(cmd, env)
         assert retry is not None
         assert retry[: len(cmd)] == cmd
-        # Last wins: the appended pin follows the named device, and the retry's own
-        # placement replays to host RAM.
         assert retry[-1] == "--no-mmproj-offload"
         assert _mmproj_placement(retry, env) == "host"
 
@@ -204,7 +199,6 @@ class TestMmprojCpuOffload:
         ids = ["device_none_after_offload", "none_after_named", "env_none_after_env_on"],
     )
     def test_a_projector_already_in_host_ram_skips_the_futile_retry(self, extra, env):
-        # Controls: device none clears mmproj_use_gpu whatever came before.
         assert _mmproj_cpu(_VISION_CMD + extra, env) is None
 
 

@@ -1931,9 +1931,6 @@ def test_an_integrated_cuda_soc_is_never_counted_twice(platform, monkeypatch):
     assert _mode(platform, "nvidia_discrete", 40 * GIB, 32 * 1024, monkeypatch) is None
 
 
-# ------------------------- placements the resident share abstains on, at the launch
-
-
 def _placed_launch(
     tmp_path,
     monkeypatch,
@@ -1947,8 +1944,7 @@ def _placed_launch(
     mmproj_gib = 0,
     expert_gib = 0,
 ):
-    """One real launch (mocked GPU and Popen) through the load-mode fit. Returns the
-    last --load-mode it emitted, or None when it kept llama.cpp's default loader."""
+    """Last --load-mode emitted by one mocked launch, or None for llama.cpp's default loader."""
     import os
     import sys
     from pathlib import Path
@@ -2012,7 +2008,6 @@ def _placed_launch(
     return modes[-1] if modes else None
 
 
-# 20 GiB target and a 16 GiB separate drafter on a 38,000 MiB card with 12 GiB of RAM.
 _DRAFTER = dict(target_gib = 20, draft_gib = 16, free_mib = 38_000, ram_gib = 12)
 
 
@@ -2028,9 +2023,7 @@ _DRAFTER = dict(target_gib = 20, draft_gib = 16, free_mib = 38_000, ram_gib = 12
     ],
 )
 def test_draft_tensors_on_the_host_keep_the_default_loader(tmp_path, monkeypatch, extra_args, env):
-    """Draft tensor overrides and draft CPU-MoE controls move drafter weights into host
-    RAM whatever -ngld says, while mtp_bytes credits the whole drafter to the card. 16
-    GiB of drafter cannot sit pinned in 12 GiB of RAM, so the fit must not pick none."""
+    """Host-held drafter weights: mtp_bytes still charges them whole, and 16 GiB exceeds 12 GiB of RAM."""
     assert _placed_launch(tmp_path, monkeypatch, extra_args = extra_args, env = env, **_DRAFTER) is None
 
 
@@ -2040,7 +2033,6 @@ def test_draft_tensors_on_the_host_keep_the_default_loader(tmp_path, monkeypatch
     ids = ["gpu_drafter", "ncmoed_zero", "env_zero"],
 )
 def test_an_ordinary_gpu_drafter_still_takes_none(tmp_path, monkeypatch, extra_args, env):
-    """Negative control: a drafter whole on the card fits VRAM, so the pick stands."""
     assert (
         _placed_launch(tmp_path, monkeypatch, extra_args = extra_args, env = env, **_DRAFTER)
         == FIT_MODE
@@ -2060,9 +2052,7 @@ def test_an_ordinary_gpu_drafter_still_takes_none(tmp_path, monkeypatch, extra_a
 def test_a_drafter_pinned_to_a_gpu_device_keeps_the_default_loader(
     tmp_path, monkeypatch, extra_args, ram_gib
 ):
-    """A separate drafter on a named GPU may be a companion card or an integrated GPU
-    drawing on host RAM (16 GiB of drafter over 12 GiB here), while mtp_bytes prices it
-    on these cards. The resident share abstains on that pin, and so does the load mode."""
+    """A GPU-pinned drafter may be a companion card or an iGPU on host RAM: the share abstains."""
     assert (
         _placed_launch(
             tmp_path, monkeypatch, extra_args = extra_args, **{**_DRAFTER, "ram_gib": ram_gib}
@@ -2085,8 +2075,7 @@ def test_a_drafter_pinned_to_a_gpu_device_keeps_the_default_loader(
 def test_a_cpu_or_zero_layer_drafter_pin_is_priced_on_the_host(
     tmp_path, monkeypatch, extra_args, ram_gib, expected
 ):
-    """Controls: a CPU / none pin and -ngld 0 put the whole drafter in host RAM, which the
-    fit already prices, so the pick follows the RAM: none with room, the default without."""
+    """A drafter in host RAM (CPU pin or -ngld 0) is priced: none with room, the default without."""
     assert (
         _placed_launch(
             tmp_path, monkeypatch, extra_args = extra_args, **{**_DRAFTER, "ram_gib": ram_gib}
@@ -2095,7 +2084,6 @@ def test_a_cpu_or_zero_layer_drafter_pin_is_priced_on_the_host(
     )
 
 
-# 20 GiB target and an 8 GiB projector on a 40,000 MiB card with 4 GiB of RAM.
 _PROJECTOR = dict(target_gib = 20, mmproj_gib = 8, free_mib = 40_000, ram_gib = 4)
 
 
@@ -2111,17 +2099,13 @@ _PROJECTOR = dict(target_gib = 20, mmproj_gib = 8, free_mib = 40_000, ram_gib = 
 def test_a_projector_on_a_named_device_keeps_the_default_loader(
     tmp_path, monkeypatch, extra_args, env
 ):
-    """--mmproj-device none / CPU keeps the projector in host RAM and a GPU name may be
-    a companion card, while the footprint charges it to the pooled VRAM. The resident
-    share abstains there, and so does the load mode."""
+    """A projector on a named device may sit in host RAM or on a companion card: the share abstains."""
     assert (
         _placed_launch(tmp_path, monkeypatch, extra_args = extra_args, env = env, **_PROJECTOR) is None
     )
 
 
 def test_no_projector_device_still_takes_none(tmp_path, monkeypatch):
-    """Negative controls: the same projector with no device named, and a device named
-    with no projector configured."""
     assert _placed_launch(tmp_path, monkeypatch, **_PROJECTOR) == FIT_MODE
     assert (
         _placed_launch(
@@ -2134,7 +2118,6 @@ def test_no_projector_device_still_takes_none(tmp_path, monkeypatch):
     )
 
 
-# An 80 GiB MoE with 60 GiB of routed experts on a 90,000 MiB card with 16 GiB of RAM.
 _CACHED = dict(target_gib = 80, expert_gib = 60, free_mib = 90_000, ram_gib = 16)
 
 
@@ -2149,8 +2132,7 @@ _CACHED = dict(target_gib = 80, expert_gib = 60, free_mib = 90_000, ram_gib = 16
     ],
 )
 def test_a_pass_through_moe_cache_keeps_the_default_loader(tmp_path, monkeypatch, extra_args, env):
-    """A pass-through MoE cache keeps the routed experts in host RAM (60 GiB here, over
-    16 GiB of RAM) while the footprint credits them to the card."""
+    """A pass-through MoE cache keeps experts in host RAM while the footprint credits them to the card."""
     assert _placed_launch(tmp_path, monkeypatch, extra_args = extra_args, env = env, **_CACHED) is None
 
 
@@ -2160,13 +2142,11 @@ def test_a_pass_through_moe_cache_keeps_the_default_loader(tmp_path, monkeypatch
         ([], {}),
         (["--moe-cache-mib", "0"], {}),
         ([], {"LLAMA_ARG_MOE_CACHE_MIB": "0"}),
-        # argv beats env: "0" in argv disables an inherited auto.
         (["--moe-cache-mib", "0"], {"LLAMA_ARG_MOE_CACHE_MIB": "auto"}),
     ],
     ids = ["no_cache", "argv_zero", "env_zero", "argv_zero_over_env"],
 )
 def test_no_moe_cache_still_takes_none(tmp_path, monkeypatch, extra_args, env):
-    """Negative control: with the cache off every expert is on the card, which fits."""
     assert (
         _placed_launch(tmp_path, monkeypatch, extra_args = extra_args, env = env, **_CACHED) == FIT_MODE
     )
@@ -2188,8 +2168,7 @@ def test_no_moe_cache_still_takes_none(tmp_path, monkeypatch, extra_args, env):
 def test_a_cpu_projector_takes_none_only_when_ram_holds_it(
     tmp_path, monkeypatch, extra_args, env, ram_gib, expected
 ):
-    """--mmproj-device none is the --no-mmproj-offload placement (common/arg.cpp), so the
-    8 GiB projector is charged to host RAM: the default loader below the line, none above."""
+    """--mmproj-device none is --no-mmproj-offload (common/arg.cpp); the projector is charged to RAM."""
     assert (
         _placed_launch(
             tmp_path,
@@ -2210,7 +2189,7 @@ def test_a_cpu_projector_takes_none_only_when_ram_holds_it(
 def test_an_unresolved_projector_device_keeps_the_default_loader_with_room(
     tmp_path, monkeypatch, extra_args
 ):
-    """Controls: a named projector device, which this fit cannot place, still abstains."""
+    """A named projector device this fit cannot place abstains, even with RAM to spare."""
     assert (
         _placed_launch(
             tmp_path, monkeypatch, extra_args = extra_args, **{**_PROJECTOR, "ram_gib": 64}
@@ -2231,9 +2210,7 @@ def test_an_unresolved_projector_device_keeps_the_default_loader_with_room(
 def test_a_projector_offloaded_after_none_is_priced_on_the_card(
     tmp_path, monkeypatch, extra_args, env
 ):
-    """A later --mmproj-offload puts the projector on the model's device (the resolver's
-    "default"), the placement the budget charged: the fit prices it like a bare offload
-    instead of abstaining on the raw none token."""
+    """A later --mmproj-offload resolves to the model's device: price it, not the raw none token."""
     assert (
         _placed_launch(
             tmp_path,

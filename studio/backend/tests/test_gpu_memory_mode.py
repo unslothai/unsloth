@@ -438,7 +438,6 @@ def test_zero_offload_mask_honors_device_pin_spellings():
     # llama-server aborts on a device pin it cannot see, in any of its spellings.
     load_src = _load_model_source()
     assert "self._zero_offload_keeps_gpu_visible(cmd, env)" in load_src
-    # Behavioural, not source text: the names now live in the one device-list enumeration.
     pin = LlamaCppBackend._cmd_has_gpu_device_pin
     for flag in ("--device", "-dev", "--spec-draft-device", "-devd", "--device-draft"):
         assert pin(["llama-server", flag, "CUDA0"], {}) is True
@@ -1395,8 +1394,7 @@ def test_zero_offload_flag_true_with_device_pin(device_args):
     ],
 )
 def test_zero_offload_flag_true_with_an_overridden_gpu_device(device_args, env):
-    # arg.cpp resolves every device value it reads (env first), so the GPU named before
-    # the final cpu / none must stay visible: the server can still hold VRAM.
+    # A GPU named before a final cpu/none stays visible: the server can still hold VRAM.
     cmd = ["llama-server", "-m", "model.gguf", "--gpu-layers", "0", *device_args]
     assert LlamaCppBackend._zero_offload_gpu_flag(cmd, [(0, 8000, 24000)], env) is True
 

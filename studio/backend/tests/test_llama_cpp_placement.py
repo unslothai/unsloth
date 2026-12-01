@@ -101,7 +101,7 @@ def _pinned_host_ram(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _no_real_torch_device_probe(monkeypatch):
-    # A pinned launch unhides the host's GPUs; the shared-memory probe must not reach real torch.
+    # A pinned launch unhides the host's GPUs; the probe must not reach real torch.
     from utils.hardware import nvidia
 
     real = nvidia.cuda_device_info_or_torch
@@ -897,9 +897,7 @@ def test_a_post_rename_build_ignores_the_legacy_depth_variable(tmp_path, monkeyp
 
 @pytest.mark.parametrize("depth", ["32.0", "32 tokens", "32abc", " 32"])
 def test_an_inherited_draft_depth_reads_like_std_stoi(tmp_path, monkeypatch, depth):
-    # The depth guard (_is_positive_int) reads std::stoi's leading digits, as arg.cpp
-    # does; converting what it admitted with int() raised on "32.0" and aborted the
-    # GPU planning, so the rollback reserve must come from the same 32 the child drafts.
+    # Parse the depth like std::stoi (arg.cpp), as the child does: int() raised on "32.0".
     backend, gguf, _sidecar = _hybrid_reserve_backend(
         tmp_path,
         caps = {
@@ -4757,8 +4755,7 @@ def test_a_fully_resident_moe_keeps_the_default_micro_batch(tmp_path, _discrete_
 def test_a_fit_on_load_raises_the_micro_batch_only_when_the_fitter_spills(
     tmp_path, _discrete_linux_host, footprint_mib, expect_ub
 ):
-    """--fit on spills only past free VRAM less the 1024 MiB --fit-target, not Unsloth's
-    3% reserve (#12951: -ub 2048 on a fully resident 8k load)."""
+    """--fit spills only past free VRAM less the 1024 MiB --fit-target, not the 3% reserve (#12951)."""
     _mib = 1024 * 1024
     # Weights + compute buffer (512) + CUDA context (320) + KV (256) = footprint_mib.
     size_mib = footprint_mib - 512 - 320 - 256
@@ -4780,8 +4777,7 @@ def _fit_on_moe(
     kv_mib = 256,
     memory = None,
 ):
-    # The stub GGUF has no tensors to scan, so no expert bytes: residency has to come from
-    # the fitter's shortfall alone.
+    # The stub GGUF has no tensors, so residency comes from the fitter's shortfall alone.
     _mib = 1024 * 1024
     size_mib = footprint_mib - 512 - 320 - kv_mib
     backend, gguf = _moe_backend(
@@ -4824,7 +4820,6 @@ def _fit_on_moe(
 def test_a_lower_fit_target_is_the_fitters_margin(
     tmp_path, _discrete_linux_host, monkeypatch, extra_args, env, expect_ub
 ):
-    """A pass-through or inherited --fit-target is the margin the fitter keeps."""
     for key, value in env.items():
         monkeypatch.setenv(key, value)
     backend, gguf = _fit_on_moe(tmp_path, 89_200)
@@ -4846,7 +4841,6 @@ def test_a_lower_fit_target_is_the_fitters_margin(
 def test_a_host_only_kv_cache_is_not_charged_to_the_fitter(
     tmp_path, _discrete_linux_host, monkeypatch, extra_args, env, expect_ub
 ):
-    """--no-kv-offload keeps the KV cache off the fitter's VRAM budget."""
     for key, value in env.items():
         monkeypatch.setenv(key, value)
     backend, gguf = _fit_on_moe(tmp_path, 90_000, kv_mib = 2048)
@@ -4899,8 +4893,7 @@ def test_a_pass_through_device_restriction_is_not_pooled(
 def test_a_larger_pass_through_parallel_is_not_certified_resident(
     tmp_path, _discrete_linux_host, monkeypatch, extra_args, env, expect_ub
 ):
-    """A later --parallel wins over Unsloth's and grows terms priced at its slot count;
-    the env twin loses to the emitted --parallel."""
+    """A later --parallel wins over Unsloth's and grows the terms priced at its slot count."""
     monkeypatch.delenv("LLAMA_ARG_N_PARALLEL", raising = False)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
@@ -4919,7 +4912,6 @@ def test_a_larger_pass_through_parallel_is_not_certified_resident(
         (["-ncmoe", "4abc"], {}, ["2048"]),
         (["--n-cpu-moe", "4 layers"], {}, ["2048"]),
         ([], {"LLAMA_ARG_N_CPU_MOE": "4abc"}, ["2048"]),
-        # Controls: zero places nothing, so the fitter's resident verdict stands.
         (["-ncmoe", "0"], {}, []),
         ([], {"LLAMA_ARG_N_CPU_MOE": "0abc"}, []),
     ],
@@ -4935,8 +4927,7 @@ def test_a_larger_pass_through_parallel_is_not_certified_resident(
 def test_a_pass_through_cpu_moe_count_is_not_certified_resident(
     tmp_path, _discrete_linux_host, monkeypatch, extra_args, env, expect_ub
 ):
-    """An explicit CPU-MoE count keeps those experts in host RAM whatever the fitter would
-    do, so the spill micro-batch still applies; a numeric-prefix count is the same count."""
+    """A pass-through CPU-MoE count keeps those experts in host RAM, so the spill micro-batch applies."""
     monkeypatch.delenv("LLAMA_ARG_N_CPU_MOE", raising = False)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
@@ -4971,8 +4962,7 @@ def test_a_pass_through_cpu_moe_count_is_not_certified_resident(
 def test_a_pass_through_moe_cache_is_not_certified_resident(
     tmp_path, _discrete_linux_host, monkeypatch, extra_args, env, expect_ub
 ):
-    """A pass-through MoE cache takes VRAM the residency terms do not price and keeps the
-    routed experts in host RAM, so the spill micro-batch still applies; "0" turns it off."""
+    """A pass-through MoE cache takes VRAM the residency terms do not price, so the spill micro-batch applies."""
     monkeypatch.delenv("LLAMA_ARG_MOE_CACHE_MIB", raising = False)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
@@ -4986,7 +4976,6 @@ def test_a_pass_through_moe_cache_is_not_certified_resident(
 @pytest.mark.parametrize(
     "extra_args, expect_ub",
     [
-        # A --fit-ctx Studio did not emit abstains (_fit_ctx_overridden).
         (["--fit-ctx", "1024"], ["2048"]),
         (["-c", "0"], ["2048"]),
         (["-c", "0", "--fit-ctx", "1024"], ["2048"]),
@@ -4997,8 +4986,7 @@ def test_a_pass_through_moe_cache_is_not_certified_resident(
 def test_a_pass_through_zero_ctx_is_not_certified_resident(
     tmp_path, _discrete_linux_host, extra_args, expect_ub
 ):
-    """A later -c 0 lets llama.cpp choose a context the check never priced, and a --fit-ctx
-    Unsloth did not emit leaves the fit unpriced too, so both keep the raise."""
+    """A later -c 0, or a --fit-ctx Unsloth did not emit, leaves the context unpriced."""
     backend, gguf = _fit_on_moe(tmp_path, 88_000)
     cmd = _launch(backend, gguf, n_ctx = 8192, n_parallel = 1, extra_args = extra_args)["cmd"]
 
@@ -5466,8 +5454,7 @@ def _cache_launch(
         dict(lazy or {}),
         int(expert_gib * _GIB) if moe else 0,
     )
-    # Fallback capabilities, never the host's real llama-server: an installed build
-    # answering supports_fit_ctx and the like would change what these fixtures emit.
+    # Fallback capabilities, not the host's llama-server: an installed build would change these.
     full_caps = dict(
         LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, "/nonexistent")
     )
@@ -5632,7 +5619,6 @@ def test_the_cache_band(resident_share, admitted):
 
     assert admits(resident_share, drafter = False) is admitted
     assert admits(resident_share, drafter = True) is admitted
-    # The switch overrides the band both ways, unknown share included.
     assert admits(resident_share, drafter = False, switch = "on") is True
     assert admits(resident_share, drafter = True, switch = "off") is False
 
@@ -5654,9 +5640,7 @@ def test_the_drafter_gate_is_one_constant(monkeypatch):
         (0.527, True),
         (0.824, True),
         (0.0, True),
-        # Nothing spills at the default micro-batch: the raise would only push experts off.
         (1.0, False),
-        # Unpriceable keeps today's raise.
         (None, True),
     ],
 )
@@ -5743,9 +5727,7 @@ def test_a_smaller_pass_through_parallel_keeps_the_split(tmp_path, _moe_cache_ho
 def test_a_pass_through_moe_cache_leaves_the_share_unpriced(
     tmp_path, _moe_cache_host, monkeypatch, extra_args, env, raised
 ):
-    # 80 GiB with 60 GiB of experts on a card with 90,000 MiB free: Studio's reserve sends it to
-    # --fit on, where the fitter keeps every expert resident, so the priced share is 100% and the
-    # raise is dropped. A user's cache takes VRAM that price misses and keeps the experts on the host.
+    # Priced as fully resident (--fit on), so a user's cache takes VRAM the price misses.
     monkeypatch.delenv("LLAMA_ARG_MOE_CACHE_MIB", raising = False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -5810,10 +5792,8 @@ _RESIDENT_SHARE = llama_cpp_module._moe_resident_expert_share
 def test_a_per_device_fit_target_prices_this_cards_entry(
     tmp_path, _moe_cache_host, monkeypatch, extra_args, env, cached
 ):
-    """llama.cpp applies a --fit-target list positionally (fit_params_target[i]) and a
-    one-device child reads only entry 0 (common/fit.cpp). 4096 first prices like
-    _IN_BAND_CARD (the cache); 512 first leaves ~77% resident, above the band. Reading
-    the largest entry put the 512 launches inside the band."""
+    """llama.cpp applies a --fit-target list by device index; a one-device child reads
+    entry 0 (common/fit.cpp), not the largest."""
     monkeypatch.delenv("LLAMA_ARG_FIT_TARGET", raising = False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -5828,7 +5808,6 @@ def test_a_per_device_fit_target_prices_this_cards_entry(
 def test_a_uniform_fit_target_still_prices_the_share(
     tmp_path, _moe_cache_host, monkeypatch, margin
 ):
-    # Every device gets 4096 whatever its index, so the share is still priced.
     monkeypatch.delenv("LLAMA_ARG_FIT_TARGET", raising = False)
     _backend, cmd = _cache_launch(
         tmp_path,
@@ -5849,8 +5828,7 @@ def _priced_cache_launch(
     ram_gib = 256,
     **load_kwargs,
 ):
-    """A launch on _IN_BAND_CARD with GGUFs sized by path substring. Returns the
-    command and every shortfall the resident share was priced from."""
+    """Launch on _IN_BAND_CARD; returns the command and every shortfall the share was priced from."""
     seen = []
 
     def spy(shortfall, expert_bytes):
@@ -5870,8 +5848,6 @@ def _priced_cache_launch(
     backend._estimate_kv_cache_bytes = lambda *a, **k: _GIB // 4
     backend._available_system_memory_mib = lambda: int(ram_gib * 1024)
     backend._gguf_tensor_scan = lambda _path: ("qwen3moe", {}, 15 * _GIB)
-    # Fallback capabilities, never the host's real llama-server: an installed build
-    # answering supports_fit_ctx and the like would change what these fixtures emit.
     full_caps = dict(
         LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, "/nonexistent")
     )
@@ -5890,8 +5866,7 @@ def _vision_cache_launch(
     extra_args = (),
     ram_gib = 256,
 ):
-    """A 1 GiB projector Studio's auto pin cannot move (a build without
-    --no-mmproj-offload), so model_size_fit carries it."""
+    """A 1 GiB projector Studio's auto pin cannot move (no --no-mmproj-offload)."""
     tmp_path.mkdir(parents = True, exist_ok = True)
     mmproj = _write_gguf(tmp_path / "mmproj.gguf", architecture = "clip")
     return _priced_cache_launch(
@@ -5918,8 +5893,7 @@ def _vision_cache_launch(
 def test_a_cpu_projector_is_not_charged_to_the_card(
     tmp_path, _moe_cache_host, monkeypatch, extra_args, env
 ):
-    """--mmproj-device none sets mmproj_use_gpu = false (common/arg.cpp), so the
-    projector and its runtime allowance leave the GPU estimate."""
+    """--mmproj-device none sets mmproj_use_gpu = false (common/arg.cpp)."""
     monkeypatch.delenv("MTMD_BACKEND_DEVICE", raising = False)
     cmd, on_gpu = _vision_cache_launch(tmp_path / "gpu", monkeypatch)
     assert "--mmproj" in cmd and on_gpu and on_gpu[-1] is not None, cmd
@@ -5935,8 +5909,7 @@ def test_a_cpu_projector_is_not_charged_to_the_card(
 def test_a_cpu_projector_turned_back_on_is_charged_to_the_card(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    # A later --mmproj-offload sets mmproj_use_gpu again (arg.cpp is last-wins) and the
-    # projector follows the model's device: priced like no flag at all.
+    # A later --mmproj-offload re-enables the GPU (arg.cpp is last-wins): priced like no flag.
     monkeypatch.delenv("MTMD_BACKEND_DEVICE", raising = False)
     _cmd, on_gpu = _vision_cache_launch(tmp_path / "gpu", monkeypatch)
     _cmd, seen = _vision_cache_launch(
@@ -5958,8 +5931,7 @@ def test_a_cpu_projector_turned_back_on_is_charged_to_the_card(
 def test_a_gpu_pinned_projector_is_unpriced(
     tmp_path, _moe_cache_host, monkeypatch, extra_args, env
 ):
-    """A projector pinned to a GPU device may sit on a companion card that gpu_ids
-    exposes, so the share cannot tell whether model_size_fit's projector is on this card."""
+    """A GPU-pinned projector may sit on a companion card, so the share cannot tell it is on this one."""
     monkeypatch.delenv("MTMD_BACKEND_DEVICE", raising = False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -5968,8 +5940,7 @@ def test_a_gpu_pinned_projector_is_unpriced(
 
 
 def test_a_cpu_named_projector_device_is_unpriced(tmp_path, _moe_cache_host, monkeypatch):
-    """parse_device_list rejects a CPU-type device ("invalid device: CPU"), so the child
-    never starts with --mmproj-device CPU: nothing to price."""
+    """parse_device_list rejects a CPU device, so the child never starts with --mmproj-device CPU."""
     monkeypatch.delenv("MTMD_BACKEND_DEVICE", raising = False)
     _cmd, seen = _vision_cache_launch(tmp_path, monkeypatch, ["--mmproj-device", "CPU"])
     assert seen == []
@@ -5981,7 +5952,6 @@ def test_a_cpu_named_projector_device_is_unpriced(tmp_path, _moe_cache_host, mon
         (["--mmproj-device", "none"], {}),
         (["-mmdev=none"], {}),
         ([], {"MTMD_BACKEND_DEVICE": "none"}),
-        # A forced cache skips the share band, never the host-RAM admission.
         (["--mmproj-device", "none"], {"UNSLOTH_MOE_CACHE": "on"}),
         ([], {"MTMD_BACKEND_DEVICE": "none", "UNSLOTH_MOE_CACHE": "on"}),
     ],
@@ -5990,9 +5960,7 @@ def test_a_cpu_named_projector_device_is_unpriced(tmp_path, _moe_cache_host, mon
 def test_a_known_cpu_projector_keeps_the_moe_cache(
     tmp_path, _moe_cache_host, monkeypatch, extra_args, env
 ):
-    """--mmproj-device none is host RAM (common/arg.cpp clears mmproj_use_gpu), the same
-    placement as --no-mmproj-offload, so with ample RAM the cache is admitted exactly as
-    it is for that flag rather than abstaining as for an unknown named device."""
+    """--mmproj-device none is host RAM (common/arg.cpp), the same placement as --no-mmproj-offload."""
     monkeypatch.delenv("MTMD_BACKEND_DEVICE", raising = False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -6017,10 +5985,7 @@ def test_a_known_cpu_projector_keeps_the_moe_cache(
 def test_a_cpu_projector_is_charged_to_host_ram_for_the_moe_cache(
     tmp_path, _moe_cache_host, monkeypatch, extra_args, env, ram_gib, cached
 ):
-    """The CPU projector's bytes are pinned host RAM: at 25 GiB the experts, prompt cache
-    and 1 GiB projector do not fit (the same launch with the projector on the GPU is
-    admitted there), at 26 GiB they do. --mmproj-device none tracks --no-mmproj-offload
-    on both sides of that line, forced on or not."""
+    """A CPU projector's bytes are pinned host RAM, so it tips the cache off at 25 GiB but not 26."""
     monkeypatch.delenv("MTMD_BACKEND_DEVICE", raising = False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -6029,8 +5994,6 @@ def test_a_cpu_projector_is_charged_to_host_ram_for_the_moe_cache(
 
 
 def test_a_gpu_projector_at_the_same_ram_gets_the_moe_cache(tmp_path, _moe_cache_host, monkeypatch):
-    """Control for the line above: at 25 GiB the projector on the GPU is admitted, so only
-    the host charge of a CPU projector keeps the cache off there."""
     monkeypatch.delenv("MTMD_BACKEND_DEVICE", raising = False)
     cmd, _seen = _vision_cache_launch(tmp_path, monkeypatch, [], ram_gib = 25)
     assert _has_moe_cache(cmd), cmd
@@ -6047,10 +6010,7 @@ def test_a_gpu_projector_at_the_same_ram_gets_the_moe_cache(tmp_path, _moe_cache
 def test_a_projector_none_with_a_conflicting_placement_keeps_the_split(
     tmp_path, _moe_cache_host, monkeypatch, extra_args, env
 ):
-    """Controls: a later GPU device pins the projector to a named card and arg.cpp only
-    matches the literal none, so the load-mode fit (which cannot place a named device)
-    abstains and the cache stays off. An env offload under an argv none is host RAM
-    (env first): test_moe_share_device_margins.py."""
+    """Controls: a later GPU device pins the projector to a named card; arg.cpp matches only none."""
     monkeypatch.delenv("MTMD_BACKEND_DEVICE", raising = False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -6069,10 +6029,7 @@ def test_a_projector_none_with_a_conflicting_placement_keeps_the_split(
 def test_a_projector_offloaded_after_none_keeps_the_cache(
     tmp_path, _moe_cache_host, monkeypatch, extra_args, env
 ):
-    """A later --mmproj-offload after device none puts the projector on the model's own
-    device (mmproj_device = devices.front(), common/arg.cpp): the resolver's "default",
-    the placement the budget charged to the card. The load-mode fit read the raw none
-    token and abstained, dropping the cache a bare --mmproj-offload keeps."""
+    """A later --mmproj-offload moves the projector to the model's device (common/arg.cpp)."""
     monkeypatch.delenv("MTMD_BACKEND_DEVICE", raising = False)
     cmd, _seen = _vision_cache_launch(tmp_path / "base", monkeypatch, ["--mmproj-offload"])
     assert _has_moe_cache(cmd), cmd
@@ -6091,10 +6048,8 @@ def test_a_projector_offloaded_after_none_keeps_the_cache(
         ([], {"MTMD_BACKEND_DEVICE": "none"}, False),
         (["--no-mmproj-offload"], {}, False),
         (["--mmproj-device", "none", "--mmproj-offload"], {}, True),
-        # Device none after an offload-on clears mmproj_use_gpu (last wins).
         (["--mmproj-offload", "--mmproj-device", "none"], {}, False),
         (["--mmproj-device", "none"], {"LLAMA_ARG_MMPROJ_OFFLOAD": "1"}, False),
-        # Any other name sets mmproj_use_gpu: offloaded, to that device.
         (["--mmproj-device", "none", "-mmdev", "CUDA1"], {}, True),
         (["--mmproj-device", "CUDA1"], {"MTMD_BACKEND_DEVICE": "none"}, True),
         (["--no-mmproj-offload", "--mmproj-device", "CUDA0"], {}, True),
@@ -6104,15 +6059,12 @@ def test_a_projector_offloaded_after_none_keeps_the_cache(
     ],
 )
 def test_the_resolved_projector_offload_reads_device_none(extra_args, env, expected):
-    """The boolean view of the ordered placement (env, then argv, last wins): device none
-    is host RAM whatever came before it, a named device is offloaded even after an
-    offload-off, and only silence on every placement option is None."""
+    """Boolean view of the ordered placement (env, then argv, last wins); no option is None."""
     assert llama_cpp_module._resolved_mmproj_offload(extra_args, env) is expected
 
 
 def _drafter_cache_launch(tmp_path, monkeypatch, extra_args):
-    """Studio's MTP sidecar (--model-draft) with a sized draft KV, so the reserve is
-    byte-accurate rather than the flat cushion the share never prices."""
+    """Studio's MTP sidecar with a sized draft KV (not the flat cushion the share never prices)."""
     tmp_path.mkdir(parents = True, exist_ok = True)
     monkeypatch.setattr(LlamaCppBackend, "_mtp_draft_kv_bytes", lambda self, *a, **k: 256 << 20)
     return _priced_cache_launch(
@@ -6129,8 +6081,7 @@ def _drafter_cache_launch(tmp_path, monkeypatch, extra_args):
 
 @pytest.mark.parametrize("device", ["CUDA1", "CUDA0", "Vulkan0", "CUDA0,CUDA1"])
 def test_a_drafter_pinned_to_a_gpu_keeps_the_split(tmp_path, _moe_cache_host, monkeypatch, device):
-    """A separate drafter loads on its --spec-draft-device (common_base_params_to_speculative),
-    which this estimate cannot map to the card it prices, so the share is unknown."""
+    """A drafter on its own --spec-draft-device cannot be mapped to the priced card, so the share is unknown."""
     cmd, seen = _drafter_cache_launch(tmp_path / "base", monkeypatch, [])
     assert "--model-draft" in cmd and seen and seen[-1] is not None, cmd
     assert _has_moe_cache(cmd), cmd
@@ -6148,7 +6099,6 @@ def test_a_cpu_pinned_drafter_is_priced_off_the_card(tmp_path, _moe_cache_host, 
     cmd, on_cpu = _drafter_cache_launch(tmp_path / "pin", monkeypatch, pin)
 
     assert on_cpu and on_cpu[-1] is not None, cmd
-    # The drafter's weights no longer count against the card.
     assert on_gpu[-1] - on_cpu[-1] >= 0.5 * _GIB
 
 
@@ -6179,9 +6129,8 @@ def _drafter_with_blocks(monkeypatch, n_layers = 4):
 def test_a_drafter_split_across_host_is_unpriced(
     tmp_path, _moe_cache_host, monkeypatch, extra_args, env
 ):
-    """A fixed positive -ngld up to the drafter's block count leaves its tail layers (and
-    their KV) in host RAM while _mtp_bytes charges the drafter whole to the card, so the
-    share is unknown, as in the fit's _draft_split_across_host."""
+    """A positive -ngld below the block count leaves the tail layers on the host while
+    _mtp_bytes charges the whole drafter, so the share is unknown."""
     monkeypatch.delenv("LLAMA_ARG_N_GPU_LAYERS_DRAFT", raising = False)
     _drafter_with_blocks(monkeypatch)
     cmd, seen = _drafter_cache_launch(tmp_path / "base", monkeypatch, [])
@@ -6207,8 +6156,6 @@ def test_a_drafter_split_across_host_is_unpriced(
 def test_a_whole_gpu_drafter_count_keeps_the_share(
     tmp_path, _moe_cache_host, monkeypatch, extra_args, env
 ):
-    """-ngld -1 or a count above the block count places the drafter whole on the card,
-    exactly what _mtp_bytes prices, so the share matches the unset default."""
     monkeypatch.delenv("LLAMA_ARG_N_GPU_LAYERS_DRAFT", raising = False)
     _drafter_with_blocks(monkeypatch)
     _cmd, base = _drafter_cache_launch(tmp_path / "base", monkeypatch, [])
@@ -6241,9 +6188,7 @@ def test_a_zero_draft_ngl_is_priced_off_the_card(tmp_path, _moe_cache_host, monk
 def test_a_gpu_named_drafter_with_zero_layers_is_priced_off_the_card(
     tmp_path, _moe_cache_host, monkeypatch, extra_args, env
 ):
-    """-ngld 0 keeps the drafter on the host whatever --spec-draft-device names, and the
-    budget already drops it (_draft_on_cpu), so the device pin must not abstain: the
-    share is the plain CPU-placed drafter's and the cache stays."""
+    """-ngld 0 keeps the drafter on the host whatever --spec-draft-device names."""
     monkeypatch.delenv("LLAMA_ARG_N_GPU_LAYERS_DRAFT", raising = False)
     _drafter_with_blocks(monkeypatch)
     _cmd, on_gpu = _drafter_cache_launch(tmp_path / "base", monkeypatch, [])
@@ -6265,7 +6210,6 @@ def test_a_gpu_named_drafter_with_zero_layers_is_priced_off_the_card(
 def test_a_gpu_named_drafter_with_layers_on_the_card_stays_unpriced(
     tmp_path, _moe_cache_host, monkeypatch, extra_args
 ):
-    """Negative control: a GPU-pinned drafter with layers on a card still abstains."""
     monkeypatch.delenv("LLAMA_ARG_N_GPU_LAYERS_DRAFT", raising = False)
     _drafter_with_blocks(monkeypatch)
     cmd, seen = _drafter_cache_launch(tmp_path / "pin", monkeypatch, extra_args)
@@ -6299,9 +6243,7 @@ _DRAFT_PLACEMENT_ENV = ("LLAMA_ARG_SPEC_DRAFT_CPU_MOE", "LLAMA_ARG_SPEC_DRAFT_N_
 def test_a_drafter_with_tensors_on_the_host_is_unpriced(
     tmp_path, _moe_cache_host, monkeypatch, extra_args, env
 ):
-    """Draft tensor overrides and draft CPU-MoE controls move drafter weights off the
-    card whatever -ngld says, while _mtp_bytes charges the drafter whole to the GPU, so
-    the share is unknown (the same case as a drafter split by -ngld)."""
+    """Draft tensor placement moves drafter weights off the card while _mtp_bytes charges them whole."""
     for name in _DRAFT_PLACEMENT_ENV:
         monkeypatch.delenv(name, raising = False)
     _cmd, base = _drafter_cache_launch(tmp_path / "base", monkeypatch, [])
@@ -6328,7 +6270,6 @@ def test_a_drafter_with_tensors_on_the_host_is_unpriced(
 def test_zero_draft_placement_controls_keep_the_share(
     tmp_path, _moe_cache_host, monkeypatch, extra_args, env
 ):
-    """Negative control: zero / false draft placement controls place nothing."""
     for name in _DRAFT_PLACEMENT_ENV:
         monkeypatch.delenv(name, raising = False)
     _cmd, base = _drafter_cache_launch(tmp_path / "base", monkeypatch, [])
@@ -6341,8 +6282,7 @@ def test_zero_draft_placement_controls_keep_the_share(
 
 
 def test_draft_tensor_placement_on_a_cpu_drafter_is_priced(tmp_path, _moe_cache_host, monkeypatch):
-    """A drafter already off the budget by -ngld 0 keeps its share: there is no
-    whole-drafter GPU charge for its tensor placement to contradict."""
+    """A drafter already off the budget by -ngld 0 has no GPU charge for its tensor placement to contradict."""
     for name in _DRAFT_PLACEMENT_ENV:
         monkeypatch.delenv(name, raising = False)
     monkeypatch.delenv("LLAMA_ARG_N_GPU_LAYERS_DRAFT", raising = False)
@@ -6385,8 +6325,7 @@ def test_the_cache_switch_on_still_needs_an_eligible_launch(tmp_path, _moe_cache
 
 
 def _ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib):
-    """A compute buffer that grows by ``raise_cost_gib`` from the default micro-batch
-    to the expert-spill one, like gemma-4's 364 -> 616 MiB (plus host share)."""
+    """Compute buffer that grows by ``raise_cost_gib`` at -ub 2048 (gemma-4: 364 -> 616 MiB)."""
 
     def estimate(
         self,
@@ -6407,13 +6346,9 @@ def _ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib):
 @pytest.mark.parametrize(
     "free_mib, cached",
     [
-        # ~25% resident, ~18% after the raise: below the band, split.
         (11_000, False),
-        # ~44% resident, ~37% after the raise: the cache.
         (14_000, True),
-        # ~70% resident, ~63% after the raise: the cache.
         (18_000, True),
-        # ~83% resident, ~77% after the raise: above the band, split.
         (20_000, False),
     ],
     ids = ["tight_split", "tight_cache", "roomy_cache", "roomy_split"],
@@ -6431,7 +6366,6 @@ def test_any_spill_raises_and_the_band_reads_the_raised_share(
 
 @pytest.mark.parametrize(
     "cache_switch, cached",
-    # ~51% resident: the raise stays whether or not the cache follows it.
     [("auto", True), ("off", False)],
     ids = ["cache_takes_the_raise", "split_takes_the_raise"],
 )
@@ -6455,8 +6389,7 @@ def test_the_raise_stays_whether_or_not_the_cache_follows(
 def test_a_skipped_raise_keeps_the_projector_micro_batch(
     tmp_path, _moe_cache_host, monkeypatch, share, ubatch
 ):
-    """gemma-4's vision projector needs -ub 1120; a skipped 2048 raise must hand it back.
-    Studio's own budget can call a launch spilled that llama.cpp's fitter keeps whole."""
+    """gemma-4's vision projector needs -ub 1120; a skipped 2048 raise must hand it back."""
     monkeypatch.setattr(llama_cpp_module, "_launch_required_ubatch", lambda *a, **k: 1120)
     monkeypatch.setattr(llama_cpp_module, "_moe_resident_expert_share", lambda *_a: share)
     backend, cmd = _cache_launch(tmp_path, memory = [(0, 14_000, 32_000)])
@@ -6477,7 +6410,6 @@ def test_the_v0_1_905_workaround_args_are_honoured(tmp_path, _moe_cache_host):
 def test_the_spill_ubatch_switch(tmp_path, _moe_cache_host, monkeypatch):
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
 
-    # Auto skips the raise when the fitter keeps every expert and keeps it on any spill.
     monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "on")
     with patch.object(llama_cpp_module, "_moe_resident_expert_share", lambda *_a: 1.0):
         _backend, cmd = _cache_launch(tmp_path, memory = [(0, 11_000, 32_000)])
@@ -6493,7 +6425,6 @@ def test_both_switches_on_restore_the_ungated_launch(tmp_path, _moe_cache_host, 
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
     monkeypatch.setenv("UNSLOTH_MOE_CACHE", "on")
     monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "on")
-    # Auto raises here but keeps the split (25% resident, below the band).
     _backend, cmd = _cache_launch(tmp_path, memory = [(0, 11_000, 32_000)])
 
     assert _has_moe_cache(cmd) and _ubatch_values(cmd) == ["2048"], cmd
@@ -6644,8 +6575,6 @@ def test_a_cache_crash_retries_once_without_the_cache(
     backend._estimate_kv_cache_bytes = lambda *a, **k: _GIB // 4
     backend._available_system_memory_mib = lambda: 256 * 1024
     backend._gguf_tensor_scan = lambda _path: ("qwen3moe", {}, 15 * _GIB)
-    # Fallback capabilities, never the host's real llama-server: an installed build
-    # answering supports_fit_ctx and the like would change what these fixtures emit.
     full_caps = dict(
         LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, "/nonexistent")
     )
@@ -7495,8 +7424,6 @@ def test_the_header_scan_refuses_what_it_cannot_parse(tmp_path):
     assert LlamaCppBackend()._gguf_tensor_scan(str(bad)) is None
 
 
-# --- r11: every device name the child parses stays resolvable through the launch ---
-
 _LAUNCH_DEVICE_OPTIONS = (
     "--device",
     "-dev",
@@ -7509,9 +7436,8 @@ _LAUNCH_DEVICE_OPTIONS = (
 
 
 def _launch_unresolvable_names(result, host_gpus = 2):
-    """Device names llama.cpp's parse_device_list rejects in the launched child: env twins
-    first, then every argv occurrence; "none" alone is skipped. No mask leaves all
-    ``host_gpus`` visible. Independent of the code under test."""
+    """Device names llama.cpp's parse_device_list rejects in the child ("none" is skipped),
+    computed independently of the code under test."""
     env, cmd = result["env"], [str(t) for t in result["cmd"]]
     mask = env.get("CUDA_VISIBLE_DEVICES")
     if mask is None:
@@ -7547,7 +7473,7 @@ def _two_gpu_pinned_to_first(tmp_path, monkeypatch, env):
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     backend, gguf = _backend_non_vulkan(tmp_path, memory = [(0, 12_000, 16_000), (1, 12_000, 16_000)])
-    # The planner fits GPU 0 alone (the CPU-projector budget the reviews reproduced).
+    # Plans on GPU 0 alone; GPU 1 is the one the pins must keep hidden.
     backend._select_gpus = lambda *args, **kwargs: ([0], False)
     return backend, gguf
 
@@ -7591,7 +7517,6 @@ def _two_gpu_pinned_to_first(tmp_path, monkeypatch, env):
             {"LLAMA_ARG_DEVICE": "CUDA0"},
             id = "env_final_device-draft_gpu",
         ),
-        # Controls fixed in r10: argv companions overridden by none.
         pytest.param(["--mmproj-device", "CUDA1", "-mmdev", "none"], {}, id = "mmproj-mmdev_none"),
         pytest.param(["--spec-draft-device", "CUDA1", "-devd", "none"], {}, id = "draft-devd_none"),
     ],
@@ -7601,8 +7526,7 @@ def test_a_pinned_launch_keeps_every_parsed_device_name_resolvable(
 ):
     backend, gguf = _two_gpu_pinned_to_first(tmp_path, monkeypatch, env)
     result = _launch(backend, gguf, extra_args = list(extra_args))
-    # Only a FINAL companion on GPU 1 places there and widens the pin; an overridden
-    # value naming it places nothing and is cleared, so GPU 1 stays hidden.
+    # Only a final companion naming GPU 1 widens the pin; an overridden one is cleared.
     widens = request.node.callspec.id.startswith("env_final_device-")
     assert result["env"]["CUDA_VISIBLE_DEVICES"] == ("0,1" if widens else "0")
     assert _launch_unresolvable_names(result) == []
@@ -7621,8 +7545,7 @@ def test_a_pinned_launch_keeps_every_parsed_device_name_resolvable(
 def test_an_explicit_pick_clears_an_overridden_name_it_excludes(
     tmp_path, monkeypatch, extra_args, env
 ):
-    # gpu_ids [0] is the user's own pick: GPU 1 stays hidden, and the overridden value
-    # naming it (it places nothing) is cleared instead of failing "invalid device".
+    # An overridden name for hidden GPU 1 must be cleared, or llama.cpp rejects it as invalid.
     backend, gguf = _two_gpu_pinned_to_first(tmp_path, monkeypatch, env)
     result = _launch(backend, gguf, gpu_ids = [0], extra_args = list(extra_args))
     assert result["env"]["CUDA_VISIBLE_DEVICES"] == "0"
