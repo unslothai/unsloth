@@ -751,7 +751,10 @@ if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     // Another window's settings, so its next write does not undo this one's.
     if (event.key === PREFS_KEY || event.key === null) {
-      useTranslateStore.setState({ prefs: loadPrefs() });
+      const prefs = loadPrefs();
+      if (!sameModel(prefs, useTranslateStore.getState().prefs))
+        modelPicks += 1;
+      useTranslateStore.setState({ prefs });
     }
   });
 }

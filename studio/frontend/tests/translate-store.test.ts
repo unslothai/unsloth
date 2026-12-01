@@ -13,7 +13,7 @@ import * as accountTransition from "../src/lib/account-transition.ts";
 import { installLocalStorageFake } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-const { store: storage, storage: storageFake } = installLocalStorageFake();
+const { store: storage, storage: storageFake, fireWindowEvent } = installLocalStorageFake();
 Object.defineProperty(globalThis, "navigator", {
   value: { languages: ["en-US"] },
   configurable: true,
@@ -555,4 +555,17 @@ test("a sync queued before a model pick does not undo the pick", async () => {
   await settle();
   assert.equal(state().prefs.modelId, models.CUSTOM_TRANSLATE_MODEL);
   assert.equal((shared.translate as { modelId: string }).modelId, models.CUSTOM_TRANSLATE_MODEL);
+});
+
+test("a model picked in another tab while a sync loads is kept", async () => {
+  await resetModel();
+  shared.translate = { modelId: models.DEFAULT_TRANSLATE_MODEL, customModel: null };
+  shared.hook = () => {
+    const prefs = JSON.parse(storage.get("unsloth_translate_prefs") ?? "{}");
+    storage.set("unsloth_translate_prefs", JSON.stringify({ ...prefs, modelId: models.CUSTOM_TRANSLATE_MODEL, customModel: gemma }));
+    fireWindowEvent("storage", { key: "unsloth_translate_prefs" });
+  };
+  await state().syncModel();
+  assert.equal(state().prefs.modelId, models.CUSTOM_TRANSLATE_MODEL);
+  assert.equal(JSON.parse(storage.get("unsloth_translate_prefs") ?? "{}").modelId, models.CUSTOM_TRANSLATE_MODEL);
 });
