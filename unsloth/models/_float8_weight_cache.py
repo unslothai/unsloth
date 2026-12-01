@@ -311,26 +311,34 @@ def _forward(self, input):
     return output
 
 
-UnslothCachedFloat8Linear = None
+_CLASS = []
 
 
 def _cached_class():
     """A Float8Linear subclass (so isinstance and MRO checks still see Float8Linear) whose forward reads the
-    cache; module level, so a pickled model finds it."""
-    global UnslothCachedFloat8Linear
-    if UnslothCachedFloat8Linear is None:
+    cache."""
+    if not _CLASS:
         from torchao.float8.float8_linear import Float8Linear
-        UnslothCachedFloat8Linear = type(
-            "UnslothCachedFloat8Linear",
-            (Float8Linear,),
-            {
-                "forward": _forward,
-                "_unsloth_float8_original_forward": Float8Linear.forward,
-                "__module__": __name__,
-                "__doc__": "torchao Float8Linear casting its weight once per optimizer step.",
-            },
+        _CLASS.append(
+            type(
+                "UnslothCachedFloat8Linear",
+                (Float8Linear,),
+                {
+                    "forward": _forward,
+                    "_unsloth_float8_original_forward": Float8Linear.forward,
+                    "__module__": __name__,
+                    "__doc__": "torchao Float8Linear casting its weight once per optimizer step.",
+                },
+            )
         )
-    return UnslothCachedFloat8Linear
+    return _CLASS[0]
+
+
+def __getattr__(name):
+    # Unpickling a model in a fresh process looks the class up here before any install built it.
+    if name == "UnslothCachedFloat8Linear":
+        return _cached_class()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def install_float8_weight_cache(model, module_names = None):
