@@ -147,3 +147,14 @@ def test_block_layouts_read_every_sharded_block_in_order():
     got = epn._ep_block_layouts(model, blocks)
     assert got == [("layers.0", 8, 2), ("layers.1", 6, 2), ("layers.2", 8, 2)], got
     assert "layers.1" in epn.ep_layout_note_for_blocks(got, 4, 4)
+
+
+def test_no_common_ep_names_every_block_count():
+    note = epn.ep_layout_note_for_blocks([("a", 8, 2), ("b", 3, 2)], 4, 4)
+    assert (
+        note is not None and "both the world size and every MoE block's expert count" in note
+    ), note
+    assert (
+        "No expert parallel size divides both the world size and the expert count"
+        in epn.ep_layout_note(3, 4, 4)
+    )

@@ -722,7 +722,12 @@ def ep_layout_note(
     world = world if isinstance(world, int) and world >= ep else ep
     best = ep_size_for(all_experts if all_experts else experts, world)
     if best is None:
-        better = "No expert parallel size divides both the world size and the expert count; data parallel avoids it."
+        count = (
+            "every MoE block's expert count"
+            if len(set(all_experts or ())) > 1
+            else "the expert count"
+        )
+        better = f"No expert parallel size divides both the world size and {count}; data parallel avoids it."
     else:
         per = experts // best
         memory = (
