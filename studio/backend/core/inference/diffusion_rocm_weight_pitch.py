@@ -168,8 +168,7 @@ def install(
     import torch
 
     module.__dict__[_HOOK_ATTR] = module.register_forward_pre_hook(hook)
-    # MOSS-Image ``refine_text`` calls a child before the first forward: its compiled blocks must trace on the final
-    # strides. A partial over a weakref (no closure) keeps the CFG-parallel replica check accepting the hook.
+    # Child-first calls (MOSS ``refine_text``) must see padded strides; weakref partial, not a closure (replica check).
     child_hook = functools.partial(_child_hook, weakref.ref(module))
     module.__dict__[_CHILD_HOOKS_ATTR] = [
         child.register_forward_pre_hook(child_hook)
@@ -180,7 +179,6 @@ def install(
 
 
 def _child_hook(root_ref: Any, mod: Any, args: Any) -> None:
-    """Runs the root's one-shot pad hook when a direct child is called first."""
     root = root_ref()
     handle = root.__dict__.get(_HOOK_ATTR) if root is not None else None
     fn = root._forward_pre_hooks.get(handle.id) if handle else None

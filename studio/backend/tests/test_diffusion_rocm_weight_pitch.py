@@ -430,8 +430,6 @@ class _TextRefiner(torch.nn.Module):
 
 
 class _RefineFirst(torch.nn.Module):
-    """MOSS-Image's shape: ``refine_text`` calls a child outside forward, before the first forward."""
-
     def __init__(self):
         super().__init__()
         self.text_embedder = _TextRefiner()
@@ -452,7 +450,6 @@ def _render(model):
 
 
 def test_child_called_before_first_forward_sees_final_strides(gfx):
-    # A compiled text block traced on the contiguous weight failed assert_size_stride on the second render (gfx1151).
     model = _RefineFirst()
     assert wp.install(model, family = "moss-image") == 1
     for _ in range(3):
@@ -470,9 +467,7 @@ def test_child_hooks_removed_after_the_pad(gfx):
     model.refine_text(torch.randn(2, 3072, dtype = torch.bfloat16))
     assert not model.text_embedder._forward_pre_hooks and not model._forward_pre_hooks
     assert model.__dict__[wp._HOOK_ATTR] is False and wp._CHILD_HOOKS_ATTR not in model.__dict__
-    assert (
-        not model.block._forward_pre_hooks
-    )  # Linear children of the root are hooked too, and released
+    assert not model.block._forward_pre_hooks
 
 
 def test_kill_switch_keeps_children_unhooked(gfx, monkeypatch):
