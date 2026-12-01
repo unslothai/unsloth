@@ -305,6 +305,8 @@ _FP32_OUT: dict = {}  # device index -> whether the tensorwise fp8 GEMM writes f
 
 
 def _fp32_out_runs(index: int) -> bool:
+    """Whether the tensorwise fp8 GEMM writes fp32 on ``index``. Cached per card, except after an OOM: no memory for
+    the tiny check proves nothing about the card, so this call answers bf16 and the next one checks again."""
     if index not in _FP32_OUT:
         ok = False
         try:
@@ -316,7 +318,9 @@ def _fp32_out_runs(index: int) -> bool:
             out = torch._scaled_mm(a, a.t(), scale_a = one, scale_b = one, out_dtype = torch.float32)
             out = out[0] if isinstance(out, tuple) else out
             ok = out.dtype == torch.float32 and float(out[0, 0]) == 32.0
-        except Exception:  # noqa: BLE001 - bf16 accumulator then
+        except Exception as exc:  # noqa: BLE001 - bf16 accumulator then
+            if _is_oom(exc):
+                return False
             ok = False
         _FP32_OUT[index] = ok
     return _FP32_OUT[index]

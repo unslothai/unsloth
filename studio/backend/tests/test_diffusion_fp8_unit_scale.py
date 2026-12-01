@@ -504,3 +504,37 @@ def test_the_cache_tag_survives_a_failing_compile_config(monkeypatch):
 
     monkeypatch.setattr(dcc, "apply", boom)
     assert cc.environment_fingerprint()["torch_cache_key_tag"] == "unsloth_fp8_unit_scale=256"
+
+
+def test_fp32_accumulator_check_oom_is_retried_not_cached(monkeypatch):
+    # One OOM during the tiny fp32-output check says nothing about the card: no cached bf16 verdict for the process.
+    real_ones = torch.ones
+    monkeypatch.setattr(torch, "ones", lambda *a, device = None, **k: real_ones(*a, **k))
+    calls = []
+    oom = [True]
+
+    def scaled_mm(a, b, scale_a, scale_b, out_dtype, **k):
+        calls.append(out_dtype)
+        if oom[0]:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        return torch.full((a.shape[0], b.shape[1]), 32.0, dtype = out_dtype)
+
+    monkeypatch.setattr(torch, "_scaled_mm", scaled_mm)
+    us._FP32_OUT.clear()
+    try:
+        assert us._fp32_out_runs(0) is False  # this call: bf16 accumulator
+        assert 0 not in us._FP32_OUT
+        oom[0] = False
+        assert us._fp32_out_runs(0) is True and len(calls) == 2
+        assert us._fp32_out_runs(0) is True and len(calls) == 2  # a measured verdict is cached
+
+        def refused(*a, **k):
+            raise RuntimeError("fp32 output is not supported")
+
+        us._FP32_OUT.clear()
+        monkeypatch.setattr(torch, "_scaled_mm", refused)
+        assert (
+            us._fp32_out_runs(1) is False and us._FP32_OUT[1] is False
+        )  # a real refusal stays cached
+    finally:
+        us._FP32_OUT.clear()
