@@ -441,3 +441,12 @@ def test_other_models_keep_their_standalone_tags(monkeypatch):
     real = _llama_server(monkeypatch, frames, model_identifier = "Qwen/Qwen3-8B-GGUF")
 
     assert _post(monkeypatch, _ThinkingGguf(real)) == ("Plan.\n", _MARCO_LEAK)
+
+
+@pytest.mark.parametrize("tools", [True, False], ids = ["tools", "plain"])
+def test_marco_keeps_the_held_answer_when_the_stream_stops_early(monkeypatch, tools):
+    frames = [_sse({"reasoning_content": "Plan.\n"}), _sse({"content": "Partial answer"})]
+    real = _llama_server(monkeypatch, frames, model_identifier = _MARCO_MODEL)
+    real._reasoning_always_on = False
+
+    assert _post(monkeypatch, _ThinkingGguf(real), tools = tools) == ("Plan.\n", "Partial answer")

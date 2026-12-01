@@ -146,5 +146,6 @@ def repair_marco_reasoning_stream(chunks: Iterable[str]) -> Iterator[str]:
             elif choice.get("finish_reason") is not None:
                 yield from flush()
             yield row
+    yield from flush()
     if buffer:
         yield buffer
