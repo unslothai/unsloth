@@ -851,9 +851,6 @@ def test_matmul_flops_probe_buffers_are_bounded_and_freed(monkeypatch):
     assert all(r() is None for r in refs)  # nothing kept alive after returning
 
 
-# RewardTrainer (TRL >= 0.24): [chosen..., rejected...] through a sequence classifier, right padded.
-
-
 def _rm_loss(
     params,
     hidden,
@@ -863,7 +860,7 @@ def _rm_loss(
     center = None,
 ):
     """TRL RewardTrainer.compute_loss on transformers' sequence-classifier pooling (last non-pad token)."""
-    logits = hidden @ score  # [2B, L, 1]
+    logits = hidden @ score
     idx = torch.arange(input_ids.shape[1])
     last = (idx * (input_ids != PAD)).argmax(-1)
     rewards = logits[torch.arange(input_ids.shape[0]), last].squeeze(-1)
@@ -879,8 +876,6 @@ def _rm_loss(
     "name,prompts,chosens,rejecteds,extra_pad", _CASES, ids = [c[0] for c in _CASES]
 )
 def test_reward_loss_matches_unshared_fp64(name, prompts, chosens, rejecteds, extra_pad):
-    # fp64 oracle: per-row rewards, the Bradley-Terry loss (with margin and centering) and every grad,
-    # padded [2B, L] forward vs the flat shared stream gathered back.
     ids, am, _ = _batch(prompts, chosens, rejecteds, extra_pad)
     layout = dps.build_pair_layout(ids, am, min_tok_r = 1.0, min_saved = 0, count_padding = True)
     assert layout is not None, name
@@ -904,7 +899,7 @@ def test_reward_loss_matches_unshared_fp64(name, prompts, chosens, rejecteds, ex
 
 
 def test_count_padding_gate():
-    # One long and one short pair: padded 2B x L is mostly pads; the shared prompt alone saves little.
+    # Padding dominates this pair, so the gate declines without count_padding.
     rng = random.Random(6)
     prompts = [_rand_tokens(rng, 30) for _ in range(2)]
     ids, am, _ = _batch(
@@ -913,20 +908,19 @@ def test_count_padding_gate():
         [_rand_tokens(rng, 20), _rand_tokens(rng, 15)],
     )
     real = int(am.sum())
-    assert dps.build_pair_layout(ids, am, min_tok_r = 1.3, min_saved = 0) is None  # 535 / 475 real
+    assert dps.build_pair_layout(ids, am, min_tok_r = 1.3, min_saved = 0) is None
     layout = dps.build_pair_layout(ids, am, min_tok_r = 1.3, min_saved = 0, count_padding = True)
     assert layout is not None
     flat = layout.flat_ids.shape[1]
     assert flat == real - sum(layout.shared)
     assert layout.tok_r == ids.numel() / flat
     assert dps._LAST_SIZED == (ids.numel() - flat, layout.tok_r)
-    # Without count_padding the gate is the pre-existing one: saved = shared prompt tokens.
     dps.build_pair_layout(ids, am, min_tok_r = 1.0, min_saved = 0)
     assert dps._LAST_SIZED[0] == sum(layout.shared)
 
 
 def _seq_cls_with_positional_backbone():
-    """transformers' GenericForSequenceClassification calls ``self.model(input_ids, attention_mask=...)``."""
+    """Backbone gets input_ids positionally, as transformers' GenericForSequenceClassification does."""
 
     class Backbone(torch.nn.Module):
         def __init__(self):
@@ -942,7 +936,7 @@ def _seq_cls_with_positional_backbone():
             use_cache = None,
         ):
             h = self.embed_tokens(input_ids)
-            # Token-local plus its position, so a wrong position or gather shows up.
+            # Token plus position, so a wrong position or gather shows up.
             pos = (
                 position_ids if position_ids is not None else torch.arange(input_ids.shape[1])[None]
             )
@@ -973,7 +967,7 @@ def _seq_cls_with_positional_backbone():
 
 
 def test_positional_input_ids_share(monkeypatch):
-    # Flip: the pre-hook used to decline any positional argument, so a sequence classifier never shared.
+    # Regression guard: the pre-hook used to decline positional input_ids.
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "1")
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED", "0")
     lm = _seq_cls_with_positional_backbone()
@@ -1000,7 +994,6 @@ def test_positional_input_ids_share(monkeypatch):
         setattr(lm.model, dps._STATE, None)
     assert dps.ENGAGED_COUNT - engaged == 1
     assert dps.LAST_VERIFY["max_rel"] == 0.0
-    # First call: the shared stream (one row of real tokens, prompts once), then the unshared verify.
     assert seen[0] == (1, int(am.sum()) - 3 * 40) and seen[1] == ids.shape
     assert torch.equal(got, ref)
 
@@ -1028,7 +1021,7 @@ def test_wrap_reward_trainer_scopes_single_forward_compute_loss():
         {"torch": torch},
         namespace,
     )
-    # exec'd classes have no source file: getsource fails and nothing is wrapped.
+    # exec'd classes have no source file, so nothing is wrapped.
     assert dps.wrap_reward_trainer(namespace["NewReward"]) == []
 
     class NewReward:

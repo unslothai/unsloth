@@ -4754,8 +4754,6 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 f"Unsloth: Could not add the shared-prefix forward to {RLTrainer_name}: {e}"
             )
     if trainer_file == "reward_trainer":
-        # Chosen and rejected share the prompt and are padded to the longest row: run the backbone on
-        # one unpadded stream with each prompt once (UNSLOTH_DPO_PREFIX_SHARE, dpo_prefix_share.py).
         try:
             from .dpo_prefix_share import wrap_reward_trainer
             wrap_reward_trainer(getattr(created_module, f"Unsloth{RLTrainer_name}"))

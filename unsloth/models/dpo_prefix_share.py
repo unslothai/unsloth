@@ -18,12 +18,6 @@ that many. ``_VERIFY`` (default 1) compares the first shared forward of each bac
 one and turns the feature off for that backbone if they disagree. ``ENGAGED_COUNT`` counts shared
 forwards, ``COST_DECLINED_COUNT`` the ones the cost gate alone kept unshared.
 
-RewardTrainer (TRL >= 0.24) scores the same ``[chosen..., rejected...]`` layout through a sequence
-classifier: ``wrap_reward_trainer`` runs its backbone on the same flat stream. There the unshared
-forward is the right padded ``[2B, L]`` batch, so its gates count pad columns as saved tokens too.
-Opt in with ``UNSLOTH_REWARD_PREFIX_SHARE=1`` (default 0): Qwen2.5-0.5B RM, B = 8, UltraFeedback,
-L4 -43% step time, A100 +44%, peak memory -85% / -74%.
-
 Active dropout (p > 0) or NEFTune keeps a training forward unshared: one shared prompt dropout mask
 for both rows changes the expected DPO gradient, and NEFTune noise scales with sequence length.
 """
@@ -234,7 +228,7 @@ def build_pair_layout(
 ):
     """PairLayout for input_ids [2B, L] (right padded, row i paired with row i + B), or None. Each
     row keeps at least one own token; positions stay the column index. ``cost_min_saved`` (a callable
-    giving a further saved-token floor) runs only once every other gate passes: it may probe the GPU.
+    giving a further saved-token floor) runs last: it may probe the GPU.
     ``count_padding``: the unshared forward runs every ``2B x L`` column, so pads count as saved."""
     from ..utils.prefix_grouper_kernel import build_seg_info_multigroup
 
@@ -846,9 +840,7 @@ def wrap_preference_trainer(trainer_cls):
 
 
 def wrap_reward_trainer(trainer_cls):
-    """Run RewardTrainer's backbone on the shared flat stream; returns the wrapped names. Only a
-    ``compute_loss`` that scores chosen and rejected in one ``[2B, L]`` forward (TRL >= 0.24) is
-    wrapped: older TRL runs two forwards, whose rows i and i + B are not a pair."""
+    """Wrap only the one-forward compute_loss (TRL >= 0.24): with two forwards, rows i and i + B are not pairs."""
     function = None
     for klass in trainer_cls.__mro__:
         if "compute_loss" in klass.__dict__:

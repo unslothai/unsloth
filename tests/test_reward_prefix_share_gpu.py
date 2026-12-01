@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""RewardTrainer shared-prefix, unpadded backbone forward on a real Unsloth sequence classifier (CUDA).
-
-* Per-row rewards and LoRA + score-head grads from the flat stream match the padded [2B, L] forward
-  in fp32 over many layouts, in train and eval mode.
-* RewardTrainer (TRL >= 0.24, one [2B, L] forward, UNSLOTH_REWARD_PREFIX_SHARE=1) runs the decoder on P + C + R real tokens per pair
-  instead of 2B x L padded columns (fails without the feature), and its losses match
-  UNSLOTH_DPO_PREFIX_SHARE=0 step for step inside the A/A spread (64 extra pad columns).
-
-Model: UNSLOTH_RMS_TEST_MODEL (default Qwen/Qwen2.5-0.5B, num_labels = 1)."""
-
 import os
 import random
 import types
@@ -19,7 +9,7 @@ import pytest
 
 try:
     from real_accelerator import has_real_cuda
-except Exception:  # run as a plain script
+except Exception:
 
     def has_real_cuda():
         import torch
@@ -187,7 +177,7 @@ def test_rewards_and_grads_match_padded(loaded, name, spec, B, train, monkeypatc
         float((a[k] - b[k]).abs().max() / a[k].abs().max().clamp_min(1e-12)) for k in a
     )
 
-    def rel_l2(a, b):  # every grad as one vector
+    def rel_l2(a, b):
         num = sum(float((a[k] - b[k]).double().pow(2).sum()) for k in a)
         return (num / max(sum(float(a[k].double().pow(2).sum()) for k in a), 1e-30)) ** 0.5
 
@@ -201,15 +191,12 @@ def test_rewards_and_grads_match_padded(loaded, name, spec, B, train, monkeypatc
     )
     assert n0 == 0 and n1 == 1, (n0, n1)
     assert err <= max(TOL, 2 * aa_err), (name, err, aa_err)
-    # The shared forward runs FlexAttention, the padded one SDPA: fp32 accumulation order differs, so
-    # the smallest grad tensors move by ~1e-3 of their max; the whole gradient by far less (a sibling
-    # leak moves hidden states by 8e-2 relative on Qwen3-0.6B, see dpo_prefix_share._VERIFY_MEAN_TOL).
+    # FlexAttention vs SDPA rounds differently in fp32; see dpo_prefix_share._VERIFY_MEAN_TOL for the leak size.
     assert l2 <= max(GRAD_TOL, 4 * aa_l2), (name, l2, aa_l2)
     assert gerr <= max(5 * GRAD_TOL, 4 * aa_gerr), (name, gerr, aa_gerr)
 
 
 def test_reward_trainer_runs_shared_and_matches(loaded, tmp_path, monkeypatch):
-    """Flip test: without the feature the decoder sees 2B x L columns per forward."""
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED", "0")
     monkeypatch.setenv("UNSLOTH_REWARD_PREFIX_SHARE", "1")
     import torch
@@ -235,7 +222,6 @@ def test_reward_trainer_runs_shared_and_matches(loaded, tmp_path, monkeypatch):
     def text(n):
         return tok.decode([rng.randrange(1000, vocab) for _ in range(n)])
 
-    # UltraFeedback-like spread: prompts 64-256 tokens, completions 16-512.
     rows = []
     for _ in range(B * 3):
         p = text(rng.randint(64, 256))
@@ -300,9 +286,7 @@ def test_reward_trainer_runs_shared_and_matches(loaded, tmp_path, monkeypatch):
         return losses, seen, real, padded, dps.ENGAGED_COUNT - engaged0
 
     try:
-        run(
-            "0"
-        )  # warm-up: the first RewardTrainer on this model differs at step 1, unshared or not
+        run("0")  # warm-up: the first RewardTrainer on a model differs at step 1, even unshared
         base, base_seen, real, padded, e0 = run("0")
         aa, _, _, _, _ = run("0", aa = True)
         pg, pg_seen, _, _, e1 = run("1")
@@ -320,8 +304,8 @@ def test_reward_trainer_runs_shared_and_matches(loaded, tmp_path, monkeypatch):
     )
     assert len(base) == len(pg) == 3
     assert e0 == 0 and e1 >= 3, (e0, e1)
-    # The unshared decoder runs every padded column (gradient checkpointing may rerun a layer); the
-    # shared one runs each pair's prompt once and no pads, except the one verify forward.
+    # Unshared runs every padded column (checkpointing may rerun a layer); shared runs each prompt
+    # once, plus the verify forward.
     assert set(base_seen) <= set(padded), (base_seen, padded)
     assert sum(n in set(padded) for n in pg_seen) <= 1, (pg_seen, padded)
     assert max(n for n in pg_seen if n not in set(padded)) < max(real), (pg_seen, real)
