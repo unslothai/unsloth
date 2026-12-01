@@ -8,8 +8,7 @@
 # without it (Unsloth's bitsandbytes stand-in) these rows would dequantize the whole weight and run a
 # 16-bit GEMM per decode step. Tensor cores only: Triton emits no mma on sm75, so T4 never takes it.
 # Split K (SPLIT_K > 1) writes fp32 partials that a second launch sums in a fixed order (deterministic).
-# A bias is added to the fp32 sum before the one rounding to 16 bits, as F.linear and bitsandbytes' fused fp16
-# gemm_4bit do: adding it after the rounding turned a finite fp16 result into inf when the bias cancels.
+# Bias is added in fp32 before the one rounding, as F.linear does; after the rounding, a cancelling bias gave inf.
 
 import functools
 from typing import Optional
@@ -49,7 +48,7 @@ def _nf4_gemm_rows_kernel(
     NESTED: tl.constexpr,  # double quantized state
     USE_MUL_RN: tl.constexpr,  # libdevice mul_rn available (CUDA)
     SPLIT_K: tl.constexpr,  # K splits; > 1 writes fp32 partials for the reduce kernel
-    HAS_BIAS: tl.constexpr,  # BIAS (N,) added in fp32 before the store
+    HAS_BIAS: tl.constexpr,
     BLOCK_M: tl.constexpr,  # every row in one tile (MAX_ROWS)
     BLOCK_N: tl.constexpr,  # output columns per program
     BLOCK_K: tl.constexpr,  # reduction step, a multiple of BLOCKSIZE
@@ -124,7 +123,7 @@ def _splitk_sum_kernel(
     M,
     N,
     SPLIT_K: tl.constexpr,  # number of partials, summed in index order
-    HAS_BIAS: tl.constexpr,  # BIAS (N,) added in fp32 after the partials
+    HAS_BIAS: tl.constexpr,
     BLOCK_M: tl.constexpr,  # every row in one tile (MAX_ROWS)
     BLOCK_N: tl.constexpr,  # output columns per program
 ):
@@ -331,9 +330,7 @@ def nf4_gemm_rows(
     shape,
     bias = None,
 ):
-    """X (M, K) contiguous 16-bit, 2 <= M <= MAX_ROWS -> (M, N) in X's dtype, or None where the kernel does
-    not apply (the caller dequantizes). bias: a contiguous (N,) tensor on X's device, added in fp32 before the
-    rounding. Traced as unsloth::nf4_gemm_rows under torch.compile."""
+    """X (M, K) 16-bit, 2 <= M <= MAX_ROWS -> (M, N) in X's dtype, or None where the kernel does not apply."""
     N, K = int(shape[0]), int(shape[1])
     blocksize = int(blocksize)
     nested = code2 is not None

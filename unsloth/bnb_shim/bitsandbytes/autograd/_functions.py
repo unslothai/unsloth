@@ -138,7 +138,6 @@ def _decode_rows(A, B, quant_state, bias):
         if bias is not None:
             result = result + bias.to(result.dtype)
     else:
-        # Adds bias: the MMA kernel before rounding to 16 bits (finite where a bias cancels a large sum).
         result = U._shim_rows_linear(
             A.reshape(rows, K), B, quant_state, None if bias is None else bias.to(A.dtype)
         )

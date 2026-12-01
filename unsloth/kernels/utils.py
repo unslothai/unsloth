@@ -1938,11 +1938,7 @@ def _shim_rows_linear(
     quant_state,
     bias = None,
 ):
-    """X (M, K) 16-bit decode rows, 2 <= M <= 16 -> X @ dequant(W).T + bias as (M, 1, N), or None (dequantize).
-    The MMA kernel adds the bias to its fp32 sum before rounding (as F.linear and bitsandbytes' fused fp16
-    gemm_4bit do); the rows GEMV adds it to the 16-bit result. An fp16 bias therefore prefers the MMA kernel:
-    there a bias cancelling a sum above 65504 stays finite. Traceable: both kernels are torch.library
-    triton_ops under torch.compile."""
+    """X @ dequant(W).T + bias as (M, 1, N), or None; an fp16 bias prefers MMA, which adds it before rounding."""
     M, K = X.shape
     if (
         not _SHIM_ROWS
@@ -1964,7 +1960,6 @@ def _shim_rows_linear(
     if _shim_autocast_mismatch(X) or (not compiling and _shim_rows_declined(X)):
         return None
     gemv_ok = compiling or _TRITON_GEMV_EAGER
-    # The MMA kernel fuses a bias of X's dtype; any other is added to its result as before.
     fused_bias = bias if bias is not None and bias.dtype is X.dtype else None
     mma_ok = False
     if _SHIM_MMA:
@@ -2009,7 +2004,6 @@ def _shim_rows_linear(
             except Exception as error:
                 if not _nf4_kernels_failed(error):
                     raise
-                # The NF4 kernels are off now: the caller dequantizes.
                 return None
             if out is not None:
                 if not compiling:

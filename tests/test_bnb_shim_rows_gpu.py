@@ -129,8 +129,6 @@ def test_matmul_4bit_inference_skips_full_dequantize():
 
 
 def test_fp16_bias_cancelling_a_large_sum_stays_finite():
-    # F.linear and bitsandbytes' fused fp16 gemm_4bit add the bias to the fp32 sum before rounding: a sum of
-    # 98304 (above fp16's 65504) plus a bias of -40000 is 58304. Rounding first gave inf from 2 to 16 rows.
     out = run(
         """
         res = {"mma": bool(U._SHIM_MMA and U._nf4_gemm_rows_supported(torch.device("cuda"))), "cases": []}
@@ -155,7 +153,6 @@ def test_fp16_bias_cancelling_a_large_sum_stays_finite():
         assert ref_finite, M
         assert equal, (M, took, sample)
         if out["mma"]:
-            # An fp16 bias takes the kernel that adds it before rounding, 2 to 4 rows included.
             assert took == ["mma"], (M, took)
 
 
