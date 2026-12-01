@@ -40,7 +40,7 @@ env:
   # pytest 9.2.0 breaks later monkeypatch undo of torch config; same cap as studio-backend-ci.yml.
   # The rest is what the sandbox modules and tests/conftest.py import; nothing heavier.
   SANDBOX_TEST_DEPS: "'pytest<9.2' pytest-timeout structlog filelock psutil huggingface_hub httpx pydantic"
-  LINUX_TESTS: tests/test_sandbox_linux*.py
+  LINUX_TESTS: tests/test_sandbox_linux*.py tests/test_sandbox_live_approved_call.py
   LINUX_LIVE: '::(test_live_|test_successive_pip_installs_in_the_jail|test_a_host_jvm_initialises_its_security_properties_inside_the_jail)'
   LINUX_FORBID: 'bubblewrap (is not installed|cannot create a sandbox)'
 
@@ -144,7 +144,7 @@ jobs:
         working-directory: studio/backend
         run: |
           shopt -s nullglob
-          files=(tests/test_sandbox_macos*.py)
+          files=(tests/test_sandbox_macos*.py tests/test_sandbox_live_approved_call.py)
           python -m pytest -o addopts= -p no:cacheprovider -q -rs --timeout=600 \
             --junitxml="$RUNNER_TEMP/sbx-junit.xml" "${files[@]}"
 
