@@ -25,7 +25,6 @@ GRAD_TOL = float(os.environ.get("UNSLOTH_RMS_TEST_GRAD_TOL", "1e-3"))
 
 
 def _pin_fp32_attention():
-    """fp32 reference on SDPA: FlashAttention / xformers would downcast the padded reference to bf16."""
     from unsloth.utils import attention_dispatch as ad
 
     if DTYPE != "float32":
@@ -191,7 +190,6 @@ def test_rewards_and_grads_match_padded(loaded, name, spec, B, train, monkeypatc
     )
     assert n0 == 0 and n1 == 1, (n0, n1)
     assert err <= max(TOL, 2 * aa_err), (name, err, aa_err)
-    # FlexAttention vs SDPA rounds differently in fp32; see dpo_prefix_share._VERIFY_MEAN_TOL for the leak size.
     assert l2 <= max(GRAD_TOL, 4 * aa_l2), (name, l2, aa_l2)
     assert gerr <= max(5 * GRAD_TOL, 4 * aa_gerr), (name, gerr, aa_gerr)
 
@@ -286,7 +284,7 @@ def test_reward_trainer_runs_shared_and_matches(loaded, tmp_path, monkeypatch):
         return losses, seen, real, padded, dps.ENGAGED_COUNT - engaged0
 
     try:
-        run("0")  # warm-up: the first RewardTrainer on a model differs at step 1, even unshared
+        run("0")  # warm-up: the first trainer on a model differs at step 1, even unshared
         base, base_seen, real, padded, e0 = run("0")
         aa, _, _, _, _ = run("0", aa = True)
         pg, pg_seen, _, _, e1 = run("1")
@@ -304,8 +302,6 @@ def test_reward_trainer_runs_shared_and_matches(loaded, tmp_path, monkeypatch):
     )
     assert len(base) == len(pg) == 3
     assert e0 == 0 and e1 >= 3, (e0, e1)
-    # Unshared runs every padded column (checkpointing may rerun a layer); shared runs each prompt
-    # once, plus the verify forward.
     assert set(base_seen) <= set(padded), (base_seen, padded)
     assert sum(n in set(padded) for n in pg_seen) <= 1, (pg_seen, padded)
     assert max(n for n in pg_seen if n not in set(padded)) < max(real), (pg_seen, real)

@@ -228,8 +228,7 @@ def build_pair_layout(
 ):
     """PairLayout for input_ids [2B, L] (right padded, row i paired with row i + B), or None. Each
     row keeps at least one own token; positions stay the column index. ``cost_min_saved`` (a callable
-    giving a further saved-token floor) runs last: it may probe the GPU.
-    ``count_padding``: the unshared forward runs every ``2B x L`` column, so pads count as saved."""
+    giving a further saved-token floor) runs last: it may probe the GPU."""
     from ..utils.prefix_grouper_kernel import build_seg_info_multigroup
 
     if not (isinstance(input_ids, torch.Tensor) and isinstance(attention_mask, torch.Tensor)):
@@ -564,7 +563,6 @@ def _pre_hook(module, args, kwargs):
     if state is None or getattr(module, _UNSAFE, False):
         return None
     if args:
-        # *ForSequenceClassification passes input_ids positionally.
         if len(args) != 1 or "input_ids" in kwargs or not isinstance(args[0], torch.Tensor):
             return None
         kwargs = dict(kwargs, input_ids = args[0])
@@ -840,7 +838,7 @@ def wrap_preference_trainer(trainer_cls):
 
 
 def wrap_reward_trainer(trainer_cls):
-    """Wrap only the one-forward compute_loss (TRL >= 0.24): with two forwards, rows i and i + B are not pairs."""
+    """Only the one-forward compute_loss (TRL >= 0.24): two forwards do not pair rows i and i + B."""
     function = None
     for klass in trainer_cls.__mro__:
         if "compute_loss" in klass.__dict__:
@@ -873,6 +871,5 @@ def wrap_reward_trainer(trainer_cls):
 
 
 def reward_prefix_share_on() -> bool:
-    """RewardTrainer opt-in (UNSLOTH_REWARD_PREFIX_SHARE=1); UNSLOTH_DPO_PREFIX_SHARE=0 still wins."""
     value = os.environ.get("UNSLOTH_REWARD_PREFIX_SHARE", "0").strip().lower()
     return value in ("1", "true", "yes", "on")
