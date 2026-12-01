@@ -236,6 +236,28 @@ def test_every_client_tool_passthrough_sends_the_window_budget(
     assert _ANSWER in resp.text
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "grammar",
+    [{"grammar": 'root ::= "yes" | "no"'}, {"json_schema": {"type": "object"}}],
+)
+def test_a_raw_grammar_gets_no_automatic_cap(monkeypatch, grammar, stream):
+    bodies: list[dict] = []
+    resp = _studio(monkeypatch, bodies).post(
+        "/v1/chat/completions",
+        json = {
+            "model": "unsloth/gemma-4-E2B-it-GGUF",
+            "stream": stream,
+            "messages": [{"role": "user", "content": "Hi"}],
+            **grammar,
+        },
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert bodies[0].keys() >= grammar.keys()
+    assert "thinking_budget_tokens" not in bodies[0]
+
+
 @pytest.mark.parametrize("path", ["/v1/responses", "/v1/chat/completions"])
 def test_thinking_off_sends_no_budget(monkeypatch, path):
     bodies: list[dict] = []

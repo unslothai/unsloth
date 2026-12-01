@@ -51659,8 +51659,11 @@ def _size_thought_budget(
 ) -> None:
     kwargs = body.get("chat_template_kwargs")
     resumed = bool(body.get("continue_final_message"))
-    thinks = getattr(llama_backend, "supports_reasoning", False) and _resolved_kwargs_think(
-        llama_backend, kwargs or {}
+    # A raw grammar stays active while the budget forces the close tag, so it gets no cap.
+    thinks = (
+        getattr(llama_backend, "supports_reasoning", False)
+        and not ("grammar" in body or "json_schema" in body)
+        and _resolved_kwargs_think(llama_backend, kwargs or {})
     )
     if llama_backend is None or not (thinks or resumed):
         return
