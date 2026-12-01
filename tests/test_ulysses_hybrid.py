@@ -397,7 +397,7 @@ def test_ulysses_accepts_right_padding_with_mask_derived_positions():
 
 
 def test_hybrid_refuses_router_aux_loss_but_not_a_vision_config(monkeypatch):
-    # Without the cp sum of the router statistics (KINDS[0] is Qwen3-Next on transformers 4.x, which has it).
+    # On transformers 4.x KINDS[0] is Qwen3-Next, whose router aux cp allows; force the refusal path.
     monkeypatch.setenv("UNSLOTH_CP_ROUTER_AUX", "0")
     model = _model(KINDS[0])
     assert cp._supports_context_parallel(model, "ulysses")
