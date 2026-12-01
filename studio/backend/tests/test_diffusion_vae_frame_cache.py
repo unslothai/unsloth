@@ -29,7 +29,7 @@ def _kwargs(cls, **values):
 def _tiny_qwen21():
     cls = getattr(diffusers, "AutoencoderKLQwenImage21", None)
     if cls is None:
-        pytest.skip("this diffusers has no AutoencoderKLQwenImage21")
+        pytest.skip(reason = "diffusers older than the 0.42.1 pin has no AutoencoderKLQwenImage21")
     torch.manual_seed(0)
     return cls(
         **_kwargs(
