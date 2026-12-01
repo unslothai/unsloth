@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Turns text tool calls into structured ones for declared tools only, response side; never deletes
-unmatched output; response_format requests untouched; auto_heal_tool_calls false and
-UNSLOTH_DISABLE_TOOL_CALL_HEALING=1 opt out. Where the loaded model's chat template writes
-<function=NAME><parameter=KEY> calls, a garbled parameter opener is repaired for tools with one
-required string parameter; UNSLOTH_DISABLE_SINGLE_PARAM_HEAL=1 turns that alone off"""
+"""Promotes text tool calls for declared tools only; unmatched output is never deleted."""
 
 import bisect
 import functools
@@ -57,7 +53,6 @@ def _has_heal_signal(text: str) -> bool:
 
 # Read once at import (same convention as the other UNSLOTH_* switches).
 _HEALING_DISABLED = os.environ.get("UNSLOTH_DISABLE_TOOL_CALL_HEALING", "0") == "1"
-# The garbled-opener repair for <function=><parameter=> calls alone; the rest of healing stays on.
 _SINGLE_PARAM_HEAL_DISABLED = os.environ.get("UNSLOTH_DISABLE_SINGLE_PARAM_HEAL", "0") == "1"
 # Nudging is opt-in: per-request nudge_tool_calls=true or UNSLOTH_TOOL_CALL_NUDGE=1 by default.
 _NUDGE_DEFAULT = os.environ.get("UNSLOTH_TOOL_CALL_NUDGE", "0") == "1"
@@ -81,11 +76,7 @@ _MAX_NATIVE_CLOSERS = 16
 
 
 class HealTools(set):
-    """heal_gate's declared names, plus what the loaded model's chat template allows on top."""
-
-    # The template writes <function=NAME><parameter=KEY> calls, so a garbled opener may be repaired.
     single_string_param = False
-    # Per request: tool name -> (its schema, the one required string parameter or None).
     single_keys: Optional[dict] = None
 
 
@@ -95,8 +86,6 @@ def _template_writes_xml_parameters(template: str) -> bool:
 
 
 def single_param_heal_enabled(*templates: Any) -> bool:
-    """Whether a chat template teaches the <function=><parameter=> call format. Read from the
-    template text alone and cached per template, so no request pays for it and nothing is probed."""
     if _SINGLE_PARAM_HEAL_DISABLED:
         return False
     return any(
@@ -107,8 +96,6 @@ def single_param_heal_enabled(*templates: Any) -> bool:
 
 
 def backend_chat_templates(backend: Any) -> tuple:
-    """The chat templates a llama-server backend knows for its loaded model: the GGUF's own and
-    the override it may be served with. Either one teaching the format is enough."""
     return (
         getattr(backend, "chat_template", None),
         getattr(backend, "chat_template_override", None),
@@ -123,10 +110,6 @@ def heal_gate(
     response_format: Any = None,
     chat_template: Any = None,
 ) -> Optional[set]:
-    """Declared tool names, the promotion allowlist so healing never invents a tool; none under tool_choice none or a constraining response_format.
-
-    ``chat_template`` is the loaded model's template (any shape, or several in a tuple); the names
-    then also say whether its call format admits the single string parameter repair."""
     if _HEALING_DISABLED or auto_heal is False:
         return None
     if tool_choice == "none":
@@ -503,9 +486,6 @@ _WRAP_OPEN = "<tool_call>"
 _WRAP_CLOSE_TAG = "</tool_call>"
 _XML_FUNC_CLOSE = "</function>"
 _XML_PARAM_CLOSE = "</parameter>"
-# A call header that kept the tool name: <function=NAME>, the cut forms <function=NAME= / <function=NAME:
-# / <function=NAME at a line end, <function=NAME=KEY> / <function=NAME:KEY>, then <functionNAME> /
-# <=NAME> / <NAME>, and <parameter=NAME> standing in for the header when a <parameter= line follows.
 _SP_HEAD_RE = re.compile(
     r"(<tool_call>\s*)?(?:"
     r"<function=([\w-]+)(?:[=:]([\w-]+)>|(>)|[=:]?(?=[^\S\n]*\n))"
@@ -513,8 +493,6 @@ _SP_HEAD_RE = re.compile(
     r"|<parameter=([\w-]+)>(?=[^\S\n]*\n[^\S\n]*<parameter=)"
     r")[^\S\n]*\n?"
 )
-# One garbled opener line: <parameter=T> <function=T> <parameter>T> <parameterT>, <=T> <T>, =T> T>,
-# T: or T, where T is the parameter's name or the tool's.
 _SP_OPENER_RE = re.compile(
     r"[^\S\n]*(?:"
     r"<(?:parameter|function)[=>]?([\w-]+)>"
@@ -525,10 +503,8 @@ _SP_OPENER_RE = re.compile(
 )
 _SP_PARAM_RE = re.compile(r"[^\S\n]*<parameter=([\w-]+)>[^\S\n]*\n?")
 _SP_BLANK_LINES_RE = re.compile(r"(?:[^\S\n]*\n)*")
-# Words a cut-up opener is made of: a value opening with a piece of one is not trusted.
 _SP_OPENER_WORDS = ("function", "parameter", "tool_call")
 _SP_WRAP_CLOSE_RE = re.compile(r"\s*</tool_call>")
-# A value holding any of these is not one clean argument: the block is left as it was.
 _SP_VALUE_MARKUP = tuple(
     sorted(
         {
@@ -556,9 +532,7 @@ def _single_string_param_key(
     tool_schemas: dict,
     memo: Optional[dict] = None,
 ) -> Optional[str]:
-    """The one required parameter of a declared tool when it is a plain string and its name and
-    the tool's name cannot be read as anything else in this request. ``memo`` remembers the
-    answer per tool for as long as the request keeps handing in the same schema object."""
+    """The tool's one required string parameter, or None if its call tags could misread it."""
     schema = tool_schemas.get(name)
     if memo is None:
         return _single_string_param_key_of(name, schema, tool_schemas)
@@ -586,8 +560,6 @@ def _single_string_param_key_of(name: Any, schema: Any, tool_schemas: dict) -> O
 
 
 def _lacks_single_string_value(arguments: Any, name: str, key: str) -> bool:
-    """Whether a parsed call is missing its one required value. A healthy call answers from the
-    front of the parser's own JSON without being decoded."""
     if not isinstance(arguments, str):
         return False
     at = arguments.find(f'"{key}": "')
@@ -605,8 +577,6 @@ def _lacks_single_string_value(arguments: Any, name: str, key: str) -> bool:
 
 
 def _opens_with_residue(value: str, key: str, name: str) -> bool:
-    """Whether a value starts with what is left of a garbled opener rather than with itself: tag
-    punctuation, a lone piece of a tag word, or the argument spelled KEY=... / KEY: ... / {"KEY": ...."""
     text = value.lstrip()
     if text[:1] in "<>=" or (text[:1] == "/" and text.startswith((key, name), 1)):
         return True
@@ -617,7 +587,6 @@ def _opens_with_residue(value: str, key: str, name: str) -> bool:
             return True
     if any(ch.isspace() for ch in line):
         return False
-    # One word alone on the line: a tag's tail (``ommand>``) or a piece of a tag word (``ash``).
     word = line.rstrip(":>")
     return line.endswith(">") or any(word in piece for piece in (*_SP_OPENER_WORDS, key, name))
 
@@ -639,7 +608,6 @@ class _SingleParamBlock(NamedTuple):
     name: str
     key: str
     canonical: str
-    # Where <function= starts in ``canonical``.
     canonical_inner: int
 
 
@@ -652,10 +620,7 @@ def _scan_single_param_block(
     tool_schemas: dict,
     memo: Optional[dict] = None,
 ) -> tuple:
-    """The garbled call block starting at ``pos`` rewritten in the format's own shape, or None,
-    and where the next block may start. ``limit`` is the next <tool_call>: a block never runs past
-    it. A header whose body is refused still owns the text up to its </function>, so nothing in
-    between is read as a call of its own."""
+    """A refused header still owns the text up to its </function>, so nothing in between is a call."""
     block = _single_param_block(content, pos, limit, func_close, allowed_tools, tool_schemas, memo)
     if isinstance(block, int):
         return None, block
@@ -683,7 +648,7 @@ def _single_param_block(
     if key is None or (glued is not None and glued not in tokens):
         return pos
     garbled_head = plain_close is None
-    # Without <function=NAME> spelled out, only the <tool_call> wrapper says this is a call.
+    # A garbled header is a call only inside a <tool_call> wrapper.
     if garbled_head and wrapper is None:
         return pos
     body_start = head.end()
@@ -704,7 +669,6 @@ def _single_param_block(
     inner = body[:param_close]
     value_start = None
     standard_opener = False
-    # Blank lines between the header and the opener are not the value's.
     lead = _SP_BLANK_LINES_RE.match(inner).end()
     opener = _SP_OPENER_RE.match(inner, lead)
     if opener is not None:
@@ -712,7 +676,6 @@ def _single_param_block(
         if (tagged or short or cut or bare) in tokens:
             value_start = opener.end()
             standard_opener = opener.group().strip() == f"<parameter={key}>"
-            # A doubled opener: the garbled line, then the real <parameter=KEY>.
             if not standard_opener:
                 second = _SP_PARAM_RE.match(inner, value_start)
                 if second is not None and second.group(1) == key:
@@ -725,7 +688,6 @@ def _single_param_block(
         else:
             value_start = 0
     if standard_opener and not garbled_head and glued is None:
-        # Nothing is garbled: the block is the normal parser's, whatever it made of it.
         return claimed
     value = inner[value_start:]
     if (
@@ -759,14 +721,7 @@ def _repair_single_string_params(
     parses: tuple = (True,),
     memo: Optional[dict] = None,
 ) -> Optional[tuple]:
-    """Repairs <function=NAME> blocks whose parameter opener (or header) came out garbled, for a
-    declared tool with exactly one required string parameter: the value has one place to go.
-
-    Returns ``(parsed, spans, repaired spans)`` or None when nothing is repaired. A block is taken
-    only if, rewritten in the format's own shape, the normal parser reads it as that one call in
-    every mode of ``parses`` (its ``allow_incomplete`` values), so a repaired block is promoted
-    exactly where a well-formed one would be. Calls that already parsed with their value are
-    never touched, and a healthy message costs one pass over the parsed calls plus a count."""
+    """Returns ``(parsed, spans, repaired spans)`` or None. A block is taken only if its rewrite parses as one call in every ``parses`` mode."""
     if not tool_schemas:
         return None
     if memo is None:
@@ -774,8 +729,6 @@ def _repair_single_string_params(
     lacking = None
     wrapped = 0
     for index, (call, span) in enumerate(zip(parsed, spans)):
-        # A wrapper belongs to a parsed call that starts with it or, while the wrapper is still
-        # open, right behind it.
         start = span[0]
         if not content.startswith(_WRAP_OPEN, start):
             while start > 0 and content[start - 1].isspace():
@@ -800,13 +753,11 @@ def _repair_single_string_params(
         return None
     headers = _find_all(content, "<function")
     wrap_closes = _find_all(content, _WRAP_CLOSE_TAG)
-    # Where a call can end: its own closer, or the wrapper's.
     ends = sorted(closes + wrap_closes) if wrap_closes else closes
     starts = [span[0] for span in spans]
     sorted_spans = all(a <= b for a, b in zip(starts, starts[1:]))
 
     def owner(pos: int) -> Optional[int]:
-        """Index of the parsed call whose span holds ``pos``."""
         if sorted_spans:
             index = bisect.bisect_right(starts, pos) - 1
             return index if index >= 0 and pos < spans[index][1] else None
@@ -827,8 +778,7 @@ def _repair_single_string_params(
     for pos in sorted(candidates):
         if pos < floor:
             continue
-        # A <function header before this one that never ended owns the text up to its closer, in
-        # every parse mode: what follows it cannot be told apart from its own body.
+        # An unclosed <function header before pos owns the text up to its closer.
         before = bisect.bisect_left(ends, pos)
         earlier = bisect.bisect_right(headers, ends[before - 1] if before else -1)
         if earlier < len(headers) and headers[earlier] < pos:
@@ -836,7 +786,7 @@ def _repair_single_string_params(
         nxt = bisect.bisect_right(wraps, pos)
         limit = wraps[nxt] if nxt < len(wraps) else len(content)
         if nxt and wraps[nxt - 1] != pos:
-            # A bare <function= inside a wrapper still open there belongs to that wrapper's call.
+            # A bare <function= inside a still-open wrapper belongs to that wrapper's call.
             closed = bisect.bisect_left(wrap_closes, wraps[nxt - 1])
             if closed == len(wrap_closes) or wrap_closes[closed] > pos:
                 continue
@@ -887,7 +837,6 @@ def _repair_single_string_params(
                     and list(arguments) == [block.key]
                     and isinstance(arguments[block.key], str)
                     and arguments[block.key].strip()
-                    # Nothing else may have parsed inside the block.
                     and bisect.bisect_left(call_starts, outer[1])
                     - bisect.bisect_left(call_starts, outer[0])
                     == 1
@@ -898,14 +847,13 @@ def _repair_single_string_params(
         if confirmed is None:
             confirmed = seen
         else:
-            # Every mode must read the same span, or the block is not one settled call.
             confirmed = [a if a and b and a[0] == b[0] else None for a, b in zip(confirmed, seen)]
     if not confirmed or not any(confirmed):
         return None
 
     drop = set()
     added = []
-    # Running maximum of span ends, so the calls reaching into a block are found by bisect.
+    # Prefix max of span ends: lets bisect find the calls reaching into a block.
     reach = list(itertools.accumulate((e for _s, e in spans), max)) if sorted_spans else None
     for block, hit in zip(blocks, confirmed):
         if hit is None:
@@ -922,9 +870,7 @@ def _repair_single_string_params(
             for index in window
             if spans[index][0] < block.end and spans[index][1] > block.start
         ]
-        # What the normal parse made of the block may only be its debris or the repair itself: the
-        # same call without its value, the garbled opener read as an undeclared function, or this
-        # very call read from a doubled header.
+        # Only debris may be dropped: a valueless call, an undeclared opener, or this call read from a doubled header.
         arguments = _loaded_arguments(call)
         if any(
             spans[index][0] < block.start
@@ -1263,7 +1209,7 @@ class StreamToolCallHealer:
         native: Optional[NativeToolFormat] = None,
     ) -> None:
         self._allowed = set(allowed_tools)
-        # Read before the copy above drops it: the model's template admits the opener repair.
+        # Read from the argument: the set copy above drops the template flag.
         self._single_param = _single_param_wanted(allowed_tools)
         self._single_keys: dict = {}
         # With a native format, text from its first opener is held to the end and healed whole.
@@ -1357,7 +1303,7 @@ class StreamToolCallHealer:
                 else ([], [])
             )
             if may_parse and self._single_param:
-                # Strict like the parse above: a block is repaired only once it has closed.
+                # Strict like the parse above: only closed blocks are repaired.
                 repaired = _repair_single_string_params(
                     self._buffer,
                     parsed,

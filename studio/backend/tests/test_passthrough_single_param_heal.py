@@ -25,7 +25,6 @@ from core.inference.passthrough_healing import (  # noqa: E402
     single_param_heal_enabled,
 )
 
-# The part of such a template that matters: it spells the call format out for the model.
 XML_TEMPLATE = (
     "{%- if tools %}reply in the following format:\n<tool_call>\n<function=example_function_name>\n"
     "<parameter=example_parameter_1>\nvalue_1\n</parameter>\n</function>\n</tool_call>{%- endif %}"
@@ -119,7 +118,6 @@ def _block(
     return "\n".join([*lines, "</parameter>", "</function>", "</tool_call>"])
 
 
-# Each is one garbled shape with the standard pieces around it left intact.
 GARBLED = [
     pytest.param(_block("<function=bash>", "<=command>"), id = "opener_equals_key"),
     pytest.param(_block("<function=bash>", "<command>"), id = "opener_bare_tag"),
@@ -227,7 +225,6 @@ def _unchanged(
     tools = TOOLS,
     allow_incomplete = True,
 ):
-    """The rule on must behave exactly as the rule off: message events and every stream chunking."""
     on = _events(text, tools = tools, allow_incomplete = allow_incomplete)
     off = _events(text, tools = tools, template = None, allow_incomplete = allow_incomplete)
     assert on == off
@@ -238,8 +235,7 @@ def _unchanged(
 
 class TestRejectedRepairsKeepTheOldBehaviour:
     def test_think_close_and_a_second_wrapper_are_not_pulled_into_the_value(self):
-        # The false repair a looser rule made: the first block never gets its value, and what
-        # follows it is reasoning markup and another call, not an argument.
+        # A looser rule once read the think tag and the second call as this block's argument.
         text = (
             "<tool_call>\n<function=bash>\n</think>\n\n<tool_call>\n<function=bash>\n"
             "<parameter=command>\nls -la\n</parameter>\n</function>\n</tool_call>"
@@ -371,7 +367,6 @@ class TestRejectedRepairsKeepTheOldBehaviour:
         _unchanged(_block("<function=bash>", "<function=bash>\n<parameter=bash>"))
 
     def test_abandoned_header_owns_the_text_up_to_its_closer(self):
-        # The second block cannot be told apart from text of the first, which never closed.
         _unchanged("<tool_call>\n<function=bash>\nnote\n" + _block("<function=bash>", "<=command>"))
         _unchanged(
             "<function=bash>\n<=command>\necho a\n<function=bash>\necho b\n</parameter>\n</function>"
@@ -413,8 +408,6 @@ class TestRejectedRepairsKeepTheOldBehaviour:
         text = "<think>\n" + _block("<function=bash>", "<=command>") + "\n</think>\nDone."
         assert _events(text) is None
         assert _events(text, allow_incomplete = False) is None
-        # A stream has relayed the <think> by then; the repair goes exactly as far as a well-formed
-        # call does there, no further.
         normal = (
             "<think>\n" + _block("<function=bash>", "<parameter=command>") + "\n</think>\nDone."
         )
@@ -506,7 +499,6 @@ class TestHealthyAndOtherFormatsAreUntouched:
         assert len(seen) == plain
 
     def test_well_formed_block_is_not_a_repair_even_when_scanned(self):
-        # A garbled neighbour makes the scan run; the healthy block is left to the normal parser.
         good = (
             "<tool_call>\n<function=bash>\n<parameter=command>\nls -la\n</parameter>\n</function>"
         )
@@ -650,7 +642,6 @@ def _route_payload(**kwargs):
 
 
 def _route_backend(template):
-    """What the routes read off the llama-server backend; no template attributes when None."""
     backend = SimpleNamespace(
         base_url = "http://llama.test",
         context_length = 4096,
