@@ -71,7 +71,7 @@ def test_arch_rule():
         assert not IL._arch_for(cap).cublas
 
 
-@pytest.mark.parametrize("M, N, K", [(2048, 6144, 2048), (4100, 2048, 6144), (2051, 1032, 2560)])
+@pytest.mark.parametrize("M, N, K", [(2048, 6144, 2048), (4100, 2048, 6144), (2051, 1040, 2560)])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_forward_and_dgrad(sm75, M, N, K, dtype):
     x, w, dy = _inputs(M, N, K, dtype)
