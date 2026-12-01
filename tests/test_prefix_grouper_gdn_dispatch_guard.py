@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""PrefixGrouper's gated DeltaNet dispatch must stay out of the way of ordinary calls.
-
-Registering the tree hooks must not break an enclosing fullgraph compile of a call that carries no
-prefix metadata, non-reentrant checkpoint recomputation must not grow the hook bookkeeping, and the
-TRL delta rule must not be picked where its backward raises (Hopper with Triton >= 3.4.0, < 3.7.1).
-"""
-
 import os
 import types
 

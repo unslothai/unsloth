@@ -329,8 +329,7 @@ def _use_trl_kernel(tensor):
 
 @functools.lru_cache(maxsize = None)
 def _trl_delta_rule_backward_broken(device_index) -> bool:
-    # TRL's vendored chunk_bwd_dqkwg raises on Hopper with Triton >= 3.4.0, < 3.7.1 (fla #640; torch 2.8 to 2.12
-    # pin Triton 3.4.0 to 3.7.0) and has no TileLang fallback, so the backward would fail after a good forward.
+    # TRL's chunk_bwd_dqkwg raises on the builds flagged here (fla #640), so backward fails after a good forward.
     try:
         import triton
         from packaging.version import Version
@@ -401,7 +400,7 @@ def _tree_counts():
 
 def _gdn_pre_hook(module, args, kwargs):
     """Pre-hook, not a forward wrapper: an instance-level forward (packing's kwargs-mode wrapper) cannot bypass it."""
-    # Traceable no-op for ordinary calls, so an enclosing fullgraph compile never meets a disabled frame.
+    # Undecorated so plain calls stay fullgraph-traceable; the disabled tree path is in _gdn_tree_pre_hook.
     if kwargs.get("prefix_seg_info", None) is None:
         return None
     return _gdn_tree_pre_hook(module, args, kwargs)
@@ -424,7 +423,7 @@ def _gdn_tree_pre_hook(module, args, kwargs):
         raise RuntimeError("PrefixGrouper: the tree-kernel dispatch counters are unavailable.")
     kwargs = {k: v for k, v in kwargs.items() if k != "prefix_seg_info" and k not in _TREE_KWARGS}
     kwargs.update(_tree_kwargs(seg, hidden.device))
-    # One slot, not a stack: non-reentrant checkpoint recomputation can stop before the post-hook runs.
+    # One slot, not a stack: non-reentrant checkpoint recompute can skip the post-hook, so a stack would grow.
     module.__dict__["_unsloth_pg_tree_before"] = tuple(counts[n] for n in _GDN_OP_NAMES)
     return args, kwargs
 

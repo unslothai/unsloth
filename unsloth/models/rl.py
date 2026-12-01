@@ -6155,7 +6155,6 @@ def _patch_tree_recurrent_namespace(space, tree_ops):
             _ASYNC_GRPO_TREE_RECURRENT_COUNTS[name] += 1
             return tree_op(op, *args, **kwargs)
 
-        # The plain-call check stays traceable: an enclosing fullgraph compile of an ordinary call must not break.
         def wrapper(*args, **kwargs):
             if "tree_segment_parents" not in kwargs:
                 return op(*args, **kwargs)
