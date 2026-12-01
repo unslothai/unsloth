@@ -74,7 +74,7 @@ export function NpuCatalogList({
   return (
     <div
       data-testid="hub-npu-catalog"
-      className="mx-auto flex min-h-0 w-full max-w-[var(--hub-measure)] flex-1 flex-col overflow-y-auto"
+      className="mx-auto flex min-h-0 w-full max-w-(--hub-measure) flex-1 flex-col overflow-y-auto"
     >
       {scrollHeader}
       <div className="flex flex-col gap-0.5 px-3 py-3">{body()}</div>
