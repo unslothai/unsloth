@@ -379,9 +379,7 @@ def get_visible_gpu_utilization(
         # Gen uses .max: an idle GPU downshifts generation (a T4 reads Gen1 at rest). Width uses
         # .current: width does not idle-down, and .max can advertise the edge/capability (x16) when
         # bifurcation or a short connector has already trained the live link to x8/x4 (#20565).
-        extended_fields = (
-            query_fields + ",memory.free,pcie.link.width.current,pcie.link.gen.max"
-        )
+        extended_fields = query_fields + ",memory.free,pcie.link.width.current,pcie.link.gen.max"
         for fields in (extended_fields, query_fields):
             result = gpu_query.run_nvidia_smi(
                 [
