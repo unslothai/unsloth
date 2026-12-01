@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-export function normalizeForSearch(value: string): string {
-  return value.toLowerCase().replace(/[\s_.-]/g, "");
-}
+import {
+  compactHaystackHasTerms,
+  compactSearchHaystack,
+  compactSearchTerms,
+  compactSearchText,
+} from "../../../lib/search-match.ts";
 
-export function tokenizeQuery(query: string): string[] {
-  return query
-    .split(/\s+/)
-    .map((token) => normalizeForSearch(token))
-    .filter((token) => token.length > 0);
-}
+export const normalizeForSearch = compactSearchText;
+export const tokenizeQuery = compactSearchTerms;
 
 export interface OwnerSearchQuery {
   owner: string;
@@ -26,11 +25,12 @@ export function parseOwnerSearchQuery(value: string): OwnerSearchQuery | null {
   return { owner: match[1], query: match[2] };
 }
 
-export function matchTokens(haystack: string, tokens: readonly string[]): boolean {
-  if (tokens.length === 0) return true;
-  const normalized = normalizeForSearch(haystack);
-  for (const token of tokens) {
-    if (!normalized.includes(token)) return false;
-  }
-  return true;
+export function matchTokens(
+  haystack: string,
+  tokens: readonly string[],
+): boolean {
+  return (
+    tokens.length === 0 ||
+    compactHaystackHasTerms(compactSearchHaystack(haystack), tokens)
+  );
 }

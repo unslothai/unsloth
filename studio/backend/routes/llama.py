@@ -237,7 +237,25 @@ class LlamaBackendOption(BaseModel):
         False, description = "True when a prebuilt for this backend installs on this host."
     )
     unavailable_reason: Optional[str] = Field(
-        None, description = "unavailable | no_prebuilt | error, when available is false."
+        None,
+        description = (
+            "unavailable | no_prebuilt | other_release | error | rocm_not_installed | "
+            "rocm_no_access, "
+            "when available is false."
+        ),
+    )
+    unavailable_detail: Optional[str] = Field(
+        None, description = "The resolver's own message for an unavailable backend."
+    )
+    unavailable_hint: Optional[str] = Field(
+        None, description = "What to do so this backend can install, when known."
+    )
+    applies_to_host: bool = Field(
+        True,
+        description = (
+            "False when this host has no GPU the backend runs on (ROCm with no AMD card), "
+            "so the picker leaves it out instead of greying it."
+        ),
     )
     resolved_backend: Optional[str] = Field(
         None, description = "For 'auto', the backend hardware detection picks right now."
@@ -295,10 +313,17 @@ async def llama_backend_status(
     force_refresh: bool = Query(
         False, description = "Bypass the 24h resolver cache for an explicit re-check."
     ),
+    max_age_seconds: Optional[float] = Query(
+        None,
+        ge = 0,
+        description = "With force_refresh, accept a resolve at most this many seconds old (capped server-side).",
+    ),
     current_subject: str = Depends(get_current_subject),
 ) -> LlamaBackendStatusResponse:
     # Off the event loop: resolving the options runs the installer's probe.
-    status = await asyncio.to_thread(get_backend_status, force_refresh = force_refresh)
+    status = await asyncio.to_thread(
+        get_backend_status, force_refresh = force_refresh, max_age = max_age_seconds
+    )
     return LlamaBackendStatusResponse(**status)
 
 
