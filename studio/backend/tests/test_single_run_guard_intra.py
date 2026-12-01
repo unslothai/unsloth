@@ -316,7 +316,9 @@ def h3():
     try:
         from core.inference import diffusion_minimax_h3_image as h3i
     except Exception as exc:  # noqa: BLE001 - a broken diffusers / transformers pair
-        pytest.skip(f"H3-Image unavailable: {exc}")
+        pytest.skip(
+            reason = f"H3-Image module does not import with this diffusers / transformers pair: {exc}"
+        )
     return h3i
 
 
