@@ -276,7 +276,6 @@ def test_reembed_keeps_frames_with_their_stored_timestamps(
     finally:
         conn.close()
     assert [r["text"] for r in rows] == ["[Video] talk.mp4 at 0:00", "[Video] talk.mp4 at 0:01"]
-    # Same frame count, other times: pairing these with the stored chunks would mislabel them.
     monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 2.0)
     assert reembed._media_vectors(rows, stored, None, None) == (None, None)
     monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 1.0)
@@ -340,7 +339,6 @@ def test_fetched_projector_lands_in_the_model_snapshot(tmp_path, monkeypatch):
         cache_dir = None,
         **_,
     ):
-        # The Hub resolves an unpinned download to its newest commit.
         commit = revision or "bbb"
         root = Path(cache_dir) / f"models--{repo_id.replace('/', '--')}"
         (root / "snapshots" / commit).mkdir(parents = True, exist_ok = True)
