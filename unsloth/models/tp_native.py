@@ -2450,15 +2450,25 @@ def _experts_reduce(y, group):
     return _ReduceFromTP.apply(y, group)
 
 
+# Eager CUDA index_put_ accumulate sorts and sums in opmath (bitwise repeatable); CPU index_put_ uses storage-dtype
+# atomics while index_add_ is serial, so other devices keep index_*. Inductor makes both atomic scatters.
 def _rows_gather(x, index):
-    """x[index] whose backward is a sorted accumulate; index_select's atomic index_add is not bitwise repeatable."""
+    """x.index_select(0, index); on CUDA x[index], whose backward is the sorted accumulate."""
+    if x.device.type != "cuda":
+        return x.index_select(0, index)
     return x[index]
 
 
-def _rows_sum(rows, index, src):
-    """index_add(0, index, src) into zeros, without atomics: sorted index_put_ accumulate, bitwise repeatable."""
-    out = src.new_zeros((rows, *src.shape[1:]))
+def _rows_add_(out, index, src):
+    """out.index_add_(0, index, src); on CUDA a sorted index_put_ accumulate, without atomics."""
+    if src.device.type != "cuda":
+        return out.index_add_(0, index, src)
     return out.index_put_((index,), src, accumulate = True)
+
+
+def _rows_sum(rows, index, src):
+    """index_add(0, index, src) into zeros (see _rows_add_)."""
+    return _rows_add_(src.new_zeros((rows, *src.shape[1:])), index, src)
 
 
 def _sharded_experts(shard, prior, hidden, index, weights):
@@ -3901,8 +3911,14 @@ def vocab_parallel_cross_entropy(
     labels = labels.reshape(-1)
     if n_items is None:
         n_items = (labels != -100).sum().clamp_min(1)
-    if _vocab_ce_compact() and not torch.compiler.is_compiling():
+    if (
+        _vocab_ce_compact()
+        and not torch.compiler.is_compiling()
+        and not (x.device.type == "cuda" and torch.cuda.is_current_stream_capturing())
+    ):
         # Ranks share labels, so they drop the same rows; all-ignored keeps 1 masked row for collectives and grads.
+        # nonzero syncs with the host, which CUDA graph capture forbids: captured calls keep every row.
+        # nonzero syncs with the host, which CUDA graph capture forbids.
         keep = (labels != -100).nonzero().squeeze(-1)
         if keep.numel() == 0:
             keep = keep.new_zeros(1)

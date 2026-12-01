@@ -3134,6 +3134,7 @@ class TestResponsesStreamAdapter:
             "input_tokens": 2,
             "output_tokens": 3,
             "total_tokens": 5,
+            "output_tokens_details": {"reasoning_tokens": 0},
         }
 
 

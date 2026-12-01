@@ -2443,6 +2443,43 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
     unwrapped._unsloth_prefix_grouper_nograd_disabled = True
 
 
+def _unsloth_grpo_collective_notice(model, layout = None):
+    import sys
+
+    owner = sys.modules.get("unsloth.models.rl_replacements") or sys.modules.get(__name__)
+    if getattr(owner, "_UNSLOTH_GRPO_COLLECTIVE_NOTICE_SHOWN", False):
+        return False
+    setattr(owner, "_UNSLOTH_GRPO_COLLECTIVE_NOTICE_SHOWN", True)
+    off = ("0", "false", "no", "off")
+    disabled = []
+    if os.environ.get("UNSLOTH_GRPO_SEQ_PACKING", "1").lower() not in off:
+        disabled.append("sequence packing")
+        if os.environ.get("UNSLOTH_GRPO_PREFIX_GROUPER", "1").lower() not in off:
+            disabled.append("PrefixGrouper")
+    if not disabled:
+        return False
+    try:
+        import torch.distributed as dist
+        if dist.is_available() and dist.is_initialized() and dist.get_rank() != 0:
+            return False
+    except Exception:
+        pass
+    if layout is None:
+        layout = "FSDP / DeepSpeed ZeRO-3"
+        attrs = getattr(model, "__dict__", {})
+        if attrs.get("_unsloth_ep", None) is not None:
+            layout = "expert parallel"
+        elif attrs.get("_unsloth_tp", None) is not None:
+            layout = "tensor parallel"
+    print(
+        f"Unsloth: GRPO {' and '.join(disabled)} turned off under {layout}: every rank must run the "
+        "same forwards there, and their layout and self-verify forwards are rank-local. GRPO uses the "
+        "padded path (DDP and single-GPU runs keep them).",
+        flush = True,
+    )
+    return True
+
+
 def _unsloth_grpo_refuse_rank_local_forwards(self, model):
     """Sharded FSDP2: packing/PrefixGrouper verify forwards are rank-local and would hang the collective."""
     try:
@@ -2455,6 +2492,10 @@ def _unsloth_grpo_refuse_rank_local_forwards(self, model):
     unwrapped._unsloth_seq_packing_nograd_ok = False
     unwrapped._unsloth_seq_packing_grad_ok = False
     unwrapped._unsloth_prefix_grouper_nograd_disabled = True
+    try:
+        _unsloth_grpo_collective_notice(unwrapped)
+    except Exception:
+        pass
     return True
 
 
@@ -7518,17 +7559,36 @@ def _unsloth_grpo_truncation_warn(trainer, mode):
     if rate <= threshold:
         return
     step = int(getattr(trainer.state, "global_step", 0))
+    max_length = getattr(trainer.args, "max_completion_length", None)
+    masked = getattr(trainer, "mask_truncated_completions", None)
+    if masked is None:
+        masked = getattr(trainer.args, "mask_truncated_completions", False)
+    from unsloth_zoo.log import logger as _unsloth_logger
+
+    if masked and rate >= 1.0:
+        if not trainer.__dict__.get("_unsloth_truncation_all_masked_warned", False):
+            trainer._unsloth_truncation_all_masked_warned = True
+            _unsloth_logger.warning(
+                f"Unsloth: every completion hit max_completion_length = {max_length} at step {step} and "
+                "mask_truncated_completions = True masks every row, so this step learns nothing (loss and "
+                "gradients are 0). Raise max_completion_length or set mask_truncated_completions = False. "
+                "UNSLOTH_GRPO_TRUNCATION_WARN=0 turns this warning off."
+            )
+        return
     last = trainer.__dict__.get("_unsloth_truncation_warned_step", None)
     if last is not None and step - last < 50:
         return
     trainer._unsloth_truncation_warned_step = step
-    from unsloth_zoo.log import logger as _unsloth_logger
-
+    advice = (
+        "raise max_completion_length (mask_truncated_completions = True already drops these rows from the loss)"
+        if masked
+        else "raise max_completion_length or set mask_truncated_completions = True"
+    )
     _unsloth_logger.warning(
         f"Unsloth: {rate:.0%} of completions hit max_completion_length = "
-        f"{getattr(trainer.args, 'max_completion_length', None)} at step {step} "
+        f"{max_length} at step {step} "
         f"(warning above {threshold:.0%}). Truncation rates of 10-15% destabilise RL training (ScaleRL, "
-        "arXiv 2510.13786): raise max_completion_length or set mask_truncated_completions = True. "
+        f"arXiv 2510.13786): {advice}. "
         "UNSLOTH_GRPO_TRUNCATION_WARN=0 turns this warning off."
     )
 
@@ -7717,6 +7777,7 @@ RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_training_sta
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_packing_leaks))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_enable_packed_varlen))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_refuse_boundary_blind_packing))
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_collective_notice))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_refuse_rank_local_forwards))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_autocast_unscored))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_autocast_kwargs))

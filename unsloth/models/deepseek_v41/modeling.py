@@ -459,12 +459,21 @@ def hc_pre(x, pre_mix):
     return torch.sum(pre_mix.unsqueeze(-1) * x, dim = 2).to(x.dtype)
 
 
-def hc_post(x, residual, post, comb):
-    """model.py:964-968: expand x [b, s, d] to hc copies, mixing the residual [b, s, hc, d] through comb."""
+def _hc_post_upcast(x, residual, post, comb):
+    """Reference for hc_post: model.py:964-968 verbatim."""
     y = post.unsqueeze(-1) * x.unsqueeze(-2) + torch.sum(
         comb.unsqueeze(-1) * residual.unsqueeze(-2), dim = 2
     )
     return y.type_as(x)
+
+
+def hc_post(x, residual, post, comb):
+    """Elementwise multiply-adds, not a matmul: a matmul would run TF32 under `tf32 = True`."""
+    y = post.unsqueeze(-1) * x.unsqueeze(-2)
+    mix = comb[..., 0, :].unsqueeze(-1) * residual[..., 0, :].unsqueeze(-2)
+    for i in range(1, comb.shape[-2]):
+        mix = mix + comb[..., i, :].unsqueeze(-1) * residual[..., i, :].unsqueeze(-2)
+    return (y + mix).type_as(x)
 
 
 def _window_idxs(

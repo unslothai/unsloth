@@ -215,6 +215,7 @@ export async function startModelDownload(payload: {
   files?: string[];
   transport_mode?: "auto" | "xet" | "http";
   download_dir?: string;
+  update_cache_path?: string;
   engram_precision?: string;
 }): Promise<DownloadStartResult & { job_key: string }> {
   const { hf_token, ...body } = payload;
@@ -385,9 +386,11 @@ export async function getModelTransportStatus(
   ggufVariant?: string | null,
   hfToken?: string | null,
   signal?: AbortSignal,
+  updateCachePath?: string,
 ): Promise<TransportStatus> {
   const params = new URLSearchParams({ repo_id: repoId });
   if (ggufVariant) params.set("gguf_variant", ggufVariant);
+  if (updateCachePath) params.set("update_cache_path", updateCachePath);
   const response = await authFetch(`/api/hub/transport-status?${params}`, {
     headers: hubTokenHeader(hfToken),
     signal,
