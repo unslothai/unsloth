@@ -30,16 +30,25 @@ def test_an_image_on_a_system_turn_is_refused(role):
     ChatCompletionRequest(messages = [{"role": "user", "content": [image]}])
 
 
+@pytest.mark.parametrize("placement", ["top_level", "leading_message", "after_user"])
 @pytest.mark.parametrize("kind", ["image", "document"])
-def test_an_anthropic_system_media_block_is_refused(kind):
+def test_an_anthropic_system_media_block_is_refused(kind, placement):
     block = {
         "type": kind,
         "source": {"type": "base64", "media_type": "image/png", "data": _png_b64()},
     }
-    with pytest.raises(pydantic.ValidationError, match = 'not valid in "system"'):
-        AnthropicMessagesRequest(
-            model = "m",
-            max_tokens = 8,
-            system = [{"type": "text", "text": "be brief"}, block],
-            messages = [{"role": "user", "content": "hi"}],
-        )
+    content = [{"type": "text", "text": "be brief"}, block]
+    if placement == "top_level":
+        kwargs = {"system": content, "messages": [{"role": "user", "content": "hi"}]}
+    elif placement == "leading_message":
+        kwargs = {
+            "messages": [{"role": "system", "content": content}, {"role": "user", "content": "hi"}]
+        }
+    else:
+        kwargs = {
+            "messages": [{"role": "user", "content": "hi"}, {"role": "system", "content": content}]
+        }
+    with pytest.raises(
+        pydantic.ValidationError, match = f'"{kind}" blocks are not valid in "system"'
+    ):
+        AnthropicMessagesRequest(model = "m", max_tokens = 8, **kwargs)

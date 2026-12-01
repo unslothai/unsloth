@@ -4624,6 +4624,16 @@ def _block_type(block: Any) -> Any:
     return block.get("type") if isinstance(block, dict) else getattr(block, "type", None)
 
 
+def _reject_anthropic_system_media(content: Any) -> None:
+    blocks = content if isinstance(content, (list, tuple)) else (content,)
+    for block in blocks:
+        kind = _block_type(block)
+        if kind in ("image", "document"):
+            raise ValueError(
+                f'"{kind}" blocks are not valid in "system"; send them in a user message.'
+            )
+
+
 def _system_note(text: str) -> str:
     if text.lstrip().startswith("<system-reminder>"):
         return text
@@ -4808,12 +4818,7 @@ class AnthropicMessagesRequest(BaseModel):
     @field_validator("system")
     @classmethod
     def _system_holds_text_only(cls, value):
-        for block in value if isinstance(value, list) else ():
-            if isinstance(block, dict) and block.get("type") in ("image", "document"):
-                raise ValueError(
-                    f'"{block["type"]}" blocks are not valid in "system"; '
-                    "send them in a user message."
-                )
+        _reject_anthropic_system_media(value)
         return value
 
     @model_validator(mode = "after")
@@ -4855,7 +4860,9 @@ class AnthropicMessagesRequest(BaseModel):
 
         for message in messages:
             if isinstance(message, dict) and message.get("role") == "system":
-                text = _anthropic_content_to_system_text(message.get("content", ""))
+                content = message.get("content", "")
+                _reject_anthropic_system_media(content)
+                text = _anthropic_content_to_system_text(content)
                 changed = True
                 if _is_repeated_claude_style_reminder(text, retained_system):
                     continue
