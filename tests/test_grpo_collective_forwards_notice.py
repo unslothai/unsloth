@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Collective forwards (FSDP, ZeRO-3, TP, EP, CP) turn GRPO packing and PrefixGrouper off: say so once,
-on rank 0, and never under DDP / single GPU. Helpers are lifted from rl_replacements.py with ast."""
-
 import ast
 import multiprocessing
 import os
@@ -37,7 +34,7 @@ def _setup(monkeypatch, collective):
     zoo = types.ModuleType("unsloth_zoo.rl_replacements")
     zoo.grpo_forwards_are_collective = lambda model: collective
     monkeypatch.setitem(sys.modules, "unsloth_zoo.rl_replacements", zoo)
-    # A fresh owner of the once-per-process flag.
+    # Fresh module per test: the once-per-process flag lives on it.
     monkeypatch.setitem(
         sys.modules, "unsloth.models.rl_replacements", types.ModuleType("rl_replacements")
     )
@@ -55,7 +52,7 @@ def _notices(text):
 
 def test_collective_forwards_print_one_notice(monkeypatch, capsys):
     refuse, trainer = _setup(monkeypatch, True)
-    for _ in range(3):  # called on every scoring pass and loss
+    for _ in range(3):
         assert refuse(trainer, torch.nn.Linear(2, 2)) is True
     lines = _notices(capsys.readouterr().out)
     assert len(lines) == 1, lines

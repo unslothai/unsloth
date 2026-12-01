@@ -2444,7 +2444,6 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
 
 
 def _unsloth_grpo_collective_notice(model, layout = None):
-    """Say once per process (rank 0) that collective forwards turned GRPO packing / PrefixGrouper off."""
     import sys
 
     owner = sys.modules.get("unsloth.models.rl_replacements") or sys.modules.get(__name__)
