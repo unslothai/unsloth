@@ -68,3 +68,10 @@ test("prompt enhancement and embeddings follow the Images page's machine", () =>
   assert.match(page, /<EnhancePromptControls\s+key=\{imagesMachine \?\? ""\}/);
   assert.match(page, /<EmbeddingsField\s+key=\{imagesMachine \?\? ""\}/);
 });
+
+test("linked reloads skip local staging and remote evictions stay off local runtime events", () => {
+  assert.match(page, /const linkedOrReloadSource = \(repoId: string\) =>\s+getImagesMachine\(\) \? \("local" as const\) : reloadSource\(repoId\);/);
+  assert.doesNotMatch(page, /loadOrStage\([^)]*\breloadSource\(/);
+  assert.equal((page.match(/linkedOrReloadSource\(l\.repoId\)/g) ?? []).length, 2);
+  assert.match(page, /if \(!getImagesMachine\(\)\) resyncEvicted\(pendingEvicted\.current, "image"\);/);
+});

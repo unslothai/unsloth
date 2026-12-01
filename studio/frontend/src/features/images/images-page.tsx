@@ -519,6 +519,10 @@ const {
   unloadDiffusionModel,
 } = onImagesMachine;
 
+// A linked machine fetches what its load needs; staging would download to this one.
+const linkedOrReloadSource = (repoId: string) =>
+  getImagesMachine() ? ("local" as const) : reloadSource(repoId);
+
 const NO_GPU_CHOICES: ReturnType<typeof useDiffusionGpuChoices> = [];
 
 function withEngagedFamily(
@@ -4151,7 +4155,8 @@ export function ImagesPage({
         });
         const answer = await startRequest;
         pendingEvicted.current = evictedSlotsFrom(answer);
-        resyncEvicted(pendingEvicted.current, "image");
+        // A linked load evicts on its own machine: nothing local was ejected.
+        if (!getImagesMachine()) resyncEvicted(pendingEvicted.current, "image");
       } catch (err) {
         pendingEvicted.current = [];
         clearPendingImageLoad();
@@ -4847,7 +4852,7 @@ export function ImagesPage({
     const opts = { kind: l.kind, filename: l.filename, displayRepoId: l.displayRepoId, baseRepo: l.baseRepo };
     // An engine change reads the other engine's companion files: plan and stage them first.
     if (reapplyChangesEngine(engineChoice, status)) {
-      void loadOrStage(l.repoId, opts, reloadSource(l.repoId), undefined, true, undefined, true);
+      void loadOrStage(l.repoId, opts, linkedOrReloadSource(l.repoId), undefined, true, undefined, true);
       return;
     }
     const files = pickComponentFiles({ repoId: l.repoId, kind: l.kind, filename: l.filename });
@@ -4870,7 +4875,7 @@ export function ImagesPage({
     void loadOrStage(
       l.repoId,
       { kind: l.kind, filename: l.filename, displayRepoId: l.displayRepoId, baseRepo: l.baseRepo },
-      reloadSource(l.repoId),
+      linkedOrReloadSource(l.repoId),
       undefined,
       true,
       undefined,

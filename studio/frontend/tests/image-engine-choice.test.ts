@@ -285,7 +285,7 @@ test("an engine-changing reload is planned and staged, a same-engine Reapply loa
   assert.equal(reloadSource("C:\\models\\klein"), "local");
   const source = readSrc("features/images/images-page.tsx");
   // Both the note's native reload and an engine-changing Reapply go through loadOrStage, loading even under Download only.
-  assert.equal(source.match(/reloadSource\(l\.repoId\),?\s*undefined,\s*true,\s*undefined,\s*true,?\s*\)/g)?.length, 2);
+  assert.equal(source.match(/(?:linkedOrR|r)eloadSource\(l\.repoId\),?\s*undefined,\s*true,\s*undefined,\s*true,?\s*\)/g)?.length, 2);
   assert.match(source, /if \(reapplyChangesEngine\(engineChoice, status\)\) \{\s*void loadOrStage\(/);
   assert.match(source, /downloadSnapshot !== undefined \|\| \(!forceLoad && modelSelectionAction === "download"\)/);
 });
