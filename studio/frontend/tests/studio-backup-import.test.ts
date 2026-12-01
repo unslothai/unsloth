@@ -868,3 +868,37 @@ test("a Studio backup brings attached documents back byte for byte on another in
     [sha256, sha256, missing],
   );
 });
+
+test("a backup embeds only as many originals as the importer can read back as one string", async () => {
+  const MiB = 1024 * 1024;
+  const fetched: string[] = [];
+  const { backupAttachmentOriginals } = loadWithStubs<{
+    backupAttachmentOriginals: (messages: unknown[]) => Promise<Record<string, string>>;
+  }>(new URL("../src/features/chat/attachment-originals.ts", import.meta.url), {
+    "./api/chat-api": {
+      fetchChatAttachmentBlob: async (_messageId: string, attachmentId: string) => {
+        fetched.push(attachmentId);
+        return { size: Number(attachmentId.split(":")[1]) };
+      },
+    },
+    "@/lib/audio-utils": { fileToBase64: async () => "data" },
+    "@/lib/base64-bytes": {},
+  });
+  const sizes = [50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 1024];
+  const messages = [{
+    id: "m",
+    attachments: sizes.map((sizeBytes, i) => ({
+      id: `doc${i}:${sizeBytes}`,
+      type: "document",
+      name: `doc${i}.pdf`,
+      original: { sha256: String(i).repeat(64), sizeBytes },
+    })),
+  }];
+  const originals = await backupAttachmentOriginals(messages);
+  const kept = sizes.filter((_, i) => Object.hasOwn(originals, String(i).repeat(64)));
+  const chars = kept.reduce((sum, size) => sum + 4 * Math.ceil(size / 3), 0);
+  assert.ok(chars < 2 ** 29 - 24 - 64 * MiB, `${chars} base64 chars would not import`);
+  assert.equal(kept.at(-1), 1024);
+  assert.ok(kept.length >= 4);
+  assert.deepEqual(fetched.length, kept.length);
+});
