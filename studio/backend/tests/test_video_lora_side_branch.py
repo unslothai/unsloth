@@ -190,6 +190,9 @@ def test_side_branch_refuses_a_non_linear_layer(tmp_path):
         "transformer.transformer_blocks.0.adaln_proj.linear",
         "transformer.norm_out.linear",
         "transformer.time_embedder.linear_1",
+        "lora_unet_blocks_0_adaln_proj_linear",
+        "lora_unet_final_layer_adaln_proj_linear",
+        "lora_unet_time_embedder_proj_in",
     ],
 )
 def test_modulation_lora_pins_the_released_denoiser(tmp_path, monkeypatch, key):
