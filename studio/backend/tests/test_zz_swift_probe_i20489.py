@@ -97,6 +97,10 @@ let package = Package(name: "hello", targets: [.executableTarget(name: "hello")]
 @pytest.mark.parametrize(
     "command, needle",
     [
+        (
+            "echo TMPDIR=$TMPDIR; getconf DARWIN_USER_TEMP_DIR; /usr/bin/xcrun --find swift-driver; exit 1",
+            "never",
+        ),
         ("/usr/bin/git --version", "git version"),
         ("xcrun --show-sdk-path", "MacOSX"),
         ("swift --version", "Swift version"),
