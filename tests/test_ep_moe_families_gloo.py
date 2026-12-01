@@ -273,10 +273,12 @@ class _Skip(Exception):
 
 
 def _fused_only(tpn, model):
-    """This file covers fused expert stacks. transformers 4.x keeps most families' experts as a per-expert
-    nn.ModuleList, sharded whole and gathered by name: test_ep_expert_lists_gloo covers that layout."""
+    """transformers 4.x keeps most families' experts as a per-expert ModuleList, covered by
+    test_ep_expert_lists_gloo. 5.x stacks them all, so a ModuleList there fails instead of skipping."""
     blocks = tpn.moe_blocks_with_experts(model)
-    if any(type(b._modules.get("experts")) is torch.nn.ModuleList for b in blocks):
+    if _transformers_major() < 5 and any(
+        type(b._modules.get("experts")) is torch.nn.ModuleList for b in blocks
+    ):
         raise _Skip("per-expert ModuleList experts here (test_ep_expert_lists_gloo covers them)")
     return model
 
