@@ -5006,6 +5006,13 @@ def _make_mlx_raw_logprob_recorder():
     return _processor, recorded
 
 
+@functools.cache
+def _byte_level_values():
+    from transformers.convert_slow_tokenizer import bytes_to_unicode
+
+    return {char: value for value, char in bytes_to_unicode().items()}
+
+
 def _token_bytes_text(tokenizer, token_id):
     kw = dict(skip_special_tokens = False, clean_up_tokenization_spaces = False)
     # SentencePiece decoders strip a sequence's leading space, so "▁the" alone decodes to
@@ -5013,6 +5020,20 @@ def _token_bytes_text(tokenizer, token_id):
     alone = tokenizer.decode([token_id], **kw)
     twice = tokenizer.decode([token_id, token_id], **kw)
     text = twice[len(alone) :] if twice.startswith(alone) else alone
+    if "\ufffd" in text:
+        # A token can carry only part of a UTF-8 character. Decode replaces that
+        # piece for display, but clients need the original bytes to join pieces.
+        from tokenizers.decoders import ByteLevel
+
+        backend = getattr(tokenizer, "backend_tokenizer", None)
+        piece = backend.id_to_token(token_id) if backend is not None else None
+        if piece is not None:
+            if isinstance(backend.decoder, ByteLevel):
+                alphabet = _byte_level_values()
+                if all(char in alphabet for char in piece):
+                    return text, [alphabet[char] for char in piece]
+            elif re.fullmatch(r"<0x[0-9A-Fa-f]{2}>", piece):
+                return text, [int(piece[3:5], 16)]
     return text, list(text.encode("utf-8"))
 
 
