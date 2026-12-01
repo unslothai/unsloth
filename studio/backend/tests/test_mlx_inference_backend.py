@@ -8700,9 +8700,7 @@ def test_the_window_reaches_the_runtime_on_every_generation_route(monkeypatch):
     vlm._reads_vision = True
     vlm._processor = SimpleNamespace(tokenizer = SimpleNamespace())
     prepared = {"input_ids": SimpleNamespace(shape = (1, 12))}
-    monkeypatch.setattr(
-        "core.inference.mlx_inference._vlm_prepared_inputs", lambda *args: prepared
-    )
+    monkeypatch.setattr("core.inference.mlx_inference._vlm_prepared_inputs", lambda *args: prepared)
     next(
         vlm._generate_vlm(
             [{"role": "user", "content": [{"type": "image"}]}],

@@ -5238,13 +5238,19 @@ class _VLMMediaBlock:
     tokens attend to each other prefill in one forward that lands off the grid, and this is that
     forward cut where the grid can continue."""
 
-    def __init__(self, model, processor, prompt, images, make_cache, prepared = None):
+    def __init__(
+        self,
+        model,
+        processor,
+        prompt,
+        images,
+        make_cache,
+        prepared = None,
+    ):
         self._model = model
         self._make_cache = make_cache
         self._inputs = (
-            _vlm_prepared_inputs(model, processor, prompt, images)
-            if prepared is None
-            else prepared
+            _vlm_prepared_inputs(model, processor, prompt, images) if prepared is None else prepared
         )
 
     def generate_kwargs(self):
@@ -6728,7 +6734,13 @@ class MLXInferenceBackend:
         except Exception:
             return False
 
-    def _vlm_media_block(self, prompt, images, make_cache, prepared = None):
+    def _vlm_media_block(
+        self,
+        prompt,
+        images,
+        make_cache,
+        prepared = None,
+    ):
         if not images or prompt is None or not self._vlm_bidirectional_vision(self._model):
             return None
         if not self._vlm_media_block_available():
