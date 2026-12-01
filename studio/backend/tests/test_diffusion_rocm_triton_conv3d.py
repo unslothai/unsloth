@@ -899,7 +899,6 @@ def test_video_load_kicks_the_router_prebuild_and_unload_cancels(cold, monkeypat
     assert not R._PENDING and R._PB.get("timer") is None
 
 
-# LTX-2.5 conv_in on Wan's prepack literal: 4.04e9 output elements, past int32 (gfx1151 HIP 700).
 _LTX_CONV_IN = ((1024, 128, 3, 3, 3), (1, 1, 1), (0, 1, 1), (1, 1, 1))
 _WAN_PREPACK_LITERAL = (1, 128, 123, 136, 240)
 _HIP_700 = "Triton Error [HIP]:  Code: 700, Messsage: an illegal memory access was encountered"
@@ -951,7 +950,6 @@ def _vendored():
 def test_launch_guard_refuses_any_int32_index_overflow_before_allocating(
     monkeypatch, x, w, stride, padding, ok
 ):
-    """Meta tensors: no GPU, no memory."""
     cfg, U, real = _vendored()
     monkeypatch.setattr(cfg, "get_arch", lambda: "gfx1151")
     monkeypatch.setattr(real, "_is_amd_wave32", lambda: True)
@@ -979,7 +977,6 @@ def test_launch_guard_refuses_any_int32_index_overflow_before_allocating(
 
 
 def test_router_plan_and_launch_guard_agree_on_every_route(monkeypatch):
-    """The router's per-call int32 check (plan) and the kernels' own launch guard use the same extents."""
     cfg, U, real = _vendored()
     monkeypatch.setattr(cfg, "get_arch", lambda: "gfx1151")
     monkeypatch.setattr(real, "_is_amd_wave32", lambda: True)
@@ -1086,7 +1083,7 @@ def test_child_stops_at_the_first_gpu_fault_and_refuses_that_variant(cold, monke
     assert exits and exits[0] != 0
     err = capsys.readouterr().err
     for x in shapes[:2]:
-        assert str(list(x)) in err, err  # each spec is logged before its launch
+        assert str(list(x)) in err, err
     assert "700" in err
 
 
@@ -1130,7 +1127,6 @@ def test_a_fault_refunds_the_variants_the_child_never_reached_and_refuses_only_t
 
 
 def test_a_crashed_child_refuses_the_variant_it_was_launching(cold, monkeypatch):
-    """A crash (SIGSEGV / abort) refuses the in-flight variant; SIGKILL (our own stop) refuses nothing."""
     monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
     monkeypatch.setattr(R, "_literal_inputs", lambda *a, **k: [])
     vae = _conv64_vae()

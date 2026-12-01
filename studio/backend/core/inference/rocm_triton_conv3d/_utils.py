@@ -252,7 +252,6 @@ def launch_extents(
     Q,
     block_k = BLOCK_K,
 ) -> dict:
-    """Element count of each tensor a route's kernels index; safe iff each is <= ``INT32_MAX`` (tail lanes are masked)."""
     c_pad = -(-C // block_k) * block_k
     ext = {"input": N * C * D * H * W, "output": N * K_out * OD * P * Q}
     if route == "ONE_X_ONE_X_ONE":

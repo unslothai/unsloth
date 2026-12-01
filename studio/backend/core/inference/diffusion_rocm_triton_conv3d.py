@@ -4,8 +4,7 @@
 """ROCm gfx11: route a video VAE's ``nn.Conv3d`` through the Triton conv3d vendored from ROCm/aiter instead of MIOpen.
 
 gfx1151 Wan 2.2 5B VAE decode 1.61x, PSNR 54.7 dB vs MIOpen, but peak memory 11.8 -> 18.7 GiB, so each call checks
-free memory first. gfx1151 LTX-2.x is default-on (54.9 dB vs fp32; MIOpen bf16 48.6 dB), kill switch
-``UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D_LTX2=0``. OOM /
+free memory first. OOM and
 torch._dynamo errors are re-raised. ``UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D``: 1 on for any gfx11, 0 off, unset = only
 ``DEFAULT_ON_ARCHES``; ``UNSLOTH_DIFFUSION_ROCM_AITER_CONV3D=1`` is an alias for 1. 3x3x3 convs run the direct
 (cblocked / general) kernels, bf16 per-conv error 0.70x MIOpen's; ``UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D_WINOGRAD=1``
@@ -16,8 +15,7 @@ instead of compiling inline (135 s Linux / 277 s Windows on the first 480p Wan d
 load, ``diffusion_vae_prebuild.maybe_kick_video``) compiles every layer's variants in a child process on tiny inputs
 (the direct kernels take spatial sizes at runtime, so a tiny input compiles the binary a real decode loads) and lists
 them in a manifest beside the Triton cache; calls route once their variant is listed. A variant first seen during a
-decode (a tuned literal shape, an encoder conv) is built by a child after the decode goes quiet. A GPU fault in that
-child lists the variant as refused (MIOpen in every later process); the rest go to the next child.
+decode is built by a child after the decode goes quiet; a GPU fault in that child refuses the variant (MIOpen in every later process).
 ``UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D_PREBUILD=0`` (or ``UNSLOTH_DIFFUSION_VAE_PREBUILD=0``) compiles inline instead.
 """
 
@@ -84,7 +82,7 @@ PREBUILD_MIN_FREE = 2 << 30
 # Compile budget of one child (Windows compiles about 2x slower than Linux); the manifest keeps partial progress.
 PREBUILD_TIMEOUT_S = 1500.0
 FAULT_EXIT = 97
-# Killed by the fault itself, no Python exception. Not SIGKILL / SIGTERM: those are our own stop.
+# Fault kill, no Python exception. SIGKILL / SIGTERM (our own stop) are not crashes.
 _CRASH_EXITS = frozenset({-4, -6, -7, -11, 3, 0xC0000005, 0xC000001D, 0xC0000409})
 _GPU_FAULT_MARKERS = (
     "illegal memory access",
@@ -194,7 +192,7 @@ def plan(
     dilation,
     contiguous: bool = True,
 ) -> tuple:
-    """(route, extra bytes beyond MIOpen's output, largest element count any kernel indexes); the route follows ``mod.ALLOW_WINOGRAD``.
+    """(route, extra bytes incl. the output, largest element count any kernel indexes); the route follows ``mod.ALLOW_WINOGRAD``.
 
     y = N*K*OD*P*Q*elt (output, also MIOpen's); copy of x when not contiguous; per route:
       1x1x1      : the squeezed weight
@@ -924,7 +922,6 @@ def _child_exit(exitcode: Any = None) -> None:
     requeue: list = []
     culprit = None
     if fault:
-        # A crash has no exception: the variant it was launching is the culprit.
         if exitcode != FAULT_EXIT and current and not current.startswith("selfcheck|"):
             culprit = current
             path = _manifest_path()
@@ -943,7 +940,7 @@ def _child_exit(exitcode: Any = None) -> None:
         requeue = [k for k in skipped or () if k in specs]
     _refresh(force = True)
     with _PB_LOCK:
-        # Never reached: no verdict, so the attempt is refunded.
+        # Never reached (no verdict): refund the attempt.
         for k in requeue:
             if k in _READY or k in _REFUSED:
                 continue
@@ -1026,7 +1023,7 @@ def prebuild(vae: Any, logger: Any = None) -> int:
                     _r, _e, biggest = plan(mod, x, tuple(w.shape), w.element_size(), *args)
                 except Exception:  # noqa: BLE001
                     continue
-                # Past int32 for this layer's K: the router keeps it on MIOpen, so nothing to build (a launch would fault).
+                # Past int32: the router keeps it on MIOpen, so nothing to build (a launch would fault).
                 if biggest > _INT32_MAX:
                     continue
                 if vk in _READY or vk in _REFUSED or vk in queued:
@@ -1088,7 +1085,6 @@ def _is_gpu_fault(torch: Any, exc: BaseException) -> bool:
 
 
 def _context_ok(torch: Any, dev: Any) -> bool:
-    """After a failed launch: can this context still run a kernel (an illegal access poisons it for good)?"""
     if getattr(dev, "type", "cuda") != "cuda":
         return True
     try:
@@ -1144,7 +1140,6 @@ def _prebuild_child_run(job: dict) -> int:
             continue
         _merge_manifest(path, selfcheck = {sk: ok})
         if not ok and not _context_ok(torch, dev):
-            # Failed self-check broke the context: stop; the batch is not requeued.
             _child_log(
                 f"self-check {name} broke the GPU context ({_STATE.get('selfcheck_error')}); stopping"
             )
@@ -1230,7 +1225,7 @@ def _default_on_vae(name: str) -> bool:
 
 
 def install(vae: Any, logger: Any = None) -> int:
-    """Wrap each eligible ``nn.Conv3d`` per instance; returns the count. The device is re-checked per call (placement can follow install)."""
+    """Wrap each eligible ``nn.Conv3d`` per instance; returns the count. Device re-checked per call (placement can follow install)."""
     if vae is None or not requested() or not callable(getattr(vae, "modules", None)):
         return 0
     if _env_mode() is None and not _default_on_vae(type(vae).__name__):
