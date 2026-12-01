@@ -3194,7 +3194,7 @@ const Composer: FC<{
       useResearchRunStore.getState().setThreadClaimed(researchThreadId, true);
     }
     if (deepResearchEnabled) {
-      useChatRuntimeStore.getState().setDeepResearchEnabled(false);
+      useChatRuntimeStore.getState().setDeepResearchEnabled(false, { remember: false });
     }
   }, [deepResearchEnabled, hasResearchMessage, researchThreadId, researchUsed]);
   // More than 4 pills: collapse to icons only. Search, Tools, and permissions

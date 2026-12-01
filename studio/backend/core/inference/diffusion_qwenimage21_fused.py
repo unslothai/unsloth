@@ -124,9 +124,16 @@ def _make_prepare(stock: Any, mod: Any) -> Any:
         else:
             qkv = shared_rotq_linears(hidden_states, (attn.to_q, attn.to_k, attn.to_v))
             if qkv is None:
-                return stock(
-                    attn, hidden_states, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
-                )
+                if not qkrope.wants(attn, hidden_states, rotary_emb):
+                    return stock(
+                        attn,
+                        hidden_states,
+                        rotary_emb,
+                        layer_cache,
+                        kv_cache_mode,
+                        cache_write_slice,
+                    )
+                qkv = (attn.to_q(hidden_states), attn.to_k(hidden_states), attn.to_v(hidden_states))
             query, key, value = qkv
         # stock body below the projections, op for op (fingerprinted at install)
 
@@ -182,7 +189,7 @@ def _out_forward(self: Any, x: Any) -> Any:
     return int8_linear_core(self, x)
 
 
-def _patch_prepare(logger: Any = None) -> bool:
+def _patch_prepare(logger: Any = None, owner: str = "fused") -> bool:
     try:
         from diffusers.models.transformers import transformer_qwenimage21 as mod
     except Exception:  # noqa: BLE001 - diffusers without Qwen-Image 2.1
@@ -190,6 +197,7 @@ def _patch_prepare(logger: Any = None) -> bool:
     with _LOCK:
         current = getattr(mod, _PREPARE, None)
         if getattr(current, "__unsloth_q21_fused__", False):
+            _STATE.setdefault("owners", set()).add(owner)
             return True
         from .diffusion_qwenimage21_rope import _FINGERPRINTS, _digest
 
@@ -201,8 +209,31 @@ def _patch_prepare(logger: Any = None) -> bool:
                 )
             return False
         _STATE["stock"] = (mod, current)
-        setattr(mod, _PREPARE, _make_prepare(current, mod))
+        _STATE["owners"] = {owner}
+        _STATE["installed"] = _make_prepare(current, mod)
+        setattr(mod, _PREPARE, _STATE["installed"])
     return True
+
+
+def _restore_prepare() -> None:
+    stock = _STATE.pop("stock", None)
+    installed = _STATE.pop("installed", None)
+    _STATE.pop("owners", None)
+    if stock is not None:
+        mod, fn = stock
+        # Identity, not the marker: a later wrapper may copy the marker and must stay
+        if installed is not None and getattr(mod, _PREPARE, None) is installed:
+            setattr(mod, _PREPARE, fn)
+
+
+def release_prepare(owner: str) -> None:
+    with _LOCK:
+        owners = _STATE.get("owners")
+        if owners is None or owner not in owners:
+            return
+        owners.discard(owner)
+        if not owners:
+            _restore_prepare()
 
 
 def _rotated_attention(root: Any) -> list:
@@ -388,11 +419,7 @@ def uninstall(transformer: Any = None) -> None:
         from .diffusion_int8_fused import cancel_first_call
         cancel_first_call(transformer, "q21_convrot_fused")
     with _LOCK:
-        stock = _STATE.pop("stock", None)
-        if stock is not None:
-            mod, fn = stock
-            if getattr(getattr(mod, _PREPARE, None), "__unsloth_q21_fused__", False):
-                setattr(mod, _PREPARE, fn)
+        _restore_prepare()
         if transformer is not None:
             for module in transformer.modules():
                 module.__dict__.pop(_QKV_ATTR, None)

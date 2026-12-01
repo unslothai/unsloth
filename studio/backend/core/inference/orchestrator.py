@@ -3295,8 +3295,7 @@ class InferenceOrchestrator:
                 _keeps_compaction_boundary,
                 _memory_tool_withheld,
                 _records_boundary,
-                _sticky_compaction_manual,
-                _sticky_compaction_state,
+                _sticky_compaction_details,
             )
 
             if messages_without_unpriced_media(conversation) is not conversation:
@@ -3364,8 +3363,8 @@ class InferenceOrchestrator:
                 # A plain turn carries no catalogue to read; the route answered for it.
                 tools_withheld = tool_loop and _memory_tool_withheld(thread_id, tools),
             )
-            sticky, sticky_is_checkpoint = (
-                _sticky_compaction_state(
+            sticky, sticky_is_checkpoint, sticky_manual, sticky_tool_answer = (
+                _sticky_compaction_details(
                     thread_id,
                     request_branch,
                     context_policy = context_policy,
@@ -3373,18 +3372,7 @@ class InferenceOrchestrator:
                     compaction_headroom_ratio = compaction_headroom_ratio,
                 )
                 if replay_boundary
-                else (0, False)
-            )
-            sticky_manual = (
-                sticky > 0
-                and sticky_is_checkpoint
-                and _sticky_compaction_manual(
-                    thread_id,
-                    request_branch,
-                    context_policy = context_policy,
-                    can_reset = can_reset,
-                    compaction_headroom_ratio = compaction_headroom_ratio,
-                )
+                else (0, False, False, False)
             )
             fit_kwargs = dict(
                 max_tokens = fit_max_tokens,
@@ -3397,6 +3385,8 @@ class InferenceOrchestrator:
                 sticky_dropped = sticky,
                 sticky_is_checkpoint = sticky_is_checkpoint,
                 sticky_manual = sticky_manual,
+                sticky_tool_answer = sticky_tool_answer,
+                checkpoint_source = request_branch,
                 force_reset = force_reset,
                 **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
             )
