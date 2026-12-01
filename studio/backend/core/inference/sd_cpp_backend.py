@@ -2395,6 +2395,60 @@ def preferred_accelerator(accelerator: Optional[str], card: Optional[str] = None
     return chosen
 
 
+_h3_mirror_vulkan_logged = False
+
+
+def h3_mirror_vulkan_preferred(accelerator: Optional[str], card: Optional[str] = None) -> bool:
+    """Whether a Windows ROCm request for MiniMax-H3 should install the mirror's Vulkan build instead.
+
+    The pinned mirror release ships no Windows ROCm bundle, so ROCm falls back to the upstream build, which lacks
+    the H3 patches (leejet/stable-diffusion.cpp#1861, #1862, #1863). Off when the user pins a repo or tag, forces
+    ROCm (``UNSLOTH_SD_CPP_WINDOWS_ROCM=1``), disables the Vulkan fallback, or Vulkan already failed here."""
+    if not _on_windows() or _accelerator_class_of(accelerator) != "rocm":
+        return False
+    if not sd_cpp_vulkan_fallback_enabled() or windows_rocm_build_mode() == "force":
+        return False
+    try:
+        import platform
+
+        inst = _installer_module()
+        if inst._repo() != inst.DEFAULT_REPO or inst._pinned_tag() != inst.DEFAULT_TAG:
+            return False
+        if not inst.is_mirror_only_tag(inst.DEFAULT_TAG):
+            return False
+        names = list(inst.PINNED_RELEASE_ASSETS.get(inst.DEFAULT_TAG) or ())
+        machine = platform.machine()
+
+        def _ships(accel: str) -> bool:
+            return bool(
+                inst.resolve_release_asset(
+                    names, system = "Windows", machine = machine, accelerator = accel
+                )
+            )
+
+        if _ships("rocm") or not _ships("vulkan"):
+            return False
+    except Exception as exc:  # noqa: BLE001 -- cannot tell -> keep the request
+        logger.debug("H3 mirror Vulkan check failed: %s", exc)
+        return False
+    return not accelerator_runtime_failed("vulkan", card)
+
+
+def h3_install_accelerator(accelerator: str, card: Optional[str] = None) -> str:
+    """The sd.cpp build MiniMax-H3 asks for: ``accelerator``, or ``vulkan`` per ``h3_mirror_vulkan_preferred``."""
+    global _h3_mirror_vulkan_logged
+    if not h3_mirror_vulkan_preferred(accelerator, card):
+        return accelerator
+    if not _h3_mirror_vulkan_logged:
+        _h3_mirror_vulkan_logged = True
+        logger.info(
+            "sd_cpp.h3_mirror_vulkan: using the Unsloth Vulkan stable-diffusion.cpp build for MiniMax-H3; the "
+            "pinned release has no Windows ROCm build, and the upstream one lacks the MiniMax-H3 fixes "
+            "(UNSLOTH_SD_CPP_WINDOWS_ROCM=1 to use it anyway)"
+        )
+    return "vulkan"
+
+
 def _incomplete_tree_replacement(exc: BaseException) -> bool:
     """A half-replaced tree must not be memoised as a failed upgrade, or the mixed tree gets served."""
     try:
@@ -3962,6 +4016,7 @@ class SdCppDiffusionBackend:
         allow_oversized_load: bool = False,
         # Accepted for parity and ignored: sd.cpp has no Studio INT8 attention kernel.
         int8_attention: Optional[str] = None,
+        on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
     ) -> dict[str, Any]:
         """Validate, then fetch on a daemon thread, returns at once; an empty token must become None, since a literal empty string breaks the anonymous fallback."""
         hf_token = hf_token.strip() if hf_token and hf_token.strip() else None
@@ -4072,6 +4127,7 @@ class SdCppDiffusionBackend:
                 off_torch = off_torch,
                 _load_token = token,
                 _cancel_event = cancel_event,
+                on_load_ready = on_load_ready,
                 **({"_gpu_ordinals": gpu_ordinals} if gpu_ordinals else {}),
             ),
             daemon = True,
@@ -4101,6 +4157,7 @@ class SdCppDiffusionBackend:
         off_torch: Any = None,
         _load_token: int,
         _cancel_event: Optional[threading.Event] = None,
+        on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
     ) -> None:
         # This load's own event: a later load replaces self._cancel_event rather than clearing it.
         cancel_event = _cancel_event if _cancel_event is not None else self._cancel_event
@@ -4626,6 +4683,8 @@ class SdCppDiffusionBackend:
                         # With _state, past the supersession check.
                         self._committed_loading_card = self._loading_card
                         self._loading = None
+                        if on_load_ready is not None:
+                            on_load_ready(fam)
                     # A started server stays published in _state or the pending stop, so _tree_in_use still sees it.
                     if self._pending_server is started:
                         self._pending_server = None

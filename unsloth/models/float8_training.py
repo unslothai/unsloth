@@ -11,6 +11,20 @@ from functools import lru_cache
 import torch
 
 
+def _is_rocm_torch(torch):
+    # Inlined, not imported: gloo test workers load this file standalone. The +rocm version tag backs up a build
+    # that leaves torch.version.hip unset.
+    if getattr(torch.version, "hip", None):
+        return True
+    # Never str() a TorchVersion (torch.__version__): Dynamo cannot trace its C str() under fullgraph.
+    version = getattr(torch, "__version__", None)
+    if type(version) is not str:
+        version = getattr(getattr(torch, "version", None), "__version__", None)
+    if type(version) is not str:
+        version = str(version or "")
+    return "rocm" in version.lower()
+
+
 def _load_precision():
     """unsloth.precision; also when this file is loaded on its own (gloo test workers import it by path
     without the unsloth package), from the sibling directory."""
@@ -282,13 +296,13 @@ def _check_hardware(
         )
     major, minor = torch.cuda.get_device_capability(device)
     name = torch.cuda.get_device_name(device)
-    if torch.version.hip is None and (major, minor) < (8, 9):
+    if not _is_rocm_torch(torch) and (major, minor) < (8, 9):
         raise RuntimeError(
             "Unsloth: float8_training needs compute capability 8.9+ (fp8 tensor cores); "
             f"{name} is {major}.{minor}. Train in bfloat16 / float16 instead."
         )
     if (
-        torch.version.hip is None
+        not _is_rocm_torch(torch)
         and _recipe_scaling(recipe) == "tensorwise"
         and (major, minor) < (9, 0)
     ):
@@ -299,10 +313,8 @@ def _check_hardware(
             f"8.9 ({name}). Train in bfloat16 instead."
         )
     if isinstance(recipe, str):
-        if torch.version.hip is not None or (major, minor) not in _MEASURED_FASTER.get(recipe, ()):
-            where = (
-                "ROCm" if torch.version.hip is not None else f"compute capability {major}.{minor}"
-            )
+        if _is_rocm_torch(torch) or (major, minor) not in _MEASURED_FASTER.get(recipe, ()):
+            where = "ROCm" if _is_rocm_torch(torch) else f"compute capability {major}.{minor}"
             raise RuntimeError(
                 f"Unsloth: float8_training = {recipe!r} has not been measured faster than bfloat16 on "
                 f"{name} ({where}); it is enabled by name only on RTX PRO 6000 / RTX 50 class GPUs "
@@ -320,12 +332,12 @@ def _check_hardware(
     except Exception as e:
         hint = ""
         if _recipe_scaling(recipe) == "rowwise" and (
-            torch.version.hip is not None or (major, minor) >= (9, 0)
+            _is_rocm_torch(torch) or (major, minor) >= (9, 0)
         ):
             # Some torch builds (e.g. the Windows wheels) ship only the tensorwise _scaled_mm kernel.
             # Below 9.0 tensorwise is refused above, so the hint is not offered there. The named recipe
             # (True) passes the gate only where it was measured faster; elsewhere point at the config.
-            if torch.version.hip is None and (major, minor) in _MEASURED_FASTER.get(
+            if not _is_rocm_torch(torch) and (major, minor) in _MEASURED_FASTER.get(
                 "tensorwise", ()
             ):
                 fallback = "float8_training = True (the tensorwise recipe)"
@@ -473,7 +485,10 @@ def _parallel_layout_requested() -> bool:
 
 
 def _loaded_base_kind(model):
-    """'quantized', 'float32' or None (a 16-bit base) from the loaded model's Linear weights."""
+    """'quantized', 'float32' or None (a 16-bit base) from ALL the loaded model's Linear weights: any quantized
+    Linear makes the base quantized (a bnb 4-bit model keeps 16-bit towers / heads, which may come first), else
+    any 16-bit Linear makes it 16 bit (an fp32 router or head beside it does not), else float32."""
+    seen_16bit = seen_fp32 = False
     for module in model.modules():
         if not isinstance(module, torch.nn.Linear):
             continue
@@ -485,10 +500,15 @@ def _loaded_base_kind(model):
             or getattr(weight, "quant_state", None) is not None
         ):
             return "quantized"
-        if weight.dtype not in (torch.bfloat16, torch.float16):
-            return "float32" if weight.dtype == torch.float32 else "quantized"
+        if weight.dtype in (torch.bfloat16, torch.float16):
+            seen_16bit = True
+        elif weight.dtype == torch.float32:
+            seen_fp32 = True
+        else:
+            return "quantized"
+    if seen_16bit:
         return None
-    return None
+    return "float32" if seen_fp32 else None
 
 
 def int8_lora_from_env(
@@ -1080,6 +1100,35 @@ def restore_fp8_lora_for_inference(model):
     owner.__dict__["_unsloth_fp8_lora_bases"] = ()
 
 
+def _frozen_base_lora_forward():
+    from ..kernels import fast_lora
+    return fast_lora.frozen_base_lora_forward if fast_lora.frozen_base_fused_enabled() else None
+
+
+def _int8_tower_skips(model):
+    """Module name components the int8 base leaves in 16 bit: what NF4 keeps 16 bit (vision / audio towers,
+    projectors, mamba mixers, per-architecture extras). The int8 base was only measured on text decoder layers.
+    UNSLOTH_INT8_LORA_TOWERS=1 converts them too."""
+    import os
+
+    if os.environ.get("UNSLOTH_INT8_LORA_TOWERS", "0") == "1":
+        return ()
+    try:
+        from .onthefly_quant import _architecture_skips, _skip_names
+
+        config = getattr(model, "config", None)
+        inner = getattr(getattr(model, "base_model", None), "model", None)
+        config = getattr(inner, "config", None) or config
+        return tuple(_skip_names()) + tuple(_architecture_skips(config))
+    except Exception:
+        return ("vision_tower", "visual", "audio_tower", "multi_modal_projector", "merger", "mamba")
+
+
+def _name_in(name, keys):
+    dotted = "." + name + "."
+    return any(("." + key + ".") in dotted for key in keys)
+
+
 def _model_hidden_size(model):
     seen = set()
     stack = [model]
@@ -1129,6 +1178,7 @@ def enable_fp8_lora(
             _record_engagement(model, recipe, 0, detail = {"skipped": "hidden size"})
             _require_engagement(recipe, 0, f"hidden size {hidden} below {kernels.MIN_HIDDEN}")
             return []
+    tower_skips = _int8_tower_skips(model) if int8 else ()
     uses = {}
     for _, p in model.named_parameters(remove_duplicate = False):
         uses[id(p)] = uses.get(id(p), 0) + 1
@@ -1142,11 +1192,14 @@ def enable_fp8_lora(
         if is_hp(base, name + ".base_layer") or is_hp(module, name):
             skipped[name] = "high precision layer"
             continue
+        if tower_skips and _name_in(name, tower_skips):
+            skipped[name] = "vision / audio tower, projector or a layer NF4 keeps in 16 bit"
+            continue
         why = kernels.eligible_base(base)
         if why is None and not allow_cpu:
             state = base.__dict__.get("_unsloth_fp8_lora")
             device = state.device if state is not None and state.offloaded else base.weight.device
-            if device.type != "cuda" or torch.version.hip is not None:
+            if device.type != "cuda" or _is_rocm_torch(torch):
                 why = f"weight on {device}"
             elif torch.cuda.get_device_capability(device) < ((8, 0) if int8 else (8, 9)):
                 why = "compute capability below " + ("8.0" if int8 else "8.9")
@@ -1160,6 +1213,12 @@ def enable_fp8_lora(
         reads_raw = _has_variant(module) or _mamba_raw_weight_leaf(model, name)
         attach = kernels.attach_int8_lora_base if int8 else kernels.attach_fp8_lora_base
         state = attach(base, offload = offload and not reads_raw)
+        fused = _frozen_base_lora_forward()
+        if fused is not None:
+            # unsloth_zoo's compiled PEFT forward (FastModel) runs this fused op instead of base_layer(x) + LoRA.
+            base.__dict__["_unsloth_fused_lora_forward"] = fused
+        else:
+            base.__dict__.pop("_unsloth_fused_lora_forward", None)
         offloaded += int(state.offloaded)
         _restore_master_before_merge(module)
         converted.append(name)

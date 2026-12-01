@@ -206,6 +206,7 @@ _GENERIC_SAVE_REAL_HELPERS = (
     "_is_adapter_save_method",
     "_honours_safe_serialization",
     "_refuse_unsaveable_text_core",
+    "_assert_merge_has_adapter_layers",
     "_cast_state_dict_16bit",
     "_requests_float32",
     "_stamp_saved_config_float32",
@@ -259,7 +260,9 @@ def _gguf_packed_stub():
     module = types.ModuleType("unsloth.models.gguf_packed")
     module.is_gguf_packed_model = lambda model: False
     module.write_gguf_dense_base = _not_reached
-    module.gguf_dense_base_for_merge = lambda model, save_directory: contextlib.nullcontext()
+    module.gguf_dense_base_for_merge = (
+        lambda model, save_directory, **kwargs: contextlib.nullcontext()
+    )
     return module
 
 

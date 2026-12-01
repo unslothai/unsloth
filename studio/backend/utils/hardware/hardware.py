@@ -8247,7 +8247,12 @@ def _unmasked_ids_are_smi_rows() -> bool:
         return False
 
 
-def apply_gpu_ids(gpu_ids, backend: Optional[str] = None) -> None:
+def apply_gpu_ids(
+    gpu_ids,
+    backend: Optional[str] = None,
+    rocm_build: Optional[bool] = None,
+) -> None:
+    """rocm_build: the spawning parent's ROCm verdict, so a worker that never imports torch skips the probe."""
     if gpu_ids is None:
         return
 
@@ -8313,8 +8318,8 @@ def apply_gpu_ids(gpu_ids, backend: Optional[str] = None) -> None:
         return
 
     # From the BUILD: a stale ROCR var on an NVIDIA node would move a CUDA pin elsewhere.
-    _rocm_build = IS_ROCM
-    if not _rocm_build:
+    _rocm_build = IS_ROCM or bool(rocm_build)
+    if not _rocm_build and rocm_build is None:
         try:
             import torch as _torch
             _rocm_build = (
@@ -8469,6 +8474,14 @@ def safe_thread_num_proc(desired: Optional[int] = None) -> int:
     return max(1, desired)
 
 
+def _in_multi_gpu_rank() -> bool:
+    """This process is a rank of a Studio multi-GPU run (core.training.parallel_launch sets the world size)."""
+    try:
+        return int(os.environ.get("UNSLOTH_STUDIO_PARALLEL_WORLD", "1") or 1) > 1
+    except ValueError:
+        return False
+
+
 def dataset_map_num_proc(
     desired: Optional[int] = None, *, serial_as_none: bool = True
 ) -> Optional[int]:
@@ -8479,6 +8492,11 @@ def dataset_map_num_proc(
             return _bounded_by_the_shared_policy(desired, serial_as_none)
         # None is safe at either layer here: workers are unusable on a spawn platform, so every auto-sizer that reads a config None vetoes too. A 1 would be worse -- only the SFT map site is rewritten, so DPO/KTO/CPO/ORPO/Reward/PRM would hand it to Dataset.map and get a Pool(1) whose child re-imports the user's __main__ (#3211 / #3397).
         return None
+
+    if _in_multi_gpu_rank() and not _num_proc_override_is_set():
+        # A rank of a Studio multi-GPU run already holds CUDA and NCCL threads; a worker forked from it can deadlock
+        # on a lock one of those threads held, and the other ranks then wait at the next collective until it times out.
+        return None if serial_as_none else 1
 
     if get_device() == DeviceType.XPU:
         try:

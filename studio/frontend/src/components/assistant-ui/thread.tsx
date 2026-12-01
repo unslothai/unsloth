@@ -192,6 +192,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { forkChatThread } from "@/features/chat/api/chat-api";
+import { FullAccessBanner } from "@/features/chat/full-access-banner";
 import { syncThreadScroll } from "@/features/chat/thread-scroll-flag";
 import {
   findLatestUserAudioBase64,
@@ -317,6 +318,7 @@ import type { TranslationKey } from "@/i18n";
 import { kimiSearchExcludesThinking } from "@/features/chat/provider-capabilities";
 import { useRagToolDisabled } from "@/features/chat/hooks/use-rag-tool-disabled";
 import { BypassPermissionsMenuItem } from "@/features/chat/bypass-permissions-menu-item";
+import { MemoryMenuItem } from "@/features/chat/memory-menu-item";
 import { PermissionModeComposerPill } from "@/features/chat/permission-mode-select";
 import {
   codeToolsOn,
@@ -549,6 +551,7 @@ import { useExpandedComposerFill } from "./use-expanded-composer-fill";
 import { watchComposerClearance } from "@/lib/toast-offset";
 
 const PageDragContext = createContext(false);
+export const ReplyReloadUnavailableContext = createContext<string | undefined>(undefined);
 
 const FOLLOW_UP_SHORTCUTS = {
   queueMessage: "queue",
@@ -1888,6 +1891,7 @@ const COMPOSER_SCROLL_GAP_PX = 8;
 // The scroll-to-bottom row follows the spacer in flow; 28px until it renders.
 const SCROLL_BUTTON_ROW_PX = 28;
 const SCROLL_BUTTON_GAP_PX = 14;
+// Set on the viewport (inherits:false in index.css); on an ancestor every message restyles per frame.
 const THREAD_COMPOSER_VARS = [
   "--thread-composer-clip",
   "--thread-composer-bottom",
@@ -2729,8 +2733,7 @@ const ThreadComposerDock: FC<{
     const dock = dockRef.current;
     const inner = dockInnerRef.current;
     const viewport = childWithClass(dock?.parentElement, "aui-thread-viewport");
-    const root = viewport?.parentElement;
-    if (!dock || !inner || !viewport || !root) return;
+    if (!dock || !inner || !viewport) return;
     const resizeObserver = new ResizeObserver(() => apply());
     let observedFooter: Element | null = null;
     const syncComposerClip = () => {
@@ -2738,7 +2741,7 @@ const ThreadComposerDock: FC<{
         ? null
         : dock.querySelector<HTMLElement>(".unsloth-composer-surface");
       if (!surface) {
-        for (const name of THREAD_COMPOSER_VARS) root.style.removeProperty(name);
+        for (const name of THREAD_COMPOSER_VARS) viewport.style.removeProperty(name);
         return;
       }
       const box = viewport.getBoundingClientRect();
@@ -2752,7 +2755,7 @@ const ThreadComposerDock: FC<{
         getComputedStyle(surface).borderTopLeftRadius,
         "calc(2px * var(--ui-space-scale, 1))",
       ];
-      THREAD_COMPOSER_VARS.forEach((name, i) => root.style.setProperty(name, values[i]));
+      THREAD_COMPOSER_VARS.forEach((name, i) => viewport.style.setProperty(name, values[i]));
     };
     const apply = () => {
       // May fire before the gutter's observer, which would leave the composer a scrollbar off-centre.
@@ -2788,7 +2791,7 @@ const ThreadComposerDock: FC<{
     return () => {
       resizeObserver.disconnect();
       viewport.removeEventListener(THREAD_GUTTER_CHANGE_EVENT, apply);
-      for (const name of THREAD_COMPOSER_VARS) root.style.removeProperty(name);
+      for (const name of THREAD_COMPOSER_VARS) viewport.style.removeProperty(name);
     };
   }, [threadIsEmpty]);
 
@@ -2815,6 +2818,11 @@ const ThreadComposerDock: FC<{
         ref={dockInnerRef}
         className="unsloth-composer-dock-inner relative pb-[calc(1rem*var(--ui-space-scale,1))]"
       >
+        {!threadIsEmpty && (
+          <div className="pointer-events-auto mx-auto w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))]">
+            <FullAccessBanner className="mb-[calc(8px*var(--ui-space-scale,1))]" />
+          </div>
+        )}
         <div
           ref={composerColumnRef}
           className="pointer-events-auto mx-auto w-full max-w-(--thread-max-width)"
@@ -3186,7 +3194,7 @@ const Composer: FC<{
       useResearchRunStore.getState().setThreadClaimed(researchThreadId, true);
     }
     if (deepResearchEnabled) {
-      useChatRuntimeStore.getState().setDeepResearchEnabled(false);
+      useChatRuntimeStore.getState().setDeepResearchEnabled(false, { remember: false });
     }
   }, [deepResearchEnabled, hasResearchMessage, researchThreadId, researchUsed]);
   // More than 4 pills: collapse to icons only. Search, Tools, and permissions
@@ -7351,6 +7359,7 @@ const ComposerToolsMenu: FC<{
         ) : null}
       </DropdownMenuItem>
     ),
+    memory: <MemoryMenuItem threadId={activeThreadId} />,
     savedPrompts: (
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>
@@ -7972,6 +7981,7 @@ const ComposerRightControls: FC<{
 };
 
 const MessageError: FC = () => {
+  const reloadUnavailableReason = useContext(ReplyReloadUnavailableContext);
   const researchRunId = useResearchMessageRunId();
   const researchActive = useThreadResearchActive();
   return (
@@ -7979,9 +7989,10 @@ const MessageError: FC = () => {
       <ErrorPrimitive.Root className="aui-message-error-root mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-destructive/10 p-3 text-destructive text-sm dark:bg-destructive/5 dark:text-red-200">
         <ErrorPrimitive.Message className="aui-message-error-message min-w-0 flex-1 whitespace-pre-wrap break-words" />
         {!researchRunId && !researchActive && (
-          <ActionBarPrimitive.Reload asChild={true}>
+          <ActionBarPrimitive.Reload asChild={true} disabled={Boolean(reloadUnavailableReason)}>
             <button
               type="button"
+              title={reloadUnavailableReason}
               className="btn-fill aui-message-error-retry inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors "
             >
               <HugeiconsIcon icon={Refresh01Icon} strokeWidth={1.75} className="size-3.5" />
@@ -9128,6 +9139,7 @@ async function exportMessageMarkdown(content: string): Promise<void> {
 }
 const AssistantActionBar: FC = () => {
   const aui = useAui();
+  const reloadUnavailableReason = useContext(ReplyReloadUnavailableContext);
   const moreMenuTriggerRef = useRef<HTMLButtonElement>(null);
   // Not built on DropdownMenuContent, so clear the titlebar and cap the height here.
   const moreMenuCollisionPadding = useWindowChromeCollisionPadding(undefined);
@@ -9140,6 +9152,16 @@ const AssistantActionBar: FC = () => {
   const inlineEdit = useChatPreferencesStore((s) => s.showInlineEditResponse);
   // hideWhenRunning is thread-level; keep the bar while speaking, it holds the only Stop control.
   const speaking = useAuiState(({ message }) => message.speech != null);
+  const reloadButton = (
+    <TooltipIconButton
+      tooltip={reloadUnavailableReason ?? "Refresh"}
+      aria-label="Refresh"
+      aria-disabled={reloadUnavailableReason ? true : undefined}
+      className={reloadUnavailableReason ? "opacity-50" : undefined}
+    >
+      <RefreshGlyph strokeWidth={1.75} className="size-icon" />
+    </TooltipIconButton>
+  );
 
   return (
     <>
@@ -9153,11 +9175,11 @@ const AssistantActionBar: FC = () => {
         <CopyButton />
         {inlineEdit && <EditAssistantMessageButton />}
         {!researchRunId && !researchActive && (
-          <ActionBarPrimitive.Reload asChild={true}>
-            <TooltipIconButton tooltip="Refresh">
-              <RefreshGlyph strokeWidth={1.75} className="size-icon" />
-            </TooltipIconButton>
-          </ActionBarPrimitive.Reload>
+          reloadUnavailableReason ? reloadButton : (
+            <ActionBarPrimitive.Reload asChild={true}>
+              {reloadButton}
+            </ActionBarPrimitive.Reload>
+          )
         )}
         {ttsEnabled && (
           <MessagePrimitive.If speaking={false}>

@@ -24,7 +24,7 @@ import re
 import types
 import subprocess as _sp
 from pathlib import Path
-from typing import Any, Callable, TYPE_CHECKING
+from typing import Any, Callable, Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from core.training.training import TrainingProgress
@@ -110,13 +110,16 @@ def _studio_main_rank() -> bool:
     return is_main_rank()
 
 
-def _data_parallel_world_size() -> int:
+def _data_parallel_world_size(config: Optional[dict] = None) -> int:
     """Larger of env world size and CUDA device count, never the sum: distributed runs force n_gpu to 1.
-    A Studio multi-process run counts dp replicas only: tp / pp / cp ranks read the same rows."""
+    A Studio multi-process run counts dp replicas only: tp / pp / cp ranks read the same rows, and a layer split
+    is one process training one copy over every visible GPU."""
     from core.training import parallel_launch
 
     if parallel_launch.is_multi_process():
         return parallel_launch.data_parallel_size()
+    if ((config or {}).get("parallel") or {}).get("mode") == "layer_split":
+        return 1
     sizes = [world_size_from_env()]
     torch_module = sys.modules.get("torch")
     if torch_module is not None:
@@ -3691,7 +3694,7 @@ def _run_mlx_training(
     mlx_max_train_rows = max_train_rows_for_config(
         config,
         branch_never_packs = is_vlm and not mlx_raw_text_mode,
-        world_size = _data_parallel_world_size(),
+        world_size = _data_parallel_world_size(config),
     )
     # Resume replays a batch cursor, so the bound must match the checkpoint's marker.
     mlx_max_train_rows, mlx_max_train_rows_seed = row_bound_for_resume(
@@ -5144,10 +5147,14 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             _flash_linear_attention_importable(),
         )
     except Exception as exc:
+        # Unsloth validates UNSLOTH_PARALLEL on import: that refusal is the layout's, not a broken install.
+        layout_refusal = isinstance(
+            exc, (ValueError, NotImplementedError)
+        ) and "UNSLOTH_PARALLEL" in str(exc)
         event_queue.put(
             {
                 "type": "error",
-                "error": f"Failed to import ML libraries: {exc}",
+                "error": str(exc) if layout_refusal else f"Failed to import ML libraries: {exc}",
                 "stack": traceback.format_exc(limit = 20),
                 "ts": time.time(),
             }
@@ -5174,42 +5181,41 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 }
             )
 
-    # Offload layers auto-size to allocator budget, so two runs on one card each take a share.
-    # ── 2b. Training VRAM budget ──
-    # Only "auto" sizes to a budget, and only LoRA runs outside decision / embedding offload.
-    _wants_budget = bool(
-        (config.get("offload_vram_gb") or config.get("offload_vram_gb_per_device"))
-        and config.get("offload_layers") == "auto"
-        and config.get("training_type", "LoRA/QLoRA") in ("LoRA/QLoRA", "Continued Pretraining")
-        and not config.get("is_decision")
-        and not config.get("is_embedding")
-    )
-    # Vision / audio loads on several GPUs cannot offload at load, and LoRA setup allocates adapters before it swaps:
-    # a cap would OOM either step, so those runs offload Auto uncapped.
-    _budget_unsupported = (
-        _wants_budget
-        and (len(gpu_ids) if gpu_ids else _visible_gpu_count()) > 1
-        and bool(config.get("is_dataset_image") or config.get("is_dataset_audio"))
-    )
-
-    if _budget_unsupported:
-        logger.info(
-            "Training VRAM budget not applied: multi-GPU vision / audio runs offload at LoRA setup"
+    def _configure_training_vram_budget() -> None:
+        _wants_budget = bool(
+            (config.get("offload_vram_gb") or config.get("offload_vram_gb_per_device"))
+            and config.get("offload_layers") == "auto"
+            and config.get("training_type", "LoRA/QLoRA") in ("LoRA/QLoRA", "Continued Pretraining")
+            and not config.get("is_decision")
+            and not config.get("is_embedding")
         )
-        # An out-of-memory error then must not blame a cap that was never set.
-        config["offload_vram_gb"] = None
-        config["offload_vram_gb_per_device"] = None
-    elif _wants_budget:
-        try:
-            import torch as _torch_budget
-            _apply_training_vram_budget(
-                _torch_budget,
-                config.get("offload_vram_gb"),
-                config.get("offload_vram_gb_per_device"),
-                gpu_ids,
+        # Multi-GPU vision/audio runs can't take a cap: load-time offload and LoRA setup would both OOM.
+        _budget_unsupported = (
+            _wants_budget
+            and (len(gpu_ids) if gpu_ids else _visible_gpu_count()) > 1
+            and bool(config.get("is_dataset_image") or config.get("is_dataset_audio"))
+        )
+
+        if _budget_unsupported:
+            logger.info(
+                "Training VRAM budget not applied: multi-GPU vision / audio runs offload at LoRA setup"
             )
-        except Exception as _budget_err:
-            logger.warning("Could not apply the training VRAM budget: %s", _budget_err)
+            config["offload_vram_gb"] = None
+            config["offload_vram_gb_per_device"] = None
+        elif _wants_budget:
+            try:
+                import torch as _torch_budget
+                _apply_training_vram_budget(
+                    _torch_budget,
+                    config.get("offload_vram_gb"),
+                    config.get("offload_vram_gb_per_device"),
+                    gpu_ids,
+                )
+            except Exception as _budget_err:
+                logger.warning("Could not apply the training VRAM budget: %s", _budget_err)
+
+    if not config.get("s3_config") or config.get("batch_members"):
+        _configure_training_vram_budget()
 
     if config.get("is_decision", False):
         try:
@@ -5379,7 +5385,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         max_train_rows = max_train_rows_for_config(
             config,
             branch_never_packs = branch_never_packs,
-            world_size = _data_parallel_world_size(),
+            world_size = _data_parallel_world_size(config),
         )
         # Resume uses the recorded subset; with no marker it trained unbounded, so bounding now would continue on unrelated rows.
         resumed_rows, max_train_rows_seed = row_bound_for_resume(
@@ -5426,6 +5432,12 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                     }
                 )
             return
+
+        if config.get("s3_config"):
+            # Weight loading must match the formatter, which can resolve audio from the S3 manifest.
+            config["is_dataset_audio"] = trainer._is_dataset_audio
+            _check_finetune_targets_after_detect(trainer, config)
+            _configure_training_vram_budget()
 
         # Start the tqdm monitor early to capture download + tokenization bars.
         import threading as _th

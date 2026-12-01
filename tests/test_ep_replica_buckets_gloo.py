@@ -125,13 +125,12 @@ def _case_buckets(rank, world, tmp):
             }
         )
 
-    # A gradient left None (an expert stack no token reached on any step) is summed as zeros.
     trained = [q for _, q in epn._ep_params(models[0]) if q.requires_grad]
     p = trained[0]
     for q in trained:
         q.grad = None if q is p else torch.ones_like(q)
     epn.ep_sync_expert_grads(models[0])
-    out["none_grad_zero"] = p.grad is not None and not p.grad.any()
+    out["none_grad_kept"] = p.grad is None
     out["others_summed"] = all(torch.equal(q.grad, torch.full_like(q, 2.0)) for q in trained[1:])
     return out
 
@@ -196,4 +195,4 @@ def test_replica_sum_in_bounded_buckets_is_bitwise_the_one_buffer_sum():
             assert step["largest_grad"] > CAP, step  # an oversized stack is reduced in place
         assert r["in_place"] > 0, r
         assert 0 < r["max_staging"] <= CAP, r["max_staging"]
-        assert r["none_grad_zero"] and r["others_summed"], r
+        assert r["none_grad_kept"] and r["others_summed"], r

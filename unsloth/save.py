@@ -107,6 +107,31 @@ except:
         from huggingface_hub.utils._token import get_token
 from pathlib import Path
 from peft import PeftModelForCausalLM, PeftModel
+from peft.tuners.tuners_utils import BaseTuner
+
+
+def _mark_peft_unloads():
+    for name in ("merge_and_unload", "unload"):
+        original = getattr(BaseTuner, name)
+        if getattr(original, "_unsloth_marks_unload", False):
+            continue
+
+        @functools.wraps(original)
+        def marking(
+            self,
+            *args,
+            _original = original,
+            **kwargs,
+        ):
+            model = _original(self, *args, **kwargs)
+            model._unsloth_peft_unloaded = True
+            return model
+
+        marking._unsloth_marks_unload = True
+        setattr(BaseTuner, name, marking)
+
+
+_mark_peft_unloads()
 
 
 def _collect_garbage(
@@ -227,6 +252,24 @@ IMATRIX_QUANTS = {
     "iq4_nl": "4.5 bpw non-linear. Benefits from an imatrix.",
     "iq4_xs": "4.25 bpw. Benefits from an imatrix.",
 }
+
+
+def _check_quant_method(quant_method, has_imatrix):
+    """`quant_method` is lowercased with aliases resolved; IQ quants need an imatrix."""
+    if quant_method in IMATRIX_QUANTS:
+        if not has_imatrix:
+            raise RuntimeError(
+                f"Unsloth: quant method '{quant_method}' is an IQ low-bit quant that requires an "
+                "importance matrix. Pass imatrix_file=True (to fetch the upstream Unsloth imatrix) "
+                "or imatrix_file='/path/to/imatrix' to save_pretrained_gguf / push_to_hub_gguf."
+            )
+    elif quant_method not in ALLOWED_QUANTS.keys():
+        error = f"Unsloth: Quant method = [{quant_method}] not supported. Choose from below:\n"
+        for key, value in ALLOWED_QUANTS.items():
+            error += f"[{key}] => {value}\n"
+        for key, value in IMATRIX_QUANTS.items():
+            error += f"[{key}] => {value} (needs imatrix_file)\n"
+        raise RuntimeError(error)
 
 
 def _describe_exception(exc) -> str:
@@ -3026,21 +3069,7 @@ def save_to_gguf(
         elif quant_method is None:
             quant_method = "q8_0"
 
-        # IQ low-bit quants are only valid with an imatrix; other methods use the normal allow-list.
-        if quant_method in IMATRIX_QUANTS:
-            if not has_imatrix:
-                raise RuntimeError(
-                    f"Unsloth: quant method '{quant_method}' is an IQ low-bit quant that requires an "
-                    "importance matrix. Pass imatrix_file=True (to fetch the upstream Unsloth imatrix) "
-                    "or imatrix_file='/path/to/imatrix' to save_pretrained_gguf / push_to_hub_gguf."
-                )
-        elif quant_method not in ALLOWED_QUANTS.keys():
-            error = f"Unsloth: Quant method = [{quant_method}] not supported. Choose from below:\n"
-            for key, value in ALLOWED_QUANTS.items():
-                error += f"[{key}] => {value}\n"
-            for key, value in IMATRIX_QUANTS.items():
-                error += f"[{key}] => {value} (needs imatrix_file)\n"
-            raise RuntimeError(error)
+        _check_quant_method(quant_method, has_imatrix)
 
         new_quantization_methods.append(quant_method)
     quantization_method = new_quantization_methods
@@ -4554,7 +4583,7 @@ def _preflight_merge_disk(
 
 
 def _normalize_quantization_methods(quantization_method):
-    """The list of GGUF types an export will actually write. Mirrors save_to_gguf's normalisation but cheaply and without validating, since this only feeds a size estimate: an unrecognised name is sized as q8_0 rather than rejected, and the real validation still happens later."""
+    """The list of GGUF types an export will actually write. Mirrors save_to_gguf's normalisation but cheaply and without validating, since this only feeds a size estimate: an unrecognised name is sized as q8_0 rather than rejected (`_check_gguf_quantization_methods` validates)."""
     if quantization_method is None:
         return []
     if isinstance(quantization_method, str):
@@ -4583,11 +4612,20 @@ def _imatrix_is_enabled(imatrix_file):
     return imatrix_file is not None and imatrix_file is not False
 
 
+def _check_gguf_quantization_methods(quantization_method, imatrix_file):
+    """save_to_gguf's gate, run before the 16-bit merge so a bad method fails fast."""
+    has_imatrix = _imatrix_is_enabled(imatrix_file)
+    for quant_method in _normalize_quantization_methods(quantization_method):
+        _check_quant_method(quant_method, has_imatrix)
+
+
 def _gguf_reuses_loaded_checkpoint(model, state_dict = None):
-    """Whether a non-PEFT GGUF export converts the folder the model was loaded from. Only when the weights to export are that folder's: full finetuning trains them in place, and a `state_dict` replaces them."""
+    """Whether a non-PEFT GGUF export can convert the loaded folder: only while the live weights are still that folder's."""
     if isinstance(model, (PeftModel, PeftModelForCausalLM)):
         return False
     if state_dict is not None or getattr(model, "_unsloth_full_finetuning", False):
+        return False
+    if getattr(model, "_unsloth_peft_unloaded", False):
         return False
     # REAP pruned in memory: the loaded folder still holds every expert.
     if getattr(model, "_unsloth_reap_report", None) and not getattr(
@@ -5266,6 +5304,20 @@ def _assert_export_target_is_not_base_with_lora_layers(self):
         )
 
 
+def _assert_merge_has_adapter_layers(model):
+    from peft.tuners.tuners_utils import BaseTuner, BaseTunerLayer
+
+    # Prompt learning has no tuner layers, so only a BaseTuner base can lose them.
+    if isinstance(getattr(model, "base_model", None), BaseTuner) and not any(
+        isinstance(m, BaseTunerLayer) for m in model.modules()
+    ):
+        raise RuntimeError(
+            "Unsloth: This PeftModel has no adapter layers left, because `merge_and_unload()` "
+            "or `unload()` removed them, so a merge would write the base model. Save the model "
+            "that call returned: `model = model.merge_and_unload()`."
+        )
+
+
 def _fsdp2_export_on_rank0(
     method,
     adapter_only = None,
@@ -5473,6 +5525,7 @@ def unsloth_save_pretrained_gguf(
     # Will this fit? Ask before the merge. Runs here because `arguments` below snapshots locals(), so a redirected save_directory must be in place first. gpt-oss takes the mxfp4 route, not the merge/convert/quantize one this sizes.
     _gguf_prewarm_ok = True
     if not is_gpt_oss:
+        _check_gguf_quantization_methods(quantization_method, imatrix_file)
         save_directory, _gguf_prewarm_ok = _preflight_gguf_disk(
             model = self,
             save_directory = save_directory,
@@ -7753,6 +7806,10 @@ def unsloth_generic_save(
             '(`save_method = "merged_16bit"`).'
         )
 
+    # Before the Hub revision route, which creates the repo first. merged_4bit is not refused: it saves live weights.
+    if isinstance(model, PeftModel) and save_method in ("merged_16bit", "mxfp4"):
+        _assert_merge_has_adapter_layers(model)
+
     # A trained MTP head can only be stitched into a local copy, which this route makes first.
     if push_to_hub and (
         create_pr
@@ -7970,6 +8027,9 @@ def unsloth_generic_save(
                 "Unsloth: `dtype` needs a newer unsloth_zoo. Update via "
                 "`pip install --upgrade --no-cache-dir unsloth_zoo`."
             )
+        if not in_place:
+            from unsloth.models.qat_expert_stacks import raise_if_export_cannot_use_trained_stacks
+            raise_if_export_cannot_use_trained_stacks(model)
         _trained_rope_factor = _gemma_rope_the_zoo_export_drops(model)
         if _trained_rope_factor is not None and push_to_hub:
             raise RuntimeError(
@@ -7983,11 +8043,21 @@ def unsloth_generic_save(
 
         # A packed GGUF base has no 16-bit checkpoint to read: merge onto its dequantized copy.
         _merge_stack = ExitStack()
+        if not in_place:
+            from unsloth.models.qat_expert_stacks import release_export_caches
+            _merge_stack.callback(release_export_caches)  # on success and on failure
         try:
             _gguf_resolver = (
                 None
                 if in_place
-                else _merge_stack.enter_context(gguf_dense_base_for_merge(model, save_directory))
+                else _merge_stack.enter_context(
+                    gguf_dense_base_for_merge(
+                        model,
+                        save_directory,
+                        # As the unwrapped export: a float32 merge decodes the blocks in float32, not via bf16.
+                        dtype = torch.float32 if _requests_float32(dtype) else None,
+                    )
+                )
             )
             if _gguf_resolver is None:
                 _prewarm_base_model_hub_cache(model, save_method = save_method, token = token)
@@ -8570,6 +8640,9 @@ def _unsloth_save_torchao_with_attached_config(
     """Save a QAT-trained model by converting fake-quantized weights to real quantized weights."""
     if isinstance(model, (PeftModelForCausalLM, PeftModel)):
         # Quantizing in place leaves int4 base layers the LoRA merge cannot read, so merge in 16-bit and quantize the reload with the QAT configs.
+        from .models._qat_lora_merged import warn_base_only_qat_export
+
+        warn_base_only_qat_export(model)
         torchao_config = _merged_torchao_config_for_peft_qat(model)
         untied_lm_head = _peft_untied_lm_head(model)
         _strip_torchao_fake_quantization(model)
@@ -8865,7 +8938,11 @@ def _unsloth_save_torchao_with_given_config(
             model.save_pretrained(staging)
             tokenizer.save_pretrained(staging)
         else:
-            unsloth_generic_save(**arguments)
+            from .models._qat_lora_merged import nearest_merge_rounding
+
+            # Merged QAT-LoRA trained on the round-to-nearest merge: the staging copy must hold those weights.
+            with nearest_merge_rounding(model):
+                unsloth_generic_save(**arguments)
 
         if untied_lm_head is not None:
             _untie_merged_checkpoint(staging, *untied_lm_head)

@@ -132,6 +132,9 @@ class DiffusionFamily:
     gguf_loadable: bool = True
     # Transformer-only GGUFs load only via sd.cpp (MOSS-Image); its .safetensors single files load on diffusers.
     native_transformer_files_only: bool = False
+    catalog_gguf_repo: Optional[str] = None
+    # Full pipeline loads only on CUDA (ROCm included).
+    pipeline_cuda_only: bool = False
     single_file_loadable: bool = True
     # Optional diffusers pipeline classes for image-conditioned workflows, built via ``Pipeline.from_pipe`` (no
     # reload). None = unsupported.
@@ -205,6 +208,8 @@ class DiffusionFamily:
     fp16_guard: Optional[str] = None
     # false only for a family whose denoiser block does not compile cleanly with regional torch.compile
     supports_torch_compile: bool = True
+    # True: list call batches rows in one forward (neighbour-invariance proven); False: never; None: default rules.
+    batched_forward: Optional[bool] = None
     # False keeps cudnn.benchmark off (as VideoFamily.cudnn_benchmark): its per-process conv pick changes pixels.
     cudnn_benchmark: bool = True
     # Pin inductor's reduction-config filter on every arch (``filter_reduction_configs``) or only on the listed CUDA
@@ -764,6 +769,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         te_quant_auto = "int8",
         base_repo = "black-forest-labs/flux-3-image-klein-base",
         aliases = ("flux-3-image-klein-base", "flux3-image-klein-base", "flux3-klein-base"),
+        # One batched modular call per text window (diffusion_flux3 _row_groups).
+        batched_forward = True,
         reference = True,
         reference_edit = True,
         max_condition_images = 10,
@@ -836,6 +843,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         te_quant_auto = "int8",
         base_repo = "black-forest-labs/flux-3-image-klein",
         aliases = ("flux-3-image-klein", "flux3-image-klein", "flux3-klein"),
+        # One batched modular call per text window (diffusion_flux3 _row_groups).
+        batched_forward = True,
         reference = True,
         reference_edit = True,
         max_condition_images = 10,
@@ -1124,6 +1133,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         name = "qwen-image-2.1",
         comfy_shift_node = "flux",
         label = "Qwen-Image-2.1",
+        batched_forward = True,
         profile = FamilyProfile(
             # 2.1 is a 32-block single-stream DiT with no add-prefixed projections or txt_mlp, so
             # MMDiT exclusions do not apply; txt_in exclusion affects quality, not crashes.
@@ -1405,6 +1415,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         transformer_class = "CosmosTransformer3DModel",
         base_repo = "circlestone-labs/Anima-Base-v1.0-Diffusers",
         aliases = ("anima-base", "anima-2.9b"),
+        # Fuses rows only on a card with a stored G2c PASS (diffusion_batch_quality).
         profile = FamilyProfile(auto_bf16_when_resident = ANIMA_BF16_WHEN_RESIDENT),
         gguf_loadable = False,
         fp16_incompatible = True,
@@ -1592,6 +1603,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             " as <Picture 1>, <Picture 2> and say what to keep and what to change."
         ),
         native_transformer_files_only = True,
+        catalog_gguf_repo = "unsloth/MiniMax-H3-Image-GGUF",
+        pipeline_cuda_only = True,
         single_file_loadable = False,
         supports_torch_compile = False,
         # No te_quant_auto: the in-tree loader picks the hosted int8 Qwen3-VL itself when the encoder is unset.
@@ -3279,6 +3292,14 @@ def family_probe_class(fam: Any) -> str:
     if name == "ModularPipeline":
         return str(getattr(fam, "transformer_class", None) or name)
     return name
+
+
+def pipeline_device_refused(fam: Optional[DiffusionFamily], device: Optional[str]) -> bool:
+    """Torch-free twin of the loader's refusal of ``fam``'s full pipeline on ``device``."""
+    if fam is None or not getattr(fam, "pipeline_cuda_only", False) or not device:
+        return False
+    kind = str(device).split(":")[0].strip().lower()
+    return kind != "cuda" and os.environ.get("UNSLOTH_H3_IMAGE_ALLOW_ANY_DEVICE", "").strip() != "1"
 
 
 def family_pipeline_available(fam: Optional[DiffusionFamily]) -> bool:

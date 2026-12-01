@@ -54,6 +54,8 @@ ROCM_SHELL_ENV_ALLOWLIST: tuple[str, ...] = (
     "HSA_XNACK",
     "HSA_FORCE_FINE_GRAIN_PCIE",
     "AMD_SERIALIZE_KERNEL",
+    # Windows ROCm: main.py defaults it to 3; a shell value (including 0) wins.
+    "AMD_SERIALIZE_COPY",
     "GPU_MAX_HW_QUEUES",
 )
 # Not HSA_TOOLS_LIB: HSA dlopens it, so it loads a library rather than tuning one.

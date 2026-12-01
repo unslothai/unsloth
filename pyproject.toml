@@ -177,6 +177,7 @@ studio = [
     "httpx>=0.27.0",
     "backports.zstd>=1.0.0 ; python_version >= '3.10' and python_version < '3.14'",
     "fastmcp>=4.1.5,<5",
+    "microsoft-copilot-sdk==2.0.3 ; python_version >= '3.11'",
     "gguf==0.19.0 ; python_version >= '3.10'",
     "gguf==0.18.0 ; python_version < '3.10'",
     "safetensors>=0.8.0 ; python_version >= '3.10'",
@@ -205,7 +206,7 @@ triton = [
 ]
 
 huggingfacenotorch = [
-    "unsloth_zoo>=2026.11.12",
+    "unsloth_zoo>=2026.11.13",
     "wheel>=0.42.0",
     "packaging",
     "numpy",
@@ -253,7 +254,7 @@ audio-torch280 = [
 ]
 huggingface = [
     "unsloth[huggingfacenotorch]",
-    "unsloth_zoo>=2026.11.12",
+    "unsloth_zoo>=2026.11.13",
     "torchvision",
     "unsloth[triton]",
 ]
@@ -892,7 +893,7 @@ colab-ampere-torch220 = [
     "flash-attn>=2.6.3 ; ('linux' in sys_platform)",
 ]
 colab-new = [
-    "unsloth_zoo>=2026.11.12",
+    "unsloth_zoo>=2026.11.13",
     "packaging",
     "transformers>=4.52.4,!=4.53.0,!=4.54.0,!=4.55.0,!=4.55.1,!=4.57.0,!=4.57.4,!=4.57.5,!=5.0.0,!=5.1.0,<=5.18.0",
     "datasets>=3.4.1,!=4.0.*,!=4.1.0,!=4.4.*,!=4.5.0,<5.0.0",

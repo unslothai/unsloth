@@ -147,7 +147,7 @@ test("STT download and cancel errors still show the server's string detail", asy
 test("a learned memory error without a JSON body shows the fallback", async () => {
   const source = readFileSync(
     new URL(
-      "../src/features/settings/components/learned-memory-section.tsx",
+      "../src/features/settings/api/learned-memory.ts",
       import.meta.url,
     ),
     "utf8",
@@ -161,7 +161,8 @@ test("a learned memory error without a JSON body shows the fallback", async () =
   );
   const request = tree.statements.find(
     (node) =>
-      ts.isFunctionDeclaration(node) && node.name?.text === "requestMemory",
+      ts.isFunctionDeclaration(node) &&
+      node.name?.text === "requestLearnedMemory",
   );
   assert.ok(request);
   const code = ts.transpileModule(request.getText(tree), {
@@ -170,7 +171,8 @@ test("a learned memory error without a JSON body shows the fallback", async () =
       module: ts.ModuleKind.None,
     },
   }).outputText;
-  const requestMemory = runInNewContext(`${code}; requestMemory`, {
+  const requestMemory = runInNewContext(`${code}; requestLearnedMemory`, {
+    exports: {},
     authFetch,
     formatApiErrorBody: formatFastApiError.formatApiErrorBody,
     Error,
