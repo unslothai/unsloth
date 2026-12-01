@@ -126,6 +126,8 @@ _OPTIONAL_READ_LITERALS = (
     "/opt/homebrew/etc/gitconfig",
     "/opt/homebrew/etc/gitattributes",
     "/Library/Preferences/com.apple.dt.Xcode.plist",
+    # Newer xcode-select link; its target is granted only as a trusted developer dir.
+    "/private/var/select/developer_dir",
 )
 # Exec-denied: each hands work to a daemon outside the sandbox.
 _DENIED_EXECUTABLES = (
