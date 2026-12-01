@@ -223,7 +223,10 @@ test("a resumed progress poll that outlives its run or machine leaves the next r
 test("a queue submission stays on its machine and holds the page's machine until it lands", () => {
   assert.match(page, /for \(let i = 0; i < runs && getImagesMachine\(\) === queueMachine; i\+\+\)/);
   assert.equal((page.match(/queueRunningId !== null \|\| enqueuing\.current > 0/g) ?? []).length, 3);
-  assert.match(page, /\} finally \{\s+enqueuing\.current -= 1;/);
+  const queue = page.slice(page.indexOf("const handleQueue = useCallback("));
+  const held = queue.indexOf("enqueuing.current += 1;");
+  assert.ok(held > 0 && held < queue.indexOf("await handleGenerate(true);"));
+  assert.ok(queue.indexOf("await imageQueue.refresh();") < queue.indexOf("enqueuing.current -= 1;"));
 });
 
 test("a load's engine follows the destination machine, not the previous one's select or saved choices", () => {
@@ -240,4 +243,8 @@ test("queued pin and reorder mutations keep the machine they were clicked on, an
   assert.match(page, /toggleFavorite: imagesMachine \? undefined : toggleFavorite,/);
   assert.match(page, /onToggleFavorite: imagesMachine \? undefined : \(\) => toggleFavorite\(`image:\$\{viewerImage\.id\}`\),/);
   assert.match(page, /onToggleFavorite=\{imagesMachine \? undefined : \(\) => toggleFavorite\(`image:\$\{selected\.id\}`\)\}/);
+});
+
+test("a linked machine offers its own dense precision schemes", () => {
+  assert.match(page, /\.\.\.\(imagesMachine !== null \|\| hostOffersDensePrecision\(hostClass\)/);
 });

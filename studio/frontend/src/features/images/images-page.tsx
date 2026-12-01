@@ -6212,14 +6212,11 @@ export function ImagesPage({
     saveLastPrompt(`images:${workflow}`, prompt);
     if (toQueue && !compare && !external) {
       try {
-        enqueuing.current += 1;
         const queueMachine = getImagesMachine();
         for (let i = 0; i < runs && getImagesMachine() === queueMachine; i++)
           queuedHere.current.add((await enqueueDiffusionImage(requestFor(i))).id);
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "Could not queue the generation");
-      } finally {
-        enqueuing.current -= 1;
       }
       return;
     }
@@ -6436,8 +6433,14 @@ export function ImagesPage({
 
   const handleQueue = useCallback(async () => {
     if (!imagePresets.hydrated) return;
-    await handleGenerate(true);
-    await imageQueue.refresh();
+    // Held until the queue shows the new jobs, or a switch could leave them untracked.
+    enqueuing.current += 1;
+    try {
+      await handleGenerate(true);
+      await imageQueue.refresh();
+    } finally {
+      enqueuing.current -= 1;
+    }
   }, [handleGenerate, imagePresets.hydrated, imageQueue.refresh]);
   const queueAction = useCallback(
     async (action: () => Promise<unknown>) => {
@@ -6748,7 +6751,8 @@ export function ImagesPage({
             ["auto", "Auto (per model and GPU)"],
             ["none", "Off (run the checkpoint as-is)"],
             // Mac and CPU-only hosts cannot run the dense tensor-core path these schemes need.
-            ...(hostOffersDensePrecision(hostClass)
+            // A linked machine's capabilities are its own: it refuses what it cannot run.
+            ...(imagesMachine !== null || hostOffersDensePrecision(hostClass)
               ? withPrecisionDenials(
                   withNvfp4Option(
                     [
