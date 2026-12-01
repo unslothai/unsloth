@@ -240,8 +240,10 @@ def _gguf_update_cache_paths(repo_id: str, variant: Optional[str], cache_path: s
         raise HTTPException(
             status_code = 400, detail = "The selected GGUF copy is no longer in a known cache."
         )
-    if account_access.managed_account() and root != get_hf_cache_paths().hub_cache.resolve():
-        raise HTTPException(status_code = 403, detail = "Only the owner can choose a download folder.")
+    active = get_hf_cache_paths()
+    if account_access.managed_account() and root != active.hub_cache.resolve():
+        # A managed account cannot write outside the Models folder, so it keeps updating there.
+        return active, None
     expected = repo_cache_dir_name("model", repo_id).lower()
     resolved = Path(path).expanduser().resolve(strict = False)
     repo_dir = next(p for p in (resolved, *resolved.parents) if p.name.lower() == expected)
@@ -822,10 +824,11 @@ async def get_model_transport_status_response(
     """Resumable only for HTTP partials; XET partials report has_partial, but hf_xet restarts them."""
     hub_cache = None
     if update_cache_path:
-        paths, repo_id = await asyncio.to_thread(
+        paths, update_repo_id = await asyncio.to_thread(
             _gguf_update_cache_paths, repo_id.strip(), gguf_variant, update_cache_path
         )
         hub_cache = paths.hub_cache
+        repo_id = update_repo_id or repo_id.strip()
     else:
         try:
             repo_id, gguf_variant = await _audio_cpp_target(repo_id, gguf_variant, hf_token)

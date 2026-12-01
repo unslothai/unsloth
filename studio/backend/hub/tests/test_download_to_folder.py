@@ -314,6 +314,47 @@ def test_gguf_update_rejects_a_copy_outside_known_caches(settings_store, monkeyp
     assert exc.value.status_code == 400
 
 
+def test_managed_account_updates_another_cache_copy_into_the_models_folder(
+    settings_store, monkeypatch, tmp_path
+):
+    active = hf_cache_settings.get_hf_cache_paths()
+    other = hf_cache_settings.download_cache_paths(str(tmp_path / "other"))
+    hf_cache_settings.remember_cache_home(other.cache_home)
+    snapshot = other.hub_cache / "models--Org--Model" / "snapshots" / ("a" * 40)
+    snapshot.mkdir(parents = True)
+    monkeypatch.setattr(downloads.account_access, "managed_account", lambda: True)
+    monkeypatch.setattr(downloads.account_access, "account_hf_token", lambda token: token)
+    monkeypatch.setattr(downloads.account_access, "authorize_download", lambda *a, **k: None)
+    monkeypatch.setattr(
+        downloads.account_access, "require_download_progress_access", lambda *a, **k: None
+    )
+
+    async def fake_audio_target(repo_id, variant, *_args, **_kwargs):
+        return repo_id, variant
+
+    monkeypatch.setattr(downloads, "_audio_cpp_target", fake_audio_target)
+    monkeypatch.setattr(
+        downloads.gguf_variants, "gguf_variant_blob_hashes", lambda *a, **k: frozenset()
+    )
+    result, calls = _start(
+        monkeypatch, _body(gguf_variant = "Q4_K_M", update_cache_path = str(snapshot))
+    )
+
+    assert result["accepted"] is True
+    assert calls["claim"][0]["hub_cache"] == str(active.hub_cache)
+
+    def transport_status(repo_id, _variant, _token, *, hub_cache):
+        assert (repo_id, hub_cache) == ("Org/Model", active.hub_cache)
+        return {"has_partial": False, "last_transport": None, "resumable": False}
+
+    monkeypatch.setattr(downloads, "_variant_transport_status", transport_status)
+    asyncio.run(
+        downloads.get_model_transport_status_response(
+            "Org/Model", "Q4_K_M", update_cache_path = str(snapshot)
+        )
+    )
+
+
 def test_paused_update_in_another_cache_reports_resumable_with_cold_hash_caches(
     settings_store, monkeypatch, tmp_path
 ):
