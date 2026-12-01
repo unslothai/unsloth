@@ -61,7 +61,7 @@ _OFFLOAD_MAX_SHARE = 0.5
 # a load stages a layer beside its pinned copy.
 _OFFLOAD_HOST_FACTOR = 1.5
 _OFFLOAD_HOST_RESERVE = 4 * 1024**3
-# Bytes a streamed DDP load keeps free; the planner's own default (adamw_8bit, no DDP bucket copy) is too small.
+# Planner's default reserve assumes adamw_8bit and no DDP bucket copy: too small for streamed DDP.
 OFFLOAD_RESERVE = "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESERVE"
 _FALSY = ("0", "false", "no", "off")
 
@@ -525,7 +525,7 @@ def _offload_plan(weights, need, capacity, refusal):
 
 
 def _offload_reserve(entry, offload):
-    """Streamed-DDP bytes to keep free: need - weights, plus the fresh adapter the planner's meta model lacks."""
+    """Streamed-DDP reserve: need - weights, plus the fresh adapter the planner's meta model lacks."""
     try:
         reserve = (
             int(entry["need"]) - int(entry["weights"]) + int((offload or {}).get("adapter", 0))

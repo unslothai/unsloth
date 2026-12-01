@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Streamed DDP loads give the block swap planner the reserve the fit check counted, not its smaller default."""
-
 import os
 import sys
 
@@ -17,14 +15,14 @@ from test_parallel_auto import (  # noqa: E402
 )
 
 RESERVE = "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESERVE"
-_T4_GIB = 14.46  # what auto measured free on each Kaggle T4
+_T4_GIB = 14.46  # free VRAM auto measured on a Kaggle T4
 
 
 @pytest.fixture
 def streamed(clean):  # noqa: F811
     mp, env, auto = clean
     mp.delenv(RESERVE, raising = False)
-    # Expert parallel would take OLMoE first; off here to reach the DDP / block swap choice.
+    # Expert parallel would take OLMoE first; off to reach the DDP / block swap choice.
     mp.setenv("UNSLOTH_PARALLEL_AUTO_EP", "0")
     mp.delenv("UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESOLVED", raising = False)
     yield mp, env, auto
@@ -32,7 +30,6 @@ def streamed(clean):  # noqa: F811
 
 
 def _fit_check(auto, tensors, budget):
-    """(frozen weights, adapter, need) exactly as resolve_for_load's estimate sizes a fresh 16-bit LoRA load."""
     weights, trainable = auto.checkpoint_estimate(tensors, hidden_size = None)
     adapter = 4 * trainable
     state = auto.training_state_bytes(trainable)
@@ -116,7 +113,6 @@ _OLMOE = dict(
 
 
 def _olmoe_checkpoint(tmp_path):
-    """Save _OLMOE (allenai/OLMoE-1B-7B-0924's config) as config.json; tensor headers from a meta model, no weights."""
     transformers = pytest.importorskip("transformers")
     torch = pytest.importorskip("torch")
     config = transformers.OlmoeConfig(**_OLMOE)
