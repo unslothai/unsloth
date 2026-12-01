@@ -304,6 +304,31 @@ def test_a_streamed_load_still_primes_and_keys_as_before(offload_policy):
     ]
 
 
+def test_the_race_keys_its_layout_on_a_graphed_streamed_load(monkeypatch):
+    from core.inference import diffusion, diffusion_batch_race
+    from core.inference.diffusion import DiffusionBackend
+
+    family = types.SimpleNamespace(name = "flux.1", textual_inversion = None)
+    engine = DiffusionBackend()
+    engine._state = types.SimpleNamespace(
+        family = family,
+        pipe = types.SimpleNamespace(tokenizer_2 = _FastWords()),
+        offload_policy = "sequential",
+        cuda_graphs = ("graphed",),
+        speed_optims = (),
+        speed_mode = "off",
+        compile_cache_ctx = None,
+    )
+    diffusion.prime_coalesce_tokenizers_for(engine._state)  # a lone render
+    seen = {}
+    monkeypatch.setattr(diffusion, "_step_cache_couples_rows", lambda *a, **k: False)
+    monkeypatch.setattr(
+        diffusion_batch_race, "run_race", lambda *a, **k: seen.update(layout = k["layout"]) or {}
+    )
+    engine.batch_race(width = 512, height = 512, sizes = (2,), repeats = 1)
+    assert seen["layout"] is not None
+
+
 def test_generate_primes_through_the_residency_gate():
     import inspect
 

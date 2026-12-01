@@ -19073,6 +19073,18 @@ class DiffusionBackend:
             shapes = getattr(state.compile_cache_ctx, "shapes", None) or ()
             compiled = {int(shape[2]) for shape in list(shapes) if tuple(shape[:2]) == dims}
             allowed = compiled.__contains__
+        # No batch key may have asked for the tokenizer copies yet; the layout key below needs them.
+        if self._generate_lock.acquire(blocking = False):
+            try:
+                with _KEY_TOKENIZERS_LOCK:
+                    _KEY_TOKENIZERS_WANTED.update(
+                        tok
+                        for tok in _pipe_tokenizers(state.pipe)
+                        if getattr(tok, "is_fast", False)
+                    )
+                prime_coalesce_tokenizers_for(state)
+            finally:
+                self._generate_lock.release()
         # The race prompts' layout key: a verdict won by graph replay holds only for requests in the same layout.
         layout = None
         try:
