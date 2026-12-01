@@ -486,7 +486,7 @@ class TestSafetensorsAndMlxFetchToo:
         backend, r = self._post(monkeypatch, _chat_body(_webp_b64(), model = "sf-model"))
 
         assert r.status_code == 200, r.text
-        assert backend.calls[0]["image"] is not None
+        assert backend.calls[0]["image"].size == (2, 2)
 
     def test_a_text_only_model_refuses_before_any_fetch(self, monkeypatch):
         self._forbid_fetch(monkeypatch)
