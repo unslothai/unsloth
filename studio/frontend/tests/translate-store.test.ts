@@ -326,7 +326,7 @@ test("a failed delete reloads from the server before a queued save runs", async 
 
 test("a failed legacy import loads server history, and account switches block requests", async () => {
   server.entries = [makeEntry("pc", 5)];
-  storage.set("unsloth_translate_history", JSON.stringify([makeEntry("phone", 9, "Bye")]));
+  storage.set("unsloth_translate_history", JSON.stringify([makeEntry("phone", 9, "Bye"), makeEntry("old", 1, "Capped")]));
   server.hook = (op) => { if (op === "import") throw new Error("422"); };
   await state().syncHistory();
   assert.deepEqual(sources(), ["Hi"]);

@@ -654,9 +654,10 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
           if (!historyAllowed()) return;
           saved = await loadTranslateHistory();
           if (!historyAllowed()) return;
-          // The import may have committed with its reply lost: re-importing later would undo a clear.
+          // The import may have committed with its reply lost: re-importing later would undo a delete.
+          // It merges all or nothing, and the cap may have trimmed some rows, so one kept id proves it.
           const ids = new Set(parseHistory(saved).map((entry) => entry.id));
-          if (legacy.every((entry) => ids.has(entry.id)))
+          if (legacy.some((entry) => ids.has(entry.id)))
             removeStorage(LEGACY_HISTORY_KEY);
         }
       } else {
