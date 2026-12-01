@@ -484,19 +484,42 @@ def _completion_budget(
     tokenizer,
     max_length: int,
     limit: Optional[float] = None,
+    num_fewshot: int = 0,
+    chat_kwargs: Optional[dict] = None,
 ) -> int:
-    def count(value):
-        return len(tokenizer.encode("" if value is None else str(value), add_special_tokens = False))
+    def count(text, special = False):
+        return len(tokenizer.encode(text, add_special_tokens = special))
 
     rows = _dataset_rows(data_file)
+    questions = ["" if row.get(input_key) is None else str(row.get(input_key)) for row in rows]
+    answers = [max(_gold_options(row.get(target_key)), key = count) for row in rows]
+    sizes = [(count(q), count(a)) for q, a in zip(questions, answers)]
+    # worst-case context: the longest few-shot examples, rendered the way lm-eval renders them
+    shots = sorted(range(len(rows)), key = lambda i: -sum(sizes[i]))[:num_fewshot]
+    if chat_kwargs is None:
+        delimiter = max(_stop_sequence(data_file, target_key), "\n\n", key = len)
+        overhead = count("".join(f"{questions[i]} {answers[i]}{delimiter}" for i in shots), True)
+    else:
+        turns = [
+            {"role": role, "content": content}
+            for i in shots
+            for role, content in (("user", questions[i]), ("assistant", answers[i]))
+        ]
+        rendered = tokenizer.apply_chat_template(
+            turns + [{"role": "user", "content": ""}],
+            tokenize = False,
+            add_generation_prompt = True,
+            **chat_kwargs,
+        )
+        overhead = count(rendered)
     if limit is not None:
         # same selection as lm-eval's get_sample_size: the first N rows
-        rows = rows[: math.ceil(len(rows) * limit) if limit < 1 else int(limit)]
+        sizes = sizes[: math.ceil(len(sizes) * limit) if limit < 1 else int(limit)]
     longest_answer = longest_prompt = 0
-    for number, row in enumerate(rows, 1):
-        prompt = count(row.get(input_key))
+    for number, (question, answer) in enumerate(sizes, 1):
+        prompt = overhead + question
         # headroom for the answer tokenizing differently after the prompt
-        answer = max(map(count, _gold_options(row.get(target_key))), default = 0) + 16
+        answer += 16
         if prompt + answer >= max_length:
             raise ValueError(
                 f"Example {number} of '{data_file.name}' needs about {prompt + answer} tokens "
@@ -1145,7 +1168,16 @@ def evaluate(
             data_file = Path(spec["dataset_kwargs"]["data_files"])
             try:
                 budget = _completion_budget(
-                    data_file, input_key, target_key, tokenizer, max_seq_length, limit
+                    data_file,
+                    input_key,
+                    target_key,
+                    tokenizer,
+                    max_seq_length,
+                    limit,
+                    num_fewshot or 0,
+                    thinking_off
+                    if chat_template and getattr(tokenizer, "chat_template", None)
+                    else None,
                 )
             except ValueError as e:
                 _fail(str(e))

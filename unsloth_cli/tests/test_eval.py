@@ -23,7 +23,13 @@ import unsloth_cli.commands.eval as evalmod
 
 
 def _tokenizer(**kw):
-    return SimpleNamespace(encode = lambda text, add_special_tokens = True: text.split(), **kw)
+    return SimpleNamespace(
+        encode = lambda text, add_special_tokens = True: text.split(),
+        apply_chat_template = lambda messages, **_: " ".join(
+            [kw.get("chat_template") or ""] + [m["content"] for m in messages]
+        ),
+        **kw,
+    )
 
 
 def _eval_app():
@@ -968,6 +974,27 @@ def test_dataset_budget_never_cuts_another_prompt(env, tmp_path):
     assert result.exit_code == 2, result.output
     assert "longest prompt plus its longest answer" in result.output
     assert "kwargs" not in env
+
+
+@pytest.mark.parametrize("shots, code", [("0", 0), ("1", 2)])
+def test_dataset_budget_counts_few_shot_examples(env, tmp_path, shots, code):
+    data = tmp_path / "qa.jsonl"
+    _write_dataset(
+        data, [{"question": "1+1?", "answer": "word " * 300}, {"question": "2+2?", "answer": "4"}]
+    )
+    flags = ("--max-seq-length", "512", "--num-fewshot", shots, "-o", str(tmp_path / "out"))
+    result = _run("fake/model", "--tasks", str(data), *flags)
+    assert result.exit_code == code, result.output
+
+
+@pytest.mark.parametrize("flags, code", [([], 2), (["--no-chat-template"], 0)])
+def test_dataset_budget_counts_the_chat_template(env, tmp_path, flags, code):
+    env["chat_template"] = "wrap " * 100
+    data = tmp_path / "qa.jsonl"
+    _write_dataset(data, [{"question": "Repeat.", "answer": "word " * 400}])
+    flags = ("--max-seq-length", "512", *flags, "-o", str(tmp_path / "out"))
+    result = _run("fake/model", "--tasks", str(data), *flags)
+    assert result.exit_code == code, result.output
 
 
 @pytest.mark.parametrize("limit", ["1", "0.5"])
