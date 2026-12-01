@@ -7767,7 +7767,6 @@ def test_the_moe_cache_auto_context_stops_where_the_kv_no_longer_fits(
 def test_the_raised_context_prices_the_spill_micro_batch_compute_buffer(
     tmp_path, monkeypatch, _moe_cache_host
 ):
-    # 5 GiB dense + 20 GiB compute (2048 micro-batch) leave 4400 MiB: at most 17600 tokens of 256 KiB KV.
     def prepare(backend):
         backend._estimate_compute_buffer_bytes = lambda n_ubatch = 512, **k: (
             int(n_ubatch or 512) * 10 * 1024 * 1024
@@ -7813,7 +7812,6 @@ def test_the_spill_planner_is_priced_at_the_raised_context(tmp_path, monkeypatch
 def test_the_drafter_reserve_is_priced_at_the_raised_context(
     tmp_path, monkeypatch, _moe_cache_host
 ):
-    # DSpark's reserve rides in --fit-target; the planner and the spawn must price it alike.
     priced = []
 
     def prepare(backend):

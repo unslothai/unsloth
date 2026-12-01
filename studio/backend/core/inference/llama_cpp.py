@@ -4383,7 +4383,6 @@ _AUTO_OFFLOAD_CTX = 8192
 # Auto context on unified memory; 65536 is the floor unsloth start agents need.
 _APPLE_AUTO_CTX = 65536
 
-# 32768 is llama.cpp's --fit keep for a spilled MoE; UNSLOTH_MOE_CACHE_AUTO_CTX=0 disables the raise.
 _MOE_CACHE_AUTO_CTX = 32768
 _MOE_CACHE_AUTO_CTX_FLOOR_MIB = 2048.0
 
@@ -30784,7 +30783,6 @@ class LlamaCppBackend:
                         _expert_scan = self._gguf_tensor_scan(model_path) or (None, {}, 0)
                         _expert_bytes = _expert_scan[2] or 0
                         if len(_cache_dev) == 1 and _expert_bytes > 0:
-                            # Swap in the compute buffer at the launched (spill-raised) micro-batch.
                             _dense = max(
                                 1,
                                 int(model_size_fit - _model_size_fit_cb + _compute_buffer_pipeline)
