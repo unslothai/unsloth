@@ -2792,7 +2792,7 @@ def alternating_turns(messages: list) -> list:
 
 
 def merge_user_content(a: Any, b: Any) -> Any:
-    """Join two user ``content`` values: strings with a blank line, else as concatenated parts."""
+    """Join two user ``content`` values with a blank line: strings directly, part lists at a text|text seam."""
     if isinstance(a, str) and isinstance(b, str):
         if not a:
             return b

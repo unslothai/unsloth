@@ -10667,7 +10667,14 @@ class TestMergeUserContent:
         out = _merge_user_content([img, {"type": "text", "text": "receipt."}], "Total?")
         assert out == [img, {"type": "text", "text": "receipt.\n\nTotal?"}]
 
-    @pytest.mark.parametrize("head", ["", "Images returned by the tool call above:"])
+    @pytest.mark.parametrize(
+        "head",
+        [
+            "",
+            "Images returned by the tool call above: (1 of 2)",
+            "Images returned by earlier tool calls in this conversation:",
+        ],
+    )
     def test_an_empty_or_tool_note_part_is_not_joined(self, head):
         out = _merge_user_content([{"type": "image"}, {"type": "text", "text": head}], "Total?")
         assert out[-2:] == [{"type": "text", "text": head}, {"type": "text", "text": "Total?"}]

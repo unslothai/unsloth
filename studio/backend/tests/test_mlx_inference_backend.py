@@ -8351,6 +8351,12 @@ def test_a_count_prices_one_picture_where_the_template_marks_one(monkeypatch):
     assert backend.count_chat_tokens([placeholder_turn(1), turn], images = [old, new]) == 524
     assert rendered == [([["image", "text"]], [new])]
 
+    # A picture sent apart from its question renders as one turn: Gemma 3 rejects two in a row.
+    rendered.clear()
+    split = [{"role": "user", "content": [{"type": "image"}]}, {"role": "user", "content": "what"}]
+    backend.count_chat_tokens(split, images = [new])
+    assert rendered == [([["image", "text"]], [new])]
+
 
 def _soft_token_processor(monkeypatch):
     """A Gemma 4-shaped processor: every image costs its call's max_soft_tokens, 280 by default."""
