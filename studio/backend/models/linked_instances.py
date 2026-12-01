@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pydantic schemas for the linked Unsloth Studio instances API."""
-
 from typing import Optional
 
 from pydantic import BaseModel, Field
@@ -60,8 +58,6 @@ class LinkedInstanceGpu(BaseModel):
 
 
 class LinkedInstanceInfo(BaseModel):
-    """What the remote reports about itself; any field can be missing on older releases."""
-
     id: str
     online: bool
     error: Optional[str] = None

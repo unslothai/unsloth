@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CRUD and health checks for linked Unsloth Studio instances. Owner-only, UI session only."""
-
 import asyncio
 
 from fastapi import APIRouter, Depends, HTTPException, Request

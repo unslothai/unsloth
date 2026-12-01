@@ -1595,8 +1595,6 @@ def test_stashed_gguf_embeds_reads_the_stashed_model_header(monkeypatch, tmp_pat
 
 
 def test_a_linked_embedding_model_is_forwarded_to_its_instance(monkeypatch):
-    # /v1/models lists a linked instance's embedding models as @name/id, so /v1/embeddings
-    # has to send them there instead of answering with a local model.
     target = ({"id": "i1", "name": "gpu"}, "bge-small")
     resolved = []
     forwarded = []
@@ -1619,7 +1617,6 @@ def test_a_linked_embedding_model_is_forwarded_to_its_instance(monkeypatch):
 
 
 def test_a_linked_chat_model_is_forwarded_before_the_local_tool_policy(monkeypatch):
-    # /responses and /messages forward a linked model before local tool admission; so does chat.
     import state.tool_policy as tool_policy
     from models.inference import ChatCompletionRequest
 
