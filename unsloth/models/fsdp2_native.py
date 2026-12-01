@@ -2106,8 +2106,6 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         layout.reasons.append("replicate_frozen=False (fully_shard has no ignored_params)")
     from .fsdp2_reduce import half_transport_mode
 
-    # The 16-bit reduce transport changes which collective runs, so its mode rides this agreement: "off" if
-    # any rank has it off, "on" only if every rank forces it, else "auto".
     transport_mode = half_transport_mode()
     (
         layout.fits,
@@ -2372,8 +2370,6 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
             )
     from .fsdp2_reduce import install_half_transport_reduce
 
-    # 16-bit grads cross the wire and add in float32 (half the bytes) where that is bitwise FSDP2's own
-    # (auto: float16 gradients on 2 ranks); UNSLOTH_FSDP2_REDUCE_TRANSPORT=0 turns it off.
     model._unsloth_fsdp2_half_transport = install_half_transport_reduce(
         [*wrapped, *model._unsloth_fsdp2_extra_units, model], enabled = half_transport
     )

@@ -7,8 +7,7 @@ With 16-bit compute and reduce_dtype float32, the installed comm moves 16-bit gr
 in float32. The sharded float32 gradients must equal FSDP2's own reduce-scatter on every rank: bitwise at two
 ranks (one float32 add), within float32 summation order at three. Anything that would make ranks pick different
 collectives (accumulated gradients on one rank only, mixed switches or piece sizes) must agree instead, and a
-reduce no rank can carry exactly takes the original collective on every rank. By default ("auto") only float16
-gradients on exactly two ranks are carried (bitwise FSDP2's own); "on" also carries bf16 and 3+ ranks.
+reduce no rank can carry exactly takes the original collective on every rank.
 """
 
 from __future__ import annotations
@@ -85,7 +84,7 @@ def _grads(rank, world, dtype, transport, w):
     install_half_transport_reduce = _reduce_module().install_half_transport_reduce
 
     value = _per_rank(w["transport"], rank) if transport else "off"
-    if value is None:  # the default: no environment variable at all
+    if value is None:
         os.environ.pop("UNSLOTH_FSDP2_REDUCE_TRANSPORT", None)
     else:
         os.environ["UNSLOTH_FSDP2_REDUCE_TRANSPORT"] = value
@@ -341,7 +340,6 @@ def test_unused_param_padding_keeps_the_stock_collective(tmp_path):
 @requires_custom_reduce_scatter
 def test_float32_compute_carries_nothing(tmp_path):
     n_ref, n_new, calls, fallbacks, bitwise, _ = _run(tmp_path, 2, "float32")
-    # float32 gradients: no 16-bit gradients to move, known at install, so nothing is installed
     assert (n_ref, n_new, calls, fallbacks) == (0, 0, 0, 0)
     assert bitwise
 
@@ -349,7 +347,6 @@ def test_float32_compute_carries_nothing(tmp_path):
 @requires_custom_reduce_scatter
 @pytest.mark.parametrize("transport", [None, "auto"])
 def test_default_carries_float16_on_two_ranks(tmp_path, transport):
-    # The default engages where it is bitwise FSDP2's own: float16 gradients, 2 ranks, float32 reduce.
     n_ref, n_new, calls, fallbacks, bitwise, max_rel = _run(
         tmp_path, 2, "float16", micro = 2, transport = transport
     )
@@ -362,8 +359,6 @@ def test_default_carries_float16_on_two_ranks(tmp_path, transport):
     "world, dtype_name", [(2, "bfloat16"), (3, "float16"), (3, "bfloat16"), (2, "float32")]
 )
 def test_default_leaves_other_layouts_stock(tmp_path, world, dtype_name):
-    # bf16 (untimed on bf16 hardware) and 3+ ranks (float32 summation order differs from NCCL's) stay opt-in:
-    # nothing is installed, so no CPU vote group and no per-reduce vote.
     n_ref, n_new, calls, fallbacks, bitwise, max_rel = _run(
         tmp_path, world, dtype_name, micro = 2, transport = None
     )
@@ -383,7 +378,6 @@ def test_kill_switch_keeps_the_stock_collective(tmp_path, value):
 
 @requires_custom_reduce_scatter
 def test_mixed_auto_and_on_agree_auto(tmp_path):
-    # One rank forces it, the other is on the default: auto, so bf16 is not carried, fp16 is.
     (tmp_path / "bf16").mkdir()
     (tmp_path / "fp16").mkdir()
     _, n_new, calls, _, bitwise, _ = _run(
@@ -546,11 +540,8 @@ def test_static_grad_dtype_reads_the_policy_before_lazy_init():
 
     assert static(group(torch.float16, torch.float32, torch.float32)) == torch.float16
     assert static(group(None, torch.float32, torch.bfloat16)) == torch.bfloat16
-    # Unsloth's default T4 full fine-tune: float32 masters gathered as they are, float32 gradients.
     assert static(group(None, torch.float32, torch.float32)) is None
-    assert (
-        static(group(torch.float16, None, torch.float32)) is None
-    )  # reduced in 16-bit: no float32 buffer
+    assert static(group(torch.float16, None, torch.float32)) is None
     assert static(group(None, torch.float32, torch.bfloat16, torch.float32)) is None
     assert (
         static(group(None, torch.float32, torch.float16, frozen = (torch.float32,))) == torch.float16

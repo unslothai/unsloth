@@ -11,16 +11,13 @@ summation order beyond) from half the bytes. AVG scales each contribution by 1 /
 does for float32, so a sum of finite values cannot overflow where the stock average does not.
 
 Every choice that changes which collective runs is agreed across the group's ranks:
-- at install: the mode, whether the group can engage at all, and the piece size (one small all_reduce);
 - per reduce: whether this rank's packed gradients are all 16-bit (a gradient FSDP2 accumulated in float32 over
   micro-batches without a reduce, or a genuine float32 gradient, is not), voted over a CPU (gloo) group, so the
   vote never waits on the GPU. One rank that cannot carry its gradients sends every rank to the stock collective.
 
 UNSLOTH_FSDP2_REDUCE_TRANSPORT:
-- "auto" (default): engages only where the result is bitwise FSDP2's own and the gain was measured: a plain
-  FSDP mesh of exactly 2 ranks, float16 gradients, float32 reduce_dtype, SUM / AVG (2x T4 float16 full fine-tune
-  with UNSLOTH_FSDP2_PARAM_DTYPE=fp16). bfloat16 gradients and 3+ ranks keep FSDP2's own collective.
-- "on": also bfloat16 gradients and 3+ ranks (3+ ranks: float32 summation order differs from NCCL's).
+- "auto" (default): only float16 gradients on exactly 2 ranks, where the result is bitwise FSDP2's own.
+- "on": also bfloat16 gradients and 3+ ranks (float32 summation order differs from NCCL's).
 - "off" / "0" (kill switch): FSDP2's own reduce-scatter everywhere.
 UNSLOTH_FSDP2_REDUCE_TRANSPORT_MIB (default 32): 16-bit send buffer per all-to-all; a larger unit goes in pieces,
 so the scratch stays at most twice this however large the unit (the embedding / LM head root unit).
@@ -41,9 +38,7 @@ _DEFAULT_PIECE_BYTES = 32 * 2**20
 _OFF, _AUTO, _ON = 0, 1, 2
 _MODE_NAMES = {_OFF: "off", _AUTO: "auto", _ON: "on"}
 _AUTO_DTYPES = (torch.float16,)  # measured: 2x T4 fp16 full fine-tune; bf16 hardware untimed
-_AUTO_WORLD = (
-    2  # the only world size where the float32 sum is bitwise NCCL's (one add, commutative)
-)
+_AUTO_WORLD = 2
 
 try:
     from torch.distributed.fsdp._fully_shard._fsdp_collectives import (
@@ -74,16 +69,14 @@ def _mode_code(value):
         return _AUTO
     if value in ("1", "on", "true", "yes", "force", "always"):
         return _ON
-    return _OFF  # "0", "off", "false", "no" and anything unrecognised: FSDP2's own collective
+    return _OFF
 
 
 def half_transport_mode():
-    """'auto' (default), 'on' or 'off' from UNSLOTH_FSDP2_REDUCE_TRANSPORT."""
     return _MODE_NAMES[_mode_code(os.environ.get("UNSLOTH_FSDP2_REDUCE_TRANSPORT", "auto"))]
 
 
 def half_transport_enabled():
-    """True unless the transport is switched off (auto may still find nothing to carry)."""
     return half_transport_mode() != "off"
 
 
@@ -143,7 +136,7 @@ class _HalfTransportReduceScatter(_Base):
         mode = _ON,
     ):
         self.inner = inner
-        self.mode = mode  # agreed across the group's ranks at install
+        self.mode = mode
         self.group = group
         self.piece_bytes = piece_bytes  # agreed across the group's ranks at install
         self.vote_group = vote_group
@@ -218,8 +211,7 @@ class _HalfTransportReduceScatter(_Base):
             or not kept
             or (lo == -neg_hi and not _eligible(self.mode, agreed, world))
         ):
-            # agreed: no 16-bit gradients in this group, ever, none this mode carries (auto: bf16 or 3+ ranks),
-            # or a setter replaced the comm on some rank
+            # inert for good: nothing in this group is carried under this mode, or a setter replaced a comm on some rank
             self.inert = True
             if self.replaced and self.group._reduce_scatter_comm is self:
                 self.group._reduce_scatter_comm = (
@@ -264,8 +256,6 @@ def _eligible(mode, dtype, world):
 
 
 def _static_grad_dtype(group):
-    """The 16-bit gradient dtype the group's policy will produce, from what is known before lazy init, or None:
-    trainable params' compute dtype (policy param_dtype, else their own) and a float32 reduce_dtype."""
     mp = getattr(group, "mp_policy", None)
     if getattr(mp, "reduce_dtype", None) is not torch.float32:
         return None
@@ -387,7 +377,6 @@ def _param_groups(modules):
 
 
 def _min_over_group(values, pg, device):
-    """Elementwise MIN over pg's ranks on pg's own backend (no CPU group is built for this)."""
     try:
         config = str(dist.get_backend_config(pg)).lower()
     except Exception:
@@ -399,10 +388,7 @@ def _min_over_group(values, pg, device):
 
 
 def install_half_transport_reduce(modules, enabled = None):
-    """Installs half-transport reduce comms on FSDP2 groups (plain FSDP, 2+ ranks). `enabled`: the mode agreed
-    across ranks by shard_model ('off' / 'auto' / 'on', or a bool: True = 'on'); None reads the environment
-    and agrees it. All ranks must call; idempotent; returns installed comms (empty if off, nothing can engage,
-    or torch lacks custom comms)."""
+    """Installs the half-transport comms; all ranks call. `enabled`: agreed mode; None reads the environment."""
     mode = _mode_code(half_transport_mode() if enabled is None else enabled)
     if (enabled is not None and mode == _OFF) or _DefaultReduceScatter is None:
         return []  # agreed off by the caller (an environment "off" on one rank is agreed below)
@@ -421,9 +407,6 @@ def install_half_transport_reduce(modules, enabled = None):
     for groups in by_pg.values():
         pg = groups[0]._reduce_scatter_process_group
         world = dist.get_world_size(pg)
-        # Agreed once per process group on its own backend: the mode, whether any group can engage under it
-        # (auto: float16 gradients at 2 ranks; known before lazy init), and the piece size. Nothing can engage:
-        # no CPU vote group is built and FSDP2 keeps its own comm.
         can = any(_eligible(mode, _static_grad_dtype(g), world) for g in groups)
         agreed_mode, agreed_can, piece = _min_over_group(
             [mode, int(can), _piece_bytes()], pg, getattr(groups[0], "device", None)
@@ -432,8 +415,7 @@ def install_half_transport_reduce(modules, enabled = None):
             continue
         vote_group = _cpu_group(pg)
         for group in groups:
-            # Agreed per group: a comm someone customised (an allocator setter may have run on some ranks only),
-            # and whether this group can engage under the mode (a float32 root next to 16-bit blocks cannot).
+            # Agreed per group: a setter may have replaced this comm on some ranks only.
             default, eligible = _min_over(
                 [
                     int(type(group._reduce_scatter_comm) is _DefaultReduceScatter),
