@@ -1195,7 +1195,7 @@ def _offload_env(
     mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: _BIG)
     mp.setattr(auto, "_discrete_cuda_why", lambda: cuda, raising = False)
     mp.setattr(auto, "_nvlink_active", lambda: nvlink, raising = False)
-    # The link probe as a CUDA host answers it, also on a ROCm test host (which reads KFD instead).
+    # Host-independent: answer as a CUDA host; on a ROCm test host the real probe reads KFD.
     mp.setattr(auto, "_gpu_link", lambda: (nvlink, "NVLink", "NVML"), raising = False)
     mp.setattr(auto, "_host_share", lambda: int(host_gib * _GiB), raising = False)
     mp.setattr(auto, "_local_world", lambda: local_world, raising = False)
@@ -1529,7 +1529,7 @@ def _rocm_pcie_host(mp, auto, tmp_path, link_type):
     mp.setattr(auto, "_gpu_link", auto._gpu_link_real, raising = False)
     mp.setattr(torch.version, "hip", "7.2.0", raising = False)
     mp.setattr(torch.cuda, "is_available", lambda: True)
-    # Patch the call, not the env: is_integrated_unified_memory_gpu is lru_cached per process.
+    # Patch the call, not UNSLOTH_FORCE_UMA: the probe is lru_cached per process.
     uma = importlib.import_module("unsloth.models._uma_safetensors")
     mp.setattr(uma, "is_integrated_unified_memory_gpu", lambda: False)
     tree = _kfd_tree(

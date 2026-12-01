@@ -14,8 +14,8 @@ fully_shard(ignored_params)); a built model with packed weights on such a torch 
 A LoRA / QLoRA load that does not fit takes DDP + from_pretrained(offload_layers = "auto") instead of FSDP2
 when block swap can stream it: at most half of the weights over the GPU budget, no NVLink between the GPUs
 (NVML; on ROCm, KFD's XGMI topology; unknown keeps FSDP2), one node, enough host RAM per local rank, and
-UNSLOTH_PARALLEL_AUTO_OFFLOAD not 0. Streaming beats sharded FSDP2 on Kaggle 2x T4:
-Qwen3-8B 16-bit LoRA, 12.3 vs 18.8 s/step; explicit offload_layers = N takes DDP, as native FSDP2 refuses block swap.
+UNSLOTH_PARALLEL_AUTO_OFFLOAD not 0. Streaming beats sharded FSDP2 on Kaggle 2x T4 (Qwen3-8B 16-bit LoRA:
+12.3 vs 18.8 s/step). An explicit offload_layers = N takes DDP, as native FSDP2 refuses block swap.
 """
 
 from __future__ import annotations
@@ -356,7 +356,7 @@ def _kfd_properties(path):
         with open(path, encoding = "ascii", errors = "replace") as f:
             lines = f.read().splitlines()
     except PermissionError:
-        # kfd_topology.c answers EPERM for GPUs the device cgroup hides: skip them.
+        # kfd_topology.c answers EPERM for nodes the device cgroup hides.
         return props
     for line in lines:
         parts = line.split()
