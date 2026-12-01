@@ -116,6 +116,24 @@ def test_bad_global_scale_stays_dense(N, gs):
     assert N._flashinfer_operands(packed, scale, g) is None
 
 
+def test_inference_tensor_weights_stay_dense(N):
+    with torch.inference_mode():
+        packed, scale, gs = _weight(128, 256)
+    assert N._flashinfer_operands(packed, scale, gs) is None
+    assert N._flashinfer_operands(packed, scale, gs) is None
+
+
+def test_out_of_memory_propagates_and_keeps_the_route(N, monkeypatch):
+    def oom(*args, **kwargs):
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(N, "_FLASHINFER", oom)
+    packed, scale, gs = _weight(128, 256)
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        N._nvfp4_matmul_fwd_flashinfer(torch.randn(2, 256, dtype = torch.bfloat16), packed, scale, gs)
+    assert N._FLASHINFER is oom
+
+
 def test_nan_block_scale_stays_dense(N):
     packed, scale, gs = _weight(128, 256)
     scale.view(torch.uint8)[3, 2] = 0x7F
@@ -184,7 +202,7 @@ def test_opt_in_without_flashinfer_installed_is_off(N, monkeypatch):
     monkeypatch.setattr(N, "_FLASHINFER", None)
     monkeypatch.setenv("UNSLOTH_NVFP4_FLASHINFER", "1")
     if importlib.util.find_spec("flashinfer") is not None:
-        pytest.skip("flashinfer is installed")
+        pytest.skip(reason = "flashinfer is installed, so the missing-package branch cannot run here")
     assert N._flashinfer_mm() is False
 
 

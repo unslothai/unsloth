@@ -751,6 +751,8 @@ def _flashinfer_operands(packed, scale, global_scale):
         and hit[4]() is packed
     ):
         return hit[5]
+    if scale.is_inference() or global_scale.is_inference():
+        return None  # inference tensors have no version counter to key the cache on
     if scale.is_cuda and torch.cuda.is_current_stream_capturing():
         return None  # the checks below sync: this call stays on the Triton path, the next eager call builds the entry
     operands = None
@@ -796,7 +798,10 @@ def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
         return None
     sf, alpha = operands[0], operands[1]
     try:
-        Y = mm(X.reshape(-1, K).contiguous(), packed, sf, alpha, backend = "cute-dsl-native")
+        with _fp8_triton_device_context(packed, static_device_count = True):
+            Y = mm(X.reshape(-1, K).contiguous(), packed, sf, alpha, backend = "cute-dsl-native")
+    except torch.cuda.OutOfMemoryError:
+        raise
     except Exception as error:
         # A FlashInfer refusal (its checks run before any launch) turns the route off for the process.
         _FLASHINFER = False
