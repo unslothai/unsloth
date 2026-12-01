@@ -5,7 +5,7 @@
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from auth.storage import (
     MIN_PASSWORD_LENGTH,
@@ -111,7 +111,21 @@ class CreateApiKeyRequest(BaseModel):
 
 
 class UpdateApiKeyRequest(BaseModel):
-    access: Literal["full", "inference"]
+    access: Optional[Literal["full", "inference"]] = None
+    name: Optional[str] = Field(None, min_length = 1, max_length = 128)
+
+    @field_validator("name", mode = "before")
+    @classmethod
+    def trim_name(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+    @model_validator(mode = "after")
+    def require_update(self):
+        if not self.model_fields_set or any(
+            getattr(self, field) is None for field in self.model_fields_set
+        ):
+            raise ValueError("Provide a name or access; neither may be null")
+        return self
 
 
 class ApiKeyResponse(BaseModel):
