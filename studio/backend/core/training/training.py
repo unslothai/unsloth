@@ -739,11 +739,12 @@ def _cleanup_cancelled_checkpoints(
             removed += 1
         except OSError as exc:
             logger.warning("Could not remove %s: %s", entry, exc)
-    logger.info(
-        "Stopped-run cleanup removed %d in-flight dir(s) under %s",
-        removed,
-        out,
-    )
+    if removed:
+        logger.info(
+            "Stopped-run cleanup removed %d in-flight dir(s) under %s",
+            removed,
+            out,
+        )
 
 
 _CTX = mp.get_context("spawn")
@@ -2544,7 +2545,7 @@ class TrainingBackend:
                 _cleanup_cancelled_checkpoints(output_dir, partials = cancelled)
             except Exception:
                 logger.exception(
-                    "Failed to clean up cancelled-run checkpoints under %s",
+                    "Failed to clean up in-flight dirs under %s",
                     output_dir,
                 )
 
@@ -3041,11 +3042,20 @@ class TrainingBackend:
                     return
 
                 with self._lock:
+                    cleanup_output_dir = self._output_dir or self._cancel_cleanup_output_dir
                     report_exit = (
                         self._progress.is_training
                         and not self._should_stop
                         and not self._progress.error
                     )
+                if cleanup_output_dir and not account_is_retired():
+                    try:
+                        _cleanup_cancelled_checkpoints(cleanup_output_dir, partials = False)
+                    except Exception:
+                        logger.exception(
+                            "Failed to clean up early-stopping snapshots under %s",
+                            cleanup_output_dir,
+                        )
                 exit_message = self._unexpected_exit_message(proc) if report_exit else None
                 if exit_message:
                     logger.error("%s", exit_message)

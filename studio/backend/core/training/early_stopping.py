@@ -348,7 +348,11 @@ def create_early_stopping_callback(
                 self.best_loss = loss
                 self.best_step = state.global_step
                 self.bad_evals = 0
-                self._keep_best_weights(model, output_dir = getattr(args, "output_dir", None))
+                self._keep_best_weights(
+                    model,
+                    output_dir = getattr(args, "output_dir", None),
+                    write_disk = sharded or getattr(state, "is_world_process_zero", True),
+                )
                 return
             self.bad_evals += 1
             # At the last step the run ends anyway; calling that an early stop would misreport it.
@@ -385,7 +389,9 @@ def create_early_stopping_callback(
                 )
                 can_restore = needs_restore and best is not None and model is not None
                 if not (_agree(can_restore) if sharded else can_restore):
-                    self.restore_failed = needs_restore
+                    self.restore_failed = needs_restore and (
+                        sharded or getattr(state, "is_world_process_zero", True)
+                    )
                     return
 
                 # A helper, so mapped tensors are freed before cleanup: Windows cannot delete a mapped file.
@@ -437,7 +443,13 @@ def create_early_stopping_callback(
                 _reshard_units(fsdp2_units(model))
             return {name: param for name, param in model.named_parameters() if param.requires_grad}
 
-        def _keep_best_weights(self, model, *, output_dir):
+        def _keep_best_weights(
+            self,
+            model,
+            *,
+            output_dir,
+            write_disk = True,
+        ):
             if model is None:
                 return
             self._too_large = False
@@ -449,7 +461,8 @@ def create_early_stopping_callback(
                 size = sum(param.numel() * param.element_size() for param in trainable.values())
                 if size > MAX_BEST_WEIGHTS_BYTES:
                     self.release_best_weights()
-                    self._best_weights = _DiskBestWeights.capture(trainable, output_dir)
+                    if write_disk:
+                        self._best_weights = _DiskBestWeights.capture(trainable, output_dir)
                     return
                 # Refill the previous copy in place: building a new dict first would hold two copies at once.
                 if (

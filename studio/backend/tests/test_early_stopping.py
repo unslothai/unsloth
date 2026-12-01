@@ -208,14 +208,44 @@ def test_a_user_stop_keeps_the_current_weights(tmp_path):
 
 
 def test_large_best_weights_are_saved_to_disk_and_restored(tmp_path, monkeypatch):
+    from transformers import TrainerCallback
+
     monkeypatch.setattr(es, "MAX_BEST_WEIGHTS_BYTES", 0)
-    trainer = _trainer(tmp_path)
+    seen = {}
+
+    class ObserveSnapshots(TrainerCallback):
+        def on_evaluate(self, args, state, control, **kwargs):
+            seen[state.global_step] = list(tmp_path.glob(".studio-early-stopping-*"))
+
+    # eval_target 0.1 lets w improve across steps 1 -> 2, then worsen at steps 3 and 4.
+    trainer = _trainer(tmp_path, eval_target = 0.1)
     callback = attach_early_stopping(trainer, 2)
+    trainer.add_callback(ObserveSnapshots())
     trainer.train()
 
-    assert trainer.state.global_step == 3 and callback.stopped_at == 3 and callback.restored
-    assert trainer.model.w.item() == pytest.approx(_w_after_steps(tmp_path, 1))
+    assert trainer.state.global_step == 4 and callback.stopped_at == 4 and callback.best_step == 2
+    assert callback.restored
+    assert len(seen[1]) == 1 and len(seen[2]) == 1 and seen[2][0] != seen[1][0]
+    assert trainer.model.w.item() == pytest.approx(_w_after_steps(tmp_path, 2))
+    assert trainer.model.w.item() != pytest.approx(_w_after_steps(tmp_path, 1))
     assert not list(tmp_path.glob(".studio-early-stopping-*"))
+
+
+def test_non_zero_ddp_rank_skips_disk_snapshot(tmp_path, monkeypatch):
+    monkeypatch.setattr(es, "MAX_BEST_WEIGHTS_BYTES", 0)
+    args = SimpleNamespace(output_dir = str(tmp_path), process_index = 1, world_size = 2)
+    state = SimpleNamespace(global_step = 1, max_steps = 3, is_world_process_zero = False)
+    model = _Line()
+    callback = es.create_early_stopping_callback(2)
+    callback.on_evaluate(args, state, None, metrics = {"eval_loss": 1.0}, model = model)
+    assert callback._best_weights is None
+    assert not list(tmp_path.glob(".studio-early-stopping-*"))
+
+    with torch.no_grad():
+        model.w.fill_(5.0)
+    state.global_step = 3
+    callback.on_train_end(args, state, None, model = model)
+    assert not callback.restored and not callback.restore_failed and model.w.item() == 5.0
 
 
 def test_mapped_best_weights_are_released_before_the_snapshot_is_deleted(tmp_path, monkeypatch):
