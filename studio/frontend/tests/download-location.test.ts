@@ -198,7 +198,6 @@ test("Resume after a cancelled GGUF update's row expired keeps the selected copy
     Object.assign(win, saved);
   }
   assert.equal(getState().jobs[key], undefined);
-  // Kept until a start is accepted, so a refused (busy) start does not lose it.
   assert.equal(withDownloadDir(model).updateCachePath, updateCachePath);
   assert.equal(withDownloadDir(model).updateCachePath, updateCachePath);
   discardDeletedModelInventoryHints(model.repoId, model.variant);

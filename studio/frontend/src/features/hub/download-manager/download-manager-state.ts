@@ -683,7 +683,6 @@ export function discardDeletedModelInventoryHints(
 ): void {
   const repoKey = repoKeyOf(DOWNLOAD_KIND.MODEL, repoId);
   const jobKey = variant ? jobKeyOf(DOWNLOAD_KIND.MODEL, repoId, variant) : null;
-  // A deleted copy can no longer be updated in place.
   const deleted = (key: string) =>
     key === jobKey || (!jobKey && (key === repoKey || key.startsWith(`${repoKey}#`)));
   for (const key of Array.from(runtimeRegistry.updateTargets.keys())) {

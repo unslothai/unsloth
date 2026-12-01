@@ -169,7 +169,6 @@ export function withDownloadDir(req: DownloadRequest): DownloadRequest {
   if (req.downloadDir !== undefined || req.updateCachePath) return req;
   const key = jobKeyOf(req.kind, req.repoId, req.variant);
   const previous = getState().jobs[key];
-  // An update always continues into the copy it updates, whether it was cancelled or failed.
   const stopped = previous?.state === "cancelled" || previous?.state === "error";
   const updateCachePath =
     (stopped ? previous.updateCachePath : undefined) ??

@@ -13,7 +13,6 @@ class DownloadManagerRuntimeRegistry {
   readonly hydrationRetryTimers = new Set<number>();
   readonly suppressedCompletedInventoryHints = new Set<string>();
   readonly pendingStartRepoKeys = new Set<string>();
-  /** A stopped update's cache, kept past the job's removal until that quant starts again. */
   readonly updateTargets = new Map<string, string>();
   inventoryBumpTimer: number | null = null;
 
