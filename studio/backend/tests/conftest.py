@@ -16,8 +16,8 @@ for _up in _iso.parents:
         _spec.loader.exec_module(_mod)
         break
 
-import contextlib
 import collections
+import contextlib
 import errno
 import functools
 import itertools
