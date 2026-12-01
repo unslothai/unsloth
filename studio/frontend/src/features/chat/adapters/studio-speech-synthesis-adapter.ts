@@ -28,7 +28,7 @@ export function findTtsVoice(
   }
   if (!voiceURI) return undefined;
   const voices = window.speechSynthesis.getVoices();
-  if (voiceURI === "default") return voices.find((voice) => voice.default);
+  if (voiceURI === "default") return defaultDeviceVoice(voices);
   return voices.find((voice) => voice.voiceURI === voiceURI);
 }
 
@@ -212,6 +212,27 @@ export function findVoiceForLanguage(
   return voices
     .filter((voice) => langBase(tagOf(voice)) === langBase(wanted))
     .sort((a, b) => score(b) - score(a))[0];
+}
+
+// Chrome on Linux flags a voice of another language (Google Deutsch) as the default.
+function defaultDeviceVoice(
+  voices: readonly SpeechSynthesisVoice[],
+): SpeechSynthesisVoice | undefined {
+  const platform = voices.find((voice) => voice.default);
+  const browserLangs = navigator.languages?.length
+    ? navigator.languages
+    : [navigator.language];
+  if (
+    platform &&
+    browserLangs.some((lang) => langBase(lang) === langBase(platform.lang))
+  ) {
+    return platform;
+  }
+  for (const lang of browserLangs) {
+    const voice = findVoiceForLanguage(lang, voices);
+    if (voice) return voice;
+  }
+  return platform;
 }
 
 export function createConfiguredUtterance(
