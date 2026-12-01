@@ -80,7 +80,11 @@ def _adapter_used_fast_pissa(lora_init, args, kwargs):
     if name is None:
         return False
     name = str(name)
-    hub = {k: kwargs[k] for k in ("cache_dir", "local_files_only", "subfolder") if kwargs.get(k) is not None}
+    hub = {
+        k: kwargs[k]
+        for k in ("cache_dir", "local_files_only", "subfolder")
+        if kwargs.get(k) is not None
+    }
     token = kwargs.get("token") or os.environ.get("HF_TOKEN")
     revision = kwargs.get("revision")
     if os.path.isdir(name):
@@ -88,7 +92,6 @@ def _adapter_used_fast_pissa(lora_init, args, kwargs):
     else:
         # Only an adapter repo is asked for the marker: a base model load needs no extra Hub request.
         from unsloth_zoo.cpu.loader import _adapter_base_model
-
         if _adapter_base_model(name, token, revision, **hub) is None:
             return False
     return lora_init.adapter_used_fast_pissa(name, token = token, revision = revision, **hub)

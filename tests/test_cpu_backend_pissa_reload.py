@@ -63,7 +63,9 @@ def _tiny_checkpoint(path):
         max_position_embeddings = 64,
     )
     Qwen3ForCausalLM(config).save_pretrained(path)
-    tokenizer = tokenizers.Tokenizer(tokenizers.models.WordLevel({f"t{i}": i for i in range(128)}, unk_token = "t0"))
+    tokenizer = tokenizers.Tokenizer(
+        tokenizers.models.WordLevel({f"t{i}": i for i in range(128)}, unk_token = "t0")
+    )
     tokenizer.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
     PreTrainedTokenizerFast(
         tokenizer_object = tokenizer, unk_token = "t0", pad_token = "t1", eos_token = "t2"
@@ -75,7 +77,13 @@ def _run(mode, init, model_dir, out):
     env = {
         k: v
         for k, v in os.environ.items()
-        if k not in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_FORCE_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK", "UNSLOTH_FAST_LORA_INIT")
+        if k
+        not in (
+            "UNSLOTH_ALLOW_CPU",
+            "UNSLOTH_FORCE_CPU",
+            "UNSLOTH_DISABLE_CPU_FALLBACK",
+            "UNSLOTH_FAST_LORA_INIT",
+        )
     }
     # UNSLOTH_FORCE_GPU_PATH keeps an Apple Silicon host off the MLX backend.
     env.update({"CUDA_VISIBLE_DEVICES": "", "UNSLOTH_FORCE_GPU_PATH": "1", "HF_HUB_OFFLINE": "1"})
@@ -97,7 +105,9 @@ def _zoo_has_cpu_backend():
     import importlib.util
 
     spec = importlib.util.find_spec("unsloth_zoo")
-    locations = list(spec.submodule_search_locations) if spec and spec.submodule_search_locations else []
+    locations = (
+        list(spec.submodule_search_locations) if spec and spec.submodule_search_locations else []
+    )
     return any((Path(p) / "cpu" / "loader.py").is_file() for p in locations)
 
 
