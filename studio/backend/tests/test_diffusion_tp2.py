@@ -526,13 +526,16 @@ def test_hostswap_buffers_are_bounded():
     assert list(host) == [64, 128] and list(tmp) == [64, 128]
 
 
-def test_render_time_lora_gate_names_tp():
+def test_render_time_lora_gate_names_tp(monkeypatch):
     from types import SimpleNamespace
 
     from core.inference import diffusion
 
     m = _tiny(layers = 1)
     tp2.install(m, CPU2)
+    # default: the shards carry adapters (lora_view); the kill switch restores the refusal
+    assert diffusion._lora_load_block_reason(SimpleNamespace(transformer = m)) is None
+    monkeypatch.setenv(tp2.TP_LORA_ENV, "0")
     reason = diffusion._lora_load_block_reason(SimpleNamespace(transformer = m))
     assert reason and "tensor parallel" in reason
 

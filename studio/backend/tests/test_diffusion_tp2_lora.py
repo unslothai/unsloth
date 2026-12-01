@@ -26,6 +26,9 @@ from test_diffusion_tp2_krea2 import BLOCKS, CPU2, _inputs, _model, _run  # noqa
 
 from core.inference import diffusion_small_host as small_host  # noqa: E402
 from core.inference import diffusion_tp2 as tp2  # noqa: E402
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
+
+install_peft_torchao_dispatch_guard()  # as every diffusion entry point does (PEFT 0.18 vs a newer torchao)
 
 _PATHS = tp2._KREA2_COLUMN + tp2._KREA2_ROW
 RANK = 4
