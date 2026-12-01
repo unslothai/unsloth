@@ -8721,7 +8721,8 @@ const AssistantMessage: FC = () => {
                 <DiffusionCanvas />
 
                 <PartsWithRoundTail>
-                  {decisionPayload ? (
+                  {decisionPayload &&
+                  Object.keys(decisionPayload.answers ?? {}).length > 0 ? (
                     <DecisionAnswerCard payload={decisionPayload} />
                   ) : (
                     <MessagePrimitive.Parts

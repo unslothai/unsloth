@@ -31,7 +31,7 @@ export type DecisionMessagePayload = {
   usage?: { input_tokens?: number; output_tokens?: number };
   latency_ms?: number;
   model?: string | null;
-  /** The exact body llama-server returned, for the copy button. */
+  /** Studio `/api/inference/decision` response body (upstream result plus `model`/`latency_ms`), for the copy button. */
   native: unknown;
 };
 

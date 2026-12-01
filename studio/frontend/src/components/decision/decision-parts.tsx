@@ -85,8 +85,6 @@ export function IconButton({
       aria-label={label}
       title={label}
       disabled={disabled}
-      // Keep Tab inside the row's inputs; the row is still removable by mouse.
-      tabIndex={-1}
       onClick={onClick}
       className="shrink-0 text-muted-foreground"
     >
@@ -107,7 +105,6 @@ export function AddButton({
       type="button"
       variant="ghost"
       size="sm"
-      tabIndex={-1}
       onClick={onClick}
       className="w-fit gap-1.5 px-2.5 text-ui-12 text-muted-foreground"
     >
