@@ -11,7 +11,8 @@ The root never reshards after forward (lm_head and the final norm run first in b
 * losses and every gradient match the root placement (UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING=0) exactly,
   also under gradient accumulation (every UNSLOTH_FSDP2_GA_SYNC mode);
 * PEFT's trained copy of embed_tokens (modules_to_save) moves, its frozen original does not;
-* tied tables and tables below split_large_root_embeddings stay in the root."""
+* tied tables and tables below split_large_root_embeddings stay in the root;
+* with layer-major windows possible (UNSLOTH_FSDP2_LAYER_MAJOR auto) the table stays in the root unless forced."""
 
 import multiprocessing
 import os
@@ -147,6 +148,8 @@ def _worker(rank, world, port, out, case, env):
         LOCAL_WORLD_SIZE = str(world),
         UNSLOTH_FSDP2 = "1",
     )
+    for name in ("UNSLOTH_FSDP2_LAYER_MAJOR", "UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING"):
+        os.environ.pop(name, None)
     os.environ.update(env)
     import torch.distributed as dist
 
@@ -204,7 +207,10 @@ def _run(
     return results
 
 
-_OFF = {"UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING": "0"}
+_ON = {
+    "UNSLOTH_FSDP2_LAYER_MAJOR": "0"
+}  # layer-major windows refuse extra units, so the split waits for them off
+_OFF = {**_ON, "UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING": "0"}
 
 
 @pytest.mark.parametrize("case", ["full", "lora", "ga_skip", "ga_each", "ga_defer"])
@@ -212,7 +218,7 @@ def test_trainable_input_embedding_is_its_own_resharded_unit(case):
     pytest.importorskip("transformers")
     if case == "lora":
         pytest.importorskip("peft")
-    split = _run(case)
+    split = _run(case, _ON)
     root = _run(case, _OFF)
     for rank in (0, 1):
         s, r = split[rank], root[rank]
@@ -243,7 +249,7 @@ def test_trainable_input_embedding_is_its_own_resharded_unit(case):
 
 def test_tied_or_small_tables_stay_in_the_root():
     pytest.importorskip("transformers")
-    for rank, r in _run("tied").items():
+    for rank, r in _run("tied", _ON).items():
         assert r["splits"] == 0 and r["extra_units"] == 0, (rank, r["splits"])
     # Below split_large_root_embeddings (the table is ~49% of this tiny model): today's root placement.
     native = _load_native()
@@ -256,3 +262,12 @@ def test_tied_or_small_tables_stay_in_the_root():
     assert (
         native._trainable_input_embedding(model, units, 0.05) is None
     )  # frozen: the io-table rules
+
+
+def test_layer_major_windows_keep_the_table_in_the_root_unless_forced():
+    pytest.importorskip("transformers")
+    # Failing before: the split blocked layer-major windows ("FSDP2 units other than the root and the decoder layers").
+    for rank, r in _run("full").items():
+        assert r["splits"] == 0 and r["extra_units"] == 0, (rank, r["splits"])
+    for rank, r in _run("full", {"UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING": "1"}).items():
+        assert r["splits"] == 1 and r["extra_units"] == 1, (rank, r["splits"])

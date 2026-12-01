@@ -176,8 +176,7 @@ def _run(case, timeout = 150):
 def test_split_root_table_is_its_own_dtype_group():
     pytest.importorskip("transformers")
     for rank, r in _run("split").items():
-        # The table and the trainable input embedding.
-        assert r["extra_units"] == 2 and r["table_was"] == "torch.bfloat16", (rank, r)
+        assert r["extra_units"] == 1 and r["table_was"] == "torch.bfloat16", (rank, r)
         assert r["replicated"] == 0, (rank, r)  # neither the table nor the float32 root
         assert r["table_dtype"] == "torch.bfloat16" and r["table_dtensor"] == "DTensor", (rank, r)
         assert r["root_dtypes"] == ["torch.float32"], (rank, r)
@@ -186,13 +185,12 @@ def test_split_root_table_is_its_own_dtype_group():
 def test_frozen_split_table_stays_whole_on_every_rank():
     pytest.importorskip("transformers")
     for rank, r in _run("split_frozen").items():
-        # The trainable input embedding.
-        assert r["extra_units"] == 1 and r["replicated"] == 1, (rank, r)
+        assert r["extra_units"] == 0 and r["replicated"] == 1, (rank, r)
         assert r["table_dtensor"] == "Parameter" and r["table_shape"][0] == 4096, (rank, r)
         assert r["table_dtype"] == "torch.bfloat16", (rank, r)  # its own dtype group: never upcast
     for case in ("split_frozen_shard", "split_frozen_env0", "split_frozen_offload"):
         for rank, r in _run(case).items():
-            assert r["extra_units"] == 2 and r["table_dtensor"] == "DTensor", (case, rank, r)
+            assert r["extra_units"] == 1 and r["table_dtensor"] == "DTensor", (case, rank, r)
 
 
 def test_cpu_mesh_on_a_cuda_host_plans_the_sharded_layout():

@@ -1580,6 +1580,20 @@ INPUT_EMBEDDING_SPLITS = [0]
 _SPLIT_COPY_ORIGINAL = "_unsloth_fsdp2_split_copy_original"
 
 
+def _split_input_embedding_requested(env_tristate):
+    forced = env_tristate("UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING")
+    if forced is not None:
+        return forced
+    # Layer-major windows (UNSLOTH_FSDP2_LAYER_MAJOR, default with GA > 1) refuse extra units and keep the root
+    # gathered for the whole step anyway, so the split only pays when they are off.
+    return os.environ.get("UNSLOTH_FSDP2_LAYER_MAJOR", "auto").strip().lower() in (
+        "0",
+        "false",
+        "off",
+        "no",
+    )
+
+
 def _trainable_input_embedding(model, units, fraction):
     """The trainable, untied input embedding table (or PEFT's trained modules_to_save copy) in the root holding
     >= `fraction` of all parameters, else None. The root stays gathered until the end of backward."""
@@ -2205,7 +2219,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         and not layout.root_only
         and pp_stage is None
         and layout.reshard_after_forward
-        and _env_tristate("UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING") is not False
+        and _split_input_embedding_requested(_env_tristate)
     ):
         input_table = _trainable_input_embedding(
             model, units + extra_units, config.split_large_root_embeddings
