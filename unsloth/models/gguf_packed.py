@@ -1589,6 +1589,9 @@ def convert_gguf_packed_model(model, dtype = None):
         except Exception:
             pass
     _drop_gguf_quantizer(model)
+    if not getattr(model.config, "architectures", None):
+        # A config read from GGUF metadata names no class, and llama.cpp's converter and vLLM pick the model by it.
+        model.config.architectures = [type(model).__name__]
     model._unsloth_gguf_packed = True
     model.config.unsloth_gguf_packed = True
     model._unsloth_gguf_packed_census = census

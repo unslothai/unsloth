@@ -4,6 +4,7 @@
 same GGUF dequantized to dense (transformers' own load) bit for bit."""
 
 import contextlib
+import json
 import logging
 import os
 
@@ -539,6 +540,26 @@ def test_packed_llama_gguf_matches_transformers_dense_load(tmp_path):
     assert grads[0].keys() == grads[1].keys() and len(grads[0]) == 2 * 7 * _LAYERS
     for key in grads[0]:
         torch.testing.assert_close(grads[0][key], grads[1][key], rtol = 1e-4, atol = 1e-5, msg = key)
+
+
+def test_packed_load_names_its_architecture_in_the_merged_config(tmp_path):
+    # llama.cpp's converter picks the model by `architectures`, which GGUF metadata does not carry: without it the
+    # merged folder fails to convert with "Model llama is not supported".
+    _new_gguf_path()
+    from transformers import AutoModelForCausalLM
+
+    _write_llama_gguf(tmp_path / "tiny.gguf")
+    with gp.gguf_packed_load():
+        packed = AutoModelForCausalLM.from_pretrained(
+            tmp_path,
+            gguf_file = "tiny.gguf",
+            dtype = torch.float32,
+            quantization_config = gp.gguf_packed_quantization_config(),
+        )
+    assert packed.config.architectures == ["LlamaForCausalLM"]
+    folder = gp.write_gguf_dense_base(packed, str(tmp_path / "merged"))
+    with open(os.path.join(folder, "config.json"), encoding = "utf-8") as f:
+        assert json.load(f)["architectures"] == ["LlamaForCausalLM"]
 
 
 def test_dense_base_for_merges_round_trips(tmp_path):
