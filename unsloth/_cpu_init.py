@@ -5,6 +5,8 @@
 # MLX branch it never imports the GPU model / kernel stack: stock transformers + PEFT + TRL, with
 # unsloth_zoo.cpu choosing dtype, 4-bit, chunked cross entropy and trainer defaults.
 
+import contextlib
+import functools
 import os
 import torch
 
@@ -48,21 +50,48 @@ print(
 )
 
 
-def _cpu_run_report():
-    # By file: unsloth.utils/__init__ imports the GPU model stack.
+def _load_by_file(alias, *parts):
+    # By file: the __init__ of unsloth.utils and unsloth.models imports the GPU model stack.
     import sys
     import importlib.util
     from pathlib import Path
 
-    name = f"{__name__.rsplit('.', 1)[0]}._cpu_run_report"
+    name = f"{__name__.rsplit('.', 1)[0]}.{alias}"
     module = sys.modules.get(name)
     if module is None:
-        path = Path(__file__).resolve().parent / "utils" / "run_report.py"
+        path = Path(__file__).resolve().parent.joinpath(*parts)
         spec = importlib.util.spec_from_file_location(name, path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         sys.modules[name] = module
     return module
+
+
+def _cpu_run_report():
+    return _load_by_file("_cpu_run_report", "utils", "run_report.py")
+
+
+def _cpu_lora_init():
+    return _load_by_file("_cpu_lora_init", "models", "lora_init.py")
+
+
+def _adapter_used_fast_pissa(lora_init, args, kwargs):
+    name = args[0] if args else kwargs.get("model_name")
+    if name is None:
+        return False
+    name = str(name)
+    hub = {k: kwargs[k] for k in ("cache_dir", "local_files_only", "subfolder") if kwargs.get(k) is not None}
+    token = kwargs.get("token") or os.environ.get("HF_TOKEN")
+    revision = kwargs.get("revision")
+    if os.path.isdir(name):
+        name = os.path.join(name, hub.pop("subfolder", ""))
+    else:
+        # Only an adapter repo is asked for the marker: a base model load needs no extra Hub request.
+        from unsloth_zoo.cpu.loader import _adapter_base_model
+
+        if _adapter_base_model(name, token, revision, **hub) is None:
+            return False
+    return lora_init.adapter_used_fast_pissa(name, token = token, revision = revision, **hub)
 
 
 def _report_cpu_memory(stage, owner):
@@ -90,10 +119,27 @@ class FastLanguageModel(FastCPUModel):
 
         require_gguf_package(kwargs.get("gguf_file"))
         refuse_gguf_packed_on_cpu(kwargs)
-        model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
+        # PEFT re-runs PiSSA at load: rebuild the residual with the algorithm that made the adapter.
+        lora_init = _cpu_lora_init()
+        fast_pissa = _adapter_used_fast_pissa(lora_init, args, kwargs)
+        with lora_init.fast_lora_init(force = True) if fast_pissa else contextlib.nullcontext():
+            model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
+        if fast_pissa:
+            lora_init.record_fast_pissa(model)
         loader_tile_mlp(model, unsloth_tiled_mlp)
         _report_cpu_memory("load", model)
         return model, tokenizer
+
+    @staticmethod
+    @functools.wraps(FastCPUModel.get_peft_model)
+    def get_peft_model(*args, **kwargs):
+        # The GPU route's PiSSA init: seeded, so a reload rebuilds the same residual, and recorded in the save.
+        lora_init = _cpu_lora_init()
+        with lora_init.fast_lora_init() as fast:
+            model = FastCPUModel.get_peft_model(*args, **kwargs)
+        if fast["pissa"]:
+            lora_init.record_fast_pissa(model)
+        return model
 
 
 FastModel = FastLanguageModel
