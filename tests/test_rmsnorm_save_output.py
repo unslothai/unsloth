@@ -37,6 +37,17 @@ def test_guard_cache_follows_explicit_invalidation():
     assert not rms_layernorm._save_output_ok(w, False, torch.bfloat16)
 
 
+def test_guard_cache_follows_load_state_dict():
+    norm = torch.nn.Module()
+    norm.weight = torch.nn.Parameter(torch.full((8,), 0.5), requires_grad = False)
+    getattr(rms_layernorm, "_watch_loads", lambda module: None)(norm)
+    assert rms_layernorm._save_output_ok(norm.weight, False, torch.bfloat16)
+    parent = torch.nn.Module()
+    parent.norm = norm
+    parent.load_state_dict({"norm.weight": torch.zeros(8)})
+    assert not rms_layernorm._save_output_ok(norm.weight, False, torch.bfloat16)
+
+
 def test_guard_is_decided_once_per_step_not_per_version_or_pointer(monkeypatch):
     checks = []
     finfo = torch.finfo
