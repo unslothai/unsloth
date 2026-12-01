@@ -357,6 +357,9 @@ def _write_one(path, kv, tensors, shard, count, total):
         else:
             sub = {"af32": T.FLOAT32, "au32": T.UINT32, "au64": T.UINT64}[kind]
             w.add_key_value(key, list(value), T.ARRAY, sub)
+    if shard:
+        # gguf-split writes general.* into the first shard only.
+        w.kv_data[0].pop("general.architecture", None)
     w.add_uint16("split.no", shard)
     w.add_uint16("split.count", count)
     w.add_int32("split.tensors.count", total)

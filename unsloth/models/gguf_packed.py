@@ -824,12 +824,47 @@ def gguf_split_paths(path):
     return paths
 
 
+def _shard_header(path, architecture):
+    """`GgufHeader.from_file` for a later shard of a split file: llama.cpp's gguf-split writes the `general.*` keys
+    into the first shard only, which transformers' reader requires."""
+    import struct
+    from math import prod
+
+    from transformers.integrations.gguf import reader
+
+    try:
+        return reader.GgufHeader.from_file(path)
+    except ValueError as error:
+        if "general.architecture" not in str(error):
+            raise
+    blob = reader._mapped(path)
+    _, tensor_count, kv_count = struct.unpack_from("<IQQ", blob, 4)
+    pos, metadata = 24, {}
+    for _ in range(kv_count):
+        key, pos = reader._read_string(blob, pos)
+        (value_type,) = struct.unpack_from("<I", blob, pos)
+        metadata[key], pos = reader._read_value(blob, pos + 4, value_type)
+    alignment = metadata.get("general.alignment", 32)
+    entries, pos = reader._read_tensor_table(blob, tensor_count, pos)
+    infos = tuple(
+        reader.TensorInfo(
+            name, shape, ggml_type, offset, reader._byte_count(ggml_type, prod(shape), path)
+        )
+        for name, shape, ggml_type, offset in entries
+    )
+    return reader.GgufHeader(
+        path, architecture, infos, (pos + alignment - 1) // alignment * alignment
+    )
+
+
 def _merged_header(path):
     """One `GgufHeader` over every shard of a split file (tensor order kept), plus {tensor name: its shard's
     header}. Offsets stay relative to each shard; `_split_state_dict` reads them from the right file."""
     from transformers.integrations.gguf.reader import GgufHeader
 
-    headers = [GgufHeader.from_file(p) for p in gguf_split_paths(path)]
+    paths = gguf_split_paths(path)
+    headers = [GgufHeader.from_file(paths[0])]
+    headers += [_shard_header(p, headers[0].architecture) for p in paths[1:]]
     owner = {info.name: header for header in headers for info in header.tensors}
     first = headers[0]
     if len(headers) == 1:
@@ -1164,9 +1199,8 @@ def _finish_arch_tables(quantizer, model, checkpoint_file):
 
     path = getattr(header, "path", None) or checkpoint_file
     paths = gguf_split_paths(path)
-    metadata = {}
-    for shard in paths:
-        metadata.update(read_gguf_metadata(shard)[0])
+    # The first shard holds the metadata (gguf-split writes only split.* keys into the others).
+    metadata = read_gguf_metadata(paths[0])[0]
     hooks[2](model, paths, metadata)
     quantizer._unsloth_tables_bound = True
 
