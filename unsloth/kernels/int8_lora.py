@@ -497,9 +497,9 @@ if triton is not None:
         M,
         N,
         stride_d,
-        HAS_D: tl.constexpr,
-        BLOCK_M: tl.constexpr,
-        BLOCK_N: tl.constexpr,
+        HAS_D: tl.constexpr,  # add d (the LoRA term)
+        BLOCK_M: tl.constexpr,  # rows per program, fixed 32
+        BLOCK_N: tl.constexpr,  # columns per program, fixed 128
     ):
         offs_m = tl.program_id(0).to(tl.int64) * BLOCK_M + tl.arange(0, BLOCK_M)
         offs_n = tl.program_id(1).to(tl.int64) * BLOCK_N + tl.arange(0, BLOCK_N)
@@ -517,7 +517,13 @@ if triton is not None:
         )
 
     @triton.jit
-    def _int8_dequant_rows_kernel(q_ptr, s_ptr, o_ptr, K, BLOCK: tl.constexpr):
+    def _int8_dequant_rows_kernel(
+        q_ptr,
+        s_ptr,
+        o_ptr,
+        K,
+        BLOCK: tl.constexpr,  # columns per program, fixed 2048
+    ):
         row = tl.program_id(0).to(tl.int64)
         offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
         mask = offs < K
