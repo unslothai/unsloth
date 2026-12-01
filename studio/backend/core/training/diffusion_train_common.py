@@ -1200,6 +1200,15 @@ def family_train_infos() -> list[dict[str, Any]]:
     from core.inference.diffusion_transformer_quant import _family_train_denied
 
     dit_modes, dit_recommended = train_precision_modes()
+    # train_precision_modes keeps int8 off ROCm (torchao); the W8A8 opt-in lifts that for the DiT trainer alone,
+    # as the start preflight does, so the picker offers what Start accepts.
+    rocm_dit_int8 = False
+    if "bf16" in dit_modes and "int8" not in dit_modes:
+        try:
+            from core.training.diffusion_block_swap import rocm_w8a8_train_opt_in
+            rocm_dit_int8 = torch_is_rocm() and rocm_w8a8_train_opt_in("int8")
+        except Exception:  # noqa: BLE001 -- probe failure: advertise as before
+            rocm_dit_int8 = False
     infos: list[dict[str, Any]] = []
     for name in _all_trainable_family_names():
         fam = _trainable_family_spec(name)
@@ -1222,7 +1231,10 @@ def family_train_infos() -> list[dict[str, Any]]:
         if not is_dit or dit_block:
             fam_modes: list[str] = []
         else:
-            fam_modes = [m for m in dit_modes if not _family_train_denied(name, m)]
+            modes = list(dit_modes)
+            if rocm_dit_int8 and name in _DIT_TRAIN_FAMILIES:
+                modes.insert(modes.index("bf16") + 1, "int8")
+            fam_modes = [m for m in modes if not _family_train_denied(name, m)]
         spec = _FAMILY_TRAIN_SPECS.get(name, {})
         deploy_bases: dict[str, str] = {}
         base_specs: dict[str, dict[str, Any]] = {}
