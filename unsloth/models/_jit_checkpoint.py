@@ -14,9 +14,7 @@ Here the timer only marks the request as pending, and every check first takes th
 over all ranks (one int all_reduce on a CPU gloo group; every rank reaches the same checks in the same order), so
 either every rank saves at that check or none does. A single process keeps transformers' behaviour.
 
-SIGUSR1 requests the same save at once (no kill wait): Slurm's `--signal=USR1@<seconds>` sends it ahead of the
-time limit, so the job saves and stops before SIGTERM / SIGKILL. Installed only while SIGUSR1 has its default
-action (which would kill the process) and restored at train end; UNSLOTH_JIT_CHECKPOINT_SIGUSR1=0 turns it off.
+SIGUSR1 requests the same save early: Slurm's `--signal=USR1@<seconds>` sends it ahead of the time limit.
 """
 
 import os
@@ -104,17 +102,16 @@ def _sigusr1_wanted():
 
 
 def _install_sigusr1(callback):
-    """SIGUSR1 marks the save pending through the same rank-agreed checks. Only over the default action."""
     if not _sigusr1_wanted():
         return False
     try:
         current = signal.getsignal(signal.SIGUSR1)
         if current is getattr(callback, "_unsloth_sigusr1_handler", None):
             return True
-        # Another Trainer's handler (built later, or its train() raised before train end) yields to this one.
+        # Look through a leftover handler from an earlier Trainer; any other non-default handler stays.
         previous = getattr(current, "_unsloth_jit_previous", current)
         if previous is not signal.SIG_DFL:
-            return False  # a handler someone else installed (or one outside Python) stays
+            return False
 
         def _sigusr1_handler(signum, frame):
             manager = getattr(callback, "jit_manager", None)
@@ -125,7 +122,7 @@ def _install_sigusr1(callback):
         signal.signal(signal.SIGUSR1, _sigusr1_handler)
         callback._unsloth_sigusr1_handler = _sigusr1_handler
         return True
-    except (ValueError, OSError):  # not the main thread of the main interpreter
+    except (ValueError, OSError):
         return False
 
 
