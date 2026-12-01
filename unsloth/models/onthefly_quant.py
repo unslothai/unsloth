@@ -38,6 +38,7 @@ __all__ = [
     "onthefly_lowbit_load",
     "onthefly_fp4_loading",
     "onthefly_fp4_stats",
+    "onthefly_fp4_active",
 ]
 
 
@@ -86,6 +87,13 @@ _BNB8_KEPT = contextvars.ContextVar("unsloth_bnb8_kept", default = False)
 # uninitialized storage and initializes them afterwards, so those stay dense until _finalize quantizes them.
 _DEFER = contextvars.ContextVar("unsloth_onthefly_fp4_defer", default = False)
 _STATS = {"linear": 0, "experts": 0, "skipped": 0, "late": 0}
+
+
+def onthefly_fp4_active():
+    """The on-the-fly FP4 format ("nvfp4" / "mxfp4") a surrounding load quantizes to, else None. The loader
+    turns `load_in_4bit = "nvfp4"` into False before transformers sees it, so sharded loaders ask here."""
+    state = _ACTIVE.get()
+    return state.get("fmt") if isinstance(state, dict) else None
 
 
 def onthefly_fp4_stats(reset = False):
@@ -894,6 +902,7 @@ def _finalize(model, fmt):
     (not through setattr) are quantized now, layer by layer; still-meta ones go back to nn.Linear."""
     _UnslothNVFP4Linear, _patch_peft, _forward = _routed_linear_parts()
     count = 0
+    pending = skipped = 0
     for module in model.modules():
         if getattr(module, "_unsloth_fp4_pending_experts", False):
             _maybe_quantize_experts(module)
@@ -908,6 +917,7 @@ def _finalize(model, fmt):
             continue
         if type(module) is not _PendingFP4Linear:
             continue
+        pending += 1
         params = module._parameters
         if "weight_packed" not in params:
             weight = params.get("weight")
@@ -925,6 +935,7 @@ def _finalize(model, fmt):
                 module.__class__ = torch.nn.Linear
                 module.__dict__.pop("_unsloth_onthefly_fmt", None)
                 _STATS["skipped"] += 1
+                skipped += 1
                 continue
         params.pop("weight", None)
         module.__dict__.pop("_unsloth_onthefly_fmt", None)
@@ -937,6 +948,14 @@ def _finalize(model, fmt):
         count += 1
     if count:
         _patch_peft()
+    if skipped:
+        # Never silent: a layer the load left off the GPU (a meta / CPU / sharded load) trains in 16 bit.
+        import warnings
+        warnings.warn(
+            f"Unsloth: load_in_4bit = '{fmt}' quantized {count} of {pending} Linear layers; {skipped} were not on "
+            f"a GPU when the load finished (meta / CPU / sharded loading) and stay 16 bit.",
+            stacklevel = 2,
+        )
     _STATS["linear"] += count
     experts = sum(1 for m in model.modules() if m.__dict__.get("_unsloth_onthefly_fp4_experts"))
     # Linears + expert modules quantized here: save_pretrained keys on it.

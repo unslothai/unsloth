@@ -6156,6 +6156,23 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
     )
 
     label = state.get("label", "tensor parallel")
+    try:
+        from .onthefly_quant import onthefly_fp4_active
+        fp4 = onthefly_fp4_active()
+    except Exception:
+        fp4 = None
+    if fp4 is not None and not state.get("experts_only"):
+        # load_in_4bit = "nvfp4" / "mxfp4" quantizes each Linear as its 16-bit weight reaches the GPU; a meta
+        # build filled with this rank's chunks never gets there and trained a silent 16-bit model. The whole
+        # load quantizes layer by layer (one 16-bit layer resident at a time), so it is what auto picks.
+        if state.get("auto"):
+            return original(cls, name, *args, **kwargs)
+        how = "unset UNSLOTH_FSDP2_SHARDED_LOAD" if label == "native FSDP2" else "a whole load"
+        raise ValueError(
+            f"Unsloth: {label} sharded loading cannot quantize load_in_4bit = '{fp4}' on load (each rank would "
+            f"train the 16-bit weights). Load without sharded loading ({how}): the {fp4} load quantizes layer "
+            "by layer, so each rank holds the 4-bit model; or load a pre-quantized checkpoint."
+        )
     if state.get("quantize_on_load") is not None:
         # Native FSDP2 / tensor parallel: before the mesh, the checkpoint or any whole-load fallback.
         refuse_hf_distributed_kwargs(
