@@ -4,6 +4,7 @@
 import asyncio
 import contextlib
 import json
+import os
 import sys
 import threading
 import types
@@ -462,7 +463,7 @@ def test_options_isolate_claude_code_and_pass_model_and_effort(monkeypatch, tmp_
     )
     options = sdk.clients[-1].options
 
-    assert options.cli_path == str(tmp_path / "bin" / _CLI)
+    assert os.path.normcase(options.cli_path) == os.path.normcase(str(tmp_path / "bin" / _CLI))
     assert options.model == "sonnet"
     assert options.effort == "high"
     assert options.tools == []
@@ -1343,7 +1344,8 @@ def test_a_follow_up_resumes_the_chat_session_and_sends_only_the_new_turn(monkey
     record = _record()
     assert record["claude_session_id"] == session
     (saved,) = (tmp_path / "studio" / "cache" / "claude-agent" / "sessions").iterdir()
-    assert saved.stat().st_mode & 0o777 == 0o600
+    # Windows has no POSIX mode bits.
+    assert sys.platform == "win32" or saved.stat().st_mode & 0o777 == 0o600
     assert len(record["checkpoints"]) == 6 and record["interrupted"] is False
     assert record["checkpoints"][-1]["uuid"] == sdk.sessions[session][-1].uuid
 
