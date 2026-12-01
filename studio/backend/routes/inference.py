@@ -51247,12 +51247,10 @@ def _build_openai_passthrough_body(
 async def _resize_resumed_thought_budget(body: dict, llama_backend, policy) -> None:
     """After an overflow retry: truncate_middle can clip the resumed partial the budget was sized for."""
     if policy == "truncate_middle" and body.get("continue_final_message"):
-        # Off the event loop: sizing is a /tokenize call to llama-server.
         await asyncio.to_thread(_size_resumed_thought_budget, body, llama_backend)
 
 
 def _size_resumed_thought_budget(body: dict, llama_backend) -> None:
-    """Charge the server's budget for the partial thought this body resumes, as last cut."""
     if llama_backend is None or not body.get("continue_final_message"):
         return
     budget = llama_backend._resumed_thought_budget(body["messages"], None)

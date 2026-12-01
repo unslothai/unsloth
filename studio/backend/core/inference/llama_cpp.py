@@ -41166,10 +41166,7 @@ class LlamaCppBackend:
         return self._resumed_thought_budget(messages, budget)
 
     def _resumed_thought_budget(self, messages: list, budget: Optional[int]) -> Optional[int]:
-        """The thinking budget for a turn that may resume a partial thought, or ``budget``.
-        llama-server charges the partial as prefill, and a budget spent there lets the rest of the
-        prefill advance through the forced close, leaving the thought unbudgeted. Spent exactly as
-        generation starts, it forces the close at once."""
+        """Charge a resumed partial to the budget, or prefill spends it and runs through the forced close."""
         from core.inference.chat_template_helpers import (
             neutralize_control_markup_in_messages,
             trailing_assistant_resume_kind,
@@ -41177,7 +41174,6 @@ class LlamaCppBackend:
 
         if trailing_assistant_resume_kind(messages) != "reasoning_content":
             return budget
-        # The server's own --reasoning-budget meets the same prefill.
         limit = getattr(self, "_reasoning_budget", -1) if budget is None else budget
         if limit < 0:
             return budget

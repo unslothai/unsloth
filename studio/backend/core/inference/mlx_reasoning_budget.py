@@ -38,8 +38,7 @@ def make_reasoning_budget_processor(
     resumed: bool = False,
 ):
     """A logits processor, or None when no budget applies. ``markers`` are the template's native
-    reasoning channel, else ``<think>`` tags. ``close`` is what the template writes after a thought.
-    ``resumed``: the prompt ends in a partial thought, charged against the budget as llama-server does."""
+    reasoning channel, else ``<think>`` tags. ``resumed``: a partial thought in the prompt counts against the budget."""
     if budget is None or budget < 0:
         return None
     if markers and markers[0] == _ATEM_REASONING_RECIPIENT:

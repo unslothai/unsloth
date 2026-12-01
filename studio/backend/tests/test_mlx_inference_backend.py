@@ -13694,7 +13694,6 @@ def test_a_reasoning_budget_reads_no_token_until_it_can_act(settles):
     assert reads == [4, 1]
 
 
-# The opener absorbs the partial's newline, leaving two tokens charged, and only on a resumed turn.
 @pytest.mark.parametrize(
     "budget,resumed,expected",
     [
@@ -13713,7 +13712,6 @@ def test_a_reasoning_budget_charges_a_resumed_thought_for_its_partial(
 
     monkeypatch.setitem(_BudgetTokenizer.VOCAB, "\nso far", [9, 9, 9])
     monkeypatch.setitem(_BudgetTokenizer.VOCAB, "<think>\nso far", [1, 9, 9])
-    # History holds an earlier, closed thought; only the last opener starts the partial.
     prompt = "user<think>old</think>u<think>\nso far"
     processor = make_reasoning_budget_processor(
         _BudgetTokenizer(), budget, "", None, prompt, resumed = resumed
@@ -13798,7 +13796,6 @@ def test_batched_rows_size_the_thinking_budget_from_their_own_prompt(
     vision = _vlm_backend(monkeypatch, markers = None)
     vision._reasoning_budget_processor = record
     vision._media_sized_generation = lambda _p, n, *_a: (40, 7) if n is None else (n, 11)
-    # Rendering is faked, so the turn's own messages decide whether it resumes a thought.
     monkeypatch.setattr(mlx_inference, "_think_prefix", lambda *_a, **_k: "")
     resumed = [
         {"role": "user", "content": "p"},

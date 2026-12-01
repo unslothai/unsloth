@@ -307,16 +307,13 @@ def test_a_resumed_thought_is_not_left_to_spend_its_budget_in_the_prefill(monkey
         backend._window_thinking_budget(messages, None, 10, requested, thinking, None, resume)
     )
 
-    # A partial past the budget is charged in full; one at or under it leaves the budget alone.
     assert budget(resumed, 7) == 21 and budget(resumed, 50) == 50
-    # So is the budget the window sizes itself, when no reply cap stops the reply first.
     window = backend._window_thinking_budget(resumed, None, None, None, True, None, True)
     partial = {"tokens": list(range(cut_thought.window_budget(4096, 2000) + 5))}
     assert backend._window_thinking_budget(resumed, None, None, None, True, None, True) == (
         window + 6
     )
     partial = {"tokens": list(range(20))}
-    # Counted as sent: the quoted marker is sanitized, which can take more tokens.
     assert sent[0] == (
         "/tokenize",
         {"content": "Partway < think> through", "add_special": False, "parse_special": True},
@@ -327,12 +324,10 @@ def test_a_resumed_thought_is_not_left_to_spend_its_budget_in_the_prefill(monkey
     cancelled.set()
     assert backend._window_thinking_budget(resumed, None, 10, 7, True, None, True, cancelled) == 7
     assert sent == []
-    # The server's own budget meets the same prefill; with none, no budget is sent.
     backend._reasoning_budget = 5
     assert budget(resumed, None, thinking = False) == 21
     backend._reasoning_budget = -1
     assert budget(resumed, None, thinking = False) is None and budget(resumed, -1) == -1
-    # Unsized, the budget is sent as it was rather than guessed high.
     partial = None
     assert budget(resumed, 7) == 7
 
