@@ -119,7 +119,7 @@ def test_the_device_list_is_read_once_per_binary(host):
 def test_unknown_vendors_never_pin_an_amd_and_intel_host(host):
     host.vendors = None
     host.rows = (
-        "Vulkan:0 \"Intel(R) Arc(TM) B580 Graphics\" [GPU]\n"
-        "Vulkan:1 \"AMD Radeon AI PRO R9700\" [GPU]\n"
+        'Vulkan:0 "Intel(R) Arc(TM) B580 Graphics" [GPU]\n'
+        'Vulkan:1 "AMD Radeon AI PRO R9700" [GPU]\n'
     )
     assert "device" not in _launch(host)
