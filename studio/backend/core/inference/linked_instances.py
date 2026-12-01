@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linked models as ``@<instance>/<remote id>``; HF org names can't start with ``@``, so it never shadows a local id."""
-
 from __future__ import annotations
 
 import asyncio
@@ -31,7 +29,6 @@ HOP_HEADER = "X-Unsloth-Linked-Hop"
 TOOLS_OFF_HEADER = "X-Unsloth-Linked-Tools-Off"
 _FORWARDED_HEADERS = ("anthropic-version", "anthropic-beta")
 
-# These run code on the remote with no prompt here: only sent once the owner allows tools.
 _TOOL_FIELDS = (
     "enable_tools",
     "enabled_tools",
@@ -55,7 +52,6 @@ def strip_tool_fields(body: dict, instance: dict) -> list[str]:
 
 
 _CATALOG_TTL_S = 10.0
-# A remote builds /v1/models from a disk scan; a busy Windows box takes 5 to 6 s.
 _PROBE_TIMEOUT = httpx.Timeout(20.0, connect = 5.0)
 
 _catalog_cache: dict[str, tuple[float, list[dict]]] = {}
@@ -65,7 +61,6 @@ _http_client: Optional[httpx.AsyncClient] = None
 def _client() -> httpx.AsyncClient:
     global _http_client
     if _http_client is None:
-        # The key rides every request, plain http on a LAN included: no env proxy.
         _http_client = httpx.AsyncClient(trust_env = False)
     return _http_client
 
@@ -258,7 +253,6 @@ def _record_sse_line(entry_id: str, line: str) -> Optional[dict]:
 
 
 def _stream_error(event: Optional[dict]) -> Optional[str]:
-    """The message of an in-band error event (OpenAI, Anthropic or Responses), else None."""
     if not event:
         return None
     error = event.get("error")
@@ -292,7 +286,6 @@ async def forward(
         untrack_current_request,
     )
 
-    # The remote runs it: local keep-warm, preview ownership and media swaps must not count it.
     untrack_current_request(request.scope)
     untrack_current_media_request(request.scope)
     body = await request.json()
@@ -334,7 +327,6 @@ async def forward(
         f"{instance['base_url']}/v1/{path}",
         json = body,
         headers = headers,
-        # A generation can sit silent for minutes before its first token.
         timeout = httpx.Timeout(None if stream else 900.0, connect = 10.0),
     )
     try:
@@ -379,7 +371,6 @@ async def forward(
         return Response(content, status_code = upstream.status_code, media_type = "application/json")
 
     async def relay():
-        # Split on bytes: "\n" never occurs inside a multi-byte UTF-8 character.
         pending = b""
         error = None
         try:
@@ -457,7 +448,6 @@ async def probe(instance: dict) -> dict:
     return {
         "online": True,
         "error": None,
-        # No chains: a remote's own linked models are left out.
         "models": [
             m
             for m in models
@@ -501,7 +491,6 @@ def forget(instance_id: str) -> None:
     _catalog_cache.pop(instance_id, None)
 
 
-# Relayed bodies are served from this origin: anything else goes out as an opaque download.
 _RELAYABLE_TYPES = (
     "image/",
     "video/",
@@ -632,7 +621,6 @@ _INFO_PATHS = {
     "system": "/api/system",
     "hardware": "/api/system/hardware?include_details=true",
     "install": "/api/studio/install-source",
-    # /v1/models only flags chat models as loaded.
     "images": "/api/inference/images/status",
 }
 
