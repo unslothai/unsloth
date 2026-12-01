@@ -715,8 +715,7 @@ class LlamaServerBackend:
         cmd += ["-ngl", "-1" if use_gpu else "0"]
         if mmproj:
             cmd += ["--mmproj", mmproj]
-            # A fixed budget: the vision tower's cost scales with it (CPU: 11.8 s per image at the
-            # default, 1.7 s at 70), and builds without the flag keep their own default.
+            # Vision cost scales with the budget (CPU: 11.8 s per image at the default, 1.7 s at 70).
             tokens = config.embed_image_tokens(use_gpu)
             if tokens and "--image-max-tokens" in self._help_text(binary):
                 cmd += ["--image-min-tokens", str(tokens), "--image-max-tokens", str(tokens)]
@@ -1198,7 +1197,6 @@ class LlamaServerBackend:
         *,
         fetch: bool = True,
     ) -> str | None:
-        """Projector beside the GGUF (local dir or cached snapshot), else fetched from the same Hub repo."""
         from .media import MediaEmbeddingUnsupported
 
         path = Path(model_path)

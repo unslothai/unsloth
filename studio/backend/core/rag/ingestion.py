@@ -558,7 +558,6 @@ def embed_media(
 
 
 def _ingest_media(conn, job_id, scope, document_id, stored_path, model_name, replaces) -> None:
-    """One chunk per image or sampled frame; its text is a label for keyword search and the chat model."""
     row = conn.execute("SELECT filename FROM documents WHERE id=?", (document_id,)).fetchone()
     label = (row["filename"] if row else None) or os.path.basename(stored_path)
     items = media.items(stored_path, label)

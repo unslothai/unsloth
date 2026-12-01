@@ -87,7 +87,6 @@ IMAGE_SOURCE_EXTS = frozenset((".png", ".jpg", ".jpeg", ".webp"))
 VIDEO_SOURCE_EXTS = frozenset((".mp4", ".mov", ".webm", ".mkv", ".m4v"))
 MEDIA_SOURCE_EXTS = IMAGE_SOURCE_EXTS | VIDEO_SOURCE_EXTS
 MEDIA_MAX_EDGE = int(os.environ.get("RAG_MEDIA_MAX_EDGE", "896"))
-# Each sampled frame costs one image embed.
 VIDEO_FRAME_INTERVAL_S = float(os.environ.get("RAG_VIDEO_FRAME_INTERVAL_S", "5"))
 VIDEO_MAX_FRAMES = int(os.environ.get("RAG_VIDEO_MAX_FRAMES", "24"))
 EMBED_MMPROJ_VARIANT = os.environ.get("RAG_EMBED_MMPROJ_VARIANT", "Q8_0")

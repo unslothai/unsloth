@@ -1515,7 +1515,6 @@ def encode_with_identity(
 
 
 def encode_media_with_identity(images: list[bytes], *, model_name: str | None = None):
-    """Image/frame JPEG bytes to vectors in the text space; only a llama-server GGUF with a vision projector can."""
     from .media import MediaEmbeddingUnsupported
 
     name = model_name or config.effective_embedding_model()

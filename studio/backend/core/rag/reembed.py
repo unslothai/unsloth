@@ -110,8 +110,7 @@ def stale_counts() -> dict:
 
 
 def _media_vectors(rows, stored, model: str, on_progress):
-    """Pixels again for an image/video document; (None, None) falls back to its label text, so a
-    text-only embedder still finds it by name."""
+    # (None, None) falls back to the label text, so a text-only embedder still finds it by name.
     if not rows or any(row["kind"] not in ("image", "video") for row in rows):
         return None, None
     from . import media

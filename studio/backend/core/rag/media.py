@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Image and video sources: one searchable item per image or sampled video frame, embedded as pixels."""
-
 from __future__ import annotations
 
 import io
