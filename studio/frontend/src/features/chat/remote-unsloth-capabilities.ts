@@ -48,24 +48,6 @@ export const REMOTE_UNSLOTH_FLAGS = [
 
 export type RemoteUnslothFlag = (typeof REMOTE_UNSLOTH_FLAGS)[number];
 
-/** Labels for the capability read-out on a connection row; order is declaration order. */
-export const REMOTE_UNSLOTH_FLAG_LABELS: Record<RemoteUnslothFlag, string> = {
-  tools: "Studio tools",
-  mcp: "MCP servers",
-  sandbox: "Sandboxed code execution",
-  rag: "RAG",
-  deep_research: "Deep research",
-  compaction: "Auto-compaction",
-  prompt_caching: "Prompt caching",
-  thinking_controls: "Thinking controls",
-  structured_output: "Structured output",
-  vision_input: "Image input",
-  image_generation: "Image generation",
-  audio_speech: "Text to speech",
-  audio_transcription: "Transcription",
-  embeddings: "Embeddings",
-};
-
 export type RemoteUnslothProbeStatus =
   | "advertised"
   | "no_handshake"
@@ -387,53 +369,6 @@ export function remoteUnslothVisionGate(
     connectionId,
     "vision_input",
     "This Unsloth instance does not accept image input.",
-  );
-}
-
-/**
- * Image generation on the peer. Reported for the read-out; a remote generation path is not
- * wired yet, so an advertised `true` must not light the pill up - only `false` is acted on.
- */
-export function remoteUnslothImageGenerationGate(
-  providerType: string | null | undefined,
-  connectionId: string | null | undefined,
-): RemoteUnslothGate {
-  return gateFor(
-    providerType,
-    connectionId,
-    "image_generation",
-    "This Unsloth instance does not generate images.",
-  );
-}
-
-/** Deep research runs on the instance that answers; off here means the menu item is refused. */
-export function remoteUnslothDeepResearchGate(
-  providerType: string | null | undefined,
-  connectionId: string | null | undefined,
-): RemoteUnslothGate {
-  return gateFor(
-    providerType,
-    connectionId,
-    "deep_research",
-    "This Unsloth instance does not run deep research.",
-  );
-}
-
-/**
- * MCP servers for a chat on this connection. Studio runs its own MCP servers locally, so the
- * peer's `mcp` flag is an observation about that machine, not a gate: what has to hold here is
- * that the peer accepts tool calls at all. Kept as its own helper so the distinction is
- * written down where somebody will later try to "fix" it.
- */
-export function remoteUnslothMcpGate(
-  providerType: string | null | undefined,
-  connectionId: string | null | undefined,
-): RemoteUnslothGate {
-  return gateFor(
-    providerType,
-    connectionId,
-    "tools",
-    "This Unsloth instance does not run tool calls, so MCP tools cannot reach it.",
   );
 }
 

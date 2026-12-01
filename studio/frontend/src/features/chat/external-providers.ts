@@ -22,7 +22,6 @@ import {
 } from "./custom-reasoning.ts";
 import {
   REMOTE_UNSLOTH_PROVIDER_TYPE,
-  isRemoteUnslothProviderType,
   remoteUnslothFlagFor,
 } from "./remote-unsloth-capabilities.ts";
 
@@ -490,10 +489,6 @@ export function supportsProviderMaxOutputTokens(
 }
 
 // One picker entry: the plan picks the registry type, and with it the URL that decides the billing.
-// The Remote Unsloth vocabulary lives in remote-unsloth-capabilities.ts (it is per connection,
-// not per vendor); re-exported here because that is where callers already look for it.
-export { REMOTE_UNSLOTH_PROVIDER_TYPE, isRemoteUnslothProviderType };
-
 export const OPENCODE_PLANS = [
   { providerType: "opencode", label: "Console" },
   { providerType: "opencode_go", label: "Go" },

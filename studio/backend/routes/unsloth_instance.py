@@ -208,19 +208,6 @@ def capability_state(*, ttl: float = _FLAGS_TTL_S, force: bool = False):
         return state
 
 
-def model_row_metadata() -> dict[str, Any]:
-    """The ``unsloth`` block for this server's own ``/v1/models`` rows."""
-    flags, _, _ = capability_state()
-    block: dict[str, Any] = {
-        "protocol_version": PROTOCOL_VERSION,
-        "capabilities": capability_names(flags),
-    }
-    instance_id = _instance_id()
-    if instance_id:
-        block["instance_id"] = instance_id
-    return block
-
-
 def decorate_catalog_rows(rows: Iterable[Any]) -> list[Any]:
     """Stamp this server's own ``/v1/models`` rows with the Unsloth metadata block."""
     flags, _, _ = capability_state()
