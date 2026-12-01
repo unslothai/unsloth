@@ -6508,6 +6508,8 @@ export function createOpenAIStreamAdapter(
       // Live previews keep it under ~20% of the main thread; final builds always parse.
       let livePreviewBuild = false;
       let nextLiveArgsParseAt = 0;
+      // A skipped parse asks the run's publish gate for a trailing publish, or a pause would leave it stale.
+      let deferLiveArgsParse = (): void => {};
       const parseLiveToolArgsFor = (id: string): void => {
         unparsedLiveArgs.delete(id);
         const accum = liveArgsTextById.get(id);
@@ -6524,7 +6526,10 @@ export function createOpenAIStreamAdapter(
       const flushLiveToolArgs = (): void => {
         if (unparsedLiveArgs.size === 0) return;
         const startedAt = performance.now();
-        if (livePreviewBuild && startedAt < nextLiveArgsParseAt) return;
+        if (livePreviewBuild && startedAt < nextLiveArgsParseAt) {
+          deferLiveArgsParse();
+          return;
+        }
         for (const id of [...unparsedLiveArgs]) parseLiveToolArgsFor(id);
         const finishedAt = performance.now();
         nextLiveArgsParseAt = finishedAt + 4 * (finishedAt - startedAt);
@@ -7567,6 +7572,7 @@ export function createOpenAIStreamAdapter(
                   );
             // Per run, not per module: two turns must not share a cycle.
             const canPublish = createStreamPublishGate();
+            deferLiveArgsParse = () => canPublish.hold();
             const stream = withTrailingPublish(sourceStream, canPublish);
 
             for await (const chunk of stream) {

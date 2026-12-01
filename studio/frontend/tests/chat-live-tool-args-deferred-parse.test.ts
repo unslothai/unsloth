@@ -25,7 +25,8 @@ const between = (start: string, end: string, from = 0): string => {
 function loadParser(parts: Record<string, unknown>[], live: Map<string, string>) {
   const unparsed = new Set<string>();
   const body = between("let livePreviewBuild = false;", "const buildAssistantContent =");
-  const source = `${body}; ({ parseLiveToolArgsFor, flushLiveToolArgs, setPreview: (v) => { livePreviewBuild = v; } })`;
+  const deferred: number[] = [];
+  const source = `${body}; deferLiveArgsParse = () => deferred.push(1); ({ parseLiveToolArgsFor, flushLiveToolArgs, setPreview: (v) => { livePreviewBuild = v; } })`;
   const compiled = ts.transpileModule(source, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
@@ -36,8 +37,9 @@ function loadParser(parts: Record<string, unknown>[], live: Map<string, string>)
     toolCallParts: parts,
     parseLiveToolArgs: (text: string) => ({ args: { code: text }, argsText: text }),
     performance: { now: () => (now += 10) },
+    deferred,
   });
-  return { ...api, unparsed };
+  return { ...api, unparsed, deferred };
 }
 
 test("tool_end parses a pending argument tail before dropping its buffer", () => {
@@ -61,12 +63,19 @@ test("tool_end parses a pending argument tail before dropping its buffer", () =>
   assert.equal(unparsed.size, 0);
 });
 
+test("the run's publish gate is held when a live parse is skipped", () => {
+  assert.match(
+    ADAPTER,
+    /const canPublish = createStreamPublishGate\(\);\s*deferLiveArgsParse = \(\) => canPublish\.hold\(\);/,
+  );
+});
+
 test("a throttled live preview defers the parse; the next final build catches up", () => {
   const parts: Record<string, unknown>[] = [
     { type: "tool-call", toolCallId: "c", args: {}, argsText: "" },
   ];
   const live = new Map([["c", "a"]]);
-  const { flushLiveToolArgs, setPreview, unparsed } = loadParser(parts, live);
+  const { flushLiveToolArgs, setPreview, unparsed, deferred } = loadParser(parts, live);
   unparsed.add("c");
   setPreview(true);
   flushLiveToolArgs();
@@ -76,6 +85,7 @@ test("a throttled live preview defers the parse; the next final build catches up
   unparsed.add("c");
   flushLiveToolArgs();
   assert.deepEqual(parts[0].args, { code: "a" }, "the preview was not throttled");
+  assert.equal(deferred.length, 1, "a skipped parse must ask for a trailing publish");
 
   setPreview(false);
   flushLiveToolArgs();

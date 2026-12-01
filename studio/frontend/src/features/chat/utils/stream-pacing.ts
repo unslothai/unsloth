@@ -12,6 +12,8 @@ export type StreamPublishGate = ((streamed: number) => boolean) & {
   heldUntilReopen(): Promise<void> | null;
   /** An unpaced publish sent the held text. */
   published(): void;
+  /** The last publish left work pending: publish again when the gate reopens. */
+  hold(): void;
   /** Cancels the pending frame and timer; the gate stays open. */
   dispose(): void;
 };
@@ -85,6 +87,9 @@ export function createStreamPublishGate(): StreamPublishGate {
     },
     published() {
       held = false;
+    },
+    hold() {
+      held = true;
     },
     dispose() {
       cancelCycle?.();
