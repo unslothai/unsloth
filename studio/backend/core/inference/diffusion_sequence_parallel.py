@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import contextlib
 import inspect
+import math
 import os
 import sys
-import math
 import threading
 import weakref
 from typing import Any, Callable, Optional
@@ -22,10 +22,10 @@ from typing import Any, Callable, Optional
 SP_ENV = "UNSLOTH_DIFFUSION_SEQUENCE_PARALLEL"
 # Below this many tokens per call the two swaps per layer cost more than half the step saves (images, short clips).
 MIN_TOKENS = 4096
-# A load the placement prices for the token split (diffusion_multigpu._sequence_split_layout_refusal) lowers that floor to the size whose one-card step is priced at
-# this many seconds on its own card: the swaps cost about as much per token at any size, so on a slow card (T4) the
-# split still wins well under 4096 tokens (klein 4B at 1536 tokens, priced 0.26 s: 1.4x per image; 9B at 1536: 1.25x).
-# Never above MIN_TOKENS, so a fast card keeps 4096.
+# A load placement prices for the token split (diffusion_multigpu._sequence_split_layout_refusal) lowers that floor to
+# the size whose one-card step is priced at this many seconds on its own card: the swaps cost about as much per token
+# at any size, so on a slow card (T4) the split still wins well under 4096 tokens (2x T4, 512 px: klein 4B 1.4x per
+# image, 9B 1.25x per step). Never above MIN_TOKENS, so a fast card keeps 4096.
 SPLIT_MIN_STEP_S = 0.25
 _LOAD_MIN_TOKENS: "weakref.WeakKeyDictionary[Any, int]" = weakref.WeakKeyDictionary()
 # A card waiting longer than this on the other card's half gives up (both abort, the step reruns on one card).
