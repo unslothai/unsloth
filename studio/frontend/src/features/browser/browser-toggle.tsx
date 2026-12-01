@@ -148,7 +148,6 @@ export function BrowserToggleButton({
         {layoutControls ? (
           <>
             <DropdownMenuItem onSelect={() => openTab("fullView")}>
-              {/* Its corner marks sit inside the box, so at the shared size it reads smaller than the plus. */}
               <HugeiconsIcon
                 icon={EnterFullViewIcon}
                 strokeWidth={1.75}
