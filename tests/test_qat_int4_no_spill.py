@@ -67,6 +67,15 @@ def _launch(qat_int4, monkeypatch, rows, group):
     return seen
 
 
+def _ptxas(cc):
+    """The ptxas Triton compiles this arch with: its PTX version follows that binary (3.9: ptxas-blackwell from sm90)."""
+    try:
+        from triton.backends.nvidia.compiler import get_ptxas
+    except ImportError:
+        return str(PTXAS)
+    return get_ptxas(cc).path
+
+
 def _ptxas_report(fn, constexprs, num_warps, cc):
     from triton.backends.compiler import GPUTarget
 
@@ -92,7 +101,7 @@ def _ptxas_report(fn, constexprs, num_warps, cc):
             f.write(kernel.asm["ptx"])
         arch = f"sm_{cc}a" if cc >= 90 else f"sm_{cc}"
         run = subprocess.run(
-            [str(PTXAS), "-v", f"--gpu-name={arch}", ptx, "-o", os.devnull],
+            [_ptxas(cc), "-v", f"--gpu-name={arch}", ptx, "-o", os.devnull],
             capture_output = True,
             text = True,
         )
