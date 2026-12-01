@@ -32,6 +32,7 @@ _ROPE_LAYOUT_KEYS = ("rope_theta", "partial_rotary_factor", "mrope_section", "mr
 def _apply_user_rope_scaling(config, rope_scaling):
     """Put the caller's rope_scaling (e.g. YaRN) on the text config before the model is built.
     Returns the dict applied (flat), or None for a per-layer-type layout."""
+    from ..import_fixes import assign_rope_scaling
     from .llama import _rope_scaling_as_dict, _user_rope_scaling
 
     target = config.get_text_config() if hasattr(config, "get_text_config") else config
@@ -83,7 +84,7 @@ def _apply_user_rope_scaling(config, rope_scaling):
     )
     layout = {key: existing[key] for key in _ROPE_LAYOUT_KEYS if key in existing}
     applied = {**layout, **_user_rope_scaling(target, scaling)}
-    target.rope_scaling = applied
+    assign_rope_scaling(target, applied)
     return dict(applied)
 
 
@@ -244,6 +245,8 @@ from ..kernels import (
 )
 from ..kernels.bnb_override import install_bnb_nf4_override as _install_bnb_nf4_override
 from ..kernels.rope_embedding import register_split_model
+from ._cache_kwarg import get_cache_kwarg
+from ._lora_scale_warning import warn_low_rank_lora_alpha
 from ._utils import (
     __version__,
     importlib_version,
@@ -283,6 +286,7 @@ from ._utils import (
 )
 from ._utils import *
 from ._utils import _ignore_block_swap_params_for_ddp
+from ._frozen_prefix import install_frozen_prefix_skip
 from .float8_training import enable_fp8_lora, restore_fp8_lora_for_inference
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._uma_safetensors import is_integrated_unified_memory_gpu
@@ -293,9 +297,13 @@ from ._custom_dtype import cast_mixed_linear_inputs, resolve_dtype, trusted_cust
 from ._mamba_lora import patch_mamba_fused_lora
 from .remote_code_shims import apply_remote_code_shims
 from .grouped_linear_lora import register_grouped_linear_lora
-from . import _decode_graphs, _generic_decode_graphs, _flex_decode
+from . import _decode_graphs, _generic_decode_graphs, _flex_decode, _decode_row_compaction
+from .inkling2 import inkling2_owns_modelopt_quantization
 from .loader_utils import (
     _bnb_bits_requested,
+    explain_weight_conversion_error,
+    _kwargs_with_resolved_revision,
+    _resolved_revision,
     vlm_gradient_checkpointing_reentrant,
     set_deepspeed_moe_leaf_modules,
     fsdp2_requested,
@@ -896,6 +904,22 @@ def _unsloth_generate_accepts_kwarg(model, key):
     return key in model_args
 
 
+def _router_logits_off_for_generate(model, kwargs):
+    """generate never needs the MoE aux loss; TRL < 1.18 leaves config.output_router_logits on after SFT, and a hybrid
+    model then feeds generate's per-layer-type attention_mask dict to load_balancing_loss_func. Explicit kwarg kept."""
+    if "output_router_logits" in kwargs:
+        return
+    config = getattr(model, "config", None)
+    text = config.get_text_config() if hasattr(config, "get_text_config") else config
+    if not (
+        getattr(text, "output_router_logits", False)
+        or getattr(config, "output_router_logits", False)
+    ):
+        return
+    if _unsloth_generate_accepts_kwarg(model, "output_router_logits"):
+        kwargs["output_router_logits"] = False
+
+
 def _is_scaled_word_embedding_forward(cls, forward):
     """Exactly transformers' `*ScaledWordEmbedding.forward` over nn.Embedding.forward: the op
     reproduces only that product (Unsloth's float32 Gemma patch, or any extra work, is declined)."""
@@ -1337,6 +1361,8 @@ VLLM_SUPPORTED_VLM = [
     "gemma4_unified_text",
     "muse_glimmer",
     "muse_glimmer_text",
+    # Qwen3.8-Flash-Next: GDN + QSA + hyper-connections + PLE; the zoo shares it via vllm_qwen4_exp
+    "qwen4_exp",
 ]
 
 
@@ -1392,6 +1418,30 @@ def _zoo_supports_dense_gemma4_fast_inference():
         return False
 
 
+def _deepseek_v41_fast_inference_check(
+    config,
+    load_in_4bit = False,
+    load_in_8bit = False,
+):
+    """Raise before vLLM allocates when fast_inference cannot share this DeepSeek-V4.1 load with vLLM."""
+    try:
+        from unsloth_zoo.vllm_deepseek_v41 import deepseek_v41_fast_inference_refusal
+    except Exception:
+        raise NotImplementedError(
+            "Unsloth: DeepSeek-V4.1 fast_inference needs a newer unsloth_zoo "
+            "(`pip install --upgrade unsloth_zoo`), or set fast_inference = False."
+        )
+    reason = deepseek_v41_fast_inference_refusal(
+        config, load_in_4bit = load_in_4bit, load_in_8bit = load_in_8bit
+    )
+    if reason is not None:
+        raise NotImplementedError(
+            f"Unsloth: fast_inference = True cannot share DeepSeek-V4.1 with vLLM: {reason}.\n"
+            "Load a 16-bit (BF16) copy with load_in_4bit = False and fast_inference = True, "
+            "or set fast_inference = False."
+        )
+
+
 def _is_sparse_moe_config(config):
     text_config = getattr(config, "text_config", None) or config
     return bool(
@@ -1442,6 +1492,15 @@ def _fp8_moe_fast_inference_refusal(config):
     ):
         return None
     return "this unsloth_zoo cannot share FP8 MoE experts with vLLM (upgrade unsloth_zoo)"
+
+
+def _zoo_supports_qwen4_exp_fast_inference():
+    # Older unsloth_zoo cannot map vLLM's hyper-connection, PLE and QSA weights onto the training model.
+    try:
+        from unsloth_zoo.vllm_qwen4_exp import is_qwen4_exp_config  # noqa: F401
+        return True
+    except Exception:
+        return False
 
 
 def _zoo_supports_moe_fast_inference():
@@ -1589,9 +1648,21 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
     step replays a captured graph of the step the eager path runs (_generic_decode_graphs), else
     runs as before (inside `unsloth_eager_decode()` for the models that compile their decode)."""
 
-    def __init__(self, model):
+    rows = None
+
+    def __init__(
+        self,
+        model,
+        generate_kwargs = None,
+    ):
         super().__init__(model)
         self.eager_decodes = _eager_decodes(model)
+        # Finished rows leave the decode batch (multiples of 8 rows); only for plain generate() calls.
+        self.rows = (
+            _decode_row_compaction.RowCompactor(model, generate_kwargs)
+            if generate_kwargs is not None
+            else None
+        )
         # Diagnostic: =1 graphs the eager originals of compiled regions (not what eager decode runs).
         self.eager_regions = self.eager_decodes or (
             os.environ.get("UNSLOTH_DECODE_GENERIC_GRAPHS_EAGER_REGIONS", "0") == "1"
@@ -1609,6 +1680,13 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
         return self._graph_forward(*args, **kwargs)
 
     def _graph_forward(self, *args, **kwargs):
+        if self.rows is not None and not args and not torch.compiler.is_compiling():
+            live = self.rows.step(kwargs)
+            if live is not None:
+                return self.rows.expand(self._graph_step(**live))
+        return self._graph_step(*args, **kwargs)
+
+    def _graph_step(self, *args, **kwargs):
         if not args and not torch.compiler.is_compiling():
             # Compiled regions stay compiled unless this model's eager decode leaves them: a
             # different kernel mix rounds differently and greedy tokens drift after a few dozen steps.
@@ -1626,6 +1704,8 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
 
     def __enter__(self):
         _generic_decode_graphs.begin(self.model)
+        if self.rows is not None:
+            self.rows.install()
         self.caches.__enter__()
         # Masks are built in prepare_inputs_for_generation, outside the forward: the call-wide scope covers them.
         self._zoo_scope = _zoo_graph_generate() if _zoo_graph_generate is not None else None
@@ -1637,6 +1717,8 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
             if self._zoo_scope is not None:
                 self._zoo_scope.__exit__(None, None, None)
             self.caches.__exit__(None, None, None)
+            if self.rows is not None:
+                self.rows.finish()
             raise
 
     def __exit__(self, *exc):
@@ -1645,8 +1727,16 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
         finally:
             if self._zoo_scope is not None:
                 self._zoo_scope.__exit__(None, None, None)
-            self.caches.__exit__(*exc)
-            _generic_decode_graphs.end(self.model, keep = self.keep and exc[0] is None)
+            wanted = self.keep and exc[0] is None
+            # Not kept unless row compaction hands every layer its full-batch tensors back.
+            keep = wanted if self.rows is None else False
+            try:
+                if self.rows is not None:
+                    self.rows.finish(keep = wanted)
+                    keep = wanted and self.rows.restorable
+            finally:
+                self.caches.__exit__(*exc)
+                _generic_decode_graphs.end(self.model, keep = keep)
 
 
 # One-token decode on stock flex is slower than SDPA, but prefill must stay on flex (its block mask skips tiles a
@@ -1809,7 +1899,7 @@ class _NonFlexGenerate:
             else:
                 decode = scope.steps > 0
             scope.steps += 1
-            static = _static_cache(kwargs.get("past_key_values"))
+            static = _static_cache(get_cache_kwarg(kwargs))
             ids = args[0] if args else kwargs.get("input_ids")
             batch = ids.shape[0] if isinstance(ids, torch.Tensor) and ids.dim() >= 1 else None
             scope._set(decode, static, batch)
@@ -2137,7 +2227,7 @@ def _static_cache_bytes(
     from transformers import StaticCache
 
     config = model.config
-    if getattr(config, "is_encoder_decoder", False) or kwargs.get("past_key_values") is not None:
+    if getattr(config, "is_encoder_decoder", False) or get_cache_kwarg(kwargs) is not None:
         return None
     text_config = config.get_text_config(decoder = True)
     # transformers fills a caller config's unset fields from the model's before its defaults.
@@ -2377,8 +2467,12 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
     bsz = input_ids.shape[0]
 
     FastBaseModel.for_inference(self)
+    _router_logits_off_for_generate(self, kwargs)
     dtype = _get_dtype(dtype_from_config(self.config))
-    do_bfloat16_mixed_precision = os.environ.get("UNSLOTH_BFLOAT16_MIXED_PRECISION", "0") == "1"
+    # Stamped by from_pretrained: the env var stays "1" after one float32 mixed precision load, so it only answers for unstamped models.
+    do_bfloat16_mixed_precision = getattr(self, "_unsloth_bfloat16_mixed_precision", None)
+    if do_bfloat16_mixed_precision is None:
+        do_bfloat16_mixed_precision = os.environ.get("UNSLOTH_BFLOAT16_MIXED_PRECISION", "0") == "1"
     if do_bfloat16_mixed_precision:
         dtype = torch.bfloat16
 
@@ -2474,6 +2568,11 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
 
     # FlashAttention breaks on the forced static cache below (unfilled slots stay unmasked while decoding), so delegate after normalization but before it.
     _clear_generation_caches(self)
+    # The caller's cache: transformers 5.24 spells it cache=, past_key_values= is its deprecated alias.
+    # Inline, not a helper: tests exec this function's source with a hand-built namespace.
+    _caller_cache = kwargs.get("cache")
+    if _caller_cache is None:
+        _caller_cache = kwargs.get("past_key_values")
     # Custom-code generate (LFM3) raises on any cache field it lists as unsupported; leave them unset.
     # Inline, not a helper: tests exec this function's source with a hand-built namespace.
     unsupported_fields = getattr(self, "_generation_fields_unsupported", None)
@@ -2482,7 +2581,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
     )
     if _uses_flash_attention_for_generation(self.config):
         # Pin the literal "dynamic": None is merged back to the model default, and a static cache still arrives via kwargs or the caller's generation_config (TRL). The kwarg wins, since update runs last; skip it when the caller passed a cache.
-        if kwargs.get("past_key_values") is None and not rejects_cache_fields:
+        if _caller_cache is None and not rejects_cache_fields:
             kwargs["cache_implementation"] = "dynamic"
         try:
             with (
@@ -2529,19 +2628,24 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         cache_implementation = None
     # transformers refuses a static cache beside the caller's cache or assisted decoding (kwarg or generation config) (#4232).
     generation_config = kwargs.get("generation_config") or getattr(self, "generation_config", None)
-    if kwargs.get("past_key_values") is not None or any(
+    if _caller_cache is not None or any(
         (kwargs[k] if k in kwargs else getattr(generation_config, k, None)) is not None
         for k in ("assistant_model", "prompt_lookup_num_tokens", "assistant_early_exit")
     ):
         cache_implementation = None
     # A static cache drops the media block mask at prefill (#6028); None would be refilled from default.
-    force_dynamic_cache = kwargs.get(
-        "past_key_values"
-    ) is None and _needs_bidirectional_multimodal_mask(self, kwargs)
+    force_dynamic_cache = _caller_cache is None and _needs_bidirectional_multimodal_mask(
+        self, kwargs
+    )
     # A static cache is sized for the longest reply up front, so on a tight or unified memory
     # device it can OOM where a growing cache would not (#2590).
     if not force_dynamic_cache and cache_implementation is not None:
         force_dynamic_cache = _static_cache_does_not_fit(self, input_ids, kwargs)
+    # synced_gpus (expert parallel sets it; ZeRO-3 callers too): a rank that finishes first keeps running forwards
+    # until every rank is done, past the static cache sized for its own prompt + max_new_tokens (the mask and the
+    # keys then disagree by one slot). A growing cache takes those extra steps.
+    if not force_dynamic_cache and cache_implementation is not None and kwargs.get("synced_gpus"):
+        force_dynamic_cache = True
     if force_dynamic_cache:
         cache_implementation = None
         dynamic_implementation = _dynamic_cache_choice(kwargs)
@@ -2584,7 +2688,11 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
     def _eager_scope():
         return _EagerDecodeSteps(self) if _eager_decodes(self) else contextlib.nullcontext()
 
-    def _run(scope, plan):
+    def _run(
+        scope,
+        plan,
+        retry = False,
+    ):
         with (
             _NonFlexGenerate(self, flex_decode = not _wants_attentions(self, kwargs)),
             decode_scope,
@@ -2592,7 +2700,8 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
             _decode_graphs.plan_scope(plan),
             _get_inference_mode_context_manager(self),
             autocaster,
-            _lora_fold_generate(self, args, kwargs),
+            # retry: the eager redo after an OOM runs unfolded.
+            _lora_fold_generate(self, args, kwargs, retry = retry),
         ):
             out = self._old_generate(*args, **kwargs)
             if isinstance(scope, _GraphDecodeSteps):
@@ -2611,7 +2720,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                 rng = _generic_decode_graphs.rng_state(input_ids.device)
                 out_of_memory = False
                 try:
-                    output = _run(_GraphDecodeSteps(self), "graph")
+                    output = _run(_GraphDecodeSteps(self, kwargs), "graph")
                 except torch.cuda.OutOfMemoryError:
                     if not _generic_decode_graphs.replayable(kwargs):
                         raise
@@ -2623,7 +2732,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                     _clear_generation_caches(self)
                     _generic_decode_graphs.set_rng_state(rng)
                     with _decode_graphs.eager_scope():
-                        output = _run(_eager_scope(), "eager")
+                        output = _run(_eager_scope(), "eager", retry = True)
     finally:
         _clear_generation_caches(self)
 
@@ -2635,7 +2744,7 @@ def unsloth_nested_fast_generate(self, *args, **kwargs):
     Relies on the parent's inference mode/autocast; outside a parent call (or with a caller cache) it is stock."""
     if (
         not torch.is_inference_mode_enabled()
-        or kwargs.get("past_key_values") is not None
+        or get_cache_kwarg(kwargs) is not None
         or "cache_implementation" in kwargs
         or kwargs.get("generation_config") is not None
         # FlashAttention builds no mask for unpadded rows, so a static cache's empty slots would be attended.
@@ -3360,6 +3469,14 @@ def _architecture_skip_modules(model_types):
     # for a plain Linear4bit whose forward multiplies every group by the whole weight.
     if any(mt.startswith("deepseek_v41") for mt in model_types):
         skip.append("o_a_proj")
+    # Inkling 2 Mini's loop message gates cast their input to `down_proj.weight.dtype` (uint8 once packed, which
+    # truncates the activations to integers) and declare both gate projections fp32-strict; all three are rank 64.
+    if any(mt.startswith("inkling2_loop") for mt in model_types):
+        skip.extend(
+            f"{gate}_message_gate.{proj}"
+            for gate in ("q", "k", "v", "mlp")
+            for proj in ("down_proj", "forget_gate_proj", "message_gate_proj")
+        )
     # Gemma 3n AltUp clamps prediction_coefs.weight.data in place every training step, which fails on packed
     # uint8 weights; the same four modules unsloth/gemma-3n-*-unsloth-bnb-4bit keeps in 16-bit.
     # transformers 5 matches a skip key as a suffix of each Linear's name, so the ModuleList children are listed too.
@@ -3447,6 +3564,7 @@ _TEXT_BATCH_KEYS = frozenset(
         "labels",
         "position_ids",
         "past_key_values",
+        "cache",
         "use_cache",
         "output_attentions",
         "output_hidden_states",
@@ -3970,17 +4088,241 @@ def _offload_activation_hooks(owner = None):
 _NON_REENTRANT_GC_MODEL_TYPES = ("deepseek_v41",)
 
 
-def _router_aux_loss_on(model):
-    """MoE aux loss on: reentrant GC's no_grad pass would leave it without a gradient."""
+def _router_aux_text_config(model):
     config = getattr(model, "config", None)
-    text = config.get_text_config() if hasattr(config, "get_text_config") else config
+    return config.get_text_config() if hasattr(config, "get_text_config") else config
+
+
+def _router_aux_loss_on(model):
+    """MoE aux loss on for every forward: reentrant GC's no_grad pass would leave it without a gradient.
+    transformers adds it only when output_router_logits is set (config, or the forward's own kwarg, which
+    the hooks of _arm_router_aux_switch see); router_aux_loss_coef alone only weighs it."""
+    text = _router_aux_text_config(model)
     if text is None or not hasattr(text, "output_router_logits"):
         return False
-    try:
-        coef = float(getattr(text, "router_aux_loss_coef", 0.0) or 0.0)
-    except (TypeError, ValueError):
-        coef = 0.0
-    return bool(getattr(text, "output_router_logits", False)) or coef > 0.0
+    return bool(getattr(text, "output_router_logits", False))
+
+
+def _router_aux_capable(model):
+    text = _router_aux_text_config(model)
+    return text is not None and hasattr(text, "output_router_logits")
+
+
+def _install_non_reentrant_checkpoint(model, _offload):
+    """Replace the process-wide checkpoint with torch's, forced non-reentrant and offloading through
+    saved-tensor hooks when `_offload`. Returns the installed checkpoint."""
+    unpatch_unsloth_gradient_checkpointing()
+    unpatch_unsloth_smart_gradient_checkpointing()
+    _orig_checkpoint = getattr(
+        torch_checkpoint.checkpoint,
+        "_unsloth_original",
+        torch_checkpoint.checkpoint,
+    )
+    _register_gc_offload_root(model, _offload)
+    from .non_reentrant_checkpoint import non_reentrant_checkpoint
+
+    _nonre_checkpoint = non_reentrant_checkpoint(
+        _orig_checkpoint,
+        (lambda function: _offload_activation_hooks(_gc_checkpoint_owner(function)))
+        if _offload
+        else None,
+    )
+    torch_checkpoint.checkpoint = _nonre_checkpoint
+    hf_modeling_utils.checkpoint = _nonre_checkpoint
+    return _nonre_checkpoint
+
+
+def _bind_torch_checkpoint_funcs(model, _nonre_checkpoint):
+    # _set_gradient_checkpointing() binds torch's checkpoint as a default argument, bypassing the global.
+    for module in model.modules():
+        func = getattr(module, "_gradient_checkpointing_func", None)
+        if getattr(func, "__module__", None) == "torch.utils.checkpoint":
+            module._gradient_checkpointing_func = _nonre_checkpoint
+
+
+def _wrap_gc_enable_non_reentrant(model, _nonre_checkpoint):
+    # Wrap the unpatched method so a second post_patch_model (get_peft_model) replaces the wrapper instead of nesting it.
+    _original_gc_enable_nr = getattr(
+        model.gradient_checkpointing_enable,
+        "_unsloth_gc_original",
+        model.gradient_checkpointing_enable,
+    )
+
+    def _gc_enable_non_reentrant(
+        gradient_checkpointing_kwargs = None,
+        *args,
+        **kwargs,
+    ):
+        gc_kwargs = dict(gradient_checkpointing_kwargs or {})
+        gc_kwargs["use_reentrant"] = False
+        # Bind this model's wrapper (and its offloading) even if a later load restored the global.
+        _prev_checkpoint = hf_modeling_utils.checkpoint
+        hf_modeling_utils.checkpoint = _nonre_checkpoint
+        try:
+            return _original_gc_enable_nr(gc_kwargs, *args, **kwargs)
+        finally:
+            hf_modeling_utils.checkpoint = _prev_checkpoint
+
+    _gc_enable_non_reentrant._unsloth_gc_original = _original_gc_enable_nr
+    model.gradient_checkpointing_enable = _gc_enable_non_reentrant
+
+
+# What a layer's checkpoint resolves to when it is Unsloth's reentrant shim or torch's own.
+_REENTRANT_CHECKPOINT_NAMES = frozenset(
+    {"unsloth_checkpoint", "unsloth_gradient_checkpoint", "unsloth_offloaded_gradient_checkpoint"}
+)
+
+
+def _non_reentrant_wrapper(func):
+    return getattr(func, "_unsloth_original", None) is not None
+
+
+def _reentrant_checkpoint(func):
+    return getattr(func, "__module__", None) == "torch.utils.checkpoint" or (
+        getattr(func, "__name__", None) in _REENTRANT_CHECKPOINT_NAMES
+        and str(getattr(func, "__module__", "")).startswith("unsloth_zoo")
+    )
+
+
+def _rebind_checkpoint_chain(
+    func,
+    _nonre_checkpoint,
+    depth = 0,
+):
+    """`func` (a layer's _gradient_checkpointing_func) with its reentrant checkpoint replaced by
+    `_nonre_checkpoint`, or None when it is not one this can see through."""
+    if depth > 8 or func is None:
+        return None
+    if isinstance(func, functools.partial):
+        if _non_reentrant_wrapper(func.func):
+            return func
+        if _reentrant_checkpoint(func.func):
+            return functools.partial(
+                _nonre_checkpoint, *func.args, **dict(func.keywords, use_reentrant = False)
+            )
+        return None
+    if _non_reentrant_wrapper(func):
+        return func
+    if _reentrant_checkpoint(func):
+        return _nonre_checkpoint
+    if getattr(func, "_unsloth_block_swap_wrapper", None) is func:
+        # Block swap wraps the layer's checkpoint lazily in each layer's pre-hook: drop its wrapper (as its
+        # own teardown does) so the next layer call wraps the non-reentrant checkpoint instead.
+        return _rebind_checkpoint_chain(
+            getattr(func, "__wrapped__", None), _nonre_checkpoint, depth + 1
+        )
+    inner = getattr(func, "_unsloth_replay_checkpoint", None)
+    if inner is not None:  # routing replay's _RecordingCheckpoint: an attribute, rebound in place
+        new = _rebind_checkpoint_chain(inner, _nonre_checkpoint, depth + 1)
+        if new is None:
+            return None
+        if new is not inner:
+            func._unsloth_replay_checkpoint = new
+        return func
+    return None
+
+
+def _router_aux_requested(module, kwargs, stack):
+    value = kwargs.get("output_router_logits")
+    if value is not None:
+        return bool(value)
+    if stack:
+        return stack[-1]
+    text = _router_aux_text_config(module)
+    return bool(getattr(text, "output_router_logits", False))
+
+
+def _arm_router_aux_switch(model, offload):
+    """Reentrant "unsloth" checkpointing stays on until a forward asks for the router logits (the aux loss):
+    that forward, or trainer init (ensure_router_aux_non_reentrant), switches the model to the non-reentrant
+    checkpoint a config with output_router_logits = True gets at load."""
+    _disarm_router_aux_switch(model)
+    stack = []
+    handles = []
+
+    def switch():
+        if switch.done:
+            return
+        switch.done = True
+        switch.disarm()
+        _nonre_checkpoint = _install_non_reentrant_checkpoint(model, offload)
+        unknown = set()
+        for module in model.modules():
+            func = module.__dict__.get("_gradient_checkpointing_func")
+            if func is None:
+                continue
+            new = _rebind_checkpoint_chain(func, _nonre_checkpoint)
+            if new is None:
+                if getattr(module, "gradient_checkpointing", False):
+                    unknown.add(type(module).__name__)
+            elif new is not func:
+                module._gradient_checkpointing_func = new
+        _wrap_gc_enable_non_reentrant(model, _nonre_checkpoint)
+        if unknown:
+            print(
+                "Unsloth: the MoE router aux loss is on, but the gradient checkpoint of "
+                f"{', '.join(sorted(unknown))} is wrapped by code Unsloth cannot rebind to non-reentrant "
+                "checkpointing, so the aux loss may get no gradient there. Load with "
+                "config.output_router_logits = True to checkpoint non-reentrantly from the start."
+            )
+
+    def disarm():
+        for handle in handles:
+            handle.remove()
+        handles.clear()
+        stack.clear()
+
+    def pre_hook(module, args, kwargs):
+        on = _router_aux_requested(module, kwargs, stack)
+        stack.append(on)
+        if on and not switch.done:
+            # Under torch.compile(model) this graph-breaks and runs eagerly, before the layers are traced.
+            switch_eager()
+
+    def post_hook(module, args, kwargs, output):
+        if stack:
+            stack.pop()
+
+    switch.done = False
+    switch.disarm = disarm
+    switch_eager = torch.compiler.disable(switch)
+    from transformers import PreTrainedModel
+
+    for module in model.modules():
+        if isinstance(module, PreTrainedModel) and _router_aux_capable(module):
+            handles.append(module.register_forward_pre_hook(pre_hook, with_kwargs = True))
+            handles.append(
+                module.register_forward_hook(post_hook, with_kwargs = True, always_call = True)
+            )
+    model._unsloth_router_aux_gc_switch = switch
+    return switch
+
+
+def _disarm_router_aux_switch(model):
+    # A second post_patch_model (get_peft_model) may get the PeftModel: an earlier switch sits on a submodule.
+    for module in model.modules():
+        switch = module.__dict__.pop("_unsloth_router_aux_gc_switch", None)
+        if switch is not None:
+            switch.disarm()
+
+
+def keep_router_aux_reentrant(model):
+    """Disarm the switch: the trainer keeps reentrant checkpointing on purpose (DeepSpeed ZeRO-3 below 0.19.3)."""
+    if hasattr(model, "modules"):
+        _disarm_router_aux_switch(model)
+
+
+def ensure_router_aux_non_reentrant(model):
+    """Switch a model armed by _arm_router_aux_switch to non-reentrant checkpointing (the aux loss is on).
+    Returns True when the model was armed."""
+    if not hasattr(model, "modules"):
+        return False
+    for module in model.modules():
+        switch = module.__dict__.get("_unsloth_router_aux_gc_switch")
+        if switch is not None:
+            switch()
+            return True
+    return False
 
 
 class FastBaseModel:
@@ -4027,6 +4369,9 @@ class FastBaseModel:
         text_intent = None,
         **kwargs,
     ):
+        from ._utils import _unsloth_load_begins
+
+        _unsloth_load_begins()
         user_config = kwargs.pop("config", None)
         user_rope_scaling = kwargs.pop("rope_scaling", None)
         if auto_config is None and user_config is not None:
@@ -4111,7 +4456,7 @@ class FastBaseModel:
                 token = token,
                 trust_remote_code = trust_remote_code,
                 local_files_only = local_files_only,
-                revision = _revision,
+                revision = _resolved_revision(model_name, _revision, token, local_files_only),
             )
         _text_key_mapping = None
         if text_only and hasattr(auto_config, "vision_config"):
@@ -4214,6 +4559,15 @@ class FastBaseModel:
 
         vllm_enable_lora = True
 
+        if fast_inference and any(mt.startswith("deepseek_v41") for mt in model_types):
+            # Unsloth's native DeepSeek-V4.1 is a text model: vLLM serves it text-only, sharing every weight.
+            _deepseek_v41_fast_inference_check(
+                auto_config,
+                load_in_4bit = load_in_4bit,
+                load_in_8bit = load_in_8bit,
+            )
+            is_vlm_config = False
+
         if is_vlm_config and fast_inference:
             if not any(arch in VLLM_SUPPORTED_VLM for arch in model_types):
                 raise RuntimeError(
@@ -4250,6 +4604,16 @@ class FastBaseModel:
             raise RuntimeError(
                 f"Unsloth: {model_type_arch} fast_inference needs a newer unsloth_zoo. "
                 "Please run `pip install --upgrade unsloth_zoo`."
+            )
+
+        if (
+            fast_inference
+            and "qwen4_exp" in model_types
+            and not _zoo_supports_qwen4_exp_fast_inference()
+        ):
+            raise RuntimeError(
+                "Unsloth: qwen4_exp fast_inference needs a newer unsloth_zoo. "
+                "Please run `pip install --upgrade unsloth_zoo`, or set fast_inference = False."
             )
 
         if any(arch in VLLM_NON_LORA_VLM for arch in model_types):
@@ -4388,7 +4752,7 @@ class FastBaseModel:
                 token = token,
                 trust_remote_code = trust_remote_code,
                 local_files_only = local_files_only,
-                revision = _revision,
+                revision = _resolved_revision(model_name, _revision, token, local_files_only),
             )
         backfill_fp8_modules_to_convert(
             auto_config,
@@ -4465,6 +4829,8 @@ class FastBaseModel:
         _explicit_bnb_4bit = user_quantization_config is not None and (
             quantization_config_selects_bnb_4bit(user_quantization_config)
         )
+        # Read before the call below drops the marker; merged exports never had it and plan from the repo as before.
+        _inkling2_modelopt = inkling2_owns_modelopt_quantization(auto_config)
         _checked_4bit, _checked_8bit, _ = check_and_disable_bitsandbytes_loading(
             auto_config,
             load_in_4bit = load_in_4bit or _explicit_bnb_4bit,
@@ -4534,6 +4900,12 @@ class FastBaseModel:
         _planner_skip_reason = None
         _planner_config = auto_config if text_only_decoder else None
         _planner_config_reason = "text_only loads a decoder the repo config does not describe"
+        # Inkling 2: the planner refuses config.json's "modelopt" quantization; auto_config has that marker dropped.
+        if _planner_config is None and _inkling2_modelopt:
+            _planner_config = auto_config
+            _planner_config_reason = (
+                "this unsloth_zoo cannot plan from the resolved Inkling 2 config"
+            )
         # Re-quantized packed checkpoint: config.json would size it as compressed-tensors and refuse bnb flags.
         if _planner_config is None and compressed_tensors_prepared_config(auto_config) is not None:
             _planner_config = auto_config
@@ -4728,6 +5100,7 @@ class FastBaseModel:
                     "Unsloth: QLoRA and full finetuning all not selected. Switching to 16bit LoRA."
                 )
 
+        bfloat16_mixed_precision = False
         if full_finetuning:
             os.environ["UNSLOTH_ENABLE_FULL_FINETUNING"] = "1"
             if do_forced_float32 and not SUPPORTS_BFLOAT16:
@@ -4749,6 +5122,7 @@ class FastBaseModel:
                         "use `float32_mixed_precision = False` during FastLanguageModel.from_pretrained"
                     )
                     os.environ["UNSLOTH_BFLOAT16_MIXED_PRECISION"] = "1"
+                    bfloat16_mixed_precision = True
             elif dtype == torch.float32:
                 print("Unsloth: Using float32 full finetuning.")
             else:
@@ -4777,7 +5151,7 @@ class FastBaseModel:
                     token = token,
                     trust_remote_code = trust_remote_code,
                     local_files_only = local_files_only,
-                    revision = _revision,
+                    revision = _resolved_revision(model_name, _revision, token, local_files_only),
                 )
             if hasattr(auto_config, "quantization_config"):
                 from transformers.quantizers.auto import (
@@ -4857,6 +5231,7 @@ class FastBaseModel:
 
         # torch_dtype is resolved above, where the device-map planner also needs it.
         kwargs = add_dtype_kwargs(torch_dtype, kwargs)
+        kwargs = gguf_dequantize_kwargs(kwargs)
 
         config_attn_impl = kwargs.get("attn_implementation", None)
         if config_attn_impl is None:
@@ -4867,7 +5242,7 @@ class FastBaseModel:
                 token = token,
                 trust_remote_code = trust_remote_code,
                 local_files_only = local_files_only,
-                revision = _revision,
+                revision = _resolved_revision(model_name, _revision, token, local_files_only),
             )
         _set_attn_impl(auto_config, config_attn_impl)
         model_config = auto_config
@@ -4934,14 +5309,20 @@ class FastBaseModel:
                                 kwargs.get("quantization_config"), model_config
                             ),
                         ):
-                            model = auto_model.from_pretrained(
-                                model_name,
-                                config = model_config,
-                                device_map = device_map,
-                                token = token,
-                                trust_remote_code = trust_remote_code,
-                                **kwargs,
-                            )
+                            try:
+                                model = auto_model.from_pretrained(
+                                    model_name,
+                                    config = model_config,
+                                    device_map = device_map,
+                                    token = token,
+                                    trust_remote_code = trust_remote_code,
+                                    **_kwargs_with_resolved_revision(model_name, kwargs, token),
+                                )
+                            except RuntimeError as error:
+                                explained = explain_weight_conversion_error(error)
+                                if explained is None:
+                                    raise
+                                raise explained from error
                     finally:
                         # The load deep-copied the config; give the caller's object its fp8 block back.
                         disarm_fp8_to_nf4(model_config)
@@ -5160,6 +5541,9 @@ class FastBaseModel:
                     )
 
                 llm = load_vllm(**load_vllm_kwargs)
+                if os.environ.get("UNSLOTH_MEMORY_REPORT", "0") != "0":
+                    from unsloth.utils.run_report import report_memory
+                    report_memory("vLLM init", llm)
 
                 _, quant_state_dict = get_vllm_state_dict(
                     llm,
@@ -5174,6 +5558,9 @@ class FastBaseModel:
                     bnb_config,
                     is_vision_model = is_vlm_config,
                 )
+                if getattr(model, "_unsloth_vllm_nvfp4_layers", 0):
+                    # NVFP4 layers hold vLLM's kept compressed-tensors tensors: run them W4A16 like a plain load.
+                    _prepare_compressed_tensors_model(model)
                 model.vllm_engine = llm
                 llm.shared_weights = True
                 model.fast_generate = model.vllm_engine.generate
@@ -5196,7 +5583,13 @@ class FastBaseModel:
         if _modelopt_rewritten:
             keep_fp8_scale_names_on_save(model)
 
-        if os.environ.get("UNSLOTH_HIGH_PRECISION_LAYERNORM", "0") == "1":
+        # Qwen4Exp under fast_inference: its norms are views of vLLM's bf16 weights and already compute in float32
+        # ((1 + weight.float())); a float32 copy would stop sharing them with the rollout engine. DeepSeek-V4.1
+        # (weight.float() * x) marks its vLLM-shared model the same way.
+        if os.environ.get("UNSLOTH_HIGH_PRECISION_LAYERNORM", "0") == "1" and not (
+            (fast_inference and "qwen4_exp" in model_types)
+            or getattr(model, "_unsloth_vllm_shared_norms", False)
+        ):
             for jj, (name, module) in enumerate(model.named_modules()):
                 if (
                     name.endswith(("norm", "norm1", "norm2", "norm3", "norm4"))
@@ -5256,6 +5649,10 @@ class FastBaseModel:
         # Functional load chain (AutoProcessor -> get_auto_processor -> manual VLM fallback); offline is already forced upstream, and the error is surfaced for the retry.
         def _acquire_processor(lfo):
             _err = None  # underlying load failure (used by the entry-point retry)
+            # For the transformers loads only; get_auto_processor and the fallback keep the plain ref.
+            _tok_rev = _resolved_revision(
+                tokenizer_name, _tokenizer_revision, token, lfo, kwargs.get("cache_dir")
+            )
             if (whisper_language and whisper_task) or auto_model.__name__.endswith(
                 "ForConditionalGeneration"
             ):
@@ -5269,7 +5666,7 @@ class FastBaseModel:
                         trust_remote_code = trust_remote_code,
                         cache_dir = kwargs.get("cache_dir"),
                         local_files_only = lfo,
-                        revision = _tokenizer_revision,
+                        revision = _tok_rev,
                     )
                 except Exception as _e:
                     _tok = None
@@ -5285,7 +5682,7 @@ class FastBaseModel:
                             trust_remote_code = trust_remote_code,
                             cache_dir = kwargs.get("cache_dir"),
                             local_files_only = lfo,
-                            revision = _tokenizer_revision,
+                            revision = _tok_rev,
                         )
                     except Exception:
                         _tok = None
@@ -5300,7 +5697,7 @@ class FastBaseModel:
                             trust_remote_code = trust_remote_code,
                             cache_dir = kwargs.get("cache_dir"),
                             local_files_only = lfo,
-                            revision = _tokenizer_revision,
+                            revision = _tok_rev,
                         )
                 except Exception as _e:
                     _err = _e
@@ -5344,7 +5741,22 @@ class FastBaseModel:
         def _is_degraded_vlm(_t):
             return is_vlm and _t is not None and not hasattr(_t, "image_processor")
 
-        tokenizer, _primary_err = _acquire_processor(local_files_only)
+        # A GGUF repo with no tokenizer files: the tokenizer lives in the GGUF's metadata (text only).
+        from .._gguf_load import load_gguf_tokenizer_if_missing
+
+        tokenizer = load_gguf_tokenizer_if_missing(
+            tokenizer_name,
+            kwargs.get("gguf_file") if tokenizer_name == model_name else None,
+            revision = _tokenizer_revision,
+            token = token,
+            cache_dir = kwargs.get("cache_dir"),
+            local_files_only = local_files_only,
+            trust_remote_code = trust_remote_code,
+            padding_side = "left",
+        )
+        _primary_err = None
+        if tokenizer is None:
+            tokenizer, _primary_err = _acquire_processor(local_files_only)
         # Online network failure or degrade: raise so @_offline_aware_load retries from cache. Permanent / missing-file errors propagate, and when already offline keep what we got.
         if (
             (tokenizer is None or _is_degraded_vlm(tokenizer))
@@ -5457,6 +5869,14 @@ class FastBaseModel:
                     raise
                 raise _patch_err
         model = post_patch_loss_function(model)
+
+        # Inkling 2 wraps its attention Linears: map the usual LoRA names onto them.
+        from .inkling2 import patch_inkling2_model
+
+        if patch_inkling2_model(model):
+            # Its language attention is eager only upstream; route it through flex (UNSLOTH_INKLING2_FLEX=0 keeps eager).
+            from .inkling2_flex import enable_inkling2_flex
+            enable_inkling2_flex(model)
 
         if hasattr(model, "config"):
             model.config.update({"unsloth_version": __version__})
@@ -5603,6 +6023,7 @@ class FastBaseModel:
         _mark_loaded_revision(tokenizer, _tokenizer_revision)
         model = _mark_forced_float32(model, do_forced_float32)
         model = _mark_full_finetuning(model, full_finetuning)
+        model = _mark_bfloat16_mixed_precision(model, bfloat16_mixed_precision)
         if _explicit_flex:
             setattr(model, _EXPLICIT_FLEX_ATTR, True)
         # Last, so the host copies carry the fp32 recasts the passes above make.
@@ -5675,30 +6096,70 @@ class FastBaseModel:
     ):
         offload_layers = legacy_offload_layers(kwargs, offload_layers)
         prefetch_depth = prefetch_depth_arg(kwargs)
+        # QAT distillation (models/_qat_distill.py); Unsloth's own option, never a LoraConfig field.
+        qat_distill = kwargs.pop("qat_distill", None)
+        # QAT + LoRA mode (models/_qat_lora_merged.py): "merged" / "base" / "auto"; None reads
+        # UNSLOTH_QAT_LORA_MODE, else "auto" (merged). Not a LoraConfig field.
+        qat_lora_mode = kwargs.pop("qat_lora_mode", None)
+        if "qat_lora_merged" in kwargs:  # the earlier opt-in spelling
+            from ._qat_lora_merged import qat_lora_mode_from_legacy
+            qat_lora_mode = qat_lora_mode_from_legacy(qat_lora_mode, kwargs.pop("qat_lora_merged"))
         reject_alora(model, kwargs.get("alora_invocation_tokens"))
         # PEFT < 0.21 drops a scalar layer 0 with layers_pattern.
         if isinstance(layers_to_transform, int) and not isinstance(layers_to_transform, bool):
             layers_to_transform = [layers_to_transform]
-        if os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1":
+        if _is_full_finetuning(model):
             print("Unsloth: Full finetuning is enabled, so .get_peft_model has no effect")
             # Full finetuning still compiles, so a stray pre-train forward can poison the cache; install the detector here too (idempotent).
             _unsloth_install_pretrain_detector(model)
+            install_frozen_prefix_skip(model)
             # checkpoint_skip_layers / UNSLOTH_GC_KEEP_LAYERS apply to full finetuning too.
             skip_checkpointing(model, checkpoint_skip_layers)
             return model
         transformers_set_seed(random_state)
+        warn_low_rank_lora_alpha(r, lora_alpha, use_rslora)
+
+        # Remember whether the CALLER explicitly opted into audio: "all-linear" turns the flag on implicitly below, but an old unsloth_zoo without audio must not fail a plain all-linear run.
+        _audio_explicitly_requested = bool(finetune_audio_layers)
 
         # Models with their own projection names (native DeepSeek-V4.1) map the standard aliases to real Linears.
         _remap_targets = getattr(model, "unsloth_lora_target_modules", None)
+        # Multimodal models with their own projection names (Inkling 2) also map the vision tower's leaves.
+        try:
+            _remap_takes_vision = (
+                callable(_remap_targets)
+                and "vision" in inspect.signature(_remap_targets).parameters
+            )
+        except (TypeError, ValueError):
+            _remap_takes_vision = False
+        # "all-linear" means every family, and a multimodal remap reads these flags, so set them before it runs. Every
+        # other model keeps the caller's flags until the all-linear block below (T5 / BART turn all-linear into leaf names
+        # first; forcing finetune_audio_layers here sent those through get_peft_regex, which knows neither).
+        if target_modules == "all-linear" and _remap_takes_vision:
+            finetune_vision_layers = True
+            finetune_language_layers = True
+            finetune_attention_modules = True
+            finetune_mlp_modules = True
+            finetune_audio_layers = True
         _targets_remapped = False
         _remapped_moe_targets = None
-        if callable(_remap_targets) and finetune_language_layers:
+        # A multimodal remap also serves vision-only requests (the vision tower has its own leaf names).
+        if callable(_remap_targets) and (
+            finetune_language_layers or (_remap_takes_vision and finetune_vision_layers)
+        ):
             _requested_targets = target_modules
-            _remapped = _remap_targets(
-                target_modules,
+            _remap_kwargs = dict(
                 attention = finetune_attention_modules,
                 mlp = finetune_mlp_modules,
             )
+            if _remap_takes_vision:
+                _remap_kwargs["vision"] = finetune_vision_layers
+                try:
+                    if "language" in inspect.signature(_remap_targets).parameters:
+                        _remap_kwargs["language"] = finetune_language_layers
+                except (TypeError, ValueError):
+                    pass
+            _remapped = _remap_targets(target_modules, **_remap_kwargs)
             if _remapped is not target_modules:
                 # Routed-expert intent comes from the caller's bare aliases; remapped MLP names are shared-expert only.
                 if _requested_targets is None or _requested_targets == "all-linear":
@@ -5707,6 +6168,7 @@ class FastBaseModel:
                     name
                     for name in _requested_targets
                     if finetune_mlp_modules
+                    and finetune_language_layers
                     and name in ("gate_proj", "up_proj", "down_proj", "gate_up_proj")
                 ]
                 target_modules = _remapped
@@ -5765,8 +6227,6 @@ class FastBaseModel:
                     # Full paths carry the family choice; get_peft_regex would reject them.
                     finetune_attention_modules = finetune_mlp_modules = True
 
-        # Remember whether the CALLER explicitly opted into audio: "all-linear" turns the flag on implicitly below, but an old unsloth_zoo without audio must not fail a plain all-linear run.
-        _audio_explicitly_requested = bool(finetune_audio_layers)
         if target_modules == "all-linear":
             finetune_vision_layers = True
             finetune_language_layers = True
@@ -5808,12 +6268,20 @@ class FastBaseModel:
             skip = _vllm_unmovable_embedding_modules(model, target_modules),
         )
         _raise_if_no_lora_targets_left(target_modules, _moved, target_parameters)
-        # add_new_tokens rows stay frozen at their mean init otherwise, and on a padded vocab PEFT saves neither matrix, so reload drops them (#1343). Matches FastLanguageModel; skipped under vLLM, which cannot train them, and when trainable_token_indices already trains the rows.
+        # add_new_tokens rows stay frozen at their mean init otherwise, and on a padded vocab PEFT saves neither matrix, so reload drops them (#1343). Matches FastLanguageModel; skipped under vLLM, which cannot train them; trainable_token_indices trains only the rows it names instead.
         if (
             getattr(model, "_need_to_train_embeddings", False)
             and finetune_language_layers
             and getattr(model, "vllm_engine", None) is None
-            and not kwargs.get("trainable_token_indices")
+            and kwargs.get("trainable_token_indices")
+        ):
+            kwargs["trainable_token_indices"] = _cover_untied_new_token_rows(
+                model, kwargs["trainable_token_indices"], modules_to_save, target_modules
+            )
+        elif (
+            getattr(model, "_need_to_train_embeddings", False)
+            and finetune_language_layers
+            and getattr(model, "vllm_engine", None) is None
         ):
             if modules_to_save is None:
                 modules_to_save = []
@@ -6114,7 +6582,9 @@ class FastBaseModel:
 
         from .lora_init import fast_lora_init, record_fast_pissa
         from ._utils import block_swap_shaped
+        from .loader_utils import _patch_peft_for_native_fp8
 
+        _patch_peft_for_native_fp8(model)  # DoRA on native fp8 linears reads the dense weight
         with (
             fast_lora_init() as fast,
             block_swap_shaped(
@@ -6143,7 +6613,18 @@ class FastBaseModel:
             _LoraModel._create_and_replace = _original_car
         if qat_scheme is not None:
             print("Unsloth: Applying QAT to mitigate quantization degradation")
-            model = _prepare_model_for_qat(model, qat_scheme)
+            from ._qat_distill import set_qat_distill
+
+            set_qat_distill(model, qat_distill)
+            model = _prepare_model_for_qat(
+                model, qat_scheme, lora_mode = qat_lora_mode, lora_default = "auto"
+            )
+        elif qat_distill not in (None, False):
+            raise ValueError(
+                "Unsloth: qat_distill distills a QAT model from its 16-bit base; pass qat_scheme too."
+            )
+        elif qat_lora_mode is not None:
+            raise ValueError("Unsloth: qat_lora_mode needs a qat_scheme.")
         fix_lora_auto_mapping(model)
         requires_grad_for_gradient_checkpointing(model)
         trust_remote_code = getattr(model, "_unsloth_trust_remote_code", False)
@@ -6177,6 +6658,7 @@ class FastBaseModel:
         enable_fp8_lora(model)
         # Detect a stray pre-train forward so train() can drop the torch.compile graph cache it would otherwise poison (see prepare_for_training_mode).
         _unsloth_install_pretrain_detector(model)
+        install_frozen_prefix_skip(model)
         model = _exclude_rope_inv_freq_from_ddp(model)
         # Not at load: the frozen set matches across ranks only after PEFT; custom loops skip Trainer.
         _ignore_block_swap_params_for_ddp(model)
@@ -6198,7 +6680,7 @@ class FastBaseModel:
         from ..import_fixes import fix_transformers_voxtral_realtime_inplace_audio_add
 
         fix_transformers_voxtral_realtime_inplace_audio_add()
-        full_finetuning = os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1"
+        full_finetuning = _is_full_finetuning(model)
 
         if type(float32_mixed_precision) is bool:
             pass
@@ -6222,26 +6704,17 @@ class FastBaseModel:
         model._unsloth_vlm_gc_non_reentrant = bool(
             use_gradient_checkpointing and not use_reentrant and not _force_non_reentrant
         )
+        # A MoE whose aux loss can still be requested at forward time (output_router_logits kwarg, TRL's
+        # router_aux_loss_coef) keeps reentrant "unsloth" checkpointing until then: _arm_router_aux_switch below.
+        # Armed with checkpointing off too: a later gradient_checkpointing_enable / for_training turns it on.
+        _arm_router_aux = (
+            use_reentrant
+            and _router_aux_capable(model)
+            and not _gc_model_type.startswith(("gemma3n", "gemma4"))
+        )
         if not use_reentrant:
-            unpatch_unsloth_gradient_checkpointing()
-            unpatch_unsloth_smart_gradient_checkpointing()
-            _orig_checkpoint = getattr(
-                torch_checkpoint.checkpoint,
-                "_unsloth_original",
-                torch_checkpoint.checkpoint,
-            )
             _offload = use_gradient_checkpointing == "unsloth"
-            _register_gc_offload_root(model, _offload)
-            from .non_reentrant_checkpoint import non_reentrant_checkpoint
-
-            _nonre_checkpoint = non_reentrant_checkpoint(
-                _orig_checkpoint,
-                (lambda function: _offload_activation_hooks(_gc_checkpoint_owner(function)))
-                if _offload
-                else None,
-            )
-            torch_checkpoint.checkpoint = _nonre_checkpoint
-            hf_modeling_utils.checkpoint = _nonre_checkpoint
+            _nonre_checkpoint = _install_non_reentrant_checkpoint(model, _offload)
         else:
             # Drop the wrapper an earlier deepseek_v41 load in this process installed.
             for _mod, _name in (
@@ -6276,11 +6749,7 @@ class FastBaseModel:
         _unsloth_freeze_norm_running_stats(model)
         _model_type = getattr(getattr(model, "config", None), "model_type", "") or ""
         if not use_reentrant and not any(x in _model_type.lower() for x in ("gemma3n", "gemma4")):
-            # _set_gradient_checkpointing() binds torch's checkpoint as a default argument, bypassing the patch above.
-            for module in model.modules():
-                func = getattr(module, "_gradient_checkpointing_func", None)
-                if getattr(func, "__module__", None) == "torch.utils.checkpoint":
-                    module._gradient_checkpointing_func = _nonre_checkpoint
+            _bind_torch_checkpoint_funcs(model, _nonre_checkpoint)
         # Persist the configured GC mode so the trainer restores it verbatim: for_inference() clears the module flags every GRPO generation step, and TrainingArguments defaults gradient_checkpointing=False, which would silently disable it at train time (#4735).
         model._unsloth_gradient_checkpointing = use_gradient_checkpointing
 
@@ -6288,39 +6757,24 @@ class FastBaseModel:
         if "gemma3n" in _model_type.lower() or "gemma4" in _model_type.lower():
             _original_gc_enable = model.gradient_checkpointing_enable
 
-            def _gc_enable_reentrant(**kwargs):
-                gc_kwargs = kwargs.get("gradient_checkpointing_kwargs", {}) or {}
-                gc_kwargs["use_reentrant"] = True
-                kwargs["gradient_checkpointing_kwargs"] = gc_kwargs
-                return _original_gc_enable(**kwargs)
-
-            model.gradient_checkpointing_enable = _gc_enable_reentrant
-
-        if _force_non_reentrant:
-            # Wrap the unpatched method so a second post_patch_model (get_peft_model) replaces the wrapper instead of nesting it.
-            _original_gc_enable_nr = getattr(
-                model.gradient_checkpointing_enable,
-                "_unsloth_gc_original",
-                model.gradient_checkpointing_enable,
-            )
-
-            def _gc_enable_non_reentrant(
+            # TRL's unwrap_model_for_generation re-enables with gradient_checkpointing_enable(kwargs) positionally.
+            def _gc_enable_reentrant(
                 gradient_checkpointing_kwargs = None,
                 *args,
                 **kwargs,
             ):
                 gc_kwargs = dict(gradient_checkpointing_kwargs or {})
-                gc_kwargs["use_reentrant"] = False
-                # Bind this model's wrapper (and its offloading) even if a later load restored the global.
-                _prev_checkpoint = hf_modeling_utils.checkpoint
-                hf_modeling_utils.checkpoint = _nonre_checkpoint
-                try:
-                    return _original_gc_enable_nr(gc_kwargs, *args, **kwargs)
-                finally:
-                    hf_modeling_utils.checkpoint = _prev_checkpoint
+                gc_kwargs["use_reentrant"] = True
+                return _original_gc_enable(gc_kwargs, *args, **kwargs)
 
-            _gc_enable_non_reentrant._unsloth_gc_original = _original_gc_enable_nr
-            model.gradient_checkpointing_enable = _gc_enable_non_reentrant
+            model.gradient_checkpointing_enable = _gc_enable_reentrant
+
+        if _force_non_reentrant:
+            _wrap_gc_enable_non_reentrant(model, _nonre_checkpoint)
+        elif _arm_router_aux:
+            _arm_router_aux_switch(model, use_gradient_checkpointing == "unsloth")
+        else:
+            _disarm_router_aux_switch(model)
 
         from transformers.trainer import Trainer
 

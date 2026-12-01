@@ -8,7 +8,7 @@ Exact: h3_int8_gemm, h3_fused_qkv, h3_strided_attn, h3_shared_qkv_quant, h3_row_
 row index instead of gathered, eager roundings kept, checked per device; every tier unless the opt-in compile is on,
 UNSLOTH_H3_ROW_MOD=0 turns it off),
 h3_qk_rope (bit-identical to the eager norm + rope, checked per device; on for every tier, UNSLOTH_H3_IMAGE_QK_ROPE=0
-turns it off), the _native_flash pin on sm80 / sm89.
+turns it off), the _native_flash pin on sm80 / sm89, and on Blackwell cuDNN (UNSLOTH_H3_STRIDED_ATTN=0 leaves native).
 Tolerance-level: h3_int8_gemm_streamed (the streamed tier's int8 Linears take the int8 GEMM while their weight is on
 the card; not byte-identical to the stock streamed path, the same GEMM the resident tiers run;
 UNSLOTH_H3_IMAGE_INT8_GEMM_STREAMED=0 keeps the stock path), h3_fused_swiglu, h3_compiled (opt-in via UNSLOTH_H3_IMAGE_COMPILE=1: workspace
@@ -48,9 +48,8 @@ def compile_enabled() -> bool:
 
 
 def image_qk_rope_enabled(resident: bool = False) -> bool:
-    """The fused q/k norm + rope for H3-Image: on for every tier (``resident`` no longer matters: the op is bit-exact
-    and falls back to the stock math wherever its device check did not pass); UNSLOTH_H3_IMAGE_QK_ROPE=0 turns it
-    off."""
+    """Fused q/k norm + rope on every tier (resident is ignored: the op is bit-exact and falls back
+    to stock math where its device check fails); UNSLOTH_H3_IMAGE_QK_ROPE=0 disables it."""
     value = (os.environ.get(QK_ROPE_ENV) or "").strip().lower()
     return value not in ("0", "off", "false", "no")
 
@@ -108,13 +107,22 @@ def install_h3_image_speed(
     device: Any,
     logger: Any = None,
     int8_policy: Any = None,
+    attention_backend: Optional[str] = None,
 ) -> tuple:
     """Engage the levers after placement, before the first forward; returns the engaged names, never raises.
     ``int8_policy``: the load's ``diffusion_int8_attention.Int8Policy`` (its ``on`` forces the INT8 kernel like the
-    env switch ``1``, its ``off`` keeps it off)."""
+    env switch ``1``, its ``off`` keeps it off). ``attention_backend``: the load's attention pick; an explicit one other
+    than SageAttention replaces the automatic pick here (SageAttention is the DiT blocks' checkpoint route)."""
     levers: list = []
     try:
-        levers = _install(pipe, plan, device, logger, int8_policy)
+        levers = _install(
+            pipe,
+            plan,
+            device,
+            logger,
+            int8_policy,
+            **({"attention_backend": attention_backend} if attention_backend else {}),
+        )
     except Exception as exc:  # noqa: BLE001 - an optimisation: the stock path stays
         if logger is not None:
             logger.warning("diffusion.minimax_h3_image: speed levers skipped: %s", exc)
@@ -130,7 +138,8 @@ def install_h3_image_speed(
 
 def _dit_streamer_keeps_parameters(pipe: Any) -> bool:
     """Only the pinned streamer copies into the same parameters; ``ModuleListStreamer`` swaps in new ones per call,
-    so the GEMM would always fall back while the row pads were already lost."""
+    so the GEMM would always fall back while the row pads were already lost. A ``ModuleListStreamer`` with nothing
+    left to stream (every block resident: the pinned one refuses "nothing streams") swaps no parameter either."""
     from .diffusion_minimax_h3_image import ModuleListStreamer
 
     streamers = [
@@ -138,7 +147,29 @@ def _dit_streamer_keeps_parameters(pipe: Any) -> bool:
         for s in getattr(pipe, "_unsloth_h3_streamers", None) or ()
         if getattr(s, "_unsloth_role", None) == "transformer"
     ]
-    return bool(streamers) and not any(isinstance(s, ModuleListStreamer) for s in streamers)
+    return bool(streamers) and not any(
+        isinstance(s, ModuleListStreamer) and int(getattr(s, "streamed", 1) or 0) > 0
+        for s in streamers
+    )
+
+
+def int8_gemm_route(
+    placement: Optional[str],
+    *,
+    fp16_contract: bool = False,
+    keeps_parameters: bool = False,
+    streamed_gemm: bool = True,
+) -> Optional[str]:
+    """Which int8 GEMM a placement gets: "resident" (``h3_int8_gemm``, with the fused QKV / SwiGLU levers),
+    "streamed" (``h3_int8_gemm_streamed``, taken per call while the weight is on the card), or None (stock path).
+    ``keeps_parameters``: the DiT streamer copies into the same parameters, or streams nothing."""
+    if fp16_contract:
+        return None
+    if placement in _RESIDENT_PLACEMENTS:
+        return "resident"
+    if placement == "stream" and streamed_gemm and keeps_parameters:
+        return "streamed"
+    return None
 
 
 def _install(
@@ -147,6 +178,7 @@ def _install(
     device: Any,
     logger: Any,
     int8_policy: Any = None,
+    attention_backend: Optional[str] = None,
 ) -> list:
     import torch
 
@@ -164,25 +196,33 @@ def _install(
     fp16_contract = bool(transformer.__dict__.get(FP16_CONTRACT_ATTR))
     if fp16_contract:
         resident = False
+    route = int8_gemm_route(
+        getattr(plan, "placement", None),
+        fp16_contract = fp16_contract,
+        keeps_parameters = getattr(plan, "placement", None) == "stream"
+        and _dit_streamer_keeps_parameters(pipe),
+        streamed_gemm = streamed_gemm_enabled(),
+    )
     if resident and _fuse_qkv(transformer, logger):
         levers.append("h3_fused_qkv")
-    if resident:
+    if route == "resident":
         from . import diffusion_int8_gemm as int8_gemm
         if int8_gemm.install(transformer, logger):
             _unwrap(_row_pads(transformer), keep = _fused_gemm_serves)
             levers.append("h3_int8_gemm")
-    elif (
-        getattr(plan, "placement", None) == "stream"
-        and not fp16_contract
-        and streamed_gemm_enabled()
-        and _dit_streamer_keeps_parameters(pipe)
-    ):
+    elif route == "streamed":
         from . import diffusion_int8_gemm as int8_gemm
         if int8_gemm.install(transformer, logger, device = dev):
             _unwrap(_row_pads(transformer), keep = _fused_gemm_serves)
             levers.append("h3_int8_gemm_streamed")
-    from .diffusion_attention import apply_attention_backend, select_attention_backend
+    from .diffusion_attention import (
+        apply_attention_backend,
+        explicit_pick_fallback,
+        select_attention_backend,
+    )
     from .video_minimax_h3_attn import (
+        STRIDED_ATTN_ENV,
+        _enabled,
         h3_attention_backend,
         install_strided_attention,
         shared_qkv_count,
@@ -193,16 +233,32 @@ def _install(
     # the block stack's dtype: the fp32 embedders and heads come first in the parameter order
     dtype = _module_dtype(transformer, skip_fp32 = True)
     target = types.SimpleNamespace(device = dev.type, dtype = dtype, torch_device = str(dev))
-    backend = select_attention_backend(target, None, speed_active = True)
+    from .diffusion_minimax_h3_image import explicit_attention_pick
+
+    # an explicit pick replaces the automatic one; SageAttention is the DiT blocks' own route (install_checkpoint_attention)
+    pick = explicit_attention_pick(attention_backend)
+    request = attention_backend if pick not in (None, "sage") else None
+    backend = select_attention_backend(target, request, speed_active = True)
     try:
-        backend = h3_attention_backend(backend, requested = None, target = target)
+        backend = h3_attention_backend(backend, requested = request, target = target)
     except Exception:  # noqa: BLE001 - keep the generic pick
         pass
+    # an explicit kernel that cannot run keeps the automatic pick (and so the strided processors + QK-RoPE)
+    fallback = explicit_pick_fallback(target, request, speed_active = True)
+    if fallback is not None:
+        try:
+            fallback = h3_attention_backend(fallback, requested = None, target = target)
+        except Exception:  # noqa: BLE001 - keep the generic pick
+            pass
+    strided = not fp16_contract and _enabled(STRIDED_ATTN_ENV)
     engaged = apply_attention_backend(
         pipe,
         backend,
         logger = logger,
         target = target,
+        fallback = fallback,
+        strided_processors = strided,
+        **({"requested": attention_backend} if pick is not None else {}),
         **({"int8_policy": int8_policy} if int8_policy is not None else {}),
     )
     if engaged:
@@ -214,7 +270,7 @@ def _install(
     int8_forced = int8_attention.mode(int8_policy) == "force"
     if (
         (fused or int8_forced)
-        and not fp16_contract
+        and strided
         and install_strided_attention(
             transformer, logger = logger, qk_rope = image_qk_rope_enabled(resident) if fused else False
         )
@@ -244,7 +300,11 @@ def _install(
         from .video_minimax_h3_rowmod import install as install_row_mod
         if install_row_mod(transformer, logger = logger):
             levers.append("h3_row_mod")
-    if "h3_int8_gemm" in levers:
+            from .diffusion_minimax_h3_image_batch import install_batched_row_mod
+            install_batched_row_mod(transformer)
+    # the streamed GEMM keeps the swapped Linears and their parameters (the pinned streamer copies into them), so the
+    # fused SwiGLU serves there too; per call it runs stock while a weight is off the card (producer_linear)
+    if "h3_int8_gemm" in levers or "h3_int8_gemm_streamed" in levers:
         from .video_minimax_h3_ffn import install as install_ffn
         if install_ffn(transformer, device = dev, logger = logger):
             levers.append("h3_fused_swiglu")

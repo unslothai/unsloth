@@ -85,8 +85,14 @@ def patched_sft(_cpu_only_torch):
 
 @pytest.fixture(scope = "module")
 def trl_has_guard(patched_sft):
+    # Whether Unsloth generates the padding-free cap block: TRL 1.0 - 1.17 refuse padding-free with max_length set;
+    # TRL >= 1.18 dropped the refusal, but Zoo's prep still leaves pre-tokenized rows for Unsloth to cap.
+    import trl
+    from packaging.version import Version
     from trl.trainer import sft_trainer
-    return "`max_length` is not enforced" in inspect.getsource(sft_trainer)
+
+    source = inspect.getsource(sft_trainer)
+    return "`max_length` is not enforced" in source or Version(trl.__version__) >= Version("1.18.0")
 
 
 def _load_plain(model_max_seq_length = _MODEL_MAX_SEQ_LENGTH):
@@ -352,6 +358,13 @@ def _tokenized_dataset(tok, with_labels = False):
     if with_labels:
         row["labels"] = list(ids)
     return Dataset.from_list([dict(row) for _ in range(4)])
+
+
+def _tokenized_ids(ids):
+    from datasets import Dataset
+    return Dataset.from_list(
+        [{"input_ids": ids, "attention_mask": [1] * len(ids)} for _ in range(4)]
+    )
 
 
 def _collated_width(trainer):
@@ -638,7 +651,7 @@ def _padding_free_codegen_block():
     from unsloth.models import rl
 
     source = inspect.getsource(rl)
-    start = source.index("if getattr(args, 'padding_free', False) is True")
+    start = source.index("if getattr(args, 'max_length', None) is not None and not (")
     return source[start : source.index("extra_args += max_length_check", start)]
 
 
@@ -2968,6 +2981,117 @@ def test_our_own_wrapper_is_still_handed_straight_back():
     assert not rl._cap_still_holds(wrapper, 32, True), "a different cap must still rescan"
 
 
+def _counted_hf_stream(n, width):
+    import datasets
+
+    pulled = {"rows": 0, "batches": 0}
+
+    def gen():
+        for i in range(n):
+            pulled["rows"] += 1
+            yield {"i": i}
+
+    def tokenize(batch):
+        pulled["batches"] += 1
+        ids = [[(i * 7 + j) % 97 + 1 for j in range(width + i % 5)] for i in batch["i"]]
+        labels = [[-100] * 2 + x[2:] for x in ids]
+        return {"input_ids": ids, "attention_mask": [[1] * len(x) for x in ids], "labels": labels}
+
+    base = datasets.IterableDataset.from_generator(gen)
+    stream = base.map(tokenize, batched = True, batch_size = 1000, remove_columns = ["i"])
+    return stream, pulled
+
+
+def _chain_depth(dataset):
+    depth, step = 0, getattr(dataset, "_ex_iterable", None)
+    while step is not None:
+        depth, step = depth + 1, getattr(step, "ex_iterable", None)
+    return depth
+
+
+def test_a_streamed_eval_split_is_capped_once_per_evaluate():
+    """evaluate() and get_eval_dataloader both cap; the second must trust the first's stream view."""
+    from unsloth.models.rl import _wrap_sft_evaluate_cap
+
+    cap, n = 16, 300
+    stream, pulled = _counted_hf_stream(n, cap + 4)
+    seen = {}
+
+    class Stub:
+        def evaluate(
+            self,
+            eval_dataset = None,
+            **kw,
+        ):
+            return self.get_eval_dataloader(eval_dataset)
+
+        def get_eval_dataloader(
+            self,
+            eval_dataset = None,
+            **kw,
+        ):
+            split = self.eval_dataset if eval_dataset is None else eval_dataset
+            seen["split"] = split
+            seen["pulled_before_read"] = pulled["rows"]
+            seen["rows"] = list(split)
+            return split
+
+    _wrap_sft_evaluate_cap(Stub)
+    stub = Stub()
+    stub.args = _Args(cap, None)
+    stub.eval_dataset = stream
+    reads = []
+    for call in range(4):
+        pulled["rows"] = 0
+        if call % 2:
+            stub.evaluate(eval_dataset = stream)
+        else:
+            stub.evaluate()
+        assert seen["pulled_before_read"] == n, "the cap probed the stream more than once"
+        assert _chain_depth(seen["split"]) == _chain_depth(stream) + 2, "the cap stacked twice"
+        reads.append(seen["rows"])
+    assert stub.eval_dataset is stream, "the stored split was not restored"
+    assert all(r == reads[0] for r in reads), "consecutive evaluations yielded different rows"
+    assert reads[0] and all(len(r["input_ids"]) <= cap for r in reads[0])
+    assert all(len(r["labels"]) == len(r["input_ids"]) for r in reads[0])
+
+
+def test_only_a_stream_the_cap_built_is_trusted_without_a_fingerprint():
+    """A caller's stream can mutate under the same identity, so its mark never skips a rescan."""
+    from datasets import Dataset
+
+    from unsloth.models import rl
+
+    stream, _ = _counted_hf_stream(4, 8)
+    rl._mark_capped(stream, 16, True)
+    assert not rl._cap_still_holds(stream, 16, True), "a caller's stream was trusted by its mark"
+
+    class Plain:
+        pass
+
+    impostor = Plain()
+    impostor.__dict__[rl._CAP_OWN_STREAM_ATTR] = "yes"
+    rl._mark_capped(impostor, 16, True)
+    assert not rl._cap_still_holds(impostor, 16, True), "only the literal True flag counts"
+
+    Stub, seen = _stub_trainer_class()
+    stub = Stub()
+    stub.args = _Args(16, None)
+    stub.evaluate(eval_dataset = stream)
+    built = seen["ds"]
+    assert built is not stream and rl._is_own_stream(built)
+    assert rl._cap_still_holds(built, 16, True)
+    assert not rl._cap_still_holds(built, 32, True), "a different cap must still rescan"
+    assert not rl._cap_still_holds(built, 16, False), "predict's mode must still rescan"
+
+    rows = [{"input_ids": list(range(24)), "attention_mask": [1] * 24} for _ in range(3)]
+    stub.evaluate(eval_dataset = Dataset.from_list(rows))
+    copy = seen["ds"]
+    assert max(len(r) for r in copy["input_ids"]) <= 16
+    assert not rl._is_own_stream(copy), "a map-style copy must stay on the fingerprint path"
+    assert rl._cap_still_holds(copy, 16, True)
+
+
 def test_the_late_evaluation_memo_is_bounded():
     """Each memo entry pins the original split and its capped copy for the trainer's lifetime, so a
     fresh validation subset each epoch grew it until memory ran out; the memo is bounded."""
@@ -3147,3 +3271,92 @@ def test_the_rank_window_degrades_to_a_no_op():
     exec("\n".join(line[8:] for line in lines), scope)
     with scope["_unsloth_rank_first"]():
         pass
+
+
+@pytest.mark.parametrize("mode", ["keep_start", "keep_end"])
+def test_padded_pretokenized_rows_are_truncated(tmp_path, trl_has_guard, mode):
+    if not trl_has_guard:
+        pytest.skip("no guard in this TRL: the block under test is not generated at all")
+    ids = list(range(3, 3 + 2 * _MODEL_MAX_SEQ_LENGTH))
+    trainer = _build(
+        tmp_path,
+        dataset = lambda tok: _tokenized_ids(ids),
+        eval_dataset = _tokenized_ids(ids),
+        padding_free = False,
+        truncation_mode = mode,
+    )
+    kept = ids[:_MODEL_MAX_SEQ_LENGTH] if mode == "keep_start" else ids[-_MODEL_MAX_SEQ_LENGTH:]
+
+    assert trainer.train_dataset[0]["input_ids"] == kept
+    assert trainer.eval_dataset[0]["input_ids"] == kept
+    assert trainer.args.max_length == _MODEL_MAX_SEQ_LENGTH
+    assert trainer.args.padding_free is False
+
+
+def test_an_unpacked_eval_split_beside_a_packed_train_split_is_truncated(tmp_path, trl_has_guard):
+    if not trl_has_guard:
+        pytest.skip("no guard in this TRL: the block under test is not generated at all")
+    ids = list(range(3, 3 + 2 * _MODEL_MAX_SEQ_LENGTH))
+    trainer = _build(
+        tmp_path,
+        dataset = lambda tok: _tokenized_ids(ids),
+        eval_dataset = _tokenized_ids(ids),
+        packing = True,
+        eval_packing = False,
+    )
+
+    assert trainer.eval_dataset[0]["input_ids"] == ids[:_MODEL_MAX_SEQ_LENGTH]
+    assert trainer.args.max_length == _MODEL_MAX_SEQ_LENGTH
+
+
+@pytest.mark.parametrize(
+    "column",
+    [
+        "pixel_values",
+        "input_features",
+        "input_values",
+        "image_pixel_values",
+        "audio_input_features",
+        "audio_values",
+    ],
+)
+def test_padded_media_rows_keep_their_tokens(tmp_path, trl_has_guard, column):
+    from datasets import Dataset
+
+    ids = list(range(3, 3 + 2 * _MODEL_MAX_SEQ_LENGTH))
+    rows = Dataset.from_list([{"input_ids": ids, column: [[0.0]]}] * 4)
+
+    trainer = _build(
+        tmp_path,
+        dataset = lambda tok: rows,
+        eval_dataset = rows,
+        padding_free = False,
+        remove_unused_columns = False,
+    )
+
+    assert trainer.train_dataset[0]["input_ids"] == ids
+    assert trainer.eval_dataset[0]["input_ids"] == ids
+    assert trainer.get_eval_dataloader().dataset[0]["input_ids"] == ids
+
+
+def test_padded_media_eval_rows_still_drop_unsupervised_rows(tmp_path, trl_has_guard):
+    from datasets import Dataset
+
+    ids = list(range(3, 3 + 2 * _MODEL_MAX_SEQ_LENGTH))
+    rows = Dataset.from_list(
+        [
+            {"input_ids": ids, "labels": ids, "pixel_values": [[0.0]]},
+            {"input_ids": ids, "labels": [-100] * len(ids), "pixel_values": [[0.0]]},
+        ]
+    )
+    trainer = _build(
+        tmp_path,
+        dataset = lambda tok: rows,
+        eval_dataset = rows,
+        padding_free = False,
+        remove_unused_columns = False,
+    )
+
+    capped = trainer.get_eval_dataloader().dataset
+    assert len(capped) == 1
+    assert capped[0]["input_ids"] == ids
