@@ -955,6 +955,39 @@ def test_dataset_example_longer_than_the_context_is_refused(env, tmp_path):
     assert "kwargs" not in env
 
 
+def test_dataset_budget_never_cuts_another_prompt(env, tmp_path):
+    data = tmp_path / "qa.jsonl"
+    _write_dataset(
+        data,
+        [
+            {"question": "Repeat.", "answer": "word " * 300},
+            {"question": "Read " * 240, "answer": "a"},
+        ],
+    )
+    result = _run("fake/model", "--tasks", str(data), "--max-seq-length", "512")
+    assert result.exit_code == 2, result.output
+    assert "longest prompt plus its longest answer" in result.output
+    assert "kwargs" not in env
+
+
+@pytest.mark.parametrize("limit", ["1", "0.5"])
+def test_dataset_limit_skips_unselected_examples(env, tmp_path, limit):
+    data = tmp_path / "qa.jsonl"
+    _write_dataset(
+        data,
+        [
+            {"question": "1+1?", "answer": "2"},
+            {"question": "Repeat " * 50, "answer": "word " * 500},
+        ],
+    )
+    out = str(tmp_path / "out")
+    result = _run(
+        "fake/model", "--tasks", str(data), "--max-seq-length", "512", "--limit", limit, "-o", out
+    )
+    assert result.exit_code == 0, result.output
+    assert env["kwargs"]["limit"] == float(limit)
+
+
 def test_custom_dataset_builds_one_task_manager(env, tmp_path):
     data = tmp_path / "qa.jsonl"
     data.write_text('{"question": "q", "answer": "a"}\n')

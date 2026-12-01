@@ -478,13 +478,22 @@ def _stop_sequence(data_file: Path, target_key: str) -> str:
 
 
 def _completion_budget(
-    data_file: Path, input_key: str, target_key: str, tokenizer, max_length: int
+    data_file: Path,
+    input_key: str,
+    target_key: str,
+    tokenizer,
+    max_length: int,
+    limit: Optional[float] = None,
 ) -> int:
     def count(value):
         return len(tokenizer.encode("" if value is None else str(value), add_special_tokens = False))
 
+    rows = _dataset_rows(data_file)
+    if limit is not None:
+        # same selection as lm-eval's get_sample_size: the first N rows
+        rows = rows[: math.ceil(len(rows) * limit) if limit < 1 else int(limit)]
     longest_answer = longest_prompt = 0
-    for number, row in enumerate(_dataset_rows(data_file), 1):
+    for number, row in enumerate(rows, 1):
         prompt = count(row.get(input_key))
         # headroom for the answer tokenizing differently after the prompt
         answer = max(map(count, _gold_options(row.get(target_key))), default = 0) + 16
@@ -496,6 +505,13 @@ def _completion_budget(
             )
         longest_answer = max(longest_answer, answer)
         longest_prompt = max(longest_prompt, prompt)
+    # lm-eval reserves one budget for every example and left-truncates prompts that do not fit
+    if longest_prompt + longest_answer >= max_length:
+        raise ValueError(
+            f"'{data_file.name}' needs about {longest_prompt + longest_answer} tokens for its "
+            f"longest prompt plus its longest answer, more than --max-seq-length {max_length}. "
+            "Raise --max-seq-length so no prompt is cut to make room for the answers."
+        )
     # lm-eval's 256 default, grown to fit the longest answer
     return max(longest_answer, min(256, max_length - longest_prompt))
 
@@ -1129,7 +1145,7 @@ def evaluate(
             data_file = Path(spec["dataset_kwargs"]["data_files"])
             try:
                 budget = _completion_budget(
-                    data_file, input_key, target_key, tokenizer, max_seq_length
+                    data_file, input_key, target_key, tokenizer, max_seq_length, limit
                 )
             except ValueError as e:
                 _fail(str(e))
