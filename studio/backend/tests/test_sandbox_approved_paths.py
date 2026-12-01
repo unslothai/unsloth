@@ -182,3 +182,15 @@ def test_the_card_names_the_grants_only_when_the_os_sandbox_works(host, monkeypa
     assert sandbox_paths_for_card("terminal", {"command": "ls"}, _SESSION, "high") is None
     monkeypatch.setattr(os_sandbox, "cached_tool_capability", lambda tool: None)
     assert sandbox_paths_for_card("terminal", arguments, _SESSION, "high") is None
+
+
+def test_backends_never_receive_a_root_home_or_ancestor_grant(tmp_path, monkeypatch):
+    # tools.py vets every grant; os_sandbox drops the broad ones again before any backend sees them.
+    from core.inference import os_sandbox
+
+    home = tmp_path / "home" / "u"
+    (home / "Documents").mkdir(parents = True)
+    monkeypatch.setenv("HOME", str(home))
+    named = str(home / "Documents")
+    kept = os_sandbox._never_broad_grants((os.sep, str(home), str(home.parent), named, "relative"))
+    assert kept == (named,)
