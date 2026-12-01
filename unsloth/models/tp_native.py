@@ -3661,7 +3661,6 @@ _VOCAB_CHUNK_BYTES = 256 * 2**20
 # Engagement counters, read by tests: whole-logit gathers and vocab-parallel cross entropy calls.
 VOCAB_PARALLEL_CALLS = {"gather": 0, "cross_entropy": 0, "rows": 0, "label_checks": 0}
 _VOCAB_CE_COMPACT_ENV = "UNSLOTH_TP_VOCAB_CE_COMPACT"
-# UNSLOTH_TP_VOCAB_CE_CHECK_LABELS=0 skips the out-of-vocabulary label check of vocab_parallel_cross_entropy.
 _VOCAB_CE_CHECK_LABELS_ENV = "UNSLOTH_TP_VOCAB_CE_CHECK_LABELS"
 
 
@@ -3843,8 +3842,8 @@ def _vocab_ce_compact():
 
 
 def _check_vocab_labels(labels, vocab):
-    """Reject labels outside [0, vocab) other than -100 like F.cross_entropy (no rank owns them: loss += lse).
-    Device assert on GPU / in a trace (no host sync); on CPU every rank holds the same labels, so all raise."""
+    """Reject labels outside [0, vocab) except -100, like F.cross_entropy; no rank owns them, so loss would gain lse.
+    Device assert on CUDA or when compiling (no host sync); on CPU all ranks see the same labels, so all raise."""
     import os
 
     if os.environ.get(_VOCAB_CE_CHECK_LABELS_ENV, "1").strip().lower() in (

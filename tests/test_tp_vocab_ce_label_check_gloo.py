@@ -1,16 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""vocab_parallel_cross_entropy rejects a label outside [0, vocab) like F.cross_entropy. No rank owns such a
-label, so before the check it silently added log-sum-exp to the loss."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 
@@ -54,7 +51,6 @@ def _case(rank, world):
         bad = labels.clone()
         bad[1, 6] = value
         out[name] = run(bad)
-        # The loss main returned: the same labels with the bad one ignored, plus lse at that position.
         os.environ[_ENV] = "0"
         try:
             out[name + "_unchecked"] = run(bad)
@@ -119,7 +115,6 @@ def test_out_of_vocab_label_raises_on_every_rank():
             (status, message), checks = res[name]
             assert status == "IndexError" and checks == 1, (name, res[name])
             assert f"vocabulary of {res['vocab']}" in message, message
-            # Kill switch: the unchecked path still returns a loss (the pre-fix behaviour), with no check counted.
             (status, _), checks = res[name + "_unchecked"]
             assert status == "ok" and checks == 0, (name, res[name + "_unchecked"])
         (status, loss), checks = res["valid"]
