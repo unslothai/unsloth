@@ -16,7 +16,6 @@ export const RAG_SOURCE_UPLOAD_ACCEPT = [
 export const SUPPORTED_SOURCES_HINT =
   "Supported: documents, spreadsheets, slides, e-books, email, text and code files.";
 
-// config.MEDIA_SOURCE_EXTS; chat keeps images and videos as attachments.
 export const RAG_MEDIA_SOURCE_EXTENSIONS = [
   ".png",
   ".jpg",

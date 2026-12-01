@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Image and video RAG sources: pixels embedded by a multimodal GGUF embedder (issue 20478)."""
-
 import io
 import time
 from pathlib import Path
@@ -75,7 +73,6 @@ def test_frame_times_cap_and_spacing(monkeypatch):
     monkeypatch.setattr(config, "VIDEO_MAX_FRAMES", 4)
     assert media.frame_times(2.0) == [0.0]
     assert media.frame_times(12.0) == [0.0, 5.0, 10.0]
-    # Long clips widen the interval rather than exceed the cap.
     assert media.frame_times(400.0) == [0.0, 100.0, 200.0, 300.0]
     assert media.frame_times(0.0) == [0.0]
 
@@ -100,7 +97,6 @@ def test_video_items_one_per_sampled_frame(tmp_path, monkeypatch):
         "[Video] clip.mp4 at 0:02",
     ]
     assert {i.kind for i in items} == {"video"}
-    # Deterministic, so reembed pairs frames with stored chunks.
     again = media.items(str(tmp_path / "clip.mp4"), "clip.mp4")
     assert [i.jpeg for i in again] == [i.jpeg for i in items]
 
@@ -110,7 +106,6 @@ def test_streamed_video_without_duration_is_sampled_past_the_first_frame(tmp_pat
     monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 1.0)
 
     class _Pipe:
-        # No seek: the muxer cannot go back to write a duration, like a browser recording.
         def __init__(self):
             self.buf = io.BytesIO()
 
@@ -192,7 +187,6 @@ def test_video_ingests_one_chunk_per_frame(rag_home, stub_media, tmp_path, monke
 
 
 def test_text_only_embedder_fails_media_with_a_clear_message(rag_home, stub_embeddings, tmp_path):
-    # stub_embeddings pins sentence-transformers, which cannot embed pixels.
     path = _png(tmp_path / "x.png")
     doc_id, job_id = ingestion.start_ingestion(store.kb_scope("K1"), "K1", None, "x.png", path)
     status = _wait(job_id)
@@ -428,7 +422,6 @@ def test_build_cmd_pins_the_image_token_budget_per_device(monkeypatch):
     assert gpu[-4:] == ["--image-min-tokens", "280", "--image-max-tokens", "280"]
     monkeypatch.setattr(config, "EMBED_IMAGE_TOKENS", "140")
     assert backend._build_cmd("bin", "m.gguf", 1, use_gpu = False, mmproj = "p.gguf")[-1] == "140"
-    # Text-only servers and builds without the flag are untouched.
     assert "--image-max-tokens" not in backend._build_cmd("bin", "m.gguf", 1, use_gpu = False)
     monkeypatch.setattr(LlamaServerBackend, "_help_text", staticmethod(lambda b: "usage"))
     assert "--image-max-tokens" not in backend._build_cmd(

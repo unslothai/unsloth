@@ -202,7 +202,6 @@ class LlamaServerBackend:
         # trust_env=False skips HTTP(S)_PROXY; full URLs per request survive a respawn.
         self._client = httpx.Client(timeout = config.EMBED_REQUEST_TIMEOUT_S, trust_env = False)
         self._api_key: str | None = None
-        # Sticky: only users who index media fetch and load the projector.
         self._media_wanted = False
         self._mmproj_path: str | None = None
         atexit.register(self._shutdown)
@@ -715,7 +714,6 @@ class LlamaServerBackend:
         cmd += ["-ngl", "-1" if use_gpu else "0"]
         if mmproj:
             cmd += ["--mmproj", mmproj]
-            # Vision cost scales with the budget (CPU: 11.8 s per image at the default, 1.7 s at 70).
             tokens = config.embed_image_tokens(use_gpu)
             if tokens and "--image-max-tokens" in self._help_text(binary):
                 cmd += ["--image-min-tokens", str(tokens), "--image-max-tokens", str(tokens)]
@@ -851,7 +849,6 @@ class LlamaServerBackend:
         # Pooling read once per spawn: GGUF may change in place; flag and identity must agree.
         pooling = _gguf_pooling(model_path)
         self._model_pooling = pooling
-        # Local lookup only: a spawn never waits on the Hub, and a model without a projector still serves text.
         self._mmproj_path = (
             self._resolve_mmproj(model_path, fetch = False) if self._media_wanted else None
         )
@@ -1214,7 +1211,7 @@ class LlamaServerBackend:
         if repo_dir is None or not repo_dir.name.startswith("models--"):
             raise MediaEmbeddingUnsupported()
         repo_id = repo_dir.name[len("models--") :].replace("--", "/", 1)
-        # Pinned to the model's snapshot: a newer main would land elsewhere and move refs/main.
+        # Pin to the model's snapshot: a newer main would move refs/main.
         revision = root.name
         from huggingface_hub import hf_hub_download, list_repo_files
         from core.inference.llama_cpp import _hf_offline_if_unreachable
@@ -1228,7 +1225,7 @@ class LlamaServerBackend:
                     self._LIST_DEADLINE_S,
                     name = "embed-mmproj-listing",
                 )
-            except Exception as exc:  # noqa: BLE001 - offline or gated: say what is missing
+            except Exception as exc:  # noqa: BLE001
                 raise RuntimeError(
                     f"could not list {repo_id} for its vision projector: {exc}"
                 ) from exc
@@ -1251,7 +1248,6 @@ class LlamaServerBackend:
         model_name = None,
         normalize = True,
     ):
-        """Embed JPEG bytes to (N, dim) float32 in the same space as text, via /embeddings + mmproj."""
         import base64
 
         from .media import MediaEmbeddingUnsupported
@@ -1260,13 +1256,12 @@ class LlamaServerBackend:
         with self._operation(), self._serve_lock:
             self._ensure_ready(model_name)
             if self._mmproj_path is None:
-                # Resolved (and fetched) before the text server is touched, so a refusal leaves text search as it was.
+                # Fetch before restarting: spawn only looks locally, and a refusal skips the restart.
                 self._resolve_mmproj(self._model_path)
                 self._media_wanted = True
                 try:
                     self._restart(model_name)
                 except Exception:
-                    # A build that cannot load the projector must not take text search down with it.
                     self._media_wanted = False
                     self._restart(model_name)
                     raise
@@ -1285,7 +1280,7 @@ class LlamaServerBackend:
                     props = self._server_props() or {}
                     if not (props.get("modalities") or {}).get("vision", True):
                         raise MediaEmbeddingUnsupported()
-                    # Random per server start (prompt injection guard), so read it after every respawn.
+                    # Random per server start (prompt-injection guard): re-read after every respawn.
                     marker = props.get("media_marker") or "<__media__>"
                     payload = {
                         "content": [
@@ -1296,7 +1291,6 @@ class LlamaServerBackend:
                         data = self._post_active("/embeddings", payload, model_name)
                         break
                     except RuntimeError:
-                        # A respawn inside the retry changed the marker.
                         if attempt:
                             raise
                 if not isinstance(data, list) or len(data) != len(batch):

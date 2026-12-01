@@ -1518,7 +1518,6 @@ def encode_media_with_identity(images: list[bytes], *, model_name: str | None = 
     from .media import MediaEmbeddingUnsupported
 
     name = model_name or config.effective_embedding_model()
-    # Decided before building: a text-only backend would otherwise load (or download) just to refuse.
     if _backend_choice(_raw_backend(), name, _forced_backends.get(name)) not in _LLAMA_ALIASES:
         raise MediaEmbeddingUnsupported()
     backend = _get_backend(model_name)

@@ -27,7 +27,6 @@ import { type RagUploadItem, uploadItemFromIntent } from "./use-rag-documents";
 export interface SourceDropOptions {
   onItems: (items: RagUploadItem[]) => void;
   disabledReason?: string;
-  // Knowledge bases index images and videos; a chat's files panel stays text-only.
   allowMedia?: boolean;
 }
 

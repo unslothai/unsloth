@@ -110,7 +110,6 @@ def stale_counts() -> dict:
 
 
 def _media_vectors(rows, stored, model: str, on_progress):
-    # (None, None) falls back to the label text, so a text-only embedder still finds it by name.
     if not rows or any(row["kind"] not in ("image", "video") for row in rows):
         return None, None
     from . import media
@@ -119,7 +118,7 @@ def _media_vectors(rows, stored, model: str, on_progress):
     try:
         items = media.items(path, "") if path and os.path.isfile(path) else []
         stamps = [i.text.rpartition(" at ")[2] for i in items]
-        # A changed frame setting moves the samples; a vector must stay with its stored timestamp.
+        # Changed frame settings move the samples; keep each vector with its stored timestamp.
         if len(items) != len(rows) or (
             rows[0]["kind"] == "video" and stamps != [r["text"].rpartition(" at ")[2] for r in rows]
         ):

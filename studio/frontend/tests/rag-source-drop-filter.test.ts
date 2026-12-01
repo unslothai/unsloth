@@ -89,7 +89,6 @@ test("source files the project picker offers are accepted from a drop", () => {
   assert.equal(isSupportedSourceName("index.php"), true);
 });
 
-// Knowledge bases and projects embed images and videos; a chat drop keeps them as attachments.
 test("knowledge base and project drops accept images and videos, chat does not", () => {
   for (const ext of RAG_MEDIA_SOURCE_EXTENSIONS) {
     assert.equal(isSupportedLibrarySourceName(`clip${ext}`), true, ext);

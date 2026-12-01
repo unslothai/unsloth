@@ -82,7 +82,6 @@ UPLOAD_EXTS = (_PARSEABLE_EXTS & _requested_exts) or set(_PARSEABLE_EXTS)
 # 0 disables the cap; bounds parse + vision work at ingest.
 MAX_UPLOAD_BYTES = int(os.environ.get("RAG_MAX_UPLOAD_BYTES", str(200 * 1024 * 1024)))
 
-# Kept out of UPLOAD_EXTS: linked folders and chat drops stay text-only.
 IMAGE_SOURCE_EXTS = frozenset((".png", ".jpg", ".jpeg", ".webp"))
 VIDEO_SOURCE_EXTS = frozenset((".mp4", ".mov", ".webm", ".mkv", ".m4v"))
 MEDIA_SOURCE_EXTS = IMAGE_SOURCE_EXTS | VIDEO_SOURCE_EXTS
@@ -91,7 +90,6 @@ VIDEO_FRAME_INTERVAL_S = float(os.environ.get("RAG_VIDEO_FRAME_INTERVAL_S", "5")
 VIDEO_MAX_FRAMES = int(os.environ.get("RAG_VIDEO_MAX_FRAMES", "24"))
 EMBED_MMPROJ_VARIANT = os.environ.get("RAG_EMBED_MMPROJ_VARIANT", "Q8_0")
 EMBED_MEDIA_BATCH = int(os.environ.get("RAG_EMBED_MEDIA_BATCH", "8"))
-# Soft tokens per image or frame (EmbeddingGemma 2 takes 70..1120); unset: 280 on a GPU, 70 on CPU.
 EMBED_IMAGE_TOKENS = os.environ.get("RAG_EMBED_IMAGE_TOKENS", "").strip()
 
 

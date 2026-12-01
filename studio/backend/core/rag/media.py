@@ -9,7 +9,6 @@ from dataclasses import dataclass
 
 from . import config
 
-# A small PNG header can claim tens of gigapixels.
 _MAX_PIXELS = 40_000_000
 
 
@@ -43,7 +42,7 @@ def _jpeg(image) -> bytes:
     from PIL import Image
 
     if image.mode != "RGB":
-        # convert("RGB") drops alpha, so transparent pixels turn black; composite on white instead.
+        # convert("RGB") turns transparent pixels black; composite onto white instead.
         rgba = image.convert("RGBA")
         image = Image.new("RGB", rgba.size, "white")
         image.paste(rgba, mask = rgba.getchannel("A"))
@@ -71,7 +70,6 @@ def _image_items(path: str, label: str) -> list[MediaItem]:
 
 
 def frame_times(duration: float) -> list[float]:
-    """Evenly spaced, at most VIDEO_MAX_FRAMES; a clip shorter than one interval still gives one frame."""
     limit = max(1, config.VIDEO_MAX_FRAMES)
     step = max(config.VIDEO_FRAME_INTERVAL_S, duration / limit if duration > 0 else 0.0, 0.1)
     times, t = [], 0.0
@@ -82,7 +80,7 @@ def frame_times(duration: float) -> list[float]:
 
 
 def _open_video(av, path: str):
-    # Never let FFmpeg probe the upload: a renamed HLS / ffconcat playlist would open other files or URLs.
+    # No FFmpeg probing: a renamed HLS/ffconcat playlist could open other files or URLs.
     demuxers = ("mov", "matroska")
     if os.path.splitext(path)[1].lower() in (".webm", ".mkv"):
         demuxers = demuxers[::-1]
@@ -115,11 +113,9 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
             else 0.0
         )
         if not duration and stream.time_base:
-            # Streamed WebM (browser recordings) has no duration header: read packet times, no decoding.
             last = max((p.pts for p in container.demux(stream) if p.pts is not None), default = None)
             duration = float(last * stream.time_base) - start if last is not None else 0.0
         for t in frame_times(duration):
-            # Seek to the keyframe before t, then decode forward: cost is one GOP per frame, not the whole file.
             if stream.time_base:
                 container.seek(int((start + t) / stream.time_base), stream = stream, backward = True)
             frame = None
@@ -138,7 +134,6 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
 
 
 def items(path: str, label: str) -> list[MediaItem]:
-    """Deterministic for a given file, so re-embedding pairs each stored chunk with the same frame."""
     if media_kind(path) == "video":
         return _video_items(path, label)
     return _image_items(path, label)
