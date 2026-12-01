@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import ast
+import logging
 from pathlib import Path
 
 import pytest
@@ -509,3 +510,13 @@ def test_hooks_do_not_keep_the_denoiser_alive(gfx):
         assert ref() is None  # freed by refcount alone, no cycle through the child hooks
     finally:
         gc.enable()
+
+
+def test_child_hooks_keep_cfg_parallel_replica_eligible(gfx):
+    from core.inference import diffusion_multigpu as mg
+
+    model = _RefineFirst()
+    assert mg._hooks_present(model) is None
+    assert wp.install(model, logging.getLogger("t"), family = "moss-image") == 1
+    assert model.text_embedder._forward_pre_hooks
+    assert mg._hooks_present(model) is None

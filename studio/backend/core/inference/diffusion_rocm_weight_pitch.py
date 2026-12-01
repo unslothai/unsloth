@@ -14,6 +14,7 @@ guards its loaded rows the same way; enabled but unreadable keeps every weight c
 
 from __future__ import annotations
 
+import functools
 import os
 import weakref
 from typing import Any, Optional
@@ -145,28 +146,21 @@ def install(
     if pitch(_arch(0)) <= 0:
         return 0
 
-    # Weak: the children's hooks would otherwise keep the whole denoiser alive in a cycle past unload.
-    root_ref = weakref.ref(module)
-
     def hook(mod, args):
-        # The root's own hook pads ``mod`` (as before, so a deepcopied denoiser pads itself); a child's pads its root.
-        root = mod if _HOOK_ATTR in mod.__dict__ else root_ref()
-        if root is None or root.__dict__.get(_HOOK_ATTR) is False:
-            return
         try:
             import torch
             if _must_defer(torch):
                 return  # stay armed: pad on the next eager, non-captured forward
         except Exception:  # noqa: BLE001 - fall through to a single pad attempt
             pass
-        handle = root.__dict__.get(_HOOK_ATTR)
+        handle = mod.__dict__.get(_HOOK_ATTR)
         if handle:
             handle.remove()
-        root.__dict__[_HOOK_ATTR] = False
-        for child_handle in root.__dict__.pop(_CHILD_HOOKS_ATTR, ()):
+        mod.__dict__[_HOOK_ATTR] = False
+        for child_handle in mod.__dict__.pop(_CHILD_HOOKS_ATTR, ()):
             child_handle.remove()
         try:
-            pad_weights(root, logger, family = family)
+            pad_weights(mod, logger, family = family)
         except Exception as exc:  # noqa: BLE001 - every weight is still a valid (padded or contiguous) tensor
             if logger is not None:
                 logger.warning("diffusion.rocm_weight_pitch: skipped: %s", exc)
@@ -174,15 +168,24 @@ def install(
     import torch
 
     module.__dict__[_HOOK_ATTR] = module.register_forward_pre_hook(hook)
-    # A method that calls a child outside forward (MOSS-Image ``refine_text`` -> ``text_embedder``) runs before the
-    # first forward; its compiled blocks would trace on the contiguous weights and fail their stride asserts once the
-    # pad lands. The same one-shot pad on each direct child's first call keeps every trace on the final strides.
+    # MOSS-Image ``refine_text`` calls a child before the first forward: its compiled blocks must trace on the final
+    # strides. A partial over a weakref (no closure) keeps the CFG-parallel replica check accepting the hook.
+    child_hook = functools.partial(_child_hook, weakref.ref(module))
     module.__dict__[_CHILD_HOOKS_ATTR] = [
-        child.register_forward_pre_hook(hook)
+        child.register_forward_pre_hook(child_hook)
         for child in module.children()
         if any(type(m) is torch.nn.Linear for m in child.modules())
     ]
     return 1
+
+
+def _child_hook(root_ref: Any, mod: Any, args: Any) -> None:
+    """Runs the root's one-shot pad hook when a direct child is called first."""
+    root = root_ref()
+    handle = root.__dict__.get(_HOOK_ATTR) if root is not None else None
+    fn = root._forward_pre_hooks.get(handle.id) if handle else None
+    if fn is not None:
+        fn(root, args)
 
 
 def _must_defer(torch: Any) -> bool:
