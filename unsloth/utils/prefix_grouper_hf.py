@@ -380,20 +380,19 @@ def _gdn_tree_ready(model, gdns) -> bool:
     if any(getattr(m, "_unsloth_varlen_wrapped", False) and not _gdn_kwargs_mode(m) for m in gdns):
         return False
     try:
-        from ..models.rl import _patch_tree_recurrent_namespace, _tree_gdn_callers
+        from ..models.rl import _patch_tree_recurrent_namespace, _tree_gdn_plan
     except Exception:
         return False
-    callers = _tree_gdn_callers(model, _GDN_OP_NAMES)
-    if not callers or not all(
-        all(n in fn.__code__.co_names for n in _GDN_OP_NAMES) for fn in callers
-    ):
+    # Matched over everything each layer's forward reaches: transformers >= 5.25 calls causal_conv1d_fn from its
+    # causal_conv1d_forward helper, so the forward itself no longer names the conv.
+    plan = _tree_gdn_plan(model, (_GDN_OP_NAMES,))
+    if not plan:
         return False
-    spaces = []
-    for fn in callers:
-        if all(fn.__globals__ is not space for space in spaces):
-            spaces.append(fn.__globals__)
     ops = {"causal_conv1d_fn": tree_conv_op, "torch_chunk_gated_delta_rule": tree_chunk_op}
-    return all(_patch_tree_recurrent_namespace(space, ops) for space in spaces)
+    return all(
+        _patch_tree_recurrent_namespace(space, {name: ops[name] for name in names})
+        for space, names in plan
+    )
 
 
 def _gdn_kwargs_mode(module) -> bool:
