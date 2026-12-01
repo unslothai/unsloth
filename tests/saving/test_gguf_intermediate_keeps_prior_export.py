@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """A throwaway GGUF intermediate never replaces a file already in the output directory. A Q4-only
-(or F16 + Q4) export converts to BF16 first, and F16 under UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK=1 on fp16 hardware; placing it
+(or F16 + Q4) export converts to BF16 first (F16 on fp16 hardware under the fallback); placing it
 replaced a prior `.BF16.gguf` / `.F16.gguf` export, and the cleanup then deleted it."""
 
 from __future__ import annotations

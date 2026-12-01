@@ -2700,7 +2700,7 @@ _DIRECT_CONVERT_OUTTYPES = ("f32", "f16", "bf16", "q8_0")
 
 
 def _gguf_drops_bf16() -> bool:
-    """True only under UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK=1 on hardware without bf16 (or when the probe fails). The GGUF tools run on the CPU, so a bf16 GGUF needs no bf16 GPU; f16 would turn |w| > 65504 into inf and tiny weights into zero."""
+    """True only with UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK=1 on hardware without bf16 (or a failing probe). GGUF tools run on CPU, so a bf16 GGUF needs no bf16 GPU; f16 would overflow |w| > 65504."""
     if os.environ.get("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", "0") != "1":
         return False
     try:
@@ -4892,7 +4892,7 @@ def _hub_cache_directory():
 
 
 def _gguf_source_dtype(model):
-    """The initial-conversion dtype `save_to_gguf` will use, including its bf16 drop. It must match: `estimate_gguf_export_bytes` omits a requested output equal to that dtype, so a mismatch undercounts a whole checkpoint."""
+    """Initial-conversion dtype `save_to_gguf` uses, bf16 drop included. Must match: `estimate_gguf_export_bytes` omits a requested output equal to it, so a mismatch undercounts a whole checkpoint."""
     try:
         model_dtype = dtype_from_config(model.config)
         if type(model_dtype) is str:
@@ -4934,7 +4934,7 @@ def _preflight_gguf_disk(
             first_conversion = _choose_first_conversion(
                 methods, model_dtype, has_imatrix = has_imatrix
             )
-        # Runs after both branches: a caller-supplied "bf16" never reaches _choose_first_conversion.
+        # Keep outside the branch: a caller-supplied "bf16" skips _choose_first_conversion.
         if first_conversion == "bf16" and _gguf_drops_bf16():
             first_conversion = "f16"
         need = estimate_gguf_export_bytes(
