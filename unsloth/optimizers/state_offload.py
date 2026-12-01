@@ -1,14 +1,22 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Optimizer-state-only CPU offload (UNSLOTH_OFFLOAD_OPTIMIZER_STATE=1).
+"""UNSLOTH_OFFLOAD_OPTIMIZER_STATE=1: state on host, chunked to GPU in step; parameter-local only.
 
-State lives in pinned host memory between steps and visits the GPU only inside optimizer.step,
-so peak memory is max(activations, optimizer state) instead of their sum. The step runs in chunks
-of UNSLOTH_OFFLOAD_OPTIMIZER_STATE_CHUNK_MB (default 1024) of state, so the step itself never holds
-all of it on device either (parameter-local optimizers only, see _CHUNK_SAFE_MODULES).
-"""
+On CUDA the chunk copies overlap the step through a fixed staging ring no larger than one serial
+chunk (UNSLOTH_OFFLOAD_OPTIMIZER_STATE_OVERLAP=0 keeps them serial).
 
+UNSLOTH_OFFLOAD_OPTIMIZER_STATE_RESIDENT = auto keeps the largest weights' state on the GPU within the
+memory the first steps left unused (minus max(1 GiB, 5%)), or = <GiB> as the budget. Sized once: batches that
+later grow can run out of memory, so use a fixed budget when shapes vary.
+
+UNSLOTH_OFFLOAD_OPTIMIZER_STATE_SEGMENT_MB (default 64, 0 = off): bfloat16 stochastic rounding steps a weight
+with larger state in element ranges, bitwise identical, so its copies overlap the step.
+
+UNSLOTH_OFFLOAD_OPTIMIZER_STATE_ZERO_COPY=1 (opt-in, CUDA, torch.optim steps): the step runs on device aliases of the
+pinned host state; between steps the state is plain host tensors, as without it. Anything it cannot alias uses the ring."""
+
+import contextlib
 import copy
 import os
 
@@ -40,6 +48,73 @@ def optimizer_state_offload_enabled():
     return os.environ.get(_ENV, "0").strip().lower() in ("1", "true", "yes", "on")
 
 
+def _overlap_enabled():
+    return os.environ.get(_ENV + "_OVERLAP", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _zero_copy_enabled():
+    return os.environ.get(_ENV + "_ZERO_COPY", "0").strip().lower() in ("1", "true", "yes", "on")
+
+
+class _HostMapping:
+    """__cuda_array_interface__ over pinned host memory; unified addressing maps it at the same device pointer."""
+
+    def __init__(self, host):
+        self.host = host  # keeps the host buffer alive for the alias's lifetime
+        self.__cuda_array_interface__ = {
+            "shape": (host.numel() * host.element_size(),),
+            "typestr": "|u1",
+            "data": (host.data_ptr(), False),
+            "version": 3,
+            "strides": None,
+        }
+
+
+def _device_alias(host, device):
+    if not host.is_pinned() or not host.is_contiguous() or host.numel() == 0:
+        return None
+    try:
+        with torch.cuda.device(device):
+            raw = torch.as_tensor(_HostMapping(host), device = device)
+    except Exception:
+        return None
+    if raw.data_ptr() != host.data_ptr() or raw.device != device:
+        return None
+    return raw.view(host.dtype).view(host.shape)
+
+
+def _resident_setting():
+    value = os.environ.get(_ENV + "_RESIDENT", "0").strip().lower()
+    if value in ("", "0", "false", "no", "off"):
+        return None
+    if value in ("1", "auto", "true", "yes", "on"):
+        return "auto"
+    try:
+        gib = float(value)
+    except ValueError:
+        return None
+    return int(gib * 2**30) if gib > 0 else None
+
+
+def _segment_bytes():
+    try:
+        mb = float(os.environ.get(_ENV + "_SEGMENT_MB", "64"))
+    except ValueError:
+        return 0
+    return int(mb * 2**20) if mb > 0 else 0
+
+
+_HINTED = False  # the unused-GPU-memory hint prints once per process
+
+# Element ranges are multiples of the one-pass kernel's block.
+_SEGMENT_ALIGN = 1024
+
+
+_RING_ALIGN = 512
+_RING_PARTS = 4
+_RING_SEGMENT_BYTES = 64 << 20
+
+
 def _innermost(optimizer):
     # accelerate's AcceleratedOptimizer is itself an Optimizer subclass wrapping .optimizer.
     while isinstance(getattr(optimizer, "optimizer", None), torch.optim.Optimizer):
@@ -57,11 +132,19 @@ _CHUNK_SAFE_MODULES = (
 )
 
 
-def _chunk_safe(optimizer):
+def _grad_only_step(optimizer):
     for cls in type(optimizer).__mro__:
         if "step" in vars(cls):
             return cls.__module__.startswith(_CHUNK_SAFE_MODULES)
     return False
+
+
+def _chunk_safe(optimizer):
+    # Q-GaLore weight_quant swaps p.data for a one element placeholder inside step, so the full
+    # size gradients hidden between chunks can no longer be put back on it.
+    if any(group.get("weight_quant", False) for group in optimizer.param_groups):
+        return False
+    return _grad_only_step(optimizer)
 
 
 def _tensor_attrs(value):
@@ -88,6 +171,27 @@ def _held_tensors(value):
     return [t for _, t in _tensor_attrs(value)]
 
 
+def _local(tensor):
+    """This rank's shard of a DTensor (FSDP2), whose numel() is the global one; else the tensor."""
+    if DTensor is not None and isinstance(tensor, DTensor):
+        return tensor._local_tensor
+    return tensor
+
+
+def _with_local(value, local):
+    """`local` in the place of `value`: a DTensor keeps its wrapper (DCP sees the stock layout)."""
+    if DTensor is not None and isinstance(value, DTensor):
+        value = copy.copy(value)
+        value._local_tensor = local
+        return value
+    return local
+
+
+def _local_nbytes(tensor):
+    local = _local(tensor)
+    return local.numel() * local.element_size()
+
+
 def _source_device(local, param, key, device_of):
     if local.device.type != "cpu":
         return local.device
@@ -100,6 +204,123 @@ def _synchronize(device):
     if sync is not None:
         # torch.mps.synchronize takes no device argument.
         sync() if device.type == "mps" else sync(device)
+
+
+def _plain_copy_source(tensor, host):
+    # A tensor the side stream can copy straight into `host` (no temporary on that stream).
+    return (
+        type(tensor) is torch.Tensor
+        and tensor.device.type == "cuda"
+        and tensor.dtype == host.dtype
+        and tensor.shape == host.shape
+        and tensor.is_contiguous()
+    )
+
+
+class _Ring:
+    """Device staging buffer: copies in on one side stream, out on another, events order reuse.
+    Nothing is allocated on a side stream (record_stream only on state a step replaced)."""
+
+    def __init__(self, device, capacity, streams):
+        self.device, self.capacity = device, capacity
+        self.compute = torch.cuda.current_stream(device)
+        self.h2d, self.d2h = streams
+        self.buffer = torch.empty(capacity, dtype = torch.uint8, device = device)
+        # The buffer may reuse memory the compute stream is still working on.
+        self.h2d.wait_stream(self.compute)
+        self.d2h.wait_stream(self.compute)
+        self.head = 0
+        self.live = []
+        self.done = []  # (start, end, event) of copied out ranges, in copy order
+
+    def place(self, tensors):
+        """Copy [(param, key, host, padded bytes)] in: (views, ready event, range), or None if full."""
+        nbytes = sum(t[3] for t in tensors)
+        start = 0 if self.head + nbytes > self.capacity else self.head
+        end = start + nbytes
+        if any(s < end and start < e for s, e in self.live):
+            return None
+        last = -1
+        for i, (s, e, _) in enumerate(self.done):
+            if s < end and start < e:
+                last = i
+        if last >= 0:
+            # Copies out finish in order, so the newest overlapping one covers the older ones.
+            self.h2d.wait_event(self.done[last][2])
+            self.done = self.done[last + 1 :]
+        views, offset = [], start
+        with torch.cuda.stream(self.h2d):
+            for p, key, host, n, *whole in tensors:
+                raw = self.buffer[offset : offset + host.numel() * host.element_size()]
+                view = raw.view(host.dtype).view(host.shape)
+                view.copy_(host, non_blocking = True)
+                # host may be a range of the state's buffer: the state gets whole back.
+                views.append((p, key, host, view, offset, n, whole[0] if whole else host))
+                offset += n
+        ready = torch.cuda.Event()
+        ready.record(self.h2d)
+        self.live.append((start, end))
+        self.head = end
+        return views, ready, (start, end)
+
+    def use(self, placed, state):
+        views, ready, _ = placed
+        self.compute.wait_event(ready)
+        for p, key, _, view, *_ in views:
+            state[p][key] = _with_local(state[p][key], view)
+
+    def copy_out(self, placed, state):
+        views, _, (start, end) = placed
+        stepped = torch.cuda.Event()
+        stepped.record(self.compute)
+        self.d2h.wait_event(stepped)
+        segment, copied = start, 0
+        with torch.cuda.stream(self.d2h):
+            for p, key, host, view, offset, n, whole in views:
+                current = state[p].get(key)
+                local = _local(current)
+                if local is view:
+                    host.copy_(view, non_blocking = True)
+                elif _plain_copy_source(local, host):
+                    # Replaced by the step (bfloat16 stochastic rounding stores new moments).
+                    host.copy_(local, non_blocking = True)
+                    local.record_stream(self.d2h)
+                else:
+                    continue
+                state[p][key] = _with_local(current, whole)
+                copied += n
+                if copied >= _RING_SEGMENT_BYTES:
+                    event = torch.cuda.Event()
+                    event.record(self.d2h)
+                    self.done.append((segment, offset + n, event))
+                    segment, copied = offset + n, 0
+        event = torch.cuda.Event()
+        event.record(self.d2h)
+        self.done.append((segment, end, event))
+        self.live.remove((start, end))
+
+    def close(self):
+        # The buffer goes back to the compute stream's pool only after every copy.
+        self.compute.wait_stream(self.h2d)
+        self.compute.wait_stream(self.d2h)
+        self.buffer = None
+
+
+class _Sequence:
+    __slots__ = ("ring", "parts", "placed", "next", "current", "stopped", "segments")
+
+    def __init__(
+        self,
+        ring,
+        parts,
+        segments = None,
+    ):
+        self.ring, self.parts = ring, parts
+        self.placed = []
+        self.next = 0
+        self.current = None
+        self.stopped = False
+        self.segments = segments or {}  # param -> [(start, end)] element ranges, one step call each
 
 
 class _StateOffloader:
@@ -119,6 +340,124 @@ class _StateOffloader:
         self.inside = False
         self.hidden = None
         self.pending = set()
+        self.overlapped_steps = 0
+        self.streams = None
+        self.sequence = None
+        self.ring_oom_fallbacks = 0
+        self.zero_copy_steps = 0
+        self.zero_copy_failed = False
+        self.aliases = {}
+        self.resident = set()
+        self.params = [p for group in optimizer.param_groups for p in group["params"]]
+        self.resident_bytes = 0
+        self.resident_decided = False
+        self.stepped = False
+        self.last_params = None
+
+    def _resident_candidates(self):
+        by_param = {}
+        for (param, key), device in self.offloaded.items():
+            by_param.setdefault(param, []).append((key, device))
+        device, out = None, []
+        for param, entries in by_param.items():
+            if param in self.resident or any(isinstance(key, tuple) for key, _ in entries):
+                continue
+            devices = {d for _, d in entries}
+            if len(devices) != 1:
+                continue
+            (here,) = devices
+            if here.type != "cuda":
+                continue
+            if device is None:
+                device = here
+            elif here != device:
+                return None, []
+            nbytes = sum(
+                self.buffers[(param, key)].numel() * self.buffers[(param, key)].element_size()
+                for key, _ in entries
+                if (param, key) in self.buffers
+            )
+            out.append((nbytes, param))
+        return device, out
+
+    def _decide_resident(self):
+        """Once: keep the largest weights' state on the GPU within the unused memory (or the given budget)."""
+        if self.resident_decided or not self.stepped or self.sequence is not None:
+            return
+        # Per-weight steps: wait until every weight with a gradient has state.
+        state = self.optimizer.state
+        if any(p.grad is not None and not state.get(p) for p in self.params):
+            return
+        setting = _resident_setting()
+        self.resident_decided = True
+        if not torch.cuda.is_available():
+            return
+        device, candidates = self._resident_candidates()
+        if device is None or not candidates:
+            return
+        budget = setting if setting not in (None, "auto") else self._unused_gpu_bytes(device)
+        if budget is None:
+            return
+        if setting is None:
+            global _HINTED
+            if budget >= 1 << 30 and not _HINTED:
+                _HINTED = True
+                print(
+                    f"Unsloth: {budget / 2**30:.1f} GB of GPU memory stayed unused while optimizer state is offloaded; "
+                    "UNSLOTH_OFFLOAD_OPTIMIZER_STATE_RESIDENT=auto keeps that much state on the GPU (faster steps)."
+                )
+            return
+        chosen, used = [], 0
+        for nbytes, param in sorted(candidates, key = lambda c: -c[0]):
+            if used + nbytes <= budget:
+                chosen.append(param)
+                used += nbytes
+        if not chosen:
+            return
+        self._pin_resident(chosen)
+        streamed = sum(n for n, _ in candidates) - used
+        print(
+            f"Unsloth: keeping {used / 2**30:.2f} GB of optimizer state on the GPU ({len(chosen)} weights), "
+            f"{streamed / 2**30:.2f} GB stays on the host (UNSLOTH_OFFLOAD_OPTIMIZER_STATE_RESIDENT)."
+        )
+
+    def _unused_gpu_bytes(self, device):
+        try:
+            free, total = torch.cuda.mem_get_info(device)
+        except Exception:
+            return None
+        reserved = torch.cuda.memory_reserved(device)
+        peak = torch.cuda.max_memory_reserved(device)
+        try:
+            total = min(total, int(torch.cuda.get_per_process_memory_fraction(device) * total))
+        except Exception:
+            pass
+        return min(free + reserved, total) - peak - max(1 << 30, int(0.05 * total))
+
+    def _pin_resident(self, params):
+        params = [p for p in params if p in self.optimizer.state]
+        self.resident.update(params)
+        self.restore(params)
+        mine = set(params)
+        for entry in [k for k in self.offloaded if k[0] in mine]:
+            self.offloaded.pop(entry, None)
+            # Recycle a pinned buffer only after the non_blocking copy reading it.
+            self.buffers.pop(entry, None)
+            self.aliases.pop(entry, None)
+        self.resident_bytes = sum(
+            _local_nbytes(t)
+            for p in self.resident
+            for v in self.optimizer.state.get(p, {}).values()
+            for t in _held_tensors(v)
+            if _local(t).device.type != "cpu"
+        )
+        self.offloaded_bytes = sum(b.numel() * b.element_size() for b in self.buffers.values())
+        empty = getattr(torch._C, "_host_emptyCache", None)
+        if callable(empty) and params:
+            # Return freed pinned buffers to the OS once copies are done.
+            for device in {p.device for p in params if p.device.type == "cuda"}:
+                _synchronize(device)
+            empty()
 
     def _host_buffer(self, param, key, src):
         buffer = self.buffers.get((param, key))
@@ -146,10 +485,11 @@ class _StateOffloader:
         params = None,
         device_of = None,
     ):
-        # device_of(param, key, tensor) names the device of state that is already on the host
-        # (a checkpoint just loaded there), None to leave it host-only.
+        # device_of returns the device for host-resident state, or None to leave it host-only.
         devices = set()
         for param, state in self._states(params):
+            if param in self.resident:
+                continue
             for key, value in list(state.items()):
                 if isinstance(value, (list, tuple)):
                     items = list(value)
@@ -242,8 +582,10 @@ class _StateOffloader:
         groups = {p: g for g in self.optimizer.param_groups for p in g["params"]}
         for p in params:
             held = [t for v in state.get(p, {}).values() for t in _held_tensors(v)]
-            if held:
-                nbytes = sum(v.numel() * v.element_size() for v in held)
+            if p in self.resident:
+                nbytes = 0  # already on the device
+            elif held:
+                nbytes = sum(_local_nbytes(v) for v in held)
             else:
                 # Not stepped yet: two moments, a third with amsgrad or centered RMSprop with
                 # momentum (square_avg, momentum_buffer, grad_avg), at least fp32 each.
@@ -255,7 +597,7 @@ class _StateOffloader:
                     or "ademamix" in type(self.optimizer).__name__.lower()
                 )
                 moments = 3 if third else 2
-                nbytes = moments * max(p.element_size(), 4) * p.numel()
+                nbytes = moments * max(p.element_size(), 4) * _local(p).numel()
             if chunk and size + nbytes > self.chunk_bytes:
                 chunks.append(chunk)
                 chunk, size = [], 0
@@ -268,14 +610,38 @@ class _StateOffloader:
     def _pre_step(self, optimizer, args, kwargs):
         if self.inside:
             return
+        self.last_params = None
+        self._decide_resident()
         # torch passes the step's own args to hooks, self included.
         has_self = bool(args) and args[0] is optimizer
         rest = args[1:] if has_self else args
         closure = rest[0] if rest else kwargs.get("closure")
         # A closure recomputes the loss on every call, so it must run once over all parameters.
         if closure is not None or not _chunk_safe(optimizer):
-            self.restore()
-            return
+            if self.sequence is not None:
+                self._sequence_end(self.sequence)
+            if closure is not None or not _grad_only_step(optimizer):
+                self.restore()
+                return
+
+            # Unchunked weight_quant Q-GaLore still skips parameters without a gradient. Select
+            # them from the step's closure, after later pre hooks that may create gradients.
+            def _restore_active():
+                self.restore(
+                    [
+                        p
+                        for group in optimizer.param_groups
+                        for p in group["params"]
+                        if p.grad is not None
+                    ]
+                )
+                return None
+
+            if rest:
+                rest = (_restore_active,) + tuple(rest[1:])
+            else:
+                kwargs = dict(kwargs, closure = _restore_active)
+            return ((optimizer,) + tuple(rest) if has_self else tuple(rest)), kwargs
 
         # Chunk-safe steps call a closure first, before any update, so the chunked updates run
         # after every step pre hook (registered later ones too), as a plain step would.
@@ -289,32 +655,391 @@ class _StateOffloader:
             kwargs = dict(kwargs, closure = _chunked_updates)
         return ((optimizer,) + tuple(rest) if has_self else tuple(rest)), kwargs
 
+    def _ring_tensors(self, params):
+        """(device, {param: [(param, key, host, padded bytes)]}) for one CUDA device, or None to stay
+        serial (ROCm, CPU, first step, nested state, pageable memory, kill switch). FSDP2 DTensor
+        state is staged by its local shard, the only part this rank holds."""
+        if not _overlap_enabled() or not self.pin_memory:
+            return None
+        if getattr(torch.version, "hip", None) or not torch.cuda.is_available():
+            return None
+        state = self.optimizer.state
+        device = None
+        sizes = {}
+        for p in params:
+            if p in self.resident:
+                sizes[p] = []  # its state is on the device: nothing to stage
+                continue
+            entries = state.get(p)
+            if not entries:
+                return None
+            tensors = []
+            for key, value in entries.items():
+                if not isinstance(value, torch.Tensor):
+                    if _held_tensors(value):
+                        return None
+                    continue
+                value = _local(value)
+                target = self.offloaded.get((p, key))
+                if target is None:
+                    if value.device.type != "cpu":
+                        return None
+                    continue
+                if value is not self.buffers.get((p, key)) or target.type != "cuda":
+                    return None
+                if device is None:
+                    device = target
+                elif target != device:
+                    return None
+                nbytes = value.numel() * value.element_size()
+                tensors.append((p, key, value, -(-nbytes // _RING_ALIGN) * _RING_ALIGN))
+            sizes[p] = tensors
+        if device is None:
+            return None
+        if device.index is None:
+            device = torch.device("cuda", torch.cuda.current_device())
+        return device, sizes
+
+    def _streams(self, device):
+        if self.streams is None or self.streams[0].device != device:
+            self.streams = (torch.cuda.Stream(device), torch.cuda.Stream(device))
+        return self.streams
+
+    def _new_ring(self, device, capacity):
+        """The staging ring, or None (serial copies) if its one contiguous block hits OOM (fragmentation)."""
+        try:
+            return _Ring(device, capacity, self._streams(device))
+        except torch.cuda.OutOfMemoryError:
+            self.ring_oom_fallbacks += 1
+            return None
+
+    def _ring_plan(self, params, chunks):
+        found = self._ring_tensors(params)
+        if found is None:
+            return None
+        device, sizes = found
+        nbytes = {p: sum(t[3] for t in sizes[p]) for p in params}
+        # As large as the biggest serial chunk, so device staging never grows.
+        capacity = max(sum(nbytes[p] for p in chunk) for chunk in chunks)
+        target = max(capacity // _RING_PARTS, 1)
+        parts, part, size = [], [], 0
+        for p in params:
+            if part and size + nbytes[p] > target:
+                parts.append(part)
+                part, size = [], 0
+            part.append(p)
+            size += nbytes[p]
+        if part:
+            parts.append(part)
+        if len(parts) <= 1 or capacity <= 0:
+            return None
+        return device, capacity, [(part, [t for p in part for t in sizes[p]]) for part in parts]
+
+    def _step_ring(self, optimizer, step, args, kwargs, params, grads, plan, ring, devices):
+        """Chunked step with neighbouring parts' copies overlapping each part's step; same updates."""
+        device, capacity, parts = plan
+        state = self.optimizer.state
+        grad_of = dict(zip(params, grads))
+        devices.add(device)
+        for p in params:
+            p.grad = None
+        placed = []
+        try:
+            for index, (members, _) in enumerate(parts):
+                while len(placed) < len(parts):
+                    slot = ring.place(parts[len(placed)][1])
+                    if slot is None:
+                        break
+                    placed.append(slot)
+                ring.use(placed[index], state)
+                for p in members:
+                    p.grad = grad_of[p]
+                step(optimizer, *args, **kwargs)
+                for p in members:
+                    p.grad = None
+                ring.copy_out(placed[index], state)
+                placed[index] = None
+                # State the step added, or could not copy on the side stream.
+                devices |= self.offload(members)
+        finally:
+            ring.close()
+            for p, g in grad_of.items():
+                p.grad = g
+        self.overlapped_steps += 1
+
+    def _staged_bytes(self, param, sizes):
+        if param not in self.resident:
+            return sum(t[3] for t in sizes[param])
+        held = [t for v in self.optimizer.state.get(param, {}).values() for t in _held_tensors(v)]
+        return sum(-(-_local_nbytes(t) // _RING_ALIGN) * _RING_ALIGN for t in held)
+
+    def segments_of(self, param):
+        sequence = self.sequence
+        return sequence.segments.get(param) if sequence is not None else None
+
+    def _only_own_step_hooks(self):
+        """Ranges only when no other step hooks: data-parallel sync / idle-expert hooks must run once per weight."""
+        return all(
+            getattr(h, "__self__", None) is self
+            for name in ("_optimizer_step_pre_hooks", "_optimizer_step_post_hooks")
+            for h in getattr(self.optimizer, name, {}).values()
+        )
+
+    def _segment(self, batches, sizes, segmentable):
+        limit = _segment_bytes() if callable(segmentable) and self._only_own_step_hooks() else 0
+        parts, segments = [], {}
+        for batch in batches:
+            tensors = [t for p in batch for t in sizes[p]]
+            p = batch[0]
+            full = [t for t in tensors if t[2].shape == p.shape]
+            scalar = [t for t in tensors if t[2].numel() == 1 and t[2].shape != p.shape]
+            per_element = sum(t[2].element_size() for t in full)
+            if (
+                not limit
+                or len(batch) != 1
+                or sum(t[3] for t in tensors) <= limit
+                or not full
+                or len(full) + len(scalar) != len(tensors)
+                or any(not t[2].is_contiguous() for t in full)
+                or not segmentable(p)
+            ):
+                parts.append((list(batch), tensors))
+                continue
+            numel = p.numel()
+            step = max(_SEGMENT_ALIGN, (limit // per_element) // _SEGMENT_ALIGN * _SEGMENT_ALIGN)
+            ranges = [(a, min(a + step, numel)) for a in range(0, numel, step)]
+            for i, (a, b) in enumerate(ranges):
+                part = [
+                    (
+                        q,
+                        key,
+                        host.view(-1)[a:b],
+                        -(-(b - a) * host.element_size() // _RING_ALIGN) * _RING_ALIGN,
+                        host,
+                    )
+                    for q, key, host, _ in full
+                ]
+                parts.append(([p], part + (scalar if i == 0 else [])))
+            segments[p] = ranges
+        return parts, segments
+
+    @contextlib.contextmanager
+    def pipelined(
+        self,
+        batches,
+        segmentable = None,
+    ):
+        """Step calls for these batches follow in order (bf16 stochastic rounding: one weight per call):
+        prefetch the next batches' state while each steps, one sync at the end instead of per call.
+        segmentable(param) says the caller can step param one element range per call (segments_of)."""
+        found = None
+        self._decide_resident()
+        flat = [p for batch in batches for p in batch]
+        if self.sequence is None and len(batches) > 1 and len({id(p) for p in flat}) == len(flat):
+            found = self._ring_tensors(flat)
+        if found is None:
+            yield
+            return
+        device, sizes = found
+        parts, segments = self._segment(batches, sizes, segmentable)
+        largest = max(sum(t[3] for t in tensors) for _, tensors in parts)
+        # Capped at the largest whole batch; room for _RING_PARTS of the largest staged part so copies overlap.
+        whole = max(sum(self._staged_bytes(p, sizes) for p in batch) for batch in batches)
+        capacity = min(max(whole, largest), _RING_PARTS * largest)
+        if capacity <= 0:
+            yield
+            return
+        ring = self._new_ring(device, capacity)
+        if ring is None:
+            yield
+            return
+        sequence = _Sequence(ring, parts, segments)
+        self.sequence = sequence
+        try:
+            yield
+            complete = (
+                not sequence.stopped and sequence.current is None and sequence.next == len(parts)
+            )
+        finally:
+            self._sequence_end(sequence)
+        if complete:
+            self.overlapped_steps += 1
+
+    def _sequence_end(self, sequence):
+        if sequence.stopped:
+            return
+        sequence.stopped = True
+        if self.sequence is sequence:
+            self.sequence = None
+        current = sequence.current
+        if current is not None and sequence.placed[current] is not None:
+            # Restore a raised call's staged state first (a range has no buffer of its own).
+            sequence.ring.copy_out(sequence.placed[current], self.optimizer.state)
+            sequence.placed[current] = None
+            sequence.current = None
+        sequence.ring.close()
+        # Anything an error or an unexpected call left on the device.
+        self.finish({sequence.ring.device} | self.offload())
+
+    def _sequence_take(self, params):
+        """Serve this step call from the sequence; False (sequence ended) if it is not the next batch."""
+        sequence = self.sequence
+        index = sequence.next
+        expected = sequence.parts[index][0] if index < len(sequence.parts) else None
+        if (
+            sequence.current is not None
+            or expected is None
+            or len(expected) != len(params)
+            or any(a is not b for a, b in zip(expected, params))
+        ):
+            self._sequence_end(sequence)
+            return False
+        ring = sequence.ring
+        while len(sequence.placed) < len(sequence.parts):
+            slot = ring.place(sequence.parts[len(sequence.placed)][1])
+            if slot is None:
+                break
+            sequence.placed.append(slot)
+        ring.use(sequence.placed[index], self.optimizer.state)
+        sequence.current = index
+        sequence.next = index + 1
+        return True
+
+    def _zero_copy_plan(self, optimizer, params):
+        """[(param, key, host, alias)] for params' offloaded state, or None when the ring must stage it."""
+        if not _zero_copy_enabled() or self.zero_copy_failed or not self.pin_memory:
+            return None
+        if getattr(torch.version, "hip", None) or not torch.cuda.is_available():
+            return None
+        # bf16 stochastic rounding replaces the instance's step; the class step below would bypass it.
+        if getattr(optimizer, "_unsloth_bf16_stochastic_rounding", None) is not None:
+            return None
+        # Only torch.optim steps: their kernels take the state as plain device tensors.
+        for cls in type(optimizer).__mro__:
+            if "step" in vars(cls):
+                if not cls.__module__.startswith("torch.optim."):
+                    return None
+                break
+        state = optimizer.state
+        plan = []
+        for p in params:
+            if p in self.resident:
+                continue
+            entries = state.get(p)
+            if not entries:
+                return None
+            for key, value in entries.items():
+                if not isinstance(value, torch.Tensor):
+                    if _held_tensors(value):
+                        return None
+                    continue
+                target = self.offloaded.get((p, key))
+                if target is None:
+                    if value.device.type != "cpu":
+                        return None
+                    continue
+                if type(value) is not torch.Tensor or value is not self.buffers.get((p, key)):
+                    return None
+                if target.type != "cuda":
+                    return None
+                if target.index is None:
+                    target = torch.device("cuda", torch.cuda.current_device())
+                cached = self.aliases.get((p, key))
+                if cached is not None and cached[0] is value and cached[1].device == target:
+                    alias = cached[1]
+                else:
+                    alias = _device_alias(value, target)
+                    if alias is None:
+                        self.zero_copy_failed = True
+                        self.aliases.clear()
+                        return None
+                    self.aliases[(p, key)] = (value, alias)
+                plan.append((p, key, value, alias))
+        return plan
+
+    def _step_zero_copy(self, optimizer, step, args, kwargs, params, plan):
+        """Step over the mapped host state one chunk at a time: foreach temporaries scale with each call."""
+        state = optimizer.state
+        grads = [p.grad for p in params]
+        try:
+            for p, key, _, alias in plan:
+                state[p][key] = alias
+            for chunk in self._chunks(params):
+                members = set(chunk)
+                for p, g in zip(params, grads):
+                    p.grad = g if p in members else None
+                step(optimizer, *args, **kwargs)
+        finally:
+            for p, g in zip(params, grads):
+                p.grad = g
+            for p, key, host, alias in plan:
+                current = state[p].get(key)
+                if (
+                    current is not alias
+                    and isinstance(current, torch.Tensor)
+                    and current is not host
+                ):
+                    # Replaced by the step: copy the new tensor back into the host buffer.
+                    host.copy_(current, non_blocking = True)
+                state[p][key] = host
+        self.zero_copy_steps += 1
+
     def _step_chunks(self, optimizer, args, kwargs):
         kwargs.pop("closure", None)
         params = [
             p for group in optimizer.param_groups for p in group["params"] if p.grad is not None
         ]
+        plan = self._zero_copy_plan(optimizer, params) if self.sequence is None else None
+        if plan:
+            step = type(optimizer).step
+            if getattr(step, "hooked", False):
+                step = getattr(step, "__wrapped__", step)
+            # Kernels write host buffers asynchronously; their devices sync before any read, errors included.
+            devices = {alias.device for *_, alias in plan}
+            self.inside = True
+            try:
+                self._step_zero_copy(optimizer, step, args, kwargs, params, plan)
+            except BaseException:
+                self.finish(devices | self.offload())
+                raise
+            finally:
+                self.inside = False
+            grads = [p.grad for p in params]
+            for p in params:
+                p.grad = None
+            self.hidden = (params, grads)
+            self.pending = devices | self.offload(params)
+            return
         chunks = self._chunks(params)
         # Chunk-safe steps never touch parameters without a gradient, so their state stays on host.
         if len(chunks) <= 1:
-            self.restore(params)
+            if self.sequence is None or not self._sequence_take(params):
+                self.restore(params)
+                self.last_params = params
             return
-        # Step each chunk through the unhooked class step, so registered step hooks run once for
-        # the logical step, then hide every gradient so the caller's own step finds nothing left.
+        # Unhooked class step so hooks run once per logical step; then hide grads so the caller's step finds none.
         step = type(optimizer).step
         if getattr(step, "hooked", False):
             step = getattr(step, "__wrapped__", step)
+        if self.sequence is not None:
+            # Not a per-weight call of the sequence: its prefetched copies must not go stale.
+            self._sequence_end(self.sequence)
         grads = [p.grad for p in params]
         devices = set()
+        plan = self._ring_plan(params, chunks)
+        ring = self._new_ring(plan[0], plan[1]) if plan is not None else None
         self.inside = True
         try:
-            for chunk in chunks:
-                members = set(chunk)
-                for p, g in zip(params, grads):
-                    p.grad = g if p in members else None
-                self.restore(chunk)
-                step(optimizer, *args, **kwargs)
-                devices |= self.offload(chunk)
+            if ring is not None:
+                self._step_ring(optimizer, step, args, kwargs, params, grads, plan, ring, devices)
+            else:
+                for chunk in chunks:
+                    members = set(chunk)
+                    for p, g in zip(params, grads):
+                        p.grad = g if p in members else None
+                    self.restore(chunk)
+                    step(optimizer, *args, **kwargs)
+                    devices |= self.offload(chunk)
         except BaseException:
             for p, g in zip(params, grads):
                 p.grad = g
@@ -336,8 +1061,19 @@ class _StateOffloader:
                 p.grad = g
             self.hidden = None
         self.steps += 1
+        self.stepped = True
+        sequence = self.sequence
+        if sequence is not None and sequence.current is not None:
+            members = sequence.parts[sequence.current][0]
+            sequence.ring.copy_out(sequence.placed[sequence.current], self.optimizer.state)
+            sequence.placed[sequence.current] = None
+            sequence.current = None
+            # Copies still in flight; the sequence synchronizes once when it ends.
+            self.offload(members)
+            return
         devices, self.pending = self.pending, set()
-        self.finish(devices | self.offload())
+        params, self.last_params = self.last_params, None
+        self.finish(devices | self.offload(params))
 
 
 def offload_optimizer_state(
@@ -349,8 +1085,7 @@ def offload_optimizer_state(
     optimizer = _innermost(optimizer)
     if not isinstance(optimizer, torch.optim.Optimizer):
         return None
-    # transformers' LayerWiseDummyOptimizer (galore/apollo *_layerwise): the real per-parameter
-    # optimizers live in optimizer_dict and step from gradient hooks.
+    # LayerWiseDummyOptimizer keeps real optimizers in optimizer_dict, stepped by grad hooks.
     layerwise = getattr(optimizer, "optimizer_dict", None)
     if isinstance(layerwise, dict):
         unique = {id(o): o for o in layerwise.values()}.values()
@@ -366,9 +1101,10 @@ def offload_optimizer_state(
     if not any(p.device.type != "cpu" for group in optimizer.param_groups for p in group["params"]):
         return None
 
+    # The fused 8-bit AdamW (flat_adamw8bit) runs stock under an offloader; drop its packed buffers.
+    optimizer.__dict__.pop("_unsloth_flat_plans", None)
     offloader = _StateOffloader(optimizer, pin_memory = pin_memory, chunk_bytes = chunk_bytes)
-    # Hooks, not an optimizer.step override: accelerate swaps the instance's step attribute on
-    # every fp16 step, and hooks run whichever bound step a caller kept.
+    # Step hooks, not a step override: accelerate swaps the instance's step on each fp16 step.
     optimizer.register_step_pre_hook(offloader._pre_step)
     optimizer.register_step_post_hook(offloader._post_step)
 
@@ -378,6 +1114,10 @@ def offload_optimizer_state(
     load_state_dict = optimizer.load_state_dict
 
     def _load_state_dict_and_offload(state_dict, *args, **kwargs):
+        return _load_on_host(load_state_dict, state_dict, *args, **kwargs)
+
+    def _load_on_host(load, state_dict, *args, **kwargs):
+        # load(state_dict) fills the optimizer state; models/portable_resume.py passes its own loader.
         moved = {}
         original = vars(torch.optim.Optimizer).get("_process_value_according_to_param_policy")
         if isinstance(original, staticmethod):
@@ -394,13 +1134,16 @@ def offload_optimizer_state(
                     return out
                 out = value.to(dtype = out.dtype)
                 moved[id(out)] = param.device
+                if DTensor is not None and isinstance(out, DTensor):
+                    # offload() looks a DTensor up by its local shard.
+                    moved[id(out._local_tensor)] = param.device
                 return out
 
             torch.optim.Optimizer._process_value_according_to_param_policy = staticmethod(
                 _host_policy
             )
         try:
-            result = load_state_dict(state_dict, *args, **kwargs)
+            result = load(state_dict, *args, **kwargs)
         finally:
             if isinstance(original, staticmethod):
                 torch.optim.Optimizer._process_value_according_to_param_policy = original
@@ -422,10 +1165,14 @@ def offload_optimizer_state(
             )
         else:
             device_of = None
+        resident, offloader.resident = offloader.resident, set()
         offloader.finish(offloader.offload(device_of = device_of))
+        if resident:
+            offloader._pin_resident(resident)
         return result
 
     optimizer.load_state_dict = _load_state_dict_and_offload
+    offloader.load_on_host = _load_on_host
     optimizer._unsloth_state_offloader = offloader
     offloader.finish(offloader.offload())
     return offloader

@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A page in the browser panel relays Cmd/Ctrl+F, L, D, ... to the panel. While the page was full
-// screen, the find bar or address bar opened under it, out of sight.
+// Page-relayed Cmd/Ctrl+F, L, D must leave fullscreen, or the find/address bar opens unseen.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import ts from "typescript";
+import ts from "@typescript/typescript6";
 
 const TAB_VIEW = fileURLToPath(new URL("../src/features/browser/tab-view.tsx", import.meta.url));
 

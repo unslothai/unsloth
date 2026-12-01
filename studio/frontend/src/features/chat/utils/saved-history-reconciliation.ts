@@ -4,7 +4,12 @@
 import type { ExportedMessageRepository, ThreadMessage } from "@assistant-ui/react";
 
 import type { MessageRecord } from "../types";
-import { restoredAssistantStatus } from "./continuation";
+import {
+  readIncompleteInfo,
+  restoredAssistantStatus,
+} from "./continuation";
+import { orderParentsFirst, resolveSavedBranchHead } from "./message-order";
+import { withMessageRevision } from "./saved-context-usage";
 import {
   generationNeedsRecovery,
   generationRawContent,
@@ -79,7 +84,11 @@ export function shouldReconcileOrdinaryStoredAssistant(options: {
 
   const storedKey = contentProjectionKey(stored.content);
   const runtimeKey = contentProjectionKey(runtime.content);
-  return storedKey !== runtimeKey;
+  return (
+    storedKey !== runtimeKey ||
+    readIncompleteInfo({ custom: storedMeta })?.reason !==
+      readIncompleteInfo({ custom: runtimeMeta })?.reason
+  );
 }
 
 export function reconcileOrdinarySavedMessagesInExport(
@@ -105,19 +114,34 @@ export function reconcileOrdinarySavedMessagesInExport(
     }
 
     const imported = recoveredContentToImport(item.message.content, stored.content);
-    if (contentProjectionKey(imported) === contentProjectionKey(item.message.content)) {
+    const runtimeKey = contentProjectionKey(item.message.content);
+    if (
+      imported === item.message.content &&
+      contentProjectionKey(stored.content) !== runtimeKey
+    ) {
+      // The stored snapshot is behind the view. Keep the newer reply and its status together.
+      return item;
+    }
+
+    const custom = runtimeCustom(item.message);
+    const incomplete = readIncompleteInfo({ custom: stored.metadata });
+    const statusChanged = incomplete?.reason !== readIncompleteInfo({ custom })?.reason;
+    if (!statusChanged && contentProjectionKey(imported) === runtimeKey) {
       return item;
     }
 
     changed = true;
-    const custom = runtimeCustom(item.message);
-    const status = restoredAssistantStatus({ custom });
+    const nextCustom = statusChanged
+      ? { ...custom, incomplete: incomplete ?? undefined }
+      : custom;
+    const status = restoredAssistantStatus({ custom: nextCustom });
     return {
       ...item,
       message: {
         ...item.message,
         content: imported as ThreadMessage["content"],
         status,
+        metadata: { ...item.message.metadata, custom: nextCustom },
       } as ThreadMessage,
     };
   });
@@ -125,9 +149,105 @@ export function reconcileOrdinarySavedMessagesInExport(
   return { messages, changed };
 }
 
+export function appendExternalStoredTurns(
+  exported: ExportedMessageRepository,
+  storedMessages: readonly MessageRecord[],
+  toThreadMessage: (record: MessageRecord) => ThreadMessage,
+  idsAtRead?: ReadonlySet<string>,
+  includeRoots = false,
+): ExportedMessageRepository | null {
+  if (exported.messages.some((item) => item.message.status?.type === "running")) {
+    return null;
+  }
+  const known = new Set(exported.messages.map((item) => item.message.id));
+  // A local delete raced the read, so the snapshot still holds the removed rows.
+  if (idsAtRead && [...idsAtRead].some((id) => !known.has(id))) return null;
+  // In-flight runs are added like a reload adds them; generation recovery then streams them.
+  const pending = storedMessages
+    .filter((message) => !known.has(message.id))
+    .sort((a, b) => a.createdAt - b.createdAt);
+  const appended: ExportedMessageRepository["messages"][number][] = [];
+  let progressed = true;
+  while (progressed) {
+    progressed = false;
+    for (const message of pending) {
+      if (known.has(message.id)) continue;
+      if (message.parentId ? !known.has(message.parentId) : !includeRoots) continue;
+      known.add(message.id);
+      appended.push({ parentId: message.parentId ?? null, message: toThreadMessage(message) });
+      progressed = true;
+    }
+  }
+  if (appended.length === 0) return null;
+
+  // Same leaf policy as the history loader; a head on another branch stays put.
+  const leaf = resolveSavedBranchHead(
+    [...storedMessages],
+    exported.headId ?? appended.at(-1)?.message.id,
+    { explicitParents: includeRoots },
+  );
+  const headId = leaf && known.has(leaf) ? leaf : (exported.headId ?? null);
+  return { ...exported, headId, messages: [...exported.messages, ...appended] };
+}
+
+function reconcileStoredTopology(
+  exported: ExportedMessageRepository,
+  storedMessages: readonly MessageRecord[],
+  confirmedAtRead: ReadonlySet<string>,
+): ExportedMessageRepository | null {
+  const stored = new Set(storedMessages.map(({ id }) => id));
+  const oldParents = new Map(exported.messages.map((item) => [item.message.id, item.parentId]));
+  const removed = new Set(
+    [...oldParents.keys()].filter((id) => confirmedAtRead.has(id) && !stored.has(id)),
+  );
+  const survivingParent = (id: string | null | undefined) => {
+    const seen = new Set<string>();
+    while (id && removed.has(id) && !seen.has(id)) {
+      seen.add(id);
+      id = oldParents.get(id);
+    }
+    return id && !removed.has(id) ? id : null;
+  };
+  let changed = removed.size > 0;
+  const remaining = exported.messages.filter(({ message }) => !removed.has(message.id));
+  const messages = remaining.map((item) => {
+    const parentId = survivingParent(item.parentId);
+    if (item.parentId === parentId) return item;
+    changed = true;
+    return {
+      parentId,
+      message: {
+        ...item.message,
+        metadata: withMessageRevision(item.message.metadata),
+      } as ThreadMessage,
+    };
+  });
+  if (!changed) return null;
+  const ordered = orderParentsFirst(
+    messages.map((item) => ({ id: item.message.id, parentId: item.parentId, item })),
+  ).map(({ item }) => item);
+
+  let headId = exported.headId;
+  if (headId && removed.has(headId)) {
+    const head = survivingParent(headId) ?? messages.at(-1)?.message.id;
+    headId = resolveSavedBranchHead(
+      messages.map(({ message, parentId }) => ({
+        id: message.id, parentId, role: message.role, createdAt: message.createdAt.getTime(),
+      })),
+      head,
+      { explicitParents: true },
+    ) ?? null;
+  }
+  return { ...exported, headId, messages: ordered };
+}
+
 type ThreadImportExport = {
   export: () => ExportedMessageRepository;
   import: (data: ExportedMessageRepository) => void;
+  getState?: () => {
+    isRunning?: boolean;
+    messages: readonly { composer?: { isEditing?: boolean } }[];
+  };
 };
 
 type ReconcileView = {
@@ -139,25 +259,87 @@ export function reconcileOrdinarySavedMessagesInView(
   view: ReconcileView,
   threadId: string,
   storedMessages: readonly MessageRecord[],
-  options: { editingMessageId: string | null },
+  options: {
+    editingMessageId: string | null;
+    toThreadMessage: (record: MessageRecord) => ThreadMessage;
+    idsAtRead?: ReadonlySet<string>;
+    topology?: {
+      messages: readonly MessageRecord[];
+      confirmedAtRead: ReadonlySet<string>;
+    };
+    // A read begun mid-run predates its final save; the idle-gated watcher re-reads after.
+    runningAtRead?: boolean;
+  },
 ): boolean {
-  if (view.threadListItem().getState().remoteId !== threadId) {
+  if (options.runningAtRead || view.threadListItem().getState().remoteId !== threadId) {
     return false;
   }
   try {
     const thread = view.thread();
+    // Import replaces the whole repository, including the live run or open prompt edit.
+    const state = thread.getState?.();
+    if (state?.isRunning || state?.messages.some((message) => message.composer?.isEditing)) {
+      return false;
+    }
     const exported = thread.export();
     const { messages, changed } = reconcileOrdinarySavedMessagesInExport(
       exported,
       storedMessages,
       options,
     );
-    if (!changed) {
+    const patched = { ...exported, messages };
+    const extended =
+      options.editingMessageId === null
+        ? appendExternalStoredTurns(
+            patched,
+            storedMessages,
+            options.toThreadMessage,
+            options.idsAtRead,
+          )
+        : null;
+    const topology = options.editingMessageId === null && options.topology
+      ? reconcileStoredTopology(
+          extended ?? patched,
+          options.topology.messages,
+          options.topology.confirmedAtRead,
+        )
+      : null;
+    if (!changed && !extended && !topology) {
       return false;
     }
-    thread.import({ ...exported, messages });
+    // Deleting the old root leaves the server's surviving turns as new roots.
+    const regrown = topology
+      ? appendExternalStoredTurns(topology, storedMessages, options.toThreadMessage, undefined, true)
+      : null;
+    thread.import(regrown ?? topology ?? extended ?? patched);
     return true;
   } catch {
     return false;
   }
+}
+
+/** Reconciles when this view's thread becomes the active one; other mounted views stay idle. */
+export function subscribeThreadSwitchRecovery(
+  store: {
+    subscribe: (
+      listener: (
+        state: { activeThreadId: string | null },
+        prev: { activeThreadId: string | null },
+      ) => void,
+    ) => () => void;
+  },
+  ownsThread: (threadId: string) => boolean,
+  recover: () => void,
+): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const unsubscribe = store.subscribe((state, prev) => {
+    const next = state.activeThreadId;
+    if (!next || next === prev.activeThreadId || !ownsThread(next)) return;
+    clearTimeout(timer);
+    timer = setTimeout(recover, 0);
+  });
+  return () => {
+    clearTimeout(timer);
+    unsubscribe();
+  };
 }

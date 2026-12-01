@@ -10,18 +10,24 @@ import threading
 
 from typing import Optional
 from core.inference.chat_template_helpers import build_dac_tts_prompt
+from core.inference.inference_gate import holds_inference
 from core.inference.llama_tool_schema import llama_grammar_tools
 from hub.utils.hf_errors import modelscope_missing
 
 from .core_types import _GGUF_AUDIO_READ_TIMEOUT
 from .launch_support import (
     CountAborted,
+    _COUNT_TIMEOUT_FLOOR_S,
+    _NATIVE_COUNT_MEMO,
+    _count_memo_get,
+    _count_memo_key,
+    _count_memo_put,
+    _count_timeout,
     _local_ssl_context,
 )
 from .log import logger
 
-# `LlamaCppBackend` is bound here by the package __init__ once the class exists, so the
-# `LlamaCppBackend.<name>` references below resolve exactly as they did in one module.
+# LlamaCppBackend is bound by the package after the class has been composed.
 
 
 class _TokenCountingMixin:
@@ -37,22 +43,11 @@ class _TokenCountingMixin:
         continue_final_message: bool = False,
         should_abort = None,
         prefer_native: bool = False,
+        template_options = None,
+        on_prompt = None,
     ) -> int:
-        """Count prompt tokens for a chat request via llama-server.
-
-        Non-strict callers keep the historical best-effort behavior and get 0 when a
-        count cannot be determined. Strict callers (public count_tokens endpoints)
-        raise instead: the text-only fallback is an approximation, not a count.
-
-        ``chat_template_kwargs`` reaches /apply-template unchanged, so a caller can
-        price a request rendered in a non-default reasoning mode.
-
-        ``should_abort`` is polled between the two llama-server calls. Admission is the
-        caller's job; this only stops a count that was admitted while idle from spending its
-        second round trip once the answer stopped mattering. Raises when it fires.
-
-        ``prefer_native`` tries /v1/chat/completions/input_tokens first (one round trip).
-        """
+        """Strict callers raise: the text-only fallback is an approximation, not a count; others get 0.
+        ``on_prompt`` receives the rendered prompt the count priced."""
         if not self.is_loaded:
             if strict:
                 raise RuntimeError("llama-server is not loaded")
@@ -72,7 +67,6 @@ class _TokenCountingMixin:
                 return "".join(parts)
             return ""
 
-        # Normalize system into a leading message / plain text.
         system_text = ""
         if isinstance(system, str):
             system_text = system
@@ -88,10 +82,7 @@ class _TokenCountingMixin:
 
         _profile = self.markup_profile
         messages = neutralize_control_markup_in_messages(messages, None, _profile)
-        # The model's own profile, like its two neighbours. The curated sweep here made the
-        # count describe a different prompt from the one generation sends: a Llama profile
-        # has no "</think>", so generation leaves that text byte-exact while the count path
-        # was turning it into "< /think>" before /apply-template (#7066).
+        # Use the model's own profile so the count matches what generation sends.
         system_text = (
             neutralize_control_markup(system_text)
             if _profile is None
@@ -100,8 +91,39 @@ class _TokenCountingMixin:
         tools = neutralize_tool_descriptions(tools, None, _profile)
 
         try:
+            from core.inference.mcp_images import prepare_image_turn_boundaries
+
+            template_messages = prepare_image_turn_boundaries(
+                list(messages) if messages else [],
+                getattr(self, "_chat_template_override", None)
+                or getattr(self, "_chat_template", None),
+            )
+            if system_text:
+                template_messages = [{"role": "system", "content": system_text}] + template_messages
+            # Memo skipped with prefer_native or on_prompt; a hit has no text for on_prompt.
+            memo_key = (
+                None
+                if prefer_native or on_prompt is not None
+                else _count_memo_key(
+                    self,
+                    template_messages,
+                    tools,
+                    {
+                        key: template_options[key]
+                        for key in ("tool_choice", "parallel_tool_calls", "response_format")
+                        if template_options and key in template_options
+                    },
+                    chat_template_kwargs,
+                    continue_final_message,
+                )
+            )
+            cached = _count_memo_get(self, memo_key)
+            if cached is not None:
+                return cached
             with httpx.Client(
-                timeout = 10,
+                timeout = httpx.Timeout(
+                    _COUNT_TIMEOUT_FLOOR_S, read = _count_timeout(messages, system_text, tools)
+                ),
                 headers = self._auth_headers,
                 trust_env = False,
                 verify = _local_ssl_context(),
@@ -124,18 +146,6 @@ class _TokenCountingMixin:
                     return len(tokens)
 
                 # 1. Try /apply-template to render the real chat prompt.
-                from core.inference.mcp_images import prepare_image_turn_boundaries
-
-                template_messages = prepare_image_turn_boundaries(
-                    list(messages) if messages else [],
-                    getattr(self, "_chat_template_override", None)
-                    or getattr(self, "_chat_template", None),
-                )
-                if system_text:
-                    template_messages = [
-                        {"role": "system", "content": system_text}
-                    ] + template_messages
-
                 def _render_count(render_messages) -> tuple[Optional[int], bool]:
                     """(count or None, refused). Only a 500 is a template refusal; 503 = loading or no slot."""
                     try:
@@ -143,15 +153,26 @@ class _TokenCountingMixin:
                         template_body = {"messages": render_messages}
                         if tools:
                             template_body["tools"] = llama_grammar_tools(tools)
+                        # These can affect the prompt rendered for a client-owned tool call.
+                        for key in ("tool_choice", "parallel_tool_calls", "response_format"):
+                            if template_options and key in template_options:
+                                template_body[key] = template_options[key]
                         # Layered over the load-time --chat-template-kwargs: only keys sent here move.
                         if chat_template_kwargs:
                             template_body["chat_template_kwargs"] = chat_template_kwargs
                         if continue_final_message:
                             template_body["continue_final_message"] = True
                             template_body["add_generation_prompt"] = False
-                        if prefer_native:
+                        if on_prompt is None:
                             if should_abort is not None and should_abort():
                                 raise CountAborted()
+                            # The native endpoint renders and tokenizes this same body, so a render count reuses it.
+                            native_key = _count_memo_key(self, "native-input-tokens", template_body)
+                            cached = _count_memo_get(self, native_key, _NATIVE_COUNT_MEMO)
+                            if cached is not None:
+                                return cached, False
+                        if prefer_native and on_prompt is None:
+                            # Only native answers are kept; a failed endpoint is retried next time.
                             try:
                                 native = client.post(
                                     f"{self.base_url}/v1/chat/completions/input_tokens",
@@ -160,6 +181,7 @@ class _TokenCountingMixin:
                                 if native.status_code == 200:
                                     count = native.json().get("input_tokens")
                                     if type(count) is int and count > 0:
+                                        _count_memo_put(self, native_key, count, _NATIVE_COUNT_MEMO)
                                         return count, False
                             except Exception:
                                 pass
@@ -175,24 +197,43 @@ class _TokenCountingMixin:
                         if isinstance(prompt, str):
                             if should_abort is not None and should_abort():
                                 raise CountAborted()
-                            return _tokenize(prompt), False
+                            count = _tokenize(prompt)
+                            if on_prompt is not None:
+                                on_prompt(prompt)
+                            return count, False
                     except CountAborted:
-                        # Not a template failure: swallowed, the text fallback tokenizes anyway,
-                        # which is the work being declined. Must precede the generic except.
+                        # Not a template failure. Must precede the generic except.
                         raise
+                    except httpx.TimeoutException:
+                        if strict:
+                            raise RuntimeError(
+                                "llama-server timed out counting the prompt"
+                            ) from None
                     except Exception:
                         pass
                     return None, False
 
-                # Qwen3.5+ templates raise on an empty render (#12327); a lone assistant turn is
-                # stripped as a prefill, so renders empty too. Retry behind an empty user turn.
-                renders_empty = not template_messages or (
-                    len(template_messages) == 1
-                    and isinstance(template_messages[0], dict)
-                    and template_messages[0].get("role") == "assistant"
+                # Qwen3.5+ refuse an empty chat (stock: any without a user turn); retry behind one.
+                lead = 0
+                while (
+                    lead < len(template_messages)
+                    and isinstance(template_messages[lead], dict)
+                    and template_messages[lead].get("role") in ("system", "developer")
+                ):
+                    lead += 1
+                rest = template_messages[lead:]
+                renders_empty = not rest or (
+                    len(rest) == 1
+                    and isinstance(rest[0], dict)
+                    and rest[0].get("role") == "assistant"
                 )
-                with_user_turn = [{"role": "user", "content": ""}] + template_messages
-                if renders_empty and self._empty_chat_render_refused:
+                with_user_turn = [
+                    *template_messages[:lead],
+                    {"role": "user", "content": ""},
+                    *rest,
+                ]
+                # The memo is an empty chat's refusal; instructions alone are tried as sent first.
+                if renders_empty and not lead and self._empty_chat_render_refused:
                     count, _refused = _render_count(with_user_turn)
                 else:
                     count, _refused = _render_count(template_messages)
@@ -200,19 +241,17 @@ class _TokenCountingMixin:
                         if should_abort is not None and should_abort():
                             raise CountAborted()
                         count, _ = _render_count(with_user_turn)
-                        if count is not None:
+                        if count is not None and not lead:
                             self._empty_chat_render_refused = True
                 if count is not None:
+                    _count_memo_put(self, memo_key, count)
                     return count
 
-                # The fallback drops role markers, special tokens and tool schemas (~30% of a
-                # six-turn two-tool prompt), so strict callers error rather than undercount.
+                # Fallback drops role markers, special tokens, tool schemas; strict mode fails.
                 if strict:
                     raise RuntimeError("llama-server could not render the chat template")
 
-                # 2. Fallback: concatenate plain text and tokenize. Append a
-                # serialized form of the tools so they still contribute to the
-                # count when /apply-template is unavailable.
+                # Fallback: plain text plus serialized tools.
                 parts = []
                 if system_text:
                     parts.append(system_text)
@@ -249,10 +288,8 @@ class _TokenCountingMixin:
         detected: Optional[str],
         audio_codec_path: Optional[str] = None,
     ) -> bool:
-        """Apply a probed audio codec under self._lock. Returns True to continue
-        the load (codec inited OK, or nothing to init), False to abort (server
-        unhealthy or codec init failed). Shared by the fast-path retry and the
-        main load path."""
+        """Applies a probed audio codec under self._lock; returns True to continue the load (inited,
+        or nothing to init), False if unhealthy or init fails. Shared by both load paths."""
         if detected in ("snac", "bicodec", "dac"):
             with self._lock:
                 if not self._healthy:
@@ -268,8 +305,7 @@ class _TokenCountingMixin:
                     self._codec_failure.message = modelscope_missing(exc)
                     return False
         elif detected:
-            # csm / whisper / audio_vlm: track type but keep _is_audio False --
-            # GGUF TTS routing only fires for snac/bicodec/dac.
+            # Track the type but keep _is_audio False: GGUF TTS routing only fires for snac/bicodec/dac.
             with self._lock:
                 if not self._healthy:
                     return False
@@ -286,11 +322,15 @@ class _TokenCountingMixin:
         """Codec name on match, None on non-audio, raises on transport/JSON errors."""
         if not self.is_loaded:
             return None
-        with httpx.Client(timeout = 10, headers = self._auth_headers, trust_env = False) as client:
+        with httpx.Client(
+            timeout = 10,
+            headers = self._auth_headers,
+            trust_env = False,
+            verify = _local_ssl_context(),
+        ) as client:
 
             def _detok(tid: int) -> str:
-                # Non-200 means "marker not in vocab" -- keep probing.
-                # Transport / JSON errors still raise.
+                # Non-200 means marker not in vocab; transport/JSON errors still raise.
                 r = client.post(f"{self.base_url}/detokenize", json = {"tokens": [tid]})
                 if r.status_code != 200:
                     return ""
@@ -326,8 +366,7 @@ class _TokenCountingMixin:
                 return "dac"
         return None
 
-    # Prompt format per codec: (template, stop_tokens, needs_token_ids).
-    # Matches InferenceBackend._generate_snac/bicodec/dac.
+    # (template, stop_tokens, needs_token_ids); matches InferenceBackend._generate_*.
     _TTS_PROMPTS = {
         "snac": (
             "<custom_token_3>{text}<|eot_id|><custom_token_4>",
@@ -371,9 +410,7 @@ class _TokenCountingMixin:
         if LlamaCppBackend._codec_mgr is None:
             LlamaCppBackend._codec_mgr = AudioCodecManager()
 
-        # A second allocation: on CUDA for a zero-offload server it would hold VRAM the
-        # load is classified as not holding, which is what lets the route skip
-        # arbitration and survive training.
+        # Returns (wav_bytes, sample_rate); a watcher closes the client on cancel since the decode is one blocking POST; raises RuntimeError once cancelled.
         device = "cuda" if torch.cuda.is_available() and not self.holds_no_vram else "cpu"
         model_repo_path = audio_codec_path
 
@@ -383,13 +420,13 @@ class _TokenCountingMixin:
             from utils.utils import hf_env_offline
             model_repo_path = resolve_bicodec_repo_path(local_files_only = hf_env_offline())
 
-        # The codec holds memory the load-time fit never priced: VRAM on CUDA, and on a
-        # unified-memory host the very pool the fit sized even when it lands on the CPU.
-        # Cleared first, as the model is already listed while the codec allocates.
+        # Codec holds memory the load-time fit never priced: VRAM on CUDA, or the unified pool the
+        # fit sized even on CPU; cleared first as the model is listed while it allocates.
         self._vram_fit_context_length = None
         LlamaCppBackend._codec_mgr.load_codec(audio_type, device, model_repo_path = model_repo_path)
         logger.info(f"Loaded audio codec for GGUF TTS: {audio_type}")
 
+    @holds_inference
     def generate_audio_response(
         self,
         text: str,
@@ -404,14 +441,7 @@ class _TokenCountingMixin:
         stats_holder: Optional[dict] = None,
         audio_options: Optional[dict] = None,
     ) -> tuple:
-        """
-        Generate TTS audio via llama-server /completion + codec decode.
-        Returns (wav_bytes, sample_rate).
-
-        ``cancel_event`` lets a Stop or a forced model swap end the request: the
-        decode is one blocking POST, so a watcher closes the client out from under
-        it rather than polling. Raises RuntimeError once cancelled.
-        """
+        """Imported here to avoid a cycle; scale from its own 300s floor, since a wedged server holds the inference count up and blocks unload and training."""
         if audio_type not in self._TTS_PROMPTS:
             raise RuntimeError(f"GGUF TTS does not support '{audio_type}' codec.")
 
@@ -466,8 +496,7 @@ class _TokenCountingMixin:
                 def _close_when_cancelled() -> None:
                     while not finished.wait(0.05):
                         if cancel_event.is_set():
-                            # Closing mid-request makes the blocking post raise
-                            # httpx.RequestError, the only way out of it.
+                            # Closing mid-request is the only way to unblock the post.
                             with contextlib.suppress(Exception):
                                 client.close()
                             return
@@ -487,8 +516,7 @@ class _TokenCountingMixin:
             if resp.status_code != 200:
                 raise RuntimeError(f"llama-server returned {resp.status_code}: {resp.text}")
 
-        # The codec decode below is GPU work with no interruption point, so check here:
-        # cancelling after this only wastes the decode it cannot stop.
+        # Codec decode can't be interrupted, so check cancel first.
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("Audio generation cancelled")
 

@@ -9,31 +9,29 @@ import os
 import shutil
 import uuid
 
-from pathlib import Path
 from typing import (
     Callable,
     Optional,
 )
+from pathlib import Path
 from core.inference.llama_server_args import _flag_name
 
 from .core_types import (
+    _SLOT_RESUME_STRICT_FLAGS,
     _SLOT_SAVE_HTTP_TIMEOUT,
     _SLOT_SAVE_MAX_BYTES,
+    _SlotLaunchFingerprint,
 )
 from .gguf_cache import _SHARD_FULL_RE
 from .launch_flags import _LLAMA_ARG_FALSE_VALUES
+from .launch_support import _local_ssl_context
 from .log import logger
 from .memory_policy import _kv_bytes_per_elem
 
 
 class _SlotsMixin:
     def _probe_mtp_decode(self, timeout: float = 60.0) -> bool:
-        """One tiny /completion to confirm MTP survives the first decode.
-
-        MTP-draft can pass /health yet crash the flash-attn kernel only once
-        tokens generate (e.g. under --split-mode tensor). False on any error so
-        the caller can drop MTP and retry.
-        """
+        """/health can pass while MTP crashes on decode; probe a completion. False on error."""
         url = f"{self.base_url}/completion"
         payload = {"prompt": "Hi", "n_predict": 4, "temperature": 0.0, "stream": False}
         try:
@@ -43,6 +41,7 @@ class _SlotsMixin:
                 timeout = timeout,
                 headers = self._auth_headers,
                 trust_env = False,
+                verify = _local_ssl_context(),
             )
         except Exception as e:
             logger.debug(f"MTP decode probe failed: {e}")
@@ -55,7 +54,7 @@ class _SlotsMixin:
             return False
         return True
 
-    def _slot_launch_fingerprint(self) -> tuple:
+    def _slot_launch_fingerprint(self) -> "_SlotLaunchFingerprint":
         # KV validity keys on extra args, stat'd sidecar weights, effective ctx.
         sidecars = []
         for path in self._sidecar_weight_files():
@@ -64,7 +63,7 @@ class _SlotsMixin:
                 sidecars.append((path, st.st_size, st.st_mtime_ns))
             except OSError:
                 sidecars.append((path, None, None))
-        return (
+        return _SlotLaunchFingerprint(
             tuple(self._extra_args or ()),
             tuple(sidecars),
             self._requested_n_ctx,
@@ -76,6 +75,46 @@ class _SlotsMixin:
             self._n_ubatch,
             self._flash_attn_enabled,
         )
+
+    def _slot_context_capacity(self) -> Optional[int]:
+        # The reconciled effective context is already per slot (/props n_ctx).
+        if self._effective_context_length:
+            return int(self._effective_context_length)
+        if not self._requested_n_ctx:
+            return None
+        return int(self._requested_n_ctx) // (
+            1 if self._kv_cache_unified else self.effective_parallel_slots
+        )
+
+    def slot_resume_fits(self, manifest: dict) -> bool:
+        """Only the context fields may differ: saved KV stays valid if every slot still fits (#9037)."""
+        saved = manifest.get("launch")
+        current = self._slot_launch_fingerprint()
+        if not isinstance(saved, (tuple, list)) or len(saved) != len(current):
+            return False
+        saved = _SlotLaunchFingerprint(*saved)
+        saved_regime = manifest.get("long_rope")
+        if saved == current:
+            # Old manifests keep strict reuse; never restore across a hidden long_rope switch.
+            return "long_rope" not in manifest or saved_regime is self._slot_long_rope
+        neutral = {"requested_n_ctx": None, "effective_context_length": None}
+        if saved._replace(**neutral) != current._replace(**neutral):
+            return False
+        capacity = self._slot_context_capacity()
+        slots = manifest.get("slots") or []
+        if capacity is None or not slots:
+            return False
+        # These can move the RoPE threshold or n_ctx_seq.
+        if os.environ.get("LLAMA_ARG_KV_UNIFIED_PER_SLOT") or any(
+            _flag_name(str(arg)) in _SLOT_RESUME_STRICT_FLAGS for arg in current.extra_args
+        ):
+            return False
+        if self._slot_long_rope is None or saved_regime is not self._slot_long_rope:
+            return False
+        try:
+            return all(0 < int(entry.get("n_saved") or 0) <= capacity for entry in slots)
+        except (TypeError, ValueError):
+            return False
 
     @staticmethod
     def _gguf_load_source_identity(path: str, mmproj_path: Optional[str] = None) -> Optional[tuple]:
@@ -176,6 +215,10 @@ class _SlotsMixin:
             for cand in candidates:
                 if cand not in files:
                     files.append(cand)
+        # The --ple Engram table: part of the weights, added to the launch, not to _extra_args.
+        ple = self._ple_path_for(getattr(self, "_gguf_path", None))
+        if ple and ple not in files:
+            files.append(ple)
         return files
 
     def _prompt_cache_off(self) -> bool:
@@ -204,9 +247,7 @@ class _SlotsMixin:
             or self._prompt_cache_off()
         ):
             return None
-        # Same predicate as the estimator's SWA path: a window alone is not enough.
-        # phi3 GGUFs carry attention.sliding_window but no key/value length, and
-        # llama.cpp forces them back to a non-SWA cache, so their slots do restore.
+        # phi3 GGUFs have a window but no key/value length; llama.cpp uses a non-SWA cache.
         if (
             (self._sliding_window or 0) > 0
             and self._kv_key_length is not None
@@ -220,9 +261,7 @@ class _SlotsMixin:
         if gguf_stat is None:
             return None
         launch = self._slot_launch_fingerprint()
-        # If the GGUF or a sidecar was swapped on disk while the original weights
-        # stayed mapped, the live KV belongs to the old weights but a reload would
-        # load the new file. Persisting it would let restore misapply stale KV.
+        # GGUF or sidecar swapped on disk: live KV belongs to old weights, don't persist.
         if self._slot_loaded_identity is not None and self._slot_loaded_identity != (
             gguf_stat,
             launch,
@@ -242,8 +281,7 @@ class _SlotsMixin:
                 n_ubatch = self._n_ubatch,
                 flash_attn = self._flash_attn_enabled,
             )
-            # Skip before writing anything when the estimate alone blows the cap,
-            # rather than fully writing a slot and discarding it afterwards.
+            # Skip the write when the estimate alone exceeds the cap; no write-then-discard.
             if estimate > _SLOT_SAVE_MAX_BYTES:
                 logger.debug(
                     "Skipping slot save: estimated %d bytes exceeds cap %d",
@@ -251,9 +289,7 @@ class _SlotsMixin:
                     _SLOT_SAVE_MAX_BYTES,
                 )
                 return None
-            # A 0 estimate means metadata was insufficient, not a zero-byte cache:
-            # a slot can still be many GiB, so demand room for the whole cap before
-            # trusting the post-write check.
+            # A 0 estimate means unknown, so require room for the whole cap.
             required = (estimate if estimate > 0 else _SLOT_SAVE_MAX_BYTES) + (1 << 30)
             if shutil.disk_usage(save_dir).free < required:
                 logger.debug("Skipping slot save: insufficient free disk")
@@ -277,6 +313,7 @@ class _SlotsMixin:
                     headers = self._auth_headers,
                     timeout = _SLOT_SAVE_HTTP_TIMEOUT,
                     trust_env = False,
+                    verify = _local_ssl_context(),
                 )
             except Exception as e:
                 logger.debug(f"slot {slot} save failed: {e}")
@@ -294,9 +331,7 @@ class _SlotsMixin:
                     raise ValueError("slot save response was not a JSON object")
                 n_saved = int(body.get("n_saved") or 0)
             except Exception as e:
-                # A 200 that still wrote a file but returns a malformed body must
-                # clean up like the transport/HTTP error paths above, or the file
-                # (which holds chat KV) is orphaned until the next startup sweep.
+                # Clean up the written file (chat KV) on a malformed 200 too.
                 logger.debug(f"slot {slot} save returned an invalid response: {e}")
                 with contextlib.suppress(OSError):
                     path.unlink()
@@ -305,8 +340,7 @@ class _SlotsMixin:
                 with contextlib.suppress(OSError):
                     path.unlink()
                 continue
-            # Account by the bytes actually on disk, not the server-reported
-            # count, so the cap holds even if a custom binary under-reports.
+            # Count bytes on disk, not the server's count, in case a binary under-reports.
             try:
                 n_written = path.stat().st_size
             except OSError:
@@ -333,6 +367,7 @@ class _SlotsMixin:
             "gguf": str(self._gguf_path),
             "gguf_stat": gguf_stat,
             "launch": launch,
+            "long_rope": self._slot_long_rope,
             "slots": entries,
         }
 
@@ -348,6 +383,7 @@ class _SlotsMixin:
                     headers = self._auth_headers,
                     timeout = _SLOT_SAVE_HTTP_TIMEOUT,
                     trust_env = False,
+                    verify = _local_ssl_context(),
                 )
             except Exception as e:
                 logger.debug(f"slot restore failed: {e}")

@@ -9,34 +9,39 @@ import sys
 import threading
 import time
 
-from pathlib import Path
 from typing import (
     Iterable,
     Optional,
 )
+from pathlib import Path
+from utils.subprocess_compat import (
+    windows_hidden_subprocess_kwargs as _windows_hidden_subprocess_kwargs,
+)
+from utils.code_integrity import code_integrity_block_reason
 from core.inference.llama_server_args import (
     parse_reasoning_budget_message_override,
     parse_reasoning_budget_override,
     resolve_reasoning_budget,
     resolve_reasoning_budget_message,
 )
-from utils.code_integrity import code_integrity_block_reason
-from utils.subprocess_compat import (
-    windows_hidden_subprocess_kwargs as _windows_hidden_subprocess_kwargs,
-)
 
+from .binary_runtime import _llama_lib_dir
+from .draft_args import (
+    _INKLING2_BANDED_LEGACY,
+    _INKLING2_MULTI_SEQ_DENSE_BUILD,
+    _Inkling2BandedSupport,
+    _fit_measures_borrowed_drafts,
+    _gpu_lib_has_banded_quant_kv,
+    _llama_lib_has_banded_pos,
+    _llama_lib_has_multi_seq_dense,
+)
 from .log import logger
 from .server_log import _TRACE_VERBOSITY_HELP_RE
 
 
 class _CapabilityProbeMixin:
     # ── llama-server capability probe ─────────────────────────────
-
-    # Prebuilts based on llama.cpp b10259..b10268 advertise draft-dspark but land between
-    # the reshape regression (ggml-org/llama.cpp#26531) and its fix (#26577), so a DSpark
-    # launch aborts on load. Matched on the base build number, not one exact tag: every
-    # release in that window is affected. Source builds carry no install marker, so only
-    # managed prebuilts are gated.
+    # b10259..b10268 advertise draft-dspark but abort on load; match the base build number, gate only managed prebuilts (source builds carry no marker).
     _BROKEN_DSPARK_BUILDS = range(10259, 10269)
 
     @classmethod
@@ -44,9 +49,7 @@ class _CapabilityProbeMixin:
         match = re.match(r"b(\d+)", str(release_tag or ""))
         return bool(match) and int(match.group(1)) in cls._BROKEN_DSPARK_BUILDS
 
-    # Keyed on the file's revision, since `unsloth studio update` replaces it in place.
-    # Nanoseconds and size, not int(st_mtime): an update landing in the same second as
-    # the probe kept the key identical and got the old build's capabilities.
+    # Keyed on (mtime_ns, size): updates replace the binary in place within the same second.
     _CAPABILITY_PROBE_RETRY_SECONDS = 30.0
     _CAPABILITY_PROBE_RETRY_MAX_SECONDS = 600.0
     _capability_cache: dict[tuple[str, int, int], dict[str, object]] = {}
@@ -54,40 +57,28 @@ class _CapabilityProbeMixin:
     _build_number_cache: dict[tuple[str, int, int], Optional[int]] = {}
     _capability_retry_after: dict[tuple[str, int, int], float] = {}
     _capability_retry_backoff: dict[tuple[str, int, int], float] = {}
+    # Not on the caps dict: probe_server_capabilities returns a fresh copy on --fit-target builds.
+    _reasoning_budget_value_cache: dict[tuple[str, int, int, int], bool] = {}
     _capability_cache_lock = threading.Lock()
 
-    # The value form of the flash-attention flag. Newer llama.cpp declares it
-    # with an enum, "-fa, --flash-attn [on|off|auto]"; older builds take a bare
-    # boolean and reject a following "on" as a stray positional, which is an
-    # immediate "invalid argument" exit rather than a degraded launch.
+    # Older builds take a bare boolean -fa and exit on a following "on".
     _FLASH_ATTN_ENUM_RE = re.compile(
         r"(?im)^[^\n]*--flash-attn[^\n]*\bon\b[ \t]*\|[ \t]*\boff\b[^\n]*$"
     )
 
     @classmethod
     def _flash_attn_takes_value(cls, help_text: str) -> bool:
-        """Whether this build's --flash-attn accepts on/off/auto.
-
-        Fails open: a build whose help never mentions the flag at all keeps
-        today's behaviour, because the pinned prebuilt is the value form and a
-        wrong answer there would break the supported path for a hypothetical
-        one.
-        """
+        """Fails open: help without --flash-attn keeps the value form the pinned prebuilt uses."""
         if not help_text or "--flash-attn" not in help_text:
             return True
         return bool(cls._FLASH_ATTN_ENUM_RE.search(help_text))
 
-    # ggml-org/llama.cpp#23861 capped the output rows a context reserves at the rows it
-    # can emit. Builds before it reserve a row for every micro-batch token.
+    # llama.cpp#23861 capped reserved output rows; older builds reserve one per ubatch token.
     _OUTPUT_ROWS_CAPPED_BUILD = 9460
 
     @classmethod
     def probe_build_number(cls, binary: Optional[str] = None) -> Optional[int]:
-        """The llama.cpp build number from ``llama-server --version``, cached per binary.
-
-        Current builds print ``version: X.Y.Z (build NNNN, commit ...)``, older ones
-        ``version: NNNN (commit)``. None when the binary is missing, the probe fails,
-        or the build reports 1 (a source build without tags)."""
+        """None for a missing binary, a failed probe, or build 1, which is a source build without tags."""
         bin_path = cls._exec_path_for_launch(binary or cls._find_llama_server_binary())
         if not bin_path or not Path(bin_path).is_file():
             return None
@@ -129,24 +120,72 @@ class _CapabilityProbeMixin:
 
     @classmethod
     def reserves_micro_batch_outputs(cls, binary: Optional[str] = None) -> bool:
-        """Whether this llama-server reserves an output row per micro-batch token.
-
-        Known builds before b9460, including the older-macOS b9415 fallback, do.
-        Unknown builds are priced as current, matching Studio's prebuilts."""
+        """Pre-b9460 builds and b9415 macOS fallback reserve rows; unknown builds are current."""
         try:
             build = cls.probe_build_number(binary)
         except Exception:
             return False
         return build is not None and build < cls._OUTPUT_ROWS_CAPPED_BUILD
 
+    @classmethod
+    def inkling2_banded_support(cls, binary: Optional[str] = None) -> "_Inkling2BandedSupport":
+        try:
+            binary = binary or cls._find_llama_server_binary()
+            if not binary:
+                return _INKLING2_BANDED_LEGACY
+            if cls._build_has_metal(binary):
+                return _Inkling2BandedSupport("metal", False)
+            backends = cls._installed_ggml_backends(binary)
+            backend = next(
+                (b for b in ("cuda", "hip", "vulkan", "sycl") if b in backends),
+                "cpu" if "cpu" in backends else None,
+            )
+            quant_kv = backend in ("cuda", "hip") and _gpu_lib_has_banded_quant_kv(
+                _llama_lib_dir(binary), backend
+            )
+            tile_kv = backend == "cuda" and quant_kv and cls._inkling2_cuda_tile_kv(binary)
+            build_number = cls.probe_build_number(binary)
+            # An unknown build with the loader prices the dense reserve and the older --fit margin.
+            multi_seq_dense = (
+                build_number is None or build_number >= _INKLING2_MULTI_SEQ_DENSE_BUILD
+            ) and _llama_lib_has_multi_seq_dense(_llama_lib_dir(binary))
+            banded_pos = multi_seq_dense and _llama_lib_has_banded_pos(_llama_lib_dir(binary))
+            return _Inkling2BandedSupport(
+                backend, quant_kv, tile_kv, multi_seq_dense, build_number is not None, banded_pos
+            )
+        except Exception as exc:  # noqa: BLE001 -- an unreadable build prices as legacy
+            logger.debug("Inkling 2 banded probe failed: %s", exc)
+            return _INKLING2_BANDED_LEGACY
+
+    # turing_mma_available: the banded MMA kernel, and its in-tile q8_0 / q4_0 dequant, need sm_75.
+    _INKLING2_BANDED_TILE_MIN_SM = 75
+
+    @classmethod
+    def _inkling2_cuda_tile_kv(cls, binary: Optional[str]) -> bool:
+        """Every visible card, and the arch the bundle runs on it, is Turing+; unknown: False."""
+        caps = cls._cuda_compute_caps()
+        if not caps:
+            return False
+        sms = cls._installed_llama_cuda_sms(binary)
+        floor = cls._INKLING2_BANDED_TILE_MIN_SM
+        for sm in caps.values():
+            ran = max((s for s in sms if s <= sm), default = 0) if sms else sm
+            if ran < floor:
+                return False
+        return True
+
+    def _inkling2_banded(self) -> "_Inkling2BandedSupport":
+        support = getattr(self, "_inkling2_banded_support", _INKLING2_BANDED_LEGACY)
+        if support is None:
+            support = self._inkling2_banded_support = self.inkling2_banded_support()
+        return support
+
     # ggml-org/llama.cpp#23089 added continuation inside an unfinished reasoning block.
     _THOUGHT_CONTINUATION_BUILD = 9200
 
     @classmethod
     def resumes_thoughts(cls, binary: Optional[str] = None) -> bool:
-        """Whether this llama-server continues a trailing turn that holds only reasoning.
-
-        Unknown builds are treated as current, matching Studio's prebuilts."""
+        """Resumes a reasoning-only trailing turn; unknown builds are current, like prebuilts."""
         try:
             build = cls.probe_build_number(binary)
         except Exception:
@@ -157,11 +196,7 @@ class _CapabilityProbeMixin:
 
     @classmethod
     def _advertised_int_default(cls, help_block: Optional[str]) -> Optional[int]:
-        """The integer a flag's help block declares as its default, else None.
-
-        llama.cpp wraps the block across columns, so the caller passes the joined
-        text. None means "this build did not say", never a numeric guess.
-        """
+        """None means the build did not say; help wraps across columns, so pass joined text."""
         if not help_block:
             return None
         match = cls._ADVERTISED_DEFAULT_RE.search(help_block)
@@ -169,27 +204,7 @@ class _CapabilityProbeMixin:
 
     @classmethod
     def probe_server_capabilities(cls, binary: Optional[str] = None) -> dict[str, object]:
-        """Parse `llama-server --help` for feature flags. Returns
-        {found, mtp_token, supports_mtp, supports_dspark, supports_dflash,
-        ngram_mod_flavor, supports_ngram_mod, spec_draft_n_max_flag, cache flag
-        support}.
-
-        ``ngram_mod_flavor``: ``"new"`` when the post-rename
-        ``--spec-ngram-mod-n-match / -n-min / -n-max`` are real args;
-        ``"legacy"`` when only the pre-rename
-        ``--spec-ngram-size-n / --draft-min / --draft-max`` are real (the
-        rename ships stub removal entries for legacy names, told apart by
-        the "argument has been removed" description); ``None`` if neither
-        set is usable.
-
-        ``spec_draft_n_max_flag``: the flag the binary accepts --
-        ``--spec-draft-n-max`` post-rename, ``--draft-max`` on legacy.
-        ``None`` means n_max cannot be set.
-        """
-        # Not only in load_model: startup, status and preflight probe directly,
-        # and a wrapper loses DYLD_* to SIP before reaching the real server. The
-        # inconclusive capabilities that follow clamp slots and disable
-        # DSpark/DFlash sizing on a server that supports both (#8566).
+        """Parse llama-server --help for flags; ngram_mod_flavor needs descriptions (legacy names are removal stubs); use the real exec path (SIP strips DYLD)."""
         bin_path = cls._exec_path_for_launch(binary or cls._find_llama_server_binary())
         if not bin_path or not Path(bin_path).is_file():
             return {
@@ -205,9 +220,7 @@ class _CapabilityProbeMixin:
                 "spec_draft_n_max_flag": None,
                 "spec_draft_n_max_default": None,
                 "supports_kv_unified": False,
-                # Fail OPEN, unlike every key above. These three are emitted on
-                # every launch today, so a failed probe must keep emitting them;
-                # only a build whose --help positively lacks one drops it.
+                # Fail OPEN: these are emitted on every launch; only a positive absence drops one.
                 "supports_no_context_shift": True,
                 "supports_jinja": True,
                 "supports_api_key_file": True,
@@ -215,7 +228,9 @@ class _CapabilityProbeMixin:
                 "flash_attn_takes_value": True,
                 "supports_fit_ctx": False,
                 "supports_fit_target": False,
+                "fit_measures_borrowed_drafts": False,
                 "supports_cache_ram": False,
+                "supports_cache_ram_auto": False,
                 "supports_ctx_checkpoints": False,
                 "ctx_checkpoints_flag": None,
                 "ctx_checkpoints_default": None,
@@ -230,10 +245,14 @@ class _CapabilityProbeMixin:
                 "supports_no_mmproj_offload": False,
                 "supports_trace_verbosity": False,
                 "supports_video_fps": False,
+                "supports_video_timestamp_interval": False,
+                "supports_video_ffmpeg_dir": None,
                 "supports_load_mode": False,
+                "supports_load_mode_auto": False,
                 "supports_moe_cache": False,
                 "supports_moe_cache_auto": False,
                 "supports_lazy_mode": False,
+                "supports_ple": False,
                 "lazy_mode_flag": None,
                 "spec_draft_ngl_flag": None,
                 "spec_draft_cache_k_flag": None,
@@ -249,16 +268,26 @@ class _CapabilityProbeMixin:
             mtime_ns = 0
             size = 0
         cache_key = (bin_path, mtime_ns, size)
+        hit = None
         with cls._capability_cache_lock:
             cached = cls._capability_cache.get(cache_key)
             if cached is not None:
-                if not cached.get("mtp_probe_inconclusive"):
-                    return cached
                 retry_after = cls._capability_retry_after.get(cache_key)
-                if retry_after is not None and time.monotonic() < retry_after:
-                    return cached
-                cls._capability_cache.pop(cache_key, None)
-                cls._capability_retry_after.pop(cache_key, None)
+                if not cached.get("mtp_probe_inconclusive") or (
+                    retry_after is not None and time.monotonic() < retry_after
+                ):
+                    hit = cached
+                else:
+                    cls._capability_cache.pop(cache_key, None)
+                    cls._capability_retry_after.pop(cache_key, None)
+        if hit is not None:
+            # A copy: the cached dict is shared across threads.
+            if hit.get("supports_fit_target"):
+                hit = {
+                    **hit,
+                    "fit_measures_borrowed_drafts": _fit_measures_borrowed_drafts(bin_path),
+                }
+            return hit
 
         mtp_token: Optional[str] = None
         supports_dspark = False
@@ -289,10 +318,15 @@ class _CapabilityProbeMixin:
         supports_reasoning_flag = False
         supports_no_mmproj_offload = False
         supports_video_fps = False
+        supports_video_timestamp_interval = False
+        supports_video_ffmpeg_dir = None
         supports_load_mode = False
+        supports_load_mode_auto = False
         supports_moe_cache = False
         supports_moe_cache_auto = False
+        supports_cache_ram_auto = False
         supports_lazy_mode = False
+        supports_ple = False
         lazy_mode_flag = None
         spec_draft_ngl_flag = None
         spec_draft_cache_k_flag = None
@@ -300,14 +334,9 @@ class _CapabilityProbeMixin:
         saw_spec_type = False
         probe_ok = False
         help_text = ""
-        # Every flag this build documents, with its help text. Pre-initialised for
-        # the same reason as the booleans above: a failed probe must fall back to
-        # "nothing known", not raise.
+        # Pre-initialised: a failed probe must fall back to nothing known, not raise.
         blocks: dict[str, str] = {}
-        # Same reason, and the reason it lives out here rather than beside the parse
-        # loop: a probe that times out leaves the loop unrun, and the catalogue below
-        # is still built. Reading an unset local there turned a slow binary into an
-        # UnboundLocalError instead of "nothing known about this build".
+        # Out here: a timed-out probe skips the loop but the catalogue is still built.
         takes_value: dict[str, bool] = {}
 
         def _is_real(flag: str) -> bool:
@@ -319,17 +348,12 @@ class _CapabilityProbeMixin:
 
         try:
             probe_env = cls._llama_server_env_for_binary(bin_path)
-            # Capability detection describes the binary, independently of the
-            # user's launch defaults. In particular, a device selected through
-            # LLAMA_ARG_* becomes invalid when the macOS probe disables Metal.
+            # Describe the binary, not the user's LLAMA_ARG_* defaults.
             for name in tuple(probe_env):
                 if name.startswith("LLAMA_ARG_"):
                     probe_env.pop(name, None)
             if sys.platform == "darwin":
-                # Building --help asks llama_supports_rpc(), which otherwise
-                # initializes Metal and compiles its embedded shaders. A cold
-                # compile exceeds this probe's timeout; no device is needed to
-                # enumerate the command-line flags.
+                # --help would otherwise init Metal and compile shaders, exceeding the timeout.
                 probe_env["GGML_METAL_DEVICES"] = "0"
             code_integrity_blocked: Optional[str] = None
             result = subprocess.run(
@@ -347,8 +371,7 @@ class _CapabilityProbeMixin:
             probe_ok = result.returncode == 0
             help_text = (result.stdout or "") + "\n" + (result.stderr or "")
             if not probe_ok:
-                # The LOADER kills the created process: the NTSTATUS arrives as
-                # a return code, or in the output when a DLL was refused.
+                # The loader kills the process: NTSTATUS arrives as the return code or in output.
                 code_integrity_blocked = code_integrity_block_reason(
                     result.returncode
                 ) or code_integrity_block_reason(help_text)
@@ -357,9 +380,7 @@ class _CapabilityProbeMixin:
                         "llama-server is blocked by Windows code integrity policy: "
                         f"{code_integrity_blocked}. Binary: {bin_path}"
                     )
-            # Split into per-flag blocks (each --flag line + its indented
-            # continuation), so the "argument has been removed" description
-            # sits with its flag.
+            # One block per flag, so a removed-argument description stays with its flag.
             current_flags: list[str] = []
             current_desc: list[str] = []
             # Flag -> whether its declaration shows a value placeholder.
@@ -367,7 +388,6 @@ class _CapabilityProbeMixin:
             for line in help_text.splitlines():
                 stripped = line.strip()
                 if stripped.startswith("-") and not line.startswith(" "):
-                    # New flag line; flush previous.
                     if current_flags:
                         desc = " ".join(current_desc)
                         for f in current_flags:
@@ -375,13 +395,7 @@ class _CapabilityProbeMixin:
                             takes_value[f] = current_takes_value
                     current_flags = []
                     current_desc = [stripped]
-                    # Whether the flag takes a value at all, which is what tells
-                    # "--verbose foo" (a typo llama-server refuses) from "--numa
-                    # distribute". A placeholder follows its flag by a SINGLE space
-                    # ("--threads N"); the description sits in an aligned column two
-                    # or more spaces away. Only the yes/no is taken from this: how
-                    # many values, and of what shape, is not worth guessing at from
-                    # help text that wraps.
+                    # A placeholder follows its flag by a single space; the description sits 2+ spaces away.
                     current_takes_value = False
                     _previous_end = None
                     for _match in re.finditer(r"\S+", stripped):
@@ -392,30 +406,22 @@ class _CapabilityProbeMixin:
                         if _flag_shaped:
                             _previous_end = _match.end()
                             continue
-                        # The first token that is not an alias: a placeholder when it
-                        # is one space away, the description when it is further.
+                        # The first non-alias token: a value placeholder when one space away, otherwise the description.
                         current_takes_value = (
                             _previous_end is not None and _match.start() - _previous_end == 1
                         )
                         break
-                    # Extract long-form flag tokens from the DECLARATION
-                    # prefix only (comma-separated aliases). Stop at the
-                    # first non-flag token so flag references inside
-                    # descriptions are ignored.
+                    # Declaration prefix only, so flag references in descriptions are ignored.
                     for tok in re.split(r"[,\s]+", stripped):
                         if tok.startswith("--") and re.match(r"--[A-Za-z][A-Za-z0-9_-]*$", tok):
                             current_flags.append(tok)
                         elif tok.startswith("-") and re.match(r"-[A-Za-z][A-Za-z0-9_-]*$", tok):
-                            # A short alias (-fa, -t, -ngl). Kept, not just skipped:
-                            # the catalogue is what the editor checks a typed flag
-                            # against, and -t is as valid as --threads, so dropping
-                            # it warned that a correct flag was unknown.
+                            # Short aliases kept: the editor validates typed flags like -t against them.
                             current_flags.append(tok)
                         elif tok.startswith("-") and len(tok) > 1:
                             # A value placeholder like -1; keep scanning aliases.
                             continue
                         else:
-                            # First non-flag token marks end of decl.
                             break
                 else:
                     current_desc.append(stripped)
@@ -425,9 +431,7 @@ class _CapabilityProbeMixin:
                     blocks[f] = desc
                     takes_value[f] = current_takes_value
 
-            # MTP token from the full --spec-type help block (decl + indented
-            # continuation). First-line-only probing missed builds putting the
-            # enum on the next line (#7302). Prefer draft-mtp (PR #22673) over mtp.
+            # Read the full --spec-type block, since some builds put the enum on the next line; prefer draft-mtp over mtp.
             spec_help = blocks.get("--spec-type") or ""
             if not spec_help:
                 # Fallback: join --spec-type lines, avoiding incidental "mtp" in --help.
@@ -444,22 +448,18 @@ class _CapabilityProbeMixin:
             supports_eagle3 = bool(
                 re.search(r"(?<![a-z0-9_-])draft-eagle3(?![a-z0-9_-])", spec_help.lower())
             )
-            # Same word-boundary match as DSpark: draft-dflash only exists on
-            # builds that carry the arch, and emitting a --spec-type the binary
-            # does not know aborts the launch instead of falling back.
+            # Same word-boundary match as DSpark: draft-dflash only exists on builds with the arch;
+            # an unknown --spec-type aborts the launch instead of falling back.
             supports_dflash = bool(
                 re.search(
                     r"(?<![a-z0-9_-])draft-dflash(?![a-z0-9_-])",
                     spec_help.lower(),
                 )
             )
-            # Only a resolved --spec-type block confirms missing MTP; empty/crash
-            # leaves saw_spec_type False so supports_mtp fails open.
+            # Only a resolved --spec-type block confirms missing MTP; otherwise fail open.
             saw_spec_type = bool(spec_help.strip()) and "--spec-type" in spec_help
 
-            # ngram-mod flag flavor. Post-rename builds advertise both new
-            # args (real) and legacy ones (stubs); pre-rename builds only
-            # have legacy ones as real.
+            # Post-rename builds keep legacy args as stubs; pre-rename ones only have legacy.
             new_ngram_real = (
                 _is_real("--spec-ngram-mod-n-match")
                 and _is_real("--spec-ngram-mod-n-min")
@@ -480,10 +480,7 @@ class _CapabilityProbeMixin:
                 spec_draft_n_max_flag = "--spec-draft-n-max"
             elif _is_real("--draft-max"):
                 spec_draft_n_max_flag = "--draft-max"
-            # And the build's OWN default for it, off the same help line. Needed
-            # where the extras own --spec-type: Unsloth emits no depth then, so the
-            # child runs on this number and the Hybrid Mamba rollback reserve
-            # scales by it. None when the line carries no default.
+            # The build's own default depth, needed when extras own --spec-type: the child runs on it and the Hybrid Mamba rollback reserve scales by it.
             if spec_draft_n_max_flag:
                 _n_max_default = re.search(
                     r"default:\s*(\d+)", blocks.get(spec_draft_n_max_flag) or ""
@@ -498,34 +495,30 @@ class _CapabilityProbeMixin:
                 and _is_real("--verbosity")
                 and _TRACE_VERBOSITY_HELP_RE.search(blocks.get("--verbosity") or "")
             )
-            # Only once the help actually parsed AND `--help` succeeded. Empty
-            # `blocks` means the probe told us nothing, and a nonzero exit means
-            # the listing may be a fragment; neither may read as "absent" for a
-            # flag we would otherwise always send. A real llama-server prints
-            # usage and exits 0, so this costs no supported build anything.
+            # Empty or failed --help must never read as absent for a flag we always send.
             if probe_ok and blocks:
                 supports_no_context_shift = _is_real("--no-context-shift")
                 supports_jinja = _is_real("--jinja")
                 supports_api_key_file = _is_real("--api-key-file")
-                # Two answers, not one: whether the flag exists, and whether its
-                # declaration takes a value. A build predating flash attention
-                # has neither, and emitting the flag there is an immediate exit.
+                # --flash-attn: whether it exists and takes a value; older builds exit on it.
                 supports_flash_attn = _is_real("--flash-attn")
                 flash_attn_takes_value = cls._flash_attn_takes_value(help_text)
             supports_fit_ctx = _is_real("--fit-ctx")
             supports_fit_target = _is_real("--fit-target")
             supports_cache_ram = _is_real("--cache-ram")
-            # --swa-checkpoints is the older spelling, kept as an alias on newer
-            # builds. Probing the modern name alone drops the Checkpoints control on
-            # a build carrying only the old one, so record WHICH name this build has,
-            # like the draft-cache pair below.
+            # "auto" is a fork addition (size from host RAM after load); upstream exits on it.
+            supports_cache_ram_auto = bool(
+                probe_ok
+                and supports_cache_ram
+                and re.search(r"--cache-ram\s+N\|auto", blocks.get("--cache-ram") or "")
+            )
+            # --swa-checkpoints is the older alias; probing only the modern name drops the Checkpoints control on old builds, so record which name this build has.
             for _alias in ("--ctx-checkpoints", "--swa-checkpoints"):
                 if _is_real(_alias):
                     ctx_checkpoints_flag = _alias
                     break
             supports_ctx_checkpoints = ctx_checkpoints_flag is not None
-            # The default shipped at 3 (ggml-org/llama.cpp#15293) and is 32 today, so a
-            # hardcoded 32 would RAISE an older build's count instead of capping it.
+            # The default was 3 on older builds, so a hardcoded 32 would raise their count.
             if ctx_checkpoints_flag:
                 ctx_checkpoints_default = cls._advertised_int_default(
                     blocks.get(ctx_checkpoints_flag)
@@ -539,9 +532,20 @@ class _CapabilityProbeMixin:
             supports_reasoning_flag = _is_real("--reasoning")
             supports_no_mmproj_offload = _is_real("--no-mmproj-offload")
             supports_video_fps = _is_real("--video-fps")
-            # --load-mode supersedes --mlock / --no-mmap, which are deprecated.
-            # Pre-initialised above: a failed probe must fall back, not raise.
+            supports_video_timestamp_interval = _is_real("--video-timestamp-interval")
+            supports_video_ffmpeg_dir = (
+                _is_real("--video-ffmpeg-dir") if probe_ok and blocks else None
+            )
+            # --load-mode supersedes deprecated --mlock/--no-mmap; probes fall back, not raise.
             supports_load_mode = _is_real("--load-mode")
+            # "auto: mmap, unless a device does not support it": without it, mmap is the default everywhere.
+            supports_load_mode_auto = bool(
+                supports_load_mode
+                and re.search(
+                    r"(?<![a-z0-9_+-])auto(?![a-z0-9_+-])",
+                    (blocks.get("--load-mode") or "").lower(),
+                )
+            )
             # "auto" is a fork addition; upstream builds exit on it, so fail closed.
             supports_moe_cache = bool(probe_ok and _is_real("--moe-cache-mib"))
             supports_moe_cache_auto = bool(
@@ -556,6 +560,8 @@ class _CapabilityProbeMixin:
                     (f for f in ("--lazy-mode", "--tensor-read-lazy") if _is_real(f)), None
                 )
             supports_lazy_mode = lazy_mode_flag is not None
+            # ggml-org/llama.cpp#31185 (b12233): an external Engram / PLE table; older builds exit on it.
+            supports_ple = bool(probe_ok and _is_real("--ple"))
             # Record WHICH alias this build has: --spec-draft-ngl only landed in
             # b8955, and a build exposing only --gpu-layers-draft would refuse to
             # start on the newer name. Long forms only, since the block parser above
@@ -564,10 +570,7 @@ class _CapabilityProbeMixin:
                 if _is_real(_alias):
                     spec_draft_ngl_flag = _alias
                     break
-            # Same alias dance for the draft KV cache pair: --spec-draft-type-* is
-            # the modern spelling, --cache-type-*-draft the older, and a build with
-            # only one exits on the other. K and V probed independently (upstream
-            # renamed them together; a fork need not have). Long forms only.
+            # Draft K and V cache flags probed separately; builds may carry only one spelling.
             for _alias in ("--spec-draft-type-k", "--cache-type-k-draft"):
                 if _is_real(_alias):
                     spec_draft_cache_k_flag = _alias
@@ -592,9 +595,7 @@ class _CapabilityProbeMixin:
             help_text = ""
 
         help_nonempty = bool(help_text.strip())
-        # Confirmed only when a successful --help lists a --spec-type block with
-        # mtp/draft-mtp; nonempty --help without it is a definitive pre-spec
-        # binary; failed/empty probes stay inconclusive (#7302).
+        # Confirmed only by a successful --help with an MTP --spec-type block.
         if saw_spec_type and probe_ok:
             supports_mtp = mtp_token is not None
             mtp_probe_inconclusive = False
@@ -640,7 +641,10 @@ class _CapabilityProbeMixin:
             "flash_attn_takes_value": flash_attn_takes_value,
             "supports_fit_ctx": supports_fit_ctx,
             "supports_fit_target": supports_fit_target,
+            "fit_measures_borrowed_drafts": supports_fit_target
+            and _fit_measures_borrowed_drafts(bin_path),
             "supports_cache_ram": supports_cache_ram,
+            "supports_cache_ram_auto": supports_cache_ram_auto,
             "supports_ctx_checkpoints": supports_ctx_checkpoints,
             "ctx_checkpoints_flag": ctx_checkpoints_flag,
             "ctx_checkpoints_default": ctx_checkpoints_default,
@@ -654,31 +658,25 @@ class _CapabilityProbeMixin:
             "supports_no_mmproj_offload": supports_no_mmproj_offload,
             "supports_trace_verbosity": supports_trace_verbosity,
             "supports_video_fps": supports_video_fps,
+            "supports_video_timestamp_interval": supports_video_timestamp_interval,
+            "supports_video_ffmpeg_dir": supports_video_ffmpeg_dir,
             "supports_load_mode": supports_load_mode,
+            "supports_load_mode_auto": supports_load_mode_auto,
             "supports_moe_cache": supports_moe_cache,
             "supports_moe_cache_auto": supports_moe_cache_auto,
             "supports_lazy_mode": supports_lazy_mode,
+            "supports_ple": supports_ple,
             "lazy_mode_flag": lazy_mode_flag,
             "spec_draft_ngl_flag": spec_draft_ngl_flag,
             "spec_draft_cache_k_flag": spec_draft_cache_k_flag,
             "spec_draft_cache_v_flag": spec_draft_cache_v_flag,
-            # The whole parsed catalogue, not just the booleans above. The UI
-            # validates pass-through args against THIS build rather than a list
-            # bundled with Unsloth, since a custom or newer llama.cpp is exactly
-            # the case where a bundled list would be wrong. Removal stubs are
-            # excluded: a build that still lists --draft-max only to say the
-            # argument has been removed would otherwise read as supporting it,
-            # and the editor would stay quiet about a flag the load then refuses.
+            # Validate pass-through args against this build; removal stubs are excluded, since a stub reads as supported and the editor stays quiet on refused flags.
             "flags": {flag: desc for flag, desc in blocks.items() if _is_real(flag)},
-            # The flags that take no value, so the editor can tell "--verbose foo"
-            # (a typo llama-server refuses) from "--numa distribute".
+            # Switch flags take no value, so the editor can reject '--verbose foo' that llama-server refuses.
             "switch_flags": sorted(
                 flag for flag, takes in takes_value.items() if not takes and _is_real(flag)
             ),
-            # Whether --help actually succeeded. A run that exits nonzero after
-            # printing part of its help still leaves a non-empty catalogue, and a
-            # caller that equated "parsed something" with "read the whole thing"
-            # would call every flag past the failure point unknown.
+            # A nonzero exit can leave a partial catalogue.
             "help_probe_ok": bool(probe_ok),
         }
         with cls._capability_cache_lock:
@@ -686,17 +684,11 @@ class _CapabilityProbeMixin:
             if published is not None and (
                 not published.get("mtp_probe_inconclusive") or mtp_probe_inconclusive
             ):
-                # Concurrent callers may finish out of order. Never replace a
-                # conclusive result with a timeout, or a newer retry result with
-                # another result of the same confidence.
+                # Callers may finish out of order; never replace a conclusive result with a weaker one.
                 return published
             cls._capability_cache[cache_key] = info
             if mtp_probe_inconclusive:
-                # Bound both failure modes: do not pin a transient failure for
-                # the process lifetime, and do not make every caller repeat a
-                # 10-second timeout while a persistent failure remains (#8317).
-                # Only a CONFIRMED block doubles, being permanent; escalating on
-                # an inconclusive probe would strand a busy machine on stale caps.
+                # Do not pin transient failures forever or repeat timeouts; double only confirmed blocks, else busy machines get stuck on stale caps.
                 if code_integrity_blocked is not None:
                     delay = cls._capability_retry_backoff.get(
                         cache_key, cls._CAPABILITY_PROBE_RETRY_SECONDS
@@ -722,13 +714,7 @@ class _CapabilityProbeMixin:
         reasoning_budget: int,
         reasoning_budget_message: str,
     ) -> dict[str, object]:
-        """Reject configured reasoning flags before replacing a live server.
-
-        Explicit config only: the first-class fields and the passthrough extras.
-        LLAMA_ARG_THINK_BUDGET* is a machine-wide llama.cpp default no Studio control
-        can clear, so gating on it would fail loads with no way out of the UI.
-        llama-server validates its own env; effective state still reports it.
-        """
+        """Reject configured reasoning flags before a live swap; explicit config only, since LLAMA_ARG_THINK_BUDGET* is machine-wide and no Studio control clears it."""
         effective_budget = resolve_reasoning_budget(extra_args, reasoning_budget)
         effective_message = resolve_reasoning_budget_message(extra_args, reasoning_budget_message)
         needs_budget, needs_message = cls.reasoning_budget_settings_requested(
@@ -764,28 +750,47 @@ class _CapabilityProbeMixin:
             value_key = f"supports_reasoning_budget_value:{effective_budget}"
             if value_key not in caps:
                 probe_binary = cls._exec_path_for_launch(binary)
-                probe_env = cls._llama_server_env_for_binary(probe_binary)
-                # Same shape as the --help probe: llama-server parses LLAMA_ARG_* before
-                # argv, so a stale inherited value would read as "rejects the budget".
-                for name in tuple(probe_env):
-                    if name.startswith("LLAMA_ARG_"):
-                        probe_env.pop(name, None)
-                if sys.platform == "darwin":
-                    probe_env["GGML_METAL_DEVICES"] = "0"
                 try:
-                    result = subprocess.run(
-                        [probe_binary, "--reasoning-budget", str(effective_budget), "--help"],
-                        capture_output = True,
-                        text = True,
-                        encoding = "utf-8",
-                        errors = "replace",
-                        timeout = 10,
-                        check = False,
-                        env = probe_env,
+                    probe_stat = Path(probe_binary).stat()
+                    value_cache_key = (
+                        str(probe_binary),
+                        probe_stat.st_mtime_ns,
+                        probe_stat.st_size,
+                        effective_budget,
                     )
-                    caps[value_key] = result.returncode == 0
-                except (OSError, subprocess.SubprocessError):
-                    caps[value_key] = False
+                except OSError:
+                    value_cache_key = None
+                with cls._capability_cache_lock:
+                    known = cls._reasoning_budget_value_cache.get(value_cache_key)
+                if known is not None:
+                    caps[value_key] = known
+                else:
+                    probe_env = cls._llama_server_env_for_binary(probe_binary)
+                    # llama-server parses LLAMA_ARG_* before argv, so clear stale inherited values.
+                    for name in tuple(probe_env):
+                        if name.startswith("LLAMA_ARG_"):
+                            probe_env.pop(name, None)
+                    if sys.platform == "darwin":
+                        probe_env["GGML_METAL_DEVICES"] = "0"
+                    try:
+                        result = subprocess.run(
+                            [probe_binary, "--reasoning-budget", str(effective_budget), "--help"],
+                            capture_output = True,
+                            text = True,
+                            encoding = "utf-8",
+                            errors = "replace",
+                            timeout = 10,
+                            check = False,
+                            env = probe_env,
+                            **_windows_hidden_subprocess_kwargs(),
+                        )
+                        caps[value_key] = result.returncode == 0
+                        # Spawn errors, timeouts, signals and NTSTATUS crashes (unsigned) probe again.
+                        if value_cache_key is not None and 0 <= result.returncode < 0xC0000000:
+                            with cls._capability_cache_lock:
+                                cls._reasoning_budget_value_cache[value_cache_key] = caps[value_key]
+                    except (OSError, subprocess.SubprocessError):
+                        caps[value_key] = False
             if not caps[value_key]:
                 raise ValueError(
                     f"llama-server at {binary} does not accept positive reasoning budgets. "
@@ -806,11 +811,7 @@ class _CapabilityProbeMixin:
 
     @staticmethod
     def _mtp_token_from_spec_help(spec_help: str) -> Optional[str]:
-        """Extract ``draft-mtp`` / ``mtp`` from a ``--spec-type`` help snippet.
-
-        Prefers ``draft-mtp`` (llama.cpp PR #22673) over the later bare ``mtp``
-        rename. Returns ``None`` when neither token appears as an enum value.
-        """
+        """Prefers draft-mtp over bare mtp; None when neither is a --spec-type enum value."""
         text = spec_help or ""
         if "draft-mtp" in text:
             return "draft-mtp"

@@ -37,6 +37,7 @@ from studio_client import (  # noqa: E402
     StudioError,
     adapter_verdict,
     export_verdict,
+    hardware_detected,
     health_is_ready,
     newest_gguf,
     nonfinite_losses,
@@ -641,6 +642,8 @@ class Payload:
                     f"--password was passed to `unsloth studio` and logging in "
                     f"with it failed, so the flag did not take effect: {exc}"
                 )
+            if not failures:
+                failures.extend(self.request_hardware_detection())
             return self.record(
                 "authenticate", not failures, {"source": "--password", "failures": failures}
             )
@@ -655,9 +658,27 @@ class Payload:
             self.studio.login(password)
         except StudioError as exc:
             failures.append(str(exc))
+        if not failures:
+            failures.extend(self.request_hardware_detection())
         return self.record(
             "authenticate", not failures, {"source": "bootstrap", "failures": failures}
         )
+
+    def request_hardware_detection(self) -> list[str]:
+        """Without the startup hardware warmup Unsloth detects on the first authenticated
+        ``/api/health?detect_hardware=true`` (what the UI sends after sign-in); train and export wait on it."""
+        ok, last, reason = wait_for(
+            probe = lambda: self.studio.get("/api/health?detect_hardware=true")[1],
+            accept = hardware_detected,
+            deadline_s = self.args.health_deadline,
+            interval_s = 2.0,
+            alive = self.server_alive,
+        )
+        if ok:
+            return []
+        return [
+            f"hardware detection never finished after sign-in: {reason} (last health: {str(last)[:300]})"
+        ]
 
     def server_alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -918,7 +939,7 @@ class Payload:
         detail["failures"] = failures
         return self.record("server_flags", not failures, detail)
 
-    _TP_FILE = "studio/backend/core/inference/llama_cpp.py"
+    _TP_MODULE = "studio/backend/core/inference/llama_cpp"
 
     def _auto_tp_load(self, ratio: list[float] | None, *, force: bool) -> dict:
         """One auto-mode tensor-parallel load; uses force_reload, as LoadRequest silently drops force."""
@@ -976,25 +997,41 @@ class Payload:
             "compute_apps": nvidia_compute_apps(),
         }
 
-    def _checkout_tp_file(self, ref: str) -> tuple[bool, str]:
-        """Put ONE file at ``ref``. The two legs then differ by the PR, and by
-        nothing else: same install, same binary, same weights, same session."""
-        fetch = run(
-            ["git", "-C", str(self.repo_root), "fetch", "--depth", "1", "origin", ref],
-            timeout = 600,
-        )
-        checkout = run(
-            ["git", "-C", str(self.repo_root), "checkout", ref, "--", self._TP_FILE],
+    def _checkout_tp_module(self, ref: str) -> tuple[bool, str]:
+        """Swap just the backend, including when the two revisions span the package split."""
+        git = ["git", "-C", str(self.repo_root)]
+        run([*git, "fetch", "--depth", "1", "origin", ref], timeout = 600)
+        entry = run(
+            [
+                *git,
+                "ls-tree",
+                "--format=%(objectname)",
+                ref,
+                "--",
+                self._TP_MODULE,
+                self._TP_MODULE + ".py",
+            ],
             timeout = 120,
         )
-        blob = run(
-            ["git", "-C", str(self.repo_root), "hash-object", self._TP_FILE],
+        ids = entry.stdout.splitlines()
+        if entry.returncode or len(ids) != 1:
+            return False, entry.stderr.strip() or f"expected one llama_cpp module at {ref}"
+
+        # A non-overlay restore also removes tracked files unique to the previous leg.
+        restore = run(
+            [
+                *git,
+                "restore",
+                "--source",
+                ref,
+                "--staged",
+                "--worktree",
+                "--",
+                self._TP_MODULE + "[./]*",
+            ],
             timeout = 120,
         )
-        ok = checkout.returncode == 0
-        return ok, (
-            blob.stdout or ""
-        ).strip() or f"checkout rc={checkout.returncode} " f"fetch rc={fetch.returncode}"
+        return (True, ids[0]) if restore.returncode == 0 else (False, restore.stderr.strip())
 
     def _restart_for_leg(self, label: str) -> bool:
         """Restart Unsloth: an editable install only takes effect in a new process, not in a reused
@@ -1134,10 +1171,10 @@ class Payload:
     def assert_auto_tensor_split_baseline(self) -> bool:
         """The merge-base must reproduce the defect, or the head result proves nothing and the run
         is void."""
-        ok, blob = self._checkout_tp_file(self.args.base_sha)
+        ok, blob = self._checkout_tp_module(self.args.base_sha)
         detail: dict = {"base_sha": self.args.base_sha, "blob": blob}
         if not ok:
-            detail["failures"] = [f"could not put {self._TP_FILE} at the base revision: {blob}"]
+            detail["failures"] = [f"could not put {self._TP_MODULE} at the base revision: {blob}"]
             detail["void"] = True
             return self.record("auto_tensor_split_baseline", False, detail)
         if not self._restart_for_leg("baseline"):
@@ -1168,13 +1205,13 @@ class Payload:
         return self.record("auto_tensor_split_baseline", not failures, detail)
 
     def restore_head_revision(self) -> bool:
-        ok, blob = self._checkout_tp_file(self.args.head_sha or "HEAD")
+        ok, blob = self._checkout_tp_module(self.args.head_sha or "HEAD")
         self.record(
             "auto_tensor_split_head_restored",
             ok,
             {
                 "blob": blob,
-                "failures": [] if ok else [f"could not restore {self._TP_FILE}: {blob}"],
+                "failures": [] if ok else [f"could not restore {self._TP_MODULE}: {blob}"],
             },
         )
         return ok and self._restart_for_leg("head")
@@ -2221,16 +2258,28 @@ class Payload:
 
             if api_key:
                 client.token = api_key
-                code, body = client.post(
-                    "/v1/chat/completions",
-                    {
-                        "model": "default",
-                        "messages": [{"role": "user", "content": "Say hello in one word."}],
-                        "max_tokens": 32,
-                        "temperature": 0.0,
-                    },
-                    timeout = self.args.chat_timeout,
-                )
+                # The server answers before `unsloth run` finishes loading its model (no startup hardware warmup
+                # gates /api/health any more): retry "No model loaded" while the process lives, up to the deadline.
+                load_deadline = time.time() + self.args.health_deadline
+                while True:
+                    code, body = client.post(
+                        "/v1/chat/completions",
+                        {
+                            "model": "default",
+                            "messages": [{"role": "user", "content": "Say hello in one word."}],
+                            "max_tokens": 32,
+                            "temperature": 0.0,
+                        },
+                        timeout = self.args.chat_timeout,
+                    )
+                    if not (
+                        code == 400
+                        and "No model loaded" in str(body)
+                        and proc.poll() is None
+                        and time.time() < load_deadline
+                    ):
+                        break
+                    time.sleep(3.0)
                 detail["completion_status"] = code
                 text = ""
                 if code == 200 and isinstance(body, dict):
@@ -2301,9 +2350,8 @@ class Payload:
         failures: list[str] = []
         detail: dict = {"driver": str(driver)}
 
-        # Re-seed: the UI driver needs the forced password change pending, which the API
-        # already completed.
-        # start_server() removes $STUDIO_HOME/auth, re-seeding the bootstrap password.
+        # Re-seed: the UI driver needs the forced password change pending, which the API already
+        # completed; start_server() removes $STUDIO_HOME/auth, re-seeding the bootstrap password.
         self.stop_server()
         if not self.start_server():
             failures.append("Unsloth did not come back after the restart that re-seeds the account")
@@ -2677,7 +2725,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--base-sha",
         default = "",
         help = "run the auto tensor-parallel check against this revision FIRST, with "
-        "only studio/backend/core/inference/llama_cpp.py swapped, so the two "
+        "only the llama_cpp backend swapped, so the two "
         "legs differ by the change under test and by nothing else. The base "
         "leg must reproduce the defect or the comparison is void.",
     )

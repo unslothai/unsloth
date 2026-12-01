@@ -1,36 +1,42 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { Badge } from "@/components/ui/badge";
+import { SegmentedPill } from "@/components/segmented-control";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import { useIsAccountOwner } from "@/features/auth";
 import {
-  PermissionModeDropdown,
+  FullAccessConfirmDialog,
   SandboxSetupDialog,
   type SandboxSetupJob,
   type SandboxSetupOperation,
   forgetSandboxCapability,
   loadSandboxSetup,
   pickSandboxLevel,
+  SANDBOX_DOCS_URL,
   sandboxSwitchState,
   startSandboxSetup,
   useActivePermissionMode,
   useChatRuntimeStore,
+  usePermissionModeChoice,
   useSandboxCapability,
 } from "@/features/chat";
+import { FolderBrowser } from "@/features/model-picker";
 import { type TranslationKey, useT } from "@/i18n";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { FolderAddIcon } from "@/lib/folder-icons";
 import { ShieldIcon } from "@/lib/shield-cog-icon";
 import { cn } from "@/lib/utils";
 import { ArrowUpRight01Icon, Refresh01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   type HostPrepJob,
+  type SandboxFileSizeStatus,
   type SandboxMemoryStatus,
   type SandboxSettingsUpdate,
   type SandboxStatus,
@@ -41,6 +47,12 @@ import {
   updateSandboxSettings,
 } from "../api/sandbox-isolation";
 import { isSettingsRouteAbsent } from "../api/settings-route-absent";
+import {
+  appendTrustedFolder,
+  loadTrustedToolFolders,
+  parseTrustedFolders,
+  updateTrustedToolFolders,
+} from "../api/trusted-tool-folders";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
@@ -79,9 +91,8 @@ function ToolRow({
   label: string;
   tool: SandboxToolStatus;
   shell?: SandboxStatus["terminalShell"];
-  /** The setup row below already says why and what to run; repeating it per tool is noise. */
   quiet?: boolean;
-  /** Off on Windows: the generic MXC remediation repeats what the Windows section offers. */
+  /** Off on Windows: the generic MXC remediation repeats the Windows section. */
   withRemediation?: boolean;
 }) {
   const t = useT();
@@ -101,17 +112,22 @@ function ToolRow({
   );
   return (
     <SettingsRow label={label} description={description}>
-      <Badge
-        variant="outline"
-        // Grey and sized like the dropdown pills.
-        className="h-8 gap-1.5 border-transparent bg-muted px-3 text-sm text-foreground [&>svg]:size-3.5!"
-      >
+      <SandboxStatus>
         {view.isolated ? <HugeiconsIcon icon={ShieldIcon} strokeWidth={1.75} /> : null}
         {view.isolated
           ? t("settings.sandbox.osIsolation", { backend: view.backendLabel })
           : t("settings.sandbox.softwareSafeguards")}
-      </Badge>
+      </SandboxStatus>
     </SettingsRow>
+  );
+}
+
+// A read-only value, not a control: plain text, so it is not mistaken for a button.
+function SandboxStatus({ children }: { children: ReactNode }) {
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1.5 text-sm text-muted-foreground [&>svg]:size-3.5">
+      {children}
+    </span>
   );
 }
 
@@ -120,14 +136,19 @@ function MemoryLimitRow({
   saving,
   error,
   onSave,
+  onAuto,
 }: {
   memory: SandboxMemoryStatus;
   saving: boolean;
   error: string | null;
   onSave: (memoryLimitGb: number) => void;
+  onAuto: () => void;
 }) {
   const t = useT();
-  const shown = memory.lockedByEnvironment ? memory.limitGb : memory.savedGb;
+  const locked = memory.lockedByEnvironment;
+  const canAuto = memory.auto !== null && !locked;
+  const [auto, setAuto] = useState(memory.auto === true && !locked);
+  const shown = locked ? memory.limitGb : memory.savedGb;
   const [draft, setDraft] = useState(shown === null ? "" : String(shown));
   const [invalid, setInvalid] = useState(false);
   const submit = () => {
@@ -141,9 +162,18 @@ function MemoryLimitRow({
       return;
     }
     setInvalid(false);
-    if (value !== memory.savedGb) onSave(value);
+    if (memory.auto || value !== memory.savedGb) onSave(value);
   };
-  const note = memory.lockedByEnvironment
+  const toggleAuto = (on: boolean) => {
+    setInvalid(false);
+    if (on && !memory.auto) {
+      // The switch turns on once the save lands, so a failed save leaves it off.
+      onAuto();
+      return;
+    }
+    setAuto(on);
+  };
+  const note = locked
     ? t("settings.sandbox.memoryLocked")
     : invalid
       ? t("settings.sandbox.memoryInvalid", {
@@ -162,9 +192,7 @@ function MemoryLimitRow({
           <span
             className={cn(
               NOTE_CLASS,
-              memory.lockedByEnvironment
-                ? "text-muted-foreground"
-                : "text-destructive",
+              locked ? "text-muted-foreground" : "text-destructive",
             )}
           >
             {note}
@@ -172,27 +200,130 @@ function MemoryLimitRow({
         ) : null
       }
     >
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-3">
+        {canAuto ? (
+          <label className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+            <Switch
+              aria-label={t("settings.sandbox.memoryAuto")}
+              checked={auto}
+              disabled={saving}
+              onCheckedChange={toggleAuto}
+            />
+            {t("settings.sandbox.memoryAuto")}
+          </label>
+        ) : null}
         <div className="flex items-center gap-1.5">
           <Input
             type="number"
             min={memory.minGb}
             max={memory.maxGb}
             step={1}
-            value={draft}
-            disabled={memory.lockedByEnvironment}
+            value={auto ? String(memory.defaultGb) : draft}
+            disabled={locked || auto}
             aria-label={t("settings.sandbox.memoryLabel")}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter") submit();
             }}
-            className="h-8 w-24"
+            className="h-control w-24"
           />
           <span className="text-xs font-medium text-muted-foreground">
             GB
           </span>
         </div>
-        {memory.lockedByEnvironment ? null : (
+        {locked || auto ? null : (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={saving}
+            onClick={submit}
+          >
+            {saving ? t("common.saving") : t("common.save")}
+          </Button>
+        )}
+      </div>
+    </SettingsRow>
+  );
+}
+
+function FileSizeLimitRow({
+  fileSize,
+  saving,
+  error,
+  onSave,
+}: {
+  fileSize: SandboxFileSizeStatus;
+  saving: boolean;
+  error: string | null;
+  onSave: (fileSizeLimitMb: number) => void;
+}) {
+  const t = useT();
+  const locked = fileSize.lockedByEnvironment;
+  const [draft, setDraft] = useState(
+    String(locked ? fileSize.limitMb : fileSize.savedMb),
+  );
+  const [invalid, setInvalid] = useState(false);
+  const submit = () => {
+    const value = Number(draft.trim());
+    if (
+      !Number.isInteger(value) ||
+      value < fileSize.minMb ||
+      value > fileSize.maxMb
+    ) {
+      setInvalid(true);
+      return;
+    }
+    setInvalid(false);
+    if (value !== fileSize.savedMb) onSave(value);
+  };
+  const note = locked
+    ? t("settings.sandbox.fileSizeLocked")
+    : invalid
+      ? t("settings.sandbox.memoryInvalid", {
+          min: String(fileSize.minMb),
+          max: String(fileSize.maxMb),
+        })
+      : error;
+  return (
+    <SettingsRow
+      label={t("settings.sandbox.fileSizeLabel")}
+      description={t("settings.sandbox.fileSizeDescription", {
+        defaultSize: String(fileSize.defaultMb),
+      })}
+      below={
+        note ? (
+          <span
+            className={cn(
+              NOTE_CLASS,
+              locked ? "text-muted-foreground" : "text-destructive",
+            )}
+          >
+            {note}
+          </span>
+        ) : null
+      }
+    >
+      <div className="flex items-center gap-3">
+        <div className="flex items-center gap-1.5">
+          <Input
+            type="number"
+            min={fileSize.minMb}
+            max={fileSize.maxMb}
+            step={1}
+            value={draft}
+            disabled={locked}
+            aria-label={t("settings.sandbox.fileSizeLabel")}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") submit();
+            }}
+            className="h-control w-24"
+          />
+          <span className="text-xs font-medium text-muted-foreground">
+            MB
+          </span>
+        </div>
+        {locked ? null : (
           <Button
             variant="outline"
             size="sm"
@@ -222,21 +353,15 @@ function SelectedOptionDescription({ name, detail }: { name: string; detail: str
   );
 }
 
+// Drops the edge-to-edge glyph to the label's cap line.
+const ROW_ICON_CLASS =
+  "me-1.5 mt-[calc(0.2rem*var(--ui-font-scale,1))] size-[calc(22px*var(--ui-space-scale,1))]";
+
 /** Per account, so every account sees it; the OS sandbox sections below are the owner's. */
 function PermissionsSection() {
   const t = useT();
   const permissionsRef = useRef<HTMLElement | null>(null);
-  const activePermission = useActivePermissionMode();
-  const sandboxLevel = useChatRuntimeStore((s) => s.sandboxLevel);
-  const setSandboxLevel = useChatRuntimeStore((s) => s.setSandboxLevel);
-  const capability = useSandboxCapability(sandboxLevel === "high");
-  const { checked, disabled } = sandboxSwitchState(
-    sandboxLevel,
-    activePermission.value,
-    capability,
-  );
-  const [setupOpen, setSetupOpen] = useState(false);
-  const levelDescriptionId = useId();
+  const choice = usePermissionModeChoice();
   const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
   const consumeScrollTarget = useSettingsDialogStore((s) => s.consumeScrollTarget);
 
@@ -249,29 +374,59 @@ function PermissionsSection() {
     return () => window.cancelAnimationFrame(frame);
   }, [consumeScrollTarget, scrollTarget]);
 
+  return (
+    <SettingsSection
+      ref={permissionsRef}
+      title={t("settings.general.permissions.sectionTitle")}
+    >
+      {/* Exclusive: switching the active one off is a no-op. */}
+      {choice.options.map((option) => (
+        <SettingsRow
+          key={option.value}
+          icon={<option.icon className={cn(ROW_ICON_CLASS, option.value === "ask" && "scale-[0.94]")} strokeWidth={1.75} />}
+          iconAlign="top"
+          label={t(`settings.general.permissions.names.${option.value}`)}
+          description={t(`settings.general.permissions.details.${option.value}`)}
+        >
+          <Switch
+            aria-label={t(`settings.general.permissions.names.${option.value}`)}
+            checked={choice.permissionMode === option.value}
+            onCheckedChange={(on) => {
+              if (on) choice.choose(option.value);
+            }}
+          />
+        </SettingsRow>
+      ))}
+      <FullAccessConfirmDialog open={choice.confirmOpen} onOpenChange={choice.setConfirmOpen} />
+    </SettingsSection>
+  );
+}
+
+function SandboxLevelSection() {
+  const t = useT();
+  const activePermission = useActivePermissionMode();
+  const sandboxLevel = useChatRuntimeStore((s) => s.sandboxLevel);
+  const setSandboxLevel = useChatRuntimeStore((s) => s.setSandboxLevel);
+  const capability = useSandboxCapability(sandboxLevel === "high");
+  const { checked, disabled } = sandboxSwitchState(
+    sandboxLevel,
+    activePermission.value,
+    capability,
+  );
+  const [setupOpen, setSetupOpen] = useState(false);
+  const levelDescriptionId = useId();
+  const pillId = useId();
+
   // Full access turns the sandbox off: show Disabled and lock Low and High.
   const activeLevel = disabled ? "off" : checked ? "high" : "low";
   const levels = disabled ? (["off", "low", "high"] as const) : (["low", "high"] as const);
 
   return (
     <SettingsSection
-      ref={permissionsRef}
-      title={t("settings.general.permissions.sectionTitle")}
-      description={t("settings.sandbox.permissionsIntro")}
+      title={t("settings.sandbox.levelLabel")}
     >
       <SettingsRow
-        label={t("settings.sandbox.permissionLabel")}
-        description={
-          <SelectedOptionDescription
-            name={t(`settings.general.permissions.names.${activePermission.value}`)}
-            detail={t(`settings.general.permissions.details.${activePermission.value}`)}
-          />
-        }
-      >
-        <PermissionModeDropdown sandboxControls={false} />
-      </SettingsRow>
-      <SettingsRow
-        label={t("settings.sandbox.levelLabel")}
+        label={t("settings.sandbox.levelRowLabel")}
         description={
           <span id={levelDescriptionId}>
             <SelectedOptionDescription
@@ -301,12 +456,13 @@ function PermissionsSection() {
                   void pickSandboxLevel(level, setSandboxLevel, () => setSetupOpen(true));
                 }}
                 className={cn(
-                  "inline-flex h-8 cursor-pointer items-center rounded-full px-3.5 text-ui-12 font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
+                  "relative inline-flex h-8 cursor-pointer items-center rounded-full px-3.5 text-ui-12 font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
                   selected
-                    ? "hub-tab-toggle-pill cursor-default text-foreground"
+                    ? "cursor-default text-foreground"
                     : "text-muted-foreground hover:text-foreground disabled:hover:text-muted-foreground",
                 )}
               >
+                {selected && <SegmentedPill group={`${pillId}-level`} />}
                 {t(SANDBOX_LEVEL_TEXT[level].name)}
               </button>
             );
@@ -318,8 +474,6 @@ function PermissionsSection() {
     </SettingsSection>
   );
 }
-
-const SANDBOX_DOCS_URL = "https://unsloth.ai/docs/new/studio/sandboxing-in-unsloth";
 
 export function SandboxTab() {
   const t = useT();
@@ -340,7 +494,7 @@ export function SandboxTab() {
             target="_blank"
             rel="noreferrer"
             title={t("settings.sandbox.docsLabel")}
-            className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-ui-11 font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-ui-11 font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             {t("settings.sandbox.docs")}
             <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-3" />
@@ -354,6 +508,8 @@ export function SandboxTab() {
         </p>
       </header>
       <PermissionsSection />
+      <SandboxLevelSection />
+      {isOwner ? <TrustedFoldersSection /> : null}
       {/* Not mounted for managed accounts, so none of the owner-only sandbox routes are called. */}
       {isOwner ? (
         <OsSandboxSections />
@@ -372,17 +528,18 @@ function OsSandboxSections() {
   const [status, setStatus] = useState<SandboxStatus | null>(null);
   const [job, setJob] = useState<HostPrepJob | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Save and prepare failures sit with the Windows controls, e.g. the remote-browser refusal.
   const [actionError, setActionError] = useState<string | null>(null);
+  // The limit rows share one save: a failed file size save shows under its own row only.
+  const [lastSaveWasFileSize, setLastSaveWasFileSize] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [restored, setRestored] = useState<number | null>(null);
   const [absent, setAbsent] = useState(false);
-  // The Linux install and the Windows runtime install; the Windows prepare step keeps `job`.
+  // Linux install and Windows runtime install use setupJob; the Windows prepare step keeps job.
   const [setupJob, setSetupJob] = useState<SandboxSetupJob | null>(null);
   const [setupError, setSetupError] = useState<string | null>(null);
   const mounted = useRef(true);
-  // Bumped by every read and save: an older status read must not overwrite a newer answer.
+  // Bumped by every read and save so an older read cannot overwrite a newer answer.
   const statusGeneration = useRef(0);
 
   useEffect(() => {
@@ -436,7 +593,7 @@ function OsSandboxSections() {
 
   useEffect(() => {
     void refresh(false);
-    // A job started from another window, or before this tab was reopened, keeps reporting here.
+    // A job started elsewhere keeps reporting here.
     void loadHostPreparation(t("settings.sandbox.prepareError"))
       .then((current) => {
         if (!mounted.current || current.state === "idle") return;
@@ -477,7 +634,6 @@ function OsSandboxSections() {
     return () => window.clearTimeout(timer);
   }, [setupJob, refresh, t]);
 
-  // Poll while the elevated helper runs; the status is re-read once it finishes.
   useEffect(() => {
     if (!shouldPollJob(job)) return;
     const timer = window.setTimeout(() => {
@@ -592,7 +748,6 @@ function OsSandboxSections() {
 
   const windows = status?.windows ?? null;
   const view = windows ? windowsView(windows, job, saving) : null;
-  // The runtime-only install reports under its own row; the setup row keeps the other operations.
   const runtimeJob = setupJob?.operation === "windows-runtime" ? setupJob : null;
   const runtimeRunning = runtimeJob?.state === "running";
   const runtimeFailed = jobResult(runtimeJob) === "failed";
@@ -728,7 +883,7 @@ function OsSandboxSections() {
                           >
                             {t("settings.sandbox.setupCommandHint")}
                           </span>
-                          <pre className="max-w-[calc(360px*var(--ui-space-scale,1))] whitespace-pre-wrap break-all rounded-md bg-muted px-2 py-1.5 text-left font-mono text-ui-11">
+                          <pre className="max-w-[calc(360px*var(--ui-space-scale,1))] whitespace-pre-wrap break-all rounded-lg bg-muted px-2 py-1.5 text-left font-mono text-ui-11">
                             {setupRow.command}
                           </pre>
                           <Button
@@ -751,11 +906,30 @@ function OsSandboxSections() {
                 {status.memory ? (
                   <MemoryLimitRow
                     // A saved or reloaded value resets the draft.
-                    key={`${status.memory.savedGb}:${status.memory.limitGb}`}
+                    key={`${status.memory.savedGb}:${status.memory.limitGb}:${status.memory.auto}`}
                     memory={status.memory}
                     saving={saving}
-                    error={actionError}
-                    onSave={(memoryLimitGb) => void save({ memoryLimitGb })}
+                    error={lastSaveWasFileSize ? null : actionError}
+                    onSave={(memoryLimitGb) => {
+                      setLastSaveWasFileSize(false);
+                      void save({ memoryLimitGb });
+                    }}
+                    onAuto={() => {
+                      setLastSaveWasFileSize(false);
+                      void save({ memoryLimitAuto: true });
+                    }}
+                  />
+                ) : null}
+                {status.fileSize ? (
+                  <FileSizeLimitRow
+                    key={`${status.fileSize.savedMb}:${status.fileSize.limitMb}`}
+                    fileSize={status.fileSize}
+                    saving={saving}
+                    error={lastSaveWasFileSize ? actionError : null}
+                    onSave={(fileSizeLimitMb) => {
+                      setLastSaveWasFileSize(true);
+                      void save({ fileSizeLimitMb });
+                    }}
                   />
                 ) : null}
               </>
@@ -818,13 +992,10 @@ function OsSandboxSections() {
                       label={t("settings.sandbox.builtinLabel")}
                       description={t("settings.sandbox.builtinDescription")}
                     >
-                      <Badge
-                        variant="outline"
-                        className="h-8 gap-1.5 border-transparent bg-muted px-3 text-sm text-foreground [&>svg]:size-3.5!"
-                      >
+                      <SandboxStatus>
                         <HugeiconsIcon icon={ShieldIcon} strokeWidth={1.75} />
                         {t("settings.sandbox.builtinInUse")}
-                      </Badge>
+                      </SandboxStatus>
                     </SettingsRow>
                   ) : null}
                   {view.builtinUpdate ? (
@@ -949,5 +1120,153 @@ function OsSandboxSections() {
         </>
       )}
     </>
+  );
+}
+
+function TrustedFoldersSection() {
+  const t = useT();
+  const [saved, setSaved] = useState<string[] | null>(null);
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [browserOpen, setBrowserOpen] = useState(false);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    loadTrustedToolFolders(t("settings.sandbox.trustedFoldersLoadError"))
+      .then((folders) => {
+        if (!live) return;
+        setSaved(folders);
+        setDraft(folders.join("\n"));
+        setError(null);
+      })
+      .catch((loadError) => {
+        if (!live || isSettingsRouteAbsent(loadError)) return;
+        setError(loadError instanceof Error ? loadError.message : String(loadError));
+      });
+    return () => {
+      live = false;
+    };
+  }, [t]);
+
+  if (saved === null && error === null) return null;
+  // Not loaded means not known: saving then would replace the stored list with the empty draft.
+  const unsaveable =
+    saved === null || parseTrustedFolders(draft).join("\n") === saved.join("\n");
+  const save = () => {
+    if (saving || unsaveable) return;
+    setSaving(true);
+    updateTrustedToolFolders(
+      parseTrustedFolders(draft),
+      t("settings.sandbox.trustedFoldersSaveError"),
+    )
+      .then((folders) => {
+        if (!mounted.current) return;
+        setSaved(folders);
+        setDraft(folders.join("\n"));
+        setError(null);
+      })
+      .catch((saveError) => {
+        if (!mounted.current) return;
+        setError(saveError instanceof Error ? saveError.message : String(saveError));
+      })
+      .finally(() => {
+        if (mounted.current) setSaving(false);
+      });
+  };
+
+  const addFolder = (folder: string) => {
+    if (saving || saved === null) return;
+    const result = appendTrustedFolder(draft, folder);
+    if (result.rejected) {
+      setError(t("settings.sandbox.trustedFoldersInvalidPathError"));
+      return;
+    }
+    if (!result.added) return;
+    setDraft(result.draft);
+    if (error) setError(null);
+  };
+
+  return (
+    <SettingsSection title={t("settings.sandbox.trustedFoldersTitle")}>
+      <SettingsRow
+        label={t("settings.sandbox.trustedFoldersLabel")}
+        description={t("settings.sandbox.trustedFoldersDescription")}
+        className="pb-2"
+      />
+      <div className="flex flex-col gap-2 pb-3">
+        <Textarea
+          value={draft}
+          disabled={saving || saved === null}
+          fieldSizing="fixed"
+          rows={3}
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          aria-label={t("settings.sandbox.trustedFoldersLabel")}
+          placeholder={t("settings.sandbox.trustedFoldersPlaceholder")}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            if (error) setError(null);
+          }}
+          className="scroll-rounded max-h-[calc(240px*var(--ui-space-scale,1))] resize-y font-mono text-xs md:text-xs"
+          data-testid="trusted-folders-input"
+        />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={saving || saved === null}
+            onClick={() => setBrowserOpen(true)}
+            data-testid="trusted-folders-browse"
+          >
+            <HugeiconsIcon
+              icon={FolderAddIcon}
+              strokeWidth={1.75}
+              data-icon="inline-start"
+              className="size-3.5"
+            />
+            {t("settings.sandbox.trustedFoldersAdd")}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={saving || unsaveable}
+            onClick={save}
+            data-testid="trusted-folders-save"
+          >
+            {saving ? t("common.saving") : t("common.save")}
+          </Button>
+        </div>
+        {error ? (
+          <p
+            role="alert"
+            className="break-words text-xs text-destructive"
+            data-testid="trusted-folders-error"
+          >
+            {error}
+          </p>
+        ) : null}
+      </div>
+      <FolderBrowser
+        open={browserOpen}
+        onOpenChange={setBrowserOpen}
+        onSelect={addFolder}
+        title={t("settings.sandbox.trustedFoldersChooseTitle")}
+        confirmLabel={t("settings.sandbox.trustedFoldersAdd")}
+        showModelHints={false}
+        acceptUnbrowsable={true}
+      />
+    </SettingsSection>
   );
 }

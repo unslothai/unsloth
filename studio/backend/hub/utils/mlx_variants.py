@@ -1,16 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Precision folders of one Hub repo (``2-bit/``, ``6-bit/``, ``8bit/``), each a whole MLX
-checkpoint, offered and loaded as variants of that repo the way GGUF quants are."""
+"""MLX precision folders (2-bit/, 6-bit/, 8bit/) of one repo, offered as variants like GGUF quants."""
 
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Optional
 
 from hub.utils.snapshot_filters import PRECISION_FOLDER_RE
+
+
+def looks_like_mlx_repo(model_id: str) -> bool:
+    """``mlx-community/`` or a whole ``MLX`` name segment; mirrored by the frontend's isMlxId."""
+    if model_id.lower().startswith("mlx-community/"):
+        return True
+    tail = model_id.split("/")[-1]
+    return "MLX" in re.split(r"[-_.]", tail.upper())
 
 
 def is_precision_folder(variant: Optional[str]) -> bool:
@@ -35,8 +43,7 @@ def cached_precision_folder(repo_id: str, folder: str) -> Optional[Path]:
 def precision_folder_config_dir(
     repo_id: str, folder: str, hf_token: Optional[str]
 ) -> Optional[Path]:
-    """The local directory holding ``<folder>/config.json`` (fetching only that file), or None
-    when the repo has no such folder, so a GGUF quant name never takes this path."""
+    """Local dir of ``<folder>/config.json`` (fetched alone); None if absent or a GGUF name."""
     if not is_precision_folder(folder):
         return None
     cached = cached_precision_folder(repo_id, folder)
@@ -68,7 +75,6 @@ def precision_folder_config_dir(
 
 
 def download_precision_folder(repo_id: str, folder: str, hf_token: Optional[str]) -> str:
-    """Fetch only ``<folder>/*`` and return its local directory; files already cached are reused."""
     cached = cached_precision_folder(repo_id, folder)
     if cached is not None:
         return str(cached)

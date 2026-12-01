@@ -24,12 +24,7 @@ from .log import logger
 
 
 def _backend_supports_tools(backend) -> bool:
-    """`backend.supports_tools`, or False if asking is not safe.
-
-    The property reads load-time state a backend mid-construction or teardown may not have
-    yet (measured: AttributeError without the diffusion flag), and a context-policy probe
-    has no business raising on the chat path.
-    """
+    """Returns False instead of raising: supports_tools reads load-time state that may not exist yet."""
     try:
         return bool(backend.supports_tools)
     except Exception:  # noqa: BLE001
@@ -37,19 +32,7 @@ def _backend_supports_tools(backend) -> bool:
 
 
 def _memory_tool_withheld(thread_id, tools) -> bool:
-    """Whether this request carries no `search_conversation` although its thread has one.
-
-    The tool-loop paths know their own catalogue, so they can answer what the process
-    policy cannot: will THIS request reach the archive. A request that NAMED its tools is
-    the case that matters on either surface, since both honour the caller's list verbatim;
-    resetting an epoch behind a tool that is then absent every turn is the one outcome
-    checkpoint compaction must never produce.
-
-    Gated on the thread ALREADY having an archive, which is load-bearing, not an
-    optimisation: the archive is written during the first compaction, so on the turn that
-    first resets the tool legitimately does not exist yet and its absence says nothing.
-    Refusing there would mean no thread could ever start an epoch.
-    """
+    """Gated on an existing archive: before the first compaction, the tool's absence says nothing."""
     if not thread_id:
         return False
     try:
@@ -73,30 +56,16 @@ def _can_reset_epoch(
     *,
     tools_withheld: bool = False,
 ) -> bool:
-    """Whether this request may compact by RESETTING rather than trimming.
-
-    Two refusals, both about not lying to the user:
-
-    * the dropped turns must reach the archive, or the reset makes them unreachable while
-      the notice says they are searchable. Incognito, API-only and threadless requests
-      archive nothing, so they keep the rolling window.
-    * the model must be able to receive `search_conversation` at all, so a template that
-      cannot render tools, or a process with the tool loop off, is refused.
-    """
+    """Refuses unless the turns are archived and the model can receive search_conversation."""
     if not thread_id or not supports_tools:
         return False
     if tools_withheld:
-        # The REQUEST withdrew the tool loop, which the process policy below cannot see
-        # (`tool_choice: "none"` also skips the checkpoint repair that would re-admit
-        # `search_conversation` alone). A caller that sets it once usually sets it every
-        # turn, so resetting would put the epoch behind a tool that never arrives while the
-        # carried-forward header tells the model to search. Same refusal, one scope down.
+        # The request withdrew the tool loop; a reset would strand the epoch behind a missing tool.
         return False
     try:
         from state.tool_policy import conversation_recall_allowed
 
-        # `supports_tools` is the TEMPLATE's capability; where recall is refused a reset would
-        # strand the epoch behind a tool that never arrives, and rolling needs no tool.
+        # Without recall a reset strands the epoch behind a missing tool; rolling needs no tool.
         if not conversation_recall_allowed():
             return False
     except Exception:  # noqa: BLE001 -- an unreadable policy is "no", never an error
@@ -109,16 +78,7 @@ def _can_reset_epoch(
 
 
 def _archive_is_degraded() -> bool:
-    """Whether an archive write for THIS request would fail.
-
-    Separate from `_can_reset_epoch`: those gates decide whether an epoch may EXIST at all,
-    this only whether a NEW one may start right now, leaving one in force untouched.
-
-    Both halves are needed. `degraded()` is the verdict on the LAST write, the wrong tense:
-    this request's write runs afterwards and swallows its failure, so the first request
-    after the store dies would claim searchable turns that were never indexed.
-    `reachable()` probes the store and embedder now, closing that turn.
-    """
+    """Probes reachable() now; degraded() is the last write's verdict, and this write has not run yet."""
     try:
         from core.rag import conversation_archive
         return bool(conversation_archive.degraded()) or not conversation_archive.reachable()
@@ -126,14 +86,18 @@ def _archive_is_degraded() -> bool:
         return False
 
 
+def _archive_write_failed() -> bool:
+    try:
+        from core.rag import conversation_archive
+        return bool(conversation_archive.degraded())
+    except Exception:  # noqa: BLE001 -- an unreadable flag is "healthy", never an error
+        return False
+
+
 def _compaction_fit_kwargs(
     context_policy: Optional[str] = None, compaction_headroom_ratio: Optional[float] = None
 ) -> dict:
-    """Per-request overrides the four rolling-fit call sites share.
-
-    Unset values keep the process defaults (UNSLOTH_CONTEXT_POLICY and
-    ROLLING_COMPACTION_HEADROOM_RATIO) so an older client is unaffected.
-    """
+    """Unset fields fall back to UNSLOTH_CONTEXT_POLICY and ROLLING_COMPACTION_HEADROOM_RATIO, so older clients see no change."""
     extra: dict = {}
     if context_policy in ("checkpoint", "rolling"):
         extra["context_policy"] = context_policy
@@ -154,19 +118,9 @@ def _request_uses_checkpoint(requested_policy: Optional[str] = None) -> bool:
 
 
 def _fit_context(messages, **kwargs):
-    """The context policy in one place, so the five call sites do not each pick one.
-
-    Checkpoint mode resets the epoch; rolling mode is the previous behaviour, still
-    reachable via `UNSLOTH_CONTEXT_POLICY=rolling` as the A/B arm and the escape hatch for
-    a misbehaving template family. A request that may not reset (see `_can_reset_epoch`)
-    silently keeps rolling, which is why the two fits share a signature.
-
-    ``context_policy`` on the request overrides the process default so Studio can offer
-    a sliding window without restarting the server.
-    """
+    """Requests that may not reset silently keep rolling; UNSLOTH_CONTEXT_POLICY=rolling is the escape."""
     can_reset = bool(kwargs.pop("can_reset", False))
-    # Whether `sticky_dropped` is the depth of a checkpoint RESET. Defaults to True, which
-    # is what a caller with no thread state to consult has always assumed.
+    # Whether sticky_dropped is a checkpoint RESET depth; defaults True for callers with no thread state.
     sticky_is_checkpoint = bool(kwargs.pop("sticky_is_checkpoint", True))
     # Naming a tool the request lacks makes the model print the call as text.
     recall_offered = bool(kwargs.pop("recall_offered", True))
@@ -176,6 +130,12 @@ def _fit_context(messages, **kwargs):
     # /compact: only a checkpoint reset can honour it, since only its turns are archived.
     force_reset = bool(kwargs.pop("force_reset", False))
     sticky_manual = bool(kwargs.pop("sticky_manual", False))
+    sticky_tool_answer = bool(kwargs.pop("sticky_tool_answer", False))
+    checkpoint_source = kwargs.pop("checkpoint_source", None)
+    replay_only = bool(kwargs.pop("replay_only", False))
+    keep_previous_image = bool(kwargs.pop("keep_previous_image", False))
+    if replay_only and int(kwargs.get("sticky_dropped") or 0) <= 0:
+        return messages, None
     if kwargs.get("count_tokens") is not None:
         try:
             messages = fit_oversized_attachments(
@@ -186,6 +146,26 @@ def _fit_context(messages, **kwargs):
             )
         except Exception:  # noqa: BLE001 -- the fit below still refuses what cannot fit
             logger.debug("attachment fit failed", exc_info = True)
+    if replay_only:
+        if sticky_is_checkpoint:
+            from core.inference import checkpoint
+
+            # Generation's wording: unsearchable without a reset, else the last write's verdict
+            # (not the live probe, which runs an embedding forward per count).
+            return checkpoint.fit_checkpoint_context(
+                messages,
+                can_reset = False,
+                searchable = (lambda: recall_offered and not _archive_write_failed())
+                if can_reset
+                else False,
+                sticky_manual = sticky_manual,
+                sticky_tool_answer = sticky_tool_answer,
+                checkpoint_source = checkpoint_source,
+                replay_only = True,
+                keep_previous_image = keep_previous_image,
+                **kwargs,
+            )
+        return fit_rolling_context(messages, replay_only = True, **kwargs)
     try:
         from core.inference import checkpoint
 
@@ -196,49 +176,23 @@ def _fit_context(messages, **kwargs):
             and sticky_is_checkpoint
             and int(kwargs.get("sticky_dropped") or 0) > 0
         ):
-            # An epoch is in force but THIS request may not reset. Falling straight through
-            # to rolling was the worst of both: it replays the checkpoint-sized (near-total)
-            # eviction WITHOUT rebuilding the block that made it survivable. Measured on a
-            # 24-message thread: 22 dropped either way, but rolling left the standing
-            # instruction gone entirely, one turn after the user was told the conversation
-            # was compacted and searchable. So replay the epoch and keep the block, with the
-            # header's tool sentence swapped for one that promises no lookup this request
-            # cannot perform. If the replay cannot fit, fall through to rolling BELOW.
+            # Replay, no reset: rolling drops the block; use rolling only if replay won't fit.
             fitted, truncation = checkpoint.fit_checkpoint_context(
                 messages,
                 can_reset = False,
                 searchable = False,
                 sticky_manual = sticky_manual,
+                sticky_tool_answer = sticky_tool_answer,
+                checkpoint_source = checkpoint_source,
+                keep_previous_image = keep_previous_image,
                 **kwargs,
             )
             if truncation is not None and truncation.get("fits"):
                 return fitted, truncation
-            # A checkpoint boundary means nothing to rolling, which cannot rebuild what it
-            # assumed. Recomputing loses the epoch: an un-compacted window tells no lie.
-            #
-            # `sticky_is_checkpoint` false skips this branch entirely and keeps the count:
-            # rolling recorded it, rolling replays it, and the rolling fit reports no
-            # `checkpoint_started`, so `_archive_and_recall` still runs the inline recall.
+            # Rolling cannot rebuild a checkpoint boundary, so drop it and recompute; skipped when sticky_is_checkpoint is false, which keeps the count.
             kwargs.pop("sticky_dropped", None)
         if can_reset and use_checkpoint:
-            # A degraded archive downgrades reset to REPLAY rather than closing the door.
-            # Refusing outright sent the request to rolling, which replays the same boundary
-            # WITHOUT rebuilding the block, so a thread with an epoch silently lost its
-            # standing instructions (and `degraded()` does not self-clear on a broken
-            # embedder, so "transient" is not safe to assume). Only starting a NEW epoch is
-            # refused, the half that would promise a history nobody is writing.
-            #
-            # `searchable` goes with it: the archive write runs AFTER this fit and swallows
-            # its failure, so without it the block would claim the dropped turns are
-            # retrievable while nothing was indexed, and repeat that claim every later turn.
-            # Cleared, it says stored but not retrievable now -- true either way -- and the
-            # tool is still offered so a recovered archive is not walled off.
-            # Resolved lazily, and once. Establishing this probes the store and runs a
-            # real embedding forward, and it was being paid on EVERY persisted tool-capable
-            # request using truncate_oldest -- including short conversations that never
-            # overflow and never render a block. The fit asks only where the answer
-            # changes what it does: before starting a new epoch, and before claiming a
-            # block is searchable.
+            # A degraded archive downgrades reset to replay and refuses only new epochs; searchable must be cleared so unindexed turns are not claimed.
             _degraded: dict = {}
 
             def _is_degraded() -> bool:
@@ -252,12 +206,12 @@ def _fit_context(messages, **kwargs):
                 searchable = lambda: recall_offered and not _is_degraded(),
                 force_reset = force_reset,
                 sticky_manual = sticky_manual,
+                sticky_tool_answer = sticky_tool_answer,
+                checkpoint_source = checkpoint_source,
+                keep_previous_image = keep_previous_image,
                 **kwargs,
             )
-            # `can_reset = False` has no phase two, so it refuses once the replayed
-            # boundary is no longer enough (measured: a threadless request went from
-            # `dropped 4, fits True` to `fits False`). Rolling still serves those, so a
-            # refusal here falls through rather than reaching the caller.
+            # can_reset=False has no phase two; a refusal falls through to rolling.
             if truncation is None or truncation.get("fits"):
                 return fitted, truncation
     except Exception:  # noqa: BLE001 -- a policy failure must never break a chat
@@ -285,29 +239,38 @@ def _fit_rolling_remembered(messages, kwargs):
     return fitted, truncation
 
 
+def _once(on_compacting):
+    """``on_compacting`` at most once per fit, never raising: a progress report must not break a fit."""
+    fired = False
+
+    def fire() -> None:
+        nonlocal fired
+        if fired:
+            return
+        fired = True
+        try:
+            on_compacting()
+        except Exception:  # noqa: BLE001
+            logger.debug("compaction progress report failed", exc_info = True)
+
+    return fire
+
+
+def _compaction_reporter(perf_callback):
+    report = getattr(perf_callback, "compacting", None)
+    return report if callable(report) else None
+
+
 def _fit_with_instruction_pins(
     messages,
     *,
     anchor_ids = None,
+    on_compacting = None,
     **kwargs,
 ):
-    """`fit_rolling_context`, plus the user's standing instructions held back from eviction.
-
-    Applied through the existing `protected_message_ids` seam rather than by changing the
-    evictor, so the rolling-window layer is untouched and this ships as an addition to it.
-
-    Three things this must never do, each of which the code below is shaped by:
-
-    * mutate the caller's anchor set. It is also the recall-anchor set and it is carried
-      across tool-loop iterations, so a pin id leaking into it would outlive the message
-      the id belonged to.
-    * hold pins computed against an older copy of the conversation. Inline recall REPLACES
-      the latest user message with a new dict, so ids go stale; recomputing per fit is the
-      only version that stays true.
-    * turn a servable request into a refusal. If pinning is what made the prompt not fit,
-      the pins are dropped and the fit is redone without them. One extra fit, only on a
-      path that was already failing.
-    """
+    """Pins are recomputed each fit (inline recall swaps the user dict), dropped if they block a fit, and must never mutate the anchor set the caller passed."""
+    if on_compacting is not None:
+        kwargs["on_evict"] = _once(on_compacting)
     anchors = set(anchor_ids or ())
     try:
         from core.inference import instruction_pin
@@ -322,12 +285,10 @@ def _fit_with_instruction_pins(
     fitted, truncation = _fit_context(
         messages, protected_message_ids = (anchors | pins) or None, **kwargs
     )
-    # Only a refusal that returned the ORIGINAL messages was "already failing". A rescue
-    # reports `fits` false too but is servable, and dropping its pins would trade a working
-    # prompt WITH the standing instruction for one without, the very thing this seam
-    # prevents. `dropped_messages` separates them.
+    # Only a refusal returning the ORIGINAL messages was already failing; a rescue is servable.
     if (
-        pins
+        not kwargs.get("replay_only")
+        and pins
         and truncation
         and not truncation.get("fits")
         and not int(truncation.get("dropped_messages") or 0)
@@ -336,8 +297,7 @@ def _fit_with_instruction_pins(
     return fitted, truncation
 
 
-# Default max_tokens to the effective context when known. The floor is high
-# enough for reasoning-heavy GGUFs and max_tokens-omitting API clients.
+# High floor for reasoning-heavy GGUFs and clients that omit max_tokens.
 _DEFAULT_MAX_TOKENS_FLOOR = 32768
 _DEFAULT_FIRST_TOKEN_TIMEOUT_S = 1200.0  # 20 min
 
@@ -350,14 +310,10 @@ def _conversation_recall_reserve(thread_id: Optional[str]) -> int:
         from core.rag import config as rag_config
         from core.rag import conversation_archive
 
-        # Eligibility, not just availability. A temporary chat is never archived, so the
-        # reserve stays empty while still being subtracted from the trim target. Measured
-        # on a 4K chat: 15 tokens of conversation survived instead of 1,615.
+        # Temporary chats are never archived, so do not reserve room for recall.
         if not conversation_archive.can_archive(thread_id):
             return 0
-        # And that it works: sqlite-vec can be present while the embedder cannot start,
-        # so archiving fails quietly and the reserved room is pure loss on every
-        # compaction, forgetting more history than having the feature off.
+        # sqlite-vec may exist while the embedder fails; reserving then only loses history.
         if conversation_archive.degraded():
             return 0
         return max(0, int(rag_config.CONVERSATION_RECALL_RESERVE_TOKENS))
@@ -366,12 +322,7 @@ def _conversation_recall_reserve(thread_id: Optional[str]) -> int:
 
 
 def _keeps_compaction_boundary(thread_id: Optional[str]) -> bool:
-    """Whether this request's boundary will be there to restore next time.
-
-    The boundary rides on the assistant turn's saved metadata, so a thread with no saved
-    messages (incognito, or an API caller that persists nothing) never gets one back. The
-    fit uses this to decide whether cutting deeper than needed buys anything.
-    """
+    """Only a persisting thread can restore a boundary: it rides on saved assistant metadata."""
     if not thread_id:
         return False
     try:
@@ -395,29 +346,7 @@ def _archive_branch_transcript(
 
 
 def _branch_boundary(conversation: list[dict], branch: Optional[list[dict]]) -> int:
-    """How many of the REQUEST's own leading messages a fit has evicted.
-
-    The boundary is persisted and re-applied to the NEXT request's saved transcript, so it
-    must be counted in those terms. ``dropped_messages`` is not: the tool loop refits each
-    iteration and the client sums the counts, so a long agent run also counts the tool
-    exchanges it created, which the next request's transcript does not contain.
-
-    Counted by identity. Instruction messages are skipped rather than treated as the front
-    of the branch, or an Unsloth request (always system-prefixed) would report zero on every
-    compaction and the boundary would slide every turn again. Everything from the newest
-    USER turn on is excluded: it is never evicted, and an inline recall rewrites that turn
-    into a new dict, which an identity scan reads as an eviction. Excluding just the last
-    message is not the same thing, since a continued assistant message follows it.
-
-    Every evicted message is counted, not just the leading run, because that is what the
-    replay consumes: ``truncate_oldest_messages``'s ``min_dropped`` counts dropped messages
-    and SKIPS protected groups. Stopping at the first survivor matched that only while
-    eviction was a clean prefix, which a protected group (an instruction pin, an anchored
-    recall) breaks, leaving live turns on both sides. Under a checkpoint reset that
-    understated the boundary enough to un-compact the epoch: the removed turns returned on
-    the next request, one turn after the user was told they were compacted away. Where
-    eviction IS a prefix, which is every pin-free rolling case, the count is unchanged.
-    """
+    """Count every evicted message by identity, not dropped_messages (tool refits inflate it); stopping at the first survivor un-compacts the epoch."""
     messages = list(branch or ())
     cutoff = max(
         (index for index, message in enumerate(messages) if message.get("role") == "user"),
@@ -434,14 +363,19 @@ def _branch_boundary(conversation: list[dict], branch: Optional[list[dict]]) -> 
     return count
 
 
-def _records_boundary(truncation: dict) -> bool:
-    """Whether a fit removed turns from the prompt it sent, so its depth is worth saving.
+def _with_transcript_link(messages: list[dict], thread_id: Optional[str]) -> list[dict]:
+    """The prompt as `_archive_and_recall` will send it, with the transcript link it adds."""
+    from core.inference import compaction_transcript
+    from core.rag import conversation_archive
 
-    Not ``fits``: a rescue reports false yet really did evict, and the client reads this
-    depth to place the compaction notice, so recording nothing compacts silently. Saving
-    is not replaying -- `_sticky_compaction_boundary` still declines any `fits` false
-    record, which is where a missed reserve belongs.
-    """
+    if not thread_id or not conversation_archive.enabled():
+        return messages
+    path = compaction_transcript.path_for(thread_id)
+    return compaction_transcript.link_in_block(messages, path) if path else messages
+
+
+def _records_boundary(truncation: dict) -> bool:
+    """Not the fits flag: a rescued fit still evicts, and skipping the save compacts silently. Saving is not replaying: sticky logic declines fits-false records."""
     return bool(truncation.get("fits")) or bool(truncation.get("dropped_messages"))
 
 
@@ -456,13 +390,7 @@ def _boundary_metadata(
     before: Optional[list[dict]],
     compaction_headroom_ratio: Optional[float] = None,
 ) -> dict:
-    """Where this fit put the boundary, and under how much extra trim.
-
-    The ratio rides with the depth because the depth cannot be read without it: phase one
-    of `fit_rolling_context` re-applies the saved count before anything else and stops once
-    the result fits, so a chat whose setting has moved either way would replay the old cut
-    and never reach the phase that consults the new one.
-    """
+    """Saved with the depth: a replayed depth is wrong if the headroom setting has since moved."""
     return {
         "boundary_messages": _branch_boundary(fitted, before),
         "boundary_anchor": _branch_boundary_anchor(fitted, before),
@@ -478,60 +406,34 @@ def _branch_non_system(branch: Optional[list[dict]]) -> list[dict]:
 
 
 def _branch_boundary_anchor(conversation: list[dict], branch: Optional[list[dict]]) -> str:
-    """The text of the first message a fit kept AFTER everything it dropped, or "".
-
-    ``boundary_messages`` is a count against one particular transcript, and the next
-    request's transcript is not guaranteed to be that one plus new turns: deleting an
-    already-evicted prompt shortens the front, so replaying the count unchanged lands the
-    boundary two messages too deep and evicts history that is still live. The anchor names
-    the message the boundary was meant to land ON, which survives a deletion in front of it.
-
-    After the LAST eviction, not simply the first survivor. Eviction is a clean prefix only
-    while nothing is protected mid-list; an instruction pin or an anchored recall leaves
-    live turns on both sides, and the first survivor is then the pin itself, sitting near
-    the front. `_sticky_compaction_boundary` clamps the count down to the anchor's index,
-    so anchoring on the pin cut the replayed boundary back to the pin and handed back every
-    turn compacted after it -- one turn after the user was told they were compacted away,
-    which is the same un-compaction `_branch_boundary`'s own count was fixed to prevent.
-
-    Text, not an id or an index: ids are per-request objects and an index is the very thing
-    that goes stale. Read back by ``_sticky_compaction_boundary``, which only ever lets the
-    anchor make the boundary SHALLOWER, so a stale or ambiguous anchor costs one extra
-    compaction and can never evict a live turn.
-    """
+    """Text, not id or index, taken after the last eviction (first survivor may be a pin). Only moves the boundary shallower; a stale anchor never evicts live turns."""
     messages = _branch_non_system(branch)
     live = {id(message) for message in conversation}
     last_dropped = max(
         (index for index, message in enumerate(messages) if id(message) not in live),
         default = -1,
     )
-    for message in messages[last_dropped + 1 :]:
-        if id(message) in live:
-            return _anchor_text(message)
-    return ""
+    first = last_dropped + 1
+    if (
+        last_dropped >= 0
+        and first + 1 < len(messages)
+        and messages[last_dropped].get("role") == "tool"
+        and messages[first].get("role") == "assistant"
+        and not messages[first].get("tool_calls")
+        and messages[first + 1].get("role") == "user"
+    ):
+        first += 1
+    return _anchor_text(messages[first]) if first < len(messages) else ""
 
 
-# Bounded so one long tool argument cannot bloat the metadata the UI stores per turn. The
-# name plus the head of the arguments is already enough to tell two calls apart.
+# Bounded so a long tool argument cannot bloat per-turn UI metadata; the name and args head suffice.
 _ANCHOR_ARGS_CHARS = 200
-# And the anchor as a whole. It rides in every `context_truncated` event and is persisted
-# on every assistant turn for as long as the boundary stays sticky, so returning a large
-# pasted prompt whole duplicated it across the thread's SSE payloads and history rows. A
-# head is enough to name a message, and the read side clamps only ever SHALLOWER, so two
-# messages sharing a head cost one extra compaction rather than a live turn.
+# Anchor rides in every event and persisted turn, so keep only a head; sharing a head costs an extra compaction, never a live turn.
 _ANCHOR_TEXT_CHARS = 200
 
 
 def _anchor_text(message: dict) -> str:
-    """A message as the anchor spells it: its text, or its tool calls when it has none.
-
-    A normal OpenAI assistant tool-call message carries empty ``content`` and puts its
-    substance in ``tool_calls``. Reading only ``content`` recorded an empty anchor there,
-    which silently disables the rebase: the next request cannot re-derive the boundary
-    against a shortened transcript and replays the stale count, evicting one more live
-    message per deleted one. Both sides of the comparison use this, so what is written is
-    what is looked for.
-    """
+    """Tool-call messages have empty content, so fall back to tool_calls; otherwise the rebase silently fails and evicts a live message per deleted one."""
     text = _archive_message_text(message.get("content"))
     if text:
         return text[:_ANCHOR_TEXT_CHARS]
@@ -564,13 +466,7 @@ def _archive_content_on_branch(content, transcript: Optional[list[str]]) -> bool
 
 
 def _row_replayed(message: dict) -> bool:
-    """Whether the client re-sends this reply, by `isAbandonedAssistantTurn`.
-
-    Status is not the test: a Stop that reached text is kept, and only a reply carrying
-    nothing is dropped -- along with the tool results its wire projection would expand to.
-    A turn that FINISHED on reasoning alone is a reply too, replayed as `reasoning_content`,
-    even though `_as_wire` strips reasoning and leaves it nothing to be matched on.
-    """
+    """Status is not the test: a stopped reply with text, or reasoning alone, is kept."""
     if message.get("role") != "assistant":
         return True
     content = message.get("content")
@@ -631,10 +527,7 @@ def _archive_branch_chain(
             if not any(row.get("id") == tip for row in chain):
                 return None
 
-            # Rows past that tip ride on the unstored turns alone, so they may only carry
-            # THOSE turns' text: matching the whole request instead let an abandoned row
-            # in on a text repeated earlier in it. Keyed by ROLE too, as the branch match
-            # is, so a stored reply cannot be justified by a user turn of the same words.
+            # Rows past the tip match only the text of unstored turns, keyed by role; matching the whole request let an abandoned row in on repeated text.
             def _keys(rows):
                 return [
                     (wire.get("role"), _archive_message_text(wire.get("content")))
@@ -652,10 +545,7 @@ def _archive_branch_chain(
                         if key not in carried:
                             return None
                         checked = True
-                    # Nothing comparable came back. Only a reply the client drops whole may
-                    # ride on the unstored turns unchecked; one it re-sends -- an image or
-                    # an attachment, or a tool call still awaiting its result -- is not
-                    # proof of anything, so refuse rather than take it on trust.
+                    # Only a reply the client drops whole may ride unchecked; refuse re-sent ones.
                     if not checked and _row_replayed(row):
                         return None
                 past_tip = past_tip or row.get("id") == tip
@@ -665,13 +555,7 @@ def _archive_branch_chain(
 
 
 def _archive_as_wire(messages: Optional[list[dict]]) -> list[dict]:
-    """Project persisted rows and wire messages into boundary-counting wire units.
-
-    Unsanitised: `_branch_boundary_anchor` writes the anchor off the request itself, so a
-    projection that rewrote assistant text here would look for something nobody wrote. A
-    client sending the tokens raw, which the Studio one never does, then found no anchor
-    and replayed the stale count instead of rebasing it.
-    """
+    """Not sanitised: the boundary anchor is written from the raw request, so lookups must match it."""
     try:
         from core.rag import conversation_archive
         return conversation_archive._as_wire(list(messages or ()), sanitise_assistant = False)
@@ -738,8 +622,7 @@ def _resumable_cuts(stored: list[dict]) -> dict:
 
 
 def _resumed_reply(message: dict, cuts: dict, positions: dict) -> dict:
-    """The reply an unfitted Max Tokens continuation resumed: its refusal records no epoch,
-    but the epoch in force is still the resumed reply's."""
+    """Unfitted continuation refusals record no epoch, so the resumed reply's epoch applies."""
     for _ in range(_RESUME_HOPS):
         truncation = _row_truncation(message)
         if (
@@ -774,11 +657,7 @@ def _resumed_reply(message: dict, cuts: dict, positions: dict) -> dict:
 def _compaction_branch_states(
     stored: list[dict], branch_messages: Optional[list[dict]] = None
 ) -> list[_CompactionBranchState]:
-    """Newest authoritative compaction state(s) on one request branch.
-
-    Multiple rows are returned only when Retry siblings are textually indistinguishable;
-    consumers must then choose the conservative result across all of them.
-    """
+    """Several rows only for textually identical Retry siblings; consumers take the conservative one."""
     # Assistant rows only: an abandoned "Done" rides in on a live "not done yet".
     branch = _archive_branch_transcript(branch_messages, ("assistant",))
     if branch_messages and not branch:
@@ -827,8 +706,7 @@ def _compaction_branch_states(
                 except (TypeError, ValueError):
                     pass
         if recorded is None and chain is not None:
-            # Skipping defers to the previous epoch, so it needs a proved branch: on the text
-            # path the rows are twins. A research row reports its run, not whether this fit.
+            # Skipping defers to the previous epoch, so it needs a proved branch; on the text path the rows are twins. A research row reports its run, not whether this fit.
             research_row = (
                 (metadata.get("serverManaged") or custom.get("serverManaged"))
                 and (metadata.get("researchRunId") or custom.get("researchRunId"))
@@ -866,7 +744,6 @@ def _sticky_compaction_state(
     can_reset: bool = True,
     compaction_headroom_ratio: Optional[float] = None,
 ) -> tuple[int, bool]:
-    """`_sticky_compaction_details` without the manual flag."""
     return _sticky_compaction_details(
         thread_id,
         branch_messages,
@@ -882,9 +759,9 @@ def _sticky_compaction_details(
     context_policy: Optional[str] = None,
     can_reset: bool = True,
     compaction_headroom_ratio: Optional[float] = None,
-) -> tuple[int, bool, bool]:
+) -> tuple[int, bool, bool, bool]:
     """How many leading messages this thread last compacted away, who compacted them, and
-    whether the user asked for it (/compact), which replays even while the prompt fits.
+    whether the user asked for it (/compact), and whether that epoch kept the tool answer.
 
     The provenance decides which fitter may consume the count. A rolling boundary handed
     to `fit_checkpoint_context` reads as an epoch already in force, so the fit returns
@@ -903,33 +780,38 @@ def _sticky_compaction_details(
     a non-persisting API client, or a storage error all mean "no boundary".
     """
     if not thread_id:
-        return 0, False, False
+        return 0, False, False, False
     requested_ratio = _effective_headroom_ratio(compaction_headroom_ratio)
     try:
         from storage import studio_db
 
+        # Boundaries live only in a stored row's contextTruncation; most threads have none.
+        has_truncation = getattr(studio_db, "chat_thread_has_context_truncation", None)
+        if has_truncation is not None and not has_truncation(thread_id):
+            return 0, False, False, False
         stored = list(studio_db.list_chat_messages(thread_id) or [])
         states = _compaction_branch_states(stored, branch_messages)
         if not states:
-            return 0, False, False
+            return 0, False, False, False
 
         boundaries = []
         origins = []
         manual = []
+        tool_answers = []
         branch_wire = _archive_as_wire(branch_messages)
         for state in states:
             truncation = state.truncation
             recorded = state.recorded
             if truncation is None:
-                return 0, False, False
+                return 0, False, False, False
             # Only a SUCCEEDED fit describes a boundary, but an explicit failure still rules.
             if not truncation.get("fits"):
-                return 0, False, False
+                return 0, False, False, False
             # A provider-generated summary boundary is display metadata, not a local-fit epoch. On a provider/model
             # switch the opaque summary is deliberately withheld, so replaying its boundary here would discard the
             # original turns without retaining their summary.
             if truncation.get("summarized") is True:
-                return 0, False, False
+                return 0, False, False, False
             # A boundary is valid only under the fit that will consume it, and the two
             # directions fail differently.
             #
@@ -950,9 +832,9 @@ def _sticky_compaction_details(
             recorded_checkpoint = bool(truncation.get("checkpoint"))
             effective_checkpoint = _request_uses_checkpoint(context_policy)
             if recorded_checkpoint and not effective_checkpoint:
-                return 0, False, False
+                return 0, False, False, False
             if not recorded_checkpoint and effective_checkpoint and can_reset:
-                return 0, False, False
+                return 0, False, False, False
             # Changing the extra trim has to change something. Phase one of
             # `fit_rolling_context` re-applies this count before anything else and stops
             # once the result fits, so a boundary cut under a DIFFERENT ratio never reaches
@@ -968,14 +850,13 @@ def _sticky_compaction_details(
                         recorded_ratio is not None
                         and abs(float(recorded_ratio) - requested_ratio) > 1e-9
                     ):
-                        return 0, False, False
+                        return 0, False, False, False
                 except (TypeError, ValueError):
-                    return 0, False, False
-            # A count is only valid against the transcript it was counted on. Deleting an
-            # already-evicted turn shortens the front, and replaying the count then evicts
-            # that many LIVE messages instead. Re-derive it from the anchor's position on
-            # this request's own branch. Only ever downward: an anchor that has moved back
-            # (a repeated text, an edited turn) must not deepen the cut.
+                    return 0, False, False, False
+            # A count only holds for the transcript it was counted on, so re-derive it from the
+            # anchor's position on this branch, only ever downward; deleting an evicted turn
+            # shortens the front, so replay evicts live messages, and a moved-back anchor (repeated
+            # text, edited turn) must not deepen the cut.
             anchor = truncation.get("boundary_anchor")
             if isinstance(anchor, str) and anchor:
                 for index, branch_message in enumerate(_branch_non_system(branch_wire)):
@@ -985,11 +866,14 @@ def _sticky_compaction_details(
             boundaries.append(recorded)
             origins.append(recorded_checkpoint)
             manual.append(recorded_checkpoint and truncation.get("manual") is True)
+            tool_answers.append(
+                recorded_checkpoint and truncation.get("boundary_tool_answer") is True
+            )
         if not boundaries:
-            return 0, False, False
-        return min(boundaries), all(origins), all(manual)
+            return 0, False, False, False
+        return min(boundaries), all(origins), all(manual), all(tool_answers)
     except Exception:
-        return 0, False, False
+        return 0, False, False, False
 
 
 def _sticky_compaction_manual(
@@ -1046,14 +930,7 @@ _retrieval_budget = retrieval_budget
 
 
 def _recall_top_k(budget_tokens: int) -> int:
-    """How many archived chunks actually fit in the room a fit obtained.
-
-    The reserve is what the fit AIMS to hold back, not what it gets: protected messages
-    (system, latest turn, anchored recalls) can stop the trim reaching its target while
-    still passing the prompt budget. Injecting a full reserve on top then overflows the
-    window -- reproduced at ctx 8000: fit accepted at 6900, recall took it to 8948. So
-    size the recall from the room actually left.
-    """
+    """Sizes the recall from the room actually left, not the reserve, which a fit may not reach."""
     try:
         from core.rag import config as rag_config
         chunk = max(1, int(rag_config.CHUNK_TOKENS))
@@ -1062,10 +939,7 @@ def _recall_top_k(budget_tokens: int) -> int:
         return 0
     fits = int(budget_tokens) // chunk
     if fits <= 0 and int(budget_tokens) > 0:
-        # One attempt whenever there is ANY room. `CHUNK_TOKENS` is a ceiling, not the
-        # size of a turn: most archived turns are far smaller, so flooring to zero
-        # disabled recall on exactly the tight windows that need it. The exact recount
-        # below is what actually decides, and it rejects a chunk that does not fit.
+        # CHUNK_TOKENS is a ceiling; the exact recount below decides.
         fits = 1
     return max(0, min(cap, fits))
 
@@ -1081,13 +955,12 @@ def _archive_and_recall(
     recall_budget_tokens: int = 0,
     count_tokens: Optional[Callable[[list[dict]], int]] = None,
     branch_messages: Optional[list[dict]] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
+    background: bool = False,
+    query_messages: Optional[list[dict]] = None,
 ) -> dict:
-    """Keep the turns this fit evicted, then pull the relevant ones back.
-
-    Returns ``{"conversation", "events", "counts", "recalled"}``. Never raises: every
-    failure degrades to the plain fitted messages. Recall fires at most once per request,
-    or the tool loop's per-iteration refit would stack a recall block onto each pass.
-    """
+    """Never raises: any failure falls back to the plain fitted messages. Recall runs at most once per request or refits stack recall blocks.
+    ``query_messages`` is the client's transcript: a tool loop's live branch ends on its own notices, not the user's question."""
     result = {
         "conversation": conversation,
         "events": [],
@@ -1100,48 +973,52 @@ def _archive_and_recall(
     try:
         from core.inference.tools import build_conversation_recall
         from core.rag import conversation_archive
+        from core.rag.retrieval import query_vector_memo
 
         if not conversation_archive.enabled():
             return result
 
         gone = evicted_messages(before, conversation)
+        if background:
+            # llama.cpp only: its streams gate the idle-gap worker (`inference_running`).
+            conversation_archive.note_branch(thread_id, before, cancel_check)
         # `conversation` is the fitted prompt, so it says which repeats of a turn the model
         # can still read. Without it a twice-said turn is archived twice and spends two
         # recall slots on text already in the prompt.
         archived = (
             conversation_archive.archive_turns(
-                thread_id, gone, live = conversation, branch = branch_messages or conversation
+                thread_id,
+                gone,
+                live = conversation,
+                branch = branch_messages or conversation,
+                cancel_check = cancel_check,
             )
             if gone
             else 0
         )
         counts = {"archived_messages": archived}
+        if conversation_archive.can_archive(thread_id):
+            from core.inference import compaction_transcript
+            transcript = compaction_transcript.write(thread_id, branch_messages or before)
+            if transcript:
+                conversation = compaction_transcript.link_in_block(conversation, transcript)
+                result["conversation"] = conversation
 
-        if recall_done:
+        if recall_done or (cancel_check is not None and cancel_check()):
             result["counts"] = counts
             return result
         if not force_recall:
-            # Checkpoint mode, past the first turn of the epoch. Archiving still ran above
-            # (it must, or the epoch stops being searchable), but the automatic lookup fires
-            # only on the turn that reset the conversation; after that the model has
-            # `search_conversation` and decides for itself.
+            # Checkpoint mode past the first turn: archiving still runs (the epoch stops being searchable otherwise); auto lookup only on the reset turn.
             result["counts"] = counts
             return result
 
         top_k = _recall_top_k(recall_budget_tokens)
         if top_k <= 0:
-            # No room obtained. Archiving still happened, so the turns stay searchable
-            # and the next fit can recall them.
+            # No room, but archiving still runs so turns stay searchable and the next fit can recall them.
             result["counts"] = counts
             return result
 
-        # An EXACT recount decides affordability: the chunk arithmetic above is doubly an
-        # estimate, since CHUNK_TOKENS is an embedding-token limit rather than the chat
-        # template's cost and neither it nor the budget covers the wrapper text.
-        # When the recount says no, ask for FEWER turns rather than giving up: with the
-        # shipped defaults a full top-K of long turns lands just over the reserve once
-        # wrapped, and dropping it would disable recall on exactly the long conversations
-        # this exists for. Halving is bounded (4 -> 2 -> 1), one small query per attempt.
+        # Exact recount decides; on overflow halve the turn count (4 -> 2 -> 1) instead of giving up.
         attempts = []
         attempt_k = top_k
         while True:
@@ -1150,48 +1027,53 @@ def _archive_and_recall(
                 break
             attempt_k = max(1, attempt_k // 2)
 
-        for index, k in enumerate(attempts):
-            recall = build_conversation_recall(
-                conversation,
-                thread_id,
-                style = style,
-                top_k = k,
-                branch_messages = branch_messages,
-            )
-            if not recall:
-                result["counts"] = counts
-                return result
-
-            candidate = _inject_recall(conversation, recall, style)
-            if candidate is None:
-                result["counts"] = counts
-                return result
-
-            grew = None
-            if count_tokens is not None and recall_budget_tokens > 0:
-                try:
-                    grew = count_tokens(candidate["conversation"]) - count_tokens(conversation)
-                except Exception:
-                    grew = None
-            if grew is not None and grew > recall_budget_tokens:
-                logger.info(
-                    "conversation_recall.over_budget grew=%s budget=%s top_k=%s",
-                    grew,
-                    recall_budget_tokens,
-                    k,
+        recall_kwargs = {"branch_messages": branch_messages}
+        if query_messages is not None:
+            recall_kwargs["query_messages"] = query_messages
+        # Retries re-ask the same queries: encode each once and reuse lexical passes and branch checks.
+        with query_vector_memo(), conversation_archive.recall_session():
+            for index, k in enumerate(attempts):
+                recall = build_conversation_recall(
+                    conversation,
+                    thread_id,
+                    style = style,
+                    top_k = k,
+                    **recall_kwargs,
                 )
-                if index + 1 < len(attempts):
-                    continue
-                logger.info(
-                    "conversation_recall.dropped_over_budget budget=%s", recall_budget_tokens
-                )
-                result["counts"] = counts
-                return result
+                if not recall:
+                    result["counts"] = counts
+                    return result
 
-            result["conversation"] = candidate["conversation"]
-            result["events"] = candidate["events"]
-            result["anchored"] = candidate["anchored"]
-            break
+                candidate = _inject_recall(conversation, recall, style)
+                if candidate is None:
+                    result["counts"] = counts
+                    return result
+
+                grew = None
+                if count_tokens is not None and recall_budget_tokens > 0:
+                    try:
+                        grew = count_tokens(candidate["conversation"]) - count_tokens(conversation)
+                    except Exception:
+                        grew = None
+                if grew is not None and grew > recall_budget_tokens:
+                    logger.info(
+                        "conversation_recall.over_budget grew=%s budget=%s top_k=%s",
+                        grew,
+                        recall_budget_tokens,
+                        k,
+                    )
+                    if index + 1 < len(attempts):
+                        continue
+                    logger.info(
+                        "conversation_recall.dropped_over_budget budget=%s", recall_budget_tokens
+                    )
+                    result["counts"] = counts
+                    return result
+
+                result["conversation"] = candidate["conversation"]
+                result["events"] = candidate["events"]
+                result["anchored"] = candidate["anchored"]
+                break
 
         counts["recalled_chunks"] = int(recall.get("sources") or 0)
         result["counts"] = counts
@@ -1202,12 +1084,7 @@ def _archive_and_recall(
 
 
 def _inject_recall(conversation: list[dict], recall: dict, style: str) -> Optional[dict]:
-    """The conversation with ``recall`` added, or None if there was nowhere to put it.
-
-    ``anchored`` is only what this injection added: the two synthetic tool messages, or
-    the rewritten user message inline. The caller protects those from a later refit, and
-    anything else would pin a real turn the fit is entitled to evict.
-    """
+    """Only the injected messages are anchored; anything else would pin a real turn the fit may evict."""
     if style == "inline":
         prefix = recall.get("prefix") or ""
         updated = list(conversation)

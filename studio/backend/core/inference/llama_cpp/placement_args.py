@@ -5,6 +5,8 @@
 
 import functools
 import os
+import re
+import shutil
 import subprocess
 import sys
 
@@ -18,12 +20,15 @@ from typing import (
     Sequence,
 )
 from core.inference.llama_server_args import (
-    _flag_name,
-    effective_ctx_checkpoints,
     LLAMA_CTX_CHECKPOINTS_DEFAULT,
+    _flag_name,
+    _last_flag_value,
+    effective_ctx_checkpoints,
     parse_split_mode_override,
     strip_shadowing_flags,
 )
+from pathlib import Path
+from core.inference.llama_video_input import video_tools
 
 from .launch_flags import (
     _LLAMA_ARG_FALSE_VALUES,
@@ -31,34 +36,32 @@ from .launch_flags import (
     _env_ctx_checkpoints_override,
 )
 from .log import logger
-from .memory_policy import _extra_args_set_any_flag
+from .memory_policy import (
+    _FIT_MIN_CTX,
+    _extra_args_set_any_flag,
+)
+
+
+def _paravirtual_metal_allowed() -> bool:
+    return os.environ.get("UNSLOTH_ALLOW_PARAVIRTUAL_METAL", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+
+def _names_look_virtual(names: str) -> bool:
+    # VMM-x86_64 is the Intel-guest hw.model; "virtual" covers Paravirtual and VirtualMac.
+    low = names.lower()
+    return "virtual" in low or "vmm-" in low
 
 
 @functools.lru_cache(maxsize = 1)
 def _metal_device_is_paravirtual() -> bool:
-    """True when Metal is a virtualised Apple GPU, whose offload can corrupt output.
-
-    Seen on our own macos-14/15 runners: offload returned an ordered walk through the
-    character set while gpu_layers=0 on the same model, quant and binary was coherent,
-    and MLX stayed correct. It does not reproduce on every build or quant (gemma-3-270m
-    Q4_K_M on b9000 and b10090 was byte identical at gpu_layers 0 and 99), so
-    UNSLOTH_ALLOW_PARAVIRTUAL_METAL=1 keeps the GPU on a VM known good. Physical Apple
-    Silicon never matches.
-
-    Three probes, cheapest first. MLX names the device outright (~40 ms) but is not on
-    every Mac. hw.model then answers the headless case that matters most: measured on
-    macos-14/15, SPDisplaysDataType returns zero bytes on a VM with no display so it
-    cannot see a cloud or CI Mac at all, while hw.model still reports VirtualMac2,1 or
-    VMM-x86_64 against Mac<n>,<n> on real hardware. SPDisplaysDataType stays last for
-    desktop VMs, which do have a display and do name the paravirtual chipset.
-    """
+    """Virtualised Apple GPU can corrupt offload; UNSLOTH_ALLOW_PARAVIRTUAL_METAL=1 overrides. Probe hw.model before SPDisplaysDataType (empty on headless VMs)."""
     if sys.platform != "darwin":
         return False
-    if os.environ.get("UNSLOTH_ALLOW_PARAVIRTUAL_METAL", "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-    ):
+    if _paravirtual_metal_allowed():
         logger.info("UNSLOTH_ALLOW_PARAVIRTUAL_METAL set: keeping Metal offload.")
         return False
     name = ""
@@ -69,8 +72,7 @@ def _metal_device_is_paravirtual() -> bool:
         name = ""
     if "paravirtual" not in name.lower():
         for _probe_cmd, _match in (
-            # VMM-x86_64 is the Intel-guest identifier and contains neither
-            # "virtual" nor "paravirtual"; upstream ships Metal on macOS x64 too.
+            # VMM-x86_64 is the Intel-guest identifier; it contains neither virtual nor paravirtual, so it needs its own match.
             (["sysctl", "-n", "hw.model"], ("virtual", "vmm-")),
             (["system_profiler", "SPDisplaysDataType"], ("paravirtual",)),
         ):
@@ -89,8 +91,7 @@ def _metal_device_is_paravirtual() -> bool:
             if any(m in _out for m in _match):
                 name = f"{name} {probe.stdout}".strip()
                 break
-    _low = name.lower()
-    if "paravirtual" in _low or "virtual" in _low or "vmm-" in _low:
+    if _names_look_virtual(name):
         logger.warning(
             "Metal device looks virtualised (%s). Offload can return corrupt output on "
             "paravirtual Apple GPUs, so GGUF inference will run on CPU. MLX is "
@@ -101,17 +102,54 @@ def _metal_device_is_paravirtual() -> bool:
     return False
 
 
-def _paravirtual_probe_answered(server_caps: Mapping[str, object]) -> bool:
-    """False when the --help probe failed, so every capability read as absent.
+@functools.lru_cache(maxsize = 1)
+def _metal_device_looks_paravirtual_quick() -> bool:
+    """_metal_device_is_paravirtual for the polled /api/system: no MLX import (parks on a broken stack), no system_profiler (seconds)."""
+    if sys.platform != "darwin" or _paravirtual_metal_allowed():
+        return False
+    names = []
+    mx = sys.modules.get("mlx.core")
+    if mx is not None:
+        try:
+            names.append(str(mx.device_info().get("device_name") or ""))
+        except Exception:
+            pass
+    try:
+        probe = subprocess.run(
+            ["sysctl", "-n", "hw.model"],
+            capture_output = True,
+            text = True,
+            timeout = 5,
+            encoding = "utf-8",
+            errors = "replace",
+        )
+        names.append(probe.stdout or "")
+    except Exception:
+        pass
+    return _names_look_virtual(" ".join(names))
 
-    Both companion flags predate the oldest build Unsloth can launch (--no-mmproj-offload
-    is b5178, --gpu-layers-draft is from 2023, and the base argv already requires b6325),
-    so "capability missing" means the probe did not answer, not that the build lacks it:
-    one malformed inherited LLAMA_ARG_* makes llama-server --help exit non-zero and the
-    all-false result is cached for the process. Dropping the projector or the drafter on
-    that would be a self-inflicted outage, so drops require a conclusive probe and the
-    pins cover the unanswered case.
-    """
+
+def _metal_devices_env_hides_all(env: Optional[Mapping[str, str]] = None) -> bool:
+    """ggml-metal registers atoi(GGML_METAL_DEVICES) devices when it is set, so below 1 llama-server runs on the CPU."""
+    value = (os.environ if env is None else env).get("GGML_METAL_DEVICES")
+    if value is None:
+        return False
+    # re.ASCII: atoi stops at a full-width digit or a no-break space.
+    match = re.match(r"\s*([+-]?\d+)", value, re.ASCII)
+    return (int(match.group(1)) if match else 0) < 1
+
+
+def _metal_offload_forced_off_for_polling() -> bool:
+    """The paravirtual CPU pin without slow probes: a load's full answer once cached (catches VMs hidden from hw.model), else the quick one."""
+    full = _metal_device_is_paravirtual
+    cache_info = getattr(full, "cache_info", None)
+    if cache_info is not None and cache_info().currsize:
+        return bool(full())
+    return _metal_device_looks_paravirtual_quick()
+
+
+def _paravirtual_probe_answered(server_caps: Mapping[str, object]) -> bool:
+    """An unanswered --help probe reads as unknown, not absent: a malformed LLAMA_ARG_* can break it."""
     return not server_caps.get("mtp_probe_inconclusive")
 
 
@@ -120,8 +158,7 @@ def _paravirtual_draft_ngl_flag(server_caps: Mapping[str, object]) -> Optional[s
     flag = server_caps.get("spec_draft_ngl_flag")
     if flag:
         return str(flag)
-    # Unanswered probe: use the spelling every launchable build has had since 2023
-    # rather than treating the drafter as unpinnable.
+    # With the probe unanswered, use the --gpu-layers-draft spelling every launchable build has had.
     if not _paravirtual_probe_answered(server_caps):
         return "--gpu-layers-draft"
     return None
@@ -157,13 +194,7 @@ def _paravirtual_mmproj_pinnable(server_caps: Mapping[str, object]) -> bool:
 
 
 def ctx_checkpoints_allocated(server_caps: Mapping[str, object]) -> bool:
-    """Return false only when a PARSED help listing confirms no checkpoint flag.
-
-    A wrapper that exits 0 and prints nothing leaves help_probe_ok True over an empty
-    catalogue, which is silence, not absence -- the same rule the parser applies to its
-    own fail-open flags. Reading it as absence priced a recurrent model's whole snapshot
-    pool at zero while the child kept llama.cpp's default.
-    """
+    """Silence is not absence: false only when a parsed help listing confirms no checkpoint flag."""
     if server_caps.get("ctx_checkpoints_flag"):
         return True
     if not server_caps.get("help_probe_ok"):
@@ -189,11 +220,7 @@ def effective_ctx_checkpoints_for_caps(
     total_host_bytes: Optional[int] = None,
     env: Optional[Mapping[str, str]] = None,
 ) -> int:
-    """Resolve the count from capabilities, arguments, and host budget.
-
-    A confirmed unsupported build uses zero. If a detected binary has no confirmed alias,
-    Studio cannot emit its field or cap, so only pass-through extras override the default.
-    """
+    """Unsupported builds get zero; without a confirmed alias only pass-through extras can override."""
     if not ctx_checkpoints_allocated(server_caps):
         return 0
     emittable = bool(server_caps.get("ctx_checkpoints_flag"))
@@ -211,22 +238,11 @@ def effective_ctx_checkpoints_for_caps(
 
 
 def _idle_slot_clearing_active(cmd: Sequence[str], *, supports_cache_ram: bool) -> bool:
-    """True when *cmd* leaves llama-server clearing idle slots' KV.
-
-    ``--cache-idle-slots`` defaults ON but requires cache-ram, and ``--cache-ram 0``
-    force-disables it (``server-context.cpp``). So the starting point is the BINARY, not
-    the command line: a server old enough to lack ``--cache-ram`` never had idle-slot
-    clearing either, while a server that has it clears by default at 8192 MiB. An absent
-    flag means that default is in force, not that clearing is off -- the common case,
-    since Studio only emits ``--cache-ram`` when something asked it to.
-
-    Last-wins, matching llama.cpp's own argument handling.
-    """
+    """Old binaries without --cache-ram never clear idle slots; an absent flag keeps the default-on clearing; --cache-ram 0 disables it; last-wins."""
     enabled = bool(supports_cache_ram)
     for i, arg in enumerate(cmd):
         if arg == "--cache-ram":
-            # A missing or unreadable value reads as no clearing, not as the default: the
-            # conservative answer costs a re-cost, the other hands out resident cells.
+            # Missing or unreadable --cache-ram value reads as no clearing, not the default; the conservative answer.
             try:
                 enabled = int(cmd[i + 1]) > 0
             except (IndexError, TypeError, ValueError):
@@ -239,13 +255,7 @@ def _idle_slot_clearing_active(cmd: Sequence[str], *, supports_cache_ram: bool) 
 
 
 def _mmproj_env_is_audio_only(path: Optional[str]) -> bool:
-    """True only when *path* names a readable projector with no vision tower.
-
-    Anything else -- unset, absent from disk, unreadable, or declaring images -- is
-    False, so the caller clears it. Deliberately asymmetric: keeping a projector the
-    user switched off is the worse mistake of the two, and an unknown declaration
-    reads image-capable upstream.
-    """
+    """Anything unknown counts as not audio-only and is cleared, the safer error of the two."""
     if not path:
         return False
     try:
@@ -257,29 +267,78 @@ def _mmproj_env_is_audio_only(path: Optional[str]) -> bool:
     return has_audio and not accepts_image
 
 
-# Both spellings of the projector-placement boolean. llama.cpp pairs them as one
-# option and takes the last occurrence, so naming either one in the pass-through
-# extras is the user taking ownership of the placement.
+# llama.cpp takes the last of either spelling; naming one means the user owns placement.
 _MMPROJ_OFFLOAD_FLAGS: frozenset = frozenset({"--mmproj-offload", "--no-mmproj-offload"})
 
 
 def _extra_args_set_mmproj_offload(extra_args: Optional[Sequence[str]]) -> bool:
-    """True when the pass-through extras name either projector-placement spelling.
-
-    Matched through _flag_name rather than by string equality: arg.cpp folds
-    underscores to dashes before matching, so --mmproj_offload is the same flag.
-    """
+    """Matched via _flag_name: arg.cpp folds underscores to dashes, so --mmproj_offload counts too."""
     return _extra_args_set_any_flag(extra_args, _MMPROJ_OFFLOAD_FLAGS)
 
 
-def _extra_args_mmproj_offload_value(extra_args: Optional[Sequence[str]]) -> Optional[bool]:
-    """The offload the extras actually resolve to, or None when they name neither.
+def _spec_start_failure(output: str) -> tuple[str, str]:
+    """(log reason, spec_fallback_reason) for a llama-server that died with a drafter attached."""
+    lo = output.lower()
+    # Only an unknown arch proves the binary is outdated; a context that could not be created is usually memory.
+    if "unknown model architecture" in lo:
+        return (
+            "the prebuilt may predate it; retrying without speculative decoding -- run "
+            "`unsloth studio update` for this drafter",
+            "binary_outdated",
+        )
+    if any(
+        marker in lo
+        for marker in (
+            "failed to measure draft model memory",
+            "failed to measure mtp context memory",
+            "failed to create mtp context",
+            "failed to create llama_context",
+        )
+    ):
+        return (
+            "its context could not be created, usually too little memory for the drafter at "
+            "this context length and slot count; retrying without speculative decoding",
+            "runtime_error",
+        )
+    return (
+        "retrying without speculative decoding in case the drafter is the cause",
+        "runtime_error",
+    )
 
-    Detecting ownership is not enough to budget for: --no-mmproj-offload means the
-    child keeps the projector in host RAM, so charging its bytes against VRAM
-    shrinks the context for memory nothing on the GPU takes. Last occurrence wins,
-    as llama.cpp pairs the two spellings into one option.
-    """
+
+def _target_failed_before_drafter(output: str, drafter_path: Optional[str]) -> bool:
+    """The target context loads before the drafter, so its OOM is not the drafter's fault."""
+    if not drafter_path or "loading draft model" in output:
+        return False
+    name = Path(drafter_path).name
+    return any(
+        "failed to create context with model" in line and name not in line
+        for line in output.splitlines()
+    )
+
+
+# A context Studio picked that still runs out of memory is halved, down to this floor.
+_CTX_HALVE_FLOOR = _FIT_MIN_CTX
+_CTX_HALVE_MAX = 8
+
+
+def _halved_ctx_after_oom(cmd: Sequence[str], output: str, is_memory_failure) -> Optional[int]:
+    """Half of the launched -c when the context could not be created for lack of GPU memory;
+    None when there is no -c, the failure is something else, or half drops below the floor."""
+    if "-c" not in cmd or "failed to create context with model" not in output:
+        return None
+    if not is_memory_failure(output):
+        return None
+    try:
+        ctx = int(cmd[list(cmd).index("-c") + 1])
+    except (IndexError, ValueError):
+        return None
+    half = (ctx // 2) // 256 * 256
+    return half if half >= _CTX_HALVE_FLOOR else None
+
+
+def _extra_args_mmproj_offload_value(extra_args: Optional[Sequence[str]]) -> Optional[bool]:
+    """Last occurrence wins across both spellings; --no-mmproj-offload keeps the projector in host RAM."""
     if not extra_args:
         return None
     value: Optional[bool] = None
@@ -292,56 +351,77 @@ def _extra_args_mmproj_offload_value(extra_args: Optional[Sequence[str]]) -> Opt
     return value
 
 
-# arg.cpp applies set_env options BEFORE argv, so an inherited placement is a choice
-# Unsloth can reverse with nothing but a llama.cpp warning to show for it, and the child
-# inherits this process's environment. Both spellings: get_value_from_env checks the
-# LLAMA_ARG_NO_ form first and forces falsey on PRESENCE, empty value included.
+# Env applies before argv; LLAMA_ARG_NO_ form wins on presence, even empty.
 _MMPROJ_OFFLOAD_ENV_VAR = "LLAMA_ARG_MMPROJ_OFFLOAD"
 _MMPROJ_OFFLOAD_NEG_ENV_VAR = "LLAMA_ARG_NO_MMPROJ_OFFLOAD"
 
 # Gemma 4 expects video at up to 1 fps; llama-server defaults to 4.
 _LLAMA_VIDEO_FPS = "1"
 _VIDEO_FPS_ENV_VAR = "LLAMA_ARG_VIDEO_FPS"
+_LLAMA_SERVER_DEFAULT_VIDEO_FPS = 4.0
+_VIDEO_TIMESTAMP_ENV_VAR = "LLAMA_ARG_VIDEO_TIMESTAMP_INTERVAL"
+_VIDEO_FFMPEG_DIR_ENV_VAR = "LLAMA_ARG_VIDEO_FFMPEG_DIR"
 
 
 def _video_fps_flags(
-    server_caps: Mapping[str, object], env: Optional[Mapping[str, str]] = None
+    server_caps: Mapping[str, object],
+    env: Optional[Mapping[str, str]] = None,
+    extra_args: Optional[Sequence[str]] = None,
 ) -> list[str]:
-    """Return the default FPS flag unless unsupported or set in the environment.
-
-    User extras are appended later and retain their last-wins override.
-    """
-    if not server_caps.get("supports_video_fps"):
-        return []
+    """Default --video-fps and timestamp flags unless unsupported or user-set; user extras win."""
     source = os.environ if env is None else env
-    if source.get(_VIDEO_FPS_ENV_VAR) is not None:
-        return []
-    return ["--video-fps", _LLAMA_VIDEO_FPS]
+    flags: list[str] = []
+    if server_caps.get("supports_video_fps") and source.get(_VIDEO_FPS_ENV_VAR) is None:
+        flags += ["--video-fps", _LLAMA_VIDEO_FPS]
+    if (
+        server_caps.get("supports_video_timestamp_interval")
+        and source.get(_VIDEO_TIMESTAMP_ENV_VAR) is None
+        and not _extra_args_set_any_flag(extra_args, {"--video-timestamp-interval"})
+    ):
+        # llama-server stamps 5000 ms by default; one label per 2 frames since Qwen-VL merges pairs
+        # (split costs 1.7x prompt); Gemma 4 places events best; floor avoids drift skipping.
+        fps = requested_video_fps(extra_args, source)
+        if fps is None:
+            fps = (
+                float(_LLAMA_VIDEO_FPS)
+                if server_caps.get("supports_video_fps")
+                else _LLAMA_SERVER_DEFAULT_VIDEO_FPS
+            )
+        flags += ["--video-timestamp-interval", str(max(1, int(2000 / fps)))]
+    return flags
+
+
+def _video_ffmpeg_dir_flags(
+    server_caps: Mapping[str, object],
+    env: Optional[Mapping[str, str]] = None,
+    extra_args: Optional[Sequence[str]] = None,
+) -> tuple[list[str], Optional[str]]:
+    if not server_caps.get("supports_video_ffmpeg_dir"):
+        return [], None
+    source = os.environ if env is None else env
+    try:
+        chosen = _last_flag_value(extra_args, frozenset({"--video-ffmpeg-dir"}), preserve_raw = True)
+    except ValueError:
+        chosen = None
+    chosen = chosen or source.get(_VIDEO_FFMPEG_DIR_ENV_VAR) or None
+    if chosen:
+        return [], chosen
+    # CreateProcess searches the server's directory before PATH.
+    if sys.platform == "win32":
+        return [], None
+    tools = video_tools()
+    if tools is None:
+        return [], None
+    ffmpeg_dir = os.path.dirname(tools[0])
+    if os.path.dirname(tools[1]) != ffmpeg_dir:
+        return [], None
+    return ["--video-ffmpeg-dir", ffmpeg_dir], ffmpeg_dir
 
 
 def requested_video_fps(
     extra_args: Optional[Sequence[str]] = None, env: Optional[Mapping[str, str]] = None
 ) -> Optional[float]:
-    """The frame rate the USER asked llama-server for, if they asked at all.
-
-    Preprocessing has to know this: it transcodes before llama-server samples,
-    and the server can only duplicate frames the transcode already dropped. So
-    an explicit 8 fps has to reach the encoder, or the override silently buys
-    nothing but duplicates.
-
-    ARGV FIRST, then the environment. llama.cpp reads the env var while
-    registering the option and argv overrides it afterwards, so an inherited
-    LLAMA_ARG_VIDEO_FPS=1 alongside an advanced `--video-fps 8` samples at 8.
-    Verified against b10976 on a 5s clip: env=1 alone costs 2796 prompt tokens,
-    env=8 alone 19392, and env=1 with argv=8 also 19392.
-
-    Within argv the LAST occurrence wins, which is how llama.cpp resolves a
-    repeated flag ("only last value will be used"). Matching goes through
-    `_flag_name`, so the underscore spelling llama.cpp also accepts
-    (`--video_fps`, `--video_fps=8`) is caught rather than silently missed.
-
-    None when the user said nothing, or said something that is not a rate.
-    """
+    """Argv beats LLAMA_ARG_VIDEO_FPS and the last occurrence wins; underscore spellings such as --video_fps count too; preprocessing must see the rate."""
     args = [str(a) for a in (extra_args or ())]
     raw = None
     for i in range(len(args) - 1, -1, -1):
@@ -363,14 +443,40 @@ def requested_video_fps(
     return rate if rate > 0 else None
 
 
-def _env_sets_mmproj_offload(env: Optional[Mapping[str, str]] = None) -> bool:
-    """True when the child's environment names the projector placement at all.
+def _video_tools_search(
+    cmd: Sequence[str],
+    env: Optional[Mapping[str, str]] = None,
+    cwd: Optional[str] = None,
+    supports_ffmpeg_dir: bool = True,
+) -> str:
+    source = os.environ if env is None else env
+    bin_dir = _last_flag_value(cmd, frozenset({"--video-ffmpeg-dir"}), preserve_raw = True)
+    search = bin_dir or (source.get(_VIDEO_FFMPEG_DIR_ENV_VAR) if supports_ffmpeg_dir else None)
+    if not search:
+        search = source.get("PATH", os.defpath)
+        if sys.platform == "win32":
+            launch_dir = os.path.dirname(str(cmd[0])) if cmd else ""
+            search = os.pathsep.join(d for d in (launch_dir, cwd or os.getcwd(), search) if d)
+    return search
 
-    Ownership, not value: a value arg.cpp parses as neither truthy nor falsey throws
-    out of common_params_parse, and a caller whose load is about to fail on their own
-    variable is still the one who set it. Presence is the test for the same reason
-    llama.cpp uses getenv, so ``LLAMA_ARG_NO_MMPROJ_OFFLOAD=`` counts.
-    """
+
+def _video_tools_reachable(
+    cmd: Sequence[str],
+    env: Optional[Mapping[str, str]] = None,
+    cwd: Optional[str] = None,
+    supports_ffmpeg_dir: bool = True,
+) -> bool:
+    """Whether the child can launch ffmpeg and ffprobe, which /props' video modality never checks (#16065)."""
+    try:
+        search = _video_tools_search(cmd, env, cwd, supports_ffmpeg_dir)
+    except Exception:
+        return True
+    names = ("ffmpeg.exe", "ffprobe.exe") if sys.platform == "win32" else ("ffmpeg", "ffprobe")
+    return all(shutil.which(name, path = search) for name in names)
+
+
+def _env_sets_mmproj_offload(env: Optional[Mapping[str, str]] = None) -> bool:
+    """Presence, not value, decides: LLAMA_ARG_NO_MMPROJ_OFFLOAD= counts, as llama.cpp tests with getenv."""
     source = os.environ if env is None else env
     return any(
         source.get(name) is not None
@@ -379,13 +485,7 @@ def _env_sets_mmproj_offload(env: Optional[Mapping[str, str]] = None) -> bool:
 
 
 def _env_mmproj_offload_value(env: Optional[Mapping[str, str]] = None) -> Optional[bool]:
-    """The offload the child's environment resolves to, or None for silence.
-
-    get_value_from_env's own order: the negative spelling short-circuits to falsey on
-    presence, then the positive one goes through is_truthy / is_falsey. Anything else
-    is left as None, since arg.cpp raises rather than picking a side and there is no
-    placement to budget for.
-    """
+    """Negative spelling wins on presence; an unrecognised positive value is None (arg.cpp raises)."""
     source = os.environ if env is None else env
     if source.get(_MMPROJ_OFFLOAD_NEG_ENV_VAR) is not None:
         return False
@@ -403,12 +503,7 @@ def _env_mmproj_offload_value(env: Optional[Mapping[str, str]] = None) -> Option
 def _resolved_mmproj_offload(
     extra_args: Optional[Sequence[str]], env: Optional[Mapping[str, str]] = None
 ) -> Optional[bool]:
-    """Where the projector actually ends up, over extras and environment together.
-
-    Same precedence the child applies: environment first, then argv on top, so a
-    pass-through flag wins over an inherited variable and only silence in both falls
-    through to None.
-    """
+    """Argv overrides the inherited environment here, and only silence in both gives None."""
     from_args = _extra_args_mmproj_offload_value(extra_args)
     return from_args if from_args is not None else _env_mmproj_offload_value(env)
 
@@ -427,21 +522,7 @@ _OVERRIDE_TENSOR_FLAGS: frozenset = frozenset(
 def _paravirtual_strip_gpu_overrides(
     extra_args: Optional[Iterable[str]], *, log_dropped: bool = True
 ) -> Optional[List[str]]:
-    """Drop --override-tensor entries that place weights back on the corrupt device.
-
-    ``-ot`` is the one placement flag ``--gpu-layers 0`` cannot answer: llama.cpp applies
-    the override while selecting each weight's buffer type, before any layer is assigned
-    to a device, so ``-ot ".*=Metal"`` puts weights on the virtualised GPU whatever the
-    layer count says. It also accumulates rather than replaces, so a later flag cannot
-    neutralise it; the entry has to go. ``-otd`` does the same for the drafter and would
-    defeat the draft-layer pin.
-
-    Only non-CPU targets are dropped: ``-ot exps=CPU`` moves weights the same way this
-    fallback does, so stripping it would slow the very load it rescues.
-
-    ``log_dropped=False`` for the duplicate-load comparators, which only inspect a
-    request and must not narrate a drop no launch is performing, on every /load.
-    """
+    """Drops non-CPU -ot/-otd entries, which place weights on the corrupt device despite --gpu-layers 0; log_dropped=False for comparators."""
     if not extra_args:
         return extra_args if extra_args is None else list(extra_args)
     args = [str(a) for a in extra_args]
@@ -449,8 +530,7 @@ def _paravirtual_strip_gpu_overrides(
     i = 0
     while i < len(args):
         tok = args[i]
-        # _flag_name mirrors llama.cpp's underscore folding (arg.cpp does
-        # std::replace(_ -> -) before matching), so --override_tensor is the same flag.
+        # llama.cpp folds _ to -, so --override_tensor is the same flag.
         base, _, inline = tok.partition("=")
         if _flag_name(base) in _OVERRIDE_TENSOR_FLAGS:
             value = inline if inline else (args[i + 1] if i + 1 < len(args) else "")
@@ -496,31 +576,10 @@ def paravirtual_normalized_request(
     extra_args: Optional[Iterable[str]] = None,
     log_dropped: bool = True,
 ) -> ParavirtualPlacement:
-    """Map a requested placement to the one a virtualised Metal device launches.
-
-    Single source of truth for the CPU pin, shared by the launch (load_model) and by
-    BOTH duplicate-load comparators (``_already_in_target_state`` and the route's
-    ``_request_matches_loaded_settings``). The launch records what it normalized, so a
-    comparator judging the RAW request would mismatch its own state and tear down a
-    healthy CPU server on every repeat Apply -- and, with an unbounded reload loop, 409
-    or cancel a live generation.
-
-    Pure, unconditional (callers gate on ``_metal_device_is_paravirtual()``) and
-    idempotent, so re-applying it to a normalized request is a no-op.
-
-    Deliberately NOT keyed on the request already being manual/0: that places the main
-    model on CPU, but the extras are the caller's, and ``-ot ".*=Metal"`` is applied
-    while each weight's buffer type is chosen, before any layer is assigned, so it puts
-    weights back on the corrupt device -- and the route strips only the ``-ngl`` family.
-
-    ``log_dropped=False`` for the comparators, which only inspect a request and must not
-    narrate a rewrite no launch is performing.
-    """
+    """Shared by launch and both duplicate-load comparators, which must see the normalized request or they tear down a healthy CPU server on each Apply."""
     normalized = extra_args if extra_args is None else list(extra_args)
     if normalized:
-        # Extras are appended AFTER the managed --gpu-layers 0 and llama.cpp is
-        # last-wins, so an `-ngl 99` would re-enable the corrupt offload. The route
-        # strips these only in manual mode, so an Auto request still carries them.
+        # An extra -ngl re-enables the corrupt offload; only manual mode strips extras, Auto keeps them.
         normalized = strip_shadowing_flags(
             normalized,
             strip_context = False,
@@ -530,14 +589,12 @@ def paravirtual_normalized_request(
             strip_split_mode = False,
             strip_offload = True,
         )
-        # strip_offload covers only the layer-count family; an --override-tensor aimed
-        # at Metal survives it and places weights before any layer assignment.
+        # strip_offload misses --override-tensor aimed at Metal.
         normalized = _paravirtual_strip_gpu_overrides(normalized, log_dropped = log_dropped)
     return ParavirtualPlacement(
         gpu_memory_mode = "manual",
         gpu_layers = 0,
-        # Nothing is left on the GPU to split, and the launch drops these anyway;
-        # normalize here too so the recorded state and the next request agree.
+        # No GPU layers to split, and the launch drops these anyway; normalize so the recorded state matches.
         tensor_parallel = False,
         tensor_split = None,
         n_cpu_moe = 0,
@@ -546,31 +603,7 @@ def paravirtual_normalized_request(
 
 
 def _paravirtual_split_mode_pin(extra_args: Optional[Iterable[str]]) -> List[str]:
-    """Flags that neutralise a pass-through ``--split-mode`` on a virtualised Mac.
-
-    A user ``--split-mode`` is deliberately allowed (the Tensor Parallelism toggle
-    cannot express row/none), but the paravirtual fallback has already pinned this load
-    to CPU, and the flag is NOT inert at ``--gpu-layers 0``: llama.cpp builds a
-    buffer-type list for every device in ``model->devices`` before any layer is
-    assigned, and n_gpu_layers never reaches that step. So ``-sm row`` throws "device
-    <X> does not support split buffers" on every backend except SYCL
-    (``make_gpu_buft_list``, llama-model.cpp, since ggml-org/llama.cpp#24216 removed
-    CUDA's split buffers), and ``-sm tensor`` throws "LLAMA_SPLIT_MODE_TENSOR not
-    implemented for architecture" for every arch ``llm_arch_supports_sm_tensor``
-    excludes. Either turns the CPU rescue into a server that refuses to start, and the
-    zero-offload mask cannot save it: it writes only CUDA/HIP visibility vars, so the
-    Metal device stays in the list on the one platform this fallback fires on.
-
-    Overridden rather than stripped: llama.cpp is last-wins, so ``layer`` (the default,
-    and a provable no-op at ``--gpu-layers 0`` -- llama-model.cpp computes the split
-    points but never indexes them once ``act_gpu_layers`` is 0) neutralises the mode
-    without rewriting ``extra_args``. The route's duplicate-load comparator compares
-    stored extras verbatim and the UI does not round-trip the extras box, so stripping
-    would leave the two permanently unequal and turn every later Apply into a real model
-    swap. ``--tensor-split`` needs neither treatment for the same never-indexed reason.
-
-    Returns [] when extras set no mode or already set ``layer``.
-    """
+    """Pins -sm to layer; -sm row or tensor aborts startup, and stripping would turn Apply into a swap."""
     mode = (parse_split_mode_override(extra_args) or "").strip().lower()
     if not mode or mode == "layer":
         return []

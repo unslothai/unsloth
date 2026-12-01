@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Models kept loaded alongside the primary one, each with its own llama-server and orchestrator.
-A task naming one sets ``routed_slot``, so the usual backend getters answer with that slot."""
+"""Models kept loaded beside the primary, each with its own llama-server; routed_slot selects one."""
 
 import asyncio
 import atexit
@@ -39,6 +38,7 @@ lock = threading.Lock()
 loading: Optional[tuple[ExtraSlot, str]] = None
 # Out of routing, but their server would not stop: still priced for VRAM and retried by every drop.
 stuck: list[ExtraSlot] = []
+primary_last_used = 0.0
 
 
 def in_slot(slot: Optional[ExtraSlot], fn: Callable):
@@ -67,13 +67,17 @@ def busy() -> bool:
 
 
 def resident() -> list[ExtraSlot]:
-    """Every kept slot that may still hold a model: the routed ones and the stuck ones."""
     return [*slots, *stuck]
 
 
 def _worker_alive(orchestrator) -> bool:
     worker_alive = getattr(orchestrator, "is_worker_alive", None)
     return bool(callable(worker_alive) and worker_alive())
+
+
+def cpu_only(llama) -> bool:
+    """A running llama-server started with no GPU layers: unloading it frees no VRAM."""
+    return bool(llama.is_active) and getattr(llama, "_gpu_offload_active", None) is False
 
 
 def holds_vram() -> bool:
@@ -98,33 +102,49 @@ def visible_loading() -> Optional[tuple[ExtraSlot, str]]:
 
 
 def serving_slot(requested: str, candidates: list[ExtraSlot], satisfies) -> Optional[ExtraSlot]:
-    """The slot among ``candidates`` serving ``requested``; None when the primary does (it wins a tie)."""
-    for slot in (None, *candidates):
-        if in_slot(slot, lambda: satisfies(requested)):
-            return slot
-    return None
+    """Slot serving ``requested`` (None: primary); one repo's quants: last used, primary ties."""
+    serving = [slot for slot in (None, *candidates) if in_slot(slot, lambda: satisfies(requested))]
+    return max(serving, key = lambda s: s.last_used if s else primary_last_used, default = None)
 
 
-async def route(requested: Optional[str], satisfies) -> Optional[ExtraSlot]:
-    """Route this task to the slot serving ``requested``, if any, and hold it until the task ends."""
+def mark_used(slot: Optional[ExtraSlot]) -> None:
+    global primary_last_used
+    if slot is None:
+        primary_last_used = time.monotonic()
+    else:
+        slot.last_used = time.monotonic()
+
+
+async def route(
+    requested: Optional[str],
+    satisfies,
+    touch: bool = True,
+) -> Optional[ExtraSlot]:
+    """Route to the ``requested`` slot until the task ends; ``touch=False`` keeps LRU order."""
     routed_slot.set(None)
     if not (slots and isinstance(requested, str) and requested):
         return None
     candidates = visible()
     if not candidates:
         return None
-    slot = await asyncio.to_thread(serving_slot, requested, candidates, satisfies)
+
+    def pick():
+        slot = serving_slot(requested, candidates, satisfies)
+        return slot, slot is None and touch and in_slot(None, lambda: satisfies(requested))
+
+    slot, primary_serves = await asyncio.to_thread(pick)
     if slot is None or not reserve(slot):
+        if primary_serves:
+            mark_used(None)
         return None
     routed_slot.set(slot)
-    slot.last_used = time.monotonic()
+    if touch:
+        mark_used(slot)
     return slot
 
 
 def reserve(slot: ExtraSlot) -> bool:
-    """Hold ``slot`` against eviction until the current task ends; False once it is gone.
-    The task, not the request: a durable chat run inherits the POST that queued it, which has
-    already answered 202 by the time the run routes."""
+    """Holds the slot until the task ends, not the request: a chat run outlives the POST that queued it."""
     with lock:
         if slot not in slots:
             return False
@@ -143,16 +163,18 @@ def eviction_victims(
     exclude,
     short_mib: int,
     gpu_indices = None,
+    discrete: bool = False,
 ) -> list[ExtraSlot]:
-    """Least recently used idle slots, as many as it takes to free ``short_mib`` on ``gpu_indices``;
-    one at a time when a footprint is unknown, since the retry prices the rest. A slot still
-    answering is never a victim."""
+    """LRU idle slots freeing short_mib on gpu_indices, one at a time when a footprint is unknown
+    since the retry prices the rest; a slot still answering is never a victim."""
     candidates = [s for s in visible() if s is not exclude and in_use(s)]
     victims, freed = [], 0
     for slot in sorted(candidates, key = lambda s: s.last_used):
         planned = getattr(slot.llama, "_planned_vram_mib", {})
         held = sum(mib for idx, mib in planned.items() if gpu_indices is None or idx in gpu_indices)
         if slot.generations or slot.refs or (planned and not held):
+            continue
+        if discrete and not planned and cpu_only(slot.llama):
             continue
         victims.append(slot)
         freed += held
@@ -283,7 +305,6 @@ def unload_extra_models(
 
 
 def unload_idle() -> int:
-    """Drop every kept model no request is using or loading."""
     filling = loading[0] if loading else None
     idle = [s for s in list(slots) if s is not filling and not s.generations and not s.refs]
     return len(evict_these(idle))

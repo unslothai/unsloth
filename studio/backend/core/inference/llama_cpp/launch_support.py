@@ -3,19 +3,23 @@
 
 """Token counting abort, API keys, TLS and process timing helpers."""
 
+import collections
 import contextlib
 import functools
+import hashlib
+import json
 import os
 import ssl
 import sys
+import threading
 import time
 
-from pathlib import Path
 from typing import (
     Iterable,
     Mapping,
     Optional,
 )
+from pathlib import Path
 
 
 class CountAborted(Exception):
@@ -24,13 +28,95 @@ class CountAborted(Exception):
     __slots__ = ()
 
 
+# Single-threaded render + tokenize ran ~600K chars/s on the #15800 reporter's CPU; a sixth of that still catches a hang.
+_COUNT_TIMEOUT_FLOOR_S = 10.0
+_COUNT_TIMEOUT_CHARS_PER_S = 100_000
+
+# Identical prompts recounted within a tool round; keyed per llama-server process.
+_COUNT_MEMO_INIT_LOCK = threading.Lock()
+_COUNT_MEMO_SIZE = 8
+
+
+def _count_memo_key(backend, *parts) -> Optional[bytes]:
+    """Digest of everything the server render sees, scoped to the running llama-server process."""
+    process = getattr(backend, "_process", None)
+    try:
+        payload = json.dumps(
+            [
+                getattr(backend, "base_url", None),
+                getattr(backend, "_model_identifier", None),
+                id(process),
+                getattr(process, "pid", None),
+                # llama.cpp renders date_string / strftime_now from its clock (Llama 3.x templates print the date)
+                time.strftime("%Y-%m-%d"),
+                *parts,
+            ],
+            # Unsorted: llama-server renders tool schema keys in the order sent, which moves the count.
+            ensure_ascii = False,
+        )
+    except Exception:  # unserialisable content: count it, never guess a key
+        return None
+    return hashlib.sha256(payload.encode("utf-8", "surrogatepass")).digest()
+
+
+_RENDER_COUNT_MEMO = ("_count_memo_state", _COUNT_MEMO_SIZE)
+# Separate from the render memo so native re-costs never evict renders.
+_NATIVE_COUNT_MEMO = ("_native_count_memo_state", 2)
+
+
+def _count_memo(backend, slot = _RENDER_COUNT_MEMO):
+    memo = vars(backend).get(slot[0])
+    if memo is None:
+        with _COUNT_MEMO_INIT_LOCK:
+            memo = vars(backend).setdefault(slot[0], (threading.Lock(), collections.OrderedDict()))
+    return memo
+
+
+def _count_memo_get(
+    backend,
+    key,
+    slot = _RENDER_COUNT_MEMO,
+) -> Optional[int]:
+    if key is None:
+        return None
+    lock, memo = _count_memo(backend, slot)
+    with lock:
+        count = memo.get(key)
+        if count is not None:
+            memo.move_to_end(key)
+        return count
+
+
+def _count_memo_put(
+    backend,
+    key,
+    count,
+    slot = _RENDER_COUNT_MEMO,
+) -> None:
+    if key is None or type(count) is not int or count <= 0:
+        return
+    lock, memo = _count_memo(backend, slot)
+    with lock:
+        memo[key] = count
+        memo.move_to_end(key)
+        while len(memo) > slot[1]:
+            memo.popitem(last = False)
+
+
+def _count_timeout(messages, system_text, tools) -> float:
+    try:
+        chars = len(json.dumps([system_text, messages, tools], ensure_ascii = False, default = str))
+    except Exception:  # noqa: BLE001 -- an unmeasurable prompt keeps the floor
+        chars = 0
+    return _COUNT_TIMEOUT_FLOOR_S + chars / _COUNT_TIMEOUT_CHARS_PER_S
+
+
 # Module level so tests can point the orphan sweep at a fixture tree.
 _PROC_ROOT = "/proc"
 
 
 def _metal_capable_host() -> bool:
-    """Apple Silicon, where an empty CUDA/HIP probe still means GPU offload. Not
-    ``darwin``: auto_detect_backend resolves an Intel Mac to CPU, which wants the line."""
+    """Apple Silicon, not darwin: empty CUDA/HIP probe means GPU offload; Intel Macs go to CPU."""
     try:
         from utils.hardware import is_apple_silicon
         return bool(is_apple_silicon())
@@ -38,10 +124,7 @@ def _metal_capable_host() -> bool:
         return sys.platform == "darwin"
 
 
-# Shared with the settings reader so the search, the settings UI and the process
-# allowlist expand one value the same way, and none of them raises on a named user
-# the password database cannot answer for. Path.expanduser() does raise, which is
-# what took runtime discovery down on a stale ~deleted-user pin.
+# Path.expanduser() raises for a deleted user; this never does.
 def _expanded_user_path(value) -> Path:
     try:
         from utils.llama_cpp_path_settings import expanded_user_path
@@ -87,11 +170,7 @@ def _write_direct_stream_key(key: str, previous: "Optional[Path]" = None) -> "Pa
 
 
 def _llama_server_key_via_env() -> bool:
-    """True where llama-server cannot open a key file under Studio's auth directory.
-
-    On Windows llama-server re-encodes argv to UTF-8 and opens --api-key-file with a narrow std::ifstream,
-    which reads the path in the ANSI code page (common/arg.cpp), so a non-ASCII profile path never opens (#13123).
-    """
+    """Windows with a non-ASCII profile path: llama-server cannot open --api-key-file, so pass it by env."""
     from utils.paths.storage_roots import auth_root
     return sys.platform == "win32" and not str(auth_root()).isascii()
 
@@ -110,14 +189,7 @@ def _llama_server_key_launch(
 def _extra_args_have_tensor_split(
     extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]]
 ) -> bool:
-    """PRESENCE of a pass-through split, parseable or not, in argv or the CHILD env.
-
-    _extra_args_tensor_split returns None for a value it cannot parse, and the repointer
-    does no numeric validation and takes the LAST occurrence, so a parse-check veto lets
-    the repointer permute a user share it exists to protect. Reads the child env rather
-    than os.environ because LLAMA_ARG_TENSOR_SPLIT is scrubbed before this point, and a
-    value the child never receives must not suppress the reorder.
-    """
+    """Presence counts even if unparseable; reads the child env, as the variable is scrubbed earlier."""
     for token in extra_args or ():
         if str(token).split("=", 1)[0] in ("--tensor-split", "-ts", "--tensor_split"):
             return True
@@ -133,3 +205,26 @@ def _local_ssl_context() -> ssl.SSLContext:
 # Freeing a large model's GPU memory on a busy driver took over 5 s after SIGKILL; this only bounds a stuck process.
 _SIGKILL_REAP_TIMEOUT_S = 30
 _QUIT_SIGNAL_EXIT_GRACE_S = 2
+
+
+# llama.cpp's `<arch>.decision.type` values whose only output is decisions
+# (server_model_output_modalities); granite-switch also generates text.
+_DECISION_ONLY_GGUF_TYPES = frozenset(
+    {
+        "openjev",
+        "lev",
+        "kev",
+        "nimble",
+        "laya",
+        "clef",
+        "pplx-decider",
+        "vllm-decision2",
+        "vllm-d3",
+        "lfm2-d1",
+        "lfm2-d1-omni",
+        "h2o-lightning",
+        "openbmb-minicpm-ocr-jev",
+        "lfm3-d1",
+        "lfm3-d1-omni",
+    }
+)
