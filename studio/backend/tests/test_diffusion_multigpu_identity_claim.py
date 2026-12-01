@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Several picked cards are one multi-GPU selection, not one card picked by free VRAM; the API says which splits keep
-one-card bits and how to opt out of the others."""
+"""Several picked cards are one multi-GPU selection, not one card picked by free VRAM."""
 
 from core.inference import diffusion_multigpu, diffusion_sequence_parallel
 from models.inference import DiffusionLoadRequest, VideoLoadRequest
@@ -19,7 +18,6 @@ def test_gpu_ids_descriptions_match_multigpu_placement():
         assert "most free VRAM is primary" in text
         assert "bit for bit" in text and "may differ" in text
         assert f"{diffusion_multigpu.BATCH_SPLIT_ENV}=0" in text
-        # Wan video has a checked token-split plan too
         assert f"{diffusion_sequence_parallel.SP_ENV}=0" in text
 
 
