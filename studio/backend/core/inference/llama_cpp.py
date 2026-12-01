@@ -7876,7 +7876,8 @@ def _moe_spill_raise_keeps_experts(
     *,
     switch: str = "auto",
 ) -> bool:
-    """Nothing spilled: same 10% rule. Fully resident Flash-Next: 2k prompt +29-37%, decode equal."""
+    """10% loss rule, also when nothing spilled (fully resident Flash-Next: 2k prompt +29-37%,
+    decode equal); unpriceable = yes, unless nothing spilled."""
     if switch != "auto":
         return switch == "on"
     if share_before is None:
