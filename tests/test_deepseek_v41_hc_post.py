@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""hc_post (model.py:964-968) must not build the FP32 [b, s, hc, hc, d] product of comb and the residual stream,
-in forward or backward, and must keep the reference's outputs and grads (bitwise on the tested devices)."""
-
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -69,7 +66,7 @@ def _largest_numel(fn, device):
 def test_hc_post_has_no_hc_squared_temporary(device):
     stream = 1 * 16 * 4 * 64
     assert _largest_numel(dsv41.hc_post, device) == stream
-    # The reference math does build the hc x larger product: the check above is not vacuous.
+    # Control: the reference builds the hc-times-larger product, so the check above is not vacuous.
     assert _largest_numel(dsv41._hc_post_upcast, device) == 4 * stream
 
 
