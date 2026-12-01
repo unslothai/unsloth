@@ -13,7 +13,7 @@ import torch.nn.functional as F_nn
 from .. import functional as F
 
 _TOP_HOOKS = getattr(torch._C._autograd, "_top_saved_tensors_default_hooks", None)
-# torch 2.6 has no hook getter: count checkpoint hook contexts entered, per thread.
+# torch 2.6 has no hook getter: track checkpoint-hook nesting depth per thread.
 _CHECKPOINT_DEPTH = threading.local()
 
 

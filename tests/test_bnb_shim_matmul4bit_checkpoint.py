@@ -121,7 +121,6 @@ with torch.utils.checkpoint.set_checkpoint_early_stop(False):
 print("OUT " + json.dumps({"saved": seen, "depth": getattr(_fn._CHECKPOINT_DEPTH, "n", 0)}))
 """
     )
-    # Plain forward keeps the attribute (0); checkpoint forward and recompute save it (1, 1).
     assert out == {"saved": [0, 1, 1], "depth": 0}, out
 
 

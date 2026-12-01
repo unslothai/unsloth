@@ -82,7 +82,6 @@ def _shard_data(fsdp_param):
     return getattr(fsdp_param, "_sharded_param_data", None)
 
 
-# Never key shadow freshness on _version / data_ptr: fused steps bump no _version.
 _EPOCH = [0]
 
 

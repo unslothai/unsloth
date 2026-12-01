@@ -963,7 +963,6 @@ def _invalidate_after_load(module, incompatible_keys):
 
 
 def _watch_loads(layernorm):
-    # load_state_dict copies into W in place and keeps the cached verdict: recheck after any load.
     if "_unsloth_save_output_load_hook" not in layernorm.__dict__:
         layernorm.register_load_state_dict_post_hook(_invalidate_after_load)
         layernorm.__dict__["_unsloth_save_output_load_hook"] = True
@@ -971,9 +970,7 @@ def _watch_loads(layernorm):
 
 def _save_output_ok(W, gemma, dtype):
     # Y / W needs |W| (|1 + W| for Gemma) clear of 0 and fp16 Y not subnormal.
-    # Cached per optimizer step (_OPTIMIZER_STEPS) or explicit invalidation; never keyed on _version / data_ptr.
     if torch.is_inference(W):
-        # Inference weights cannot be saved for backward: save X.
         return False
     key = (_kernel_utils._OPTIMIZER_STEPS, _SAVE_OUTPUT_EPOCH, gemma, dtype)
     cached = getattr(W, "_unsloth_save_output", None)

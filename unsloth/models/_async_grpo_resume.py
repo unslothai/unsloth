@@ -153,7 +153,6 @@ def _trl_has_resume_cursor(trainer_class):
     import inspect
     import sys
 
-    # TRL's module, found via the MRO: Unsloth's and users' subclasses live elsewhere.
     for klass in trainer_class.__mro__:
         module = sys.modules.get(klass.__module__)
         loop = getattr(module, "AsyncRolloutLoop", None)
