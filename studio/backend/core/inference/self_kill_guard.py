@@ -385,6 +385,13 @@ def _runs_payload(previous: str) -> bool:
     return flag in _PAYLOAD_FLAGS or _word(previous) in _PAYLOAD_WORDS
 
 
+def _probe_only(word, args) -> bool:
+    """kill -0 / -s 0 / -n 0 only tests that the pids exist."""
+    return word == "kill" and (
+        args[:1] == ["-0"] or (args[:1] in (["-s"], ["-n"]) and args[1:2] == ["0"])
+    )
+
+
 def _group_kills(has_killer, lister, has_ps, greps, prot) -> bool:
     # A grep downstream of the listing keeps Studio only if it matches Studio too.
     kept = all(_regex_hits(g, prot, True, False) for g in greps)
@@ -421,7 +428,7 @@ def _scan(text: str, prot: Protected, depth: int) -> bool:
                 continue
             args = _args_after(tokens, i + 1)
             if word in _KILLERS:
-                has_killer = True
+                has_killer = has_killer or not _probe_only(word, args)
                 if _HANDLERS[word](args, prot):
                     return True
             elif _lister_hits(word, args, prot):
