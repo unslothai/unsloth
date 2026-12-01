@@ -83,5 +83,11 @@ def test_live_an_approved_rm_removes_the_named_host_file(layout):
 def test_live_an_approved_host_binary_runs(layout):
     _home, data, _workdir = layout
     tool = data / "mytool"
-    shutil.copy2(shutil.which("echo") or "/bin/echo", tool)
+    if sys.platform == "darwin":
+        # A native Mach-O must be mapped executable; plain copy, since copystat cannot copy system flags.
+        shutil.copy("/bin/echo", tool)
+    else:
+        # Ubuntu 26.04's echo is a multi-call coreutils that dispatches on its own name.
+        tool.write_text('#!/bin/sh\necho "$1"\n')
+    tool.chmod(0o755)
     assert "TOOL-RAN" in _run(f"{tool} TOOL-RAN", True)

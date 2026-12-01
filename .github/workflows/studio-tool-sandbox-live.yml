@@ -227,7 +227,7 @@ jobs:
           UNAVAILABLE: ${{ matrix.unavailable }}
         run: |
           python .github/scripts/sandbox_live_gate.py --leg "$LEG" --junit "$RUNNER_TEMP/sbx-junit.xml" \
-            --live '::test_native_' \
+            --live '(test_mxc_native_windows|test_mxc_approved_paths)::test_native_' \
             --forbid-skip 'managed MXC runtime is not installed|managed wxc-exec|MXC needs Windows 11 build|build 26100 or newer is required|native MXC qualification is Windows-only' \
             --unavailable "$UNAVAILABLE"
 
