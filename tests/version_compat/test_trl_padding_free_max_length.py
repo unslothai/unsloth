@@ -1015,7 +1015,6 @@ def test_skip_prepare_dataset_does_not_excuse_an_overlength_row(tmp_path, trl_ha
 
 @pytest.fixture
 def truncate_map_calls(monkeypatch):
-    """Records each Dataset.map call made with the generated truncation function."""
     from datasets import Dataset
 
     calls = []
@@ -1032,7 +1031,6 @@ def truncate_map_calls(monkeypatch):
 
 
 def _short_supervised_rows(tok):
-    """Every row within the cap, the last one with no supervised token."""
     ids = tok("The quick brown fox. " * 200)["input_ids"]
     rows = []
     for width in (_MODEL_MAX_SEQ_LENGTH, _MODEL_MAX_SEQ_LENGTH // 2, 7):
@@ -1043,7 +1041,6 @@ def _short_supervised_rows(tok):
 
 
 def _on_disk(rows, path):
-    """A memory-mapped split, as load_from_disk and Studio's pre-tokenized prep hand over."""
     from datasets import Dataset, load_from_disk
 
     Dataset.from_list(rows).save_to_disk(str(path))
@@ -1056,8 +1053,6 @@ def _on_disk(rows, path):
 def test_a_split_already_within_the_cap_is_not_rewritten(
     tmp_path, trl_has_guard, truncate_map_calls, padding_free
 ):
-    """Arrow proves every row of a file-backed split fits, so the truncation map would return it
-    unchanged: skip it, and still drop the row with no supervised token exactly as before."""
     if not trl_has_guard:
         pytest.skip("no guard in this TRL: the block under test is not generated at all")
     tok = _load_plain()[1]
@@ -1082,8 +1077,6 @@ def test_a_split_already_within_the_cap_is_not_rewritten(
 def test_an_in_memory_split_within_the_cap_is_still_mapped(
     tmp_path, trl_has_guard, truncate_map_calls
 ):
-    """In memory, the map's memory-mapped output is what keeps the num_proc filter from pickling the
-    whole table to each worker, so the map stays even though it changes no row."""
     if not trl_has_guard:
         pytest.skip("no guard in this TRL: the block under test is not generated at all")
     from datasets import Dataset
@@ -1100,7 +1093,6 @@ def test_an_in_memory_split_within_the_cap_is_still_mapped(
 
 
 def test_an_attested_split_is_not_rewritten(tmp_path, trl_has_guard, truncate_map_calls):
-    """A producer's truncation claim is believed without reading a row, as in the final check."""
     if not trl_has_guard:
         pytest.skip("no guard in this TRL: the block under test is not generated at all")
     tok = _load_plain()[1]
@@ -1117,7 +1109,6 @@ def test_an_attested_split_is_not_rewritten(tmp_path, trl_has_guard, truncate_ma
 
     _build(tmp_path, dataset = _attested(_MODEL_MAX_SEQ_LENGTH, "at_cap"), padding_free = False)
     assert truncate_map_calls == []
-    # A claim wider than the cap proves nothing, so the split is still rewritten.
     _build(tmp_path, dataset = _attested(_MODEL_MAX_SEQ_LENGTH + 1, "wider"), padding_free = False)
     assert truncate_map_calls == [3]
 
@@ -1126,7 +1117,6 @@ def test_an_attested_split_is_not_rewritten(tmp_path, trl_has_guard, truncate_ma
 def test_an_overlength_split_is_still_rewritten(
     tmp_path, trl_has_guard, truncate_map_calls, padding_free
 ):
-    """One row past the cap and the whole split goes through the truncation map as before."""
     if not trl_has_guard:
         pytest.skip("no guard in this TRL: the block under test is not generated at all")
     tok = _load_plain()[1]
@@ -1145,7 +1135,6 @@ def test_an_overlength_split_is_still_rewritten(
 def test_an_unsupervised_split_within_the_cap_still_raises(
     tmp_path, trl_has_guard, truncate_map_calls
 ):
-    """Skipping the map must not skip the emptied check."""
     if not trl_has_guard:
         pytest.skip("no guard in this TRL: the block under test is not generated at all")
     tok = _load_plain()[1]
