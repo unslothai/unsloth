@@ -716,13 +716,13 @@ def check_gguf_packed_request(
     return True
 
 
-# (model name, gguf_file) of the packed load in progress: its configs come from the GGUF itself.
+# (model name, gguf_file) of the GGUF load in progress: its configs come from the GGUF itself.
 _GGUF_CONFIG_SOURCE = contextvars.ContextVar("_unsloth_gguf_packed_config_source", default = None)
 _AUTOCONFIG_HOOKED = []
 
 
 def _install_autoconfig_hook():
-    """Within a packed load, `AutoConfig.from_pretrained(<that repo>)` reads the GGUF's metadata. A GGUF repo may
+    """Within a GGUF load, `AutoConfig.from_pretrained(<that repo>)` reads the GGUF's metadata. A GGUF repo may
     ship the source model's config.json (Qwen3.8 ships its vision-language one), whose module names the GGUF's
     tensor map does not produce."""
     if _AUTOCONFIG_HOOKED:
@@ -748,20 +748,22 @@ def _install_autoconfig_hook():
 
 
 def gguf_packed_config_scope(fn):
-    """Decorator for the loaders' `from_pretrained`: a `gguf_packed` load takes its config from the GGUF."""
+    """Decorator for the loaders' `from_pretrained`: a `gguf_file` load, packed or dense, takes its config from
+    the GGUF. A GGUF-only repo (unsloth/Qwen3.5-4B-GGUF) has no usable config.json, so the loader's own
+    `AutoConfig.from_pretrained(model_name)` probe fails without the file."""
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         model_name = kwargs.get("model_name", args[0] if args else None)
-        if not (kwargs.get(GGUF_PACKED_KWARG) and kwargs.get("gguf_file")) or not isinstance(
-            model_name, (str, os.PathLike)
-        ):
+        if not kwargs.get("gguf_file") or not isinstance(model_name, (str, os.PathLike)):
             return fn(*args, **kwargs)
         _install_autoconfig_hook()
         token = _GGUF_CONFIG_SOURCE.set((os.fspath(model_name), kwargs["gguf_file"]))
         try:
-            with _extra_gguf_config_archs():
-                return fn(*args, **kwargs)
+            if kwargs.get(GGUF_PACKED_KWARG):
+                with _extra_gguf_config_archs():
+                    return fn(*args, **kwargs)
+            return fn(*args, **kwargs)
         finally:
             _GGUF_CONFIG_SOURCE.reset(token)
 
