@@ -149,4 +149,4 @@ def test_lora_on_a_decompressed_fp8_checkpoint_says_so(capsys, monkeypatch, fmt,
         _NS["_route_compressed_tensors_fp8_to_unsloth"] = lambda model: True
     out = capsys.readouterr().out
     assert (says in out) if says else "FP8" not in out
-    assert model.lin.weight.dtype == torch.bfloat16  # decompressed either way
+    assert model.lin.weight.dtype == torch.bfloat16

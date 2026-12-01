@@ -4177,13 +4177,11 @@ def _prepare_compressed_tensors_model(model, full_finetuning = False):
 
 
 def _note_fp8_decompressed_for_lora(model):
-    """Say so when an FP8 compressed-tensors checkpoint trains LoRA on 16-bit weights (the FP8 route is opt-in)."""
     quant_config = getattr(getattr(model, "config", None), "quantization_config", None)
     if _compressed_tensors_format(quant_config) != "float-quantized":
         return False
     name = getattr(getattr(model, "config", None), "_name_or_path", "") or "this model"
     if os.environ.get("UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS") == "1":
-        # The route is all-or-nothing: one unroutable layer (or CPU weights, old unsloth_zoo) decompresses all.
         hint = (
             "UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS=1 is set, but not every quantized layer could use "
             "the FP8 kernels (they need the weights on GPU), so none do."
