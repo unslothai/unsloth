@@ -740,6 +740,14 @@ def test_evicted_packed_weights_keep_their_shape(fixture):
     assert attn.shape == shape
     assert attn.weight.device.type == "meta" and tuple(attn.weight.shape) == tuple(shape)
     assert experts.gate_up_proj.packed_dims() == dims
+    # Trainer's model.to(device) reaches evicted stacks; a copy forces the rebuild path a device move takes.
+    assert experts.gate_up_proj.to(torch.device("cpu"), copy = True) is experts.gate_up_proj
+    experts.to(torch.device("cpu"))
+    assert experts.gate_up_proj.numel() == 0 and experts.gate_up_proj.packed_dims() == dims
+    resident = model.model.layers[1].mlp.experts.down_proj
+    moved = resident.to(torch.device("cpu"), copy = True)
+    assert type(moved) is type(resident) and moved.data_ptr() != resident.data_ptr()
+    assert torch.equal(moved.as_subclass(torch.Tensor), resident.as_subclass(torch.Tensor))
 
 
 def test_offload_load_keeps_packed_layers_off_the_disk_tier(monkeypatch):

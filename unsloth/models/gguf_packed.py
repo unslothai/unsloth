@@ -602,6 +602,13 @@ def gguf_expert_param_class():
             kwargs.update(ggml_type = self.ggml_type, packed_cols = self.packed_cols)
             return kwargs
 
+        def to(self, *args, **kwargs):
+            if self.data.numel() == 0:
+                # Evicted by offload_layers: its bytes live in the swapper's host copy, which places them. A
+                # rebuild would refuse the empty placeholder (Accelerate's model.to("cuda") on cuda:0 stacks).
+                return self
+            return super().to(*args, **kwargs)
+
         def _decode(
             self,
             codes,
