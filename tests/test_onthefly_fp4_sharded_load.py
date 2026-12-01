@@ -119,3 +119,26 @@ def test_pending_linears_left_off_the_gpu_warn(monkeypatch):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert oq._finalize(torch.nn.Sequential(torch.nn.Linear(64, 32)), "nvfp4") == 0
+
+
+def test_auto_onthefly_fp4_whole_load_still_refuses_hf_tp_plan(monkeypatch):
+    # The whole-load fallback must not forward tp_plan to transformers (FSDP2 would shard the model twice).
+    tpn, oq = _modules()
+    calls = []
+    state = {
+        "mesh": types.SimpleNamespace(ndim = 1),
+        "plan": None,
+        "label": "native FSDP2",
+        "auto": True,
+        "active": False,
+        "quantize_on_load": object(),
+    }
+    token = oq._ACTIVE.set({"fmt": "nvfp4"})
+    try:
+        with pytest.raises(tpn.HFDistributedKwargsError, match = "tp_plan"):
+            tpn._from_pretrained_sharded(
+                lambda *a, **k: calls.append(k), object, "x", (), {"tp_plan": "auto"}, state
+            )
+    finally:
+        oq._ACTIVE.reset(token)
+    assert not calls
