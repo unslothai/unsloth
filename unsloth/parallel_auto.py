@@ -93,7 +93,7 @@ def check_auto_env(environ = None):
     environ = os.environ if environ is None else environ
     fsdp2 = str(environ.get("UNSLOTH_FSDP2", "")).strip().lower()
     inherited = str(environ.get(RESOLVED, "")).strip().lower()
-    # Before the inherited return: a parent sets none of these, except EP_SIZE beside its own ep pick.
+    # A parent sets none of these, except EP_SIZE beside its own ep pick.
     for name in ("UNSLOTH_TP_SIZE", "UNSLOTH_PP_SIZE", "UNSLOTH_CP_SIZE", EP_SIZE):
         if name == EP_SIZE and inherited == EP and fsdp2 == "0":
             continue
