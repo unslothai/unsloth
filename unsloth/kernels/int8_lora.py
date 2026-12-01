@@ -609,7 +609,7 @@ def _quantize_rotated_rows_cublas(x: torch.Tensor):
     the one-pass row quantization. x @ (H / 128) is exact scaling of x @ H (no fp16 overflow: every output is at
     most max|x|), and the column scale sqrt(128) gives the same codes and scales as the fused Triton kernel."""
     M, K = x.shape
-    xr = torch.mm(x.view(-1, GROUP), _sm75_const("h", x.device, x.dtype)).view(M, K)
+    xr = torch.mm(x.reshape(-1, GROUP), _sm75_const("h", x.device, x.dtype)).view(M, K)
     return quantize_rows_scaled(xr, _sm75_const("c", x.device, torch.float32, K))
 
 

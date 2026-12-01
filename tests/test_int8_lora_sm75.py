@@ -24,7 +24,10 @@ pytestmark = [
 
 IL = pytest.importorskip("unsloth.kernels.int8_lora")
 if IL.triton is None:
-    pytest.skip("needs Triton", allow_module_level = True)
+    pytest.skip(
+        "needs Triton: the sm_75 scale epilogue and weight dequant are Triton kernels",
+        allow_module_level = True,
+    )
 
 NATIVE = torch.cuda.get_device_capability() >= (
     8,
@@ -185,3 +188,15 @@ def test_few_rows(sm75, M):
     wq, ws = IL.quantize_weight(w)
     y = IL._mm(*IL.quantize_rotated_rows(x), wq, ws, None, torch.float16)
     assert y.shape == (M, 1024) and _rel(y, x.double() @ w.double().t()) < 0.03
+
+
+def test_row_strided_input(sm75):
+    # A column slice of a wider tensor (row stride > K) must quantize like its contiguous copy.
+    x, w, _ = _inputs(2048, 1024, 2048, torch.float16)
+    wide = torch.zeros((2048, 2048 + 128), device = "cuda", dtype = torch.float16)
+    wide[:, :2048] = x
+    xs_view = wide[:, :2048]
+    assert not xs_view.is_contiguous()
+    q0, s0 = IL.quantize_rotated_rows(x)
+    q1, s1 = IL.quantize_rotated_rows(xs_view)
+    assert torch.equal(q0, q1) and torch.equal(s0, s1)
