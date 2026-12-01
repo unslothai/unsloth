@@ -79,6 +79,12 @@ def test_a_long_utf8_line_cut_mid_character_stays_utf8():
     assert _decode(data, "cp437", 8192) == data.decode("utf-8")
 
 
+@pytest.mark.parametrize("prefix", ["", "x"])
+def test_a_long_dbcs_line_is_not_cut_inside_a_character(prefix):
+    text = prefix + "あ" * child_stdio._MAX_PENDING_LINE_BYTES + "\n"
+    assert _decode(text.encode("cp932"), "cp932", 8192) == text
+
+
 def test_bytes_no_code_page_can_read_never_raise():
     assert "\ufffd" in _decode(b"ok \x80 \x81\n", "cp932")
 
@@ -94,12 +100,12 @@ _WINDOWS = pytest.mark.skipif(
 
 
 @_WINDOWS
-def test_windows_pipes_read_through_the_console_codec():
+def test_windows_pipes_read_through_the_console_codec(non_ascii_word):
     name = child_stdio.console_output_encoding()
     assert name == child_stdio.CONSOLE_OUTPUT_CODEC
-    raw = "naïve\n".encode("utf-8") + "café\r\n".encode(child_stdio._oem_codec())
+    raw = "naïve\n".encode("utf-8") + f"{non_ascii_word}\r\n".encode(child_stdio._oem_codec())
     pipe = io.TextIOWrapper(io.BytesIO(raw), encoding = name, errors = "replace")
-    assert pipe.read() == "naïve\ncafé\n"
+    assert pipe.read() == f"naïve\n{non_ascii_word}\n"
 
 
 @pytest.fixture

@@ -76,10 +76,17 @@ def console_output_decoder(fallback: str) -> type[codecs.IncrementalDecoder]:
             final: bool = False,
         ) -> str:
             data = self._pending + bytes(input)
-            cut = len(data) if final else max(data.rfind(b"\n"), data.rfind(b"\r")) + 1
-            cut = _ASCII_RUN.match(data, cut).end()
+            start = len(data) if final else max(data.rfind(b"\n"), data.rfind(b"\r")) + 1
+            cut = _ASCII_RUN.match(data, start).end()
             if len(data) - cut >= _MAX_PENDING_LINE_BYTES:
                 cut = _without_partial_utf8(data)
+                try:
+                    data[start:cut].decode("utf-8")
+                except UnicodeDecodeError:
+                    # Not UTF-8: cut on a fallback character boundary (cp932 lead bytes) instead.
+                    partial = codecs.getincrementaldecoder(fallback)("replace")
+                    partial.decode(data[start:])
+                    cut = len(data) - len(partial.getstate()[0])
             self._pending = data[cut:]
             return "".join(
                 _decode_line(line, fallback) for line in data[:cut].splitlines(keepends = True)
