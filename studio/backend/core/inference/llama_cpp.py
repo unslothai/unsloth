@@ -7813,7 +7813,7 @@ def _expert_spill_places_tensors_on_cpu(
 # GPU cache of host-resident experts (ggml-org/llama.cpp#29887); "auto" is sized by the
 # fork's fitter (unslothai/llama.cpp#251). One run, so a retry can strip it.
 _MOE_CACHE_AUTO_TOKENS = ("--moe-cache-mib", "auto")
-# --moe-cache-mib auto beats the --fit split up to a resident expert share r of the max below
+# --moe-cache-mib auto only beats the --fit split at a middling resident expert share r
 # (unknown r keeps the split). Cache vs split decode / prompt t/s, L4 gemma-4-26B-A4B:
 # r 0.23 23.5/384 vs 24.5/448, r 0.53 44.9/556 vs 31.2/593, r 0.82 48.5/592 vs 42.0/897.
 # RTX PRO 6000 Qwen3.8-Flash-Next: r <= 0.745 decode +24-42%, r 0.846 prompt -6-40%.
@@ -7876,10 +7876,9 @@ def _moe_spill_raise_keeps_experts(
     *,
     switch: str = "auto",
 ) -> bool:
-    """Keep the spill micro-batch raise? Same loss rule when nothing spills before it
-    (Flash-Next UD-IQ4_XS fully resident on a 96 GB card: 2k prompt +29-37% at ub 2048,
-    decode equal; Qwen3.6 MTP with a predicted 100% -> 98% share: prompt +50%, chat
-    -0.4%), but an unpriceable after-share keeps a fully resident load as it is."""
+    """Keep the spill micro-batch raise? Same 10% loss rule when nothing spills (fully
+    resident Flash-Next: 2k prompt +29-37%, decode equal); unpriceable = yes, unless
+    nothing spilled before."""
     if switch != "auto":
         return switch == "on"
     if share_before is None:
@@ -30542,7 +30541,7 @@ class LlamaCppBackend:
                         and not intent.cpu_fallback
                         and not _device_selection_is_cpu(extra_args, os.environ)
                         and (
-                            # A trailing user --fit off wins: no fitter spills for the larger buffer.
+                            # A trailing user --fit off: no fitter spills for the larger buffer.
                             (
                                 use_fit
                                 and fit_is_effectively_on(

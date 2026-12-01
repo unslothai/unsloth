@@ -6089,11 +6089,9 @@ def test_qwen38_on_a_16gib_card_launches_pinned_past_the_host_guard(
 def test_qwen38_fully_resident_keeps_the_micro_batch_raise(
     tmp_path, _moe_cache_host, free_mib, expected_fit, expected_ubatch
 ):
-    """Qwen3.8-Flash-Next UD-IQ4_XS (87.25 GiB, 26.82 GiB lazy table) on a 96 GB card.
-    The lazy table is priced on the host, so at 70,000 MiB free the GPU weights still
-    need --fit while every routed expert is resident before and after the raise: the
-    2048 micro-batch is kept (2k prompt 3201 -> 4373 tok/s measured). At 80,000 MiB the
-    launch is unfitted (--fit off) and keeps the default micro-batch. No cache either way."""
+    """Qwen3.8-Flash-Next UD-IQ4_XS on a 96 GB card: at 70,000 MiB free the launch still
+    needs --fit with every expert resident, so it takes the 2048 micro-batch; at 80,000
+    MiB it is unfitted and keeps the default."""
     backend, cmd = _cache_launch(
         tmp_path,
         size_gib = 87.25,
