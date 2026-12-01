@@ -547,6 +547,58 @@ def test_stream_usage_is_requested_counted_and_hidden_unless_asked(monkeypatch, 
     assert ("append_reply", ("entry-1", "hi é"), {}) in monitor.calls
 
 
+def test_responses_api_replies_are_recorded_streamed_and_not(monkeypatch):
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    monitor = _Monitor()
+    monkeypatch.setattr(linked_instances, "api_monitor", monitor)
+    sse = (
+        b'data: {"type": "response.reasoning_text.delta", "delta": "hmm"}\n\n'
+        b'data: {"type": "response.output_text.delta", "delta": "hi"}\n\n'
+        b'data: {"type": "response.completed", "response": '
+        b'{"usage": {"input_tokens": 4, "output_tokens": 2}}}\n\n'
+    )
+    final = {
+        "object": "response",
+        "output": [
+            {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "x"}]},
+            {"type": "message", "content": [{"type": "output_text", "text": "hello"}]},
+        ],
+        "usage": {"input_tokens": 3, "output_tokens": 1},
+    }
+
+    def handler(request: httpx.Request):
+        if json.loads(request.content).get("stream"):
+            return httpx.Response(200, content = sse, headers = {"content-type": "text/event-stream"})
+        return httpx.Response(200, json = final)
+
+    _remote(handler, monkeypatch)
+
+    async def run(stream):
+        body = {"model": "@wsl/a", "stream": stream, "input": "q"}
+        request = _request(body)
+        response = await linked_instances.forward(
+            request, "responses", await linked_instances.resolve(request, body["model"])
+        )
+        if stream:
+            [chunk async for chunk in response.body_iterator]
+
+    asyncio.run(run(True))
+    asyncio.run(run(False))
+    assert ("mark_first_token", ("entry-1",), {}) in monitor.calls
+    assert ("append_reply", ("entry-1", "hi"), {}) in monitor.calls
+    assert (
+        "set_usage",
+        ("entry-1",),
+        {"prompt_tokens": 4, "completion_tokens": 2},
+    ) in monitor.calls
+    assert ("append_reply", ("entry-1", "hello"), {"stamp_first_token": False}) in monitor.calls
+    assert (
+        "set_usage",
+        ("entry-1",),
+        {"prompt_tokens": 3, "completion_tokens": 1},
+    ) in monitor.calls
+
+
 def test_the_tools_off_header_rides_until_the_owner_allows_tools(monkeypatch):
     row = linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
     seen = []
