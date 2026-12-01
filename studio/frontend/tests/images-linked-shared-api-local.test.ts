@@ -132,3 +132,9 @@ test("a generation sequence stops when the page leaves its machine and drops lat
   const reply = loop.indexOf("if (!isMounted.current || !sameMachine()) break;\n        // Sorted, not prepended");
   assert.ok(reply > 0 && reply < loop.indexOf("setImages((prev) => mergeGenerated(prev, res.images));"));
 });
+
+test("a Library arrival opens on this machine, and a stale load's compensating unload stays on its machine", () => {
+  const routed = page.slice(page.indexOf("    if (!routedItem) return;"));
+  assert.ok(routed.indexOf("switchImagesMachine(null);") < routed.indexOf("loadGalleryUntil("));
+  assert.match(page, /if \(startLoad === loadSeq\.current && getImagesMachine\(\) === loadMachine\) \{/);
+});

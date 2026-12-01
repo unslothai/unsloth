@@ -4317,6 +4317,7 @@ export function ImagesPage({
       if (pollTimer.current) clearTimeout(pollTimer.current);
       // Read BEFORE the start request: a Cancel's unload can reach the backend first and stop nothing.
       const startSeq = cancelSeq.current;
+      const loadMachine = getImagesMachine();
       const startLoad = ++loadSeq.current;
       if (pendingRecalledGeneration.current?.load === "next") pendingRecalledGeneration.current.load = startLoad;
       // An older pick's Load anyway prompt would retry a model this load supersedes.
@@ -4431,7 +4432,8 @@ export function ImagesPage({
         // Cancelled during the start request: the unload it sent may have landed before this load
         // registered, leaving it running with no toast and no Cancel. The load exists as of this
         // line, so unload once more, unless a NEWER load has taken the page.
-        if (startLoad === loadSeq.current) {
+        // Never on another machine: a removed link's fallback must not unload this one's model.
+        if (startLoad === loadSeq.current && getImagesMachine() === loadMachine) {
           try {
             await unloadDiffusionModel();
           } catch {
@@ -5115,29 +5117,6 @@ export function ImagesPage({
   useEffect(() => {
     if (!active) routedLookup.current += 1;
   }, [active]);
-  useEffect(() => {
-    if (!routedItem) return;
-    const lookup = ++routedLookup.current;
-    void navigateSelf({ to: "/images", search: {}, replace: true });
-    void loadGalleryUntil({
-      has: () => galleryCache.images.some((entry) => entry.id === routedItem),
-      count: () => galleryCache.images.length,
-      hasMore: () => galleryCache.hasMore,
-      refresh: loadGallery,
-      loadMore,
-      busy: () => loadingMore.current,
-      cancelled: () => lookup !== routedLookup.current,
-    }).then((found) => {
-      if (lookup !== routedLookup.current) return;
-      if (found) {
-        pickImage(routedItem);
-      } else {
-        toast(translate("library.toast.imageNotFound"), {
-          description: translate("library.toast.notFoundDescription"),
-        });
-      }
-    });
-  }, [routedItem, navigateSelf, loadGallery, loadMore, pickImage]);
 
   // `keepLoras` carries the selection even when this page did not load the resident model.
   const reapplyLoad = useCallback((keepLoras: boolean): boolean => {
@@ -5243,6 +5222,40 @@ export function ImagesPage({
     },
     [loadGallery, refreshStatus],
   );
+
+  useEffect(() => {
+    if (!routedItem) return;
+    // Library items are this machine's images.
+    if (getImagesMachine()) {
+      if (busy !== null || queueWaiting || queueRunningId !== null) {
+        void navigateSelf({ to: "/images", search: {}, replace: true });
+        toast.error("Finish the work on the linked machine before opening a local image.");
+        return;
+      }
+      switchImagesMachine(null);
+    }
+    const lookup = ++routedLookup.current;
+    void navigateSelf({ to: "/images", search: {}, replace: true });
+    void loadGalleryUntil({
+      has: () => galleryCache.images.some((entry) => entry.id === routedItem),
+      count: () => galleryCache.images.length,
+      hasMore: () => galleryCache.hasMore,
+      refresh: loadGallery,
+      loadMore,
+      busy: () => loadingMore.current,
+      cancelled: () => lookup !== routedLookup.current,
+    }).then((found) => {
+      if (lookup !== routedLookup.current) return;
+      if (found) {
+        pickImage(routedItem);
+      } else {
+        toast(translate("library.toast.imageNotFound"), {
+          description: translate("library.toast.notFoundDescription"),
+        });
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs per arrival, not per busy change
+  }, [routedItem, navigateSelf, loadGallery, loadMore, pickImage, switchImagesMachine]);
 
   // Wait for the list to load: before that, every stored id looks removed. A changed address needs
   // the notice again, which only a fresh pick shows.
