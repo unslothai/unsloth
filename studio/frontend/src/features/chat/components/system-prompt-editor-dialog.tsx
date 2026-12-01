@@ -119,8 +119,10 @@ function SystemPromptEditorBody({
     draft?.systemVariables ?? systemVariables,
   );
   const clearDefaultId = useId();
-  const [clearDefault, setClearDefault] = useState(draft?.clearDefault ?? false);
-  const setPromptDraft = (value: string, includeDefault = false) => {
+  const [clearDefault, setClearDefault] = useState(draft?.clearDefault);
+  // Clear includes an inherited default. An ordinary edit stays in the chat unless opted in.
+  const includeNewChats = Boolean(canClearDefault && (clearDefault ?? Boolean(promptDraft)));
+  const setPromptDraft = (value: string, includeDefault = clearDefault) => {
     setClearDefault(includeDefault);
     setPromptState(value);
     onDraftChange?.({ systemPrompt: value, systemVariables: variablesDraft, clearDefault: includeDefault });
@@ -148,7 +150,7 @@ function SystemPromptEditorBody({
     void onSave({
       systemPrompt: promptDraft,
       systemVariables: variablesDraft.trim(),
-    }, clearDefault);
+    }, !promptDraft && includeNewChats);
   }
 
   return (
@@ -254,32 +256,32 @@ function SystemPromptEditorBody({
         </div>
       </div>
       <DialogFooter className="flex-row flex-wrap items-center gap-x-3 gap-y-2 sm:justify-between">
-        {canClearDefault && !promptDraft ? (
-          <label
-            htmlFor={clearDefaultId}
-            className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground"
-          >
-            <Checkbox
-              id={clearDefaultId}
-              autoFocus={clearDefault}
-              checked={clearDefault}
-              onCheckedChange={(checked) => setPromptDraft("", checked === true)}
-              disabled={saving}
-            />
-            Also clear for new chats
-          </label>
-        ) : (
+        <div className="flex items-center gap-2">
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            onClick={() => setPromptDraft("", canClearDefault)}
+            onClick={() => setPromptDraft("", includeNewChats)}
             disabled={saving || !promptDraft}
             className="text-muted-foreground"
           >
             {clearLabel}
           </Button>
-        )}
+          {canClearDefault && (
+            <label
+              htmlFor={clearDefaultId}
+              className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground"
+            >
+              <Checkbox
+                id={clearDefaultId}
+                checked={includeNewChats}
+                onCheckedChange={(checked) => setPromptDraft(promptDraft, checked === true)}
+                disabled={saving}
+              />
+              Also clear for new chats
+            </label>
+          )}
+        </div>
         <div className="ml-auto flex gap-2">
           <Button type="button" variant="ghost" onClick={onClose} disabled={saving}>
             Cancel
