@@ -569,3 +569,19 @@ test("a model picked in another tab while a sync loads is kept", async () => {
   assert.equal(state().prefs.modelId, models.CUSTOM_TRANSLATE_MODEL);
   assert.equal(JSON.parse(storage.get("unsloth_translate_prefs") ?? "{}").modelId, models.CUSTOM_TRANSLATE_MODEL);
 });
+
+test("a queued model save sends the pick another tab made meanwhile", async () => {
+  await resetModel();
+  let release = () => {};
+  server.hook = () => new Promise<void>((resolve) => (release = resolve));
+  const busy = state().syncHistory();
+  state().setPrefs({ modelId: models.CUSTOM_TRANSLATE_MODEL, customModel: gemma });
+  const prefs = JSON.parse(storage.get("unsloth_translate_prefs") ?? "{}");
+  storage.set("unsloth_translate_prefs", JSON.stringify({ ...prefs, modelId: models.DEFAULT_TRANSLATE_MODEL }));
+  fireWindowEvent("storage", { key: "unsloth_translate_prefs" });
+  server.hook = null;
+  release();
+  await busy;
+  await settle();
+  assert.equal((shared.translate as { modelId: string }).modelId, models.DEFAULT_TRANSLATE_MODEL);
+});

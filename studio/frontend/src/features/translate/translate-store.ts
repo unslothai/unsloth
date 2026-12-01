@@ -424,7 +424,8 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     modelPicks += 1;
     void queueHistory(async () => {
       try {
-        await saveTranslateModel(sharedModel(prefs));
+        // The latest pick, which another tab may have replaced while this waited.
+        await saveTranslateModel(sharedModel(get().prefs));
         unsentPick = false;
       } catch {
         unsentPick = true;
