@@ -756,6 +756,21 @@ def _hub_push_token(hf_token: HfTokenArg) -> HfTokenArg:
     return hf_token
 
 
+def _root_adapter_refusal(hf_token: HfTokenArg, repo_id: Optional[str]) -> Optional[str]:
+    hf_token = _hub_push_token(hf_token)
+    if not repo_id or not hf_token:
+        return None
+    hf_api = HfApi(token = hf_token)
+    if "/" not in repo_id:
+        repo_id = f"{hf_api.whoami()['name']}/{repo_id}"
+    if not hf_api.file_exists(repo_id, "adapter_config.json", repo_type = "model"):
+        return None
+    return (
+        f"{repo_id} already holds a LoRA adapter, and loading it would still give that "
+        "adapter instead of this model. Push to a different repository ID."
+    )
+
+
 def _mlx_kept_sidecars(model, folder, written) -> Optional[List[str]]:
     """unsloth_zoo's MLX save copies source sidecars and its fallback README only when missing:
     a kept sidecar counts as written if it equals a fresh copy; any other kept one -> None."""
@@ -1741,6 +1756,9 @@ class ExportBackend:
             else:
                 save_method = "merged_16bit"
 
+            refusal = push_to_hub and _root_adapter_refusal(hf_token, repo_id)
+            if refusal:
+                return False, refusal, None
             if save_directory:
                 save_directory = str(resolve_export_write_dir(save_directory))
                 logger.info(f"Saving merged model locally to: {save_directory}")
@@ -2019,6 +2037,9 @@ class ExportBackend:
         save_dir_was_empty = False
         reused_writes: Optional[_ReusedFolderWrites] = None
         try:
+            refusal = push_to_hub and _root_adapter_refusal(hf_token, repo_id)
+            if refusal:
+                return False, refusal, None
             if save_directory:
                 save_directory = str(resolve_export_write_dir(save_directory))
                 logger.info(f"Saving base model locally to: {save_directory}")
