@@ -338,6 +338,66 @@ def test_compile_failure_falls_back(monkeypatch, fails_in):
     assert calls == []
 
 
+def test_compile_failure_is_counted_and_warned_once(monkeypatch, capsys):
+    """A block that fails to compile kept the stock forward with no way to tell (G313: every FP8 layer
+    ran eager): one warning per cause naming the inner error, and per-class compiled / fallback counts."""
+    M = _load()
+    fail = [True]
+
+    class _Inner(RuntimeError):
+        pass
+
+    def fake_compile(fn, **kwargs):
+        def compiled(*args, **kw):
+            if fail[0]:
+                e = torch._dynamo.exc.BackendCompilerFailed.__new__(
+                    torch._dynamo.exc.BackendCompilerFailed
+                )
+                Exception.__init__(e, "backend='inductor' raised:\nmore")
+                e.inner_exception = _Inner("Cannot access data pointer of Tensor\ndetail")
+                raise e
+            return fn(*args, **kw)
+
+        return compiled
+
+    monkeypatch.setattr(torch, "compile", fake_compile)
+    cls = _toy_class()
+    M._wrap(cls, {})
+    layers = [cls().train() for _ in range(3)]
+    x = torch.randn(2, 4, 8, requires_grad = True)
+    for _ in range(2):
+        for layer in layers:
+            layer(x).sum().backward()
+    out = capsys.readouterr().out
+    cause = "_Inner: Cannot access data pointer of Tensor"
+    warnings = [
+        line for line in out.splitlines() if "Warning: ToyDecoderLayer block compile" in line
+    ]
+    assert len(warnings) == 1 and cause in warnings[0], out
+    stats = M.get_block_compile_stats()["ToyDecoderLayer"]
+    assert stats == {"compiled": 0, "fallback": 3, "skipped": 0, "causes": {cause: 3}}
+    assert all(layer._unsloth_block_mode == M._OFF for layer in layers)
+
+    # A class that compiles counts each layer once, however many steps run.
+    fail[0] = False
+    ok = _toy_class()
+    ok.__name__ = ok.__qualname__ = "OkDecoderLayer"
+    M._wrap(ok, {})
+    good = [ok().train() for _ in range(2)]
+    for _ in range(3):
+        for layer in good:
+            layer(x).sum().backward()
+    assert M.get_block_compile_stats()["OkDecoderLayer"] == {
+        "compiled": 2,
+        "fallback": 0,
+        "skipped": 0,
+        "causes": {},
+    }
+    assert "Warning" not in capsys.readouterr().out
+    M.reset_block_compile_stats()
+    assert M.get_block_compile_stats() == {}
+
+
 @pytest.mark.parametrize(
     "fullgraph, suppress",
     [(True, False), (False, False), (False, True)],
