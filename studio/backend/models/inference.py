@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
+import base64
 import re
 import time
 import uuid
@@ -43,6 +44,7 @@ from utils.upload_limits import VIDEO_INPUT_REFERENCE_JSON_MAX_BYTES
 from core.inference.video_families import MAX_VIDEO_NUM_FRAMES
 from picker.schemas import MAX_CHAT_TEMPLATE_BYTES
 from models.providers import ProviderReasoningConfig, normalize_provider_extra_headers
+from utils.device_sync_settings import sniff_image_type
 from utils.reasoning_budget import validate_reasoning_budget_message
 
 # A 24 MB reference audio as a base64 data URL, with room for its header.
@@ -1536,8 +1538,8 @@ class EstimateMemoryResponse(BaseModel):
     )
     moe_offload_unmodelled: bool = Field(
         False,
-        description = "True when --n-cpu-moe is set: experts move per-tensor, not "
-        "per-block, so the GPU/host split above ignores it and reads high.",
+        description = "True when a tensor override (-ot, --n-cpu-moe) could not be placed: "
+        "no readable tensor table, or a pattern Python cannot read. The GPU figure may be off.",
     )
     lookup_table_bytes: int = Field(
         0,
@@ -1662,7 +1664,7 @@ class MemoryEstimate(BaseModel):
     layer_count: Optional[int] = Field(None, description = "GGUF block_count, when readable")
     gpu_layers: Optional[int] = Field(None, description = "Layers placed on the GPU, when known")
     moe_offload_unmodelled: bool = Field(
-        False, description = "--n-cpu-moe is set, so the GPU figure reads high"
+        False, description = "A tensor override could not be placed, so the GPU figure may be off"
     )
     lookup_table_bytes: int = Field(
         0, description = "Lookup-only tables in the model file, never charged to the GPU"
@@ -2736,11 +2738,33 @@ class TextContentPart(BaseModel):
     text: str
 
 
+_BARE_BASE64_HEAD = re.compile(r"[A-Za-z0-9+/=_\s-]{16,64}")
+
+
+def _sniff_bare_base64_mime(head: str) -> str:
+    compact = "".join(head.split())[:16]
+    try:
+        raw = base64.b64decode(compact[: len(compact) & ~3], altchars = b"-_", validate = True)
+    except ValueError:
+        raw = b""
+    return sniff_image_type(raw) or "image/png"
+
+
 class ImageUrl(BaseModel):
     """Image URL object — supports data URIs and remote URLs."""
 
     url: str = Field(..., description = "data:image/png;base64,... or https://...")
     detail: Optional[Literal["auto", "low", "high", "original"]] = "auto"
+
+    @field_validator("url")
+    @classmethod
+    def _bare_base64_as_data_url(cls, value: str) -> str:
+        # Every backend reads data URLs; only llama-server reads a bare payload.
+        stripped = value.strip()
+        head = stripped[:64]
+        if _BARE_BASE64_HEAD.fullmatch(head):
+            return f"data:{_sniff_bare_base64_mime(head)};base64,{stripped}"
+        return value
 
 
 class ImageContentPart(BaseModel):
@@ -2956,6 +2980,15 @@ class ChatMessage(BaseModel):
             and any(isinstance(part, VideoContentPart) for part in self.content)
         ):
             raise ValueError(f'"video_url" parts are not valid on role="{self.role}" messages.')
+        if (
+            self.role in ("system", "developer")
+            and isinstance(self.content, list)
+            and any(isinstance(part, ImageContentPart) for part in self.content)
+        ):
+            raise ValueError(
+                f'"image_url" parts are not valid on role="{self.role}" messages; '
+                "send the image in a user message."
+            )
 
         if self.role == "tool":
             # OpenAI accepts empty tool results; normalize to "" instead of a 400.
@@ -4615,6 +4648,16 @@ def _block_type(block: Any) -> Any:
     return block.get("type") if isinstance(block, dict) else getattr(block, "type", None)
 
 
+def _reject_anthropic_system_media(content: Any) -> None:
+    blocks = content if isinstance(content, (list, tuple)) else (content,)
+    for block in blocks:
+        kind = _block_type(block)
+        if kind in ("image", "document"):
+            raise ValueError(
+                f'"{kind}" blocks are not valid in "system"; send them in a user message.'
+            )
+
+
 def _system_note(text: str) -> str:
     if text.lstrip().startswith("<system-reminder>"):
         return text
@@ -4796,6 +4839,12 @@ class AnthropicMessagesRequest(BaseModel):
     _message_ordinals: Optional[list[int]] = PrivateAttr(default = None)
     _omitted_thinking_is_off: bool = PrivateAttr(default = False)
 
+    @field_validator("system")
+    @classmethod
+    def _system_holds_text_only(cls, value):
+        _reject_anthropic_system_media(value)
+        return value
+
     @model_validator(mode = "after")
     def _effort_from_output_config(self) -> "AnthropicMessagesRequest":
         if self.reasoning_effort is not None or not isinstance(self.output_config, dict):
@@ -4835,7 +4884,9 @@ class AnthropicMessagesRequest(BaseModel):
 
         for message in messages:
             if isinstance(message, dict) and message.get("role") == "system":
-                text = _anthropic_content_to_system_text(message.get("content", ""))
+                content = message.get("content", "")
+                _reject_anthropic_system_media(content)
+                text = _anthropic_content_to_system_text(content)
                 changed = True
                 if _is_repeated_claude_style_reminder(text, retained_system):
                     continue

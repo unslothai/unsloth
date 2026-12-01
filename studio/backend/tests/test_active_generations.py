@@ -1409,6 +1409,47 @@ def test_legacy_generate_stream_is_visible_to_the_swap_gate(monkeypatch):
     assert active_generations.count() == 0
 
 
+@pytest.mark.parametrize("llama_loaded", [True, False], ids = ["gguf_loaded", "nothing_loaded"])
+def test_legacy_generate_stream_without_an_orchestrator_model(monkeypatch, llama_loaded):
+    _route_gate()
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    import routes.inference as inf_mod
+    from models.inference import GenerateRequest
+
+    secret_path = "/home/somebody/models/private-model.gguf"
+    empty_backend = SimpleNamespace(active_model_name = None)
+    monkeypatch.setattr(inf_mod, "get_inference_backend", lambda: empty_backend)
+    monkeypatch.setattr(inf_mod, "_peek_inference_backend", lambda: empty_backend)
+    monkeypatch.setattr(inf_mod, "_resident_npu_model", lambda: None)
+    monkeypatch.setattr(
+        inf_mod,
+        "get_llama_cpp_backend",
+        lambda: SimpleNamespace(is_loaded = llama_loaded, model_identifier = secret_path),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            inf_mod.generate_stream(
+                GenerateRequest(messages = [{"role": "user", "content": "hi"}]),
+                _NeverDisconnectedRequest(),
+                current_subject = "tester",
+            )
+        )
+
+    assert exc.value.status_code == 400
+    if llama_loaded:
+        assert "/v1/chat/completions" in exc.value.detail
+        assert secret_path not in exc.value.detail
+        assert not exc.value.headers
+    else:
+        assert "No model loaded" in exc.value.detail
+        assert exc.value.headers == inf_mod.problem_headers("not_loaded", kind = "llm")
+
+
 def _anthropic_stream_args(chunks):
     """(request, cancel_event, run_gen) for the local Anthropic stream helpers."""
     cancel_event = threading.Event()

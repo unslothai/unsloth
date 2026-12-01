@@ -8029,10 +8029,6 @@ html[data-glass][data-glass-menus][data-composer-outline="on"] :is([data-sonner-
 html[data-glass][data-glass-menus][data-composer-outline="off"] :is([data-sonner-toast][data-styled="true"], .toast-surface, .glass-card) {
   --composer-shadow: none;
 }
-/* The corner rail scrolls only while its cards outgrow it (overlayRailScope): a scroller cuts WebKit's blur off from the page. */
-[data-overlay-rail]:not([data-rail-scrolls]) {
-  overflow: visible;
-}
 /* Layered: the liquid menu lift on .menu-soft-surface is a layered !important, which an unlayered one cannot beat. */
 @layer utilities {
 html[data-glass][data-glass-menus] :is([data-sonner-toast][data-styled="true"], .toast-surface, .glass-card) {

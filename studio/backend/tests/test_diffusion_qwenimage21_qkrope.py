@@ -201,6 +201,107 @@ def test_patched_prepare_calls_the_prologue_hook():
     assert "if fast is not None:" in src[hook:]
 
 
+def _hidden(
+    dtype = torch.bfloat16,
+    seq = 9,
+    cuda = True,
+    grad = False,
+):
+    from types import SimpleNamespace
+    return SimpleNamespace(
+        dtype = dtype, shape = (1, seq, 3 * D), dim = lambda: 3, is_cuda = cuda, requires_grad = grad
+    )
+
+
+def test_wants_needs_an_armed_marked_module_with_one_rope_row_per_token():
+    attn = qmod.QwenImage21Attention(dim = 3 * D, heads = 3, dim_head = D).to(torch.bfloat16)
+    freqs = _inputs()[5]
+    assert not qk.wants(attn, _hidden(), freqs)
+    qk._ARMED[0] = (torch.bfloat16,)
+    assert not qk.wants(attn, _hidden(), freqs)
+    attn.__dict__[qk._MARK] = True
+    assert qk.wants(attn, _hidden(), freqs)
+    assert not qk.wants(attn, _hidden(cuda = False), freqs)
+    assert not qk.wants(attn, _hidden(dtype = torch.float16), freqs)
+    assert not qk.wants(attn, _hidden(seq = 10), freqs)
+    assert not qk.wants(attn, _hidden(), freqs[None])
+    assert not qk.wants(attn, _hidden(), None)
+    with torch.enable_grad():
+        assert not qk.wants(attn, _hidden(grad = True), freqs)
+
+
+@pytest.mark.parametrize("mode", [None, "extract", "cached"])
+def test_helper_without_a_fused_record_reaches_the_prologue_hook(monkeypatch, mode):
+    from core.inference import diffusion_qwenimage21_fused as qf
+
+    torch.manual_seed(0)
+    attn = qmod.QwenImage21Attention(dim = 3 * D, heads = 3, dim_head = D).to(torch.bfloat16)
+    hs = torch.randn(1, 9, 3 * D, dtype = torch.bfloat16)
+    freqs = _inputs()[5]
+    stock_calls = []
+
+    def stock(*a):
+        stock_calls.append(a)
+        return qmod._qwenimage21_prepare_qkv(*a)
+
+    helper = qf._make_prepare(stock, qmod)
+
+    def cache():
+        c = qmod.QwenImage21KVLayerCache()
+        if mode == "cached":
+            g = torch.Generator().manual_seed(1)
+            c.store(*(torch.randn(1, 4, 3, D, generator = g).to(torch.bfloat16) for _ in range(2)))
+        return c
+
+    write = slice(0, 4) if mode == "extract" else None
+    ref_cache = cache() if mode else None
+    ref = qmod._qwenimage21_prepare_qkv(attn, hs, freqs, ref_cache, mode, write)
+
+    monkeypatch.setattr(qk, "wants", lambda *a: False)
+    out = helper(attn, hs, freqs, cache() if mode else None, mode, write)
+    assert len(stock_calls) == 1 and all(torch.equal(a, b) for a, b in zip(out[:3], ref[:3]))
+
+    seen = []
+    sentinel = (hs, hs, hs, 9)
+    monkeypatch.setattr(qk, "wants", lambda *a: True)
+    monkeypatch.setattr(
+        qk, "prepare", lambda attn_, q, k, v, *rest: seen.append((q, k, v, rest)) or sentinel
+    )
+    assert helper(attn, hs, freqs, cache() if mode else None, mode, write) is sentinel
+    q, k, v, rest = seen[0]
+    for got, lin in zip((q, k, v), (attn.to_q, attn.to_k, attn.to_v)):
+        assert torch.equal(got, lin(hs).unflatten(-1, (-1, D)))
+    assert rest[0] is freqs and rest[2] == mode
+    assert len(stock_calls) == 1
+
+    monkeypatch.setattr(qk, "prepare", lambda *a: None)
+    got_cache = cache() if mode else None
+    out = helper(attn, hs, freqs, got_cache, mode, write)
+    assert len(stock_calls) == 1
+    assert out[3] == ref[3] and all(torch.equal(a, b) for a, b in zip(out[:3], ref[:3]))
+    if mode == "extract":
+        assert torch.equal(got_cache.k, ref_cache.k) and torch.equal(got_cache.v, ref_cache.v)
+
+
+def test_install_marks_nothing_when_the_helper_cannot_carry_the_hook(monkeypatch):
+    from core.inference import diffusion_qwenimage21_fused as qf
+
+    root = torch.nn.Sequential(qmod.QwenImage21Attention(dim = 3 * D, heads = 3, dim_head = D))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(qk, "_triton_available", lambda: True)
+    calls = []
+    monkeypatch.setattr(
+        qf, "_patch_prepare", lambda logger = None, owner = None: calls.append(1) or False
+    )
+    monkeypatch.setattr(
+        qk, "verdict", lambda *a: pytest.fail("verdict before the hook is in place")
+    )
+    assert qk.install_modules(root) == 0 and calls == [1]
+    monkeypatch.setenv(qf.Q21_CONVROT_FUSED_ENV, "0")
+    assert qk.install_modules(root) == 0 and calls == [1]
+    assert not qk._MARKED and qk._ARMED[0] == ()
+
+
 def test_registered_after_the_dense_fusion():
     from core.inference.diffusion_autoopt import patches as ap
 
