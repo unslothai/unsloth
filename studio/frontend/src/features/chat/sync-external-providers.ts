@@ -273,6 +273,13 @@ export async function syncExternalProvidersFromBackend(
   pruneExternalProviderApiKeys(loadedConfigRows.map((config) => config.id));
   // A recreated connection id must not inherit the answer its predecessor gave.
   pruneRemoteUnslothCapabilities(loadedConfigRows.map((config) => config.id));
+  // The retry counters live here rather than in the capability store, so they need the
+  // same trim: a deleted connection would otherwise keep its counter for good.
+  for (const staleId of [...remoteCapabilityAttempts.keys()]) {
+    if (!loadedConfigRows.some((config) => config.id === staleId)) {
+      remoteCapabilityAttempts.delete(staleId);
+    }
+  }
   // Check the full server list, including switched-off connections. The selection can
   // outlive the provider in local storage if it was deleted before this tab opened.
   if (selected && !loadedConfigRows.some((config) => config.id === selected.providerId)) {
