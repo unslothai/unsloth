@@ -248,3 +248,9 @@ test("queued pin and reorder mutations keep the machine they were clicked on, an
 test("a linked machine offers its own dense precision schemes", () => {
   assert.match(page, /\.\.\.\(imagesMachine !== null \|\| hostOffersDensePrecision\(hostClass\)/);
 });
+
+test("a linked load never rewrites this machine's saved engine history", () => {
+  assert.match(page, /if \(!getImagesMachine\(\)\) setEngineChoices\(\(all\) => rememberLoadedEngine\(all, next\)\);/);
+  assert.match(page, /if \(!getImagesMachine\(\) && loaded\.loaded && loaded\.model_kind === "gguf"\) \{/);
+  assert.equal((page.match(/setEngineChoices\(/g) ?? []).length, 2);
+});

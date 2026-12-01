@@ -233,7 +233,7 @@ test("an explicit choice is persisted from any accepted loaded status, not only 
   assert.equal(rememberLoadedEngine(stored, { loaded: false }), stored);
   assert.equal(rememberLoadedEngine(stored, { ...explicit, model_kind: "pipeline" }), stored);
   const source = readSrc("features/images/images-page.tsx");
-  assert.match(source, /setStatus\(next\);[\s\S]{0,160}setEngineChoices\(\(all\) => rememberLoadedEngine\(all, next\)\)/);
+  assert.match(source, /setStatus\(next\);[\s\S]{0,260}setEngineChoices\(\(all\) => rememberLoadedEngine\(all, next\)\)/);
 });
 
 test("a resident load that reports Auto clears the stored explicit choice: the latest load wins", () => {

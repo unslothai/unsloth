@@ -3680,7 +3680,8 @@ export function ImagesPage({
       if (ticket !== statusTicket.current) return;
       setStatus(next);
       // Any accepted status, not only the poll's ready branch: a load that finished while the page was closed.
-      setEngineChoices((all) => rememberLoadedEngine(all, next));
+      // The saved history is this machine's: a linked load must not rewrite it.
+      if (!getImagesMachine()) setEngineChoices((all) => rememberLoadedEngine(all, next));
     },
     [],
   );
@@ -3826,7 +3827,7 @@ export function ImagesPage({
           return;
         }
         setStatusIfNewest(ticket, loaded);
-        if (loaded.loaded && loaded.model_kind === "gguf") {
+        if (!getImagesMachine() && loaded.loaded && loaded.model_kind === "gguf") {
           const key = engineModelKey(loaded.repo_id, loaded.gguf_filename);
           setEngineChoices((all) => withEngineChoice(all, key, loadedEngineChoice(loaded)));
         }
