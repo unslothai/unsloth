@@ -400,6 +400,7 @@ from .diffusion_compile_config import family_filters_reductions
 from . import diffusion_cond_cache as cond_cache
 from . import diffusion_prompt_cache as prompt_cache
 from . import diffusion_embeddings
+from . import diffusion_gc_settle
 from . import diffusion_te_release as te_release
 from . import diffusion_te_residency as te_residency
 from . import diffusion_vae_park as vae_park
@@ -5421,6 +5422,7 @@ class DiffusionBackend:
         self._prelaunch_changed = threading.Condition(threading.Lock())
         self._state: Optional[_LoadState] = None
         self._loading: Optional[_LoadingState] = None
+        diffusion_gc_settle.register_busy(self._gc_settle_busy)
         try:
             # MiniMax-H3-Image's Auto batched forward looks its race verdicts up through the loaded state.
             from .diffusion_minimax_h3_image_batch_race import register_backend
@@ -5558,6 +5560,17 @@ class DiffusionBackend:
                 callback()
             except Exception:  # noqa: BLE001 - a listener never breaks the slot
                 pass
+
+    def _gc_settle_busy(self) -> bool:
+        """A generation or load is running, queued, or about to launch."""
+        if (
+            self._generate_lock.locked()
+            or self._loading is not None
+            or getattr(self, "_prelaunch", None)
+        ):
+            return True
+        with self._slot_turn_changed:
+            return bool(self._slot_turns)
 
     def reserve_slot_turn(self) -> object:
         """Reserve a place at the back of the line; ``release_slot_turn`` if no generation takes it."""
@@ -14130,6 +14143,7 @@ class DiffusionBackend:
             plan.estimates,
         )
         finish_encoder_pins_at_load(getattr(state, "pipe", None), logger)
+        diffusion_gc_settle.arm_after_load(logger)
         # after the pins: their pageable sources are freed by now
         trim_host_heap_after_load(logger)
         return self.status()
@@ -18757,6 +18771,7 @@ class DiffusionBackend:
                 # Count the finished generation (drives deferred speed); a batch is one generation.
                 if (_hires_pass is None or not _hires_pass.refine) and not aux_pass:
                     object.__setattr__(state, "generation_count", state.generation_count + 1)
+                diffusion_gc_settle.arm_if_compiled(logger)
                 if state.speed_deferred:
                     # every eager pass, hires refinements included: the next pass resets the counters
                     _note_deferred_eager_peak(state)
