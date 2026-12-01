@@ -85,7 +85,6 @@ export function ParamsSection({
       gradientAccumulation: state.gradientAccumulation,
       packing: state.packing,
       datasetTotalRows: state.datasetTotalRows,
-      datasetSource: state.datasetSource,
       datasetFormat: state.datasetFormat,
       isAudioModel: state.isAudioModel,
       isVisionModel: state.isVisionModel,
