@@ -320,7 +320,7 @@ def _strided_processor_for(base: Any) -> Any:
                 and self._unsloth_qk_rope
                 and _fusable_norm(attn.norm_q)
                 and _fusable_norm(attn.norm_k)
-                # No backward through the fused op: gradient calls take the stock norm + rope below.
+                # The fused op has no backward, so gradient calls take the stock norm + rope.
                 and not (
                     torch.is_grad_enabled()
                     and (

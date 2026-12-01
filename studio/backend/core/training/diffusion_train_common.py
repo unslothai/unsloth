@@ -1095,7 +1095,7 @@ def training_precision_preflight_error(
         # Reject before eviction; _resolve_base_precision repeats this in the child.
         from core.training.diffusion_block_swap import rocm_w8a8_train_opt_in
 
-        # Only the DiT trainer builds the W8A8 base; the H3 trainers' int8 is torchao weight-only.
+        # Only the DiT trainer builds the W8A8 base; H3's int8 is torchao weight-only.
         rocm_w8a8 = (
             torch_is_rocm() and fam in _DIT_TRAIN_FAMILIES and rocm_w8a8_train_opt_in(mode, cfg)
         )
@@ -1200,7 +1200,6 @@ def family_train_infos() -> list[dict[str, Any]]:
     from core.inference.diffusion_transformer_quant import _family_train_denied
 
     dit_modes, dit_recommended = train_precision_modes()
-    # The W8A8 opt-in adds ROCm int8 for the DiT trainer alone, matching the start preflight.
     rocm_dit_int8 = False
     if "bf16" in dit_modes and "int8" not in dit_modes:
         try:

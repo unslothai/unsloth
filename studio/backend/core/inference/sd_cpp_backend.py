@@ -6363,7 +6363,6 @@ class SdCppDiffusionBackend:
         family_default = _family_metal_vae_conv_direct(getattr(state, "family", None))
         on, reason = sd_cpp_args.metal_vae_conv_direct_decision(offload, binary, family_default)
         if on:
-            # Report what the launch argv carries: the policy can say on while the argv builder adds nothing.
             if not (binary and sd_cpp_args.sd_cpp_supports_conv_direct_mode(binary)):
                 return {
                     "metal_vae_conv_direct": {

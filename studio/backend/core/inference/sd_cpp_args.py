@@ -395,7 +395,7 @@ def metal_vae_conv_direct_decision(
         )
     if not apple_silicon_machine():
         return False, "off: not an Apple Silicon Mac"
-    # Paravirtual Metal (macOS VM) lacks the simdgroup ops the implicit GEMM kernel needs; ``=force`` overrides.
+    # Paravirtual Metal lacks the simdgroup ops the implicit GEMM kernel needs.
     if opt != "force" and metal_is_paravirtual():
         return False, "off: paravirtual Metal GPU (macOS VM)"
     if (_vae_backend(backend_args, None) or "").strip().lower() == "cpu":

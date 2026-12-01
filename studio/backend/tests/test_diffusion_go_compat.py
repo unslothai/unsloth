@@ -18,7 +18,6 @@ from core.inference import diffusion_prequant as pq  # noqa: E402
 
 two = pytest.importorskip("torch.testing._internal.two_tensor")
 
-# Diffusers < 0.40 has neither wrapper-tensor API, so streamed INT8 / prequant stay off and those tests skip.
 HAS_WRAPPER_API = go_compat.is_legacy(go) or go_compat.is_generic(go)
 needs_wrapper_api = pytest.mark.skipif(
     not HAS_WRAPPER_API, reason = "this diffusers has no wrapper-tensor group-offload API (< 0.40)"

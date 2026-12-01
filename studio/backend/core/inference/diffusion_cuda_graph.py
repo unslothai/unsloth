@@ -1608,7 +1608,7 @@ class GraphedForward:
             for attr in ("forward", "original_forward"):
                 if getattr(ref, attr, None) is self:
                     setattr(ref, attr, stock)
-        # Accelerate's _old_forward: called every step, and restored as module.forward when the hook is removed.
+        # Accelerate's hook calls _old_forward every step and restores it on removal.
         if self.module.__dict__.get("_old_forward") is self:
             self.module.__dict__["_old_forward"] = stock
         self._unlink_wrapper_metadata(stock)

@@ -304,7 +304,6 @@ def h3_curve_replaced_target(files: Iterable[str]) -> Optional[str]:
                 if name.startswith(prefix):
                     name = name[len(prefix) :]
                     break
-            # Kohya ``lora_unet_`` names map to the same module the factor reader resolves.
             name = h3_kohya_module(name) or name
             if _H3_CURVE_REPLACED.search(name):
                 return name
