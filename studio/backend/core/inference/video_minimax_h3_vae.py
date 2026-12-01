@@ -4,7 +4,9 @@
 """Faster MiniMax-H3 video VAE encode/decode: Triton GroupNorm/SiLU/pad, RMSNorm/rope/SwiGLU fusions
 and tile batching around Diffusers' own matmuls/convs; UNSLOTH_H3_VAE_FAST=0 disables all;
 int8_decoder runs on the default / max tiers (UNSLOTH_H3_VAE_INT8=0 keeps it float, =1 adds it to eager);
-CUDA+Triton only, else stock."""
+CUDA or ROCm + Triton; ROCm and MPS also take the exact single-frame encoder lowering, else stock. HIP has no
+round-to-nearest multiply / add intrinsics, so there the two rounding kernels use plain multiply / add launched with
+enable_fp_fusion=False (no fma contraction: the same rounding), and the INT8 decoder stays off (no libdevice.rint)."""
 
 from __future__ import annotations
 
@@ -35,6 +37,18 @@ LEVER_TILE_BATCH = "tile_batch"
 LEVER_CANVAS = "canvas"
 LEVER_INT8_DECODER = "int8_decoder"
 LEVER_FP16_ACCUM = "fp16_accum"
+# skipped on ROCm: no libdevice.rint; single-frame encoder instead; fp16 accum unmeasured on hipBLAS(Lt)
+_HIP_SKIPPED_LEVERS = frozenset(
+    {LEVER_INT8_DECODER, LEVER_FUSED_ENCODER, LEVER_FP16_ENCODER, LEVER_FP16_ACCUM}
+)
+# ROCm: T = 1 causal Conv3d runs as Conv2d of its last tap (other taps see only zero pad; exact, not bitwise).
+LEVER_ROCM_SINGLE_FRAME_ENCODER = "rocm_single_frame_encoder"
+H3_ROCM_SINGLE_FRAME_ENV = "UNSLOTH_H3_ROCM_SINGLE_FRAME_ENCODER"
+# Apple Silicon: the same lowering on MPS, where a T = 1 Conv3d pays for its two zero-pad taps.
+LEVER_MPS_SINGLE_FRAME_ENCODER = "mps_single_frame_encoder"
+H3_MPS_SINGLE_FRAME_ENV = "UNSLOTH_H3_MPS_SINGLE_FRAME_ENCODER"
+H3_VAE_LEVER_CALLS_ATTR = "_unsloth_h3_vae_lever_calls"
+
 
 _TILE_BATCH_MAX = 4
 _TILE_BATCH_BYTES_PER_TILE = 256 * 2**20
@@ -94,6 +108,27 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         return None
     # Triton <= 3.2 resolves string annotations against module globals, not this function's locals
     globals().update(triton = triton, tl = tl, libdevice = libdevice)
+    if _hip():
+        # the launches pass enable_fp_fusion=False, so a plain multiply / add rounds like eager
+
+        @triton.jit
+        def _mul_rn(a, b):
+            return a * b
+
+        @triton.jit
+        def _add_rn(a, b):
+            return a + b
+    else:
+
+        @triton.jit
+        def _mul_rn(a, b):
+            return libdevice.mul_rn(a, b)
+
+        @triton.jit
+        def _add_rn(a, b):
+            return libdevice.add_rn(a, b)
+
+    globals().update(_mul_rn = _mul_rn, _add_rn = _add_rn)
 
     @triton.jit(do_not_specialize = ["T", "HW", "W", "n_chunks"])
     def _gn_partials(
@@ -329,7 +364,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
             o = tl.load(o_ptr + row * N + cols, mask = mask, other = 0.0).to(tl.float32)
             s = tl.load(s_ptr + cols, mask = mask, other = 0.0).to(tl.float32)
             # the reference's separate multiply and add, each rounded (no fma contraction)
-            h = libdevice.add_rn(h, libdevice.mul_rn(o, s))
+            h = _add_rn(h, _mul_rn(o, s))
             tl.store(h_ptr + row * N + cols, h.to(h_ptr.dtype.element_ty), mask = mask)
         ms = tl.sum(h * h, axis = 0) / N
         w = tl.load(w_ptr + cols, mask = mask, other = 0.0).to(tl.float32)
@@ -369,9 +404,9 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         sin = tl.load(sin_ptr + cs_off, mask = cs_m, other = 0.0).to(tl.float32)
         # mul_rn / add_rn: without them the compiler contracts into one fma and skips eager's rounding.
         xps = tl.where((d < half)[None, :], -xpn, xpn)
-        a = libdevice.mul_rn(xn, cos).to(dt).to(tl.float32)
-        bb = libdevice.mul_rn(xps, sin).to(dt).to(tl.float32)
-        y = tl.where(rot[None, :], libdevice.add_rn(a, bb), xn)
+        a = _mul_rn(xn, cos).to(dt).to(tl.float32)
+        bb = _mul_rn(xps, sin).to(dt).to(tl.float32)
+        y = tl.where(rot[None, :], _add_rn(a, bb), xn)
         tl.store(x_ptr + base + d[None, :], y.to(dt), mask = rmask[:, None])
 
     @triton.jit
@@ -434,6 +469,29 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         quant_rows = _quant_rows,
         dequant_epilogue = _dequant_epilogue,
     )
+
+
+@lru_cache(maxsize = 1)
+def _hip() -> bool:
+    try:
+        import torch
+    except Exception:  # noqa: BLE001
+        return False
+    return is_rocm_torch(torch)
+
+
+def _on_rocm() -> bool:
+    """Uncached ROCm check for the lever plan (``_hip`` is cached for the kernels)."""
+    try:
+        import torch
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(is_rocm_torch(torch))
+
+
+def _no_fp_fusion() -> dict:
+    """Launch options for kernels whose rounding must match eager: HIP relies on the compiler not contracting."""
+    return {"enable_fp_fusion": False} if _hip() else {}
 
 
 def _next_pow2(n: int) -> int:
@@ -815,6 +873,7 @@ def _add_rmsnorm(h: Any, o: Any, scale: Any, norm: Any, out_dtype: Any) -> Any:
         HAS_RES = o is not None,
         BLOCK_N = _next_pow2(n_cols),
         num_warps = 8,
+        **_no_fp_fusion(),
     )
     return normed.view(*h.shape[:-1], n_cols)
 
@@ -855,6 +914,7 @@ def _qk_norm_rope_(x: Any, cos: Any, sin: Any, heads: int, eps: float) -> None:
         ROT = cos.shape[-1],
         BLOCK = block,
         num_warps = 4,
+        **_no_fp_fusion(),
     )
 
 
@@ -1514,12 +1574,113 @@ def _triton_jit_toolchain_ok() -> bool:
         return True
 
 
+def h3_vae_lever_calls(vae: Any) -> dict[str, int]:
+    return dict(getattr(vae, H3_VAE_LEVER_CALLS_ATTR, None) or {})
+
+
+# Install checks only the host: a CPU operand on an MPS host must stay stock.
+_SINGLE_FRAME_DEVICE_TYPES = {LEVER_MPS_SINGLE_FRAME_ENCODER: "mps"}
+
+
+def _single_frame_conv_forward(
+    conv: Any,
+    calls: Optional[dict] = None,
+    lever: str = LEVER_ROCM_SINGLE_FRAME_ENCODER,
+) -> Any:
+    """``conv.forward`` with T = 1 calls lowered to a Conv2d over the last temporal tap."""
+    import torch
+    import torch.nn.functional as F
+
+    stock = conv.forward
+    conv._unsloth_rocm_single_frame_calls = 0
+
+    def forward(hidden_states: Any) -> Any:
+        kt = conv.kernel_size[0]
+        if (
+            hidden_states.dim() == 5
+            and hidden_states.shape[2] == 1
+            and kt > 1
+            and int(getattr(conv, "temporal_padding", 0) or 0) == kt - 1
+            and tuple(conv.padding) == (0, 0, 0)
+            and conv.dilation[0] == 1
+            and hidden_states.device.type
+            == _SINGLE_FRAME_DEVICE_TYPES.get(lever, hidden_states.device.type)
+        ):
+            x = hidden_states[:, :, 0]
+            pad = int(getattr(conv, "spatial_padding", 0) or 0)
+            if pad > 0:
+                x = F.pad(x, (pad, pad, pad, pad), mode = conv.spatial_padding_mode)
+            out = F.conv2d(
+                x,
+                conv.weight[:, :, -1],
+                conv.bias,
+                stride = tuple(conv.stride[1:]),
+                padding = 0,
+                dilation = tuple(conv.dilation[1:]),
+                groups = conv.groups,
+            )
+            # eager only: a counter bump under compile would recompile every call.
+            if not torch.compiler.is_compiling():
+                conv._unsloth_rocm_single_frame_calls += 1
+                if calls is not None:
+                    calls[lever] = calls.get(lever, 0) + 1
+            return out.unsqueeze(2)
+        return stock(hidden_states)
+
+    return forward
+
+
+def _single_frame_lever() -> Optional[str]:
+    """The single-frame lever this host takes (ROCm or MPS), None elsewhere or when its kill switch is set."""
+    try:
+        import torch
+    except Exception:  # noqa: BLE001
+        return None
+    if torch.cuda.is_available():
+        if is_rocm_torch(torch) and _env(H3_ROCM_SINGLE_FRAME_ENV) not in _FALSE:
+            return LEVER_ROCM_SINGLE_FRAME_ENCODER
+        return None
+    mps = getattr(torch.backends, "mps", None)
+    if mps is not None and mps.is_available() and _env(H3_MPS_SINGLE_FRAME_ENV) not in _FALSE:
+        return LEVER_MPS_SINGLE_FRAME_ENCODER
+    return None
+
+
+def _install_rocm_single_frame_encoder(vae: Any) -> int:
+    return _install_single_frame_encoder(vae)[1]
+
+
+def _install_single_frame_encoder(vae: Any) -> tuple:
+    """``(lever, wrapped conv count)``; ``(None, 0)`` when no single-frame lever applies."""
+    lever = _single_frame_lever()
+    if lever is None:
+        return None, 0
+    if type(vae).__name__ != "AutoencoderKLMiniMaxH3":
+        return None, 0
+    encoder = getattr(vae, "encoder", None)
+    if encoder is None:
+        return None, 0
+    calls = getattr(vae, H3_VAE_LEVER_CALLS_ATTR, None)
+    if not isinstance(calls, dict):
+        calls = {}
+    n = 0
+    for module in encoder.modules():
+        if type(module).__name__ != "MiniMaxH3VideoCausalConv3d" or "forward" in module.__dict__:
+            continue
+        module.forward = _single_frame_conv_forward(module, calls, lever)
+        n += 1
+    if n > 0:
+        calls.setdefault(lever, 0)
+        setattr(vae, H3_VAE_LEVER_CALLS_ATTR, calls)
+    return lever, n
+
+
 def cuda_fast_path_available(vae: Any = None) -> bool:
     try:
         import torch
     except Exception:  # noqa: BLE001
         return False
-    if not torch.cuda.is_available() or is_rocm_torch(torch):
+    if not torch.cuda.is_available():
         return False
     if vae is not None:
         try:
@@ -1573,12 +1734,39 @@ def apply_h3_vae_speedups(
             consumer_gpu = False
     planned = plan_h3_vae_levers(speed_mode, workflow = workflow, consumer_gpu = consumer_gpu)
     engaged: list[str] = []
-    if not planned or not cuda_fast_path_available(vae):
+    on_rocm = _on_rocm()
+    if planned and on_rocm:
+        planned = tuple(l for l in planned if l not in _HIP_SKIPPED_LEVERS)
         try:
-            vae._unsloth_h3_vae_levers = ()
+            lever, wrapped = _install_single_frame_encoder(vae)
+            if wrapped > 0:
+                engaged.append(lever)
+        except Exception as exc:  # noqa: BLE001 - optimisation only
+            if logger is not None:
+                logger.warning(
+                    "video.h3_vae_fast: single_frame_encoder failed, keeping the stock path: %s",
+                    exc,
+                )
+    if not planned or not cuda_fast_path_available(vae):
+        # not bitwise, so off when the plan is empty (speed_mode="off")
+        try:
+            if planned and not on_rocm:
+                lever, wrapped = _install_single_frame_encoder(vae)
+                if wrapped > 0:
+                    engaged.append(lever)
+        except Exception as exc:  # noqa: BLE001 - optimisation only
+            if logger is not None:
+                logger.warning(
+                    "video.h3_vae_fast: single_frame_encoder failed, keeping the stock path: %s",
+                    exc,
+                )
+        try:
+            vae._unsloth_h3_vae_levers = tuple(engaged)
         except Exception:  # noqa: BLE001
             pass
-        return ()
+        if engaged and logger is not None:
+            logger.info("video.h3_vae_fast: engaged %s", ", ".join(engaged))
+        return tuple(engaged)
 
     def _try(name: str, fn) -> None:
         try:

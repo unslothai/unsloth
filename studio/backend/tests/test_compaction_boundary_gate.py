@@ -68,7 +68,7 @@ def test_gate_reads_only_threads_with_a_recorded_fit():
 
 def test_no_recorded_fit_skips_the_transcript_read(counted_reads):
     _seed("plain", {"custom": {"generationStatus": "completed"}, "note": "contextTruncatio n"})
-    assert llama_cpp._sticky_compaction_details("plain", BRANCH) == (0, False, False)
+    assert llama_cpp._sticky_compaction_details("plain", BRANCH) == (0, False, False, False)
     assert inference_routes._thread_has_checkpoint("plain", BRANCH) is False
     assert counted_reads == []
 

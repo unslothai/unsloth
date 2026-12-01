@@ -50,6 +50,7 @@ import { useUserProfileStore } from "@/features/profile/stores/user-profile-stor
 } from "@/features/chat";
 import {
   type GgufVariantsResponse,
+  formatBytes,
   ggufVariantDisplayLabel,
   hfApiToken,
   invalidateGgufVariantsCache,
@@ -200,7 +201,7 @@ function SttModelPicker({
               (row) => row.quant === listing.default_variant,
             ) ?? listing.variants[0];
           if (cancelled || !variant) return;
-          const size = audioCppSizeLabel(
+          const size = formatBytes(
             variant.download_size_bytes ?? variant.size_bytes,
           );
           setFolderSizes((sizes) =>
@@ -1684,7 +1685,7 @@ export function VoiceTab() {
                             {ggufVariantDisplayLabel(variant)}
                           </span>
                           <span className="text-ui-10 tabular-nums whitespace-nowrap text-muted-foreground">
-                            {audioCppSizeLabel(
+                            {formatBytes(
                               variant.download_size_bytes ?? variant.size_bytes,
                             )}
                           </span>

@@ -28,6 +28,7 @@ import {
 import { Slider } from "@/components/ui/slider";
 import { useT } from "@/i18n";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { matchesSearch, searchTerms } from "@/lib/search-match";
 import { toast } from "@/lib/toast";
 import {
   PauseIcon,
@@ -370,9 +371,9 @@ export function RecentDictationsView({
   }
 
   const visible = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    const filtered = query
-      ? recentDictations.filter((d) => d.text.toLowerCase().includes(query))
+    const terms = searchTerms(search);
+    const filtered = terms.length > 0
+      ? recentDictations.filter((d) => matchesSearch(terms, d.text))
       : recentDictations;
     const sorted = [...filtered];
     if (sortOrder === "oldest") {

@@ -191,9 +191,10 @@ function Lens({
       if (fillCopy) fillCopy.style.filter = blur || (host.hasAttribute(GLASS_MOVING_ATTR) ? "none" : "");
       if (wash) {
         const fills: string[] = [];
+        // Ancestors holding the workspace (<body>, the Desktop shell) paint under the wallpaper.
         for (
           let node = host.parentElement;
-          node && node !== workspace && node !== document.body;
+          node && node !== document.body && !node.contains(workspace);
           node = node.parentElement
         ) {
           const color = getComputedStyle(node).backgroundColor;

@@ -320,7 +320,13 @@ def _case_fallbacks(native, dist, rank, tmp):
     return res
 
 
-def _case_trainer(native, dist, rank, tmp):
+def _case_trainer(
+    native,
+    dist,
+    rank,
+    tmp,
+    optim = "adamw_torch",
+):
     from datasets import Dataset
     from transformers import Trainer, TrainingArguments
 
@@ -346,6 +352,7 @@ def _case_trainer(native, dist, rank, tmp):
             seed = 0,
             data_seed = 0,
             dataloader_num_workers = 0,
+            optim = optim,
         )
 
     res = {}
@@ -726,6 +733,8 @@ def _worker(rank, world, port, out, case, tmp):
             res = _case_fallbacks(native, dist, rank, tmp)
         elif case == "trainer":
             res = _case_trainer(native, dist, rank, tmp)
+        elif case == "trainer_sgd":
+            res = _case_trainer(native, dist, rank, tmp, optim = "sgd")
         elif case.startswith("diverge_"):
             res = _case_diverge(native, dist, rank, tmp, case[len("diverge_") :])
         elif case == "amsgrad":
@@ -829,10 +838,11 @@ def test_sharded_resume_fallbacks(tmp_path):
             pytest.skip("torch < 2.9: every case is a fallback already")
 
 
-def test_trainer_resume_both_optimizer_formats(tmp_path):
+@pytest.mark.parametrize("case", ["trainer", "trainer_sgd"], ids = ["adamw", "sgd"])
+def test_trainer_resume_both_optimizer_formats(case, tmp_path):
     pytest.importorskip("transformers")
     pytest.importorskip("datasets")
-    for rank, r in _run("trainer", str(tmp_path)).items():
+    for rank, r in _run(case, str(tmp_path)).items():
         dcp, full = r["dcp"], r["full"]
         assert "optimizer_dcp" in dcp["ck2_files"] and "optimizer.pt" not in dcp["ck2_files"], dcp
         assert (

@@ -38,6 +38,7 @@ class OAICompatTransport:
     heals_text_tool_calls = True
     # The client already sanitized upstream lines; what remains here is our own synthesized frames.
     sanitizes_provider_frames = True
+    before_send: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None
 
     def __init__(
         self,
@@ -56,11 +57,10 @@ class OAICompatTransport:
         | None = None,
         **request_kwargs: Any,
     ) -> None:
-        """message_fitter may be coroutine or async generator yielding progress lines then
-        (messages, max_tokens, line); overflow_refitter same shape, runs once per request when
-        provider refuses as too long before output; first_turn_overrides replace kwargs on turn 1
-        only; reply_limit (only when the caller set no max_tokens) sizes each round's max_tokens from
-        what its fitted prompt leaves of the window"""
+        """message_fitter: coroutine or async generator yielding progress lines, then (messages,
+        max_tokens, line); overflow_refitter: same shape, once per provider turn on too-long refusal
+        before output; first_turn_overrides: replace kwargs on turn 1 only; reply_limit (only if
+        no max_tokens) sizes it from the fitted prompt's leftover window."""
         self._client = client
         self._model = model
         self._continue_final_message = continue_final_message
@@ -140,14 +140,15 @@ class OAICompatTransport:
             request_kwargs["max_tokens"] = max_tokens
             if truncation_line:
                 yield truncation_line
+        if self.before_send is not None:
+            messages = self.before_send(messages)
         if self._reply_limit is not None:
             # Sized from this round's fitted prompt: a replayed summary shrinks it, tool results grow it.
             request_kwargs["max_tokens"] = self._reply_limit(messages, tools)
         self.sent_messages = messages
 
         def _send(messages: list[dict[str, Any]], request_kwargs: dict[str, Any]):
-            # Re-derived each turn: a tool or user message at the end must not be resumed as an
-            # assistant turn.
+            # Re-derived per turn: a last tool/user message must not resume an assistant turn.
             continue_final_message = bool(self._continue_final_message) and bool(
                 messages
                 and isinstance(messages[-1], dict)
@@ -163,14 +164,15 @@ class OAICompatTransport:
             )
 
         async def _recover():
-            refitter, self._overflow_refitter = self._overflow_refitter, None
             fit = None
-            async for step in _fit_steps(refitter(unfitted, tools)):
+            async for step in _fit_steps(self._overflow_refitter(unfitted, tools)):
                 if not isinstance(step, str):
                     fit = step
             if fit is None or fit[0] is None:
                 return None
             refit_messages, max_tokens, truncation_line = fit
+            if self.before_send is not None:
+                refit_messages = self.before_send(refit_messages)
             if self._reply_limit is not None:
                 # The refit sizes the reply from the request's window, not the smaller one served.
                 max_tokens = self._reply_limit(refit_messages, tools)
