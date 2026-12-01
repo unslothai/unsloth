@@ -872,7 +872,11 @@ def _placement(launched):
 
 @pytest.mark.parametrize(
     "latch",
-    ["_tensor_quant_kv_unsupported_binary", "_tensor_split_aborts"],
+    [
+        "_tensor_quant_kv_unsupported_binary",
+        "_tensor_split_aborts",
+        "_tensor_split_arch_unsupported",
+    ],
 )
 def test_wired_known_tensor_refusal_leaves_the_load_as_it_was(tmp_path, monkeypatch, latch):
     def setup(backend):

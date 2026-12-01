@@ -28946,6 +28946,10 @@ class LlamaCppBackend:
                             binary, model_identifier, _planned_cache_pair
                         ):
                             _split_excluded = "this build aborted on --split-mode tensor earlier"
+                        elif _tp_arch_refused:
+                            _split_excluded = (
+                                f"this build refused --split-mode tensor for '{self._architecture}'"
+                            )
                         elif not _replanned_flash_attn(True):
                             # llama.cpp refuses SPLIT_MODE_TENSOR without flash attention.
                             _split_excluded = "flash attention is off, which tensor split needs"
