@@ -121,7 +121,7 @@ function argumentsFromStrings(arguments_: readonly string[]): ArgumentRow[] {
 }
 
 function argumentsToStrings(rows: readonly ArgumentRow[]): string[] {
-  return rows.map((row) => row.value);
+  return rows.map((row) => row.value.trim());
 }
 
 function headersToObject(
