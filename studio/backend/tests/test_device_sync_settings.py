@@ -363,3 +363,20 @@ def test_translate_history_keeps_the_newest_entries_within_its_caps(client):
     assert _add(client, "bad", 3000, source = too_long).status_code == 422
     too_many = [_translation(f"m{i}", i) for i in range(sync_history.MAX_ENTRIES + 1)]
     assert client.post(f"{_HISTORY}/import", json = {"entries": too_many}).status_code == 422
+
+
+def test_client_preferences_share_the_translate_model_and_keep_other_sections(client):
+    gemma = {
+        "id": "unsloth/gemma-4-26B-A4B-it-GGUF",
+        "name": "Gemma",
+        "variant": "Q4_K_M",
+        "sizeBytes": 1,
+    }
+    client.put("/api/settings/client-preferences", json = {"timeFormat": "24h"})
+    picked = {"modelId": "custom", "customModel": gemma}
+    body = client.put("/api/settings/client-preferences", json = {"translate": picked}).json()
+    assert body["translate"] == picked and body["timeFormat"] == "24h"
+    client.put("/api/settings/client-preferences", json = {"spellcheck": False})
+    assert client.get("/api/settings/client-preferences").json()["translate"] == picked
+    bad = {"translate": {"modelId": "", "customModel": None}}
+    assert client.put("/api/settings/client-preferences", json = bad).status_code == 422

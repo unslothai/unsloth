@@ -67,7 +67,13 @@ const historyApi = {
     server.answer("import", (e) => [...e.filter((i) => !added.some((a) => a.id === i.id)), ...added]),
   removeTranslateHistory: (id: string) => server.answer("remove", (e) => e.filter((i) => i.id !== id)),
   clearTranslateHistory: () => server.answer("clear", () => []),
+  loadTranslateModel: async () => structuredClone(shared.translate),
+  saveTranslateModel: async (translate: unknown) => {
+    shared.saves.push(structuredClone(translate));
+    shared.translate = structuredClone(translate);
+  },
 };
+const shared = { translate: null as unknown, saves: [] as unknown[] };
 const sources = () => state().history.map((entry: Entry) => entry.source);
 
 type Store = {
@@ -112,6 +118,39 @@ beforeEach(() => {
     readyModels: [],
   });
   state().setPrefs({ from: "en", target: "fr", saveHistory: true });
+});
+
+const gemma = { id: "unsloth/gemma-4-26B-A4B-it-GGUF", name: "Gemma 4 26B", variant: "UD-Q4_K_XL", sizeBytes: 1 };
+const resetModel = async () => {
+  state().setPrefs({ modelId: models.DEFAULT_TRANSLATE_MODEL, customModel: null });
+  await settle();
+  Object.assign(shared, { translate: null, saves: [] });
+};
+
+test("a device adopts the Translate model picked on another device without sending it back", async () => {
+  await resetModel();
+  shared.translate = { modelId: models.CUSTOM_TRANSLATE_MODEL, customModel: gemma };
+  await state().syncModel();
+  assert.equal(state().prefs.modelId, models.CUSTOM_TRANSLATE_MODEL);
+  assert.deepEqual(state().prefs.customModel, gemma);
+  assert.deepEqual(shared.saves, []);
+  shared.translate = { modelId: models.CHAT_TRANSLATE_MODEL, customModel: null };
+  await state().syncModel();
+  assert.equal(state().prefs.modelId, models.CUSTOM_TRANSLATE_MODEL, "an unusable record is ignored");
+});
+
+test("picking a Translate model shares it, and the first device with a pick seeds the account", async () => {
+  await resetModel();
+  state().setPrefs({ target: "de" });
+  await state().syncModel();
+  await settle();
+  assert.deepEqual(shared.saves, [], "languages and the default model stay on this device");
+  state().setPrefs({ modelId: models.CUSTOM_TRANSLATE_MODEL, customModel: gemma });
+  await settle();
+  assert.deepEqual(shared.saves, [{ modelId: models.CUSTOM_TRANSLATE_MODEL, customModel: gemma }]);
+  Object.assign(shared, { translate: null, saves: [] });
+  await state().syncModel();
+  assert.deepEqual(shared.translate, { modelId: models.CUSTOM_TRANSLATE_MODEL, customModel: gemma });
 });
 
 test("swap moves a current translation into the text box", async () => {

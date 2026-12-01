@@ -33,7 +33,9 @@ import {
   clearTranslateHistory,
   importTranslateHistory,
   loadTranslateHistory,
+  loadTranslateModel,
   removeTranslateHistory,
+  saveTranslateModel,
 } from "./history-api";
 import {
   type TranslateHistoryEntry,
@@ -119,6 +121,8 @@ type TranslateState = {
   clear: () => void;
   restore: (entry: TranslateHistoryEntry) => void;
   syncHistory: () => Promise<void>;
+  /** Adopts the model picked on another device; the first device with a pick shares it. */
+  syncModel: () => Promise<void>;
   removeHistory: (id: string) => void;
   clearHistory: () => void;
 };
@@ -184,12 +188,32 @@ function fitLanguages(prefs: TranslatePrefs): TranslatePrefs {
     : { ...prefs, from, target };
 }
 
+function usableModelId(
+  value: unknown,
+  customModel: CustomTranslateModel | null,
+): TranslateModelId | null {
+  const id = migrateTranslateModelId(value);
+  return isTranslateModelId(id) &&
+    // The menu no longer offers "the model picked in Chat".
+    id !== CHAT_TRANSLATE_MODEL &&
+    (id !== CUSTOM_TRANSLATE_MODEL || customModel)
+    ? id
+    : null;
+}
+
+type SharedModel = Pick<TranslatePrefs, "modelId" | "customModel">;
+const sharedModel = ({ modelId, customModel }: SharedModel): SharedModel => ({
+  modelId,
+  customModel,
+});
+const sameModel = (a: SharedModel, b: SharedModel) =>
+  JSON.stringify(sharedModel(a)) === JSON.stringify(sharedModel(b));
+
 function loadPrefs(): TranslatePrefs {
   const saved = (readJson(PREFS_KEY) ?? {}) as Partial<TranslatePrefs>;
   const known = (code: unknown): code is string =>
     typeof code === "string" && findTranslateLanguage(code) !== undefined;
   const customModel = parseCustomTranslateModel(saved.customModel);
-  const savedModel = migrateTranslateModelId(saved.modelId);
   return fitLanguages({
     from: known(saved.from) ? saved.from : AUTO_SOURCE,
     target: known(saved.target) ? saved.target : suggestedTarget(),
@@ -200,12 +224,7 @@ function loadPrefs(): TranslatePrefs {
       ? saved.recentTargets.filter(known).slice(0, RECENT_LANGUAGES)
       : [],
     modelId:
-      isTranslateModelId(savedModel) &&
-      // The menu no longer offers "the model picked in Chat".
-      savedModel !== CHAT_TRANSLATE_MODEL &&
-      (savedModel !== CUSTOM_TRANSLATE_MODEL || customModel)
-        ? savedModel
-        : DEFAULT_TRANSLATE_MODEL,
+      usableModelId(saved.modelId, customModel) ?? DEFAULT_TRANSLATE_MODEL,
     customModel,
     mode: TRANSLATE_MODES.includes(saved.mode as TranslateMode)
       ? (saved.mode as TranslateMode)
@@ -258,7 +277,7 @@ function historyAllowed(): boolean {
   return true;
 }
 
-// One history request at a time, so each response replaces the list in the order they were sent.
+// One server request at a time, so each response applies in the order they were sent.
 let historyQueue: Promise<unknown> = Promise.resolve();
 function queueHistory(task: () => Promise<void>): Promise<void> {
   const run = async () => {
@@ -397,9 +416,14 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   },
 
   setPrefs: (patch) => {
-    const prefs = fitLanguages({ ...get().prefs, ...patch });
+    const before = get().prefs;
+    const prefs = fitLanguages({ ...before, ...patch });
     set({ prefs });
     writeJson(PREFS_KEY, prefs);
+    if (!sameModel(prefs, before))
+      void queueHistory(() => saveTranslateModel(sharedModel(prefs))).catch(
+        () => undefined,
+      );
   },
 
   setFrom: (from) => {
@@ -660,6 +684,27 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         if (!historyAllowed()) return;
       }
       set({ history: parseHistory(saved) });
+    }).catch(() => undefined),
+
+  syncModel: () =>
+    queueHistory(async () => {
+      const remote =
+        (await loadTranslateModel()) as Partial<SharedModel> | null;
+      if (!historyAllowed()) return;
+      const { prefs } = get();
+      if (remote == null) {
+        if (prefs.modelId !== DEFAULT_TRANSLATE_MODEL)
+          await saveTranslateModel(sharedModel(prefs));
+        return;
+      }
+      const customModel =
+        parseCustomTranslateModel(remote.customModel) ?? prefs.customModel;
+      const modelId = usableModelId(remote.modelId, customModel);
+      if (!modelId) return;
+      const next = { ...prefs, modelId, customModel };
+      if (sameModel(next, prefs)) return;
+      set({ prefs: next });
+      writeJson(PREFS_KEY, next);
     }).catch(() => undefined),
 
   removeHistory: (id) =>

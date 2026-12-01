@@ -1329,11 +1329,13 @@ export function TranslatePage() {
     })),
   );
   const navigate = useNavigate();
-  // Other browsers and addresses add to the same history: reload it whenever this tab comes back.
+  // Other browsers and addresses share the history and model: reload them whenever this tab comes back.
   useEffect(() => {
     const sync = () => {
-      if (document.visibilityState === "visible")
-        void useTranslateStore.getState().syncHistory();
+      if (document.visibilityState !== "visible") return;
+      const store = useTranslateStore.getState();
+      void store.syncModel();
+      void store.syncHistory();
     };
     sync();
     window.addEventListener("focus", sync);

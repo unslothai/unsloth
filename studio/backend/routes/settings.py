@@ -5553,6 +5553,23 @@ class MaterialPrefsPayload(BaseModel):
     scope: Optional[Literal["newChat", "chats", "all"]] = None
 
 
+class TranslateCustomModelPayload(BaseModel):
+    model_config = ConfigDict(extra = "ignore")
+
+    id: Annotated[str, Field(min_length = 1, max_length = 4096)]
+    name: Annotated[str, Field(max_length = 4096)]
+    variant: Optional[Annotated[str, Field(max_length = 256)]] = None
+    sizeBytes: Optional[int] = Field(None, ge = 0)
+
+
+# Languages stay per device: the default target comes from the device's own languages.
+class TranslatePrefsPayload(BaseModel):
+    model_config = ConfigDict(extra = "ignore")
+
+    modelId: Annotated[str, Field(min_length = 1, max_length = 64)]
+    customModel: Optional[TranslateCustomModelPayload] = None
+
+
 class ClientPreferencesPayload(BaseModel):
     interfaceScale: Optional[int] = Field(None, ge = 50, le = 200)
     browser: Optional[BrowserPrefsPayload] = None
@@ -5561,6 +5578,7 @@ class ClientPreferencesPayload(BaseModel):
     material: Optional[MaterialPrefsPayload] = None
     timeFormat: Optional[Literal["system", "12h", "24h"]] = None
     spellcheck: Optional[bool] = None
+    translate: Optional[TranslatePrefsPayload] = None
 
 
 class ClientPreferencesResponse(ClientPreferencesPayload):

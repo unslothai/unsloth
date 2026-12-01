@@ -30,6 +30,7 @@ const empty = {
   material: null,
   timeFormat: null,
   spellcheck: null,
+  translate: null,
 };
 let account: Record<string, unknown> = empty;
 const puts: Record<string, unknown>[] = [];

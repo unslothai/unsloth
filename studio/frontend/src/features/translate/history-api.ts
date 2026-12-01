@@ -16,10 +16,11 @@ const URL = "/api/settings/translate-history";
 async function entries(
   request: Promise<Response>,
   fallback: string,
+  key = "entries",
 ): Promise<unknown> {
   const res = await request;
   if (!res.ok) throw new Error(await readFastApiError(res, fallback));
-  return ((await res.json()) as { entries?: unknown }).entries;
+  return ((await res.json()) as Record<string, unknown>)[key];
 }
 
 // The epoch covers this tab's sign-ins, the account markers the other tabs': a 401 retry must not cross accounts.
@@ -77,3 +78,23 @@ export const removeTranslateHistory = (id: string) =>
 
 export const clearTranslateHistory = () =>
   entries(send("DELETE", URL), "Failed to clear the translation history");
+
+const PREFERENCES_URL = "/api/settings/client-preferences";
+
+export const loadTranslateModel = () =>
+  entries(
+    send("GET", PREFERENCES_URL),
+    "Failed to load preferences",
+    "translate",
+  );
+
+export const saveTranslateModel = async (translate: {
+  modelId: string;
+  customModel: unknown;
+}) => {
+  await entries(
+    send("PUT", PREFERENCES_URL, { translate }),
+    "Failed to save preferences",
+    "translate",
+  );
+};
