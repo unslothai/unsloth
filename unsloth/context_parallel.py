@@ -285,10 +285,9 @@ def resolve_cp_backend(
     packed: Optional[bool] = None,
 ) -> str:
     """context_parallel_backend = 'auto' (the default): Ulysses, which keeps packing, hybrids, RL, T4 / V100
-    and needs no flash kernels. When the attention heads (per tensor parallel rank) cannot be split over cp,
-    Unsloth's own attention forwards pad them (utils/ulysses.py), so auto stays on Ulysses unless the trainer
-    turns packing and padding-free off (`packed = False`); ring only then, or when the heads neither split
-    nor pad. An explicit backend is returned as given (the checks then honour or refuse it)."""
+    and needs no flash kernels. Heads (per tensor parallel rank) that do not split over cp are padded by
+    Unsloth's attention forwards (utils/ulysses.py); ring only when they cannot be, or with `packed = False`.
+    An explicit backend is returned as given (the checks then honour or refuse it)."""
     backend = backend or "auto"
     if backend != "auto" or size <= 1:
         return backend
@@ -297,8 +296,7 @@ def resolve_cp_backend(
     try:
         _ulysses_head_plans(model, size, tp)
     except ValueError:
-        # Ring drops packed rows and needs compute capability 8.0; padded Ulysses keeps both for extra attention
-        # FLOPs on the zero heads only. Neither pick reads this rank's GPU: ranks on mixed GPUs must agree.
+        # Ring drops packed rows and needs sm >= 8.0. Never read this rank's GPU: mixed-GPU ranks must agree.
         if packed is not False and _auto_padded_ulysses_enabled() and _pads_ulysses_heads(model):
             try:
                 _ulysses_head_plans(model, size, tp, padded = True)

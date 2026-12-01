@@ -179,8 +179,7 @@ def test_check_and_auto_accept_padded_heads_for_unsloth_attention(monkeypatch):
     model = fast._wrap(attn)
     cp._check_cp_model(model, 4, "ulysses")  # refused before: 10 kv heads and cp 4
     assert cp.resolve_cp_backend("auto", 4, model, rl = True) == "ulysses"
-    # auto pads Ulysses before ring (ring drops packing and needs sm >= 8), whatever this rank's GPU: ranks on
-    # mixed GPUs pick the same backend. Failing before: auto picked ring here.
+    # auto pads Ulysses before ring, whatever this rank's GPU. Failing before: auto picked ring here.
     monkeypatch.delenv("UNSLOTH_CP_AUTO_PADDED_ULYSSES", raising = False)
     monkeypatch.setattr(cp.torch.cuda, "is_available", lambda: True)
     for capability in ((7, 5), (9, 0)):
@@ -188,12 +187,10 @@ def test_check_and_auto_accept_padded_heads_for_unsloth_attention(monkeypatch):
         assert cp.resolve_cp_backend("auto", 4, model) == "ulysses"
         assert cp.resolve_cp_backend(None, 3, model) == "ulysses"
         assert cp.resolve_cp_backend("auto", 4, model, packed = True) == "ulysses"
-        # Packing and padding-free both off: nothing for Ulysses to keep, so ring (no padding FLOPs) as before.
+        # Packing and padding-free both off: ring, as before.
         assert cp.resolve_cp_backend("auto", 4, model, packed = False) == "ring"
-    # Heads that split never pad and stay on Ulysses; an explicit backend is returned as given.
     assert cp.resolve_cp_backend("auto", 2, model, packed = False) == "ulysses"
     assert cp.resolve_cp_backend("ring", 4, model) == "ring"
-    # Kill switch: today's ring.
     monkeypatch.setenv("UNSLOTH_CP_AUTO_PADDED_ULYSSES", "0")
     assert cp.resolve_cp_backend("auto", 4, model) == "ring"
     monkeypatch.delenv("UNSLOTH_CP_AUTO_PADDED_ULYSSES")
@@ -206,7 +203,6 @@ def test_check_and_auto_accept_padded_heads_for_unsloth_attention(monkeypatch):
 
 
 def test_auto_backend_reads_packing_from_the_trainer_arguments(monkeypatch):
-    # The pre-init pick writes the backend into the arguments, so auto packing and every later check agree.
     pytest.importorskip("transformers.models.mistral")
     import types
 
@@ -221,11 +217,11 @@ def test_auto_backend_reads_packing_from_the_trainer_arguments(monkeypatch):
             None,
             None,
             "ulysses",
-        ),  # Unsloth's defaults: packing / padding-free decided later, kept on Ulysses
+        ),
         (True, False, "ulysses"),
         (False, True, "ulysses"),
         (False, None, "ulysses"),
-        (False, False, "ring"),  # both off: ring keeps its released pick
+        (False, False, "ring"),
     ]:
         config = types.SimpleNamespace(
             packing = packing, padding_free = padding_free, context_parallel_backend = "auto"
@@ -233,7 +229,6 @@ def test_auto_backend_reads_packing_from_the_trainer_arguments(monkeypatch):
         cp._resolve_auto_backend(config, {}, 4, model)
         assert config.context_parallel_backend == want, (packing, padding_free)
         assert config._unsloth_cp_backend_auto is True
-        # A keyword override wins over the config, as in the trainer.
         config = types.SimpleNamespace(
             packing = True, padding_free = True, context_parallel_backend = "auto"
         )
@@ -249,8 +244,7 @@ def test_auto_backend_reads_packing_from_the_trainer_arguments(monkeypatch):
 
 
 def test_auto_keeps_packing_on_for_padded_heads(monkeypatch):
-    # End to end through the SFT auto packing wrapper: Phi-4's heads at cp 4 kept packing on only with padded
-    # Ulysses (ring turned it off with a notice). Failing before: packing came out False.
+    # Failing before: packing came out False for Phi-4's heads at cp 4.
     pytest.importorskip("transformers.models.mistral")
     from types import SimpleNamespace
 
@@ -258,7 +252,6 @@ def test_auto_keeps_packing_on_for_padded_heads(monkeypatch):
     import unsloth.trainer as trainer_module
 
     monkeypatch.delenv("UNSLOTH_CP_AUTO_PADDED_ULYSSES", raising = False)
-    # The packed-row probe runs a real model; this stub is one attention layer (its parity is proven above).
     monkeypatch.setattr(trainer_module, "_packed_rows_verdict", lambda *a, **k: None)
     _, attn = _phi4_like_attention()
 
