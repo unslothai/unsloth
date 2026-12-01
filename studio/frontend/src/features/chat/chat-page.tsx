@@ -4482,10 +4482,11 @@ export function ChatPage({
       const store = useChatRuntimeStore.getState();
       const currentCheckpoint = store.params.checkpoint;
       const currentVariant = store.activeGgufVariant;
-      // The displayed chat, as the notice reads it: activeThreadId lags it while a saved-chat switch lands.
+      // The displayed chat: activeThreadId lags it while a saved-chat switch lands. A sent ?new= chat
+      // keeps its initialized id, which may be a local one; an unsent draft has no row to write.
       const shownThreadId =
         view.mode === "single"
-          ? (view.threadId ?? newChatThreadId ?? undefined)
+          ? (view.threadId ?? newChatShownId ?? newChatThreadId ?? undefined)
           : (projectChatShownId ?? undefined);
       if (value && shownThreadId) {
         const variant =
@@ -4503,7 +4504,13 @@ export function ChatPage({
       }
       handleCheckpointChange(value, meta);
     },
-    [handleCheckpointChange, newChatThreadId, projectChatShownId, view],
+    [
+      handleCheckpointChange,
+      newChatShownId,
+      newChatThreadId,
+      projectChatShownId,
+      view,
+    ],
   );
 
   useEffect(() => {
