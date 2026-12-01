@@ -5094,7 +5094,7 @@ def slot_follow_up():
 _KEY_TOKENIZERS: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDictionary()
 _KEY_TOKENIZERS_LOCK = threading.Lock()
 _KEY_TOKENIZE_LOCK = threading.Lock()
-# Fast tokenizers a batch key asked for (no copy yet): the next render copies only these, so a lone user never pays.
+# Copied only once a batch key asks: a lone request never pays the copies.
 _KEY_TOKENIZERS_WANTED: "weakref.WeakSet[Any]" = weakref.WeakSet()
 
 
@@ -5138,9 +5138,7 @@ def prime_coalesce_tokenizers(family: Any, pipe: Any) -> None:
 
 
 def prime_coalesce_tokenizers_for(state: Any) -> None:
-    """Resident denoisers render serially (request_batching), so they need no tokenizer copies. A streamed load copies
-    only once a concurrent request asked for a batch key (coalesce_prompt_key) and coalescing is on: a single run never
-    pays the copies (host RAM and first-render time inside the slot)."""
+    """Resident denoisers render serially, so never copy; a streamed load copies only once a batch key asked (_KeyPipe)."""
     from .image_request_batching import batch_max
 
     if batch_max() <= 1 or not _denoiser_streams_from_host(state):
