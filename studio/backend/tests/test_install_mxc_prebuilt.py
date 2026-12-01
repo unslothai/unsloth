@@ -1055,7 +1055,9 @@ def test_download_falls_back_to_the_public_registry(
     assert requested == [_tarball("https://mirror.example/npm/", pin), _tarball(_PUBLIC, pin)]
 
 
-@pytest.mark.parametrize("registry", ["mirror.example/npm", "http://mirror.example:port/"])
+@pytest.mark.parametrize(
+    "registry", ["mirror.example/npm", "http://mirror.example:port/", "https://[::1"]
+)
 def test_a_malformed_mirror_falls_back_and_reports_every_failed_source(
     tmp_path, monkeypatch, no_registry_env, registry
 ):
@@ -1071,6 +1073,6 @@ def test_a_malformed_mirror_falls_back_and_reports_every_failed_source(
     destination = tmp_path / "mxc.tgz"
     with pytest.raises(installer.MxcInstallError) as raised:
         installer._download(destination, _served_pin(b"archive"))
-    assert "mirror.example" in str(raised.value)
-    assert "registry.npmjs.org: <urlopen error blocked>" in str(raised.value)
+    assert registry.rstrip("/") + "/: " in str(raised.value)
+    assert "https://registry.npmjs.org/: <urlopen error blocked>" in str(raised.value)
     assert not destination.exists()

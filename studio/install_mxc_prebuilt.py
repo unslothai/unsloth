@@ -16,7 +16,6 @@ import sys
 import tarfile
 import tempfile
 from typing import Callable
-import urllib.parse
 import urllib.request
 
 _STUDIO_DIR = Path(__file__).resolve().parent
@@ -65,7 +64,7 @@ def _download(destination: Path, pin: mxc_runtime.MxcPin) -> None:
         # ValueError / HTTPException: malformed registry URL (no scheme, bad port).
         except (OSError, ValueError, http.client.HTTPException, MxcInstallError) as exc:
             destination.unlink(missing_ok = True)
-            failures.append(f"{urllib.parse.urlsplit(url).hostname or url}: {exc}")
+            failures.append(f"{url.split('@microsoft/')[0]}: {exc}")
     raise MxcInstallError(
         f"could not download the pinned Microsoft MXC package: {'; '.join(failures)}"
     )
