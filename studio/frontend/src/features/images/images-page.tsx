@@ -2077,6 +2077,7 @@ export function ImagesPage({
   const [localizedColors, setLocalizedColors] = useState<string[]>([]);
   const [localizedResetKey, setLocalizedResetKey] = useState(0);
   const [imagesMachine, setImagesMachineState] = useState(getImagesMachine);
+  const nvfp4Offered = imagesMachine !== null || nvfp4Diffusion;
   // The machine the LoRA and component file picks belong to; it trails a switch by one render.
   const adaptersMachine = useRef(imagesMachine);
   useEffect(() => {
@@ -2191,9 +2192,11 @@ export function ImagesPage({
   const [int8Attention, setInt8Attention] = useState<Int8AttentionChoice>("auto");
   const [loraFuse, setLoraFuse] = useState<LoraFuseChoice>("auto");
   useEffect(() => {
+    // This machine's NVFP4 support says nothing about a linked one, which refuses what it cannot run.
+    if (imagesMachine) return;
     setTransformerQuant((v) => nvfp4SelectionFallback(v, nvfp4DiffusionKnown, nvfp4Diffusion));
     setTextEncoderQuant((v) => nvfp4SelectionFallback(v, nvfp4DiffusionKnown, nvfp4Diffusion));
-  }, [nvfp4Diffusion, nvfp4DiffusionKnown, transformerQuant, textEncoderQuant]);
+  }, [nvfp4Diffusion, nvfp4DiffusionKnown, transformerQuant, textEncoderQuant, imagesMachine]);
   const [memoryMode, setMemoryMode] = useState<"auto" | "fast" | "balanced" | "low_vram">("auto");
   // A restored linked target starts with empty fields: the recall holds this machine's paths.
   const [initialComponents] = useState<ImageComponentFiles>(() =>
@@ -6704,7 +6707,7 @@ export function ImagesPage({
                       ["nvfp4", "NVFP4 (Blackwell)"],
                       ["mxfp8", "MXFP8 (Blackwell)"],
                     ] as SelectOption[],
-                    nvfp4Diffusion,
+                    nvfp4Offered,
                   ),
                   precisionDenials,
                 )
@@ -6723,7 +6726,7 @@ export function ImagesPage({
       )}
       <AdvancedSelect
         label="Text encoder precision"
-        hint={`Shrinks the text encoder to save memory, at some cost to image quality. Default lets the model choose, which on Qwen-Image 2.1 means its hosted FP8 encoder (8.75 GB rather than 16.3); pick Dense (bf16) to pin the released encoder. FP8 (storage) is the safe pick and the only one that works with CPU offload. FP8 (compute) needs an RTX 40 series or newer.${nvfp4Diffusion ? " NVFP4 is the smallest." : ""} The loaded build below reports what was applied.`}
+        hint={`Shrinks the text encoder to save memory, at some cost to image quality. Default lets the model choose, which on Qwen-Image 2.1 means its hosted FP8 encoder (8.75 GB rather than 16.3); pick Dense (bf16) to pin the released encoder. FP8 (storage) is the safe pick and the only one that works with CPU offload. FP8 (compute) needs an RTX 40 series or newer.${nvfp4Offered ? " NVFP4 is the smallest." : ""} The loaded build below reports what was applied.`}
         badge={<ResolvedBadge status={status} controlKey="text_encoder_quant" />}
         value={textEncoderQuant}
         onValueChange={(v) => setTextEncoderQuant(v as typeof textEncoderQuant)}
@@ -6737,7 +6740,7 @@ export function ImagesPage({
             ["int8", "INT8"],
             ["nvfp4", "NVFP4"],
           ] as SelectOption[],
-          nvfp4Diffusion,
+          nvfp4Offered,
         )}
       />
       <AdvancedTextField

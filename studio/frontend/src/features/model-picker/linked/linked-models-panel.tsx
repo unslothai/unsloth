@@ -120,7 +120,8 @@ function VariantRows({
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    linkedGgufVariants(instanceId, repoId)
+    // Fresh per expansion: a load there may have downloaded quants since the last look.
+    linkedGgufVariants(instanceId, repoId, true)
       .then((res) => live && setVariants(res.variants))
       .catch(
         (e: unknown) =>

@@ -163,3 +163,10 @@ test("a linked machine never loads this machine's recalled build, and a switch d
 test("a restored linked target starts with no locally recalled component paths", () => {
   assert.match(page, /rememberedModel && !getImagesMachine\(\) \? seedImageComponents\(rememberedModel\) : \{\}/);
 });
+
+test("linked machines keep their own precision choices and refresh GGUF variants per expansion", () => {
+  assert.match(page, /if \(imagesMachine\) return;\s+setTransformerQuant\(\(v\) => nvfp4SelectionFallback/);
+  assert.match(page, /const nvfp4Offered = imagesMachine !== null \|\| nvfp4Diffusion;/);
+  const panel = readSrc("features/model-picker/linked/linked-models-panel.tsx");
+  assert.match(panel, /linkedGgufVariants\(instanceId, repoId, true\)/);
+});
