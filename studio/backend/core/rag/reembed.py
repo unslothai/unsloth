@@ -118,7 +118,11 @@ def _media_vectors(rows, stored, model: str, on_progress):
     path = stored["stored_path"] if stored else None
     try:
         items = media.items(path, "") if path and os.path.isfile(path) else []
-        if len(items) != len(rows):
+        stamps = [i.text.rpartition(" at ")[2] for i in items]
+        # A changed frame setting moves the samples; a vector must stay with its stored timestamp.
+        if len(items) != len(rows) or (
+            rows[0]["kind"] == "video" and stamps != [r["text"].rpartition(" at ")[2] for r in rows]
+        ):
             return None, None
         return ingestion.embed_media([item.jpeg for item in items], model, on_progress)
     except media.MediaEmbeddingUnsupported:

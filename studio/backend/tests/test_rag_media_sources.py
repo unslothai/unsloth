@@ -259,6 +259,31 @@ def test_reembed_falls_back_to_label_text_without_a_media_embedder(
     assert reembed._media_vectors(rows, stored, None, None) == (None, None)
 
 
+def test_reembed_keeps_frames_with_their_stored_timestamps(
+    rag_home, stub_media, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 1.0)
+    monkeypatch.setattr(config, "VIDEO_MAX_FRAMES", 2)
+    path = _mp4(tmp_path / "talk.mp4", seconds = 3)
+    doc_id, job_id = ingestion.start_ingestion(store.kb_scope("K1"), "K1", None, "talk.mp4", path)
+    assert _wait(job_id)["status"] == "completed"
+    conn = rag_db.get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT id, text, kind FROM chunks WHERE document_id=? ORDER BY chunk_index", (doc_id,)
+        ).fetchall()
+        stored = conn.execute("SELECT stored_path FROM documents WHERE id=?", (doc_id,)).fetchone()
+    finally:
+        conn.close()
+    assert [r["text"] for r in rows] == ["[Video] talk.mp4 at 0:00", "[Video] talk.mp4 at 0:01"]
+    # Same frame count, other times: pairing these with the stored chunks would mislabel them.
+    monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 2.0)
+    assert reembed._media_vectors(rows, stored, None, None) == (None, None)
+    monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 1.0)
+    vectors, _ = reembed._media_vectors(rows, stored, None, None)
+    assert len(vectors) == 2
+
+
 def test_pick_mmproj_prefers_configured_variant(monkeypatch):
     monkeypatch.setattr(config, "EMBED_MMPROJ_VARIANT", "Q8_0")
     names = ["m-F16.gguf", "mmproj-F16.gguf", "mmproj-Q8_0.gguf", "mmproj-BF16.gguf"]
