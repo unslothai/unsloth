@@ -2375,7 +2375,7 @@ else:
         del _sys_mod
         from ._cpu_init import *  # __all__ carries __version__
 
-    # UNSLOTH_OOM_SNAPSHOT=1 / <dir>: record CUDA allocator history and dump it on out of memory (debugging only).
+    # UNSLOTH_OOM_SNAPSHOT=1 / <dir>: dump CUDA allocator history on out of memory.
     if not _IS_CPU_BACKEND and __import__("os").environ.get("UNSLOTH_OOM_SNAPSHOT"):
         try:
             from .oom_snapshot import (
