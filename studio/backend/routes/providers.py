@@ -1550,10 +1550,6 @@ _REMOTE_CAPABILITIES_TTL_SECONDS = 60.0
 _remote_capabilities_cache: dict[str, tuple[float, RemoteUnslothCapabilitiesResponse]] = {}
 
 
-def _remote_capabilities_refusal(provider_type: str) -> str:
-    return f"This connection is not a Remote Unsloth instance (it is '{provider_type}')."
-
-
 @router.get("/{provider_id}/remote-capabilities", response_model = RemoteUnslothCapabilitiesResponse)
 async def read_remote_unsloth_capabilities(
     provider_id: str,
@@ -1569,7 +1565,10 @@ async def read_remote_unsloth_capabilities(
     row = _own_provider_or_error(provider_id)
     provider_type = str(row.get("provider_type") or "")
     if provider_type != REMOTE_UNSLOTH_PROVIDER_TYPE:
-        raise HTTPException(status_code = 400, detail = _remote_capabilities_refusal(provider_type))
+        raise HTTPException(
+            status_code = 400,
+            detail = f"This connection is not a Remote Unsloth instance (it is '{provider_type}').",
+        )
 
     base_url = str(row.get("base_url") or "").strip()
     if not base_url:

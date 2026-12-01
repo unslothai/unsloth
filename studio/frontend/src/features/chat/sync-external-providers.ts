@@ -31,8 +31,8 @@ import { learnModelDisplayNames } from "./model-display-names";
 import {
   isRemoteUnslothProviderType,
   pruneRemoteUnslothCapabilities,
-  remoteUnslothRecordFromProbe,
   remoteUnslothCapabilitiesFor,
+  remoteUnslothRecordFromProbe,
   setRemoteUnslothCapabilities,
 } from "./remote-unsloth-capabilities";
 import {

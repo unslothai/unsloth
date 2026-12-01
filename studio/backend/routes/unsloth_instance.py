@@ -156,15 +156,14 @@ def build_handshake(
     studio_version: str = "",
     instance_id: str = "",
     probe_live: bool = True,
-    force: bool = False,
 ) -> dict[str, Any]:
     """The response body; deterministic given its inputs so tests need no running server.
 
     ``probe_live=False`` skips the live sandbox/MCP reads for callers that only want the
-    build-level surface (and for tests); ``force=True`` ignores the memo.
+    build-level surface (and for tests).
     """
     if probe_live:
-        flags, errors, details = capability_state(force = force)
+        flags, errors, details = capability_state()
     else:
         flags, errors, details = instance_capability_flags(probe_live = False)
     body: dict[str, Any] = {

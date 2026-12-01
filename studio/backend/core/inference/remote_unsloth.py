@@ -207,7 +207,7 @@ def remote_unsloth_model_capabilities(models: Iterable[Any]) -> list[dict[str, A
         caps = block.get("capabilities")
         known = {c for c in (caps if isinstance(caps, list) else []) if isinstance(c, str)}
         entry: dict[str, Any] = {"id": model_id.strip()}
-        modalities = row.get("input_modalities") or row.get("modalities_input")
+        modalities = row.get("input_modalities")
         if isinstance(modalities, list):
             cleaned = [m for m in modalities if isinstance(m, str) and m.strip()]
             if cleaned:

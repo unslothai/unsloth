@@ -994,6 +994,8 @@ export function SharedComposer({
     remoteConnectionId,
   );
   const remoteToolsRefused = remoteToolsGate.allowed === false;
+  // The same sentence explains every tool control that had to be turned off for this peer.
+  const remoteToolsTitle = remoteToolsRefused ? remoteToolsGate.reason : undefined;
   const imageUnavailableReason = getImageInputUnavailableReason({
     activeModel,
     isExternalModel,
@@ -2675,7 +2677,7 @@ export function SharedComposer({
     chatWithFiles: (
       <DropdownMenuItem
         disabled={ragDisabled}
-        title={remoteToolsRefused ? remoteToolsGate.reason : undefined}
+        title={remoteToolsTitle}
         className={
           ragEnabled && !ragDisabled ? "text-primary font-medium" : undefined
         }
@@ -2703,7 +2705,7 @@ export function SharedComposer({
         // this path: for every other saved connection MCP stays off as it was before, however that
         // vendor advertises Studio tools.
         disabled={!supportsTools && remoteToolsGate.allowed !== true}
-        title={remoteToolsRefused ? remoteToolsGate.reason : undefined}
+        title={remoteToolsTitle}
         className={mcpEnabledForChat ? "text-primary font-medium" : undefined}
         onSelect={() => setMcpEnabledForChat(!mcpEnabledForChat)}
       >
@@ -3118,7 +3120,7 @@ export function SharedComposer({
             <button
               type="button"
               disabled={searchDisabled}
-              title={remoteToolsRefused ? remoteToolsGate.reason : undefined}
+              title={remoteToolsTitle}
               onClick={() => {
                 const next = !toolsEnabled;
                 setToolsEnabled(next);
@@ -3144,7 +3146,7 @@ export function SharedComposer({
             <button
               type="button"
               disabled={codeDisabled}
-              title={remoteToolsRefused ? remoteToolsGate.reason : undefined}
+              title={remoteToolsTitle}
               onClick={() => setCodeToolsEnabled(!codeToolsEnabled)}
               className="composer-pill-btn"
               data-pill-label="Tools"
