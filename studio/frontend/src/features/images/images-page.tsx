@@ -5037,6 +5037,8 @@ export function ImagesPage({
   const routeSearch = useSearch({ from: "/images", shouldThrow: false });
   const navigateSelf = useNavigate();
   const handledRouteModel = useRef<string | null>(null);
+  // Set once switchImagesMachine exists below.
+  const switchImagesMachineRef = useRef<(machine: string | null) => void>(() => {});
   useEffect(() => {
     if (!active) return;
     if (!imagePresets.hydrated) return;
@@ -5058,6 +5060,15 @@ export function ImagesPage({
       void navigateSelf({ to: "/images", search: {}, replace: true });
       confirmLinkedModel(wanted, () => void navigateSelf({ to: "/images", search: linked, replace: true }));
       return;
+    }
+    // A Hub pick downloads and stages on this machine, so it loads here too.
+    if (getImagesMachine()) {
+      if (busy !== null || queueWaiting || queueRunningId !== null) {
+        void navigateSelf({ to: "/images", search: {}, replace: true });
+        toast.error("Finish the work on the linked machine before loading a model from this machine's Hub.");
+        return;
+      }
+      switchImagesMachineRef.current(null);
     }
     // A Download only arrival owns nothing and must leave a staging load its claim.
     const downloadOnlyPick = modelSelectionAction === "download";
@@ -5117,6 +5128,9 @@ export function ImagesPage({
     pickGuard,
     quant,
     revertPick,
+    busy,
+    queueWaiting,
+    queueRunningId,
   ]);
 
   // A counter, not effect cleanup, retires a lookup: clearing the query must not cancel its own.
@@ -5233,6 +5247,9 @@ export function ImagesPage({
     },
     [loadGallery, refreshStatus],
   );
+  useLayoutEffect(() => {
+    switchImagesMachineRef.current = switchImagesMachine;
+  }, [switchImagesMachine]);
 
   useEffect(() => {
     if (!routedItem) return;

@@ -196,3 +196,12 @@ test("a linked machine's images cannot be archived here, and a retired load's fa
   const fence = load.indexOf("if (getImagesMachine() !== loadMachine) return settle(false);");
   assert.ok(fence > 0 && fence < load.indexOf("clearPendingImageLoad();"));
 });
+
+test("a Hub arrival loads on this machine, where it downloads, or is refused while the linked machine is busy", () => {
+  const routed = page.slice(page.indexOf("const wanted = routeSearch?.model;"));
+  const guard = routed.indexOf("if (getImagesMachine()) {");
+  assert.ok(guard > 0 && guard < routed.indexOf("switchImagesMachineRef.current(null);"));
+  assert.ok(routed.indexOf("switchImagesMachineRef.current(null);") < routed.indexOf("loadOrStage(pick.repoId"));
+  assert.ok(routed.indexOf("switchImagesMachineRef.current(null);") < routed.indexOf("loadGgufRepoPick("));
+  assert.match(page, /switchImagesMachineRef\.current = switchImagesMachine;/);
+});
