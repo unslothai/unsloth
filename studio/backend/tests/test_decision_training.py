@@ -822,7 +822,6 @@ def test_s3_audio_rows_keep_their_clips_after_the_download_is_cleaned_up(monkeyp
 
 
 def test_s3_rows_naming_files_outside_the_download_are_not_read(monkeypatch, tmp_path):
-    # A manifest's own paths (host files, Windows shares) are bucket content, not the download.
     from types import SimpleNamespace
 
     from core.training import decision_trainer, s3_dataset

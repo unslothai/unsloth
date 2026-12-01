@@ -202,8 +202,7 @@ def _read_local_rows(
 
 
 def _hold_audio(rows: list[dict], downloaded: frozenset[str]) -> None:
-    # The audio files an S3 download rewrote rows to name are deleted with it, before training reads them.
-    # Only those files: any other path a manifest names is bucket content, not this download.
+    # Read only this download's audio, before cleanup deletes it; other manifest paths are bucket content.
     for row in rows:
         audio = row.get("audio")
         if audio is None:
@@ -214,7 +213,6 @@ def _hold_audio(rows: list[dict], downloaded: frozenset[str]) -> None:
 
 
 def _held_clip(clip, downloaded: frozenset[str]):
-    # The rewrite leaves a plain path string or a {"path"} dict naming the download.
     if isinstance(clip, str) and clip in downloaded and os.path.isfile(clip):
         return {"bytes": Path(clip).read_bytes(), "path": clip}
     path = clip.get("path") if isinstance(clip, dict) else None
