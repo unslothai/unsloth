@@ -19,9 +19,9 @@ def test_gpu_ids_descriptions_match_multigpu_placement():
         assert "most free VRAM is primary" in text
         assert "bit for bit" in text and "may differ" in text
         assert f"{diffusion_multigpu.BATCH_SPLIT_ENV}=0" in text
+        # Wan video has a checked token-split plan too
+        assert f"{diffusion_sequence_parallel.SP_ENV}=0" in text
 
 
-def test_image_gpu_ids_description_names_every_opt_out():
-    text = _desc(DiffusionLoadRequest)
-    assert f"{diffusion_multigpu.UNET_CFG_PARALLEL_ENV}=0" in text
-    assert f"{diffusion_sequence_parallel.SP_ENV}=0" in text
+def test_image_gpu_ids_description_names_unet_opt_out():
+    assert f"{diffusion_multigpu.UNET_CFG_PARALLEL_ENV}=0" in _desc(DiffusionLoadRequest)
