@@ -2699,8 +2699,10 @@ export function SharedComposer({
     mcp: (
       <DropdownMenuItem
         // MCP servers live here, so the peer's own `mcp` flag is not the gate; what it has to do
-        // is accept the tool calls those servers produce (#20442).
-        disabled={!supportsTools && !externalUsesStudioTools}
+        // is accept the tool calls those servers produce (#20442). Only a Remote Unsloth peer gets
+        // this path: for every other saved connection MCP stays off as it was before, however that
+        // vendor advertises Studio tools.
+        disabled={!supportsTools && remoteToolsGate.allowed !== true}
         title={remoteToolsRefused ? remoteToolsGate.reason : undefined}
         className={mcpEnabledForChat ? "text-primary font-medium" : undefined}
         onSelect={() => setMcpEnabledForChat(!mcpEnabledForChat)}

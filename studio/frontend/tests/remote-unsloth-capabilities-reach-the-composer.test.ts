@@ -167,7 +167,11 @@ test("the composer asks the instance instead of assuming", () => {
 test("MCP is gated on the peer accepting tool calls, not on its own MCP servers", () => {
   const composer = readSrc("features/chat/shared-composer.tsx");
   // Local MCP servers feed the local loop; what the peer must do is accept the resulting calls.
-  assert.match(composer, /disabled=\{!supportsTools && !externalUsesStudioTools\}/);
+  assert.match(composer, /disabled=\{!supportsTools && remoteToolsGate\.allowed !== true\}/);
+  // And only a Remote Unsloth peer opens that path. `remoteToolsGate` answers null for every other
+  // provider type, so a vendor advertising Studio tools must not light MCP up (#20442 review F2).
+  const mcpItem = composer.slice(composer.indexOf("mcp: ("), composer.indexOf("mcp: (") + 900);
+  assert.doesNotMatch(mcpItem, /externalUsesStudioTools/);
 });
 
 test("the sync reads a handshake for remote connections and prunes deleted ones", () => {
