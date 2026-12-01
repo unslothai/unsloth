@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The fused int4 QAT tail (kernels/qat_int4.py) launches without register spills at every group size it accepts.
-
-A fixed 32 rows per program spilled from GROUP 256 (5.6-6.1 KB of stack per thread at 1024 on sm75 / sm80 /
-sm89). The CUDA driver sizes the per-thread stack of every resident thread for the largest frame it has launched
-and keeps it for the rest of the process, so one launch held that memory until exit. The launch is recorded on
-CPU, then cross-compiled for each architecture with the ptxas bundled in the Triton wheel."""
+"""kernels/qat_int4.py launches without register spills at every accepted group: the CUDA driver keeps the largest
+spilled stack frame reserved for every resident thread until exit. Launch recorded on CPU, cross-compiled with the
+Triton wheel's ptxas."""
 
 import contextlib
 import os
@@ -116,10 +113,7 @@ def test_no_register_spill_at_any_group(qat_int4, monkeypatch, group, cc):
     kwargs.pop("enable_fp_fusion")
     block_rows = kwargs["BLOCK_ROWS"]
     assert kwargs["GROUP"] == group
-    assert seen["grid"] == (
-        -(-130 // block_rows),
-        4,
-    )  # the grid covers every row with the chosen block
+    assert seen["grid"] == (-(-130 // block_rows), 4)
     stack, spills = _ptxas_report(kernel, kwargs, num_warps, cc)
     assert (stack, spills) == (0, (0, 0)), f"GROUP {group} sm{cc}: {stack} B stack, spills {spills}"
 
