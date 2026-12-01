@@ -20827,7 +20827,6 @@ def _server_engine_takes_gguf(request, config) -> bool:
 
 def _gguf_config_for_server_engine(config, options):
     from dataclasses import replace
-
     if config.gguf_file and not options.get("gguf_file"):
         return replace(config, is_gguf = False, is_local = True, path = config.gguf_file)
     return replace(

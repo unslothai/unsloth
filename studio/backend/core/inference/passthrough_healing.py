@@ -1145,7 +1145,6 @@ def _partial_suffix_len(text: str, token: str) -> int:
 
 
 class OpenAIChunkHealer:
-
     def __init__(
         self,
         allowed_tools: set,
@@ -1275,7 +1274,6 @@ class OpenAIChunkHealer:
 
 
 class OpenAISSEHealer:
-
     def __init__(self, chunks: OpenAIChunkHealer) -> None:
         self.chunks = chunks
         self._finished = False

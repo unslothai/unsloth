@@ -15,7 +15,6 @@ from pydantic import AfterValidator
 
 @dataclass
 class Launch:
-
     env_path: Path
     model_path: str
     served_name: str
@@ -71,6 +70,7 @@ class ServerEngine:
 
     def check_model(self, model_dir: Optional[Path], config: Any) -> None:
         """Raise ValueError for a model this engine cannot load; nothing is unloaded before this."""
+
     def command(self, launch: Launch) -> Command:
         raise NotImplementedError
 
