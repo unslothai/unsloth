@@ -2116,9 +2116,16 @@ class ResearchSupervisor:
                                     json_mode
                                     and phase in ("decision", "synthesis_audit")
                                     and isinstance(error, dict)
-                                    and error.get("code") == "structured_output_failed"
+                                    and (
+                                        error.get("code") == "structured_output_failed"
+                                        or (
+                                            local_marco
+                                            and _stream_error.server_message
+                                            == "input is nested more than 64 levels deep"
+                                        )
+                                    )
                                 ):
-                                    # Provider-rejected JSON takes the malformed-reply fallback.
+                                    # Rejected JSON takes the same fallback as an unparseable reply.
                                     await self._check_active(run["id"])
                                     logger.warning(
                                         "research.structured_output_failed run_id=%s phase=%s",
