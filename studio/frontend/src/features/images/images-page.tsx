@@ -2114,7 +2114,8 @@ export function ImagesPage({
   const [generateProbed, setGenerateProbed] = useState(false);
   const reconcileInitialComponents = useCallback(
     (loaded: DiffusionStatus) => {
-      if (componentsReconciled.current || initialLoadProbe === "pending") return;
+      // A linked machine's build says nothing about this machine's saved component paths.
+      if (getImagesMachine() || componentsReconciled.current || initialLoadProbe === "pending") return;
       componentsReconciled.current = true;
       if (initialLoadProbe === "loading" || !rememberedModel) return;
       const bare = reconcileRememberedComponents(rememberedModel, loaded);
@@ -2160,7 +2161,7 @@ export function ImagesPage({
   const residentReconciledFor = useRef<DiffusionStatus | null>(null);
   const reconcileResidentComponents = useCallback(
     (loaded: DiffusionStatus) => {
-      if (initialLoadProbe === "pending" || busy === "loading") return;
+      if (getImagesMachine() || initialLoadProbe === "pending" || busy === "loading") return;
       if (residentReconciledFor.current === loaded) return;
       residentReconciledFor.current = loaded;
       const bare = forgetStaleResidentComponents(loaded);

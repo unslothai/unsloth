@@ -116,3 +116,11 @@ test("a non-owner's restored linked target falls back to this machine", () => {
 test("a linked load leaves this machine's model and component recall alone", () => {
   assert.match(page, /if \(getImagesMachine\(\) \|\| !matchesRememberedModel\(target, loaded\)\) return;/);
 });
+
+test("linked loads skip the local load notice and this machine's component reconciliation", () => {
+  const load = body("loadDiffusionModel");
+  const linked = load.indexOf("if (imagesMachine) return start();");
+  assert.ok(linked > 0 && linked < load.indexOf("withBackgroundLoadNotice("));
+  assert.match(page, /if \(getImagesMachine\(\) \|\| componentsReconciled\.current \|\| initialLoadProbe === "pending"\) return;/);
+  assert.match(page, /if \(getImagesMachine\(\) \|\| initialLoadProbe === "pending" \|\| busy === "loading"\) return;/);
+});

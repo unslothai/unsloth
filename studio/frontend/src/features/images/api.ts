@@ -514,19 +514,19 @@ export async function withSettledVramBudget<T>(run: () => Promise<T>): Promise<T
 
 export async function loadDiffusionModel(body: DiffusionLoadRequest): Promise<DiffusionStatus> {
   // This POST only starts the load, so the notice settles from load-progress, not the response.
+  const start = async () =>
+    parseLoadJson<DiffusionStatus>(
+      await authFetch(ip("/api/inference/images/load"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(withAllowOversizedLoad(body)),
+      }),
+    );
+  // The notice feeds this machine's loaded-models indicator; a linked load is not a local one.
+  if (imagesMachine) return start();
   return withSettledVramBudget(() =>
-    withBackgroundLoadNotice(
-      "image",
-      body.model_path,
-      async () =>
-        parseLoadJson<DiffusionStatus>(
-          await authFetch(ip("/api/inference/images/load"), {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(withAllowOversizedLoad(body)),
-          }),
-        ),
-      async (signal) => (await getDiffusionLoadProgress(signal)).phase,
+    withBackgroundLoadNotice("image", body.model_path, start, async (signal) =>
+      (await getDiffusionLoadProgress(signal)).phase,
     ),
   );
 }

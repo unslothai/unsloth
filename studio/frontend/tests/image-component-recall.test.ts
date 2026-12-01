@@ -614,6 +614,7 @@ test("a field edit reruns no resident cleanup against a cached status, so anothe
   let effectDeps: unknown[] | undefined;
   const same = (a: unknown[] | undefined, b: unknown[]) => !!a && a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
   const scope = {
+    getImagesMachine: () => null,
     useRef: (value: unknown) => {
       const i = hook++;
       hooks[i] ??= { value: { current: value } };
