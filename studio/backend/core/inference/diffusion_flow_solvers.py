@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""UniPC / DPM++ 2M steps on a deterministic flow-Euler scheduler's sigma grid; no torch/diffusers at module level."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -48,7 +46,7 @@ def _sync_inner(outer: Any) -> None:
     sigmas = outer.sigmas.detach().to("cpu", torch.float32)
     steps = int(sigmas.numel()) - 1
     inner.sigmas = sigmas
-    # Only the step count matters to the solver; the outer timesteps drive the model.
+    # Solver needs only the step count; the outer timesteps drive the model.
     inner.timesteps = torch.arange(steps, dtype = torch.int64)
     inner.num_inference_steps = steps
     order = inner.config.solver_order
@@ -65,7 +63,6 @@ def _sync_inner(outer: Any) -> None:
 def _make_init(base: type, kind: str) -> Any:
     from functools import wraps
 
-    # Every from_config rebuild (Shift override included) goes through here, so each copy gets its own solver.
     @wraps(base.__init__)
     def __init__(self, *args, **kwargs):
         base.__init__(self, *args, **kwargs)
@@ -77,7 +74,7 @@ def _make_init(base: type, kind: str) -> Any:
 def _make_set_timesteps(base: type) -> Any:
     from functools import wraps
 
-    # wraps keeps the base signature: retrieve_timesteps inspects it for sigmas / mu.
+    # wraps keeps the signature retrieve_timesteps checks for sigmas / mu.
     @wraps(base.set_timesteps)
     def set_timesteps(self, *args, **kwargs):
         out = base.set_timesteps(self, *args, **kwargs)

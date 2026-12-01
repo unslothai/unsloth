@@ -275,7 +275,6 @@ def test_flow_solver_keeps_the_resident_grid_and_signature():
 
 
 def _gaussian_flow(torch, dims = 2048):
-    """Data N(mu, c^2) per dim: the flow ODE's velocity and its exact endpoint are closed-form."""
     g = torch.Generator().manual_seed(0)
     mu = torch.randn(1, dims, generator = g) * 0.5
     c = torch.rand(1, dims, generator = g) * 0.9 + 0.1
@@ -337,7 +336,6 @@ def test_flow_unipc_matches_diffusers_on_the_same_grid():
 
 
 def test_flow_unipc_beats_euler_at_fewer_steps_on_a_shifted_grid():
-    # Qwen-Image-2.1's grid: linspace(1, 1/N) under ComfyUI's fixed mu 0.69.
     torch = pytest.importorskip("torch")
     eps, exact, velocity = _gaussian_flow(torch)
 

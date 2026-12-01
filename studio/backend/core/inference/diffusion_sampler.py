@@ -34,7 +34,7 @@ SCHEDULE_TYPES: dict[str, tuple[str, Optional[str]]] = {
     "karras": ("Karras", "use_karras_sigmas"),
     "exponential": ("Exponential", "use_exponential_sigmas"),
 }
-# Offered only for FLOW_SOLVER_BASES, gated on paired LPIPS at n=48 vs a 4x-step Euler reference (r16-neon2#4).
+# Quality-gated for FLOW_SOLVER_BASES: paired LPIPS at n=48 vs a 4x-step Euler reference (r16-neon2#4).
 FLOW_SAMPLERS: dict[str, tuple[str, str]] = {
     "unipc_2m": ("UniPC 2M", "unipc_2m"),
 }
