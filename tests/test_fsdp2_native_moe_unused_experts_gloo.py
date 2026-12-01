@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 on a ModuleList mixture of experts (transformers 4.x Qwen3-MoE) whose routing differs
-per rank: rank 0 routes every token to experts {0, 1}, rank 1 to {2, 3}. An unrouted expert gets no
-gradient, so without zero gradients for unused parameters the ranks reduce-scatter different
-parameter sets (an error, a hang or wrong sums). gloo CPU world of 2; gradients must match the
-single process average of both ranks' losses, for full fine-tuning and LoRA, with and without
-gradient accumulation."""
+"""Unrouted MoE experts must still get zero gradients under FSDP2 (gloo CPU, world 2)."""
 
 import multiprocessing
 import os
@@ -14,7 +9,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 
@@ -26,12 +21,11 @@ from test_fsdp2_native_layout_agree_gloo import _init, _spawn  # noqa: E402
 from test_fsdp2_native_units import _build, _load_native  # noqa: E402
 
 REPO = "trl-internal-testing/tiny-Qwen3MoeForCausalLM"
-EXPERTS = {0: (0, 1), 1: (2, 3)}  # rank -> the only experts its tokens reach
+EXPERTS = {0: (0, 1), 1: (2, 3)}
 MICRO = 2
 
 
 def _route(model, rank):
-    """Bias each gate so this rank's tokens reach only EXPERTS[rank]."""
     handles = []
     for name, module in model.named_modules():
         if name.endswith("mlp.gate") and isinstance(module, torch.nn.Linear):
@@ -78,7 +72,6 @@ def _ids(rank, i):
 
 
 def _reference(lora, world):
-    """One process: the mean over ranks of each rank's summed micro-batch losses."""
     model = _model(lora)
     for r in range(world):
         handles = _route(model, r)
@@ -155,7 +148,7 @@ def test_unrouted_experts_reduce_scatter_zeros(tmp_path):
         for n in sorted(set(ref) & set(got)):
             if not torch.allclose(got[n], ref[n], rtol = 1e-4, atol = 1e-6):
                 bad.append((key, n, (got[n] - ref[n]).abs().max().item()))
-        for n in set(got) - set(ref):  # globally unused: a zero gradient, like fused experts
+        for n in set(got) - set(ref):
             if got[n].abs().max().item() != 0:
                 bad.append((key, n, "nonzero for an expert no rank used"))
         if not r["fills"]:

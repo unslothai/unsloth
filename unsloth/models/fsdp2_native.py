@@ -1473,16 +1473,12 @@ def _patch_mixed_dtype_accumulation_guard():
     return True
 
 
-# A ModuleList expert (transformers 4.x MoE: Qwen3-MoE, Mixtral, DeepSeek, ...). An expert no token of
-# this rank reached has no gradient, so ranks would reduce-scatter different parameter sets: same sized
-# experts line up and are summed with the wrong expert (silently), others hang. Fused 3D experts always
-# get a (zero) gradient. UNSLOTH_FSDP2_ZERO_UNUSED_EXPERTS=0 turns the zero fill off.
+# ModuleList experts: an unrouted one has no gradient, so ranks reduce-scatter different params.
 _EXPERT_FQN = re.compile(r"(?:^|\.)experts\.\d+\.")
 FSDP2_UNUSED_ZERO_FILLS = [0]
 
 
 def _mark_expert_groups(model):
-    """Flag every FSDP2 param group holding a trainable ModuleList expert for the zero fill."""
     if os.environ.get("UNSLOTH_FSDP2_ZERO_UNUSED_EXPERTS", "1").strip().lower() in (
         "0",
         "false",
@@ -1499,7 +1495,7 @@ def _mark_expert_groups(model):
         get_state = getattr(module, "_get_fsdp_state", None)
         state = get_state() if callable(get_state) else None
         groups = getattr(state, "_fsdp_param_groups", None)
-        if groups is None:  # torch <= 2.9: one group per state
+        if groups is None:
             groups = [getattr(state, "_fsdp_param_group", None)]
         for group in groups:
             if group is not None and any(
@@ -1514,9 +1510,7 @@ def _mark_expert_groups(model):
 
 
 def _patch_zero_unused_expert_grads():
-    """Before a reducing post-backward of a flagged group, give each trainable parameter without a
-    gradient a zero one (what torch 2.14's set_reduce_scatter_unused_params does, on every torch,
-    and before the float32 accumulation guard so a zero joins accumulated float32 grads upcast)."""
+    """Zero-fill unrouted params before a reducing post_backward, as torch 2.14 does natively."""
     try:
         FSDPParamGroup = _fsdp_private("_fsdp_param_group").FSDPParamGroup
     except Exception:
