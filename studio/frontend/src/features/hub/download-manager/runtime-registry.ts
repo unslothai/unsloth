@@ -13,6 +13,8 @@ class DownloadManagerRuntimeRegistry {
   readonly hydrationRetryTimers = new Set<number>();
   readonly suppressedCompletedInventoryHints = new Set<string>();
   readonly pendingStartRepoKeys = new Set<string>();
+  /** A cancelled update's cache, kept past the job's removal for the next start of that quant. */
+  readonly cancelledUpdateTargets = new Map<string, string>();
   inventoryBumpTimer: number | null = null;
 
   clearRemovalTimer(key: string): void {
@@ -39,6 +41,7 @@ class DownloadManagerRuntimeRegistry {
     this.hydrationRetryTimers.clear();
     this.suppressedCompletedInventoryHints.clear();
     this.pendingStartRepoKeys.clear();
+    this.cancelledUpdateTargets.clear();
     this.inventoryBumpTimer = null;
   }
 }

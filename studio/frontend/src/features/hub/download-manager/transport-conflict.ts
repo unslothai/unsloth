@@ -165,18 +165,18 @@ async function runWithPendingStartGuard(
 
 /** Pin the destination before the preflight awaits, and resume a stopped job where it started. */
 export function withDownloadDir(req: DownloadRequest): DownloadRequest {
-  if (
-    req.kind !== DOWNLOAD_KIND.MODEL ||
-    req.downloadDir !== undefined ||
-    req.updateCachePath
-  ) {
-    return req;
-  }
-  const previous = getState().jobs[jobKeyOf(req.kind, req.repoId, req.variant)];
+  if (req.kind !== DOWNLOAD_KIND.MODEL) return req;
+  const key = jobKeyOf(req.kind, req.repoId, req.variant);
+  const cancelledUpdate = runtimeRegistry.cancelledUpdateTargets.get(key);
+  runtimeRegistry.cancelledUpdateTargets.delete(key);
+  if (req.downloadDir !== undefined || req.updateCachePath) return req;
+  const previous = getState().jobs[key];
   // Only a cancel leaves a partial worth resuming; a failed start may have been the folder itself.
-  if (previous?.state === "cancelled" && previous.updateCachePath) {
-    return { ...req, updateCachePath: previous.updateCachePath };
-  }
+  const updateCachePath =
+    previous?.state === "cancelled" && previous.updateCachePath
+      ? previous.updateCachePath
+      : cancelledUpdate;
+  if (updateCachePath) return { ...req, updateCachePath };
   return {
     ...req,
     downloadDir:

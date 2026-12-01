@@ -287,6 +287,9 @@ export function finalize(
       etaSeconds: 0,
       error: null,
     });
+    if (job.updateCachePath) {
+      runtimeRegistry.cancelledUpdateTargets.set(key, job.updateCachePath);
+    }
     notify(job, "onCancelled", 0);
     scheduleRemoval(key, CANCELLED_LINGER_MS);
   } else {

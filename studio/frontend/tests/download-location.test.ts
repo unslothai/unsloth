@@ -161,3 +161,44 @@ test("Resume from the card after a cancelled GGUF update keeps the selected copy
   assert.equal(bodies[0].update_cache_path, updateCachePath);
   assert.equal("download_dir" in bodies[0], false);
 });
+
+test("Resume after a cancelled GGUF update's row expired keeps the selected copy", async () => {
+  const { withDownloadDir } =
+    await import("../src/features/hub/download-manager/transport-conflict.ts");
+  const { finalize } = await import("../src/features/hub/download-manager/poll-loop.ts");
+  const { putJob, jobKeyOf, getState, removeJob } =
+    await import("../src/features/hub/download-manager/download-manager-state.ts");
+  storage.setItem(DOWNLOAD_DIR_STORAGE_KEY, "/mnt/other/Models");
+  const updateCachePath = "cache:expired-row";
+  const key = jobKeyOf("model", model.repoId, model.variant);
+  putJob({
+    key,
+    kind: "model",
+    repoId: model.repoId,
+    variant: model.variant,
+    downloadedBytes: 0,
+    completedBytes: 0,
+    completeOnDisk: false,
+    expectedBytes: 0,
+    fraction: 0,
+    bytesPerSec: 0,
+    etaSeconds: 0,
+    error: null,
+    startedAt: 1,
+    state: "downloading",
+    updateCachePath,
+  });
+  const win = globalThis.window as unknown as Record<string, unknown>;
+  const saved = { setTimeout: win.setTimeout, clearTimeout: win.clearTimeout };
+  Object.assign(win, { setTimeout: () => 0, clearTimeout: () => {} });
+  try {
+    finalize(key, "cancelled");
+    removeJob(key);
+  } finally {
+    Object.assign(win, saved);
+  }
+  assert.equal(getState().jobs[key], undefined);
+  assert.equal(withDownloadDir(model).updateCachePath, updateCachePath);
+  // Used once: a later fresh start honours the Download to folder again.
+  assert.equal(withDownloadDir(model).downloadDir, "/mnt/other/Models");
+});
