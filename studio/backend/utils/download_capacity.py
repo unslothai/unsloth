@@ -12,7 +12,6 @@ import sys
 from functools import lru_cache
 
 
-# CFNumberType from CoreFoundation/CFNumber.h.
 _CF_NUMBER_SINT64_TYPE = 4
 
 
@@ -47,7 +46,7 @@ def _macos_download_capacity(path: str | os.PathLike[str]) -> int | None:
     except (OSError, AttributeError, ValueError):
         return None
 
-    encoded_path = os.fsencode(os.path.abspath(path))
+    encoded_path = os.fsencode(os.path.realpath(path))
     url = cf.CFURLCreateFromFileSystemRepresentation(None, encoded_path, len(encoded_path), True)
     if not url:
         return None
@@ -70,8 +69,13 @@ def _macos_download_capacity(path: str | os.PathLike[str]) -> int | None:
 
 def download_free_bytes(path: str | os.PathLike[str]) -> int:
     """Include space macOS can reclaim for a user-requested download, on the destination volume."""
+    free = shutil.disk_usage(path).free
     if sys.platform == "darwin":
-        capacity = _macos_download_capacity(path)
+        try:
+            capacity = _macos_download_capacity(path)
+        except Exception:
+            return free
         if capacity is not None:
-            return capacity
-    return shutil.disk_usage(path).free
+            # Non-APFS volumes (e.g. exFAT, FAT32) can report 0 for important-usage capacity.
+            return max(free, capacity)
+    return free

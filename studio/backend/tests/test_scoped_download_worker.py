@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -153,6 +154,24 @@ def test_macos_preflight_counts_reclaimable_capacity(monkeypatch, tmp_path):
     assert probed == [tmp_path]
 
 
+def test_macos_download_free_bytes_uses_statvfs_floor_and_fallback(monkeypatch, tmp_path):
+    monkeypatch.setattr(download_capacity, "sys", SimpleNamespace(platform = "darwin"))
+    monkeypatch.setattr(shutil, "disk_usage", lambda _p: SimpleNamespace(free = 200_000_000))
+
+    monkeypatch.setattr(download_capacity, "_macos_download_capacity", lambda _p: 0)
+    assert download_capacity.download_free_bytes(tmp_path) == 200_000_000
+
+    monkeypatch.setattr(download_capacity, "_macos_download_capacity", lambda _p: 350_000_000)
+    assert download_capacity.download_free_bytes(tmp_path) == 350_000_000
+
+    monkeypatch.setattr(
+        download_capacity,
+        "_macos_download_capacity",
+        lambda _p: (_ for _ in ()).throw(RuntimeError("cf failed")),
+    )
+    assert download_capacity.download_free_bytes(tmp_path) == 200_000_000
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason = "requires macOS CoreFoundation")
 def test_macos_capacity_can_read_a_unicode_destination(tmp_path):
     destination = tmp_path / "model caché #1"
@@ -161,3 +180,26 @@ def test_macos_capacity_can_read_a_unicode_destination(tmp_path):
     capacity = download_capacity._macos_download_capacity(destination)
 
     assert capacity is not None and capacity >= 0
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason = "requires macOS CoreFoundation")
+def test_macos_capacity_resolves_symlink_destination(monkeypatch, tmp_path):
+    target = tmp_path / "target"
+    target.mkdir()
+    link = tmp_path / "cache-link"
+    link.symlink_to(target)
+
+    cf, _ = download_capacity._core_foundation()
+    real_create = cf.CFURLCreateFromFileSystemRepresentation
+    seen = []
+
+    def record_create(allocator, path_bytes, length, is_dir):
+        seen.append(path_bytes)
+        return real_create(allocator, path_bytes, length, is_dir)
+
+    monkeypatch.setattr(cf, "CFURLCreateFromFileSystemRepresentation", record_create)
+
+    capacity = download_capacity._macos_download_capacity(link)
+
+    assert capacity is not None and capacity >= 0
+    assert seen == [os.fsencode(target.resolve())]
