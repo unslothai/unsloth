@@ -166,9 +166,13 @@ function HighlightedCode({
         // A div, not a <pre>: the container's [&_pre]:!p-0 would shift content when shiki swaps in.
         <div className="whitespace-pre p-3 font-mono text-xs text-muted-foreground">
           {plain
-            ? streamingBlocks(source).map((block) => (
-                // An empty block would collapse to no height; a zero-width space keeps its row.
-                <div key={block.key}>{block.text || "​"}</div>
+            ? streamingBlocks(source).map((block, i, all) => (
+                // A div draws no row for an empty text or a trailing newline; a zero-width space keeps that blank row.
+                <div key={block.key}>
+                  {block.text === "" || (i < all.length - 1 && block.text.endsWith("\n"))
+                    ? `${block.text}\u200b`
+                    : block.text}
+                </div>
               ))
             : source}
         </div>

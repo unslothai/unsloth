@@ -77,3 +77,12 @@ test("streaming shows the whole script, with no marker; the written script rende
     assert.ok(!html.includes("earlier line"));
   }
 });
+
+test("a blank line at a block edge keeps its row while streaming", () => {
+  const lines = Array.from({ length: STREAMING_BLOCK_LINES - 1 }, (_, i) => `row ${i}`);
+  const code = [...lines, "", "after"].join("\n");
+  const html = renderToStaticMarkup(
+    React.createElement(ToolCodeCell, { label: "script", code, language: "python", downloadName: "s.py", streaming: true }),
+  );
+  assert.ok(html.includes(`row ${STREAMING_BLOCK_LINES - 2}\n\u200b</div><div>after</div>`), html.slice(-200));
+});
