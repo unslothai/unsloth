@@ -6169,7 +6169,7 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
 
     fp4 = onthefly_fp4_active()
     if fp4 is not None and not state.get("experts_only"):
-        # A meta build never quantizes on-the-fly FP4 (silent 16 bit), so auto takes the whole load instead.
+        # Meta builds never quantize on-the-fly FP4 (they stay 16 bit), so auto takes the whole load.
         if state.get("auto"):
             return original(cls, name, *args, **kwargs)
         how = "unset UNSLOTH_FSDP2_SHARDED_LOAD" if label == "native FSDP2" else "a whole load"

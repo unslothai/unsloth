@@ -90,7 +90,6 @@ _STATS = {"linear": 0, "experts": 0, "skipped": 0, "late": 0}
 
 
 def onthefly_fp4_active():
-    """FP4 format ("nvfp4" / "mxfp4") of the enclosing load, else None; the loader set load_in_4bit to False."""
     state = _ACTIVE.get()
     return state.get("fmt") if isinstance(state, dict) else None
 

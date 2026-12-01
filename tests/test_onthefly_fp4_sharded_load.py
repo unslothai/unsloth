@@ -69,7 +69,6 @@ def test_auto_sharded_load_takes_the_whole_load_for_onthefly_fp4(monkeypatch, fm
         _call(tpn, oq, monkeypatch, auto = True, fmt = fmt, calls = calls)
     except _Stop:
         pass
-    # The bug: a meta build (device_map = "meta") never quantizes.
     assert len(calls) == 1 and calls[0].get("device_map") != "meta", calls
 
 
@@ -109,7 +108,6 @@ def test_pending_linears_left_off_the_gpu_warn(monkeypatch):
 
 
 def test_auto_onthefly_fp4_whole_load_still_refuses_hf_tp_plan(monkeypatch):
-    # Whole-load fallback must not forward tp_plan to transformers (FSDP2 would shard twice).
     tpn, oq = _modules()
     calls = []
     state = {
