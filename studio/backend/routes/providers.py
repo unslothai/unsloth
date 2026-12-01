@@ -53,10 +53,6 @@ from core.inference.external_provider import (
 
 from core.inference import openai_codex_auth, openai_codex_client
 from routes import github_copilot_auth
-from core.inference.remote_unsloth import (
-    REMOTE_UNSLOTH_PROVIDER_TYPE,
-    probe_remote_instance_status,
-)
 from core.inference.provider_model_capabilities import (
     MODEL_CAPABILITY_PROVIDERS,
     MODELS_DEV_URL,
@@ -76,7 +72,6 @@ from models.providers import (
     ProviderTestRequest,
     ProviderTestResult,
     ProviderUpdate,
-    RemoteUnslothCapabilitiesResponse,
     normalize_provider_extra_headers,
     validate_provider_reasoning_contract,
 )
@@ -1542,89 +1537,6 @@ async def _catalog_window(row: dict, model: str, request: Optional[Request]) -> 
         except ValueError as exc:
             raise HTTPException(status_code = 400, detail = str(exc)) from None
     return await client.catalog_context_window(model)
-
-
-# One probe per connection per minute is plenty: the composer asks whenever a chat opens, and a
-# negative answer is cached too so an offline peer is not retried on every focus.
-_REMOTE_CAPABILITIES_TTL_SECONDS = 60.0
-_remote_capabilities_cache: dict[str, tuple[float, RemoteUnslothCapabilitiesResponse]] = {}
-
-
-@router.get("/{provider_id}/remote-capabilities", response_model = RemoteUnslothCapabilitiesResponse)
-async def read_remote_unsloth_capabilities(
-    provider_id: str,
-    _current_subject: str = Depends(get_current_subject),
-    via_api_key: bool = Depends(authenticated_via_api_key),
-):
-    """What a saved Remote Unsloth instance advertised, so the UI can switch features off.
-
-    The probe reuses the same SSRF-guarded base URL and the same key resolution as model
-    listing, so a connection cannot be pointed at a host the create path would have rejected,
-    and only its owner may read what it answered (#20442).
-    """
-    row = _own_provider_or_error(provider_id)
-    provider_type = str(row.get("provider_type") or "")
-    if provider_type != REMOTE_UNSLOTH_PROVIDER_TYPE:
-        raise HTTPException(
-            status_code = 400,
-            detail = f"This connection is not a Remote Unsloth instance (it is '{provider_type}').",
-        )
-
-    base_url = str(row.get("base_url") or "").strip()
-    if not base_url:
-        return RemoteUnslothCapabilitiesResponse(
-            provider_id = provider_id,
-            status = "unreachable",
-            detail = "No base URL is configured for this connection.",
-        )
-    try:
-        base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
-    except ValueError as exc:
-        raise HTTPException(status_code = 400, detail = str(exc)) from None
-
-    # Per credential: what one key may read is not another caller's, and an API-key caller
-    # never gets the interactive session's stored key.
-    api_key = resolve_provider_api_key_or_400(provider_id, None, allow_saved_key = not via_api_key)
-    cache_key = "{0}\n{1}\n{2}".format(
-        provider_id, base_url, hashlib.sha256((api_key or "").encode("utf-8")).hexdigest()[:16]
-    )
-    now = time.monotonic()
-    cached = _remote_capabilities_cache.get(cache_key)
-    if cached is not None and now - cached[0] < _REMOTE_CAPABILITIES_TTL_SECONDS:
-        return cached[1]
-
-    status, handshake = await probe_remote_instance_status(base_url, api_key)
-    if handshake is None:
-        body = RemoteUnslothCapabilitiesResponse(
-            provider_id = provider_id,
-            status = status,
-            checked_at = time.time(),
-            detail = {
-                "unauthorized": "The instance refused the saved API key.",
-                "unreachable": "The instance did not answer the capability handshake.",
-            }.get(status, "This server does not answer the capability handshake."),
-        )
-    else:
-        body = RemoteUnslothCapabilitiesResponse(
-            provider_id = provider_id,
-            status = "advertised",
-            checked_at = time.time(),
-            protocol_version = handshake["protocol_version"],
-            instance_id = handshake["instance_id"],
-            studio_version = handshake["studio_version"],
-            capabilities = handshake["capabilities"],
-            capability_names = handshake["capability_names"],
-            endpoints = handshake["endpoints"],
-            unknown_capabilities = handshake["unknown_capabilities"],
-        )
-    for stale in [
-        key
-        for key, (stored_at, _) in _remote_capabilities_cache.items()
-        if now - stored_at >= _REMOTE_CAPABILITIES_TTL_SECONDS
-    ]:
-        del _remote_capabilities_cache[stale]
-    _remote_capabilities_cache[cache_key] = (now, body)
-    return body
 
 
 @router.post("/{provider_id}/served-window")

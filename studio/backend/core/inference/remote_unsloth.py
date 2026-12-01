@@ -1,282 +1,212 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Remote Unsloth instances used as Connections (unslothai/unsloth#20442).
+"""Remote Unsloth connections: chats whose tools run on the remote instance (unslothai/unsloth#20442).
 
-A remote Studio already serves the native ``/v1`` surface with ``sk-unsloth-*`` keys, so
-what makes it more than a generic llama.cpp shim is *knowing* it is Unsloth and knowing
-which features that instance actually offers. This module is the single source of truth
-for that handshake vocabulary: the server side (``routes/unsloth_instance.py``) advertises
-from these names and the client side reads them back through the same helpers, so the two
-cannot drift apart.
-
-Every flag answers "does this instance expose it", never "is this model good at it";
-model-level truth keeps living on the ``/v1/models`` row itself.
+A peer advertising ``tools`` on ``/v1/unsloth/capabilities`` gets the request with
+``enable_tools`` intact; its control frames are relayed so its tool cards render here.
 """
 
 from __future__ import annotations
 
-import contextlib
-import logging
-from typing import Any, Iterable, Optional
+import hashlib
+import json
+import time
+from typing import Any, AsyncIterator, Callable, Optional
 
-logger = logging.getLogger(__name__)
+import httpx
 
-# Provider type in PROVIDER_REGISTRY; the frontend surfaces it as "Remote Unsloth".
+from core.inference.external_provider import _native_server_path
+
 REMOTE_UNSLOTH_PROVIDER_TYPE = "unsloth_studio"
-
-# Instance-level handshake route, mounted under /v1 and /api by main.py.
-CAPABILITIES_ROUTE_PATH = "/capabilities"
-CAPABILITIES_URL_PATH = "/v1/unsloth/capabilities"
-
-# Bumped when a flag is added, renamed, or changes meaning. Readers accept any version
-# they can parse and ignore the rest, so this is an advertisement, not a hard gate.
 PROTOCOL_VERSION = 1
+CAPABILITIES_PATH = "/v1/unsloth/capabilities"
+HANDSHAKE_OBJECT = "unsloth.instance.capabilities"
 
-# Key on a /v1/models row carrying Unsloth-specific metadata.
-MODEL_ROW_KEY = "unsloth"
+_PROBE_TTL_S = 60.0
+_PROBE_TIMEOUT = httpx.Timeout(5.0, connect = 5.0)
+_probe_cache: dict[tuple[str, str], tuple[float, bool]] = {}
 
-# Stable, documented flag names. Order is the display order the Connections UI uses, so
-# new flags go at the end and nothing here is ever reordered.
-REMOTE_CAPABILITIES: tuple[str, ...] = (
-    "tools",  # Studio's own tool loop runs on the remote host
-    "mcp",  # MCP servers are configured on the remote instance
-    "sandbox",  # python/terminal tools run OS-isolated there
-    "rag",
-    "deep_research",
-    "compaction",
-    "prompt_caching",
-    "thinking_controls",
-    "structured_output",
-    "vision_input",
-    "image_generation",
-    "audio_speech",
-    "audio_transcription",
-    "embeddings",
-)
-
-REMOTE_CAPABILITY_LABELS: dict[str, str] = {
-    "tools": "Studio tools",
-    "mcp": "MCP servers",
-    "sandbox": "Sandboxed code execution",
-    "rag": "RAG",
-    "deep_research": "Deep research",
-    "compaction": "Auto-compaction",
-    "prompt_caching": "Prompt caching",
-    "thinking_controls": "Thinking controls",
-    "structured_output": "Structured output",
-    "vision_input": "Image input",
-    "image_generation": "Image generation",
-    "audio_speech": "Text to speech",
-    "audio_transcription": "Transcription",
-    "embeddings": "Embeddings",
-}
-
-# Endpoints a full-fidelity remote connection needs; reported back as availability bits.
-PROBED_ENDPOINTS: tuple[str, ...] = (
-    "/v1/models",
-    "/v1/chat/completions",
-    "/v1/responses",
-    "/v1/messages",
-    "/v1/embeddings",
-    "/props",
-)
-
-_ALL_FLAGS = frozenset(REMOTE_CAPABILITIES)
-
-
-def normalize_capabilities(raw: Any) -> dict[str, bool]:
-    """Coerce an advertised capability map into exactly the known flags as booleans.
-
-    Unknown names are dropped here (and reported by :func:`normalize_handshake`), so a
-    newer remote advertising flags this build has never seen cannot leak junk downstream.
-    """
-    source = raw if isinstance(raw, dict) else {}
-    return {name: bool(source.get(name)) for name in REMOTE_CAPABILITIES}
-
-
-def capability_names(flags: dict[str, bool]) -> list[str]:
-    """Known-true flags in declaration order; the compact wire form for a model row."""
-    normalized = normalize_capabilities(flags)
-    return [name for name in REMOTE_CAPABILITIES if normalized[name]]
-
-
-def normalize_endpoints(raw: Any) -> dict[str, bool]:
-    source = raw if isinstance(raw, dict) else {}
-    out: dict[str, bool] = {}
-    for path in PROBED_ENDPOINTS:
-        value = source.get(path)
-        out[path] = True if value is None else bool(value)
-    return out
-
-
-def normalize_handshake(payload: Any) -> Optional[dict[str, Any]]:
-    """Validate a handshake body into a stable shape; None when it is not one.
-
-    Returning None (rather than raising) is what lets the caller fall back to plain
-    OpenAI-compatible discovery against an older or non-Unsloth server.
-    """
-    if not isinstance(payload, dict):
-        return None
-    version = payload.get("protocol_version")
-    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
-        return None
-    # No object marker -> not our handshake, even if a gateway echoed something JSON-ish.
-    marker = payload.get("object")
-    if not isinstance(marker, str) or not marker.startswith("unsloth.instance"):
-        return None
-    capabilities = normalize_capabilities(payload.get("capabilities"))
-    advertised = payload.get("capabilities")
-    unknown: list[str] = []
-    if isinstance(advertised, dict):
-        unknown = sorted(k for k in advertised if isinstance(k, str) and k not in _ALL_FLAGS)
-    instance_id = payload.get("instance_id")
-    return {
-        "object": marker,
-        "protocol_version": version,
-        "instance_id": instance_id.strip() if isinstance(instance_id, str) else "",
-        "studio_version": (
-            payload["studio_version"].strip()
-            if isinstance(payload.get("studio_version"), str)
-            else ""
-        ),
-        "capabilities": capabilities,
-        "capability_names": capability_names(capabilities),
-        "endpoints": normalize_endpoints(payload.get("endpoints")),
-        "unknown_capabilities": unknown,
+# Routing, credentials and ids that only mean something on this instance.
+_LOCAL_ONLY_FIELDS = frozenset(
+    {
+        "provider_id",
+        "provider_type",
+        "provider_api_type",
+        "provider_base_url",
+        "provider_reasoning_config",
+        "encrypted_api_key",
+        "extra_headers",
+        "external_model",
+        "sandbox_attachments",
+        "rag_scope",
+        "use_adapter",
+        "image_generator",
+        "run_tools_locally",
     }
+)
+
+# Browser and computer tools act on this machine's UI, which the remote cannot reach.
+_LOCAL_UI_TOOL_NAMES = frozenset({"computer"})
 
 
 def handshake_url(base_url: str) -> str:
-    """Absolute handshake URL from a connection base URL (``.../v1`` or the host root)."""
-    root = str(base_url or "").strip().rstrip("/")
-    if root.lower().endswith("/v1"):
-        root = root[: -len("/v1")]
-    return root + CAPABILITIES_URL_PATH
+    return _native_server_path(base_url, CAPABILITIES_PATH)
 
 
-def decorate_model_rows(
-    rows: Iterable[Any],
-    *,
-    capabilities: dict[str, bool],
-    instance_id: str = "",
-) -> list[Any]:
-    """Add the Unsloth metadata block to ``/v1/models`` rows so a peer can tell.
-
-    Only ever called on this server's own catalog; a row that is not a dict passes
-    through untouched rather than failing an otherwise healthy listing.
-    """
-    names = capability_names(capabilities)
-    decorated: list[Any] = []
-    for row in rows:
-        if not isinstance(row, dict):
-            decorated.append(row)
-            continue
-        block: dict[str, Any] = {
-            "protocol_version": PROTOCOL_VERSION,
-            "capabilities": names,
-        }
-        if instance_id:
-            block["instance_id"] = instance_id
-        out = dict(row)
-        out[MODEL_ROW_KEY] = block
-        decorated.append(out)
-    return decorated
+def chat_url(base_url: str) -> str:
+    return _native_server_path(base_url, "/v1/chat/completions")
 
 
-def _positive_int(value: Any) -> Optional[int]:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return int(value) if value > 0 else None
+def build_handshake(*, studio_version: str, tools: bool) -> dict[str, Any]:
+    return {
+        "object": HANDSHAKE_OBJECT,
+        "protocol_version": PROTOCOL_VERSION,
+        "studio_version": studio_version,
+        "capabilities": {"tools": bool(tools)},
+    }
 
 
-def remote_unsloth_model_capabilities(models: Iterable[Any]) -> list[dict[str, Any]]:
-    """Map advertised model rows onto ProviderModelCapabilityInfo-shaped entries.
+def handshake_runs_tools(body: Any) -> bool:
+    """Only an explicit ``tools: true`` from a versioned handshake counts."""
+    if not isinstance(body, dict) or body.get("object") != HANDSHAKE_OBJECT:
+        return False
+    version = body.get("protocol_version")
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        return False
+    capabilities = body.get("capabilities")
+    return isinstance(capabilities, dict) and capabilities.get("tools") is True
 
-    Rows without the Unsloth block are skipped on purpose: a server that did not
-    advertise must not be credited with capabilities it never claimed.
-    """
-    entries: list[dict[str, Any]] = []
-    for row in models:
-        if not isinstance(row, dict):
-            continue
-        block = row.get(MODEL_ROW_KEY)
-        model_id = row.get("id")
-        if not isinstance(block, dict) or not isinstance(model_id, str) or not model_id.strip():
-            continue
-        caps = block.get("capabilities")
-        known = {c for c in (caps if isinstance(caps, list) else []) if isinstance(c, str)}
-        entry: dict[str, Any] = {"id": model_id.strip()}
-        modalities = row.get("input_modalities")
-        if isinstance(modalities, list):
-            cleaned = [m for m in modalities if isinstance(m, str) and m.strip()]
-            if cleaned:
-                entry["input_modalities"] = cleaned
-        tokens = _positive_int(row.get("max_output_tokens")) or _positive_int(
-            row.get("context_window")
+
+async def remote_runs_tools(http: httpx.AsyncClient, base_url: str, headers: dict) -> bool:
+    """Cached per (base URL, credential); any failure means this instance keeps running tools."""
+    credential = hashlib.sha256(json.dumps(sorted(headers.items())).encode("utf-8")).hexdigest()
+    key = (base_url, credential)
+    now = time.monotonic()
+    cached = _probe_cache.get(key)
+    if cached is not None and now - cached[0] < _PROBE_TTL_S:
+        return cached[1]
+    try:
+        response = await http.get(
+            handshake_url(base_url),
+            headers = headers,
+            timeout = _PROBE_TIMEOUT,
+            follow_redirects = False,
         )
-        if tokens:
-            entry["max_output_tokens"] = tokens
-        entry["supported_parameters"] = sorted(known)
-        entries.append(entry)
-    return entries
+        runs = response.status_code == 200 and handshake_runs_tools(response.json())
+    except Exception:
+        runs = False
+    for stale in [k for k, (at, _) in _probe_cache.items() if now - at >= _PROBE_TTL_S]:
+        _probe_cache.pop(stale, None)
+    _probe_cache[key] = (now, runs)
+    return runs
 
 
-# Why a probe did not produce a handshake. Kept distinct because the UI has to say different
-# things: an older peer is fine to keep using, an offline one is not, and a key that does not
-# work needs fixing before anything else does.
-PROBE_ADVERTISED = "advertised"
-PROBE_NO_HANDSHAKE = "no_handshake"
-PROBE_UNAUTHORIZED = "unauthorized"
-PROBE_UNREACHABLE = "unreachable"
+def _local_ui_tool_names() -> frozenset:
+    from core.inference.browser_agent import BROWSER_TOOL_NAMES
+    return _LOCAL_UI_TOOL_NAMES | BROWSER_TOOL_NAMES
 
 
-async def probe_remote_instance_status(
-    base_url: str,
-    api_key: Optional[str] = None,
-    *,
-    timeout: float = 8.0,
-    client: Any = None,
-) -> tuple[str, Optional[dict[str, Any]]]:
-    """``(status, handshake)`` from a peer; the status is why there is no handshake.
+def relay_body(payload: Any, model: str) -> dict[str, Any]:
+    body = payload.model_dump(mode = "json", exclude_none = True)
+    body = {k: v for k, v in body.items() if not k.startswith("_") and k not in _LOCAL_ONLY_FIELDS}
+    body["model"] = model
+    enabled = body.get("enabled_tools")
+    if isinstance(enabled, list):
+        local_ui = _local_ui_tool_names()
+        body["enabled_tools"] = [name for name in enabled if name not in local_ui]
+    return body
 
-    ``base_url`` arrives already through ``validate_provider_base_url`` (SSRF/metadata
-    guards), same as every other provider listing call. Nothing here raises: a missing route
-    (pre-handshake build), an auth failure or a dead host all answer with a status, so the
-    caller can still fall back to ``/v1/models`` discovery and simply advertise less.
-    """
-    url = handshake_url(base_url)
-    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-    owns_client = client is None
+
+def relay_sse_line(line: str, on_approval: Callable[[str], None]) -> str:
+    """Records approvals the remote parks and drops browser actions aimed at this machine's UI."""
+    if not line.startswith("data:"):
+        return line
+    raw = line[5:].strip()
+    if not raw.startswith("{"):
+        return line
     try:
-        http = client if client is not None else _new_async_client(timeout)
-        try:
-            response = await http.get(url, headers = headers)
-        finally:
-            # Only close what we opened; a caller's client stays usable for the listing too.
-            if owns_client:
-                aclose = getattr(http, "aclose", None)
-                if aclose is not None:
-                    with contextlib.suppress(Exception):
-                        await aclose()
-    except Exception as exc:  # noqa: BLE001 - any transport failure means "unknown"
-        logger.debug("remote Unsloth handshake failed for %s: %s", url, exc)
-        return PROBE_UNREACHABLE, None
-    status_code = getattr(response, "status_code", 0)
-    if status_code in (401, 403):
-        return PROBE_UNAUTHORIZED, None
-    if status_code != 200:
-        return PROBE_NO_HANDSHAKE, None
+        payload = json.loads(raw)
+    except ValueError:
+        return line
+    if not isinstance(payload, dict):
+        return line
+    approval_id = payload.get("approval_id")
+    if payload.get("type") == "tool_start" and isinstance(approval_id, str) and approval_id:
+        on_approval(approval_id)
+    if "browser_action" not in payload:
+        return line
+    payload.pop("browser_action")
+    return "data: " + json.dumps(payload, separators = (",", ":"))
+
+
+class RemoteUnslothError(RuntimeError):
+    pass
+
+
+def _error_message(status_code: int, text: str) -> str:
     try:
-        payload = response.json()
-    except Exception:  # noqa: BLE001 - a proxy's HTML page is not a handshake
-        return PROBE_NO_HANDSHAKE, None
-    handshake = normalize_handshake(payload)
-    if handshake is None:
-        return PROBE_NO_HANDSHAKE, None
-    return PROBE_ADVERTISED, handshake
+        body = json.loads(text)
+    except ValueError:
+        body = None
+    detail = None
+    if isinstance(body, dict):
+        error = body.get("error")
+        detail = error.get("message") if isinstance(error, dict) else body.get("detail")
+    if not isinstance(detail, str) or not detail.strip():
+        detail = text.strip()[:300] or f"HTTP {status_code}"
+    return f"Remote Unsloth returned {status_code}: {detail}"
 
 
-def _new_async_client(timeout: float):
-    import httpx
-    return httpx.AsyncClient(timeout = timeout, follow_redirects = False)
+async def stream_remote_chat(
+    http: httpx.AsyncClient, base_url: str, headers: dict, body: dict, timeout: httpx.Timeout
+) -> AsyncIterator[str]:
+    """Yields the remote's SSE ``data:`` lines unchanged."""
+    async with http.stream(
+        "POST",
+        chat_url(base_url),
+        headers = {**headers, "Accept": "text/event-stream"},
+        json = body,
+        timeout = timeout,
+        follow_redirects = False,
+    ) as response:
+        if response.status_code != 200:
+            text = (await response.aread()).decode("utf-8", "replace")
+            raise RemoteUnslothError(_error_message(response.status_code, text))
+        async for line in response.aiter_lines():
+            if line.startswith("data:"):
+                yield line
+
+
+# approval_id -> (account, base URL, headers): Approve/Deny in this UI is answered by the remote.
+_pending_approvals: dict[str, tuple[str, str, dict]] = {}
+
+
+def remember_approval(approval_id: str, account_id: str, base_url: str, headers: dict) -> None:
+    _pending_approvals[approval_id] = (account_id, base_url, dict(headers))
+
+
+def forget_approval(approval_id: str) -> None:
+    _pending_approvals.pop(approval_id, None)
+
+
+async def forward_approval_call(
+    http: httpx.AsyncClient, approval_id: Optional[str], account_id: str, path: str, body: dict
+) -> Optional[tuple[int, Any]]:
+    """``None`` when the approval is not a remote one this account started."""
+    target = _pending_approvals.get(approval_id or "")
+    if target is None or target[0] != account_id:
+        return None
+    _, base_url, headers = target
+    response = await http.post(
+        _native_server_path(base_url, path),
+        headers = headers,
+        json = body,
+        timeout = _PROBE_TIMEOUT,
+        follow_redirects = False,
+    )
+    try:
+        content = response.json()
+    except ValueError:
+        content = {"detail": response.text[:300]}
+    return response.status_code, content

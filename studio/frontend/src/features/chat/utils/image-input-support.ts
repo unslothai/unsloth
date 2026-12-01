@@ -21,7 +21,6 @@ export function getImageInputUnavailableReason({
   activeModel,
   isExternalModel,
   externalSupportsVision,
-  externalRefusalReason,
   externalModelLabel,
   loadedIsMultimodal,
   modelLoaded,
@@ -33,8 +32,6 @@ export function getImageInputUnavailableReason({
   isExternalModel: boolean;
   // null/undefined means unknown (default-allow); external models are not in runtime.models[].
   externalSupportsVision?: boolean | null;
-  // The remote instance said so itself, which outranks a guess about one of its slugs.
-  externalRefusalReason?: string | null;
   externalModelLabel?: string | null;
   loadedIsMultimodal: boolean;
   modelLoaded: boolean;
@@ -44,8 +41,6 @@ export function getImageInputUnavailableReason({
   mmprojFallbackReason?: MmprojFallbackReason | null;
 }): string | null {
   if (isExternalModel) {
-    // A peer that advertised "no images" means the whole instance, not one model slug.
-    if (externalRefusalReason) return externalRefusalReason;
     const explicitlyNonVision =
       externalSupportsVision === false ||
       (activeModel &&

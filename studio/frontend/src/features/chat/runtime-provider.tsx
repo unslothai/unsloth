@@ -471,7 +471,6 @@ class VisionImageAdapter implements AttachmentAdapter {
       externalSupportsVision = providerModelSupportsVision(
         provider?.providerType,
         externalSelection.modelId,
-        provider?.id,
       );
       externalModelLabel = externalSelection.modelId;
     }
@@ -1227,7 +1226,6 @@ export function pythonToolRunsInStudio(
     providerModelSupportsStudioTools(
       provider.providerType,
       external.modelId,
-      provider.id,
     ) !== true
   ) {
     return false;
