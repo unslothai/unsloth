@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Promotes text tool calls for declared tools only; unmatched output is never deleted."""
+"""Promotes text tool calls for declared tools only; unmatched output is never deleted. Opt out:
+auto_heal_tool_calls false or UNSLOTH_DISABLE_TOOL_CALL_HEALING=1; UNSLOTH_DISABLE_SINGLE_PARAM_HEAL=1
+turns off only the garbled-opener repair for single string parameter tools."""
 
 import bisect
 import functools
@@ -486,6 +488,7 @@ _WRAP_OPEN = "<tool_call>"
 _WRAP_CLOSE_TAG = "</tool_call>"
 _XML_FUNC_CLOSE = "</function>"
 _XML_PARAM_CLOSE = "</parameter>"
+# Header that kept the tool name: <function=NAME>, cut <function=NAME= / : / EOL, <=NAME>, <NAME>.
 _SP_HEAD_RE = re.compile(
     r"(<tool_call>\s*)?(?:"
     r"<function=([\w-]+)(?:[=:]([\w-]+)>|(>)|[=:]?(?=[^\S\n]*\n))"
@@ -493,6 +496,7 @@ _SP_HEAD_RE = re.compile(
     r"|<parameter=([\w-]+)>(?=[^\S\n]*\n[^\S\n]*<parameter=)"
     r")[^\S\n]*\n?"
 )
+# Garbled opener line naming the key or tool: <parameter=T> <=T> <T> =T> T> T: T.
 _SP_OPENER_RE = re.compile(
     r"[^\S\n]*(?:"
     r"<(?:parameter|function)[=>]?([\w-]+)>"
