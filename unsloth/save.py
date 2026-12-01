@@ -2700,7 +2700,7 @@ _DIRECT_CONVERT_OUTTYPES = ("f32", "f16", "bf16", "q8_0")
 
 
 def _gguf_drops_bf16() -> bool:
-    """Whether a bf16 GGUF conversion is lowered to f16. llama.cpp's converter and llama-quantize run on the CPU, so a bf16 GGUF needs no bf16 GPU: a bf16 model keeps bf16 on a CPU-only, XPU, NPU or pre-Ampere host, where f16 would write |w| > 65504 as inf and flush tiny weights to zero. UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK=1 restores the old drop to f16 on hardware without bf16."""
+    """True only under UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK=1 on hardware without bf16 (or when the probe fails). The GGUF tools run on the CPU, so a bf16 GGUF needs no bf16 GPU; f16 would turn |w| > 65504 into inf and tiny weights into zero."""
     if os.environ.get("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", "0") != "1":
         return False
     try:
@@ -4892,7 +4892,7 @@ def _hub_cache_directory():
 
 
 def _gguf_source_dtype(model):
-    """The initial-conversion dtype `save_to_gguf` will derive from the model. `estimate_gguf_export_bytes` omits a requested output EQUAL to the initial conversion, since that file is already on disk and gets no quantize pass, so the preflight must name the same dtype the export will. Told "f16" for a bf16 model asked for `["f16", "q4_k_m"]` it charges the f16 file as the intermediate and nothing else, while `save_to_gguf` writes a bf16 intermediate AND a separate f16 output: one whole checkpoint unaccounted for (15.3GB on Qwen3-8B). Mirrors `save_to_gguf` step for step, ending in the same `_gguf_drops_bf16` drop to f16, and returns "f16" whenever anything cannot be read."""
+    """The initial-conversion dtype `save_to_gguf` will use, including its bf16 drop. It must match: `estimate_gguf_export_bytes` omits a requested output equal to that dtype, so a mismatch undercounts a whole checkpoint."""
     try:
         model_dtype = dtype_from_config(model.config)
         if type(model_dtype) is str:
@@ -4934,7 +4934,7 @@ def _preflight_gguf_disk(
             first_conversion = _choose_first_conversion(
                 methods, model_dtype, has_imatrix = has_imatrix
             )
-        # save_to_gguf drops a bf16 initial conversion to f16 (only under UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK=1 on hardware without bf16) AFTER resolving one, so the drop must be applied after both branches, not only in the resolver. The estimate omits an output equal to the initial conversion, so ["bf16"] at first_conversion "bf16" was priced as one file while the drop writes f16 plus bf16: 15.3GB missing on Qwen3-8B.
+        # Runs after both branches: a caller-supplied "bf16" never reaches _choose_first_conversion.
         if first_conversion == "bf16" and _gguf_drops_bf16():
             first_conversion = "f16"
         need = estimate_gguf_export_bytes(

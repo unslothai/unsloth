@@ -2965,7 +2965,6 @@ class TestTheGgufPreflightIsToldTheModelDtype:
         assert S._gguf_source_dtype(self._Model(self._Config(torch.float16))) == "f16"
 
     def test_hardware_without_bf16_keeps_bf16_like_the_exporter(self, monkeypatch):
-        """The converter runs on the CPU, so a bf16 model is converted at bf16 on any host."""
         import torch
 
         monkeypatch.delenv("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", raising = False)
@@ -3171,7 +3170,6 @@ class TestAnUnsupportedBF16IsNormalizedBeforeEstimating:
 
     @pytest.mark.parametrize("first_conversion", ["bf16", None])
     def test_hardware_without_bf16_is_priced_at_bf16(self, sized, monkeypatch, first_conversion):
-        """The exporter keeps bf16 on any host by default, so the preflight prices bf16."""
         monkeypatch.delenv("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", raising = False)
         monkeypatch.setattr(S.torch.cuda, "is_bf16_supported", lambda: False)
         self._run(first_conversion)
@@ -3181,7 +3179,6 @@ class TestAnUnsupportedBF16IsNormalizedBeforeEstimating:
     def test_hardware_without_bf16_is_priced_at_f16_under_the_fallback(
         self, sized, monkeypatch, first_conversion
     ):
-        """None goes through `_choose_first_conversion`, which returns "bf16" too."""
         monkeypatch.setenv("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", "1")
         monkeypatch.setattr(S.torch.cuda, "is_bf16_supported", lambda: False)
         self._run(first_conversion)

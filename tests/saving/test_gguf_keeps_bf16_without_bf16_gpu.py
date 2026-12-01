@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A bf16 model's GGUF stays bf16 on hosts without a bf16 GPU (CPU-only, XPU, NPU, pre-Ampere).
-
-llama.cpp's converter and llama-quantize run on the CPU, so the GPU's bf16 support has no bearing on a
-bf16 GGUF. The export used to lower a bf16 conversion to f16 there, which writes |w| > 65504 as inf and
-flushes weights under 6e-8 to zero. UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK=1 restores that drop."""
-
 from __future__ import annotations
 
 import contextlib
