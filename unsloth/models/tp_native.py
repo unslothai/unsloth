@@ -2450,10 +2450,8 @@ def _experts_reduce(y, group):
     return _ReduceFromTP.apply(y, group)
 
 
-# Eager CUDA only: there index_put_ accumulate sorts the indices and sums each row in opmath, so it repeats
-# bit for bit where index_add_ / index_select's backward use atomics. CPU is the reverse (index_put_ uses
-# parallel atomics in the storage dtype; index_add_ is serial), so other devices keep the index_* ops.
-# Inductor lowers both to an atomic scatter, so compiled code needs torch.use_deterministic_algorithms.
+# Eager CUDA index_put_ accumulate sorts and sums in opmath (bitwise repeatable); CPU index_put_ uses storage-dtype
+# atomics while index_add_ is serial, so other devices keep index_*. Inductor makes both atomic scatters.
 def _rows_gather(x, index):
     """x.index_select(0, index); on CUDA x[index], whose backward is the sorted accumulate."""
     if x.device.type != "cuda":

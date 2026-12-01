@@ -357,7 +357,7 @@ def _ep_experts_chunked(shard, prior, dense, got_x, row, ic, wc, rows):
             yc = _ep_expert_chunk(*args)
         if y_got is None:
             y_got = yc.new_zeros((got_x.shape[0], yc.shape[-1]))
-        _tpn()._rows_add_(y_got, row[part], yc)  # not index_add_: CUDA atomics are order-dependent
+        _tpn()._rows_add_(y_got, row[part], yc)
     shard.chunked_calls = getattr(shard, "chunked_calls", 0) + 1
     return y_got
 
