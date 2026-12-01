@@ -8339,14 +8339,17 @@ def test_a_count_prices_one_picture_where_the_template_marks_one(monkeypatch):
     turn = {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "what"}]}
 
     def _render(messages, images, **_kwargs):
-        rendered.append((sum(len(m["content"]) == 2 for m in messages), images))
+        rendered.append(([[p["type"] for p in m["content"]] for m in messages], images))
         return "placeholder describe this picture", None, None
 
     backend._render_vlm_prompt = _render
     old, new = object(), object()
 
-    assert backend.count_chat_tokens([turn, turn], images = [old, new]) == 524
-    assert rendered == [(1, [new])]
+    from core.inference.mcp_images import placeholder_turn
+
+    # Trimmed before the merge, as generation does: the tool picture's turn drains away.
+    assert backend.count_chat_tokens([placeholder_turn(1), turn], images = [old, new]) == 524
+    assert rendered == [([["image", "text"]], [new])]
 
 
 def _soft_token_processor(monkeypatch):

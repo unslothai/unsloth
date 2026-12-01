@@ -8216,12 +8216,14 @@ class MLXInferenceBackend:
         system_prompt,
         image,
         video = 0,
+        images = (),
     ):
         """The turns this request renders, whichever way its reply is decoded."""
         if (self._is_vlm or self._reads_vision_input()) and (image is not None or video):
             from core.inference.chat_template_helpers import (
                 chat_render_target as _chat_render_target,
             )
+
             full_messages = messages_with_attached_image(
                 messages,
                 system_prompt = system_prompt,
@@ -8232,6 +8234,9 @@ class MLXInferenceBackend:
                 image = int(image is not None),
                 video = video,
             )
+            if len(images) > 1 and not self._multi_image_marker:
+                # Generation serves the newest picture alone, trimmed before the merge.
+                trim_image_turns(full_messages, images, limit = 1, keep = (len(images) - 1,))
             full_messages = coalesce_consecutive_user_turns(full_messages)
         else:
             full_messages = self._with_system_prompt(messages, system_prompt)
@@ -8254,11 +8259,9 @@ class MLXInferenceBackend:
         if self._model is None:
             raise RuntimeError("No model loaded")
         images = list(images or ())
-        full_messages = self._conversation_to_render(messages, system_prompt, images or None)
-        if len(images) > 1 and not self._multi_image_marker:
-            # Generation serves the newest picture alone.
-            full_messages = list(full_messages)
-            trim_image_turns(full_messages, images, limit = 1, keep = (len(images) - 1,))
+        full_messages = self._conversation_to_render(
+            messages, system_prompt, images or None, images = images
+        )
 
         if self._is_vlm:
             # One image per marker, else the structured-item check raises.

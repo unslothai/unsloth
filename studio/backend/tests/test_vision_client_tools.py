@@ -1769,7 +1769,18 @@ def test_each_compare_pane_applies_its_own_adapter_state_on_an_image_turn(monkey
     assert events[1::2] == [("generate", True)] * 2
 
 
-def test_an_image_sent_apart_from_its_question_renders_on_a_strict_template():
+_QUESTION = {"type": "text", "text": "what is in this picture"}
+
+
+@pytest.mark.parametrize(
+    "turns, merged",
+    [
+        ([[{"type": "image"}], "what is in this picture"], [{"type": "image"}, _QUESTION]),
+        (["what is in this picture", [{"type": "image"}]], [_QUESTION, {"type": "image"}]),
+    ],
+    ids = ["image_first", "question_first"],
+)
+def test_an_image_sent_apart_from_its_question_renders_on_a_strict_template(turns, merged):
     backend, seen = _vision_probe()
     processor = backend.models["vision-tools"]["processor"]
     plain = type(processor).apply_chat_template
@@ -1784,13 +1795,10 @@ def test_an_image_sent_apart_from_its_question_renders_on_a_strict_template():
     try:
         _drain(
             backend,
-            messages = [
-                {"role": "user", "content": [{"type": "image"}]},
-                {"role": "user", "content": "what is in this picture"},
-            ],
+            messages = [{"role": "user", "content": turn} for turn in turns],
         )
     finally:
         type(processor).apply_chat_template = plain
 
     [user] = [m for m in seen["messages"] if m["role"] == "user"]
-    assert [p["type"] for p in user["content"]] == ["image", "text"]
+    assert user["content"] == merged

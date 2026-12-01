@@ -2450,6 +2450,9 @@ class InferenceBackend:
 
         # History first, attachment last: pixels bind to markers in order.
         attached = list(images or []) + ([image] if image is not None else [])
+        if attached:
+            # A picture sent apart from its question: strict templates (Gemma 3) reject two user turns in a row.
+            messages = coalesce_consecutive_user_turns(messages)
         user_message = last_user_text(messages)
         continue_partial = trailing_assistant_text(messages) if continue_final_message else None
 
@@ -2478,7 +2481,6 @@ class InferenceBackend:
                 attached = pixels_in_marker_order(
                     vision_messages, _prior_markers, list(images or []), image
                 )
-            vision_messages = coalesce_consecutive_user_turns(vision_messages)
             if bool(tools) or has_tool_history or folded_system:
                 # The conversation the LAST render used, not the no-tools probe's (#10092).
                 rendered_with: dict = {"messages": vision_messages}

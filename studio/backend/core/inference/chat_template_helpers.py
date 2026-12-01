@@ -2809,7 +2809,15 @@ def merge_user_content(a: Any, b: Any) -> Any:
             return list(c)
         return [{"type": "text", "text": str(c)}]
 
-    return _parts(a) + _parts(b)
+    def _text(part: Any) -> Any:
+        return part.get("text") if isinstance(part, dict) and part.get("type") == "text" else None
+
+    head, tail = _parts(a), _parts(b)
+    if head and tail and isinstance(_text(head[-1]), str) and isinstance(_text(tail[0]), str):
+        # Templates concatenate text parts bare, which would glue the two turns' words together.
+        seam = {**head[-1], "text": _text(head[-1]) + "\n\n" + _text(tail[0])}
+        return [*head[:-1], seam, *tail[1:]]
+    return head + tail
 
 
 def coalesce_consecutive_user_turns(messages: list[dict]) -> list[dict]:

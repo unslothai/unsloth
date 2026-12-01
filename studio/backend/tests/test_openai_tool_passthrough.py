@@ -10662,6 +10662,11 @@ class TestMergeUserContent:
             {"type": "text", "text": "and this?"},
         ]
 
+    def test_text_parts_meeting_at_the_seam_keep_a_blank_line(self):
+        img = {"type": "image"}
+        out = _merge_user_content([img, {"type": "text", "text": "receipt."}], "Total?")
+        assert out == [img, {"type": "text", "text": "receipt.\n\nTotal?"}]
+
 
 class TestCoalesceConsecutiveUserTurns:
     def test_merges_two_string_user_turns(self):
