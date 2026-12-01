@@ -635,12 +635,28 @@
       "reason": "Imports the fixed literal peft.utils.transformers_weight_conversion held in a local."
     },
     {
+      "file": "unsloth/kernels/triton_launch.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "4f2935f5fc1da26f",
+      "count": 1,
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
+    },
+    {
       "file": "unsloth/models/_async_grpo_rollout/_unsloth_async_grpo_rollout.py",
       "rule": "dynamic-import",
       "sink": "import_module",
       "digest": "59e72c01edb14c86",
       "count": 2,
       "reason": "Imports the module name the parent read from TRL's own async_grpo module (async_module.__name__), passed to the spawned rollout child; never user input."
+    },
+    {
+      "file": "unsloth/models/_block_compile.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "4f2935f5fc1da26f",
+      "count": 1,
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
     },
     {
       "file": "unsloth/models/_decision_common.py",
@@ -825,6 +841,14 @@
       "digest": "9a08f32d1af83ea3",
       "count": 1,
       "reason": "Reached only after the trust_remote_code gate in _resolve_module_class raises for an untrusted non sentence_transformers class."
+    },
+    {
+      "file": "unsloth/optimizers/state_offload.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "4f2935f5fc1da26f",
+      "count": 1,
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
     },
     {
       "file": "unsloth/save.py",

@@ -949,13 +949,30 @@ _eager_kernel = lambda kernel: kernel
 _SAVE_OUTPUT = os.environ.get("UNSLOTH_RMSNORM_SAVE_OUTPUT", "0") == "1"
 
 
+_SAVE_OUTPUT_EPOCH = 0
+
+
+def invalidate_save_output_cache():
+    """Recheck cached save-output verdicts. Call after in-place norm-weight writes outside an optimizer step."""
+    global _SAVE_OUTPUT_EPOCH
+    _SAVE_OUTPUT_EPOCH += 1
+
+
+def _invalidate_after_load(module, incompatible_keys):
+    invalidate_save_output_cache()
+
+
+def _watch_loads(layernorm):
+    if "_unsloth_save_output_load_hook" not in layernorm.__dict__:
+        layernorm.register_load_state_dict_post_hook(_invalidate_after_load)
+        layernorm.__dict__["_unsloth_save_output_load_hook"] = True
+
+
 def _save_output_ok(W, gemma, dtype):
     # Y / W needs |W| (|1 + W| for Gemma) clear of 0 and fp16 Y not subnormal.
-    # Fused optimizer steps skip the _version bump; _OPTIMIZER_STEPS covers them.
     if torch.is_inference(W):
-        # Inference tensors have no version counter to key the cache on: save X.
         return False
-    key = (_kernel_utils._OPTIMIZER_STEPS, W._version, W.data_ptr(), gemma, dtype)
+    key = (_kernel_utils._OPTIMIZER_STEPS, _SAVE_OUTPUT_EPOCH, gemma, dtype)
     cached = getattr(W, "_unsloth_save_output", None)
     if cached is not None and cached[0] == key:
         return cached[1]
@@ -1148,6 +1165,8 @@ def fast_rms_layernorm(
         layernorm.variance_epsilon if hasattr(layernorm, "variance_epsilon") else layernorm.eps
     )
     if not torch.compiler.is_compiling():
+        if save_output and _SAVE_OUTPUT:
+            _watch_loads(layernorm)
         return Fast_RMS_Layernorm.apply(X, W, eps, gemma, save_output, reuse_grad)
     if (
         not _TRACEABLE

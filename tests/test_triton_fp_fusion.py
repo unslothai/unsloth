@@ -59,6 +59,13 @@ def _launch_sites():
             ):
                 yield f"{rel}:{node.lineno}:{helper}", node
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Subscript):
+                # Not launches: `refs[1]()` (a launch always passes arguments) and `table["name"](...)`
+                # (a grid is a tuple or callable, never a string key).
+                key = node.func.slice
+                if (not node.args and not node.keywords) or (
+                    isinstance(key, ast.Constant) and isinstance(key.value, str)
+                ):
+                    continue
                 name = ast.get_source_segment(src, node.func.value)
                 if name in _NOT_LAUNCHES.get(path.name, ()):
                     continue

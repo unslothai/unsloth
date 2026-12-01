@@ -20,6 +20,7 @@ __all__ = [
     "half_gather_enabled",
     "install_half_gather",
     "refresh_offload_half_shadows",
+    "invalidate_offload_half_shadows",
     "half_gather_stats",
 ]
 
@@ -81,27 +82,21 @@ def _shard_data(fsdp_param):
     return getattr(fsdp_param, "_sharded_param_data", None)
 
 
-def _key(fsdp_param):
-    # A float32 shard write moves one of these: version or storage of the padded buffer, DTensor or local tensor.
-    data = _shard_data(fsdp_param)
-    param = getattr(fsdp_param, "sharded_param", None)
-    local = getattr(param, "_local_tensor", None)
-    return (
-        data.data_ptr(),
-        data._version,
-        getattr(param, "_version", None),
-        None if local is None else (local.data_ptr(), local._version),
-    )
+_EPOCH = [0]
+
+
+def invalidate_offload_half_shadows(*args, **kwargs):
+    _EPOCH[0] += 1
 
 
 def _refresh(fsdp_param):
     with torch.no_grad():
         fsdp_param._unsloth_half_shadow.copy_(_shard_data(fsdp_param))
-    fsdp_param._unsloth_half_key = _key(fsdp_param)
+    fsdp_param._unsloth_half_key = _EPOCH[0]
 
 
 def _fresh(fsdp_param):
-    return getattr(fsdp_param, "_unsloth_half_key", None) == _key(fsdp_param)
+    return getattr(fsdp_param, "_unsloth_half_key", None) == _EPOCH[0]
 
 
 def refresh_offload_half_shadows(params = None):
@@ -462,4 +457,7 @@ def install_half_gather(
             _REGISTRY[id(fp.sharded_param)] = weakref.ref(fp)
     if _REGISTRY:
         _install_step_hook()
+        if not getattr(model, "_unsloth_half_gather_load_hook", False):
+            model.register_load_state_dict_post_hook(invalidate_offload_half_shadows)
+            model._unsloth_half_gather_load_hook = True
     return len(chosen)
