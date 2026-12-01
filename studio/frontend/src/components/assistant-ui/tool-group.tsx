@@ -276,12 +276,18 @@ const ToolGroupImpl: FC<
   );
   // Force the group open while any call awaits confirmation, so the prompt is never hidden.
   const toolConfirmations = useChatRuntimeStore((s) => s.toolConfirmations);
+  const toolNetworkRequests = useChatRuntimeStore((s) => s.toolNetworkRequests);
+  // A network question waits on the same card, so it unfolds the group too.
+  const awaitingAnswer = useMemo(
+    () => ({ ...toolConfirmations, ...toolNetworkRequests }),
+    [toolConfirmations, toolNetworkRequests],
+  );
   const hasPendingConfirmation = useMessageMemo(
     (message) =>
       message.parts
         .slice(startIndex, endIndex + 1)
-        .some((part) => awaitsConfirmation(part, toolConfirmations)),
-    [startIndex, endIndex, toolConfirmations],
+        .some((part) => awaitsConfirmation(part, awaitingAnswer)),
+    [startIndex, endIndex, awaitingAnswer],
   );
   const messageRunning = useAuiState(
     ({ message }) => message.status?.type === "running",
