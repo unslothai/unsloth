@@ -341,6 +341,7 @@ class ChatProject(BaseModel):
     workingFolderStatus: Optional[str] = None
     workingFolderDisplay: Optional[str] = None
     workingFolderBranch: Optional[str] = None
+    sandboxWorkingFolder: bool = False
     archived: bool = False
     createdAt: SqliteInt
     updatedAt: SqliteInt
@@ -421,6 +422,7 @@ class ChatProjectPatch(BaseModel):
     name: Optional[str] = None
     instructions: Optional[str] = None
     mcpServerIds: Optional[list[str]] = None
+    sandboxWorkingFolder: Optional[bool] = None
     archived: Optional[bool] = None
     createdAt: Optional[SqliteInt] = None
     updatedAt: Optional[SqliteInt] = None
@@ -1556,7 +1558,7 @@ def patch_project(
     current_subject: str = Depends(get_current_subject),
 ):
     patch = payload.model_dump(exclude_unset = True)
-    for field in ("name", "archived", "createdAt", "updatedAt"):
+    for field in ("name", "archived", "sandboxWorkingFolder", "createdAt", "updatedAt"):
         if field in patch and patch[field] is None:
             raise HTTPException(status_code = 400, detail = f"{field} cannot be null")
     project = update_chat_project(project_id, patch)

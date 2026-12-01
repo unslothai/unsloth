@@ -10860,6 +10860,7 @@ def _prepare_tool_launch(
     host_access_approved: bool = False,
     user_folder: bool = False,
     host_script: "str | None" = None,
+    folder_sandboxed: bool = False,
 ):
     """Fall back only when the backend is unavailable; unsafe workdirs, build failures and (outside `full`) planner errors refuse."""
     if user_folder and plan.requested_mode == "auto":
@@ -10881,8 +10882,8 @@ def _prepare_tool_launch(
             off_workdir = not user_folder,
             host_script = host_script,
         )
-    # Picked folders are host access, decided up front; a planted scan finding cannot drop it.
-    if user_folder and plan.requested_mode == "auto":
+    # Picked folders are host access unless the project keeps the sandbox; a planted scan finding cannot drop it.
+    if user_folder and not folder_sandboxed and plan.requested_mode == "auto":
         return _software_safeguards_launch(plan, "user_working_folder")
     try:
         prepared = os_sandbox.prepare_tool_launch(plan)
@@ -11700,6 +11701,18 @@ def _project_workdir_for(session_id: "str | None") -> "str | None":
     if not _usable_session_id(session_id) and not session_id.startswith(_PROJECT_SESSION_PREFIX):
         return None
     return _get_project_workdir(session_id)
+
+
+def _project_keeps_sandbox(session_id: "str | None") -> bool:
+    """Whether the owner kept the OS sandbox on for this project's chosen folder (opt-in)."""
+    if not session_id or not session_id.startswith(_PROJECT_SESSION_PREFIX):
+        return False
+    try:
+        from storage.studio_db import get_chat_project
+        project = get_chat_project(session_id[len(_PROJECT_SESSION_PREFIX) :])
+    except Exception:
+        return False
+    return bool((project or {}).get("sandboxWorkingFolder"))
 
 
 def session_runs_in_user_folder(session_id: "str | None") -> bool:
@@ -24733,6 +24746,7 @@ def _python_exec(
             _refresh_sandbox_memory_limit()
         # Managed accounts keep their own boundary as the outer contract; `confines`, not `is not None` (placeholder).
         if confinement is None or not confinement.confines:
+            chosen_folder = _is_user_project_folder(session_id, workdir)
             prepared = _prepare_tool_launch(
                 os_sandbox.ToolLaunchPlan(
                     argv = (sys.executable, "-u", tmp_path),
@@ -24745,8 +24759,9 @@ def _python_exec(
                     cancel_event = cancel_event,
                 ),
                 host_access_approved = host_access_approved and _reaches_host_paths("python", code),
-                user_folder = _is_user_project_folder(session_id, workdir),
+                user_folder = chosen_folder,
                 host_script = code,
+                folder_sandboxed = chosen_folder and _project_keeps_sandbox(session_id),
             )
             proc = os_sandbox.spawn_prepared_launch(
                 prepared, **_apply_prepared_launch(prepared, popen_kwargs)
@@ -24993,14 +25008,15 @@ def _bash_exec(
                 _active_scratch.add(_scratch_name)
         requested_mode = _requested_execution_mode(tool_execution_mode, disable_sandbox)
         host_reach_approved = host_access_approved and _reaches_host_paths("terminal", command)
-        # From the resolved workdir: a chosen project folder in Auto keeps this cmd (the syntax the request
-        # advertised) but runs it with software safeguards (_prepare_tool_launch).
+        # A chosen project folder in Auto keeps this cmd but runs it with software safeguards, unless the project keeps the sandbox.
         chosen_folder = _is_user_project_folder(session_id, workdir)
+        folder_sandboxed = chosen_folder and _project_keeps_sandbox(session_id)
+        host_folder = chosen_folder and not folder_sandboxed
         if (
             profile == "cmd_isolated"
             and requested_mode == "auto"
             and not host_reach_approved
-            and not chosen_folder
+            and not host_folder
         ):
             # Cmd is screened only by its lexer; never replayed on the host if isolation drops.
             requested_mode = "required"
@@ -25026,10 +25042,11 @@ def _bash_exec(
                 ),
                 host_access_approved = host_reach_approved,
                 user_folder = chosen_folder,
+                folder_sandboxed = folder_sandboxed,
             )
             in_mxc = profile == "cmd_isolated"
             if contained and (
-                chosen_folder
+                host_folder
                 # An MXC launch in auto replays on the host when the container fails to start.
                 or (in_mxc and requested_mode != "required")
                 or not _runs_in_os_sandbox(
