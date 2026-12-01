@@ -393,7 +393,6 @@ test("the live adapter saves identities for ordinary, approval and provider card
           kind === "provider" ? [["call_0", "provider-id"]] : [],
         ),
         toolConfirmationIdsByBackendId: new Map(),
-        // tool_start cancels a deferred partial parse of the streamed arguments (#20376).
         unparsedLiveArgs: new Set<string>(),
         toolConfirmationScopeId: "session:thread",
         resolvedThreadId: "thread",

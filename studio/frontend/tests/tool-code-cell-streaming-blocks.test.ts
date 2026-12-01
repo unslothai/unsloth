@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// #20376: while a model writes a long script into a tool call, the card pins its box to the bottom on
-// every publish. With the script as one text node that re-laid out every line each time and froze
-// WebKitGTK for seconds. The streaming card now renders the whole script in line-aligned blocks, so a
-// new token changes one block; nothing is hidden or shortened.
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as React from "react";
@@ -87,7 +83,6 @@ test("a blank line at a block edge keeps its row while streaming, with no placeh
   const html = render([...lines, "", "after"].join("\n"));
   assert.ok(html.includes(`row ${STREAMING_BLOCK_LINES - 2}\n<br/></div><div>after</div>`), html.slice(-200));
   assert.ok(!html.includes("\u200b"));
-  // A script ending in a newline at a block edge: the empty last block draws no row, like one text node.
   const ending = render([...lines, "x", ""].join("\n"));
   assert.ok(ending.endsWith("<div></div></div></div></div>") || ending.includes("x\n</div><div></div>"), ending.slice(-120));
 });

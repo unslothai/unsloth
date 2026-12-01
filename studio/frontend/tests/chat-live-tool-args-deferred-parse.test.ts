@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// #20376: streamed tool arguments are parsed once per publish, not per fragment. A turn cut by the
-// token limit ends its provisional card with tool_end and no tool_start, so tool_end must parse the
-// pending tail before it drops the buffer.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";

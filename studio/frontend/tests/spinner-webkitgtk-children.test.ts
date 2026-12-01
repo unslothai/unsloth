@@ -22,9 +22,7 @@ const rules = [...CSS.matchAll(/([^{}@;]+)\{([^{}]*)\}/g)].map((m) => ({
 const bodyOf = (selector: string) =>
   rules.find((r) => r.selector === selector)?.body ?? "";
 
-// Only where the launch composites: with compositing off nothing wobbles, and turning the children
-// re-lays out the icon every frame (#20376). The class comes from the shell's acceleration policy,
-// not from webkit-cpu-paint, which is also set for Skia's CPU path with compositing on.
+// Gate on webkit-no-compositing, not webkit-cpu-paint: Skia's CPU path sets that one while compositing.
 const DESKTOP = "html.tauri.render-linux:not(.webkit-no-compositing)";
 
 test("the desktop app rotates the children of a spinning svg, not the svg", () => {

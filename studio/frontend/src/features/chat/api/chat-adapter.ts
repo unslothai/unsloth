@@ -6356,7 +6356,6 @@ export function createOpenAIStreamAdapter(
       };
       // The backend streams partial arguments; this accumulates them for the live parse.
       const liveArgsTextById = new Map<string, string>();
-      // Cards whose streamed arguments grew since their last partial parse (see flushLiveToolArgs).
       const unparsedLiveArgs = new Set<string>();
       // A dropped card gives its id back: holding it makes the next round's mint skip a number it then reuses.
       const releaseStreamedCard = (partId: string): void => {
@@ -6505,13 +6504,11 @@ export function createOpenAIStreamAdapter(
             })) ?? []);
       // A spoken reply's audio, kept apart from the text so the player renders on its own.
       let spokenReplyPart: { type: "text"; text: string } | null = null;
-      // Parsed once per publish, not per fragment: the parse walks the whole text, O(n²) per call (#20376).
-      // Live previews keep it under ~20% of the main thread, never lagging more than MAX_HELD_CHARS (Stop keeps
-      // the last preview); final builds always parse.
+      // Previews cap parse cost at ~20% of main-thread time, lagging at most MAX_HELD_CHARS; final builds always parse.
       let livePreviewBuild = false;
       let nextLiveArgsParseAt = 0;
       let unparsedLiveArgsChars = 0;
-      // A skipped parse asks the run's publish gate for a trailing publish, or a pause would leave it stale.
+      // A skipped parse must hold the publish gate, or a pause leaves the preview stale.
       let deferLiveArgsParse = (): void => {};
       const parseLiveToolArgsFor = (id: string): void => {
         unparsedLiveArgs.delete(id);
@@ -7990,7 +7987,6 @@ export function createOpenAIStreamAdapter(
                       (p) => p.toolCallId === liveId,
                     );
                     if (hasCard) {
-                      // Parsed at publish (buildAssistantContent), not per fragment; a held one rides the trailing publish.
                       unparsedLiveArgs.add(liveId);
                       unparsedLiveArgsChars += fragment.length;
                       // Pace previews only; tool events carry state, so they stay ungated.
@@ -8134,7 +8130,7 @@ export function createOpenAIStreamAdapter(
                   }
                   useChatRuntimeStore.getState().clearToolLiveOutput(liveKey);
                   runToolLiveOutputKeys.delete(liveKey);
-                  // A cut turn ends a provisional card without tool_start: keep its unparsed argument tail.
+                  // A cut turn ends a card with no tool_start: parse its pending argument tail before the buffer goes.
                   if (unparsedLiveArgs.has(id)) parseLiveToolArgsFor(id);
                   liveArgsTextById.delete(id);
                   const idx = toolCallParts.findIndex(

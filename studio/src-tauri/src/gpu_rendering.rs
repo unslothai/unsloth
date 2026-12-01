@@ -237,8 +237,7 @@ pub struct LaunchState {
     cpu_painting: AtomicBool,
     /// WebKitGTK before 2.54, which composites with TextureMapper (Linux only).
     pub legacy_compositor: bool,
-    /// The web view runs with hardware acceleration Never, so nothing is composited (Linux only).
-    /// Narrower than `cpu_painting`, which is also true for Skia's CPU path with compositing on.
+    /// Acceleration Never (Linux only); not implied by `cpu_painting`, which Skia's CPU path can set while compositing.
     compositing_off: AtomicBool,
     flag_cleared: AtomicBool,
 }
@@ -272,7 +271,6 @@ impl LaunchState {
         !self.cpu_painting.swap(true, Ordering::SeqCst)
     }
 
-    /// The web view's acceleration policy is Never, read once GTK is up.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn note_compositing_off(&self) {
         self.compositing_off.store(true, Ordering::SeqCst);
@@ -546,7 +544,6 @@ mod tests {
         assert!(quiet.note_cpu_painting());
         assert!(!quiet.note_cpu_painting());
         assert!(status(&quiet, GpuRendering::Auto).cpu_painting);
-        // CPU painting alone (Skia's CPU path can still composite) is not compositing off.
         assert!(!status(&launch, GpuRendering::Auto).compositing_off);
         assert_eq!(
             serde_json::to_value(status(&launch, GpuRendering::Auto)).unwrap()["compositingOff"],

@@ -24,7 +24,7 @@ const SHIKI_THEME = ["github-light", "github-dark"] as [
 ];
 /** Within this many px of the bottom counts as following the stream. */
 const PIN_SLACK_PX = 40;
-/** Streaming scripts render in keyed blocks of this many lines, so a token re-lays out one block on pin (#20376). */
+/** Lines per keyed block: a streamed token re-lays out one block, not the whole script (#20376). */
 export const STREAMING_BLOCK_LINES = 16;
 
 export function streamingBlocks(text: string): { key: number; text: string }[] {
