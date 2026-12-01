@@ -561,8 +561,14 @@ def test_llama_rope_freqs_tensor_is_restored(tmp_path, dense, known):
     _write_llama_gguf(tmp_path / "tiny.gguf", rope_freqs = factors.numpy())
 
     @gp.gguf_packed_config_scope
-    def load(model_name, gguf_file = None, gguf_packed = False):
-        config = gp.gguf_packed_quantization_config() if gguf_packed else GgufConfig(dequantize = True)
+    def load(
+        model_name,
+        gguf_file = None,
+        gguf_packed = False,
+    ):
+        config = (
+            gp.gguf_packed_quantization_config() if gguf_packed else GgufConfig(dequantize = True)
+        )
         with gp.gguf_packed_load() if gguf_packed else contextlib.nullcontext():
             model = AutoModelForCausalLM.from_pretrained(
                 model_name, gguf_file = gguf_file, dtype = torch.float32, quantization_config = config

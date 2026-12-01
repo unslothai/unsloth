@@ -5872,6 +5872,7 @@ def _packed_gguf_requant_note(model, quantization_methods):
     if not coarse or not getattr(model, "peft_config", None):
         return None
     from unsloth.models.gguf_packed import is_gguf_packed_model
+
     if not is_gguf_packed_model(model):
         return None
     return (

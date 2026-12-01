@@ -782,7 +782,13 @@ def gguf_packed_config_scope(fn):
     return wrapper
 
 
-def _llama3_rope_factors(inv_freq, factor, low = 1.0, high = 4.0, context = 8192):
+def _llama3_rope_factors(
+    inv_freq,
+    factor,
+    low = 1.0,
+    high = 4.0,
+    context = 8192,
+):
     """What llama.cpp's converter stores in `rope_freqs.weight` for Llama 3 scaling, or None without scaling."""
     import math
 

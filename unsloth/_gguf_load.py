@@ -195,7 +195,7 @@ def gguf_only_base_hint(model_name, token = None):
             f'was trained on: from_pretrained({model_name!r}, gguf_file = "...", gguf_packed = True). It has: {listed}.'
         )
     return (
-        f"Unsloth: {model_name} holds only GGUF weights. Pick a file with gguf_file = \"...\", and add gguf_packed = "
+        f'Unsloth: {model_name} holds only GGUF weights. Pick a file with gguf_file = "...", and add gguf_packed = '
         f"True to train a LoRA on its packed weights (without it the file is dequantized to 16-bit). It has: {listed}."
     )
 
