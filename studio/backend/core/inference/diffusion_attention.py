@@ -4565,6 +4565,22 @@ def _tag_dits(
             setattr(dit, NATIVE_KERNEL_ATTR, bool(native_kernel and backend is not None))
         except Exception:  # noqa: BLE001
             pass
+        _refresh_native_kernel(dit, bool(native_kernel and backend is not None))
+
+
+def _refresh_native_kernel(dit: Any, native_kernel: bool) -> None:
+    """Already installed strided processors copied the tag at install: a later pick must reach them too, or an
+    explicit cuDNN re-pick on a loaded model keeps calling SDPA unwrapped."""
+    modules = getattr(dit, "modules", None)
+    if not callable(modules):
+        return
+    try:
+        for m in modules():
+            proc = getattr(m, "processor", None)
+            if proc is not None and hasattr(type(proc), "_unsloth_native_kernel"):
+                proc._unsloth_native_kernel = native_kernel
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _active_attention_backend() -> Optional[str]:

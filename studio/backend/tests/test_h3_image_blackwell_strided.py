@@ -281,3 +281,33 @@ def test_an_explicit_cudnn_pick_keeps_its_pinned_kernel_on_blackwell(monkeypatch
     assert "attention=_native_cudnn" in levers and "h3_qk_rope" in levers
     procs = [m.processor for m in A._h3_attention_modules(pipe.transformer)]
     assert len(procs) == 4 and not any(p._unsloth_native_kernel for p in procs)
+
+
+def test_an_explicit_cudnn_repick_on_a_loaded_model_pins_the_existing_processors(monkeypatch):
+    # auto installs the processors unwrapped; a later explicit cuDNN pick reuses them and must pin cuDNN on each call
+    _fake_card(monkeypatch, (10, 0))
+    pipe, levers = _install()
+    model = pipe.transformer
+    procs = [m.processor for m in A._h3_attention_modules(model)]
+    assert "h3_strided_attn" in levers and len(procs) == 4
+    assert all(p._unsloth_native_kernel for p in procs)
+    engaged = att.apply_attention_backend(pipe, "_native_cudnn", target = _target())
+    assert engaged == "_native_cudnn" and getattr(model, att.NATIVE_KERNEL_ATTR) is False
+    assert A.install_strided_attention(model) == 0
+    assert [m.processor for m in A._h3_attention_modules(model)] == procs
+    assert not any(p._unsloth_native_kernel for p in procs)
+
+    pinned = []
+
+    def recording_sdpa(q, k, v, *args, **kwargs):
+        # CPU has no cuDNN kernel: record the pin, then compute with the math reference
+        pinned.append(
+            not torch.backends.cuda.flash_sdp_enabled()
+            and not torch.backends.cuda.math_sdp_enabled()
+        )
+        return torch.ops.aten._scaled_dot_product_attention_math(q, k, v)[0]
+
+    monkeypatch.setattr(torch.nn.functional, "scaled_dot_product_attention", recording_sdpa)
+    with torch.no_grad():
+        model(**_inputs(model))
+    assert pinned == [True] * 4
