@@ -684,9 +684,14 @@ export function discardDeletedModelInventoryHints(
   const repoKey = repoKeyOf(DOWNLOAD_KIND.MODEL, repoId);
   const jobKey = variant ? jobKeyOf(DOWNLOAD_KIND.MODEL, repoId, variant) : null;
   // A deleted copy can no longer be updated in place.
+  const deleted = (key: string) =>
+    key === jobKey || (!jobKey && (key === repoKey || key.startsWith(`${repoKey}#`)));
   for (const key of Array.from(runtimeRegistry.updateTargets.keys())) {
-    if (key === jobKey || (!jobKey && (key === repoKey || key.startsWith(`${repoKey}#`)))) {
-      runtimeRegistry.updateTargets.delete(key);
+    if (deleted(key)) runtimeRegistry.updateTargets.delete(key);
+  }
+  for (const stale of Object.values(getState().jobs)) {
+    if (stale.updateCachePath && deleted(stale.key) && !ACTIVE_STATES.has(stale.state)) {
+      patchJob(stale.key, { updateCachePath: undefined });
     }
   }
   if (!variant || !jobKey) {

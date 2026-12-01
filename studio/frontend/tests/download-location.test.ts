@@ -209,7 +209,7 @@ test("Resume after a cancelled GGUF update's row expired keeps the selected copy
 test("Resume from the card after a failed GGUF update keeps the selected copy", async () => {
   const { withDownloadDir } =
     await import("../src/features/hub/download-manager/transport-conflict.ts");
-  const { putJob, jobKeyOf, removeJob } =
+  const { putJob, jobKeyOf, removeJob, discardDeletedModelInventoryHints } =
     await import("../src/features/hub/download-manager/download-manager-state.ts");
   storage.setItem(DOWNLOAD_DIR_STORAGE_KEY, "/mnt/other/Models");
   const key = jobKeyOf("model", model.repoId, model.variant);
@@ -231,6 +231,8 @@ test("Resume from the card after a failed GGUF update keeps the selected copy", 
     updateCachePath: "cache:failed-update",
   });
   assert.equal(withDownloadDir(model).updateCachePath, "cache:failed-update");
+  discardDeletedModelInventoryHints(model.repoId);
+  assert.equal(withDownloadDir(model).updateCachePath, undefined);
   const win = globalThis.window as unknown as Record<string, unknown>;
   const saved = { clearTimeout: win.clearTimeout };
   Object.assign(win, { clearTimeout: () => {} });
