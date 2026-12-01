@@ -56,7 +56,9 @@ def _scaled_difference(x, center, SCALE: tl.constexpr):
         gap = x - center
         if magnitude < 1:
             # Opposite-sign inputs can overflow in the subtraction before scaling down.
-            return tl.where(tl.abs(gap) == float("inf"), x * magnitude - center * magnitude, gap * magnitude)
+            return tl.where(
+                tl.abs(gap) == float("inf"), x * magnitude - center * magnitude, gap * magnitude
+            )
         return gap * magnitude
 
 
