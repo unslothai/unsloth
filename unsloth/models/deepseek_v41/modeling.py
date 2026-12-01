@@ -789,7 +789,6 @@ def _packed_grouped_linear(*params):
 
 
 def _take_expert_lora(module, name):
-    """(first [E, in, r], second [E, r, out], scaling) stashed by unsloth_zoo's PEFT wrapper for `name`, or None."""
     try:
         from unsloth_zoo.temporary_patches.moe_utils import take_moe_lora_stash
     except Exception:
@@ -799,7 +798,6 @@ def _take_expert_lora(module, name):
 
 
 def _add_expert_lora(out, x, lora, sizes):
-    """out + per-expert (x @ first_e @ second_e) * scaling over expert-sorted rows (fp32 `out`)."""
     if lora is None:
         return out
     first, second, scaling = lora
@@ -916,7 +914,7 @@ class _DeepseekV41Experts(nn.Module):
         grouped = _packed_grouped_linear(self.gate_up_proj, self.down_proj)
         if grouped is not None:
             _count("experts_packed_grouped")
-            # Expert LoRA that PEFT's wrapper stashed for the experts forward (it cannot fold into packed blocks).
+            # PEFT can't fold expert LoRA into packed blocks; apply the stashed LoRA here.
             gate_up_lora = _take_expert_lora(self, "gate_up_proj")
             down_lora = _take_expert_lora(self, "down_proj")
             sizes = counts.tolist() if gate_up_lora is not None or down_lora is not None else None

@@ -1204,7 +1204,7 @@ def _finish_arch_tables(quantizer, model, checkpoint_file):
 
 @contextlib.contextmanager
 def gguf_packed_no_disk_spill(active = True):
-    """No disk tier on packed GGUF loads: a spilled layer becomes a placeholder rebuilt without its disk reference."""
+    """No disk tier for packed loads: spilled layers come back as placeholders with no disk reference."""
     if not active:
         yield
         return

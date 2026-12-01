@@ -666,7 +666,7 @@ EXTRA_GGUF_CONFIG_ARCHS = {
     "deepseek41": _deepseek41_config,
 }
 
-# arch -> (tensors kept out of the load, folded param regexes, finish before the weights, after load)
+# arch -> (tensors kept out of load, folded param regexes, finish before weights, after-load hook)
 GGUF_ARCH_LOAD_HOOKS = {
     "deepseek41": (
         (DEEPSEEK41_TABLE_TENSOR,),

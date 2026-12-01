@@ -4421,7 +4421,6 @@ class FastBaseModel:
             and _offload_layers != "auto"
         )
         if _gguf_packed_offload:
-            # Packed GGUF offloads as layers load; "auto" needs a safetensors index.
             pass
         elif _offload_layers and (
             kwargs.get("gguf_file") or kwargs.get("use_safetensors") is False

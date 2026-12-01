@@ -245,7 +245,6 @@ def _build(tmp_path):
         if p + "engram.q_weight" in sd:
             q = 1 + 0.1 * torch.randn_like(sd[p + "engram.q_weight"])
             k = 1 + 0.1 * torch.randn_like(sd[p + "engram.k_weight"])
-            # llama.cpp: engram_gate = q_weight.float() * k_weight.float()
             put_float(f"blk.{layer}.engram_gate.weight", p + "engram.q_weight", "F32", q * k)
             dense[p + "engram.k_weight"] = torch.ones_like(k)
     rows = sum(config.engram_num_embeddings)
@@ -629,7 +628,6 @@ def test_lora_grads_match_and_adapter_reloads(fixture):
         losses.append(out.loss.detach())
     torch.testing.assert_close(losses[0], losses[1], rtol = 1e-5, atol = 1e-5)
     grads = {n: p.grad for n, p in reference.named_parameters() if p.requires_grad}
-    # The indexer only selects, so no LM-loss gradient reaches its LoRA.
     assert {n for n, g in grads.items() if g is None} == {n for n in grads if ".indexer." in n}
     nonzero = 0
     for name, param in packed.named_parameters():
@@ -757,9 +755,6 @@ def test_offload_load_keeps_packed_layers_off_the_disk_tier(monkeypatch):
 
 
 def test_routed_expert_lora_on_packed_stacks_matches_dense(fixture):
-    """Expert LoRA (PEFT target_parameters) on the native experts path: the packed GGUF stacks cannot take PEFT's
-    folded W + dW, so the grouped route applies the LoRA PEFT's wrapper stashed. Loss and every LoRA grad, including
-    the routed experts', equal the dense checkpoint's."""
     tmp, paths, dense, engram_rows, config = fixture
     import peft
 
