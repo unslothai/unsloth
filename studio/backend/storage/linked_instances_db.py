@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Other Unsloth Studio instances linked to this one by URL and API key.
-
-The key is encrypted in ``credential_secrets``; this table holds only the name and URL.
-"""
+"""Linked Unsloth Studio instances; their API keys are encrypted in ``credential_secrets``."""
 
 from __future__ import annotations
 
