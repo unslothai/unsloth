@@ -286,7 +286,30 @@ def _kill(args, prot) -> bool:
 
 
 _PKILL_VALUE_OPTIONS = frozenset(
-    {"-u", "-U", "-g", "-G", "-P", "--parent", "-s", "-t", "-F", "--signal", "--ns", "--nslist"}
+    {
+        "-u",
+        "-U",
+        "-g",
+        "-G",
+        "-P",
+        "-s",
+        "-t",
+        "-F",
+        "--euid",
+        "--uid",
+        "--group",
+        "--pgroup",
+        "--parent",
+        "--session",
+        "--terminal",
+        "--pidfile",
+        "--signal",
+        "--ns",
+        "--nslist",
+        "--runstates",
+        "--env",
+        "--cgroup",
+    }
 )
 
 
@@ -431,9 +454,19 @@ def _probe_only(word, args) -> bool:
     )
 
 
-def _group_kills(has_killer, lister, has_ps, greps, prot) -> bool:
+def _excludes_studio(pattern: str, prot: Protected) -> bool:
+    """grep -v drops Studio only if it drops every protected process line."""
+    lines = prot.cmdlines or tuple(_bare(n) for n in prot.names)
+    return all(
+        _regex_hits(pattern, Protected(prot.pids, prot.pgid, (), (line,)), True, False, False)
+        for line in lines
+    )
+
+
+def _group_kills(has_killer, lister, has_ps, greps, excludes, prot) -> bool:
     # A grep downstream of the listing keeps Studio only if it matches Studio too.
     kept = all(_regex_hits(g, prot, True, False) for g in greps)
+    kept = kept and not any(_excludes_studio(x, prot) for x in excludes)
     return has_killer and kept and (lister or (has_ps and bool(greps)))
 
 
@@ -441,16 +474,16 @@ def _scan(text: str, prot: Protected, depth: int) -> bool:
     for tokens in _tokenizations(text):
         # Per pipeline: in `pgrep python; kill 1234` the listing feeds no kill.
         has_killer = lister = has_ps = False
-        greps = []
+        greps, excludes = [], []
         # Only a word in command position runs: `echo pkill python` prints, it does not kill.
         stage_start, pending, skip_value, stage_cmd = True, None, False, ""
         for i, token in enumerate(tokens):
             if token in _SEPARATORS:
                 if token not in _PIPELINE_TOKENS:
-                    if _group_kills(has_killer, lister, has_ps, greps, prot):
+                    if _group_kills(has_killer, lister, has_ps, greps, excludes, prot):
                         return True
                     has_killer = lister = has_ps = False
-                    greps = []
+                    greps, excludes = [], []
                 stage_start, pending, skip_value, stage_cmd = True, None, False, ""
                 continue
             # Only payloads an interpreter executes (bash -c, cmd /c, powershell -Command, python -c, eval).
@@ -480,9 +513,10 @@ def _scan(text: str, prot: Protected, depth: int) -> bool:
                 has_ps = True
             elif word in ("grep", "findstr"):
                 patterns = [a for a in args if not a.startswith("-") and not a.startswith("/")]
-                if "-v" not in args and patterns:
-                    greps.append(patterns[0])
-        if _group_kills(has_killer, lister, has_ps, greps, prot):
+                inverted = any(a in ("-v", "--invert-match", "/v", "/V") for a in args)
+                if patterns:
+                    (excludes if inverted else greps).append(patterns[0])
+        if _group_kills(has_killer, lister, has_ps, greps, excludes, prot):
             return True
     return False
 
@@ -512,7 +546,13 @@ def python_kills_studio(code: str, prot: "Protected | None" = None) -> bool:
         name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
         if not (name in _PY_EXEC_CALLS or name.startswith(("spawn", "exec"))):
             continue
-        for arg in [*node.args, *(k.value for k in node.keywords)]:
+        # Only what runs: os.system(cmd), subprocess.run(args), never input= or env= data.
+        if name.startswith(("spawn", "exec")) or name == "create_subprocess_exec":
+            commands = list(node.args)
+        else:
+            commands = node.args[:1]
+        commands += [k.value for k in node.keywords if k.arg in ("args", "cmd", "command")]
+        for arg in commands:
             if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
                 texts.append(arg.value)
             elif (
