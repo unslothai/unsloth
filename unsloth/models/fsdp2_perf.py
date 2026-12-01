@@ -337,8 +337,7 @@ def shard_model_layout(
     `ignored_params`: extra parameters every fully_shard call leaves replicated (minority dtype norms,
     float8 weights, ...). `extra_units` (large root embedding tables) are wrapped after the blocks with
     the layout's reshard_after_forward. `unit_reshard_after_forward(i, unit)` -> bool | int | None
-    overrides one block. `offload_units` = N: only the last N blocks get `offload_policy` (root and extra
-    units stay on GPU); None = all. `forward_prefetch` / `backward_prefetch` > 0 set explicit prefetch depths;
+    overrides one block. `forward_prefetch` / `backward_prefetch` > 0 set explicit prefetch depths;
     0 / 0 uses the layout's (one ahead, env UNSLOTH_FSDP2_PREFETCH_FWD / _BWD) when it prefetches.
     """
     if fully_shard_fn is None:
