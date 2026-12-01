@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Triton < 3.3 aborts the whole process (a C++ assert in AccelerateMatmul, past any try / except) lowering
-tl.dot for sm_100 / sm_120, so the int8 LoRA base and the =all skinny decode linear refuse those devices there
-(CPU only: capability and Triton version are faked)."""
+"""Triton < 3.3 aborts the process lowering tl.dot for sm_100 / sm_120 (CPU: capability and version faked)."""
 
 import pytest
 import torch
