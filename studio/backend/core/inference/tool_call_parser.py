@@ -923,8 +923,7 @@ _UNICODE_WS_RE = re.compile(r"\s*")
 
 
 def _bare_probe_start(text: str, pos: int) -> int:
-    """Where a bare-JSON value may start at ``pos``: past ``;`` and whitespace, leaked Llama-3 sentinels
-    (as ``strip_llama3_leading_sentinels``) and an opening code fence. Offsets only: a tail copy per value was quadratic."""
+    """Where a bare-JSON value may start at ``pos``; offsets only, as a tail copy per value was quadratic."""
     n = len(text)
     while pos < n and text[pos] in " \t\r\n;":
         pos += 1
@@ -970,7 +969,6 @@ def _blocked_markerless_body_spans(text: str, enabled_tool_names) -> list:
     cursor = 0
     n = len(text)
     while cursor < n:
-        # Offsets into text throughout: the probe is never copied out.
         shift = _bare_probe_start(text, cursor)
         lead = _leading_json_value_end(text, shift)
         if not lead:
@@ -1034,7 +1032,7 @@ def _blocked_markerless_body_spans(text: str, enabled_tool_names) -> list:
         )
         covered = 0
         for kind, m in candidates:
-            # End of the text before the candidate, trailing whitespace skipped, without copying it.
+            # Walked in place: a slice copy per candidate is quadratic.
             head_end = m.start()
             while head_end and text[head_end - 1].isspace():
                 head_end -= 1

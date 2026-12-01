@@ -79,8 +79,6 @@ _MAX_NATIVE_CLOSERS = 16
 
 
 class HealTools(set):
-    """Declared names; with the template flag, ``single_keys`` maps each tool the garbled-opener repair may fix to its key."""
-
     single_string_param = False
     single_keys: dict = {}
 
@@ -137,7 +135,6 @@ def heal_gate(
         names = HealTools(names)
         names.single_string_param = True
         schemas = _tool_schemas_by_name(tools)
-        # Decided once per request, so a reply never pays for it.
         names.single_keys = {
             name: key
             for name in names
@@ -490,7 +487,6 @@ def _heal_native_text(
 
 
 def _single_param_wanted(allowed_tools: Any) -> bool:
-    """Off unless the template writes XML parameters and a declared tool takes one free string."""
     return bool(getattr(allowed_tools, "single_keys", None)) and not _SINGLE_PARAM_HEAL_DISABLED
 
 
@@ -615,9 +611,7 @@ class _SingleParamBlock(NamedTuple):
 def _single_param_block(
     content: str, pos: int, limit: int, func_close: Callable[[int], int], keys: dict
 ) -> tuple:
-    """``(block or None, floor)``: a refused header still owns the text up to its </function>, so nothing in between is a call.
-
-    Offsets into ``content`` throughout, with ``endpos`` bounding each match, so nothing is copied but the value."""
+    """``(block or None, floor)``: a refused header still owns the text up to its </function>, so nothing in between is a call."""
     head = _SP_HEAD_RE.match(content, pos)
     if head is None:
         return None, pos
@@ -627,7 +621,6 @@ def _single_param_block(
     if key is None or (glued is not None and glued not in (key, name)):
         return None, pos
     garbled_head = plain_close is None
-    # A garbled header is a call only inside a <tool_call> wrapper.
     if garbled_head and wrapper is None:
         return None, pos
     body_start = head.end()
@@ -697,7 +690,6 @@ def _repair_single_string_params(
 ) -> Optional[tuple]:
     """Returns ``(parsed, spans, repaired spans)`` or None. A block is taken only if its rewrite parses as one call in every ``parses`` mode."""
     keys = getattr(allowed_tools, "single_keys", None)
-    # Every repair ends in </parameter> then </function>: without both, C-level finds settle it.
     if (
         not keys
         or not tool_schemas
@@ -1069,15 +1061,13 @@ def _resume_bracket_end(text: str, state: list) -> Optional[int]:
     return None
 
 
-# The bracket regex without its ``(?=\{)``: no backtracking path reads past this greedy one by more than a
-# ``[CALL_ID]`` / ``[ARGS]`` literal probe.
+# Bracket regex minus ``(?=\{)``: ``_mistral_tag_ends`` reads at most one probe past its match end.
 _MISTRAL_HEAD_RE = re.compile(_MISTRAL_BRACKET_RE.pattern.removesuffix(r"(?=\{)"))
 _MISTRAL_PROBE = len("[CALL_ID]")
 
 
 def _mistral_tag_ends(buffer: str, pos: int) -> tuple:
-    """``(bracket regex end, array regex end, final)`` for the tag at ``pos``; ``final`` once neither regex reads
-    the end of ``buffer``, so appending text cannot change them."""
+    """``(bracket end, array end, final)`` for the tag at ``pos``; ``final`` once appending cannot change them."""
     lead = _WS_RE.match(buffer, pos + len(_CALLS_TAG)).end()
     head = _MISTRAL_HEAD_RE.match(buffer, pos)
     reach = lead if head is None else max(lead, head.end() + _MISTRAL_PROBE)
@@ -1091,9 +1081,7 @@ def _mistral_tag_ends(buffer: str, pos: int) -> tuple:
 
 
 class _StrictParseGate:
-    """Per-healer scan of a held, append-only buffer: False only when a strict parse of it is provably empty.
-
-    Each chunk scans only the appended text; any buffer that does not extend the last one starts over."""
+    """False only when a strict parse of the held buffer is provably empty; scans resume over appended text."""
 
     __slots__ = (
         "_buf",
@@ -1122,8 +1110,8 @@ class _StrictParseGate:
         # Last "}" and last "]" or "}": an opener after them cannot balance yet.
         self._brace_close = -1
         self._any_close = -1
-        # Tags read so far whose openers can no longer change; theirs wait in heaps (one per close kind) until a close
-        # lies past them, then stay in ``_opens``: a rerun of every tag's regex per chunk was quadratic.
+        # Tags with final openers wait in heaps (one per close kind) until a close lies past them;
+        # rerunning every tag's regex per chunk was quadratic.
         self._calls_final = 0
         self._args_final = 0
         self._pending = ([], [])
@@ -1252,7 +1240,6 @@ class StreamToolCallHealer:
         self._native = native
         # Chunks, joined once at the end: a growing string copied per delta was quadratic.
         self._relayed: Optional[list] = []
-        # Deltas appended to the held buffer lazily, while a wait provably cannot end (``_WAKE_RE``).
         self._pending: list = []
         self._pending_len = 0
         self._waiting = False
@@ -1264,7 +1251,6 @@ class StreamToolCallHealer:
         # Promotion is destructive; keep spans so a discarded call can return the model's words.
         self._promoted_spans: dict[str, str] = {}
         self._strict_gate = _StrictParseGate()
-        # Structured delta.tool_calls upstream: grammar mode already works, so healing goes dormant.
         self.dormant = False
 
     @property
@@ -1283,7 +1269,6 @@ class StreamToolCallHealer:
         return [("text", held)] if held else []
 
     def _held_text(self) -> str:
-        """The held buffer with every pending delta appended."""
         self._waiting = False
         if self._pending:
             self._buffer += "".join(self._pending)
@@ -1304,7 +1289,6 @@ class StreamToolCallHealer:
             return [("text", text)] if text else []
         if self._native is not None:
             return self._feed_native(text)
-        # Text without a wake character cannot end a wait, so the held buffer is not rescanned per delta.
         if self._waiting and _WAKE_RE.search(text) is None and self._defer(text):
             return []
         self._buffer = self._held_text() + text

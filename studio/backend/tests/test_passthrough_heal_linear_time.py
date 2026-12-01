@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tool-call healing stays linear on adversarial replies: 1 MB inputs must finish far inside a bound a
-quadratic scan or a backtracking regex would blow by orders of magnitude."""
+"""Tool-call healing stays linear: 1 MB adversarial replies finish far inside BOUND_S."""
 
 from __future__ import annotations
 
@@ -56,7 +55,6 @@ def _rep(unit: str, size: int) -> str:
     return unit * max(1, size // len(unit))
 
 
-# Each builds a reply of about ``size`` characters.
 SHAPES = {
     "lt": lambda n: "<" * n,
     "param_prefix": lambda n: CALL_HEAD + _rep("<parameter", n),
@@ -122,7 +120,6 @@ SHAPES = {
 SIZE = 1 << 20
 # A quadratic or backtracking path takes minutes at 1 MB; the slowest linear shape takes about 3 s.
 BOUND_S = 10.0
-# Token-sized deltas, as servers stream; one delta carrying many calls reparses the rest per call.
 DELTA = 64
 
 
