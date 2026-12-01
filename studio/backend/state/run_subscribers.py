@@ -1,21 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Which durable runs currently have a browser watching them.
-
-"Durable" means cancel_on_disconnect is off, not that the tab is gone, so nothing downstream could
-tell a watching user from an abandoned run. ``state.tool_approvals.wait_tool_decision`` needs that:
-its park ceiling is only defensible for a run nobody is watching.
-
-Keyed by (account, run) then by follower. Account, because studio.db is per-account
-(``utils.paths.storage_roots.studio_db_path``) and the run id is the client's
-(``CreateChatGenerationRun.runId``), so two accounts can hold the same id and one tenant's follower
-would answer for another's run. Follower, because two tabs (or a reconnect overlapping the stream it
-replaces) share a run, and a single stamp let either one's cleanup delete the other's heartbeat.
-
-A heartbeat rather than a reference count: a count must be decremented by a ``finally`` an abandoned
-generator may never reach, and a leaked increment would park an abandoned approval forever.
-"""
+"""Browser-watched runs keyed by (account, run) then follower; durable means cancel_on_disconnect
+off, not tab gone; heartbeats, not refcount; wait_tool_decision's park ceiling relies on it."""
 
 from __future__ import annotations
 
@@ -72,7 +59,6 @@ def subscriber_departed(
 
 
 def is_attended(run_id: str, account_id: str = "") -> bool:
-    """Whether ANY follower of ``account_id``'s ``run_id`` has been heard from recently."""
     if not run_id:
         return False
     key = _key(account_id, run_id)
@@ -92,7 +78,6 @@ def is_attended(run_id: str, account_id: str = "") -> bool:
 
 
 def attendance_for_tests(run_id: str, account_id: str = "") -> int:
-    """How many followers are currently stamped for ``account_id``'s ``run_id``."""
     with _LOCK:
         return len(_SEEN.get(_key(account_id, run_id)) or {})
 

@@ -120,6 +120,14 @@ _STRICT_HISTORY_TPL = (
     "{% endif %}<|im_start|>{{ m['role'] }}\n{{ m['content'] }}<|im_end|>\n{% endfor %}"
     "{% if add_generation_prompt %}<|im_start|>assistant\n<think>\n\n</think>\n\n{% endif %}"
 )
+_GENERATION_TAG_TPL = (
+    "{% set enable_thinking = enable_thinking | default(false) %}"
+    "{% for m in messages %}<|im_start|>{{ m['role'] }}\n"
+    "{% if m['role'] == 'assistant' %}{% generation %}{{ m['content'] }}{% endgeneration %}"
+    "{% else %}{{ m['content'] }}{% endif %}<|im_end|>\n{% endfor %}"
+    "{% if add_generation_prompt %}<|im_start|>assistant\n"
+    "{% if enable_thinking %}<think>{% else %}<think></think>{% endif %}{% endif %}"
+)
 _TINY_PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAE0lEQVR4nGM8ISfHAANMcBZeDgA0dgEMydTl/QAAAABJRU5ErkJggg=="
 _ETHINK = {"reasoning_style": "enable_thinking", "supports_reasoning": True}
 _ETHINK_EFFORT = {"reasoning_style": "enable_thinking_effort", "supports_reasoning": True}
@@ -156,6 +164,62 @@ def test_prefill_mode_renders_with_the_requested_reasoning_effort():
 
 def test_a_template_that_stamps_a_date_still_renders():
     assert _sf_reasoning_prefill_mode(_ETHINK, None, _STRFTIME_TPL) is False
+
+
+def test_a_generation_tag_template_is_not_read_as_an_open_think():
+    assert _sf_reasoning_prefill_mode(_ETHINK, None, _GENERATION_TAG_TPL) is False
+    assert _sf_reasoning_prefill_mode(_ETHINK, False, _GENERATION_TAG_TPL) is False
+    assert _sf_reasoning_prefill_mode(_ETHINK, True, _GENERATION_TAG_TPL) is True
+
+
+@pytest.mark.parametrize("thinking", (False, True))
+def test_generation_block_assignments_stay_local(thinking):
+    from transformers.utils.chat_template_utils import _compile_jinja_template
+
+    template = (
+        "{% set thinking = " + str(thinking).lower() + " %}"
+        "{% generation %}{% set thinking = not thinking %}previous answer{% endgeneration %}"
+        "{% if add_generation_prompt %}<|assistant|>"
+        "{% if thinking %}<think>{% else %}<think></think>{% endif %}{% endif %}"
+    )
+    rendered = _compile_jinja_template(template).render(
+        messages = [{"role": "user", "content": "hi"}], add_generation_prompt = True
+    )
+    assert rendered.endswith("<think>" if thinking else "<think></think>")
+    assert _sf_reasoning_prefill_mode(_ETHINK, None, template) is thinking
+
+
+@pytest.mark.parametrize(
+    "template",
+    (
+        "{% unknown %}{% for m in messages %}{{ m['content'] }}{% endfor %}<think></think>",
+        "{{ tools | tojson }}{% for m in messages %}{{ m['content'] }}{% endfor %}<think></think>",
+    ),
+)
+def test_closed_or_unrenderable_templates_keep_the_answer_visible(template):
+    extractor = _ResponsesReasoningExtractor(
+        parse_think_markers = _sf_parse_think_markers(_ETHINK),
+        reasoning_prefilled = _sf_reasoning_prefill_mode(_ETHINK, None, template),
+    )
+    reasoning, visible = extractor.feed("Four")
+    tail_reasoning, tail_visible = extractor.finish()
+    assert (reasoning + tail_reasoning, visible + tail_visible) == ("", "Four")
+
+
+@pytest.mark.parametrize("context_name", ("tools", "documents"))
+def test_default_render_context_preserves_prefilled_reasoning(context_name):
+    template = (
+        "{{ " + context_name + " | tojson }}"
+        "{% for m in messages %}{{ m['content'] }}{% endfor %}"
+        "{% if add_generation_prompt %}<|assistant|><think>{% endif %}"
+    )
+    extractor = _ResponsesReasoningExtractor(
+        parse_think_markers = True,
+        reasoning_prefilled = _sf_reasoning_prefill_mode(_ETHINK, None, template),
+    )
+    reasoning, visible = extractor.feed("Let me calculate.</think>Four")
+    tail_reasoning, tail_visible = extractor.finish()
+    assert (reasoning + tail_reasoning, visible + tail_visible) == ("Let me calculate.", "Four")
 
 
 def test_prefill_mode_off_without_think_markers():
@@ -209,9 +273,8 @@ def test_prefill_mode_without_messages_matches_the_single_user_probe():
 
 
 def _replay_sf_reasoning_stream(events: list[dict], *, prefilled: bool) -> dict:
-    """Mirror sf_tool_stream's reasoning loop: diff each cumulative ``content``
-    snapshot, feed the delta through the extractor, and reset (flushing first) on
-    ``tool_start`` / empty ``status`` so each turn splits independently."""
+    """Mirrors sf_tool_stream's reasoning loop: feeds each cumulative content delta to the extractor
+    and resets (after flushing) on tool_start or empty status."""
     prev_text = ""
     extractor = _ResponsesReasoningExtractor(
         parse_think_markers = True, reasoning_prefilled = prefilled
@@ -539,6 +602,7 @@ def _sf_route_message(
     model_info = None,
     seen = None,
     status = 200,
+    batch_rows = None,
     **body,
 ):
     """POST a safetensors chat completion and return the assistant message, joined if streamed."""
@@ -575,6 +639,14 @@ def _sf_route_message(
         def resize_image(self, image):
             return image
 
+        effective_parallel_slots = len(batch_rows or ())
+
+        def generate_chat_batch(self, rows, **_kwargs):
+            for row in range(len(rows)):
+                for snapshot in batch_rows[row]:
+                    yield row, snapshot
+                yield row, None
+
     monkeypatch.setattr(
         inference_route,
         "_detect_safetensors_features",
@@ -599,7 +671,7 @@ def _sf_route_message(
     if status != 200:
         return resp.json()["error"]
     if not body.get("stream"):
-        return resp.json()["choices"][0]["message"]
+        return resp.json()["choices"][-1]["message"]
     message = {"content": "", "reasoning_content": ""}
     for line in resp.text.splitlines():
         if line.startswith("data: {"):
@@ -654,6 +726,36 @@ def test_route_returns_the_answer_as_content_when_the_template_closes_its_block(
     message = _sf_route_message(monkeypatch, _TEMPLATE_DEFAULT_OFF_TPL, snapshots)
     assert message["content"] == "The capital of Japan is Tokyo."
     assert not message["reasoning_content"]
+
+
+@pytest.mark.parametrize("stream", (False, True))
+@pytest.mark.parametrize("is_mlx", (False, True))
+def test_route_generation_tag_keeps_the_answer_visible(monkeypatch, stream, is_mlx):
+    message = _sf_route_message(
+        monkeypatch, _GENERATION_TAG_TPL, ["Four"], stream = stream, is_mlx = is_mlx
+    )
+    assert message["content"] == "Four"
+    assert not message["reasoning_content"]
+
+
+@pytest.mark.parametrize("stream", (False, True))
+@pytest.mark.parametrize("is_mlx", (False, True))
+@pytest.mark.parametrize("context_name", ("tools", "documents"))
+def test_route_default_context_preserves_reasoning(monkeypatch, stream, is_mlx, context_name):
+    template = (
+        "{{ " + context_name + " | tojson }}"
+        "{% for m in messages %}{{ m['content'] }}{% endfor %}"
+        "{% if add_generation_prompt %}<|assistant|><think>{% endif %}"
+    )
+    message = _sf_route_message(
+        monkeypatch,
+        template,
+        ["Let me calculate.</think>Four"],
+        stream = stream,
+        is_mlx = is_mlx,
+    )
+    assert message["content"] == "Four"
+    assert message["reasoning_content"] == "Let me calculate."
 
 
 def test_route_keeps_literal_think_text_when_the_request_turns_thinking_off(monkeypatch):
@@ -753,6 +855,130 @@ def test_route_carries_the_effort_field_into_the_gate(monkeypatch):
     )
     assert message["content"] == answer
     assert not message["reasoning_content"]
+
+
+# Inkling 2's effort dial and thinking channel, trimmed to what detection reads.
+_INKLING2_TPL = (
+    '{%- set effort_map = {"none": 0.0, "low": 0.2, "high": 0.9} -%}'
+    '{{- "<|message_system|><|content_text|>Thinking effort level: " -}}'
+    '{{- effort_map[reasoning_effort or "high"] ~ "<|end_message|>" -}}'
+    "{%- for message in messages -%}"
+    '{%- if message.role == "assistant" and message.reasoning_content -%}'
+    '{{- "<|message_model|><|content_thinking|>" ~ message.reasoning_content ~ "<|end_message|>" -}}'
+    "{%- endif -%}"
+    '{{- "<|message_user|><|content_text|>" ~ message.content ~ "<|end_message|>" -}}'
+    "{%- endfor -%}"
+    '{%- if add_generation_prompt -%}{{- "<|message_model|>" -}}{%- endif -%}'
+)
+
+
+@pytest.mark.parametrize("stream", [False, True], ids = ["json", "sse"])
+@pytest.mark.parametrize(
+    "reply, content, reasoning",
+    [
+        ("<think>Paris.</think>Paris it is.", "Paris it is.", "Paris."),
+        # The normalizer marks the first thought even after visible text.
+        ("Hi. <think>t</think>Bye.", "Hi. Bye.", "t"),
+    ],
+    ids = ["thought", "text_then_thought"],
+)
+def test_route_splits_the_inkling_thought_at_effort_none(
+    monkeypatch, stream, reply, content, reasoning
+):
+    from types import SimpleNamespace
+
+    from routes.inference import _detect_safetensors_features
+
+    features = _detect_safetensors_features(
+        SimpleNamespace(active_model_name = "m", models = {"m": {}}), _INKLING2_TPL
+    )
+    assert features["reasoning_style"] == "reasoning_effort"
+    assert not features["reasoning_always_on"]
+    message = _sf_route_message(
+        monkeypatch,
+        _INKLING2_TPL,
+        [reply],
+        is_mlx = True,
+        features = features,
+        reasoning_effort = "none",
+        stream = stream,
+    )
+    assert message["content"] == content
+    assert (message["reasoning_content"] or "") == reasoning
+
+
+def _inkling_snapshots(raw):
+    """What the MLX backend yields for a raw Inkling reply: normalized snapshots carrying the thought's spans."""
+    from core.inference.chat_template_helpers import make_reasoning_normalizer, with_thought_spans
+
+    normalizer = make_reasoning_normalizer(("<|content_thinking|>", "<|end_message|>"))
+    out, snapshots = "", []
+    for i in range(0, len(raw), 5):
+        delta = normalizer.feed(raw[i : i + 5])
+        if delta:
+            out += delta
+            snapshots.append(with_thought_spans(out, normalizer))
+    out += normalizer.finish()
+    snapshots.append(with_thought_spans(out, normalizer))
+    return snapshots
+
+
+_M, _T, _E = "<|message_model|>", "<|content_text|>", "<|end_message|>"
+
+
+@pytest.mark.parametrize("stream", [False, True], ids = ["json", "sse"])
+@pytest.mark.parametrize(
+    "raw, content, reasoning",
+    [
+        (
+            f"<|content_thinking|>t</think>u{_E}{_M}{_T}A <think>x</think>.{_E}",
+            "A <think>x</think>.",
+            "t</think>u",
+        ),
+        (f"{_T}Hi. {_E}{_M}<|content_thinking|>t{_E}{_M}{_T}Bye.{_E}", "Hi. Bye.", "t"),
+        (f"{_T}<think>x</think> is a tag.{_E}", "<think>x</think> is a tag.", ""),
+    ],
+    ids = ["thought_then_literal", "text_then_thought", "literal_only"],
+)
+def test_route_reads_only_the_reported_inkling_thought(
+    monkeypatch, stream, raw, content, reasoning
+):
+    message = _sf_route_message(
+        monkeypatch,
+        _INKLING2_TPL,
+        _inkling_snapshots(raw),
+        is_mlx = True,
+        features = {
+            "supports_reasoning": True,
+            "reasoning_style": "reasoning_effort",
+            "reasoning_always_on": False,
+        },
+        reasoning_effort = "none",
+        stream = stream,
+    )
+    assert (message["content"], message["reasoning_content"] or "") == (content, reasoning)
+
+
+def test_route_reads_each_batched_choices_own_inkling_thought(monkeypatch):
+    rows = [
+        _inkling_snapshots(f"{_T}Hi.{_E}"),
+        _inkling_snapshots(f"<|content_thinking|>t{_E}{_M}{_T}A <think>x</think>.{_E}"),
+    ]
+    message = _sf_route_message(
+        monkeypatch,
+        _INKLING2_TPL,
+        [],
+        is_mlx = True,
+        features = {
+            "supports_reasoning": True,
+            "reasoning_style": "reasoning_effort",
+            "reasoning_always_on": False,
+        },
+        batch_rows = rows,
+        reasoning_effort = "none",
+        n = 2,
+    )
+    assert (message["content"], message["reasoning_content"]) == ("A <think>x</think>.", "t")
 
 
 def test_parse_think_markers_gates_on_capability_and_request():

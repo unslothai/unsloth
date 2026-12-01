@@ -1,16 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Why a prompt did not fit, carried from the context fit to the message the user reads.
-
-The fit knows the SHAPE of a refusal (how much is the turn just sent vs the floor
-eviction could not reduce); `_friendly_error` builds the message much later from
-llama-server's text, which knows only a total, and so tells a two-message thread to
-"shorten the conversation". Threading the diagnosis through `_friendly_error`'s
-forty-odd call sites would be worse than the disease, so it rides the request in a
-ContextVar: per-task, and asyncio copies the context per request, so one request's
-refusal cannot describe another's.
-"""
+"""Carries the context fit's refusal diagnosis to the user-facing message via a ContextVar;
+_friendly_error sees only llama-server's total, so a two-message thread would be told to shorten
+the conversation; asyncio copies the context per request, so one refusal cannot describe another."""
 
 from contextvars import ContextVar
 from typing import Optional
@@ -63,7 +56,6 @@ def clear() -> None:
 
 
 def latest_refusal() -> Optional[dict]:
-    """The most recent fit on this request that could not fit, if there was one."""
     slot = _slot()
     return slot["refusal"] if slot else None
 
@@ -100,10 +92,8 @@ def _blame_latest_turn(context_tokens: int):
         return None
     # Use the WINDOW (not prompt_target) and the turn without shared floor; llama-server admits on size.
     window = recorded_context or context_tokens
-    # Reached only on a counted turn, per the gate above, so this is a claim about a size that was measured. A turn
-    # the template renders as nothing on its own is counted by difference, so every Gemma tool result can earn this
-    # wording again rather than being hedged down for being a guess. Not defaulted to "user": `describe_oversize`
-    # gives an unnameable role generic advice.
+    # Counted turns only, since the claim needs a measured size; Gemma tool results qualify, counted
+    # by difference; role not defaulted to user, as unnameable roles get generic advice.
     role = str(refusal.get("latest_turn_role") or "")
     return role, not (window and latest_turn >= window)
 

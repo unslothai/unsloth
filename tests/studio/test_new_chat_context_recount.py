@@ -183,6 +183,8 @@ const state: any = {
   loadedContextLength: null,
   modelLoading: false,
   runningByThreadId: {},
+  chatFullAccessGrants: {},
+  chatFullAccessPreviousMode: null,
   queuedSettingsEpoch: 0,
   // The subset decoding on the local llama-server: the recount must not share it with a decode.
   localRunByThreadId: {},
@@ -303,6 +305,10 @@ function isExternalModelId(id: string): boolean {
 
 function findLatestUserAudioBase64(_messages: any): string | null {
   return null;
+}
+
+function hasUncountableChatAudio(_messages: any): boolean {
+  return false;
 }
 
 // refresh-context-usage.ts declines to price a prompt carrying video, the same way

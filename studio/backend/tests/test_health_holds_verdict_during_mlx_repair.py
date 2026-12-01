@@ -44,7 +44,6 @@ def apple_silicon(monkeypatch):
     monkeypatch.setattr(mlx_repair, "_repair_started_at", None, raising = False)
     # The real check imports mlx_vlm, which is not installed here.
     monkeypatch.setattr(mlx_repair, "mlx_stack_available", lambda: False)
-    # Self-heal declines on --no-torch installs; pin the mode instead of inheriting the venv's.
     monkeypatch.setattr(mlx_repair, "_installed_without_torch", lambda: False)
     # The pre-start hold is stamped on first use; reset so earlier tests cannot leak in.
     import main as main_mod
@@ -81,9 +80,7 @@ def test_a_running_repair_is_in_flight(apple_silicon, monkeypatch):
 
 
 def test_a_finished_repair_is_not_in_flight(apple_silicon, monkeypatch):
-    """The worker exits only after it has published whatever it is going to publish: a
-    successful re-detect, or nothing at all on a failed install. Either way the verdict
-    standing when it exits is final, so a chat-only Mac gets its greyed rows and tooltip."""
+    """The repair worker exits only after publishing its result, so the verdict it leaves is final."""
     monkeypatch.setattr(mlx_repair, "_attempted", True, raising = False)
     monkeypatch.setattr(mlx_repair, "_repair_thread", _Worker(alive = False), raising = False)
     assert mlx_repair.mlx_repair_in_flight() is False
@@ -97,27 +94,24 @@ def test_a_repair_that_has_not_started_yet_is_in_flight(apple_silicon):
 
 
 def test_a_worker_that_could_not_be_started_settles_the_verdict(apple_silicon, monkeypatch):
-    """The latch is claimed before the thread exists, so a start() that raises must read as
-    finished rather than as forever pending."""
+    """Latch is claimed before the thread exists, so a raising start() must read as finished."""
     monkeypatch.setattr(mlx_repair, "_attempted", True, raising = False)
     monkeypatch.setattr(mlx_repair, "_repair_thread", None, raising = False)
     assert mlx_repair.mlx_repair_in_flight() is False
 
 
 def test_the_opt_out_settles_the_verdict_immediately(apple_silicon, monkeypatch):
-    """UNSLOTH_DISABLE_MLX_AUTOREPAIR=1 means no repair is coming, so holding the verdict
-    back would spin Train and Video for the rest of the session."""
+    """UNSLOTH_DISABLE_MLX_AUTOREPAIR=1 means no repair comes, so the verdict settles at once."""
     monkeypatch.setenv(mlx_repair.DISABLE_ENV_VAR, "1")
     monkeypatch.setattr(mlx_repair, "_attempted", True, raising = False)
     monkeypatch.setattr(mlx_repair, "_repair_thread", _Worker(alive = True), raising = False)
     assert mlx_repair.mlx_repair_in_flight() is False
 
 
-def test_a_no_torch_install_settles_the_verdict_immediately(apple_silicon, monkeypatch):
-    """A --no-torch install declines the self-heal the way the kill switch does, so no repair
-    is coming and the not-yet-started half must not hold the verdict for the grace."""
+def test_a_no_torch_install_holds_the_verdict_for_its_repair(apple_silicon, monkeypatch):
+    """Chat only serves MLX models, so a --no-torch Mac is repaired like any other."""
     monkeypatch.setattr(mlx_repair, "_installed_without_torch", lambda: True)
-    assert mlx_repair.mlx_repair_in_flight() is False
+    assert mlx_repair.mlx_repair_in_flight() is True
 
 
 def test_a_non_apple_host_is_never_in_flight(apple_silicon, monkeypatch):
@@ -148,8 +142,7 @@ def test_the_worker_is_published_together_with_the_latch(apple_silicon, monkeypa
 
 
 def test_started_splits_the_two_halves_of_in_flight(apple_silicon, monkeypatch):
-    """The distinction the pre-start window is built on: both halves are in flight, but
-    only one of them has a worker to wait for."""
+    """Both halves count as in flight, but only the started half has a worker to wait for."""
     assert mlx_repair.mlx_repair_in_flight() is True
     assert mlx_repair.mlx_repair_started() is False
 
@@ -203,8 +196,7 @@ def _spend_the_handoff_grace(monkeypatch, clock) -> None:
 def test_a_repair_that_has_not_started_holds_the_verdict_while_the_warm_runs(
     apple_silicon, clock, monkeypatch
 ):
-    """The normal case, and the one no timeout could serve: the warm imports transformers
-    and datasets before the scheduler gets its turn, which is minutes on a cold Mac."""
+    """The scheduler waits on the warm's imports: minutes on a cold Mac, so no timeout serves."""
     assert _superseded(monkeypatch, warming = True) is True
     import main as main_mod
 
@@ -213,8 +205,7 @@ def test_a_repair_that_has_not_started_holds_the_verdict_while_the_warm_runs(
 
 
 def test_the_handoff_grace_covers_the_gap_after_the_warm(apple_silicon, clock, monkeypatch):
-    """start_mlx_autorepair_if_needed() is the next statement after join_background_warm(),
-    so the verdict must not settle in the instant between the two."""
+    """The verdict must not settle in the gap before start_mlx_autorepair_if_needed() runs."""
     import main as main_mod
 
     assert _superseded(monkeypatch, warming = True) is True
@@ -243,8 +234,7 @@ def test_a_gap_in_polling_does_not_spend_the_grace_before_the_handoff(
 
 
 def test_a_warm_that_resumes_reopens_the_handoff_grace(apple_silicon, clock, monkeypatch):
-    """A stopped reading between two running ones was a lull, not the handoff, so it must
-    not leave a countdown running that expires while the warm is still working."""
+    """A stopped reading between running ones is a lull: no countdown may expire mid-warm."""
     import main as main_mod
 
     assert _superseded(monkeypatch, warming = True) is True
@@ -265,8 +255,7 @@ def test_a_warm_that_never_ends_hits_the_ceiling(apple_silicon, clock, monkeypat
 
 
 def test_a_live_worker_holds_the_verdict_past_every_window(apple_silicon, clock, monkeypatch):
-    """A real reinstall is capped by _REPAIR_TIMEOUT_S, not by these windows. Expiring under
-    a working install would grey the rows moments before the repair flips them back."""
+    """A real reinstall is capped by _REPAIR_TIMEOUT_S; expiry under it would grey rows early."""
     import main as main_mod
 
     monkeypatch.setattr(mlx_repair, "_attempted", True, raising = False)
@@ -295,8 +284,7 @@ def test_a_worker_parked_past_its_budget_stops_holding_the_verdict(
 
 
 def test_a_worker_inside_its_budget_is_never_cut_short(apple_silicon, monkeypatch):
-    """The budget is a backstop for a parked worker, not a cap on a working reinstall: a
-    slow but healthy uv install must keep the verdict held for its whole run."""
+    """Budget backstops parked workers only; a slow healthy uv install stays held for its run."""
     worker_clock = _Clock()
     monkeypatch.setattr(mlx_repair, "_repair_clock", worker_clock, raising = False)
     monkeypatch.setattr(mlx_repair, "_attempted", True, raising = False)
@@ -308,8 +296,7 @@ def test_a_worker_inside_its_budget_is_never_cut_short(apple_silicon, monkeypatc
 
 
 def test_a_worker_that_starts_late_takes_over_an_expired_window(apple_silicon, clock, monkeypatch):
-    """The windows bound the promise, not the repair. A scheduler that arrives after the
-    grace still gets the verdict held for as long as it is installing."""
+    """Windows bound the promise, not the repair: a late worker still holds the verdict."""
     assert _superseded(monkeypatch, warming = True) is True
     _spend_the_handoff_grace(monkeypatch, clock)
     assert _superseded(monkeypatch, warming = False) is False
@@ -331,8 +318,7 @@ def test_a_re_detected_verdict_gets_its_own_window(apple_silicon, clock, monkeyp
 
 
 def test_a_spent_window_does_not_revive_a_settled_host(apple_silicon, clock, monkeypatch):
-    """The windows only ever settle a verdict earlier; they must not hold one the opt-out,
-    an Intel Mac or a non-Mac had already settled."""
+    """The windows only settle earlier, so a spent one must not revive a host already settled."""
     import main as main_mod
 
     monkeypatch.setenv(mlx_repair.DISABLE_ENV_VAR, "1")
@@ -342,8 +328,7 @@ def test_a_spent_window_does_not_revive_a_settled_host(apple_silicon, clock, mon
 
 
 def test_health_settles_the_verdict_once_the_window_is_spent(apple_silicon, clock, monkeypatch):
-    """End to end: the held-back reply must not be permanent on a host whose repair never
-    arrives, or Train and Video spin for the session instead of explaining themselves."""
+    """Without a repair the held reply must settle, or Train and Video spin for the session."""
     import main as main_mod
 
     monkeypatch.setattr(main_mod, "_torch_warm_in_progress", lambda: False)
@@ -351,21 +336,6 @@ def test_health_settles_the_verdict_once_the_window_is_spent(apple_silicon, cloc
     assert body["hardware_detecting"] is True
 
     clock.advance(main_mod._MLX_PRESTART_GRACE_AFTER_WARM_S + 1)
-    body = _health(monkeypatch, chat_only = True, reason = "mlx_unavailable")
-
-    assert "hardware_detecting" not in body
-    assert body["device_type"]
-    assert body["chat_only"] is True
-    assert body["chat_only_reason"] == "mlx_unavailable"
-
-
-def test_health_settles_the_verdict_at_once_on_a_no_torch_install(apple_silicon, monkeypatch):
-    """End to end: the opt-out recorded at install time settles health on the first reply,
-    exactly as the kill switch does, rather than after the 30s handoff grace."""
-    import main as main_mod
-
-    monkeypatch.setattr(mlx_repair, "_installed_without_torch", lambda: True)
-    monkeypatch.setattr(main_mod, "_torch_warm_in_progress", lambda: False)
     body = _health(monkeypatch, chat_only = True, reason = "mlx_unavailable")
 
     assert "hardware_detecting" not in body
@@ -417,9 +387,7 @@ def _health(monkeypatch, *, chat_only: bool, reason: str | None) -> dict:
 
 
 def test_health_replies_provisionally_while_the_repair_runs(apple_silicon, monkeypatch):
-    """The fix. config/env.ts keys `fetched` on device_type, so omitting it keeps
-    capabilitiesUnknown() true and resolveNavRowState spins the rows instead of greying
-    them behind a tooltip the reinstall is about to make wrong."""
+    """config/env.ts keys fetched on device_type, so omitting it keeps capabilitiesUnknown() true."""
     monkeypatch.setattr(mlx_repair, "_attempted", True, raising = False)
     monkeypatch.setattr(mlx_repair, "_repair_thread", _Worker(alive = True), raising = False)
 
@@ -474,9 +442,7 @@ def test_a_training_capable_verdict_still_settles(apple_silicon, monkeypatch):
 
 
 def test_a_held_back_verdict_is_not_reported_as_deferred(apple_silicon, monkeypatch):
-    """The torch-warm kill switch does not disable the MLX self-heal, so the two can be on
-    at once. "Deferred" tells env.ts nothing will ever settle, and it answers by storing the
-    conservative chat_only -- which greys the rows, the outcome this change exists to stop."""
+    """Report a held verdict, not Deferred, which makes env.ts store chat_only and grey the rows."""
     monkeypatch.setenv("UNSLOTH_STUDIO_DISABLE_TORCH_WARM", "1")
     monkeypatch.setattr(mlx_repair, "_attempted", True, raising = False)
     monkeypatch.setattr(mlx_repair, "_repair_thread", _Worker(alive = True), raising = False)

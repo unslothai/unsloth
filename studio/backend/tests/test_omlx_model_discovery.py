@@ -195,6 +195,21 @@ def test_omlx_rows_report_the_omlx_source(collector, tmp_path):
     assert [(m.source, m.model_id) for m in rows] == [("omlx", "mlx-community/Qwen3-4bit")]
 
 
+@pytest.mark.parametrize("source", ["omlx", "lmstudio"])
+@pytest.mark.parametrize("subdir", [".", "publisher"])
+def test_loose_gguf_inventory_skips_companions(tmp_path, source, subdir):
+    folder = tmp_path / subdir
+    folder.mkdir(exist_ok = True)
+    weight = folder / "model-Q4_K_M.gguf"
+    weight.write_bytes(b"GGUF")
+    for name in ("mmproj-F32.gguf", "imatrix.gguf", "mtp-model.gguf"):
+        (folder / name).write_bytes(b"GGUF")
+
+    rows = local_inventory._scan_lmstudio_dir(tmp_path, source = source)
+
+    assert [(Path(row.path), row.capabilities.can_chat) for row in rows] == [(weight, True)]
+
+
 @pytest.mark.parametrize(
     "scan", [local_inventory._scan_lmstudio_dir, models_route._scan_lmstudio_dir]
 )
@@ -224,8 +239,7 @@ def test_folder_linking_into_hf_cache_is_listed_with_the_repo(collector, tmp_pat
 
 
 def test_flat_folder_inside_an_hf_cache_root_is_found(collector, tmp_path):
-    # oMLX can list the HF cache itself; its flat <publisher>__<model> folders are invisible to
-    # the models--* walk.
+    # Flat publisher__model folders are invisible to the models--* walk; scan them too.
     cache = tmp_path / "hub"
     snapshot = _write_hf_cache_repo(cache, "mlx-community", "Shared-4bit")
     flat = cache / "mlx-community__Shared-4bit"

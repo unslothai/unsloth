@@ -36,6 +36,17 @@ def test_guard_cache_follows_in_place_updates():
     assert not rms_layernorm._save_output_ok(w, False, torch.bfloat16)
 
 
+def test_guard_cache_follows_optimizer_steps_that_skip_the_version_bump():
+    w = torch.full((8,), 0.5)
+    assert rms_layernorm._save_output_ok(w, False, torch.bfloat16)
+    version = w._version
+    w.data.zero_()
+    assert w._version == version
+    opt = torch.optim.SGD([torch.nn.Parameter(torch.zeros(1))], lr = 0.0)
+    opt.step()
+    assert not rms_layernorm._save_output_ok(w, False, torch.bfloat16)
+
+
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
 
 

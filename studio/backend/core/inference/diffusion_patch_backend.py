@@ -1,22 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One vetted path for every diffusion monkey-patch.
-
-Thin wrappers over ``unsloth_zoo.temporary_patches.utils`` ``patch_function`` /
-``restore_original`` so all runtime patching (eager fusions, GGUF accelerators, per-arch rewrites)
-goes through the SAME fingerprint-checked, reversible mechanism:
-
-* ``patch_function`` stashes the live original and, unless ``force=True``, runs
-  ``can_safely_patch`` (a param-name/kind/required fingerprint; ``relaxed`` ignores annotation
-  drift but rejects a real signature change) -- so a changed forward is left unpatched, not
-  miscompiled.
-* ``restore_original`` restores the original -- exact, idempotent uninstall.
-
-``unsloth_zoo`` is imported LAZILY per call: it runs GPU detection at import and raises without an
-accelerator (``UNSLOTH_ALLOW_CPU=1`` bypasses), and the backend must stay importable on CPU-only
-hosts. If the import fails, patching is a best-effort no-op (stock forward runs, correctness kept).
-"""
+"""unsloth_zoo diffusion patches: lazy import, no-op on failure, changed forward unpatched."""
 
 from __future__ import annotations
 
@@ -27,8 +12,7 @@ _HELPERS: Optional[dict] = None
 
 
 def _retry_could_help(exc: BaseException) -> bool:
-    """Whether importing unsloth could fix exc; the import is costly, so only try it where it can
-    succeed."""
+    """Whether importing unsloth could fix exc; it is costly, so only try where it can succeed."""
     import importlib.util
     import os
     import sys
@@ -100,8 +84,7 @@ def apply_patch(
 
 
 def revert_patch(target: Any, attr: str) -> bool:
-    """Restore ``target.attr`` from the original stashed by ``apply_patch``. Idempotent; returns
-    False (never raises) if nothing is stored or unsloth_zoo is unavailable."""
+    """Undo apply_patch; idempotent, False (never raises) if nothing stored or no unsloth_zoo."""
     restore_original = _helper("restore")
     if restore_original is None:
         return False

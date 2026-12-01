@@ -1,14 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Child-process environment hygiene for the managed ggml servers.
-
-Secret-env scrubbing and the WSL2 ROCm library-dir probe, shared by the STT
-sidecar (and any future launcher of a downloaded binary). Kept in sync with
-install_llama_prebuilt.py's scrub_env / _wsl_system_rocm_lib_dirs; the backend
-cannot import the studio/ installer scripts, so this copy stays importable with
-only the backend root on sys.path.
-"""
+"""Secret-env scrubbing and WSL2 ROCm lib dirs for managed ggml servers; synced with
+install_llama_prebuilt.py; must stay importable with only the backend root on sys.path."""
 
 from __future__ import annotations
 
@@ -109,9 +103,7 @@ HOME_ENV_NAMES = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
 
 
 def isolate_home(env: dict[str, str], scratch_dir: str) -> dict[str, str]:
-    """Repoint home/profile vars at ``scratch_dir`` and drop credential-store
-    pointers so a compromised downloaded server cannot read token caches or cred
-    files through the environment. Mutates and returns ``env``."""
+    """Repoint home vars to scratch_dir; drop cred pointers so a rogue server can't read creds."""
     os.makedirs(scratch_dir, exist_ok = True)
     for name in HOME_ENV_NAMES:
         if name in env:
@@ -122,8 +114,7 @@ def isolate_home(env: dict[str, str], scratch_dir: str) -> dict[str, str]:
 
 
 def wsl_system_rocm_lib_dirs() -> list[str]:
-    """System ROCm lib dir(s) to load before a bundle's HIP on WSL2. Strict no-op
-    off WSL (needs /dev/dxg, a "microsoft" /proc/version, and a librocdxg)."""
+    """ROCm lib dirs to load before a bundle's HIP on WSL2; no-op off WSL (needs /dev/dxg)."""
     try:
         if not os.path.exists("/dev/dxg"):
             return []

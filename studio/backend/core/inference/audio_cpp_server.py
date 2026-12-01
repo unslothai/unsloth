@@ -1,18 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One ``audiocpp_server`` child process serving one audio.cpp model.
-
-Shared by the dictation sidecar (speech to text) and the audio worker (speech and
-music), which each own an instance. The server is bound to 127.0.0.1 on an
-ephemeral port and configured with exactly one model under a per-launch random id,
-so the readiness probe can tell our child from any other process that won the bind
-race: it must answer ``/health`` and list that id in ``/v1/models``.
-
-Binary discovery mirrors whisper.cpp's: ``AUDIOCPP_SERVER_PATH`` (the binary),
-``UNSLOTH_AUDIO_CPP_PATH`` (an install dir), the managed ``<UNSLOTH_HOME>/audio.cpp``
-tree ``install_audio_cpp_prebuilt.py`` writes, then PATH.
-"""
+"""One audiocpp_server child per model on 127.0.0.1 with a random per-launch id; ready only if
+/health answers and /v1/models lists that id (so a bind-race rival fails). Binary:
+AUDIOCPP_SERVER_PATH, UNSLOTH_AUDIO_CPP_PATH, <UNSLOTH_HOME>/audio.cpp (from
+install_audio_cpp_prebuilt.py), then PATH."""
 
 from __future__ import annotations
 
@@ -498,13 +490,13 @@ class AudioCppServer:
         cancel_event: Optional[threading.Event] = None,
         on_process: Optional[Any] = None,
     ) -> "AudioCppServer":
-        """on_process gets the Popen as soon as it exists, so training can preempt and terminate a
-        start."""
+        """on_process gets the Popen once created: training can preempt and terminate a start."""
         binary = ensure_binary()
         problem = model_runtime_problem(model, binary)
         if problem:
             raise AudioCppUnavailableError(problem)
-        backend = select_backend(binary, force_cpu)
+        # A CPU-only package aborts the server on a GPU backend, whoever starts it.
+        backend = select_backend(binary, force_cpu or getattr(model, "cpu_only", False))
         model_id = f"studio-{uuid.uuid4().hex[:12]}"
         entry: dict[str, Any] = {
             "id": model_id,
@@ -702,8 +694,7 @@ class AudioCppServer:
         cancel_event: Optional[threading.Event] = None,
         sink: Optional[BinaryIO] = None,
     ) -> tuple[int, str, bytes]:
-        """A sink streams a 2xx body into it and returns b'', since separation answers run to
-        hundreds of MB."""
+        """A sink takes 2xx bodies (returned as b''); separation answers run to hundreds of MB."""
         if cancel_event is not None and cancel_event.is_set():
             raise AudioCppRequestCancelledError("Request cancelled.")
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout = timeout)
