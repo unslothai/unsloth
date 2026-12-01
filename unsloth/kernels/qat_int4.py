@@ -16,6 +16,7 @@ __all__ = ["int4_residual", "supported"]
 
 _RCP15 = float(torch.tensor(1.0, dtype = torch.float32) / torch.tensor(15.0, dtype = torch.float32))
 _BLOCK_ROWS = 32
+_TILE = 4096  # elements per program: BLOCK_ROWS x GROUP above this spills registers (ptxas, sm75 / sm89, 4 warps)
 _OUT_DTYPES = (torch.bfloat16, torch.float16)
 
 
@@ -127,7 +128,9 @@ def int4_residual(
     """R = Q(M16) - (M - W) in W.dtype (quantized = True: Q(M16) itself), bitwise the eager PyTorch result."""
     out = torch.empty(W.shape, dtype = W.dtype, device = W.device)
     rows, cols = W.shape
-    grid = (-(-rows // _BLOCK_ROWS), cols // group_size)
+    # Per-row math: any row count is bitwise equal. Spilling would make the driver keep that stack reserved for good.
+    block_rows = min(_BLOCK_ROWS, max(1, _TILE // group_size))
+    grid = (-(-rows // block_rows), cols // group_size)
     with torch.cuda.device(W.device):
         _int4_residual_kernel[grid](
             merged,
@@ -138,7 +141,7 @@ def int4_residual(
             W.stride(0),
             out.stride(0),
             RCP15 = _RCP15,
-            BLOCK_ROWS = _BLOCK_ROWS,
+            BLOCK_ROWS = block_rows,
             GROUP = group_size,
             QUANTIZED = quantized,
             num_warps = 4,

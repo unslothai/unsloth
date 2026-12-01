@@ -13,17 +13,19 @@ import type { ReactElement, ReactNode } from "react";
 
 export function ParamsRow({
   label,
+  htmlFor,
   tooltip,
   children,
 }: {
   label: string;
+  htmlFor?: string;
   tooltip?: ReactNode;
   children: ReactNode;
 }): ReactElement {
   return (
     <div className="flex min-h-9 items-center justify-between">
       <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-        {label}
+        {htmlFor ? <label htmlFor={htmlFor}>{label}</label> : label}
         {tooltip && (
           <Tooltip>
             <TooltipTrigger asChild={true}>

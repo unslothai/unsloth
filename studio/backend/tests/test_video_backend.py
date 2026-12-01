@@ -14429,3 +14429,54 @@ def test_begin_load_refuses_an_unknown_attention_backend_before_loading(monkeypa
             "Wan-AI/Wan2.2-TI2V-5B-Diffusers", attention_backend = "_native_bogus"
         )
     assert started == []
+
+
+def test_a_reused_discrete_pageable_server_is_refitted_for_a_larger_clip(monkeypatch):
+    from core.inference import video_minimax_h3
+    from core.inference.video import _h3_launch_flags, _h3_offloaded_render_flags
+    from core.inference.video_minimax_h3 import H3NativeMemoryRefusal
+
+    gib = 1 << 30
+    monkeypatch.setattr(video_minimax_h3, "amdgpu_gtt_reading", lambda *a, **k: (2 * gib, True))
+    monkeypatch.setattr(video_minimax_h3, "h3_native_host_budgets", lambda: (1 << 50, 0))
+    _discrete_vram(monkeypatch, free = gib)
+    running = ("--offload-to-cpu", "--diffusion-fa")
+    state = {"alive": False, "released": []}
+
+    def release(reason):
+        state["released"].append(reason)
+        state["alive"] = False
+        return True
+
+    slot = types.SimpleNamespace(
+        alive_signature = lambda: ("bin", (), running, ()) if state["alive"] else None,
+        release = release,
+        is_alive = lambda: state["alive"],
+    )
+
+    def runtime(pageable = True):
+        rt = _render_runtime(base = running, slot = slot)
+        rt.fit_inputs = dataclasses.replace(rt.fit_inputs, pageable_offload = pageable)
+        return rt
+
+    def render(compute, pageable = True):
+        return _h3_offloaded_render_flags(
+            runtime(pageable),
+            list(running),
+            render_resident = False,
+            memory_mode = "balanced",
+            compute_bytes = compute,
+        )
+
+    with pytest.raises(H3NativeMemoryRefusal, match = "activations"):
+        render(5 * gib)
+    assert _h3_launch_flags(runtime(), list(running), "balanced", compute_bytes = gib // 2) == list(
+        running
+    )
+    state["alive"] = True
+    assert render(gib // 2) == list(running) and not state["released"]
+    with pytest.raises(H3NativeMemoryRefusal, match = "activations"):
+        render(5 * gib)
+    assert state["released"] and state["alive"] is False
+    state["alive"], state["released"] = True, []
+    assert render(5 * gib, pageable = False) == list(running) and not state["released"]

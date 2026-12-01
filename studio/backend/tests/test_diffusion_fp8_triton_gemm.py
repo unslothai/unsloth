@@ -1351,3 +1351,61 @@ def test_epilogue_ptx_rounds_to_nearest_without_ftz_or_fma(tmp_path):
         timeout = 900,
     )
     assert p.returncode == 0, (p.stdout + p.stderr)[-4000:]
+
+
+def test_eager_output_allocation_oom_propagates_on_an_untuned_shape(monkeypatch):
+    if not tg.available():
+        pytest.skip(reason = "Triton is not importable here, so the fused fp8 GEMM cannot launch")
+    monkeypatch.setattr(tg, "_capturing", lambda device: False)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setitem(tg._STATE, "failed", {})
+    monkeypatch.setitem(tg._STATE, "verified", {(0, torch.bfloat16): True})
+    monkeypatch.setitem(tg._STATE, "tuned", set())
+    monkeypatch.setitem(tg._STATE, "skip", {})
+    real_empty = torch.empty
+    kernels = []
+
+    def empty(*a, **k):
+        if isinstance(a[0], tuple) and a[0] == (512, 3072) and k.get("dtype") is torch.bfloat16:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 3.00 MiB")
+        return real_empty(*a, **k)
+
+    class _Kernel:
+        def __getitem__(self, grid):
+            return lambda *a, **k: kernels.append(1)
+
+    monkeypatch.setattr(torch, "empty", empty)
+    monkeypatch.setattr(tg, "_fp8_rowwise_gemm", _Kernel())
+    a, sa, b, sb, _ = _meta_operands(512, 3072, 3072)
+
+    class _A:
+        device = type("D", (), {"index": 0, "type": "cuda"})()
+        shape = a.shape
+        dtype = a.dtype
+
+        @staticmethod
+        def stride(i):
+            return a.stride(i)
+
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        tg.eager_gemm(_A(), sa, b, sb, None, torch.bfloat16)
+    assert not kernels and not tg._STATE["skip"] and not tg._STATE["failed"]
+
+
+def test_capture_key_splits_triton_specializations():
+    m, k, n = 64, 256, 64
+    a = torch.zeros((m, k), dtype = torch.float8_e4m3fn)
+    b = torch.zeros((n, k), dtype = torch.float8_e4m3fn).t()
+    sb = torch.ones((1, n))
+    sa_one = torch.ones((m, 1))
+    sa_sixteen = torch.ones((m, 16))[:, :1]
+    assert sa_one.stride(0) == 1 and sa_sixteen.stride(0) == 16
+    key = lambda a, sa: tg._key(a, sa, b, sb, None, torch.bfloat16)  # noqa: E731
+    assert key(a, sa_one) != key(a, sa_sixteen)
+    flat = torch.zeros((m * k + 16,), dtype = torch.float8_e4m3fn)
+    aligned = flat[: m * k].view(m, k)
+    offset = flat[1 : 1 + m * k].view(m, k)
+    assert aligned.data_ptr() % 16 == 0 and offset.data_ptr() % 16 != 0
+    assert aligned.stride() == offset.stride()
+    assert key(aligned, sa_one) != key(offset, sa_one)
+    assert key(aligned, sa_one) == key(a, sa_one)
