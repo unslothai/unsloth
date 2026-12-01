@@ -3412,6 +3412,26 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "    _UNSLOTH_SCAN_ROWS = 1024\n"
                     "    def _unsloth_within_cap(_ds):\n"
                     "        if _ds is None: return True\n"
+                    "        _unsloth_fast = _unsloth_fits_unread(_ds)\n"
+                    "        if _unsloth_fast is not None: return _unsloth_fast\n"
+                    "        try:\n"
+                    "            try:    _n = len(_ds)\n"
+                    "            except Exception: _n = None\n"
+                    # A single-pass stream cannot be scanned: reading it here IS consuming it, and two iter() calls returning the same object say so (a datasets.IterableDataset restarts and does not). Unverifiable, so answer as the prefix case: not proven within the cap.
+                    "            _unsloth_rows = iter(_ds)\n"
+                    "            if _unsloth_rows is iter(_ds): return False\n"
+                    "            _seen = 0\n"
+                    "            for _row in _unsloth_rows:\n"
+                    "                if 'input_ids' not in _row: return True\n"
+                    "                if len(_row['input_ids']) > _unsloth_cap: return False\n"
+                    # An unexhausted stream is UNVERIFIED, not verified: treating the first 1024 fitting rows as proof let a later overlength row through, and nothing truncates a pre-tokenized row here.
+                    "                _seen += 1\n"
+                    "                if _n is None and _seen >= _UNSLOTH_SCAN_ROWS: return False\n"
+                    "        except Exception:\n"
+                    "            return False\n"
+                    "        return True\n"
+                    # The verdicts that read no row: True / False from an attestation, True from Arrow, else None (the row scan decides).
+                    "    def _unsloth_fits_unread(_ds):\n"
                     # Believe a producer's own truncation claim: scanning a with_transform split tokenizes every row in __init__. Read from __dict__ so a wrapper does not inherit the inner split's claim.
                     "        _unsloth_own = getattr(_ds, '__dict__', None)\n"
                     "        if isinstance(_unsloth_own, dict):\n"
@@ -3433,22 +3453,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "                        if _unsloth_longest is None or _unsloth_longest <= _unsloth_cap: return True\n"
                     "        except Exception:\n"
                     "            pass\n"
-                    "        try:\n"
-                    "            try:    _n = len(_ds)\n"
-                    "            except Exception: _n = None\n"
-                    # A single-pass stream cannot be scanned: reading it here IS consuming it, and two iter() calls returning the same object say so (a datasets.IterableDataset restarts and does not). Unverifiable, so answer as the prefix case: not proven within the cap.
-                    "            _unsloth_rows = iter(_ds)\n"
-                    "            if _unsloth_rows is iter(_ds): return False\n"
-                    "            _seen = 0\n"
-                    "            for _row in _unsloth_rows:\n"
-                    "                if 'input_ids' not in _row: return True\n"
-                    "                if len(_row['input_ids']) > _unsloth_cap: return False\n"
-                    # An unexhausted stream is UNVERIFIED, not verified: treating the first 1024 fitting rows as proof let a later overlength row through, and nothing truncates a pre-tokenized row here.
-                    "                _seen += 1\n"
-                    "                if _n is None and _seen >= _UNSLOTH_SCAN_ROWS: return False\n"
-                    "        except Exception:\n"
-                    "            return False\n"
-                    "        return True\n"
+                    "        return None\n"
                     # Each eval split counts: one the truncation cannot rewrite is left alone above, and prep never re-tokenizes rows carrying input_ids, so trusting the train split left eval uncapped.
                     "    def _unsloth_splits_within_cap(_ev):\n"
                     "        _splits = list(_ev.values()) if isinstance(_ev, dict) else [_ev]\n"
@@ -3527,7 +3532,8 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "            if _ds is None: return _ds, True\n"
                     "            if not _unsloth_truncatable(_ds): return _ds, not _unsloth_pretokenized(_ds)\n"
                     "            _kw = {} if _unsloth_is_stream(_ds) else _unsloth_map_kw\n"
-                    "            _new = _ds.map(_unsloth_truncate_rows, batched = True, **_kw)\n"
+                    # A split already proven within the cap (attestation or Arrow, no row read) would come back unchanged, so skip the full rewrite and its worker pool.
+                    "            _new = _ds if _unsloth_fits_unread(_ds) is True else _ds.map(_unsloth_truncate_rows, batched = True, **_kw)\n"
                     # TRL filters these right after truncating: a row whose prompt fills the cap is all -100 and contributes no loss. labels is only one of three supervision signals; completion-only and assistant-only rows carry completion_mask / assistant_masks instead. A mask is supervision when TRL will apply it, and the two are not symmetric: DataCollatorForLanguageModeling gates completion_mask on completion_only_loss but applies assistant_masks on presence, so gating on the flag left an all-zero mask and an all -100 row. A None completion_only_loss is NOT "on": TRL resolves it from the dataset shape (prompt plus completion), which a pre-tokenized split has neither of, so treating None as enabled deleted rows with valid full-sequence supervision.
                     "            _unsloth_cols = getattr(_new, 'column_names', None) or ()\n"
                     # One mode for every split, from the TRAIN sample, because that is what the collator uses. Per-split resolution disagreed with it whenever the schemas differ, so rows whose mask truncated to all zeros survived and went all -100 at eval.
