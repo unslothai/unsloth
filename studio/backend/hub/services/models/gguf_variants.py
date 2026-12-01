@@ -1314,7 +1314,11 @@ async def _mlx_precision_variants_answer(
                     path = snapshot / folder
                     complete = is_complete_precision_checkpoint(path)
                     if previous is None or complete:
-                        cached_folders[folder] = (path, {name: local_sizes[name] for name in names}, complete)
+                        cached_folders[folder] = (
+                            path,
+                            {name: local_sizes[name] for name in names},
+                            complete,
+                        )
             for path, folder_sizes, _ in cached_folders.values():
                 sizes.update(folder_sizes)
                 try:
@@ -1345,7 +1349,8 @@ async def _mlx_precision_variants_answer(
                     quant = folder,
                     size_bytes = sum(sizes[name] for name in names),
                     download_size_bytes = sum(sizes[name] for name in names),
-                    downloaded = cache_readable and (
+                    downloaded = cache_readable
+                    and (
                         cached_folders[folder][2]
                         if folder in cached_folders
                         else cached_precision_folder(repo_id, folder) is not None

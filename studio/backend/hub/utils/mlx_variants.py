@@ -53,7 +53,6 @@ def cached_precision_folder(repo_id: str, folder: str) -> Optional[Path]:
 
 def is_complete_precision_checkpoint(path: Path) -> bool:
     from utils.utils import checkpoint_directory_is_complete
-
     return (path / "config.json").is_file() and checkpoint_directory_is_complete(path)
 
 

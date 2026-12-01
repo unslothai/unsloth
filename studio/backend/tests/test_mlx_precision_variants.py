@@ -281,10 +281,12 @@ def test_offline_precision_listing_prefers_complete_copy(monkeypatch, tmp_path):
     (partial / "model-00001-of-00002.safetensors").write_bytes(b"x")
     (complete / "config.json").write_text('{"vision_config": {}}')
     (complete / "model.safetensors").write_bytes(b"abc")
-    monkeypatch.setattr(mlx_variants, "cached_precision_snapshots", lambda repo: iter((active, previous)))
+    monkeypatch.setattr(
+        mlx_variants, "cached_precision_snapshots", lambda repo: iter((active, previous))
+    )
 
     answer = asyncio.run(gguf_variants._mlx_precision_variants_answer(_REPO, None, offline = True))
-    row, = answer.response.variants
+    (row,) = answer.response.variants
     assert row.downloaded and answer.response.has_vision
     assert row.size_bytes == sum(path.stat().st_size for path in complete.iterdir())
     assert mlx_variants.cached_precision_folder(_REPO, "4-bit") == complete
