@@ -681,11 +681,19 @@ export function discardDeletedModelInventoryHints(
   repoId: string,
   variant?: string,
 ): void {
-  if (!variant) {
+  const repoKey = repoKeyOf(DOWNLOAD_KIND.MODEL, repoId);
+  const jobKey = variant ? jobKeyOf(DOWNLOAD_KIND.MODEL, repoId, variant) : null;
+  // A deleted copy can no longer be updated in place.
+  for (const key of Array.from(runtimeRegistry.updateTargets.keys())) {
+    if (key === jobKey || (!jobKey && (key === repoKey || key.startsWith(`${repoKey}#`)))) {
+      runtimeRegistry.updateTargets.delete(key);
+    }
+  }
+  if (!jobKey) {
     discardDeletedInventoryHints(repoId, ["model", "gguf"]);
     return;
   }
-  const job = getState().jobs[jobKeyOf(DOWNLOAD_KIND.MODEL, repoId, variant)];
+  const job = getState().jobs[jobKey];
   // Use the shared classifier: hardcoding "gguf" leaves a scoped model download's hint behind.
   const kind = downloadInventoryHintKind(
     DOWNLOAD_KIND.MODEL,
