@@ -567,7 +567,6 @@ class LoraSelectionError(ValueError):
     """A LoRA selection the loaded model cannot take; the caller's to fix."""
 
 
-# Set by the chat generate_image tool for its whole run: every LoRA it resolves comes from the local cache.
 _CACHE_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "diffusion_lora_cache_only", default = False
 )
@@ -575,8 +574,7 @@ _CACHE_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar(
 
 @contextlib.contextmanager
 def cache_only_loras():
-    """LoRAs resolved inside (this context and the threads it is copied into) never touch the Hub: a
-    missing file is refused, and a cached one is not re-checked for a newer revision."""
+    """LoRAs resolved in this context (and copies of it) come from the local cache only; a miss is refused."""
     token = _CACHE_ONLY.set(True)
     try:
         yield
@@ -755,10 +753,9 @@ def resolve_specs(
         EntryNotFoundError,
         GatedRepoError,
         RepositoryNotFoundError,
+        LocalEntryNotFoundError,
         RevisionNotFoundError,
     )
-
-    from huggingface_hub.errors import LocalEntryNotFoundError
 
     cache_only = _CACHE_ONLY.get()
     local_files_only = local_files_only or cache_only

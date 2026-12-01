@@ -258,8 +258,7 @@ def test_the_loads_own_adapters_stay_pickable(engine):
 
 
 class _HubSeam:
-    """Stands in for the Hub download helper: records local_files_only, and with ``cached`` False
-    behaves like an evicted cache (cache-only lookups miss, online calls would download)."""
+    """Hub download helper stand-in; ``cached=False`` is an evicted cache."""
 
     def __init__(
         self,
@@ -296,7 +295,6 @@ def _resolving_engine(
     *,
     cached = True,
 ):
-    """The engines resolve request LoRAs with resolve_specs' defaults inside generate; do the same."""
     seam = _HubSeam(tmp_path, cached = cached)
     monkeypatch.setattr(diffusion_lora, "hf_hub_download_with_xet_fallback", seam)
     monkeypatch.setattr(tool, "_hub_lora_cached", lambda entry: True)

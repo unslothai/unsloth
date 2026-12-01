@@ -355,7 +355,6 @@ async def _generate(
     if not swap_holds_admission:
         await media_keepwarm.begin_request(DIFFUSION)
     try:
-        # No downloads from chat: the adapters it may pick resolve from the local cache only.
         with generation_ticket(ticket), cache_only_loras():
             if pinned_resident is None:
                 return await _generate_diffusion_image_core(request)
