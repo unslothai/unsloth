@@ -106,7 +106,6 @@ class _RemoteModel(torch.nn.Module):
 def test_float8_names_and_gates_unchanged():
     # The literals main had before the registry; byte-identical behaviour for the shipped recipe.
     assert f8t.FLOAT8_TRAINING_RECIPES == ("tensorwise",)
-    # sm89 joined with the square-tile fp8 transpose (L4 timed 8.9% faster than bfloat16).
     assert f8t._MEASURED_FASTER == {"tensorwise": ((8, 9), (12, 0), (12, 1))}
 
 
@@ -296,8 +295,6 @@ def test_check_recipe_gate_table():
 
 
 def test_gate_table_agrees_with_float8_hardware_check():
-    # float8_training._check_hardware refuses everything below 8.9; tensorwise on 8.9 runs by name with the
-    # square-tile fp8 transpose (refused when UNSLOTH_FLOAT8_SQUARE_TRANSPOSE=0).
     for gpu in ("sm75", "sm80"):
         assert P.get_recipe("fp8_tensorwise").gate(gpu).status == "refused"
     assert P.get_recipe("fp8_tensorwise").gate("sm89").status == "named"

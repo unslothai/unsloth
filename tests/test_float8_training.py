@@ -188,7 +188,7 @@ def test_recipe_scaling_of_configs():
             "NVIDIA L4",
             None,
             True,
-        ),  # measured 8.9% faster (with the square-tile fp8 transpose)
+        ),
         ((12, 1), "NVIDIA RTX 5090 class", None, True),
         ((10, 0), "NVIDIA B200", None, False),  # not timed
         ((9, 0), "NVIDIA H100", None, False),  # not timed
@@ -204,7 +204,7 @@ def test_named_recipe_only_where_measured_faster(monkeypatch, cap, name, hip, al
     monkeypatch.setattr(
         f8t, "_probe_float8_gemm", lambda d, r: probed.append(f8t._recipe_scaling(r))
     )
-    # Hosts without Triton (macOS / Windows CI) lack the transpose; the 8.9 row is about the name gate.
+    # CI hosts lack Triton; this row tests the name gate, so fake the transpose.
     monkeypatch.setattr(f8t, "_square_transpose_available", lambda: True)
     if allowed:
         f8t._check_hardware(torch.device("cuda", 0), "tensorwise")
@@ -227,20 +227,16 @@ def test_tensorwise_on_sm89_needs_the_square_transpose(monkeypatch):
     set_torch_build(monkeypatch, None)
     monkeypatch.setattr(f8t, "_probe_float8_gemm", lambda *a: None)
     available = f8t._square_transpose_available
-    monkeypatch.setattr(
-        f8t, "_square_transpose_available", lambda: f8t._SQUARE_TRANSPOSE
-    )  # no Triton needed
-    # With the transpose: by name (timed faster on an L4) and from an explicit config.
+    monkeypatch.setattr(f8t, "_square_transpose_available", lambda: f8t._SQUARE_TRANSPOSE)
     f8t._check_hardware(torch.device("cuda", 0), "tensorwise")
     f8t._check_hardware(torch.device("cuda", 0), _emulated_config("tensorwise"))
-    # Kill switch: both refused, with the real failure mode in the message.
     monkeypatch.setattr(f8t, "_SQUARE_TRANSPOSE", False)
     assert not available()
     with pytest.raises(RuntimeError, match = "NaN weight gradients"):
         f8t._check_hardware(torch.device("cuda", 0), "tensorwise")
     with pytest.raises(RuntimeError, match = "NaN weight gradients") as refused:
         f8t._check_hardware(torch.device("cuda", 0), _emulated_config("tensorwise"))
-    # The message names the real trigger (autotuned cast + transpose kernel), not "every gradient is NaN".
+    # Name the real trigger (autotuning), not "every gradient is NaN", which is false.
     assert "autotune" in str(refused.value) and "every gradient" not in str(refused.value)
     assert "UNSLOTH_FLOAT8_SQUARE_TRANSPOSE=0" in str(refused.value)
     f8t._check_hardware(torch.device("cuda", 0), _emulated_config("rowwise"))
@@ -267,7 +263,7 @@ def test_square_transpose_wrapper_feeds_preprocess_addmm_the_same_bytes(monkeypa
     assert f8t._install_square_transpose()
     wrapped = float8_ops.preprocess_addmm
     assert wrapped is not stock and wrapped._unsloth_original is stock
-    assert f8t._install_square_transpose() and float8_ops.preprocess_addmm is wrapped  # once
+    assert f8t._install_square_transpose() and float8_ops.preprocess_addmm is wrapped
 
     class _T:
         def __init__(self, data):
@@ -275,14 +271,13 @@ def test_square_transpose_wrapper_feeds_preprocess_addmm_the_same_bytes(monkeypa
 
     a_rows = torch.arange(6 * 4, dtype = torch.uint8).view(6, 4)
     b_rows = torch.arange(4 * 5, dtype = torch.uint8).view(4, 5)
-    a_col = a_rows.t().contiguous().t()  # column-major A, as torchao hands it over
+    a_col = a_rows.t().contiguous().t()
     a, b = _T(a_col), _T(b_rows)
     a_out, b_out = wrapped(a, b)
     assert torch.equal(a_out, a_rows) and a_out.is_contiguous()
     assert torch.equal(b_out, b_rows) and b_out.t().is_contiguous()
     assert seen == [(4, 6), (4, 5)]
-    assert a._data is a_col and b._data is b_rows  # restored
-    # Already in the GEMM layout: untouched.
+    assert a._data is a_col and b._data is b_rows
     seen.clear()
     a_out, b_out = wrapped(_T(a_rows), _T(b_rows.t().contiguous().t()))
     assert seen == [] and a_out is a_rows

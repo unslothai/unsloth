@@ -77,9 +77,7 @@ __all__ = [
 FLOAT8_TRAINING_RECIPES = _precision_named_recipes("float8_training")
 
 # Named recipes run only where they were timed faster than bfloat16 at equal loss (Qwen3-1.7B / 4B full
-# finetuning). tensorwise: RTX PRO 6000 (12.0) 15% faster; L4 (8.9) 8.9% faster, only with the square-tile
-# fp8 transpose (_install_square_transpose). rowwise: 3% slower on the RTX PRO 6000 and 2% slower on the L4,
-# so it is not offered by name. Any other GPU needs an explicit torchao Float8LinearConfig.
+# finetuning). Evidence per GPU lives in unsloth/precision/recipes.py.
 _MEASURED_FASTER = _precision_measured_faster("float8_training")
 
 # Never fp8: output heads (Unsloth's fused CE reads lm_head.weight directly), MoE routers (tiny, precision sensitive).
@@ -305,10 +303,7 @@ def _square_transpose_available():
 
 
 def _square_transpose_op():
-    """The registered custom op, not the Python function: torchao calls preprocess_addmm from the fp8 tensor's
-    __torch_dispatch__, which AOTAutograd traces with fake tensors (no Dynamo substitution there), so only the
-    op itself stays opaque. A raw Triton launch on a fake tensor fails the compile, and Unsloth's block compile
-    then keeps the stock (eager) forward."""
+    """Return the registered op: AOTAutograd traces fake tensors, and a raw Triton launch on one fails the compile."""
     try:
         from ..kernels import fp8_lora  # noqa: F401  (registers unsloth::fp8_transpose_square)
     except Exception:
@@ -321,14 +316,7 @@ def _square_transpose_routable(t):
 
 
 def _install_square_transpose():
-    """sm89 (L4 / RTX 40), tensorwise: compiled, torchao's fp8 cast writes the row-major and the transposed
-    (column-major) GEMM operand in one fused Inductor kernel. When Inductor autotunes that kernel (pointwise
-    autotuning, max-autotune) some launch configs it picks write corrupt bytes on an L4 and the weight gradient
-    comes out NaN; which config wins varies per run (torch 2.13 / 2.14: 5 to 11 of 26 Qwen3 linear shapes bad per
-    run). Producing the transposed copy with the opaque square-tile fp8_transpose keeps it out of that kernel
-    (0 of 26 in every run). Byte for byte the same operand, so it is installed process wide (torchao's
-    preprocess_addmm, once). UNSLOTH_FLOAT8_SQUARE_TRANSPOSE=0 turns it off, and tensorwise is then refused on
-    8.9. Returns True when installed."""
+    """Patch torchao's preprocess_addmm once per process with the byte-exact opaque square-tile transpose."""
     if not _square_transpose_available():
         return False
     from torchao.float8 import float8_ops
@@ -344,7 +332,6 @@ def _install_square_transpose():
     def preprocess_addmm(a, b):
         a_data, b_data = a._data, b._data
         try:
-            # Column-major A -> its row-major copy; row-major B -> the column-major view of its transpose.
             if (
                 _square_transpose_routable(a_data)
                 and not is_row_major(a_data.stride())
@@ -386,9 +373,6 @@ def _check_hardware(
         and (major, minor) < (9, 0)
         and not _square_transpose_available()
     ):
-        # Measured on an L4 (torch 2.13 / 2.14): eager and Unsloth's default compile settings are correct. When
-        # Inductor autotunes the fused fp8 cast + transpose kernel of torchao's weight gradient, some launch
-        # configs it can pick write corrupt bytes and the weight gradient comes out NaN. The pick varies per run.
         raise RuntimeError(
             "Unsloth: float8_training with tensorwise scaling can give NaN weight gradients on compute capability "
             f"8.9 ({name}) once torch.compile autotunes the fused fp8 cast + transpose kernel in torchao's weight "
@@ -419,7 +403,7 @@ def _check_hardware(
             _is_rocm_torch(torch) or (major, minor) >= (9, 0)
         ):
             # Some torch builds (e.g. the Windows wheels) ship only the tensorwise _scaled_mm kernel.
-            # Below 9.0 tensorwise depends on the fp8 transpose, so the hint is not offered there. The named recipe
+            # Below 9.0 tensorwise needs the fp8 transpose, so no hint here. The named recipe
             # (True) passes the gate only where it was measured faster; elsewhere point at the config.
             if not _is_rocm_torch(torch) and (major, minor) in _MEASURED_FASTER.get(
                 "tensorwise", ()

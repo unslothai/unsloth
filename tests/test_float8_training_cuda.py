@@ -2,8 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """float8_training on a real fp8 GPU: token counts not divisible by 16 train in eager and compiled mode,
-an offloaded (CPU) embedding does not block conversion of the CUDA linears, and the compiled tensorwise
-weight gradient is finite (the sm89 square-tile transpose)."""
+an offloaded (CPU) embedding does not block CUDA-linear conversion, and the compiled tensorwise wgrad is finite."""
 
 from __future__ import annotations
 
@@ -68,9 +67,7 @@ def test_offloaded_embedding_does_not_block_conversion():
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_compiled_tensorwise_weight_gradient_is_finite(seed, monkeypatch):
-    # L4 with pointwise autotuning: the stock path put NaN in this weight gradient (Qwen3-1.7B q / o shape) in
-    # 6 of 6 fresh-cache runs on torch 2.13 / 2.14. Other GPUs install the (byte-exact) transpose by hand to
-    # cover the routing.
+    # L4 + pointwise autotuning: stock path gave NaN here (6 of 6 fresh caches); other GPUs install the transpose by hand.
     from torchao.float8 import float8_ops
     from unsloth.kernels import fp8_lora
 
