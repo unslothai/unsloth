@@ -72,6 +72,17 @@ def test_a_long_line_without_a_newline_is_not_held_forever():
     assert decoder.decode(line) == "é" * len(line)
 
 
+def test_a_progress_bar_redrawn_with_cr_streams():
+    decoder = child_stdio.console_output_decoder("cp437")("replace")
+    assert decoder.decode("\r 50%|█████".encode("utf-8")) == "\r 50%|"
+    assert decoder.decode("\r100%|██████████".encode("utf-8")) == "█████\r100%|"
+
+
+def test_a_long_utf8_line_cut_mid_character_stays_utf8():
+    data = ("a" + "é" * child_stdio._MAX_PENDING_LINE_BYTES).encode("utf-8")
+    assert _decode(data, "cp437", 8192) == data.decode("utf-8")
+
+
 def test_bytes_no_code_page_can_read_never_raise():
     assert "\ufffd" in _decode(b"ok \x80 \x81\n", "cp932")
 
@@ -106,6 +117,23 @@ def non_ascii_word():
             continue
         return word
     pytest.skip(f"no test word fits {codec}")
+
+
+@_WINDOWS
+def test_cmd_writes_a_pipe_that_plain_utf8_cannot_read(non_ascii_word):
+    """Control: without it the cmd tests below would pass vacuously on a UTF-8 console."""
+    import subprocess
+
+    if child_stdio._oem_codec() == "utf-8":
+        pytest.skip("OEM code page is UTF-8")
+    raw = subprocess.run(
+        ["cmd", "/d", "/c", f"echo {non_ascii_word}"],
+        capture_output = True,
+        stdin = subprocess.DEVNULL,
+        creationflags = subprocess.CREATE_NO_WINDOW,
+    ).stdout
+    assert "\ufffd" in raw.decode("utf-8", "replace")
+    assert raw.decode(child_stdio.console_output_encoding()).strip() == non_ascii_word
 
 
 @_WINDOWS

@@ -8,6 +8,7 @@ from __future__ import annotations
 import codecs
 import functools
 import os
+import re
 import sys
 from typing import Mapping, Optional
 
@@ -26,10 +27,9 @@ def utf8_child_env(env: Optional[Mapping[str, str]] = None) -> dict[str, str]:
     return child
 
 
-# Looked up by name, so Popen(encoding=...) and TextIOWrapper find it like any codec.
 CONSOLE_OUTPUT_CODEC = "unsloth_console_output"
-# A line held back this long without a newline is decided as it stands.
 _MAX_PENDING_LINE_BYTES = 64 * 1024
+_ASCII_RUN = re.compile(rb"[\x00-\x7f]*")
 
 
 @functools.lru_cache(maxsize = None)
@@ -52,11 +52,21 @@ def _decode_line(line: bytes, fallback: str) -> str:
         return line.decode(fallback, "replace")
 
 
-def console_output_decoder(fallback: str) -> type[codecs.IncrementalDecoder]:
-    """Incremental decoder reading each line as UTF-8, or in ``fallback`` when the line is not UTF-8.
+def _without_partial_utf8(data: bytes) -> int:
+    for back in range(1, min(4, len(data)) + 1):
+        byte = data[-back]
+        if byte < 0x80:
+            break
+        if byte >= 0xC0:
+            need = 2 if byte < 0xE0 else 3 if byte < 0xF0 else 4
+            return len(data) - back if back < need else len(data)
+    return len(data)
 
-    Whole lines, not only the rejected bytes: much of GBK (cp936) is also valid UTF-8 byte for
-    byte, and a cp932 trail byte can be ASCII. Never raises, so a streaming reader cannot die on it.
+
+def console_output_decoder(fallback: str) -> type[codecs.IncrementalDecoder]:
+    """Reads each line as UTF-8, else in ``fallback``; never raises.
+
+    Per line, not per rejected byte: much of GBK is valid UTF-8 and a cp932 trail byte can be ASCII.
     """
 
     class ConsoleOutputDecoder(codecs.IncrementalDecoder):
@@ -70,11 +80,11 @@ def console_output_decoder(fallback: str) -> type[codecs.IncrementalDecoder]:
             final: bool = False,
         ) -> str:
             data = self._pending + bytes(input)
-            cut = len(data) if final else data.rfind(b"\n") + 1
-            rest = data[cut:]
-            # ASCII reads the same either way, so a prompt or progress line without a newline still streams.
-            if rest.isascii() or len(rest) >= _MAX_PENDING_LINE_BYTES:
-                cut = len(data)
+            cut = len(data) if final else max(data.rfind(b"\n"), data.rfind(b"\r")) + 1
+            # \r and leading ASCII emit now, so prompts and progress bars still stream.
+            cut = _ASCII_RUN.match(data, cut).end()
+            if len(data) - cut >= _MAX_PENDING_LINE_BYTES:
+                cut = _without_partial_utf8(data)
             self._pending = data[cut:]
             return "".join(
                 _decode_line(line, fallback) for line in data[:cut].splitlines(keepends = True)
@@ -113,13 +123,7 @@ _registered = False
 
 
 def console_output_encoding() -> str:
-    """``encoding=`` for a child's text pipe that can also carry Windows console output.
-
-    cmd built-ins and native Windows programs write the OEM code page to a pipe, so ``é``
-    arrives as 0x82 (cp437) and a UTF-8 read turns it into U+FFFD. On Windows this reads each
-    line as UTF-8 and falls back to the OEM code page for a line that is not; elsewhere it is
-    plain ``utf-8``.
-    """
+    """Popen ``encoding=``: on Windows also reads cmd / native program output (OEM code page)."""
     global _registered
     if _oem_codec() is None:
         return "utf-8"
