@@ -12,11 +12,9 @@ import {
   fetchLinkedInstancesStatus,
 } from "@/features/settings/api/linked-instances";
 
-/** Which picker a machine choice belongs to. */
 export type LinkedPickerKind = "image";
 
 const MACHINE_KEY = "unsloth_picker_machine";
-// A reopened picker reuses the last answer and refreshes behind it.
 const STALE_MS = 15_000;
 
 function loadMachines(): Record<LinkedPickerKind, string | null> {
@@ -34,7 +32,6 @@ type LinkedMachinesState = {
   infos: Record<string, LinkedInstanceInfo>;
   loadedAt: number;
   loading: boolean;
-  /** Instance id each picker is browsing, or null for this machine. */
   machine: Record<LinkedPickerKind, string | null>;
   setMachine: (kind: LinkedPickerKind, id: string | null) => void;
 };
@@ -92,8 +89,6 @@ export function refreshLinkedMachines(force = false): Promise<void> {
   return inFlight;
 }
 
-/** Linked machines for a picker, refreshed while `active`. A choice whose instance was removed
- *  reads as this machine. */
 export function useLinkedMachines(kind: LinkedPickerKind, active: boolean) {
   const state = useLinkedMachinesStore();
   useEffect(() => {

@@ -864,7 +864,6 @@ def test_a_forwarded_non_json_reply_is_never_relayed_as_a_document(monkeypatch):
 def test_proxy_never_repeats_a_document_type_from_a_remote(
     monkeypatch, upstream_type, relayed, attachment
 ):
-    """A relayed body is served from this origin, so only media types survive the trip."""
     instance = linked_instances_db.create_instance("colab", "https://remote.example", REMOTE_KEY)
     headers = {"content-disposition": "inline; filename=x.html"}
     if upstream_type:

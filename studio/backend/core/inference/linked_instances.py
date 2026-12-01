@@ -487,8 +487,6 @@ def relayed_media_type(upstream_type: str) -> str:
     return base if base.startswith(_RELAYABLE_TYPES) else _OPAQUE_TYPE
 
 
-# What the Images picker and page may reach on a linked instance: its model lists and the image
-# routes. Anything else (settings, keys, training, chat loads) stays local.
 _PROXY_ROUTES = (
     (re.compile(r"api/models/diffusion-(loras|controlnets|embeddings)"), {"GET"}),
     (re.compile(r"api/hub/(cached-gguf|cached-models|gguf-variants)"), {"GET"}),
@@ -507,7 +505,6 @@ def proxy_allowed(method: str, path: str) -> bool:
 
 
 def _rewrite_urls(value: object, prefix: str) -> object:
-    """Point the remote's own image URLs back through this proxy."""
     if isinstance(value, dict):
         return {k: _rewrite_urls(v, prefix) for k, v in value.items()}
     if isinstance(value, list):
@@ -518,7 +515,6 @@ def _rewrite_urls(value: object, prefix: str) -> object:
 
 
 async def proxy(request: Request, instance: dict, path: str) -> Response:
-    """Relay one allowlisted Unsloth Studio API call to ``instance`` with its key."""
     try:
         headers = await asyncio.to_thread(_auth_headers, instance)
     except httpx.HTTPError as exc:
@@ -572,8 +568,7 @@ async def proxy(request: Request, instance: dict, path: str) -> Response:
 
     relayed = relayed_media_type(media_type)
     passthrough = {k: v for k, v in upstream.headers.items() if k.lower() == "cache-control"}
-    # The remote names the file, so the name is never trusted to pick a handler: an opaque body
-    # downloads rather than opening, and a relayed image keeps its own disposition.
+    # Never let the remote's filename pick the handler: opaque bodies always download.
     if relayed == _OPAQUE_TYPE:
         passthrough["Content-Disposition"] = "attachment"
     elif value := upstream.headers.get("content-disposition"):

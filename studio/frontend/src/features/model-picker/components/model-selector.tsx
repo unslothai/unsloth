@@ -146,9 +146,7 @@ interface ModelSelectorProps {
   /** Trigger text when nothing is loaded. Defaults to "Select model"; task pages name what they
    *  pick so it reads as separate from the chat model. */
   placeholder?: string;
-  /** Offer linked instances beside On Device. Only the Images picker passes this. */
   linkedPicker?: LinkedPickerKind;
-  /** Name of the linked instance the selection runs on, shown on the trigger. */
   linkedMachine?: string | null;
 }
 
@@ -603,7 +601,6 @@ function ModelSelectorContent({
               hasExternal
                 ? "w-[min(calc(var(--picker-panel-w-external)_+_var(--picker-machine-w,0px)),calc(100vw-1rem))] pr-4"
                 : "w-[min(calc(var(--picker-panel-w)_+_var(--picker-machine-w,0px)),calc(100vw-1rem))] pr-2",
-              // The machine switch rides in the tab row; widen by it so the filters stay on that row.
               showMachineSwitch && "[--picker-machine-w:3.5rem]",
             ),
       )}
@@ -727,7 +724,6 @@ export function ModelSelector({
   linkedMachine,
 }: ModelSelectorProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
-  // A first job on a linked machine says what leaves this one, once per instance address.
   const [consent, setConsent] = useState<{
     instance: LinkedInstance;
     run: () => void;
@@ -830,7 +826,6 @@ export function ModelSelector({
 
   const triggerModel = useMemo(() => {
     if (!currentModel || !linkedMachine) return currentModel;
-    // One description, since a suffix span beside it loses the space before its dash.
     const suffix =
       "descriptionSuffix" in currentModel
         ? currentModel.descriptionSuffix

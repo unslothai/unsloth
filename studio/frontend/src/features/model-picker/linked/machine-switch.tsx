@@ -98,7 +98,6 @@ function Row({
   );
 }
 
-/** The half pill beside Recommended / On Device: which machine the picker lists and loads on. */
 export function MachineSwitch({
   instances,
   statuses,

@@ -424,7 +424,6 @@ let imagesMachine: string | null = (() => {
   }
 })();
 
-/** Linked instance the Images page loads and generates on, or null for this machine. */
 export function getImagesMachine(): string | null {
   return imagesMachine;
 }
@@ -439,8 +438,7 @@ export function setImagesMachine(id: string | null): void {
   }
 }
 
-/** An Images API path on the machine the page runs on. */
-export const ip = (path: string) =>
+export const ip =(path: string) =>
   imagesMachine ? linkedProxyPath(imagesMachine, path) : path;
 
 export async function parseJson<T>(response: Response): Promise<T> {

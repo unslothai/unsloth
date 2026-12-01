@@ -1798,7 +1798,6 @@ const GalleryStripTile = memo(function GalleryStripTile({
   );
 });
 
-// Refused before beginPick(), so no superseded state needs handing back.
 function refuseLinkedDownloadOnly(): void {
   toast.error("Download only fetches to this machine. Load a linked model to get it there.");
 }
@@ -3464,7 +3463,6 @@ export function ImagesPage({
       : undefined,
   );
   useEffect(() => {
-    // Forced: the list may be cached from before the instance was removed in Settings.
     if (imagesMachine) void refreshLinkedMachines(true);
   }, [imagesMachine]);
 
@@ -4870,7 +4868,7 @@ export function ImagesPage({
     (machine: string | null) => {
       setImagesMachine(machine);
       setImagesMachineState(machine);
-      // The shelf belongs to the old machine: drop it, fence any listing still in flight, refetch.
+      // Drop the old shelf; the epoch bump fences any listing still in flight.
       stripEpoch.current += 1;
       galleryCache.images = [];
       galleryCache.hasMore = false;
@@ -4882,7 +4880,7 @@ export function ImagesPage({
     [loadGallery, refreshStatus],
   );
 
-  // A removed linked instance leaves its id stored; once the list has loaded without it, use this machine.
+  // Wait for the list to load: before that, every stored id looks removed.
   const imagesMachineGone = useLinkedMachinesStore(
     (state) =>
       imagesMachine !== null &&
@@ -4903,8 +4901,6 @@ export function ImagesPage({
 
   const handleModelSelect = useCallback(
     (id: string, pickMeta: ModelSelectorChangeMeta) => {
-      // A linked pick loads and generates there; its load fetches what is missing, so it skips
-      // this machine's download manager, and its quant is the exact file the remote listed.
       const machine = pickMeta.linkedInstanceId ?? null;
       // A Download only selection does not take over the page, or a staged load never loads.
       const downloadOnlyPick = modelSelectionAction === "download";
@@ -4913,7 +4909,6 @@ export function ImagesPage({
         return;
       }
       if (machine !== getImagesMachine()) {
-        // Progress, Stop, the queue and the gallery follow the machine, so it never moves under work.
         if (busy !== null || queueWaiting || queueRunningId !== null) return;
         switchImagesMachine(machine);
       }

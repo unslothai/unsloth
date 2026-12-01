@@ -43,7 +43,6 @@ function formatSize(bytes?: number | null): string | null {
   return gb >= 10 ? `${Math.round(gb)} GB` : `${gb.toFixed(1)} GB`;
 }
 
-// Weights plus a working margin against the linked machine's first GPU.
 function fitOn(
   vramGb: number | null,
   bytes?: number | null,
@@ -102,7 +101,6 @@ function Note({ children }: { children: ReactNode }) {
   );
 }
 
-/** A GGUF repo's quants on the linked machine; On Device shows only the ones already there. */
 function VariantRows({
   instanceId,
   repoId,
@@ -195,7 +193,6 @@ function VariantRows({
   );
 }
 
-/** Recommended and On Device for a linked machine: what it has, and what to download there. */
 export function LinkedModelsPanel({
   instance,
   info,

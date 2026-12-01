@@ -30,7 +30,6 @@ function consentKey(instance: Pick<LinkedInstance, "id" | "base_url">): string {
   return `${instance.id} ${instance.base_url}`;
 }
 
-/** Whether this machine's owner has already been told what leaves the machine for `instance`. */
 export function hasLinkedConsent(instance: Pick<LinkedInstance, "id" | "base_url">): boolean {
   return accepted().has(consentKey(instance));
 }
@@ -45,7 +44,6 @@ export function rememberLinkedConsent(instance: Pick<LinkedInstance, "id" | "bas
   }
 }
 
-/** Shown once per instance address, before the first job is sent to it. */
 export function LinkedConsentDialog({
   instance,
   onConfirm,
