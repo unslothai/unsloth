@@ -6003,18 +6003,23 @@ _ASYNC_GRPO_TREE_GDN_COUNTS = {"conv": 0, "chunk": 0}
 _TREE_GDN_NAMES = ("causal_conv1d_fn", "torch_chunk_gated_delta_rule")
 
 
-def _tree_gdn_callers(model, names = _TREE_GDN_NAMES):
+def _tree_gdn_callers(
+    model,
+    names = _TREE_GDN_NAMES,
+    grouped = False,
+):
     # The functions that look up any of `names` (causal_conv1d_fn / torch_chunk_gated_delta_rule by default) as
     # globals, reached from each module
     # class's forward through its wrappers and the module-level functions it calls. Unsloth's compiled modeling files
     # define their own copies of these forwards (the class forward calls `Qwen3_5GatedDeltaNet_forward`) and import
     # transformers' __name__, so `type(model).forward.__module__` names the stock module while the layers read the
     # compiled one.
-    callers, seen_types, seen = [], set(), set()
+    groups, seen_types = [], set()
     for module in model.modules():
         if type(module) in seen_types:
             continue
         seen_types.add(type(module))
+        callers, seen = [], set()
         todo = [(getattr(type(module), "forward", None), 0)]
         while todo:
             fn, depth = todo.pop()
@@ -6024,7 +6029,7 @@ def _tree_gdn_callers(model, names = _TREE_GDN_NAMES):
             seen.add(id(fn))
             if any(name in fn.__code__.co_names for name in names):
                 callers.append(fn)
-            if depth >= 4:
+            if depth >= 6:
                 continue
             for attr in ("__wrapped__", "_unsloth_undisabled", "_torchdynamo_orig_callable"):
                 todo.append((getattr(fn, attr, None), depth + 1))
@@ -6037,7 +6042,41 @@ def _tree_gdn_callers(model, names = _TREE_GDN_NAMES):
                 value = fn.__globals__.get(name)
                 if isinstance(value, types.FunctionType):
                     todo.append((value, depth + 1))
-    return callers
+                elif isinstance(value, torch.nn.Module):
+                    # With `kernels` installed, transformers >= 5.25 makes helpers nn.Modules: follow their forward.
+                    todo.append((getattr(type(value), "forward", None), depth + 1))
+        if callers:
+            groups.append(callers)
+    if grouped:
+        return groups
+    flat, ids = [], set()
+    for fn in (fn for callers in groups for fn in callers):
+        if id(fn) not in ids:
+            ids.add(id(fn))
+            flat.append(fn)
+    return flat
+
+
+def _tree_gdn_plan(model, families):
+    # [(globals, names)]; [] = no layer reaches a name; None = some layer reaches no complete family (refuse).
+    names = tuple(dict.fromkeys(name for family in families for name in family))
+    plan = []
+    for callers in _tree_gdn_callers(model, names, grouped = True):
+        reached = {name for fn in callers for name in names if name in fn.__code__.co_names}
+        family = next((f for f in families if all(name in reached for name in f)), None)
+        if family is None:
+            return None
+        for fn in callers:
+            wanted = tuple(name for name in family if name in fn.__code__.co_names)
+            if not wanted:
+                continue
+            for i, (space, chosen) in enumerate(plan):
+                if space is fn.__globals__:
+                    plan[i] = (space, tuple(dict.fromkeys(chosen + wanted)))
+                    break
+            else:
+                plan.append((fn.__globals__, wanted))
+    return plan
 
 
 def _patch_tree_gdn_namespace(space, tree_conv, tree_chunk):
@@ -6104,12 +6143,12 @@ def _unsloth_patch_tree_gdn(original):
             stock = bool(original(target))
         except Exception:
             stock = False
-        callers = _tree_gdn_callers(target)
-        if not callers:
-            return stock
-        if not all(all(name in fn.__code__.co_names for name in _TREE_GDN_NAMES) for fn in callers):
+        plan = _tree_gdn_plan(target, (_TREE_GDN_NAMES,))
+        if plan is None:
             # A mixer with the conv but another scan (Mamba2, KDA) would still run across samples.
             return False
+        if not plan:
+            return stock
         # TRL >= 1.18 trl.kernels; TRL 1.17 next to its packing module.
         errors = []
         for name in (
@@ -6128,11 +6167,7 @@ def _unsloth_patch_tree_gdn(original):
                 f"Unsloth: TRL's tree gated DeltaNet kernels are unavailable: {'; '.join(errors)}"
             )
             return False
-        spaces = []
-        for fn in callers:
-            if all(fn.__globals__ is not space for space in spaces):
-                spaces.append(fn.__globals__)
-        return all(_patch_tree_gdn_namespace(space, tree_conv, tree_chunk) for space in spaces)
+        return all(_patch_tree_gdn_namespace(space, tree_conv, tree_chunk) for space, _ in plan)
 
     patch_tree_gdn._unsloth_async_grpo_patched = True
     patch_tree_gdn._unsloth_original = original
@@ -6203,27 +6238,11 @@ def _unsloth_patch_tree_recurrent(original):
         families = _TREE_RECURRENT_FAMILIES.get(layer_type)
         if families is None:
             return stock
-        names = tuple(dict.fromkeys(name for family in families for name in family))
-        callers = _tree_gdn_callers(target, names)
-        if not callers:
+        plan = _tree_gdn_plan(target, families)
+        if plan is None:
+            return False
+        if not plan:
             return stock
-        # Per namespace, the family every caller in it fully runs through. A mixer that reaches only part of a family
-        # (the conv but another scan, such as KDA) would still scan across samples.
-        plan = []
-        for fn in callers:
-            family = next(
-                (f for f in families if all(name in fn.__code__.co_names for name in f)),
-                None,
-            )
-            if family is None:
-                return False
-            for space, chosen in plan:
-                if space is fn.__globals__:
-                    if chosen != family:
-                        return False
-                    break
-            else:
-                plan.append((fn.__globals__, family))
         package = original.__module__.rsplit(".", 1)[0]
         errors, tree_ops = [], {}
         for name in dict.fromkeys(name for _, family in plan for name in family):
