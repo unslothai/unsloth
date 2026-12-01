@@ -34,7 +34,6 @@ def isolated_databases(tmp_path, monkeypatch):
         auth_storage.get_or_create_credential_encryption_key,
     )
     monkeypatch.setattr(linked_instances, "_catalog_cache", {})
-    # The test remotes live on the LAN.
     real_getaddrinfo = linked_instances.socket.getaddrinfo
 
     def getaddrinfo(host, *args, **kwargs):
@@ -43,7 +42,6 @@ def isolated_databases(tmp_path, monkeypatch):
         return real_getaddrinfo(host, *args, **kwargs)
 
     monkeypatch.setattr(linked_instances.socket, "getaddrinfo", getaddrinfo)
-    # Owner with an API key: no managed account, not keyless.
     monkeypatch.setattr(
         linked_instances,
         "_may_use_linked",
@@ -138,7 +136,6 @@ def test_catalog_lists_only_media_models_whose_endpoint_forwards(monkeypatch):
     ]
     _remote(lambda request: httpx.Response(200, json = {"data": rows}), monkeypatch)
     models = asyncio.run(linked_instances.catalog_objects(_request({})))
-    # Image generation forwards a linked id; speech does not yet.
     assert [m["id"] for m in models] == ["@wsl/unsloth/chat", "@wsl/unsloth/flux"]
 
 
@@ -347,7 +344,6 @@ def test_tool_fields_do_not_reach_an_instance_that_is_not_trusted_with_tools():
         "confirm_tool_calls",
         "deep_research_armed",
     }
-    # An explicit refusal, not just an omission: the remote's own default cannot re-enable them.
     assert body["enable_tools"] is False
     assert not any(
         f in body for f in ("enabled_tools", "mcp_enabled", "permission_mode", "bypass_permissions")
@@ -380,7 +376,6 @@ def test_allow_tools_is_off_for_a_new_instance_and_survives_a_rename():
 
 
 def test_forward_strips_tool_fields_before_they_leave_this_machine(monkeypatch):
-    """The end-to-end shape of the fix: what the remote actually receives."""
     linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
     monkeypatch.setattr(linked_instances, "api_monitor", _Monitor())
     seen = {}
@@ -441,7 +436,7 @@ def test_info_merges_the_remotes_system_endpoints(monkeypatch):
         {"name": "NVIDIA L4", "vram_total_gb": 22.5, "vram_used_gb": 11.7, "utilization_pct": None}
     ]
     assert info["cpu_count"] == 12 and info["install_source"] is None
-    assert info["image_model"] is None  # the images endpoint 404s, as on an older release
+    assert info["image_model"] is None
 
 
 def test_info_names_a_loaded_image_model(monkeypatch):
@@ -765,7 +760,6 @@ def test_a_linked_embedding_model_is_forwarded(monkeypatch):
 
 
 def test_linked_requests_ignore_environment_proxies(monkeypatch):
-    # The remote's Bearer key rides on every request, and plain http is allowed on a LAN.
     monkeypatch.setenv("HTTP_PROXY", "http://proxy.invalid:3128")
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
     monkeypatch.setattr(linked_instances, "_http_client", None)
