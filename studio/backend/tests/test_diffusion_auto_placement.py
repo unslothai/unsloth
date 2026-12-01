@@ -956,9 +956,9 @@ def test_klein_replica_placed_for_the_token_split_also_splits_a_smaller_request(
     with torch.no_grad():
         assert sp.refusal(denoiser, 1024 + 512) is None
     floor = sp.min_tokens(denoiser)
-    assert floor == sp.priced_min_tokens(9e9, 25.0) == 348 < sp.MIN_TOKENS
+    assert floor == sp.priced_min_tokens(9e9, 25.0) == 209 < sp.MIN_TOKENS
     with torch.no_grad():
-        assert sp.refusal(denoiser, 256 + 64) == f"{256 + 64} tokens, under {floor}"
+        assert sp.refusal(denoiser, 128 + 64) == f"{128 + 64} tokens, under {floor}"
     assert (
         f"single-branch steps of {floor} tokens or more split by tokens; smaller ones run whole on cuda:0"
         in recorded.summary
@@ -987,7 +987,7 @@ def test_guided_flux2_replica_also_splits_its_single_branch_requests(monkeypatch
     monkeypatch.setattr(mg, "logical_weight_elements", lambda module: 9e9)
     d = _wan5b(monkeypatch, guided = True, cls = Flux2Transformer2DModel, **_KLEIN_1024)
     assert _recorded(d).chosen == "cfg_replica"
-    assert sp.min_tokens(d.pipe.transformer) == 348
+    assert sp.min_tokens(d.pipe.transformer) == 209
     with torch.no_grad():
         assert sp.refusal(d.pipe.transformer, 1024 + 512) is None
 
