@@ -83,6 +83,14 @@ def apply_global_batch_size(
     dp = _data_parallel_ranks(training_args, tp_env, environ)
     ga, actual = global_batch_gradient_accumulation(target, per_device, dp)
     before = getattr(training_args, "gradient_accumulation_steps", None)
+    accelerator_config = getattr(training_args, "accelerator_config", None)
+    ga_kwargs = getattr(accelerator_config, "gradient_accumulation_kwargs", None)
+    if isinstance(ga_kwargs, dict) and "num_steps" in ga_kwargs:
+        # Trainer would raise on num_steps beside gradient_accumulation_steps > 1, or let it win at 1.
+        before = ga_kwargs["num_steps"]
+        accelerator_config.gradient_accumulation_kwargs = {
+            k: v for k, v in ga_kwargs.items() if k != "num_steps"
+        }
     training_args.gradient_accumulation_steps = ga
     if getattr(training_args, "hf_deepspeed_config", None) is not None and training_args.deepspeed:
         _refresh_deepspeed_config(training_args)

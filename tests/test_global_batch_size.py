@@ -127,6 +127,31 @@ def test_real_training_arguments_round_trip():
     assert args.gradient_accumulation_steps == 4
 
 
+def test_accelerator_config_num_steps_yields():
+    transformers = pytest.importorskip("transformers")
+    from accelerate import Accelerator
+
+    args = transformers.TrainingArguments(
+        output_dir = "unused",
+        per_device_train_batch_size = 2,
+        gradient_accumulation_steps = 1,
+        accelerator_config = {
+            "gradient_accumulation_kwargs": {"num_steps": 4, "sync_each_batch": True}
+        },
+        report_to = "none",
+    )
+    env = {"UNSLOTH_GLOBAL_BATCH_SIZE": "16", "WORLD_SIZE": "1"}
+    assert _module().apply_global_batch_size(args, environ = env) == (8, 16)
+    assert args.gradient_accumulation_steps == 8
+    assert args.accelerator_config.gradient_accumulation_kwargs == {"sync_each_batch": True}
+    model = transformers.AutoModelForCausalLM.from_config(
+        transformers.GPT2Config(n_layer = 1, n_embd = 8, n_head = 2, vocab_size = 16)
+    )
+    trainer = transformers.Trainer(model = model, args = args)
+    assert trainer.args.gradient_accumulation_steps == 8
+    assert isinstance(trainer.accelerator, Accelerator)
+
+
 def test_trainer_init_calls_it():
     src = (Path(__file__).resolve().parents[1] / "unsloth/models/_utils.py").read_text()
     call = src.index("apply_global_batch_size(")
