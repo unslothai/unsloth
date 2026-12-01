@@ -282,12 +282,12 @@ def test_handshake_response_forbids_caching(monkeypatch):
 
     from routes import unsloth_instance
 
-    monkeypatch.setitem(sys.modules, "main", SimpleNamespace(STUDIO_VERSION="test"))
+    monkeypatch.setitem(sys.modules, "main", SimpleNamespace(STUDIO_VERSION = "test"))
     monkeypatch.setattr(
         unsloth_instance, "build_handshake", lambda **_: {"object": "unsloth.instance.capabilities"}
     )
     app = FastAPI()
-    app.include_router(unsloth_instance.router, prefix="/v1/unsloth")
+    app.include_router(unsloth_instance.router, prefix = "/v1/unsloth")
     app.dependency_overrides[unsloth_instance.get_current_subject] = lambda: "test-subject"
 
     response = TestClient(app).get("/v1/unsloth/capabilities")
