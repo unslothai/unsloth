@@ -796,8 +796,7 @@ def _is_gpu_device_lost(exc: BaseException) -> bool:
 
 
 def _resident_source(name: str):
-    """``name`` if this process already imported it, else None: a module never imported
-    never ran, so it holds no GPU (and nothing is imported, or executed, to ask)."""
+    """The module if already imported, else None: an unimported module never ran, so holds no GPU."""
     return sys.modules.get(name)
 
 
@@ -852,7 +851,7 @@ def _gpus_held_outside_llama() -> Optional[frozenset]:
             if not cpu_only:
                 return None
 
-        # The mask segmenter outside any image model's claim.
+        # Not covered by an image model's claim, so checked directly.
         segment = sys.modules.get("core.inference.diffusion_segment")
         segmenter = getattr(segment, "_segmenter", None)
         if segmenter is not None and (
@@ -860,13 +859,13 @@ def _gpus_held_outside_llama() -> Optional[frozenset]:
         ):
             return None
 
-        # The FLUX.3 prompt upsampler's llama-server, spawned outside _owned_backends.
+        # Spawned outside _owned_backends, so checked directly.
         upsampler_module = sys.modules.get("core.inference.flux3_prompt_upsampler")
         upsampler = getattr(upsampler_module, "_sidecar", None)
         if upsampler is not None and (upsampler.is_loading() or upsampler.holds_vram()):
             return None
 
-        # GGUF TTS codecs (SNAC / BiCodec / DAC) sit in this process on its default device, not the child's GPUs.
+        # TTS codecs run in this process, not the llama child, so their device is checked here.
         codec_mgr = LlamaCppBackend._codec_mgr
         if codec_mgr is not None and any(
             str(device or "").strip().lower().split(":", 1)[0] != "cpu"
@@ -892,7 +891,6 @@ def _gpus_held_outside_llama() -> Optional[frozenset]:
         if laya is not None and (laya._loading is not None or laya._holds_gpu()):
             return None
 
-        # Never constructed here: a singleton nobody built has no worker.
         training = sys.modules.get("core.training.training")
         trainer = getattr(training, "_training_backend", None)
         if trainer is not None and trainer.is_training_active():
@@ -9242,7 +9240,7 @@ def _auto_split_user_placement(
 
 @dataclass
 class _AutoSplitAttempt:
-    """Auto split state for ONE load attempt; nothing long-lived holds auto state, so no path must clear it."""
+    """Auto split state for one load attempt."""
 
     allowed: bool = True
     decision: Optional[_SplitDecision] = None
@@ -9259,9 +9257,7 @@ def _load_with_auto_tensor_layer_retry(
     intent,
     load_cancel_event: Optional[threading.Event] = None,
 ) -> bool:
-    """Run load_model; if an auto tensor attempt is abandoned, fails or raises, retry once with the policy off.
-
-    Both attempts run under the serial load lock, and the intent is not rewritten so a repeat request matches."""
+    """Run load_model; if an auto tensor attempt fails, retry once with the policy off (intent unchanged)."""
     if not isinstance(self, LlamaCppBackend):
         return load(self, intent, load_cancel_event = load_cancel_event)
 
@@ -9512,7 +9508,6 @@ class LlamaCppBackend:
         self._cache_type_kv: Optional[str] = None
         # Whether --split-mode tensor was applied on the active load.
         self._tensor_parallel: bool = False
-        # See _AutoSplitAttempt.
         self._auto_split_attempt: Optional[_AutoSplitAttempt] = None
         self._auto_split: Optional[_AutoSplitAttempt] = None
         # GPU memory strategy applied on the active load ("auto"/"manual").
@@ -14364,8 +14359,7 @@ class LlamaCppBackend:
 
     @staticmethod
     def _gpu_names_by_physical_id() -> dict[int, str]:
-        """GPU id -> device name in the planner's index space; nvidia-smi names for PCI ids (torch
-        ordinals can name the wrong card). Empty on ROCm / no CUDA / error, read as "names unknown"."""
+        """GPU id -> name in the planner's index space (torch ordinals can name the wrong card). Empty: unknown."""
         if LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES is True:
             try:
                 from utils.hardware import gpu_query
@@ -14391,7 +14385,6 @@ class LlamaCppBackend:
                     return names
             except Exception:
                 pass
-            # nvidia-smi absent or hung: fall back to the PCI-indexed NVML inventory.
             names = {}
             for row in LlamaCppBackend._NVML_ROWS or ():
                 try:
@@ -14444,9 +14437,7 @@ class LlamaCppBackend:
     def _gpu_utilization_by_physical_id(
         samples: int = 2, interval_s: float = 0.15
     ) -> dict[int, float]:
-        """nvidia-smi index -> max utilisation over ``samples`` reads, so a card between kernels is not idle.
-
-        Empty unless the planner's GPU ids are nvidia-smi indices; an error keeps earlier readings."""
+        """nvidia-smi index -> max utilisation over ``samples`` reads (a card between kernels is not idle)."""
         if LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES is not True:
             return {}
         util: dict[int, float] = {}
@@ -28783,11 +28774,9 @@ class LlamaCppBackend:
                         explicit_ctx = False
                         _replayed_ctx_refit = True
 
-                    # Normalize the speculative reserve BEFORE anything prices it: a CPU drafter (-ngld 0)
-                    # was charged full GPU footprint, pinning the projector (~8.8x slower image encode).
+                    # Normalize before pricing: a CPU drafter (-ngld 0) charged as GPU pinned the projector (~8.8x slower encode).
                     if _draft_cpu_no_embedded and mtp_overhead_fn is not None:
-                        # The drafter is CPU-offloaded; only target-context terms (recurrent rollback snapshots,
-                        # verification rows) stay on GPU. Same keywords as the replaced callback so _mtp_bytes re-prices slots.
+                        # Only target-context terms stay on GPU; keywords match the callback it replaces so _mtp_bytes re-prices slots.
                         def _cpu_draft_target_state(
                             _ctx: int,
                             _np: int = n_parallel,
@@ -28830,8 +28819,7 @@ class LlamaCppBackend:
                                 LlamaCppBackend._integrated_cuda_mask_key(), ()
                             )
                         )
-                        # CUDA ordinals name planner ids only where the two orders agree; a subset elsewhere
-                        # cannot clear an integrated GPU, so any one voids the credit.
+                        # Unless CUDA and planner ordinals agree, any integrated GPU in scope voids the credit.
                         _cuda_integrated_hit = (
                             bool(_cuda_integrated)
                             if _scope_ids is not None
@@ -28904,9 +28892,7 @@ class LlamaCppBackend:
                             return 0
                         return min(max(0, found), max(0, int(weights) - 1))
 
-                    # Auto split mode (split_policy.py), decided once MTP is settled and before the tensor -> layer
-                    # downgrades, which are pre-checked on the pair. A downgrade still reaching an auto attempt abandons
-                    # it (_AutoSplitAbandoned) and the load is redone with the policy off.
+                    # Auto split (split_policy.py), decided once MTP is settled; a downgrade reaching it abandons the attempt.
                     if (
                         gpu_memory_mode != "manual"
                         and not tensor_parallel
@@ -28951,7 +28937,6 @@ class LlamaCppBackend:
                                 f"this build refused --split-mode tensor for '{self._architecture}'"
                             )
                         elif not _replanned_flash_attn(True):
-                            # llama.cpp refuses SPLIT_MODE_TENSOR without flash attention.
                             _split_excluded = "flash attention is off, which tensor split needs"
                         _split_held = frozenset()
                         if (
@@ -28996,8 +28981,7 @@ class LlamaCppBackend:
                                     )
                                     for idx, free in gpus
                                 ]
-                                # Price the tensor gates on the pair up front with the planner's terms. A pair that would cut a
-                                # requested context keeps layer split (layer adds GPUs instead); unpriceable = no auto tensor.
+                                # A pair that would cut a requested context keeps layer split; unpriceable means no auto tensor.
                                 _auto_tp_bytes = self._estimate_compute_buffer_bytes(
                                     n_ubatch = _effective_ubatch,
                                     n_parallel = n_parallel,
@@ -29028,8 +29012,7 @@ class LlamaCppBackend:
                                     and (mtp_overhead_fn is None or _mtp_kv_unsized)
                                     else 0
                                 )
-                                # Lookup tables kept in host memory cost no VRAM, as in the fit below: priced like
-                                # main's own placement for one card, on the candidate's cards for a pair.
+                                # Host-kept lookup tables cost no VRAM; priced like main's one-card placement, or on the pair.
                                 _auto_host_one = _host_input_bytes_now(model_size)
                                 _auto_layer_fa = planned_flash_attn
                                 planned_flash_attn = _replanned_flash_attn(True)
@@ -29050,7 +29033,7 @@ class LlamaCppBackend:
                                     _auto_soft += self._MTP_DRAFT_COMPUTE_BYTES
                                 _auto_extra_bytes = _auto_mtp_floor + _auto_soft + _auto_kv_bytes
                                 _auto_per_gpu_mib = _auto_reserve_mib + _auto_cc_mib
-                                # One card priced with the pair's full footprint, discrete first as the placement ranks.
+                                # One card priced at the pair's full footprint; discrete first, as placement ranks.
                                 _single_pick, _single_fit = self._select_gpus(
                                     int(
                                         model_size
@@ -29226,8 +29209,7 @@ class LlamaCppBackend:
                         planned_flash_attn = _replanned_flash_attn(tensor_parallel)
 
                     # Projector goes to host RAM first when the load does not fit, but never drops vision; pin only helps where a device has its own budget (total > 0).
-                    # Applied here, or after the pooled weight-budget check gives
-                    # tensor mode up. One body, so the two sites cannot drift.
+                    # Applied here and after the pooled weight-budget check; one body so the two sites cannot drift.
                     _mm_pin_deferred = False
 
                     def _apply_mmproj_cpu_pin(floor_ctx: int) -> None:
@@ -29982,8 +29964,7 @@ class LlamaCppBackend:
                             raise _AutoSplitAbandoned("the tensor plan overflows a GPU's budget")
                         use_fit = False
                         _tp_planned = True
-                        # Publish the priced ceiling like the layer cap sweep (explicit toggle unchanged),
-                        # only once it fits every GPU: the planner floors it at 2048 even when that does not.
+                        # Publish the priced ceiling like the layer cap sweep, but only once it fits every GPU (the planner floors at 2048).
                         if (
                             _auto.engaged
                             and self._can_estimate_kv()
@@ -32384,7 +32365,6 @@ class LlamaCppBackend:
                                 self._host_peak_estimate_bytes / (1024**3),
                             )
                 except Exception as e:
-                    # Redo the load without the policy rather than patch an auto tensor attempt.
                     if _auto.engaged:
                         raise _AutoSplitAbandoned(f"placement: {e}") from e
                     logger.warning(f"GPU selection failed ({e}), using --fit on")
@@ -34929,7 +34909,6 @@ class LlamaCppBackend:
                         run_cmd = self._drop_moe_cache(
                             run_cmd, f"{label.lstrip('-') or 'unpinned'} launch"
                         )
-                    # An auto tensor attempt never runs a relaunch: it is abandoned and redone without the policy.
                     if label and _auto.engaged:
                         self._kill_process()
                         raise _AutoSplitAbandoned(f"recovery relaunch ({label.lstrip('-')})")
@@ -36069,7 +36048,6 @@ class LlamaCppBackend:
                 # _process is unset until Popen, so mark the load committed for saves; Popen and every exit below clear it, so a failed spawn cannot leave it stuck.
                 self._memory_pending_launch = _mem_settings
                 self._vram_fraction_pending = _budget_priced_placement()
-                # A launch gate dropped the auto tensor split: redo without the policy.
                 if _auto.engaged and not self._tensor_parallel:
                     raise _AutoSplitAbandoned("a launch gate dropped the tensor split")
                 healthy = False
@@ -36146,7 +36124,7 @@ class LlamaCppBackend:
                             "update llama.cpp to use tensor parallelism with a "
                             "quantized cache."
                         )
-                # A failed auto tensor attempt runs none of the recoveries or their memos below; redo without the policy.
+                # A failed auto attempt skips the recoveries below and their memos.
                 if not healthy and _auto.engaged and not _load_cancelled():
                     self._kill_process()
                     raise _AutoSplitAbandoned("the tensor split did not start")
@@ -37553,10 +37531,10 @@ class LlamaCppBackend:
         mtp_trained: Optional[bool] = None,
         split_mode: Optional[str] = None,
     ) -> List[str]:
-        """Returns spec flags; sets speculative type, requested mode, draft n-max. Auto uses ngram-mod for sub-3B embedded MTP (regresses); separate drafters exempt.
+        """Returns spec flags; sets speculative type, requested mode, draft n-max.
 
-        ``split_mode`` ("tensor" / "layer" / None) picks Studio's own MTP depth from
-        split_policy.MTP_DRAFT_DEPTH_BY_SPLIT; a user depth or a trained head's wins.
+        Auto uses ngram-mod for sub-3B embedded MTP (MTP regresses there); separate drafters exempt.
+        ``split_mode`` picks the MTP depth from split_policy.MTP_DRAFT_DEPTH_BY_SPLIT; a user depth or trained head wins.
         """
         flags: List[str] = []
         # Reset; emit branches re-set on the resolved emission.

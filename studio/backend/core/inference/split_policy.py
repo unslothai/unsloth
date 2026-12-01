@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Automatic llama-server split mode (layer vs tensor) and the MTP draft depth per split mode.
-
-Explicit choices (toggle on, --split-mode / -sm / --tensor-split, LLAMA_ARG_SPLIT_MODE / LLAMA_ARG_TENSOR_SPLIT)
-always win. The UI always sends tensor_parallel = false, so False means "not chosen".
-"""
+"""Explicit choices always win; the UI always sends tensor_parallel = false, so False means "not chosen"."""
 
 from __future__ import annotations
 
@@ -16,18 +12,15 @@ from typing import Callable, Mapping, Optional, Sequence
 
 AUTO_TENSOR_SPLIT_DEFAULT = True
 AUTO_TENSOR_SPLIT_ENV = "UNSLOTH_STUDIO_AUTO_TENSOR_SPLIT"
-# Widen a dense model that fits one GPU onto two idle ones: 2x T4 Qwen3.5-9B Q8_0 decode 18.8 -> 41.5 tok/s.
+# Measured: 2x T4 Qwen3.5-9B Q8_0 decode 18.8 -> 41.5 tok/s when widened.
 TP_WIDEN_FITS_ONE_GPU = True
-# The prebuilt's internal AllReduce (no NCCL) covers exactly 2 GPUs; explicit tensor requests are not capped.
+# The prebuilt's AllReduce (no NCCL) covers 2 GPUs; only the auto policy is capped, not explicit requests.
 AUTO_TENSOR_MAX_GPUS = 2
 
 
 @dataclass(frozen = True)
 class SplitPolicyThresholds:
-    """Gates for the auto tensor split."""
-
-    # MoE: tensor only when resident on the pair with a draft head (2x T4: decode +14..+21%, prompt -1..+4%);
-    # without a draft the prompt lost 10..17%.
+    # MoE: tensor only with a resident draft head; without one, prompt processing lost 10-17% on 2x T4.
     dense_only: bool = True
     moe_resident_with_mtp: bool = True
     min_gpus: int = 2
@@ -42,14 +35,12 @@ class SplitPolicyThresholds:
 
 SPLIT_POLICY = SplitPolicyThresholds()
 
-# Default --spec-draft-n-max per split; None keeps the platform default. 2 beat 4 on 2x T4 under both splits.
+# 2 beat 4 on 2x T4 under both splits. None keeps the platform default.
 MTP_DRAFT_DEPTH_BY_SPLIT: dict[str, Optional[int]] = {"layer": 2, "tensor": 2, "none": None}
 
 
 @dataclass(frozen = True)
 class GpuInfo:
-    """One candidate GPU; memory in MiB."""
-
     index: int
     name: Optional[str]
     total_mib: int
@@ -59,7 +50,7 @@ class GpuInfo:
 
 @dataclass(frozen = True)
 class SplitDecision:
-    """``mode``: "tensor", "layer" or "none"; ``auto``: chosen by this policy, not the user or a precondition."""
+    """``auto``: chosen by this policy, not the user or a precondition."""
 
     mode: str
     auto: bool
@@ -75,14 +66,14 @@ def auto_tensor_split_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
 
 
 def binary_supports_tensor_split(caps: Optional[Mapping[str, object]]) -> bool:
-    """Whether ``--split-mode`` lists ``tensor`` in the probed help. Fails closed."""
+    """Fails closed: no parsed probe means no tensor split."""
     if not caps:
         return False
     flags = caps.get("flags")
     if not isinstance(flags, Mapping):
         return False
     desc = flags.get("--split-mode") or flags.get("-sm") or ""
-    # "tensor" as a listed value, not part of "--tensor-split" / "tensor-split" prose.
+    # Match "tensor" as a listed value, not inside "--tensor-split".
     return re.search(r"(?<![-\w])tensor(?![-\w])", str(desc).lower()) is not None
 
 
@@ -121,10 +112,7 @@ def choose_split_mode(
     platform_reason: Optional[str] = None,
     single_gpu_index: Optional[int] = None,
 ) -> SplitDecision:
-    """Decide the split mode for an Auto GPU placement.
-
-    ``p2p_veto`` does NOT block tensor (the AllReduce stages through host memory); it is only logged.
-    """
+    """``p2p_veto`` does NOT block tensor: the AllReduce stages through host memory."""
     env = env if env is not None else os.environ
     n = len(gpus)
     single = "none" if n <= 1 else "layer"
@@ -194,7 +182,7 @@ def choose_split_mode(
         and _gpu_idle_status(single, thresholds, shared_gpus) == "idle"
         and _gpus_match([single, pair[0]], thresholds) is not None
     ):
-        # A widen keeps the idle card the one-GPU placement picked when the pair is another (smaller) class.
+        # Widen keeps the idle card the one-GPU placement picked when the pair is a different GPU class.
         return SplitDecision(
             "none",
             False,
@@ -226,9 +214,8 @@ def choose_split_mode(
 
 
 def _gpu_idle_status(g: GpuInfo, thresholds: SplitPolicyThresholds, shared_gpus: frozenset) -> str:
-    """One card's state ("idle", "busy" or "unknown"), by the rules the pair is picked with."""
     if thresholds.max_util_pct is not None:
-        # Free memory does not prove a card idle: an unread / N/A utilisation is not idle.
+        # Free memory does not prove idle; unknown utilisation is not idle.
         if g.util_pct is None:
             return "unknown"
         if g.util_pct > thresholds.max_util_pct:
@@ -247,7 +234,6 @@ def _gpu_idle_status(g: GpuInfo, thresholds: SplitPolicyThresholds, shared_gpus:
 def _pick_pair(
     gpus: Sequence[GpuInfo], thresholds: SplitPolicyThresholds, shared_gpus: frozenset
 ) -> tuple[Optional[list], str]:
-    """Up to max_gpus matching idle cards with the most free memory, else (None, why)."""
     idle = []
     busy = []
     unknown = []

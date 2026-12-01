@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto split mode (layer vs tensor) and the MTP draft depth per split mode (core/inference/split_policy.py).
-
-Pure decision-table cells first, then the wiring through the real LlamaCppBackend.load_model against faked GPU
-inventories (no GPU, no network), then the depth through _build_speculative_flags.
-"""
+"""Auto split mode (layer vs tensor) and the MTP draft depth per split mode (core/inference/split_policy.py)."""
 
 from __future__ import annotations
 
@@ -23,7 +19,7 @@ if _TESTS_DIR not in sys.path:
 
 import pytest  # noqa: E402
 
-# First: the real loggers package must not be shadowed by the bare stub (routes/inference.py needs it).
+# Import order matters: this must load before any bare loggers stub.
 from test_tp_vision_regression import _load_inference_routes_module  # noqa: E402
 from test_llama_cpp_mtp_detection import _MTP_MODEL, _flags_dict, _resolver_backend  # noqa: E402
 
@@ -40,7 +36,7 @@ NO_ENV: dict = {}
 
 
 def _gpus(*specs):
-    """specs: (name, total_mib, free_mib) per GPU, indexed 0.., measured idle."""
+    """(name, total_mib, free_mib) per GPU; util is 0 (idle)."""
     return [
         sp.GpuInfo(index = i, name = n, total_mib = t, free_mib = f, util_pct = 0.0)
         for i, (n, t, f) in enumerate(specs)
@@ -60,9 +56,6 @@ def _decide(**kw):
     )
     args.update(kw)
     return sp.choose_split_mode(**args)
-
-
-# 1. Decision table
 
 
 def test_dense_on_two_matching_gpus_is_tensor():
@@ -235,13 +228,9 @@ def test_binary_capability_probe(caps, ok):
     assert sp.binary_supports_tensor_split(caps) is ok
 
 
-# 2. MTP depth table
-
-
 def test_depth_table():
     assert sp.mtp_draft_depth_for_split("tensor", 2) == sp.MTP_DRAFT_DEPTH_BY_SPLIT["tensor"] == 2
     assert sp.mtp_draft_depth_for_split("layer", 2) == 2
-    # "none" / unknown / None keep the caller's platform default (2 GPU, 3 CPU).
     assert sp.mtp_draft_depth_for_split("none", 3) == 3
     assert sp.mtp_draft_depth_for_split(None, 2) == 2
     assert sp.mtp_draft_depth_for_split("row", 2) == 2
@@ -294,8 +283,6 @@ def test_user_depth_wins_over_the_table(monkeypatch):
     )
 
 
-# 3. Wiring through load_model
-
 _TP_HELP = {
     "--split-mode": "how to split the model across multiple GPUs, one of: none, layer, row, tensor"
 }
@@ -323,12 +310,11 @@ def _wired_backend(
     backend._TENSOR_PARALLEL_BUFFER_RESERVE_MIB = 256
     backend._gpu_names_by_physical_id = lambda: dict(names)
     backend._auto_tensor_platform_reason = lambda: None
-    # Measured idle on every card, unless a cell says otherwise.
     backend._gpu_utilization_by_physical_id = lambda: dict.fromkeys(range(16), 0.0)
     real_probe = LlamaCppBackend.probe_server_capabilities
 
     def probe(binary = None):
-        # A no-argument probe must not read this host's real llama-server.
+        # A no-arg probe must not find this host's real llama-server.
         caps = dict(real_probe(binary or "/fake/llama-server"))
         caps["flags"] = dict(caps.get("flags") or {}, **(_TP_HELP if tensor_help else {}))
         return caps
@@ -337,7 +323,7 @@ def _wired_backend(
     monkeypatch.delenv("LLAMA_ARG_SPLIT_MODE", raising = False)
     monkeypatch.delenv("LLAMA_ARG_TENSOR_SPLIT", raising = False)
     monkeypatch.delenv(sp.AUTO_TENSOR_SPLIT_ENV, raising = False)
-    # Stand-in pid: stopping it must never walk the real process table (pid 1 once SIGTERMed everything).
+    # Stand-in pid: never walk the real process table (a pid 1 SIGTERM once killed everything).
     backend._collect_descendants = lambda _pid: ([], True)
     backend._leading_process_group = lambda _pid: None
     backend._tree_kill_surviving_process = lambda _pid: True
@@ -365,7 +351,6 @@ def test_wired_dense_two_gpus_launches_tensor(tmp_path, monkeypatch):
 
 
 def test_wired_auto_tensor_publishes_the_vram_fit_context(tmp_path, monkeypatch):
-    # The layer load it replaces publishes the fitted context; the auto tensor plan prices one too.
     backends = []
     off, on, on_backend = _launch_off_vs_on(
         tmp_path,
@@ -393,7 +378,7 @@ def _per_token_kv(
 
 
 def test_wired_auto_tensor_publishes_no_unpriced_ceiling(tmp_path, monkeypatch):
-    # 1024 tokens fit the pair, the planner's 2048 floor does not: no ceiling is vouched for.
+    # 1024 tokens fit, the planner's 2048 floor does not: no ceiling is published.
     backend, gguf = _wired_backend(
         tmp_path, monkeypatch, memory = TWO_T4_MEM, model_gib = 28, names = TWO_T4_NAMES
     )
@@ -405,7 +390,7 @@ def test_wired_auto_tensor_publishes_no_unpriced_ceiling(tmp_path, monkeypatch):
 
 
 def test_wired_auto_tensor_never_launches_a_plan_over_a_gpu_budget(tmp_path, monkeypatch):
-    # GPU 1 cannot hold its replicated scratch at the planned context, so the planner weights it 0.
+    # GPU 1 can't hold its replicated scratch at the planned context: no tensor launch.
     backend, gguf = _wired_backend(
         tmp_path,
         monkeypatch,
@@ -427,7 +412,6 @@ def test_wired_auto_tensor_never_launches_a_plan_over_a_gpu_budget(tmp_path, mon
     ],
 )
 def test_wired_gpu_pick_owns_the_device_flags_it_strips(tmp_path, monkeypatch, extra_args, env):
-    # The GPU pick strips --device / LLAMA_ARG_DEVICE from the child, so they do not own placement.
     backend, gguf = _wired_backend(
         tmp_path, monkeypatch, memory = TWO_T4_MEM, model_gib = 20, names = TWO_T4_NAMES
     )
@@ -441,7 +425,6 @@ def test_wired_gpu_pick_owns_the_device_flags_it_strips(tmp_path, monkeypatch, e
 
 
 def test_wired_widen_never_trades_the_bigger_gpu_for_a_smaller_pair(tmp_path, monkeypatch):
-    # A100 + 2x T4: the model fits the idle A100 alone, so it is not moved onto the T4 pair.
     backend, gguf = _wired_backend(
         tmp_path,
         monkeypatch,
@@ -467,7 +450,6 @@ def test_widen_keeps_the_single_gpu_pick():
     ]
     d = _decide(gpus = three, fits_one_gpu = True, single_gpu_index = 0)
     assert (d.mode, d.auto) == ("none", False) and "0" in d.reason
-    # The pick inside the pair still widens, and a caller naming no pick keeps today's rule.
     d = _decide(gpus = three, fits_one_gpu = True, single_gpu_index = 1)
     assert (d.mode, d.auto, tuple(d.gpu_indices)) == ("tensor", True, (1, 2))
     d = _decide(gpus = three, fits_one_gpu = True)
@@ -484,7 +466,7 @@ def test_widen_keeps_the_single_gpu_pick():
     ],
 )
 def test_widen_vetoed_only_by_an_idle_card_of_another_class(single_util, shared):
-    # Three T4s: the one-GPU pick (0) sits outside the idle pair, but it is no bigger card to keep.
+    # Same class throughout: the pick (0) is no bigger card, so the idle pair (1, 2) wins.
     three = [
         sp.GpuInfo(index = 0, name = T4, total_mib = 15_360, free_mib = 15_000, util_pct = single_util),
         sp.GpuInfo(index = 1, name = T4, total_mib = 15_360, free_mib = 15_360, util_pct = 0.0),
@@ -597,9 +579,6 @@ def test_wired_moe_with_mtp_head_resident_is_tensor(tmp_path, monkeypatch):
     assert "MoE" in backend._auto_split_decision.reason
 
 
-# 4. Risk gates
-
-
 def test_busy_by_utilisation_blocks_the_pair():
     gpus = [
         sp.GpuInfo(0, T4, 15_360, 15_000, util_pct = 0.0),
@@ -611,7 +590,7 @@ def test_busy_by_utilisation_blocks_the_pair():
 
 @pytest.mark.parametrize("unknown", [(0, 1), (1,)])
 def test_unknown_utilisation_is_not_idle(unknown):
-    # Free memory does not prove a card is idle: a failed / N/A reading keeps layer split.
+    # Free memory doesn't prove idle: a failed or N/A reading keeps layer split.
     gpus = [
         sp.GpuInfo(i, T4, 15_360, 15_000, util_pct = None if i in unknown else 0.0) for i in range(2)
     ]
@@ -679,7 +658,7 @@ def test_platform_reason_helper(monkeypatch):
     monkeypatch.setattr(_sys, "platform", "linux")
     monkeypatch.setattr(torch.version, "hip", "6.2", raising = False)
     assert "HIP" in LlamaCppBackend._auto_tensor_platform_reason()
-    # AMD SDK wheels leave version.hip unset and only carry "rocm" in __version__.
+    # AMD wheels leave version.hip unset; only __version__ carries rocm.
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
     monkeypatch.setattr(torch.version, "cuda", None, raising = False)
     monkeypatch.setattr(torch, "__version__", "2.9.0+rocm7.0")
@@ -754,7 +733,6 @@ def test_wired_busy_gpu1_by_utilisation_blocks_the_pair(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("util", [{}, {0: 0.0}])
 def test_wired_unread_utilisation_blocks_the_pair(tmp_path, monkeypatch, util):
-    # nvidia-smi failed, timed out, or answered N/A for a card: not proven idle.
     backend, gguf = _wired_backend(
         tmp_path, monkeypatch, memory = TWO_T4_MEM, model_gib = 6, names = TWO_T4_NAMES
     )
@@ -800,9 +778,6 @@ def test_wired_p2p_veto_still_gates_ggml_cuda_p2p_on_an_auto_tensor_pair(
     assert _split_flag(got["cmd"]) == "tensor"
     assert got["env"].get("GGML_CUDA_P2P") == p2p
     assert [0, 1] in seen
-
-
-# 5. Auto only engages or leaves the load as it was
 
 
 def _with_mtp_caps(backend):
@@ -1109,7 +1084,7 @@ def test_wired_host_lookup_tables_are_not_priced_on_the_pair(tmp_path, monkeypat
 def test_wired_host_lookup_tables_are_credited_on_a_discrete_pair_beside_a_unified_gpu(
     tmp_path, monkeypatch
 ):
-    # Unified GPU 0 voids the whole-host credit, but the auto pair is discrete and settled.
+    # Unified GPU 0 voids a whole-host credit, but the discrete pair (1, 2) still gets it.
     backend, gguf = _wired_backend(
         tmp_path,
         monkeypatch,
@@ -1128,7 +1103,7 @@ def test_wired_host_lookup_tables_are_credited_on_a_discrete_pair_beside_a_unifi
 def test_wired_integrated_cuda_ordinal_off_the_pci_order_voids_the_pair_credit(
     tmp_path, monkeypatch
 ):
-    # CUDA ordinal 2 is integrated, but ordinals and PCI ids disagree: GPU 2 may be either T4.
+    # CUDA ordinal 2 is integrated, but ordinal and PCI order can disagree: the pair credit is voided.
     backend, gguf = _wired_backend(
         tmp_path,
         monkeypatch,
@@ -1288,7 +1263,7 @@ def test_wired_unload_clears_the_auto_decision(tmp_path, monkeypatch):
     _launch(backend, gguf, gpu_memory_mode = "auto", n_ctx = 4096)
     assert backend._auto_split_decision is not None and backend._auto_tensor_live
     backend.unload_model()
-    # Nothing to reset: the live view is gated on the tensor state every reset clears.
+    # The live view is gated on the tensor state, which every reset clears.
     assert backend._auto_tensor_live is False
     assert backend._auto_split_decision is None
 
@@ -1309,7 +1284,7 @@ def test_wired_unload_of_a_fake_server_signals_nothing(tmp_path, monkeypatch):
 
 
 def test_gpu_names_use_nvidia_smi_indices_when_the_planner_does(monkeypatch):
-    # Planner ids are nvidia-smi (PCI) indices; torch FASTEST_FIRST ordinals would swap the names.
+    # Planner ids are PCI indices; torch's FASTEST_FIRST ordinals would swap the names.
     from utils.hardware import gpu_query
 
     monkeypatch.setattr(LlamaCppBackend, "_GPU_IDS_ARE_PCI_INDICES", True)
@@ -1334,12 +1309,8 @@ def test_gpu_names_use_nvidia_smi_indices_when_the_planner_does(monkeypatch):
     }
 
 
-# 6. Every fallback / retry / recovery runs with the policy off
-
-
 def _launch_scripted(backend, gguf, behave, **load_kwargs):
-    """load_model with a fake child per spawn. ``behave(cmd)`` -> (healthy, stdout lines, rc).
-    Returns (result or the exception, [cmd, ...])."""
+    """behave(cmd) -> (healthy, stdout lines, rc) per spawn; returns (result or exception, [cmd, ...])."""
     import time as _time
 
     spawns = []
@@ -1461,7 +1432,7 @@ def test_wired_abandoned_auto_tensor_warns_once(tmp_path, monkeypatch):
 
 
 def test_wired_scheduler_abort_on_auto_tensor_does_not_block_the_layer_load(tmp_path, monkeypatch):
-    # The scheduler-abort memo keyed the unchanged request and refused the layer reload.
+    # A scheduler-abort memo keyed on the unchanged request once refused the layer reload.
     monkeypatch.setattr(LlamaCppBackend, "_sched_reserve_abort_keys", set())
     backend, gguf = _wired_backend(
         tmp_path, monkeypatch, memory = TWO_T4_MEM, model_gib = 20, names = TWO_T4_NAMES
@@ -1622,7 +1593,7 @@ def _kv_per_token(backend, kib):
     [{"n_ctx": 65536}, {"n_ctx": 0, "extra_args": ["--ctx-size", "65536"]}],
 )
 def test_wired_pair_must_hold_the_requested_context(tmp_path, monkeypatch, load_kwargs):
-    # Weights fit a pair; the requested 65536 context needs a third card, which layer split adds.
+    # Weights fit a pair, but the requested 65536 context does not: the load stays layer split.
     mem = [(i, 15_360, 15_360) for i in range(4)]
     off, on, backend = _launch_off_vs_on(
         tmp_path,
@@ -1693,9 +1664,6 @@ def test_gpu_names_fall_back_to_the_nvml_inventory(monkeypatch):
     assert LlamaCppBackend._gpu_names_by_physical_id() == {0: "Tesla T4", 1: "Tesla T4"}
 
 
-# 7. Admission prices what the tensor planner charges
-
-
 def _native_ctx(backend, n):
     read = backend._read_gguf_metadata
 
@@ -1747,7 +1715,6 @@ def test_wired_requested_context_past_native_is_not_shortened(tmp_path, monkeypa
         **load_kwargs,
     )
     _assert_same_load(off, on)
-    # Refused up front: the planner caps an explicit context at native.
     assert "abandoned" not in backend._auto_split_decision.reason
 
 
@@ -1771,7 +1738,6 @@ def test_wired_unpriceable_kv_with_auto_context_keeps_todays_load(tmp_path, monk
 
 @pytest.mark.parametrize("model_gib", [18.5, 19.5])
 def test_wired_unsized_drafter_kv_is_priced_like_the_planner(tmp_path, monkeypatch, model_gib):
-    # The planner adds a 2 GiB cushion ON TOP of the drafter weights it can size.
     def setup(b):
         _kv_per_token(b, 200)
         _mtp_reserve(b, flat = int(1.5 * GIB), kv_sized = False)
@@ -1835,7 +1801,7 @@ def test_wired_cpu_drafter_is_not_priced_on_the_gpu(tmp_path, monkeypatch):
 
 
 def test_wired_auto_context_keeps_the_auto_drafter_drop(tmp_path, monkeypatch):
-    # main drops an Auto drafter rather than shorten the context; tensor kept it at 24857.
+    # main drops an Auto drafter rather than shorten the context; the tensor path does the same.
     def setup(b):
         _kv_per_token(b, 128)
         _mtp_reserve(b, per_ctx = 128 * 1024)
@@ -1886,7 +1852,7 @@ def test_wired_advisor_load_avoids_a_serving_models_gpu(tmp_path, monkeypatch):
     backend, gguf = _wired_backend(
         tmp_path, monkeypatch, memory = TWO_T4_MEM, model_gib = 6, names = TWO_T4_NAMES
     )
-    # Unregistered helper: the pair must still avoid the serving model's card.
+    # Unregistered serving backend: the pair must still avoid its card.
     serving = types.SimpleNamespace(
         is_active = True, _planned_vram_mib = {1: 1024}, _child_gpu_physical_ids = (1,)
     )
@@ -1989,9 +1955,6 @@ def test_diffusion_start_drops_the_chat_split_decision(monkeypatch, tmp_path):
     _assert_no_split_state(backend)
 
 
-# 8. A load with no healthy server leaves no split state
-
-
 def _frames(exc):
     names, tb = [], getattr(exc, "__traceback__", None)
     while tb is not None:
@@ -2066,9 +2029,6 @@ def test_failed_cpu_replay_keeps_no_split_state(tmp_path, monkeypatch):
     _assert_no_split_state(backend)
 
 
-# 9. Unload before the retry, Manual residents, flash attention off
-
-
 def test_unload_before_the_layer_retry_cancels_it(tmp_path, monkeypatch):
     import core.inference.llama_cpp as llama_cpp_module
 
@@ -2089,7 +2049,7 @@ def test_unload_before_the_layer_retry_cancels_it(tmp_path, monkeypatch):
     assert result is False
     assert [_split_flag(c) for c in spawns] == ["tensor"]
     assert not backend.is_loaded
-    # Seen as a cancelled load by the route, not a failure.
+    # The route sees a cancelled load, not a failure.
     assert backend._cancel_event.is_set()
 
 
@@ -2145,7 +2105,7 @@ def test_wired_resident_with_unknown_gpus_keeps_layer(tmp_path, monkeypatch):
     backend, gguf = _wired_backend(
         tmp_path, monkeypatch, memory = TWO_T4_MEM, model_gib = 6, names = TWO_T4_NAMES
     )
-    # An unpinned Manual (or Vulkan) resident: it may hold any card.
+    # An unpinned Manual or Vulkan resident may hold any card.
     resident = types.SimpleNamespace(
         is_active = True, _planned_vram_mib = {}, _child_gpu_physical_ids = None
     )
@@ -2250,7 +2210,6 @@ def test_wired_transformers_model_keeps_layer(tmp_path, monkeypatch, where, orch
 
 
 def test_module_keeps_the_real_loggers_package_without_structlog():
-    # Without structlog, this module's imports must leave a loggers package in place.
     code = (
         "import importlib.abc, sys\n"
         "class Block(importlib.abc.MetaPathFinder):\n"
@@ -2269,7 +2228,7 @@ def test_module_keeps_the_real_loggers_package_without_structlog():
 
 
 def test_wired_fits_one_probe_prices_the_runtime_footprint(tmp_path, monkeypatch):
-    # Fits one T4 bare, but not with CUDA context and drafter reserves.
+    # Fits one T4 bare, not with the CUDA context and drafter reserves.
     backend, gguf = _wired_backend(
         tmp_path, monkeypatch, memory = TWO_T4_MEM, model_gib = 13.2, names = TWO_T4_NAMES
     )
@@ -2402,7 +2361,7 @@ def _worker(module, attr, **state):
 @pytest.mark.parametrize(
     "setup, tensor",
     [
-        # Arbiter residents: unknown ids may be either card; known ones are off limits even unpriced.
+        # Arbiter: unknown ids may be either card; known ones are off limits even unpriced.
         pytest.param(_arbiter({"diffusion": None}), False, id = "media-unknown-gpus"),
         pytest.param(_arbiter({"decisions": None}), False, id = "decisions-unknown-gpus"),
         pytest.param(_arbiter({"video": frozenset({1})}), False, id = "media-on-gpu1"),
@@ -2538,7 +2497,7 @@ def test_wired_auto_tensor_exit_cancelled_reports_a_cancelled_load(
     ],
 )
 def test_wired_resident_source_that_cannot_import_holds_nothing(tmp_path, monkeypatch, blocked):
-    # Minimal install without FastAPI: model_slots cannot import, so nothing it tracks is loaded.
+    # Minimal install without FastAPI: model_slots fails to import, so it tracks nothing.
     import core.inference as inference_package
 
     backend, gguf = _wired_backend(
@@ -2573,6 +2532,5 @@ def test_wired_unregistered_helper_backend_keeps_its_gpus(tmp_path, monkeypatch,
     if child is None:
         assert _split_flag(cmd) != "tensor" and "unknown" in decision.reason
     else:
-        # The helper's card is never the pair, nor the one-GPU pick that keeps a widen off.
         expected = tuple(i for i in range(3) if i not in child)
         assert _split_flag(cmd) == "tensor" and tuple(decision.gpu_indices) == expected

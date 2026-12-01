@@ -1806,7 +1806,6 @@ class TestLegacyBuildLatchIsBinaryWide:
         # The downgrade gate, not the auto policy's earlier check.
         gate = load.find("tensor_parallelandself._tensor_quant_kv_unsupported_binary(")
         assert gate != -1
-        # The bump sits inside this skip's own body, before the next gate.
         nxt = load.find("tensor_parallelandself._tensor_split_aborts(", gate)
         assert nxt != -1
         assert "_layer_min_gpus=max(_layer_min_gpus,len(gpus))" in load[gate:nxt]

@@ -61,7 +61,7 @@ except ImportError:
         },
     )
 
-    # Any other httpx name: a cached Exception subclass, usable as a class and an except target.
+    # Other httpx names are cached Exception subclasses, so except clauses accept them.
     def _httpx_placeholder(name):
         if name.startswith("__"):
             raise AttributeError(name)
