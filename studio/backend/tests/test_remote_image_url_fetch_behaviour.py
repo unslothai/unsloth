@@ -469,15 +469,17 @@ class TestSafetensorsAndMlxFetchToo:
         assert "one image per message" in r.text
         assert backend.calls == []
 
+    @pytest.mark.parametrize("is_vision", [True, False])
     @pytest.mark.parametrize("role", ["system", "developer"])
-    def test_a_system_or_developer_image_does_not_refuse_a_text_only_model(self, monkeypatch, role):
+    def test_a_system_or_developer_image_is_refused_not_dropped(self, monkeypatch, role, is_vision):
         self._forbid_fetch(monkeypatch)
         body = _chat_body(model = "sf-model")
         body["messages"][:0] = [self._turn("https://images.example/logo.webp", role)]
-        backend, r = self._post(monkeypatch, body, is_vision = False)
+        backend, r = self._post(monkeypatch, body, is_vision = is_vision)
 
-        assert r.status_code == 200, r.text
-        assert len(backend.calls) == 1
+        assert r.status_code == 422, r.text
+        assert "send the image in a user message" in r.text
+        assert backend.calls == []
 
     def test_a_text_only_model_refuses_before_any_fetch(self, monkeypatch):
         self._forbid_fetch(monkeypatch)
