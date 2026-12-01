@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPython's full (generation 2) collection, run once the server is idle after a load or a compile.
-
-A diffusion load, and a render that compiled, leave millions of new long-lived objects. Left to its thresholds,
-CPython runs a full collection once they pass 25% of the heap, on whichever later render that lands: about 0.45 s on
-the render thread for Qwen-Image-2.1, one steady render 8 to 12 images after the load. Here the load and the compiled
-render only arm a collection; ``HeapSettleMiddleware`` runs it shortly after a response has been delivered, when no
-generation is running or queued, so no render and no response waits on it. A steady back-to-back stream never goes
-idle: the collection stays owed and CPython runs its own one as before. No torch import here."""
+"""Full (gen 2) GC once the server is idle after a diffusion load or compile, not on a later render (~0.45 s)."""
 
 from __future__ import annotations
 
@@ -18,19 +11,14 @@ import threading
 import weakref
 from typing import Any, Callable, Optional
 
-# "=0" leaves CPython's full collections where its own thresholds put them.
 SETTLE_GC_ENV = "UNSLOTH_DIFFUSION_SETTLE_GC"
 
 _LOCK = threading.Lock()
-# [armed, running]: a collection is owed / a settle thread is live.
 _STATE: list = [False, False]
-# torch._dynamo's unique graph count at the last collection; None until the first one.
 _SETTLED_GRAPHS: list = [None]
-# Weak references to predicates that report a generation (or load) running or queued.
 _BUSY: list = []
 _logger: list = [None]
-# Seconds between a delivered response and the idle check: the event loop writes the response's last buffered bytes
-# first (a collection holds the GIL), and a client's immediate follow-up request reaches the queue, deferring it.
+# Lets the response's last bytes flush (a collection holds the GIL) and a follow-up request reach the queue first.
 FLUSH_DELAY_S = 0.25
 
 
@@ -69,7 +57,6 @@ def _busy() -> bool:
 
 
 def arm_after_load(logger: Any = None) -> bool:
-    """The load built a heap's worth of objects: owe one collection, run once idle."""
     if _off():
         return False
     with _LOCK:
@@ -79,8 +66,7 @@ def arm_after_load(logger: Any = None) -> bool:
 
 
 def arm_if_compiled(logger: Any = None) -> bool:
-    """After a render: owe one collection when torch.compile built a graph since the last one (the first compiled
-    render, a background compile, a new shape). A no-op for every other render and before any load armed."""
+    """Owe a collection if torch.compile built a graph since the last collection; a no-op until one has run."""
     if _SETTLED_GRAPHS[0] is None or _dynamo_graph_count() == _SETTLED_GRAPHS[0] or _off():
         return False
     with _LOCK:
@@ -94,8 +80,6 @@ def armed() -> bool:
 
 
 def settle_if_idle() -> bool:
-    """Run the owed collection unless a generation or load is running or queued; then it stays owed and the next
-    delivered response retries."""
     import gc
     import time
 
@@ -133,7 +117,7 @@ def _run() -> None:
         if FLUSH_DELAY_S > 0:
             time.sleep(FLUSH_DELAY_S)
         settle_if_idle()
-    except Exception:  # noqa: BLE001 - a collection never breaks the server
+    except Exception:  # noqa: BLE001
         pass
     finally:
         with _LOCK:
@@ -141,7 +125,6 @@ def _run() -> None:
 
 
 def schedule_settle() -> Optional[threading.Thread]:
-    """Start one settle thread when a collection is owed and none is running."""
     with _LOCK:
         if not _STATE[0] or _STATE[1]:
             return None
@@ -157,8 +140,6 @@ def schedule_settle() -> Optional[threading.Thread]:
 
 
 class HeapSettleMiddleware:
-    """After an HTTP response has been delivered, run an owed collection off the request path."""
-
     def __init__(self, app: Any) -> None:
         self.app = app
 

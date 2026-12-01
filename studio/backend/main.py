@@ -1324,7 +1324,6 @@ app.add_middleware(LoggingMiddleware)
 
 from core.inference.diffusion_gc_settle import HeapSettleMiddleware  # noqa: E402
 
-# After a delivered response: a full collection owed by a diffusion load or compile runs off the request path.
 app.add_middleware(HeapSettleMiddleware)
 
 from utils.first_response_gate import FirstResponseGateMiddleware  # noqa: E402

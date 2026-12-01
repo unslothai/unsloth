@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A diffusion load, and a render that compiled, owe CPython's full collection; it runs after a delivered response
-while no generation is running or queued, never inside a render (CPU only, no torch)."""
-
 from __future__ import annotations
 
 import ast
@@ -29,7 +26,6 @@ class _Log:
 
 @pytest.fixture
 def full_collections(monkeypatch):
-    """Generations of the collections CPython runs while the test body does."""
     seen = []
 
     def cb(phase, info):
@@ -50,7 +46,6 @@ def full_collections(monkeypatch):
 
 @pytest.fixture
 def dynamo(monkeypatch):
-    """A stand-in torch._dynamo.utils whose unique graph count the test advances."""
     counters = {"stats": {"unique_graphs": 0}}
     monkeypatch.setitem(
         sys.modules, "torch._dynamo.utils", types.SimpleNamespace(counters = counters)
@@ -70,13 +65,13 @@ def test_load_arms_and_the_idle_settle_collects_once(full_collections, dynamo):
     dynamo["unique_graphs"] = 3
     log = _Log()
     assert settle.arm_after_load(log) is True
-    assert 2 not in full_collections  # arming never collects
+    assert 2 not in full_collections
     assert settle.settle_if_idle() is True
     assert 2 in full_collections
     assert settle._SETTLED_GRAPHS == [3]
     assert any("full Python GC while idle" in line for line in log.infos)
     full_collections.clear()
-    assert settle.settle_if_idle() is False  # once
+    assert settle.settle_if_idle() is False
     assert 2 not in full_collections
 
 
@@ -87,7 +82,7 @@ def test_a_running_or_queued_generation_defers_the_collection(full_collections, 
     backend.busy = True
     assert settle.settle_if_idle() is False
     assert 2 not in full_collections
-    assert settle.armed()  # still owed: the next delivered response retries
+    assert settle.armed()
     backend.busy = False
     assert settle.settle_if_idle() is True
     assert 2 in full_collections
@@ -124,19 +119,15 @@ def test_gc_disabled_by_the_user_stays_disabled(full_collections):
 
 
 def test_render_arms_only_after_a_new_graph(full_collections, dynamo):
-    # before any load settled: a render never arms
     assert settle.arm_if_compiled(None) is False
     settle.arm_after_load(None)
     assert settle.settle_if_idle() is True
-    # a steady render: no graph built since the last collection
     assert settle.arm_if_compiled(None) is False
-    # the first compiled render (or a background compile that finished, or a new shape)
     dynamo["unique_graphs"] += 3
     assert settle.arm_if_compiled(None) is True
     full_collections.clear()
     assert settle.settle_if_idle() is True
     assert 2 in full_collections
-    # once per new graph
     assert settle.arm_if_compiled(None) is False
 
 
@@ -146,7 +137,6 @@ def test_no_torch_loaded_counts_zero_graphs(monkeypatch):
 
 
 def test_middleware_collects_after_the_response_is_delivered(full_collections):
-    """The collection starts only after the app sent its last body message, on a thread of its own."""
     events = []
 
     async def app(scope, receive, send):
@@ -159,9 +149,7 @@ def test_middleware_collects_after_the_response_is_delivered(full_collections):
     settle.arm_after_load(None)
     middleware = settle.HeapSettleMiddleware(app)
     asyncio.run(middleware({"type": "http"}, None, send))
-    assert all(
-        2 not in seen for _, _, seen in events
-    )  # nothing collected while the response was sent
+    assert all(2 not in seen for _, _, seen in events)
     thread = next(
         (t for t in __import__("threading").enumerate() if t.name == "unsloth-gc-settle"), None
     )
@@ -179,12 +167,12 @@ def test_a_request_queued_during_the_flush_delay_defers_the_collection(
     monkeypatch.setattr(settle, "FLUSH_DELAY_S", 0.2)
     settle.arm_after_load(None)
     thread = settle.schedule_settle()
-    backend.busy = True  # the client's next request reached the queue before the delay ran out
+    backend.busy = True
     thread.join(5)
     assert 2 not in full_collections
     assert settle.armed()
     backend.busy = False
-    thread = settle.schedule_settle()  # that request's delivered response retries
+    thread = settle.schedule_settle()
     thread.join(5)
     assert 2 in full_collections
 
@@ -217,7 +205,6 @@ def _method(name: str) -> ast.FunctionDef:
 
 
 def test_no_collection_inside_load_or_generate():
-    """Both only arm; neither collects inline (the collection is the middleware's, after the response)."""
     for name in ("load_pipeline", "generate"):
         calls = _calls(_method(name))
         assert "settle_if_idle" not in calls and "collect" not in calls, name

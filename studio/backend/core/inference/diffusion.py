@@ -5421,7 +5421,6 @@ class DiffusionBackend:
         self._prelaunch_changed = threading.Condition(threading.Lock())
         self._state: Optional[_LoadState] = None
         self._loading: Optional[_LoadingState] = None
-        # An owed full collection waits while a generation or load runs or is queued.
         diffusion_gc_settle.register_busy(self._gc_settle_busy)
         try:
             # MiniMax-H3-Image's Auto batched forward looks its race verdicts up through the loaded state.
@@ -14143,7 +14142,6 @@ class DiffusionBackend:
             plan.estimates,
         )
         finish_encoder_pins_at_load(getattr(state, "pipe", None), logger)
-        # The load's full collection runs once the server is idle (diffusion_gc_settle), never on a render.
         diffusion_gc_settle.arm_after_load(logger)
         # after the pins: their pageable sources are freed by now
         trim_host_heap_after_load(logger)
@@ -18769,7 +18767,6 @@ class DiffusionBackend:
                 # Count the finished generation (drives deferred speed); a batch is one generation.
                 if (_hires_pass is None or not _hires_pass.refine) and not aux_pass:
                     object.__setattr__(state, "generation_count", state.generation_count + 1)
-                # A compile (this render's or a background one) owes one full collection, run after the response.
                 diffusion_gc_settle.arm_if_compiled(logger)
                 if state.speed_deferred:
                     # every eager pass, hires refinements included: the next pass resets the counters
