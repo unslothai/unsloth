@@ -127,11 +127,36 @@ def training_state_bytes(
     trainable_numel,
     grad_itemsize = 4,
     optim = None,
+    bucket_copy = True,
 ):
-    """Per trainable parameter under DDP: gradient + bucket copy + two AdamW moments (fp32, or 1 byte each 8-bit)."""
+    """Per trainable parameter under DDP: gradient + bucket copy + two AdamW moments (fp32, or 1 byte each 8-bit).
+    `bucket_copy` False: the gradients are the buckets (full finetuning under lazy bucket allocation)."""
     name = str(getattr(optim, "value", optim) or "").lower()
     moments = 2 if "8bit" in name else 8
-    return int(trainable_numel) * (2 * int(grad_itemsize) + moments)
+    return int(trainable_numel) * ((2 if bucket_copy else 1) * int(grad_itemsize) + moments)
+
+
+def _full_finetune_bucket_copy():
+    """Whether DDP full finetuning keeps a bucket copy beside the gradients: not under _ddp_defaults' bucket view
+    (GA 1: the gradients are the buckets) plus lazy buckets (GA >= 2: freed after backward, torch >= 2.15)."""
+    if os.environ.get("UNSLOTH_DDP_GRADIENT_AS_BUCKET_VIEW", "1") == "0":
+        return True
+    if os.environ.get("UNSLOTH_DDP_LAZY_BUCKETS", "").strip().lower() in (
+        "0",
+        "false",
+        "off",
+        "no",
+    ):
+        return True
+    try:
+        import inspect
+
+        import torch
+
+        init = torch.nn.parallel.DistributedDataParallel.__init__
+        return "lazy_bucket_allocation" not in inspect.signature(init).parameters  # torch >= 2.15
+    except Exception:
+        return True
 
 
 def decide(
@@ -986,7 +1011,11 @@ def resolve_for_load(loader, args, kwargs):
             trainable = trainable if full else numel
         elif not full:
             weights += 4 * trainable  # the fresh adapter's float32 parameters
-        state = training_state_bytes(trainable, grad_itemsize = dtype_bytes if full else 4)
+        state = training_state_bytes(
+            trainable,
+            grad_itemsize = dtype_bytes if full else 4,
+            bucket_copy = not full or _full_finetune_bucket_copy(),
+        )
         return weights, state, 0
 
     choice = _resolve(estimate, install_trainer_init = True, offload = probe)
@@ -1013,6 +1042,8 @@ def resolve_for_trainer(model, training_args = None):
         if packed and not _fsdp2_keeps_packed():
             raise _Route(DDP, _packed_refused_why("its packed (integer-coded) weights"))
         seen, weights, trainable, on_cuda = set(), 0, 0, 0
+        full = getattr(model, "peft_config", None) is None
+        bucket_copy = not full or _full_finetune_bucket_copy()
         for p in list(model.parameters()) + list(model.buffers()):
             if id(p) in seen:
                 continue
@@ -1023,7 +1054,10 @@ def resolve_for_trainer(model, training_args = None):
             if getattr(p, "requires_grad", False):
                 # Per parameter: mixed trainable dtypes each keep their own gradient and bucket width.
                 trainable += training_state_bytes(
-                    p.numel(), p.element_size(), getattr(training_args, "optim", None)
+                    p.numel(),
+                    p.element_size(),
+                    getattr(training_args, "optim", None),
+                    bucket_copy = bucket_copy,
                 )
         state = trainable
         # Already resident: on CPU it is out of the available RAM _budget reads (CUDA counts reserved).

@@ -32,8 +32,10 @@ from auth.authentication import (
 from core.inference.mcp_client import (
     TOOL_CACHE_INVALIDATING_FIELDS,
     UI_RESOURCE_SCHEME,
+    StdioStderr,
     cache_tools,
     call_tool_structured_sync,
+    capture_stdio_stderr,
     get_cached_tools,
     in_failure_cooloff,
     clear_oauth_tokens_async,
@@ -52,6 +54,7 @@ from core.inference.mcp_client import (
     serialize_mcp_server_mutation,
     stdio_mcp_disabled_reason,
     stdio_mcp_enabled,
+    stdio_probe_error,
     tool_visible_to,
 )
 from core.inference.mcp_config_import import parse_mcp_config
@@ -761,19 +764,22 @@ async def refresh_mcp_server_tools(
             raise HTTPException(status_code = 400, detail = stdio_mcp_disabled_reason())
 
     use_oauth = bool(server.get("use_oauth"))
+    stderr = StdioStderr()
     try:
-        tools = await list_tools_async(
-            url = server["url"],
-            headers = parse_server_headers(server),
-            timeout = probe_timeout(server["url"], use_oauth),
-            use_oauth = use_oauth,
-            **oauth_client_kwargs(server),
-        )
+        with capture_stdio_stderr(server["url"], stderr):
+            tools = await list_tools_async(
+                url = server["url"],
+                headers = parse_server_headers(server),
+                timeout = probe_timeout(server["url"], use_oauth),
+                use_oauth = use_oauth,
+                **oauth_client_kwargs(server),
+            )
     except Exception as exc:  # noqa: BLE001 - surface transport+timeout errors to UI
         logger.error(
             "mcp_servers.refresh_failed",
             server_id = server_id,
             error = str(exc),
+            stderr = stderr.tail or None,
             exc_info = True,
         )
         current = mcp_servers_db.get_server(server_id)
@@ -782,7 +788,9 @@ async def refresh_mcp_server_tools(
         ):
             # Start the cool-off so the next send does not re-hang; a row changed mid-probe must not be parked
             record_probe_failure(server_id, use_oauth)
-        return McpServerProbeResult(ok = False, error = safe_curated_detail(exc))
+        return McpServerProbeResult(
+            ok = False, error = stdio_probe_error(server["url"], safe_curated_detail(exc), stderr)
+        )
 
     current = mcp_servers_db.get_server(server_id)
     if current is not None and not any(
@@ -870,25 +878,30 @@ async def test_mcp_server(
         stored = mcp_servers_db.get_server(payload.server_id) or {}
         if stored.get("url") == url and stored.get("oauth_client_id") == client_id:
             client_secret = stored.get("oauth_client_secret")
+    stderr = StdioStderr()
     try:
-        tools = await list_tools_async(
-            url = url,
-            headers = headers,
-            timeout = probe_timeout(url, use_oauth),
-            use_oauth = use_oauth,
-            **oauth_client_kwargs(
-                {"oauth_client_id": client_id, "oauth_client_secret": client_secret}
-                if use_oauth
-                else {}
-            ),
-        )
+        with capture_stdio_stderr(url, stderr):
+            tools = await list_tools_async(
+                url = url,
+                headers = headers,
+                timeout = probe_timeout(url, use_oauth),
+                use_oauth = use_oauth,
+                **oauth_client_kwargs(
+                    {"oauth_client_id": client_id, "oauth_client_secret": client_secret}
+                    if use_oauth
+                    else {}
+                ),
+            )
     except Exception as exc:  # noqa: BLE001
         logger.error(
             "mcp_servers.test_failed",
             error = str(exc),
+            stderr = stderr.tail or None,
             exc_info = True,
         )
-        return McpServerProbeResult(ok = False, error = safe_curated_detail(exc))
+        return McpServerProbeResult(
+            ok = False, error = stdio_probe_error(url, safe_curated_detail(exc), stderr)
+        )
 
     return McpServerProbeResult(ok = True, tool_count = len(tools))
 

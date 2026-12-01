@@ -20,17 +20,22 @@ Anything this does not cover runs PEFT's original forward: float32 / float64 bas
 PEFT's eval-time DoRA cache, DTensor / sharded weights, weights on another device (ephemeral offload), non-2D or
 mismatched shapes. UNSLOTH_DORA_FACTORED_NORM=0 turns it off; UNSLOTH_DORA_TRITON=0 keeps the factored norm but
 computes the CUDA cross term with cuBLAS instead of the Triton kernel.
+
+The norm is cached per lora_A and recomputed only when the optimizer step count (fused optimizers skip _version),
+the version / storage of lora_A, lora_B or the base weight, the scaling or the dtype change. Traced forwards read it
+through an opaque custom op. UNSLOTH_DORA_NORM_CACHE=0 recomputes it every call.
 """
 
 import functools
 import os
+import weakref
 
 import torch
 import torch.nn.functional as F
 
 __all__ = ["STATS", "patch_peft_dora_factored_norm", "factored_dora_weight_norm"]
 
-STATS = {"factored": 0, "fallback": 0}
+STATS = {"factored": 0, "fallback": 0, "norm": 0, "norm_cached": 0}
 
 
 def _count(key):
@@ -242,6 +247,130 @@ def factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dty
         return torch.maximum(norm_sq, floor).sqrt_().to(dtype)
 
 
+_OPTIMIZER_STEPS = 0
+
+
+def _count_optimizer_step(optimizer, args, kwargs):
+    global _OPTIMIZER_STEPS
+    _OPTIMIZER_STEPS += 1
+
+
+try:
+    from torch.optim.optimizer import register_optimizer_step_post_hook
+    register_optimizer_step_post_hook(_count_optimizer_step)
+    _NORM_CACHE = os.environ.get("UNSLOTH_DORA_NORM_CACHE", "1") != "0"
+except Exception:
+    _NORM_CACHE = False
+
+# id(lora_A weight) -> (key, weakrefs to lora_A / lora_B / base weight, norm). An entry dies with its lora_A.
+_NORM_ENTRIES = {}
+
+
+def _version_key(t):
+    return (t.untyped_storage().data_ptr(), t.data_ptr(), t._version)
+
+
+def _cached_norm(weight, lora_A_weight, lora_B_weight, base_weight, scaling, dtype):
+    # Entries are replaced, never written in place, so a graph that saved one stays valid.
+    if lora_A_weight.is_inference() or lora_B_weight.is_inference() or base_weight.is_inference():
+        STATS["norm"] += 1
+        return factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dtype)
+    key = (
+        _OPTIMIZER_STEPS,
+        _version_key(lora_A_weight),
+        _version_key(lora_B_weight),
+        _version_key(base_weight),
+        tuple(weight.shape),
+        weight.dtype,
+        weight.device,
+        float(scaling),
+        dtype,
+    )
+    a_id = id(lora_A_weight)
+    entry = _NORM_ENTRIES.get(a_id)
+    if (
+        entry is not None
+        and entry[0] == key
+        and entry[1]() is lora_A_weight
+        and entry[2]() is lora_B_weight
+        and entry[3]() is base_weight
+        # A norm cached under inference_mode cannot be saved for backward outside it.
+        and (torch.is_inference_mode_enabled() or not entry[4].is_inference())
+    ):
+        STATS["norm_cached"] += 1
+        return entry[4]
+    STATS["norm"] += 1
+    norm = factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dtype)
+    if entry is None or entry[1]() is not lora_A_weight:
+        weakref.finalize(lora_A_weight, _NORM_ENTRIES.pop, a_id, None)
+    _NORM_ENTRIES[a_id] = (
+        key,
+        weakref.ref(lora_A_weight),
+        weakref.ref(lora_B_weight),
+        weakref.ref(base_weight),
+        norm,
+    )
+    return norm
+
+
+# The custom op runs _cached_norm of the most recently loaded copy of this file (tests reload it).
+_OPS = torch.ops.unsloth.__dict__ if hasattr(torch, "ops") else {}
+_OPS["_dora_norm_impl"] = _cached_norm
+_HAS_NORM_OP = bool(_OPS.get("_dora_norm_ready", False))
+# A CUDA graph replay would skip the Python check and keep returning the norm of the captured step, so the op is
+# tagged cudagraph_unsafe (cudagraph trees partition around it or run that graph without one). Older torch has no
+# such tag: a traced forward then recomputes the norm in the graph as before, and only eager calls are cached.
+if (
+    not _HAS_NORM_OP
+    and hasattr(torch.library, "custom_op")
+    and hasattr(torch.Tag, "cudagraph_unsafe")
+):
+    try:
+
+        @torch.library.custom_op(
+            "unsloth::dora_cached_weight_norm",
+            mutates_args = (),
+            tags = (torch.Tag.cudagraph_unsafe,),
+        )
+        def _dora_norm_op(
+            weight: torch.Tensor,
+            lora_A_weight: torch.Tensor,
+            lora_B_weight: torch.Tensor,
+            base_weight: torch.Tensor,
+            scaling: float,
+            dtype: torch.dtype,
+        ) -> torch.Tensor:
+            norm = torch.ops.unsloth.__dict__["_dora_norm_impl"](
+                weight, lora_A_weight, lora_B_weight, base_weight, scaling, dtype
+            )
+            return norm.clone()  # op outputs must be fresh tensors
+
+        @_dora_norm_op.register_fake
+        def _(weight, lora_A_weight, lora_B_weight, base_weight, scaling, dtype):
+            return weight.new_empty((weight.shape[0],), dtype = dtype)
+
+        _OPS["_dora_norm_ready"] = True
+        _HAS_NORM_OP = True
+    except Exception:
+        _HAS_NORM_OP = False
+
+
+def _dora_weight_norm(weight, lora_A_weight, lora_B_weight, base_weight, scaling, dtype):
+    if not isinstance(base_weight, torch.Tensor):
+        base_weight = weight  # keyed on the (possibly dequantized) weight itself
+    if not _NORM_CACHE:
+        _count("norm")
+        return factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dtype)
+    if not torch.compiler.is_compiling():
+        return _cached_norm(weight, lora_A_weight, lora_B_weight, base_weight, scaling, dtype)
+    if _HAS_NORM_OP:
+        with torch.no_grad():
+            return torch.ops.unsloth.dora_cached_weight_norm(
+                weight, lora_A_weight, lora_B_weight, base_weight, float(scaling), dtype
+            )
+    return factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dtype)
+
+
 def patch_peft_dora_factored_norm():
     if os.environ.get("UNSLOTH_DORA_FACTORED_NORM", "1") == "0":
         return False
@@ -306,8 +435,13 @@ def patch_peft_dora_factored_norm():
             )
         _count("factored")
         magnitude = self.weight
-        weight_norm = factored_dora_weight_norm(
-            weight, lora_A_weight, lora_B_weight, scaling, x.dtype
+        weight_norm = _dora_weight_norm(
+            weight,
+            lora_A_weight,
+            lora_B_weight,
+            getattr(base_layer, "weight", None),
+            scaling,
+            x.dtype,
         )
         mag_norm_scale = (magnitude / weight_norm).view(1, -1)
 

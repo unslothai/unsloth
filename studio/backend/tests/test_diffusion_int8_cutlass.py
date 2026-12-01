@@ -713,6 +713,35 @@ def test_paired_cost_is_the_pair_minus_one_call_of_todays_path(monkeypatch):
     assert got == {"today": 100.0, 0: 130.0, 1: 80.0}
 
 
+def test_paired_timing_frees_the_candidate_output_before_todays_path(monkeypatch):
+    import gc
+    import weakref
+
+    seen = {"live": []}
+    last = {}
+
+    def cand():
+        out = torch.empty(4)
+        last["ref"] = weakref.ref(out)
+        return out
+
+    def today():
+        gc.collect()
+        ref = last.pop("ref", None)
+        if ref is not None:
+            seen["live"].append(ref() is not None)
+        return torch.empty(4)
+
+    def run_each(fns, **_k):
+        for fn in fns.values():
+            fn()
+        return {name: 1.0 for name in fns}
+
+    monkeypatch.setattr(cut, "time_sustained_us", run_each)
+    cut.paired_cost_us({"today": today, 0: cand}, "today")
+    assert seen["live"] == [False]
+
+
 def test_a_sustained_winner_that_slows_the_shared_clock_keeps_todays_path(monkeypatch):
     """R9 (RTX 6000 Ada, 300 W): tile 0 is 10% faster than the Triton path timed alone, back to back, but a pair of
     (tile 0, today's path) takes longer than two calls of today's path: in the step it lowers the clock of what runs
