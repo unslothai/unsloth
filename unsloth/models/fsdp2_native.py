@@ -1576,6 +1576,63 @@ def _large_root_embeddings(model, units, fraction):
     return extra
 
 
+# Calls that split a trainable input embedding into its own unit (tests read it to prove the split engaged).
+INPUT_EMBEDDING_SPLITS = [0]
+# Marks the frozen original (module) of a PEFT modules_to_save embedding whose trained copy has its own unit.
+_SPLIT_COPY_ORIGINAL = "_unsloth_fsdp2_split_copy_original"
+
+
+def _trainable_input_embedding(model, units, fraction):
+    """The trainable input embedding table (full fine-tuning, or PEFT's trained copy of embed_tokens) when it
+    sits in the root, is not tied to any other module and holds >= `fraction` of all parameters; else None.
+    The root never reshards after forward (lm_head and the final norm run first in backward), so a table in
+    it stays gathered from its lookup to the end of backward. As its own unit it is freed after the lookup and
+    never gathered in backward (its gradient needs only the token ids and the output gradient)."""
+    if not fraction or fraction <= 0:
+        return None
+    embed, head = _io_embedding_modules(model)
+    if embed is None:
+        return None
+    candidates = [embed] if isinstance(embed, nn.Embedding) else []
+    if not candidates:
+        # PEFT modules_to_save: the frozen original_module stays where it is; only the trained copy moves.
+        candidates = [
+            m
+            for m in embed.modules()
+            if isinstance(m, nn.Embedding)
+            and any(True for _ in m.parameters())
+            and all(p.requires_grad for p in m.parameters())
+        ]
+        if len(candidates) != 1:
+            return None
+    table = candidates[0]
+    params = list(table.parameters())
+    if [n for n, _ in table.named_parameters()] != ["weight"] or not params[0].requires_grad:
+        return None  # the unit skips its backward gather, so it may hold nothing but the table
+    if any(
+        type(p).__name__ == "DTensor" or isinstance(p, nn.parameter.UninitializedParameter)
+        for p in params
+    ):
+        return None  # tensor parallel (vocab parallel) or unmaterialized tables keep today's root placement
+    own = {id(p) for p in params}
+    for u in units:
+        if any(id(p) in own for p in u.parameters()):
+            return None
+    if head is not None and any(id(p) in own for p in head.parameters()):
+        return None  # tied: lm_head runs first in backward from the root
+    owners = {}
+    for module in model.modules():
+        for p in module.parameters(recurse = False):
+            if id(p) in own:
+                owners.setdefault(id(p), set()).add(id(module))
+    if any(len(v) > 1 for v in owners.values()):
+        return None
+    total = sum(p.numel() for p in model.parameters())
+    if total == 0 or sum(p.numel() for p in params) < fraction * total:
+        return None
+    return table
+
+
 def _io_embedding_modules(model):
     """(input embedding, output embedding) modules, None where the model has none."""
     found = []
@@ -2148,6 +2205,31 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         if config.units is None
         else []
     )
+    input_table = None
+    if (
+        config.units is None
+        and not layout.root_only
+        and pp_stage is None
+        and layout.reshard_after_forward
+        and _env_tristate("UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING") is not False
+    ):
+        # The trainable input embedding resharded after forward in its own unit (torchtitan's tok_embeddings
+        # unit): its gathered table no longer stays alive from the lookup to the end of backward.
+        # UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING=0 keeps it in the root.
+        input_table = _trainable_input_embedding(
+            model, units + extra_units, config.split_large_root_embeddings
+        )
+        if input_table is not None:
+            extra_units = [*extra_units, input_table]
+            embed = _io_embedding_modules(model)[0]
+            if embed is not input_table:
+                # PEFT modules_to_save: the frozen original stays in the root while its trained copy moves out;
+                # _mostly_trainable_units counts it with the copy (still half and half), not against the root.
+                # Marked on the module: fully_shard replaces the parameter objects.
+                for m in embed.modules():
+                    params = list(m.parameters(recurse = False))
+                    if params and not any(p.requires_grad for p in params):
+                        m.__dict__[_SPLIT_COPY_ORIGINAL] = True
     frozen_split = []
     if (
         extra_units
@@ -2340,6 +2422,12 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     model._unsloth_fsdp2_blocks = len(wrapped)
     model._unsloth_fsdp2_units = wrapped
     model._unsloth_fsdp2_extra_units = [u for u in extra_units if isinstance(u, FSDPModule)]
+    if input_table is not None and isinstance(input_table, FSDPModule):
+        if hasattr(input_table, "set_unshard_in_backward"):
+            # Embedding backward reads only the token ids and the output gradient: no backward all-gather, so
+            # the gathered table is freed for the whole backward (torchtitan does the same for tok_embeddings).
+            input_table.set_unshard_in_backward(False)
+        INPUT_EMBEDDING_SPLITS[0] += 1
     model._unsloth_fsdp2_root_only = layout.root_only
     if config.wrap_generate and pp_stage is None:  # a pipeline stage refuses generate itself
         _wrap_generate(model)
@@ -3328,6 +3416,9 @@ def _mostly_trainable_units(model):
         for child in unit.modules():
             if child is not unit and isinstance(child, FSDPModule):
                 nested.update(id(p) for p in child.parameters())
+        for child in unit.modules():
+            if child.__dict__.get(_SPLIT_COPY_ORIGINAL, False):
+                nested.update(id(p) for p in child.parameters(recurse = False))
         trainable = frozen = 0
         for p in unit.parameters():
             if id(p) in nested:
