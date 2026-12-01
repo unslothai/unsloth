@@ -4561,6 +4561,10 @@ export const zhCN = {
       scheduleEpochsTooltip: "完整遍历数据集的次数。设为 0 则按最大步数运行。",
       saveSteps: "保存步数",
       saveStepsTooltip: "每 N 步保存一次检查点。0 表示禁用。",
+      keepLatestCheckpoints: "限制检查点数量",
+      keepLatestCheckpointsTooltip:
+        "保留指定数量的最新检查点，并删除更早的检查点。关闭后会保留所有检查点。",
+      checkpointLimit: "保留的检查点数量",
       evalSteps: "评估步数",
       evalStepsTooltip:
         "评估之间间隔占总训练步数的比例（0-1）。设为 0 则禁用评估。例如 0.01 = 每 1% 步评估一次。",

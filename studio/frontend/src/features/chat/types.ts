@@ -77,6 +77,7 @@ export interface ParsedConversation {
   title: string;
   threadId: string;
   messages: MessageRecord[];
+  branchHeadId?: string;
   archived?: boolean;
   createdAt?: number;
   thread?: Partial<Omit<ThreadRecord, "id" | "title" | "archived">>;

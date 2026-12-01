@@ -190,6 +190,9 @@ def test_side_branch_refuses_a_non_linear_layer(tmp_path):
         "transformer.transformer_blocks.0.adaln_proj.linear",
         "transformer.norm_out.linear",
         "transformer.time_embedder.linear_1",
+        "lora_unet_blocks_0_adaln_proj_linear",
+        "lora_unet_final_layer_adaln_proj_linear",
+        "lora_unet_time_embedder_proj_in",
     ],
 )
 def test_modulation_lora_pins_the_released_denoiser(tmp_path, monkeypatch, key):
@@ -305,3 +308,22 @@ def test_download_planners_decide_before_planning_the_denoiser():
         pin_at = src.index("video_lora.planned_side_branch_quant(")
         assert pin_at < src.index("is_h3_native(fam, kind)")
         assert pin_at < src.index(marker)
+
+
+def test_lora_fuse_status_names_the_unmerged_side_branch(tmp_path, monkeypatch):
+    monkeypatch.delenv(video_lora.SIDE_BRANCH_ENV, raising = False)
+    path, _ = _community(tmp_path)
+    pipe = torch.nn.Module()
+    pipe.transformer = _net()
+    video_lora.attach_side_branch_(pipe.transformer, [(path, 1.0)], family = H3)
+    video_lora.mark_baked(pipe, (("c", path, 1.0),), [{"id": "c", "weight": 1.0}])
+    assert video_lora.lora_fuse_status(pipe) == "side_branch"
+    assert getattr(pipe, video_lora.LORAS_BAKED_ATTR) is True
+    assert getattr(pipe.transformer, video_lora.LORAS_BAKED_ATTR) is True
+
+    merged = torch.nn.Module()
+    merged.transformer = _net()
+    video_lora.mark_baked(merged, (("c", path, 1.0),), [{"id": "c", "weight": 1.0}])
+    assert video_lora.lora_fuse_status(merged) == "baked"
+    video_lora.mark_baked(merged, (), [])
+    assert video_lora.lora_fuse_status(merged) is None

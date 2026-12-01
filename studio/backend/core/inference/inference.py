@@ -44,6 +44,8 @@ from core.inference.model_ids import is_deepseek_ocr
 from core.inference.lfm3_conv_fallback import disable_lfm3_triton_conv_where_unsupported
 from core.inference.chat_eos import (
     chat_eos_repair,
+    merge_chat_eos_ids,
+    post_tool_suppress_ids,
     resolve_chat_turn_end_eos_ids_using,
 )
 from core.inference.chat_template_helpers import (
@@ -1209,6 +1211,7 @@ class InferenceBackend:
         gen = getattr(model, "generation_config", None)
         if gen is None:
             return
+        info["chat_turn_end_eos_ids"] = merge_chat_eos_ids(gen.eos_token_id, turn_end_ids)
         repaired = chat_eos_repair(gen.eos_token_id, turn_end_ids)
         if repaired is None:
             return
@@ -2222,8 +2225,6 @@ class InferenceBackend:
         else:
             template_messages = messages
         reasoning_channel_markers_resolved = False
-        add_special_tokens = True
-        bos_probe = None
         try:
             if not (hasattr(tokenizer, "chat_template") and tokenizer.chat_template):
                 raise ValueError(
@@ -2288,9 +2289,6 @@ class InferenceBackend:
             formatted_prompt = render_result.prompt
             reasoning_channel_markers = render_result.reasoning_channel_markers
             reasoning_channel_markers_resolved = True
-            # suppress the tokenizer's BOS only when the template already emitted one.
-            bos_probe = _probe_prompt_bos(tokenizer, formatted_prompt)
-            add_special_tokens = bos_probe is None
 
             logger.debug(f"Formatted prompt: {formatted_prompt[:200]}...")
         except Exception as e:
@@ -2300,6 +2298,10 @@ class InferenceBackend:
             )
             reasoning_channel_markers = None
             reasoning_channel_markers_resolved = True
+
+        # suppress the tokenizer's BOS only when the rendered prompt already starts with one.
+        bos_probe = _probe_prompt_bos(tokenizer, formatted_prompt)
+        add_special_tokens = bos_probe is None
 
         yield from self.generate_stream(
             formatted_prompt,
@@ -3380,13 +3382,18 @@ class InferenceBackend:
                 min_p = min_p,
                 repetition_penalty = repetition_penalty,
                 do_sample = temperature > 0,
-                # Resolved once at load (chat_template-derived turn-end tokens).
+                # Resolved once at load: checkpoint stops plus chat_template-derived turn-end tokens.
                 eos_token_id = model_info.get("chat_turn_end_eos_ids") or tokenizer.eos_token_id,
                 pad_token_id = tokenizer.eos_token_id
                 if tokenizer.pad_token_id is None
                 else tokenizer.pad_token_id,
             )
             active_stop_token_ids = self._generation_stop_token_ids(model, generation_kwargs)
+            suppress_ids = post_tool_suppress_ids(tokenizer, prompt, active_stop_token_ids)
+            if suppress_ids:
+                gen_config = getattr(model, "generation_config", None)
+                own = getattr(gen_config, "begin_suppress_tokens", None) or ()
+                generation_kwargs["begin_suppress_tokens"] = sorted({*own, *suppress_ids})
             # Presence penalty (GGUF parity); prompt_len excludes prompt tokens.
             _pp = _make_presence_penalty_processor(presence_penalty, prompt_len)
             timer = GenerationTimer()
@@ -3888,6 +3895,14 @@ class InferenceBackend:
             if role in ["system", "user", "assistant"] and (
                 content.strip() or has_reasoning_content
             ):
+                if role == last_role == "user":
+                    # Merged: skipping the later turn would answer the previous message.
+                    previous = chat_messages[-1]
+                    previous["content"] += f"\n\n{content}"
+                    if previous.get("name") != (msg.get("name") or None):
+                        previous.pop("name", None)
+                    continue
+
                 if role == last_role:
                     logger.debug(f"Skipping consecutive {role} message to maintain alternation")
                     continue
