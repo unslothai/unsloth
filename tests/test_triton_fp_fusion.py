@@ -33,6 +33,10 @@ _NOT_LAUNCHES = {
     "layernorm.py": {"kernel"},
     "rms_layernorm.py": {"wrap(kernel)"},
     "large_head_attention.py": {"kernel", "kernel.fn"},
+    "dora.py": {
+        "entry",
+        "torch.ops.unsloth.__dict__",
+    },  # weakref lookups and the norm op's impl lookup, no Triton launch
 }
 # Launch helpers forwarding options to the excluded sites above: each call is checked instead.
 _LAUNCH_HELPERS = {
