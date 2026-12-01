@@ -66,6 +66,7 @@ INT8_LORA_STATS = {
     "x_quant_shared": 0,  # of those, served by the previous projection's quantization
     "x_quant_kernel": 0,  # activation quantizations actually run (eager and compiled)
     "fwd_int_mm": 0,
+    "dgrad_int_mm": 0,
 }
 # Below this many rows (tokens in the call) the activation quantization costs more than the int8 GEMM saves
 # (RTX PRO 6000, Qwen3 / Llama layers): those calls run the 16-bit GEMM on the 16-bit (or dequantized) weight.
@@ -100,6 +101,9 @@ def _one_pass_block(n) -> Optional[int]:
 _SKIP_PREFETCH = os.environ.get("UNSLOTH_INT8_LORA_SKIP_PREFETCH", "1") != "0"
 # sm_75 has no Triton int8 MMA, so its forward runs on cuBLAS torch._int_mm.
 _SM75 = os.environ.get("UNSLOTH_INT8_LORA_SM75", "1") != "0"
+# sm_75 input gradient in int8 (opt-in): cuBLAS torch._int_mm, then one Triton pass that applies the row scales and
+# undoes the block rotation with a register Walsh-Hadamard butterfly (no tensor cores). Off: the 16-bit GEMM.
+_SM75_INT8_DGRAD = os.environ.get("UNSLOTH_INT8_LORA_SM75_DGRAD", "0") == "1"
 
 
 def _triton_version():
@@ -535,6 +539,46 @@ if triton is not None:
             o_ptr + row * K + offs, (q * tl.load(s_ptr + row)).to(o_ptr.dtype.element_ty), mask = mask
         )
 
+    @triton.jit
+    def _fwht_rows(y, BLOCK_M: tl.constexpr, G: tl.constexpr, LOG_G: tl.constexpr):
+        # y [BLOCK_M, G] fp32 -> y @ H (Sylvester +-1, unnormalised). Each stage adds / subtracts the pairs that
+        # differ in the lowest index bit and moves that bit to the top, so after LOG_G stages the order is back.
+        for _ in tl.static_range(LOG_G):
+            a, b = tl.split(tl.reshape(y, (BLOCK_M, G // 2, 2)))
+            y = tl.reshape(tl.permute(tl.join(a + b, a - b), (0, 2, 1)), (BLOCK_M, G))
+        return y
+
+    @triton.jit(do_not_specialize = ["M"])
+    def _int8_unrotate_epilogue_kernel(
+        acc_ptr,
+        as_ptr,
+        d_ptr,
+        c_ptr,
+        M,
+        K,
+        stride_d,
+        HAS_D: tl.constexpr,  # add d (the running input gradient)
+        INV_SQRT_G: tl.constexpr,  # 1 / sqrt(G), the Hadamard normalisation
+        G: tl.constexpr,  # the Hadamard block, fixed 128
+        LOG_G: tl.constexpr,
+        BLOCK_M: tl.constexpr,  # rows per program
+    ):
+        # c[m, kblock] = (as[m] * acc[m, kblock]) @ H / sqrt(G) (+ d): acc the int32 cuBLAS product of the int8
+        # codes of dY * s with the rotated weight codes; the butterfly keeps the rotation undo in fp32.
+        offs_m = tl.program_id(0).to(tl.int64) * BLOCK_M + tl.arange(0, BLOCK_M)
+        offs_k = tl.program_id(1).to(tl.int64) * G + tl.arange(0, G)
+        mask = offs_m[:, None] < M
+        acc = tl.load(acc_ptr + offs_m[:, None] * K + offs_k[None, :], mask = mask, other = 0)
+        y = acc.to(tl.float32) * tl.load(as_ptr + offs_m, mask = offs_m < M, other = 0.0)[:, None]
+        z = _fwht_rows(y, BLOCK_M, G, LOG_G) * INV_SQRT_G
+        if HAS_D:
+            z += tl.load(
+                d_ptr + offs_m[:, None] * stride_d + offs_k[None, :], mask = mask, other = 0.0
+            ).to(tl.float32)
+        tl.store(
+            c_ptr + offs_m[:, None] * K + offs_k[None, :], z.to(c_ptr.dtype.element_ty), mask = mask
+        )
+
 
 def _device_ctx(t):
     return torch.cuda.device(t.device) if _MULTI_GPU else contextlib.nullcontext()
@@ -646,15 +690,20 @@ def quantize_rows_scaled(x: torch.Tensor, col_scale: torch.Tensor):
     return q, s
 
 
+def _int_mm(a, b):
+    """torch._int_mm(a, b); cuBLAS int8 needs more than 16 rows, so fewer are padded to 17."""
+    M = a.shape[0]
+    if M > 16:
+        return torch._int_mm(a, b)
+    padded = a.new_zeros((17, a.shape[1]))
+    padded[:M] = a
+    return torch._int_mm(padded, b)[:M]
+
+
 def _mm_cublas(xq, xs, wq, ws, delta, out_dtype):
     M, K = xq.shape
     N = wq.shape[0]
-    if M > 16:
-        acc = torch._int_mm(xq, wq.t())
-    else:  # cuBLAS int8 needs more than 16 rows: pad to 17
-        padded = xq.new_zeros((17, K))
-        padded[:M] = xq
-        acc = torch._int_mm(padded, wq.t())[:M]
+    acc = _int_mm(xq, wq.t())
     out = torch.empty((M, N), device = xq.device, dtype = out_dtype)
     if delta is not None and delta.stride(-1) != 1:
         delta = delta.contiguous()
@@ -668,6 +717,42 @@ def _mm_cublas(xq, xs, wq, ws, delta, out_dtype):
             5,
             {"HAS_D": delta is not None, "BLOCK_M": bm, "BLOCK_N": bn},
             xq.device.index,
+            num_warps = 4,
+        )
+    return out
+
+
+_UNROT_BLOCK_M = 16
+
+
+def _dgrad_cublas(dy, wq, ws, wqt, delta):
+    """sm_75 int8 input gradient: dy [M, N] @ W (+ delta) with W = (wq * ws) @ H.T / sqrt(G) per 128 block."""
+    M, N = dy.shape
+    K = wq.shape[1]
+    dyq, dys = quantize_rows_scaled(dy, ws)
+    # cuBLAS int8 runs A row-major x B column-major: the cached wq.T if there is one, else wq.T copied here.
+    if wqt is None:
+        wqt = _fp8.fp8_transpose(wq)
+    acc = _int_mm(dyq, wqt.t())
+    out = torch.empty((M, K), device = dy.device, dtype = dy.dtype)
+    if delta is not None and delta.stride(-1) != 1:
+        delta = delta.contiguous()
+    d = delta if delta is not None else out
+    bm = _UNROT_BLOCK_M
+    with _device_ctx(dy):
+        _launch(
+            _int8_unrotate_epilogue_kernel,
+            ((M + bm - 1) // bm, K // GROUP),
+            (acc, dys, d, out, M, K, d.stride(0)),
+            4,
+            {
+                "HAS_D": delta is not None,
+                "INV_SQRT_G": 1.0 / math.sqrt(GROUP),
+                "G": GROUP,
+                "LOG_G": GROUP.bit_length() - 1,
+                "BLOCK_M": bm,
+            },
+            dy.device.index,
             num_warps = 4,
         )
     return out
@@ -838,7 +923,10 @@ def int8_lora_dgrad(
     transposed here (1 byte per weight, a few percent of the GEMM)."""
     _count("dgrad")
     if _arch(dy.device).cublas:
-        # sm_75: no int8 dgrad (no fast un-rotation); 16-bit GEMM on the dequantized weight.
+        if _SM75_INT8_DGRAD:
+            _count("dgrad_int_mm")
+            return _dgrad_cublas(dy, wq, ws, wqt, delta)
+        # sm_75 default: 16-bit GEMM on the dequantized weight.
         w = dequantize_weight(wq, ws, dy.dtype)
         return torch.mm(dy, w) if delta is None else torch.addmm(delta, dy, w)
     if wqt is None:
@@ -941,11 +1029,13 @@ class Int8LoRABaseState(Fp8LoRABaseState):
         return out
 
     def _int8_dgrad(self, dY, W):
-        """Int8 dgrad, except on sm_75 with a usable resident 16-bit master (exact and free)."""
+        """Int8 dgrad, except on sm_75 (unless its int8 dgrad is on) with a usable resident 16-bit master."""
         if not self._use_fp8(dY):
             return False
-        return not _arch(dY.device).cublas or (
-            W is None or self.offloaded or W.device != self.device
+        return (
+            not _arch(dY.device).cublas
+            or _SM75_INT8_DGRAD
+            or (W is None or self.offloaded or W.device != self.device)
         )
 
     def _use_fp8(self, X):
