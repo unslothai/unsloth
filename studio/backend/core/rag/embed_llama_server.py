@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 from typing import Iterable
@@ -1000,6 +1000,8 @@ class LlamaServerBackend:
             if self._binary_path_revision != custom_llama_cpp_path_revision():
                 self._binary = None
                 self._binary_path_revision = None
+                # A new build may load the projector the old one refused.
+                self._mmproj_broken = None
                 # Must be cleared here: _resolve_model_path fast-paths on an unchanged repo.
                 self._max_tokens = None
             self._spawn(model_name)
@@ -1275,18 +1277,25 @@ class LlamaServerBackend:
         from .media import PROJECTOR_FAILED_MESSAGE, MediaEmbeddingUnsupported
 
         self._served_identity_local.value = None
+        prefetched, prefetch_error = None, None
         if self._mmproj_path is None and self._model_path is not None:
             # The first projector download (~550 MB) runs outside _serve_lock so text search keeps
-            # answering; the locked resolve below is the one that counts.
-            with suppress(Exception):
-                self._resolve_mmproj(self._model_path)
+            # answering; under the lock it is only redone if the model changed meanwhile.
+            prefetched = self._model_path
+            try:
+                self._resolve_mmproj(prefetched)
+            except Exception as exc:  # noqa: BLE001 - reported below, for the model it was for
+                prefetch_error = exc
         with self._operation(), self._serve_lock:
             self._ensure_ready(model_name)
             if self._mmproj_path is None and self._mmproj_broken == self._model_path:
                 raise MediaEmbeddingUnsupported(PROJECTOR_FAILED_MESSAGE)
             if self._mmproj_path is None:
                 # Fetch before restarting: spawn only looks locally, and a refusal skips the restart.
-                self._resolve_mmproj(self._model_path)
+                if prefetched != self._model_path:
+                    self._resolve_mmproj(self._model_path)
+                elif prefetch_error is not None:
+                    raise prefetch_error
                 self._media_wanted = True
                 try:
                     self._restart(model_name)

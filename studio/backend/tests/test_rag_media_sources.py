@@ -106,7 +106,11 @@ def test_video_items_one_per_sampled_frame(tmp_path, monkeypatch):
     assert [i.jpeg for i in again] == [i.jpeg for i in items]
 
 
-def test_streamed_video_without_duration_is_sampled_past_the_first_frame(tmp_path, monkeypatch):
+# 31 frames end at 3.1 s: the last frame's own length puts 0:03 inside the clip.
+@pytest.mark.parametrize("frames, stamps", [(30, 3), (31, 4)])
+def test_streamed_video_without_duration_is_sampled_past_the_first_frame(
+    tmp_path, monkeypatch, frames, stamps
+):
     av = pytest.importorskip("av")
     monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 1.0)
 
@@ -121,7 +125,7 @@ def test_streamed_video_without_duration_is_sampled_past_the_first_frame(tmp_pat
     with av.open(pipe, "w", format = "matroska") as out:
         stream = out.add_stream("mpeg4", rate = 10)
         stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
-        for i in range(30):
+        for i in range(frames):
             frame = av.VideoFrame.from_ndarray(
                 np.full((48, 64, 3), i * 8, dtype = np.uint8), format = "rgb24"
             )
@@ -134,9 +138,7 @@ def test_streamed_video_without_duration_is_sampled_past_the_first_frame(tmp_pat
     with av.open(str(path)) as container:
         assert container.duration is None
     assert [i.text for i in media.items(str(path), "live.mkv")] == [
-        "[Video] live.mkv at 0:00",
-        "[Video] live.mkv at 0:01",
-        "[Video] live.mkv at 0:02",
+        f"[Video] live.mkv at 0:0{n}" for n in range(stamps)
     ]
 
 
@@ -215,6 +217,17 @@ def test_projector_download_failure_is_unsupported(tmp_path, monkeypatch):
     backend = LlamaServerBackend.__new__(LlamaServerBackend)
     with pytest.raises(media.MediaEmbeddingUnsupported, match = "Could not download"):
         backend._resolve_mmproj(str(model))
+
+
+def test_color_keyed_png_keeps_its_content(tmp_path):
+    from PIL import Image
+
+    path = tmp_path / "keyed.png"
+    image = Image.new("RGB", (64, 64), (0, 0, 0))
+    image.paste((200, 0, 0), (16, 16, 48, 48))
+    image.save(path, transparency = (0, 0, 0))
+    with Image.open(io.BytesIO(media.items(str(path), "keyed.png")[0].jpeg)) as out:
+        assert out.getpixel((2, 2))[0] > 240 and out.getpixel((32, 32))[0] > 150
 
 
 def test_transparent_image_keeps_its_content(tmp_path):
@@ -515,7 +528,8 @@ def test_first_projector_download_does_not_hold_the_text_lock(monkeypatch):
     monkeypatch.setattr(backend, "_resolve_mmproj", fetch)
     with pytest.raises(media.MediaEmbeddingUnsupported):
         backend.encode_media([b"a"])
-    assert free[0] is True
+    # One fetch, outside the lock: a failed download is not retried while text waits.
+    assert free == [True]
     backend._shutdown()
 
 
@@ -584,6 +598,20 @@ def test_a_broken_projector_is_unsupported_once_and_not_retried(monkeypatch):
         with pytest.raises(media.MediaEmbeddingUnsupported, match = "projector could not be loaded"):
             backend.encode_media([b"a"])
     assert restarts == [1] and posted == []
+    backend._shutdown()
+
+
+def test_a_new_llama_cpp_build_gets_another_projector_try(monkeypatch):
+    import utils.llama_cpp_path_settings as path_settings
+
+    backend = LlamaServerBackend()
+    backend._mmproj_broken, backend._binary_path_revision = "m.gguf", 1
+    monkeypatch.setattr(path_settings, "custom_llama_cpp_path_revision", lambda: 2)
+    monkeypatch.setattr(backend, "_current", lambda model_name = None: False)
+    monkeypatch.setattr(backend, "_kill_process", lambda: None)
+    monkeypatch.setattr(backend, "_spawn", lambda model_name = None: None)
+    backend._ensure_ready()
+    assert backend._mmproj_broken is None
     backend._shutdown()
 
 
