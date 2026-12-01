@@ -72,8 +72,15 @@ _flex_attention_dynamic = torch.compile(flex_attention, dynamic = True)
 
 def _is_rocm_torch():
     # AMD SDK / Radeon wheels leave torch.version.hip unset and carry the ROCm tag in __version__
-    # (import_fixes._is_rocm_torch; this module also loads standalone, so it keeps its own copy).
-    return bool(getattr(torch.version, "hip", None)) or "rocm" in str(torch.__version__).lower()
+    # (import_fixes._is_rocm_torch; this module also loads standalone, so it keeps its own copy). Never str() a
+    # TorchVersion (torch.__version__): Dynamo cannot trace its C str(). A plain str there (set by a test) wins,
+    # else the plain-str torch.version.__version__, as in rocm_build.is_rocm_torch.
+    if getattr(torch.version, "hip", None):
+        return True
+    version = torch.__version__
+    if type(version) is not str:
+        version = getattr(torch.version, "__version__", "")
+    return "rocm" in (version if type(version) is str else "").lower()
 
 
 def _rocm_static_flex_entry(query, key, value, **kwargs):

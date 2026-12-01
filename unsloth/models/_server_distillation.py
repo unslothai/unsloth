@@ -13,43 +13,45 @@ __all__ = ["wrap_server_distillation", "SCORING_ROUTES"]
 
 SCORING_ROUTES = {"hidden_states": 0, "logits": 0}
 
-_SOURCE_MARKERS = (
-    'inputs["prompt_ids"], inputs["prompt_mask"]',
-    'inputs["completion_ids"], inputs["completion_mask"]',
-    "self._compute_prompt_length(inputs)",
-    "self._get_teacher_token_logprobs_from_server(inputs, prompt_length)",
-    "student_outputs.logits[:, prompt_length - 1 : -1, :]",
-    "F.log_softmax(student_logits / self.temperature, dim=-1)",
-    "self._compute_server_sparse_top_1_divergence_loss(",
-    "self._compute_server_forward_kl_loss(",
-    "loss / self.current_gradient_accumulation_steps",
-)
-
-
 _TRL_CLASS_NAMES = ("ServerDistillationTrainer", "_UnslothServerDistillationTrainer")
 _TRL_MODULE = "trl.experimental.server_distillation.server_distillation_trainer"
+# Structural gate (no source-text match): the TRL methods the fused path calls, with the parameters it passes.
+# Semantic drift in TRL's compute_loss is caught by the parity tests against the installed TRL.
+_REQUIRED_PARAMETERS = {
+    "compute_loss": ("model", "inputs", "return_outputs", "num_items_in_batch"),
+    "_compute_prompt_length": ("inputs",),
+    "_get_teacher_token_logprobs_from_server": ("inputs",),
+    "_compute_server_sparse_top_1_divergence_loss": (
+        "teacher_result",
+        "student_log_probs",
+        "completion_tokens",
+        "labels",
+    ),
+    "_compute_server_forward_kl_loss": ("teacher_result", "student_log_probs", "labels"),
+}
 
 
-def _compute_loss_source(function):
+def _has_parameters(function, names):
     try:
-        return inspect.getsource(inspect.unwrap(function))
-    except (OSError, TypeError):
-        pass
-    try:
-        import ast
-        import sys
+        parameters = inspect.signature(inspect.unwrap(function)).parameters
+    except (TypeError, ValueError):
+        return False
+    return all(name in parameters for name in names)
 
-        path = sys.modules[_TRL_MODULE].__file__
-        with open(path, encoding = "utf-8") as file:
-            text = file.read()
-        for node in ast.parse(text).body:
-            if isinstance(node, ast.ClassDef) and node.name == "ServerDistillationTrainer":
-                for item in node.body:
-                    if isinstance(item, ast.FunctionDef) and item.name == "compute_loss":
-                        return "\n".join(text.split("\n")[item.lineno - 1 : item.end_lineno])
-    except Exception:
-        pass
-    return None
+
+def _trl_structure_matches(trainer_cls, owner):
+    # TRL's class (or the alias Unsloth's generated module binds to it), or Unsloth's generated copy of it.
+    if owner.__module__ != _TRL_MODULE and owner.__name__ != "_UnslothServerDistillationTrainer":
+        return False
+    for name, parameters in _REQUIRED_PARAMETERS.items():
+        function = (
+            owner.__dict__["compute_loss"]
+            if name == "compute_loss"
+            else getattr(trainer_cls, name, None)
+        )
+        if not callable(function) or not _has_parameters(function, parameters):
+            return False
+    return True
 
 
 def _fallback(trainer, reason):
@@ -202,17 +204,8 @@ def wrap_server_distillation(trainer_cls):
     owner = next((k for k in trainer_cls.__mro__ if "compute_loss" in k.__dict__), None)
     if owner is None or owner.__name__ not in _TRL_CLASS_NAMES:
         return False
-    source = _compute_loss_source(owner.__dict__["compute_loss"])
-    if source is None or not all(marker in source for marker in _SOURCE_MARKERS):
+    if not _trl_structure_matches(trainer_cls, owner):
         return False
-    for name in (
-        "_compute_prompt_length",
-        "_get_teacher_token_logprobs_from_server",
-        "_compute_server_sparse_top_1_divergence_loss",
-        "_compute_server_forward_kl_loss",
-    ):
-        if not callable(getattr(trainer_cls, name, None)):
-            return False
 
     @functools.wraps(original)
     def compute_loss(

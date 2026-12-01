@@ -367,6 +367,36 @@ def test_return_outputs_and_source_drift():
     assert not usd.wrap_server_distillation(type("X", (shadow,), {}))
 
 
+def test_gate_is_structural_not_source_text():
+    # A reworded TRL compute_loss (same module, class name and helper signatures) keeps the fused route.
+    trl_cls = _trl_class()
+
+    def compute_loss(
+        self,
+        model,
+        inputs,
+        return_outputs = False,
+        num_items_in_batch = None,
+    ):
+        return trl_cls.compute_loss(self, model, inputs, return_outputs, num_items_in_batch)
+
+    import types
+
+    reworded = types.new_class("ServerDistillationTrainer", (trl_cls,))
+    reworded.compute_loss = compute_loss
+    reworded.__module__ = usd._TRL_MODULE
+    assert usd.wrap_server_distillation(type("Y", (reworded,), {}))
+
+    # A helper whose parameters changed disables it.
+    def forward_kl(self, teacher_result, log_probs, labels):
+        return None
+
+    renamed = types.new_class("ServerDistillationTrainer", (trl_cls,))
+    renamed._compute_server_forward_kl_loss = forward_kl
+    renamed.__module__ = usd._TRL_MODULE
+    assert not usd.wrap_server_distillation(type("Z", (renamed,), {}))
+
+
 def test_installed_trainer_is_routed():
     # Importing unsloth generates UnslothServerDistillationTrainer; rl.py must wrap its compute_loss.
     cls = sd.ServerDistillationTrainer
