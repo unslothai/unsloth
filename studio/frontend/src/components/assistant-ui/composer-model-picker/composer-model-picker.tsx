@@ -258,8 +258,10 @@ import {
   favoritePinKey,
   readBounded,
   repoSection,
+  quantUpdateCachePath,
   rowUpdatableVariant,
   sectionsHaveRows,
+  showsUpdateTag,
   sortConnectedRows,
   sortDeviceRows,
 } from "./picker-model";
@@ -4115,15 +4117,32 @@ export function ComposerModelPicker({
     openConfig(modelConfigTarget(row.id, meta, row.label));
   };
 
+  const cachedGgufById = useMemo(
+    () =>
+      new Map(
+        inventory.cachedGguf.map((repo) => [repo.repo_id.toLowerCase(), repo]),
+      ),
+    [inventory.cachedGguf],
+  );
+  const cachedGgufKeyOf = (repoId: string) => {
+    const repo = cachedGgufById.get(repoId.toLowerCase());
+    return repo ? `gguf:${repo.repo_id}` : undefined;
+  };
+
   const startUpdate = async (
     repoId: string,
     variant: GgufVariantDetail,
   ): Promise<void> => {
+    const updateCachePath = quantUpdateCachePath(
+      variant,
+      cachedGgufById.get(repoId.toLowerCase()),
+    );
     const outcome = await downloadManager.requestStart({
       kind: "model",
       repoId,
       variant: variant.quant,
       expectedBytes: quantBytes(variant),
+      ...(updateCachePath ? { updateCachePath } : { downloadDir: null }),
     });
     if (outcome === "conflict") {
       setUpdateConflictKey(jobKeyOf("model", repoId, variant.quant));
@@ -4135,17 +4154,6 @@ export function ComposerModelPicker({
       throw new Error("Failed to start update");
     }
   };
-
-  const cachedGgufKeyById = useMemo(
-    () =>
-      new Map(
-        inventory.cachedGguf.map((repo) => [
-          repo.repo_id.toLowerCase(),
-          `gguf:${repo.repo_id}`,
-        ]),
-      ),
-    [inventory.cachedGguf],
-  );
 
   const updateFor = (
     row: Row,
@@ -4187,7 +4195,7 @@ export function ComposerModelPicker({
             );
             const deviceKey =
               row.inventoryKey ??
-              cachedGgufKeyById.get(targetId) ??
+              cachedGgufKeyOf(targetId) ??
               row.key;
             setDeviceQuants((prev) => {
               const list = prev.get(deviceKey);
@@ -4455,7 +4463,7 @@ export function ComposerModelPicker({
     const onDisk = deviceQuants.get(row.inventoryKey ?? row.key) ?? NO_QUANTS;
     const hubDeviceKey =
       row.kind === "hub" && row.onDevice && row.format === "gguf"
-        ? cachedGgufKeyById.get(row.id.toLowerCase())
+        ? cachedGgufKeyOf(row.id)
         : undefined;
     const updateCandidates = hubDeviceKey
       ? (deviceQuants.get(hubDeviceKey) ?? NO_QUANTS)
@@ -4464,9 +4472,7 @@ export function ComposerModelPicker({
       updateCandidates,
       row.favoriteQuant,
     );
-    const rowHasUpdate = row.favoriteQuant
-      ? rowUpdateVariant !== undefined
-      : updateCandidates.some((v) => v.update_available);
+    const rowHasUpdate = showsUpdateTag(row, updateCandidates);
     const partials = partialsOf(row);
     const manyQuants = onDisk.length + partials.length > 1;
     const wholeQuant = onDisk.length === 1 ? onDisk[0].quant : null;

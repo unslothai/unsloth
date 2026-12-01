@@ -30,8 +30,10 @@ import {
   pickerWidth,
   pickerZoomOut,
   repoSection,
+  quantUpdateCachePath,
   rowUpdatableVariant,
   sectionsHaveRows,
+  showsUpdateTag,
   sliderLevels,
   sliderValue,
   sortConnectedRows,
@@ -2053,6 +2055,10 @@ test("Discover and multi-quant model picker rows wire Update into their three-do
   );
   assert.match(
     picker,
+    /const rowHasUpdate = showsUpdateTag\(row, updateCandidates\);/,
+  );
+  assert.match(
+    picker,
     /const rowUpdateVariant = rowUpdatableVariant\(\s*updateCandidates,\s*row\.favoriteQuant,\s*\);/,
   );
   assert.match(picker, /update=\{updateFor\(row, rowUpdateVariant\)\}/);
@@ -2063,5 +2069,58 @@ test("Discover and multi-quant model picker rows wire Update into their three-do
   assert.match(
     picker,
     /const showQuantMenu =[\s\S]*?Boolean\(quantUpdate\);/,
+  );
+});
+
+test("a Discover or favorite row tags an update only when its menu can run it", () => {
+  const q4 = { quant: "Q4_K_M", update_available: true };
+  const q8 = { quant: "Q8_0", update_available: true };
+  const current = { quant: "Q6_K", update_available: false };
+
+  assert.equal(showsUpdateTag({ kind: "hub" }, [q4, q8]), false);
+  assert.equal(showsUpdateTag({ kind: "hub" }, [q4, current]), true);
+  assert.equal(showsUpdateTag({ kind: "hub" }, [current]), false);
+  assert.equal(
+    showsUpdateTag({ kind: "gguf", favoriteQuant: "Q6_K" }, [q4, current]),
+    false,
+  );
+  assert.equal(
+    showsUpdateTag({ kind: "gguf", favoriteQuant: "Q4_K_M" }, [q4, q8]),
+    true,
+  );
+  // The repo row lists its quants, each with its own Update.
+  assert.equal(showsUpdateTag({ kind: "gguf" }, [q4, q8]), true);
+});
+
+test("an update writes to the copy it updates, not the Download to folder", () => {
+  const repo = { cache_path: "/cache/a/models--o--r" };
+  assert.equal(
+    quantUpdateCachePath(
+      { cache_ref: "ref:1", cache_path: "/cache/b/models--o--r" },
+      repo,
+    ),
+    "ref:1",
+  );
+  assert.equal(
+    quantUpdateCachePath({ cache_path: "/cache/b/models--o--r" }, repo),
+    "/cache/b/models--o--r",
+  );
+  assert.equal(quantUpdateCachePath({}, repo), "/cache/a/models--o--r");
+  assert.equal(quantUpdateCachePath({}, { cache_path: "" }), undefined);
+
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  const start = picker.slice(
+    picker.indexOf("const startUpdate = async"),
+    picker.indexOf("const updateFor ="),
+  );
+  assert.match(
+    start,
+    /quantUpdateCachePath\(\s*variant,\s*cachedGgufById\.get\(repoId\.toLowerCase\(\)\),?\s*\)/,
+  );
+  assert.match(
+    start,
+    /\.\.\.\(updateCachePath \? \{ updateCachePath \} : \{ downloadDir: null \}\)/,
   );
 });

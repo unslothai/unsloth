@@ -712,3 +712,24 @@ export function rowUpdatableVariant<T extends UpdatableQuant>(
   }
   return found;
 }
+
+/** A repo row tags any stale quant, its quants being listed under it; a Discover or favorite row
+ * lists none, so it tags only the one its menu can update. */
+export function showsUpdateTag(
+  row: Pick<PickerRow, "kind"> & { favoriteQuant?: string },
+  onDisk: readonly UpdatableQuant[],
+): boolean {
+  return row.kind === "hub" || row.favoriteQuant
+    ? rowUpdatableVariant(onDisk, row.favoriteQuant) !== undefined
+    : onDisk.some((v) => v.update_available);
+}
+
+/** The installed copy an update writes to: the quant's own cache, else the repo row's. */
+export function quantUpdateCachePath(
+  variant: { cache_ref?: string | null; cache_path?: string | null },
+  repo: { cache_path?: string | null } | undefined,
+): string | undefined {
+  return (
+    variant.cache_ref || variant.cache_path || repo?.cache_path || undefined
+  );
+}
