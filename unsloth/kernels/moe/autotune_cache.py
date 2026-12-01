@@ -336,7 +336,7 @@ def _driver_version() -> Optional[str]:
 
 
 def _device_model(device = None) -> Optional[Tuple[Any, ...]]:
-    """Adds the driver when known: a driver update can change which tile wins; driverless hosts keep their old keys."""
+    """Driver joins the key: a driver update can change which tile wins."""
     try:
         index = torch.cuda.current_device() if device is None else _cuda_index(device)
     except Exception:

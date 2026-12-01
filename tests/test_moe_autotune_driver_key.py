@@ -25,7 +25,7 @@ H100 = types.SimpleNamespace(
 
 @pytest.fixture
 def ac(monkeypatch, tmp_path):
-    # Import autotune_cache without running unsloth/__init__.py (needs a GPU).
+    # Skip unsloth/__init__.py (needs a GPU).
     for name, path in (
         ("unsloth", ROOT / "unsloth"),
         ("unsloth.kernels", ROOT / "unsloth" / "kernels"),
@@ -75,7 +75,6 @@ def _tuned():
 
 
 def _new_process(ac, monkeypatch, driver):
-    """Simulates a restart: in-memory caches cleared, the on-disk cache kept."""
     ac.clear_cache()
     monkeypatch.setattr(ac, "_DRIVER_VERSION", [driver], raising = False)
     calls = []
