@@ -16621,13 +16621,24 @@ class DiffusionBackend:
             uniq.append((name, r.path, r.weight))
         return tuple(uniq)
 
+    def _apply_loras_with_tp_view(
+        self, state: Any, loras: Optional[list[tuple[str, float]]], cancel: threading.Event
+    ) -> None:
+        from .diffusion_tp2 import lora_view as _tp2_lora_view
+        with _tp2_lora_view(getattr(state.pipe, "transformer", None), logger):
+            self._apply_loras(state, loras, cancel)
+
     def _apply_loras(
         self, state: Any, loras: Optional[list[tuple[str, float]]], cancel: threading.Event
     ) -> None:
         """Unfused: fusing breaks quantised transformers; baked adapters need a reload to add or remove."""
         from core.inference import diffusion_lora
+        from .diffusion_tp2 import carries_loras as _tp2_carries_loras
+        from .diffusion_tp2 import check_loras as _tp2_check_loras
 
         pipe = state.pipe
+        # TP shards run adapters unfolded beside their base layers, whatever their storage: nothing to bake
+        tp_loras = _tp2_carries_loras(getattr(pipe, "transformer", None))
         current = getattr(pipe, "_unsloth_loras", ())
         specs = [(i, w) for (i, w) in (loras or []) if w != 0]
 
@@ -16639,8 +16650,9 @@ class DiffusionBackend:
         quant_baked = bool(getattr(pipe, "_unsloth_loras_baked", False))
         quant = (state.transformer_quant or "").lower()
         # A quantized single file reports no transformer_quant but bakes its adapters the same way.
-        if quant in ("int8", "fp8", "nvfp4", "mxfp8") or getattr(
-            pipe, _QUANT_FILE_LORA_BAKE_ATTR, False
+        if not tp_loras and (
+            quant in ("int8", "fp8", "nvfp4", "mxfp8")
+            or getattr(pipe, _QUANT_FILE_LORA_BAKE_ATTR, False)
         ):
             self._adjust_baked_loras(state, pipe, specs, current, quant_baked, cancel)
             _set_lora_fuse_status(pipe, LORA_FUSE_QUANTIZED if specs else None)
@@ -16717,6 +16729,7 @@ class DiffusionBackend:
             for name, path, _weight in desired:
                 lora_files.load_adapter(pipe, path, name, getattr(state.family, "name", None))
             lora_files.set_adapter_weights(pipe, names, weights)
+            _tp2_check_loras(getattr(pipe, "transformer", None))
         except Exception as exc:  # noqa: BLE001 -- surface as a clean 400
             try:
                 lora_files.unload_adapters(pipe)
@@ -16761,9 +16774,13 @@ class DiffusionBackend:
         """Fold an unchanged LoRA set into a resident dense denoiser (diffusion_lora_fuse); any failure stays unfused.
         Records why on the pipe (``lora_fuse_status``) for the Loaded build panel."""
         from . import diffusion_lora_fuse as lora_fuse
+        from .diffusion_tp2 import carries_loras as _tp2_carries_loras
 
         if lora_fuse.fused(pipe):
             _set_lora_fuse_status(pipe, LORA_FUSE_FUSED)
+            return
+        if _tp2_carries_loras(getattr(pipe, "transformer", None)):
+            _set_lora_fuse_status(pipe, LORA_FUSE_UNSUPPORTED)
             return
         request = getattr(state, "lora_fuse", None)
         if not lora_fuse.enabled(request):
@@ -17422,7 +17439,7 @@ class DiffusionBackend:
                     )
 
                 # Apply/adjust LoRA before picking the workflow pipe; from_pipe pipes share the transformer.
-                self._apply_loras(state, loras, cancel)
+                self._apply_loras_with_tp_view(state, loras, cancel)
 
                 pipe = state.pipe
                 fam = state.family
@@ -19609,6 +19626,7 @@ class DiffusionBackend:
             "conditioning": conditioning_capabilities(state.family, _state_workflows(state)),
             "supports_lora": lora_reason is None,
             "lora_unavailable_reason": lora_reason,
+            "tp_lora": _tp2_carries_loras_on(state.pipe),
             # Only Speed=Auto's 3rd-image compile blocks LoRA: a reload stays eager until then.
             "lora_after_reload": lora_load_ok
             and compiled
@@ -19688,6 +19706,11 @@ def _grouped_form_status(pipe: Any) -> Optional[dict]:
         return None
 
 
+def _tp2_carries_loras_on(pipe: Any) -> bool:
+    from .diffusion_tp2 import carries_loras
+    return carries_loras(getattr(pipe, "transformer", None))
+
+
 def _lora_load_block_reason(pipe: Any) -> Optional[str]:
     """Why this load's transformer cannot carry adapters whatever the family and quant allow, or None."""
     from .diffusion_tp2 import lora_block_reason as _tp2_lora_block
@@ -19695,6 +19718,8 @@ def _lora_load_block_reason(pipe: Any) -> Optional[str]:
     tp_block = _tp2_lora_block(pipe)
     if tp_block:
         return tp_block
+    if _tp2_carries_loras_on(pipe):
+        return None
     if _small_host_int8(pipe):
         return (
             "LoRA is not available on this load: system RAM was too small for the dense model, so Unsloth "
