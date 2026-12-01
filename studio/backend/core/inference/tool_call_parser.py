@@ -6,6 +6,7 @@
 # Lazy annotations keep the standalone python 3.9 import working.
 from __future__ import annotations
 
+import ast
 import json
 import bisect
 import re
@@ -41,6 +42,8 @@ TOOL_XML_SIGNALS = (
     "<|tool_calls_section_begin|>",
     "<|tool_call_begin|>",
     "<|content_invoke_tool_json|>",
+    "<minimax:tool_call>",
+    "<|tool_call_start|>",
 )
 
 
@@ -112,13 +115,6 @@ TOOL_ERROR_PREFIXES = (
     "Failed to fetch",
     "Failed to resolve",
     "No query provided",
-)
-
-DUPLICATE_CALL_NUDGE = (
-    "You already made this exact call. Do not repeat the same tool "
-    "call. Try a different approach: fetch a URL from previous "
-    "results, use Python to process data you already have, or "
-    "provide your final answer now."
 )
 
 RENDER_HTML_REPEAT_NUDGE = (
@@ -217,8 +213,7 @@ def _normalize_for_repeat(text: str) -> str:
     return " ".join(words)
 
 
-# Exact after normalisation: every fuzzy relaxation tried lost real corrections. A missed
-# repeat costs one nudge; a false one strands the plan.
+# Exact after normalisation: fuzzy matches lost corrections; a false repeat strands the plan.
 def is_reprompt_repeat(text: str, previous: str) -> bool:
     return is_reprompt_restatement(text, previous)
 
@@ -262,9 +257,7 @@ def starved_result_message(tool_name: str, result: str) -> str:
 
 
 def repeated_result_message(tool_name: str, times: int, last_result: str) -> str:
-    """Appended to a result the tool has now returned unchanged several times. The last result is
-    kept rather than replaced: it may be the truncation notice that caused the repeats, and
-    dropping it would leave the model with less than it had."""
+    """Appended to an unchanged repeat; keeps the last, which may be the truncation notice."""
     return (
         f"{last_result}\n\n"
         f"[{tool_name} returned exactly this {times} times; it will not change. Continue "
@@ -299,10 +292,7 @@ def reasoning_cap_spent_message(max_tokens: Optional[int] = None) -> str:
 
 
 def continue_after_length_message() -> str:
-    """The user message appended when a turn ended inside its own reasoning. The instruction is to
-    ACT, not to think more carefully: the previous turn ended with nothing to show because
-    thinking consumed the whole window, so asking for more deliberation is asking for the same
-    ending a second time."""
+    """Appended when a turn ends mid-reasoning: act now; more thinking would repeat the ending."""
     return (
         "You ran out of room while thinking, so nothing was produced. Stop thinking and "
         "act: call a tool or answer now. If it will not all fit, deliver the first part "
@@ -377,6 +367,16 @@ _KIMI_CALL_BEGIN = "<|tool_call_begin|>"
 _KIMI_ARG_BEGIN = "<|tool_call_argument_begin|>"
 _KIMI_CALL_END = "<|tool_call_end|>"
 _KIMI_ID_RE = re.compile(r"^(?:functions\.)?([\w\.\-]+)(?::(\d+))?$")
+
+# MiniMax-M2 / M2.1: ``<minimax:tool_call><invoke name="NAME"><parameter name="KEY">VALUE</parameter></invoke></minimax:tool_call>``.
+_MINIMAX_BLOCK_OPEN = "<minimax:tool_call>"
+_MINIMAX_BLOCK_CLOSE = "</minimax:tool_call>"
+_MINIMAX_INVOKE_OPEN_RE = re.compile(r'<invoke\s+name="([\w\.\-]+)">')
+_MINIMAX_INVOKE_CLOSE = "</invoke>"
+
+# LFM2 / LFM2.5: ``<|tool_call_start|>[name(key='value', n=1), other(...)]<|tool_call_end|>``.
+_LFM_CALL_START = "<|tool_call_start|>"
+_LFM_CALL_END = "<|tool_call_end|>"
 
 # Gemma 4: ``<|tool_call>call:NAME{...}<tool_call|>``, ``<|"|>`` wraps strings.
 _GEMMA_TC_RE = re.compile(r"<\|tool_call>\s*call\s*:\s*([\w\.\-]+)\s*\{")
@@ -752,8 +752,7 @@ def _escaped_string_content_spans(text: str, start: int, end: int) -> list:
     return spans
 
 
-# A wrapper immediately before makes the call trusted. ``[CALL_ID]`` is not one: alone it
-# would grant trust no wrapper gave.
+# A wrapper right before makes a call trusted; bare [CALL_ID] is not one, or it grants trust.
 _MARKERLESS_TRUSTED_PREFIXES = (
     "<|tool_call>",
     "[TOOL_CALLS]",
@@ -798,6 +797,8 @@ _CONTAINING_WRAPPERS = (
     "<function=",
     '<function name="',
     "[TOOL_CALLS]",
+    "<minimax:tool_call>",
+    _LFM_CALL_START,
 ) + _INFERENCE_WRAPPER_OPENERS
 
 
@@ -838,8 +839,7 @@ def _only_a_code_fence(between: str) -> bool:
 _FENCE_ONLY_RE = re.compile(r"[\w.\-]*[ \t]*\n?[ \t]*`{3,}[a-zA-Z0-9_+-]*")
 
 
-# Caps only the non-blank gap a code fence could fill; the blank part is unbounded. Refusing
-# a real fence wrongly would mask the wrapper body with U+E000.
+# Caps only the non-blank gap, not blanks; a refused real fence masks the body with U+E000.
 _MAX_FENCE_CHARS = 4096
 
 
@@ -884,10 +884,12 @@ def _inference_wrapper_spans(text: str) -> list:
     for m in _LLAMA3_PY_CALL_RE.finditer(text):
         end = _balanced_paren_end(text, m.end() - 1)
         spans.append((m.end(), len(text) if end is None else end))
-    # Attribute-form calls have no JSON body; protect the element interior so a genuine call's
-    # arguments are not masked.
+    # Attribute-form calls have no JSON body; protect the interior so arguments are not masked.
+    close = -2  # Not yet sought, as ``brace`` above.
     for m in _ATTR_FUNC_OPEN_RE.finditer(text):
-        close = text.find("</function>", m.end())
+        # Re-seek only once the close falls behind this opener; seeking per opener is quadratic.
+        if close != -1 and close < m.end():
+            close = text.find("</function>", m.end())
         spans.append((m.end(), len(text) if close < 0 else close))
     # A streaming Mistral array has no ``]`` yet but is still parsed; trust the envelope through EOS.
     pos = text.find(_MISTRAL_TRIGGER)
@@ -1060,9 +1062,14 @@ def _mask_blocked_bodies(
     enabled_tool_names,
     *,
     think: bool = False,
+    mentions: bool = False,
 ) -> tuple:
-    """With think, reasoning is masked so a rehearsed call cannot execute; parse only, strip passes think=False. Returns (masked_text, bodies), restored in order."""
+    """Masks reasoning under think so rehearsed calls can't run; mentions mask backticked tags."""
     spans = _blocked_markerless_body_spans(text, enabled_tool_names)
+    if mentions:
+        mention_spans = _tool_healing.tag_mention_spans(text)
+        if mention_spans:
+            spans = _merge_spans(spans + mention_spans)
     if think:
         # Merged, not just sorted: sorting alone moves the masking cursor backward and re-appends the reasoning block of a blocked body unmasked.
         think_spans = _tool_healing._think_spans_outside_tool_markup(text)
@@ -1090,8 +1097,7 @@ def _mask_blocked_bodies(
 
 
 def _unmask_blocked_bodies(text: str, bodies: list) -> Optional[str]:
-    """Put the bodies back, or ``None`` when a pass disturbed the runs and the caller
-    should fall back to the unmasked result rather than emit a mangled body."""
+    """Restores bodies, or None if a pass disturbed the runs; callers use the unmasked text."""
     if not bodies:
         return text
     restored = iter(bodies)
@@ -1176,9 +1182,8 @@ def _strip_function_xml_calls(text: str, *, final: bool) -> str:
     """Strip ``<function=...>`` calls by mirroring the parser: an opener inside an open
     ``<parameter>`` is data and each call closes at its first ``</function>`` that is not
     parameter data; ``final`` drops a trailing unclosed call."""
-    starts = [
-        m for m in _TC_FUNC_START_RE.finditer(text) if not _inside_open_parameter(text, m.start())
-    ]
+    inside = _tool_healing._OpenParameterIndex(text, **_OPEN_PARAMETER_TAGS).inside
+    starts = [m for m in _TC_FUNC_START_RE.finditer(text) if not inside(m.start())]
     if not starts:
         return text
     out: list[str] = []
@@ -1190,7 +1195,7 @@ def _strip_function_xml_calls(text: str, *, final: bool) -> str:
         next_start = starts[idx + 1].start() if idx + 1 < len(starts) else len(text)
         close = None
         for cm in _FUNC_CLOSE_TAG_RE.finditer(text, m.end(), next_start):
-            if not _inside_open_parameter(text, cm.start()):
+            if not inside(cm.start()):
                 close = cm  # first close that is not parameter data = the real close
                 break
         if close is not None:
@@ -1293,6 +1298,40 @@ def _strip_glm_calls(text: str, *, final: bool) -> str:
     return "".join(out)
 
 
+def _strip_lfm_calls(text: str, *, final: bool) -> str:
+    """Strip call-shaped LFM blocks; ``final`` also drops a trailing unclosed call-shaped or empty block."""
+    if _LFM_CALL_START not in text:
+        return text
+    out: list[str] = []
+    pos = 0
+    for start, end, closed in _lfm_block_spans(text):
+        body = text[start + len(_LFM_CALL_START) : end - len(_LFM_CALL_END) if closed else end]
+        if closed:
+            if not _LFM_CALL_SHAPE_RE.match(body):
+                continue
+        elif not (final and (_LFM_CALL_SHAPE_RE.match(body) or not body.strip())):
+            break
+        out.append(text[pos:start])
+        pos = end
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _strip_minimax_calls(text: str, *, final: bool) -> str:
+    """Strip ``<minimax:tool_call>`` blocks at the close the parser uses; ``final`` drops a trailing unclosed block."""
+    if _MINIMAX_BLOCK_OPEN not in text:
+        return text
+    out: list[str] = []
+    pos = 0
+    for start, end, closed in _minimax_block_spans(text):
+        if not (closed or final):
+            break
+        out.append(text[pos:start])
+        pos = end
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def strip_segment(
     segment: str,
     *,
@@ -1301,6 +1340,8 @@ def strip_segment(
 ) -> str:
     """Strips markup from one non-think segment; seg_final enables end-of-turn arms. routes/inference.py differs, pinned by tests/test_route_strip_drift.py."""
     seg = _strip_mistral_closed_calls(segment)
+    seg = _strip_minimax_calls(seg, final = seg_final)
+    seg = _strip_lfm_calls(seg, final = seg_final)
     # Name-gated: an inactive ``foo[ARGS]{..}`` is prose and is kept.
     seg = _tool_healing._strip_bracket_tag_calls(seg, enabled_tool_names = enabled_tool_names)
     if seg_final:
@@ -1373,7 +1414,7 @@ def strip_tool_markup(
         )
 
     # Reasoning stays verbatim, display included; a literal think marker in call arguments is data and goes with the call; blocked call bodies are masked.
-    masked, bodies = _mask_blocked_bodies(text, enabled_tool_names)
+    masked, bodies = _mask_blocked_bodies(text, enabled_tool_names, mentions = True)
     result = _tool_healing.strip_outside_think(masked, _strip_segment)
     if bodies:
         restored = _unmask_blocked_bodies(result, bodies)
@@ -1395,6 +1436,7 @@ _STRIP_SENTINELS = (
     "[ARGS]",  # reasoning-model rehearsal
     "<|python_tag|>",  # Llama-3 built-in tools
     "<|content_invoke_tool_json|>",
+    "<minimax:tool_call>",
     "<｜",  # DeepSeek's full-width pipe opens every one of its markers
     "<think",  # reasoning segmentation
     "</think",
@@ -1417,6 +1459,7 @@ _OPEN_CALL_TRIGGERS = (
     "<function",
     "[TOOL_CALLS]",
     "[ARGS]",
+    "<minimax:tool_call>",
     "<｜",
     "<think",
     "</think",
@@ -1425,16 +1468,21 @@ _OPEN_CALL_TRIGGERS = (
 )
 _OPEN_CALL_TRIGGER_MAX_LEN = max(len(trigger) for trigger in _OPEN_CALL_TRIGGERS)
 _OPEN_CALL_WS_RE = re.compile(r"\s*")
+# ``<function=NAME>`` (bare or inside ``<tool_call>``) closes at ``</function>``; other bodies get the same set.
+_OPEN_BODY_TRIGGERS = _OPEN_CALL_TRIGGERS + ("</function",)
+_OPEN_BODY_TRIGGER_MAX_LEN = max(len(trigger) for trigger in _OPEN_BODY_TRIGGERS)
+# The scanner's opener without its trailing ``\s*``, so the body starts at a fixed offset.
+_OPEN_FUNCTION_OPENER_RE = re.compile(r'<function(?:=[\w\.\-]+|\s+name="[\w\.\-]+")>')
 
 
 def _promotable_gemma_call_pos(text: str, start: int, enabled_tool_names) -> int:
     """The sentinel find is exact, not a heuristic: sweeping call-free prose per chunk was quadratic."""
-    start = text.find(_GEMMA_BARE_SENTINEL, start)
-    if start < 0:
-        return -1
-    for m in _GEMMA_BARE_TC_RE.finditer(text, start):
+    # Every match starts with the literal: same matches as ``finditer``, without sweeping the buffer per chunk.
+    m = _search_from_literal(_GEMMA_BARE_TC_RE, _GEMMA_BARE_SENTINEL, text, start)
+    while m is not None:
         if _markerless_promotable(m.group(1), enabled_tool_names):
             return m.start()
+        m = _search_from_literal(_GEMMA_BARE_TC_RE, _GEMMA_BARE_SENTINEL, text, m.end())
     return -1
 
 
@@ -1498,8 +1546,7 @@ def _safe_cut(text: str, first: int) -> int:
     head = text[:cut]
     if "`" in head or "~" in head:
         return 0
-    # An unmatched closer makes everything before it reasoning, decided from offset 0; cut only
-    # when nothing precedes it.
+    # An unmatched closer makes the text before it reasoning; cut only if nothing precedes it.
     close_at = _unmatched_think_closer(text)
     if 0 <= close_at and first < close_at:
         return 0
@@ -1549,6 +1596,7 @@ class StreamingMarkupStripper:
         "_gate_out",
         "_gate_dead",
         "_gate_from",
+        "_gate_triggers",
         "_gate_scanned",
         "_gate_call_ws",
     )
@@ -1586,6 +1634,7 @@ class StreamingMarkupStripper:
         # (floor, first) the gate can never arm for; append-only growth cannot undo its reason.
         self._gate_dead = None
         self._gate_from = 0
+        self._gate_triggers = _OPEN_CALL_TRIGGERS
         self._gate_scanned = 0
         # Where a ``call`` followed only by whitespace so far resumes its colon check, else -1.
         self._gate_call_ws = -1
@@ -1593,10 +1642,16 @@ class StreamingMarkupStripper:
     def _gate_clean(self, text: str) -> bool:
         """Scan only text appended since the last call (plus an overlap) for anything that could change the strip."""
         n = len(text)
-        lo = self._gate_scanned - _OPEN_CALL_TRIGGER_MAX_LEN + 1
+        triggers = self._gate_triggers
+        overlap = (
+            _OPEN_CALL_TRIGGER_MAX_LEN
+            if triggers is _OPEN_CALL_TRIGGERS
+            else _OPEN_BODY_TRIGGER_MAX_LEN
+        )
+        lo = self._gate_scanned - overlap + 1
         if lo < self._gate_from:
             lo = self._gate_from
-        for trigger in _OPEN_CALL_TRIGGERS:
+        for trigger in triggers:
             if text.find(trigger, lo) >= 0:
                 return False
         at = self._gate_call_ws
@@ -1621,20 +1676,17 @@ class StreamingMarkupStripper:
         return True
 
     def _gate_try_arm(self, text: str, seg_start: int, out: str, seg_out: str):
-        """Arm when ``text[seg_start:]`` is ``P + <tool_call> + B``: P without ``<``, ``[``, ``{``, ``call\\s*:``;
-        B starting ``\\s*{`` without a trigger or ``call\\s*:``. Then only ``<tool_call>.*$`` matches (the masking
-        walk stops at the opener, GLM needs a name, every other arm needs a ``<`` or ``[`` in P), so the segment
-        strips to P (``seg_final``) or itself, and so do the cut decisions, until a trigger arrives."""
+        """Arm on ``text[seg_start:]`` = ``P + O + B``: P without ``<``, ``[``, ``{``, ``call\\s*:``; O ``<tool_call>``
+        and/or ``<function=NAME>``; B without a trigger or ``call\\s*:``. Arms reaching past O run to the end, the rest
+        need ``<`` or ``[`` in P, so the segment strips to P (``seg_final``) or itself until a trigger arrives."""
         key = (self._floor, self._first)
         if self._gate_dead == key:
             return
         start = self._floor + self._first
         prefix = text[seg_start:start]
-        body = start + len(_OPEN_CALL_OPENER)
         if (
-            not text.startswith(_OPEN_CALL_OPENER, start)
             # ``<param`` in the kept head makes the cut depend on later text (``_inside_open_parameter``).
-            or text.find("<param", self._floor, seg_start) >= 0
+            text.find("<param", self._floor, seg_start) >= 0
             or "<" in prefix
             or "[" in prefix
             or "{" in prefix
@@ -1645,14 +1697,39 @@ class StreamingMarkupStripper:
         ):
             self._gate_dead = key
             return
-        brace = _OPEN_CALL_WS_RE.match(text, body).end()
-        if brace == len(text):
-            return
+        triggers = _OPEN_BODY_TRIGGERS
+        if text.startswith(_OPEN_CALL_OPENER, start):
+            body = start + len(_OPEN_CALL_OPENER)
+            nxt = _OPEN_CALL_WS_RE.match(text, body).end()
+            if nxt == len(text):
+                return
+            if text[nxt] == "{":
+                triggers = _OPEN_CALL_TRIGGERS
+            elif text[nxt] == "<":
+                fn = _OPEN_FUNCTION_OPENER_RE.match(text, nxt)
+                if fn is not None:
+                    body = fn.end()
+                elif text.find(">", nxt) < 0:
+                    # Possibly a ``<function=NAME>`` still arriving.
+                    return
+        else:
+            fn = _OPEN_FUNCTION_OPENER_RE.match(text, start)
+            if fn is None:
+                rest = len(text) - start
+                if text.find(">", start) < 0 and (
+                    (rest < len(_OPEN_CALL_OPENER) and _OPEN_CALL_OPENER.startswith(text[start:]))
+                    or text.startswith("<function", start)
+                ):
+                    return
+                self._gate_dead = key
+                return
+            body = fn.end()
         # Fail closed if the full strip just run disagrees with the reasoning above.
-        if text[brace] != "{" or seg_out != (prefix if self._seg_final else text[seg_start:]):
+        if seg_out != (prefix if self._seg_final else text[seg_start:]):
             self._gate_dead = key
             return
         self._gate_from = body
+        self._gate_triggers = triggers
         self._gate_scanned = body
         self._gate_call_ws = -1
         if not self._gate_clean(text):
@@ -1728,9 +1805,8 @@ class StreamingMarkupStripper:
                 enabled_tool_names = self._enabled_tool_names,
             )
 
-        # Mask as strip_tool_markup does: consumers get append-only snapshots, so a corrupted one
-        # emitted earlier could never be repaired.
-        masked, bodies = _mask_blocked_bodies(text, self._enabled_tool_names)
+        # Mask like strip_tool_markup; emitted snapshots are append-only and can't be repaired.
+        masked, bodies = _mask_blocked_bodies(text, self._enabled_tool_names, mentions = True)
         result = _tool_healing.strip_outside_think(masked, _seg)
         if not bodies:
             return result
@@ -1738,8 +1814,7 @@ class StreamingMarkupStripper:
         return restored if restored is not None else _tool_healing.strip_outside_think(text, _seg)
 
     def reset(self):
-        """Required before a new buffer: _is_extension only samples the ends, so a different buffer
-        can pass."""
+        """Call before new buffers: _is_extension samples the ends, so another buffer can pass."""
         self._reset()
 
     def _note(self, text: str):
@@ -1842,7 +1917,15 @@ def has_tool_signal(text: str) -> bool:
 
 # A Qwen/Hermes envelope whose args carry DeepSeek/Kimi markers must parse as the outer call.
 _EMBEDDED_MARKER_RE = re.compile(
-    _DEEPSEEK_OPEN_RE_SRC + "|" + re.escape(_KIMI_SECTION_BEGIN) + "|" + re.escape(_KIMI_CALL_BEGIN)
+    _DEEPSEEK_OPEN_RE_SRC
+    + "|"
+    + re.escape(_KIMI_SECTION_BEGIN)
+    + "|"
+    + re.escape(_KIMI_CALL_BEGIN)
+    + "|"
+    + re.escape(_MINIMAX_BLOCK_OPEN)
+    + "|"
+    + re.escape(_LFM_CALL_START)
 )
 # The lookahead mirrors the ``_TOOL_ALL_PATS`` python_tag arm so a prose mention is not one.
 _OUTER_ENVELOPE_OPEN_RE = re.compile(
@@ -1965,9 +2048,8 @@ def _xml_signal_inside_leading_mistral(content: str) -> bool:
     first_xml = _first_foreign_tool_signal(content)
     if first_xml is not None and first_xml < trig:
         return False
-    # Only plain prose precedes the trigger: a visible preface must not hand the turn to a later XML literal
-    # (preamble-tolerant, like the wrapperless-Gemma guard). Prose that merely mentions the marker has no parseable
-    # region and keeps the normal order.
+    # Only plain prose may precede the trigger (a visible preface must not hand the turn to a later
+    # XML literal, like the wrapperless-Gemma guard); a mere mention keeps the normal order.
     return _mistral_region_end(content, trig, open_envelope_runs_to_eof = True) is not None
 
 
@@ -2117,10 +2199,9 @@ def _inside_leading_markerless_body(
 def _disabled_gemma_call_end_containing_signal(
     content: str, enabled_tool_names: Optional[set]
 ) -> int | None:
-    """End offset (exclusive) of the earliest PROSE (non-promotable) wrapper-less Gemma call whose
-    balanced body holds the first foreign signal, else None. A prose name makes the quoted literal
-    data, so the caller drops the span and parses the tail; a promotable call defers to the
-    enabled-call guard."""
+    """Exclusive end of the earliest prose (non-promotable) wrapper-less Gemma call whose body holds
+    the first foreign signal, else None; a prose name makes the quoted literal data, so the
+    caller drops the span and parses the tail; promotable ones defer to enabled-call guard."""
     first = _first_foreign_tool_signal(content)
     trig = content.find(_MISTRAL_TRIGGER)
     if trig >= 0 and (first is None or trig < first):
@@ -2164,13 +2245,10 @@ def parse_tool_calls_from_text(
         # the parse path must agree with the display strip.
         content = _strip_mistral_reasoning(content)
 
-        # Equal-length mask, so the spans this returns still index the caller's text: a blocked
-        # call's arguments are quoted prose, and a wrapped call nested there was promoted.
+        # Equal-length mask keeps spans valid; wrapped calls nested in blocked args stay data.
         content, _blocked_bodies = _mask_blocked_bodies(content, enabled_tool_names, think = True)
 
-        # A leading bare-JSON value is decided FIRST: a string argument quoting tool markup (XML or a Mistral trigger)
-        # must stay data, so the bare-JSON parser takes the outer call before any other pass. Precedes the Mistral
-        # guard, whose preamble tolerance would otherwise claim a trigger quoted inside the leading object.
+        # Decide a leading bare-JSON value first so quoted XML or Mistral markup stays data.
         skipped = False
         while _xml_signal_inside_leading_bare_json(content):
             calls = _parse_llama3_bare_json(
@@ -2188,8 +2266,7 @@ def parse_tool_calls_from_text(
         if skipped:
             continue
 
-        # A leading enabled wrapper-less Gemma call is decided BEFORE the Mistral guard: its body reads as prose to
-        # the preamble tolerance below, so a quoted [TOOL_CALLS] would otherwise steal the turn.
+        # Runs before the Mistral guard, or a quoted [TOOL_CALLS] in its body steals the turn.
         if _signal_inside_leading_wrapperless_gemma(content, enabled_tool_names):
             calls = _parse_gemma_tool_calls(
                 content,
@@ -2200,8 +2277,7 @@ def parse_tool_calls_from_text(
             if calls:
                 return calls
 
-        # A DISABLED wrapper-less Gemma call is prose: drop the span and parse the tail BEFORE the Mistral guard,
-        # whose preamble tolerance would otherwise parse a quoted trigger.
+        # Drop disabled bare Gemma calls before the Mistral guard parses a quoted trigger.
         _prose_end = _disabled_gemma_call_end_containing_signal(content, enabled_tool_names)
         if _prose_end is None:
             break
@@ -2231,9 +2307,13 @@ def parse_tool_calls_from_text(
         _km_section = content.find(_KIMI_SECTION_BEGIN)
         _km_bare = content.find(_KIMI_CALL_BEGIN)
         _km_pos = min(p for p in (_km_section, _km_bare, len(content)) if p >= 0)
+        _mm_pos = content.find(_MINIMAX_BLOCK_OPEN)
+        _lfm_pos = content.find(_LFM_CALL_START)
         pre_pass = [
             (_ds_pos, _parse_deepseek_tool_calls),
             (_km_pos, _parse_kimi_tool_calls),
+            (_mm_pos if _mm_pos >= 0 else len(content), _parse_minimax_tool_calls),
+            (_lfm_pos if _lfm_pos >= 0 else len(content), _parse_lfm_tool_calls),
         ]
         pre_pass.sort(key = lambda pair: pair[0])
         for _pos, parser in pre_pass:
@@ -2347,17 +2427,14 @@ _ONE_STRING_ARG_CALL_RE = re.compile(
     r'\{\s*"([A-Za-z_][\w\-]*)"\s*:\s*"(.*)"\s*\}\s*\}\s*\Z',
     re.DOTALL,
 )
-# A lost second argument or outer key (``", "key":``, ``", 'key':``, ``", key:``, ``"}, "key":``): the
-# value's end is no longer knowable, so it is refused.
+# A lost second argument or outer key leaves the value's end unknowable, so it is refused.
 _SECOND_KEY_RE = re.compile(
     r'"[\s}\]]*,\s*(?:"[A-Za-z_][\w\-]*"|\'[A-Za-z_][\w\-]*\'|[A-Za-z_][\w\-]*)\s*:'
 )
 
 
 def _escape_bare_quotes(raw: str) -> str:
-    """Escape the ``"`` no backslash escapes. A model that left bare quotes was not JSON-escaping quotes, so a
-    ``\\"`` it wrote next to them is the code's own escape and stays a backslash-quote; other escapes (``\\n``)
-    are JSON's. With no bare quote at all, every escape is JSON's."""
+    """If bare quotes: backslash-quote is the code's escape, other escapes JSON; else all JSON."""
     tokens: list[str] = []
     bare = False
     i, n = 0, len(raw)
@@ -2422,8 +2499,7 @@ def _parse_closed_call_unescaped_quotes(content: str, *, id_offset: int) -> list
 
 
 def _loads_call_object(text: str, *, relaxed: bool = True):
-    """A wrapped call's JSON object: strict first; near-JSON a model sampled (single quotes, a trailing comma,
-    True/None, unquoted keys) only when strict fails and healing is on. None when neither reads an object."""
+    """Strict JSON first, then near-JSON if healing is on; None when neither reads an object."""
     try:
         return json.loads(text)
     except (json.JSONDecodeError, ValueError):
@@ -2491,15 +2567,17 @@ _trim_param_value = _tool_healing._trim_param_value
 _json_object_body = _tool_healing._json_object_body
 
 
+# Shared by the helper and ``_tool_healing._OpenParameterIndex`` so the two cannot drift.
+_OPEN_PARAMETER_TAGS = {
+    "param_start_re": _TC_PARAM_START_RE,
+    "param_closers": ("</parameter>", "</param>"),
+    "func_closers": ("</function>", "</tool_call>"),
+}
+
+
 def _inside_open_parameter(text: str, pos: int) -> bool:
     """An opener inside an unclosed parameter block is a literal in an argument value, not a nested call."""
-    return _tool_healing._inside_open_parameter(
-        text,
-        pos,
-        param_start_re = _TC_PARAM_START_RE,
-        param_closers = ("</parameter>", "</param>"),
-        func_closers = ("</function>", "</tool_call>"),
-    )
+    return _tool_healing._inside_open_parameter(text, pos, **_OPEN_PARAMETER_TAGS)
 
 
 def _parse_function_xml(
@@ -2509,11 +2587,13 @@ def _parse_function_xml(
     allow_incomplete: bool = True,
 ) -> list[dict]:
     out: list[dict] = []
-    # Skip openers inside an open parameter value, else they become a second call.
+    mention_spans = _tool_healing.tag_mention_spans(content)
+    # Skip openers inside an open parameter value, else they become a second call; one alone in backticks names the format.
+    inside = _tool_healing._OpenParameterIndex(content, **_OPEN_PARAMETER_TAGS).inside
     func_starts = [
         fm
         for fm in _TC_FUNC_START_RE.finditer(content)
-        if not _inside_open_parameter(content, fm.start())
+        if not inside(fm.start()) and not _tool_healing.in_tag_mention(mention_spans, fm.start())
     ]
     for idx, fm in enumerate(func_starts):
         # group(1) is ``<function=name>``, group(2) is ``<function name="...">``.
@@ -2523,7 +2603,7 @@ def _parse_function_xml(
         # The first close not inside an open parameter ends the call (mirrors _strip_function_xml_calls).
         close_match = None
         for cm in _TC_END_TAG_RE.finditer(content, body_start, next_func):
-            if not _inside_open_parameter(content, cm.start()):
+            if not inside(cm.start()):
                 close_match = cm
                 break
         has_close = close_match is not None
@@ -2541,10 +2621,9 @@ def _parse_function_xml(
         args: dict = {}
         param_unclosed = False
         # A ``<parameter>`` opener inside an open parameter value is literal text.
+        body_inside = _tool_healing._OpenParameterIndex(body, **_OPEN_PARAMETER_TAGS).inside
         param_starts = [
-            pm
-            for pm in _TC_PARAM_START_RE.finditer(body)
-            if not _inside_open_parameter(body, pm.start())
+            pm for pm in _TC_PARAM_START_RE.finditer(body) if not body_inside(pm.start())
         ]
         if len(param_starts) == 1:
             pm = param_starts[0]
@@ -2820,7 +2899,6 @@ def _parse_llama3_bare_json(
     cursor = 0
     n = len(stripped)
     while cursor < n:
-        # Skip whitespace and the Llama-3 ``;`` inter-call separator.
         while cursor < n and stripped[cursor] in " \t\n\r;":
             cursor += 1
         if cursor >= n or stripped[cursor] != "{":
@@ -3160,22 +3238,49 @@ def _parse_gemma_tool_calls(
 _balanced_brace_end = _tool_healing._balanced_brace_end
 
 
+# Streaming rescans one growing body per token: saved walks resume at their old end.
+_GEMMA_BODY_SCAN_SLOTS = 8
+_GEMMA_BODY_SCAN_MIN = 256
+_gemma_body_scans: list = [None] * _GEMMA_BODY_SCAN_SLOTS
+_gemma_body_scan_next = 0
+
+
 def _gemma_body_brace_end(text: str, brace_pos: int) -> int | None:
     """Closing brace of a Gemma body; quotes hide braces, but a single quote opens only at value start, so apostrophes in prose do not."""
+    global _gemma_body_scan_next
     if brace_pos >= len(text) or text[brace_pos] != "{":
         return None
+    n = len(text)
     depth = 0
     quote = ""
     prev = ""
     prev_raw = ""
     i = brace_pos
-    n = len(text)
+    hit = -1
+    for k, entry in enumerate(tuple(_gemma_body_scans)):
+        if (
+            entry is not None
+            and entry[1] == brace_pos
+            and entry[2] > i
+            and len(entry[0]) <= n
+            and text.startswith(entry[0])
+        ):
+            if entry[3] is not None:
+                return entry[3]
+            i, depth, quote, prev, prev_raw = entry[2], entry[4], entry[5], entry[6], entry[7]
+            hit = k
+            break
+    start = i
+    end = None
     while i < n:
         ch = text[i]
         if quote:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-                continue
+            if ch == "\\":
+                if i + 1 < n:
+                    i += 2
+                    continue
+                # A trailing backslash escapes whatever arrives next: stop before it.
+                break
             if ch == quote:
                 quote = ""
         elif ch in "\"'" and (prev in ":{[(,=" or (ch == '"' and prev_raw.isspace())):
@@ -3185,12 +3290,20 @@ def _gemma_body_brace_end(text: str, brace_pos: int) -> int | None:
         elif ch == "}":
             depth -= 1
             if depth == 0:
-                return i
+                end = i
+                break
         if not ch.isspace():
             prev = ch
         prev_raw = ch
         i += 1
-    return None
+    if i > start and (hit >= 0 or i - start >= _GEMMA_BODY_SCAN_MIN):
+        prefix = text if end is None and i == n else text[: (end + 1 if end is not None else i)]
+        slot = hit
+        if slot < 0:
+            slot = _gemma_body_scan_next % _GEMMA_BODY_SCAN_SLOTS
+            _gemma_body_scan_next = slot + 1
+        _gemma_body_scans[slot] = (prefix, brace_pos, i, end, depth, quote, prev, prev_raw)
+    return end
 
 
 _BARE_JSON_NAME_RE = re.compile(r'"name"\s*:\s*"([^"]+)"')
@@ -3307,7 +3420,6 @@ def strip_leading_bare_json_call(text: str, enabled_tool_names: Optional[set] = 
 
     while True:
         probe = strip_llama3_leading_sentinels(remainder.lstrip())
-        # Skip the Llama-3 ``;`` inter-call separator between chained calls.
         if stripped_any or kept:
             probe = probe.lstrip(" \t\n\r;")
         # Separator before ``probe`` shows only if its object is kept; stripping only trims a prefix.
@@ -3362,8 +3474,7 @@ def blocked_bare_json_chain_may_continue(text: str, enabled_tool_names: Optional
     probe = strip_llama3_leading_sentinels(text.lstrip())
     if not probe.startswith("{"):
         return False
-    # Without any ``}`` the leading object cannot have closed; avoids a quadratic rewalk. Counting
-    # braces is wrong: a closed object followed by an open peer is unbalanced too.
+    # No ``}`` means no closed object (fast exit); a brace count is wrong when a peer follows.
     if "}" not in probe:
         return False
     end = _balanced_brace_end(probe, 0)
@@ -3511,8 +3622,7 @@ def blocked_gemma_chain_may_continue(text: str, enabled_tool_names: Optional[set
     m = _GEMMA_BARE_TC_RE.match(probe)
     if m is None or not _markerless_blocked_execution(m.group(1), enabled_tool_names):
         return False
-    # Without a ``}`` after the opener the body cannot have closed; avoids a quadratic rewalk per
-    # snapshot. Counting braces is wrong: a closed body plus an open peer is unbalanced too.
+    # No ``}`` after the opener: still open (avoids a rewalk); brace counting misjudges peers.
     if probe.find("}", m.end() - 1) < 0:
         return True
     end = _gemma_body_brace_end(probe, m.end() - 1)
@@ -3716,9 +3826,8 @@ def _slot_gemma_values(body: str) -> "tuple[str, list[str]]":
 
 
 def _gemma_bare_body_arguments(body: str) -> dict[str, Any]:
-    """Each ``<|"|>``-quoted value is read raw, every other value as the quote-less parser reads it (single
-    quotes, nesting). A delimiter that does not end up a whole value (a literal one inside another quoted
-    value) keeps the quote-less reading of the whole body."""
+    """Gemma-quoted values are read raw, others as the quote-less parser reads them; a delimiter not
+    ending a whole value makes the whole body quote-less."""
     if _GEMMA_QUOTED_VALUE_RE.search(body) is None or _GEMMA_SLOT in body:
         return _gemma_parse_stripped_body(body)
     slotted, raw = _slot_gemma_values(body)
@@ -3784,7 +3893,6 @@ def _gemma_parse_stripped_body(body: str) -> dict[str, Any]:
             i += 1
         raw_val = body[vstart:i].strip()
         if raw_val[:1] in "{[":
-            # Only a fully consumed, closed parse; otherwise keep the raw string.
             parsed, end, closed = _gemma_parse_value(raw_val, 0)
             out[key] = (
                 _gemma_strip_quoted_leaves(parsed)
@@ -3839,8 +3947,7 @@ def _gemma_parse_mapping(text: str, start: int):
 
 
 def _find_outside_json_strings(text: str, needle: str, start: int) -> int:
-    """Index of ``needle`` at/after ``start`` OUTSIDE any JSON string, or -1: a marker inside an
-    argument string must not be taken as the structural terminator."""
+    """Index of ``needle`` at/after ``start`` outside JSON strings, or -1; args may hold it."""
     i = start
     n = len(text)
     in_string = False
@@ -3879,8 +3986,7 @@ def _parse_deepseek_tool_calls(
     out, end_pos = _parse_deepseek_envelope(
         content, begin, id_offset = id_offset, allow_incomplete = allow_incomplete
     )
-    # Auto-Heal only: a model that closes its envelope and opens another runs both, but only once the
-    # first envelope parses strictly, and only closed, strictly parsed envelopes follow it.
+    # Auto-Heal only: each later envelope needs the prior one closed and strictly parsed.
     if (
         out
         and allow_incomplete
@@ -3984,7 +4090,6 @@ def _parse_deepseek_envelope(
         sep_pos = body.find(_DEEPSEEK_SEP, pos)
         if sep_pos < 0:
             break
-        # Walk left to the name start; stop at newline, `<` or `>`.
         name_start = sep_pos
         while name_start > pos and body[name_start - 1] not in "\n<>":
             name_start -= 1
@@ -4030,8 +4135,10 @@ def _parse_glm_tool_calls(
     *,
     id_offset: int,
     allow_incomplete: bool = True,
+    raw_values: bool = False,
 ) -> list[dict]:
-    """GLM 4.x: back-to-back <tool_call> blocks, no envelope, each with arg_key/arg_value pairs."""
+    """GLM 4.x: back-to-back <tool_call> blocks, no envelope, each with arg_key/arg_value pairs.
+    ``raw_values`` leaves every value a string, for a caller that types them by the tool's schema."""
     out: list[dict] = []
     pos = 0
     while pos < len(content):
@@ -4088,7 +4195,7 @@ def _parse_glm_tool_calls(
             apos = ve + len(_GLM_ARG_VAL_CLOSE)
             # Keep the value raw so string whitespace survives (matches vLLM glm4_moe).
             probe = raw_val.strip()
-            if (
+            if not raw_values and (
                 probe[:1] in "{["
                 or probe in ("true", "false", "null")
                 or _GLM_JSON_NUMERIC_RE.fullmatch(probe)
@@ -4239,4 +4346,464 @@ def _parse_kimi_section_body(
             )
         # Seeking <|tool_call_end|> could skip the next call when this one's marker is missing.
         pos = brace_end + 1
+    return out
+
+
+class _MinimaxValueIndex:
+    """Whether a tag sits inside an unclosed ``<parameter>`` value (argument text, not markup), O(log n) per query."""
+
+    __slots__ = ("_param_starts", "_param_ends", "_param_closers", "_func_closers")
+
+    def __init__(self, text: str):
+        starts: list[int] = []
+        ends: list[int] = []
+        for m in _TC_PARAM_START_RE.finditer(text):
+            starts.append(m.start())
+            # Bounded at the tag's own ">", as the helper's endpos-limited match is.
+            ends.append(text.index(">", m.start()) + 1)
+        self._param_starts = starts
+        self._param_ends = ends
+        self._param_closers = self._positions(text, ("</parameter>", "</param>"))
+        self._func_closers = self._positions(text, (_MINIMAX_INVOKE_CLOSE, _MINIMAX_BLOCK_CLOSE))
+
+    @staticmethod
+    def _positions(text: str, tags) -> list[int]:
+        found: list[int] = []
+        for tag in tags:
+            at = text.find(tag)
+            while at >= 0:
+                found.append(at)
+                at = text.find(tag, at + len(tag))
+        return sorted(found)
+
+    @staticmethod
+    def _any_in(positions: list[int], lo: int, hi: int) -> bool:
+        i = bisect.bisect_left(positions, lo)
+        return i < len(positions) and positions[i] <= hi
+
+    def inside(self, pos: int) -> bool:
+        idx = bisect.bisect_right(self._param_ends, pos) - 1
+        if idx < 0:
+            return False
+        last = self._param_starts[idx]
+        if self._any_in(self._param_closers, last, pos):
+            return False
+        if self._param_closers and self._param_closers[-1] >= pos + 1:
+            return True
+        return not self._any_in(self._func_closers, last, pos)
+
+
+def _minimax_block_spans(text: str) -> list[tuple[int, int, bool]]:
+    """``(start, end, closed)`` per ``<minimax:tool_call>`` block; an unclosed block runs to the end of the text."""
+    spans: list[tuple[int, int, bool]] = []
+    if _MINIMAX_BLOCK_OPEN not in text:
+        return spans
+    inside = _MinimaxValueIndex(text).inside
+    pos = 0
+    while True:
+        start = text.find(_MINIMAX_BLOCK_OPEN, pos)
+        if start < 0:
+            return spans
+        if inside(start):
+            pos = start + len(_MINIMAX_BLOCK_OPEN)
+            continue
+        close = text.find(_MINIMAX_BLOCK_CLOSE, start + len(_MINIMAX_BLOCK_OPEN))
+        while close >= 0 and inside(close):
+            close = text.find(_MINIMAX_BLOCK_CLOSE, close + 1)
+        if close < 0:
+            spans.append((start, len(text), False))
+            return spans
+        pos = close + len(_MINIMAX_BLOCK_CLOSE)
+        spans.append((start, pos, True))
+
+
+def _parse_minimax_tool_calls(
+    content: str,
+    *,
+    id_offset: int,
+    allow_incomplete: bool = True,
+) -> list[dict]:
+    """Values stay strings as in the ``<function=...>`` form; the tool loop coerces them by schema. A block inside
+    reasoning (a ``<think>`` span, or before a stray ``</think>`` the template opened) is a rehearsal and is skipped."""
+    out: list[dict] = []
+    if _MINIMAX_BLOCK_OPEN not in content:
+        return out
+    # Tool-aware, so a think tag in another block's arguments neither hides nor opens reasoning.
+    think_spans = _merge_spans(_tool_healing._think_spans_outside_tool_markup(content))
+    think_starts = [s for s, _ in think_spans]
+    inside = _MinimaxValueIndex(content).inside
+    for start, end, closed in _minimax_block_spans(content):
+        think_idx = bisect.bisect_right(think_starts, start) - 1
+        if think_idx >= 0 and start < think_spans[think_idx][1]:
+            continue
+        body_end = end - len(_MINIMAX_BLOCK_CLOSE) if closed else end
+        invokes = [
+            m
+            for m in _MINIMAX_INVOKE_OPEN_RE.finditer(content, start, body_end)
+            if not inside(m.start())
+        ]
+        for idx, im in enumerate(invokes):
+            next_invoke = invokes[idx + 1].start() if idx + 1 < len(invokes) else body_end
+            close = content.find(_MINIMAX_INVOKE_CLOSE, im.end(), next_invoke)
+            while close >= 0 and inside(close):
+                close = content.find(_MINIMAX_INVOKE_CLOSE, close + 1, next_invoke)
+            if close < 0 and not allow_incomplete:
+                continue
+            body = content[im.end() : close if close >= 0 else next_invoke]
+            args: dict = {}
+            param_unclosed = False
+            body_inside = _MinimaxValueIndex(body).inside
+            params = [pm for pm in _TC_PARAM_START_RE.finditer(body) if not body_inside(pm.start())]
+            for pidx, pm in enumerate(params):
+                next_param = params[pidx + 1].start() if pidx + 1 < len(params) else len(body)
+                raw_val = body[pm.end() : next_param]
+                param_closed = raw_val.rstrip().endswith(("</parameter>", "</param>"))
+                if not param_closed:
+                    param_unclosed = True
+                val = _TC_PARAM_CLOSE_RE.sub("", raw_val) if param_closed else raw_val
+                args[pm.group(1) or pm.group(2)] = _trim_param_value(val)
+            if param_unclosed and not allow_incomplete:
+                continue
+            out.append(
+                {
+                    "id": f"call_{id_offset + len(out)}",
+                    "type": "function",
+                    "function": {"name": im.group(1), "arguments": json.dumps(args)},
+                }
+            )
+    return out
+
+
+# Call-list body start (``[name(``, ``name(``, ``[{``, ``{``); a bare ``[`` / ``[name`` is a call still streaming.
+_LFM_CALL_SHAPE_RE = re.compile(
+    r"\s*(?:\[\s*(?:[A-Za-z_][\w.\-]*\s*(?:\(|\Z)|\{|\Z)|\{|[A-Za-z_][\w.\-]*\s*\()"
+)
+# Auto-Heal: one keyword whose quoted string holds the same quote unescaped (``query='what's new'``).
+_LFM_ONE_STRING_CALL_RE = re.compile(
+    r"\A\s*(\[)?\s*([A-Za-z_][\w.\-]*)\s*\(\s*([A-Za-z_][\w\-]*)\s*=\s*(['\"])(.*)\4\s*,?\s*\)\s*(\])?\s*\Z",
+    re.DOTALL,
+)
+# A second ``, key=`` inside that string means the value's end is unknowable, so it is refused.
+_LFM_SECOND_KEY_RE = re.compile(r",\s*[A-Za-z_][\w\-]*\s*=")
+_LFM_ESCAPE_RE = re.compile(r"\\(['\"\\nrt])")
+_LFM_ESCAPES = {"n": "\n", "r": "\r", "t": "\t"}
+_LFM_NAME_RE = re.compile(r"[A-Za-z_][\w.\-]*")
+_LFM_KEY_RE = re.compile(r"[A-Za-z_][\w\-]*")
+_LFM_WS_RE = re.compile(r"\s*")
+_LFM_LITERAL_NAMES = {
+    "true": True,
+    "false": False,
+    "null": None,
+    "True": True,
+    "False": False,
+    "None": None,
+}
+_LFM_MAX_DEPTH = 64
+
+
+class _LfmFail:
+    """Not a value; a fixed repr keeps the refactor guard's golden digests stable."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "<not a value>"
+
+
+_LFM_FAIL = _LfmFail()
+
+
+def _lfm_string_end(text: str, pos: int, n: int) -> int:
+    """Index past the string literal at ``text[pos]``, or -1 if unclosed by ``n``."""
+    quote = text[pos]
+    j = pos + 1
+    while j < n:
+        c = text[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == quote:
+            return j + 1
+        j += 1
+    return -1
+
+
+def _lfm_block_close(
+    text: str,
+    body_start: int,
+    state: dict | None = None,
+) -> int:
+    """Closer index for the block at ``body_start`` (quoted closers are data; unbalanced quotes: first), or -1.
+    ``state`` is shared across one text's blocks: a quote's first unclosed position, and the characters scanned so
+    far; past a linear budget every later block takes its first closer, so malformed output stays linear."""
+    first = text.find(_LFM_CALL_END, body_start)
+    if first < 0:
+        return -1
+    n = len(text)
+    if state is not None and state.get("scanned", 0) > 4 * n + 4096:
+        return first
+    j = body_start
+    found = first
+    while j < n:
+        c = text[j]
+        if c in "'\"":
+            if state is not None and c in state and state[c] < j:
+                break
+            end = _lfm_string_end(text, j, n)
+            if end < 0:
+                if state is not None:
+                    state[c] = j
+                break
+            j = end
+            continue
+        if text.startswith(_LFM_CALL_END, j):
+            found = j
+            break
+        j += 1
+    if state is not None:
+        state["scanned"] = state.get("scanned", 0) + (j - body_start)
+    return found
+
+
+def _lfm_block_spans(text: str) -> list[tuple[int, int, bool]]:
+    """``(start, end, closed)`` per ``<|tool_call_start|>`` block; an unclosed block runs to the end of the text."""
+    spans: list[tuple[int, int, bool]] = []
+    state: dict = {}
+    pos = 0
+    while True:
+        start = text.find(_LFM_CALL_START, pos)
+        if start < 0:
+            return spans
+        body_start = start + len(_LFM_CALL_START)
+        close = _lfm_block_close(text, body_start, state)
+        if close < 0:
+            spans.append((start, len(text), False))
+            return spans
+        pos = close + len(_LFM_CALL_END)
+        spans.append((start, pos, True))
+
+
+def _lfm_value(node: ast.AST, depth: int = 0) -> Any:
+    """JSON value from an argument AST: Python literals plus true/false/null; anything else fails."""
+    if depth > _LFM_MAX_DEPTH:
+        return _LFM_FAIL
+    if isinstance(node, ast.Constant):
+        value = node.value
+        if value is None or isinstance(value, (str, bool, int, float)):
+            return value
+        return _LFM_FAIL
+    if isinstance(node, ast.Name):
+        return _LFM_LITERAL_NAMES.get(node.id, _LFM_FAIL)
+    if (
+        isinstance(node, ast.UnaryOp)
+        and isinstance(node.op, (ast.USub, ast.UAdd))
+        and isinstance(node.operand, ast.Constant)
+        and type(node.operand.value) in (int, float)
+    ):
+        return -node.operand.value if isinstance(node.op, ast.USub) else node.operand.value
+    if isinstance(node, (ast.List, ast.Tuple)):
+        items = [_lfm_value(item, depth + 1) for item in node.elts]
+        return _LFM_FAIL if any(item is _LFM_FAIL for item in items) else items
+    if isinstance(node, ast.Dict):
+        out: dict = {}
+        for key_node, value_node in zip(node.keys, node.values):
+            key = _lfm_value(key_node, depth + 1) if key_node is not None else _LFM_FAIL
+            if not isinstance(key, str):
+                return _LFM_FAIL
+            value = _lfm_value(value_node, depth + 1)
+            if value is _LFM_FAIL:
+                return _LFM_FAIL
+            out[key] = value
+        return out
+    return _LFM_FAIL
+
+
+def _lfm_argument_value(src: str) -> Any:
+    src = src.strip()
+    try:
+        tree = ast.parse(src, mode = "eval")
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
+        # A sampled string may hold raw line breaks the template would have escaped (code, multi-line text).
+        if (
+            len(src) < 2
+            or src[0] not in "'\""
+            or src[-1] != src[0]
+            or "\n" not in src
+            and "\r" not in src
+        ):
+            return _LFM_FAIL
+        try:
+            tree = ast.parse(src.replace("\r", "\\r").replace("\n", "\\n"), mode = "eval")
+        except (SyntaxError, ValueError, MemoryError, RecursionError):
+            return _LFM_FAIL
+    try:
+        return _lfm_value(tree.body)
+    except RecursionError:
+        return _LFM_FAIL
+
+
+def _lfm_value_end(body: str, pos: int) -> int:
+    """Next top-level ``,`` or ``)`` from ``pos``, or -1."""
+    depth = 0
+    n = len(body)
+    j = pos
+    while j < n:
+        c = body[j]
+        if c in "'\"":
+            end = _lfm_string_end(body, j, n)
+            if end < 0:
+                return -1
+            j = end
+            continue
+        if c in "([{":
+            depth += 1
+        elif c in "]}":
+            depth -= 1
+            if depth < 0:
+                return -1
+        elif c == ")":
+            if depth == 0:
+                return j
+            depth -= 1
+        elif c == "," and depth == 0:
+            return j
+        j += 1
+    return -1
+
+
+def _lfm_pythonic_calls(body: str) -> "list[tuple[str, dict]] | None":
+    """Whole-body ``[name(key=value, ...), ...]`` as ``(name, arguments)`` list, else None. Keywords only (LFM2 grammar)."""
+    n = len(body)
+    pos = _LFM_WS_RE.match(body, 0).end()
+    bracketed = pos < n and body[pos] == "["
+    if bracketed:
+        pos = _LFM_WS_RE.match(body, pos + 1).end()
+        if pos < n and body[pos] == "]":
+            return None
+    calls: list[tuple[str, dict]] = []
+    while True:
+        name_m = _LFM_NAME_RE.match(body, pos)
+        if name_m is None:
+            return None
+        pos = _LFM_WS_RE.match(body, name_m.end()).end()
+        if pos >= n or body[pos] != "(":
+            return None
+        pos = _LFM_WS_RE.match(body, pos + 1).end()
+        args: dict = {}
+        if pos < n and body[pos] == ")":
+            pos += 1
+        else:
+            while True:
+                key_m = _LFM_KEY_RE.match(body, pos)
+                if key_m is None:
+                    return None
+                pos = _LFM_WS_RE.match(body, key_m.end()).end()
+                if pos >= n or body[pos] != "=":
+                    return None
+                value_start = pos + 1
+                value_end = _lfm_value_end(body, value_start)
+                if value_end < 0:
+                    return None
+                value = _lfm_argument_value(body[value_start:value_end])
+                if value is _LFM_FAIL:
+                    return None
+                args[key_m.group(0)] = value
+                pos = value_end + 1
+                if body[value_end] == ")":
+                    break
+                pos = _LFM_WS_RE.match(body, pos).end()
+                if pos < n and body[pos] == ")":
+                    pos += 1
+                    break
+        calls.append((name_m.group(0), args))
+        pos = _LFM_WS_RE.match(body, pos).end()
+        if pos < n and body[pos] == ",":
+            pos = _LFM_WS_RE.match(body, pos + 1).end()
+            continue
+        if bracketed:
+            if pos >= n or body[pos] != "]":
+                return None
+            pos = _LFM_WS_RE.match(body, pos + 1).end()
+        return calls if pos == n else None
+
+
+def _lfm_json_calls(body: str) -> "list[tuple[str, dict]] | None":
+    """The JSON spelling older LFM2 templates asked for: ``[{"name": ..., "arguments": {...}}, ...]``."""
+    try:
+        value = json.loads(body)
+    except (ValueError, RecursionError):
+        return None
+    items = value if isinstance(value, list) else [value]
+    calls: list[tuple[str, dict]] = []
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"]:
+            return None
+        args = item.get("arguments", item.get("parameters", {}))
+        if isinstance(args, str):
+            try:
+                args = json.loads(args) if args.strip() else {}
+            except (ValueError, RecursionError):
+                return None
+        if not isinstance(args, dict):
+            return None
+        calls.append((item["name"], args))
+    return calls or None
+
+
+def _lfm_one_string_call(body: str) -> "list[tuple[str, dict]] | None":
+    m = _LFM_ONE_STRING_CALL_RE.match(body)
+    if m is None or bool(m.group(1)) != bool(m.group(6)):
+        return None
+    raw = m.group(5)
+    if _LFM_SECOND_KEY_RE.search(raw):
+        return None
+    value = _LFM_ESCAPE_RE.sub(lambda e: _LFM_ESCAPES.get(e.group(1), e.group(1)), raw)
+    return [(m.group(2), {m.group(3): value})]
+
+
+def _lfm_call_list(body: str, *, heal: bool = False) -> "list[tuple[str, dict]] | None":
+    stripped = body.strip()
+    if not stripped:
+        return None
+    if stripped[0] in "[{":
+        calls = _lfm_json_calls(stripped)
+        if calls is not None:
+            return calls
+    calls = _lfm_pythonic_calls(stripped)
+    if calls is None and heal:
+        calls = _lfm_one_string_call(stripped)
+    return calls
+
+
+def _parse_lfm_tool_calls(
+    content: str,
+    *,
+    id_offset: int,
+    allow_incomplete: bool = True,
+) -> list[dict]:
+    """LFM calls llama-server left as content (unarmed parser). Non-call bodies and reasoning blocks are skipped;
+    unclosed blocks and unescaped-quote strings parse only with Auto-Heal."""
+    out: list[dict] = []
+    if _LFM_CALL_START not in content:
+        return out
+    think_spans = _merge_spans(_tool_healing._think_spans_outside_tool_markup(content))
+    think_starts = [s for s, _ in think_spans]
+    for start, end, closed in _lfm_block_spans(content):
+        think_idx = bisect.bisect_right(think_starts, start) - 1
+        if think_idx >= 0 and start < think_spans[think_idx][1]:
+            continue
+        if not closed and not allow_incomplete:
+            continue
+        body = content[start + len(_LFM_CALL_START) : end - len(_LFM_CALL_END) if closed else end]
+        calls = _lfm_call_list(body, heal = allow_incomplete)
+        if calls is None:
+            continue
+        for name, args in calls:
+            out.append(
+                {
+                    "id": f"call_{id_offset + len(out)}",
+                    "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(args)},
+                }
+            )
     return out

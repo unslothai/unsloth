@@ -196,11 +196,12 @@ def _pipe_kwargs(
     mode,
     target = CUDA_BF16,
     logger = None,
+    base = None,
 ):
     fam = detect_family("", override = family)
     return tpq.te_prequant_pipe_kwargs(
         fam,
-        fam.base_repo,
+        base or fam.base_repo,
         te_quant_mode = mode,
         target = target,
         dtype = torch.float32,
@@ -245,6 +246,34 @@ def test_one_encoder_serves_both_variants():
     assert tpq.te_base_equivalent(DISTILLED, BASE)
     assert tpq.te_base_equivalent("unsloth/flux-3-image-klein-FP8", BASE)
     assert not tpq.te_base_equivalent(DISTILLED, "Qwen/Qwen-Image-2.1")
+    # Retired full copies stand for their bases; both variants' hosted file records the distilled base.
+    assert tpq.te_base_equivalent(DISTILLED, "unsloth/flux-3-image-klein-base")
+    assert tpq.te_base_equivalent("unsloth/flux-3-image-klein", "unsloth/flux-3-image-klein-base")
+    assert tpq.te_base_equivalent("unsloth/flux-3-image-klein-base", DISTILLED)
+    assert not tpq.te_base_equivalent("unsloth/flux-3-image-klein-base", "Qwen/Qwen-Image-2.1")
+
+
+# Every id a FLUX.3 Klein load can be named by: the upstream base, its -FP8 mirror and the retired full copy.
+_LOAD_IDS = [
+    (family, load_id)
+    for family, (base, repo, _stem) in sorted(VARIANTS.items())
+    for load_id in (base, repo, base.replace("black-forest-labs/", "unsloth/"))
+]
+
+
+@pytest.mark.parametrize("family,load_id", _LOAD_IDS)
+@pytest.mark.parametrize("mode", ["int8", "fp8"])
+def test_every_load_id_loads_the_hosted_encoder(mirror, family, load_id, mode):
+    """The hosted files record the distilled base (one encoder, the same bytes in both repos). A load named by any id
+    of either variant passes the planner's base check, so the loader's check must accept the file as well, or the
+    load fails with "present but could not be loaded" (unsloth/flux-3-image-klein-base did on main)."""
+    fam = detect_family("", override = family)
+    planned = tpq.te_prequant_sources_for_base(fam, load_id, te_quant_mode = mode, target = CUDA_BF16)
+    assert "text_encoder" in planned
+    log = _Log()
+    encoder = _pipe_kwargs(family, mode, logger = log, base = load_id)["text_encoder"]
+    assert getattr(encoder, tpq.TE_PREQUANT_SCHEME_ATTR) == mode
+    assert not any("checkpoint base" in line for line in log.lines), log.lines
 
 
 @pytest.mark.parametrize("family", sorted(VARIANTS))
@@ -328,8 +357,7 @@ def test_an_invisible_repo_falls_back_to_the_dense_encoder(tmp_path, monkeypatch
 
 
 def test_both_flux3_families_default_to_the_hosted_int8_convrot_encoder():
-    # BFL's ComfyUI templates load qwen3vl_4b_int8_convrot, so an unset request gets the hosted int8 file; "none"
-    # still reaches the released bf16 encoder.
+    # BFL's templates load qwen3vl_4b_int8_convrot, so unset gets int8; none reaches bf16.
     from core.inference.diffusion_families import _FAMILIES as FAMILIES
     from core.inference.diffusion_precision import resolve_te_quant_request
     for name in ("flux.3-klein", "flux.3-klein-base"):
@@ -420,3 +448,26 @@ def test_flux3_assembly_hands_the_staged_dir_to_the_prequant_encoder(tmp_path, m
         "root": staged,
         "te": "enc",
     }
+
+
+def test_released_int8_convrot_encoder_reloads_from_its_own_file(mirror, tmp_path, monkeypatch):
+    """The hosted int8 file is the encoder byte for byte, so releasing it on unified memory writes no snapshot."""
+    from core.inference import diffusion_te_release as te_release
+
+    monkeypatch.delenv(te_release.SOURCE_REUSE_ENV, raising = False)
+    monkeypatch.setattr(te_release, "_MIN_RELEASE_BYTES", 0)
+    monkeypatch.setattr(te_release, "_snapshot_root", lambda: tmp_path / "snap")
+    encoder = _pipe_kwargs("flux.3-klein", "int8")["text_encoder"]
+    _base, repo, stem = VARIANTS["flux.3-klein"]
+    assert getattr(encoder, te_release.WEIGHT_FILES_ATTR) == (str(mirror / repo / _names(stem)[0]),)
+    ids = torch.randint(0, VOCAB, (1, 9))
+    before = _hidden(encoder, ids)
+    releaser = te_release.TextEncoderReleaser([("text_encoder", encoder)])
+    total = releaser.releasable_bytes
+    assert total > 0 and releaser.release() == total
+    unmatched = sorted(set(releaser._slots) - set(releaser._from_source))
+    assert unmatched == []
+    assert not any((tmp_path / "snap").rglob("*.safetensors"))
+    after = _hidden(encoder, ids)
+    assert all(torch.equal(a, b) for a, b in zip(before, after))
+    releaser.close()

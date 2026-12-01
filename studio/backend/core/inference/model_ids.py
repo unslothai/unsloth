@@ -57,8 +57,7 @@ def public_model_id(identifier: Optional[str]) -> Optional[str]:
 
 
 def _is_hub_repo_id(identifier: str) -> bool:
-    """``org/name``, including Hub repos named ``org/name.gguf``. A file reference
-    carries a repo id plus a filename, so two or more slashes."""
+    """org/name with one slash, including repos named org/name.gguf; a file has more slashes."""
     if identifier.count("/") != 1:
         return False
     stem = (
@@ -93,7 +92,6 @@ _BNB_SUFFIXES = ("-unsloth-bnb-4bit", "-bnb-4bit")
 
 
 def mlx_bnb_base_repo(model_name: Optional[str]) -> Optional[str]:
-    """Return the replacement base repository, or None."""
     if not isinstance(model_name, str) or not model_name.startswith("unsloth/"):
         return None
     if os.path.exists(model_name):
@@ -131,6 +129,5 @@ DEEPSEEK_OCR_MAX_IMAGE_SIDE = 2048
 
 
 def is_deepseek_ocr(model) -> bool:
-    """A loaded DeepSeek-OCR model, which generates through its own infer()."""
     architectures = getattr(getattr(model, "config", None), "architectures", None) or ()
     return hasattr(model, "infer") and not _DEEPSEEK_OCR_ARCHITECTURES.isdisjoint(architectures)

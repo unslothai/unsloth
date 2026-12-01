@@ -226,6 +226,21 @@ def test_the_count_route_refuses_an_audio_part_the_way_it_refuses_the_field():
     assert "audio" in response.json()["detail"]
 
 
+def test_the_count_route_refuses_extra_audio_without_a_primary_clip():
+    with _count_tokens_client() as client:
+        response = client.post(
+            "/chat/count_tokens",
+            json = {
+                "model": "default",
+                "messages": [{"role": "user", "content": "listen"}],
+                "extra_audio_base64": [AUDIO_B64],
+            },
+        )
+
+    assert response.status_code == 503
+    assert "containing audio" in response.json()["detail"]
+
+
 def test_the_count_route_refuses_an_unmodelled_part_like_the_completion_does():
     with _count_tokens_client() as client:
         response = client.post(
@@ -254,11 +269,8 @@ def test_a_string_content_message_passes_through_the_lift_untouched():
 
 
 def test_the_completion_route_takes_the_documented_audio_part():
-    """The defect itself: the part used to be refused at body validation, before any model ran.
-
-    What happens after validation depends on which models the host has, so this pins the only
-    part that is about the union: the request is no longer rejected as an unknown tag.
-    """
+    """The documented audio part must no longer be refused as an unknown tag at body validation;
+    later steps depend on the host's models, so only that is pinned."""
     with _route_client("/v1") as client:
         response = client.post(
             "/v1/chat/completions",
@@ -336,8 +348,7 @@ def test_the_external_path_refuses_an_unmodelled_part_rather_than_dropping_it():
 
 
 def test_a_recording_carried_on_an_earlier_turn_is_refused():
-    """audio_base64 cannot say which turn a recording belongs to, so an earlier-turn clip must be
-    refused."""
+    """audio_base64 cannot name its turn, so a recording on an earlier turn must be refused."""
     payload = _request(
         _audio_message(text = "transcribe this"),
         {"role": "assistant", "content": "It says hello."},
@@ -849,3 +860,112 @@ def test_a_spoken_question_can_call_a_client_tool(monkeypatch, stream, cut, choi
         calls = [t["function"] for t in chunks[0]["message"].get("tool_calls") or []]
     promoted = [{"name": "lookup", "arguments": '{"q": "Paris"}'}] if choice != "none" else []
     assert (calls, chunks[-1]["finish_reason"] == "tool_calls") == (promoted, bool(promoted))
+
+
+def test_a_spoken_reply_with_extra_clips_is_a_client_error(monkeypatch):
+    from types import SimpleNamespace
+
+    seen = {}
+
+    def _generate(**kwargs):
+        seen.update(kwargs)
+        yield "unreached"
+
+    backend = SimpleNamespace(active_model_name = "m", generate_audio_input_response = _generate)
+    backend.models = {"m": {"is_mlx": False, "has_audio_input": True, "speaks": True}}
+    idle = SimpleNamespace(is_loaded = False)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: idle)
+    monkeypatch.setattr(inference_route, "get_inference_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_decode_audio_clips", lambda clips: [[0.0]] * len(clips))
+    body = {
+        "model": "m",
+        "messages": [{"role": "user", "content": ""}],
+        "audio_base64": AUDIO_B64,
+        "extra_audio_base64": [AUDIO_B64],
+        "modalities": ["text", "audio"],
+    }
+    with _route_client() as client:
+        response = client.post("/chat/completions", json = body)
+
+    assert response.status_code == 400 and not seen
+    assert "one audio clip" in response.text
+
+
+_CALL = {"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+
+
+@pytest.mark.parametrize("trailing_tool", [True, False])
+def test_a_spoken_reply_refuses_tool_turns_after_the_question(monkeypatch, trailing_tool):
+    from types import SimpleNamespace
+
+    seen = {}
+
+    def _generate(**kwargs):
+        seen.update(kwargs)
+        yield "ok"
+
+    backend = SimpleNamespace(active_model_name = "m", generate_audio_input_response = _generate)
+    backend.models = {"m": {"is_mlx": False, "has_audio_input": True, "speaks": True}}
+    idle = SimpleNamespace(is_loaded = False)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: idle)
+    monkeypatch.setattr(inference_route, "get_inference_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_decode_audio_clips", lambda clips: [[0.0]] * len(clips))
+    tool_turns = [
+        {"role": "assistant", "content": "", "tool_calls": [_CALL]},
+        {"role": "tool", "tool_call_id": "c1", "content": "Paris"},
+    ]
+    question = [{"role": "user", "content": ""}]
+    messages = question + tool_turns if trailing_tool else tool_turns + question
+    body = {
+        "model": "m",
+        "messages": messages,
+        "audio_base64": AUDIO_B64,
+        "modalities": ["text", "audio"],
+    }
+    with _route_client() as client:
+        response = client.post("/chat/completions", json = body)
+
+    if trailing_tool:
+        assert response.status_code == 400 and not seen
+        assert "tool turns after it" in response.text
+    else:
+        assert seen.get("speak") is True
+
+
+def _replay_request(replay_on_latest = False):
+    audio = _audio_message(text = "listen")
+    audio["content"][1]["studio_replay"] = True
+    follow_up = {"role": "user", "content": "what was said?"}
+    if replay_on_latest:
+        return _request(
+            {"role": "user", "content": "hi"}, {"role": "assistant", "content": "ok"}, audio
+        )
+    return _request(audio, {"role": "assistant", "content": "OK"}, follow_up)
+
+
+def test_a_replayed_recording_stays_on_its_turn_and_is_priced():
+    payload = _replay_request()
+    inference_route._reject_misplaced_audio_parts(payload)
+    _normalise_chat_content_parts(payload)
+    assert payload.audio_base64 is None
+    assert inference_route._request_audio_clips(payload) == [AUDIO_B64]
+
+    messages, _ = inference_route._openai_messages_for_gguf_chat(payload, True)
+    audio = [p for p in messages[0]["content"] if p.get("type") == "input_audio"]
+    assert len(audio) == 1 and audio[0]["input_audio"]["data"] == AUDIO_B64
+    assert "studio_replay" not in audio[0]
+    assert audio[0]["studio_audio_tokens"] > 0
+    assert messages[-1]["content"] == "what was said?"
+
+
+def test_a_replay_marker_on_the_current_turn_is_refused():
+    with pytest.raises(HTTPException) as exc:
+        inference_route._reject_misplaced_audio_parts(_replay_request(replay_on_latest = True))
+    assert exc.value.status_code == 400
+
+
+@pytest.fixture(autouse = True)
+def _fresh_prepared_audio_cache():
+    inference_route._clear_prepared_audio_cache()
+    yield
+    inference_route._clear_prepared_audio_cache()

@@ -69,8 +69,7 @@ _httpx_stub.Client = type(
         "__exit__": lambda s, *a: None,
     },
 )
-# Stub httpx only when absent: sys.modules holds imported, not installed, modules, and
-# this stub lacks Response, which starlette.testclient needs.
+# Stub httpx only if missing: this stub lacks Response, which starlette.testclient needs.
 try:
     import httpx  # noqa: F401
 except ImportError:
@@ -222,8 +221,7 @@ def test_already_in_target_state_reloads_when_swa_full_env_changes(monkeypatch):
 
 
 def test_already_in_target_state_reconciles_split_mode_extras():
-    # Tensor engaged via --split-mode in extras (boolean omitted/default False)
-    # must match a server already running tensor mode -- no spurious reload.
+    # A --split-mode tensor in extras must match a running tensor server: no spurious reload.
     backend = _loaded_backend(tensor_parallel = True)
     backend._extra_args = ["--split-mode", "tensor"]
     assert (
@@ -272,8 +270,7 @@ def test_proportional_tensor_split_is_emitted_in_tensor_mode():
     src = _load_model_source()
     assert '"--tensor-split"' in src
     gate = src.find("if tensor_parallel:")
-    # Find the TP block's emission (after the gate); manual mode emits its own
-    # --tensor-split earlier in the source from the user's per-GPU shares.
+    # Find the TP block's --tensor-split after the gate; manual mode emits one earlier.
     ts = src.find('"--tensor-split"', gate)
     nxt_else = src.find("self._tensor_parallel = False")
     assert 0 <= gate < ts < nxt_else, "--tensor-split must be emitted under `if tensor_parallel:`"
@@ -344,8 +341,7 @@ def _recovery_backend() -> LlamaCppBackend:
 
 
 def test_generate_chat_completion_wires_runtime_recovery():
-    # The non-tool generation path must route a mid-stream server death into the
-    # recovery helper (the tool + passthrough paths do so from the routes).
+    # The non-tool generation path must route a mid-stream death to the recovery helper.
     src = inspect.getsource(LlamaCppBackend.generate_chat_completion)
     assert "_maybe_recover_from_mtp_crash" in src
 
@@ -575,8 +571,7 @@ def test_runtime_recovery_publishes_state_atomically_with_unload(monkeypatch):
 
 
 def test_runtime_recovery_skips_when_process_replaced(monkeypatch):
-    # A newer user load that replaces the process during the death-confirm poll
-    # must not be clobbered by the stale recovery replay.
+    # A newer load that replaces the process mid-poll must not be clobbered by stale recovery.
     b = _recovery_backend()
     p1 = _BlockingDeadProc()
     b._process = p1
@@ -684,8 +679,7 @@ def test_respawn_defers_to_an_inflight_mtp_reload(monkeypatch):
 
 
 def test_respawn_does_not_wait_out_the_grace_on_a_replacement(monkeypatch):
-    # Callers queued on _respawn_lock wake holding the healthy replacement; each burning
-    # the reap grace under the lock costs N grace periods.
+    # Lock waiters that find a healthy replacement must not each wait out the reap grace.
     class _LiveProcess(_FakeProcess):
         returncode = None
 
@@ -801,8 +795,7 @@ def test_respawn_rechecks_the_cancel_flag_after_the_grace_wait(monkeypatch):
 
 
 def test_respawn_does_not_revert_a_newer_load(monkeypatch):
-    # A model switch landing while we wait must win; replaying the old intent would
-    # swap the user's new model back out.
+    # A model switch that lands during the wait must win; replaying old intent undoes it.
     b = _recovery_backend()
     b._healthy = True
     replacement = _DyingChild(alive_polls = 10**6)
@@ -1007,8 +1000,7 @@ def test_crash_watchdog_triggers_recovery_on_death(monkeypatch):
 
 
 def test_crash_watchdog_ignores_intentional_termination(monkeypatch):
-    # A planned reload/unload stops the watchdog before killing the process, so
-    # the resulting death must not be mistaken for a crash.
+    # The watchdog stops before a planned kill, so that exit is not mistaken for a crash.
     b, fired, proc = _shared_setup_1(monkeypatch)
     b._stop_mtp_crash_watchdog()
     proc.die()
@@ -1049,8 +1041,7 @@ def test_kill_process_stops_watchdog_before_terminate():
 
 
 def test_crash_watchdog_rechecks_stop_before_recovery():
-    # After a detected exit the watchdog re-checks the stop flag so a kill that
-    # raced in between the poll-wait and the poll-read can't fire recovery.
+    # After an exit, re-check the stop flag: a kill racing the poll must not fire recovery.
     src = inspect.getsource(LlamaCppBackend._start_mtp_crash_watchdog)
     check = src.find("stop.is_set()")
     recover = src.find("_maybe_recover_from_mtp_crash")
@@ -1136,8 +1127,7 @@ def test_tensor_plan_leaves_the_floor_reserve_at_a_full_budget():
             vram_fraction = frac,
         )
 
-    # The fraction whose percentage reserve is exactly the floor on this card, so
-    # a floored 100% and this must plan identically.
+    # A fraction whose reserve equals the floor on this card plans the same as a floored 100%.
     floor_frac = 1.0 - lc._VRAM_FLOOR_RESERVE_MIB / total_mib
     assert floor_frac > lc._CTX_FIT_VRAM_FRACTION, "24 GiB: 1% is under the floor"
 
@@ -1211,8 +1201,7 @@ def test_tp_plan_weighted_split_on_asymmetric_big_model():
 
 
 def test_tp_plan_even_split_when_model_fits():
-    # A small model whose even share fits the smallest GPU -> llama.cpp's even
-    # default (None), which is safe for archs that crash on a weighted split.
+    # Even share fitting the smallest GPU keeps None; some archs crash on weighted splits.
     _, (ec, mac, gi, ts) = _plan(4)
     assert ts is None
 
@@ -1307,8 +1296,7 @@ def test_tp_plan_soft_overhead_reserved_against_budget():
 
 
 def test_tp_plan_weighted_split_keeps_small_gpu_within_budget():
-    # The split must subtract each device's replicated context compute, or the smaller
-    # card is weighted above its usable budget and OOMs.
+    # Subtract replicated compute from each card, or the smaller one is weighted past budget.
     b, (ec, mac, gi, ts) = _plan(50)
     assert ts is not None and len(ts) == len(gi) == 2
     reserve = b._TENSOR_PARALLEL_BUFFER_RESERVE_MIB
@@ -1333,8 +1321,7 @@ def test_tp_plan_no_kv_metadata_floors_context():
 
 
 def test_tp_plan_single_gpu_never_splits():
-    # The toggle is a no-op without >= 2 GPUs (most dev/CI machines). Even if
-    # the planner is reached, it must not emit a tensor split.
+    # Tensor mode is a no-op below 2 GPUs; a single-GPU plan must never emit a tensor split.
     b = _kv_seeded_backend()
     ec, mac, gi, ts = b._plan_tensor_parallel([(0, 24000)], int(8 * _GB), 8192)
     assert ts is None
@@ -1363,9 +1350,7 @@ def test_tp_plan_drops_gpu_below_buffer_reserve():
 
 
 class _RecordingLoader:
-    """Fake ``attempt_load``: crashes whenever tensor mode is effectively
-    engaged (via the bool or a ``--split-mode`` in extras), like a real
-    tensor-incompatible model; succeeds on layer split."""
+    """Fake attempt_load crashes under tensor mode (bool or --split-mode) and succeeds on layer split."""
 
     def __init__(self):
         self.calls: list[tuple] = []
@@ -1401,8 +1386,7 @@ def test_tensor_fallback_no_retry_on_success():
 
 
 def test_tensor_fallback_retries_when_tensor_returns_false():
-    # load_model can signal failure by *returning False* (not only by raising);
-    # that must trigger the layer-split retry just like a crash does.
+    # A False return from load_model must trigger the layer-split retry, just as a raise does.
     calls: list[bool] = []
 
     async def _false_on_tensor(tensor_parallel, extra_args):
@@ -1703,9 +1687,8 @@ class TestLegacyBuildQuantizedKvInTensorMode:
 
     @pytest.fixture(autouse = True)
     def _clear_latch(self):
-        """Both latches are class-level and process-wide; a leak would make the
-        second cell pass for the first cell's reason (an already-latched binary
-        skips tensor up front, so no doomed spawn happens at all)."""
+        """Both latches are process-wide: a leak would let a later cell pass for an earlier cell's
+        reason."""
         LlamaCppBackend._tensor_split_abort_keys.clear()
         LlamaCppBackend._tensor_quant_kv_unsupported_binaries.clear()
         yield
@@ -1713,16 +1696,14 @@ class TestLegacyBuildQuantizedKvInTensorMode:
         LlamaCppBackend._tensor_quant_kv_unsupported_binaries.clear()
 
     def test_the_refusal_costs_exactly_one_spawn(self, tmp_path, monkeypatch):
-        """Not two. The --fit off -> --fit on retry cannot fix a missing capability,
-        and on a 27B each doomed attempt is a full model-load cycle."""
+        """Not two: a --fit retry cannot fix a missing capability; each attempt is a full load."""
         _backend, _gguf, spawns, error = self._run(tmp_path, monkeypatch)
 
         assert len(spawns) == 1, [c[c.index("--split-mode") + 1] for c in spawns]
         assert isinstance(error, RuntimeError), error
 
     def test_it_raises_to_the_route_fallback_naming_the_build(self, tmp_path, monkeypatch):
-        """load_with_tensor_fallback catches the raise and relaunches layer-split;
-        the message is what reaches the user if anything reports it."""
+        """The re-raise to the route fallback must name the build; that text reaches the user."""
         _backend, _gguf, _spawns, error = self._run(tmp_path, monkeypatch)
 
         assert "b9455" in str(error)
@@ -1732,24 +1713,21 @@ class TestLegacyBuildQuantizedKvInTensorMode:
         """Without this the doomed attempt repeats on every load, forever."""
         backend, gguf, _spawns, _error = self._run(tmp_path, monkeypatch)
 
-        # Binary-wide, not model-and-pair: the refusal is a capability this
-        # llama.cpp lacks for every model and every quantized type.
+        # Keyed by binary alone: this build lacks quantized-KV tensor splits for every model.
         assert LlamaCppBackend._tensor_quant_kv_unsupported_binary(
             "/fake/llama-server", ("q8_0", "q8_0")
         )
         assert LlamaCppBackend._tensor_quant_kv_unsupported_binary(
             "/fake/llama-server", ("q4_0", "q4_0")
         )
-        # But f16 runs fine under a tensor split on such a binary, so the latch
-        # must not take tensor mode away from a config that works.
+        # f16 still works under tensor split there; the latch must not drop a working config.
         assert not LlamaCppBackend._tensor_quant_kv_unsupported_binary(
             "/fake/llama-server", ("f16", "f16")
         )
         assert not LlamaCppBackend._tensor_split_abort_keys
 
     def test_a_current_build_is_untouched(self, tmp_path, monkeypatch):
-        """The guard must not cost anything on a binary that supports the pair:
-        one spawn, tensor mode kept, quantized cache emitted."""
+        """The guard is free on a supporting binary: one spawn, tensor kept, quantized cache."""
         import importlib.util
         from pathlib import Path as _Path
 
@@ -1792,8 +1770,7 @@ class TestLegacyBuildLatchIsBinaryWide:
         assert LlamaCppBackend._tensor_quant_kv_unsupported_binary(binary, ("f16", "q4_0"))
 
     def test_a_non_quantized_pair_still_gets_a_tensor_split(self, tmp_path):
-        """f16 runs fine under a tensor split on such a binary -- the refusal is
-        about quantization, so latching it must not cost the working config."""
+        """The refusal targets quantized KV only; latching it must not drop f16 tensor splits."""
         binary = str(tmp_path / "llama-server")
         Path(binary).write_text("x")
         LlamaCppBackend._record_tensor_quant_kv_unsupported(binary)
@@ -1824,8 +1801,7 @@ class TestLegacyBuildLatchIsBinaryWide:
         assert not LlamaCppBackend._tensor_quant_kv_unsupported_binary(None, ("q8_0", "q8_0"))
 
     def test_the_skip_keeps_the_multi_gpu_request(self):
-        """Missing capability says nothing about capacity: the layer fallback must still spread
-        across GPUs."""
+        """Missing capability is not capacity; the layer fallback still spreads across GPUs."""
         load = "".join(inspect.getsource(LlamaCppBackend.load_model).split())
         gate = load.find("self._tensor_quant_kv_unsupported_binary(")
         assert gate != -1
@@ -1834,10 +1810,224 @@ class TestLegacyBuildLatchIsBinaryWide:
         assert "_layer_min_gpus=max(_layer_min_gpus,len(gpus))" in load[gate:nxt]
 
     def test_the_loader_consults_it_before_spawning(self):
-        """Source-pinned: the whole point is to skip the doomed load, so the check
-        has to sit at the up-front gate, not after a spawn."""
+        """Source-pinned: the binary check must sit at the up-front gate, before any spawn."""
         load = "".join(inspect.getsource(LlamaCppBackend.load_model).split())
         gate = load.find("self._tensor_quant_kv_unsupported_binary(")
         assert gate != -1, "the binary-wide gate is gone"
         assert gate < load.find("healthy=_spawn_and_wait(cmd)")
         assert "extra_args=strip_split_mode_only(extra_args)" in load
+
+
+class TestTensorSplitUnsupportedArchitecture:
+    """llama.cpp keeps --split-mode tensor to an allow-list of architectures (#19515: Nemotron-H
+    MoE). The refusal is latched per build and architecture, so it costs one quick spawn once."""
+
+    _REJECTION = (
+        "llama_model_load: error loading model: LLAMA_SPLIT_MODE_TENSOR not implemented "
+        "for architecture 'nemotron_h_moe'"
+    )
+
+    @pytest.fixture(autouse = True)
+    def _clear(self):
+        LlamaCppBackend._tensor_split_unsupported_archs.clear()
+        LlamaCppBackend._tensor_split_abort_keys.clear()
+        yield
+        LlamaCppBackend._tensor_split_unsupported_archs.clear()
+        LlamaCppBackend._tensor_split_abort_keys.clear()
+
+    @staticmethod
+    def _harness(tmp_path, architecture):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "_placement_harness_tensor_arch",
+            Path(__file__).resolve().parent / "test_llama_cpp_placement.py",
+        )
+        placement = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(placement)
+        backend, gguf = placement._backend(
+            tmp_path, vulkan = False, memory = [(0, 16_000, 16_000), (1, 16_000, 16_000)]
+        )
+
+        def _read_metadata(_path):
+            backend._architecture = architecture
+
+        backend._read_gguf_metadata = _read_metadata
+        return backend, gguf
+
+    def _load(self, backend, gguf, **intent_kwargs):
+        """One load_model call against a child that refuses tensor mode for nemotron_h_moe."""
+        import subprocess
+        from unittest.mock import patch
+
+        real_popen = subprocess.Popen
+        spawns: list[list[str]] = []
+
+        def _refused(cmd) -> bool:
+            return (
+                backend._architecture == "nemotron_h_moe"
+                and "--split-mode" in cmd
+                and cmd[cmd.index("--split-mode") + 1] == "tensor"
+            )
+
+        def fake_popen(cmd, **kwargs):
+            if not cmd or str(cmd[0]) != "/fake/llama-server":
+                return real_popen(cmd, **kwargs)
+            cmd = list(cmd)
+            spawns.append(cmd)
+            refused = _refused(cmd)
+            if refused:
+                backend._stdout_lines = [
+                    self._REJECTION,
+                    "srv    server_run_i: exiting due to model loading error",
+                ]
+            return type(
+                "Process",
+                (),
+                {
+                    "pid": 123,
+                    "stdout": (),
+                    "returncode": 1 if refused else None,
+                    "poll": lambda _self, _r = refused: 1 if _r else None,
+                    "terminate": lambda _self: None,
+                    "wait": lambda _self, timeout = None: 1 if refused else 0,
+                    "kill": lambda _self: None,
+                },
+            )()
+
+        backend._wait_for_health = lambda timeout, **_kw: not _refused(spawns[-1])
+        error = None
+        with patch.object(subprocess, "Popen", side_effect = fake_popen):
+            try:
+                backend.load_model(
+                    GgufLoadIntent(gguf_path = str(gguf), model_identifier = "test", **intent_kwargs)
+                )
+            except BaseException as exc:  # noqa: BLE001
+                error = exc
+        return spawns, error
+
+    @staticmethod
+    def _mode(cmd):
+        return cmd[cmd.index("--split-mode") + 1] if "--split-mode" in cmd else None
+
+    def test_the_architecture_is_parsed_from_the_refusal(self):
+        assert LlamaCppBackend._tensor_split_unsupported_arch(self._REJECTION) == "nemotron_h_moe"
+        assert LlamaCppBackend._tensor_split_unsupported_arch("unknown model architecture") is None
+
+    def test_the_refusal_costs_one_spawn_and_reaches_the_route_fallback(self, tmp_path):
+        backend, gguf = self._harness(tmp_path, "nemotron_h_moe")
+        spawns, error = self._load(backend, gguf, tensor_parallel = True)
+
+        assert [self._mode(c) for c in spawns] == ["tensor"]
+        assert isinstance(error, RuntimeError)
+        assert "nemotron_h_moe" in str(error) and "layer split" in str(error)
+        assert LlamaCppBackend._tensor_split_arch_unsupported(
+            "/fake/llama-server", "nemotron_h_moe"
+        )
+
+    def test_the_next_tensor_request_launches_layer_split_and_says_why(self, tmp_path):
+        backend, gguf = self._harness(tmp_path, "nemotron_h_moe")
+        self._load(backend, gguf, tensor_parallel = True)
+
+        spawns, error = self._load(backend, gguf, tensor_parallel = True)
+
+        assert error is None
+        assert [self._mode(c) for c in spawns] == [None]
+        assert backend._tensor_parallel is False
+        # Recorded, so a later Apply with Tensor Parallelism on does not reload in a loop.
+        assert backend._arch_gate_dropped_tensor_parallel is True
+        assert "nemotron_h_moe" in (backend.last_load_warning or "")
+        assert "layer split" in backend.last_load_warning
+
+    def test_the_route_layer_retry_carries_the_notice(self, tmp_path):
+        """The route retries with tensor off and --split-mode layer; the user still learns why."""
+        backend, gguf = self._harness(tmp_path, "nemotron_h_moe")
+        self._load(backend, gguf, tensor_parallel = True)
+
+        spawns, error = self._load(
+            backend,
+            gguf,
+            tensor_parallel = False,
+            extra_args = ("--split-mode", "layer"),
+            preserve_multi_gpu_on_layer = True,
+        )
+
+        assert error is None
+        assert [self._mode(c) for c in spawns] == ["layer"]
+        assert "nemotron_h_moe" in (backend.last_load_warning or "")
+
+    def test_an_extras_tensor_mode_is_dropped_too(self, tmp_path):
+        backend, gguf = self._harness(tmp_path, "nemotron_h_moe")
+        self._load(backend, gguf, tensor_parallel = True)
+
+        spawns, error = self._load(backend, gguf, extra_args = ("--split-mode", "tensor"))
+
+        assert error is None
+        assert [self._mode(c) for c in spawns] == [None]
+
+    def test_a_plain_load_of_the_same_model_gets_no_notice(self, tmp_path):
+        backend, gguf = self._harness(tmp_path, "nemotron_h_moe")
+        self._load(backend, gguf, tensor_parallel = True)
+
+        _spawns, error = self._load(backend, gguf, tensor_parallel = False)
+
+        assert error is None
+        assert "Tensor parallelism" not in (backend.last_load_warning or "")
+        assert backend._arch_gate_dropped_tensor_parallel is False
+
+    def test_another_architecture_still_gets_tensor_mode(self, tmp_path):
+        LlamaCppBackend._record_tensor_split_unsupported_arch(
+            "/fake/llama-server", "nemotron_h_moe"
+        )
+        backend, gguf = self._harness(tmp_path, "qwen3")
+
+        spawns, error = self._load(backend, gguf, tensor_parallel = True)
+
+        assert error is None
+        assert [self._mode(c) for c in spawns] == ["tensor"]
+        assert "Tensor parallelism" not in (backend.last_load_warning or "")
+
+    def test_a_replaced_binary_is_asked_again(self, tmp_path):
+        """An update can add the architecture to the allow-list, so the mtime invalidates it."""
+        import os
+
+        binary = tmp_path / "llama-server"
+        binary.write_text("old")
+        LlamaCppBackend._record_tensor_split_unsupported_arch(str(binary), "nemotron_h_moe")
+        assert LlamaCppBackend._tensor_split_arch_unsupported(str(binary), "NEMOTRON_H_MOE")
+
+        binary.write_text("new")
+        os.utime(binary, ns = (time.time_ns() + 10**9, time.time_ns() + 10**9))
+
+        assert not LlamaCppBackend._tensor_split_arch_unsupported(str(binary), "nemotron_h_moe")
+
+    def test_the_kernel_image_respawn_keeps_the_notice(self, tmp_path, monkeypatch):
+        """The narrowed-GPU respawn re-prices only the memory notices; the layer split it serves
+        still owes the user the tensor-parallel explanation, in the response and in /status."""
+        import functools
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "_fit_retry_harness_tensor_arch",
+            Path(__file__).resolve().parent / "test_fit_retry_gpu_mask.py",
+        )
+        harness = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(harness)
+        monkeypatch.setattr(
+            harness, "GgufLoadIntent", functools.partial(GgufLoadIntent, tensor_parallel = True)
+        )
+        # The harness binary is not on disk, so it has no build key to latch against.
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_tensor_split_arch_unsupported",
+            classmethod(lambda _cls, _binary, _arch: True),
+        )
+
+        backend, launches, error = harness._load(
+            monkeypatch, tmp_path, returncodes = [1, None], outputs = [harness._NO_KERNELS]
+        )
+
+        assert error is None
+        assert [harness._mask(launch) for launch in launches] == ["0", "1"]
+        assert all(self._mode(launch[0]) != "tensor" for launch in launches)
+        assert "layer split" in (backend.last_load_warning or "")

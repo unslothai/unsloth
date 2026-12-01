@@ -41,6 +41,8 @@ def _bf16_traceable():
 
 
 _TRACE_BF16 = _TRACE and _bf16_traceable()
+_CACHEABLE = os.environ.get("UNSLOTH_BNB_NF4_CACHEABLE", "1") != "0"
+import torch.utils.checkpoint  # noqa: E402
 
 
 def _apply(function, *args):
@@ -62,8 +64,22 @@ class _NF4Linear(torch.autograd.Function):
         return torch.matmul(dY, W.to(dY.dtype)), None, None, None
 
 
+def _traced_linear(x, weight, quant_state, bias):
+    """Checkpoint only dequantize: F.linear would redo matmul; avoids AOTAutogradCache bypass."""
+    dtype = x.dtype
+
+    def dequantize(weight):
+        return _U.fast_dequantize(weight, quant_state, dtype = dtype)
+
+    # Looked up at call time: Unsloth's gradient checkpointing replaces this object.
+    W = torch.utils.checkpoint.checkpoint(dequantize, weight, use_reentrant = False)
+    return F.linear(x, W, bias)
+
+
 def _linear(x, weight, quant_state, bias):
     if x.requires_grad and torch.is_grad_enabled():
+        if _CACHEABLE and torch.compiler.is_compiling():
+            return _traced_linear(x, weight, quant_state, bias)
         return _apply(_NF4Linear, x, weight, quant_state, bias)
     K = x.shape[-1]
     if x.numel() == K and quant_state.dtype is not torch.float32:
@@ -72,6 +88,13 @@ def _linear(x, weight, quant_state, bias):
         if bias is not None:
             out = out + bias
         return out.reshape(*x.shape[:-1], N)
+    if _U._SHIM_ROWS and x.numel() <= 16 * K and quant_state.dtype is not torch.float32:
+        # The bitsandbytes stand-in has no fused small batch GEMM: decode rows skip the full dequantize.
+        out = _U._shim_rows_linear(x.reshape(-1, K), weight, quant_state)
+        if out is not None:
+            if bias is not None:
+                out = out + bias
+            return out.reshape(*x.shape[:-1], quant_state.shape[0])
     return F.linear(x, _U.fast_dequantize(weight, quant_state, dtype = x.dtype), bias)
 
 
@@ -178,10 +201,9 @@ def _eligible(self, x, weight, quant_state):
 
 
 def _bnb_fused_takes(self, x, quant_state):
-    """bitsandbytes >= 0.50 would run its fused 4-bit GEMM here (2..1536 rows, per its own per-GPU
-    heuristic): keep that. Where it dequantizes + F.linear instead, the override does the same with
-    the faster Triton dequantize, bit for bit. Eager answers are cached per layer and element count
-    (_nf4_forward checks that cache first): this runs on every decode call."""
+    """Keeps bitsandbytes >= 0.50 fused 4-bit GEMM where it runs (2..1536 rows, per its per-GPU
+    heuristic); otherwise Triton dequantize + F.linear, bit for bit; eager answers are cached per
+    layer and element count since this runs every decode call."""
     K = x.shape[-1]
     n = x.numel()
     if n <= K or n > _BNB_FUSED_MAX_ROWS * K:
@@ -273,8 +295,7 @@ _nf4_forward._unsloth_nf4_override = True
 
 
 def install_bnb_nf4_override():
-    """Route NF4 bitsandbytes Linear4bit forwards through Unsloth's NF4 kernels. Idempotent; the
-    forward installed before (bitsandbytes' or zoo's patched one) handles everything else."""
+    """Route NF4 Linear4bit forwards to Unsloth kernels; idempotent, rest keep prior forward."""
     if not _ENABLED:
         return False
     try:
@@ -293,6 +314,8 @@ def install_bnb_nf4_override():
     _BNB_PICK, _BNB_FUSED_MAX_ROWS = _bnb_fused_heuristic() if _BNB_FUSED else (None, 1536)
     _FALLBACK["forward"] = current
     Linear4bit.forward = _nf4_forward
+    if _U._SHIM_ROWS:
+        _U.shim_rows_prepare()
     return True
 
 

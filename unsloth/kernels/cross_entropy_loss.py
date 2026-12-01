@@ -20,6 +20,7 @@ from .utils import (
     triton_cast,
     torch_gpu_device,
     is_cdna,
+    max_num_warps,
 )
 from .rope_embedding import _eviction_hints_ok
 from transformers.models.llama.modeling_llama import logger
@@ -59,12 +60,12 @@ def _cross_entropy_forward(
     loss_ptr,
     logsumexp_ptr,
     labels_ptr,
-    VOCAB_SIZE: tl.constexpr,
-    BLOCK_SIZE: tl.constexpr,
-    DO_SOFTCAPPING: tl.constexpr,
-    SOFTCAP: tl.constexpr,
-    DO_LOGIT_SCALING: tl.constexpr,
-    LOGIT_SCALE: tl.constexpr,
+    VOCAB_SIZE: tl.constexpr,  # vocab size
+    BLOCK_SIZE: tl.constexpr,  # vocab block size
+    DO_SOFTCAPPING: tl.constexpr,  # logit softcapping on
+    SOFTCAP: tl.constexpr,  # softcap value
+    DO_LOGIT_SCALING: tl.constexpr,  # logit scaling on
+    LOGIT_SCALE: tl.constexpr,  # logit scale value
 ):
     """
     Cross Entropy Loss = 1/n sum [ -yi log(Pi) ]
@@ -174,7 +175,7 @@ def _chunked_forward_config_at(device_type, index, vocab_size):
         config = _CHUNKED_FORWARD_CONFIGS.get(capability)
         if config is not None and (config[2] is None or vocab_size <= config[2]):
             return config[0], config[1]
-    return MAX_FUSED_SIZE, (16 if is_cdna() else 32)
+    return MAX_FUSED_SIZE, max_num_warps()
 
 
 def _chunked_forward_config(device, vocab_size):
@@ -186,19 +187,19 @@ def _chunked_forward_config(device, vocab_size):
 
 def _chunked_cross_entropy_forward(
     logits_ptr,
-    logits_row_stride: tl.constexpr,
+    logits_row_stride: tl.constexpr,  # logits row stride (vocab)
     loss_ptr,
     logsumexp_ptr,
     logsumexp_others_ptr,
     labels_ptr,
-    VOCAB_SIZE: tl.constexpr,
-    N_CHUNKS: tl.constexpr,
-    BLOCK_SIZE: tl.constexpr,
-    DO_SOFTCAPPING: tl.constexpr,
-    SOFTCAP: tl.constexpr,
-    DO_LOGIT_SCALING: tl.constexpr,
-    LOGIT_SCALE: tl.constexpr,
-    EVICT: tl.constexpr,
+    VOCAB_SIZE: tl.constexpr,  # vocab size
+    N_CHUNKS: tl.constexpr,  # vocab chunks per row
+    BLOCK_SIZE: tl.constexpr,  # vocab block size
+    DO_SOFTCAPPING: tl.constexpr,  # logit softcapping on
+    SOFTCAP: tl.constexpr,  # softcap value
+    DO_LOGIT_SCALING: tl.constexpr,  # logit scaling on
+    LOGIT_SCALE: tl.constexpr,  # logit scale value
+    EVICT: tl.constexpr,  # logits load eviction policy
 ):
     """
     256K vocab divided in 4 chunks
@@ -298,19 +299,19 @@ _chunked_cross_entropy_forward = triton.heuristics(
 
 def _cross_entropy_backward(
     logits_ptr,
-    logits_row_stride: tl.constexpr,
+    logits_row_stride: tl.constexpr,  # logits row stride (vocab)
     dlogits_ptr,
     dloss_ptr,
-    dloss_row_stride: tl.constexpr,
+    dloss_row_stride: tl.constexpr,  # dloss row stride
     logsumexp_ptr,
     loss_ptr,
     labels_ptr,
-    VOCAB_SIZE: tl.constexpr,
-    BLOCK_SIZE: tl.constexpr,
-    DO_SOFTCAPPING: tl.constexpr,
-    SOFTCAP: tl.constexpr,
-    DO_LOGIT_SCALING: tl.constexpr,
-    LOGIT_SCALE: tl.constexpr,
+    VOCAB_SIZE: tl.constexpr,  # vocab size
+    BLOCK_SIZE: tl.constexpr,  # vocab block size
+    DO_SOFTCAPPING: tl.constexpr,  # logit softcapping on
+    SOFTCAP: tl.constexpr,  # softcap value
+    DO_LOGIT_SCALING: tl.constexpr,  # logit scaling on
+    LOGIT_SCALE: tl.constexpr,  # logit scale value
 ):
     """
     CE_i = -y log(P) = y * (log[sum(exp(x))] - x)
@@ -419,6 +420,7 @@ class Fast_CrossEntropyLoss(torch.autograd.Function):
             BLOCK_SIZE, num_warps = calculate_settings(vocab_size)
             if is_cdna():
                 num_warps = num_warps // 2
+            num_warps = min(num_warps, max_num_warps())
             logsumexp = torch.empty(n_rows, dtype = torch.float32, device = device)
 
             with torch_gpu_device(device):
