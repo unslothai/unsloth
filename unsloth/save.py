@@ -6536,6 +6536,32 @@ def _local_base_config_dir(folder):
     return directory
 
 
+def _live_base_config_dir(model):
+    """Temporary dir with the loaded model's own config.json (minus quantization), or None. For a base that ships no
+    config.json: a GGUF repo or folder, whose config was read from the GGUF's metadata at load."""
+    import json
+    import tempfile
+
+    try:
+        base = model.get_base_model() if hasattr(model, "get_base_model") else model
+        config = base.config.to_dict()
+    except Exception:
+        return None
+    config.pop("quantization_config", None)
+    if isinstance(config.get("text_config"), dict):
+        config["text_config"].pop("quantization_config", None)
+    if not config.get("architectures"):
+        config["architectures"] = [type(base).__name__]
+    if str(config.get("model_type", "")).startswith(("qwen3_5", "qwen3_next")):
+        # The converter asserts on these families' MTP layer count, which a GGUF's decoder config does not carry. An
+        # adapter has no MTP tensors, so the count only sizes the converter's name map.
+        config["mtp_num_hidden_layers"] = config.get("mtp_num_hidden_layers") or 1
+    directory = tempfile.mkdtemp(prefix = "unsloth-lora-gguf-base-")
+    with open(os.path.join(directory, "config.json"), "w", encoding = "utf-8") as f:
+        json.dump(config, f, indent = 2, ensure_ascii = False, default = str)
+    return directory
+
+
 def _lora_base_model_id(model):
     """Base model id for a PEFT model: prefer the active adapter's recorded `base_model_name_or_path`, the authoritative source, else the model config."""
     base = None
@@ -6874,6 +6900,9 @@ def _unsloth_save_lora_gguf(
             # packed 4-bit weights and their quant_state companions. It only needs the config, as for a Hub base.
             if checkpoint_folder_quant_method(base_model_id) == "bitsandbytes":
                 local_base = base_config_dir = _local_base_config_dir(base_model_id)
+            elif not os.path.isfile(os.path.join(base_model_id, "config.json")):
+                # A folder of GGUF files: the config came from the GGUF's metadata.
+                local_base = base_config_dir = _live_base_config_dir(model)
             else:
                 local_base = base_model_id
         elif not loaded_via_remote_code:
@@ -6881,6 +6910,9 @@ def _unsloth_save_lora_gguf(
             local_base = base_config_dir = _base_config_dir(
                 base_model_id, token if token is False or token_is_explicit else None
             )
+            if local_base is None:
+                # Most GGUF repos ship no config.json either.
+                local_base = base_config_dir = _live_base_config_dir(model)
         if local_base is not None:
             cmd += ["--base", local_base]
         else:

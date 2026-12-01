@@ -104,6 +104,7 @@ def _writer(
         "_converter_error_line",
         "_lora_gguf_conversion_error",
         "_local_base_config_dir",
+        "_live_base_config_dir",
         "_place_gguf_output",
         "_partial_gguf_path",
     }
@@ -171,6 +172,48 @@ def test_16bit_local_base_is_still_passed_as_is(tmp_path):
     save = _writer(tmp_path, _CONVERTER_READS_BASE, base = base)
     gguf = save(_Peft(), None, str(tmp_path / "export"), outtype = "q8_0")
     assert json.loads(pathlib.Path(gguf).read_text(encoding = "utf-8"))["base"] == base
+
+
+class _GgufPeft(_Peft):
+    """A LoRA model over a GGUF base: the config exists only in memory, and names no architecture."""
+
+    def __init__(self, config):
+        super().__init__()
+        self._config = config
+
+    def get_base_model(self):
+        class Qwen3_5ForCausalLM:
+            config = SimpleNamespace(to_dict = lambda: dict(self._config))
+
+        return Qwen3_5ForCausalLM()
+
+
+@pytest.mark.parametrize("local", (False, True))
+def test_a_gguf_base_without_config_json_gives_the_converter_the_live_config(tmp_path, local):
+    # Most GGUF repos and every folder of .gguf files ship no config.json: the export failed with "Unrecognized
+    # model" / FileNotFoundError and no LoRA GGUF was written.
+    import json
+
+    folder = tmp_path / "ggufs"
+    folder.mkdir()
+    (folder / "model-Q4_K_M.gguf").write_bytes(b"GGUF")
+    base = str(folder) if local else "unsloth/Qwen3.5-4B-GGUF"
+    config = {
+        "model_type": "qwen3_5_text",
+        "hidden_size": 64,
+        "architectures": None,
+        "quantization_config": {"quant_method": "gguf"},
+    }
+    out = _writer(tmp_path, _CONVERTER_READS_BASE, base)(
+        _GgufPeft(config), None, str(tmp_path / "out")
+    )
+    with open(out, encoding = "utf-8") as f:
+        seen = json.load(f)
+    assert seen["names"] == ["config.json"]
+    assert seen["config"]["architectures"] == ["Qwen3_5ForCausalLM"]
+    assert seen["config"]["mtp_num_hidden_layers"] == 1
+    assert "quantization_config" not in seen["config"]
+    assert not os.path.exists(seen["base"])  # the temporary config folder is removed
 
 
 def test_expert_adapter_stops_with_the_converters_reason(tmp_path):
