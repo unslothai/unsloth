@@ -3344,7 +3344,6 @@ def _mostly_trainable_units(model):
 
 
 def _fsdp_states(model):
-    """The FSDP2 states of every unit under `model` (the root first)."""
     seen, states = set(), []
     for module in model.modules():
         get = getattr(module, "_get_fsdp_state", None)
@@ -3376,8 +3375,7 @@ def _idle_state():
 
 
 def _iteration_dirty(model):
-    """An aborted forward / backward left FSDP2 mid-iteration: a queued final callback that never ran,
-    a group outside IDLE, or unsharded gradients that no reduce-scatter consumed."""
+    """True when an aborted forward / backward left FSDP2 mid-iteration."""
     idle = _idle_state()
     for state in _fsdp_states(model):
         ctx = getattr(state, "_state_ctx", None)
@@ -3399,11 +3397,9 @@ def _iteration_dirty(model):
 
 
 def _reset_native_iteration(model):
-    """Drop an abandoned gradient accumulation window: reset FSDP2's per-iteration state (torch's
-    reset_iter_state, else the same steps by hand), reshard every unit and free the unsharded and
-    accumulated gradients. Without it an exception between forward and the last backward leaves the
-    root gathered (so zero_grad clears the gathered tensors, not the sharded gradients) and the
-    partial unsharded gradients are reduced into the next step."""
+    """Drop an abandoned gradient accumulation window. Otherwise the root stays gathered (zero_grad
+    misses the sharded grads) and partial unsharded grads are reduced into the next step. torch's
+    reset_iter_state leaves those grads in place, so they are freed here too."""
     states = _fsdp_states(model)
     if not states:
         return False
@@ -3474,9 +3470,8 @@ FSDP2_GA_RESETS = [0]
 
 
 def _wrap_zero_grad(model):
-    """model.zero_grad() after an aborted step (auto_find_batch_size retries, a caught error) first
-    resets the abandoned iteration, so the sharded gradients are the ones cleared. Patched on the
-    root's FSDP class (fully_shard makes one per wrapped class), acting on native roots only."""
+    """zero_grad after an aborted step (auto_find_batch_size retry, caught error) resets it first.
+    Patched on the root's per-class FSDP subclass, native roots only."""
     cls = type(model)
     original = cls.zero_grad
     if getattr(original, _PATCHED, False):
@@ -3519,7 +3514,6 @@ def _no_grad_sync(model):
     try:
         yield
     except BaseException:
-        # The window is lost: its partial unsharded gradients must not reach the next step.
         try:
             _reset_native_iteration(model)
         except Exception:

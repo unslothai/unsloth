@@ -1,13 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2: a micro-batch that raises inside a gradient accumulation window (an out of memory
-retry, a caught data error) must not leak its partial unsharded gradients into the next step.
-
-gloo CPU world of 2, four micro-batches. Run A raises in the backward of micro-batch 2 (after the
-upper blocks have accumulated their unsharded gradients, before the lower ones), catches it, calls
-zero_grad and runs a clean step. Run B runs the same clean step on a fresh model. Gradients must
-match, and no unsharded gradient may be held once the window is abandoned."""
+"""Native FSDP2: a micro-batch raising inside a GA window must not leak partial unsharded grads.
+Raise mid-window or in the final backward, catch, zero_grad, run a clean step; grads must equal the
+same clean step on a fresh model."""
 
 import multiprocessing
 import os
@@ -128,8 +124,15 @@ def _run(native, layout, mode, boom_at, torch_reset):
     after = _grads(model)
     fresh = _model(native, layout)
     _step(native, fresh, rank)
+    fresh_grads = _grads(fresh)
     engaged = getattr(native, "FSDP2_GA_RESETS", [0])[0] - resets[0]
-    return {"held": held, "after": after, "fresh": _grads(fresh), "engaged": engaged}
+    # zero_grad after clean steps must never reset.
+    for m in (model, fresh):
+        m.zero_grad(set_to_none = True)
+    _step(native, model, rank)
+    model.zero_grad(set_to_none = True)
+    clean = getattr(native, "FSDP2_GA_RESETS", [0])[0] - resets[0] - engaged
+    return {"held": held, "after": after, "fresh": fresh_grads, "engaged": engaged, "clean": clean}
 
 
 def _worker(rank, world, port, out, path):
@@ -162,9 +165,11 @@ def test_ga_exception_does_not_leak_partial_grads(tmp_path):
     res = torch.load(path)
     bad = []
     for key, r in res.items():
-        print("GA_EXCEPTION", key, "held", r["held"], "resets", r["engaged"])
-        if not r["engaged"]:
-            bad.append((key, "no reset", 0))
+        print("GA_EXCEPTION", key, "held", r["held"], "resets", r["engaged"], "clean", r["clean"])
+        if r["engaged"] != 1:
+            bad.append((key, "resets", r["engaged"]))
+        if r["clean"]:
+            bad.append((key, "clean resets", r["clean"]))
         assert r["fresh"] and r["after"].keys() == r["fresh"].keys(), key
         if r["held"]:
             bad.append((key, "held", r["held"]))
