@@ -3982,7 +3982,7 @@ export function ImagesPage({
       sessionSeedAt.current = latest.finished_at ?? 0;
       setSessionSeed(latest.seed_used);
     }
-  });
+  }, imagesMachine);
   const queueRunningId = runningJob(imageQueue.jobs)?.id ?? null;
   const queueWaiting = queuedJobs(imageQueue.jobs).length > 0;
   if (

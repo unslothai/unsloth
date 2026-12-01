@@ -170,3 +170,10 @@ test("linked machines keep their own precision choices and refresh GGUF variants
   const panel = readSrc("features/model-picker/linked/linked-models-panel.tsx");
   assert.match(panel, /linkedGgufVariants\(instanceId, repoId, true\)/);
 });
+
+test("the Images queue resets and fences its polls when the page changes machine", () => {
+  const hook = readSrc("features/images/use-image-queue.ts");
+  assert.match(hook, /if \(id < applied\.current \|\| asked !== getImagesMachine\(\)\) return;/);
+  assert.match(hook, /applied\.current = \+\+issued\.current;\s+jobsRef\.current = \[\];\s+setJobs\(\[\]\);/);
+  assert.match(page, /\}, imagesMachine\);\n  const queueRunningId/);
+});
