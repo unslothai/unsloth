@@ -234,10 +234,9 @@ def test_mxfp8_grouped_gates_measured():
 
 @pytest.mark.parametrize("name", ["mxfp8", "nvfp4"])
 def test_planned_formats_refuse_with_their_gates(name, monkeypatch):
-    # The refusal depends on the GPU class, so pin it: a GPU whose gate refuses the format gets that
-    # reason first (check_recipe order), any other GPU (or none) gets "not available yet".
+    # check_recipe raises a refusing GPU gate before "not available yet", so pin each class.
     recipe = P.get_recipe(name)
-    for gpu in (None, "sm75", "sm80", "sm89", "sm90", "sm100", "sm120"):
+    for gpu in (None, "rocm", "sm75", "sm80", "sm89", "sm90", "sm100", "sm120"):
         monkeypatch.setattr(f8t._precision, "current_gpu_class", lambda device = None, g = gpu: g)
         gate = recipe.gate(gpu) if gpu is not None else None
         if gate is not None and gate.status == "refused":
