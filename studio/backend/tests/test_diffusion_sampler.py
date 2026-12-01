@@ -377,3 +377,20 @@ def test_flow_solver_keeps_a_subclass_schedule_and_restarts_per_render():
     assert torch.equal(first, again)
     assert len(built.sigmas) == 13
     assert sampler_label("unipc_2m") == "UniPC 2M"
+
+
+def test_flow_solver_survives_the_shift_rebuild():
+    torch = pytest.importorskip("torch")
+    from core.inference.diffusion_flow_shift import scheduler_with_flow_shift
+
+    built, _ = build_scheduler(
+        _flow_euler(use_dynamic_shifting = True, shift_terminal = 0.02),
+        "unipc_2m",
+        None,
+        flow_solvers = True,
+    )
+    shifted = scheduler_with_flow_shift(built, 3.0)
+    assert shifted is not built and type(shifted) is type(built)
+    assert shifted._unsloth_flow_inner is not built._unsloth_flow_inner
+    eps, _exact, velocity = _gaussian_flow(torch)
+    assert torch.isfinite(_solve(shifted, eps, velocity, num_inference_steps = 12)).all()

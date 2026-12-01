@@ -62,6 +62,18 @@ def _sync_inner(outer: Any) -> None:
     inner._begin_index = None
 
 
+def _make_init(base: type, kind: str) -> Any:
+    from functools import wraps
+
+    # Every from_config rebuild (Shift override included) goes through here, so each copy gets its own solver.
+    @wraps(base.__init__)
+    def __init__(self, *args, **kwargs):
+        base.__init__(self, *args, **kwargs)
+        setattr(self, _INNER_ATTR, _inner(kind))
+
+    return __init__
+
+
 def _make_set_timesteps(base: type) -> Any:
     from functools import wraps
 
@@ -121,6 +133,7 @@ def flow_multistep(resident: Any, kind: str) -> Any:
             f"{base.__name__}_{kind}",
             (base,),
             {
+                "__init__": _make_init(base, kind),
                 "set_timesteps": _make_set_timesteps(base),
                 "step": _step,
                 "__module__": __name__,
@@ -128,6 +141,4 @@ def flow_multistep(resident: Any, kind: str) -> Any:
             },
         )
         _CLASSES[(base, kind)] = cls
-    built = cls.from_config(resident.config)
-    setattr(built, _INNER_ATTR, _inner(kind))
-    return built
+    return cls.from_config(resident.config)
