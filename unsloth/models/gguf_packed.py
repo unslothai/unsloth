@@ -752,17 +752,121 @@ def gguf_packed_config_scope(fn):
         model_name = kwargs.get("model_name", args[0] if args else None)
         if not kwargs.get("gguf_file") or not isinstance(model_name, (str, os.PathLike)):
             return fn(*args, **kwargs)
+        # The loaders may change their kwargs: read what the RoPE restore below needs first.
+        where = {k: kwargs.get(k) for k in ("revision", "token", "cache_dir", "local_files_only")}
+        gguf_file, name = kwargs["gguf_file"], os.fspath(model_name)
         _install_autoconfig_hook()
-        token = _GGUF_CONFIG_SOURCE.set((os.fspath(model_name), kwargs["gguf_file"]))
+        token = _GGUF_CONFIG_SOURCE.set((name, gguf_file))
         try:
             if kwargs.get(GGUF_PACKED_KWARG):
                 with _extra_gguf_config_archs():
-                    return fn(*args, **kwargs)
-            return fn(*args, **kwargs)
+                    loaded = fn(*args, **kwargs)
+            else:
+                loaded = fn(*args, **kwargs)
         finally:
             _GGUF_CONFIG_SOURCE.reset(token)
+        model = loaded[0] if isinstance(loaded, tuple) and loaded else loaded
+        restore_gguf_rope_freqs(model, name, gguf_file, **where)
+        return loaded
 
     return wrapper
+
+
+def _llama3_rope_factors(inv_freq, factor, low = 1.0, high = 4.0, context = 8192):
+    """What llama.cpp's converter stores in `rope_freqs.weight` for Llama 3 scaling, or None without scaling."""
+    import math
+
+    factors = []
+    for freq in inv_freq.tolist():
+        wavelength = 2 * math.pi / freq
+        if wavelength < context / high:
+            factors.append(1.0)
+        elif wavelength > context / low:
+            factors.append(factor)
+        else:
+            smooth = (context / wavelength - low) / (high - low)
+            factors.append(1 / ((1 - smooth) / factor + smooth))
+    return torch.tensor(factors, dtype = torch.float32)
+
+
+def _read_gguf_rope_freqs(path):
+    # The gguf package's reader: transformers' own refuses a file with any ggml type it cannot keep packed.
+    import numpy as np
+    from gguf import GGUFReader
+
+    for shard in gguf_split_paths(path):
+        for tensor in GGUFReader(shard).tensors:
+            if tensor.name == "rope_freqs.weight" and int(tensor.tensor_type) == 0:
+                return torch.from_numpy(np.array(tensor.data, dtype = np.float32).reshape(-1))
+    return None
+
+
+def restore_gguf_rope_freqs(model, model_name, gguf_file, **hub_kwargs):
+    """Llama 3.1+ GGUFs store their RoPE scaling only as the tensor `rope_freqs.weight`, which transformers drops: the
+    model then runs (and trains) with unscaled RoPE. Write the scaling back into the rotary embedding and the config."""
+    config = getattr(model, "config", None)
+    config = config.get_text_config() if hasattr(config, "get_text_config") else config
+    if getattr(config, "model_type", None) != "llama":
+        return False
+    parameters = getattr(config, "rope_parameters", None) or getattr(config, "rope_scaling", None)
+    parameters = parameters if isinstance(parameters, dict) else {}
+    if parameters.get("rope_type", parameters.get("type", "default")) != "default":
+        return False  # the repo's own config.json names the scaling
+    peft_configs = getattr(model, "peft_config", None)
+    if isinstance(peft_configs, dict) and peft_configs:
+        # A saved adapter was named: the GGUF sits with its base, and `revision` is the adapter's.
+        base = getattr(next(iter(peft_configs.values())), "base_model_name_or_path", None)
+        if base:
+            model_name = os.fspath(base)
+            hub_kwargs.pop("revision", None)
+    try:
+        path = os.path.join(model_name, gguf_file)
+        if not os.path.isfile(path):
+            from transformers.utils import cached_file
+            path = cached_file(
+                model_name, gguf_file, **{k: v for k, v in hub_kwargs.items() if v is not None}
+            )
+        factors = _read_gguf_rope_freqs(path)
+    except Exception as error:
+        print(f"Unsloth: could not read the RoPE scaling of {gguf_file} ({error}).")
+        return False
+    if factors is None or bool((factors == 1).all()):
+        return False
+    rotaries = [
+        m
+        for m in model.modules()
+        if torch.is_tensor(getattr(m, "inv_freq", None)) and m.inv_freq.numel() == factors.numel()
+    ]
+    if not rotaries:
+        return False
+    base = rotaries[0].inv_freq.detach().float().cpu()
+    scaling = float(factors.max())
+    known = torch.allclose(factors, _llama3_rope_factors(base, scaling), rtol = 1e-3)
+    if known:
+        llama3 = dict(
+            rope_type = "llama3",
+            factor = scaling,
+            low_freq_factor = 1.0,
+            high_freq_factor = 4.0,
+            original_max_position_embeddings = 8192,
+        )
+        if getattr(config, "rope_parameters", None) is not None:
+            config.rope_parameters = {**config.rope_parameters, **llama3}
+        else:
+            config.rope_scaling = llama3
+    else:
+        print(
+            f"Unsloth: {gguf_file} carries RoPE frequency factors no config field describes. They are used for "
+            "training, but a merged save cannot carry them: export the LoRA and apply it to this GGUF."
+        )
+    for rotary in rotaries:
+        for name in ("inv_freq", "original_inv_freq"):
+            old = getattr(rotary, name, None)
+            if torch.is_tensor(old):
+                setattr(rotary, name, (base / factors).to(device = old.device, dtype = old.dtype))
+        if known and hasattr(rotary, "rope_type"):
+            rotary.rope_type = "llama3"
+    return True
 
 
 @contextlib.contextmanager

@@ -428,6 +428,7 @@ def _write_llama_gguf(
     path,
     arch = "llama",
     rename = None,
+    rope_freqs = None,
 ):
     gguf = pytest.importorskip("gguf")
     writer = gguf.GGUFWriter(str(path), arch)
@@ -456,6 +457,8 @@ def _write_llama_gguf(
     writer.add_tensor(
         "output_norm.weight", (1 + 0.1 * rng.standard_normal(_HIDDEN)).astype(np.float32)
     )
+    if rope_freqs is not None:
+        writer.add_tensor("rope_freqs.weight", np.asarray(rope_freqs, dtype = np.float32))
     shapes = {
         "attn_q": (_HEADS * _HEAD_DIM, _HIDDEN),
         "attn_k": (_KV * _HEAD_DIM, _HIDDEN),
@@ -540,6 +543,65 @@ def test_packed_llama_gguf_matches_transformers_dense_load(tmp_path):
     assert grads[0].keys() == grads[1].keys() and len(grads[0]) == 2 * 7 * _LAYERS
     for key in grads[0]:
         torch.testing.assert_close(grads[0][key], grads[1][key], rtol = 1e-4, atol = 1e-5, msg = key)
+
+
+@pytest.mark.parametrize("dense", (False, True))
+@pytest.mark.parametrize("known", (True, False))
+def test_llama_rope_freqs_tensor_is_restored(tmp_path, dense, known):
+    # Llama 3.1+ GGUFs carry their RoPE scaling only as rope_freqs.weight, which transformers drops: the model ran,
+    # and trained, with unscaled RoPE.
+    _new_gguf_path()
+    from transformers import AutoModelForCausalLM, GgufConfig
+
+    base = 1.0 / 10000.0 ** (torch.arange(0, _HEAD_DIM, 2).float() / _HEAD_DIM)
+    factors = gp._llama3_rope_factors(base, 8.0)
+    if not known:
+        factors = torch.linspace(1.0, 3.0, base.numel())
+    assert float(factors.max()) > 1
+    _write_llama_gguf(tmp_path / "tiny.gguf", rope_freqs = factors.numpy())
+
+    @gp.gguf_packed_config_scope
+    def load(model_name, gguf_file = None, gguf_packed = False):
+        config = gp.gguf_packed_quantization_config() if gguf_packed else GgufConfig(dequantize = True)
+        with gp.gguf_packed_load() if gguf_packed else contextlib.nullcontext():
+            model = AutoModelForCausalLM.from_pretrained(
+                model_name, gguf_file = gguf_file, dtype = torch.float32, quantization_config = config
+            )
+        return model, None
+
+    model, _ = load(str(tmp_path), gguf_file = "tiny.gguf", gguf_packed = not dense)
+    torch.testing.assert_close(model.model.rotary_emb.inv_freq, base / factors)
+    rope = model.config.rope_parameters
+    assert rope["rope_type"] == ("llama3" if known else "default")
+    if known:
+        # A model built from the saved config computes the same frequencies.
+        again = type(model.model.rotary_emb)(model.config)
+        torch.testing.assert_close(again.inv_freq, base / factors)
+
+
+def test_reloading_a_saved_adapter_restores_the_rope_freqs_of_its_base(tmp_path):
+    # `from_pretrained(<adapter folder>, gguf_file = ...)`: the GGUF is in the adapter's base, not in that folder.
+    _new_gguf_path()
+    import types
+
+    base = 1.0 / 10000.0 ** (torch.arange(0, _HEAD_DIM, 2).float() / _HEAD_DIM)
+    factors = gp._llama3_rope_factors(base, 8.0)
+    (tmp_path / "base").mkdir()
+    (tmp_path / "lora").mkdir()
+    _write_llama_gguf(tmp_path / "base" / "tiny.gguf", rope_freqs = factors.numpy())
+    rotary = nn.Module()
+    rotary.register_buffer("inv_freq", base.clone())
+    model = nn.Module()
+    model.rotary_emb = rotary
+    model.config = types.SimpleNamespace(
+        model_type = "llama", rope_parameters = {"rope_type": "default", "rope_theta": 10000.0}
+    )
+    model.peft_config = {
+        "default": types.SimpleNamespace(base_model_name_or_path = str(tmp_path / "base"))
+    }
+    assert gp.restore_gguf_rope_freqs(model, str(tmp_path / "lora"), "tiny.gguf", revision = "v1")
+    torch.testing.assert_close(rotary.inv_freq, base / factors)
+    assert model.config.rope_parameters["rope_type"] == "llama3"
 
 
 def test_packed_load_names_its_architecture_in_the_merged_config(tmp_path):
