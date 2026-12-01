@@ -73,8 +73,8 @@ class _Pipe:
     def __call__(self, z):
         video = self.vae.decode(z, return_dict = False)[0]
         self.decoded.append(tuple(video.shape))
-        mean = torch.tensor(self.pixel_mean).view(1, -1, 1, 1, 1)
-        std = torch.tensor(self.pixel_std).view(1, -1, 1, 1, 1)
+        mean = torch.tensor(self.pixel_mean, device = video.device).view(1, -1, 1, 1, 1)
+        std = torch.tensor(self.pixel_std, device = video.device).view(1, -1, 1, 1, 1)
         video = (video.float() * std + mean).clamp(0, 1)
         return self.video_processor.postprocess_video(video, output_type = "pil")[0]
 
@@ -143,6 +143,24 @@ def test_sink_frames_equal_the_full_clip_export(clip_length, token_drop, latent_
     assert data is not None, vse.STATS["last"]
     assert vse._mp4_frame_count(data, frames.shape[1:3]) == len(frames)
     assert "_decode" not in vars(pipe.vae) and "postprocess_video" not in vars(pipe.video_processor)
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason = "the side-stream / pinned copy path needs CUDA"
+)
+@pytest.mark.parametrize("latent_frames", [9, 20])
+def test_cuda_sink_frames_equal_the_full_clip_export(latent_frames):
+    pipe = _Pipe(_vae().to("cuda"))
+    z = _latents(latent_frames).to("cuda")
+    reference = _reference(pipe, z)
+    session = _open(pipe)
+    frames = _render(pipe, session, z)
+    assert pipe.decoded[-1][-1] == 0 and session.sink_passes == 1
+    assert frames.device.type == "cpu" and torch.equal(frames, reference.cpu())
+    audio = (torch.rand(2, _RATE * len(frames) // 8) * 2 - 1) * 0.5
+    data = session.take(frames, 8, audio, _RATE)
+    assert data is not None, vse.STATS["last"]
+    assert vse._mp4_frame_count(data, frames.shape[1:3]) == len(frames)
 
 
 def test_kill_switch_restores_the_full_clip_path(monkeypatch):
