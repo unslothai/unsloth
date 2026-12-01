@@ -86,7 +86,7 @@ def research_call(monkeypatch):
         return asyncio.run(
             supervisor._stream_completion(
                 run,
-                [{"role": "user", "content": "Return only JSON."}],
+                kwargs.pop("messages", [{"role": "user", "content": "Return only JSON."}]),
                 json_mode = kwargs.pop("json_mode", True),
                 report_progress = False,
                 **kwargs,
@@ -251,6 +251,50 @@ def test_marco_plan_schema_retries_when_local_grammar_is_unavailable(research_ca
     first, retry = sent
     assert first.pop("response_format")["type"] == "json_schema"
     assert first == retry
+
+
+@pytest.mark.parametrize(
+    "phase,loaded_model,use_grammar",
+    [
+        ("synthesis", "Marco-DeepResearch-8B-Q4_K_M.gguf", True),
+        ("synthesis_recovery", "Marco-DeepResearch-8B-Q4_K_M.gguf", True),
+        ("synthesis", "Qwen3-8B.gguf", False),
+        ("synthesis", None, False),
+        ("decision", "Marco-DeepResearch-8B-Q4_K_M.gguf", False),
+    ],
+)
+def test_marco_report_requires_the_final_report_prefix(
+    monkeypatch, research_call, phase, loaded_model, use_grammar
+):
+    research_call.run["config"]["model"] = "Marco-DeepResearch-8B-Q4_K_M"
+    monkeypatch.setattr(
+        inference_route,
+        "get_llama_cpp_backend",
+        lambda: SimpleNamespace(is_loaded = bool(loaded_model), model_identifier = loaded_model),
+    )
+    messages = [
+        {"role": "system", "content": "Write the report."},
+        {"role": "user", "content": "Research question and evidence."},
+    ]
+    sent = []
+
+    def serve(request):
+        sent.append(json.loads(request.content))
+        return _completion()
+
+    research_call.install(httpx.MockTransport(serve))
+    research_call.complete(phase = phase, json_mode = False, messages = messages)
+    body = sent[0]
+    if use_grammar:
+        assert f'"{research_runs._REPORT_BOUNDARY_MARKER}\\n# "' in body["grammar"]
+        assert body["enable_thinking"] is False
+        assert "</report>" in body["stop"]
+        assert body["messages"][0]["content"].startswith(messages[0]["content"])
+        assert "The evidence gathering is complete." in body["messages"][0]["content"]
+    else:
+        assert "grammar" not in body
+        assert "enable_thinking" not in body
+        assert body["messages"] == messages
 
 
 @pytest.mark.parametrize(

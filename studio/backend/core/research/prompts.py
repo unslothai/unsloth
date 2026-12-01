@@ -5,12 +5,23 @@
 
 from __future__ import annotations
 
+import json
+
 from core.inference.web_access_policy import website_policy_prompt
 from utils.current_date_prompt_settings import strip_current_date_prompt_lines
 
 
 _REPORT_BOUNDARY_MARKER = "<!-- UNSLOTH_FINAL_REPORT -->"
 
+_MARCO_REPORT_GRAMMAR = "root ::= {} body\nbody ::= [^\\x00]+".format(
+    json.dumps(_REPORT_BOUNDARY_MARKER + "\n# ")
+)
+
+_MARCO_REPORT_INSTRUCTION = (
+    "The evidence gathering is complete. Answer the research question now using the supplied "
+    "evidence. Do not call tools, request additional research, or describe what you plan to write. "
+    "Write the final Markdown answer immediately after the required final-report boundary."
+)
 
 _REPORT_SYSTEM_PROMPT = f"""You are writing a rigorous, self-contained research report.
 

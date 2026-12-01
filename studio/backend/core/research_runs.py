@@ -66,6 +66,8 @@ from core.research.citations import (
 from core.research.redaction import _sanitize_public_query, _shield_untrusted
 from core.research.prompts import (
     _AGENT_SYSTEM_PROMPT,
+    _MARCO_REPORT_GRAMMAR,
+    _MARCO_REPORT_INSTRUCTION,
     _REPORT_BOUNDARY_MARKER,
     _REPORT_SYSTEM_PROMPT,
     _SYNTHESIS_AUDIT_SYSTEM_PROMPT,
@@ -1727,6 +1729,31 @@ class ResearchSupervisor:
         preview_labels: bool = False,
         on_partial: Callable[[str, str, str | None], None] | None = None,
     ) -> tuple[str, str, str | None, dict[str, int] | None]:
+        config = run["config"]
+        inference = config.get("inferenceRequest") or {}
+        model = inference.get("model") or config.get("model") or ""
+        local_marco = not _external_provider_run(inference) and is_marco_deepresearch(model)
+        marco_report = False
+        if local_marco and phase in ("synthesis", "synthesis_recovery"):
+            from routes.inference import get_llama_cpp_backend
+
+            llama = get_llama_cpp_backend()
+            marco_report = llama.is_loaded and is_marco_deepresearch(llama.model_identifier)
+            if marco_report:
+                # Otherwise Marco may stop after emitting another research action or preamble.
+                messages = [
+                    {
+                        **messages[0],
+                        "content": messages[0]["content"] + "\n" + _MARCO_REPORT_INSTRUCTION,
+                    },
+                    {
+                        **messages[1],
+                        "content": messages[1]["content"]
+                        + "\n\nWrite the final cited Markdown report now.",
+                    },
+                    *messages[2:],
+                ]
+                enable_thinking = False
         call_id = uuid.uuid4().hex
         expires = (
             datetime.now(timezone.utc) + timedelta(seconds = _MODEL_CALL_KEY_LIFETIME_SECONDS)
@@ -1743,13 +1770,11 @@ class ResearchSupervisor:
             # Pinned to the claiming account: the username could name a recreated namesake.
             account_id = None if account.is_owner else account.account_id,
         )
-        config = run["config"]
-        inference = config.get("inferenceRequest") or {}
         omit_sampling = inference.get("providerType") == "custom" and await asyncio.to_thread(
             _custom_responses_rejects_sampling, inference
         )
         payload: dict[str, Any] = {
-            "model": inference.get("model") or config.get("model") or "",
+            "model": model,
             "messages": messages,
             "stream": True,
             "stream_options": {"include_usage": True},
@@ -1761,6 +1786,9 @@ class ResearchSupervisor:
         }
         if not omit_sampling:
             payload["temperature"] = inference.get("temperature", 0.2)
+        if marco_report:
+            payload["grammar"] = _MARCO_REPORT_GRAMMAR
+            payload["stop"] = ["</report>", "</answer>", "<research>", "<tool_call>", "</think>"]
 
         # _sanitize_config already admits only enabled saved studio-tools-capable connections.
         if inference.get("providerType"):
@@ -1811,11 +1839,7 @@ class ResearchSupervisor:
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
             # Marco can produce a different valid JSON object instead of a research plan.
-            if (
-                phase == "planning"
-                and not _external_provider_run(inference)
-                and is_marco_deepresearch(payload["model"])
-            ):
+            if phase == "planning" and local_marco:
                 payload["response_format"] = _planner_response_format(
                     int(config["budgets"]["maxSteps"])
                 )
