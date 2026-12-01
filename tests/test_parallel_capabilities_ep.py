@@ -87,7 +87,6 @@ def test_ep_with_vllm_is_refused():
 
 
 def test_ep_with_its_expert_parallel_vllm_engine_passes():
-    # from_pretrained(fast_inference = True) under UNSLOTH_EP_SIZE stamps the engine (vllm_ep): no ep x vLLM rule.
     caps.check(_ep_query(trainer = "grpo", vllm = True, vllm_ep = True), cells = False)
 
 
@@ -278,14 +277,12 @@ def test_fast_inference_under_ep_kill_switch_and_replicas(clean_env):
     clean_env.setenv("WORLD_SIZE", "2")
     values = dict(fast_inference = True, load_in_4bit = False)
     assert ep_native.ep_vllm_load_problem(values) is None
-    ep_native.ep_refuse_fast_inference(values)  # the proven set loads
+    ep_native.ep_refuse_fast_inference(values)
     clean_env.setenv("UNSLOTH_EP_VLLM", "0")
     with pytest.raises(NotImplementedError, match = "UNSLOTH_EP_VLLM=0"):
         ep_native.ep_refuse_fast_inference(values)
     clean_env.delenv("UNSLOTH_EP_VLLM")
-    clean_env.setenv(
-        "WORLD_SIZE", "4"
-    )  # ep 2 x 2 replica groups: vLLM's expert parallel spans every rank
+    clean_env.setenv("WORLD_SIZE", "4")
     with pytest.raises(NotImplementedError, match = "must equal the world size"):
         ep_native.ep_refuse_fast_inference(values)
     assert ep_native.ep_vllm_family_problem("qwen3_moe") is None

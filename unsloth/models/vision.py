@@ -5544,7 +5544,6 @@ class FastBaseModel:
 
                 _ep_vllm = _ep_env_size() > 1
                 if _ep_vllm:
-                    # Expert parallel: one data parallel x expert parallel engine per rank holding its own experts.
                     from .ep_native import ep_vllm_family_problem, _ep_vllm_refusal
 
                     _ep_why = ep_vllm_family_problem(

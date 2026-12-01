@@ -249,13 +249,11 @@ def ep_refuse_trainer_fsdp(trainer):
 
 
 _EP_VLLM_ENV = "UNSLOTH_EP_VLLM"
-# Families whose expert parallel vLLM engine (data parallel x expert parallel, linear placement) is proven to
-# give the same tokens and logprobs as one engine holding every expert, with the rank-local LoRA sync.
+# Families proven to match one all-expert engine's tokens and logprobs (DP x EP, linear placement, rank-local LoRA).
 _EP_VLLM_FAMILIES = ("qwen3_moe",)
 
 
 def ep_vllm_enabled():
-    """UNSLOTH_EP_VLLM=0 restores the refusal of fast_inference under expert parallel."""
     return os.environ.get(_EP_VLLM_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
 
 
@@ -268,8 +266,6 @@ def _ep_vllm_refusal(why):
 
 
 def ep_vllm_load_problem(values, four_bit = False):
-    """Why from_pretrained(fast_inference = True) under UNSLOTH_EP_SIZE cannot build an expert parallel vLLM
-    engine, or None. Proven: 16-bit LoRA, ep = world (one engine per rank, no replica groups)."""
     if not ep_vllm_enabled():
         return f"{_EP_VLLM_ENV}=0"
     if (
@@ -288,15 +284,12 @@ def ep_vllm_load_problem(values, four_bit = False):
 
 
 def ep_vllm_family_problem(model_type):
-    """from_pretrained, once the config is read: the families proven with an expert parallel vLLM engine."""
     if model_type not in _EP_VLLM_FAMILIES:
         return f"{model_type} is not proven with an expert parallel vLLM engine (proven: {', '.join(_EP_VLLM_FAMILIES)})"
     return None
 
 
 def ep_refuse_fast_inference(values, four_bit = False):
-    """vLLM under expert parallel: one data parallel x expert parallel engine per rank, which holds only that
-    rank's experts and gets only that rank's expert LoRA (ep_rank_local_full_lora). Anything else is refused."""
     if values.get("fast_inference"):
         why = ep_vllm_load_problem(values, four_bit)
         if why is not None:
@@ -304,9 +297,7 @@ def ep_refuse_fast_inference(values, four_bit = False):
 
 
 def ep_mark_vllm_local_experts(model, llm):
-    """After the HF model was rebuilt on an expert parallel vLLM engine's tensors: each MoE block's expert stacks
-    are this rank's [r E / ep, (r + 1) E / ep). Mark them as expert_parallel_loading does, so apply_expert_parallel
-    shards around them (and PEFT sizes expert LoRA from the whole stack). Returns the number of stacks marked."""
+    """Mark expert stacks as expert_parallel_loading does; PEFT sizes expert LoRA from the whole stack."""
     import torch.distributed as dist
 
     tpn = _tpn()
@@ -343,13 +334,11 @@ def ep_mark_vllm_local_experts(model, llm):
     return marked
 
 
-EP_VLLM_SYNCS = [0]  # rank-local LoRA syncs (ep_rank_local_full_lora calls): proof the path ran
+EP_VLLM_SYNCS = [0]
 
 
 def ep_rank_local_full_lora(model, state_dict):
-    """The LoRA vLLM gets under expert parallel, with no collective: each expert LoRA tensor in the 1-GPU shape,
-    this rank's experts' rows / columns and zeros for every other expert. An expert parallel vLLM engine keeps only
-    its own experts' slice of an adapter, so the zeros are never read. Other tensors pass through."""
+    """1-GPU-shape expert LoRA: this rank's experts, zeros elsewhere (the engine reads only its own), no collective."""
     tagged = {n: p for n, p in model.named_parameters() if getattr(p, _EP, None) is not None}
     if not tagged:
         return state_dict

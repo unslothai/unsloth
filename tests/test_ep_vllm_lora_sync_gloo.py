@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Expert parallel x vLLM: the rank-local LoRA sync (ep_rank_local_full_lora) hands vLLM the 1-GPU shape with this
-rank's experts' rows and zeros elsewhere, without a collective. Summed over the ranks it is the gathered adapter."""
-
 import multiprocessing
 import os
 
@@ -178,12 +175,11 @@ def test_ep_vllm_lora_sync_is_rank_local_and_sums_to_the_gathered_adapter():
     for key in keys:
         full = results[0]["gathered"][key]
         if key in results[0]["experts"]:
-            # each rank: the 1-GPU shape, its own rows, zeros elsewhere; summed over the ranks: the 1-GPU adapter
             assert all(r["padded"][key].shape == full.shape for r in results), key
             assert all(not torch.equal(r["padded"][key], full) for r in results), key
             torch.testing.assert_close(
                 sum(r["padded"][key] for r in results), full, rtol = 0, atol = 0, msg = key
             )
-        else:  # dense LoRA passes through unchanged
+        else:
             for r in results:
                 assert torch.equal(r["padded"][key], r["lora"][key]), key

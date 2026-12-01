@@ -80,7 +80,6 @@ class Query:
     ep: int = 1  # UNSLOTH_EP_SIZE
     fsdp2: bool = False
     vllm: bool = False
-    # The vLLM engine is Unsloth's expert parallel one (one engine per rank holding its own experts).
     vllm_ep: bool = False
     pp_schedule: Optional[str] = None  # gpipe, 1f1b, interleaved1f1b
     attention: str = "sdpa"  # sdpa, eager, flash, flash_varlen, fa3, fa4, flex, flex_sparse
