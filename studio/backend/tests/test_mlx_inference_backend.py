@@ -8699,6 +8699,10 @@ def test_the_window_reaches_the_runtime_on_every_generation_route(monkeypatch):
     vlm._model = SimpleNamespace(config = {"model_type": "m"})
     vlm._reads_vision = True
     vlm._processor = SimpleNamespace(tokenizer = SimpleNamespace())
+    prepared = {"input_ids": SimpleNamespace(shape = (1, 12))}
+    monkeypatch.setattr(
+        "core.inference.mlx_inference._vlm_prepared_inputs", lambda *args: prepared
+    )
     next(
         vlm._generate_vlm(
             [{"role": "user", "content": [{"type": "image"}]}],
@@ -8714,6 +8718,7 @@ def test_the_window_reaches_the_runtime_on_every_generation_route(monkeypatch):
         )
     )
     assert seen[-1]["max_kv_size"] == 4096
+    assert seen[-1]["input_ids"] is prepared["input_ids"]
 
     vlm.active_model_name = "m"
     vlm.models["m"] = {"audio_type": "audio_vlm"}
