@@ -125,7 +125,7 @@ def _install_sigusr1(callback):
         current = signal.getsignal(signal.SIGUSR1)
         if current is getattr(callback, "_unsloth_sigusr1_handler", None):
             return True
-        # Look through a leftover handler from an earlier Trainer; any other non-default handler stays.
+        # Look through a leftover handler from an earlier Trainer.
         previous = getattr(current, "_unsloth_jit_previous", current)
         if previous is not signal.SIG_DFL:
             return False

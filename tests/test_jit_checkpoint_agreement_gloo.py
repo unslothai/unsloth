@@ -194,7 +194,6 @@ sigusr1 = pytest.mark.skipif(
 
 @sigusr1
 def test_sigusr1_on_one_rank_saves_on_every_rank_at_the_same_check():
-    # Without the handler, SIGUSR1's default action kills rank 0 and the spawn reports no result.
     results = dict(_spawn(_sigusr1_worker, None))
     assert results == {0: [3], 1: [3]}
 
@@ -252,7 +251,7 @@ def test_sigusr1_reaches_the_trainer_that_is_training():
     assert signal.getsignal(signal.SIGUSR1) is signal.SIG_DFL
     first_cb.on_train_begin(None, None, None)
     assert _drive_signal(first_cb, signal_at = 1) == [1]
-    second_cb.on_train_end(None, None, None)  # not its handler any more: left alone
+    second_cb.on_train_end(None, None, None)
     assert signal.getsignal(signal.SIGUSR1) is not signal.SIG_DFL
     first_cb.on_train_end(None, None, None)
     assert signal.getsignal(signal.SIGUSR1) is signal.SIG_DFL
@@ -260,7 +259,6 @@ def test_sigusr1_reaches_the_trainer_that_is_training():
 
 @sigusr1
 def test_sigusr1_keeps_a_native_handler():
-    # faulthandler.register sets SIGUSR1 outside Python: getsignal still says SIG_DFL.
     import faulthandler
     import signal
 
