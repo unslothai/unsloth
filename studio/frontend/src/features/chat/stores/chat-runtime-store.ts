@@ -3140,7 +3140,17 @@ type ChatRuntimeStore = {
     patch: PersistedInferenceParams,
   ) => void;
   beginForgetRememberedSampling: (modelId: string) => void;
-  forgetRememberedSamplingForModel: (modelId: string) => void;
+  /** `forgotten` is what was saved: a slider since moved off it stays remembered. */
+  forgetRememberedSamplingForModel: (
+    modelId: string,
+    forgotten?: Partial<Record<string, number>> | null,
+  ) => void;
+  /** After a Forget, returns each new-chat slider still on its forgotten value to the model's own. */
+  returnForgottenSamplingToModel: (
+    modelId: string,
+    forgotten: Partial<Record<string, number>>,
+    recommended: Partial<InferenceParams>,
+  ) => Promise<void>;
   setLastOpenRouterChosenModel: (chosen: string | null) => void;
   setReasoningStyle: (style: ReasoningStyle) => void;
   setReasoningEffort: (effort: ReasoningEffort) => void;
@@ -6116,7 +6126,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       );
     }
   },
-  forgetRememberedSamplingForModel: (modelId) =>
+  forgetRememberedSamplingForModel: (modelId, forgotten) =>
     set((state) => {
       if (!modelId) return state;
       const keys =
@@ -6124,6 +6134,14 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         new Set<string>(SAVED_SAMPLING_KEYS);
       samplingForgetsInFlight.delete(modelId);
       const row = state.paramsByModel[modelId];
+      // A slider moved off its saved value since is the user's newer choice, not the saved one.
+      for (const key of forgotten && row ? [...keys] : []) {
+        const field = (key === "minPMode" ? "minP" : key) as keyof PersistedInferenceParams;
+        const saved = forgotten?.[field];
+        if (saved !== undefined && row[field] !== undefined && row[field] !== saved) {
+          keys.delete(key);
+        }
+      }
       // A chat still loading its settings has none of these values yet.
       const chatOpen =
         state.activeThreadId !== null &&
@@ -6156,6 +6174,45 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         ),
       };
     }),
+  returnForgottenSamplingToModel: async (modelId, forgotten, recommended) => {
+    // A chat still reading its settings shows the defaults for now: wait for its own.
+    if (
+      pendingPairingThreadId !== null &&
+      !(await awaitThreadScopedPairing(pendingPairingThreadId))
+    ) {
+      return;
+    }
+    const state = get();
+    if (
+      pendingPairingThreadId !== null ||
+      state.params.checkpoint !== modelId ||
+      state.activePresetSource === "custom"
+    ) {
+      return;
+    }
+    const newChat = threadScopedSettingsThreadId === null;
+    const shown = (newChat ? state.params : globalThreadScopedDefaults) as Record<
+      string,
+      unknown
+    > | null;
+    if (!shown) return;
+    const stale = Object.entries(recommended).filter(
+      ([key]) => forgotten[key] !== undefined && shown[key] === forgotten[key],
+    );
+    if (stale.length === 0) return;
+    const returned = Object.fromEntries(
+      stale.filter(([key, value]) => shown[key] !== value),
+    ) as PersistedInferenceParams;
+    if (hasKeys(returned)) {
+      if (newChat) {
+        state.setParams({ ...state.params, ...returned });
+      } else {
+        saveSettingsPatch({ inferenceParams: returned });
+        noteThreadScopedDefaults(returned);
+      }
+    }
+    get().releasePresetEditedKeys(stale.map(([key]) => key));
+  },
   setReasoningEffort: (reasoningEffort) => {
     const checkpoint = useChatRuntimeStore.getState().params.checkpoint;
     const { effortByModel, setModelReasoningEffort } =

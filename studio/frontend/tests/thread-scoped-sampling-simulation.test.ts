@@ -557,6 +557,77 @@ test("a slider moved after Forget while settings are in flight stays in model me
   assert.equal(remembered.maxTokens, 512);
 });
 
+test("Forget returns a new chat's forgotten sliders to the model's own", async (t) => {
+  enableCountedTimers(t);
+  const w = await raceWorld();
+  const tick = (ms: number) => t.mock.timers.tick(ms);
+  await w.store().hydratePersistedSettings();
+  w.store().setParams(
+    { ...w.store().params, ...MODEL_DEFAULTS, checkpoint: QWEN },
+    { fromModelDefaults: true },
+  );
+  const forgotten = { temperature: 0.9, topP: 0.5, topK: 12, presencePenalty: 0.6 };
+  w.store().setParams({ ...w.store().params, ...forgotten });
+  w.store().setRememberedParamsForModel(QWEN, forgotten);
+  // Moved off the saved value before Forget: the user's newer choice.
+  w.store().setParams({ ...w.store().params, topK: 17 });
+  await settle(w.mod, tick);
+
+  w.store().forgetRememberedSamplingForModel(QWEN, forgotten);
+  assert.equal(w.store().paramsByModel[QWEN]?.topK, 17);
+  assert.equal(w.store().paramsByModel[QWEN]?.temperature, undefined);
+  // Moved while Forget was saving.
+  w.store().setParams({ ...w.store().params, topP: 0.77 });
+  await w.store().returnForgottenSamplingToModel(LLAMA, forgotten, MODEL_DEFAULTS);
+  assert.equal(w.store().params.temperature, 0.9);
+  await w.store().returnForgottenSamplingToModel(QWEN, forgotten, MODEL_DEFAULTS);
+  assert.equal(w.store().params.temperature, MODEL_DEFAULTS.temperature);
+  assert.equal(w.store().params.presencePenalty, MODEL_DEFAULTS.presencePenalty);
+  assert.equal(w.store().params.topP, 0.77);
+  assert.equal(w.store().params.topK, 17);
+  assert.equal(w.store().presetEditedKeys.includes("temperature"), false);
+  await settle(w.mod, tick);
+  const saved = settingsHttp.puts.reduce(deepMerge, {}) as {
+    inferenceParams: Record<string, unknown>;
+  };
+  assert.equal(saved.inferenceParams.temperature, MODEL_DEFAULTS.temperature);
+  assert.equal(saved.inferenceParams.topK, 17);
+});
+
+test("Forget inside a chat returns only the next new chat's forgotten sliders", async (t) => {
+  enableCountedTimers(t);
+  const w = await raceWorld();
+  const tick = (ms: number) => t.mock.timers.tick(ms);
+  await w.store().hydratePersistedSettings();
+  w.store().setParams(
+    { ...w.store().params, ...MODEL_DEFAULTS, checkpoint: QWEN },
+    { fromModelDefaults: true },
+  );
+  w.store().setParams({ ...w.store().params, temperature: 0.86 });
+  w.store().setRememberedParamsForModel(QWEN, { temperature: 0.86 });
+  await settle(w.mod, tick);
+  w.open("A");
+  w.store().setParams({ ...w.store().params, temperature: 0.23 });
+  await settle(w.mod, tick);
+
+  w.store().forgetRememberedSamplingForModel(QWEN);
+  await w.store().returnForgottenSamplingToModel(
+    QWEN,
+    { temperature: 0.86 },
+    { temperature: MODEL_DEFAULTS.temperature },
+  );
+  assert.equal(w.store().params.temperature, 0.23);
+  await settle(w.mod, tick);
+  w.open("B");
+  assert.equal(w.store().params.temperature, MODEL_DEFAULTS.temperature);
+  const saved = settingsHttp.puts.reduce(deepMerge, {}) as {
+    inferenceParams: Record<string, unknown>;
+  };
+  assert.equal(saved.inferenceParams.temperature, MODEL_DEFAULTS.temperature);
+  w.open("A");
+  assert.equal(w.store().params.temperature, 0.23);
+});
+
 test("B1: a slider moved while /api/chat/settings is still in flight survives it", async (t) => {
   enableCountedTimers(t);
   const w = await raceWorld();

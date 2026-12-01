@@ -148,52 +148,76 @@ export default function SamplingFooter({
       notify.success("Sampling saved for this model.");
     });
 
-  const forget = () =>
-    run(async () => {
-      store.getState().beginForgetRememberedSampling(modelId);
-      await writeSavedSampling(modelId, null);
-      if (stillOn()) {
-        setSaved(null);
-      }
-      store.getState().forgetRememberedSamplingForModel(modelId);
-      notify.success("Saved sampling forgotten for this model.");
-    });
-
-  const reset = () =>
-    run(async () => {
-      const res = await authFetch(
-        `/api/inference/status?${new URLSearchParams({ model: modelId })}`,
+  const readRecommended = async () => {
+    const res = await authFetch(
+      `/api/inference/status?${new URLSearchParams({ model: modelId })}`,
+    );
+    if (!res.ok) {
+      throw new Error(
+        await readFastApiError(
+          res,
+          "Failed to read the model's recommended sampling",
+        ),
       );
-      if (!res.ok) {
-        throw new Error(
-          await readFastApiError(
-            res,
-            "Failed to read the model's recommended sampling",
-          ),
-        );
-      }
-      const status = (await res.json()) as InferenceStatusResponse;
-      if (!stillOn()) {
-        return;
-      }
-      const state = store.getState();
-      // Qwen3's recommendation depends on the thinking mode, layered on as the load paths do.
-      const qwen = status.supports_reasoning
-        ? qwenThinking(
-            modelId,
-            status.reasoning_always_on === true || state.reasoningEnabled,
-          )
-        : null;
-      const recommended = {
+    }
+    const status = (await res.json()) as InferenceStatusResponse;
+    if (!stillOn()) {
+      return null;
+    }
+    // Qwen3's recommendation depends on the thinking mode, layered on as the load paths do.
+    const qwen = status.supports_reasoning
+      ? qwenThinking(
+          modelId,
+          status.reasoning_always_on === true ||
+            store.getState().reasoningEnabled,
+        )
+      : null;
+    return {
+      status,
+      recommended: {
         ...recommendedSampling(
           status.inference as Record<string, unknown> | undefined,
           defaults,
         ),
         ...qwen,
-      };
-      state.setParams({ ...state.params, ...recommended });
+      },
+    };
+  };
+
+  const forget = () =>
+    run(async () => {
+      const forgotten = saved;
+      store.getState().beginForgetRememberedSampling(modelId);
+      await writeSavedSampling(modelId, null);
+      if (stillOn()) {
+        setSaved(null);
+      }
+      store.getState().forgetRememberedSamplingForModel(modelId, forgotten);
+      notify.success("Saved sampling forgotten for this model.");
+      const read = forgotten && stillOn() ? await readRecommended() : null;
+      // Mid-switch the status still describes the outgoing model.
+      if (
+        forgotten &&
+        read &&
+        (read.status.active_model === modelId ||
+          read.status.model_identifier === modelId)
+      ) {
+        await store
+          .getState()
+          .returnForgottenSamplingToModel(modelId, forgotten, read.recommended);
+      }
+    });
+
+  const reset = () =>
+    run(async () => {
+      const read = await readRecommended();
+      if (!read) {
+        return;
+      }
+      const state = store.getState();
+      state.setParams({ ...state.params, ...read.recommended });
       // Otherwise the next model keeps this one's recommendation as if the user had picked it.
-      state.releasePresetEditedKeys(Object.keys(recommended));
+      state.releasePresetEditedKeys(Object.keys(read.recommended));
     });
 
   const status = samplingSaveStatus(remember, saved, current);
