@@ -240,11 +240,15 @@ def test_the_browser_agent_is_refused_and_its_panel_gets_the_blocks(store):
 
 class TestRoute:
     @pytest.fixture
-    def make(self, store):
+    def make(self, store, monkeypatch):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
 
+        import auth.policy
         import routes.settings as settings
+
+        # Accounts made by other test modules must not move the reported level.
+        monkeypatch.setattr(auth.policy, "installation_has_managed_accounts", lambda: False)
 
         def _make(account, via_api_key = False):
             app = FastAPI()
