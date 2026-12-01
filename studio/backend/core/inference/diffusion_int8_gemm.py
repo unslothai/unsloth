@@ -1106,8 +1106,6 @@ def _today_tiles(index: int) -> str:
     return f"today={cfg}+{_DEVICE_TILES.get(index, ())}+fix={_prefetch_fix_key()}"
 
 
-# index -> (watts as a string, monotonic read time): a cap set mid-process (nvidia-smi -pl) keys the next race; the
-# TTL spares an NVML init per shape of one load
 _POWER_LIMIT_W: dict = {}
 _POWER_LIMIT_TTL_S = 5.0
 
@@ -1243,7 +1241,7 @@ def _cut_cache_write(table: dict) -> None:
         import json
 
         kept = dict(list(table.items())[-_CUT_CACHE_MAX:])
-        # a kept verdict keeps its inheritance record: without it inherited buckets read as raced winners
+        # without its inheritance record, inherited buckets would read back as raced winners
         for ckey in list(kept):
             ikey = _inherit_cache_key(ckey)
             if ikey not in kept and ikey in table:

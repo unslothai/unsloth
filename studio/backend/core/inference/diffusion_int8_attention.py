@@ -1981,16 +1981,13 @@ def _median_ms(fns: dict, rounds: int = 5) -> dict:
 
 
 def _long_aligned_keys(config: dict) -> int:
-    """The first long key count that fills the last key tile: ``EVEN_K`` is a constexpr and Triton specializes ints
-    divisible by 16, so production lengths (18432) run another binary than the ragged probe's."""
+    """First long key count with a full last key tile: EVEN_K (a constexpr) makes it its own Triton binary."""
     long_keys = int(config["long_keys"])
     bn = int(select_config(config, long_keys)["bn"])
     return -(-long_keys // bn) * bn
 
 
 def _long_aligned_check(device: Any, dtype: Any, head_dim: int, config: dict, found: dict) -> None:
-    """Triton: compile the long kernels at a full last key tile too, eagerly; the layout stays verified only where it also
-    matches there bit for bit. A long-kernel failure raises (the long check fails)."""
     import torch
 
     keys = _long_aligned_keys(config)
@@ -2002,7 +1999,7 @@ def _long_aligned_check(device: Any, dtype: Any, head_dim: int, config: dict, fo
             same = torch.equal(int8_attention(q, k, v, config = {**config, "vblk": 1}), out)
         except torch.OutOfMemoryError:
             raise
-        except Exception as exc:  # noqa: BLE001 -- the layout cannot run here: channel-major stays
+        except Exception as exc:  # noqa: BLE001
             found.update(vblk_equal = False, vblk_error = repr(exc)[:300])
         else:
             found["vblk_equal"] = bool(same)
@@ -2189,7 +2186,6 @@ def _warm(index: int, dtype: Any, head_dim: int, impl: str, found: dict) -> None
         _run(q, k, v, impl, config = select_config(device_config(index, head_dim, impl), 0))
         if (found.get("long") or {}).get("ok"):
             config = device_config(index, head_dim, impl)
-            # Triton: the ragged probe length and a full last key tile are two binaries each (EVEN_K, Sk % 16)
             lengths = (int(config["long_keys"]) + LONG_PROBE_EXTRA,)
             if impl == "triton":
                 lengths += (_long_aligned_keys(config),)

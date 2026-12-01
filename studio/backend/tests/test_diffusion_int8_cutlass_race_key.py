@@ -372,8 +372,8 @@ def test_a_power_limit_change_in_this_process_reaches_the_next_load(src, monkeyp
     assert first and "power_w=72|" in first
     inits = nvml.inits
     nvml.mw = 90000
-    assert g8._cut_cache_key(0) == first and nvml.inits == inits  # within the TTL: no NVML call
-    clock[0] += 60.0  # the next load
+    assert g8._cut_cache_key(0) == first and nvml.inits == inits
+    clock[0] += 60.0
     recapped = g8._cut_cache_key(0)
     assert "power_w=90|" in recapped and recapped != first
 
@@ -384,7 +384,7 @@ def test_eviction_keeps_a_verdicts_inheritance_record(tmp_path, monkeypatch):
     ckey, skey = "card|race key", "(28672, 5376)"
     table = {g8._inherit_cache_key(ckey): {skey: {"576": 512}}, ckey: {skey: {"512": 2, "576": 2}}}
     table.update({f"other{i}": {} for i in range(g8._CUT_CACHE_MAX - 1)})
-    table[ckey] = table.pop(ckey)  # newest, its record one entry older: at the cut
+    table[ckey] = table.pop(ckey)
     g8._cut_cache_write(table)
     back = g8._cut_cache_read()
     assert ckey in back and g8._inherited_sources(back, ckey) == {skey: {"576": 512}}

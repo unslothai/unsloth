@@ -92,7 +92,6 @@ def _qkv(
 
 
 def _launches(calls):
-    """(vblk, EVEN_K) per launch: EVEN_K (keys filling the last key tile) is a constexpr, so another binary."""
     bn = int(I.select_config(_table(), 100000)["bn"])
     return [(c[2].get("vblk"), c[1] % bn == 0) for c in calls]
 
@@ -130,7 +129,6 @@ def test_long_check_records_the_bit_identical_layout(monkeypatch):
     found = _verify(monkeypatch)
     assert found["vblk_equal"] is True
     assert (0, HD, "torch.float32", "triton") in I._VBLK_VERIFIED
-    # plain long and vblk at the ragged probe length, both again at a full last key tile (EVEN_K), then sharp
     assert _launches(calls) == [(None, False), (1, False), (None, True), (1, True), (None, False)]
 
 
@@ -277,7 +275,6 @@ def test_a_restored_layout_is_warmed_before_serving(monkeypatch):
     calls = _fake_gfx1151(monkeypatch)
     found = _adopt_with_real_warm(monkeypatch, {"ok": True, "vblk_equal": True})
     assert found and (0, HD, "torch.float32", "triton") in I._VBLK_VERIFIED
-    # short, then the long kernel and the layout each at the ragged and the aligned length
     assert _launches(calls) == [(None, True), (None, False), (None, True), (1, False), (1, True)]
     calls.clear()
     I.int8_attention_impl(*_qkv(56, 9000))

@@ -353,7 +353,6 @@ def _launch(
 def _key(
     a: Any, a_scale: Any, b: Any, b_scale: Any, bias: Optional[Any], output_dtype: Any
 ) -> tuple:
-    """Keyed on Triton's JIT specialization (stride == 1, stride % 16, pointer % 16): each is its own binary."""
     return (
         a.device.index,
         _bucket(int(a.shape[0])),

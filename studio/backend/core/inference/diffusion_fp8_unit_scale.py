@@ -305,7 +305,7 @@ _FP32_OUT: dict = {}  # device index -> whether the tensorwise fp8 GEMM writes f
 
 
 def _fp32_out_runs(index: int) -> bool:
-    """An OOM during the check answers bf16 uncached: it says nothing about the card."""
+    """An OOM answers False uncached: it says nothing about the card."""
     if index not in _FP32_OUT:
         ok = False
         try:
