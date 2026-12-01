@@ -98,11 +98,17 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
     except ImportError as exc:
         raise ValueError("Video indexing needs PyAV; run `unsloth studio update`.") from exc
 
+    from PIL import Image
+
+    from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
+
     items: list[MediaItem] = []
     with _open_video(av, path) as container:
         if not container.streams.video:
             raise ValueError("The file has no video track.")
         stream = container.streams.video[0]
+        if (stream.width or 0) * (stream.height or 0) > _MAX_PIXELS:
+            raise ValueError("Video frames exceed the 40 megapixel limit.")
         if stream.duration is not None and stream.time_base is not None:
             duration = float(stream.duration * stream.time_base)
         else:
@@ -125,9 +131,11 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
                     break
             if frame is None:
                 break
-            items.append(
-                MediaItem("video", f"[Video] {label} at {_stamp(t)}", _jpeg(frame.to_image()))
+            # Phone clips store portrait as a display matrix that to_image() ignores.
+            image = apply_display_rotation(
+                frame.to_image(), display_rotation_degrees(frame, stream), Image
             )
+            items.append(MediaItem("video", f"[Video] {label} at {_stamp(t)}", _jpeg(image)))
     if not items:
         raise ValueError("No frames could be decoded from the video.")
     return items

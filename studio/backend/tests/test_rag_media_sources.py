@@ -140,6 +140,29 @@ def test_streamed_video_without_duration_is_sampled_past_the_first_frame(tmp_pat
     ]
 
 
+def test_portrait_phone_video_frames_are_upright(tmp_path):
+    import struct
+
+    from PIL import Image
+
+    pytest.importorskip("av")
+    path = tmp_path / "phone.mp4"
+    _mp4(path, seconds = 1)
+    data = bytearray(path.read_bytes())
+    # tkhd version 0: the display matrix sits 40 bytes after the version/flags word.
+    at = data.find(b"tkhd") + 4 + 40
+    data[at : at + 36] = struct.pack(">9i", 0, 0x10000, 0, -0x10000, 0, 0, 0, 0, 0x40000000)
+    path.write_bytes(data)
+    with Image.open(io.BytesIO(media.items(str(path), "phone.mp4")[0].jpeg)) as frame:
+        assert frame.size == (48, 64)
+
+
+def test_oversized_video_frames_are_refused_before_decoding(tmp_path, monkeypatch):
+    monkeypatch.setattr(media, "_MAX_PIXELS", 64 * 48 - 1)
+    with pytest.raises(ValueError, match = "megapixel"):
+        media.items(_mp4(tmp_path / "big.mp4", seconds = 1), "big.mp4")
+
+
 def test_transparent_image_keeps_its_content(tmp_path):
     from PIL import Image
 
