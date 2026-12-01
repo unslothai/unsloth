@@ -2428,6 +2428,9 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 "weights as float16 under float16 autocast (half the bytes, bitwise the same training); "
                 "UNSLOTH_FSDP2_HALF_GATHER=0 turns it off."
             )
+    _patch_accumulated_grad_guard()
+    _patch_mixed_dtype_accumulation_guard()
+    _mark_expert_groups(model)  # before half transport binds group.post_backward per instance
     from .fsdp2_reduce import install_half_transport_reduce
 
     # Opt-in: 16-bit grads cross the wire and add in float32 (half the bytes); off by default.
@@ -2437,9 +2440,6 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     from .fsdp2_vision import install_vision_dummy
 
     install_vision_dummy(model)  # mixed image / text ranks
-    _patch_accumulated_grad_guard()
-    _patch_mixed_dtype_accumulation_guard()
-    _mark_expert_groups(model)  # after the guard: the zero fill wraps it
     from .fsdp2_save import install_dcp_frozen_table_state_dict
 
     install_dcp_frozen_table_state_dict()  # Trainer / DCP checkpoints never hold a frozen lookup table

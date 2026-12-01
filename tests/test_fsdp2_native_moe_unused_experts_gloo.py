@@ -103,9 +103,9 @@ def _run(native, lora, fit, rank, world):
     return grads, int(getattr(native, "FSDP2_UNUSED_ZERO_FILLS", [0])[0])
 
 
-def _worker(rank, world, port, out, path):
+def _worker(rank, world, port, out, path, transport):
     import datetime
-    dist = _init(rank, world, port)
+    dist = _init(rank, world, port, {"UNSLOTH_FSDP2_REDUCE_TRANSPORT": transport})
     try:
         native = _load_native()
         res = {}
@@ -127,14 +127,15 @@ def _worker(rank, world, port, out, path):
         dist.destroy_process_group()
 
 
-def test_unrouted_experts_reduce_scatter_zeros(tmp_path):
+@pytest.mark.parametrize("transport", ["off", "on"])
+def test_unrouted_experts_reduce_scatter_zeros(tmp_path, transport):
     pytest.importorskip("transformers")
     pytest.importorskip("peft")
     model = _build(REPO, "AutoModelForCausalLM")
     if not isinstance(getattr(model.model.layers[0].mlp, "experts", None), torch.nn.ModuleList):
         pytest.skip("transformers 5.x: fused 3D experts always get a (zero) gradient")
     path = str(tmp_path / "moe_unused.pt")
-    payloads = _spawn(_worker, path)
+    payloads = _spawn(_worker, path, transport)
     assert payloads == ["ok"], payloads
     res = torch.load(path)
     bad = []
