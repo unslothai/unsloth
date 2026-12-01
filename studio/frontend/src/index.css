@@ -1896,8 +1896,7 @@ html.dark.render-linux:not(.no-font-smoothing):not([data-chat-font]):not([data-u
 
 /* WebKitGTK's compositor wobbles a rotating <svg> by a pixel or more when it sits off the device pixel grid;
    turn its contents instead. CSS animates SVG children from WebKitGTK 2.40, which the app already needs.
-   Not when the launch composites nothing: there the whole <svg> turns just as steadily, and turning its
-   path re-lays out the icon every frame, ~15% of the main thread per visible spinner (#20376). */
+   Not without compositing: nothing wobbles there, and turning the path re-lays out the icon every frame (#20376). */
 html.tauri.render-linux:not(.webkit-no-compositing) svg.animate-spin {
 	animation: none;
 }

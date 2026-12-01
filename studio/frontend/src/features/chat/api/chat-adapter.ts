@@ -6504,30 +6504,28 @@ export function createOpenAIStreamAdapter(
             })) ?? []);
       // A spoken reply's audio, kept apart from the text so the player renders on its own.
       let spokenReplyPart: { type: "text"; text: string } | null = null;
-      // The partial parse walks the whole text, so running it per fragment made a long script cost
-      // O(n²) on the main thread (#20376); it runs once per publish, here, so every yield path still
-      // shows the latest arguments.
-      // A live preview may skip a parse that would cost over a fifth of the time since the last one;
-      // the next publish catches up, and final builds always parse.
+      // Parsed once per publish, not per fragment: the parse walks the whole text, O(n²) per call (#20376).
+      // Live previews keep it under ~20% of the main thread; final builds always parse.
       let livePreviewBuild = false;
       let nextLiveArgsParseAt = 0;
+      const parseLiveToolArgsFor = (id: string): void => {
+        unparsedLiveArgs.delete(id);
+        const accum = liveArgsTextById.get(id);
+        const idx = toolCallParts.findIndex((p) => p.toolCallId === id);
+        const partial = accum === undefined ? null : parseLiveToolArgs(accum);
+        if (partial && idx !== -1) {
+          toolCallParts[idx] = {
+            ...toolCallParts[idx],
+            args: partial.args as ToolCallMessagePart["args"],
+            argsText: partial.argsText,
+          } as PositionedToolCallPart;
+        }
+      };
       const flushLiveToolArgs = (): void => {
         if (unparsedLiveArgs.size === 0) return;
         const startedAt = performance.now();
         if (livePreviewBuild && startedAt < nextLiveArgsParseAt) return;
-        for (const id of unparsedLiveArgs) {
-          const accum = liveArgsTextById.get(id);
-          const idx = toolCallParts.findIndex((p) => p.toolCallId === id);
-          const partial = accum === undefined ? null : parseLiveToolArgs(accum);
-          if (partial && idx !== -1) {
-            toolCallParts[idx] = {
-              ...toolCallParts[idx],
-              args: partial.args as ToolCallMessagePart["args"],
-              argsText: partial.argsText,
-            } as PositionedToolCallPart;
-          }
-        }
-        unparsedLiveArgs.clear();
+        for (const id of [...unparsedLiveArgs]) parseLiveToolArgsFor(id);
         const finishedAt = performance.now();
         nextLiveArgsParseAt = finishedAt + 4 * (finishedAt - startedAt);
       };
@@ -8121,6 +8119,8 @@ export function createOpenAIStreamAdapter(
                   }
                   useChatRuntimeStore.getState().clearToolLiveOutput(liveKey);
                   runToolLiveOutputKeys.delete(liveKey);
+                  // A cut turn ends a provisional card without tool_start: keep its unparsed argument tail.
+                  if (unparsedLiveArgs.has(id)) parseLiveToolArgsFor(id);
                   liveArgsTextById.delete(id);
                   const idx = toolCallParts.findIndex(
                     (p) => p.toolCallId === id,

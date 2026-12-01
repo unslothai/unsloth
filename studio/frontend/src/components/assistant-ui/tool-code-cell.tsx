@@ -24,13 +24,9 @@ const SHIKI_THEME = ["github-light", "github-dark"] as [
 ];
 /** Within this many px of the bottom counts as following the stream. */
 const PIN_SLACK_PX = 40;
-/** While the model writes, the script renders in blocks of this many lines keyed by their place in
- *  it: a new token changes the last block's text only, so pinning to the bottom re-lays out one block
- *  instead of the whole script on every publish (#20376). */
+/** Streaming scripts render in keyed blocks of this many lines, so a token re-lays out one block on pin (#20376). */
 export const STREAMING_BLOCK_LINES = 16;
 
-/** Splits the script into blocks aligned to STREAMING_BLOCK_LINES; each block's text is its lines
- *  joined by "\n", so the blocks read back as the script, and a short script is one block as is. */
 export function streamingBlocks(text: string): { key: number; text: string }[] {
   const lines = text.split("\n");
   const blocks: { key: number; text: string }[] = [];
