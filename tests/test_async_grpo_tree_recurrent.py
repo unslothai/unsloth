@@ -398,8 +398,7 @@ def _family_modeling(spec):
 def _compiled_copy(modeling, spec):
     # An Unsloth compiled modeling file: its own module-level `<Mixer>_forward`, wrapped by a decorator, in a separate
     # namespace that imported transformers' functions and __name__; the class forward only calls it by name.
-    # transformers >= 5.25 calls the conv / scan through module-level helpers (causal_conv1d_forward,
-    # mamba2_scan_forward; nn.Modules when `kernels` is installed): the compiled file holds its own copies of those too.
+    # transformers >= 5.25 calls causal_conv1d_forward / mamba2_scan_forward (nn.Modules with `kernels`): rebind them.
     def plain(fn):
         if isinstance(fn, torch.nn.Module):
             fn = next(

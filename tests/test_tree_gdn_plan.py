@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""_tree_gdn_plan matches a recurrent layer's family over every function its forward reaches.
-
-transformers >= 5.25 moved the gated DeltaNet / Mamba2 / LFM2 conv call out of the mixer forward into a module-level
-causal_conv1d_forward helper (an nn.Module when `kernels` is installed), so no single function names the whole
-family any more. Synthetic namespaces stand in for both layouts, so this runs on any transformers.
-"""
+"""_tree_gdn_plan matches a recurrent layer's family across the helpers its forward calls, on synthetic namespaces."""
 
 import ast
 import importlib
@@ -100,7 +95,6 @@ def test_inline_family_is_planned(ns):
 @pytest.mark.parametrize("helper_as_module", [False, True])
 def test_family_split_across_a_helper_is_planned(ns, helper_as_module):
     model, space = _modeling(HELPER, helper_as_module)
-    # No single function names both ops: the per-function check refused this layout.
     callers = ns["_tree_gdn_callers"](model, GDN[0])
     assert len(callers) == 2
     assert not any(all(n in fn.__code__.co_names for n in GDN[0]) for fn in callers)

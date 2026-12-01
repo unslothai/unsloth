@@ -383,8 +383,6 @@ def _gdn_tree_ready(model, gdns) -> bool:
         from ..models.rl import _patch_tree_recurrent_namespace, _tree_gdn_plan
     except Exception:
         return False
-    # Matched over everything each layer's forward reaches: transformers >= 5.25 calls causal_conv1d_fn from its
-    # causal_conv1d_forward helper, so the forward itself no longer names the conv.
     plan = _tree_gdn_plan(model, (_GDN_OP_NAMES,))
     if not plan:
         return False

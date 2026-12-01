@@ -6006,7 +6006,6 @@ def _tree_gdn_callers(
     # define their own copies of these forwards (the class forward calls `Qwen3_5GatedDeltaNet_forward`) and import
     # transformers' __name__, so `type(model).forward.__module__` names the stock module while the layers read the
     # compiled one.
-    # grouped = True: one list per module class (the functions that class's forward reaches), for _tree_gdn_plan.
     groups, seen_types = [], set()
     for module in model.modules():
         if type(module) in seen_types:
@@ -6036,8 +6035,7 @@ def _tree_gdn_callers(
                 if isinstance(value, types.FunctionType):
                     todo.append((value, depth + 1))
                 elif isinstance(value, torch.nn.Module):
-                    # With `kernels` installed, transformers >= 5.25's @use_kernel_forward_from_hub turns a
-                    # module-level function (causal_conv1d_forward) into an nn.Module whose forward calls it.
+                    # With `kernels` installed, transformers >= 5.25 makes helpers nn.Modules: follow their forward.
                     todo.append((getattr(type(value), "forward", None), depth + 1))
         if callers:
             groups.append(callers)
@@ -6052,11 +6050,7 @@ def _tree_gdn_callers(
 
 
 def _tree_gdn_plan(model, families):
-    # [(global namespace, names to route there)], [] when no layer reaches any name, None when a layer would scan
-    # across samples. A layer's family is matched over every function its forward reaches, not per function:
-    # transformers >= 5.25 calls causal_conv1d_fn from a causal_conv1d_forward helper (and Mamba2's chunk scan from
-    # mamba2_scan_forward), so no single function names the whole family any more. A layer that reaches only part
-    # of every family (the conv but another scan, such as KDA) is still refused.
+    # Match families per layer, not per function: transformers >= 5.25 splits a family across helpers.
     names = tuple(dict.fromkeys(name for family in families for name in family))
     plan = []
     for callers in _tree_gdn_callers(model, names, grouped = True):
@@ -6236,8 +6230,6 @@ def _unsloth_patch_tree_recurrent(original):
         families = _TREE_RECURRENT_FAMILIES.get(layer_type)
         if families is None:
             return stock
-        # Per namespace, the names its functions look up from the family their layer fully runs through. A mixer
-        # that reaches only part of a family (the conv but another scan, such as KDA) would still scan across samples.
         plan = _tree_gdn_plan(target, families)
         if plan is None:
             return False
