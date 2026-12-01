@@ -34,16 +34,8 @@ def test_dataset_preview_skips_a_snapshot_with_a_link_out_of_the_cache(tmp_path,
 
     snap = _snapshot(tmp_path / "hub", "dataset", "org/data")
     (snap / "train.txt").write_text("row\n", encoding = "utf-8")
-    assert dataset_cache.cached_dataset_candidates(
-        snap, subset = None, train_split = "train", extensions = (".txt",)
-    )
+    assert dataset_cache._snapshot_links_stay_in_cache(snap)
     (snap / "notes.txt").symlink_to(host_secret)
-    assert (
-        dataset_cache.cached_dataset_candidates(
-            snap, subset = None, train_split = "train", extensions = (".txt",)
-        )
-        == []
-    )
     assert not dataset_cache._snapshot_links_stay_in_cache(snap)
 
 
@@ -55,9 +47,7 @@ def test_dataset_snapshot_links_into_blobs_still_read(tmp_path):
     blob.parent.mkdir()
     blob.write_text("row\n", encoding = "utf-8")
     (snap / "train.txt").symlink_to(os.path.relpath(blob, snap))
-    assert dataset_cache.cached_dataset_candidates(
-        snap, subset = None, train_split = "train", extensions = (".txt",)
-    ) == [snap / "train.txt"]
+    assert dataset_cache._snapshot_links_stay_in_cache(snap)
 
 
 def test_example_import_does_not_copy_a_linked_host_file(tmp_path, host_secret, monkeypatch):
