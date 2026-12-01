@@ -299,6 +299,7 @@ from .remote_code_shims import apply_remote_code_shims
 from .grouped_linear_lora import register_grouped_linear_lora
 from . import _decode_graphs, _generic_decode_graphs, _flex_decode, _decode_row_compaction
 from .inkling2 import inkling2_owns_modelopt_quantization
+from .gguf_packed import gguf_packed_no_disk_spill
 from .loader_utils import (
     _bnb_bits_requested,
     explain_weight_conversion_error,
@@ -4413,10 +4414,21 @@ class FastBaseModel:
                 _offload_layers,
                 "does not take a state_dict; save it as a safetensors checkpoint and load that.",
             )
-        if _offload_layers and (kwargs.get("gguf_file") or kwargs.get("use_safetensors") is False):
+        _gguf_packed_offload = bool(
+            _offload_layers
+            and kwargs.get("gguf_file")
+            and kwargs.get("gguf_packed")
+            and _offload_layers != "auto"
+        )
+        if _gguf_packed_offload:
+            pass
+        elif _offload_layers and (
+            kwargs.get("gguf_file") or kwargs.get("use_safetensors") is False
+        ):
             _offload_layers = refuse_block_swap_load(
                 _offload_layers,
-                "needs a safetensors checkpoint; it does not support gguf_file or use_safetensors = False.",
+                "needs a safetensors checkpoint (or a gguf_file with gguf_packed = True and a layer count); "
+                "it does not support gguf_file or use_safetensors = False.",
             )
 
         # Offline snapshot for the loads below; not popped, so the weight load still reads local_files_only from **kwargs. See _get_effective_local_files_only.
@@ -5302,6 +5314,7 @@ class FastBaseModel:
                 ):
                     try:
                         with (
+                            gguf_packed_no_disk_spill(_gguf_packed_offload),
                             begin_block_swap_load(
                                 _offload_layers, device_map, embeddings = bool(_embedding_needed)
                             ) as (_block_swap_state),
