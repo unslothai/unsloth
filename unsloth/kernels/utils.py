@@ -1938,7 +1938,8 @@ def _shim_rows_linear(
     quant_state,
     bias = None,
 ):
-    """An fp16 bias prefers MMA, which adds it before rounding (the GEMV rounds first)."""
+    """X (M, K) 16-bit decode rows, 2 <= M <= 16 -> X @ dequant(W).T + bias as (M, 1, N), or None (dequantize).
+    The tl.dot kernel adds a bias of X's dtype before rounding; the rows GEMV adds it after."""
     M, K = X.shape
     if (
         not _SHIM_ROWS
@@ -1960,14 +1961,9 @@ def _shim_rows_linear(
     if _shim_autocast_mismatch(X) or (not compiling and _shim_rows_declined(X)):
         return None
     gemv_ok = compiling or _TRITON_GEMV_EAGER
-    fused_bias = bias if bias is not None and bias.dtype is X.dtype else None
-    mma_ok = False
-    if _SHIM_MMA:
-        mma_ok = _SHIM_MMA_OK.get(X.device.index)
-        if mma_ok is None and not compiling:
-            shim_rows_prepare()
-            mma_ok = _SHIM_MMA_OK.get(X.device.index)
-    if M <= 4 and not (fused_bias is not None and X.dtype is torch.float16 and mma_ok):
+    # Up to 4 rows stay on the GEMV with any bias: routing fp16 biases to tl.dot made 2 to 4 row decode 1.2x to
+    # 2.4x slower on Colab L4 (CUDA graphs), so a sum the bias cancels may still round to inf there.
+    if M <= 4:
         if not gemv_ok:
             return None
         # The rows GEMV reads the weight once for up to 4 rows: fastest there on T4 and L4. Under torch.compile
@@ -1978,6 +1974,13 @@ def _shim_rows_linear(
         if not compiling:
             SHIM_ROWS_STATS["gemv"] += 1
         return _add_bias(out, bias)
+    fused_bias = bias if bias is not None and bias.dtype is X.dtype else None
+    mma_ok = False
+    if _SHIM_MMA:
+        mma_ok = _SHIM_MMA_OK.get(X.device.index)
+        if mma_ok is None and not compiling:
+            shim_rows_prepare()
+            mma_ok = _SHIM_MMA_OK.get(X.device.index)
     if mma_ok:
         absmax, shape, dtype, blocksize, code, code2, absmax2, offset, blocksize2 = (
             _unpack_quant_state(quant_state)
