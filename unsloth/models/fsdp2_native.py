@@ -1473,7 +1473,8 @@ def _patch_mixed_dtype_accumulation_guard():
     return True
 
 
-# ModuleList experts: an unrouted one has no gradient, so ranks reduce-scatter different params.
+# Unrouted ModuleList experts get no grad, so ranks desync on reduce-scatter (torch 2.14 opt-in fix:
+# set_reduce_scatter_unused_params).
 _EXPERT_FQN = re.compile(r"(?:^|\.)experts\.\d+\.")
 FSDP2_UNUSED_ZERO_FILLS = [0]
 
@@ -1510,7 +1511,6 @@ def _mark_expert_groups(model):
 
 
 def _patch_zero_unused_expert_grads():
-    """Zero-fill unrouted params before a reducing post_backward, as torch 2.14 does natively."""
     try:
         FSDPParamGroup = _fsdp_private("_fsdp_param_group").FSDPParamGroup
     except Exception:

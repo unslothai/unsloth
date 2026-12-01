@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Unrouted MoE experts must still get zero gradients under FSDP2 (gloo CPU, world 2)."""
-
 import multiprocessing
 import os
 
@@ -86,7 +84,7 @@ def _reference(lora, world):
 def _run(native, lora, fit, rank, world):
     from torch.distributed.tensor import DTensor
 
-    os.environ["UNSLOTH_FSDP2_GA_SYNC"] = "skip"  # unused on one micro-batch, then the reduce
+    os.environ["UNSLOTH_FSDP2_GA_SYNC"] = "skip"
     model = _model(lora)
     native.shard_model(model, native.FSDP2Config(param_dtype = torch.float32, fit_layout = fit))
     _route(model, rank)
