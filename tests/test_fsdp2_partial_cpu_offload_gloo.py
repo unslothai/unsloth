@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Partial FSDP2 CPU offload (FSDP2Config.cpu_offload_units / UNSLOTH_FSDP2_CPU_OFFLOAD_UNITS): only the
-last N decoder units get CPUOffloadPolicy, the earlier units and the root keep theirs on the device.
-gloo CPU world of 2: which units offload, and two training steps that match full offload and no offload."""
-
 import multiprocessing
 import os
 
