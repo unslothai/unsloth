@@ -1356,15 +1356,18 @@ function restoreThreadScopedParams(params: InferenceParams): InferenceParams {
   return hasKeys(kept) ? { ...params, ...kept } : params;
 }
 
-export function chatSamplingKeys(): RecommendedSamplingKey[] {
-  return RECOMMENDED_SAMPLING_KEYS.filter(
-    (key) =>
-      isThreadScopedParamKey(key) &&
-      firstSetThreadScopedValue(
-        heldThreadScopedParamValue(key),
-        threadScopedOverride(key),
-      ) !== undefined,
-  );
+/** Keys the open chat holds; a value equal to `written` came from that writer, not the user. */
+export function chatSamplingKeys(
+  written: Partial<InferenceParams> = {},
+): RecommendedSamplingKey[] {
+  return RECOMMENDED_SAMPLING_KEYS.filter((key) => {
+    if (!isThreadScopedParamKey(key)) return false;
+    const value = firstSetThreadScopedValue(
+      heldThreadScopedParamValue(key),
+      threadScopedOverride(key),
+    );
+    return value !== undefined && !isSameThreadScopedValue(value, written[key]);
+  });
 }
 
 function withoutActiveThreadParams(

@@ -15,7 +15,10 @@ export function applyQwenThinkingParams(thinkingOn: boolean): void {
   const params = recommendedValuesForPick(
     resolveQwenThinkingParams(checkpoint, thinkingOn),
     store.activePresetSource,
-    [...store.presetEditedKeys, ...chatSamplingKeys()],
+    [
+      ...store.presetEditedKeys,
+      ...chatSamplingKeys(resolveQwenThinkingParams(checkpoint, !thinkingOn) ?? {}),
+    ],
   );
   if (params === null) {
     return;
