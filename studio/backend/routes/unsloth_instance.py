@@ -13,7 +13,7 @@ Flag sources, so an advertisement is always traceable:
 | Flag | Signal |
 |---|---|
 | tools | ``core.inference.studio_tool_loop`` present (the host runs its own tool loop) |
-| mcp | ``storage.mcp_servers_db`` present; live row count goes in ``details`` |
+| mcp | ``storage.mcp_servers_db`` present |
 | sandbox | live cached OS-isolation probe for python + terminal |
 | rag / deep_research | ``core.rag`` / ``core.research`` present |
 | compaction | ``core.inference.compaction_transcript`` present |
@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import importlib.util
 import logging
-import sys
 import threading
 import time
 from typing import Any, Iterable, Optional
@@ -86,10 +85,9 @@ def advertised_endpoints(route_paths: Iterable[str]) -> dict[str, bool]:
 
 def instance_capability_flags(
     *, probe_live: bool = True
-) -> tuple[dict[str, bool], dict[str, str], dict[str, Any]]:
-    """(flags, probe_errors, details). Each flag is independent and individually guarded."""
+) -> tuple[dict[str, bool], dict[str, str]]:
+    """(flags, probe_errors). Each flag is independent and individually guarded."""
     errors: dict[str, str] = {}
-    details: dict[str, Any] = {}
 
     def _probe(name: str, fn):
         """Runs *fn* and hands back its value; on failure records why and returns False."""
@@ -136,18 +134,9 @@ def instance_capability_flags(
         verdict = _probe("sandbox", _sandbox_verdict)
         if isinstance(verdict, dict):
             flags["sandbox"] = bool(verdict.get("isolated"))
-            details["sandbox_backend"] = verdict.get("backend", "")
         else:
             flags["sandbox"] = False
-        try:
-            from storage import mcp_servers_db
-            rows = mcp_servers_db.list_servers()
-            details["mcp_server_count"] = len(rows) if isinstance(rows, list) else 0
-        except Exception as exc:  # noqa: BLE001 - detail only
-            errors.setdefault("mcp_server_count", f"{type(exc).__name__}: {exc}"[:200])
-
-    details["platform"] = sys.platform
-    return normalize_capabilities(flags), errors, details
+    return normalize_capabilities(flags), errors
 
 
 def build_handshake(
@@ -163,9 +152,9 @@ def build_handshake(
     build-level surface (and for tests).
     """
     if probe_live:
-        flags, errors, details = capability_state()
+        flags, errors = capability_state()
     else:
-        flags, errors, details = instance_capability_flags(probe_live = False)
+        flags, errors = instance_capability_flags(probe_live = False)
     body: dict[str, Any] = {
         "object": "unsloth.instance.capabilities",
         "protocol_version": PROTOCOL_VERSION,
@@ -178,7 +167,6 @@ def build_handshake(
         "endpoints": advertised_endpoints(route_paths),
         "capabilities": flags,
         "capability_names": capability_names(flags),
-        "details": details,
     }
     if errors:
         body["probe_errors"] = errors
@@ -191,7 +179,7 @@ _flags_cache: Optional[tuple[float, dict[str, bool], dict[str, str], dict[str, A
 
 
 def capability_state(*, ttl: float = _FLAGS_TTL_S, force: bool = False):
-    """(flags, probe_errors, details), memoised.
+    """(flags, probe_errors), memoised.
 
     ``/v1/models`` runs on every picker open, so it must not re-probe each time; the same
     memo keeps the model rows and the handshake route reporting one consistent verdict.
@@ -201,7 +189,7 @@ def capability_state(*, ttl: float = _FLAGS_TTL_S, force: bool = False):
     with _flags_lock:
         cached = _flags_cache
         if cached is not None and not force and (now - cached[0]) < ttl:
-            return cached[1], cached[2], cached[3]
+            return cached[1], cached[2]
         state = instance_capability_flags(probe_live = True)
         _flags_cache = (now, *state)
         return state
@@ -209,7 +197,7 @@ def capability_state(*, ttl: float = _FLAGS_TTL_S, force: bool = False):
 
 def decorate_catalog_rows(rows: Iterable[Any]) -> list[Any]:
     """Stamp this server's own ``/v1/models`` rows with the Unsloth metadata block."""
-    flags, _, _ = capability_state()
+    flags, _ = capability_state()
     return decorate_model_rows(rows, capabilities = flags, instance_id = _instance_id())
 
 
