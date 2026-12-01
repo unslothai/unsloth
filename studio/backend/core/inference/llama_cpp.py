@@ -39110,7 +39110,6 @@ class LlamaCppBackend:
                 n_ubatch = self._n_ubatch,
                 flash_attn = self._flash_attn_enabled,
             )
-            disk_estimate = estimate
             # A save writes KV for only the cached tokens, not the whole window (#9037). Estimate at that
             # count rather than scaling, so fixed recurrent state is still counted in full.
             if estimate > 0 and filled is not None and 0 < filled < context_total:
@@ -39126,15 +39125,6 @@ class LlamaCppBackend:
                         flash_attn = self._flash_attn_enabled,
                     ),
                 )
-                # The file also holds each used slot's checkpoints. /slots does not report how many,
-                # so reserve disk for the most; the cap would reject saves that fit.
-                disk_estimate = min(
-                    disk_estimate,
-                    estimate
-                    + sum(n > 0 for n in slot_tokens)
-                    * self._slot_ctx_checkpoints
-                    * self._rollback_state_bytes(1),
-                )
             # Skip the write when the estimate alone exceeds the cap; no write-then-discard.
             if estimate > _SLOT_SAVE_MAX_BYTES:
                 logger.info(
@@ -39145,7 +39135,14 @@ class LlamaCppBackend:
                 )
                 return None
             # A 0 estimate means unknown, so require room for the whole cap.
-            required = (disk_estimate if disk_estimate > 0 else _SLOT_SAVE_MAX_BYTES) + (1 << 30)
+            required = (estimate if estimate > 0 else _SLOT_SAVE_MAX_BYTES) + (1 << 30)
+            # The file also holds each used slot's checkpoints. /slots does not report how many, so
+            # reserve disk for the most; counting them against the cap would reject saves that fit.
+            required += (
+                sum(n > 0 for n in slot_tokens or ())
+                * self._slot_ctx_checkpoints
+                * self._rollback_state_bytes(1)
+            )
             if shutil.disk_usage(save_dir).free < required:
                 logger.debug("Skipping slot save: insufficient free disk")
                 return None

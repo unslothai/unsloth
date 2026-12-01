@@ -956,14 +956,23 @@ def test_save_keeps_fixed_recurrent_state_in_estimate(monkeypatch, tmp_path):
     assert posts == []
 
 
+def test_save_free_disk_check_without_slots_endpoint(monkeypatch, tmp_path):
+    backend = _long_context_backend(tmp_path, monkeypatch)
+    backend._kv_cache_context_total = 65536  # 4 GiB, under the cap
+    _fake_disk(monkeypatch, free = 9 << 29)
+    posts = _record_posts(monkeypatch)
+    assert backend.save_slots_for_resume() is None
+    assert posts == []
+
+
 @pytest.mark.parametrize(
     "tokens, checkpoints, free_gib, saves",
     [
         ([35000, 0], 32, 7.5, False),  # 2.1 GiB KV, 4.7 of checkpoints, 1 margin
         ([35000, 0], 32, 8, True),  # the empty slot reserves none
         ([90000, 0], 32, 100, True),  # 10.2 GiB with checkpoints: the cap counts written bytes
-        ([35000, 35000], 64, 16.5, False),  # 23 GiB: never more than the whole window's 16
-        ([35000, 35000], 64, 17.5, True),
+        ([35000, 35000], 64, 23.5, False),  # 4.3 + 18.75 + 1: more than the window's 16 + 1
+        ([35000, 35000], 64, 24.5, True),
     ],
 )
 def test_save_reserves_disk_for_context_checkpoints(
