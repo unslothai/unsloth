@@ -505,6 +505,7 @@ function KnowledgeBaseDocuments({
   const { enqueue } = useUploadQueue(uploadNow, uploading, kb.id);
   const { dragging, dropProps, nativeDropTarget } = useSourceDrop({
     onItems: enqueue,
+    allowMedia: true,
   });
 
   // Deferred a tick: the hook's unmount cleanup aborts an upload started on StrictMode's first mount.

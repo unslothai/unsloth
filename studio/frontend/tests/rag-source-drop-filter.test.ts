@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -104,4 +105,15 @@ test("knowledge base and project drops accept images and videos, chat does not",
   );
   assert.deepEqual(supported, ["notes.pdf", "PHOTO.PNG"]);
   assert.deepEqual(unsupported, ["archive.zip"]);
+});
+
+test("only knowledge base drops take media; a chat's files panel stays text-only", () => {
+  const source = (name: string) =>
+    readFileSync(
+      new URL(`../src/features/rag/components/${name}`, import.meta.url),
+      "utf8",
+    );
+  assert.match(source("use-source-drop.ts"), /allowMedia = false/);
+  assert.match(source("knowledge-base-dialog.tsx"), /allowMedia: true/);
+  assert.doesNotMatch(source("thread-documents-bar.tsx"), /allowMedia/);
 });
