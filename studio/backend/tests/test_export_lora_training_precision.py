@@ -176,3 +176,25 @@ def test_lora_hub_push_keeps_training_precision(tmp_path, monkeypatch, save_dire
     config = json.loads((pushed / "adapter_config.json").read_text())
     assert {k: config.get(k) for k in KEYS} == stamp
     assert _chat_4bit(pushed) is _chat_4bit(source) is True
+
+
+def test_lora_only_export_reads_precision_from_loaded_hub_revision(tmp_path, monkeypatch):
+    model = _peft_model()
+    loaded, newer = "a" * 40, "b" * 40
+    cache = tmp_path / "hub"
+    repo = cache / "models--owner--adapter"
+    (repo / "refs").mkdir(parents = True)
+    (repo / "refs" / "main").write_text(newer)
+    _trained_adapter(repo / "snapshots" / loaded, model, STAMPS[0])
+    _trained_adapter(repo / "snapshots" / newer, model, STAMPS[1])
+    monkeypatch.setattr(hf_constants, "HF_HUB_CACHE", str(cache))
+    backend = _backend(monkeypatch, tmp_path, model, "owner/adapter")
+    backend._checkpoint_local_files_only = True
+    backend._adapter_commit = ("owner/adapter", loaded)
+    out = tmp_path / "export"
+
+    ok, message, _ = backend.export_lora_adapter(str(out))
+
+    assert ok, message
+    exported = json.loads((out / "adapter_config.json").read_text())
+    assert {k: exported.get(k) for k in KEYS} == STAMPS[0]

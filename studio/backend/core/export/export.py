@@ -944,14 +944,16 @@ def _cached_hub_adapter_commit(checkpoint_path: str) -> Optional[str]:
 _TRAINING_PRECISION_KEYS = ("unsloth_training_method", "unsloth_load_in_4bit")
 
 
-def _training_precision(checkpoint_path) -> dict:
+def _training_precision(checkpoint_path, revision: Optional[str] = None) -> dict:
     if not checkpoint_path:
         return {}
     config_path = os.path.join(checkpoint_path, "adapter_config.json")
     if not os.path.isfile(config_path):
         try:
             from huggingface_hub import try_to_load_from_cache
-            config_path = try_to_load_from_cache(checkpoint_path, "adapter_config.json")
+            config_path = try_to_load_from_cache(
+                checkpoint_path, "adapter_config.json", revision = revision
+            )
         except Exception:
             return {}
         if not isinstance(config_path, str):
@@ -3048,7 +3050,7 @@ class ExportBackend:
                 )
             return final_ggufs
 
-        precision = _training_precision(self.current_checkpoint)
+        precision = _training_precision(self.current_checkpoint, self._loaded_commit())
         output_path: Optional[str] = None
         save_dir_was_empty = False
         try:
