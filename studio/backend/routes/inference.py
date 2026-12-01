@@ -45560,10 +45560,12 @@ async def _responses_stream(
                     continue
                 if not isinstance(chunk_data, dict):
                     continue
-                # llama-server sends usage last, after every reasoning delta was fed.
-                await _add_reasoning_tokens(
-                    chunk_data.get("usage"), [translator.full_reasoning], llama_backend
-                )
+                # llama-server sends usage last, after every reasoning delta was fed. A Connection
+                # model's reasoning is not the local GGUF's to tokenize; its own usage stands.
+                if connection is None:
+                    await _add_reasoning_tokens(
+                        chunk_data.get("usage"), [translator.full_reasoning], llama_backend
+                    )
                 for event in translator.feed(chunk_data):
                     yield event
                 if translator.terminated:
