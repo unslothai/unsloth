@@ -344,6 +344,151 @@ def test_fixed_host_transport_sends_subscription_headers_and_normalizes_sse(
     assert not any("secret-token" in line for line in lines)
 
 
+def _long_reply_client(captured):
+    class FakeResponse:
+        status_code = 200
+
+        async def aiter_lines(self):
+            for index in range(2000):
+                delta = json.dumps({"type": "response.output_text.delta", "delta": f"word{index} "})
+                yield f"data: {delta}"
+            yield 'data: {"type":"response.completed","response":{}}'
+            yield "data: [DONE]"
+
+    class FakeStream:
+        async def __aenter__(self):
+            return FakeResponse()
+
+        async def __aexit__(self, *_args):
+            return False
+
+    class FakeClient:
+        def stream(self, method, url, **kwargs):
+            captured.append(kwargs["json"])
+            return FakeStream()
+
+        async def aclose(self):
+            return None
+
+    return FakeClient()
+
+
+def _streamed_text_and_finishes(lines):
+    text, finishes = "", []
+    for line in lines:
+        choice = json.loads(line.removeprefix("data: "))["choices"][0]
+        text += choice["delta"].get("content", "")
+        if choice["finish_reason"]:
+            finishes.append(choice["finish_reason"])
+    return text, finishes
+
+
+def test_codex_reply_stops_at_max_tokens():
+    captured = []
+
+    async def run():
+        client = OpenAICodexClient("secret-token", "acct-1")
+        await client._client.aclose()
+        client._client = _long_reply_client(captured)
+        lines = [
+            line
+            async for line in client.stream(
+                provider_id = "provider-1",
+                thread_id = "thread-1",
+                messages = [{"role": "user", "content": "write a long essay"}],
+                model = "gpt-5.4",
+                max_tokens = 64,
+                reasoning_effort = None,
+                tools = None,
+                tool_choice = None,
+            )
+        ]
+        await client.close()
+        return lines
+
+    text, finishes = _streamed_text_and_finishes(asyncio.run(run()))
+    assert finishes == ["length"]
+    assert 0 < len(text) // 4 <= 70
+    assert "max_output_tokens" not in captured[0]
+
+
+def test_codex_tool_loop_turn_stops_at_max_tokens():
+    from core.inference import openai_codex_tool_loop as tool_loop
+
+    captured = []
+    messages = [{"role": "user", "content": "write a long essay"}]
+
+    async def run():
+        client = OpenAICodexClient("secret-token", "acct-1")
+        await client._client.aclose()
+        client._client = _long_reply_client(captured)
+        transport = tool_loop.CodexTransport(
+            client,
+            tool_loop.CodexRunContext(
+                provider_id = "provider-1",
+                thread_id = "thread-1",
+                session_id = None,
+                messages = messages,
+                model = "gpt-5.4",
+                reasoning_effort = None,
+                max_tokens = 64,
+            ),
+        )
+        lines = [
+            line
+            async for line in transport.stream(
+                messages = messages,
+                tools = None,
+                tool_choice = None,
+                cancel_event = threading.Event(),
+            )
+        ]
+        await client.close()
+        return lines
+
+    text, finishes = _streamed_text_and_finishes(asyncio.run(run()))
+    assert finishes == ["length"]
+    assert 0 < len(text) // 4 <= 70
+
+
+@pytest.mark.parametrize(
+    ("partial", "joined"),
+    [("A famous", " word0"), ("A famous ", "word0"), ("我喜欢", "word0"), ("(", "word0")],
+)
+def test_codex_resumed_reply_continues_the_partial(partial, joined):
+    captured = []
+
+    async def run():
+        client = OpenAICodexClient("secret-token", "acct-1")
+        await client._client.aclose()
+        client._client = _long_reply_client(captured)
+        lines = [
+            line
+            async for line in client.stream(
+                provider_id = "provider-1",
+                thread_id = "thread-1",
+                messages = [
+                    {"role": "user", "content": "write a long essay"},
+                    {"role": "assistant", "content": partial},
+                ],
+                model = "gpt-5.4",
+                max_tokens = 64,
+                reasoning_effort = None,
+                tools = None,
+                tool_choice = None,
+                continue_final_message = True,
+            )
+        ]
+        await client.close()
+        return lines
+
+    text, _ = _streamed_text_and_finishes(asyncio.run(run()))
+    assert text.startswith(joined + " word1")
+    last = captured[0]["input"][-1]
+    assert last["role"] == "user"
+    assert "cut off" in json.dumps(last)
+
+
 def test_browser_state_mismatch_does_not_consume_flow(monkeypatch):
     persisted = []
     flow = OAuthFlow(
@@ -995,6 +1140,336 @@ def test_subscription_model_list_keeps_only_listable_slugs(monkeypatch):
     forget_subscription_models("provider-1")
     assert cached_subscription_models("provider-1") is None
     assert offered_subscription_model_ids("provider-1") == set()
+
+
+def _release_client(response = None, error = None):
+    class FakeClient:
+        def __init__(self):
+            self.calls = []
+
+        async def get(
+            self,
+            url,
+            headers = None,
+            timeout = None,
+        ):
+            self.calls.append(url)
+            if error is not None:
+                raise error
+            return response
+
+        async def aclose(self):
+            return None
+
+    return FakeClient()
+
+
+@pytest.fixture
+def live_release_lookup(monkeypatch, tmp_path):
+    monkeypatch.delenv("UNSLOTH_CODEX_CLIENT_VERSION", raising = False)
+    monkeypatch.setattr(codex_client, "_client_version_cache", None)
+    saved = tmp_path / "codex_client_version.json"
+    monkeypatch.setattr(codex_client, "_client_version_path", lambda: saved)
+    return saved
+
+
+def test_client_version_follows_the_latest_codex_release(monkeypatch, live_release_lookup):
+    """A newer release lifts client_version, else the catalog hides models it gates on minimal_client_version."""
+    fake = _release_client(httpx.Response(200, json = {"name": "@openai/codex", "version": "9.1.0"}))
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: fake)
+
+    assert asyncio.run(codex_client.codex_client_version()) == "9.1.0"
+    assert asyncio.run(codex_client.codex_client_version()) == "9.1.0"
+    assert fake.calls == [codex_auth.OPENAI_CODEX_RELEASE_URL]
+
+
+@pytest.mark.parametrize(
+    "response, error",
+    [
+        (httpx.Response(200, json = {"version": "0.1.0"}), None),
+        (httpx.Response(200, json = {"version": "0.180.0-alpha.3"}), None),
+        (httpx.Response(200, json = ["0.180.0"]), None),
+        (httpx.Response(200, text = "<html>"), None),
+        (httpx.Response(503, json = {"version": "0.180.0"}), None),
+        (None, httpx.ConnectError("offline")),
+    ],
+    ids = ["older", "prerelease", "not-an-object", "not-json", "unavailable", "offline"],
+)
+def test_client_version_falls_back_to_the_bundled_floor(
+    monkeypatch, live_release_lookup, response, error
+):
+    fake = _release_client(response, error)
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: fake)
+
+    assert (
+        asyncio.run(codex_client.codex_client_version()) == codex_auth.OPENAI_CODEX_CLIENT_VERSION
+    )
+
+
+def test_client_version_retries_a_failed_lookup_within_minutes(monkeypatch, live_release_lookup):
+    offline = _release_client(error = httpx.ConnectError("offline"))
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: offline)
+    now = time.time()
+    monkeypatch.setattr(codex_client.time, "time", lambda: now)
+    assert (
+        asyncio.run(codex_client.codex_client_version()) == codex_auth.OPENAI_CODEX_CLIENT_VERSION
+    )
+
+    online = _release_client(httpx.Response(200, json = {"version": "9.1.0"}))
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: online)
+    monkeypatch.setattr(codex_client.time, "time", lambda: now + 11 * 60)
+    assert asyncio.run(codex_client.codex_client_version()) == "9.1.0"
+
+
+def test_client_version_force_asks_npm_again(monkeypatch, live_release_lookup):
+    """The settings reload must see a Codex release from minutes ago, not wait out the hour."""
+    first = _release_client(httpx.Response(200, json = {"version": "9.1.0"}))
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: first)
+    assert asyncio.run(codex_client.codex_client_version()) == "9.1.0"
+
+    second = _release_client(httpx.Response(200, json = {"version": "9.2.0"}))
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: second)
+    assert asyncio.run(codex_client.codex_client_version()) == "9.1.0"
+    assert second.calls == []
+    assert asyncio.run(codex_client.codex_client_version(force = True)) == "9.2.0"
+    assert second.calls == [codex_auth.OPENAI_CODEX_RELEASE_URL]
+
+
+def test_client_version_failed_refresh_keeps_the_last_release(monkeypatch, live_release_lookup):
+    online = _release_client(httpx.Response(200, json = {"version": "9.1.0"}))
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: online)
+    assert asyncio.run(codex_client.codex_client_version()) == "9.1.0"
+
+    offline = _release_client(error = httpx.ConnectError("offline"))
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: offline)
+    # Dropping to the bundled floor here would hide every model released since it.
+    assert asyncio.run(codex_client.codex_client_version(force = True)) == "9.1.0"
+
+
+def _gated_release_client(
+    gate,
+    response = None,
+    error = None,
+):
+    class FakeClient:
+        async def get(
+            self,
+            url,
+            headers = None,
+            timeout = None,
+        ):
+            await gate.wait()
+            if error is not None:
+                raise error
+            return response
+
+        async def aclose(self):
+            return None
+
+    return FakeClient()
+
+
+@pytest.mark.parametrize(
+    "later_response, later_error",
+    [
+        (None, httpx.ConnectError("offline")),
+        (httpx.Response(200, json = {"version": "9.1.0"}), None),
+    ],
+    ids = ["later-lookup-fails", "later-lookup-reads-an-older-release"],
+)
+def test_overlapping_lookups_keep_the_newest_release(
+    monkeypatch, live_release_lookup, later_response, later_error
+):
+    """Two model-list reads past the expiry overlap; the one that finishes last must not cache the
+    expired 9.1.0 (or a stale mirror's answer) over the 9.2.0 the other just read."""
+    monkeypatch.setattr(codex_client, "_client_version_cache", (0.0, "9.1.0"))
+
+    async def run():
+        first_gate, later_gate = asyncio.Event(), asyncio.Event()
+        clients = iter(
+            [
+                _gated_release_client(first_gate, httpx.Response(200, json = {"version": "9.2.0"})),
+                _gated_release_client(later_gate, later_response, later_error),
+            ]
+        )
+        monkeypatch.setattr(codex_client, "_create_http_client", lambda: next(clients))
+        first = asyncio.create_task(codex_client.codex_client_version())
+        later = asyncio.create_task(codex_client.codex_client_version())
+        for _ in range(3):
+            await asyncio.sleep(0)
+        first_gate.set()
+        first_version = await first
+        later_gate.set()
+        return first_version, await later
+
+    assert asyncio.run(run()) == ("9.2.0", "9.2.0")
+    assert codex_client._client_version_cache[1] == "9.2.0"
+    assert json.loads(live_release_lookup.read_text()) == {"version": "9.2.0"}
+
+
+def test_reload_waiting_on_npm_commits_its_newer_catalog(monkeypatch, live_release_lookup):
+    """A reload asks npm for 9.2.0 while a plain listing starts on the cached 9.1.0; the reload shows
+    gpt-6.3, so its catalog must be the one committed, else saving gpt-6.3 is refused."""
+    monkeypatch.setattr(codex_client, "_client_version_cache", (time.time() + 3600, "9.1.0"))
+    forget_subscription_models("provider-race")
+
+    class FakeClient:
+        def __init__(self, gate):
+            self.gate = gate
+
+        async def get(
+            self,
+            url,
+            headers = None,
+            params = None,
+            timeout = None,
+        ):
+            if url == codex_auth.OPENAI_CODEX_RELEASE_URL:
+                await self.gate.wait()
+                return httpx.Response(200, json = {"version": "9.2.0"})
+            slugs = ["gpt-6.2-sol"]
+            if params == {"client_version": "9.2.0"}:
+                slugs.insert(0, "gpt-6.3")
+            return httpx.Response(
+                200, json = {"models": [{"slug": slug, "visibility": "list"} for slug in slugs]}
+            )
+
+        async def aclose(self):
+            return None
+
+    async def run():
+        gate = asyncio.Event()
+        monkeypatch.setattr(codex_client, "_create_http_client", lambda: FakeClient(gate))
+        reload = asyncio.create_task(
+            list_subscription_models("provider-race", "secret-token", "acct-1", force = True)
+        )
+        for _ in range(3):
+            await asyncio.sleep(0)
+        await list_subscription_models("provider-race", "secret-token", "acct-1")
+        gate.set()
+        return await reload
+
+    shown = asyncio.run(run())
+    assert [model["id"] for model in shown] == ["gpt-6.3", "gpt-6.2-sol"]
+    assert offered_subscription_model_ids("provider-race") == {"gpt-6.3", "gpt-6.2-sol"}
+    forget_subscription_models("provider-race")
+
+
+def test_disconnect_during_the_release_lookup_retires_the_read(monkeypatch, live_release_lookup):
+    """The lookup runs before the read holds a ticket; a disconnect then must still stop it from
+    re-offering the dropped account's slugs or clearing the stale marker."""
+    forget_subscription_models("provider-gone")
+
+    class FakeClient:
+        def __init__(self, gate):
+            self.gate = gate
+
+        async def get(
+            self,
+            url,
+            headers = None,
+            params = None,
+            timeout = None,
+        ):
+            if url == codex_auth.OPENAI_CODEX_RELEASE_URL:
+                await self.gate.wait()
+                return httpx.Response(200, json = {"version": "9.2.0"})
+            return httpx.Response(
+                200, json = {"models": [{"slug": "gpt-6.2-sol", "visibility": "list"}]}
+            )
+
+        async def aclose(self):
+            return None
+
+    async def run():
+        gate = asyncio.Event()
+        monkeypatch.setattr(codex_client, "_create_http_client", lambda: FakeClient(gate))
+        read = asyncio.create_task(
+            list_subscription_models("provider-gone", "secret-token", "acct-1", force = True)
+        )
+        for _ in range(3):
+            await asyncio.sleep(0)
+        forget_subscription_models("provider-gone")
+        codex_client.mark_subscription_catalog_stale("provider-gone")
+        gate.set()
+        return await read
+
+    asyncio.run(run())
+    assert offered_subscription_model_ids("provider-gone") == set()
+    assert cached_subscription_models("provider-gone") is None
+    assert codex_client.subscription_catalog_stale("provider-gone")
+    forget_subscription_models("provider-gone")
+
+
+def test_client_version_survives_a_restart_with_npm_down(monkeypatch, live_release_lookup):
+    """A restart while npm is down must not shrink the catalog: the smaller plan catalog is saved and
+    sends to a model it drops are refused."""
+    online = _release_client(httpx.Response(200, json = {"version": "9.1.0"}))
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: online)
+    assert asyncio.run(codex_client.codex_client_version()) == "9.1.0"
+    assert json.loads(live_release_lookup.read_text()) == {"version": "9.1.0"}
+
+    monkeypatch.setattr(codex_client, "_client_version_cache", None)
+    offline = _release_client(error = httpx.ConnectError("offline"))
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: offline)
+    assert asyncio.run(codex_client.codex_client_version()) == "9.1.0"
+
+
+@pytest.mark.parametrize(
+    "saved",
+    ['{"version": "0.1.0"}', '{"version": "latest"}', "not json", '["9.1.0"]'],
+    ids = ["below-the-bundled-floor", "malformed", "not-json", "not-an-object"],
+)
+def test_client_version_ignores_an_unusable_saved_release(monkeypatch, live_release_lookup, saved):
+    live_release_lookup.write_text(saved)
+    offline = _release_client(error = httpx.ConnectError("offline"))
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: offline)
+    assert (
+        asyncio.run(codex_client.codex_client_version()) == codex_auth.OPENAI_CODEX_CLIENT_VERSION
+    )
+
+
+def test_client_version_env_override_skips_the_lookup(monkeypatch, live_release_lookup):
+    fake = _release_client(httpx.Response(200, json = {"version": "9.1.0"}))
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: fake)
+    monkeypatch.setenv("UNSLOTH_CODEX_CLIENT_VERSION", "0.170.0")
+    assert asyncio.run(codex_client.codex_client_version()) == "0.170.0"
+    assert fake.calls == []
+
+    # A malformed override is ignored rather than sent upstream, which answers it with a 400.
+    monkeypatch.setenv("UNSLOTH_CODEX_CLIENT_VERSION", "latest")
+    assert asyncio.run(codex_client.codex_client_version()) == "9.1.0"
+
+
+def test_subscription_model_list_sends_the_resolved_client_version(monkeypatch):
+    fake = _models_response({"models": [{"slug": "gpt-6.2-sol", "visibility": "list"}]})
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: fake)
+    monkeypatch.setenv("UNSLOTH_CODEX_CLIENT_VERSION", "0.180.0")
+    forget_subscription_models("provider-version")
+
+    asyncio.run(list_subscription_models("provider-version", "secret-token", "acct-1"))
+
+    assert fake.calls[0][1] == {"client_version": "0.180.0"}
+    forget_subscription_models("provider-version")
+
+
+def test_subscription_model_reload_forces_the_release_lookup(monkeypatch):
+    seen = []
+
+    async def resolve(*, force = False):
+        seen.append(force)
+        return codex_auth.OPENAI_CODEX_CLIENT_VERSION
+
+    fake = _models_response({"models": [{"slug": "gpt-6.2-sol", "visibility": "list"}]})
+    monkeypatch.setattr(codex_client, "_create_http_client", lambda: fake)
+    monkeypatch.setattr(codex_client, "codex_client_version", resolve)
+    forget_subscription_models("provider-reload")
+
+    asyncio.run(list_subscription_models("provider-reload", "secret-token", "acct-1"))
+    asyncio.run(list_subscription_models("provider-reload", "secret-token", "acct-1", force = True))
+
+    assert seen == [False, True]
+    forget_subscription_models("provider-reload")
 
 
 def test_subscription_catalog_is_dropped_when_the_account_changes(monkeypatch):

@@ -6,6 +6,7 @@ import {
   DEFAULT_TARGET_LANGUAGE,
   findTranslateLanguage,
   suggestedTargetLanguage,
+  translatesLanguage,
 } from "./languages";
 import {
   CHAT_TRANSLATE_MODEL,
@@ -15,6 +16,7 @@ import {
   type TranslateModelId,
   type TranslatePromptKind,
   isTranslateModelId,
+  migrateTranslateModelId,
   parseCustomTranslateModel,
   translateModelKey,
   translatePromptKind,
@@ -42,13 +44,14 @@ import {
 
 const PREFS_KEY = "unsloth_translate_prefs";
 const HISTORY_KEY = "unsloth_translate_history";
-const RECENT_TARGETS = 3;
+const RECENT_LANGUAGES = 3;
 export const AUTO_SOURCE = "auto";
 export const TRANSLATE_SOURCE_MAX_CHARS = 50_000;
 
 export type TranslatePrefs = {
   from: string;
   target: string;
+  recentSources: string[];
   recentTargets: string[];
   modelId: TranslateModelId;
   customModel: CustomTranslateModel | null;
@@ -58,6 +61,7 @@ export type TranslatePrefs = {
   customPrompts: Partial<Record<TranslatePromptKind, string>>;
   autoTranslate: boolean;
   saveHistory: boolean;
+  keepNames: boolean;
 };
 
 export type TranslateError =
@@ -70,6 +74,7 @@ type Result = {
   target: string;
   mode: TranslateMode;
   tone: TranslateTone;
+  keepNames: boolean;
   modelKey: string;
   custom: string | null;
   customName: string | null;
@@ -84,12 +89,16 @@ type TranslateState = {
   error: TranslateError | null;
   result: Result | null;
   attempt: Result | null;
+  /** The browser's storage had no room for the shown translation's history entry. */
+  historyUnsaved: boolean;
   /** Models that served a translation this session: translating as you type never starts a download. */
   readyModels: string[];
   setSource: (source: string) => void;
   setPrefs: (patch: Partial<TranslatePrefs>) => void;
+  setFrom: (from: string) => void;
   setTarget: (target: string) => void;
-  swap: () => void;
+  /** `detected` stands in for an automatic source. */
+  swap: (detected?: string | null) => void;
   outputToSource: () => void;
   /** `auto` runs come from typing: each replaces the draft's previous auto entry in the history. */
   translate: (options?: { auto?: boolean }) => Promise<void>;
@@ -119,27 +128,70 @@ function writeJson(key: string, value: unknown): boolean {
   }
 }
 
+export function languageTabs(
+  current: string,
+  recent: readonly string[],
+): string[] {
+  if (current === AUTO_SOURCE || recent.includes(current)) return [...recent];
+  return [current, ...recent].slice(0, RECENT_LANGUAGES);
+}
+
+function withLanguage(tabs: string[], code: string): string[] {
+  return tabs.includes(code)
+    ? tabs
+    : [code, ...tabs].slice(0, RECENT_LANGUAGES);
+}
+
+export function translatesWithDedicated(
+  prefs: Pick<TranslatePrefs, "modelId" | "customModel">,
+): boolean {
+  return (
+    translatePromptKind(
+      translatePromptModel(prefs.modelId, prefs.customModel),
+    ) === "dedicated"
+  );
+}
+
+const suggestedTarget = () =>
+  typeof navigator === "undefined"
+    ? DEFAULT_TARGET_LANGUAGE
+    : suggestedTargetLanguage(navigator.languages ?? []);
+
+/** Switching to Hy-MT drops a chat-only pick; the recent tabs keep it for the next chat model. */
+function fitLanguages(prefs: TranslatePrefs): TranslatePrefs {
+  if (!translatesWithDedicated(prefs)) return prefs;
+  const fits = (code: string) => translatesLanguage(code, true);
+  const from =
+    prefs.from === AUTO_SOURCE || fits(prefs.from) ? prefs.from : AUTO_SOURCE;
+  const target = fits(prefs.target)
+    ? prefs.target
+    : (prefs.recentTargets.find(fits) ?? suggestedTarget());
+  return from === prefs.from && target === prefs.target
+    ? prefs
+    : { ...prefs, from, target };
+}
+
 function loadPrefs(): TranslatePrefs {
   const saved = (readJson(PREFS_KEY) ?? {}) as Partial<TranslatePrefs>;
   const known = (code: unknown): code is string =>
     typeof code === "string" && findTranslateLanguage(code) !== undefined;
   const customModel = parseCustomTranslateModel(saved.customModel);
-  return {
+  const savedModel = migrateTranslateModelId(saved.modelId);
+  return fitLanguages({
     from: known(saved.from) ? saved.from : AUTO_SOURCE,
-    target: known(saved.target)
-      ? saved.target
-      : typeof navigator === "undefined"
-        ? DEFAULT_TARGET_LANGUAGE
-        : suggestedTargetLanguage(navigator.languages ?? []),
+    target: known(saved.target) ? saved.target : suggestedTarget(),
+    recentSources: Array.isArray(saved.recentSources)
+      ? saved.recentSources.filter(known).slice(0, RECENT_LANGUAGES)
+      : [],
     recentTargets: Array.isArray(saved.recentTargets)
-      ? saved.recentTargets.filter(known).slice(0, RECENT_TARGETS)
+      ? saved.recentTargets.filter(known).slice(0, RECENT_LANGUAGES)
       : [],
     modelId:
-      isTranslateModelId(saved.modelId) &&
+      isTranslateModelId(savedModel) &&
       // The menu no longer offers "the model picked in Chat".
-      saved.modelId !== CHAT_TRANSLATE_MODEL &&
-      (saved.modelId !== CUSTOM_TRANSLATE_MODEL || customModel)
-        ? saved.modelId
+      savedModel !== CHAT_TRANSLATE_MODEL &&
+      (savedModel !== CUSTOM_TRANSLATE_MODEL || customModel)
+        ? savedModel
         : DEFAULT_TRANSLATE_MODEL,
     customModel,
     mode: TRANSLATE_MODES.includes(saved.mode as TranslateMode)
@@ -159,19 +211,20 @@ function loadPrefs(): TranslatePrefs {
     ),
     autoTranslate: saved.autoTranslate === true,
     saveHistory: saved.saveHistory !== false,
-  };
+    keepNames: saved.keepNames === true,
+  });
 }
 
+/** Drops the oldest entries until the rest fits; null when not even the newest fits, leaving storage as it was. */
 function saveHistory(
   history: TranslateHistoryEntry[],
-): TranslateHistoryEntry[] {
-  let kept = history;
-  // A full storage drops the oldest half until the rest fits, but never writes over it with nothing.
-  while (!writeJson(HISTORY_KEY, kept)) {
-    if (kept.length <= 1) return history;
-    kept = kept.slice(0, Math.floor(kept.length / 2));
+): TranslateHistoryEntry[] | null {
+  const least = Math.min(1, history.length);
+  for (let keep = history.length; keep >= least; keep -= 1) {
+    const kept = history.slice(0, keep);
+    if (writeJson(HISTORY_KEY, kept)) return kept;
   }
-  return kept;
+  return null;
 }
 
 const storedHistory = () => parseHistory(readJson(HISTORY_KEY));
@@ -183,6 +236,7 @@ function resultOf(source: string, prefs: TranslatePrefs): Result {
     target: prefs.target,
     mode: prefs.mode,
     tone: prefs.tone,
+    keepNames: prefs.keepNames,
     modelKey: translateModelKey(prefs.modelId, prefs.customModel),
     custom: customPromptOf(prefs),
     customName:
@@ -209,6 +263,7 @@ export function translatePromptOptions(
     | "modelId"
     | "customModel"
     | "customPrompts"
+    | "keepNames"
   >,
 ): TranslatePromptOptions | null {
   const target = findTranslateLanguage(prefs.target);
@@ -219,6 +274,8 @@ export function translatePromptOptions(
     mode: prefs.mode,
     tone: prefs.tone,
     custom: customPromptOf(prefs),
+    keepNames: prefs.keepNames,
+    sourceCode: prefs.from === AUTO_SOURCE ? null : prefs.from,
   };
 }
 
@@ -252,6 +309,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   error: null,
   result: null,
   attempt: null,
+  historyUnsaved: false,
   readyModels: [],
 
   setSource: (source) => {
@@ -271,9 +329,20 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   },
 
   setPrefs: (patch) => {
-    const prefs = { ...get().prefs, ...patch };
+    const prefs = fitLanguages({ ...get().prefs, ...patch });
     set({ prefs });
     writeJson(PREFS_KEY, prefs);
+  },
+
+  setFrom: (from) => {
+    const { prefs } = get();
+    if (from === prefs.from) return;
+    // The shown tabs: Detect must not drop one saved before recentSources.
+    const shown = languageTabs(prefs.from, prefs.recentSources);
+    get().setPrefs({
+      from,
+      recentSources: from === AUTO_SOURCE ? shown : withLanguage(shown, from),
+    });
   },
 
   setTarget: (target) => {
@@ -281,23 +350,24 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     if (target === prefs.target) return;
     get().setPrefs({
       target,
-      recentTargets: [
-        prefs.target,
-        ...prefs.recentTargets.filter((code) => code !== target),
-      ]
-        .filter((code, index, all) => all.indexOf(code) === index)
-        .slice(0, RECENT_TARGETS),
+      recentTargets: withLanguage(
+        languageTabs(prefs.target, prefs.recentTargets),
+        target,
+      ),
     });
   },
 
-  swap: () => {
+  swap: (detected) => {
     const state = get();
     const { prefs, output, phase, result } = state;
-    if (prefs.from === AUTO_SOURCE || phase) return;
+    const from = prefs.from === AUTO_SOURCE ? detected : prefs.from;
+    if (!from || !findTranslateLanguage(from) || phase) return;
+    // Text already in the target: swapping would leave automatic detection with nothing to do.
+    if (prefs.from === AUTO_SOURCE && from === prefs.target) return;
     // Only a finished translation of the current draft replaces it; an edit is never lost.
     const current = output && result !== null && !translationIsStale(state);
-    get().setPrefs({ from: prefs.target });
-    get().setTarget(prefs.from);
+    get().setFrom(prefs.target);
+    get().setTarget(from);
     if (current) {
       set({
         source: clipText(output, TRANSLATE_SOURCE_MAX_CHARS),
@@ -312,7 +382,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   outputToSource: () => {
     const { output, result, attempt, prefs, phase } = get();
     if (!output || phase) return;
-    get().setPrefs({ from: (result ?? attempt)?.target ?? prefs.target });
+    get().setFrom((result ?? attempt)?.target ?? prefs.target);
     set({
       source: clipText(output, TRANSLATE_SOURCE_MAX_CHARS),
       output: "",
@@ -387,26 +457,40 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       const state = get();
       // Onto the stored list, not this window's: another window may have added entries since.
       let history = state.history;
+      let historyUnsaved = false;
       if (state.prefs.saveHistory) {
         const stored = storedHistory();
         const previous = stored[0];
+        const from = prefs.from === AUTO_SOURCE ? null : prefs.from;
+        const settings = JSON.stringify([
+          request.modelKey,
+          request.mode,
+          request.tone,
+          request.keepNames,
+          request.custom,
+        ]);
         const replaces =
           auto &&
           previous !== undefined &&
           previous.id === autoEntryId &&
           previous.target === prefs.target &&
+          previous.from === from &&
+          previous.settings === settings &&
           sameDraft(previous.source, source);
         const rest = replaces ? stored.slice(1) : stored;
         const added = addHistoryEntry(rest, {
           source,
           output,
           target: prefs.target,
-          from: prefs.from === AUTO_SOURCE ? null : prefs.from,
+          from,
           model,
+          settings,
         });
         if (added[0] !== rest[0]) {
-          autoEntryId = auto ? added[0].id : null;
-          history = saveHistory(added);
+          const saved = saveHistory(added);
+          if (saved) autoEntryId = auto ? added[0].id : null;
+          history = saved ?? stored;
+          historyUnsaved = saved === null;
         } else {
           history = stored;
         }
@@ -416,6 +500,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         output,
         result: request,
         history,
+        historyUnsaved,
         readyModels: state.readyModels.includes(request.modelKey)
           ? state.readyModels
           : [...state.readyModels, request.modelKey],
@@ -461,26 +546,31 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
 
   restore: (entry) => {
     get().stop();
-    if (findTranslateLanguage(entry.target)) get().setTarget(entry.target);
-    get().setPrefs({
-      from:
-        entry.from && findTranslateLanguage(entry.from)
-          ? entry.from
-          : AUTO_SOURCE,
-    });
-    const shown = resultOf(entry.source, get().prefs);
+    const target = findTranslateLanguage(entry.target) ? entry.target : null;
+    const from =
+      entry.from && findTranslateLanguage(entry.from)
+        ? entry.from
+        : AUTO_SOURCE;
+    if (target) get().setTarget(target);
+    get().setFrom(from);
+    const attempt = resultOf(entry.source, get().prefs);
+    // Hy-MT2 may refuse the saved languages: the output keeps them and reads as stale, while
+    // `attempt` matches the settings so translating as you type does not replace it.
     set({
       source: entry.source,
       output: entry.output,
       error: null,
-      result: shown,
-      attempt: shown,
+      result: { ...attempt, from, ...(target ? { target } : {}) },
+      attempt,
+      historyUnsaved: false,
     });
   },
 
   removeHistory: (id) => {
     set({
-      history: saveHistory(storedHistory().filter((entry) => entry.id !== id)),
+      history:
+        saveHistory(storedHistory().filter((entry) => entry.id !== id)) ??
+        storedHistory(),
     });
   },
 
@@ -505,6 +595,7 @@ export function translationIsStale(
       result.target !== prefs.target ||
       result.mode !== prefs.mode ||
       result.tone !== prefs.tone ||
+      result.keepNames !== prefs.keepNames ||
       result.custom !== customPromptOf(prefs) ||
       result.modelKey !== translateModelKey(prefs.modelId, prefs.customModel))
   );

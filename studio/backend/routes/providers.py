@@ -10,6 +10,7 @@ import json
 import re
 import time
 import uuid
+from contextlib import closing
 from typing import Optional
 from urllib.parse import urlsplit
 
@@ -51,6 +52,7 @@ from core.inference.external_provider import (
 )
 
 from core.inference import openai_codex_auth, openai_codex_client
+from routes import github_copilot_auth
 from core.inference.provider_model_capabilities import (
     MODEL_CAPABILITY_PROVIDERS,
     MODELS_DEV_URL,
@@ -179,9 +181,15 @@ _SHARED_READ_ONLY = "This connection is shared by the installation owner. Only t
 
 
 def _request_extra_headers(payload, via_api_key: bool) -> dict[str, str]:
-    if "extra_headers" in getattr(payload, "model_fields_set", set()):
-        return normalize_provider_extra_headers(payload.extra_headers)
     provider_id = getattr(payload, "provider_id", None)
+    # A shared connection sends the owner's key: only the owner's saved headers go with it.
+    sent_headers = "extra_headers" in getattr(payload, "model_fields_set", set())
+    if sent_headers and (
+        not provider_id
+        or payload.encrypted_api_key
+        or providers_db.get_own_provider(provider_id) is not None
+    ):
+        return normalize_provider_extra_headers(payload.extra_headers)
     # Saved headers can carry credentials: same gate as the saved key.
     if not provider_id or payload.encrypted_api_key or via_api_key:
         return {}
@@ -193,7 +201,16 @@ def _request_extra_headers(payload, via_api_key: bool) -> dict[str, str]:
 
 
 def _provider_response(row: dict, *, hide_headers: bool = False) -> ProviderResponse:
-    has_api_key = credential_secrets.provider_api_key_saved(row["id"])
+    if row["provider_type"] == "github_copilot":
+        auth_status = github_copilot_auth.auth_status(row["id"])
+        has_api_key = auth_status == "connected"
+    else:
+        has_api_key = credential_secrets.provider_api_key_saved(row["id"])
+        auth_status = (
+            openai_codex_auth.auth_status(row["id"])
+            if row["provider_type"] == "openai_codex"
+            else ("connected" if has_api_key else "disconnected")
+        )
     return ProviderResponse(
         id = row["id"],
         provider_type = row["provider_type"],
@@ -209,16 +226,19 @@ def _provider_response(row: dict, *, hide_headers: bool = False) -> ProviderResp
         ),
         is_enabled = bool(row["is_enabled"]),
         has_api_key = has_api_key,
-        auth_kind = ("chatgpt_oauth" if row["provider_type"] == "openai_codex" else "api_key"),
-        auth_status = (
-            openai_codex_auth.auth_status(row["id"])
-            if row["provider_type"] == "openai_codex"
-            else ("connected" if has_api_key else "disconnected")
-        ),
+        auth_kind = (get_provider_info(row["provider_type"]) or {}).get("auth_kind", "api_key"),
+        auth_status = auth_status,
         models = row.get("models") or [],
         available_models = row.get("available_models") or [],
         max_output_tokens = row.get("max_output_tokens"),
         auto_compact_tokens = row.get("auto_compact_tokens"),
+        auto_compact_percent = row.get("auto_compact_percent"),
+        auto_compact_percent_by_model = row.get("auto_compact_percent_by_model") or {},
+        compaction_mode = (
+            row.get("compaction_mode")
+            if row.get("compaction_mode") in ("summary", "rolling", "checkpoint")
+            else None
+        ),
         shared = bool(row.get("shared")),
         shared_by_owner = bool(row.get("shared_by_owner")),
         created_at = row["created_at"],
@@ -237,9 +257,14 @@ def _validate_share_request(
         raise HTTPException(
             status_code = 403, detail = "Only the installation owner can share connections."
         )
-    if provider_type == "openai_codex":
+    if provider_type in ("openai_codex", "github_copilot"):
         raise HTTPException(
-            status_code = 400, detail = "A ChatGPT subscription connection cannot be shared."
+            status_code = 400,
+            detail = (
+                "A ChatGPT subscription connection cannot be shared."
+                if provider_type == "openai_codex"
+                else "A Copilot subscription connection cannot be shared."
+            ),
         )
     if providers_db.base_url_carries_credential(base_url):
         # Other accounts are shown the base URL, so a credential inside it would be shared too.
@@ -270,6 +295,12 @@ def _validate_provider_auth_contract(
     persisted_models: list[str] | None = None,
     validated_account: str | None = None,
 ) -> None:
+    if info.get("auth_kind") == "github_oauth":
+        if encrypted_api_key or clear_api_key:
+            raise HTTPException(400, "Use GitHub sign-in to manage this subscription credential.")
+        if base_url is not None and base_url.rstrip("/") != info["base_url"]:
+            raise HTTPException(400, "GitHub Copilot subscription routing is fixed.")
+        return
     if info.get("auth_kind") != "chatgpt_oauth":
         return
     if encrypted_api_key or clear_api_key:
@@ -307,10 +338,14 @@ def _validate_max_output_tokens_contract(
     value: Optional[int] = None,
 ) -> None:
     """Rejects a non-null override on ChatGPT subscriptions, where the output cap is fixed."""
-    if field_was_set and value is not None and provider_type == "openai_codex":
+    if field_was_set and value is not None and provider_type in ("openai_codex", "github_copilot"):
         raise HTTPException(
             status_code = 400,
-            detail = "ChatGPT subscriptions use a fixed Max Tokens limit.",
+            detail = (
+                "ChatGPT subscriptions use a fixed Max Tokens limit."
+                if provider_type == "openai_codex"
+                else "Copilot subscriptions do not support a Max Tokens override."
+            ),
         )
 
 
@@ -342,11 +377,16 @@ async def list_registry(
     it saw before and cannot render them as duplicate dropdown options.
     OAuth rows need ``include_hidden`` or ``include_oauth``.
     """
-    return list_available_providers(
+    entries = list_available_providers(
         include_hidden = include_hidden,
         include_oauth = include_oauth,
         catalog_models = cached_catalog_models(),
     )
+    if not github_copilot_auth._client_id() and not any(
+        row["provider_type"] == "github_copilot" for row in providers_db.list_providers()
+    ):
+        entries = [e for e in entries if e["provider_type"] != "github_copilot"]
+    return entries
 
 
 @router.get("/pricing")
@@ -364,7 +404,17 @@ def list_provider_configs(
 ):
     """List all saved provider configurations."""
     rows = providers_db.list_providers()
-    return [_provider_response(row, hide_headers = via_api_key) for row in rows]
+    responses = [_provider_response(row, hide_headers = via_api_key) for row in rows]
+    return [
+        response
+        for response in responses
+        if not (
+            response.provider_type == "github_copilot"
+            and response.auth_status == "disconnected"
+            and not response.models
+            and not response.available_models
+        )
+    ]
 
 
 @router.post("/", response_model = ProviderResponse, status_code = 201)
@@ -434,6 +484,9 @@ async def create_provider_config(
             extra_headers = payload.extra_headers,
             shared = payload.shared,
             auto_compact_tokens = payload.auto_compact_tokens,
+            compaction_mode = payload.compaction_mode,
+            auto_compact_percent = payload.auto_compact_percent,
+            auto_compact_percent_by_model = payload.auto_compact_percent_by_model,
         )
         try:
             if api_key:
@@ -535,6 +588,9 @@ async def update_provider_config(
         "available_models",
         "max_output_tokens",
         "auto_compact_tokens",
+        "auto_compact_percent",
+        "auto_compact_percent_by_model",
+        "compaction_mode",
         "api_type",
         "reasoning_config",
         "extra_headers",
@@ -575,6 +631,14 @@ async def update_provider_config(
             metadata_updates["max_output_tokens"] = payload.max_output_tokens
         if "auto_compact_tokens" in payload.model_fields_set:
             metadata_updates["auto_compact_tokens"] = payload.auto_compact_tokens
+        if "compaction_mode" in payload.model_fields_set:
+            metadata_updates["compaction_mode"] = payload.compaction_mode
+        if "auto_compact_percent" in payload.model_fields_set:
+            metadata_updates["auto_compact_percent"] = payload.auto_compact_percent
+        if "auto_compact_percent_by_model" in payload.model_fields_set:
+            metadata_updates["auto_compact_percent_by_model"] = (
+                payload.auto_compact_percent_by_model or {}
+            )
         if reasoning_config_requested:
             metadata_updates["reasoning_config"] = (
                 payload.reasoning_config.model_dump()
@@ -593,6 +657,9 @@ async def update_provider_config(
         available_models = existing.get("available_models") or [],
         max_output_tokens = existing.get("max_output_tokens"),
         auto_compact_tokens = existing.get("auto_compact_tokens"),
+        auto_compact_percent = existing.get("auto_compact_percent"),
+        auto_compact_percent_by_model = existing.get("auto_compact_percent_by_model") or {},
+        compaction_mode = existing.get("compaction_mode"),
         api_type = existing.get("api_type", "chat_completions"),
         reasoning_config = existing.get("reasoning_config"),
         extra_headers = existing.get("extra_headers") or {},
@@ -620,6 +687,9 @@ async def update_provider_config(
             if written is None and field not in {
                 "max_output_tokens",
                 "auto_compact_tokens",
+                "auto_compact_percent",
+                "auto_compact_percent_by_model",
+                "compaction_mode",
                 "reasoning_config",
                 "extra_headers",
             }:
@@ -684,7 +754,9 @@ async def migrate_provider_api_key(
 ):
     """Insert a browser legacy key only when this provider has no saved key."""
     require_ui_session(via_api_key)
-    _own_provider_or_error(provider_id)
+    row = _own_provider_or_error(provider_id)
+    if row["provider_type"] == "github_copilot":
+        raise HTTPException(400, "Use GitHub sign-in to manage this subscription credential.")
     api_key = resolve_provider_api_key_or_400(
         None, payload.encrypted_api_key, allow_saved_key = False
     )
@@ -704,12 +776,21 @@ async def delete_provider_config(
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """Idempotently delete a saved provider and its installation credential."""
-    if providers_db.get_own_provider(provider_id) is None:
+    own_provider = providers_db.get_own_provider(provider_id)
+    if own_provider is None:
         if providers_db.is_owner_shared_provider(provider_id):
             raise HTTPException(status_code = 403, detail = _SHARED_READ_ONLY)
         if account_access.managed_account():
             raise HTTPException(status_code = 404, detail = "Provider config not found")
     require_ui_session(via_api_key)
+    if own_provider is not None and own_provider["provider_type"] == "github_copilot":
+        async with github_copilot_auth.provider_write_guard(provider_id):
+            with current_credential_write(credential):
+                with closing(credential_secrets.get_connection()) as conn, conn:
+                    github_copilot_auth.delete_credentials(provider_id, connection = conn)
+                    providers_db.delete_provider(provider_id, connection = conn)
+        return
+
     await openai_codex_auth.cancel_provider_flows(provider_id)
     credential_secrets.get_or_create_credential_encryption_key()
 
@@ -776,7 +857,8 @@ def _bind_saved_provider_target(payload):
     """Use the saved provider's endpoint whenever its saved credential may be used."""
     if not payload.provider_id or payload.encrypted_api_key:
         return payload
-    config = providers_db.get_provider(payload.provider_id)
+    own = providers_db.get_own_provider(payload.provider_id)
+    config = own if own is not None else providers_db.get_provider(payload.provider_id)
     if config is None:
         raise HTTPException(
             status_code = 404,
@@ -791,11 +873,19 @@ def _bind_saved_provider_target(payload):
         "provider_type": config["provider_type"],
         "api_type": config.get("api_type", "chat_completions"),
     }
+    if (
+        own is not None
+        and config["provider_type"] == "custom"
+        and "api_type" in payload.model_fields_set
+    ):
+        update["api_type"] = payload.api_type
     # Pinning the saved endpoint keeps a saved credential off other hosts; a keyless row has none to protect, so an
     # edited base URL is used as sent.
+    # Another account's row is always pinned: whether its key is saved is itself a read that can fail.
     if (
         not payload.base_url
-        or config["provider_type"] == "openai_codex"
+        or own is None
+        or config["provider_type"] in ("openai_codex", "github_copilot")
         or credential_secrets.provider_api_key_saved(config["id"])
     ):
         update["base_url"] = config["base_url"]
@@ -907,12 +997,20 @@ async def _test_custom_provider_connectivity(
                 async def consume_response_stream():
                     nonlocal received_response, model_failure
                     async for line in response_stream:
-                        if line.startswith("data: ") and line[6:].strip() != "[DONE]":
-                            event = json.loads(line[6:])
+                        if line.startswith("data:") and line[5:].strip() != "[DONE]":
+                            try:
+                                event = json.loads(line[5:])
+                            except json.JSONDecodeError:
+                                continue
+                            if not isinstance(event, dict):
+                                continue
                             received_response = received_response or bool(event.get("choices"))
                             if event.get("error"):
-                                model_failure = event["error"].get(
-                                    "message", "Responses request failed"
+                                err = event["error"]
+                                model_failure = (
+                                    err.get("message", "Responses request failed")
+                                    if isinstance(err, dict)
+                                    else str(err)
                                 )
 
                 try:
@@ -1102,11 +1200,18 @@ async def test_provider(
             detail = f"Unknown provider type: {payload.provider_type}",
         )
 
-    api_key = resolve_provider_api_key_or_400(
-        payload.provider_id,
-        payload.encrypted_api_key,
-        allow_saved_key = not via_api_key,
-    )
+    if payload.provider_type == "github_copilot":
+        api_key = await github_copilot_auth.resolve_access(
+            payload.provider_id,
+            payload.encrypted_api_key,
+            allow_saved_key = not via_api_key,
+        )
+    else:
+        api_key = resolve_provider_api_key_or_400(
+            payload.provider_id,
+            payload.encrypted_api_key,
+            allow_saved_key = not via_api_key,
+        )
 
     base_url = payload.base_url or info["base_url"]
     if payload.provider_type == "custom":
@@ -1498,11 +1603,18 @@ async def list_provider_models(
             detail = f"Unknown provider type: {payload.provider_type}",
         )
 
-    api_key = resolve_provider_api_key_or_400(
-        payload.provider_id,
-        payload.encrypted_api_key,
-        allow_saved_key = not via_api_key,
-    )
+    if payload.provider_type == "github_copilot":
+        api_key = await github_copilot_auth.resolve_access(
+            payload.provider_id,
+            payload.encrypted_api_key,
+            allow_saved_key = not via_api_key,
+        )
+    else:
+        api_key = resolve_provider_api_key_or_400(
+            payload.provider_id,
+            payload.encrypted_api_key,
+            allow_saved_key = not via_api_key,
+        )
 
     if info.get("model_list_mode") == "curated":
         return [
@@ -1627,3 +1739,6 @@ async def list_provider_models(
         ) from None
     finally:
         await client.close()
+
+
+router.include_router(github_copilot_auth.router)

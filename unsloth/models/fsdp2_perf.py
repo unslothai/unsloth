@@ -71,7 +71,6 @@ def _device_free_bytes(device = None):
 
 
 def _resident_bytes(params, device):
-    """Bytes of `params` already stored on `device`."""
     if device is None:
         return 0
     target = torch.device(device)
@@ -148,8 +147,7 @@ def plan_fsdp2_layout(
     except ValueError:
         free_fraction = default_free_fraction
     model_bytes = layout.frozen_bytes + layout.trainable_bytes
-    # Fits = the whole model uses at most a fraction of one device; CPU offload keeps the sharded
-    # layout.
+    # Fits: the model uses at most a fraction of one device; CPU offload keeps sharded layout.
     forced = os.environ.get("UNSLOTH_FSDP2_LAYOUT", "auto").strip().lower()
     if fits is None and forced in ("fit", "sharded"):
         fits = forced == "fit"
@@ -242,8 +240,7 @@ def apply_fsdp2_prefetch(
     forward_depth = 1,
     backward_depth = 1,
 ):
-    """Explicit prefetch: forward gathers blocks i+1..i+forward_depth while i runs, backward gathers
-    i-1..i-backward_depth (NeMo Automodel defaults to forward 1 / backward 2)."""
+    """Prefetch i+1..i+forward_depth ahead, i-1..i-backward_depth behind (NeMo defaults 1 / 2)."""
     units = [u for u in units if hasattr(u, "set_modules_to_forward_prefetch")]
     for i, unit in enumerate(units):
         ahead = units[i + 1 : i + 1 + forward_depth]
@@ -294,6 +291,21 @@ def _skip_forward_prefetch_in_backward(unit, ahead):
     unit._unsloth_recompute_prefetch_hooked = True
 
 
+# Explicit prefetch depth of the sharded layout's current-stream gathers (fsdp2_native, untied frozen io tables
+# kept whole): two units ahead in forward and behind in backward. 2x T4, Qwen3-8B 16-bit LoRA, GA 4: 21.0 s/step
+# at one, 19.4 at two (+0.36 GiB peak).
+SHARDED_PREFETCH_DEPTH = 2
+
+
+def sharded_prefetch_depths():
+    """(forward, backward) depths for the sharded layout's explicit prefetch: UNSLOTH_FSDP2_PREFETCH_FWD / _BWD,
+    else SHARDED_PREFETCH_DEPTH (1 restores one ahead / behind)."""
+    return (
+        _env_int("UNSLOTH_FSDP2_PREFETCH_FWD", SHARDED_PREFETCH_DEPTH),
+        _env_int("UNSLOTH_FSDP2_PREFETCH_BWD", SHARDED_PREFETCH_DEPTH),
+    )
+
+
 def _env_int(name, default):
     try:
         return max(1, int(os.environ.get(name, default)))
@@ -316,6 +328,7 @@ def shard_model_layout(
     forward_prefetch = 0,
     backward_prefetch = 0,
     shard_kwargs = None,
+    offload_units = None,
 ):
     """fully_shard each unit then the root following `layout`. Returns the units that were wrapped.
 
@@ -348,8 +361,15 @@ def shard_model_layout(
             own = own | {p for p in module.parameters() if p in extra_ignored}
         return own or None
 
-    def _wrap(module, reshard, ignored):
+    def _wrap(
+        module,
+        reshard,
+        ignored,
+        offload = True,
+    ):
         kw = dict(kwargs)
+        if not offload:
+            kw.pop("offload_policy", None)
         if ignored:
             kw["ignored_params"] = ignored
         fully_shard_fn(module, reshard_after_forward = reshard, **kw)
@@ -362,19 +382,21 @@ def shard_model_layout(
             targets.append((unit, ignored))
     wrapped = []
     last = len(targets) - 1
+    partial = offload_policy is not None and offload_units is not None
+    first_offloaded = len(targets) - max(0, int(offload_units)) if partial else 0
     for i, (unit, ignored) in enumerate(targets):
         reshard = reshard_last_block if i == last else layout.reshard_after_forward
         if unit_reshard_after_forward is not None:
             chosen = unit_reshard_after_forward(i, unit)
             reshard = reshard if chosen is None else chosen
-        _wrap(unit, reshard, ignored)
+        _wrap(unit, reshard, ignored, offload = i >= first_offloaded)
         wrapped.append(unit)
     for unit in [] if layout.root_only else extra_units:
         ignored = _ignored(unit)
         if _has_managed_params(unit, ignored):
-            _wrap(unit, layout.reshard_after_forward, ignored)
+            _wrap(unit, layout.reshard_after_forward, ignored, offload = not partial)
     # The root holds embeddings / final norm / lm_head; it is used again first in backward.
-    _wrap(model, False, _ignored(model))
+    _wrap(model, False, _ignored(model), offload = not partial)
     if len(wrapped) > 1:
         if forward_prefetch > 0 or backward_prefetch > 0:
             apply_fsdp2_prefetch(wrapped, forward_prefetch, backward_prefetch)

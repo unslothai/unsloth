@@ -185,6 +185,9 @@ function loadExporters(
     getChatAgentsMd: async () => EMPTY_AGENTS_MD,
     EMPTY_AGENTS_MD,
     useChatRuntimeStore: { getState: () => ({ activeProjectId: "openInComposer" }) },
+    useGlobalSystemPromptStore: {
+      getState: () => ({ systemPrompt: "", systemVariables: "" }),
+    },
     isThreadIncognito: () => false,
     settleThreadScopedSettingsForCopy: async () => {},
     threadScopedDefault: (key: string) => INSTALLATION_DEFAULTS[key],

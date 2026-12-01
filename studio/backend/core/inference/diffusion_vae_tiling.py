@@ -68,9 +68,8 @@ def axis_weights(
     margin: int = MARGIN_LATENTS,
     ramp: int = RAMP_LATENTS,
 ) -> list:
-    """Per-tile fp32 blend weights along one axis, summing to 1 at every pixel: 0 within ``margin`` latents of a
-    shared edge, linear over the next ``ramp``. Overlaps >= 16 put every pixel >= 8 latents inside some tile, so a
-    margin under 8 keeps the sum positive."""
+    """Per-tile fp32 blend weights along one axis, summing to 1 per pixel: 0 within margin latents
+    of an edge, linear over ramp; with overlap >= 16, margin under 8 keeps the sum positive."""
     size = min(tile, length) * scale
     build = float64_device(device)
     pos = (torch.arange(size, dtype = torch.float64, device = build) + 0.5) / scale
@@ -112,8 +111,9 @@ DECODE_MIB_PER_LATENT_BY_CLASS = {
     "AutoencoderKLFlux2": (0.17, 0.09),
 }
 DECODE_MIB_PER_LATENT_BY_RATIO = {8: (0.27, 0.18), 16: (1.7, 0.43), 32: (1.3, 1.3)}
-# Strip decode 16-bit peak = slope MiB per latent + four strip buffers; bounds measured tiles 48-256 (L4, A100, T4).
-DECODE_STRIPS_MIB_PER_LATENT_BY_CLASS = {"AutoencoderKLFlux2": 0.048}
+# Strip decode 16-bit peak = slope MiB per latent + four strip buffers (measured 48-256);
+# AutoencoderKL matches FLUX.2's largest pass; a larger one scales the slope (diffusion_vae_strips).
+DECODE_STRIPS_MIB_PER_LATENT_BY_CLASS = {"AutoencoderKLFlux2": 0.048, "AutoencoderKL": 0.048}
 DECODE_MIB_PER_LATENT = 1.7
 DECODE_MIB_RATIO = 16
 FREE_FRACTION = 0.75
@@ -238,9 +238,8 @@ def choose_tiles(
     overlap: int = OVERLAP_LATENTS,
     stock_tile: int = 0,
 ) -> tuple[int, int]:
-    """Tile (height, width) in latents within ``max_area`` (at least the floor tile). Stock tiles under the floor:
-    fewest decoded latents. Stock tile == floor (AutoencoderKL, FLUX.2 edge sliver): fewest calls, then largest
-    tile, never decoding more latents per side than stock (1600 px: two 120-latent tiles, not 128 + 104 + 8)."""
+    """Tile in latents within max_area, at least the floor; stock under the floor: fewest decoded
+    latents; stock == floor: fewest calls, then largest tile, never more per side than stock."""
     floor = (min(tile, height), min(tile, width))
     if max_area is None or max_area <= floor[0] * floor[1]:
         max_area = floor[0] * floor[1]
@@ -313,9 +312,7 @@ def host_budget_disabled() -> bool:
 
 
 def _host_free_mib(vae: Any, z: Any) -> Optional[tuple[float, float]]:
-    """``_free_mib`` for a CPU / MPS decode: the planner's safe budget of the live reading (MPS: available RAM and
-    Metal's working set less what Metal holds; CPU: available RAM; each less the planner reserve), after the fp32
-    output accumulator. None elsewhere, under the kill switch, or with no reading."""
+    """Host free MiB for a CPU/MPS decode, net of planner reserve and fp32 output accumulator; else None."""
     kind = getattr(getattr(z, "device", None), "type", None)
     if kind not in ("cpu", "mps") or host_budget_disabled():
         return None
@@ -366,6 +363,14 @@ def _strips(vae: Any) -> bool:
         return False
 
 
+def _strips_slope(vae: Any) -> float:
+    """The class's strip slope, scaled up for a decoder whose largest pass per latent exceeds the measured one's."""
+    from .diffusion_vae_strips import _REF_PASS_ELEMS_PER_LATENT, largest_pass_elems
+
+    slope = DECODE_STRIPS_MIB_PER_LATENT_BY_CLASS[type(vae).__name__]
+    return slope * max(1.0, largest_pass_elems(vae.decoder, 1, 1) / _REF_PASS_ELEMS_PER_LATENT)
+
+
 def strips_decode_mib(vae: Any, z: Any, height: int, width: int) -> Optional[float]:
     """16-bit peak MiB of the strip decode of a (height, width) latent tile, or None when that decode would not take
     the strip path (not engaged, fp32, or a tile small enough that its largest pass fits in one strip)."""
@@ -377,7 +382,7 @@ def strips_decode_mib(vae: Any, z: Any, height: int, width: int) -> Optional[flo
         strip = strip_elems(z.device)
         if largest_pass_elems(vae.decoder, height, width) < 2 * strip:
             return None
-        slope = DECODE_STRIPS_MIB_PER_LATENT_BY_CLASS[type(vae).__name__]
+        slope = _strips_slope(vae)
         return slope * int(height) * int(width) + 4 * strip * 2 / 2**20
     except Exception:  # noqa: BLE001
         return None
@@ -391,7 +396,7 @@ def _strips_tile_area(vae: Any, z: Any, budget_mib: float) -> Optional[int]:
         from .diffusion_vae_strips import strip_elems
 
         const = 4 * strip_elems(z.device) * 2 / 2**20
-        area = int((budget_mib - const) / DECODE_STRIPS_MIB_PER_LATENT_BY_CLASS[type(vae).__name__])
+        area = int((budget_mib - const) / _strips_slope(vae))
         side = int(area**0.5)
         return area if area > 0 and strips_decode_mib(vae, z, side, side) is not None else None
     except Exception:  # noqa: BLE001
@@ -424,8 +429,7 @@ def decode_tile_budget(vae: Any, z: Any) -> Optional[int]:
         return cap
     try:
         _, tile, _ = _geometry(vae)
-        # Stock tile == floor: grow only into device-free memory; decoding out of the allocator cache stalled on
-        # flushes (FLUX.1 1600 px, 8 GB tier: 0.21 s vs stock 0.08).
+        # Stock == floor: grow only into free VRAM; allocator-cache decodes stall on flushes.
         stock_tile = vae.__dict__.get("_unsloth_wide_stock_tile") or (stock_tiles(vae) or (0, 0))[0]
         large_stock = stock_tile >= tile > TILE_LATENTS
         free = _free_mib(vae, z, cached = not large_stock)
@@ -603,8 +607,7 @@ def stock_tiles(vae: Any) -> Optional[tuple[int, int]]:
 
 
 def stock_layout_ok(stock: tuple[int, int], height: int, width: int) -> bool:
-    """Whether every stock tile is >= 32 latents and every overlap >= 16. diffusers starts a tile every ``tile -
-    overlap`` latents until the canvas ends, so the last tile can be a sliver (8 latents on a 200-latent side)."""
+    """Whether stock tile >= 32 latents, overlap >= 16; diffusers' last tile can be a sliver."""
     tile, overlap = stock
     if tile < TILE_LATENTS or overlap < OVERLAP_LATENTS:
         return False
@@ -696,7 +699,6 @@ def _log_stock_fallback(vae: Any, reason: str) -> None:
 
 
 def _log_full_map_once(vae: Any, engaged: bool, reason: str) -> None:
-    """Log once per VAE and outcome which decode a FLUX.2-class tiled request took, and why."""
     logger = vae.__dict__.get("_unsloth_wide_logger")
     seen = vae.__dict__.setdefault("_unsloth_full_map_logged", set())
     if logger is None or engaged in seen:
@@ -721,8 +723,8 @@ def full_map_decode(
     z: Any,
     return_dict: bool = True,
 ) -> Any:
-    """FLUX.2-class whole-map decode when its peak fits ``FREE_FRACTION`` of free memory (per-tile GroupNorm stats
-    shift colour); None to tile."""
+    """Whole-map decode of a VAE ``strips.full_map_ok`` reproduces, when its peak fits ``FREE_FRACTION`` of free
+    memory (per-tile GroupNorm stats shift colour); None to tile."""
     try:
         import torch
 
