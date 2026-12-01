@@ -4926,11 +4926,13 @@ def update_trusted_tool_folders_setting(
 
 
 def _network_firewall_response(stored: dict) -> NetworkFirewallResponse:
+    from auth.policy import installation_has_managed_accounts
     from core.inference import os_sandbox
-    return NetworkFirewallResponse(
-        **stored,
-        level = "locked" if os_sandbox.network_confinement_available() else "watched",
-    )
+
+    # Managed accounts run under their own confinement, which holds code to the checkpoint only by
+    # its environment, so the installation as a whole is watched.
+    locked = not installation_has_managed_accounts() and os_sandbox.network_confinement_available()
+    return NetworkFirewallResponse(**stored, level = "locked" if locked else "watched")
 
 
 @_owner_settings_router.get("/network-firewall", response_model = NetworkFirewallResponse)

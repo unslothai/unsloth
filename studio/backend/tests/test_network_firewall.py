@@ -295,6 +295,18 @@ class TestRoute:
         with make(OWNER) as client:
             assert client.get("/network-firewall").json()["level"] == "watched"
 
+    def test_an_installation_with_managed_accounts_says_it_only_watches(self, make, monkeypatch):
+        import auth.policy
+        from core.inference import os_sandbox
+
+        monkeypatch.setattr(os_sandbox, "network_confinement_available", lambda: True)
+        monkeypatch.setattr(auth.policy, "installation_has_managed_accounts", lambda: True)
+        with make(OWNER) as client:
+            assert client.get("/network-firewall").json()["level"] == "watched"
+        monkeypatch.setattr(auth.policy, "installation_has_managed_accounts", lambda: False)
+        with make(OWNER) as client:
+            assert client.get("/network-firewall").json()["level"] == "locked"
+
     def test_recent_connections_are_listed_newest_first_per_website(self, make):
         from state import network_requests
 
