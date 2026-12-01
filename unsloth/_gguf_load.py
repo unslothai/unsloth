@@ -190,6 +190,29 @@ def load_gguf_tokenizer_if_missing(
     hub_kwargs = {k: v for k, v in hub_kwargs.items() if v is not None}
     if local_files_only:
         hub_kwargs["local_files_only"] = True
-    return AutoTokenizer.from_pretrained(
+    tokenizer = AutoTokenizer.from_pretrained(
         model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
     )
+    return _drop_tokens_outside_the_gguf(tokenizer)
+
+
+def _drop_tokens_outside_the_gguf(tokenizer):
+    """transformers' GGUF tokenizer adds its class defaults (GPT-2's `<|endoftext|>` on Llama 3) as new tokens past
+    the file's vocabulary. The embedding is then resized for them, and every LoRA save carries a full copy of it that
+    llama.cpp's converter refuses. Drop the added tokens whose id lies outside the file's own vocabulary."""
+    import json
+
+    try:
+        backend = tokenizer.backend_tokenizer
+        size = backend.get_vocab_size(with_added_tokens = False)
+        state = json.loads(backend.to_str())
+        kept = [t for t in state["added_tokens"] if t["id"] < size]
+        extra = [t["content"] for t in state["added_tokens"] if t["id"] >= size]
+        roles = getattr(tokenizer, "special_tokens_map", {})
+        if not extra or any(t in roles.values() for t in extra):
+            return tokenizer
+        state["added_tokens"] = kept
+        tokenizer._tokenizer = type(backend).from_str(json.dumps(state))
+    except Exception:
+        pass
+    return tokenizer
