@@ -19620,6 +19620,8 @@ class DiffusionBackend:
             "conditioning": conditioning_capabilities(state.family, _state_workflows(state)),
             "supports_lora": lora_reason is None,
             "lora_unavailable_reason": lora_reason,
+            # Adapters run unfolded beside the TP shards at any quant (no load-time bake): the chat may offer them.
+            "tp_lora": _tp2_carries_loras_on(state.pipe),
             # Only Speed=Auto's 3rd-image compile blocks LoRA: a reload stays eager until then.
             "lora_after_reload": lora_load_ok
             and compiled
@@ -19699,15 +19701,19 @@ def _grouped_form_status(pipe: Any) -> Optional[dict]:
         return None
 
 
+def _tp2_carries_loras_on(pipe: Any) -> bool:
+    from .diffusion_tp2 import carries_loras
+    return carries_loras(getattr(pipe, "transformer", None))
+
+
 def _lora_load_block_reason(pipe: Any) -> Optional[str]:
     """Why this load's transformer cannot carry adapters whatever the family and quant allow, or None."""
-    from .diffusion_tp2 import carries_loras as _tp2_carries_loras
     from .diffusion_tp2 import lora_block_reason as _tp2_lora_block
 
     tp_block = _tp2_lora_block(pipe)
     if tp_block:
         return tp_block
-    if _tp2_carries_loras(getattr(pipe, "transformer", None)):
+    if _tp2_carries_loras_on(pipe):
         # adapters run beside the shards' own layers (diffusion_tp2.lora_view), whatever their storage
         return None
     if _small_host_int8(pipe):

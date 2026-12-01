@@ -1706,12 +1706,42 @@ def _layer_refusal(layer: Any, name: str) -> Optional[str]:
     return None
 
 
+def adapter_file_refusal(path: Any) -> Optional[str]:
+    """Why a safetensors adapter file cannot run as shard side branches (``check_loras``, read from the header
+    only), or None. An unreadable header is refused: the chat offers only what it can vouch for."""
+    import json
+    import struct
+
+    try:
+        with open(path, "rb") as f:
+            (n,) = struct.unpack("<Q", f.read(8))
+            keys = [k for k in json.loads(f.read(n)) if k != "__metadata__"]
+    except Exception:  # noqa: BLE001
+        return "its file header could not be read"
+    for key in keys:
+        if ".lokr_" in key:
+            return "it is a LoKR adapter"
+        if "lora_magnitude_vector" in key or key.endswith(".dora_scale"):
+            return "it is a DoRA adapter"
+        if key.endswith((".lora_B.bias", ".lora_up.bias")):
+            return "it carries a LoRA bias"
+    return None
+
+
 def check_loras(transformer: Any) -> None:
     """Raise ``ValueError`` when an adapter on the skeleton cannot run on the shards; call before rendering with it."""
     stack = _tp_stack(transformer) if carries_loras(transformer) else None
     skel = None if stack is None else stack.__dict__.get(_SKEL_ATTR)
     if skel is None:
         return
+    for i, blk in enumerate(skel):
+        for name, m in blk.named_modules():
+            if type(m).__name__ == "KronLinear":
+                # sync_loras only slices PEFT LoRA layers: LoKR would silently not run
+                raise ValueError(
+                    "tensor parallelism cannot run this adapter: "
+                    f"transformer_blocks.{i}.{name} is a LoKR adapter (plain LoRA on a Linear only)"
+                )
     layers = _tuner_layers(skel)
     for i, name, layer in layers:
         why = _layer_refusal(layer, f"transformer_blocks.{i}.{name}")

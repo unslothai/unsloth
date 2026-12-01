@@ -19,7 +19,10 @@ torch = pytest.importorskip("torch")
 diffusers = pytest.importorskip("diffusers")
 peft = pytest.importorskip("peft")
 if not hasattr(diffusers, "Krea2Transformer2DModel"):
-    pytest.skip("diffusers without Krea 2", allow_module_level = True)
+    pytest.skip(
+        reason = "this diffusers has no Krea2Transformer2DModel to build the tiny model",
+        allow_module_level = True,
+    )
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_diffusion_tp2_krea2 import BLOCKS, CPU2, _inputs, _model, _run  # noqa: E402
@@ -289,8 +292,10 @@ def test_studio_lora_gates_follow_the_switch(monkeypatch):
     _ref, tp = _pair()
     pipe = SimpleNamespace(transformer = tp)
     assert backend_mod._lora_load_block_reason(pipe) is None
+    assert backend_mod._tp2_carries_loras_on(pipe)  # status ``tp_lora``: the chat offers adapters
     monkeypatch.setenv(tp2.TP_LORA_ENV, "0")
     assert tp2.TP_LORA_ENV in (backend_mod._lora_load_block_reason(pipe) or "")
+    assert not backend_mod._tp2_carries_loras_on(pipe)
 
 
 def test_backend_request_path_on_a_tp_load(monkeypatch, tmp_path):
@@ -333,4 +338,34 @@ def test_backend_request_path_on_a_tp_load(monkeypatch, tmp_path):
     assert tp2.status(tp)["lora_layers"] == BLOCKS * len(_PATHS) * 2
     backend._apply_loras_with_tp_view(state, [], threading.Event())
     assert tp2.status(tp)["lora_layers"] == 0 and pipe._unsloth_loras == ()
+    assert torch.equal(_run(tp), base)
+
+
+def test_lokr_is_refused_not_silently_dropped(tmp_path):
+    """LoKR wraps the skeleton layer in a KronLinear, which the shards never run: refuse it instead of rendering
+    without it."""
+    from safetensors.torch import save_file
+
+    from core.inference import diffusion_lora_files as lora_files
+
+    _ref, tp = _pair()
+    base = _run(tp)
+    q = _ref.transformer_blocks[0].attn.to_q
+    stem = "transformer.transformer_blocks.0.attn.to_q"
+    path = str(tmp_path / "kron.safetensors")
+    save_file(
+        {
+            f"{stem}.lokr_w1": torch.randn(2, 2),
+            f"{stem}.lokr_w2": torch.randn(q.out_features // 2, q.in_features // 2),
+            f"{stem}.alpha": torch.tensor(1.0),
+        },
+        path,
+    )
+    assert tp2.adapter_file_refusal(path) == "it is a LoKR adapter"
+    pipe = _Pipe(tp)
+    with tp2.lora_view(tp):
+        lora_files.load_adapter(pipe, path, "k", "krea-2")
+        with pytest.raises(ValueError, match = "LoKR"):
+            tp2.check_loras(tp)
+        lora_files.unload_adapters(pipe)
     assert torch.equal(_run(tp), base)
