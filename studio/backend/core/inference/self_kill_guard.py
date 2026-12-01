@@ -21,7 +21,7 @@ _MAX_DEPTH = 3
 _PIPELINE_TOKENS = frozenset({"|", "|&", "(", ")"})
 _PAYLOAD_FLAGS = frozenset({"-c", "/c", "/k", "-lc", "-ic", "-ec", "-command", "-cmd"})
 _ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*=")
-# Words that run the command after them (with their options in between), shell keywords included.
+# Words that run a command after them; shell keywords count too.
 _WRAPPERS = frozenset(
     {
         "sudo",
@@ -63,7 +63,6 @@ _WRAPPERS = frozenset(
     }
 )
 _INTERPRETERS = frozenset({"bash", "sh", "zsh", "dash", "cmd", "powershell", "pwsh", "wsl", "py"})
-# Counts, durations, priorities and cpu masks between a wrapper and its command.
 _NUMERIC_RE = re.compile(r"(0x[0-9a-f]+|[0-9][0-9.,:-]*[smhd]?)", re.IGNORECASE)
 _WRAPPER_VALUE_OPTIONS = {
     "sudo": ("-u", "-g", "-c", "-d", "-h", "-p", "-r", "-t", "-u"),
@@ -80,7 +79,6 @@ _WRAPPER_VALUE_OPTIONS = {
     "wsl": ("-d", "-u", "--distribution", "--user", "--cd"),
 }
 _PAYLOAD_WORDS = frozenset({"eval", "invoke-expression", "iex", "powershell", "pwsh"})
-# Python calls that hand a string or argv to the OS.
 _PY_EXEC_CALLS = frozenset(
     {
         "system",
@@ -136,7 +134,6 @@ def _discover() -> Protected:
                 name = proc.name().lower()
             except psutil.Error:
                 continue
-            # Parent launchers (venv python stub, unsloth.exe) die with the server, so protect them too.
             if index == 0 or "python" in name or "unsloth" in name:
                 names.add(name)
                 try:
@@ -209,7 +206,6 @@ def _flag(arg: str) -> str:
     return arg.lower().lstrip("/-") if arg[:1] in "/-" else ""
 
 
-# Filters on these fields name a window or module, which the server never matches.
 _TASKKILL_NARROW_FIELDS = frozenset({"windowtitle", "services", "modules"})
 
 
@@ -226,7 +222,6 @@ def _filter_admits_studio(text: str, prot) -> bool:
 
 
 def _taskkill(args, prot) -> bool:
-    """/IM and /PID select (a union), every /FI then narrows; no selector means every task."""
     selected = any_selector = any_filter = False
     admitted = True
     for i, arg in enumerate(args[:-1]):
@@ -276,7 +271,7 @@ def _kill(args, prot) -> bool:
             if arg in ("-s", "-n"):
                 takes_signal = True
             elif arg not in ("-f", "-W", "-l", "-L"):
-                # Signal 0 only probes existence; otherwise the next -N is a pid or group.
+                # -0 only probes; other options end option parsing, so a later -N is a pid or group.
                 if arg == "-0":
                     return False
                 options_done = True
@@ -318,10 +313,8 @@ def _pgrep_like(args, prot) -> bool:
     skip, pattern = None, None
     for arg in args:
         if skip:
-            # -P keeps only children of the listed parents; Studio is the child of an ancestor only.
             if skip in ("-P", "--parent") and not _pid_hits(arg, prot):
                 return False
-            # Signal 0 only tests that the processes exist.
             if skip == "--signal" and arg == "0":
                 return False
             skip = None
@@ -340,7 +333,6 @@ def _pgrep_like(args, prot) -> bool:
                 exact = exact or "x" in letters
         elif pattern is None:
             pattern = arg.strip("'\"")
-    # -f matches the command line alone; names stand in only when no command line was readable.
     names = not full or not prot.cmdlines
     return pattern is not None and _regex_hits(pattern, prot, full, exact, names)
 
@@ -402,7 +394,7 @@ def _tokenizations(text: str):
         try:
             lexer = shlex.shlex(flat, posix = posix, punctuation_chars = ";&|()")
             lexer.whitespace_split = True
-            # A `#` comment ends at a newline, which became `;` above: keep the next line.
+            # Newlines became `;` above, so `#` must not start a comment.
             lexer.commenters = ""
             tokens = list(lexer)
         except ValueError:
@@ -450,14 +442,12 @@ def _takes_value(wrapper: str, token: str) -> bool:
 
 
 def _probe_only(word, args) -> bool:
-    """kill -0 / -s 0 / -n 0 only tests that the pids exist."""
     return word == "kill" and (
         args[:1] == ["-0"] or (args[:1] in (["-s"], ["-n"]) and args[1:2] == ["0"])
     )
 
 
 def _excludes_studio(pattern: str, prot: Protected) -> bool:
-    """grep -v drops Studio only if it drops every protected process line."""
     lines = prot.cmdlines or tuple(_bare(n) for n in prot.names)
     return all(
         _regex_hits(pattern, Protected(prot.pids, prot.pgid, (), (line,)), True, False, False)
@@ -466,7 +456,6 @@ def _excludes_studio(pattern: str, prot: Protected) -> bool:
 
 
 def _group_kills(has_killer, lister, has_ps, greps, excludes, prot) -> bool:
-    # A grep downstream of the listing keeps Studio only if it matches Studio too.
     kept = all(_regex_hits(g, prot, True, False) for g in greps)
     kept = kept and not any(_excludes_studio(x, prot) for x in excludes)
     return has_killer and kept and (lister or (has_ps and bool(greps)))
@@ -474,10 +463,9 @@ def _group_kills(has_killer, lister, has_ps, greps, excludes, prot) -> bool:
 
 def _scan(text: str, prot: Protected, depth: int) -> bool:
     for tokens in _tokenizations(text):
-        # Per pipeline: in `pgrep python; kill 1234` the listing feeds no kill.
         has_killer = lister = has_ps = False
         greps, excludes = [], []
-        # Only a word in command position runs: `echo pkill python` prints, it does not kill.
+        # Only command-position words run: `echo pkill python` just prints.
         stage_start, pending, skip_value, stage_cmd = True, None, False, ""
         for i, token in enumerate(tokens):
             if token in _SEPARATORS:
@@ -488,7 +476,6 @@ def _scan(text: str, prot: Protected, depth: int) -> bool:
                     greps, excludes = [], []
                 stage_start, pending, skip_value, stage_cmd = True, None, False, ""
                 continue
-            # Only payloads an interpreter executes (bash -c, cmd /c, powershell -Command, python -c, eval).
             if depth < _MAX_DEPTH and i and _runs_payload(tokens[i - 1], stage_cmd):
                 if _scan(token, prot, depth + 1) or python_kills_studio(token, prot):
                     return True
@@ -548,13 +535,11 @@ def python_kills_studio(code: str, prot: "Protected | None" = None) -> bool:
         name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
         if not (name in _PY_EXEC_CALLS or name.startswith(("spawn", "exec"))):
             continue
-        # Only what runs: os.system(cmd), subprocess.run(args), never input= or env= data.
         if name.startswith(("spawn", "exec")) or name == "create_subprocess_exec":
             commands = list(node.args)
         else:
             commands = node.args[:1]
         commands += [k.value for k in node.keywords if k.arg in ("args", "cmd", "command")]
-        # Variadic argv: create_subprocess_exec(prog, *args); execl / spawnl(file, arg0, *args).
         strings = [
             a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str)
         ]

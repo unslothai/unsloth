@@ -14,7 +14,7 @@ _BACKEND = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def test_full_access_terminal_no_longer_kills_the_server(tmp_path):
-    """Windows runs a renamed interpreter copy, so `taskkill /IM` reaches only the stand-in server."""
+    """On Windows the server runs as a renamed interpreter copy, so `taskkill /IM` reaches only it."""
     interpreter, marker = sys.executable, f"unsloth-self-kill-probe-{os.getpid()}"
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([_BACKEND, *sys.path])}
     if sys.platform == "win32":
