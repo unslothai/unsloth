@@ -31,7 +31,7 @@ _ENV = "UNSLOTH_FSDP2_HALF_GATHER"
 
 
 def _half_module():
-    # Loaded by path: importing the unsloth package wants an accelerator.
+    # Loaded by path: importing unsloth wants an accelerator.
     name = "_unsloth_fsdp2_half_gather_nested_under_test"
     if name not in sys.modules:
         path = os.path.join(
