@@ -3,8 +3,6 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 set -euo pipefail
 
-# Gemma 4 MLX one-command setup.
-
 # ── Output style (inspired by unsloth/install.sh) ─────────────
 RULE=""
 _rule_i=0
