@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""load_in_4bit = "nvfp4" / "mxfp4" quantizes each Linear as its 16-bit weight reaches the GPU. A native FSDP2
-(or tensor parallel) sharded load builds the model on meta and fills each rank's chunks, so no weight ever
-reached the GPU through the hook and the run trained the 16-bit model without a word:
-
-* auto sharded loading (native FSDP2, checkpoint larger than the GPU) now takes the whole load, which quantizes
-  layer by layer;
-* explicit sharded loading (UNSLOTH_FSDP2_SHARDED_LOAD=1) refuses with the alternative;
-* any load that leaves pending Linears off the GPU warns that they stay 16 bit."""
-
 import os
 import sys
 import types
@@ -41,12 +32,11 @@ def _call(
     fmt = "nvfp4",
     calls = None,
 ):
-    """_from_pretrained_sharded with a recording `original`; the checkpoint is 'too large' for the GPU."""
     calls = [] if calls is None else calls
 
     def original(cls, name, *args, **kwargs):
         calls.append(dict(kwargs))
-        raise _Stop  # past the decision: the whole load (no device_map) or the meta build
+        raise _Stop
 
     monkeypatch.setattr(tpn, "_whole_load_exceeds_device", lambda *a, **k: True)
     monkeypatch.setattr(tpn, "_load_device", lambda *a, **k: torch.device("cpu"))
@@ -79,7 +69,7 @@ def test_auto_sharded_load_takes_the_whole_load_for_onthefly_fp4(monkeypatch, fm
         _call(tpn, oq, monkeypatch, auto = True, fmt = fmt, calls = calls)
     except _Stop:
         pass
-    # Failing before: the meta build (device_map = "meta"), filled with 16-bit chunks.
+    # The bug: a meta build (device_map = "meta") never quantizes.
     assert len(calls) == 1 and calls[0].get("device_map") != "meta", calls
 
 
@@ -102,8 +92,6 @@ def test_sharded_load_without_onthefly_fp4_is_unchanged(monkeypatch):
 
 
 def test_pending_linears_left_off_the_gpu_warn(monkeypatch):
-    # A load that leaves the marked Linears on the CPU / meta (weights never on cuda / xpu) keeps them 16 bit:
-    # it says so now. Failing before: silent.
     _, oq = _modules()
     monkeypatch.setattr(
         oq, "_routed_linear_parts", lambda: (torch.nn.Linear, lambda: None, lambda s, x: x)
@@ -115,14 +103,13 @@ def test_pending_linears_left_off_the_gpu_warn(monkeypatch):
     with pytest.warns(UserWarning, match = r"quantized 0 of 2 Linear layers; 2 were not on a GPU"):
         assert oq._finalize(model, "nvfp4") == 0
     assert all(type(m) is torch.nn.Linear for m in model)
-    # Nothing pending: no warning.
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert oq._finalize(torch.nn.Sequential(torch.nn.Linear(64, 32)), "nvfp4") == 0
 
 
 def test_auto_onthefly_fp4_whole_load_still_refuses_hf_tp_plan(monkeypatch):
-    # The whole-load fallback must not forward tp_plan to transformers (FSDP2 would shard the model twice).
+    # Whole-load fallback must not forward tp_plan to transformers (FSDP2 would shard twice).
     tpn, oq = _modules()
     calls = []
     state = {

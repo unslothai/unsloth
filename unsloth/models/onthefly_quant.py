@@ -90,8 +90,7 @@ _STATS = {"linear": 0, "experts": 0, "skipped": 0, "late": 0}
 
 
 def onthefly_fp4_active():
-    """The on-the-fly FP4 format ("nvfp4" / "mxfp4") a surrounding load quantizes to, else None. The loader
-    turns `load_in_4bit = "nvfp4"` into False before transformers sees it, so sharded loaders ask here."""
+    """FP4 format ("nvfp4" / "mxfp4") of the enclosing load, else None; the loader set load_in_4bit to False."""
     state = _ACTIVE.get()
     return state.get("fmt") if isinstance(state, dict) else None
 
@@ -949,7 +948,6 @@ def _finalize(model, fmt):
     if count:
         _patch_peft()
     if skipped:
-        # Never silent: a layer the load left off the GPU (a meta / CPU / sharded load) trains in 16 bit.
         import warnings
         warnings.warn(
             f"Unsloth: load_in_4bit = '{fmt}' quantized {count} of {pending} Linear layers; {skipped} were not on "
