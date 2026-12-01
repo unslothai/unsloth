@@ -22,12 +22,14 @@ const rules = [...CSS.matchAll(/([^{}@;]+)\{([^{}]*)\}/g)].map((m) => ({
 const bodyOf = (selector: string) =>
   rules.find((r) => r.selector === selector)?.body ?? "";
 
+// Only where the launch composites: with compositing off nothing wobbles, and turning the children
+// re-lays out the icon every frame (#20376). The class comes from the shell's acceleration policy,
+// not from webkit-cpu-paint, which is also set for Skia's CPU path with compositing on.
+const DESKTOP = "html.tauri.render-linux:not(.webkit-no-compositing)";
+
 test("the desktop app rotates the children of a spinning svg, not the svg", () => {
-  assert.match(
-    bodyOf("html.tauri.render-linux svg.animate-spin"),
-    /animation:\s*none/,
-  );
-  const child = bodyOf("html.tauri.render-linux svg.animate-spin > *");
+  assert.match(bodyOf(`${DESKTOP} svg.animate-spin`), /animation:\s*none/);
+  const child = bodyOf(`${DESKTOP} svg.animate-spin > *`);
   assert.match(child, /animation:\s*spin 1s linear infinite/);
   assert.match(child, /transform-box:\s*view-box/);
   assert.match(child, /transform-origin:\s*center/);
@@ -37,11 +39,20 @@ test("the desktop app rotates the children of a spinning svg, not the svg", () =
       /animation:/.test(r.body)
     ) {
       assert.ok(
-        r.selector.startsWith("html.tauri.render-linux "),
-        `browser-wide spin override: ${r.selector}`,
+        r.selector.startsWith(`${DESKTOP} `),
+        `spin override outside composited desktop launches: ${r.selector}`,
       );
     }
   }
+  assert.doesNotMatch(CSS, /webkit-cpu-paint[^{]*svg\.animate-spin/);
+});
+
+test("the no-compositing class is set from the shell's compositingOff answer only", () => {
+  const main = readFileSync(path.join(ROOT, "src/main.tsx"), "utf8");
+  assert.match(
+    main,
+    /if \(status\.compositingOff\) \{\s*document\.documentElement\.classList\.add\("webkit-no-compositing"\);/,
+  );
 });
 
 test("every reduced-motion spinner exception also covers the rotated children", () => {

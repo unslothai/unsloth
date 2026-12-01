@@ -6168,8 +6168,14 @@ export function createOpenAIStreamAdapter(
           ? continuation?.providerCompactionConnectionKey
           : undefined;
 
-      const liveAssistantContent = () =>
-        buildAssistantContent(mergeContinuation(cumulativeText));
+      const liveAssistantContent = () => {
+        livePreviewBuild = true;
+        try {
+          return buildAssistantContent(mergeContinuation(cumulativeText));
+        } finally {
+          livePreviewBuild = false;
+        }
+      };
       // Declared above the live metadata that reads it, or it is in its temporal dead zone.
       let contextWindowExceeded = false;
       let quoteCut = false;
@@ -6349,6 +6355,8 @@ export function createOpenAIStreamAdapter(
       };
       // The backend streams partial arguments; this accumulates them for the live parse.
       const liveArgsTextById = new Map<string, string>();
+      // Cards whose streamed arguments grew since their last partial parse (see flushLiveToolArgs).
+      const unparsedLiveArgs = new Set<string>();
       // A dropped card gives its id back: holding it makes the next round's mint skip a number it then reuses.
       const releaseStreamedCard = (partId: string): void => {
         reservedToolCallIds.delete(partId);
@@ -6363,6 +6371,7 @@ export function createOpenAIStreamAdapter(
         boundaryScans.delete(partId);
         openTailIds.delete(partId);
         liveArgsTextById.delete(partId);
+        unparsedLiveArgs.delete(partId);
         pendingExtraByPartId.delete(partId);
       };
       // The backend reserves provider ids before minting; renumber in its walk order or tool_start
@@ -6377,6 +6386,7 @@ export function createOpenAIStreamAdapter(
         const live = liveArgsTextById.get(from);
         if (live !== undefined) liveArgsTextById.set(to, live);
         liveArgsTextById.delete(from);
+        if (unparsedLiveArgs.delete(from)) unparsedLiveArgs.add(to);
         // The turn-end sweep looks up parked metadata by current part id, so move it with the rename.
         const pending = pendingExtraByPartId.get(from);
         if (pending) pendingExtraByPartId.set(to, pending);
@@ -6397,6 +6407,7 @@ export function createOpenAIStreamAdapter(
           from: part.toolCallId,
           scan: boundaryScans.get(part.toolCallId),
           live: liveArgsTextById.get(part.toolCallId),
+          unparsed: unparsedLiveArgs.has(part.toolCallId),
           openTail: openTailIds.has(part.toolCallId),
           pending: pendingExtraByPartId.get(part.toolCallId),
         }));
@@ -6405,6 +6416,7 @@ export function createOpenAIStreamAdapter(
           toolPartIdByBackendId.delete(held.from);
           boundaryScans.delete(held.from);
           liveArgsTextById.delete(held.from);
+          unparsedLiveArgs.delete(held.from);
           openTailIds.delete(held.from);
           pendingExtraByPartId.delete(held.from);
           // Clear before minting: the mint reads held ids, and a stale one skips a number.
@@ -6418,6 +6430,7 @@ export function createOpenAIStreamAdapter(
           paintStreamedCard(to);
           if (held.scan) boundaryScans.set(to, held.scan);
           if (held.live !== undefined) liveArgsTextById.set(to, held.live);
+          if (held.unparsed) unparsedLiveArgs.add(to);
           if (held.openTail) openTailIds.add(to);
           if (held.pending) pendingExtraByPartId.set(to, held.pending);
           const at = codexRoundToolCallIds.indexOf(held.from);
@@ -6491,7 +6504,35 @@ export function createOpenAIStreamAdapter(
             })) ?? []);
       // A spoken reply's audio, kept apart from the text so the player renders on its own.
       let spokenReplyPart: { type: "text"; text: string } | null = null;
+      // The partial parse walks the whole text, so running it per fragment made a long script cost
+      // O(n²) on the main thread (#20376); it runs once per publish, here, so every yield path still
+      // shows the latest arguments.
+      // A live preview may skip a parse that would cost over a fifth of the time since the last one;
+      // the next publish catches up, and final builds always parse.
+      let livePreviewBuild = false;
+      let nextLiveArgsParseAt = 0;
+      const flushLiveToolArgs = (): void => {
+        if (unparsedLiveArgs.size === 0) return;
+        const startedAt = performance.now();
+        if (livePreviewBuild && startedAt < nextLiveArgsParseAt) return;
+        for (const id of unparsedLiveArgs) {
+          const accum = liveArgsTextById.get(id);
+          const idx = toolCallParts.findIndex((p) => p.toolCallId === id);
+          const partial = accum === undefined ? null : parseLiveToolArgs(accum);
+          if (partial && idx !== -1) {
+            toolCallParts[idx] = {
+              ...toolCallParts[idx],
+              args: partial.args as ToolCallMessagePart["args"],
+              argsText: partial.argsText,
+            } as PositionedToolCallPart;
+          }
+        }
+        unparsedLiveArgs.clear();
+        const finishedAt = performance.now();
+        nextLiveArgsParseAt = finishedAt + 4 * (finishedAt - startedAt);
+      };
       const buildAssistantContent = (rawText: string) => {
+        flushLiveToolArgs();
         const positionedTools = toolCallParts
           .map((part, index) => {
             const cursor = (part as PositionedToolCallPart).textCursor;
@@ -7933,19 +7974,12 @@ export function createOpenAIStreamAdapter(
                       (liveArgsTextById.get(liveId) ?? "") + fragment;
                     liveArgsTextById.set(liveId, accum);
                     streamedChars += fragment.length;
-                    const partial = parseLiveToolArgs(accum);
-                    const idx = toolCallParts.findIndex(
+                    const hasCard = toolCallParts.some(
                       (p) => p.toolCallId === liveId,
                     );
-                    if (partial && idx !== -1) {
-                      const existing = toolCallParts[
-                        idx
-                      ] as PositionedToolCallPart;
-                      toolCallParts[idx] = {
-                        ...existing,
-                        args: partial.args as ToolCallMessagePart["args"],
-                        argsText: partial.argsText,
-                      };
+                    if (hasCard) {
+                      // Parsed at publish (buildAssistantContent), not per fragment; a held one rides the trailing publish.
+                      unparsedLiveArgs.add(liveId);
                       // Pace previews only; tool events carry state, so they stay ungated.
                       if (canPublish(streamedChars)) {
                         yield {
@@ -7994,6 +8028,8 @@ export function createOpenAIStreamAdapter(
                   const staleKey = scopedToolOutputKey(id);
                   useChatRuntimeStore.getState().clearToolLiveOutput(staleKey);
                   useChatRuntimeStore.getState().clearToolFullOutput(staleKey);
+                  // The final arguments land below; a deferred partial parse must not overwrite them.
+                  unparsedLiveArgs.delete(id);
                   const toolArgs = (toolEvent.arguments ??
                     {}) as ToolCallMessagePart["args"];
                   const toolArgsText = toolCallArgumentsText(
