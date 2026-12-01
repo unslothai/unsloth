@@ -507,8 +507,19 @@ def _merge_manifest(
         pass
 
 
-def _sc_key(mod: Any, dtype: Any) -> str:
-    return f"{dtype}|{bool(getattr(mod, 'ALLOW_WINOGRAD', False))}"
+def _arch(index: Optional[int]) -> str:
+    """The gfx target of card ``index`` (None: the current card): Triton builds one binary per target."""
+    import torch
+    return _device_arch(torch, index).split(":")[0]
+
+
+def _sc_key(
+    mod: Any,
+    dtype: Any,
+    arch: Optional[str] = None,
+) -> str:
+    arch = _arch(None) if arch is None else arch
+    return f"{dtype}|{bool(getattr(mod, 'ALLOW_WINOGRAD', False))}|{arch}"
 
 
 def _selfcheck_ready(mod: Any, input: Any) -> bool:
@@ -523,7 +534,7 @@ def _selfcheck_ready(mod: Any, input: Any) -> bool:
     )
     if state_key in _STATE:
         return True
-    sk = _sc_key(mod, input.dtype)
+    sk = _sc_key(mod, input.dtype, _arch(_index(torch, input.device)))
     if sk not in _PB.get("selfcheck", {}):
         _refresh()
     ok = _PB.get("selfcheck", {}).get(sk)
@@ -549,7 +560,16 @@ _DIRECT_ROUTES = ("ONE_X_ONE_X_ONE", "GENERAL", "CBLOCKED_NCDHW")
 
 
 def _variant_key(
-    mod: Any, x_shape, w_shape, stride, padding, dilation, dtype, has_bias, aligned
+    mod: Any,
+    x_shape,
+    w_shape,
+    stride,
+    padding,
+    dilation,
+    dtype,
+    has_bias,
+    aligned,
+    arch = None,
 ) -> str:
     """Key of the compiled variants ``mod.conv3d`` launches for this call, computed without compiling.
 
@@ -557,8 +577,8 @@ def _variant_key(
     the binaries of any other call with the same route, channels, kernel, stride, padding, dilation, dtype, bias
     presence, tile configs (the table's ``any`` entry or a tuned literal shape), input pointer alignment and, for the
     NCDHWc pack, how Triton specialises the int ``D*H*W`` (1 is a constexpr, a multiple of 16 is divisible, any
-    other value is a plain int). Winograd keeps spatial
-    constexprs: its key is the exact shape."""
+    other value is a plain int), all for the card's gfx target ``arch`` (None: the current card). Winograd keeps
+    spatial constexprs: its key is the exact shape."""
     import json
 
     from .rocm_triton_conv3d._config import format_prepack_shape_key_3d, format_shape_key_3d
@@ -587,6 +607,7 @@ def _variant_key(
         str(dtype),
         bool(has_bias),
         bool(aligned),
+        _arch(None) if arch is None else arch,
     ]
     if route not in _DIRECT_ROUTES:
         return json.dumps(head + [list(x_shape)])
@@ -670,6 +691,7 @@ def _spec(x_shape, w_shape, stride, padding, dilation, dtype, has_bias, aligned,
 
 def _shrink(mod: Any, spec: dict, vkey: str) -> dict:
     args = (tuple(spec["stride"]), tuple(spec["padding"]), tuple(spec["dilation"]))
+    arch = _arch(int(spec["device"]))
     for x in _tiny_inputs(spec["x"], spec["w"], *args):
         try:
             if (
@@ -681,6 +703,7 @@ def _shrink(mod: Any, spec: dict, vkey: str) -> dict:
                     "torch." + spec["dtype"],
                     spec["bias"],
                     spec["aligned"],
+                    arch,
                 )
                 == vkey
             ):
@@ -700,7 +723,16 @@ def _variant_ready(mod: Any, input: Any, weight: Any, bias: Any, key: tuple, log
     if vk is None:
         try:
             vk = _variant_key(
-                mod, key[0], key[1], key[2], key[3], key[4], input.dtype, bias is not None, aligned
+                mod,
+                key[0],
+                key[1],
+                key[2],
+                key[3],
+                key[4],
+                input.dtype,
+                bias is not None,
+                aligned,
+                _arch(_index(torch, input.device)),
             )
         except Exception:  # noqa: BLE001 - unknown variant: MIOpen, never an inline compile
             vk = ""
@@ -902,7 +934,8 @@ def prebuild(vae: Any, logger: Any = None) -> int:
             if not _device_ok(torch, w.device.index):
                 continue
             device = _index(torch, w.device)
-            sk = _sc_key(mod, w.dtype)
+            arch = _arch(device)
+            sk = _sc_key(mod, w.dtype, arch)
             if sk not in _PB.get("selfcheck", {}):
                 queued.setdefault(
                     "selfcheck|" + sk,
@@ -914,7 +947,7 @@ def prebuild(vae: Any, logger: Any = None) -> int:
             shapes += _literal_inputs(mod, tuple(w.shape), *args)
             for x in shapes:
                 try:
-                    vk = _variant_key(mod, x, tuple(w.shape), *args, w.dtype, has_bias, True)
+                    vk = _variant_key(mod, x, tuple(w.shape), *args, w.dtype, has_bias, True, arch)
                 except Exception:  # noqa: BLE001
                     continue
                 if vk in _READY or vk in queued:
@@ -973,11 +1006,12 @@ def _prebuild_child(job: dict) -> None:
         return
     mod.ALLOW_WINOGRAD = bool(job.get("winograd"))
     path = job["manifest"]
+    arch = _arch(int(job["device"]))
     oom: list = []
     for name in job.get("selfcheck", []):
         dtype = getattr(torch, name)
         ok = _selfcheck(torch, mod, dev, dtype)
-        _merge_manifest(path, selfcheck = {_sc_key(mod, dtype): ok})
+        _merge_manifest(path, selfcheck = {_sc_key(mod, dtype, arch): ok})
     with torch.no_grad():
         for spec in job.get("specs", []):
             dtype = getattr(torch, spec["dtype"])
@@ -993,7 +1027,7 @@ def _prebuild_child(job: dict) -> None:
                     x = torch.zeros(numel + 8, device = dev, dtype = dtype)[1 : numel + 1].view(x_shape)
                 aligned = x.data_ptr() % 16 == 0
                 if (
-                    _variant_key(mod, x_shape, w_shape, *args, dtype, spec["bias"], aligned)
+                    _variant_key(mod, x_shape, w_shape, *args, dtype, spec["bias"], aligned, arch)
                     != spec["key"]
                 ):
                     continue

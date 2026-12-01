@@ -757,6 +757,41 @@ def test_unload_restores_the_attempt_budget(cold, monkeypatch):
     assert R._kick() is True and cold.kicks[-1]["specs"]
 
 
+def test_a_variant_built_on_one_gfx_target_is_not_ready_on_another(cold, monkeypatch):
+    """Mixed cards (gfx1151 + gfx1100): a binary the child built for one target is not one the other card has."""
+    archs = {0: "gfx1151:xnack-", 1: "gfx1100"}
+    current = [0]
+    monkeypatch.setenv(R.ENABLE_ENV, "1")  # route any gfx11 card
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: current[0])
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda i = None, *_a: types.SimpleNamespace(
+            gcnArchName = archs[current[0] if i is None else int(i)]
+        ),
+    )
+    monkeypatch.setattr(R, "_child_device", lambda _t, _i: torch.device("cpu"))
+    vae = _vae()
+    R.install(vae)
+    x = _x((1, 8, 3, 6, 6))
+    for _ in range(2):  # self-check, then the variant, each built by a child on card 0
+        with torch.no_grad():
+            vae.conv(x)
+        assert R._kick() is True
+        R._prebuild_child(cold.kicks[-1])
+        R._child_exit(0)
+    with torch.no_grad():
+        vae.conv(x)
+    routed = R.COUNTS["routed"]
+    assert routed == 1  # card 0: built there, routed
+    current[0] = 1  # the same layer on the gfx1100 card
+    R._DEVICE_OK.clear()
+    R._VKEYS.clear()  # CPU stand-ins share one device index; real cards key their calls apart
+    with torch.no_grad():
+        vae.conv(x)
+    assert R.COUNTS["routed"] == routed, "card 1 ran a variant only card 0's target has"
+
+
 def test_failed_child_selfcheck_keeps_miopen(cold, monkeypatch):
     monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
     vae = _vae()
