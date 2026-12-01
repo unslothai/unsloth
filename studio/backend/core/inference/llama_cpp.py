@@ -92,6 +92,7 @@ from core.inference.context_window import (
 )
 from core.inference.llama_tool_schema import llama_grammar_tools
 from core.inference.llama_video_input import video_tools
+from core.inference.marco_reasoning import is_marco_deepresearch, repair_marco_reasoning_stream
 from core.inference.engram_tables import (
     EngramTable,
     bundled_table,
@@ -21487,6 +21488,7 @@ class LlamaCppBackend:
         # Reset so stale flags do not carry over when switching models.
         self._context_length = None
         self._chat_template = None
+        self._gguf_name = None
         self._empty_chat_render_refused = False
         self._markup_tokens = []
         self._markup_profile = None
@@ -21549,6 +21551,7 @@ class LlamaCppBackend:
             canvas_seen = False
             WANTED = {
                 "general.architecture",
+                "general.name",
                 "general.type",
                 "tokenizer.chat_template",
                 # Vocab size = tokens array length (no vocab_size key in many GGUFs).
@@ -21817,6 +21820,7 @@ class LlamaCppBackend:
 
             # Only a complete walk means _architecture None is 'declares none', not 'read stopped early'.
             self._gguf_header_parsed = kv_complete
+            self._gguf_name = general.get("general.name")
 
             # Many call sites re-read the header per request; only log the first read of a file.
             first_read = _note_gguf_metadata_read(gguf_path)
@@ -39974,6 +39978,16 @@ class LlamaCppBackend:
 
     # ── Generation (proxy to llama-server) ────────────────────────
 
+    def _repair_marco_reasoning(self, payload: dict) -> bool:
+        if getattr(self, "_chat_template_override", None) or payload.get("continue_final_message"):
+            return False
+        kwargs = payload.get("chat_template_kwargs") or {}
+        if not kwargs.get("enable_thinking", getattr(self, "_reasoning_default", True)):
+            return False
+        return is_marco_deepresearch(getattr(self, "_gguf_name", None)) or is_marco_deepresearch(
+            getattr(self, "_model_identifier", None)
+        )
+
     @contextlib.contextmanager
     def _open_stream(self, url: str, payload: dict, cancel_event):
         """Polls cancel_event between short reads (Windows will not wake a blocked recv); re-reads the live read timeout per call; httpcore snapshots it at body start"""
@@ -41077,11 +41091,14 @@ class LlamaCppBackend:
                 answer_text = ""
                 reasoning_text = ""
                 _prov_entry = None
-                for raw_chunk in self._iter_text_cancellable(
+                chunks = self._iter_text_cancellable(
                     response,
                     cancel_event,
                     first_token_deadline = first_token_deadline,
-                ):
+                )
+                if self._repair_marco_reasoning(payload):
+                    chunks = repair_marco_reasoning_stream(chunks)
+                for raw_chunk in chunks:
                     buffer += raw_chunk
                     while "\n" in buffer:
                         line, buffer = buffer.split("\n", 1)
@@ -41120,6 +41137,8 @@ class LlamaCppBackend:
                             if data.get("type") == "diffusion_frame":
                                 yield data
                                 continue
+                            if data.get("type") == "marco_reasoning_only":
+                                promote_reasoning_only = False
                             _chunk_timings = data.get("timings")
                             if _chunk_timings:
                                 _metadata_timings = _chunk_timings
@@ -42653,13 +42672,16 @@ class LlamaCppBackend:
                     for truncation in _respawn_truncations:
                         yield {"type": "context_truncated", **truncation}
                     raw_buf = ""
-                    for raw_chunk in self._iter_tool_round_text(
+                    chunks = self._iter_tool_round_text(
                         response,
                         payload,
                         cancel_event,
                         first_token_deadline,
                         on_respawn = _refit_iteration_after_respawn,
-                    ):
+                    )
+                    if self._repair_marco_reasoning(payload):
+                        chunks = repair_marco_reasoning_stream(chunks)
+                    for raw_chunk in chunks:
                         raw_buf += raw_chunk
                         while "\n" in raw_buf:
                             line, raw_buf = raw_buf.split("\n", 1)
@@ -42703,6 +42725,8 @@ class LlamaCppBackend:
                                 chunk_data = json.loads(line[5:])
                                 if not isinstance(chunk_data, dict):
                                     continue
+                                if chunk_data.get("type") == "marco_reasoning_only":
+                                    promote_reasoning_only = False
                                 if on_decode_slot is not None:
                                     slot = self.decode_slot_from_chunk(chunk_data)
                                     if slot is not None:
@@ -45377,11 +45401,14 @@ class LlamaCppBackend:
                     for truncation in _final_respawn_truncations:
                         yield {"type": "context_truncated", **truncation}
                     buffer = ""
-                    for raw_chunk in self._iter_text_cancellable(
+                    chunks = self._iter_text_cancellable(
                         response,
                         cancel_event,
                         first_token_deadline = first_token_deadline,
-                    ):
+                    )
+                    if self._repair_marco_reasoning(stream_payload):
+                        chunks = repair_marco_reasoning_stream(chunks)
+                    for raw_chunk in chunks:
                         buffer += raw_chunk
                         while "\n" in buffer:
                             line, buffer = buffer.split("\n", 1)
@@ -45424,6 +45451,8 @@ class LlamaCppBackend:
                                 chunk_data = json.loads(line[5:])
                                 if not isinstance(chunk_data, dict):
                                     continue
+                                if chunk_data.get("type") == "marco_reasoning_only":
+                                    promote_reasoning_only = False
 
                                 _report_live_llama_timings(perf_callback, chunk_data)
                                 _chunk_timings = chunk_data.get("timings")
