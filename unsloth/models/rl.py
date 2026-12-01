@@ -6050,7 +6050,7 @@ def _tree_gdn_callers(
 
 
 def _tree_gdn_plan(model, families):
-    # [(globals, names)]; [] = no layer reaches a name, None = a layer runs only part of every family (refuse).
+    # [(globals, names)]; [] = no layer reaches a name; None = some layer reaches no complete family (refuse).
     names = tuple(dict.fromkeys(name for family in families for name in family))
     plan = []
     for callers in _tree_gdn_callers(model, names, grouped = True):
