@@ -7830,20 +7830,12 @@ _MOE_SPILL_UB_MAX_RESIDENT_LOSS = 0.10
 # "on" = ungated v0.1.906, "off" = v0.1.905 (no cache / no raise), else auto.
 _MOE_CACHE_ENV = "UNSLOTH_MOE_CACHE"
 _MOE_SPILL_UBATCH_ENV = "UNSLOTH_MOE_SPILL_UBATCH"
-# Default serving slots once MoE experts spill to host RAM and a drafter runs. Every slot
-# past one carries its own KV, recurrent state, draft reserve and compute buffer, which
-# llama.cpp's fitter pays for by moving experts off the GPU, and drafting slots verify
-# multi-token batches that touch more experts. Two keep two chats (or a 2-choice request)
-# concurrent. A chosen slot count is never cut.
+# Slots once MoE experts spill to host RAM with a drafter running; each slot past one pushes
+# more experts off the GPU. A chosen slot count is never cut.
 _MOE_SPILL_DEFAULT_SLOTS = 2
-# Cut only at or above this resident share of the routed experts (Studio's estimate at the
-# asked count), independent of the MoE cache gate. Measured: Qwen3.6-35B-A3B with MTP at
-# 16 GB (cache band) and 96% (24 GB free) gained from 2 slots; Flash-Next with its drafter
-# at 5/18/32% (16/24/32 GB) lost 6-8% on four chats and kept single-chat speed, so the
-# threshold sits just above the deepest spill measured to prefer 4. That holds for the
-# --fit split only: a launch the MoE cache serves is cut at any share (see load_model).
+# Cut at or above this resident expert share, just above the deepest measured spill that
+# preferred 4 slots. Applies to the --fit split only; a cache-served launch is cut at any share.
 _MOE_SPILL_SLOTS_MIN_RESIDENT_SHARE = 0.35
-# "on" cuts at any resident share, "off" keeps the default slots (the pre-cut launch).
 _MOE_SPILL_SLOTS_ENV = "UNSLOTH_MOE_SPILL_SLOTS"
 _MOE_SWITCH_ON = frozenset({"1", "on", "true", "yes", "force"})
 _MOE_SWITCH_OFF = frozenset({"0", "off", "false", "no", "never"})
@@ -27427,12 +27419,9 @@ class LlamaCppBackend:
                 _spec_dropped_no_vram = False
                 _mtp_slots_asked: Optional[int] = None
                 _mtp_slots_target_ctx: Optional[int] = None
-                # Default slots before the spilled-MoE cut (_MOE_SPILL_DEFAULT_SLOTS), or None.
                 _spill_slots_asked: Optional[int] = None
-                # The cut stood only on the MoE cache serving a deep spill: any launch
-                # without the cache gives the slots back (_undo_cache_only_spill_cut).
                 _spill_cut_needs_cache = False
-                # The vision argv the text-only and CPU replays rebuild from, once saved.
+                # Vision argv that the text-only and CPU replays rebuild from.
                 _vision_gpu_cmd: Optional[List[str]] = None
                 # The default slot count before the small-card host-RAM cut, None if not cut.
                 _host_ram_slots_asked: Optional[int] = None
@@ -30579,19 +30568,10 @@ class LlamaCppBackend:
                     # slots verify 3-token batches whose expert misses multiply (four MTP
                     # chats 158 vs 278 tok/s). Auto stands an embedded hybrid head down
                     # under this very spill (embedded_mtp_partial_offload), so that one
-                    # does not count. And only near the fit edge (resident share at least
-                    # _MOE_SPILL_SLOTS_MIN_RESIDENT_SHARE, priced at the asked count) or when
-                    # the MoE cache serves the experts: deep in a --fit split the slots move a
-                    # layer or two of a mostly-host expert set and four chats still gain
-                    # (Flash-Next at 18-32%: one chat within 3%, four chats 77 vs 71 tok/s at
-                    # 24 GB), but over the cache four drafting slots collapse at any share
-                    # (Flash-Next with the cache at 24 GB: four chats 59 vs 85, one 89 vs
-                    # 94). Unpriceable keeps the ask.
-                    # Auto also drops an embedded MLA head (_auto_mla_embedded_mtp in
-                    # _build_speculative_flags) for ngram-mod or no speculation.
-                    # Only Studio's own drafter keeps the head up there. A bare -md (extras
-                    # or env) stays beside the emitted --spec-type none / ngram-mod, under
-                    # which it never drafts; it runs only where neither is emitted.
+                    # does not count. An unpriceable share keeps the ask.
+                    # Under ngram-mod or no speculation, auto drops an embedded MLA head. Only
+                    # Studio's drafter keeps it; a bare -md never drafts beside an emitted
+                    # --spec-type none or ngram-mod.
                     _drafter_stands_down = bool(
                         _spec_canon == "auto"
                         and self._nextn_predict_layers
@@ -30615,12 +30595,9 @@ class LlamaCppBackend:
                             )
                         )
                     )
-                    # _mtp_will_engage reserves for a drafter the name or the mode implies
-                    # (a forced DSpark / DFlash with no sidecar, an -mtp name whose sidecar
-                    # was dropped), which launches without one. The cut needs one that
-                    # runs: a separate drafter the launch emits, or the embedded head.
-                    # Studio's own drafter that is not on disk is dropped at launch
-                    # (_resolve_launch_mtp_path); the extras' and env's are the user's.
+                    # _mtp_will_engage can reserve for a drafter that never launches (forced
+                    # DSpark/DFlash with no sidecar); the cut needs one that runs.
+                    # A missing Studio drafter is dropped at launch (_resolve_launch_mtp_path).
                     _studio_drafter_missing = bool(
                         mtp_draft_path
                         and not _extra_args_mtp_draft_path(extra_args, env = {})
@@ -30643,14 +30620,11 @@ class LlamaCppBackend:
                     _slots_switch = _moe_switch(_MOE_SPILL_SLOTS_ENV)
 
                     def _spill_slots_near_edge() -> bool:
-                        """Shallow spill, or a launch the MoE cache will serve (the four
-                        slots' verify batches thrash it at any share)."""
+                        """Shallow spill, or a launch the MoE cache serves (four slots thrash it)."""
                         _share = _moe_resident_share_now()
                         if _share is not None and _share >= _MOE_SPILL_SLOTS_MIN_RESIDENT_SHARE:
                             return True
-                        # The cache launches pinned only (_argv_loads_pinned at its emit), so
-                        # a loader mode the user picked that is not pinned is a --fit split.
-                        # Extras win by last-arg, then the per-model pick, then the env.
+                        # The cache launches pinned only, so an unpinned load mode is a --fit split.
                         if extra_args_select_load_mode(extra_args):
                             _user_pinned = _argv_loads_pinned(extra_args, os.environ)
                         elif _normalized_load_mode(load_mode) is not None:
@@ -33400,15 +33374,7 @@ class LlamaCppBackend:
                     cmd.extend(_pv_device_pin)
 
                 def _undo_cache_only_spill_cut(why: str, run_cmd = None):
-                    """Back to the asked slots once a relaunch drops the MoE cache that alone
-                    justified the spilled-MoE cut (a deep --fit split keeps four, see
-                    _MOE_SPILL_SLOTS_MIN_RESIDENT_SHARE). Rewrites ``cmd`` too, since later
-                    rungs rebuild from it; a rung that set its own count is left alone.
-
-                    Only for a launch that carried the cache: it is emitted on a placement
-                    llama.cpp's fitter owns (_placed_by_fitter, no tensor plan), which
-                    re-fits at the restored count. A cache refused at emission keeps the
-                    cut, since that placement (a --fit off plan included) was priced at it."""
+                    """Give the asked slots back once a relaunch drops the cache that justified the cut."""
                     nonlocal cmd, n_parallel, _spill_slots_asked, _spill_cut_needs_cache
                     nonlocal _auto_ctx_checkpoints, _auto_ckpt_emitted, _vision_gpu_cmd
                     if not (
@@ -33428,8 +33394,7 @@ class LlamaCppBackend:
                     )
                     _cut = n_parallel
                     n_parallel = _spill_slots_asked
-                    # The cut is gone, as in the placement rollback: nothing below may
-                    # read it as standing (drafter fallback, the slot-cut marker).
+                    # Nothing below may read the cut as standing.
                     _spill_slots_asked = None
                     _kv_unified_caps = bool(server_caps.get("supports_kv_unified"))
                     _old_ckpt = _auto_ckpt_emitted
@@ -33438,8 +33403,7 @@ class LlamaCppBackend:
                     def _restore(argv):
                         if _extra_args_n_parallel(argv, env = {}) != _cut:
                             return argv
-                        # The slots come back because the cache is gone: an argv relaunched
-                        # without _spawn_and_wait (the text-only retry) must not keep it.
+                        # Relaunches that skip _spawn_and_wait (text-only retry) must not keep the cache.
                         argv = self._drop_moe_cache(argv)
                         argv = _with_parallel_slots(
                             argv,
@@ -33457,7 +33421,6 @@ class LlamaCppBackend:
                         run_cmd = _restore(run_cmd)
                         if _old_ckpt or _auto_ckpt_emitted:
                             run_cmd = [*run_cmd, *_auto_ckpt_emitted]
-                    # The text-only and CPU replays relaunch it after a failed retry.
                     if _vision_gpu_cmd is not None:
                         _vision_gpu_cmd = _restore(_vision_gpu_cmd)
                         if _old_ckpt or _auto_ckpt_emitted:
@@ -33481,13 +33444,7 @@ class LlamaCppBackend:
                     return run_cmd
 
                 def _cpu_replay_at_asked_slots(argv: list[str]):
-                    """``argv`` back at the asked slots for a --device none replay, and the
-                    commit to run once that replay is up (None when nothing changed). A CPU
-                    fallback streams no experts, so the spilled-MoE cut never applies to
-                    one (intent.cpu_fallback at _moe_experts_on_host), as the micro-batch
-                    raise and the cache _prepare_cpu_fallback_launch strips do not. Nothing
-                    is committed before: a replay that cannot be staged or started leaves
-                    the GPU ladder, and a second replay, at the cut."""
+                    """Asked-slots argv for a --device none replay, and its commit; no experts stream on CPU."""
                     nonlocal n_parallel, _auto_ctx_checkpoints
                     if (
                         _spill_slots_asked is None
@@ -33503,8 +33460,7 @@ class LlamaCppBackend:
                     )
                     if _auto_ckpt_emitted:
                         argv = self._without_flag_pairs(argv, _auto_ckpt_emitted)
-                    # The cap for the asked count, decided as every respawn does but
-                    # handed back unset until the replay is up.
+                    # Decided as every respawn does, but committed only once the replay is up.
                     _held_slots, _held_cap = n_parallel, _auto_ctx_checkpoints
                     try:
                         n_parallel = _asked
@@ -33525,7 +33481,6 @@ class LlamaCppBackend:
                             _asked,
                         )
                         n_parallel = _asked
-                        # The cut is gone, as in _undo_cache_only_spill_cut.
                         _spill_slots_asked = None
                         _spill_cut_needs_cache = False
                         _auto_ctx_checkpoints = _cap
@@ -36190,8 +36145,7 @@ class LlamaCppBackend:
                         cmd = _kvu_cmd
                         # Read by admission control; left as-is Studio over-admits.
                         n_parallel = 1  # allow-slot-clamp: llama-server refused more
-                        # The build's limit, not the spill cut: a chosen count relaunches
-                        # to this same one slot, so nothing may read the cut as standing.
+                        # Build limit, not the spill cut: nothing below may read the cut as standing.
                         _spill_slots_asked = None
                         _spill_cut_needs_cache = False
                         kv_cache_unified = False
@@ -36425,8 +36379,7 @@ class LlamaCppBackend:
                             user_args = _sidecar_user_tokens,
                         )
                     # Restore the cut slots; if they fail (unified KV refused), retry as cut.
-                    # The spilled-MoE cut needs a drafter too, so it goes with it: the
-                    # drafterless retry runs at the ask, as main and the crash replay do.
+                    # Drafterless retry runs at the ask: the spilled-MoE cut needs a drafter too.
                     _fb_slots_asked = (
                         _mtp_slots_asked if _mtp_slots_asked is not None else _spill_slots_asked
                     )
@@ -36934,8 +36887,7 @@ class LlamaCppBackend:
                 self._requested_n_ctx = int(effective_ctx if _replayed_ctx_refit else n_ctx)
                 # Local n_parallel may have been reduced above; the snapshot has the ask.
                 self._requested_n_parallel = max(1, int(intent.n_parallel))
-                # Either cut (the drafter's own, or the spilled-MoE default) is one a
-                # chosen count must not dedupe against.
+                # A chosen count must not dedupe against either cut.
                 self._slots_cut_for_drafter = any(
                     _asked is not None and n_parallel < _asked
                     for _asked in (_mtp_slots_asked, _spill_slots_asked)

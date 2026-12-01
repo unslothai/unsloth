@@ -1,19 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Default serving slots on a spilled MoE with a drafter (``_MOE_SPILL_DEFAULT_SLOTS``).
-
-Once the fit spills experts to host RAM, every slot past one carries KV, recurrent state,
-draft reserve and compute buffer that llama.cpp's fitter pays for with experts, and
-drafting slots verify multi-token batches whose expert misses multiply. Measured on an
-RTX PRO 6000 held to 16 GB (Qwen3.6-35B-A3B UD-Q4_K_XL, MTP forced): four slots kept
-1.1 GB less MoE cache than one, and four concurrent chats ran 158 tok/s in aggregate
-against 278 at two slots; Flash-Next with the cache at 24 GB ran 59 vs 85. Without a
-drafter four slots won four chats (316 vs 273), and deep in a --fit split (Flash-Next,
-under a third of the experts resident, no cache) they still did, so only a drafting load
-near the fit edge or over the MoE cache is cut. A chosen count, a resident MoE and a
-dense model keep theirs.
-"""
+"""Spilled-MoE slot cut: only a drafting load near the fit edge or over the MoE cache."""
 
 from __future__ import annotations
 
@@ -56,10 +44,8 @@ _DEEP_SPILL_CARD = [(0, 11_000, 32_000)]
 
 @pytest.fixture(autouse = True)
 def _sized_drafter(monkeypatch):
-    """A drafter the fit prices by bytes per slot, as a real GGUF's dims allow; a flat
-    cushion leaves the resident share unpriceable, and an unpriced share keeps the ask."""
+    """Price the drafter per slot; a flat cushion leaves the share unpriced, so the ask stays."""
     monkeypatch.delenv("UNSLOTH_MOE_SPILL_SLOTS", raising = False)
-    # The fixture drafter is a bare header; the standalone check is not under test.
     monkeypatch.setattr(llama_cpp_module, "_mtp_drafter_loads_standalone", lambda *a, **k: True)
     make = placement._moe_backend
 
@@ -99,7 +85,6 @@ def _load(
 
 @pytest.fixture
 def _hybrid_head(monkeypatch):
-    """The MoE fixture read as a Qwen3.6-style hybrid with an embedded MTP head."""
     make = placement._moe_backend
 
     def hybrid(*args, **kwargs):
@@ -129,11 +114,9 @@ def test_a_spilled_moe_with_a_drafter_launches_fewer_default_slots(
     assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
     assert _flag(cmd, "--parallel") == "2", cmd
     assert getattr(llama_cpp_module, "_MOE_SPILL_DEFAULT_SLOTS", None) == 2
-    # Two slots still share one context window.
     assert "--kv-unified" in cmd, cmd
-    # The micro-batch raise is still taken, priced at the cut count.
     assert _ubatch_values(cmd) == ["2048"], cmd
-    # The ask is kept, so the UI and a reload compare against what the user left set.
+    # The ask stays in requested_parallel_slots so the UI and reloads see what was set.
     assert backend.requested_parallel_slots == 4
     assert backend.effective_parallel_slots == 2
 
@@ -148,7 +131,6 @@ def test_a_forced_embedded_hybrid_head_is_cut_too(tmp_path, _moe_cache_host, _hy
 def test_auto_standing_an_embedded_hybrid_head_down_keeps_the_slots(
     tmp_path, _moe_cache_host, _hybrid_head
 ):
-    """Auto runs no drafter under this spill (embedded_mtp_partial_offload)."""
     backend, cmd = _load(tmp_path, drafter = False, speculative_type = "auto")
 
     assert _flag(cmd, "--spec-type") == "none", cmd
@@ -157,8 +139,6 @@ def test_auto_standing_an_embedded_hybrid_head_down_keeps_the_slots(
 
 
 def test_a_deep_split_spill_keeps_the_default_slots(tmp_path, _moe_cache_host, monkeypatch):
-    """Most experts already run from host RAM under the --fit split: the slots move
-    little and four chats gain."""
     monkeypatch.setenv("UNSLOTH_MOE_CACHE", "off")
     _backend, cmd = _load(tmp_path, memory = _DEEP_SPILL_CARD)
 
@@ -240,7 +220,6 @@ def test_the_switch_restores_the_default_slots(tmp_path, _moe_cache_host, monkey
 
 
 def test_a_chosen_count_does_not_dedupe_against_slots_cut_for_the_spill(tmp_path, _moe_cache_host):
-    """A default four that launched two still matches; four chosen by hand reloads."""
     import dataclasses
 
     backend, cmd = _load(tmp_path)
@@ -268,7 +247,6 @@ def test_a_chosen_count_still_dedupes_when_the_switch_kept_the_slots(
 
 @pytest.fixture
 def _failing_drafter(monkeypatch):
-    """Every launch carrying the drafter fails its health check; the rest come up."""
     cmds = []
 
     def launch(
@@ -314,8 +292,7 @@ def _failing_drafter(monkeypatch):
 def test_a_drafter_that_fails_to_start_gives_the_spill_slots_back(
     tmp_path, _moe_cache_host, _failing_drafter
 ):
-    """The cut needs a drafter; without one the launch is main's, at the asked count
-    (as the drafter's own slot cut does, and as the mid-generation replay does)."""
+    """The cut needs a drafter; a drafter that fails to start relaunches at the asked count."""
     backend, _cmd = _load(tmp_path)
 
     first, retry = _failing_drafter[0], _failing_drafter[-1]
@@ -327,7 +304,6 @@ def test_a_drafter_that_fails_to_start_gives_the_spill_slots_back(
 
 
 def test_the_mid_generation_replay_runs_at_the_asked_count(tmp_path, _moe_cache_host):
-    """The crash replay is a load with speculation off: no drafter, so no cut."""
     import dataclasses
 
     backend, cmd = _load(tmp_path)
@@ -342,7 +318,6 @@ def test_the_mid_generation_replay_runs_at_the_asked_count(tmp_path, _moe_cache_
 
 @pytest.fixture
 def _mla_head(monkeypatch):
-    """The MoE fixture read as an MLA model (GLM/DeepSeek style) with an embedded head."""
     make = placement._moe_backend
 
     def mla(*args, **kwargs):
@@ -394,7 +369,6 @@ def test_a_forced_mla_head_is_cut(tmp_path, _moe_cache_host, _mla_head):
 def test_a_deep_spill_loading_by_mmap_gets_no_cache_and_keeps_the_slots(
     tmp_path, _moe_cache_host, monkeypatch, how
 ):
-    """The cache only launches pinned, so a user's mmap is a --fit split, not a cache."""
     monkeypatch.setenv("UNSLOTH_MOE_CACHE", "on")
     _backend, cmd = _load(tmp_path, memory = _DEEP_SPILL_CARD, **how)
 
@@ -403,7 +377,6 @@ def test_a_deep_spill_loading_by_mmap_gets_no_cache_and_keeps_the_slots(
 
 
 def test_a_shallow_spill_loading_by_mmap_is_still_cut(tmp_path, _moe_cache_host):
-    """Near the fit edge the cut never needed the cache."""
     _backend, cmd = _load(tmp_path, load_mode = "mmap")
 
     assert _flag(cmd, "--parallel") == "2", cmd
@@ -413,8 +386,7 @@ def test_a_shallow_spill_loading_by_mmap_is_still_cut(tmp_path, _moe_cache_host)
 def test_a_sidecar_mode_with_no_sidecar_keeps_the_slots(
     tmp_path, _moe_cache_host, _hybrid_head, speculative_type
 ):
-    """DSpark / DFlash forced with no sidecar launch without a drafter, even with an
-    embedded head in the model, so there is nothing to cut for."""
+    """DSpark or DFlash with no sidecar launches no drafter, even beside an embedded head."""
     caps = dict(_CAPS, supports_dspark = True, supports_dflash = True)
     backend, cmd = _cache_launch(
         tmp_path,
@@ -431,7 +403,6 @@ def test_a_sidecar_mode_with_no_sidecar_keeps_the_slots(
 def test_an_mtp_named_model_whose_drafter_is_dropped_keeps_the_slots(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    """No embedded head and the sidecar unopenable: the launch has no drafter."""
     monkeypatch.setattr(llama_cpp_module, "_mtp_drafter_loads_standalone", lambda *a, **k: False)
     kw = dict(mtp_draft_path = str(_write_gguf(tmp_path / "mtp-draft.gguf")))
     backend, cmd = _cache_launch(
@@ -460,7 +431,6 @@ def test_an_mtp_named_model_with_its_drafter_is_still_cut(tmp_path, _moe_cache_h
 
 @pytest.fixture
 def _plain_head(monkeypatch):
-    """The MoE fixture with an embedded MTP head that is neither hybrid nor MLA."""
     make = placement._moe_backend
 
     def plain(*args, **kwargs):
@@ -494,7 +464,6 @@ def test_extras_running_the_embedded_head_under_a_sidecar_mode_are_cut(
 
 
 def test_a_missing_drafter_file_keeps_the_slots(tmp_path, _moe_cache_host):
-    """The launch drops a drafter that is not on disk (_resolve_launch_mtp_path)."""
     _backend, cmd = _cache_launch(
         tmp_path,
         caps = _CAPS,
@@ -512,9 +481,7 @@ def test_a_missing_drafter_file_keeps_the_slots(tmp_path, _moe_cache_host):
 def test_a_cache_the_ram_check_refuses_keeps_the_cut_placement(
     tmp_path, _moe_cache_host, monkeypatch, smart_offload
 ):
-    """The cache is refused after placement was priced at the cut count (with smart
-    offload a --fit off tensor plan), so the launch keeps the count it was priced at:
-    raising it here would run four slots on a placement sized for two."""
+    """Raising the count here would run four slots on a placement sized for two."""
     monkeypatch.setenv("UNSLOTH_MOE_CACHE", "on")
     if smart_offload:
         monkeypatch.setenv("UNSLOTH_SMART_OFFLOAD", "on")
@@ -536,8 +503,6 @@ def _cache_crash_launch(
     healthy = None,
     **load_kw,
 ):
-    """First launch dies allocating the MoE cache; the uncached retry comes up unless
-    ``healthy(cmd)`` says otherwise."""
     spawned = []
     crash_line = "failed to allocate the MoE cache buffers"
 
@@ -609,8 +574,7 @@ def test_a_cache_only_cut_gives_the_slots_back_when_the_cache_retry_drops_it(
 def test_slots_given_back_for_the_cache_keep_host_lookup_tables_off_the_vram_plan(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    """The restored slots reprice the plan other loads place against; a lookup table
-    llama.cpp streams from the host stays out of it, as at the first plan."""
+    """Host-streamed embedding tables stay out of the VRAM plan, cut or restored."""
     monkeypatch.setenv("UNSLOTH_MOE_CACHE", "on")
     make = placement._moe_backend
 
@@ -656,8 +620,7 @@ def test_a_shallow_cut_survives_the_cache_retry(tmp_path, _moe_cache_host, monke
 def test_slots_given_back_for_the_cache_are_not_cut_again_by_the_drafter_fallback(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    """Once the asked count is back the spill cut is gone: a failing drafterless retry
-    must not relaunch the identical four-slot argv as the cut count."""
+    """With the asked count back, a failing drafterless retry must not relaunch identical argv."""
     monkeypatch.setenv("UNSLOTH_MOE_CACHE", "on")
     backend, spawned = _cache_crash_launch(
         tmp_path,
@@ -675,8 +638,7 @@ def test_slots_given_back_for_the_cache_are_not_cut_again_by_the_drafter_fallbac
 def test_a_first_launch_that_turns_unpinned_logs_its_own_stage(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    """The first spawn drops a cache its load mode no longer pins and gives the slots
-    back; the log names that launch, not a retry that never ran."""
+    """The give-back is logged by the first spawn, not by a retry that never ran."""
     monkeypatch.setenv("UNSLOTH_MOE_CACHE", "on")
     real = llama_cpp_module._argv_loads_pinned
     # Emission (no cache yet in argv) still sees a pinned load; the spawn does not.
@@ -709,9 +671,7 @@ def _scripted_launch(
     spawned = None,
     **load_kw,
 ):
-    """A spilled MoE with a drafter whose spawns ``outcome(cmd)`` scripts as (exit code,
-    None for healthy or "stall" for no loading progress, output lines). ``spawned``
-    collects every argv, for a load expected to raise."""
+    """outcome(cmd) -> (exit code, lines) per spawn; None is healthy, "stall" never loads."""
     spawned = [] if spawned is None else spawned
 
     def launch(
@@ -762,7 +722,6 @@ def _scripted_launch(
 
 
 def _vision_spill_launch(tmp_path, monkeypatch, *, outcome, **load_kw):
-    """A multimodal deep spill the cache serves, spawns scripted as in _scripted_launch."""
     monkeypatch.setenv("UNSLOTH_MOE_CACHE", "on")
     make = placement._moe_backend
 
@@ -786,9 +745,7 @@ def _vision_spill_launch(tmp_path, monkeypatch, *, outcome, **load_kw):
 def test_the_text_only_retry_after_a_failed_cpu_projector_runs_the_restored_slots(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    """The CPU-projector retry drops the cache and gives the cut slots back; when it fails
-    too, the text-only replay of the saved vision argv must launch that count, not the
-    cut one the effective count no longer reports."""
+    """A failed text-only replay of the vision argv must launch the restored count, not the cut."""
 
     def outcome(cmd):
         if "--mmproj" not in cmd:
@@ -813,16 +770,14 @@ def test_the_text_only_retry_after_a_failed_cpu_projector_runs_the_restored_slot
     assert "--mmproj" not in text_only, text_only
     assert _flag(text_only, "--parallel") == str(backend.effective_parallel_slots), text_only
     assert backend.effective_parallel_slots == 4
-    # The slots came back because the cache went; four over the cache is the launch the
-    # cut exists to avoid.
+    # Four slots over the MoE cache is the launch the cut exists to avoid.
     assert "--moe-cache-mib" not in text_only, text_only
 
 
 def test_auto_standing_a_hybrid_head_down_keeps_the_slots_beside_a_bare_draft_model(
     tmp_path, _moe_cache_host, _hybrid_head
 ):
-    """A bare -md in the extras does not stop Auto emitting --spec-type none, under
-    which the draft model never drafts."""
+    """A bare -md does not stop Auto emitting --spec-type none, under which it never drafts."""
     draft = _write_gguf(tmp_path / "user-draft.gguf")
     _backend, cmd = _load(
         tmp_path,
@@ -839,8 +794,7 @@ def test_auto_standing_a_hybrid_head_down_keeps_the_slots_beside_a_bare_draft_mo
 def test_a_bare_draft_model_beside_a_stood_down_mla_head(
     tmp_path, _moe_cache_host, _mla_head, monkeypatch, ngram_mod
 ):
-    """Auto's ngram-mod replaces the bare -md; with no ngram-mod nothing is emitted and
-    the -md runs as the drafter, so that one is still cut."""
+    """Auto's ngram-mod replaces a bare -md; without ngram-mod the -md drafts and is still cut."""
     monkeypatch.delenv("UNSLOTH_MLA_MTP_ENABLED", raising = False)
     draft = _write_gguf(tmp_path / "user-draft.gguf")
     _backend, cmd = _cache_launch(
@@ -863,8 +817,7 @@ def test_a_bare_draft_model_beside_a_stood_down_mla_head(
 def test_a_vulkan_crash_replayed_on_cpu_runs_at_the_asked_count(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    """The CPU replay streams no experts (the cut skips a CPU fallback), so it gets the
-    slots back with the spill micro-batch and the cache it already drops."""
+    """The CPU replay streams no experts, so it runs at the asked count, not the cut."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     monkeypatch.setattr(
@@ -878,8 +831,9 @@ def test_a_vulkan_crash_replayed_on_cpu_runs_at_the_asked_count(
     def staged_cpu_runtime(*args, **kwargs):
         backend, gguf = make(*args, **kwargs)
         backend._cpu_isolated_binary = lambda _binary: "/fake/llama-server"
-        backend._llama_server_env_for_binary = lambda _binary, **_kw: {placement._loader_path_var(): ""}
-        # The fixture answers "not Vulkan" on the instance.
+        backend._llama_server_env_for_binary = lambda _binary, **_kw: {
+            placement._loader_path_var(): ""
+        }
         backend._is_vulkan_backend = lambda _binary = None: True
         return backend, gguf
 
@@ -905,8 +859,7 @@ def test_a_vulkan_crash_replayed_on_cpu_runs_at_the_asked_count(
 def test_a_single_sequence_recovery_is_not_recorded_as_the_spill_cut(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    """One slot is the build's limit there: a chosen four would relaunch the same
-    one-slot server, so it must dedupe."""
+    """One slot is the build's limit: a chosen four would relaunch the same one-slot server."""
 
     def outcome(cmd):
         if _flag(cmd, "--parallel") == "1":
@@ -942,7 +895,9 @@ def test_a_vulkan_with_no_device_starts_on_cpu_at_the_asked_count(
         backend, gguf = make(*args, **kwargs)
         backend._is_vulkan_backend = lambda _binary = None: True
         backend._cpu_isolated_binary = lambda _binary: "/fake/llama-server"
-        backend._llama_server_env_for_binary = lambda _binary, **_kw: {placement._loader_path_var(): ""}
+        backend._llama_server_env_for_binary = lambda _binary, **_kw: {
+            placement._loader_path_var(): ""
+        }
         return backend, gguf
 
     monkeypatch.setattr(placement, "_moe_backend", staged_cpu_runtime)
@@ -970,10 +925,11 @@ def _vulkan_cpu_host(monkeypatch, *, staged = True):
 
     def staged_cpu_runtime(*args, **kwargs):
         backend, gguf = make(*args, **kwargs)
-        # The fixture answers "not Vulkan" on the instance.
         backend._is_vulkan_backend = lambda _binary = None: True
         backend._cpu_isolated_binary = lambda _binary: "/fake/llama-server" if staged else None
-        backend._llama_server_env_for_binary = lambda _binary, **_kw: {placement._loader_path_var(): ""}
+        backend._llama_server_env_for_binary = lambda _binary, **_kw: {
+            placement._loader_path_var(): ""
+        }
         # Checkpoints big enough that the host caps them below the build's default.
         backend._ctx_checkpoint_bytes = lambda *_a, **_k: _GIB // 4
         backend._host_memory_capacity_mib = lambda: 32 * 1024
@@ -992,8 +948,7 @@ def _on_cpu(cmd):
 def test_a_failed_cpu_drafter_replay_leaves_the_drafterless_one_one_checkpoint_cap(
     tmp_path, _moe_cache_host, _hybrid_head, monkeypatch
 ):
-    """The drafter CPU replay fails; the drafterless one, saved at the cut, still sheds
-    the cap it launched with instead of carrying two."""
+    """The drafterless retry must shed the checkpoint cap it launched with, not carry two."""
     _vulkan_cpu_host(monkeypatch)
 
     def outcome(cmd):
@@ -1016,8 +971,7 @@ def test_a_failed_cpu_drafter_replay_leaves_the_drafterless_one_one_checkpoint_c
 def test_a_cpu_replay_that_cannot_stage_leaves_the_gpu_ladder_at_the_cut(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    """A stalled suspect Vulkan with no CPU runtime to stage goes on down the GPU
-    rungs, which must still launch and report the cut count."""
+    """With no CPU runtime to stage, a stalled Vulkan goes down the GPU rungs at the cut count."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     _vulkan_cpu_host(monkeypatch, staged = False)
@@ -1045,8 +999,7 @@ def test_a_cpu_replay_that_cannot_stage_leaves_the_gpu_ladder_at_the_cut(
 def test_a_cpu_start_at_the_asked_count_is_not_retried_as_a_cut(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    """The zero-device route already runs the asked count, so a failing drafter fallback
-    has no cut to retry at: no identical relaunch."""
+    """A CPU start already runs the asked count, so a failed fallback has no cut to retry."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     _vulkan_cpu_host(monkeypatch)
