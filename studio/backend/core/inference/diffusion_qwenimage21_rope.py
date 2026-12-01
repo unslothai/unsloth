@@ -34,6 +34,7 @@ _FINGERPRINTS: dict[str, frozenset] = {
 
 _LOCK = threading.Lock()
 _INSTALLED: dict = {}
+_LIVE: list = [None]
 # Reuse one wrapper per stock function: dynamo guards on the global's identity.
 _WRAPPERS: dict = {}
 
@@ -127,7 +128,7 @@ def _real_rope(x: Any, freqs_cis: Any, fusion: tuple) -> Any:
     import torch
 
     xf = x.float()
-    f = torch.view_as_real(freqs_cis).unsqueeze(1)
+    f = torch.view_as_real(freqs_cis.resolve_conj()).unsqueeze(1)
     cos = f[..., :1].expand(*f.shape[:-1], 2).flatten(-2)
     sin = torch.stack([-f[..., 1], f[..., 1]], dim = -1).flatten(-2)
     swapped = xf.unflatten(-1, (-1, 2)).flip(-1).flatten(-2)
@@ -265,6 +266,7 @@ def _wrap(mod: Any, current: Any) -> None:
     if wrapper is None:
         wrapper = _WRAPPERS[current] = _make_rope(current, _ARMED)
     _INSTALLED[mod] = current
+    _LIVE[0] = wrapper
     mod.apply_rotary_emb_qwen = wrapper
 
 
