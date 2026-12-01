@@ -8,7 +8,7 @@
 # without it (Unsloth's bitsandbytes stand-in) these rows would dequantize the whole weight and run a
 # 16-bit GEMM per decode step. Tensor cores only: Triton emits no mma on sm75, so T4 never takes it.
 # Split K (SPLIT_K > 1) writes fp32 partials that a second launch sums in a fixed order (deterministic).
-# Bias is added in fp32 before the one rounding, as F.linear does; after the rounding, a cancelling bias gave inf.
+# Bias is added in fp32 before the one rounding, as F.linear does; rounding first overflows sums the bias cancels.
 
 import functools
 from typing import Optional
@@ -330,7 +330,6 @@ def nf4_gemm_rows(
     shape,
     bias = None,
 ):
-    """X (M, K) 16-bit, 2 <= M <= MAX_ROWS -> (M, N) in X's dtype, or None where the kernel does not apply."""
     N, K = int(shape[0]), int(shape[1])
     blocksize = int(blocksize)
     nested = code2 is not None

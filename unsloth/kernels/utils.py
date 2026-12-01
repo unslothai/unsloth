@@ -1938,7 +1938,7 @@ def _shim_rows_linear(
     quant_state,
     bias = None,
 ):
-    """X @ dequant(W).T + bias as (M, 1, N), or None; an fp16 bias prefers MMA, which adds it before rounding."""
+    """An fp16 bias prefers MMA, which adds it before rounding (the GEMV rounds first)."""
     M, K = X.shape
     if (
         not _SHIM_ROWS
