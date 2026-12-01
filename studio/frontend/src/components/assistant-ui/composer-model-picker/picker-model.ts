@@ -674,7 +674,6 @@ export interface UpdatableQuant {
   update_available?: boolean;
 }
 
-/** Whether a model picker row and quant can trigger a Hub GGUF update from its menu. */
 export function canUpdateGgufVariant(
   row: Pick<PickerRow, "kind" | "format">,
   variant: Pick<UpdatableQuant, "update_available"> | undefined,
@@ -686,12 +685,7 @@ export function canUpdateGgufVariant(
   return row.kind === "gguf" || (row.kind === "hub" && row.format === "gguf");
 }
 
-/**
- * Picks the unambiguous updatable quant for a collapsed row's menu:
- * - A pinned favorite quant row targets only that quant.
- * - Otherwise, returns the sole downloaded quant with `update_available`,
- *   even when other up-to-date quants of the same repo are also on disk.
- */
+/** Undefined when several quants are stale: the row menu's one Update cannot name which. */
 export function rowUpdatableVariant<T extends UpdatableQuant>(
   onDisk: readonly T[],
   favoriteQuant?: string,
@@ -713,8 +707,7 @@ export function rowUpdatableVariant<T extends UpdatableQuant>(
   return found;
 }
 
-/** A repo row tags any stale quant, its quants being listed under it; a Discover or favorite row
- * lists none, so it tags only the one its menu can update. */
+/** A Discover or favorite row lists no quants under it, so it tags only what its menu can update. */
 export function showsUpdateTag(
   row: Pick<PickerRow, "kind"> & { favoriteQuant?: string },
   onDisk: readonly UpdatableQuant[],
