@@ -1029,11 +1029,26 @@ def prepare_streamed_encoder_(
                 sub._buffers[bname] = b.to(want)
 
     hook_cls = _mapped_cast_hook_class() if keep_mapping else None
-    first_owner = None
-    for pname, p in module.named_parameters():
-        if p.is_floating_point():
-            first_owner = pname.rpartition(".")[0]
-            break
+    floats = [
+        (pname.rpartition(".")[0], p)
+        for pname, p in module.named_parameters()
+        if p.is_floating_point()
+    ]
+    first_owner = floats[0][0] if floats else None
+    host_table = _host_table_owner(module) if keep_mapping and first_owner is not None else None
+    table_want = _want(first_owner) if first_owner is not None else None
+    if host_table is not None and host_table[0] == first_owner and table_want != torch.bfloat16:
+        # module.dtype reads the next float param once the table leaves
+        nxt = next(((o, p) for o, p in floats if o != first_owner), None)
+        if (
+            nxt is not None
+            and (_want(nxt[0]) if nxt[1].dtype == torch.bfloat16 else nxt[1].dtype) == table_want
+        ):
+            first_owner = nxt[0]
+        else:
+            host_table = None
+    else:
+        host_table = None
     streamed = 0
     with torch.no_grad():
         for mname, sub in module.named_modules():
@@ -1063,12 +1078,30 @@ def prepare_streamed_encoder_(
                 continue
             _convert(sub, want)
     if keep_mapping:
-        _host_token_table_(module)
+        if not _host_token_table_(module) and host_table is not None:
+            _convert(host_table[1], _want(host_table[0]))
         _host_resident_first_layer_(module)
     return streamed // _MIB
 
 
 HOST_TABLE_ATTR = "_unsloth_host_token_table"
+
+
+def _host_table_owner(module: Any) -> Optional[tuple[str, Any]]:
+    import torch
+
+    try:
+        emb = module.get_input_embeddings()
+    except Exception:  # noqa: BLE001
+        return None
+    if type(emb) is not torch.nn.Embedding or emb.max_norm is not None:
+        return None
+    table = emb._parameters.get("weight")
+    if table is None or table.device.type != "cpu" or table.dtype != torch.bfloat16:
+        return None
+    if sum(1 for m in module.modules() for p in m._parameters.values() if p is table) != 1:
+        return None
+    return next(((n, m) for n, m in module.named_modules() if m is emb), None)
 
 
 def _host_token_table_(module: Any) -> int:

@@ -481,6 +481,7 @@ from core.tool_healing import (
 
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.child_stdio import utf8_child_env
+from utils.download_capacity import download_free_bytes
 from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 from utils.prebuilt.runtime_libs import oneapi_lib_dirs as _oneapi_lib_dirs
 from utils.log_retention import prune_log_dir
@@ -22481,7 +22482,7 @@ class LlamaCppBackend:
 
             if total_download_bytes > 0:
                 Path(download_cache_dir).mkdir(parents = True, exist_ok = True)
-                free_bytes = shutil.disk_usage(download_cache_dir).free
+                free_bytes = download_free_bytes(download_cache_dir)
 
                 total_gb = total_download_bytes / 1e9
                 free_gb = free_bytes / 1e9
@@ -22985,7 +22986,7 @@ class LlamaCppBackend:
             logger.info("Reusing cached %s Engram table: %s", table.precision, cached)
             return cached
         Path(cache_dir).mkdir(parents = True, exist_ok = True)
-        free_bytes = shutil.disk_usage(cache_dir).free
+        free_bytes = download_free_bytes(cache_dir)
         if table.size_bytes > free_bytes:
             raise RuntimeError(
                 f"Not enough disk space to download the {table.precision} Engram table "

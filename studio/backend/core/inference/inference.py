@@ -2434,6 +2434,7 @@ class InferenceBackend:
 
         # Scans back so a continuation ending in an assistant partial still prompts from the user turn.
         from core.inference.chat_template_helpers import (
+            coalesce_consecutive_user_turns,
             last_user_text,
             messages_have_tool_history,
             messages_with_attached_image,
@@ -2452,7 +2453,10 @@ class InferenceBackend:
         user_message = last_user_text(messages)
         continue_partial = trailing_assistant_text(messages) if continue_final_message else None
 
-        if not user_message:
+        # A picture sent after its question is merged into that question below, so needs no prompt.
+        if not user_message and not (
+            attached and last_user_text(coalesce_consecutive_user_turns(messages))
+        ):
             user_message = "Describe this image." if attached else "Hello"
 
         if attached:
@@ -2477,6 +2481,8 @@ class InferenceBackend:
                 attached = pixels_in_marker_order(
                     vision_messages, _prior_markers, list(images or []), image
                 )
+            # After the markers: the route's image_ordinal counts the turns as sent.
+            vision_messages = coalesce_consecutive_user_turns(vision_messages, join_text_seam = True)
             if bool(tools) or has_tool_history or folded_system:
                 # The conversation the LAST render used, not the no-tools probe's (#10092).
                 rendered_with: dict = {"messages": vision_messages}

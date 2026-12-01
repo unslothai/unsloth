@@ -119,10 +119,13 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     records: list[tuple[dict[str, Any], int | None, int | None]] = []
     parents: list[int | None] = []
     latest: dict[str, int] = {}
+    # a line can be written before its parent; it waits for the parent's line.
+    waiting: dict[str, list[int]] = {}
     previous_node = None
     expanded = set()
     for line in read_jsonl(path):
-        parent_node = latest.get(str(line.get("parentUuid") or ""))
+        parent_uuid = str(line.get("parentUuid") or "")
+        parent_node = latest.get(parent_uuid)
         node = None
         if line.get("uuid"):
             compacted = line.get("subtype") == "compact_boundary" and not line.get("parentUuid")
@@ -132,6 +135,10 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             node = len(parents)
             parents.append(parent_node)
             latest[str(line["uuid"])] = node
+            for child in waiting.pop(str(line["uuid"]), ()):
+                parents[child] = node
+            if parent_node is None and parent_uuid:
+                waiting.setdefault(parent_uuid, []).append(node)
             previous_node = node
         if line.get("isMeta") and line.get("type") == "user":
             expanded.add(line.get("parentUuid"))
@@ -151,6 +158,8 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     messages: list[dict] = []
     legacy_ends = [0]
     for index, (record, node, parent_node) in enumerate(records):
+        if node is not None:
+            parent_node = parents[node]
         uuid = str(record.get("uuid") or "")
         reply = record.get("message", {}).get("id") if record["type"] == "assistant" else None
         continues_reply = record["type"] == "assistant" and reply and reply == active_reply
