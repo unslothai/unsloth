@@ -475,10 +475,22 @@ class TestLinuxAmdApuPool(_ArbiterResetMixin, unittest.TestCase):
         self.root = Path(self._tmp.name)
         self.available_mib = 100 * 1024
 
-    def _card(self, vram = (1 * GIB, 0), gtt = (112 * GIB, 0)):
+    def _card(
+        self,
+        vram = (1 * GIB, 0),
+        gtt = (112 * GIB, 0),
+    ):
         _amdgpu_card(self.root, 1, self.SLOT, vram, gtt)
 
-    def _check(self, need, owner = arb.DIFFUSION, *, apus = (0,), row = None, pci = None):
+    def _check(
+        self,
+        need,
+        owner = arb.DIFFUSION,
+        *,
+        apus = (0,),
+        row = None,
+        pci = None,
+    ):
         from core.inference.llama_cpp import LlamaCppBackend
 
         row = row or {"index": 0, "vram_total_gb": 1.0, "vram_used_gb": 0.5, "unified_memory": True}
@@ -547,9 +559,7 @@ class TestLinuxAmdApuPool(_ArbiterResetMixin, unittest.TestCase):
         with _parent_ids((0,)), patch.object(diffusion_memory, "plan_diffusion_memory", plan):
             self.assertTrue(self._check(_need({0: 1000}, kind = "image"))[0])
         memory = plan.call_args.kwargs["device_memory"]
-        self.assertEqual(
-            (memory.memory_kind, memory.total_mib), ("unified_memory", 113 * 1024)
-        )
+        self.assertEqual((memory.memory_kind, memory.total_mib), ("unified_memory", 113 * 1024))
 
     def test_unreadable_readings_keep_the_default_deny(self):
         denied = (False, {"reason": "unified_memory", "gpu": 0})

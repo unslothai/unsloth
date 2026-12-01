@@ -594,7 +594,9 @@ def _amd_apu_pool(gpu: int) -> Optional[dict]:
         gtt_total = next(
             (
                 _sysfs_int(path)
-                for path in Path(_SYSFS_ROOT, "class", "drm").glob("card*/device/mem_info_gtt_total")
+                for path in Path(_SYSFS_ROOT, "class", "drm").glob(
+                    "card*/device/mem_info_gtt_total"
+                )
                 if _sysfs_pci_slot(path.parent) == slot
             ),
             None,
@@ -650,7 +652,11 @@ def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
 
 
 def _keeps_transformer_resident(
-    need: MediaNeed, gpu: int, free_mib: int, total_mib: int, memory_kind: str = "discrete_vram"
+    need: MediaNeed,
+    gpu: int,
+    free_mib: int,
+    total_mib: int,
+    memory_kind: str = "discrete_vram",
 ) -> bool:
     """The diffusion planner's verdict for this load at the free memory left: "fits" never means streaming weights."""
     from core.inference.diffusion_memory import (
