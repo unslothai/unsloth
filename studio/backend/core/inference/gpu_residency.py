@@ -649,7 +649,9 @@ def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
     return rows, None
 
 
-def _keeps_transformer_resident(need: MediaNeed, gpu: int, free_mib: int, total_mib: int) -> bool:
+def _keeps_transformer_resident(
+    need: MediaNeed, gpu: int, free_mib: int, total_mib: int, memory_kind: str = "discrete_vram"
+) -> bool:
     """The diffusion planner's verdict for this load at the free memory left: "fits" never means streaming weights."""
     from core.inference.diffusion_memory import (
         DeviceMemory,
@@ -660,7 +662,7 @@ def _keeps_transformer_resident(need: MediaNeed, gpu: int, free_mib: int, total_
     ordinal = _ordinal_for_physical(gpu)
     plan = plan_diffusion_memory(
         target = SimpleNamespace(supports_model_cpu_offload = True),
-        device_memory = DeviceMemory("cuda", f"cuda:{ordinal}", "discrete_vram", free_mib, total_mib),
+        device_memory = DeviceMemory("cuda", f"cuda:{ordinal}", memory_kind, free_mib, total_mib),
         model_dense_mib = need.weights_mib,
         runtime_headroom_mib = need.headroom_mib,
         # Planned as auto whatever the load asks: Balanced and Low VRAM hold less than an auto plan that stays resident.
@@ -719,7 +721,11 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
     if getattr(need_mib, "kind", None) == "image":
         for gpu in [g for g in need_mib if not rows[g].get("metal")]:
             if not _keeps_transformer_resident(
-                need_mib, gpu, info["free_mib"][gpu], rows[gpu]["total_mib"]
+                need_mib,
+                gpu,
+                info["free_mib"][gpu],
+                rows[gpu]["total_mib"],
+                "unified_memory" if rows[gpu].get("apu_pool") else "discrete_vram",
             ):
                 info["reason"] = "would_stream"
                 return False, info
