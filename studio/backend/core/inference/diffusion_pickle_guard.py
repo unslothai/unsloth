@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""torch < 2.6 runs code hidden in a pickled checkpoint even with ``weights_only=True``
-(CVE-2025-32434). Transformers refuses such loads there; diffusers does not, so image loads
-(and the memory planner that sizes the same files) refuse pickled weights on old torch.
-Same rule as ``unsloth/import_fixes.py::refuse_pickle_checkpoint_on_old_torch`` and
-``core/training/diffusion_checkpoint.py::_refuse_pickle_on_old_torch`` (diffusion never imports
-unsloth). A no-op on torch >= 2.6."""
+"""torch < 2.6 runs code in a pickled checkpoint even with ``weights_only=True`` (CVE-2025-32434); diffusers,
+unlike transformers, does not refuse, so image / video loads refuse pickled weights there. No-op on torch >= 2.6."""
 
 from __future__ import annotations
 

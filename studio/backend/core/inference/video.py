@@ -71,6 +71,7 @@ from .diffusion_attention import (
 )
 from .diffusion_flow_shift import apply_comfy_flow_shift, apply_scheduler_overrides
 from .diffusion_init_buffers import install_single_file_fp32_buffers
+from .diffusion_pickle_guard import install_diffusers_pickle_guard
 from .diffusion_component_sizes import video_family_has_no_text_encoder
 from . import hub_reachability
 from .diffusion_comfy_quant import (
@@ -11242,6 +11243,7 @@ class VideoBackend:
             h3_task = h3_task,
         )
         install_single_file_fp32_buffers(logger)
+        install_diffusers_pickle_guard(logger)
         kind = resolve_video_model_kind(gguf_filename, model_kind)
         refuse_without_guardrail_access(fam, kind, repo_id, hf_token, local_files_only)
         lora_specs = video_lora.active_specs(loras)
