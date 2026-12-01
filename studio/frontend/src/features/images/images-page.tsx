@@ -5277,9 +5277,17 @@ export function ImagesPage({
   useEffect(() => {
     if (!imagesMachineGone) return;
     dropResidentState();
+    // Retires an in-flight run: its late cleanup then leaves alone whatever starts next.
+    resetStopState();
+    if (genPollTimer.current) clearInterval(genPollTimer.current);
+    genPollTimer.current = null;
+    if (genVisibilityListener.current) document.removeEventListener("visibilitychange", genVisibilityListener.current);
+    genVisibilityListener.current = null;
+    setGenDone(null);
+    setGenStep(null);
     setBusy(null);
     switchImagesMachine(null);
-  }, [imagesMachineGone, switchImagesMachine, dropResidentState]);
+  }, [imagesMachineGone, switchImagesMachine, dropResidentState, resetStopState]);
 
   // Every pick supersedes the previous one; direct-local branches bypass loadOrStage.
   const abandonPick = useCallback(() => {
@@ -6189,7 +6197,7 @@ export function ImagesPage({
     cancelInFlight.current = null;
     cancelAbort.current?.abort();
     cancelAbort.current = null;
-    runToken.current += 1;
+    const myRun = ++runToken.current;
     runTarget.current = external ? "connection" : undefined;
     // Poll the backend's per-step progress across the whole run. A named poll body also serves the
     // visibilitychange listener, so a throttled tab catches up when visible.
@@ -6212,11 +6220,14 @@ export function ImagesPage({
     };
     if (genVisibilityListener.current)
       document.removeEventListener("visibilitychange", genVisibilityListener.current);
-    genVisibilityListener.current = () => {
+    if (genPollTimer.current) clearInterval(genPollTimer.current);
+    const onVisible = () => {
       if (document.visibilityState === "visible") void pollGenerateOnce();
     };
-    document.addEventListener("visibilitychange", genVisibilityListener.current);
-    genPollTimer.current = setInterval(() => void pollGenerateOnce(), 300);
+    genVisibilityListener.current = onVisible;
+    document.addEventListener("visibilitychange", onVisible);
+    const pollTimer = setInterval(() => void pollGenerateOnce(), 300);
+    genPollTimer.current = pollTimer;
     // Captured BEFORE the first POST: settleLostGeneration needs a record outside it as proof.
     const knownIds = new Set(galleryCache.images.map((image) => image.id));
     // A fallback off a removed linked machine ends the sequence; its late replies belong to no gallery here.
@@ -6335,19 +6346,20 @@ export function ImagesPage({
       } else if (report)
         modelErrorToast(msg, { action: generationFailureLogsAction(msg) });
     } finally {
-      if (genPollTimer.current) clearInterval(genPollTimer.current);
-      genPollTimer.current = null;
-      if (genVisibilityListener.current) {
-        document.removeEventListener("visibilitychange", genVisibilityListener.current);
+      clearInterval(pollTimer);
+      document.removeEventListener("visibilitychange", onVisible);
+      // A run retired by a machine fallback leaves the shared state to the run that replaced it.
+      if (runToken.current === myRun) {
+        genPollTimer.current = null;
         genVisibilityListener.current = null;
+        cancelRequested.current = false;
+        // Await on EVERY exit: a run can change status (compile, cancelled native run), so Generate could 409.
+        if (isMounted.current) await refreshStatus();
+        setBusy((prev) => (prev === "generating" ? null : prev));
+        setGenDone(null);
+        setGenStep(null);
+        setStopping(false);
       }
-      cancelRequested.current = false;
-      // Await on EVERY exit: a run can change status (compile, cancelled native run), so Generate could 409.
-      if (isMounted.current) await refreshStatus();
-      setBusy((prev) => (prev === "generating" ? null : prev));
-      setGenDone(null);
-      setGenStep(null);
-      setStopping(false);
     }
   }, [external, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, maskBlur, inpaintOnlyMasked, inpaintPadding, status?.supports_inpaint_only_masked, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions]);
 

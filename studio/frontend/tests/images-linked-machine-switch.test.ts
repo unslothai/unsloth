@@ -39,7 +39,7 @@ test("a stored machine whose instance was removed falls back to this one", () =>
   // Removed or re-addressed: the work's tracking is retired and the page falls back at once.
   assert.match(
     src,
-    /if \(!imagesMachineGone\) return;\s+dropResidentState\(\);\s+setBusy\(null\);\s+switchImagesMachine\(null\);/,
+    /if \(!imagesMachineGone\) return;\s+dropResidentState\(\);[\s\S]*?setBusy\(null\);\s+switchImagesMachine\(null\);/,
   );
   assert.match(src, /if \(imagesMachine\) void refreshLinkedMachines\(true\);/);
 });

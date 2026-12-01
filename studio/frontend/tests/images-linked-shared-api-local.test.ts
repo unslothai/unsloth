@@ -177,3 +177,12 @@ test("the Images queue resets and fences its polls when the page changes machine
   assert.match(hook, /applied\.current = \+\+issued\.current;\s+jobsRef\.current = \[\];\s+setJobs\(\[\]\);/);
   assert.match(page, /\}, imagesMachine\);\n  const queueRunningId/);
 });
+
+test("a run retired by a machine fallback cleans only its own poll and leaves the next run's state alone", () => {
+  const run = page.slice(page.indexOf("const myRun = ++runToken.current;"));
+  const fin = run.slice(run.indexOf("    } finally {\n      clearInterval(pollTimer);"));
+  assert.ok(fin.length > 0);
+  assert.ok(fin.indexOf("if (runToken.current === myRun) {") < fin.indexOf('setBusy((prev) => (prev === "generating" ? null : prev));'));
+  const gone = page.slice(page.indexOf("    if (!imagesMachineGone) return;"));
+  assert.ok(gone.indexOf("resetStopState();") < gone.indexOf("switchImagesMachine(null);"));
+});
