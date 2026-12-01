@@ -292,7 +292,6 @@ def test_client_tool_calls_are_shaped_for_the_caller():
     assert [call["function"] for call in calls] == [
         {"name": "lookup", "arguments": '{"q": "x"}'},
         {"name": "lookup", "arguments": "{}"},
-        # A no-argument call streamed as a bare name: callers json.loads the arguments.
         {"name": "lookup", "arguments": "{}"},
         {"name": "lookup", "arguments": "{}"},
     ]
