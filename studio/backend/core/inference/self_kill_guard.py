@@ -402,6 +402,8 @@ def _tokenizations(text: str):
         try:
             lexer = shlex.shlex(flat, posix = posix, punctuation_chars = ";&|()")
             lexer.whitespace_split = True
+            # A `#` comment ends at a newline, which became `;` above: keep the next line.
+            lexer.commenters = ""
             tokens = list(lexer)
         except ValueError:
             tokens = flat.split()
@@ -552,6 +554,14 @@ def python_kills_studio(code: str, prot: "Protected | None" = None) -> bool:
         else:
             commands = node.args[:1]
         commands += [k.value for k in node.keywords if k.arg in ("args", "cmd", "command")]
+        # Variadic argv: create_subprocess_exec(prog, *args); execl / spawnl(file, arg0, *args).
+        strings = [
+            a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str)
+        ]
+        if name == "create_subprocess_exec" and strings:
+            texts.append(shlex.join(strings))
+        elif name.startswith(("execl", "spawnl")) and len(strings) > 1:
+            texts.append(shlex.join(strings[1:]))
         for arg in commands:
             if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
                 texts.append(arg.value)

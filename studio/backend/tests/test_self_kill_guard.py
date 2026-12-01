@@ -77,6 +77,8 @@ _KILLS_POSIX = (
     "ps aux | grep python | awk '{print $2}' | xargs kill",
     "bash -c 'pkill python'",
     "sleep 1; pkill -f studio",
+    "# stop the old worker\npkill python",
+    "ls # tidy up\nkillall python",
     "sudo -u u pkill python",
     "timeout 5 killall python",
     "pkill studio -f",
@@ -176,6 +178,9 @@ def test_posix_targeted_commands_pass(command):
         ('import subprocess\nsubprocess.run(["cat"], input = "pkill python", text = True)', False),
         ('import subprocess\nsubprocess.run(args = ["pkill", "python"])', True),
         ('import os\nos.execvp("pkill", ["pkill", "python"])', True),
+        ('import asyncio\nasyncio.create_subprocess_exec("pkill", "python")', True),
+        ('import os\nos.spawnlp(os.P_WAIT, "pkill", "pkill", "python")', True),
+        ('import asyncio\nasyncio.create_subprocess_exec("echo", "pkill", "python")', False),
         ('script = "taskkill /F /IM python.exe"\nprint(script)', False),
         ('import subprocess\nsubprocess.run(["bash", "-c", "pkill python"])', True),
         (
