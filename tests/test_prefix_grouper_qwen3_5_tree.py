@@ -47,8 +47,7 @@ def recurrent_gated_delta_rule(
 ):
     dtype = query.dtype
     if key.shape[2] != value.shape[2]:
-        # transformers 5.24 passes num_k_heads < num_v_heads (its op expands them); each k head serves
-        # num_v_heads // num_k_heads consecutive v heads, as in torch_chunk_gated_delta_rule.
+        # Newer transformers (5.24) expands k heads inside the op, as torch_chunk_gated_delta_rule does.
         query = query.repeat_interleave(value.shape[2] // key.shape[2], dim = 2)
         key = key.repeat_interleave(value.shape[2] // key.shape[2], dim = 2)
     q, k, v, b, d = (x.transpose(1, 2) for x in (query, key, value, beta, g))
