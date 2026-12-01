@@ -95,7 +95,6 @@ type ChatModelNoticeProps = {
   selectableModelIds: ReadonlySet<string>;
   loadedModels: readonly LoadedChatModelSlot[];
   onSwitch: (target: ChatModelSwitchTarget) => void;
-  /** A promise = deferred: the open stays unsettled and retries once it settles. */
   onAutoSwitch: (
     target: ChatModelSwitchTarget,
     stillWanted: () => boolean,

@@ -121,7 +121,6 @@ test("an explicit pick is written to the open chat before any send", () => {
     /meta\.ggufVariant !== undefined\s*\? meta\.ggufVariant\s*: value === currentCheckpoint/,
   );
   assert.match(page, /onPick: handleModelPickerChange/);
-  // A loaded row's serving alias (repo:QUANT) is saved as the repo plus its variant.
   assert.match(picker, /persistChatModelSelection\(\s*shownThreadId,\s*withoutNamedQuant\(value, variant\),\s*variant,\s*\)/);
   const handler = slice(page, "const handleCheckpointChange", "const handleModelPickerChange");
   assert.doesNotMatch(handler, /persistChatModelSelection/);
@@ -131,7 +130,6 @@ test("an explicit pick is written to the open chat before any send", () => {
 test("a stalled thread read cannot hold later model picks", () => {
   const helper = readText("../src/features/chat/utils/chat-model-selection-persistence.ts");
   assert.match(helper, /getStoredChatThreadReadResult\(threadId, \{ bounded: true \}\)/);
-  // A pick made while the first send still creates the row waits for it, bounded.
   assert.match(
     helper,
     /await Promise\.race\(\[\s*awaitStoredChatThreadWrites\(threadId\)\.catch\(\(\) => undefined\),\s*new Promise\(\(resolve\) => setTimeout\(resolve, THREAD_CREATION_WAIT_MS\)\),\s*\]\);/,
@@ -196,7 +194,6 @@ test("a send and a pick share one queue per chat, the later one wins", async () 
       if (current) rows.set(threadId, { ...current, ...patch });
     },
   );
-  // B's save is still in flight when A is picked and then sent on: the send reads after B lands.
   const pickB = persist("thread", "model-b", null);
   await Promise.resolve();
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -223,12 +220,10 @@ test("a send's model loses to a pick made after the send was decided", async () 
       return Promise.resolve();
     },
   );
-  // The send takes its order, awaits its preflight, and the user picks B meanwhile.
   const sendIntent = persist.intent();
   await persist("thread", "model-b", null);
   await persist("thread", "model-a", null, sendIntent);
   assert.deepEqual(writes, ["model-b"]);
-  // A pick still pending when a send is decided is not dropped by it.
   const pending = persist("thread", "model-d", null);
   const laterSend = persist.intent();
   await pending;
@@ -436,7 +431,6 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
   const auto = slice(page, "const handleAutoSwitchToChatModel", "\n  );\n");
   assert.match(auto, /isDownloaded: true,\s*adoptOnly: true,/);
   // Any pick of the user's after dispatch, staged or no-op, cancels the pending adoption.
-  // A pick still being written defers the switch; the notice leaves the open unsettled to retry.
   assert.match(
     auto,
     /if \(openThreadId && persistChatModelSelection\.isPending\(openThreadId\)\) \{\s*return persistChatModelSelection\.whenSettled\(openThreadId\);\s*\}\s*handleCheckpointChange\(/,
@@ -446,7 +440,6 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
     /if \(deferred\) \{\s*const retry = \{ threadId, settled: false \};\s*autoSwitchRef\.current = retry;\s*void deferred\.then\(\(\) => \{\s*if \(autoSwitchRef\.current === retry\) setRetryTick\(\(tick\) => tick \+ 1\);/,
   );
   assert.match(notice, /\[active, threadId, resident, loadedTarget, onAutoSwitch, retryTick\]/);
-  // A user pick still in its preflight has published no loading flag yet; it counts as in flight.
   assert.match(page, /const userPick = !meta\?\.adoptOnly;\s*if \(userPick\) localPicksInFlightRef\.current \+= 1;/);
   assert.match(
     page,
@@ -456,7 +449,6 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
     auto,
     /stillWanted: \(\) =>\s*stillWanted\(\) &&\s*userPickCountRef\.current === picks &&\s*localPicksInFlightRef\.current === 0 &&\s*!\(openThreadId && persistChatModelSelection\.isPending\(openThreadId\)\),/,
   );
-  // Counted from the open, so a pick made before the saved model was read still wins.
   assert.match(auto, /const picks = picksAtOpenRef\.current;/);
   assert.match(
     page,
@@ -758,14 +750,12 @@ test("a send records the model and GGUF variant it ran on", () => {
     "const runModelIntent = persistChatModelSelection.intent();",
     "if (queuedRunSettings)",
   );
-  // The Deep Research handoff calls it again with the turn's model; only the send's first call writes.
   assert.match(
     persistence,
     /if \(!resolvedThreadId \|\| !modelId \|\| runModelPersisted\) \{\s*return;\s*\}\s*runModelPersisted = true;/,
   );
   assert.match(persistence, /modelGgufVariant: string \| null/);
   assert.match(persistence, /modelGgufVariant,/);
-  // The picker's per-chat queue, so the later of a send and a pick is the one saved.
   assert.match(
     persistence,
     /await persistChatModelSelection\(\s*resolvedThreadId,\s*modelId,\s*modelGgufVariant,\s*runModelIntent,\s*\);/,

@@ -24,7 +24,6 @@ async function readStoredThread(
     awaitStoredChatThreadWrites(threadId).catch(() => undefined),
     new Promise((resolve) => setTimeout(resolve, THREAD_CREATION_WAIT_MS)),
   ]);
-  // Bounded: a stalled read would hold every later pick for this thread behind it.
   return (await getStoredChatThreadReadResult(threadId, { bounded: true }))
     .thread;
 }

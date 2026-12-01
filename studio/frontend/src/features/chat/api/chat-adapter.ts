@@ -4775,8 +4775,6 @@ export function createOpenAIStreamAdapter(
         releasePreStreamRunForThreadIds([unstable_threadId, resolvedThreadId]);
       const queuedRunSettings = consumeQueuedChatRunSettings(resolvedThreadId);
       let queuedEmptyModelRuntime: QueuedResolvedModelRuntime | null = null;
-      // Once per send, ordered as of now: a pick made during preflight or mid-turn (Deep Research
-      // re-enters here) is newer than this send's model.
       const runModelIntent = persistChatModelSelection.intent();
       let runModelPersisted = false;
       const persistRunModel = async (
@@ -4787,7 +4785,6 @@ export function createOpenAIStreamAdapter(
           return;
         }
         runModelPersisted = true;
-        // Queued with picker saves and read fresh at the head of the queue: the later of a send and a pick stays.
         await persistChatModelSelection(
           resolvedThreadId,
           modelId,

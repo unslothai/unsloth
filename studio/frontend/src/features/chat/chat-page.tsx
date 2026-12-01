@@ -4170,7 +4170,6 @@ export function ChatPage({
 
   // Every user pick, staged and no-op included: an automatic switch dispatched earlier must not land after it.
   const userPickCountRef = useRef(0);
-  // User picks still before or inside their load: the intent epoch alone does not publish them.
   const localPicksInFlightRef = useRef(0);
   const noticeOpenKey =
     active && view.mode === "single"
@@ -4482,8 +4481,6 @@ export function ChatPage({
       const store = useChatRuntimeStore.getState();
       const currentCheckpoint = store.params.checkpoint;
       const currentVariant = store.activeGgufVariant;
-      // The displayed chat: activeThreadId lags it while a saved-chat switch lands. A sent new chat
-      // keeps its initialized id, which may be a local one; an unsent draft has no row to write.
       const shownThreadId =
         view.mode === "single"
           ? (view.threadId ??
@@ -4498,7 +4495,6 @@ export function ChatPage({
             : value === currentCheckpoint
               ? (currentVariant ?? null)
               : null;
-        // A loaded row passes its serving alias (repo:QUANT); save what setCheckpoint keeps.
         void persistChatModelSelection(
           shownThreadId,
           withoutNamedQuant(value, variant),
@@ -4921,10 +4917,8 @@ export function ChatPage({
   // Opening a chat may only take a slot that already serves its model as is: a reload stays a click.
   const handleAutoSwitchToChatModel = useCallback(
     (target: ChatModelSwitchTarget, stillWanted: () => boolean) => {
-      // A pick since the chat opened wins, even one read late or still being written across a route round trip.
       const picks = picksAtOpenRef.current;
       const openThreadId = noticeOpenKey;
-      // Deferred, not dropped: the notice retries once the write settles.
       if (openThreadId && persistChatModelSelection.isPending(openThreadId)) {
         return persistChatModelSelection.whenSettled(openThreadId);
       }
