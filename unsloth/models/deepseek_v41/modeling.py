@@ -91,6 +91,7 @@ DSV41_STATS = {
     "o_a_ungrouped": 0,
     "sparse_attn_window": 0,
     "experts_mxfp4_packed": 0,
+    "experts_packed_grouped": 0,
     "fast_lora": 0,
 }
 
@@ -774,6 +775,20 @@ class DeepseekV41TopKRouter(nn.Module):
         return weights * self.route_scale, indices
 
 
+def _packed_grouped_linear(*params):
+    """unsloth_zoo's grouped linear for packed expert stacks that bring their own grouped GEMM (GGUF), or None."""
+    if not all(getattr(p, "packed_format", None) == "gguf" for p in params):
+        return None
+    try:
+        from unsloth_zoo.packed_experts import (
+            PACKED_EXPERT_OWN_GROUPED_LINEAR,
+            packed_expert_grouped_linear,
+        )
+    except Exception:
+        return None
+    return packed_expert_grouped_linear if PACKED_EXPERT_OWN_GROUPED_LINEAR else None
+
+
 class _DeepseekV41Experts(nn.Module):
     """Routed experts as 3-D tensors (transformers' experts layout): ``gate_up_proj`` [E, 2I, H] holds [w1; w3],
     ``down_proj`` [E, H, I]."""
@@ -839,6 +854,11 @@ class _DeepseekV41Experts(nn.Module):
         return self
 
     def _expert_weight(self, param, idx, dtype):
+        if callable(getattr(param, "dequantize_experts", None)) and getattr(
+            param, "packed_format", None
+        ):
+            # unsloth_zoo packed stack (a GGUF one): this expert only.
+            return param.dequantize_experts(idx, idx + 1, dtype = dtype)[0]
         if getattr(param, "mxfp4_scales", None) is not None:
             from unsloth_zoo.mxfp4_dequant import mxfp4_dequantize
             return mxfp4_dequantize(
@@ -871,6 +891,18 @@ class _DeepseekV41Experts(nn.Module):
         counts = torch.zeros(self.num_experts, dtype = torch.int64, device = flat.device)
         counts.scatter_add_(0, flat, torch.ones_like(flat))
         x = hidden_states[token_idx]
+        grouped = _packed_grouped_linear(self.gate_up_proj, self.down_proj)
+        if grouped is not None:
+            # Packed stacks (GGUF) through unsloth_zoo's grouped hook: no per-expert dequantize, dX flows.
+            _count("experts_packed_grouped")
+            gate_up = grouped(x, self.gate_up_proj, counts, True).float()
+            act = self._apply_gate(gate_up).to(x.dtype)
+            out = grouped(act, self.down_proj, counts, True).float()
+            final = torch.zeros(
+                n_tok, hidden_states.shape[-1], dtype = torch.float32, device = hidden_states.device
+            )
+            final.index_add_(0, token_idx, out * weights)
+            return final.to(hidden_states.dtype)
         outs = []
         for expert_idx, chunk in enumerate(torch.split(x, counts.tolist())):
             gate_up = F.linear(

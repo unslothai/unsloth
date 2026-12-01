@@ -1118,7 +1118,15 @@ def _check_every_parameter_fed(quantizer, model):
     converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
     fed = {rename_source_key(info.name, renamings, converters)[0] for info in header.tensors}
     params = dict(model.named_parameters())
-    missing = [name for name in params if name not in fed]
+    hooks = _arch_load_hooks(getattr(header, "architecture", None))
+    import re
+
+    folded = re.compile("|".join(hooks[1])) if hooks is not None and hooks[1] else None
+    missing = [
+        name
+        for name in params
+        if name not in fed and not (folded is not None and folded.search(name))
+    ]
     if missing:
         unknown = [
             info.name
@@ -1130,6 +1138,33 @@ def _check_every_parameter_fed(quantizer, model):
             f"parameters have no tensor in the file (first: {missing[:4]}), and the file holds tensors the map does "
             f"not place (first: {unknown[:4]}). Load without `gguf_packed` to use transformers' dense loader."
         )
+
+
+def _arch_load_hooks(arch):
+    """`gguf_packed_archs.GGUF_ARCH_LOAD_HOOKS[arch]` or None."""
+    try:
+        from .gguf_packed_archs import GGUF_ARCH_LOAD_HOOKS
+    except Exception:
+        return None
+    return GGUF_ARCH_LOAD_HOOKS.get(arch)
+
+
+def _finish_arch_tables(quantizer, model, checkpoint_file):
+    """Once per load, before the weights: bind the architecture's frozen tables to the GGUF shards (the tensors
+    `read_header` kept out of the load). Runs before transformers' load finishes, which refuses unbound tables."""
+    header = getattr(quantizer, "header", None)
+    hooks = _arch_load_hooks(getattr(header, "architecture", None))
+    if hooks is None or hooks[2] is None or getattr(quantizer, "_unsloth_tables_bound", False):
+        return
+    from transformers.integrations.gguf.reader import read_gguf_metadata
+
+    path = getattr(header, "path", None) or checkpoint_file
+    paths = gguf_split_paths(path)
+    metadata = {}
+    for shard in paths:
+        metadata.update(read_gguf_metadata(shard)[0])
+    hooks[2](model, paths, metadata)
+    quantizer._unsloth_tables_bound = True
 
 
 def _check_architecture(arch, known):
@@ -1343,6 +1378,12 @@ def gguf_packed_load(gguf_path = None):
                     header = header._replace(
                         tensors = tuple(i for i in header.tensors if i.name not in drop)
                     )
+                hooks = _arch_load_hooks(header.architecture)
+                if hooks is not None and hooks[0]:
+                    # Frozen tables (DeepSeek-V4.1's engram): never loaded, read row by row from the file.
+                    header = header._replace(
+                        tensors = tuple(i for i in header.tensors if i.name not in hooks[0])
+                    )
                 self.header = header
                 self._unsloth_tensor_owner = owners
                 self._unsloth_weight_scales = scales
@@ -1357,6 +1398,7 @@ def gguf_packed_load(gguf_path = None):
             return result
 
         def get_state_dict(self, checkpoint_file, model):
+            _finish_arch_tables(self, model, checkpoint_file)
             owners = getattr(self, "_unsloth_tensor_owner", None)
             # Any tensor in a shard other than the merged header's own file (the first, often metadata only) needs
             # the owner-aware reader, even when a single shard holds every tensor.
@@ -1375,6 +1417,9 @@ def gguf_packed_load(gguf_path = None):
 
         def after_weight_loading(self, model, **kwargs):
             _check_every_parameter_fed(self, model)
+            hooks = _arch_load_hooks(getattr(getattr(self, "header", None), "architecture", None))
+            if hooks is not None and hooks[3] is not None:
+                hooks[3](model)
             _apply_weight_scales(self, model)
             model = saved_after(self, model, **kwargs)
             convert_gguf_packed_model(model, self.dtype)

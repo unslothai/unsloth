@@ -4413,10 +4413,22 @@ class FastBaseModel:
                 _offload_layers,
                 "does not take a state_dict; save it as a safetensors checkpoint and load that.",
             )
-        if _offload_layers and (kwargs.get("gguf_file") or kwargs.get("use_safetensors") is False):
+        if (
+            _offload_layers
+            and kwargs.get("gguf_file")
+            and kwargs.get("gguf_packed")
+            and _offload_layers != "auto"
+        ):
+            # A packed GGUF loads block by block like a checkpoint: each layer's packed blocks move to host RAM as
+            # it lands. "auto" sizes layers from a safetensors index, which a GGUF does not have.
+            pass
+        elif _offload_layers and (
+            kwargs.get("gguf_file") or kwargs.get("use_safetensors") is False
+        ):
             _offload_layers = refuse_block_swap_load(
                 _offload_layers,
-                "needs a safetensors checkpoint; it does not support gguf_file or use_safetensors = False.",
+                "needs a safetensors checkpoint (or a gguf_file with gguf_packed = True and a layer count); "
+                "it does not support gguf_file or use_safetensors = False.",
             )
 
         # Offline snapshot for the loads below; not popped, so the weight load still reads local_files_only from **kwargs. See _get_effective_local_files_only.
