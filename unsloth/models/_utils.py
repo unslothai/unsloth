@@ -7164,6 +7164,11 @@ def patch_gradient_accumulation_fix(Trainer):
                 install_jit_checkpoint_agreement(self)
             except Exception as e:
                 logger.warning_once(f"Unsloth: rank-agreed JIT checkpoint skipped ({e})")
+            try:
+                from ._async_checkpoint import install_async_checkpoint
+                install_async_checkpoint(self)
+            except Exception as e:
+                logger.warning_once(f"Unsloth: background checkpoint writes not installed ({e})")
             # Same parse as state_offload.optimizer_state_offload_enabled (not imported here: the
             # optimizers package pulls in unsloth_zoo).
             offload = os.environ.get("UNSLOTH_OFFLOAD_OPTIMIZER_STATE", "0")
