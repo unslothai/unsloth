@@ -2092,9 +2092,10 @@ export function ImagesPage({
     (model: ImageModelKey): ImageComponentFiles => {
       const typed = { textEncoderFiles: splitComponentFileList(textEncoderFiles), vaeFile: vaeFile.trim() };
       const machine = getImagesMachine();
+      // The fields still show the previous machine's paths until the switch renders.
+      if (adaptersMachine.current !== machine) return {};
       // Saved paths are this machine's files; on a linked one only what was typed for it goes.
       if (machine) {
-        if (adaptersMachine.current !== machine) return {};
         return {
           ...(typed.textEncoderFiles.length > 0 ? { textEncoderFiles: typed.textEncoderFiles } : {}),
           ...(typed.vaeFile ? { vaeFile: typed.vaeFile } : {}),
@@ -4935,9 +4936,12 @@ export function ImagesPage({
     const instance = state.instances.find((i) => i.id === imagesMachine);
     return !instance || !hasLinkedConsent(instance);
   });
+  // Not under running work: its requests would land on this machine mid-sequence. A removed
+  // instance fails them, which ends the work and lets this run.
   useEffect(() => {
-    if (imagesMachineGone) switchImagesMachine(null);
-  }, [imagesMachineGone, switchImagesMachine]);
+    if (!imagesMachineGone || busy !== null || queueWaiting || queueRunningId !== null) return;
+    switchImagesMachine(null);
+  }, [imagesMachineGone, switchImagesMachine, busy, queueWaiting, queueRunningId]);
 
   // Every pick supersedes the previous one; direct-local branches bypass loadOrStage.
   const abandonPick = useCallback(() => {

@@ -101,7 +101,9 @@ test("component file picks stay with their machine", () => {
     assert.ok(helper.includes(line), line);
   }
   const pick = page.slice(page.indexOf("const pickComponentFiles = useCallback("));
-  assert.ok(pick.indexOf("if (adaptersMachine.current !== machine) return {};") < pick.indexOf("componentFilesForModel("));
+  const stale = pick.indexOf("if (adaptersMachine.current !== machine) return {};");
+  // Before both destinations: switching back to this machine must not carry a linked machine's paths.
+  assert.ok(stale > 0 && stale < pick.indexOf("if (machine) {") && stale < pick.indexOf("componentFilesForModel("));
   assert.match(page, /if \(!samePicks\) return undefined;/);
   assert.match(page, /vae_file: \(samePicks && vaeFile\.trim\(\)\) \|\| undefined,/);
 });
