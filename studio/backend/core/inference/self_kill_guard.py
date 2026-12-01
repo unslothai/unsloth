@@ -344,11 +344,9 @@ def _runs_payload(previous: str) -> bool:
 
 
 def _group_kills(has_killer, lister, has_ps, greps, prot) -> bool:
-    if has_killer and lister:
-        return True
-    return bool(
-        has_killer and has_ps and greps and all(_regex_hits(g, prot, True, False) for g in greps)
-    )
+    # A grep downstream of the listing keeps Studio only if it matches Studio too.
+    kept = all(_regex_hits(g, prot, True, False) for g in greps)
+    return has_killer and kept and (lister or (has_ps and bool(greps)))
 
 
 def _scan(text: str, prot: Protected, depth: int) -> bool:

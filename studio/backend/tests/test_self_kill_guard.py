@@ -68,6 +68,7 @@ _KILLS_POSIX = (
     "kill -- -4000",
     "kill $(pgrep python)",
     "pgrep -f unsloth | xargs kill -9",
+    "pgrep -af python | grep studio | awk '{print $1}' | xargs kill",
     "kill `pidof python`",
     "ps aux | grep python | awk '{print $2}' | xargs kill",
     "bash -c 'pkill python'",
@@ -109,6 +110,7 @@ _ALLOWED_POSIX = (
     "rg 'pkill python' .",
     "git commit -m 'stop using taskkill /IM python.exe'",
     "pgrep python; kill 1234",
+    "pgrep -af python | grep harvest.py | awk '{print $1}' | xargs kill",
     "kill 1234 && ps aux | grep python",
     "python -m pytest tests/test_kill_switch.py",
 )
