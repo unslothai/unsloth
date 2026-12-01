@@ -22,8 +22,11 @@ server (unslothai/unsloth#20442).
 
 ## What the handshake decides
 
-After you save, and again every few minutes, the connecting instance asks the remote what it can
-do. That answer is per connection and drives real controls rather than a vendor guess:
+After you save, and then on a recurring sync, the connecting instance asks the remote what it can
+do. That answer is per connection and drives real controls rather than a vendor guess. Two clocks
+are involved: the composer acts on an answer up to 15 minutes old (`REMOTE_CAPABILITIES_TTL_MS`),
+and a persisted answer older than 24 hours is treated as never asked
+(`REMOTE_UNSLOTH_CAPABILITY_MAX_AGE_MS`).
 
 - **A `false` turns the control off**, with a tooltip naming the instance: tools and code execution,
   web search, RAG, MCP tools, image attachments, and the Thinking pill.
@@ -50,7 +53,7 @@ The same body is served at `/api/unsloth/capabilities`.
 
 ```json
 {
-  "object": "unsloth.instance",
+  "object": "unsloth.instance.capabilities",
   "protocol_version": 1,
   "instance_id": "<64 hex, opaque, no install path>",
   "studio_version": "…",
@@ -86,7 +89,7 @@ control off.
 | `structured_output` | JSON-schema responses are honoured | `response_format` on `ChatCompletionRequest` |
 | `vision_input` | image parts in a message are accepted | `core.inference.chat_media_swap` present |
 | `image_generation` | the generate-image tool is available | `core.inference.generate_image_tool` present |
-| `audio_speech`, `audio_transcriptions`, `embeddings` | those routes answer here | registered route paths on this app |
+| `audio_speech`, `audio_transcription`, `embeddings` | those routes answer here | registered route paths on this app |
 
 Flags describe **this instance**, not one of its models: whether a specific model can actually carry
 tools or vision still comes from its own row, exactly as it does locally.
@@ -121,8 +124,9 @@ cloud metadata endpoints are refused, and managed accounts stay restricted to pu
 - Unknown flags on either side are ignored, but a client reports them in `unknown_capabilities` so drift
   is visible instead of silent.
 - Adding a flag: extend `REMOTE_CAPABILITIES` in `core/inference/remote_unsloth.py`, probe it in
-  `routes/unsloth_instance.py`, and add a row to the table above. Both sides read the same constant, so
-  they cannot drift apart.
+  `routes/unsloth_instance.py`, and add a row to the table above. The frontend keeps its own copy of
+  the list (`REMOTE_UNSLOTH_FLAGS` in `remote-unsloth-capabilities.ts`, same order), so it has to be
+  updated there too; nothing enforces that the two stay in step.
 
 ## Tests
 
