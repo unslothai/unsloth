@@ -256,6 +256,22 @@ def _record_sse_line(entry_id: str, line: str) -> Optional[dict]:
     return event
 
 
+def _stream_error(event: Optional[dict]) -> Optional[str]:
+    """The message of an in-band error event (OpenAI, Anthropic or Responses), else None."""
+    if not event:
+        return None
+    error = event.get("error")
+    if event.get("type") == "response.failed":
+        error = _dict(event.get("response")).get("error") or "response.failed"
+    elif error is None and event.get("type") == "error":
+        error = event.get("message") or "error"
+    elif error is None:
+        return None
+    if isinstance(error, dict):
+        return _text(error.get("message")) or "Error event from the linked instance"
+    return _text(error) or "Error event from the linked instance"
+
+
 def _is_usage_only(event: Optional[dict]) -> bool:
     return bool(event) and event.get("choices") == [] and isinstance(event.get("usage"), dict)
 
@@ -323,6 +339,12 @@ async def forward(
     if not stream or upstream.status_code >= 400:
         try:
             content = await upstream.aread()
+        except httpx.HTTPError as exc:
+            message = (
+                f"Linked instance '{instance['name']}' dropped the reply ({type(exc).__name__})."
+            )
+            api_monitor.fail(entry_id, message)
+            raise HTTPException(status_code = 502, detail = message) from exc
         finally:
             await upstream.aclose()
         try:
@@ -350,6 +372,7 @@ async def forward(
     async def relay():
         # Split on bytes: "\n" never occurs inside a multi-byte UTF-8 character.
         pending = b""
+        error = None
         try:
             async for chunk in upstream.aiter_bytes():
                 *lines, pending = (pending + chunk).split(b"\n")
@@ -358,14 +381,21 @@ async def forward(
                     event = _record_sse_line(
                         entry_id, line.decode("utf-8", errors = "replace").strip()
                     )
+                    error = error or _stream_error(event)
                     if not (strip_usage and _is_usage_only(event)):
                         out.append(line + b"\n")
                 if out:
                     yield b"".join(out)
             if pending:
-                _record_sse_line(entry_id, pending.decode("utf-8", errors = "replace").strip())
+                event = _record_sse_line(
+                    entry_id, pending.decode("utf-8", errors = "replace").strip()
+                )
+                error = error or _stream_error(event)
                 yield pending
-            api_monitor.finish(entry_id)
+            if error:
+                api_monitor.fail(entry_id, error)
+            else:
+                api_monitor.finish(entry_id)
         except asyncio.CancelledError:
             api_monitor.finish(entry_id, "cancelled")
             raise
