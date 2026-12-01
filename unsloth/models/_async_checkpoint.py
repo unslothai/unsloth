@@ -44,7 +44,7 @@ def _ram_budget():
         fraction = 0.5
     available = None
     try:
-        with open("/proc/meminfo") as f:
+        with open("/proc/meminfo", encoding = "utf-8") as f:
             for line in f:
                 if line.startswith("MemAvailable:"):
                     available = int(line.split()[1]) * 1024
@@ -65,7 +65,7 @@ def _ram_budget():
 
 def _read_int(path):
     try:
-        with open(path) as f:
+        with open(path, encoding = "utf-8") as f:
             text = f.read().strip()
     except OSError:
         return None
@@ -74,7 +74,7 @@ def _read_int(path):
 
 def _inactive_file(directory, key):
     try:
-        with open(os.path.join(directory, "memory.stat")) as f:
+        with open(os.path.join(directory, "memory.stat"), encoding = "utf-8") as f:
             for line in f:
                 name, _, value = line.partition(" ")
                 if name == key and value.strip().isdigit():
@@ -87,7 +87,7 @@ def _inactive_file(directory, key):
 def _cgroup_headroom(proc_cgroup = "/proc/self/cgroup", root = "/sys/fs/cgroup"):
     """Tightest cgroup memory headroom up the tree, or None; containers otherwise report the host's MemAvailable."""
     try:
-        with open(proc_cgroup) as f:
+        with open(proc_cgroup, encoding = "utf-8") as f:
             lines = f.read().splitlines()
     except OSError:
         return None

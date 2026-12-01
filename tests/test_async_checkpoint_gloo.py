@@ -113,7 +113,7 @@ def _checkpoint(directory):
         elif name.endswith((".pt", ".pth", ".bin")):
             out[name] = torch.load(path, weights_only = False)
         elif name == "trainer_state.json":
-            with open(path) as f:
+            with open(path, encoding = "utf-8") as f:
                 out[name] = json.load(f)
         else:
             out[name] = None
