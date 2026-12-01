@@ -65,8 +65,7 @@ class _NF4Linear(torch.autograd.Function):
 
 
 def _traced_linear(x, weight, quant_state, bias):
-    """A traced autograd.Function makes AOTAutogradCache bypass the graph; checkpoint only the
-    dequantize (F.linear inside the region would redo the matmul in backward)."""
+    """Checkpoint only dequantize: F.linear would redo matmul; avoids AOTAutogradCache bypass."""
     dtype = x.dtype
 
     def dequantize(weight):
@@ -89,6 +88,13 @@ def _linear(x, weight, quant_state, bias):
         if bias is not None:
             out = out + bias
         return out.reshape(*x.shape[:-1], N)
+    if _U._SHIM_ROWS and x.numel() <= 16 * K and quant_state.dtype is not torch.float32:
+        # The bitsandbytes stand-in has no fused small batch GEMM: decode rows skip the full dequantize.
+        out = _U._shim_rows_linear(x.reshape(-1, K), weight, quant_state)
+        if out is not None:
+            if bias is not None:
+                out = out + bias
+            return out.reshape(*x.shape[:-1], quant_state.shape[0])
     return F.linear(x, _U.fast_dequantize(weight, quant_state, dtype = x.dtype), bias)
 
 
@@ -289,8 +295,7 @@ _nf4_forward._unsloth_nf4_override = True
 
 
 def install_bnb_nf4_override():
-    """Route NF4 bitsandbytes Linear4bit forwards through Unsloth's NF4 kernels. Idempotent; the
-    forward installed before (bitsandbytes' or zoo's patched one) handles everything else."""
+    """Route NF4 Linear4bit forwards to Unsloth kernels; idempotent, rest keep prior forward."""
     if not _ENABLED:
         return False
     try:
@@ -309,6 +314,8 @@ def install_bnb_nf4_override():
     _BNB_PICK, _BNB_FUSED_MAX_ROWS = _bnb_fused_heuristic() if _BNB_FUSED else (None, 1536)
     _FALLBACK["forward"] = current
     Linear4bit.forward = _nf4_forward
+    if _U._SHIM_ROWS:
+        _U.shim_rows_prepare()
     return True
 
 

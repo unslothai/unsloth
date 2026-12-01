@@ -900,6 +900,28 @@ def test_the_pipeline_decision_raises_the_narrowing_refusal_and_skips_it_for_var
     assert decide(cast_cached = ("transformer",)).refuse is None
 
 
+def test_cold_rocm_pipeline_checks_narrowing_before_loading(tmp_path, monkeypatch):
+    from core.inference import diffusion as dif
+
+    monkeypatch.delenv(sh.DOWNLOAD_FIRST_ENV, raising = False)
+    monkeypatch.setattr(
+        dif, "resolve_snapshot_dir", lambda source, _: tmp_path if source == tmp_path else None
+    )
+    monkeypatch.setattr(dif, "host_ram_mib", lambda: (MINT_TOTAL, 10719))
+    monkeypatch.setattr(dif, "host_commit_mib", lambda: None)
+    monkeypatch.setattr(dif, "stored_components", lambda snapshot: dict(ZIMAGE))
+    with pytest.raises(RuntimeError, match = "Not enough system RAM"):
+        dif.DiffusionBackend()._small_host_decision(
+            "org/uncached-model",
+            {},
+            types.SimpleNamespace(backend = "rocm"),
+            torch.bfloat16,
+            lora_active = False,
+            fetch = lambda: tmp_path,
+            check_cold_narrowing = True,
+        )
+
+
 def test_the_generic_pipeline_load_passes_its_cast_cache_hits():
     import ast
     import inspect
