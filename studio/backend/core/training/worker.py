@@ -4052,6 +4052,8 @@ def _run_mlx_training(
         mlx_config_kwargs["dataset_order"] = "sequential" if dataset_streaming else "torch_randperm"
     if "max_grad_leaf_norm" in _supported_fields:
         mlx_config_kwargs["max_grad_leaf_norm"] = max_grad_leaf_norm
+    if "save_total_limit" in _supported_fields:
+        mlx_config_kwargs["save_total_limit"] = int(config.get("save_total_limit", 2) or 0)
     if "report_grad_norm" in _supported_fields:
         # Grad norm is free under global-norm clipping; switching clip modes would change loss.
         mlx_config_kwargs["report_grad_norm"] = True
@@ -5805,6 +5807,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             warmup_ratio = config.get("warmup_ratio"),
             max_steps = max_steps if max_steps and max_steps > 0 else 0,
             save_steps = save_steps if save_steps and save_steps > 0 else 0,
+            save_total_limit = config.get("save_total_limit", 2),
             weight_decay = config.get("weight_decay", 0.001),
             random_seed = config.get("random_seed", 3407),
             packing = config.get("packing", False),
@@ -5985,6 +5988,34 @@ def _mlx_has_checkpoint_at_step(output_dir, step: int) -> bool:
     )
 
 
+def _prune_mlx_stop_checkpoints(trainer, output_dir, stop_step: int) -> None:
+    limit = getattr(getattr(trainer, "args", None), "save_total_limit", None)
+    if not limit or limit <= 0:
+        return
+
+    best_step = getattr(getattr(trainer, "state", None), "best_global_step", None)
+    protected_steps = {stop_step, best_step}
+    protected_count = 0
+    candidates = []
+    for checkpoint in Path(output_dir).glob("checkpoint-*"):
+        if checkpoint.is_symlink() or not checkpoint.is_dir():
+            continue
+        step = _checkpoint_state(checkpoint)
+        if step is None or checkpoint.name != f"checkpoint-{step}":
+            continue
+        if step in protected_steps:
+            protected_count += 1
+        else:
+            candidates.append((step, checkpoint))
+
+    remaining = max(0, limit - protected_count)
+    for _, checkpoint in sorted(candidates, reverse = True)[remaining:]:
+        try:
+            shutil.rmtree(checkpoint)
+        except OSError:
+            logger.warning("Failed to prune old MLX checkpoint %s", checkpoint, exc_info = True)
+
+
 def _write_mlx_stop_checkpoint(trainer, optimizer, output_dir) -> bool:
     """Writes a resume checkpoint for a stopped MLX run; True if the current step is covered."""
     step = int(getattr(trainer, "_global_step", 0) or 0)
@@ -6018,7 +6049,10 @@ def _write_mlx_stop_checkpoint(trainer, optimizer, output_dir) -> bool:
         logger.info("Saved stop checkpoint to %s", ckpt_dir)
     except Exception:
         logger.exception("Failed to write stop checkpoint under %s", output_dir)
-    return _mlx_has_checkpoint_at_step(output_dir, step)
+    checkpoint_valid = _mlx_has_checkpoint_at_step(output_dir, step)
+    if checkpoint_valid:
+        _prune_mlx_stop_checkpoints(trainer, output_dir, step)
+    return checkpoint_valid
 
 
 def _create_trainer_progress_callback(event_queue: Any) -> Callable[[TrainingProgress], None]:
@@ -6643,7 +6677,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     elif warmup_steps_val is not None and warmup_steps_val > 0:
         training_args_kwargs["warmup_steps"] = warmup_steps_val
 
-    apply_save_strategy(training_args_kwargs, save_steps_val)
+    apply_save_strategy(training_args_kwargs, save_steps_val, config.get("save_total_limit", 2))
 
     if eval_dataset is not None:
         training_args_kwargs["eval_strategy"] = "steps"

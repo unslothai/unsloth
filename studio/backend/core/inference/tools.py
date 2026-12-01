@@ -127,6 +127,7 @@ from utils.current_date_prompt_settings import strip_current_date_update_note
 from utils.host_policy import _literal_ip_address
 from core.inference.providers import _metadata_host as _provider_metadata_host
 from utils import sandbox_file_size_limit, sandbox_memory_limit, tool_result_limit
+from utils.child_stdio import console_output_encoding
 from core.inference import tool_facts
 from core.inference.tool_confinement import ToolConfinementUnavailable, account_confinement
 from integrations.unreal import CALL_GUIDE as UNREAL_CALL_GUIDE
@@ -16318,10 +16319,16 @@ def _build_rag_autoinject(
         if thread_docs is not None and not thread_docs:
             return None
         scope_kwargs = _scope_retrieval_kwargs(rag_scope)
+        lexical = scope_kwargs["mode"] == "lexical"
         found = retrieve(
-            max_tokens = max_tokens, scope_thread_id = thread_id, min_dense_score = None, **scope_kwargs
+            max_tokens = max_tokens,
+            scope_thread_id = thread_id,
+            min_dense_score = None,
+            # A named file's cover would end the lexical search before the hybrid retry finds its answer.
+            name_thread_documents = not lexical,
+            **scope_kwargs,
         )
-        if not found and scope_kwargs["mode"] == "lexical":
+        if not found and lexical:
             found = retrieve(
                 max_tokens = max_tokens,
                 scope_thread_id = thread_id,
@@ -16390,6 +16397,8 @@ def _build_rag_autoinject(
                     scope_thread_id = thread_id,
                     scope_project_id = rag_scope.get("project_id"),
                     min_dense_score = floor,
+                    # A forced slot would count as grounded and skip the attachment's own fallback below.
+                    name_thread_documents = not whole_doc_requested,
                     **_scope_retrieval_kwargs(rag_scope),
                 )
                 # Do not let project hits crowd out the attachment.
@@ -24688,8 +24697,8 @@ def _python_exec(
             # close_fds leaves 0-2 open, so an unset stdin would be the server's.
             stdin = subprocess.DEVNULL,
             text = True,
-            # Decode as utf-8 (PYTHONIOENCODING); errors=replace so non-ASCII output can't crash Windows reads.
-            encoding = "utf-8",
+            # PYTHONIOENCODING covers Python's output only; os.system() output is OEM on Windows.
+            encoding = console_output_encoding(),
             errors = "replace",
         )
         if sys.platform == "win32":
@@ -24950,8 +24959,7 @@ def _bash_exec(
             # See _python_exec: the server's stdin must not reach a tool call.
             stdin = subprocess.DEVNULL,
             text = True,
-            # utf-8 with replace so the streaming reader never swallows a decode error.
-            encoding = "utf-8",
+            encoding = console_output_encoding(),
             errors = "replace",
         )
         if sys.platform == "win32":
