@@ -122,10 +122,10 @@ fi
 _VENV_PY="$VENV_DIR/bin/python"
 
 # ── Install dependencies ──────────────────────────────────────
-step "install" "installing current mlx-vlm..."
+step "install" "installing current mlx-vlm and its Gradio UI..."
 # Reinstall even if satisfied: older copies of this installer modified mlx-vlm in place.
 uv pip install --python "$_VENV_PY" -q \
-    --upgrade-package mlx-vlm --reinstall-package mlx-vlm mlx-vlm
+    --upgrade-package mlx-vlm --reinstall-package mlx-vlm 'mlx-vlm[ui]'
 # Remove the legacy module the old installer added, only if the distribution does not own it.
 "$_VENV_PY" - <<'PY'
 from importlib.metadata import distribution

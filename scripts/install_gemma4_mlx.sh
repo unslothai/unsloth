@@ -122,8 +122,8 @@ fi
 _VENV_PY="$VENV_DIR/bin/python"
 
 # ── Install dependencies ──────────────────────────────────────
-step "install" "installing mlx-vlm..."
-uv pip install --python "$_VENV_PY" -q mlx-vlm
+step "install" "installing mlx-vlm and its Gradio UI..."
+uv pip install --python "$_VENV_PY" -q 'mlx-vlm[ui]'
 substep "done"
 
 step "install" "installing transformers>=5.5.0..."
