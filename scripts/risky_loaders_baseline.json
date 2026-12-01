@@ -735,8 +735,8 @@
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
       "digest": "78b864cf6acb1555",
-      "count": 1,
-      "reason": "Standalone import fallback loads only unsloth/kernels/fp8_lora.py beside this shipped module, from __file__; no model metadata or caller input selects the module name or path."
+      "count": 2,
+      "reason": "Standalone import fallbacks load only unsloth/kernels/fp8_lora.py and unsloth/models/_float8_weight_cache.py beside this shipped module, from __file__; no model metadata or caller input selects the module name or path."
     },
     {
       "file": "unsloth/models/loader.py",
