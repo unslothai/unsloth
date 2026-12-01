@@ -10,10 +10,8 @@ pipe, the first render after a change) that is every step. Here the sum and the 
 at 1024 px, rank-32 adapter on 100 layers, s/step over no adapter: Q8_0 GGUF +20.9% -> +10.4%, bf16 resident
 (group policy, unfolded) +23.6% -> +9.9%, bf16 streamed (low_vram) +70% -> +51%.
 
-A stack of adapters, or a scale held as a 0-d tensor (a resident denoiser's baked LoRAs pin their scales so a weight
-change keeps the compiled graphs), runs as one adapter of the summed rank: one ``x @ A_cat^T``, the scales applied in
-fp32 on that narrow [rows, rank] intermediate, and one ``addmm`` with ``B_cat``, so K adapters cost one [rows, out]
-pass instead of K and a tensor scale stays a run-time input (no recompile, no recapture on a weight change).
+A stack, or a 0-d tensor scale (baked LoRAs pin theirs so a weight change keeps the compiled graphs), runs as one
+adapter of the summed rank: scales applied in fp32 on the [rows, rank] intermediate, one ``addmm`` with ``B_cat``.
 
 Only the plain case is taken: one or more vanilla adapters (no dropout, DoRA, LoRA bias, variant), float or 0-d
 tensor scales on the input's device, no mixed batch, nothing merged or disabled, adapters, input, base output and any
@@ -82,7 +80,6 @@ def _plain_adapters(layer: Any, x: Any) -> Any:
             return None
         scale = layer.scaling[a]
         if isinstance(scale, torch.Tensor):
-            # a pinned scale: one float on the input's device
             if (
                 scale.dim() != 0
                 or not scale.dtype.is_floating_point
@@ -153,8 +150,7 @@ def _forward(original: Any) -> Any:
                 out, h, self.lora_B[first].weight.t(), alpha = float(self.scaling[first])
             )
             return out.view(result.shape)
-        # One adapter of the summed rank: the scales multiply the [rows, rank] intermediate in fp32 (a tensor scale is
-        # read at run time), and the B GEMM adds every adapter's delta in one epilogue pass.
+        # a tensor scale is read at run time, so a weight change neither recompiles nor recaptures
         if len(active) == 1:
             a_cat, b_cat = self.lora_A[first].weight, self.lora_B[first].weight
         else:
