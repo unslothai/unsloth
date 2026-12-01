@@ -26,7 +26,7 @@ from core.inference import diffusion_small_host as small_host  # noqa: E402
 from core.inference import diffusion_tp2 as tp2  # noqa: E402
 from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
 
-install_peft_torchao_dispatch_guard()  # as every diffusion entry point does (PEFT 0.18 vs a newer torchao)
+install_peft_torchao_dispatch_guard()
 
 _PATHS = tp2._KREA2_COLUMN + tp2._KREA2_ROW
 RANK = 4
@@ -61,9 +61,7 @@ def _load(model, sd, name):
 
 
 def _pair(dtype = torch.float32):
-    ref = (
-        _model().to(dtype).requires_grad_(False)
-    )  # as loaded for inference (PEFT freezes what it wraps)
+    ref = _model().to(dtype).requires_grad_(False)
     tp = copy.deepcopy(ref)
     tp2.install(tp, CPU2)
     return ref, tp
@@ -131,7 +129,7 @@ def test_weight_change_zero_and_unload_follow_peft():
         torch.testing.assert_close(_run(tp), _run(ref), rtol = 1e-5, atol = 1e-5)
     with tp2.lora_view(tp):
         tp.set_adapters(["a"], [0.0])
-    assert torch.equal(_run(tp), base)  # scale 0 adds an exact zero
+    assert torch.equal(_run(tp), base)
     with tp2.lora_view(tp):
         tp.unload_lora()
     assert tp2.status(tp)["lora_layers"] == 0
@@ -160,7 +158,6 @@ def test_half_precision_row_partials_carry_the_adapter():
 
 
 def test_int8_shards_take_the_side_branch(monkeypatch):
-    """Small-host Int8WeightLinear has no PEFT wrapper: under TP its adapters ride beside it as a side branch."""
     monkeypatch.setattr(small_host, "_INT8_MIN_ELEMENTS", 1)
     ref = _model()
     small_host.quantize_int8_weight_(
@@ -305,7 +302,7 @@ def test_backend_request_path_on_a_tp_load(monkeypatch, tmp_path):
         pipe = pipe,
         family = SimpleNamespace(name = "krea-2"),
         kind = "pipeline",
-        transformer_quant = "int8",  # would route to the load-time bake without TP
+        transformer_quant = "int8",
         hf_token = None,
     )
     backend = backend_mod.DiffusionBackend()

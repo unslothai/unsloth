@@ -1541,7 +1541,6 @@ _VIEW_ATTR = "_unsloth_tp2_lora_view"
 
 
 def _tp_stack(transformer: Any) -> Any:
-    """The TP stack, also while ``lora_view`` has the skeleton in its place."""
     held = getattr(transformer, "__dict__", {}).get(_VIEW_ATTR)
     return held if held is not None else _stack(transformer)
 
@@ -1556,8 +1555,6 @@ def lora_block_reason(pipe: Any) -> Optional[str]:
     )
 
 
-# While ``lora_view`` is open ``transformer_blocks`` is a skeleton of zero-stride stand-ins; on exit each card hooks its
-# slice: B's rows (column-parallel) or A's columns (row-parallel, partials meeting in the all-reduce).
 _SKEL_ATTR = "_lora_skeleton"
 _LORA_HANDLES_ATTR = "_unsloth_tp_lora_handles"
 
@@ -1627,7 +1624,7 @@ def _skeleton(stack: Any, transformer: Any) -> Any:
 def lora_view(transformer: Any, logger: Any = None):
     stack = _stack(transformer) if carries_loras(transformer) else None
     if stack is None:
-        yield  # also a nested view: the outer one syncs
+        yield
         return
     skel = _skeleton(stack, transformer)
     held = transformer.transformer_blocks
@@ -1688,7 +1685,6 @@ def _layer_refusal(layer: Any, name: str) -> Optional[str]:
 
 
 def adapter_file_refusal(path: Any) -> Optional[str]:
-    """An unreadable header is refused: the chat offers only what it can vouch for."""
     import json
     import struct
 
@@ -1709,7 +1705,6 @@ def adapter_file_refusal(path: Any) -> Optional[str]:
 
 
 def check_loras(transformer: Any) -> None:
-    """Call before rendering: raises ``ValueError`` for an adapter the shards cannot run."""
     stack = _tp_stack(transformer) if carries_loras(transformer) else None
     skel = None if stack is None else stack.__dict__.get(_SKEL_ATTR)
     if skel is None:
@@ -1745,7 +1740,6 @@ def check_loras(transformer: Any) -> None:
 
 
 def _side_branch(stack: Any, adapters: list) -> Callable:
-    """LoRA delta in the adapter dtype, cast back to the output dtype (PEFT's arithmetic, per card slice)."""
     import torch
     import torch.nn.functional as F
 
@@ -1802,9 +1796,8 @@ def sync_loras(transformer: Any, logger: Any = None) -> int:
                 if not adapters:
                     continue
                 blk = cards[c][i]
-                target = _get(
-                    blk, name
-                )  # a row-parallel path is its RowParallelOut: the hook sees the partial
+                # row-parallel: the hook sees the partial, before the all-reduce
+                target = _get(blk, name)
                 handle = target.register_forward_hook(
                     _side_branch(stack, adapters), with_kwargs = True
                 )

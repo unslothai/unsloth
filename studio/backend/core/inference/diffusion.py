@@ -16628,7 +16628,7 @@ class DiffusionBackend:
         from .diffusion_tp2 import check_loras as _tp2_check_loras
 
         pipe = state.pipe
-        # the shards run every adapter unfolded beside their own base layers, whatever the base layers' storage
+        # TP shards run adapters unfolded beside their base layers, whatever their storage: nothing to bake
         tp_loras = _tp2_carries_loras(getattr(pipe, "transformer", None))
         current = getattr(pipe, "_unsloth_loras", ())
         specs = [(i, w) for (i, w) in (loras or []) if w != 0]
@@ -16771,7 +16771,6 @@ class DiffusionBackend:
             _set_lora_fuse_status(pipe, LORA_FUSE_FUSED)
             return
         if _tp2_carries_loras(getattr(pipe, "transformer", None)):
-            # the skeleton's base weights are stand-ins: nothing to fold into; the shards keep the side branches
             _set_lora_fuse_status(pipe, LORA_FUSE_UNSUPPORTED)
             return
         request = getattr(state, "lora_fuse", None)
@@ -19711,7 +19710,6 @@ def _lora_load_block_reason(pipe: Any) -> Optional[str]:
     if tp_block:
         return tp_block
     if _tp2_carries_loras_on(pipe):
-        # adapters run beside the shards' own layers (diffusion_tp2.lora_view), whatever their storage
         return None
     if _small_host_int8(pipe):
         return (
