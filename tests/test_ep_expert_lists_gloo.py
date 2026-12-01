@@ -587,9 +587,6 @@ def _worker(rank, world, tmp, case, kwargs):
 
 
 class _FixedRouterMoE(torch.nn.Module):
-    """16 experts, top-2 by a fixed table: each token's first expert is one of `active` (rank 0's experts 0..7), or
-    one of rank 1's when `active` is empty, its second one of rank 1's (8..15). The gate only weights them."""
-
     def __init__(
         self,
         active,
@@ -624,8 +621,6 @@ class _FixedRouterMoE(torch.nn.Module):
 
 
 def _case_active_experts(rank, world, tmp, active):
-    """EP=2 output, input and expert gradients vs one process (summed over the ranks' rows) when rank 0's experts get
-    rows from 0, 1 or all 8 of them."""
     import copy
 
     from torch.distributed.device_mesh import init_device_mesh
@@ -662,7 +657,7 @@ def _case_active_experts(rank, world, tmp, active):
         for p, q in zip(mine.parameters(), want.parameters()):
             assert (p.grad is None) == (q.grad is None), (e, p.grad is None, q.grad is None)
             if q.grad is not None:
-                # The ep exchange averages expert gradients over the ranks, as DDP does every other gradient.
+                # The ep exchange averages expert grads over ranks, as DDP does for all grads.
                 worst["experts"] = max(
                     worst["experts"], float((p.grad - q.grad / world).abs().max())
                 )
@@ -867,8 +862,6 @@ def test_ep_expert_lists_both_passes_draw_the_same_router_randomness():
 
 @pytest.mark.parametrize("active", ((), (3,), tuple(range(8))), ids = ("0", "1", "8"))
 def test_ep_expert_lists_assemble_any_number_of_active_local_experts(active):
-    """The per-expert loop's outputs go back in one copy: rows of 0, 1 or all 8 of rank 0's experts (rank 1's always
-    get rows) match one process, and only routed experts get gradients."""
     results = _spawn("_case_active_experts", active = active)
     assert all(r is not None and "error" not in r for r in results), results
     assert [r["range"] for r in results] == [(0, 8), (8, 16)], results

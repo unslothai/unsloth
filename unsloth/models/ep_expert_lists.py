@@ -544,8 +544,7 @@ def _exchange(shard, calls, like):
     if grouped is not None:
         y_got = grouped
     elif pieces:
-        # The segments of perm are disjoint and cover every received row once, so the outputs in perm order are
-        # y_got permuted: one copy back, not an out-of-place index_add (a full [rows, H] copy) per expert.
+        # perm covers each row once: one index_copy restores order; per-expert index_add would copy [rows, H] each time.
         if len(counts) != hi - lo or start != got_x.shape[0]:
             raise RuntimeError(
                 f"Unsloth: expert parallel received {got_x.shape[0]} rows for experts {lo}..{hi - 1} but "
