@@ -72,7 +72,7 @@ test("the page stores the pending load at start and clears it on every way a loa
   assert.match(source, /const started = lastLoad\.current;\s*const finished = finishedLoadTarget\(started, loaded\);[\s\S]{0,200}lastLoad\.current = finished \? retiredSnapshotAsLoaded\(finished, loaded\) : finished;\s*if \(lastLoad\.current\) rememberFinishedLoad\(lastLoad\.current, loaded, finished !== started\);/);
   assert.match(source, /if \(p\.phase === "error"\) \{\s*clearPendingImageLoad\(\);/);
   assert.match(source, /if \(p\.phase === null\) \{\s*clearPendingImageLoad\(\);/);
-  assert.match(source, /\} catch \(err\) \{\s*pendingEvicted\.current = \[\];\s*clearPendingImageLoad\(\);/);
+  assert.match(source, /\} catch \(err\) \{\s*(?:\/\/[^\n]*\n\s*if \(getImagesMachine\(\) !== loadMachine\) return settle\(false\);\s*)?pendingEvicted\.current = \[\];\s*clearPendingImageLoad\(\);/);
   const drop = source.slice(source.indexOf("const dropResidentState = useCallback"));
   assert.ok(drop.slice(0, drop.indexOf("}, [dismissLoadToast")).includes("clearPendingImageLoad();"));
   assert.match(source, /if \(!inFlight\) clearPendingImageLoad\(\);/);

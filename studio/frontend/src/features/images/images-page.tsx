@@ -1776,7 +1776,8 @@ interface StripTileActions {
   select: (id: string) => void;
   setMenuId: (id: string | null) => void;
   togglePin: (id: string, pinned: boolean) => void;
-  archive: (id: string) => void;
+  // Settings > Archived lists and restores only this machine's gallery.
+  archive?: (id: string) => void;
   remove: (id: string) => void;
   download: (image: GalleryImage) => void;
   // Unset on a linked machine: its gallery ids and this Studio's projects live in different databases.
@@ -1890,7 +1891,7 @@ const GalleryStripTile = memo(function GalleryStripTile({
           favorite={favorite}
           onToggleFavorite={() => actions.get().toggleFavorite(`image:${id}`)}
           onTogglePin={() => actions.get().togglePin(id, !image.pinned)}
-          onToggleArchive={() => actions.get().archive(id)}
+          onToggleArchive={actions.get().archive ? () => actions.get().archive!(id) : undefined}
           onDelete={() => actions.get().remove(id)}
           onDownload={() => actions.get().download(image)}
           onAddToProject={
@@ -4416,6 +4417,8 @@ export function ImagesPage({
         // A linked load evicts on its own machine: nothing local was ejected.
         if (!getImagesMachine()) resyncEvicted(pendingEvicted.current, "image");
       } catch (err) {
+        // The machine fallback already retired this load; its failure must not tear down the next one.
+        if (getImagesMachine() !== loadMachine) return settle(false);
         pendingEvicted.current = [];
         clearPendingImageLoad();
         lastLoad.current = prevLastLoad;
@@ -4533,7 +4536,7 @@ export function ImagesPage({
       select: pickImage,
       setMenuId: setTileMenuId,
       togglePin: (id, pinned) => void handleTogglePin(id, pinned),
-      archive: (id) => void handleArchive(id),
+      archive: imagesMachine ? undefined : (id) => void handleArchive(id),
       remove: (id) => void handleDelete(id),
       download: (image) => void handleQuickDownload(image),
       addToProject: imagesMachine ? undefined : addGalleryImageToProject,
@@ -8290,7 +8293,7 @@ export function ImagesPage({
                     onTogglePin={() =>
                       void handleTogglePin(selected.id, !selected.pinned)
                     }
-                    onToggleArchive={() => void handleArchive(selected.id)}
+                    onToggleArchive={imagesMachine ? undefined : () => void handleArchive(selected.id)}
                     onDelete={() => void handleDelete(selected.id)}
                     onDownload={() => void handleQuickDownload(selected)}
                     onAddToProject={

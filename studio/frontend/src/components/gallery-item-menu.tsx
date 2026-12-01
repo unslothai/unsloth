@@ -52,7 +52,8 @@ export function GalleryItemMenu({
   favorite?: boolean;
   onToggleFavorite?: () => void;
   onTogglePin: () => void;
-  onToggleArchive: () => void;
+  // Absent: the item cannot be archived from here (no restore path for it).
+  onToggleArchive?: () => void;
   onDelete: () => void;
   onDownload?: () => void;
   onAddToProject?: (projectId: string) => Promise<{ already: boolean }>;
@@ -139,10 +140,12 @@ export function GalleryItemMenu({
           </DropdownMenuItem>
         ) : null}
         {project.submenu}
-        <DropdownMenuItem onClick={onToggleArchive}>
-          <HugeiconsIcon icon={archived ? ArchiveRestoreIcon : ArchiveIcon} strokeWidth={1.75} className="size-icon" />
-          {archived ? "Restore from archive" : "Archive"}
-        </DropdownMenuItem>
+        {onToggleArchive ? (
+          <DropdownMenuItem onClick={onToggleArchive}>
+            <HugeiconsIcon icon={archived ? ArchiveRestoreIcon : ArchiveIcon} strokeWidth={1.75} className="size-icon" />
+            {archived ? "Restore from archive" : "Archive"}
+          </DropdownMenuItem>
+        ) : null}
         <DropdownMenuSeparator />
         <DropdownMenuItem variant="destructive" onClick={onDelete}>
           <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-icon" />

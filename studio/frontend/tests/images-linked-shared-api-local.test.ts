@@ -186,3 +186,13 @@ test("a run retired by a machine fallback cleans only its own poll and leaves th
   const gone = page.slice(page.indexOf("    if (!imagesMachineGone) return;"));
   assert.ok(gone.indexOf("resetStopState();") < gone.indexOf("switchImagesMachine(null);"));
 });
+
+test("a linked machine's images cannot be archived here, and a retired load's failure leaves the next load alone", () => {
+  assert.match(page, /archive: imagesMachine \? undefined : \(id\) => void handleArchive\(id\),/);
+  assert.match(page, /onToggleArchive=\{imagesMachine \? undefined : \(\) => void handleArchive\(selected\.id\)\}/);
+  const menu = readSrc("components/gallery-item-menu.tsx");
+  assert.match(menu, /\{onToggleArchive \? \(/);
+  const load = page.slice(page.indexOf("const handleLoad = useCallback("));
+  const fence = load.indexOf("if (getImagesMachine() !== loadMachine) return settle(false);");
+  assert.ok(fence > 0 && fence < load.indexOf("clearPendingImageLoad();"));
+});
