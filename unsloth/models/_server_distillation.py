@@ -87,24 +87,119 @@ def _route(trainer, model):
     return (unwrapped, head, transforms), None
 
 
+def _gather_chunk(n_rows, K, H):
+    # fp32 [chunk, K, H] gathered head rows stay under about 64 MB.
+    return max(1, min(n_rows, (1 << 24) // max(K * H, 1)))
+
+
+class _GatheredLogits(torch.autograd.Function):
+    """x[n, k] = hidden[n] . weight[ids[n, k]] + bias[ids[n, k]] in fp32, without a [N, K, H] autograd buffer."""
+
+    @staticmethod
+    def forward(ctx, hidden, weight, bias, ids):
+        N, K = ids.shape
+        H = hidden.shape[-1]
+        dtype = torch.float64 if hidden.dtype == torch.float64 else torch.float32
+        out = torch.empty((N, K), device = hidden.device, dtype = dtype)
+        step = _gather_chunk(N, K, H)
+        for s in range(0, N, step):
+            e = min(s + step, N)
+            rows = weight.index_select(0, ids[s:e].reshape(-1)).view(e - s, K, H).to(dtype)
+            out[s:e] = torch.bmm(rows, hidden[s:e].to(dtype).unsqueeze(-1)).squeeze(-1)
+        if bias is not None:
+            out += bias.to(dtype)[ids]
+        ctx.save_for_backward(hidden, weight, ids)
+        ctx.bias_dtype = bias.dtype if bias is not None else None
+        return out
+
+    @staticmethod
+    def backward(ctx, grad):
+        hidden, weight, ids = ctx.saved_tensors
+        N, K = ids.shape
+        H = hidden.shape[-1]
+        grad = grad.contiguous()
+        dtype = grad.dtype
+        grad_h = grad_w = grad_b = None
+        flat = ids.reshape(-1)
+        if ctx.needs_input_grad[0]:
+            grad_h = torch.empty((N, H), device = hidden.device, dtype = hidden.dtype)
+            step = _gather_chunk(N, K, H)
+            for s in range(0, N, step):
+                e = min(s + step, N)
+                rows = weight.index_select(0, ids[s:e].reshape(-1)).view(e - s, K, H).to(dtype)
+                grad_h[s:e] = torch.bmm(grad[s:e].unsqueeze(1), rows).squeeze(1).to(hidden.dtype)
+        if ctx.needs_input_grad[1]:
+            acc = torch.zeros(weight.shape, device = weight.device, dtype = dtype)
+            source = (grad.unsqueeze(-1) * hidden.to(dtype).unsqueeze(1)).reshape(N * K, H)
+            grad_w = acc.index_add_(0, flat, source).to(weight.dtype)
+        if ctx.bias_dtype is not None and ctx.needs_input_grad[2]:
+            acc = torch.zeros(weight.shape[0], device = weight.device, dtype = dtype)
+            grad_b = acc.index_add_(0, flat, grad.reshape(-1)).to(ctx.bias_dtype)
+        return grad_h, grad_w, grad_b, None
+
+
+def _transformed_logits(hidden, head, ids, temperature, multiply, divide, softcap):
+    """The fused kernel's logits at ``ids`` [N, K]: ``(hidden @ W.T + b)`` * logit scale, then tanh softcap, then
+    / temperature, in the order and scalars of ``fused_linear_logprobs``."""
+    bias = head.bias.reshape(-1) if head.bias is not None else None
+    x = _GatheredLogits.apply(hidden, head.weight, bias, ids)
+    scale = 1.0
+    if multiply:
+        scale *= float(multiply)
+    if divide:
+        scale /= float(divide)
+    if scale != 1.0:
+        x = x * scale
+    if softcap:
+        x = float(softcap) * torch.tanh(x / float(softcap))
+    return x * (1.0 / float(temperature))
+
+
 def _student_support_logps(trainer, route, hidden, ids):
     from ._fused_rl_logprobs import _kernel
 
     _, head, (multiply, divide, softcap) = route
     B, T, K = ids.shape
-    rows = (
-        hidden.unsqueeze(2).expand(B, T, K, hidden.shape[-1]).reshape(B * T * K, hidden.shape[-1])
-    )
-    logps = _kernel()(
-        rows.to(head.weight.device),
-        head.weight,
-        ids.reshape(-1).to(head.weight.device),
+    H = hidden.shape[-1]
+    device = head.weight.device
+    kwargs = dict(
         bias = head.bias,
         temperature = float(trainer.temperature),
         logit_scale_multiply = multiply,
         logit_scale_divide = divide,
         logit_softcapping = softcap,
     )
+    one_pass = K > 1 and os.environ.get("UNSLOTH_SERVER_DISTILLATION_ONE_PASS", "1") != "0"
+    if not one_pass:
+        rows = hidden.unsqueeze(2).expand(B, T, K, H).reshape(B * T * K, H)
+        logps = _kernel()(rows.to(device), head.weight, ids.reshape(-1).to(device), **kwargs)
+    else:
+        # One vocabulary pass per token: log p_k = log p_r + z_k - z_r, with z the kernel's transformed logits at
+        # the K support ids (a K-row gather) and r the support id the student scores highest, so every z_k - z_r <= 0
+        # and log p_r carries the full-vocabulary normaliser once.
+        # fp32 rows (the kernel still multiplies in the head's dtype): both gradient terms of each row add in fp32
+        # and round to the hidden dtype once.
+        rows = hidden.reshape(B * T, H).to(device)
+        if rows.dtype in (torch.float16, torch.bfloat16):
+            rows = rows.float()
+        flat = ids.reshape(B * T, K).to(device)
+        vocab = head.weight.shape[0]
+        valid = (flat >= 0) & (flat < vocab)
+        safe = torch.where(valid, flat, torch.zeros_like(flat))
+        z = _transformed_logits(rows, head, safe, kwargs["temperature"], multiply, divide, softcap)
+        pick = torch.where(valid, z.detach(), torch.full_like(z, float("-inf"))).argmax(
+            -1, keepdim = True
+        )
+        ref = safe.gather(-1, pick).squeeze(-1)
+        logp_ref = _kernel()(rows, head.weight, ref, **kwargs)
+        shift = z - z.gather(-1, pick)
+        logps = logp_ref.to(z.dtype).unsqueeze(-1) + shift
+        # The kernel returns 0 for an out-of-range target.
+        logps = torch.where(valid, logps, torch.zeros_like(logps))
+    if not torch.compiler.is_compiling():
+        trainer.__dict__["_unsloth_server_distillation_kernel_rows"] = trainer.__dict__.get(
+            "_unsloth_server_distillation_kernel_rows", 0
+        ) + int(rows.shape[0])
     logps = logps.to(hidden.device).reshape(B, T, K)
     return logps.float() if logps.dtype in (torch.float16, torch.bfloat16) else logps
 
