@@ -278,6 +278,42 @@ class _Deferral:
         return False
 
 
+def _step_of(path):
+    tail = os.path.basename(os.path.normpath(os.fspath(path))).rsplit("-", 1)[-1]
+    return int(tail) if tail.isdigit() else -1
+
+
+def _rotate_up_to(trainer, deferral):
+    """Rotation that ignores newer checkpoint folders: under DDP another rank may already be saving the next one,
+    which must neither be deleted nor count as the newest complete checkpoint."""
+    real, args, kwargs = deferral.rotate
+    limit = _step_of(deferral.output_dir)
+
+    def only_older(sort):
+        return lambda *a, **k: [c for c in sort(*a, **k) if _step_of(c) <= limit]
+
+    # 4.x sorts with Trainer._sorted_checkpoints, 5.x with trainer_utils.sort_checkpoints. Training waits for this
+    # thread before anything else on the main thread sorts or rotates checkpoints.
+    namespace = getattr(real, "__globals__", None)
+    if namespace is not None and callable(namespace.get("sort_checkpoints")):
+        sort = namespace["sort_checkpoints"]
+        namespace["sort_checkpoints"] = only_older(sort)
+        try:
+            return real(*args, **kwargs)
+        finally:
+            namespace["sort_checkpoints"] = sort
+    had = "_sorted_checkpoints" in trainer.__dict__
+    saved = trainer.__dict__.get("_sorted_checkpoints")
+    trainer._sorted_checkpoints = only_older(trainer._sorted_checkpoints)
+    try:
+        return real(*args, **kwargs)
+    finally:
+        if had:
+            trainer._sorted_checkpoints = saved
+        else:
+            del trainer._sorted_checkpoints
+
+
 def _writer(trainer, deferral):
     # The writer keeps its own reference: wait_for_async_checkpoint pops _PENDING before join().
     pending = [None, None]
@@ -290,8 +326,7 @@ def _writer(trainer, deferral):
             if deferral.state_json is not None:
                 os.replace(*deferral.state_json)
             if deferral.rotate is not None:
-                real, args, kwargs = deferral.rotate
-                real(*args, **kwargs)
+                _rotate_up_to(trainer, deferral)
         except BaseException as exc:
             pending[1] = exc
         finally:

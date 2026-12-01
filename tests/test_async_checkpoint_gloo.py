@@ -393,6 +393,34 @@ def test_attached_mtp_head_keeps_the_save_synchronous(async_on, monkeypatch, tmp
     assert m.ASYNC_CHECKPOINT_STATS["deferred_saves"] == 0, m.ASYNC_CHECKPOINT_STATS
 
 
+@pytest.mark.parametrize("use_mtime", [False, True])
+def test_rotation_ignores_a_newer_checkpoint_another_rank_started(tmp_path, use_mtime):
+    import types
+
+    m = _module()
+    run_dir = tmp_path / "run"
+    for step in (1, 2, 4):
+        (run_dir / f"checkpoint-{step}").mkdir(parents = True)
+    (run_dir / "checkpoint-4" / "rng_state_1.pth").write_bytes(b"rank 1")
+    now = time.time()
+    os.utime(run_dir / "checkpoint-4", (now - 10, now - 10))
+    os.utime(run_dir / "checkpoint-2", (now, now))  # trainer_state.json just published
+    trainer = _trainer(tmp_path / "unused", use_async = False, save_total_limit = 1)
+    if hasattr(trainer, "_rotate_checkpoints"):
+        real = trainer._rotate_checkpoints
+        args, kwargs = (), dict(use_mtime = use_mtime, output_dir = str(run_dir))
+    else:
+        from transformers.trainer_utils import rotate_checkpoints as real
+        args, kwargs = (str(run_dir),), dict(save_total_limit = 1, use_mtime = use_mtime)
+    deferral = types.SimpleNamespace(
+        rotate = (real, args, kwargs), output_dir = str(run_dir / "checkpoint-2")
+    )
+    m._rotate_up_to(trainer, deferral)
+    assert sorted(os.listdir(run_dir)) == ["checkpoint-2", "checkpoint-4"]
+    assert (run_dir / "checkpoint-4" / "rng_state_1.pth").exists()
+    assert "_sorted_checkpoints" not in trainer.__dict__
+
+
 def _ddp_worker(rank, world, port, out, root):
     os.environ.update(
         MASTER_ADDR = "127.0.0.1",
