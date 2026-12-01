@@ -170,8 +170,16 @@ def _image_hits(pattern: str, prot: Protected) -> bool:
     )
 
 
-def _regex_hits(pattern: str, prot: Protected, full: bool, exact: bool) -> bool:
-    targets = [_bare(name) for name in prot.names] + (list(prot.cmdlines) if full else [])
+def _regex_hits(
+    pattern: str,
+    prot: Protected,
+    full: bool,
+    exact: bool,
+    names: bool = True,
+) -> bool:
+    targets = ([_bare(name) for name in prot.names] if names else []) + (
+        list(prot.cmdlines) if full else []
+    )
     try:
         regex = re.compile(pattern, re.IGNORECASE)
     except re.error:
@@ -290,9 +298,14 @@ def _pgrep_like(args, prot) -> bool:
             # -P keeps only children of the listed parents; Studio is the child of an ancestor only.
             if skip in ("-P", "--parent") and not _pid_hits(arg, prot):
                 return False
+            # Signal 0 only tests that the processes exist.
+            if skip == "--signal" and arg == "0":
+                return False
             skip = None
         elif arg in _PKILL_VALUE_OPTIONS:
             skip = arg
+        elif arg in ("-0", "--signal=0"):
+            return False
         elif arg == "--full":
             full = True
         elif arg == "--exact":
@@ -304,7 +317,9 @@ def _pgrep_like(args, prot) -> bool:
                 exact = exact or "x" in letters
         elif pattern is None:
             pattern = arg.strip("'\"")
-    return pattern is not None and _regex_hits(pattern, prot, full, exact)
+    # -f matches the command line alone; names stand in only when no command line was readable.
+    names = not full or not prot.cmdlines
+    return pattern is not None and _regex_hits(pattern, prot, full, exact, names)
 
 
 def _killall(args, prot) -> bool:
