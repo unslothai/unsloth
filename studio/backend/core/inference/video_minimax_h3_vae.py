@@ -1578,6 +1578,11 @@ def h3_vae_lever_calls(vae: Any) -> dict[str, int]:
     return dict(getattr(vae, H3_VAE_LEVER_CALLS_ATTR, None) or {})
 
 
+# Per-call operand device a lever needs; the install only checks the host, so a CPU-resident encoder on an MPS host
+# keeps the stock conv (and its count). ROCm has no entry: its encoder runs on the HIP device.
+_SINGLE_FRAME_DEVICE_TYPES = {LEVER_MPS_SINGLE_FRAME_ENCODER: "mps"}
+
+
 def _single_frame_conv_forward(
     conv: Any,
     calls: Optional[dict] = None,
@@ -1599,6 +1604,8 @@ def _single_frame_conv_forward(
             and int(getattr(conv, "temporal_padding", 0) or 0) == kt - 1
             and tuple(conv.padding) == (0, 0, 0)
             and conv.dilation[0] == 1
+            and hidden_states.device.type
+            == _SINGLE_FRAME_DEVICE_TYPES.get(lever, hidden_states.device.type)
         ):
             x = hidden_states[:, :, 0]
             pad = int(getattr(conv, "spatial_padding", 0) or 0)
