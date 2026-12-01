@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Image-model .bin weights are never torch.load-ed on torch < 2.6 (CVE-2025-32434): not by the
-memory planner's sizer, not by diffusers' own load_state_dict."""
-
 from __future__ import annotations
 
 import sys
@@ -53,7 +50,7 @@ def test_sizer_still_prices_bin_on_current_torch(bin_file, monkeypatch):
 @pytest.fixture
 def restore_diffusers():
     pytest.importorskip("diffusers")
-    import diffusers.models.modeling_utils  # noqa: F401 - the usual importer
+    import diffusers.models.modeling_utils  # noqa: F401 - must load before `saved`, or teardown won't restore it
 
     saved = {
         name: mod.load_state_dict
@@ -70,7 +67,7 @@ def test_diffusers_load_refuses_bin_on_old_torch(bin_file, monkeypatch, restore_
 
     monkeypatch.setattr(torch, "__version__", "2.5.1")
     assert install_diffusers_pickle_guard() is True
-    assert install_diffusers_pickle_guard() is True  # idempotent
+    assert install_diffusers_pickle_guard() is True
     calls = _record_loads(monkeypatch)
     from diffusers.models import model_loading_utils, modeling_utils
 

@@ -9890,7 +9890,6 @@ class DiffusionBackend:
         try:
             import torch
 
-            # Sizing is an estimate: on torch < 2.6 keep the on-disk size rather than unpickle.
             if torch_pickle_unsafe(torch):
                 return None
             state = torch.load(path, map_location = "cpu", mmap = True, weights_only = True)

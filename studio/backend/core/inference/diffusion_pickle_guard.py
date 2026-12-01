@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""torch < 2.6 runs code in a pickled checkpoint even with ``weights_only=True`` (CVE-2025-32434); diffusers,
-unlike transformers, does not refuse, so image / video loads refuse pickled weights there. No-op on torch >= 2.6."""
+"""Refuse pickled diffusers weights on torch < 2.6 (CVE-2025-32434): transformers refuses them, diffusers does not."""
 
 from __future__ import annotations
 
@@ -19,7 +18,7 @@ def torch_pickle_unsafe(torch: Any = None) -> bool:
             import torch
         from packaging.version import Version
         return Version(str(torch.__version__).split("+")[0]).release[:2] < (2, 6)
-    except Exception:  # noqa: BLE001 - an unparsable version is a newer build, not an old one
+    except Exception:  # noqa: BLE001 - unparsable version counts as newer, not old
         return False
 
 
@@ -29,7 +28,6 @@ def _is_safetensors(checkpoint_file: Any) -> bool:
 
 
 def install_diffusers_pickle_guard(logger: Optional[Any] = None) -> bool:
-    """Wrap diffusers' ``load_state_dict`` (and every module that imported it by name) once."""
     if not torch_pickle_unsafe():
         return False
     try:
