@@ -1172,7 +1172,7 @@ class OpenAIChunkHealer:
 
     @property
     def dormant(self) -> bool:
-        return self.healer.dormant
+        return self.healer.dormant and not self.call_index
 
     def note_chunk(self, chunk: dict) -> None:
         if isinstance(chunk.get("id"), str):

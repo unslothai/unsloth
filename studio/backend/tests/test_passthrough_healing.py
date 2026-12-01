@@ -2049,3 +2049,76 @@ def test_every_post_decode_reinterpreter_is_handed_the_request_s_own_contract():
             missing.append(node.lineno)
     assert len(calls) >= 9, f"expected 9 {names} sites, found {len(calls)}"
     assert not missing, f"heal_gate/nudge_enabled not handed the contract at {missing}"
+
+
+def _split_native_lines():
+    def line(delta, finish = None):
+        return "data: " + json.dumps(
+            {"id": "c1", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+        )
+
+    return [
+        line({"content": LOOKUP_XML}),
+        line(
+            {
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": "call_native",
+                        "type": "function",
+                        "function": {"name": "lookup", "arguments": ""},
+                    }
+                ]
+            }
+        ),
+        line({"tool_calls": [{"index": 0, "function": {"arguments": '{"q":'}}]}),
+        line({"tool_calls": [{"index": 0, "function": {"arguments": '"y"}'}}]}),
+        line({}, "tool_calls"),
+        "data: [DONE]",
+    ]
+
+
+def _assembled_calls(lines):
+    calls = {}
+    for raw in lines:
+        if not raw.startswith("data: ") or raw[6:] == "[DONE]":
+            continue
+        for ch in json.loads(raw[6:]).get("choices", []):
+            for tc in (ch.get("delta") or {}).get("tool_calls") or []:
+                slot = calls.setdefault(tc["index"], {"id": None, "args": ""})
+                slot["id"] = tc.get("id") or slot["id"]
+                slot["args"] += (tc.get("function") or {}).get("arguments") or ""
+    return calls
+
+
+@pytest.mark.parametrize("parallel", [None, False])
+def test_sse_healer_keeps_remapping_split_native_call(parallel):
+    from core.inference.passthrough_healing import OpenAIChunkHealer, OpenAISSEHealer
+
+    healer = OpenAISSEHealer(
+        OpenAIChunkHealer({"lookup"}, [LOOKUP_TOOL], parallel_tool_calls = parallel)
+    )
+    out = [o for line in _split_native_lines() for o in healer.feed(line)]
+    calls = _assembled_calls(out)
+    assert json.loads(calls[0]["args"]) == {"q": "x"}
+    if parallel is False:
+        assert list(calls) == [0]
+    else:
+        assert calls[1]["id"] == "call_native"
+        assert json.loads(calls[1]["args"]) == {"q": "y"}
+
+
+@pytest.mark.parametrize("parallel", [None, False])
+def test_llama_stream_keeps_remapping_split_native_call(monkeypatch, parallel):
+    async def _run():
+        payload = _payload(stream = True, parallel_tool_calls = parallel)
+        chunks = await _drive_stream(monkeypatch, payload, _split_native_lines())
+        calls = _assembled_calls(chunk_line for c in chunks for chunk_line in c.splitlines())
+        assert json.loads(calls[0]["args"]) == {"q": "x"}
+        if parallel is False:
+            assert list(calls) == [0]
+        else:
+            assert calls[1]["id"] == "call_native"
+            assert json.loads(calls[1]["args"]) == {"q": "y"}
+
+    asyncio.run(_run())
