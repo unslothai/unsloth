@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The per step live-row check of decode row compaction (UNSLOTH_DECODE_COMPACT_ROWS) must not block the
-host on CUDA: until the first compaction it runs every decode step, also in calls that never compact.
-torch.cuda.set_sync_debug_mode turns each blocking device to host read into an error."""
+"""The per step live-row check of decode row compaction must not sync the host on CUDA
+(set_sync_debug_mode("error") raises on a blocking read)."""
 
 import os
 import types

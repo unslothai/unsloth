@@ -146,7 +146,7 @@ class RowCompactor:
         self.compactions = 0
         self.steps = 0
         self.last = None
-        # On CUDA the live-row count is read without a host sync: (pinned host copy, its event).
+        # CUDA live-row count: (pinned host copy, its event).
         self._pending = None
         self._previous = None
         self.tail = None
@@ -277,11 +277,8 @@ class RowCompactor:
         return self._inputs(kwargs)
 
     def _live_rows(self):
-        """Live rows of the call, or None when not known yet. On CUDA a blocking read every step would
-        stall the host until the GPU drains, even in calls that never compact; instead the count is
-        copied to pinned memory asynchronously and read once its event has completed (a step or so
-        later). Rows only ever finish, so a late count is an upper bound and compacting to it keeps
-        every live row."""
+        """Live rows, or None if not known yet. On CUDA read from an async pinned copy once its event
+        completes (no host sync); rows only finish, so the late count is an upper bound."""
         done = self.done
         if done.device.type != "cuda":
             return int((~done).sum())
