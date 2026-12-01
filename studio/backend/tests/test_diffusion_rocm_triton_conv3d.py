@@ -111,8 +111,6 @@ def test_default_on_for_gfx1151_and_measured_vaes_only(gpu, monkeypatch):
 
 
 def test_ltx2_vae_is_default_on_with_its_own_kill_switch(gpu, monkeypatch):
-    """LTX-2.x joins Wan once its prebuild routes every conv (gfx1151: 42/42); UNSLOTH_..._LTX2=0 keeps it on
-    MIOpen without touching Wan, and the global switch still turns everything off."""
     assert R.DEFAULT_ON_VAES == ("AutoencoderKLWan", "AutoencoderKLLTX2Video")
     ltx = type("AutoencoderKLLTX2Video", (torch.nn.Module,), {})
     wan = type("AutoencoderKLWan", (torch.nn.Module,), {})
@@ -901,10 +899,7 @@ def test_video_load_kicks_the_router_prebuild_and_unload_cancels(cold, monkeypat
     assert not R._PENDING and R._PB.get("timer") is None
 
 
-# ---- int32 launch guard and a prebuild child that hits a GPU fault ----
-
-# LTX-2.5 decoder conv_in (128 -> 1024, causal padding (0, 1, 1)) on the Wan prepack literal input 128x123x136x240:
-# 4,044,226,560 output elements, past the kernels' int32 offsets (gfx1151 HIP 700 in the prebuild child).
+# LTX-2.5 conv_in on Wan's prepack literal: 4.04e9 output elements, past int32 (gfx1151 HIP 700).
 _LTX_CONV_IN = ((1024, 128, 3, 3, 3), (1, 1, 1), (0, 1, 1), (1, 1, 1))
 _WAN_PREPACK_LITERAL = (1, 128, 123, 136, 240)
 _HIP_700 = "Triton Error [HIP]:  Code: 700, Messsage: an illegal memory access was encountered"
@@ -921,21 +916,21 @@ def _vendored():
 @pytest.mark.parametrize(
     "x, w, stride, padding, ok",
     [
-        (_WAN_PREPACK_LITERAL, _LTX_CONV_IN[0], (1, 1, 1), (0, 1, 1), False),  # y: 4.04e9 elements
+        (_WAN_PREPACK_LITERAL, _LTX_CONV_IN[0], (1, 1, 1), (0, 1, 1), False),
         (
             (1, 128, 123, 136, 240),
             (48, 128, 3, 3, 3),
             (1, 1, 1),
             (0, 1, 1),
             True,
-        ),  # Wan's own conv_out
+        ),
         (
             (1, 1024, 1, 1300, 1700),
             (512, 1024, 1, 1, 1),
             (1, 1, 1),
             (0, 0, 0),
             False,
-        ),  # x: 2.26e9 (1x1x1)
+        ),
         ((1, 32, 2, 8, 8), (1024, 32, 7, 1, 1), (1, 1, 1), (3, 0, 0), True),  # general, small
         (
             (2, 600, 1, 1300, 1400),
@@ -943,21 +938,20 @@ def _vendored():
             (1, 1, 1),
             (0, 1, 1),
             False,
-        ),  # general: x 2.18e9
+        ),
         (
             (1, 65, 3, 1, 1),
             (650000, 65, 3, 3, 3),
             (1, 1, 1),
             (0, 1, 1),
             False,
-        ),  # weight pack 650000*27*128
+        ),
     ],
 )
 def test_launch_guard_refuses_any_int32_index_overflow_before_allocating(
     monkeypatch, x, w, stride, padding, ok
 ):
-    """Every vendored entry point checks that no tensor its kernels index with int32 offsets passes INT32_MAX,
-    before allocating the output; an in-range shape reaches its launcher. Meta tensors: no GPU, no memory."""
+    """Meta tensors: no GPU, no memory."""
     cfg, U, real = _vendored()
     monkeypatch.setattr(cfg, "get_arch", lambda: "gfx1151")
     monkeypatch.setattr(real, "_is_amd_wave32", lambda: True)
@@ -1016,7 +1010,6 @@ def _ltx_conv_in_vae():
 
 
 def test_prebuild_never_queues_an_input_the_router_would_refuse(cold, monkeypatch):
-    """A tuned literal shape borrowed from another VAE (same C) can be far past int32 for this layer's K."""
     pytest.importorskip("triton")
     monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
     vae = _ltx_conv_in_vae()
@@ -1030,8 +1023,6 @@ def test_prebuild_never_queues_an_input_the_router_would_refuse(cold, monkeypatc
 
 
 class _FaultingKernels(_Kernels):
-    """A launch on ``bad`` faults like gfx1151 did; the context is poisoned after it (every later call errors)."""
-
     def __init__(self, bad):
         super().__init__()
         self.bad, self.poisoned, self.seen = tuple(bad), False, []
@@ -1044,7 +1035,6 @@ class _FaultingKernels(_Kernels):
         return super().conv3d(x, w, b, stride, padding, dilation)
 
 
-# One cblocked layer: its tiny inputs give three variants (Triton's D*H*W int class 1, plain, multiple of 16).
 _W64 = (64, 64, 3, 3, 3)
 _TINY64 = [(1, 64, 1, 1, 1), (1, 64, 1, 1, 3), (1, 64, 1, 4, 4)]
 
@@ -1079,8 +1069,6 @@ def _job(
 
 
 def test_child_stops_at_the_first_gpu_fault_and_refuses_that_variant(cold, monkeypatch, capsys):
-    """HIP 700 poisons the context: the child logs each spec, stops at the fault instead of skipping every later
-    variant, records the faulting variant as refused in the manifest, and exits non-zero."""
     monkeypatch.setattr(R, "_child_device", lambda _t, _i: torch.device("cpu"))
     shapes = _TINY64
     job = _job(cold, shapes)
@@ -1105,8 +1093,6 @@ def test_child_stops_at_the_first_gpu_fault_and_refuses_that_variant(cold, monke
 def test_a_fault_refunds_the_variants_the_child_never_reached_and_refuses_only_the_culprit(
     cold, monkeypatch
 ):
-    """The parent re-queues the variants a faulting child never reached, without charging them an attempt,
-    keeps #20521's OOM refunds, and a fresh process never queues the refused variant again."""
     monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
     monkeypatch.setattr(R, "_child_device", lambda _t, _i: torch.device("cpu"))
     monkeypatch.setattr(R, "_child_abort", lambda rc: None)
@@ -1129,14 +1115,12 @@ def test_a_fault_refunds_the_variants_the_child_never_reached_and_refuses_only_t
     assert set(R._PENDING) == rest, "the unreached variants must go to the next child"
     assert all(R._ATTEMPTS.get(k, 0) == 0 for k in rest)
     assert R._ATTEMPTS.get(bad["key"]) == 1
-    # next child (healthy context) builds the rest
     fake.poisoned, fake.bad = False, ()
     assert R._kick() is True
     R._prebuild_child(cold.kicks[-1])
     R._child_exit(0)
     data = R._read_manifest(R._manifest_path())
     assert set(data["keys"]) == {specs[0]["key"]} | rest and not R._PENDING
-    # a new process: the refused variant is never queued again, everything else is ready
     for d in (R._READY, R._VKEYS, R._PENDING, R._ATTEMPTS):
         d.clear()
     R._REFUSED.clear()
@@ -1146,8 +1130,7 @@ def test_a_fault_refunds_the_variants_the_child_never_reached_and_refuses_only_t
 
 
 def test_a_crashed_child_refuses_the_variant_it_was_launching(cold, monkeypatch):
-    """A child killed by the fault itself (SIGSEGV / abort, no Python exception) still names the in-flight
-    variant: the parent refuses it and re-queues the rest; a kill by unload / timeout (SIGKILL) refuses nothing."""
+    """A crash (SIGSEGV / abort) refuses the in-flight variant; SIGKILL (our own stop) refuses nothing."""
     monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
     monkeypatch.setattr(R, "_literal_inputs", lambda *a, **k: [])
     vae = _conv64_vae()
@@ -1159,13 +1142,13 @@ def test_a_crashed_child_refuses_the_variant_it_was_launching(cold, monkeypatch)
     R._write_child_report(
         report, {"oom": [], "done": [specs[0]["key"]], "current": specs[1]["key"]}
     )
-    R._child_exit(-9)  # SIGKILL: our own stop, no verdict
+    R._child_exit(-9)
     assert not R._read_manifest(R._manifest_path()).get("refused")
     R.cancel_pending()
     R.prebuild(vae)
     R._write_child_report(
         report, {"oom": [], "done": [specs[0]["key"]], "current": specs[1]["key"]}
     )
-    R._child_exit(-11)  # SIGSEGV
+    R._child_exit(-11)
     assert list(R._read_manifest(R._manifest_path())["refused"]) == [specs[1]["key"]]
     assert {s["key"] for s in specs[2:]} <= set(R._PENDING) and specs[1]["key"] not in R._PENDING

@@ -3,7 +3,7 @@
 #
 # Vendored from ROCm/aiter (https://github.com/ROCm/aiter), commit 9e5e03626fa119f2429fa1c1578d5a715a6c2401,
 # aiter/ops/triton/conv/_utils.py; gfx1151 conv3d configs from ROCm/aiter PR #6973 (065f9f99c9d8a412bd63935c2a89b196d3f110d7).
-# Changes: Conv3D helpers only (Conv2D helpers dropped); launch_extents / check_launch, the int32 index-range launch guard.
+# Changes: Conv3D helpers only; launch_extents / check_launch (the int32 guard) are local, not upstream.
 # The vendored portions remain under the MIT License below:
 #
 # SPDX-License-Identifier: MIT
@@ -34,13 +34,12 @@ import torch
 import triton
 
 BLOCK_K = 64
-# The kernels index every tensor with int32 element offsets: a tensor past this would wrap to a negative offset and
-# fault (gfx1151: HIP 700, illegal memory access).
+# Kernels index with int32 element offsets: past this a tensor wraps and faults (gfx1151: HIP 700).
 INT32_MAX = 2**31 - 1
 
 
 class Conv3dIndexRangeError(ValueError):
-    """A launch whose int32 element offsets could wrap; raised before anything is allocated or launched."""
+    """Raised before anything is allocated or launched."""
 
 
 _PADDING_MODES = ("zeros", "reflect", "replicate", "circular")
@@ -253,10 +252,7 @@ def launch_extents(
     Q,
     block_k = BLOCK_K,
 ) -> dict:
-    """Element count of every tensor the ``route`` kernels (``Route3D`` name) index with int32 offsets.
-
-    Every unmasked lane's offset is below its tensor's element count (padding taps and tile tails are masked), so a
-    launch is safe iff each count is <= ``INT32_MAX``."""
+    """Element count of each tensor a route's kernels index; safe iff each is <= ``INT32_MAX`` (tail lanes are masked)."""
     c_pad = -(-C // block_k) * block_k
     ext = {"input": N * C * D * H * W, "output": N * K_out * OD * P * Q}
     if route == "ONE_X_ONE_X_ONE":
@@ -295,7 +291,6 @@ def check_launch(
     Q,
     block_k = BLOCK_K,
 ) -> None:
-    """Refuse (``Conv3dIndexRangeError``) a launch any of whose tensors is past the kernels' int32 offsets."""
     ext = launch_extents(route, N, C, D, H, W, K_out, T, R, S, OD, P, Q, block_k)
     over = {k: v for k, v in ext.items() if v > INT32_MAX}
     if over:

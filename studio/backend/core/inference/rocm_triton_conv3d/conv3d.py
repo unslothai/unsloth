@@ -4,8 +4,7 @@
 # Vendored from ROCm/aiter (https://github.com/ROCm/aiter), commit 9e5e03626fa119f2429fa1c1578d5a715a6c2401,
 # aiter/ops/triton/conv/conv3d.py; gfx1151 conv3d configs from ROCm/aiter PR #6973 (065f9f99c9d8a412bd63935c2a89b196d3f110d7).
 # Changes: NCDHW, zeros padding, no activation (NDHWC / logger dropped); conv3d() is the upstream entry with layout fixed to ncdhw;
-# the H/W Winograd routes are taken only when ALLOW_WINOGRAD is True (off by default: bf16 error 1.45-1.48x MIOpen's);
-# every entry runs check_launch (int32 index-range guard) before it allocates or launches.
+# H/W Winograd only when ALLOW_WINOGRAD (off: bf16 error 1.45-1.48x MIOpen's); every entry runs check_launch first.
 # The vendored portions remain under the MIT License below:
 #
 # SPDX-License-Identifier: MIT
@@ -49,7 +48,7 @@ from ._prepack import (
 )
 from ._utils import (
     BLOCK_K,
-    Conv3dIndexRangeError,  # noqa: F401 - re-exported for callers that tell a refused launch apart
+    Conv3dIndexRangeError,  # noqa: F401
     check_launch,
     _alloc_output_3d,
     _conv3d_dims,
