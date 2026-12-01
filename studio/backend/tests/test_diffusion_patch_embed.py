@@ -380,6 +380,18 @@ def test_empty_patch_batch_matches_the_stock_conv(monkeypatch, hooked):
     assert got.shape == ref.shape == (0, 8, 1, 1, 1)
 
 
+@pytest.mark.parametrize("hooked", [False, True])
+def test_stock_input_keyword_still_works(monkeypatch, hooked):
+    module, stock = _empty_and_keyword_cases(monkeypatch, hooked)
+    x = torch.randn(3, 3, 2, 4, 4)
+    _got, calls = _engaged(monkeypatch, module, x)  # engage the CUDA predicate
+    with torch.no_grad():
+        got = module.proj(input = x)
+        ref = stock.proj(input = x)
+    assert calls == [1, 1]
+    assert (got - ref).abs().max().item() < 1e-5
+
+
 @pytest.mark.parametrize("dynamic", [False, True])
 def test_matmul_compiles_without_graph_breaks(monkeypatch, dynamic):
     from torch._dynamo.testing import CompileCounter
