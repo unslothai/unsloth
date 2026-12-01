@@ -14432,8 +14432,7 @@ def test_begin_load_refuses_an_unknown_attention_backend_before_loading(monkeypa
 
 
 def test_a_reused_discrete_pageable_server_is_refitted_for_a_larger_clip(monkeypatch):
-    """Discrete Vulkan card, pageable-offload build: a fresh launch charges activations free VRAM cannot hold to GTT.
-    A live server admitted for a small clip must not take a clip that a fresh fit would refuse."""
+    """A live server admitted for a small clip is refitted, not reused, for a larger one a fresh launch would refuse."""
     from core.inference import video_minimax_h3
     from core.inference.video import _h3_launch_flags, _h3_offloaded_render_flags
     from core.inference.video_minimax_h3 import H3NativeMemoryRefusal
@@ -14470,17 +14469,16 @@ def test_a_reused_discrete_pageable_server_is_refitted_for_a_larger_clip(monkeyp
             compute_bytes = compute,
         )
 
-    # A fresh fit refuses 5 GiB of activations: 4 GiB spill, 2 GiB of GTT.
+    # A fresh fit refuses 5 GiB of activations (4 GiB spill, 2 GiB GTT).
     with pytest.raises(H3NativeMemoryRefusal, match = "activations"):
         render(5 * gib)
-    # The server starts (pre_spawn's fit) for a clip whose activations fit in free VRAM.
+    # pre_spawn's fit starts the server for a clip whose activations fit free VRAM.
     assert _h3_launch_flags(runtime(), list(running), "balanced", compute_bytes = gib // 2) == list(
         running
     )
     state["alive"] = True
     # Same or smaller clip: reused as it is, no release.
     assert render(gib // 2) == list(running) and not state["released"]
-    # A larger clip is fitted as a fresh launch would be: the idle server is released and the fit refuses.
     with pytest.raises(H3NativeMemoryRefusal, match = "activations"):
         render(5 * gib)
     assert state["released"] and state["alive"] is False

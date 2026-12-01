@@ -1578,8 +1578,7 @@ def h3_vae_lever_calls(vae: Any) -> dict[str, int]:
     return dict(getattr(vae, H3_VAE_LEVER_CALLS_ATTR, None) or {})
 
 
-# Per-call operand device a lever needs; the install only checks the host, so a CPU-resident encoder on an MPS host
-# keeps the stock conv (and its count). ROCm has no entry: its encoder runs on the HIP device.
+# Operand device a lever needs: the install checks only the host, so a CPU encoder on an MPS host stays stock.
 _SINGLE_FRAME_DEVICE_TYPES = {LEVER_MPS_SINGLE_FRAME_ENCODER: "mps"}
 
 
@@ -1620,7 +1619,7 @@ def _single_frame_conv_forward(
                 dilation = tuple(conv.dilation[1:]),
                 groups = conv.groups,
             )
-            # counters only in eager: dynamo guards on them, so a bump under compile recompiles every call
+            # eager only: a counter bump under compile would recompile every call.
             if not torch.compiler.is_compiling():
                 conv._unsloth_rocm_single_frame_calls += 1
                 if calls is not None:

@@ -1416,8 +1416,7 @@ def _h16_ok(
 
 
 def _is_oom(exc: BaseException) -> bool:
-    """An out-of-memory error from a fused launch: it surfaces to the caller's OOM handling rather than dropping the
-    card's kernel verdict and retrying through a path that needs as much memory or more."""
+    """An OOM from a fused launch surfaces to the caller: no kernel verdict is recorded, and no stock retry runs."""
     try:
         import torch
         named = tuple(
@@ -1454,9 +1453,9 @@ def _rotq_run(
         try:
             _H16_CALLS[0] += 1
             return _h16_launch(x2d, kind, v2d)
-        except Exception as exc:  # noqa: BLE001 - a failed launch keeps the dense kernel / stock math
+        except Exception as exc:  # noqa: BLE001 - fall back
             if _is_oom(exc):
-                raise  # the fallbacks need as much memory or the full product: keep the kernel
+                raise
             _H16_DEVICE[index] = False
     if v2d is not None:  # no dense SwiGLU kernel: the stock product, rotation and quant
         return rotquant_reference(x2d, group, kind, v2d)
@@ -1464,7 +1463,7 @@ def _rotq_run(
     if rotquant_supported(x2d, group, cfg):
         try:
             return _rotq_launch(x2d, group, kind, cfg)
-        except Exception as exc:  # noqa: BLE001 - a failed launch keeps the stock math
+        except Exception as exc:  # noqa: BLE001 - fall back
             if _is_oom(exc):
                 raise
             if cfg != _ROTQ_DEVICE.get(index) and _ROTQ_DEVICE_K.get(index):
@@ -1533,9 +1532,9 @@ def _producer_run(
     if group == 256 and verdicts.get(index) and producer_layout_ok(prefix, gate, value):
         try:
             return _h16x_launch(prefix, gate, value, kind, act = act)
-        except Exception as exc:  # noqa: BLE001 - a failed launch keeps the stock math
+        except Exception as exc:  # noqa: BLE001 - fall back
             if _is_oom(exc):
-                raise  # the stock path materialises the full product: keep the kernel
+                raise
             verdicts[index] = False
     return rotquant_reference(
         producer_reference(prefix, gate, value, act).contiguous(), group, kind

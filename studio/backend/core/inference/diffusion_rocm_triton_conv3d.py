@@ -75,7 +75,7 @@ _PB_LOCK = threading.RLock()
 KICK_DEBOUNCE_S = 3.0
 # Manifest re-read at most this often while calls are cold.
 MANIFEST_POLL_S = 1.0
-# A variant a child failed to build twice stays on MIOpen until the VAE unloads; an out-of-memory skip is not charged.
+# A variant a child fails to build twice stays on MIOpen until unload; an OOM skip is not charged.
 MAX_ATTEMPTS = 2
 # Free memory the prebuild child needs (its HIP context plus the largest literal-shape input).
 PREBUILD_MIN_FREE = 2 << 30
@@ -508,7 +508,7 @@ def _merge_manifest(
 
 
 def _arch(index: Optional[int]) -> str:
-    """The gfx target of card ``index`` (None: the current card): Triton builds one binary per target."""
+    """gfx target of card ``index`` (None: current card): Triton builds one binary per target."""
     import torch
     return _device_arch(torch, index).split(":")[0]
 
@@ -576,9 +576,8 @@ def _variant_key(
     The direct kernels take N / D / H / W / OD / P / Q / M as runtime ints (``do_not_specialize``), so a call needs
     the binaries of any other call with the same route, channels, kernel, stride, padding, dilation, dtype, bias
     presence, tile configs (the table's ``any`` entry or a tuned literal shape), input pointer alignment and, for the
-    NCDHWc pack, how Triton specialises the int ``D*H*W`` (1 is a constexpr, a multiple of 16 is divisible, any
-    other value is a plain int), all for the card's gfx target ``arch`` (None: the current card). Winograd keeps
-    spatial constexprs: its key is the exact shape."""
+    NCDHWc pack, the ``D*H*W`` specialisation class (``_int_spec``), all for gfx target ``arch`` (None: current card).
+    Winograd keeps spatial constexprs: its key is the exact shape."""
     import json
 
     from .rocm_triton_conv3d._config import format_prepack_shape_key_3d, format_shape_key_3d
@@ -850,7 +849,7 @@ def _kick(logger: Any = None) -> bool:
 
 
 def _oom_report_path(manifest: Optional[str]) -> Optional[str]:
-    """Where this process's child lists the variants it skipped for lack of memory (one child at a time)."""
+    """Where this process's child lists the variants it skipped for lack of memory."""
     return f"{manifest}.oom.{os.getpid()}.json" if manifest else None
 
 
@@ -863,7 +862,7 @@ def _take_oom_report() -> list:
     try:
         with open(path, "r", encoding = "utf-8") as f:
             keys = json.load(f)
-    except Exception:  # noqa: BLE001 - absent: nothing was skipped
+    except Exception:  # noqa: BLE001 - absent: nothing skipped
         return []
     try:
         os.remove(path)
@@ -877,7 +876,7 @@ def _child_exit(_exitcode: Any = None) -> None:
     with _PB_LOCK:
         _PB["live"] = False
         _PB["inflight"] = set()
-        # Out of memory says nothing about the variant: refund the attempt so a later cold call retries it.
+        # OOM says nothing about the variant: refund the attempt.
         for k in oom:
             if _ATTEMPTS.get(k, 0) > 0:
                 _ATTEMPTS[k] -= 1
@@ -897,7 +896,7 @@ def cancel_pending() -> None:
             t.cancel()
         _PB["timer"] = None
         _PENDING.clear()
-        # A child killed by this unload (or starved of memory by this load) must not cost the next load its variants.
+        # A child killed by this unload, or starved by this load, must not cost the next load its variants.
         _ATTEMPTS.clear()
 
 
@@ -981,7 +980,7 @@ def _child_device(torch: Any, index: int) -> Any:
 
 
 def _report_oom(path: Optional[str], oom: list, key: str) -> None:
-    """Child side: rewrite the out-of-memory list after each skip, so a later kill still reports the earlier ones."""
+    """Child side: rewrite the OOM list after each skip, so a later kill still reports earlier ones."""
     import json
 
     oom.append(key)

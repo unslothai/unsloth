@@ -171,7 +171,7 @@ def test_fp16_recompute_only_when_a_tap_overflows(monkeypatch):
 
     monkeypatch.setattr(F, "conv2d", spy)
     P.pertap_conv3d(x, w, b, s, p, d, g)
-    assert dtypes and set(dtypes) == {torch.float16}  # the fast fp16 taps, no recompute
+    assert dtypes and set(dtypes) == {torch.float16}
     dtypes.clear()
     big = x.clone()
     big[:, :, 0] = 6e4  # one frame whose taps overflow fp16

@@ -2658,9 +2658,7 @@ def _h3_offloaded_render_flags(
 def _h3_server_admits(
     slot: Any, inputs: Any, live_flags: "Sequence[str]", compute_bytes: Optional[int]
 ) -> bool:
-    """Whether a live offloaded server may take this render without a fresh fit. A discrete card on a pageable-offload
-    build charges activations free VRAM cannot hold to GTT at launch, so its server only takes clips no larger than
-    the one its launch fit admitted; a larger one is released and fitted afresh. Every other device keeps reuse."""
+    """Discrete pageable-offload servers charge activations to GTT: reuse only clips up to the launch-admitted size."""
     if compute_bytes is None or not (
         inputs.check_gtt and inputs.pageable_offload and not inputs.uma
     ):
@@ -2682,7 +2680,7 @@ def _h3_record_admitted_launch(
         return
     try:
         slot.h3_admitted_launch = (tuple(flags), compute_bytes)
-    except Exception:  # noqa: BLE001 - no record: a discrete pageable server is refitted for every clip
+    except Exception:  # noqa: BLE001 - no record: the next clip refits the server
         pass
 
 
@@ -2733,7 +2731,7 @@ def _h3_launch_flags(
     else:
         flags = tuple(fit.flags)
         out = list(flags + tuple(device_backend_flags(inputs.device_name, list(flags))))
-    # The clip size this launch was fitted for: a reused server is held to it (_h3_server_admits).
+    # Clip size this launch was fitted for; _h3_server_admits holds a reused server to it.
     _h3_record_admitted_launch(runtime, out, compute_bytes)
     return out
 

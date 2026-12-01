@@ -380,13 +380,11 @@ def test_self_check_out_of_memory_twice_keeps_stock(monkeypatch):
         got = [blk(x, enc, temb, rot) for _ in range(4)]
     assert all(torch.equal(want, g) for g in got)
     assert len(calls) == 2 and wf.counts() == {"fused": 0, "stock": 4}
-    # out of memory is not a verdict: stock from this size up, nothing cached in _VERIFIED
+    # OOM is not a verdict: nothing lands in _VERIFIED.
     assert wf._VERIFIED == {} and list(wf._VERIFY_OOM_NUMEL.values()) == [x.numel()]
 
 
 def test_self_check_out_of_memory_twice_rechecks_a_smaller_call(monkeypatch):
-    """Two self-check OOMs keep stock at that size without re-running the check; a smaller call (a later, smaller
-    render in the same load) checks again and engages the fused block. CPU only: the check itself is stubbed."""
     import types
 
     monkeypatch.setattr(wf, "_kernels", lambda: {"modnorm": None})

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every fused Wan kernel takes its row offset in int64: an int32 ``row * D`` wraps past 2**31 elements (row 419,431
-at Wan 14B width 5120), reading and writing before the tensor. Checked in sm80 TTIR, CPU only (built, not launched)."""
+"""Fused Wan kernels take int64 row offsets (int32 ``row * D`` wraps at width 5120). Checked in TTIR, not launched."""
 
 from __future__ import annotations
 
@@ -21,7 +20,6 @@ from triton.compiler.compiler import make_backend  # noqa: E402
 from core.inference import video_wan_fused as wf  # noqa: E402
 
 _TARGET = GPUTarget("cuda", 80, 32)
-# Wan 2.1 / 2.2 14B: hidden 5120, 40 heads of 128
 _CONSTS = {
     "modnorm": {"K_SHIFT": 0, "K_SCALE": 1, "BLOCK": 1024},
     "gate_residual": {"K_GATE": 2, "BLOCK": 1024},
@@ -50,7 +48,6 @@ def _ttir(name: str) -> str:
             sig[p.name] = "*fp32" if p.name in _FP32 else "*bf16"
         else:
             sig[p.name] = "i32"
-    # Triton 3.2 keys constants by name; 3.3+ takes constexprs keyed by the argument's index path
     if "constexprs" in inspect.signature(ASTSource.__init__).parameters:
         src = ASTSource(
             kernel, sig, constexprs = {(kernel.arg_names.index(k),): v for k, v in consts.items()}
@@ -74,14 +71,14 @@ def _ttir(name: str) -> str:
 
 @pytest.mark.parametrize("name", sorted(_CONSTS))
 def test_row_offsets_are_int64(name):
-    # the kernel's own function: inlined helpers (``_mul_rn``) are separate ``tt.func``s that reuse SSA names
+    # inlined helpers reuse SSA names: search the kernel's own tt.func only
     funcs = [f for f in _ttir(name).split("tt.func") if f"public @_{name}(" in f]
     assert len(funcs) == 1
     text = funcs[0]
     pid = re.findall(r"(%[\w.]+) = tt\.get_program_id x : i32", text)
     assert len(pid) == 1
     widened = re.findall(rf"(%[\w.]+) = arith\.extsi {re.escape(pid[0])} : i32 to i64", text)
-    # the row id must be widened before any arithmetic, so no int32 product of it can reach a pointer
+    # so no int32 product of the row id reaches a pointer
     users = [
         l.strip()
         for l in text.splitlines()

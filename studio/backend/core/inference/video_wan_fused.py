@@ -32,10 +32,9 @@ _LOCK = threading.Lock()
 _STATE: dict = {}
 # (device index, temb rank, has norm2 affine) -> True once the fused block matched the stock block bit for bit
 _VERIFIED: dict = {}
-# keys whose self-check ran out of memory once (retried on the next call)
 _VERIFY_OOM: set = set()
-# key -> hidden_states numel whose self-check ran out of memory twice: stock from that size up, a smaller call
-# (a later, smaller render) checks again. Out of memory is not a verdict, so it never lands in _VERIFIED.
+# key -> hidden_states numel whose self-check OOMed twice: stock from that size up, a smaller call checks again.
+# OOM is not a verdict, so it never lands in _VERIFIED.
 _VERIFY_OOM_NUMEL: dict = {}
 # fused block calls since install (engagement evidence for tests and the A/B harness)
 _COUNTS = {"fused": 0, "stock": 0}
@@ -174,7 +173,7 @@ def _kernels() -> Optional[dict]:
         X, MEAN, RSTD, W, BIAS, OUT, D, BLOCK: tl.constexpr
     ):  # block size along hidden
         # Matches PyTorch's gamma * (...) + beta, which nvcc contracts to one fma.
-        # int64: row * D passes 2**31 past row 419,431 at D=5120; int32 wraps to an out-of-bounds read.
+        # int64: int32 row * D wraps past 2**31 (row 419,431 at D=5120).
         row = tl.program_id(0).to(tl.int64)
         col = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
         mask = col < D
@@ -200,7 +199,7 @@ def _kernels() -> Optional[dict]:
         BLOCK: tl.constexpr,  # PAIRS rotary pairs per row, HALF hd // 2, BLOCK block size along hidden
     ):
         # Each product a separately rounded fp32 multiply, then one fp16 rounding, matching stock.
-        row = tl.program_id(0).to(tl.int64)  # int64 row * 2 * PAIRS, as in _affine_norm
+        row = tl.program_id(0).to(tl.int64)
         l = row % L
         idx = tl.arange(0, BLOCK)
         mask = idx < PAIRS

@@ -8,9 +8,7 @@ faster at equal error (3x3x3, 128-1024 channels, T = 8-31, bf16 and fp16), and a
 (128ch, T = 61, 256x416) hung the GPU into a kernel watchdog panic. torch 2.14.1's native Conv3d is within 1.10x or
 faster except at wide channels over small frames (1.35x left at 1024ch, T = 8, 32x52), so from 2.14 only that shape
 rule engages, plus the size guard: a call whose input or output tensor exceeds ``SIZE_GUARD_BYTES`` always takes the
-chunked path, and every op inside it touches at most ``CHUNK_BYTES`` per tensor, or one frame when a single frame
-is larger (chunks are whole frames: a 96ch 1280x720 fp32 accumulator frame is 337 MiB). The bound is there to split
-the 1.7 GB Conv3d that hung the GPU; a one-frame Conv2d of that size is ordinary image-VAE work.
+chunked path: every op inside it keeps its tensors within ``CHUNK_BYTES``, or one whole frame when a frame is larger.
 
 The patch wraps ``Conv3d._conv_forward`` per instance, so each VAE's own causal padding (Wan / Qwen-Image zero frames
 and feature cache, LTX-2 first-frame replicate, HunyuanVideo-1.5 replicate F.pad, MiniMax-H3 zero frames) runs
@@ -36,7 +34,6 @@ WIDE_CHANNELS = 1024
 WIDE_MAX_HW = 8192
 # Any call with an input or output tensor over this takes the chunked per-tap path (panic guard, any torch).
 SIZE_GUARD_BYTES = 2**30
-# Per-op tensor bound inside the per-tap path: frame chunk, Conv2d output and fp32 accumulator (one frame minimum).
 CHUNK_BYTES = 256 * 2**20
 ENGAGE_DEVICE_TYPES = ("mps",)
 ENGAGE_DTYPES = ("bfloat16", "float16", "float32")
@@ -86,9 +83,8 @@ def pertap_conv3d(
     Taps that read temporal padding are skipped (they contribute zero), so no frame-axis pad is built. Each tap's Conv2d
     output is summed into an fp32 accumulator, bias added once in fp32, then cast to ``x.dtype``.
 
-    fp16: each tap's Conv2d still runs in fp16 (the measured MPS speed), but a single tap can round past fp16's range
-    where the fp32 sum of all taps is finite (two taps at +Inf and -Inf sum to NaN, stock Conv3d gives the finite
-    value). A chunk whose fp32 sum is not finite is recomputed with fp32 Conv2d taps, so only that case pays for it."""
+    fp16: taps stay in fp16 for MPS speed; a chunk whose fp32 sum is not finite is recomputed with fp32 taps.
+    One tap can overflow to Inf while the true sum is finite (+Inf and -Inf taps sum to NaN; stock Conv3d is finite)."""
     import torch
     import torch.nn.functional as F
 
@@ -104,12 +100,12 @@ def pertap_conv3d(
     out = torch.empty((B, O, max(tout, 0), max(ho, 0), max(wo, 0)), device = x.device, dtype = x.dtype)
     if tout <= 0 or ho <= 0 or wo <= 0:
         return out
-    acc_dtype = torch.promote_types(x.dtype, torch.float32)  # fp32, or fp64 for fp64 input
+    acc_dtype = torch.promote_types(x.dtype, torch.float32)
     recheck = x.dtype == torch.float16
     frame_bytes = max(
-        # one input frame copy (fp16: as the fp32 copy of the recompute)
+        # input frame (fp16: sized as its fp32 recompute copy)
         B * C * H * W * (4 if recheck else x.element_size()),
-        B * O * ho * wo * 4,  # one fp32 accumulator frame (>= the Conv2d output frame)
+        B * O * ho * wo * 4,
         1,
     )
     chunk = max(1, min(tout, int(chunk_bytes) // frame_bytes))

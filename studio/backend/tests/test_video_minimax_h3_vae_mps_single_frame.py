@@ -108,9 +108,7 @@ def test_rocm_still_reports_its_own_lever(monkeypatch):
 def test_counters_do_not_recompile_under_torch_compile(monkeypatch, lever):
     from torch._dynamo.testing import CompileCounter
 
-    monkeypatch.setattr(
-        H, "_SINGLE_FRAME_DEVICE_TYPES", {}, raising = False
-    )  # CPU tensors stand in for the device
+    monkeypatch.setattr(H, "_SINGLE_FRAME_DEVICE_TYPES", {}, raising = False)
     torch._dynamo.reset()
     vae = AutoencoderKLMiniMaxH3(_convs())
     calls = {}

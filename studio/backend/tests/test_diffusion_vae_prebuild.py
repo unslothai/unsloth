@@ -389,8 +389,6 @@ def test_video_kick_runs_under_the_teardown_lock_after_the_token_check():
     ],
 )
 def test_a_render_yields_to_its_own_prebuild_child_before_it_allocates(module, cls, owner, before):
-    """A render right after a cold load can overlap the still-building child: image and video both check headroom
-    (``yield_to_render``) for their own child before the render places anything."""
     import ast
 
     src = (BACKEND / "core" / "inference" / module).read_text(encoding = "utf-8")

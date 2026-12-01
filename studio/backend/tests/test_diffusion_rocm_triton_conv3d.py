@@ -614,16 +614,13 @@ def test_tiny_inputs_compile_what_a_real_480p_and_720p_decode_loads(cold, monkey
 
 
 def _triton_int_class(v: int):
-    """How Triton specialises an int kernel argument (== 1 is a constexpr, a multiple of 16 is divisible)."""
     jit = pytest.importorskip("triton.runtime.jit")
     from triton.backends.compiler import BaseBackend
-
     return jit.native_specialize_impl(BaseBackend, int(v), False, True, True)
 
 
 def test_a_shrunk_prebuild_input_keeps_the_pack_volume_specialisation(cold):
-    """The NCDHWc pack takes the volume D*H*W as a specialised int: the child's tiny input under the same variant
-    key must specialise it the same way, or the manifest lists a binary the decode never finds."""
+    """Tiny input must specialise D*H*W as the real one does, or the manifest lists a binary never found."""
     pytest.importorskip("triton")
     mod = R._kernels()
     w = (128, 128, 3, 3, 3)
@@ -711,7 +708,6 @@ def test_manifest_listed_variant_routes_and_matches(cold, monkeypatch):
 
 
 def _cold_variant(cold, monkeypatch):
-    """A routed conv whose self-check passed: each cold call queues its one variant."""
     monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
     monkeypatch.setattr(R, "_child_device", lambda _t, _i: torch.device("cpu"))
     vae = _vae()
@@ -721,7 +717,6 @@ def _cold_variant(cold, monkeypatch):
 
 
 def test_an_out_of_memory_skip_never_exhausts_the_variant(cold, monkeypatch):
-    """A child that skips a variant for lack of memory leaves its attempt unspent: later cold calls retry it."""
     vae = _cold_variant(cold, monkeypatch)
     x = _x((1, 8, 3, 6, 6))
     for attempt in range(MAX := R.MAX_ATTEMPTS + 2):
@@ -738,7 +733,6 @@ def test_an_out_of_memory_skip_never_exhausts_the_variant(cold, monkeypatch):
 
 
 def test_unload_restores_the_attempt_budget(cold, monkeypatch):
-    """Two failed children use up the budget for this load only; the next load retries the variant."""
     vae = _cold_variant(cold, monkeypatch)
     x = _x((1, 8, 3, 6, 6))
     for _ in range(R.MAX_ATTEMPTS):
@@ -751,17 +745,16 @@ def test_unload_restores_the_attempt_budget(cold, monkeypatch):
     assert not any(
         not k.startswith("selfcheck|") for k in R._PENDING
     )  # this load: MIOpen from now on
-    R.cancel_pending()  # unload
+    R.cancel_pending()
     with torch.no_grad():
         vae.conv(x)
     assert R._kick() is True and cold.kicks[-1]["specs"]
 
 
 def test_a_variant_built_on_one_gfx_target_is_not_ready_on_another(cold, monkeypatch):
-    """Mixed cards (gfx1151 + gfx1100): a binary the child built for one target is not one the other card has."""
     archs = {0: "gfx1151:xnack-", 1: "gfx1100"}
     current = [0]
-    monkeypatch.setenv(R.ENABLE_ENV, "1")  # route any gfx11 card
+    monkeypatch.setenv(R.ENABLE_ENV, "1")
     monkeypatch.setattr(torch.cuda, "current_device", lambda: current[0])
     monkeypatch.setattr(
         torch.cuda,
@@ -783,8 +776,8 @@ def test_a_variant_built_on_one_gfx_target_is_not_ready_on_another(cold, monkeyp
     with torch.no_grad():
         vae.conv(x)
     routed = R.COUNTS["routed"]
-    assert routed == 1  # card 0: built there, routed
-    current[0] = 1  # the same layer on the gfx1100 card
+    assert routed == 1
+    current[0] = 1
     R._DEVICE_OK.clear()
     R._VKEYS.clear()  # CPU stand-ins share one device index; real cards key their calls apart
     with torch.no_grad():

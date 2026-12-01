@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ConvRot fused act-quant launches (diffusion_convrot_quant): an out-of-memory error from a fused launch surfaces to
-the caller's OOM handling. It must not drop the card's kernel verdict for the rest of the process, nor retry through
-the stock path that materialises the full SwiGLU / GELU product (more memory exactly when memory is short). Any other
-launch failure still falls back to the stock math and is remembered, as before."""
-
 from __future__ import annotations
 
 import sys
@@ -29,7 +24,6 @@ def _inputs():
 
 @pytest.fixture()
 def producer(monkeypatch):
-    """Card 0 passed the producer probe; layout checks pass on CPU; the stock path is counted."""
     calls = {"launch": 0, "product": 0, "quant": 0}
     monkeypatch.setattr(cq, "_PRODUCER_DEVICE", {None: True, 0: True})
     monkeypatch.setattr(cq, "producer_layout_ok", lambda prefix, gate, value: True)
@@ -73,9 +67,7 @@ def test_producer_launch_oom_propagates_and_keeps_the_verdict(monkeypatch, produ
     with pytest.raises(torch.OutOfMemoryError):
         cq._producer_run(None, gate, value, 256, True)  # noqa: SLF001
     assert producer == {"launch": 1, "product": 0, "quant": 0}
-    assert (
-        cq._PRODUCER_DEVICE[gate.device.index] is True
-    )  # the next render still runs the fused producer
+    assert cq._PRODUCER_DEVICE[gate.device.index] is True
 
 
 def test_producer_launch_error_still_falls_back_and_is_remembered(monkeypatch, producer):
