@@ -178,7 +178,6 @@ def test_safe_arguments_survive_a_real_windows_batch_launcher(tmp_path, monkeypa
 
 @pytest.mark.timeout(45)
 def test_failed_stdio_probe_reports_child_stderr_and_padded_argument(tmp_path, monkeypatch):
-    # #20490: a space-padded path used to fail with only "Connection closed".
     _reset_db(tmp_path, monkeypatch)
     url = routes_mcp.encode_stdio_command(
         McpStdioCommand(command = sys.executable, arguments = [f" {FIXTURE}"]),
