@@ -19,13 +19,8 @@ the part that does not fit, once per step with layer-major GA (Kaggle 2x T4, Qwe
 12.3 s/step vs 18.8 s/step). UNSLOTH_PARALLEL_AUTO_OFFLOAD=0 keeps FSDP2. An explicit offload_layers = N
 (block swap, which native FSDP2 refuses) takes DDP.
 
-A mixture-of-experts LoRA / QLoRA load that does not fit under DDP takes expert parallel instead of FSDP2 or
-block swap (UNSLOTH_EP_SIZE = ep, UNSLOTH_FSDP2=0) when each rank holding 1 / ep of the routed experts fits:
-ep is the largest size dividing the world and the config's routed expert count with at least 2 experts per rank
-(ep_native.ep_size_for), on one node, on transformers 5 (fused experts), for a model family with an expert
-parallel parity run, a 16-bit or bitsandbytes checkpoint, and none of what the expert parallel loader refuses (fast_inference, offload_layers,
-load_in_8bit, float8_training, full finetuning, an adapter or QAT load, a PEFT adapter repo); anything else keeps
-the choice above. UNSLOTH_PARALLEL_AUTO_EP=0 turns it off. A load that fits under DDP stays DDP.
+A MoE LoRA / QLoRA load that does not fit under DDP takes expert parallel over FSDP2 and block swap when a rank's
+1 / ep of the routed experts fits (UNSLOTH_EP_SIZE = ep, UNSLOTH_FSDP2=0); UNSLOTH_PARALLEL_AUTO_EP=0 turns it off.
 """
 
 from __future__ import annotations
@@ -53,10 +48,10 @@ BUDGET = "UNSLOTH_PARALLEL_AUTO_GB"
 OFFLOAD = "UNSLOTH_PARALLEL_AUTO_OFFLOAD"
 # Exported beside RESOLVED=ddp when the parent streamed its load: a child's first load streams too.
 OFFLOAD_RESOLVED = "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESOLVED"
-EP_AUTO = "UNSLOTH_PARALLEL_AUTO_EP"  # =0: never pick expert parallel
+EP_AUTO = "UNSLOTH_PARALLEL_AUTO_EP"
 EP_SIZE = "UNSLOTH_EP_SIZE"
 DDP, FSDP2, EP = "ddp", "fsdp2", "ep"
-# Families whose expert parallel run has a gloo parity test against one process (parallel_capabilities).
+# Families with an expert parallel parity run (see parallel_capabilities).
 _EP_AUTO_FAMILIES = ("qwen3_moe", "olmoe", "glm4_moe", "gpt_oss", "llama4", "qwen3_vl_moe")
 _EXPERT_COUNT_KEYS = ("num_experts", "num_local_experts", "n_routed_experts")
 # Matches loader_utils._plan_fits_first_device. Kaggle 2x T4 sweep: DDP training peak above post-setup
@@ -101,8 +96,7 @@ def check_auto_env(environ = None):
     environ = os.environ if environ is None else environ
     fsdp2 = str(environ.get("UNSLOTH_FSDP2", "")).strip().lower()
     inherited = str(environ.get(RESOLVED, "")).strip().lower()
-    # Before the inherited return: a parent never sets these (UNSLOTH_EP_SIZE only beside its own ep pick), so
-    # a child that has one asks for another axis.
+    # Before the inherited return: a parent sets none of these, except EP_SIZE beside its own ep pick.
     for name in ("UNSLOTH_TP_SIZE", "UNSLOTH_PP_SIZE", "UNSLOTH_CP_SIZE", EP_SIZE):
         if name == EP_SIZE and inherited == EP and fsdp2 == "0":
             continue
@@ -588,7 +582,6 @@ def _resolve(
         )
         ep = (offload or {}).get("ep")
         if ep is not None:
-            # Expert parallel: this rank holds 1 / ep of the routed experts and their LoRA.
             ep_fits, ep_need = decide(ep["weights"], ep["state"], capacity, total)
             entry.update(
                 ep_size = ep["size"] if ep_fits else None,
@@ -646,7 +639,7 @@ def _resolve(
 
 
 def _resolve_ep(entries, ep):
-    """Every rank fits under expert parallel at `ep` and not all under DDP: UNSLOTH_EP_SIZE before the load reads it."""
+    """Every rank fits at `ep`, not all under DDP: set UNSLOTH_EP_SIZE before the load reads it."""
     tight = min(entries, key = lambda e: e["capacity"] - e["ep_need"])
     over = max(entries, key = lambda e: e.get("need", 0) - e.get("capacity", 0))
     reason = (
@@ -933,8 +926,6 @@ def _ep_auto_enabled():
 
 
 def _fused_experts_transformers():
-    """transformers 5+, whose MoE experts are fused tensors that expert parallel shards in place. 4.x keeps one
-    module per expert; its expert parallel exchange runs per expert and is not measured against FSDP2 / block swap."""
     try:
         import transformers
         return int(str(transformers.__version__).split(".")[0]) >= 5
@@ -943,7 +934,6 @@ def _fused_experts_transformers():
 
 
 def _routed_experts(name, call, revision):
-    """The config's routed expert count (num_experts / num_local_experts / n_routed_experts), None if not MoE."""
     config = _config(name, call, revision)
     config = config.get_text_config() if hasattr(config, "get_text_config") else config
     for key in _EXPERT_COUNT_KEYS:
@@ -959,8 +949,6 @@ def _is_routed_expert(key):
 
 
 def _ep_load_refusal(call, base):
-    """What the expert parallel load (tp_env.tensor_parallel_env_load, ep_native) refuses or loads in full, or
-    what no expert parallel run covers: auto then keeps DDP / FSDP2."""
     if call.get("fast_inference"):
         return "vLLM (fast_inference) is on"
     for key in ("offload_layers", "block_swap_layers"):
@@ -987,7 +975,6 @@ def _ep_load_refusal(call, base):
 
 
 def _ep_probe(probe, call, name, revision, tensors, model_types, base, sizing, weights, trainable):
-    """probe["ep"] = the per-rank expert parallel estimate, or probe["ep_why"] = why not (MoE configs only)."""
     experts = _routed_experts(name, call, revision)
     if experts is None:
         return
@@ -1026,7 +1013,7 @@ def _ep_probe(probe, call, name, revision, tensors, model_types, base, sizing, w
     probe["ep"] = dict(
         size = ep,
         experts = experts,
-        weights = weights - gone_weights - 4 * gone_lora,  # the adapter's float32 expert LoRA too
+        weights = weights - gone_weights - 4 * gone_lora,  # float32 expert LoRA
         state = training_state_bytes(ep_trainable, grad_itemsize = 4),
     )
 

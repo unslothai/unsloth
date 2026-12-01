@@ -1494,11 +1494,6 @@ def test_streamed_ddp_refuses_an_explicit_null_device_map(clean):
     assert why is not None and "device_map" in why, why
 
 
-# --------------------------------------------------------------------------------------------------
-# Expert parallel: a MoE LoRA load that does not fit under DDP takes ep when 1 / ep of the experts fits.
-# --------------------------------------------------------------------------------------------------
-
-# Hub config.json values (Qwen/Qwen3-30B-A3B, allenai/OLMoE-1B-7B-0125-Instruct, mistralai/Mixtral-8x7B-v0.1).
 _MOE_CONFIGS = {
     "Qwen/Qwen3-30B-A3B": dict(
         model_type = "qwen3_moe", layers = 48, hidden = 2048, heads = 32, kv = 4, head_dim = 128,
@@ -1519,7 +1514,6 @@ _MOE_CONFIGS = {
 
 
 def _moe_header(c):
-    """The Hub checkpoint's safetensors header (per-expert 2-D BF16 weights), from its config."""
     h, out = c["hidden"], []
     out += [
         ("model.embed_tokens.weight", "BF16", (c["vocab"], h)),
@@ -1559,7 +1553,6 @@ def _ep_env(
     model_type = None,
     local_world = 2,
 ):
-    """2 ranks on one node, `budget_gib` per GPU (a 2x 15 GiB PCIe host by default), `repo`'s header and config."""
     _auto_env(mp, auto, budget_mib = budget_gib * 1024)
     for key in ("UNSLOTH_EP_SIZE", "UNSLOTH_PARALLEL_AUTO_EP"):
         mp.setenv(key, "")
@@ -1569,7 +1562,7 @@ def _ep_env(
         header = _moe_header(c)
         config = types.SimpleNamespace(**{c["key"]: c["experts"]}, quantization_config = None)
         model_type = model_type or c["model_type"]
-    else:  # dense
+    else:
         header, config, model_type = _BIG, types.SimpleNamespace(quantization_config = None), "llama"
     mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: header)
     mp.setattr(auto, "_config", lambda name, call, revision: config, raising = False)
@@ -1584,8 +1577,7 @@ def _ep_load(auto, repo, **kwargs):
 
 
 def test_ep_headers_size_like_the_hub_checkpoints(clean):
-    """The synthetic headers price like the real ones (Hub safetensors headers, 4-bit: Qwen3-30B-A3B 15.94 GiB,
-    OLMoE 3.70 GiB, Mixtral-8x7B 23.41 GiB of weights)."""
+    """Synthetic headers price like the real Hub safetensors headers (4-bit weights, GiB)."""
     _, _, auto = clean
     want = {"Qwen/Qwen3-30B-A3B": 15.94, "allenai/OLMoE-1B-7B-0125-Instruct": 3.70,
             "mistralai/Mixtral-8x7B-v0.1": 23.41}  # fmt: skip
@@ -1607,7 +1599,6 @@ def test_ep_picked_when_ddp_does_not_fit_and_half_the_experts_do(clean):
     assert os.environ["UNSLOTH_PARALLEL_AUTO_RESOLVED"] == "ep"
     assert "picked expert parallel ep=2" in reason and "64 of the 128 routed experts" in reason
     assert "UNSLOTH_PARALLEL_AUTO_EP=0" in reason, reason
-    # A child process (accelerate / a re-exec) inherits it: no refusal of its UNSLOTH_EP_SIZE, no new sizing.
     environ = {k: os.environ[k] for k in ("UNSLOTH_PARALLEL", "UNSLOTH_FSDP2", "UNSLOTH_EP_SIZE",
                                          "UNSLOTH_PARALLEL_AUTO_RESOLVED", "WORLD_SIZE")}  # fmt: skip
     auto._STATE.update(choice = None, reason = None)
@@ -1615,7 +1606,6 @@ def test_ep_picked_when_ddp_does_not_fit_and_half_the_experts_do(clean):
     assert auto.resolved_choice() == "ep"
     mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: pytest.fail("the child sized again"))
     assert _ep_load(auto, "Qwen/Qwen3-30B-A3B")[0] == "ep"
-    # The marker without UNSLOTH_EP_SIZE, or beside UNSLOTH_FSDP2=1, is not an inherited ep decision.
     for bad in ({"UNSLOTH_EP_SIZE": ""}, {"UNSLOTH_FSDP2": "1"}):
         auto._STATE.update(choice = None, reason = None)
         with pytest.raises(ValueError):
@@ -1638,8 +1628,6 @@ def test_ep_preferred_over_streamed_ddp(clean):
 
 
 def test_ep_not_picked_when_half_the_experts_still_do_not_fit(clean):
-    """Qwen3-30B-A3B 4-bit LoRA r16 on 2x 15 GiB: ep=2 still needs about 19.6 GiB (expert LoRA + AdamW state),
-    so today's choice stays, naming why."""
     mp, _, auto = clean
     _ep_env(mp, auto, "Qwen/Qwen3-30B-A3B", budget_gib = 15)
     got, reason = _ep_load(auto, "Qwen/Qwen3-30B-A3B")
@@ -1658,7 +1646,6 @@ def test_moe_that_fits_stays_ddp(clean):
 
 @pytest.mark.parametrize("budget_gib", [15, 24])
 def test_moe_without_an_ep_parity_run_keeps_todays_choice(clean, budget_gib):
-    """Mixtral-8x7B 4-bit (8 experts, ep=2 would hold 4): no expert parallel parity run covers mixtral."""
     mp, _, auto = clean
     _ep_env(mp, auto, "mistralai/Mixtral-8x7B-v0.1", budget_gib = budget_gib)
     got, reason = _ep_load(auto, "mistralai/Mixtral-8x7B-v0.1")
@@ -1722,8 +1709,7 @@ def test_ep_load_refusal_reasons(clean):
 
 
 def test_tp_env_load_resolves_auto_before_reading_the_ep_size(clean, monkeypatch):
-    """tensor_parallel_env_load wraps the sizing wrapper, and reads UNSLOTH_EP_SIZE first: an ep pick made inside
-    would load in full on every rank. It resolves auto before."""
+    """Auto resolves before the wrapper reads UNSLOTH_EP_SIZE: an ep pick made inside would load in full per rank."""
     mp, _, auto = clean
     tp_env = importlib.import_module("unsloth.models.tp_env")
     ep_native = importlib.import_module("unsloth.models.ep_native")
