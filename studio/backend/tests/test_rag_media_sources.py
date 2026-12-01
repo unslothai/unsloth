@@ -315,6 +315,18 @@ def test_resolve_mmproj_local_dir_without_projector(tmp_path):
         backend._resolve_mmproj(str(model))
 
 
+def test_local_gguf_never_takes_a_projector_from_a_subfolder(tmp_path):
+    model = tmp_path / "Qwen3-Embedding-0.6B-Q8_0.gguf"
+    model.write_bytes(b"x")
+    (tmp_path / "gemma-3-vision").mkdir()
+    (tmp_path / "gemma-3-vision" / "mmproj-gemma-3-4b-it-F16.gguf").write_bytes(b"x")
+    backend = LlamaServerBackend.__new__(LlamaServerBackend)
+    assert backend._resolve_mmproj(str(model), fetch = False) is None
+    beside = tmp_path / "mmproj-Qwen3-Embedding-0.6B-F16.gguf"
+    beside.write_bytes(b"x")
+    assert backend._resolve_mmproj(str(model), fetch = False) == str(beside)
+
+
 def test_fetched_projector_lands_in_the_model_snapshot(tmp_path, monkeypatch):
     import huggingface_hub
 

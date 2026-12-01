@@ -1197,7 +1197,15 @@ class LlamaServerBackend:
         from .media import MediaEmbeddingUnsupported
 
         path = Path(model_path)
-        root = next((p for p in path.parents if p.parent.name == "snapshots"), path.parent)
+        root = next((p for p in path.parents if p.parent.name == "snapshots"), None)
+        if root is None:
+            # A plain folder can hold other models' projectors: pair as chat does, never a subfolder scan.
+            from utils.models.model_config import detect_mmproj_file
+
+            found = detect_mmproj_file(model_path)
+            if found is not None or not fetch:
+                return found
+            raise MediaEmbeddingUnsupported()
         try:
             local = [p for p in root.rglob("*") if p.is_file()]
         except OSError:
@@ -1207,8 +1215,8 @@ class LlamaServerBackend:
             return str(picked)
         if not fetch:
             return None
-        repo_dir = root.parent.parent if root.parent.name == "snapshots" else None
-        if repo_dir is None or not repo_dir.name.startswith("models--"):
+        repo_dir = root.parent.parent
+        if not repo_dir.name.startswith("models--"):
             raise MediaEmbeddingUnsupported()
         repo_id = repo_dir.name[len("models--") :].replace("--", "/", 1)
         # Pin to the model's snapshot: a newer main would move refs/main.
