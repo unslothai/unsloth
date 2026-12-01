@@ -70,7 +70,6 @@ function resolveTheme(theme: Theme): ResolvedTheme {
   return theme;
 }
 
-/** Publish the effective page background to browsers that theme their chrome. */
 export function syncBrowserThemeColor(): void {
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   if (!meta) return;
