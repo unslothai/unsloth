@@ -81,6 +81,19 @@ def frame_times(duration: float) -> list[float]:
     return times
 
 
+def _open_video(av, path: str):
+    # Never let FFmpeg probe the upload: a renamed HLS / ffconcat playlist would open other files or URLs.
+    demuxers = ("mov", "matroska")
+    if os.path.splitext(path)[1].lower() in (".webm", ".mkv"):
+        demuxers = demuxers[::-1]
+    for i, demuxer in enumerate(demuxers):
+        try:
+            return av.open(path, format = demuxer, options = {"protocol_whitelist": "file"})
+        except av.error.InvalidDataError:
+            if i == len(demuxers) - 1:
+                raise ValueError("The file is not an MP4, MOV, WebM or MKV video.") from None
+
+
 def _video_items(path: str, label: str) -> list[MediaItem]:
     try:
         import av
@@ -88,7 +101,7 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
         raise ValueError("Video indexing needs PyAV; run `unsloth studio update`.") from exc
 
     items: list[MediaItem] = []
-    with av.open(path) as container:
+    with _open_video(av, path) as container:
         if not container.streams.video:
             raise ValueError("The file has no video track.")
         stream = container.streams.video[0]

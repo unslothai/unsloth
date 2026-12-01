@@ -453,3 +453,23 @@ def test_projector_spawn_failure_restores_the_text_server(monkeypatch):
         backend.encode_media([b"a"])
     assert calls == [True, False] and backend._media_wanted is False and posted == []
     backend._shutdown()
+
+
+def test_video_playlists_are_never_followed(tmp_path):
+    pytest.importorskip("av")
+    _mp4(tmp_path / "secret.mp4")
+    (tmp_path / "list.mp4").write_text("ffconcat version 1.0\nfile secret.mp4\n")
+    (tmp_path / "hls.mp4").write_text(
+        "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:2,\nsecret.mp4\n#EXT-X-ENDLIST\n"
+    )
+    for name in ("list.mp4", "hls.mp4"):
+        with pytest.raises(ValueError, match = "not an MP4"):
+            media.items(str(tmp_path / name), name)
+
+
+def test_mislabeled_container_still_opens(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 1.0)
+    src = _mp4(tmp_path / "clip.mp4", seconds = 2)
+    renamed = tmp_path / "clip.webm"
+    renamed.write_bytes(Path(src).read_bytes())
+    assert len(media.items(str(renamed), "clip.webm")) == 2
