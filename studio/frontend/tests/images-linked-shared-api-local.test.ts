@@ -225,3 +225,10 @@ test("a queue submission stays on its machine and holds the page's machine until
   assert.equal((page.match(/queueRunningId !== null \|\| enqueuing\.current > 0/g) ?? []).length, 3);
   assert.match(page, /\} finally \{\s+enqueuing\.current -= 1;/);
 });
+
+test("a load's engine follows the destination machine, not the previous one's select or saved choices", () => {
+  const fn = page.slice(page.indexOf("const engineFor = useCallback("));
+  const stale = fn.indexOf("if (machine !== getImagesMachine()) return undefined;");
+  assert.ok(stale > 0 && stale < fn.indexOf("if (advanced.engine)"));
+  assert.match(fn, /target && target === key \? choice : machine \? undefined : stored\[target\]/);
+});

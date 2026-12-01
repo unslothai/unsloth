@@ -393,6 +393,6 @@ test("the Images page renders and sends the engine through the host filter", () 
   assert.match(source, /options=\{engineOptionsFor\(status\)\}/);
   assert.match(source, /value=\{hostEngineChoice\(engineChoice, status\) \?\? "auto"\}/);
   assert.match(source, /engineRequestField\(hostEngineChoice\(advanced\.engine, hostStatus\)\)/);
-  assert.match(source, /engineRequestField\(hostEngineChoice\(target && target === key \? choice : stored\[target\], hostStatus\)\)/);
+  assert.match(source, /engineRequestField\(hostEngineChoice\(target && target === key \? choice : (?:machine \? undefined : )?stored\[target\], hostStatus\)\)/);
   assert.doesNotMatch(source, /options=\{ENGINE_OPTIONS\}/);
 });

@@ -4162,19 +4162,22 @@ export function ImagesPage({
   }
   const engineForced = status?.engine_forced ?? null;
   const engineStatus = status;
-  const engineSelection = useRef({ key: loadedEngineKey, choice: engineChoice, stored: engineChoices, forced: engineForced, status: engineStatus });
+  const engineSelection = useRef({ key: loadedEngineKey, choice: engineChoice, stored: engineChoices, forced: engineForced, status: engineStatus, machine: imagesMachine });
   useEffect(() => {
-    engineSelection.current = { key: loadedEngineKey, choice: engineChoice, stored: engineChoices, forced: engineForced, status: engineStatus };
-  }, [loadedEngineKey, engineChoice, engineChoices, engineForced, engineStatus]);
+    engineSelection.current = { key: loadedEngineKey, choice: engineChoice, stored: engineChoices, forced: engineForced, status: engineStatus, machine: imagesMachine };
+  }, [loadedEngineKey, engineChoice, engineChoices, engineForced, engineStatus, imagesMachine]);
   // A load's engine: an explicit one it was handed, else the Engine select for the loaded checkpoint, else
   // the choice that checkpoint last loaded with. GGUF only; Auto omits the field.
   const engineFor = useCallback(
     (repoId: string, opts: ImageLoadOptions, advanced: LoadAdvanced) => {
       if (!sendsEngine(opts.kind, opts.filename)) return undefined;
-      const { key, choice, stored, status: hostStatus } = engineSelection.current;
+      const { key, choice, stored, status: hostStatus, machine } = engineSelection.current;
+      // Still the previous machine's status and select: the destination routes the engine itself.
+      if (machine !== getImagesMachine()) return undefined;
       if (advanced.engine) return engineRequestField(hostEngineChoice(advanced.engine, hostStatus));
       const target = engineModelKey(repoId, opts.filename);
-      return engineRequestField(hostEngineChoice(target && target === key ? choice : stored[target], hostStatus));
+      // Saved per-checkpoint choices are this machine's: a linked one keeps its own routing.
+      return engineRequestField(hostEngineChoice(target && target === key ? choice : machine ? undefined : stored[target], hostStatus));
     },
     [],
   );
