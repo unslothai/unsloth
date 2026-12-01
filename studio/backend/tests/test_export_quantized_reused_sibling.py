@@ -148,7 +148,7 @@ def test_compressed_export_preserves_existing_16bit_weights(
     ok, message, output = backend.export_merged_model(str(destination), compressed_method = "fp8")
 
     assert (destination / "model.safetensors").read_bytes() == b"existing 16-bit weights"
-    assert staging and not staging[0].exists()
+    assert staging and staging[0].parent.name.startswith(".") and not staging[0].exists()
     if conversion_fails:
         assert not ok and "conversion failed" in message
         assert output is None and not (tmp_path / "saved-fp8").exists()

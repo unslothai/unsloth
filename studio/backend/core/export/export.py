@@ -1795,7 +1795,7 @@ class ExportBackend:
                         sweep_reap_staging()
                     try:
                         staging = tempfile.TemporaryDirectory(
-                            prefix = "unsloth-compressed-", dir = destination.parent
+                            prefix = ".unsloth-compressed-", dir = destination.parent
                         )
                     except OSError:
                         if not destination.is_dir():
