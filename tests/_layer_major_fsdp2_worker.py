@@ -432,7 +432,6 @@ def main(zoo_dir):
                 compare(
                     arm, skip_base, train(engine, native, lmf, kind, window = True, inject = inject)
                 )
-    # CPUOffloadPolicy: shards and gradients live on the host; the same windows, bitwise.
     for name, kind in (("offload", "lora"), ("offload_full", "full_mixed")):
         base = train(engine, native, lmf, kind, window = False, offload = True)
         head = train(engine, native, lmf, kind, window = True, offload = True)
