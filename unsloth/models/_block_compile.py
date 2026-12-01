@@ -16,6 +16,19 @@ import weakref
 
 import torch
 
+try:
+    from ..rocm_build import is_rocm_torch
+except ImportError:
+    import importlib.util as _importlib_util
+
+    _spec = _importlib_util.spec_from_file_location(
+        "_unsloth_rocm_build",
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rocm_build.py"),
+    )
+    _rocm_build = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_rocm_build)
+    is_rocm_torch = _rocm_build.is_rocm_torch
+
 __all__ = ["patch_block_compile"]
 
 _MARK = "_unsloth_block_compiled"
@@ -102,7 +115,7 @@ def _cpp_wrapper_reason():
         return "Inductor unavailable"
     if value == "1":
         return None
-    if getattr(torch.version, "hip", None) or getattr(torch.version, "cuda", None) is None:
+    if is_rocm_torch(torch) or getattr(torch.version, "cuda", None) is None:
         return "not an NVIDIA CUDA build"
     if sys.platform != "linux":
         return "not Linux"
@@ -1281,7 +1294,7 @@ def _auto_ddp_call_reason(session, layer):
 
 def _auto_platform_reason():
     """Why auto mode can never turn graphs on in this process (None: it may)."""
-    if getattr(torch.version, "hip", None):
+    if is_rocm_torch(torch):
         return "ROCm"
     from packaging.version import Version
 
@@ -2262,7 +2275,7 @@ def _band_kernel_ready(layer, hidden_states):
     """Eager: interval kernel on CUDA sm80+ if its self check passed for this head_dim/dtype."""
     if os.environ.get(_BAND_KERNEL_ENV, "1") == "0" or hidden_states is None:
         return False
-    if not hidden_states.is_cuda or torch.version.hip is not None:
+    if not hidden_states.is_cuda or is_rocm_torch(torch):
         return False
     key = str(hidden_states.device)
     cached = layer.__dict__.get("_unsloth_band_kernel_ready")
@@ -2517,7 +2530,7 @@ def _efficient_backward_keeps_guard():
     """CUDA torch < 2.14: without torch's (always true) guard the efficient backward copies the bias densely
     and faults on padded lengths not a multiple of 8 (`attn_bias is not correctly aligned`)."""
     from packaging.version import Version
-    return torch.version.hip is None and Version(torch.__version__.split("+")[0]) < Version("2.14")
+    return not is_rocm_torch(torch) and Version(torch.__version__.split("+")[0]) < Version("2.14")
 
 
 # Cache keys do not see the lowering, so graphs cached without the guard must be invalidated.

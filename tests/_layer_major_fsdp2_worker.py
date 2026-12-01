@@ -49,6 +49,7 @@ def build(
     kind,
     dropout = 0.0,
     prefetch = 0,
+    offload = False,
 ):
     import transformers
 
@@ -112,6 +113,7 @@ def build(
         device = "cpu",
         forward_prefetch = prefetch,
         backward_prefetch = prefetch,
+        cpu_offload = offload,
     )
     sharded = native.shard_model(model, cfg2)
     sharded._lmfsdp2_mixed = kind == "full_mixed"
@@ -199,8 +201,9 @@ def train(
     dropout = 0.0,
     inject = None,
     prefetch = 0,
+    offload = False,
 ):
-    model = build(native, kind, dropout = dropout, prefetch = prefetch)
+    model = build(native, kind, dropout = dropout, prefetch = prefetch, offload = offload)
     layers = lmf.fsdp2_decoder_units(model)
     assert layers is not None and len(layers) == LAYERS
     opt = torch.optim.SGD([p for p in model.parameters() if p.requires_grad], lr = LR)
@@ -429,6 +432,10 @@ def main(zoo_dir):
                 compare(
                     arm, skip_base, train(engine, native, lmf, kind, window = True, inject = inject)
                 )
+    for name, kind in (("offload", "lora"), ("offload_full", "full_mixed")):
+        base = train(engine, native, lmf, kind, window = False, offload = True)
+        head = train(engine, native, lmf, kind, window = True, offload = True)
+        compare(name, base, head)
     # "each": standard reduce-scatters every micro-batch, the window once per unit.
     base = train(engine, native, lmf, "full", window = False, sync = "each")
     head = train(engine, native, lmf, "full", window = True, sync = "each")
