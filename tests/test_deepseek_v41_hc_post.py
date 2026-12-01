@@ -66,7 +66,6 @@ def _largest_numel(fn, device):
 def test_hc_post_has_no_hc_squared_temporary(device):
     stream = 1 * 16 * 4 * 64
     assert _largest_numel(dsv41.hc_post, device) == stream
-    # Control: the reference builds the hc-times-larger product, so the check above is not vacuous.
     assert _largest_numel(dsv41._hc_post_upcast, device) == 4 * stream
 
 

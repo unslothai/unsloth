@@ -468,7 +468,7 @@ def _hc_post_upcast(x, residual, post, comb):
 
 
 def hc_post(x, residual, post, comb):
-    """FP32 multiply-adds in reference order, no [b, s, hc, hc, d] temp; a matmul would run TF32 under `tf32 = True`."""
+    """Elementwise multiply-adds, not a matmul: a matmul would run TF32 under `tf32 = True`."""
     y = post.unsqueeze(-1) * x.unsqueeze(-2)
     mix = comb[..., 0, :].unsqueeze(-1) * residual[..., 0, :].unsqueeze(-2)
     for i in range(1, comb.shape[-2]):
