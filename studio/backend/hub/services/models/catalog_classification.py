@@ -123,10 +123,7 @@ def _gguf_family_buildable(name_hints: tuple[Optional[str], ...]) -> bool:
 
 
 def _foreign_arch_image_task(name_hints: tuple[Optional[str], ...]) -> Optional[str]:
-    """Images task of a GGUF whose header names an architecture Studio cannot run, when its name
-    names an image family whose GGUFs only sd.cpp reads: sd.cpp's converter writes such files under
-    another model's architecture (the MiniMax-H3-Image GGUFs declare HunyuanVideo's ``hyvid``).
-    None when no such family is named, so the architecture's own verdict stands."""
+    """Task of an unrunnable-arch GGUF named for a native-GGUF image family (sd.cpp writes MiniMax-H3-Image as ``hyvid``)."""
     try:
         from core.inference.diffusion_families import detect_family_for_pick
         for hint in name_hints:

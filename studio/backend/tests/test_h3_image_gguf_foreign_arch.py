@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The MiniMax-H3-Image GGUFs declare HunyuanVideo's ``hyvid`` architecture (sd.cpp's converter writes it), which
-alone reads as a model no Studio page can run. Their names pick the image family, so the inventory, the Images
-picker and the chat refusal must follow the family's own buildability instead of the architecture (#20307)."""
+"""MiniMax-H3-Image GGUFs declare HunyuanVideo's ``hyvid``; their name, not the arch, decides the page."""
 
 from __future__ import annotations
 
@@ -23,8 +21,6 @@ _UNSUPPORTED = models_route._UNSUPPORTED_DIFFUSION_TASK
 
 
 def _arch_gguf(path: Path, architecture: str) -> Path:
-    """A minimal valid GGUF carrying just ``general.architecture``."""
-
     def string(value: str) -> bytes:
         data = value.encode()
         return struct.pack("<Q", len(data)) + data
@@ -37,7 +33,6 @@ def _arch_gguf(path: Path, architecture: str) -> Path:
 
 @pytest.fixture
 def buildable(monkeypatch):
-    """Answers the family's buildability on this host; records which families were asked."""
     asked: list[str] = []
     state = {"answer": True}
 
@@ -74,7 +69,6 @@ def test_it_stays_unsupported_where_no_engine_can_build_the_family(buildable):
     ],
 )
 def test_other_unrunnable_archs_keep_their_label(buildable, arch, hints):
-    # Only a family whose GGUFs sd.cpp reads natively whatever the header says may override it.
     assert models_route._arch_to_task(arch, hints) == _UNSUPPORTED
     assert buildable.asked == []
 
@@ -134,3 +128,14 @@ def test_a_chat_load_says_no_engine_builds_it_when_none_can(tmp_path, buildable)
 def test_a_hunyuan_video_chat_load_keeps_the_unrunnable_message(tmp_path, buildable):
     message = _chat_refusal(tmp_path, "hunyuan-video-Q4_K_M.gguf", "city96/HunyuanVideo-gguf")
     assert "cannot run this architecture at all" in message
+
+
+@pytest.mark.parametrize(
+    "answer, expected", [(True, "Use Unsloth's Images page"), (False, "does not list it either")]
+)
+def test_a_llama_server_start_failure_follows_the_family(buildable, answer, expected):
+    buildable.state["answer"] = answer
+    out = "error loading model: unknown model architecture: 'hyvid'"
+    message = LlamaCppBackend._classify_llama_start_failure(out, f"/models/{_GGUF}", _REPO)
+    assert expected in message
+    assert "cannot run this architecture at all" not in message
