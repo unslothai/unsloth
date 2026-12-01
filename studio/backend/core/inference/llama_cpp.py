@@ -7876,9 +7876,7 @@ def _moe_spill_raise_keeps_experts(
     *,
     switch: str = "auto",
 ) -> bool:
-    """Keep the spill micro-batch raise? Same 10% loss rule when nothing spills (fully
-    resident Flash-Next: 2k prompt +29-37%, decode equal); unpriceable = yes, unless
-    nothing spilled before."""
+    """Nothing spilled: same 10% rule. Fully resident Flash-Next: 2k prompt +29-37%, decode equal."""
     if switch != "auto":
         return switch == "on"
     if share_before is None:

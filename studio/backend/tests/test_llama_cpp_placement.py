@@ -5313,8 +5313,6 @@ def test_the_drafter_gate_is_one_constant(monkeypatch):
         (0.23, 0.197, False),
         (0.527, 0.494, True),
         (0.824, 0.791, True),
-        # Nothing spills at the default micro-batch: the same 10% loss rule applies, and
-        # a raise that keeps every expert is free prompt speed.
         (1.0, 0.95, True),
         (1.0, 0.85, False),
         (1.0, 1.0, True),
@@ -5434,7 +5432,6 @@ def test_a_fit_ctx_equal_to_studios_still_prices_the_share(tmp_path, _moe_cache_
     "switch, free_mib, cached",
     [
         ("on", 24_000, True),
-        # ~14% resident, below the band: only on takes the cache.
         ("on", 14_000, True),
         ("auto", 14_000, False),
         ("off", 20_000, False),
@@ -5494,8 +5491,6 @@ def _ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib):
         (18_000, True, True),
         # ~83% resident, the raise costs ~8%: raised, 77% is above the band, so split.
         (20_000, True, False),
-        # Every expert resident before the raise, ~4% pushed off by it: inside the 10%
-        # rule, raised; ~96% resident is above the band, so split.
         (23_000, True, False),
     ],
     ids = [
@@ -5522,8 +5517,6 @@ def test_the_spill_raise_is_priced_against_the_resident_experts(
 def test_a_fully_resident_raise_that_pushes_experts_off_is_skipped(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    """Every expert resident at the default micro-batch, but a 4 GiB raise would push
-    ~27% of them off (over the 10% rule): the default micro-batch stays."""
     _ubatch_sized_compute_buffer(monkeypatch, 4.0)
     backend, cmd = _cache_launch(tmp_path, memory = [(0, 23_000, 48_000)])
 
@@ -5533,8 +5526,7 @@ def test_a_fully_resident_raise_that_pushes_experts_off_is_skipped(
 
 
 def test_a_user_fit_off_keeps_the_default_micro_batch(tmp_path, _moe_cache_host, monkeypatch):
-    """The full_resident_small_loss_raised cell with a trailing user --fit off: no fitter
-    spills experts for the larger buffer, so the raise is not taken."""
+    """A trailing user --fit off means no fitter spill, so the raise is not taken."""
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
     backend, cmd = _cache_launch(
         tmp_path, memory = [(0, 23_000, 48_000)], extra_args = ["--fit", "off"]
@@ -5604,7 +5596,6 @@ def test_both_switches_on_restore_the_ungated_launch(tmp_path, _moe_cache_host, 
     """v0.1.906: the cache and the 2048 micro-batch on any eligible spill."""
     _ubatch_sized_compute_buffer(monkeypatch, 2.0)
     memory = [(0, 21_000, 32_000)]
-    # Auto launches neither here (~90% resident, above the band; the raise costs ~15%).
     _backend, cmd = _cache_launch(tmp_path, memory = memory)
     assert not _has_moe_cache(cmd) and _ubatch_values(cmd) == [], cmd
 
@@ -6089,9 +6080,7 @@ def test_qwen38_on_a_16gib_card_launches_pinned_past_the_host_guard(
 def test_qwen38_fully_resident_keeps_the_micro_batch_raise(
     tmp_path, _moe_cache_host, free_mib, expected_fit, expected_ubatch
 ):
-    """Qwen3.8-Flash-Next UD-IQ4_XS on a 96 GB card: at 70,000 MiB free the launch still
-    needs --fit with every expert resident, so it takes the 2048 micro-batch; at 80,000
-    MiB it is unfitted and keeps the default."""
+    """Qwen3.8-Flash-Next on 96 GB: the 2048 micro-batch holds only while --fit is still needed."""
     backend, cmd = _cache_launch(
         tmp_path,
         size_gib = 87.25,
