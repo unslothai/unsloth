@@ -315,7 +315,9 @@ def test_the_managed_studio_tool_loop_heals_in_the_parsers_own_format(engine, mo
 
     async def loop(transport, **kwargs):
         seen.append(getattr(transport, "native_tool_format", None))
-        yield "data: " + json.dumps({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+        yield "data: " + json.dumps(
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+        )
 
     monkeypatch.setattr(managed_engine_chat, "stream_with_studio_tools", loop)
     engine(True, text = DEEPSEEK, parser = "deepseek_v3", enable_tools = True)
