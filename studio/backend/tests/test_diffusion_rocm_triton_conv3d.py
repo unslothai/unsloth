@@ -613,6 +613,34 @@ def test_tiny_inputs_compile_what_a_real_480p_and_720p_decode_loads(cold, monkey
     )  # 720p hits tuned literal configs (5 more variants measured)
 
 
+def _triton_int_class(v: int):
+    """How Triton specialises an int kernel argument (== 1 is a constexpr, a multiple of 16 is divisible)."""
+    jit = pytest.importorskip("triton.runtime.jit")
+    from triton.backends.compiler import BaseBackend
+
+    return jit.native_specialize_impl(BaseBackend, int(v), False, True, True)
+
+
+def test_a_shrunk_prebuild_input_keeps_the_pack_volume_specialisation(cold):
+    """The NCDHWc pack takes the volume D*H*W as a specialised int: the child's tiny input under the same variant
+    key must specialise it the same way, or the manifest lists a binary the decode never finds."""
+    pytest.importorskip("triton")
+    mod = R._kernels()
+    w = (128, 128, 3, 3, 3)
+    seen = 0
+    for d, h, wd in ((1, 1, 3), (1, 1, 1), (1, 2, 2), (2, 2, 4), (1, 4, 4), (3, 5, 7), (2, 4, 8)):
+        x = (1, 128, d, h, wd)
+        vk = R._variant_key(mod, x, w, _O3, _O3, _O3, torch.bfloat16, False, True)
+        if not vk.startswith('["CBLOCKED_NCDHW"'):
+            continue
+        seen += 1
+        spec = R._spec(x, w, _O3, _O3, _O3, torch.bfloat16, False, True, 0)
+        tiny = R._shrink(mod, spec, vk)["x"]
+        real_m, tiny_m = d * h * wd, tiny[2] * tiny[3] * tiny[4]
+        assert _triton_int_class(tiny_m) == _triton_int_class(real_m), (x, tiny)
+    assert seen >= 5
+
+
 def test_cold_call_runs_miopen_and_queues_the_variant(cold):
     vae = _vae()
     R._STATE["mod"].calls = 0

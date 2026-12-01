@@ -556,7 +556,8 @@ def _variant_key(
     The direct kernels take N / D / H / W / OD / P / Q / M as runtime ints (``do_not_specialize``), so a call needs
     the binaries of any other call with the same route, channels, kernel, stride, padding, dilation, dtype, bias
     presence, tile configs (the table's ``any`` entry or a tuned literal shape), input pointer alignment and, for the
-    NCDHWc pack, whether ``D*H*W`` is a multiple of 16 (Triton specialises that int). Winograd keeps spatial
+    NCDHWc pack, how Triton specialises the int ``D*H*W`` (1 is a constexpr, a multiple of 16 is divisible, any
+    other value is a plain int). Winograd keeps spatial
     constexprs: its key is the exact shape."""
     import json
 
@@ -602,8 +603,13 @@ def _variant_key(
         key = format_shape_key_3d(N, C, D, H, W, K, 3, 3, 3, *stride, *padding, *dilation)
         pack = format_prepack_shape_key_3d(N, C, D, H, W, _BLOCK)
         configs = [config_prepack(shape_key = pack, M = D * H * W), config_cblocked(shape_key = key, M = M)]
-        tail = (D * H * W) % 16 == 0
+        tail = _int_spec(D * H * W)
     return json.dumps(head + [[sorted(c.items()) for c in configs], tail])
+
+
+def _int_spec(v: int) -> str:
+    """Triton's specialisation class of an int kernel argument: one binary per class."""
+    return "1" if v == 1 else ("16" if v % 16 == 0 else "")
 
 
 def _literal_inputs(mod: Any, w_shape, stride, padding, dilation) -> list:
