@@ -5328,7 +5328,8 @@ class _RowStream:
             return [self._prefix + held]
         release = self._cut
         if self._decode is not None:
-            release = min(release, len(getattr(self._decode, "stable_text", "")))
+            stable = getattr(self._decode, "stable_text", "")
+            release = min(release, _mlx_stop_cut(stable, self._sequences)[0])
         if release > self._released:
             self._released = release
             return [self._prefix + self.sampled[:release]]
@@ -8861,7 +8862,7 @@ class MLXInferenceBackend:
                             yield think_prefix + sampled.rstrip("\ufffd")
                         else:
                             cut, stopped = _mlx_stop_cut(sampled, sequences)
-                            release = min(cut, len(reply_text.stable_text))
+                            release = min(cut, _mlx_stop_cut(reply_text.stable_text, sequences)[0])
                             if release > released:
                                 released = release
                                 yield think_prefix + sampled[:released]
