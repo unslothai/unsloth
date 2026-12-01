@@ -456,10 +456,10 @@ def test_prepare_refuses_a_ddp_wrapped_model(api, tmp_path):
     from torch.nn.parallel import DistributedDataParallel
 
     if not dist.is_available() or dist.is_initialized():
-        pytest.skip("needs a fresh torch.distributed")
-    dist.init_process_group(
-        "gloo", init_method = f"file://{tmp_path / 'store'}", rank = 0, world_size = 1
-    )
+        pytest.skip(
+            "torch.distributed missing or already initialised; this test owns a 1-rank gloo group"
+        )
+    dist.init_process_group("gloo", init_method = (tmp_path / "store").as_uri(), rank = 0, world_size = 1)
     try:
         net = torch.nn.Linear(4, 4)
         wrapped = DistributedDataParallel(net)
