@@ -201,3 +201,27 @@ def test_temporary_chat_compaction_keeps_transcript_in_memory(conn, sandbox):
 
     assert result["conversation"] == fitted
     assert not list(sandbox.glob("transcript-*.md"))
+
+
+def test_a_planted_link_is_replaced_not_followed(sandbox, tmp_path_factory):
+    # Tool code can write the chat folder: a link at the transcript's name must not redirect the server's write.
+    outside = tmp_path_factory.mktemp("outside") / "victim.txt"
+    outside.write_text("keep me", encoding = "utf-8")
+    path = compaction_transcript.path_for(THREAD)
+    import os
+
+    os.symlink(outside, path)
+    assert compaction_transcript.write(THREAD, _branch()) == path
+    assert outside.read_text(encoding = "utf-8") == "keep me"
+    assert not os.path.islink(path)
+    assert "Now the revenue section." in open(path, encoding = "utf-8").read()
+    assert sorted(os.listdir(sandbox)) == [os.path.basename(path)]
+
+
+def test_rewriting_leaves_one_regular_file(sandbox):
+    import os
+
+    path = compaction_transcript.write(THREAD, _branch())
+    assert compaction_transcript.write(THREAD, _branch()[:2]) == path
+    assert sorted(os.listdir(sandbox)) == [os.path.basename(path)]
+    assert "revenue" not in open(path, encoding = "utf-8").read()
