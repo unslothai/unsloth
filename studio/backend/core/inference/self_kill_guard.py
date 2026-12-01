@@ -20,6 +20,48 @@ _SEPARATORS = frozenset({";", "&", "&&", "|", "||", "(", ")", ";;", "|&"})
 _MAX_DEPTH = 3
 _PIPELINE_TOKENS = frozenset({"|", "|&", "(", ")"})
 _PAYLOAD_FLAGS = frozenset({"-c", "/c", "/k", "-lc", "-ic", "-ec", "-command", "-cmd"})
+_ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*=")
+# Words that run the command after them (with their options in between), shell keywords included.
+_WRAPPERS = frozenset(
+    {
+        "sudo",
+        "doas",
+        "xargs",
+        "env",
+        "nohup",
+        "exec",
+        "command",
+        "builtin",
+        "time",
+        "nice",
+        "ionice",
+        "timeout",
+        "setsid",
+        "stdbuf",
+        "taskset",
+        "chrt",
+        "watch",
+        "start",
+        "call",
+        "cmd",
+        "bash",
+        "sh",
+        "zsh",
+        "dash",
+        "powershell",
+        "pwsh",
+        "wsl",
+        "{",
+        "!",
+        "if",
+        "then",
+        "elif",
+        "else",
+        "do",
+        "while",
+        "until",
+    }
+)
 _PAYLOAD_WORDS = frozenset({"eval", "invoke-expression", "iex", "powershell", "pwsh"})
 # Python calls that hand a string or argv to the OS.
 _PY_EXEC_CALLS = frozenset(
@@ -354,6 +396,8 @@ def _scan(text: str, prot: Protected, depth: int) -> bool:
         # Per pipeline: in `pgrep python; kill 1234` the listing feeds no kill.
         has_killer = lister = has_ps = False
         greps = []
+        # Only a word in command position runs: `echo pkill python` prints, it does not kill.
+        stage_start, wrapped = True, False
         for i, token in enumerate(tokens):
             if token in _SEPARATORS:
                 if token not in _PIPELINE_TOKENS:
@@ -361,12 +405,20 @@ def _scan(text: str, prot: Protected, depth: int) -> bool:
                         return True
                     has_killer = lister = has_ps = False
                     greps = []
+                stage_start, wrapped = True, False
                 continue
             # Only executed payloads (bash -c, cmd /c, powershell -Command, python -c, eval), not quoted data.
             if depth < _MAX_DEPTH and i and _runs_payload(tokens[i - 1]):
                 if _scan(token, prot, depth + 1) or python_kills_studio(token, prot):
                     return True
             word = _word(token)
+            at_command = stage_start or wrapped or token.startswith(("`", "$("))
+            if not (stage_start and _ASSIGNMENT_RE.match(token)):
+                stage_start = False
+            if word in _WRAPPERS:
+                wrapped = True
+            if not at_command:
+                continue
             args = _args_after(tokens, i + 1)
             if word in _KILLERS:
                 has_killer = True
