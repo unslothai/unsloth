@@ -3,7 +3,7 @@
 
 // Kept out of api.ts, which the eager chat chunk carries: only the Images page calls these.
 import { authFetch } from "@/features/auth";
-import { type DiffusionControlNetInfo, type GalleryImage, ip, parseJson } from "./api";
+import { at, type DiffusionControlNetInfo, type GalleryImage, getImagesMachine, ip, parseJson } from "./api";
 
 export async function listDiffusionControlNets(
   family?: string,
@@ -16,9 +16,13 @@ export async function listDiffusionControlNets(
 }
 
 /** Move one image to just after `afterId` (null = front). The server also decides the pin. */
-export async function moveGalleryImage(id: string, afterId: string | null): Promise<GalleryImage> {
+export async function moveGalleryImage(
+  id: string,
+  afterId: string | null,
+  machine: string | null = getImagesMachine(),
+): Promise<GalleryImage> {
   return parseJson(
-    await authFetch(ip(`/api/inference/images/gallery/${encodeURIComponent(id)}/move`), {
+    await authFetch(at(machine, `/api/inference/images/gallery/${encodeURIComponent(id)}/move`), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ after_id: afterId }),

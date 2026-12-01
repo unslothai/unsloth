@@ -1782,7 +1782,8 @@ interface StripTileActions {
   download: (image: GalleryImage) => void;
   // Unset on a linked machine: its gallery ids and this Studio's projects live in different databases.
   addToProject?: (id: string, projectId: string) => Promise<{ already: boolean }>;
-  toggleFavorite: (key: string) => void;
+  // Library favorites resolve only this machine's gallery.
+  toggleFavorite?: (key: string) => void;
   editImage: (image: GalleryImage) => void;
 }
 
@@ -1889,7 +1890,7 @@ const GalleryStripTile = memo(function GalleryStripTile({
           pinned={Boolean(image.pinned)}
           archived={Boolean(image.archived)}
           favorite={favorite}
-          onToggleFavorite={() => actions.get().toggleFavorite(`image:${id}`)}
+          onToggleFavorite={actions.get().toggleFavorite ? () => actions.get().toggleFavorite!(`image:${id}`) : undefined}
           onTogglePin={() => actions.get().togglePin(id, !image.pinned)}
           onToggleArchive={actions.get().archive ? () => actions.get().archive!(id) : undefined}
           onDelete={() => actions.get().remove(id)}
@@ -3138,7 +3139,9 @@ export function ImagesPage({
       });
       try {
         // The server stamps `pinned_at` on PATCH, so requests run one at a time to follow click order.
-        await serializeById("image-pin", () => setGalleryImageFlags(id, { pinned }));
+        // Captured now: a queued PATCH must not run against a machine the page switched to meanwhile.
+        const machine = getImagesMachine();
+        await serializeById("image-pin", () => setGalleryImageFlags(id, { pinned }, machine));
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "Failed to pin image");
         if (pinAttempt.current.get(id) === attempt) {
@@ -3178,7 +3181,8 @@ export function ImagesPage({
       galleryCache.images = next;
       setImages(next);
       try {
-        const record = await serializeById("image-pin", () => moveGalleryImage(id, afterId));
+        const machine = getImagesMachine();
+        const record = await serializeById("image-pin", () => moveGalleryImage(id, afterId, machine));
         if (pinAttempt.current.get(id) !== attempt) return;
         pinAttempt.current.delete(id);
         setImages((prev) => {
@@ -4549,7 +4553,7 @@ export function ImagesPage({
       remove: (id) => void handleDelete(id),
       download: (image) => void handleQuickDownload(image),
       addToProject: imagesMachine ? undefined : addGalleryImageToProject,
-      toggleFavorite,
+      toggleFavorite: imagesMachine ? undefined : toggleFavorite,
       editImage: (image) => void editGalleryImage(image),
     });
   });
@@ -8223,7 +8227,7 @@ export function ImagesPage({
                   ? { label: revealLabel, onClick: () => revealInFolder(`image:${viewerImage.id}`) }
                   : undefined,
                 favorite: isFavorite(`image:${viewerImage.id}`),
-                onToggleFavorite: () => toggleFavorite(`image:${viewerImage.id}`),
+                onToggleFavorite: imagesMachine ? undefined : () => toggleFavorite(`image:${viewerImage.id}`),
                 onAddToProject: imagesMachine
                   ? undefined
                   : (projectId) => addGalleryImageToProject(viewerImage.id, projectId),
@@ -8320,7 +8324,7 @@ export function ImagesPage({
                     pinned={Boolean(selected.pinned)}
                     archived={Boolean(selected.archived)}
                     favorite={isFavorite(`image:${selected.id}`)}
-                    onToggleFavorite={() => toggleFavorite(`image:${selected.id}`)}
+                    onToggleFavorite={imagesMachine ? undefined : () => toggleFavorite(`image:${selected.id}`)}
                     onTogglePin={() =>
                       void handleTogglePin(selected.id, !selected.pinned)
                     }

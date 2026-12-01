@@ -232,3 +232,12 @@ test("a load's engine follows the destination machine, not the previous one's se
   assert.ok(stale > 0 && stale < fn.indexOf("if (advanced.engine)"));
   assert.match(fn, /target && target === key \? choice : machine \? undefined : stored\[target\]/);
 });
+
+test("queued pin and reorder mutations keep the machine they were clicked on, and linked images take no Library favorites", () => {
+  assert.match(page, /const machine = getImagesMachine\(\);\s+await serializeById\("image-pin", \(\) => setGalleryImageFlags\(id, \{ pinned \}, machine\)\);/);
+  assert.match(page, /const machine = getImagesMachine\(\);\s+const record = await serializeById\("image-pin", \(\) => moveGalleryImage\(id, afterId, machine\)\);/);
+  assert.match(readSrc("features/images/images-page-api.ts"), /at\(machine, `\/api\/inference\/images\/gallery\/\$\{encodeURIComponent\(id\)\}\/move`\)/);
+  assert.match(page, /toggleFavorite: imagesMachine \? undefined : toggleFavorite,/);
+  assert.match(page, /onToggleFavorite: imagesMachine \? undefined : \(\) => toggleFavorite\(`image:\$\{viewerImage\.id\}`\),/);
+  assert.match(page, /onToggleFavorite=\{imagesMachine \? undefined : \(\) => toggleFavorite\(`image:\$\{selected\.id\}`\)\}/);
+});

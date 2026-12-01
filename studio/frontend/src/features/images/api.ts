@@ -458,7 +458,7 @@ export function setImagesMachine(id: string | null): void {
   }
 }
 
-const at = (machine: string | null, path: string) =>
+export const at = (machine: string | null, path: string) =>
   machine ? linkedProxyPath(machine, path) : path;
 
 /** An Images API path on the machine the page runs on. */
@@ -833,8 +833,12 @@ export const onImagesMachine = {
   listDiffusionLoras: (family?: string) => listDiffusionLoras(family, imagesMachine),
   getGallery: (offset?: number, limit?: number, archived?: boolean) =>
     getGallery(offset, limit, archived, imagesMachine),
-  setGalleryImageFlags: (id: string, flags: { pinned?: boolean; archived?: boolean }) =>
-    setGalleryImageFlags(id, flags, imagesMachine),
+  // `machine`: captured at click time by a mutation that waits its turn behind others.
+  setGalleryImageFlags: (
+    id: string,
+    flags: { pinned?: boolean; archived?: boolean },
+    machine: string | null = imagesMachine,
+  ) => setGalleryImageFlags(id, flags, machine),
   deleteGalleryImage: (id: string) => deleteGalleryImage(id, imagesMachine),
 };
 
