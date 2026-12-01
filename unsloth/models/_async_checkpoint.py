@@ -274,6 +274,9 @@ class _Deferral:
 
 
 def _writer(trainer, deferral):
+    # The writer keeps its own reference: wait_for_async_checkpoint pops _PENDING before join().
+    pending = [None, None]
+
     def run():
         start = time.time()
         try:
@@ -285,14 +288,14 @@ def _writer(trainer, deferral):
                 real, args, kwargs = deferral.rotate
                 real(*args, **kwargs)
         except BaseException as exc:
-            trainer.__dict__[_PENDING][1] = exc
+            pending[1] = exc
         finally:
             ASYNC_CHECKPOINT_STATS["write_s"] += time.time() - start
             ASYNC_CHECKPOINT_STATS["last_write_s"] = time.time() - start
 
-    thread = threading.Thread(target = run, name = "unsloth-async-checkpoint", daemon = False)
-    trainer.__dict__[_PENDING] = [thread, None]
-    thread.start()
+    pending[0] = threading.Thread(target = run, name = "unsloth-async-checkpoint", daemon = False)
+    trainer.__dict__[_PENDING] = pending
+    pending[0].start()
 
 
 def wait_for_async_checkpoint(trainer):
@@ -304,6 +307,46 @@ def wait_for_async_checkpoint(trainer):
         raise RuntimeError(
             "Unsloth: the background checkpoint write failed (UNSLOTH_ASYNC_CHECKPOINT=1)."
         ) from pending[1]
+
+
+# on_save callbacks that never read the checkpoint's weights / optimizer files.
+_INERT_ON_SAVE = {
+    "TrackioCallback",
+    "SwanLabCallback",
+    "UnslothMFUCallback",
+    "_RecordTier",
+    "EvalLossEarlyStopping",
+    "_AsyncCheckpointDrain",
+}
+
+
+def _value(x):
+    return str(getattr(x, "value", x)).lower()
+
+
+def _reads_checkpoint(callback):
+    """True when callback.on_save may read or upload the checkpoint directory (then the save stays synchronous)."""
+    from transformers import TrainerCallback
+
+    cls = type(callback)
+    if getattr(cls, "on_save", None) is TrainerCallback.on_save or cls.__name__ in _INERT_ON_SAVE:
+        return False
+    a = lambda name: getattr(callback, name, None)
+    known = {
+        "WandbCallback": lambda: _value(a("_log_model")) == "checkpoint",
+        "MLflowCallback": lambda: bool(a("_log_artifacts")),
+        "NeptuneCallback": lambda: bool(a("_should_upload_checkpoint")),
+        "ClearMLCallback": lambda: bool(a("_log_model")),
+        "FlyteCallback": lambda: bool(a("sync_checkpoints")),
+        "DVCLiveCallback": lambda: _value(a("_log_model")) == "all",
+        "MergeModelCallback": lambda: bool(a("merge_at_every_checkpoint")),
+    }.get(cls.__name__)
+    return True if known is None else known()
+
+
+def _checkpoint_readers(trainer):
+    handler = getattr(trainer, "callback_handler", None)
+    return any(_reads_checkpoint(cb) for cb in getattr(handler, "callbacks", ()))
 
 
 def _final_step(trainer):
@@ -339,8 +382,8 @@ def install_async_checkpoint(trainer):
 
     def _save_checkpoint(model, trial, *args, **kwargs):
         wait_for_async_checkpoint(trainer)
-        # The final checkpoint stays synchronous: nothing is left to overlap it with.
-        if _sharded(trainer) or _final_step(trainer):
+        # Synchronous for the final checkpoint and when an on_save callback reads its files.
+        if _sharded(trainer) or _final_step(trainer) or _checkpoint_readers(trainer):
             return original_save(model, trial, *args, **kwargs)
         from transformers.trainer_utils import PREFIX_CHECKPOINT_DIR
 

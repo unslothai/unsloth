@@ -311,6 +311,72 @@ def test_writer_error_is_raised(async_on, monkeypatch, tmp_path):
         run.train()
 
 
+def test_writer_error_after_the_wait_began_is_raised(async_on, monkeypatch, tmp_path):
+    m = async_on
+    waiting = threading.Event()
+    real_wait = m.wait_for_async_checkpoint
+
+    def wait(trainer):
+        if m._PENDING in trainer.__dict__:
+            waiting.set()
+        return real_wait(trainer)
+
+    real_atomic = m._atomic
+
+    def fail(write, path):
+        if "checkpoint-2" not in path:
+            return real_atomic(write, path)
+        assert waiting.wait(30)
+        time.sleep(0.2)  # let the caller pop the pending entry and join
+        raise OSError("disk full")
+
+    monkeypatch.setattr(m, "wait_for_async_checkpoint", wait)
+    monkeypatch.setattr(m, "_atomic", fail)
+    run = _trainer(tmp_path / "async", use_async = True)
+    with pytest.raises(RuntimeError, match = "background checkpoint write failed"):
+        run.train()
+
+
+def test_on_save_reader_keeps_the_save_synchronous(async_on, tmp_path):
+    from transformers import TrainerCallback
+
+    m = async_on
+    seen = []
+
+    class Upload(TrainerCallback):
+        def on_save(self, args, state, control, **kwargs):
+            folder = os.path.join(args.output_dir, f"checkpoint-{state.global_step}")
+            seen.append(sorted(os.listdir(folder)))
+
+    run = _trainer(tmp_path / "async", use_async = True)
+    run.add_callback(Upload())
+    run.train()
+    assert m.ASYNC_CHECKPOINT_STATS["deferred_saves"] == 0, m.ASYNC_CHECKPOINT_STATS
+    for files in seen:
+        assert "optimizer.pt" in files and "trainer_state.json" in files, files
+        assert not [f for f in files if f.endswith(".unsloth-tmp")], files
+
+
+def test_checkpoint_reader_detection():
+    from transformers import TrainerCallback
+
+    m = _module()
+
+    def callback(name, **attrs):
+        cls = type(name, (TrainerCallback,), {"on_save": lambda self, *a, **k: None})
+        cb = cls()
+        cb.__dict__.update(attrs)
+        return cb
+
+    assert not m._reads_checkpoint(TrainerCallback())
+    assert not m._reads_checkpoint(callback("WandbCallback", _log_model = "false"))
+    assert m._reads_checkpoint(callback("WandbCallback", _log_model = "checkpoint"))
+    assert not m._reads_checkpoint(callback("MLflowCallback", _log_artifacts = False))
+    assert m._reads_checkpoint(callback("MLflowCallback", _log_artifacts = True))
+    assert m._reads_checkpoint(callback("SomeUserCallback"))
+    assert not m._reads_checkpoint(callback("UnslothMFUCallback"))
+
+
 def _ddp_worker(rank, world, port, out, root):
     os.environ.update(
         MASTER_ADDR = "127.0.0.1",
