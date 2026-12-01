@@ -9,6 +9,7 @@ measured copy stalls."""
 import importlib.util
 import os
 import sys
+import types
 
 import pytest
 import torch
@@ -1610,3 +1611,23 @@ def test_cached_visual_features_count_as_images_for_deepstack(ga):
     cached = dict(text, mm_encoder_outputs = {"image": torch.zeros(1, 2, 8), "video": None})
     assert mod._between_layers_blocker(model, [text, text]) is None
     assert "deepstack" in mod._between_layers_blocker(model, [text, cached])
+
+
+@pytest.mark.parametrize(
+    "backend, cuda, xpu, expected",
+    [
+        ("xccl", False, True, torch.device("xpu", 2)),
+        ("xccl", False, False, torch.device("cpu")),
+        ("xpu:xccl,cpu:gloo", False, True, torch.device("cpu")),
+        ("nccl", True, False, torch.device("cuda", 1)),
+        ("gloo", True, True, torch.device("cpu")),
+    ],
+)
+def test_collective_device_follows_the_backend(ga, monkeypatch, backend, cuda, xpu, expected):
+    monkeypatch.setattr(torch.distributed, "get_backend", lambda group = None: backend)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
+    fake_xpu = types.SimpleNamespace(is_available = lambda: xpu, current_device = lambda: 2)
+    monkeypatch.setattr(torch, "xpu", fake_xpu, raising = False)
+    mod, _ = ga
+    assert mod._collective_device(None) == expected
