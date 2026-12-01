@@ -8,6 +8,7 @@ from __future__ import annotations
 import struct
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Optional
 
 import pytest
 
@@ -103,7 +104,7 @@ def test_a_local_hyvid_file_is_an_image_model(tmp_path, buildable):
     assert models_route._local_model_task(model) == "text-to-image"
 
 
-def _chat_refusal(tmp_path: Path, name: str, identifier: str) -> str:
+def _chat_refusal(tmp_path: Path, name: str, identifier: Optional[str]) -> str:
     gguf = _arch_gguf(tmp_path / name, "hyvid")
     backend = LlamaCppBackend()
     backend._model_identifier = identifier
@@ -113,8 +114,9 @@ def _chat_refusal(tmp_path: Path, name: str, identifier: str) -> str:
     return message
 
 
-def test_a_chat_load_points_at_the_images_page(tmp_path, buildable):
-    message = _chat_refusal(tmp_path, _GGUF, _REPO)
+@pytest.mark.parametrize("identifier", [_REPO, None], ids = ["repo", "file-only"])
+def test_a_chat_load_points_at_the_images_page(tmp_path, buildable, identifier):
+    message = _chat_refusal(tmp_path, _GGUF, identifier)
     assert "Open it from the Images page" in message
     assert "cannot run this architecture at all" not in message
 
@@ -131,11 +133,12 @@ def test_a_hunyuan_video_chat_load_keeps_the_unrunnable_message(tmp_path, builda
 
 
 @pytest.mark.parametrize(
-    "answer, expected", [(True, "Use Unsloth's Images page"), (False, "does not list it either")]
+    "answer, expected, identifier",
+    [(True, "Use Unsloth's Images page", None), (False, "does not list it either", _REPO)],
 )
-def test_a_llama_server_start_failure_follows_the_family(buildable, answer, expected):
+def test_a_llama_server_start_failure_follows_the_family(buildable, answer, expected, identifier):
     buildable.state["answer"] = answer
     out = "error loading model: unknown model architecture: 'hyvid'"
-    message = LlamaCppBackend._classify_llama_start_failure(out, f"/models/{_GGUF}", _REPO)
+    message = LlamaCppBackend._classify_llama_start_failure(out, f"/models/{_GGUF}", identifier)
     assert expected in message
     assert "cannot run this architecture at all" not in message
