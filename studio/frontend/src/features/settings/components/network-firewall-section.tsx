@@ -17,6 +17,7 @@ import {
   loadNetworkConnections,
   loadNetworkFirewall,
   parseSites,
+  setNetworkMode,
   updateNetworkFirewall,
 } from "../api/network-firewall";
 import { isSettingsRouteAbsent } from "../api/settings-route-absent";
@@ -210,7 +211,7 @@ export function NetworkFirewallSection() {
     if (!saved || next === saved.mode) return;
     setMode(next);
     setSaving(true);
-    updateNetworkFirewall({ ...saved, mode: next }, t("settings.sandbox.network.saveError"))
+    setNetworkMode(next, t("settings.sandbox.network.saveError"))
       .then((stored) => {
         setSaved(stored);
         setMode(stored.mode);

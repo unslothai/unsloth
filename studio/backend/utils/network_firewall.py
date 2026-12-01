@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any
 from urllib.parse import urlsplit
@@ -94,6 +95,8 @@ UPLOAD_BUDGET_BYTES = 1_000_000
 _OPEN = ("open", (), ())
 # (read at, (mode, allowed domains, blocked domains))
 _cache: "tuple[float, tuple[str, tuple[str, ...], tuple[str, ...]]] | None" = None
+# Read-modify-write of the stored rules, so two saves cannot drop each other's change.
+_write_lock = threading.RLock()
 
 
 def get_network_firewall() -> dict[str, Any]:
@@ -140,34 +143,47 @@ def set_network_firewall(
     blocked_sites: Any = None,
 ) -> dict[str, Any]:
     """Fields left as None keep their stored value."""
-    value = get_network_firewall()
-    if mode is not None:
-        if mode not in MODES:
-            raise ValueError(f"{str(mode)[:80]!r} is not a network mode.")
-        value["mode"] = mode
-    if allowed_sites is not None:
-        value["allowed_sites"] = _clean_sites(allowed_sites, "Allowed websites")
-    if blocked_sites is not None:
-        value["blocked_sites"] = _clean_sites(blocked_sites, "Blocked websites")
     from storage.studio_db import upsert_app_settings
     from utils.account_context import OWNER, run_as
 
     global _cache
-    run_as(OWNER, upsert_app_settings, {SETTING_KEY: value})
-    _cache = None
+    with _write_lock:
+        value = get_network_firewall()
+        if mode is not None:
+            if mode not in MODES:
+                raise ValueError(f"{str(mode)[:80]!r} is not a network mode.")
+            value["mode"] = mode
+        if allowed_sites is not None:
+            value["allowed_sites"] = _clean_sites(allowed_sites, "Allowed websites")
+        if blocked_sites is not None:
+            value["blocked_sites"] = _clean_sites(blocked_sites, "Blocked websites")
+        run_as(OWNER, upsert_app_settings, {SETTING_KEY: value})
+        # Seeded, not cleared: a failed read right after a save keeps these rules, not Open.
+        _cache = (
+            time.monotonic(),
+            (value["mode"], tuple(value["allowed_sites"]), tuple(value["blocked_sites"])),
+        )
     return value
 
 
+def clean_site(host: str) -> str:
+    sites = _clean_sites([host], "Websites")
+    if not sites:
+        raise ValueError("Enter a website, like example.com.")
+    return sites[0]
+
+
 def add_site(kind: str, host: str) -> dict[str, Any]:
-    current = get_network_firewall()
-    site = _clean_sites([host], "Websites")[0]
+    site = clean_site(host)
     other = "blocked_sites" if kind == "allowed_sites" else "allowed_sites"
-    return set_network_firewall(
-        **{
-            kind: [*current[kind], site],
-            other: [item for item in current[other] if item != site],
-        }
-    )
+    with _write_lock:
+        current = get_network_firewall()
+        return set_network_firewall(
+            **{
+                kind: [*current[kind], site],
+                other: [item for item in current[other] if item != site],
+            }
+        )
 
 
 def _policy() -> tuple[str, tuple[str, ...], tuple[str, ...]]:

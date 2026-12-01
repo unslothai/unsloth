@@ -4496,8 +4496,9 @@ class NetworkFirewallPayload(BaseModel):
     model_config = ConfigDict(extra = "forbid")
 
     mode: Literal["open", "ask", "allowlist"]
-    allowed_sites: list[StrictStr]
-    blocked_sites: list[StrictStr]
+    # Omitted lists keep their stored value, so a mode change cannot overwrite a newer list.
+    allowed_sites: Optional[list[StrictStr]] = None
+    blocked_sites: Optional[list[StrictStr]] = None
 
 
 class NetworkFirewallSitePayload(BaseModel):

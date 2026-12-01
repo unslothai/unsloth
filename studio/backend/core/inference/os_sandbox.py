@@ -1389,7 +1389,8 @@ def cached_tool_isolation(tool: str) -> bool | None:
 
 def network_confinement_available() -> bool:
     """Blocking: whether Python and Terminal can be held to the per-call egress proxy on this computer."""
-    if not refresh_tool_isolation("python"):
+    # Windows only ever gets the watched checkpoint, and its probe launches a container.
+    if sys.platform == "win32" or not refresh_tool_isolation("python"):
         return False
     cached = cached_tool_capability("python")
     if cached is None or cached[1] not in ("bubblewrap", "macos-seatbelt"):

@@ -87,6 +87,11 @@ export function updateNetworkFirewall(
   );
 }
 
+/** The mode alone, so lists edited elsewhere since this page loaded are kept. */
+export function setNetworkMode(mode: NetworkMode, fallbackMessage: string): Promise<NetworkFirewall> {
+  return send(ROUTE, "PUT", { mode }, fallbackMessage);
+}
+
 export function addNetworkSite(
   kind: "allowed" | "blocked",
   host: string,

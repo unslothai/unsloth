@@ -18606,16 +18606,27 @@ def _download_page(
     # One deadline for the whole fetch so the HTML fallback does not get a fresh timeout.
     deadline = None if timeout is None else time.monotonic() + timeout
     policy_kwargs = {"website_policy": website_policy} if website_policy is not None else {}
+    gate = _PAGE_GATE.get()
+
+    def fetch(target, **kwargs):
+        nonlocal deadline
+        waited = gate.waited if gate is not None else 0.0
+        try:
+            return _fetch_url_raw(target, deadline = deadline, **kwargs)
+        finally:
+            # An approval inside one attempt must not shorten the next one.
+            if gate is not None and deadline is not None:
+                deadline += gate.waited - waited
+
     readme_api_url = _github_repo_readme_api_url(url)
     if readme_api_url:
-        err, body, _ctype = _fetch_url_raw(
+        err, body, _ctype = fetch(
             readme_api_url,
             timeout = timeout,
             extra_headers = {
                 "Accept": "application/vnd.github.raw+json",
                 "X-GitHub-Api-Version": "2022-11-28",
             },
-            deadline = deadline,
             cancel_event = cancel_event,
             **policy_kwargs,
         )
@@ -18625,10 +18636,9 @@ def _download_page(
 
     raw_file_url = _github_blob_raw_url(url)
     if raw_file_url:
-        err, body, _ctype = _fetch_url_raw(
+        err, body, _ctype = fetch(
             raw_file_url,
             timeout = timeout,
-            deadline = deadline,
             cancel_event = cancel_event,
             **policy_kwargs,
         )
@@ -18636,10 +18646,9 @@ def _download_page(
             return ("text", url, body.strip())
 
     meta: dict = {}
-    err, body, content_type = _fetch_url_raw(
+    err, body, content_type = fetch(
         url,
         timeout = timeout,
-        deadline = deadline,
         cancel_event = cancel_event,
         meta_out = meta,
         **policy_kwargs,
@@ -24860,7 +24869,9 @@ def _python_exec(
                     timeout_seconds = timeout,
                     execution_kind = "python",
                     cancel_event = cancel_event,
-                    egress_proxy = firewalled,
+                    # Windows already carries the checkpoint in safe_env; MXC egress rules would
+                    # also swap in the download rc files and drop session packages.
+                    egress_proxy = firewalled and sys.platform != "win32",
                     egress_gate = gate,
                 ),
                 host_access_approved = host_access_approved and _reaches_host_paths("python", code),
@@ -25165,7 +25176,8 @@ def _bash_exec(
                     timeout_seconds = timeout,
                     execution_kind = "terminal",
                     cancel_event = cancel_event,
-                    egress_proxy = firewalled or bool(contained & _OS_SANDBOX_PROXIED_COMMANDS),
+                    egress_proxy = (firewalled and sys.platform != "win32")
+                    or bool(contained & _OS_SANDBOX_PROXIED_COMMANDS),
                     egress_gate = gate,
                 ),
                 host_access_approved = host_reach_approved,

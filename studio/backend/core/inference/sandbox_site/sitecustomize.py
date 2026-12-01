@@ -78,7 +78,13 @@ if os.environ.get("_UNSLOTH_SANDBOX_BLOCK_METADATA") == "1" and not getattr(
 
 _EGRESS_ONLY = os.environ.get("_UNSLOTH_EGRESS_ONLY", "")
 _EGRESS_EVENTS = frozenset(
-    ("socket.connect", "socket.sendto", "socket.getaddrinfo", "socket.gethostbyname")
+    (
+        "socket.connect",
+        "socket.sendto",
+        "socket.sendmsg",
+        "socket.getaddrinfo",
+        "socket.gethostbyname",
+    )
 )
 
 

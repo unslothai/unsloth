@@ -459,7 +459,10 @@ def test_another_account_cannot_answer_the_question(asking):
         network_requests.resolve_request(request_id, "allow", "other-session", OWNER.account_id)
         is False
     )
-    assert network_requests.pending_host(request_id, "session-1", OWNER.account_id) == "example.org"
+    assert network_requests.pending_question(request_id, "session-1", OWNER.account_id) == (
+        "example.org",
+        "website",
+    )
     assert (
         network_requests.resolve_request(request_id, "allow", "session-1", OWNER.account_id) is True
     )
@@ -467,6 +470,43 @@ def test_another_account_cannot_answer_the_question(asking):
         network_requests.resolve_request(request_id, "deny", "session-1", OWNER.account_id) is False
     )
     assert network_requests.wait_request(request_id, slot, lambda: False, 1) == "allow"
+
+
+def test_an_unattended_run_is_refused_without_asking(asking):
+    from core.inference.llama_keepwarm import unattended_activity
+
+    chat = _Chat("allow")
+    with unattended_activity():
+        gate = _gate(chat)
+    assert "nobody is in the chat" in gate.check("example.org", 443)
+    assert chat.events == []
+
+
+def test_a_question_the_chat_cannot_be_shown_is_not_left_pending(asking):
+    def broken(event):
+        raise RuntimeError("stream closed")
+
+    before = set(network_requests._pending)
+    with pytest.raises(RuntimeError):
+        _gate(broken).check("example.org", 443)
+    assert set(network_requests._pending) == before
+
+
+def test_a_failed_read_right_after_a_save_keeps_the_saved_rules(store, monkeypatch):
+    import storage.studio_db as studio_db
+
+    firewall.set_network_firewall(mode = "allowlist")
+
+    def unreadable(*args, **kwargs):
+        raise OSError("database is locked")
+
+    monkeypatch.setattr(studio_db, "get_app_setting", unreadable)
+    assert firewall.decide("example.org") == "deny"
+
+
+def test_a_blank_site_is_refused_as_a_bad_value(store):
+    with pytest.raises(ValueError):
+        firewall.add_site("allowed_sites", "   ")
 
 
 class TestDecisionRoute:
@@ -527,6 +567,44 @@ class TestDecisionRoute:
             assert slot["decision"] is None
             assert self._post(http, request_id, "allow").status_code == 200
         assert "example.org" not in firewall.get_network_firewall()["allowed_sites"]
+
+    def test_always_allow_never_lifts_a_block_added_while_the_card_was_open(self, client):
+        request_id, slot = network_requests.begin_request(
+            "session-1", OWNER.account_id, "example.org"
+        )
+        firewall.set_network_firewall(blocked_sites = ["cn", "example.org"])
+        with client(OWNER) as http:
+            assert self._post(http, request_id, "always").status_code == 200
+        assert "example.org" in firewall.get_network_firewall()["blocked_sites"]
+        assert "example.org" not in firewall.get_network_firewall()["allowed_sites"]
+
+    def test_always_allow_on_an_ended_question_changes_nothing(self, client):
+        request_id, slot = network_requests.begin_request(
+            "session-1", OWNER.account_id, "example.org"
+        )
+        network_requests.discard_request(request_id)
+        with client(OWNER) as http:
+            assert self._post(http, request_id, "always").status_code == 404
+        assert "example.org" not in firewall.get_network_firewall()["allowed_sites"]
+
+    def test_an_upload_question_cannot_be_always_allowed(self, client):
+        request_id, slot = network_requests.begin_request(
+            "session-1", OWNER.account_id, "example.org", "upload"
+        )
+        with client(OWNER) as http:
+            assert self._post(http, request_id, "always").status_code == 403
+        assert "example.org" not in firewall.get_network_firewall()["allowed_sites"]
+
+    def test_a_mode_change_alone_keeps_the_stored_lists(self, store, monkeypatch):
+        from routes import settings
+
+        firewall.set_network_firewall(allowed_sites = ["pypi.org"], blocked_sites = ["cn"])
+        monkeypatch.setattr(settings, "_network_firewall_response", lambda stored: stored)
+        stored = settings.update_network_firewall_setting(
+            settings.NetworkFirewallPayload(mode = "allowlist"), "owner", None
+        )
+        assert stored["mode"] == "allowlist"
+        assert (stored["allowed_sites"], stored["blocked_sites"]) == (["pypi.org"], ["cn"])
 
     def test_an_unknown_or_foreign_question_is_a_404(self, client):
         request_id, slot = network_requests.begin_request(
@@ -685,6 +763,27 @@ def test_code_outside_the_os_sandbox_is_pointed_at_the_checkpoint_and_kept_off_d
     assert "[Unsloth network] Refused: the connection to example.org was not approved" in out, out
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "sendmsg is POSIX only")
+def test_the_checkpoint_hook_also_covers_sendmsg():
+    import os
+    import subprocess
+
+    code = (
+        "import socket\n"
+        "s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+        "try:\n"
+        "    s.sendmsg([b'x'], [], 0, ('192.0.2.1', 53))\n"
+        "    print('SENT')\n"
+        "except PermissionError:\n"
+        "    print('HOOK')\n"
+    )
+    env = dict(os.environ, PYTHONPATH = tools._SANDBOX_SITE_DIR, _UNSLOTH_EGRESS_ONLY = "127.0.0.1:1")
+    out = subprocess.run(
+        [sys.executable, "-c", code], env = env, capture_output = True, text = True, timeout = 60
+    )
+    assert out.stdout.strip() == "HOOK", out
+
+
 def test_open_mode_leaves_code_outside_the_os_sandbox_as_it_was(store):
     out = tools._python_exec(
         "import os\nprint('PROXY', bool(os.environ.get('HTTPS_PROXY')), os.environ.get('_UNSLOTH_EGRESS_ONLY'))",
@@ -710,7 +809,10 @@ def test_the_windows_mxc_workload_starts_with_the_checkpoint_in_its_environment(
 
     from core.inference import os_sandbox
 
+    plans = []
+
     def prepare(plan, **kwargs):
+        plans.append(plan)
         workload_env = dict(plan.env)
 
         def launch(_prepared, popen_kwargs):
@@ -741,6 +843,8 @@ def test_the_windows_mxc_workload_starts_with_the_checkpoint_in_its_environment(
     for run, source in ((tools._python_exec, "print(1)"), (tools._bash_exec, "echo 1")):
         out = run(source, None, 30, _SESSION, tool_execution_mode = "auto")
         assert "EGRESS 127.0.0.1:" in out, out
+    # MXC egress rules would swap the rc files and drop the session's installed packages.
+    assert [plan.egress_proxy for plan in plans] == [False, False]
 
 
 def test_a_checkpoint_that_cannot_start_refuses_the_call(asking, monkeypatch):
@@ -780,6 +884,15 @@ def test_a_declined_or_unanswerable_upload_is_cut_off(asking, monkeypatch):
     assert len(chat.questions) == 1
     assert "sending more than" in gate.note() and "pypi.org" in gate.note()
     assert _gate(None, thread = "thread-3").sending("pypi.org", 443, 2000) is False
+
+
+def test_a_refused_upload_does_not_use_up_the_budget(asking, monkeypatch):
+    monkeypatch.setattr(firewall, "UPLOAD_BUDGET_BYTES", 1000)
+    chat = _Chat("deny")
+    assert _gate(chat).sending("pypi.org", 443, 600) is True
+    assert _gate(chat).sending("pypi.org", 443, 5000) is False
+    assert network_requests.add_sent(OWNER.account_id, "thread-1", "pypi.org", 0) == 600
+    assert chat.questions[0]["sent"] == 5600
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "socketpair-backed proxy test")
@@ -871,6 +984,34 @@ def test_a_slow_approval_does_not_use_up_the_page_read_time(asking, monkeypatch)
     finally:
         tools._PAGE_GATE.reset(token)
     assert "timed out" not in out and fetched == ["example.org"]
+
+
+def test_a_slow_approval_in_a_github_read_leaves_time_for_the_page_fallback(asking, monkeypatch):
+    firewall.set_network_firewall(allowed_sites = ["github.com"])
+    fetched = []
+    monkeypatch.setattr(
+        tools,
+        "_validate_and_resolve_host",
+        lambda hostname, port: fetched.append(hostname) or (False, "Blocked: test stops here.", []),
+    )
+
+    def slow_chat(event):
+        question = event["network_request"]
+        if not question.get("done"):
+            threading.Timer(
+                1.5,
+                network_requests.resolve_request,
+                (question["id"], "allow", question["session_id"], OWNER.account_id),
+            ).start()
+
+    token = tools._PAGE_GATE.set(_gate(slow_chat))
+    try:
+        out = tools._download_page("https://github.com/o/r/blob/main/a.py", timeout = 1)
+    finally:
+        tools._PAGE_GATE.reset(token)
+    # The raw file host waited on the chat; the HTML fallback on github.com still gets its turn.
+    assert "timed out" not in out, out
+    assert fetched == ["raw.githubusercontent.com", "github.com"], fetched
 
 
 def test_a_slow_redirect_approval_does_not_use_up_the_page_read_time(asking, monkeypatch):

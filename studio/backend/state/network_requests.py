@@ -14,14 +14,19 @@ _MAX_LOG = 300
 _REMIND_SECONDS = 5.0
 
 _lock = threading.Lock()
-# request_id -> {"event", "decision", "session", "account_id", "host"}
+# request_id -> {"event", "decision", "session", "account_id", "host", "kind"}
 _pending: dict[str, dict] = {}
 # (account_id, chat) -> what that chat allowed and how much it sent: {"hosts", "uploads", "sent"}
 _chats: "OrderedDict[tuple[str, str], dict]" = OrderedDict()
 _log: "deque[dict]" = deque(maxlen = _MAX_LOG)
 
 
-def begin_request(session_id: Optional[str], account_id: str, host: str) -> tuple[str, dict]:
+def begin_request(
+    session_id: Optional[str],
+    account_id: str,
+    host: str,
+    kind: str = "website",
+) -> tuple[str, dict]:
     request_id = secrets.token_urlsafe(16)
     slot = {
         "event": threading.Event(),
@@ -29,6 +34,7 @@ def begin_request(session_id: Optional[str], account_id: str, host: str) -> tupl
         "session": session_id or "",
         "account_id": account_id,
         "host": host,
+        "kind": kind,
     }
     with _lock:
         _pending[request_id] = slot
@@ -60,7 +66,15 @@ def wait_request(
             _pending.pop(request_id, None)
 
 
-def pending_host(request_id: str, session_id: Optional[str], account_id: str) -> Optional[str]:
+def discard_request(request_id: str) -> None:
+    with _lock:
+        _pending.pop(request_id, None)
+
+
+def pending_question(
+    request_id: str, session_id: Optional[str], account_id: str
+) -> Optional[tuple[str, str]]:
+    """(host, kind) of a question this caller may still answer."""
     with _lock:
         slot = _pending.get(request_id)
         if (
@@ -70,7 +84,7 @@ def pending_host(request_id: str, session_id: Optional[str], account_id: str) ->
             or slot["event"].is_set()
         ):
             return None
-        return slot["host"]
+        return slot["host"], slot["kind"]
 
 
 def resolve_request(

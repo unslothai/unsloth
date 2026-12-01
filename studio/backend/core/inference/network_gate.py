@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import threading
+import time
 
 from state import network_requests
 from utils import network_firewall
@@ -23,19 +24,26 @@ class NetworkGate:
         self.session_id = session_id or ""
         self.chat = thread_id or session_id or ""
         self.account_id = current_account_id()
-        self.can_always = is_owner_context() and not via_api_key_context()
+        from core.inference.llama_keepwarm import _unattended
+
         # No chat to show a question in: an API caller or a scheduled run.
-        self._output = None if via_api_key_context() else output_callback
+        attended = not via_api_key_context() and not _unattended.get()
+        self.can_always = attended and is_owner_context()
+        self._output = output_callback if attended else None
         self._cancel = cancel_event
         self._closed = threading.Event()
         self._one_question = threading.Lock()
         self.refusals: list[str] = []
+        # Seconds spent waiting on the chat, which a page read does not count against its timeout.
+        self.waited = 0.0
 
     def _stopped(self) -> bool:
         return self._closed.is_set() or (self._cancel is not None and self._cancel.is_set())
 
     def _question(self, kind: str, host: str, port: int, **extra) -> bool:
-        request_id, slot = network_requests.begin_request(self.session_id, self.account_id, host)
+        request_id, slot = network_requests.begin_request(
+            self.session_id, self.account_id, host, kind
+        )
         question = {
             "id": request_id,
             "session_id": self.session_id,
@@ -48,6 +56,11 @@ class NetworkGate:
         }
         try:
             self._output({"network_request": question})
+        except Exception:
+            network_requests.discard_request(request_id)
+            raise
+        asked_at = time.monotonic()
+        try:
             decision = network_requests.wait_request(
                 request_id,
                 slot,
@@ -57,6 +70,7 @@ class NetworkGate:
                 remind = lambda: self._output({"network_request": question}),
             )
         finally:
+            self.waited += time.monotonic() - asked_at
             self._output({"network_request": {"id": request_id, "done": True}})
         return decision != "deny"
 
@@ -69,12 +83,12 @@ class NetworkGate:
         if self._output is None:
             return f"{host} is not an allowed website and nobody is in the chat to approve it"
         with self._one_question:
-            # Answered, or the lists changed, while this connection waited its turn.
-            if network_requests.granted(self.account_id, self.chat, host):
-                return None
+            # The lists changed, or the chat answered, while this connection waited its turn.
             verdict = network_firewall.decide(host)
             if verdict != "ask":
                 return None if verdict == "allow" else _refusal(host)
+            if network_requests.granted(self.account_id, self.chat, host):
+                return None
             declined = f"the connection to {host} was not approved in the chat"
             # A client that retries must not put the same question back up.
             if self._stopped() or declined in self.refusals:
@@ -104,21 +118,25 @@ class NetworkGate:
     def sending(self, host: str, port: int, sent: int) -> bool:
         """False stops the connection: the chat has sent this website its budget and may send no more."""
         host = host.lower().rstrip(".")
+        megabytes = network_firewall.UPLOAD_BUDGET_BYTES // 1_000_000
+        refusal = f"sending more than {megabytes} MB to {host} was not approved in the chat"
+        # Declined once in this call: nothing more goes to that website.
+        if refusal in self.refusals:
+            return False
         total = network_requests.add_sent(self.account_id, self.chat, host, sent)
         if total <= network_firewall.UPLOAD_BUDGET_BYTES or network_requests.granted(
             self.account_id, self.chat, host, "uploads"
         ):
             return True
-        megabytes = network_firewall.UPLOAD_BUDGET_BYTES // 1_000_000
-        refusal = f"sending more than {megabytes} MB to {host} was not approved in the chat"
         with self._one_question:
             allowed = network_requests.granted(self.account_id, self.chat, host, "uploads") or (
                 self._output is not None
                 and not self._stopped()
-                and refusal not in self.refusals
                 and self._question("upload", host, port, sent = total)
             )
         if not allowed:
+            # Bytes that never went on do not use up the budget.
+            network_requests.add_sent(self.account_id, self.chat, host, -sent)
             self._refuse(host, port, refusal)
             return False
         network_requests.grant(self.account_id, self.chat, host, "uploads")
