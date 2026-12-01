@@ -34,15 +34,19 @@ async function writeStoredThread(
 export function createChatModelSelectionPersistence(
   readThread: ReadThread = readStoredThread,
   writeThread: WriteThread = writeStoredThread,
-): (
+): ((
   threadId: string,
   modelId: string,
   modelGgufVariant: string | null,
-) => Promise<void> {
+) => Promise<void>) & { isPending: (threadId: string) => boolean } {
   const tickets = new Map<string, number>();
   const chains = new Map<string, Promise<void>>();
 
-  return (threadId, modelId, modelGgufVariant) => {
+  const persist = (
+    threadId: string,
+    modelId: string,
+    modelGgufVariant: string | null,
+  ): Promise<void> => {
     const ticket = (tickets.get(threadId) ?? 0) + 1;
     tickets.set(threadId, ticket);
     const previous = chains.get(threadId) ?? Promise.resolve();
@@ -71,6 +75,9 @@ export function createChatModelSelectionPersistence(
     chains.set(threadId, next);
     return next;
   };
+  return Object.assign(persist, {
+    isPending: (threadId: string) => chains.has(threadId),
+  });
 }
 
 export const persistChatModelSelection = createChatModelSelectionPersistence();

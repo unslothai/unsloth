@@ -4476,9 +4476,11 @@ export function ChatPage({
       const store = useChatRuntimeStore.getState();
       const currentCheckpoint = store.params.checkpoint;
       const currentVariant = store.activeGgufVariant;
-      if (value && view.mode === "single" && activeThreadId) {
+      // The displayed chat: activeThreadId lags it while a saved-chat switch lands.
+      const shownThreadId = view.mode === "single" ? view.threadId : undefined;
+      if (value && shownThreadId) {
         void persistChatModelSelection(
-          activeThreadId,
+          shownThreadId,
           value,
           meta.ggufVariant !== undefined
             ? meta.ggufVariant
@@ -4489,7 +4491,7 @@ export function ChatPage({
       }
       handleCheckpointChange(value, meta);
     },
-    [activeThreadId, handleCheckpointChange, view.mode],
+    [handleCheckpointChange, view],
   );
 
   useEffect(() => {
@@ -4896,16 +4898,20 @@ export function ChatPage({
   // Opening a chat may only take a slot that already serves its model as is: a reload stays a click.
   const handleAutoSwitchToChatModel = useCallback(
     (target: ChatModelSwitchTarget, stillWanted: () => boolean) => {
-      // A pick since the chat opened wins, even one made before its saved model was read.
+      // A pick since the chat opened wins, even one read late or still being written across a route round trip.
       const picks = picksAtOpenRef.current;
+      const openThreadId = noticeOpenKey;
       handleCheckpointChange(target.modelId, {
         ...chatModelSwitchMeta(target, loraModels),
         isDownloaded: true,
         adoptOnly: true,
-        stillWanted: () => stillWanted() && userPickCountRef.current === picks,
+        stillWanted: () =>
+          stillWanted() &&
+          userPickCountRef.current === picks &&
+          !(openThreadId && persistChatModelSelection.isPending(openThreadId)),
       });
     },
-    [handleCheckpointChange, loraModels],
+    [handleCheckpointChange, loraModels, noticeOpenKey],
   );
 
   const inventoryRefreshStartedRef = useRef(false);

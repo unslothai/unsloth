@@ -111,7 +111,7 @@ test("an explicit pick is written to the open chat before any send", () => {
   );
   assert.match(
     picker,
-    /if \(value && view\.mode === "single" && activeThreadId\) \{\s*void persistChatModelSelection\(/,
+    /const shownThreadId = view\.mode === "single" \? view\.threadId : undefined;\s*if \(value && shownThreadId\) \{\s*void persistChatModelSelection\(\s*shownThreadId,/,
   );
   const persistAt = picker.indexOf("persistChatModelSelection(");
   const delegateAt = picker.indexOf("handleCheckpointChange(value, meta);", persistAt);
@@ -159,8 +159,11 @@ test("the latest quick model pick wins the chat model write", async () => {
 
   const first = persist("thread", "model-b", null);
   const second = persist("thread", "model-c", "Q8_0");
+  assert.equal(persist.isPending("thread"), true);
+  assert.equal(persist.isPending("other"), false);
   releaseReads();
   await Promise.all([first, second]);
+  assert.equal(persist.isPending("thread"), false);
 
   assert.equal(reads.length, 1);
   assert.deepEqual(writes, [{ modelId: "model-c", modelGgufVariant: "Q8_0" }]);
@@ -368,7 +371,10 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
   const auto = slice(page, "const handleAutoSwitchToChatModel", "\n  );\n");
   assert.match(auto, /isDownloaded: true,\s*adoptOnly: true,/);
   // Any pick of the user's after dispatch, staged or no-op, cancels the pending adoption.
-  assert.match(auto, /stillWanted: \(\) => stillWanted\(\) && userPickCountRef\.current === picks,/);
+  assert.match(
+    auto,
+    /stillWanted: \(\) =>\s*stillWanted\(\) &&\s*userPickCountRef\.current === picks &&\s*!\(openThreadId && persistChatModelSelection\.isPending\(openThreadId\)\),/,
+  );
   // Counted from the open, so a pick made before the saved model was read still wins.
   assert.match(auto, /const picks = picksAtOpenRef\.current;/);
   assert.match(
