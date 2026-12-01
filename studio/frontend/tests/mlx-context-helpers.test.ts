@@ -379,6 +379,17 @@ test("a blank GGUF runtime field shows the value the loaded model runs at", () =
   }
   // Only the loaded model's page gets values; any other page keeps "auto".
   assert.match(source, /served=\{\s*isActiveModel\s*\?/);
+  // A field loaded with an explicit value does not claim that value as Auto once cleared.
+  for (const [field, loaded] of [
+    ["nParallel", "loadedParallelSlots"],
+    ["nBatch", "loadedEffectiveNBatch"],
+    ["nUbatch", "loadedEffectiveNUbatch"],
+  ]) {
+    assert.match(
+      source,
+      new RegExp(`loadedConfig\\?\\.${field} == null \\? ${loaded} : null`),
+    );
+  }
 });
 
 test("a background load cannot leave the visible model reading another model's window", () => {

@@ -4698,9 +4698,11 @@ export function ModelConfigPage({
                 served={
                   isActiveModel
                     ? {
-                        parallelSlots: loadedParallelSlots,
-                        nBatch: loadedEffectiveNBatch,
-                        nUbatch: loadedEffectiveNUbatch,
+                        parallelSlots:
+                          loadedConfig?.nParallel == null ? loadedParallelSlots : null,
+                        nBatch: loadedConfig?.nBatch == null ? loadedEffectiveNBatch : null,
+                        nUbatch:
+                          loadedConfig?.nUbatch == null ? loadedEffectiveNUbatch : null,
                       }
                     : null
                 }
