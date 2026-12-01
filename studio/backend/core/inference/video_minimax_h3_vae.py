@@ -1578,12 +1578,17 @@ def h3_vae_lever_calls(vae: Any) -> dict[str, int]:
     return dict(getattr(vae, H3_VAE_LEVER_CALLS_ATTR, None) or {})
 
 
+# Install checks only the host: a CPU operand on an MPS host must stay stock.
+_SINGLE_FRAME_DEVICE_TYPES = {LEVER_MPS_SINGLE_FRAME_ENCODER: "mps"}
+
+
 def _single_frame_conv_forward(
     conv: Any,
     calls: Optional[dict] = None,
     lever: str = LEVER_ROCM_SINGLE_FRAME_ENCODER,
 ) -> Any:
     """``conv.forward`` with T = 1 calls lowered to a Conv2d over the last temporal tap."""
+    import torch
     import torch.nn.functional as F
 
     stock = conv.forward
@@ -1598,6 +1603,8 @@ def _single_frame_conv_forward(
             and int(getattr(conv, "temporal_padding", 0) or 0) == kt - 1
             and tuple(conv.padding) == (0, 0, 0)
             and conv.dilation[0] == 1
+            and hidden_states.device.type
+            == _SINGLE_FRAME_DEVICE_TYPES.get(lever, hidden_states.device.type)
         ):
             x = hidden_states[:, :, 0]
             pad = int(getattr(conv, "spatial_padding", 0) or 0)
@@ -1612,9 +1619,11 @@ def _single_frame_conv_forward(
                 dilation = tuple(conv.dilation[1:]),
                 groups = conv.groups,
             )
-            conv._unsloth_rocm_single_frame_calls += 1
-            if calls is not None:
-                calls[lever] = calls.get(lever, 0) + 1
+            # eager only: a counter bump under compile would recompile every call.
+            if not torch.compiler.is_compiling():
+                conv._unsloth_rocm_single_frame_calls += 1
+                if calls is not None:
+                    calls[lever] = calls.get(lever, 0) + 1
             return out.unsqueeze(2)
         return stock(hidden_states)
 

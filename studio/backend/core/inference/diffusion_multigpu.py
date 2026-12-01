@@ -12,8 +12,10 @@ import contextlib
 import contextvars
 import copy
 import dataclasses
+import math
 import os
 import queue
+import sys
 import threading
 import time
 import types
@@ -76,6 +78,11 @@ UNET_CFG_PARALLEL_ENV = "UNSLOTH_DIFFUSION_CFG_PARALLEL_UNET"
 AUTO_CFG_PARALLEL_ENV = "UNSLOTH_DIFFUSION_CFG_PARALLEL_AUTO"
 # A card counts as idle when no more than this is in use on it (driver + another process's context).
 AUTO_CFG_PARALLEL_IDLE_USED_MIB = 1024
+# WDDM counts a display as used memory and busy; which card drives it is unknown, so both limits allow one.
+WINDOWS_DISPLAY_BASELINE_MIB = 2048
+WINDOWS_IDLE_UTIL_PCT = 15.0
+IDLE_USED_MIB_ENV = "UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_USED_MIB"
+IDLE_UTIL_PCT_ENV = "UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_UTIL_PCT"
 
 
 def automatic_cfg_parallel_off() -> bool:
@@ -91,6 +98,42 @@ def automatic_cfg_parallel_off() -> bool:
 AUTO_CFG_PARALLEL_IDLE_UTIL_PCT = 5.0
 
 
+def _env_float(name: str) -> Optional[float]:
+    try:
+        value = float((os.environ.get(name) or "").strip())
+    except ValueError:
+        return None
+    return value if math.isfinite(value) and value >= 0 else None
+
+
+def _wddm_host() -> bool:
+    if sys.platform == "win32":
+        return True
+    try:
+        from utils.paths.path_utils import _IS_WSL
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(_IS_WSL)
+
+
+def idle_used_limit_mib() -> int:
+    override = _env_float(IDLE_USED_MIB_ENV)
+    if override is not None:
+        return int(override)
+    if _wddm_host():
+        return AUTO_CFG_PARALLEL_IDLE_USED_MIB + WINDOWS_DISPLAY_BASELINE_MIB
+    return AUTO_CFG_PARALLEL_IDLE_USED_MIB
+
+
+def idle_util_limit_pct() -> float:
+    override = _env_float(IDLE_UTIL_PCT_ENV)
+    if override is not None:
+        return override
+    if _wddm_host():
+        return WINDOWS_IDLE_UTIL_PCT
+    return AUTO_CFG_PARALLEL_IDLE_UTIL_PCT
+
+
 def _idle_card(probe: Any, own_mib: int = 0) -> bool:
     """``own_mib``: memory this load's own components (a companion split's text encoders) hold on the card. It is not
     another process's, so it is not counted as in use. Utilisation is always checked: NVML cannot say whose kernels
@@ -101,9 +144,9 @@ def _idle_card(probe: Any, own_mib: int = 0) -> bool:
         return False
     own = max(0, int(own_mib or 0))
     util = getattr(probe, "util_pct", None)
-    if util is not None and float(util) > AUTO_CFG_PARALLEL_IDLE_UTIL_PCT:
+    if util is not None and float(util) > idle_util_limit_pct():
         return False
-    return int(total) - int(free) - own <= AUTO_CFG_PARALLEL_IDLE_USED_MIB
+    return int(total) - int(free) - own <= idle_used_limit_mib()
 
 
 # nvidia-smi's utilization.gpu covers the last sample period (1/6 s to 1 s by card): wait past it before a re-read
@@ -114,7 +157,7 @@ def _settled_util_pct(ordinal: int, util: Optional[float], own_mib: int) -> Opti
     """``util`` of a card, re-read once after :data:`_UTIL_SETTLE_S` when it reads busy while this load's encoder is on
     the card: the encoder may just have run there (it runs before the first step), and by the re-read it has
     finished, so what the re-read still sees is another process's work. Otherwise ``util`` unchanged."""
-    if not own_mib or util is None or float(util) <= AUTO_CFG_PARALLEL_IDLE_UTIL_PCT:
+    if not own_mib or util is None or float(util) <= idle_util_limit_pct():
         return util
     time.sleep(_UTIL_SETTLE_S)
     again = _smi_util_pct(int(ordinal))
@@ -143,9 +186,7 @@ def automatic_partner(
       - not the primary;
       - the same card model as the primary (same kernels, so the branches agree and neither card waits on a slower
         one; a mixed pair such as a 4090 with a 3060 is never paired automatically, ``force`` overrides);
-      - idle: at most ``AUTO_CFG_PARALLEL_IDLE_USED_MIB`` in use and at most ``AUTO_CFG_PARALLEL_IDLE_UTIL_PCT``
-        utilisation (another process's work is never slowed and its memory never taken); this load's own encoders
-        do not count (:func:`_idle_card`);
+      - idle (:func:`_idle_card`);
       - able to hold the replica plus its reserve beside what this load places there.
     Among candidates: the most usable free memory, then a peer-to-peer link to the primary, then the lowest ordinal.
     A static rule, not a trial: on identical idle cards the measured gains are 1.46x to 1.79x (well beyond A/A)."""
@@ -1849,6 +1890,51 @@ def _sequence_split_layout_refusal(denoiser: Any, request: Any, selection: Any) 
     return None
 
 
+def _note_split_floor(denoiser: Any, selection: Any, partner: Any) -> str:
+    from . import diffusion_sequence_parallel as sp
+    try:
+        if type(denoiser).__name__ not in sp.SP_JOINT_PREFIX or sp.mode() == "off":
+            return ""
+        if sp.read_plan(type(denoiser)) is None:
+            return ""
+        if sp.mode() == "force":
+            return " (single-branch steps split by tokens: forced)"
+        probes = probe_devices((int(selection.primary), int(partner)))
+
+        def probed(device: Any) -> Optional[tuple]:
+            probe = probes.get(device.index)
+            return (probe.name,) if probe is not None and probe.name else None
+
+        unpaired = sp.pair_refusal(
+            f"cuda:{int(selection.primary)}",
+            f"cuda:{int(partner)}",
+            type(denoiser).__name__,
+            identify = probed,
+        )
+        if unpaired is not None:
+            return f" (single-branch steps run whole on cuda:{int(selection.primary)}: {unpaired})"
+        floor = sequence_split_floor(denoiser, selection)
+        sp.note_min_tokens(denoiser, floor)
+    except Exception:  # noqa: BLE001
+        return ""
+    return (
+        f" (single-branch steps of {floor} tokens or more split by tokens; smaller ones run whole on cuda:"
+        f"{int(selection.primary)})"
+    )
+
+
+def sequence_split_floor(denoiser: Any, selection: Any) -> int:
+    from . import diffusion_sequence_parallel as sp
+    try:
+        from .diffusion_memory import _DIT_COMPUTE_EFFICIENCY
+        tflops = _gemm_tflops(int(selection.primary), _denoiser_compute_dtype(denoiser))
+        return sp.priced_min_tokens(
+            logical_weight_elements(denoiser), tflops, _DIT_COMPUTE_EFFICIENCY
+        )
+    except Exception:  # noqa: BLE001
+        return sp.MIN_TOKENS
+
+
 def replica_layout(
     pipe: Any,
     plan: Any,
@@ -1934,7 +2020,7 @@ def replica_layout(
             "the default request is guided, so each step runs its second branch on the replica at the same time"
             if request.guided
             else "the default request has one branch per step, so each step runs half its tokens on the replica"
-        )
+        ) + _note_split_floor(denoiser, selection, partner)
         return (
             f"one card plus a CFG replica on cuda:{partner} ({need} MiB fits there; {runs})"
             + (
@@ -2023,7 +2109,7 @@ def replica_layout(
             "the default request is guided, so the replica runs the second branch beside the first"
             if request.guided
             else "the default request has one branch per step, so the replica runs half of each step's tokens"
-        )
+        ) + _note_split_floor(denoiser, selection, partner)
         return (
             f"one card plus a CFG replica on cuda:{partner}: {runs}; predicted {priced}; "
             f"{CFG_REPLICA_PLACEMENT_ENV}=0 keeps the {label}"
@@ -4405,6 +4491,7 @@ class CfgParallelRouter:
         }
         # why this load's calls are never split by tokens (set once a split failed), else None
         self.sequence_split_off: Optional[str] = None
+        self._split_skip_logged: Optional[str] = None
         # the last render ran one call per step (no guidance branches): a batch can split from its first step
         self.last_render_single = False
         # source prefix-KV cache id -> (source cache, the tensors it held when copied, the replica's copy)
@@ -4736,6 +4823,14 @@ class CfgParallelRouter:
                 why = f"per-call activation scaling ({self._split_scaled[0]})"
         if why is not None:
             self.stats["sequence_split_skip"] = why
+            if why != self._split_skip_logged and self.logger is not None:
+                self._split_skip_logged = why
+                self.logger.info(
+                    "diffusion.multigpu: single-branch steps run whole on %s, %s idle (no token split: %s)",
+                    self.primary,
+                    self.secondary,
+                    why,
+                )
             return None
         self._drop_pending()
         self.template = None
@@ -5607,6 +5702,19 @@ def _resident_graph(module: Any) -> Any:
     return None
 
 
+def _token_split_clause(denoiser: Any) -> str:
+    try:
+        from . import diffusion_sequence_parallel as sp
+
+        if sp.mode() == "off" or sp.read_plan(type(denoiser)) is None:
+            return ""
+        if sp.mode() == "force":
+            return ", or a single-branch step splits by tokens (forced)"
+        return f", or a single-branch step of {sp.min_tokens(denoiser)} tokens or more splits by tokens"
+    except Exception:  # noqa: BLE001 - log text only
+        return ""
+
+
 def install_cfg_parallel(
     pipe: Any,
     *,
@@ -5696,7 +5804,7 @@ def install_cfg_parallel(
         elif not candidates and automatic and same:
             reason = (
                 f"automatic GPU placement: no idle card for a replica ({auto_reason}; idle = at most "
-                f"{AUTO_CFG_PARALLEL_IDLE_USED_MIB} MiB in use and {AUTO_CFG_PARALLEL_IDLE_UTIL_PCT:g}% busy; "
+                f"{idle_used_limit_mib()} MiB in use and {idle_util_limit_pct():g}% busy; "
                 f"select several cards or set {CFG_PARALLEL_ENV}=force)"
             )
         elif not candidates:
@@ -5776,8 +5884,9 @@ def install_cfg_parallel(
                 if logger is not None:
                     logger.info(
                         "diffusion.multigpu: CFG-parallel armed (replica on cuda:%s when guidance runs two branches or"
-                        " an even batch splits%s)",
+                        " an even batch splits%s%s)",
                         best,
+                        _token_split_clause(denoiser),
                         "; U-Net batch split" if router_cls is UnetCfgParallelRouter else "",
                     )
                 return None
