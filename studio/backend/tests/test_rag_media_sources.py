@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import io
+import os
 import time
 from pathlib import Path
 
@@ -11,6 +12,10 @@ import pytest
 from core.rag import config, embeddings, ingestion, media, reembed, store
 from core.rag.embed_llama_server import LlamaServerBackend
 from storage import rag_db
+
+if os.environ.get("CI"):
+    # The video tests importorskip av; under CI a missing wheel must fail, not skip.
+    import av  # noqa: F401
 
 
 def _png(
