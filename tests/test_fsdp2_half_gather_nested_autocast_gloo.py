@@ -89,6 +89,11 @@ def _worker(rank, world, queue, cfg):
         mesh = init_device_mesh("cpu", (world,))
         torch.manual_seed(7)
         model = _Model(cfg["inner"])
+        if cfg["compiled"]:
+            # Like _block_compile: the block forward is compiled, FSDP's hooks stay on the module call.
+            # fullgraph: the Linear pre-hook must trace without a graph break.
+            block = model.layers[0]
+            block.forward = torch.compile(block.forward, fullgraph = True, backend = "aot_eager")
         policy = MixedPrecisionPolicy(param_dtype = None)
         fully_shard(model.layers[0], mesh = mesh, mp_policy = policy)
         fully_shard(model, mesh = mesh, mp_policy = policy)
@@ -116,7 +121,9 @@ def _worker(rank, world, queue, cfg):
 
 def _run(tmp_path, **cfg):
     world = 2
-    cfg["init"] = "file://" + str(tmp_path / f"rdzv_{cfg['inner']}_{int(cfg['enabled'])}")
+    cfg["init"] = "file://" + str(
+        tmp_path / f"rdzv_{cfg['inner']}_{int(cfg['enabled'])}_{int(cfg['compiled'])}"
+    )
     ctx = multiprocessing.get_context("spawn")
     queue = ctx.Queue()
     procs = [ctx.Process(target = _worker, args = (r, world, queue, cfg)) for r in range(world)]
@@ -131,10 +138,13 @@ def _run(tmp_path, **cfg):
     return result
 
 
+@pytest.mark.parametrize("compiled", [False, True])
 @pytest.mark.parametrize("inner", ["fp32", "bf16"])
-def test_linear_outside_float16_autocast_goes_back_to_float32_gather(tmp_path, inner):
-    off = _run(tmp_path, inner = inner, enabled = False)
-    on = _run(tmp_path, inner = inner, enabled = True)
+def test_linear_outside_float16_autocast_goes_back_to_float32_gather(tmp_path, inner, compiled):
+    if compiled and not hasattr(torch, "compile"):
+        pytest.skip("no torch.compile")
+    off = _run(tmp_path, inner = inner, enabled = False, compiled = compiled)
+    on = _run(tmp_path, inner = inner, enabled = True, compiled = compiled)
     # Both Linears are marked and the first forward gathers them in float16: the path is engaged.
     assert on["marked"] == 2 and on["stats"]["half_gathers"] >= 2, on["stats"]
     assert off["marked"] == 0

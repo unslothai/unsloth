@@ -45,7 +45,7 @@ _STATS = {
     "shadow_bytes": 0,
     "precision_fallbacks": 0,
 }
-_PATCH = {"inputs": None, "copy_out": None, "unshard": None, "step_hook": None}
+_PATCH = {"inputs": None, "copy_out": None, "unshard": None, "step_hook": None, "warned": False}
 # Devices that keep FSDP2's gather; tests clear this to run on a gloo CPU mesh.
 _SKIP_DEVICE_TYPES = ("cpu",)
 
@@ -212,14 +212,23 @@ def _check_precision(module, args):
         ):
             fp._unsloth_half_candidate = False
             _STATS["precision_fallbacks"] += 1
-            if _STATS["precision_fallbacks"] == 1:
-                import warnings
-                warnings.warn(
-                    "Unsloth: an FSDP2 decoder Linear ran outside float16 autocast with a float16 all-gathered "
-                    "weight; it is all-gathered in float32 from now on. UNSLOTH_FSDP2_HALF_GATHER=0 keeps "
-                    "every gather float32 from the first step.",
-                    stacklevel = 2,
-                )
+
+
+def _warn_fallback():
+    # Warned from the gather, outside a compiled block forward (dynamo cannot trace warnings.warn).
+    if (
+        _STATS["precision_fallbacks"]
+        and not _PATCH.get("warned")
+        and not torch.compiler.is_compiling()
+    ):
+        _PATCH["warned"] = True
+        import warnings
+        warnings.warn(
+            "Unsloth: an FSDP2 decoder Linear ran outside float16 autocast with a float16 all-gathered "
+            "weight; it is all-gathered in float32 from now on. UNSLOTH_FSDP2_HALF_GATHER=0 keeps "
+            "every gather float32 from the first step.",
+            stacklevel = 3,
+        )
 
 
 def _half_input(fsdp_param):
@@ -337,6 +346,7 @@ def _patch_collectives():
         return False
 
     def _get_param_all_gather_inputs(fsdp_params, *args, **kwargs):
+        _warn_fallback()
         picks = [_use_half(p) for p in fsdp_params]
         if not any(picks):
             _STATS["fp32_gathers"] += sum(
