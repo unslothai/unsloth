@@ -1214,16 +1214,17 @@ class LlamaServerBackend:
         if repo_dir is None or not repo_dir.name.startswith("models--"):
             raise MediaEmbeddingUnsupported()
         repo_id = repo_dir.name[len("models--") :].replace("--", "/", 1)
+        # Pinned to the model's snapshot: a newer main would land elsewhere and move refs/main.
+        revision = root.name
         from huggingface_hub import hf_hub_download, list_repo_files
         from core.inference.llama_cpp import _hf_offline_if_unreachable
-        from utils.hf_cache_settings import active_hf_hub_cache
         from utils.utils import call_with_deadline
 
         token = False if managed_account() else os.environ.get("HF_TOKEN") or None
         with _hf_offline_if_unreachable():
             try:
                 names = call_with_deadline(
-                    lambda: list_repo_files(repo_id, token = token),
+                    lambda: list_repo_files(repo_id, revision = revision, token = token),
                     self._LIST_DEADLINE_S,
                     name = "embed-mmproj-listing",
                 )
@@ -1236,7 +1237,11 @@ class LlamaServerBackend:
                 raise MediaEmbeddingUnsupported()
             logger.info("fetching vision projector %s/%s for media sources", repo_id, name)
             return hf_hub_download(
-                repo_id = repo_id, filename = name, token = token, cache_dir = active_hf_hub_cache()
+                repo_id = repo_id,
+                filename = name,
+                revision = revision,
+                token = token,
+                cache_dir = str(repo_dir.parent),
             )
 
     def encode_media(

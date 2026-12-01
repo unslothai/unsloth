@@ -5,6 +5,7 @@
 
 import io
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -248,6 +249,41 @@ def test_resolve_mmproj_local_dir_without_projector(tmp_path):
     assert backend._resolve_mmproj(str(model), fetch = False) is None
     with pytest.raises(media.MediaEmbeddingUnsupported):
         backend._resolve_mmproj(str(model))
+
+
+def test_fetched_projector_lands_in_the_model_snapshot(tmp_path, monkeypatch):
+    import huggingface_hub
+
+    repo = tmp_path / "models--unsloth--embeddinggemma-2-GGUF"
+    snap = repo / "snapshots" / "aaa"
+    snap.mkdir(parents = True)
+    model = snap / "embeddinggemma-2-Q8_0.gguf"
+    model.write_bytes(b"x")
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text("aaa")
+
+    def download(
+        repo_id,
+        filename,
+        revision = None,
+        cache_dir = None,
+        **_,
+    ):
+        # The Hub resolves an unpinned download to its newest commit.
+        commit = revision or "bbb"
+        root = Path(cache_dir) / f"models--{repo_id.replace('/', '--')}"
+        (root / "snapshots" / commit).mkdir(parents = True, exist_ok = True)
+        (root / "snapshots" / commit / filename).write_bytes(b"x")
+        if revision is None:
+            (root / "refs" / "main").write_text(commit)
+        return str(root / "snapshots" / commit / filename)
+
+    monkeypatch.setattr(huggingface_hub, "list_repo_files", lambda *a, **k: ["mmproj-Q8_0.gguf"])
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+    backend = LlamaServerBackend.__new__(LlamaServerBackend)
+    fetched = backend._resolve_mmproj(str(model))
+    assert backend._resolve_mmproj(str(model), fetch = False) == fetched
+    assert (repo / "refs" / "main").read_text() == "aaa"
 
 
 def _fake_backend(monkeypatch, *, mmproj):
