@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import http.client
 import os
 from pathlib import Path, PurePosixPath
 import shutil
@@ -15,7 +16,7 @@ import sys
 import tarfile
 import tempfile
 from typing import Callable
-import urllib.error
+import urllib.parse
 import urllib.request
 
 _STUDIO_DIR = Path(__file__).resolve().parent
@@ -30,21 +31,44 @@ class MxcInstallError(RuntimeError):
     pass
 
 
-def _download(destination: Path, pin: mxc_runtime.MxcPin) -> None:
-    request = urllib.request.Request(
-        pin.url,
-        headers = {"User-Agent": "unsloth-studio-mxc-prebuilt"},
-    )
-    try:
-        with urllib.request.urlopen(request, timeout = 60) as response, destination.open("wb") as out:
-            shutil.copyfileobj(response, out, length = 1024 * 1024)
-            out.flush()
-            os.fsync(out.fileno())
-    except (OSError, urllib.error.URLError) as exc:
-        destination.unlink(missing_ok = True)
+def _verify_archive(archive: Path, pin: mxc_runtime.MxcPin) -> None:
+    actual_size = archive.stat().st_size
+    if actual_size != pin.archive_size:
         raise MxcInstallError(
-            f"could not download the pinned Microsoft MXC package: {exc}"
-        ) from exc
+            f"MXC {pin.version} release size mismatch: "
+            f"expected {pin.archive_size}, got {actual_size}"
+        )
+    actual_digest = mxc_runtime._sha256_file(archive)
+    if actual_digest != pin.archive_sha256:
+        raise MxcInstallError(
+            f"MXC {pin.version} release checksum mismatch: "
+            f"expected {pin.archive_sha256}, got {actual_digest}"
+        )
+
+
+def _download(destination: Path, pin: mxc_runtime.MxcPin) -> None:
+    failures = []
+    for url in pin.urls:
+        try:
+            request = urllib.request.Request(
+                url, headers = {"User-Agent": "unsloth-studio-mxc-prebuilt"}
+            )
+            with (
+                urllib.request.urlopen(request, timeout = 60) as response,
+                destination.open("wb") as out,
+            ):
+                shutil.copyfileobj(response, out, length = 1024 * 1024)
+                out.flush()
+                os.fsync(out.fileno())
+            _verify_archive(destination, pin)
+            return
+        # ValueError / HTTPException: a malformed registry URL, e.g. one without a scheme.
+        except (OSError, ValueError, http.client.HTTPException, MxcInstallError) as exc:
+            destination.unlink(missing_ok = True)
+            failures.append(f"{urllib.parse.urlsplit(url).hostname or url}: {exc}")
+    raise MxcInstallError(
+        f"could not download the pinned Microsoft MXC package: {'; '.join(failures)}"
+    )
 
 
 def _approved_members(pin: mxc_runtime.MxcPin) -> dict[str, tuple[str, int]]:
@@ -260,18 +284,7 @@ def install_mxc_release(
         try:
             archive = stage / ".mxc-sdk.tgz"
             _download(archive, pin)
-            actual_size = archive.stat().st_size
-            if actual_size != pin.archive_size:
-                raise MxcInstallError(
-                    f"MXC {pin.version} release size mismatch: "
-                    f"expected {pin.archive_size}, got {actual_size}"
-                )
-            actual_digest = mxc_runtime._sha256_file(archive)
-            if actual_digest != pin.archive_sha256:
-                raise MxcInstallError(
-                    f"MXC {pin.version} release checksum mismatch: "
-                    f"expected {pin.archive_sha256}, got {actual_digest}"
-                )
+            _verify_archive(archive, pin)
             try:
                 with tarfile.open(archive, "r:gz") as bundle:
                     for target, entry in _validate_archive_entries(bundle, pin).items():
