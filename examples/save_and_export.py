@@ -12,7 +12,7 @@ to have actually learned the phrase.
 
 Device-agnostic: Unsloth automatically detects device (CUDA / XPU / ROCm).
 GGUF export auto-installs a llama.cpp build (`llama-quantize`); if that install or
-export fails, the step is skipped.
+export fails, or no valid .gguf is written, the example fails.
 
 Run directly with `python save_and_export.py`.
 """
@@ -153,18 +153,23 @@ def main() -> None:
                 done.append("reproduced the trained phrase")
 
             # 3. Export a GGUF. Needs a llama.cpp build which Unsloth tries to install on
-            # `save_pretrained_gguf()`. Skips if that install/export fails
+            # `save_pretrained_gguf()`. Fails if that install/export fails.
             gguf_dir = os.path.join(out_dir, "gguf")
             try:
                 merged_model.save_pretrained_gguf(
                     gguf_dir, merged_tokenizer, quantization_method = "q4_k_m"
                 )
-                if glob.glob(os.path.join(out_dir, "**", "*.gguf"), recursive = True):
+                ggufs = glob.glob(os.path.join(out_dir, "**", "*.gguf"), recursive = True)
+                gguf_ok = False
+                for path in ggufs:
+                    with open(path, "rb") as f:
+                        gguf_ok = gguf_ok or f.read(4) == b"GGUF"
+                print(f"[INFO] GGUF files written: {[os.path.basename(p) for p in ggufs]}")
+                check(gguf_ok, f"GGUF export wrote no valid .gguf file (found: {ggufs})")
+                if gguf_ok:
                     done.append("exported to GGUF")
-                else:
-                    print("[WARNING] GGUF export ran but produced no .gguf file.")
             except Exception as e:
-                print(f"[SKIP] GGUF export unavailable on this device/build: {e}")
+                check(False, f"GGUF export raised: {e}")
 
     if reasons:
         print(f"[FAIL] Merge + reload + GGUF export on {device} did not meet the success criteria:")

@@ -105,7 +105,10 @@ def main() -> None:
     )
     if not trainer.args.use_vllm:
         raise RuntimeError("GRPO is not configured to use vLLM")
-    if getattr(trainer, "llm", None) is None:
+    engine = getattr(getattr(trainer, "vllm_generation", None), "llm", None) or getattr(
+        trainer, "llm", None
+    )
+    if engine is None:
         raise RuntimeError("GRPO did not bind a vLLM engine")
 
     trainer.train()
