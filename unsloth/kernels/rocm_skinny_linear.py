@@ -15,6 +15,7 @@
 # partials are summed with the base ones and the scaled LoRA term is added once, in the reduce launch.
 
 import os
+import re
 
 import torch
 
@@ -252,6 +253,13 @@ CUDA_MIN_ROWS = 2
 
 # Archs with a measured decode win; others keep rocBLAS / hipBLASLt unless UNSLOTH_ROCM_SKINNY_LINEAR=all.
 _ARCHS = ("gfx1151",)
+
+
+def _triton_version():
+    m = re.match(r"(\d+)\.(\d+)", getattr(triton, "__version__", "") if triton is not None else "")
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+
 # NVIDIA compute capabilities with a measured decode win (L4, A100); others keep cuBLAS unless =all (sm80+).
 _CUDA_ARCHS = ((8, 9), (8, 0))
 
@@ -268,7 +276,10 @@ def skinny_linear_supported(device):
             cc = tuple(torch.cuda.get_device_capability(index))
         except Exception:
             cc = (0, 0)
-        ok = _SUPPORTED[index] = cc in _CUDA_ARCHS or (_CUDA_ENV == "all" and cc[0] >= 8)
+        # Triton < 3.3 aborts the process (past any try / except) lowering tl.dot for sm_100 / sm_120.
+        ok = _SUPPORTED[index] = cc in _CUDA_ARCHS or (
+            _CUDA_ENV == "all" and cc[0] >= 8 and (cc[0] < 10 or _triton_version() >= (3, 3))
+        )
     if ok is None:
         try:
             arch = torch.cuda.get_device_properties(index).gcnArchName.split(":")[0]
