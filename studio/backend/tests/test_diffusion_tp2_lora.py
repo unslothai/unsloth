@@ -288,3 +288,46 @@ def test_studio_lora_gates_follow_the_switch(monkeypatch):
     assert backend_mod._lora_load_block_reason(pipe) is None
     monkeypatch.setenv(tp2.TP_LORA_ENV, "0")
     assert tp2.TP_LORA_ENV in (backend_mod._lora_load_block_reason(pipe) or "")
+
+
+def test_backend_request_path_on_a_tp_load(monkeypatch, tmp_path):
+    """Studio's request-time path end to end: an int8-reported TP load (the Kaggle Krea 2 shape) takes a LoRA, a
+    weight change (no reload) and an empty list, each matching the unsplit PEFT model."""
+    import threading
+
+    from safetensors.torch import save_file
+
+    from core.inference import diffusion as backend_mod
+    from core.inference import diffusion_lora as dl
+
+    ref, tp = _pair()
+    base = _run(tp)
+    sd = _lora(ref, 8)
+    path = str(tmp_path / "style.safetensors")
+    save_file({k: v.contiguous() for k, v in sd.items()}, path)
+    monkeypatch.setattr(
+        dl,
+        "resolve_specs",
+        lambda specs, **_: [
+            dl.ResolvedLora(i, dl.sanitize_alias(i), path, "safetensors", w) for i, w in specs
+        ],
+    )
+    ref.load_lora_adapter(dict(sd), adapter_name = "style", prefix = "transformer")
+    pipe = _Pipe(tp)
+    state = SimpleNamespace(
+        pipe = pipe,
+        family = SimpleNamespace(name = "krea-2"),
+        kind = "pipeline",
+        transformer_quant = "int8",  # would route to the load-time bake without TP
+        hf_token = None,
+    )
+    backend = backend_mod.DiffusionBackend()
+    for w in (0.8, 0.3):
+        backend._apply_loras_with_tp_view(state, [("style", w)], threading.Event())
+        ref.set_adapters(["style"], [w])
+        assert type(tp.transformer_blocks[0]).__name__ == "TPStack"
+        torch.testing.assert_close(_run(tp), _run(ref), rtol = 1e-5, atol = 1e-5)
+    assert tp2.status(tp)["lora_layers"] == BLOCKS * len(_PATHS) * 2
+    backend._apply_loras_with_tp_view(state, [], threading.Event())
+    assert tp2.status(tp)["lora_layers"] == 0 and pipe._unsloth_loras == ()
+    assert torch.equal(_run(tp), base)
