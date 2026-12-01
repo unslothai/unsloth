@@ -192,7 +192,7 @@ def tensor_parallel_env_load(fn):
                 from .tp_native import refuse_hf_distributed_kwargs
 
                 values = _bound(fn, args, kwargs)
-                ep_refuse_fast_inference(values)
+                ep_refuse_fast_inference(values, _four_bit(values, fn))
                 ep_refuse_offload_layers(values)
                 refused = [what_ for key, what_ in _REFUSED_EP_LOAD_FLAGS if values.get(key)]
                 if refused:
@@ -204,7 +204,11 @@ def tensor_parallel_env_load(fn):
                     )
                 # Every branch, the whole adapter / QAT load included: apply_expert_parallel shards it later.
                 refuse_hf_distributed_kwargs(values, "expert parallel", "apply_expert_parallel")
-                sharded = not _is_adapter(values) and values.get("qat_scheme") is None
+                sharded = (
+                    not _is_adapter(values)
+                    and values.get("qat_scheme") is None
+                    and not values.get("fast_inference")
+                )
                 _DEPTH["load"] += 1
                 try:
                     loaded = ep_env_load(fn, args, kwargs, sharded)

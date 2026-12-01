@@ -5553,6 +5553,26 @@ class FastBaseModel:
                         is not model_config,
                     )
 
+                from .ep_native import ep_env_size as _ep_env_size
+
+                _ep_vllm = _ep_env_size() > 1
+                if _ep_vllm:
+                    from .ep_native import ep_vllm_family_problem, _ep_vllm_refusal
+
+                    _ep_why = ep_vllm_family_problem(
+                        getattr(
+                            getattr(model_config, "get_text_config", lambda: model_config)(),
+                            "model_type",
+                            None,
+                        )
+                    )
+                    if _ep_why is None and "expert_parallel" not in allowed_args:
+                        _ep_why = "this unsloth_zoo has no expert parallel vLLM engine; upgrade unsloth_zoo"
+                    if _ep_why is None and is_vlm_config:
+                        _ep_why = "vision models are not proven"
+                    if _ep_why is not None:
+                        raise NotImplementedError(_ep_vllm_refusal(_ep_why))
+                    load_vllm_kwargs["expert_parallel"] = True
                 llm = load_vllm(**load_vllm_kwargs)
                 if os.environ.get("UNSLOTH_MEMORY_REPORT", "0") != "0":
                     from unsloth.utils.run_report import report_memory
@@ -5574,6 +5594,9 @@ class FastBaseModel:
                 if getattr(model, "_unsloth_vllm_nvfp4_layers", 0):
                     # NVFP4 layers hold vLLM's kept compressed-tensors tensors: run them W4A16 like a plain load.
                     _prepare_compressed_tensors_model(model)
+                if _ep_vllm:
+                    from .ep_native import ep_mark_vllm_local_experts
+                    ep_mark_vllm_local_experts(model, llm)
                 model.vllm_engine = llm
                 llm.shared_weights = True
                 model.fast_generate = model.vllm_engine.generate

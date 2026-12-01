@@ -50,6 +50,11 @@ __all__ = [
     "ep_env_mesh",
     "ep_env_load",
     "ep_refuse_fast_inference",
+    "ep_vllm_enabled",
+    "ep_vllm_load_problem",
+    "ep_vllm_family_problem",
+    "ep_mark_vllm_local_experts",
+    "ep_rank_local_full_lora",
     "ep_refuse_offload_layers",
     "ep_refuse_composition",
     "ep_refuse_per_expert_lists",
@@ -156,7 +161,11 @@ def ep_refuse_composition(model):
         )
     if _block_swapped(model):
         raise NotImplementedError(_EP_BLOCK_SWAP_REFUSAL)
-    if any(getattr(m, "vllm_engine", None) is not None for m in levels):
+    if any(
+        getattr(m, "vllm_engine", None) is not None
+        and getattr(m.vllm_engine, "_unsloth_expert_parallel", None) is None
+        for m in levels
+    ):
         raise NotImplementedError(
             "Unsloth: expert parallel cannot be applied to a model with a live vLLM engine (fast_inference = "
             "True): each rank would hold only its own experts' LoRA, and the vLLM LoRA sync would send one "
@@ -239,15 +248,128 @@ def ep_refuse_trainer_fsdp(trainer):
         )
 
 
-def ep_refuse_fast_inference(values):
-    """vLLM's LoRA sync gathers only DTensor adapters; ep keeps expert LoRA as local parameters."""
+_EP_VLLM_ENV = "UNSLOTH_EP_VLLM"
+_EP_VLLM_FAMILIES = ("qwen3_moe",)
+
+
+def ep_vllm_enabled():
+    return os.environ.get(_EP_VLLM_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _ep_vllm_refusal(why):
+    return (
+        f"Unsloth: {_EP_ENV}={ep_env_size()} (expert parallel) does not support vLLM (fast_inference = True) "
+        f"here: {why}. Unset {_EP_ENV} (or ep in UNSLOTH_PARALLEL) to run this script with DDP or "
+        "UNSLOTH_FSDP2=1, or load with fast_inference = False."
+    )
+
+
+def ep_vllm_load_problem(values, four_bit = False):
+    if not ep_vllm_enabled():
+        return f"{_EP_VLLM_ENV}=0"
+    if (
+        four_bit
+        or values.get("load_in_8bit")
+        or values.get("load_in_fp8")
+        or values.get("gguf_file")
+    ):
+        return "only 16-bit weights are proven (load_in_4bit = False, no 8-bit / fp8 / GGUF)"
+    if values.get("full_finetuning"):
+        return "only LoRA is proven (full_finetuning = False)"
+    world = int(os.environ.get("WORLD_SIZE", "1") or 1)
+    if ep_env_size() != world:
+        return f"vLLM's expert parallel spans every rank, so ep ({ep_env_size()}) must equal the world size ({world})"
+    return None
+
+
+def ep_vllm_family_problem(model_type):
+    if model_type not in _EP_VLLM_FAMILIES:
+        return f"{model_type} is not proven with an expert parallel vLLM engine (proven: {', '.join(_EP_VLLM_FAMILIES)})"
+    return None
+
+
+def ep_refuse_fast_inference(values, four_bit = False):
     if values.get("fast_inference"):
+        why = ep_vllm_load_problem(values, four_bit)
+        if why is not None:
+            raise NotImplementedError(_ep_vllm_refusal(why))
+
+
+def ep_mark_vllm_local_experts(model, llm):
+    import torch.distributed as dist
+
+    tpn = _tpn()
+    ep_mesh = _split_mesh(ep_env_mesh())[0]
+    ep, ranks = ep_mesh.size(), tuple(ep_mesh.mesh.tolist())
+    if getattr(llm, "_unsloth_expert_parallel", None) != ep or dist.get_world_size() != ep:
         raise NotImplementedError(
-            f"Unsloth: {_EP_ENV}={ep_env_size()} (expert parallel) does not support vLLM (fast_inference = True): "
-            "each rank holds only its own experts' LoRA, and the vLLM LoRA sync would send one rank's slice. "
-            f"Unset {_EP_ENV} (or ep in UNSLOTH_PARALLEL) to run this script with DDP or UNSLOTH_FSDP2=1, "
-            "or load with fast_inference = False."
+            _ep_vllm_refusal(f"the vLLM engine is not expert parallel over all {ep} ranks")
         )
+    marked = 0
+    for block in tpn.moe_blocks_with_experts(model):
+        leaf = tpn._experts_chain(block)[-1]
+        E = leaf.__dict__.get("num_experts")
+        if not isinstance(E, int) or E % ep or E // ep < 2:
+            raise NotImplementedError(
+                _ep_vllm_refusal(
+                    f"{type(leaf).__name__} has {E} experts, not at least 2 per rank over {ep}"
+                )
+            )
+        for name, p in list(leaf._parameters.items()):
+            if p is None or p.dim() < 2:
+                continue
+            if p.shape[0] != E // ep:
+                raise NotImplementedError(
+                    _ep_vllm_refusal(
+                        f"{type(leaf).__name__}.{name} {tuple(p.shape)} is not this rank's {E // ep} experts"
+                    )
+                )
+            setattr(p, tpn._EXPERT_PRELOAD, (E, ep, ranks))
+            marked += 1
+    if marked == 0:
+        raise NotImplementedError(_ep_vllm_refusal("no routed expert stack was found to mark"))
+    tpn._patch_param_wrapper_preloaded_shape()
+    return marked
+
+
+EP_VLLM_SYNCS = [0]
+
+
+def ep_rank_local_full_lora(model, state_dict):
+    tagged = {n: p for n, p in model.named_parameters() if getattr(p, _EP, None) is not None}
+    if not tagged:
+        return state_dict
+    group = _mesh(model).get_group()
+    import torch.distributed as dist
+
+    rank = dist.get_group_rank(group, dist.get_rank())
+    tpn = _tpn()
+    out = dict(state_dict)
+    done = 0
+    for key, value in state_dict.items():
+        p = tagged.get(key)
+        if p is None:
+            continue
+        layout = getattr(p, _EP)
+        if layout[0] in ("4bit", _lists().LIST):
+            raise NotImplementedError(
+                f"Unsloth: the expert parallel vLLM LoRA sync does not support {key} ({layout[0]} experts)."
+            )
+        dim, groups, per, E, E_pad, ep = layout
+        local = value.detach()
+        parts = [torch.zeros_like(local) for _ in range(ep)]
+        parts[rank] = local
+        per_rank = E_pad // ep
+        pieces = [t.unflatten(dim, (groups, per_rank, per)) for t in parts]
+        full = torch.cat(pieces, dim = dim + 1).flatten(dim, dim + 2)
+        out[key] = tpn._trim_expert_pad(full, dim, groups, E, E_pad, per)
+        done += 1
+    if done == 0:
+        raise RuntimeError(
+            "Unsloth: the expert parallel vLLM LoRA sync found no expert LoRA tensor in the adapter state dict."
+        )
+    EP_VLLM_SYNCS[0] += 1
+    return out
 
 
 def _tpn():

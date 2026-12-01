@@ -80,6 +80,7 @@ class Query:
     ep: int = 1  # UNSLOTH_EP_SIZE
     fsdp2: bool = False
     vllm: bool = False
+    vllm_ep: bool = False
     pp_schedule: Optional[str] = None  # gpipe, 1f1b, interleaved1f1b
     attention: str = "sdpa"  # sdpa, eager, flash, flash_varlen, fa3, fa4, flex, flex_sparse
     compile: str = "eager"  # eager, block (Unsloth's per decoder layer torch.compile)
@@ -364,9 +365,10 @@ RULES = (
     Rule(
         "ep x vLLM",
         "expert parallel with vLLM (fast_inference)",
-        lambda q: q.ep > 1 and q.vllm,
-        "the vLLM LoRA sync gathers only DTensor adapters, and each rank holds its own experts' LoRA as local "
-        "parameters, so vLLM would get one rank's slice",
+        lambda q: q.ep > 1 and q.vllm and not q.vllm_ep,
+        "only an expert parallel vLLM engine (from_pretrained(fast_inference = True) under UNSLOTH_EP_SIZE on a "
+        "proven 16-bit family) gets each rank's experts' LoRA; any other vLLM engine holds every expert and its "
+        "LoRA sync would send one rank's slice",
         "fast_inference = False, or drop ep (DDP / UNSLOTH_FSDP2=1)",
     ),
     # Repeats parallel_env.parse_parallel_spec and ep_native.apply_expert_parallel, for the variables set alone.
@@ -2290,6 +2292,8 @@ def query_from(
         vllm = bool(
             getattr(model, "vllm_engine", None) is not None or getattr(args, "use_vllm", False)
         ),
+        vllm_ep = getattr(getattr(model, "vllm_engine", None), "_unsloth_expert_parallel", None)
+        == getattr(layout, "ep", 1),
         pp_schedule = getattr(layout, "schedule", None) if getattr(layout, "pp", 1) > 1 else None,
         attention = _attention(
             model, packing, inkling2_cp = cp_size > 1 and family in ("inkling2", "inkling2_loop")
