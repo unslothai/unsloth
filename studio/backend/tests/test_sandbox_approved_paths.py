@@ -185,6 +185,18 @@ def test_the_card_names_the_grants_only_when_the_os_sandbox_works(host, monkeypa
     assert sandbox_paths_for_card("terminal", arguments, _SESSION, "high") is None
 
 
+def test_the_windows_card_names_the_folder_mxc_grants_for_a_file(host, monkeypatch):
+    from state.tool_approvals import sandbox_paths_for_card
+
+    sales = os.path.join(host["data"], "sales.csv")
+    monkeypatch.setattr(os_sandbox, "cached_tool_capability", lambda tool: (True, "mxc", ""))
+    monkeypatch.setattr(tools.sys, "platform", "win32")
+    assert sandbox_paths_for_card("terminal", {"command": f"cat {sales}"}, _SESSION, "high") == {
+        "read": [host["data"]],
+        "write": [],
+    }
+
+
 def test_backends_never_receive_a_root_home_or_ancestor_grant(tmp_path, monkeypatch):
     # tools.py vets every grant; os_sandbox drops the broad ones again before any backend sees them.
     from core.inference import os_sandbox

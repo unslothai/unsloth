@@ -10892,6 +10892,13 @@ def approval_sandbox_paths(
         if workdir and _is_user_project_folder(session_id, workdir):
             return None
         reads, writes, _dropped = _approved_host_grants(name, text)
+        if sys.platform == "win32":
+            # MXC grants folders: a file grant opens its parent folder (mxc_policy._approved_grants).
+            reads, writes = (
+                tuple(dict.fromkeys(p if os.path.isdir(p) else os.path.dirname(p) for p in paths))
+                for paths in (reads, writes)
+            )
+            reads = tuple(p for p in reads if p not in writes)
     except Exception:  # noqa: BLE001 - the card line is informational
         return None
     return {"read": list(reads), "write": list(writes)}
@@ -10925,11 +10932,16 @@ def _prepare_tool_launch(
     host_access_approved: bool = False,
     user_folder: bool = False,
     host_paths: "tuple[str, str] | None" = None,
+    forced_required: bool = False,
 ):
     """Fall back only when the backend is unavailable; unsafe workdirs, build failures and (outside `full`) planner errors refuse."""
     if user_folder and plan.requested_mode == "auto":
         os_sandbox.recheck_overran_workdir(plan.workdir)
-    if host_access_approved and plan.requested_mode == "auto" and _api_host_access_refused():
+    # forced_required: an auto call made required only so it never falls back to the host (Windows cmd).
+    grantable = plan.requested_mode == "auto" or (
+        forced_required and plan.requested_mode == "required"
+    )
+    if host_access_approved and grantable and _api_host_access_refused():
         # Approved from an API-key request: stay in the OS sandbox, and refuse rather than fall back if it is gone.
         logger.info(
             "Approved host access ignored for an API-key request; the call stays in the OS sandbox "
@@ -10942,7 +10954,7 @@ def _prepare_tool_launch(
         # A chosen project folder is never a sandbox workdir in auto, so its calls keep importing from it.
         return _software_safeguards_launch(plan, "user_approved_host_access")
     granted = None
-    if host_access_approved and plan.requested_mode == "auto":
+    if host_access_approved and grantable:
         # Approval never unjails the call: only the paths the card named are granted, for this launch.
         granted = _approved_host_grants(*host_paths) if host_paths else ((), (), ())
         plan = dataclasses.replace(
@@ -25044,7 +25056,10 @@ def _bash_exec(
         # From the resolved workdir: a chosen project folder in Auto keeps this cmd (the syntax the request
         # advertised) but runs it with software safeguards (_prepare_tool_launch).
         chosen_folder = _is_user_project_folder(session_id, workdir)
-        if profile == "cmd_isolated" and requested_mode == "auto" and not chosen_folder:
+        forced_required = (
+            profile == "cmd_isolated" and requested_mode == "auto" and not chosen_folder
+        )
+        if forced_required:
             # Cmd is screened only by its lexer; never replayed on the host if isolation drops, approved or not.
             requested_mode = "required"
         base_preexec = (
@@ -25070,6 +25085,7 @@ def _bash_exec(
                 host_access_approved = host_reach_approved,
                 user_folder = chosen_folder,
                 host_paths = ("terminal", command),
+                forced_required = forced_required,
             )
             in_mxc = profile == "cmd_isolated"
             if contained and (
