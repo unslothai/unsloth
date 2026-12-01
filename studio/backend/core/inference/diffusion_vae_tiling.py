@@ -41,6 +41,68 @@ def wide_tiles_disabled() -> bool:
     return (os.environ.get(WIDE_TILES_ENV) or "").strip().lower() in ("0", "off", "false", "no")
 
 
+# A GroupNorm decoder's tiles each normalise with their own statistics (HunyuanImage-2.1 at 2048 on an L4: 32-latent
+# tiles 34-40 dB from untiled, tile means up to 3.2 levels apart), so before tiling one the rest of the pipeline leaves
+# the card, as a decode that evicts other models to fit does; a whole map that then fits decodes untiled.
+GROUP_NORM_FREE_FIRST_ENV = "UNSLOTH_DIFFUSION_VAE_GROUPNORM_FREE_FIRST"
+
+
+def group_norm_free_first_disabled() -> bool:
+    return (os.environ.get(GROUP_NORM_FREE_FIRST_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def tiles_split_group_norm(vae: Any) -> bool:
+    """Whether ``vae``'s decoder has GroupNorm layers, whose statistics a tile computes over itself alone."""
+    cached = vae.__dict__.get("_unsloth_tiles_split_group_norm")
+    if cached is None:
+        import torch
+
+        decoder = getattr(vae, "decoder", None)
+        cached = isinstance(decoder, torch.nn.Module) and any(
+            isinstance(m, torch.nn.GroupNorm) for m in decoder.modules()
+        )
+        vae.__dict__["_unsloth_tiles_split_group_norm"] = cached
+    return bool(cached)
+
+
+def free_for_whole_map(vae: Any, z: Any) -> bool:
+    """Frees the card (the OOM retry's free_first) when a GroupNorm decoder's whole map does not fit the free memory
+    now; True if that freed anything. The whole map is the whole-map strip decode where it reproduces the VAE, else
+    one tile."""
+    if (
+        group_norm_free_first_disabled()
+        or (os.environ.get(MAX_TILE_ENV) or "").strip()
+        or not tiles_split_group_norm(vae)
+    ):
+        return False
+    try:
+        from . import diffusion_vae_strips as strips
+        if z.dim() == 4 and strips.full_map_ok(vae):
+            free = _free_mib(vae, z)
+            short = (
+                free is not None and strips.full_map_decode_mib(vae, z) > FREE_FRACTION * free[0]
+            )
+        else:
+            area = decode_tile_budget(vae, z)
+            short = area is not None and area < int(z.shape[-2]) * int(z.shape[-1])
+    except Exception:  # noqa: BLE001 - unknown figures: decode as before
+        return False
+    if not short or not oom_free_first(vae, z):
+        return False
+    logger = vae.__dict__.get("_unsloth_wide_logger")
+    if logger is not None:
+        logger.info(
+            "diffusion.vae_tiling: %s freed the card before tiling its GroupNorm decoder",
+            type(vae).__name__,
+        )
+    return True
+
+
 def tile_starts(
     length: int,
     tile: int = TILE_LATENTS,
@@ -793,8 +855,26 @@ def install(vae: Any, logger: Any = None) -> bool:
         full = full_map_decode(self, z, return_dict)
         if full is not None:
             return full
+        if free_for_whole_map(self, z):
+            full = full_map_decode(self, z, return_dict)
+            if full is not None:
+                return full
         if wide_tiles_disabled() or stock_layout_ok(geometry, z.shape[-2], z.shape[-1]):
             return _stock(z, return_dict)
+        if z.shape[0] > 1:
+            # One row at a time, as a sliced decode does: the budget and floor fit are per-row figures (a tile of
+            # B rows needs B times them), so an unsliced batch took other tiles than a solo render and OOMed into stock.
+            import torch
+
+            dec = torch.cat([_wide(self, z[i : i + 1], False)[0] for i in range(z.shape[0])])
+            if not return_dict:
+                return (dec,)
+            from diffusers.models.autoencoders.vae import DecoderOutput
+
+            return DecoderOutput(sample = dec)
+        return _wide(self, z, return_dict)
+
+    def _wide(self: Any, z: Any, return_dict: bool) -> Any:
         # Never trade an OOM for quality: floor tile cannot fit (or OOMs) -> the smaller stock tiles. Before
         # settling for them, the OOM retry frees the card (rest of the pipeline off it) and the wide tiles go again.
         for _round in range(2):
@@ -875,6 +955,7 @@ def uninstall(vae: Any) -> None:
         "_unsloth_wide_fallback_logged",
         "_unsloth_full_map_logged",
         "_unsloth_wide_stock_tile",
+        "_unsloth_tiles_split_group_norm",
     ):
         vae.__dict__.pop(name, None)
     if fast is not None and "tiled_decode" not in vae.__dict__:

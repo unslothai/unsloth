@@ -563,6 +563,108 @@ def test_oom_retries_at_the_floor_then_in_the_stock_tiles(monkeypatch):
         _decode_with(vae, z)
 
 
+def test_a_batch_decodes_each_row_in_a_solo_renders_tiles(monkeypatch):
+    """Batched requests reach the wide tiles unsliced only through the decode OOM retry's tiled rung. One tile of B
+    rows needs B times the per-row figure the budget and the floor-fit check use, and the B-row accumulator shrinks
+    the budget, so a batch took other (and too large) tiles than the same seeds rendered alone, and an OOM there ends
+    in the stock tiles (Qwen-Image-2.1: 16-latent tiles, the seam lines). Each row decodes as it would alone."""
+    monkeypatch.delenv(vt.MAX_TILE_ENV)
+    vae = _qwen_image_21()
+    assert vt.install(vae)
+    vae.enable_tiling()
+    ratio = vt.compression_ratio(vae)
+
+    def free(
+        v,
+        zz,
+        cached = True,
+    ):
+        out = 4 * 4 * zz.shape[0] * zz.shape[-2] * zz.shape[-1] * ratio * ratio / 2**20
+        return 5300.0 - out, 1.0
+
+    monkeypatch.setattr(vt, "_free_mib", free)
+    calls = []
+    real = vt._decode_tile
+    monkeypatch.setattr(
+        vt, "_decode_tile", lambda v, zz: calls.append(tuple(zz.shape)) or real(v, zz)
+    )
+    z = torch.randn(3, 4, 1, 64, 64, generator = torch.Generator().manual_seed(3))
+    with torch.no_grad():
+        solo = []
+        for i in range(z.shape[0]):
+            solo.append(vae.decode(z[i : i + 1]).sample)
+        solo_calls, solo_tile = list(calls), vae._unsloth_last_decode_tile[:2]
+        calls.clear()
+        batch = vae.decode(z).sample
+    assert solo_tile[0] > vt.TILE_LATENTS
+    assert vae._unsloth_last_decode_tile[:2] == solo_tile
+    assert all(shape[0] == 1 for shape in calls), calls
+    assert calls == solo_calls
+    assert torch.equal(batch, torch.cat(solo))
+
+
+def _free_first_setup(monkeypatch, vae, before, after):
+    """Free VRAM reads ``before`` until the card is freed (the OOM retry's free_first, spied), then ``after``."""
+    monkeypatch.delenv(vt.MAX_TILE_ENV, raising = False)
+    state = {"freed": 0}
+
+    def free(
+        v,
+        zz,
+        cached = True,
+    ):
+        return (after if state["freed"] else before), 1.0
+
+    def free_first(v, zz = None):
+        state["freed"] += 1
+        return True
+
+    monkeypatch.setattr(vt, "_free_mib", free)
+    monkeypatch.setattr(vt, "oom_free_first", free_first)
+    return state
+
+
+def test_a_group_norm_decoder_frees_the_card_for_one_whole_map_tile(monkeypatch):
+    """HunyuanImage-2.1's decoder normalises each tile with its own GroupNorm statistics (measured on an L4 at 2048:
+    32-latent tiles PSNR 34-40 dB vs untiled, tile means up to 3.2 levels apart) and the whole-map strips do not
+    reproduce it. Before tiling it, the rest of the pipeline leaves the card (as a decode that evicts other models
+    to fit does), and a whole map that then fits decodes as one tile: the untiled decode."""
+    vae = _hunyuan_image()
+    z = torch.randn(1, 8, 96, 96, generator = torch.Generator().manual_seed(2))
+    with torch.no_grad():
+        untiled = vae.decode(z).sample
+    assert vt.install(vae)
+    state = _free_first_setup(monkeypatch, vae, before = 3000.0, after = 1e6)
+    out = _decode_with(vae, z)
+    assert state["freed"] == 1
+    assert vae._unsloth_last_decode_tile[:2] == (96, 96)
+    assert torch.equal(out, untiled)
+
+
+def test_free_first_only_where_tiles_would_split_group_norm_statistics(monkeypatch):
+    """No GroupNorm (Qwen-Image-2.1: its tiles are line-free), a whole map that already fits, and the kill switch all
+    keep the card as it is."""
+    q = _qwen_image_21()
+    assert vt.install(q)
+    state = _free_first_setup(monkeypatch, q, before = 3000.0, after = 1e6)
+    _decode_with(q, torch.randn(1, 4, 1, 96, 96))
+    assert state["freed"] == 0
+    h = _hunyuan_image()
+    assert vt.install(h)
+    state = _free_first_setup(monkeypatch, h, before = 1e6, after = 1e6)
+    _decode_with(h, torch.randn(1, 8, 96, 96))
+    assert state["freed"] == 0
+    monkeypatch.setenv(vt.GROUP_NORM_FREE_FIRST_ENV, "0")
+    state = _free_first_setup(monkeypatch, h, before = 3000.0, after = 1e6)
+    _decode_with(h, torch.randn(1, 8, 96, 96))
+    assert state["freed"] == 0
+    assert vae_tiles(h) != (96, 96)
+
+
+def vae_tiles(vae):
+    return tuple(vae._unsloth_last_decode_tile[:2])
+
+
 def test_geometry_and_blend_weights_are_cached_per_vae(monkeypatch):
     vae = _qwen_image()
     assert vt.install(vae)
