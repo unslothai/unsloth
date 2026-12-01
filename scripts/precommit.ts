@@ -122,7 +122,9 @@ const eslintBin = path.join(
 );
 const frontendFiles = codeFiles
   .filter((file) => file.startsWith("studio/frontend/"))
-  .map((file) => path.relative(FRONTEND, path.join(ROOT, file)));
+  .map((file) =>
+    path.relative(FRONTEND, path.join(ROOT, file)).replace(/\\/g, "/"),
+  );
 const externalFiles = codeFiles.filter(
   (file) => !file.startsWith("studio/frontend/"),
 );

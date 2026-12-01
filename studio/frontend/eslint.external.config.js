@@ -20,7 +20,7 @@ export default defineConfig([
     files: ["**/*.{ts,tsx,mts,cts}"],
     extends: [js.configs.recommended, tseslint.configs.recommended],
     languageOptions: {
-      ecmaVersion: 2026,
+      ecmaVersion: "latest",
       sourceType: "module",
       globals: {
         ...globals.browser,
@@ -46,15 +46,7 @@ export default defineConfig([
       eqeqeq: ["error", "always"],
       "no-console": "off",
       "no-var": "error",
-      "no-unused-vars": [
-        "error",
-        {
-          argsIgnorePattern: "^_",
-          caughtErrors: "none",
-          ignoreRestSiblings: true,
-          varsIgnorePattern: "^_",
-        },
-      ],
+      "no-unused-vars": "off",
       "prefer-const": "error",
     },
   },
@@ -62,7 +54,7 @@ export default defineConfig([
     files: ["**/*.{js,jsx,mjs,cjs}"],
     extends: [js.configs.recommended],
     languageOptions: {
-      ecmaVersion: 2026,
+      ecmaVersion: "latest",
       sourceType: "module",
       globals: {
         ...globals.browser,

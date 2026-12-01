@@ -25,7 +25,7 @@ export function indentation(line) {
 }
 
 /** Join a wrapped line comment with the next line when the pair fits. */
-export function joinWrappedComments(text, { width = 96 } = {}) {
+export function joinWrappedComments(text, { width = 80 } = {}) {
   const lines = text.split(/\r?\n/);
   const out = [];
   let joined = 0;
