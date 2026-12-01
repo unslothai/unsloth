@@ -630,6 +630,12 @@ export const hi = {
       clearDataFailed: "साइट डेटा साफ़ नहीं हो सका। फिर से कोशिश करें।",
     },
   },
+  toolApproval: {
+    sandboxed: "OS सैंडबॉक्स में ही रहता है। केवल यह दिखता है: {paths}।",
+    sandboxedNoPaths: "OS सैंडबॉक्स में ही रहता है। बताए गए पाथ इससे छिपे रहते हैं।",
+    readOnly: "{path} (केवल पढ़ने के लिए)",
+    writable: "{path} (लिखने योग्य)",
+  },
   computerUse: {
     label: "कंप्यूटर उपयोग",
     pill: "कंप्यूटर",

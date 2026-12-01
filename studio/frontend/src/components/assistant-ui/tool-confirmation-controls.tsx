@@ -189,6 +189,14 @@ export function ToolConfirmationControls({
     ...(computerAsk?.risks ?? []),
     ...(computerAsk?.apps ?? []).map((app) => t("computerUse.approval.newApp", { app })),
   ];
+  // High only: an approved host-path call stays in the OS sandbox with just these paths visible.
+  const sandboxPaths = disclosure || computer ? undefined : confirmation?.sandboxPaths;
+  const sandboxGrants = sandboxPaths
+    ? [
+        ...sandboxPaths.read.map((path) => t("toolApproval.readOnly", { path })),
+        ...sandboxPaths.write.map((path) => t("toolApproval.writable", { path })),
+      ]
+    : [];
 
   if (!showControls) return null;
   // Auto-approved tools resolve silently unless the post fails.
@@ -208,6 +216,13 @@ export function ToolConfirmationControls({
           {computerReasons.length > 0
             ? t("computerUse.approval.because", { reasons: computerReasons.join("; ") })
             : t("computerUse.approval.note")}
+        </p>
+      ) : null}
+      {sandboxPaths ? (
+        <p className="w-full text-xs text-muted-foreground" data-slot="sandbox-paths">
+          {sandboxGrants.length > 0
+            ? t("toolApproval.sandboxed", { paths: sandboxGrants.join(", ") })
+            : t("toolApproval.sandboxedNoPaths")}
         </p>
       ) : null}
       <Button

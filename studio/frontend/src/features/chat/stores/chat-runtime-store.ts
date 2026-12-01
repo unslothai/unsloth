@@ -13,6 +13,7 @@ import {
 } from "../utils/chat-full-access.ts";
 import { forgetThreadReads } from "../api/thread-read-cache.ts";
 import type { ImageDisclosure } from "../api/mcp-image";
+import type { SandboxPaths } from "../utils/sandbox-paths";
 import type { ComputerUseAsk } from "../../computer-use/summary";
 import {
   mirrorHfTokenInto,
@@ -2918,6 +2919,8 @@ type ChatRuntimeStore = {
       computerUse?: ComputerUseAsk;
       /** The tool the approval is for: only a card naming that tool may ask or answer. */
       toolName?: string;
+      /** On High, the host paths the approved call may see inside the OS sandbox. */
+      sandboxPaths?: SandboxPaths;
     }
   >;
   webFetchToolsEnabled: boolean;
@@ -3177,6 +3180,7 @@ type ChatRuntimeStore = {
     runId?: string,
     computerUse?: ComputerUseAsk,
     toolName?: string,
+    sandboxPaths?: SandboxPaths,
   ) => void;
   clearToolConfirmation: (toolCallId: string) => void;
   setWebFetchToolsEnabled: (enabled: boolean) => void;
@@ -6450,6 +6454,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     runId,
     computerUse,
     toolName,
+    sandboxPaths,
   ) =>
     set((state) => ({
       toolConfirmations: {
@@ -6463,6 +6468,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           runId,
           computerUse,
           toolName,
+          sandboxPaths,
         },
       },
     })),
