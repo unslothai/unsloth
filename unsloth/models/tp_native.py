@@ -3911,8 +3911,14 @@ def vocab_parallel_cross_entropy(
     labels = labels.reshape(-1)
     if n_items is None:
         n_items = (labels != -100).sum().clamp_min(1)
-    if _vocab_ce_compact() and not torch.compiler.is_compiling():
+    if (
+        _vocab_ce_compact()
+        and not torch.compiler.is_compiling()
+        and not (x.device.type == "cuda" and torch.cuda.is_current_stream_capturing())
+    ):
         # Ranks share labels, so they drop the same rows; all-ignored keeps 1 masked row for collectives and grads.
+        # nonzero syncs with the host, which CUDA graph capture forbids: captured calls keep every row.
+        # nonzero syncs with the host, which CUDA graph capture forbids.
         keep = (labels != -100).nonzero().squeeze(-1)
         if keep.numel() == 0:
             keep = keep.new_zeros(1)
