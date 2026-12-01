@@ -2195,8 +2195,9 @@ export function ImagesPage({
     setTextEncoderQuant((v) => nvfp4SelectionFallback(v, nvfp4DiffusionKnown, nvfp4Diffusion));
   }, [nvfp4Diffusion, nvfp4DiffusionKnown, transformerQuant, textEncoderQuant]);
   const [memoryMode, setMemoryMode] = useState<"auto" | "fast" | "balanced" | "low_vram">("auto");
+  // A restored linked target starts with empty fields: the recall holds this machine's paths.
   const [initialComponents] = useState<ImageComponentFiles>(() =>
-    rememberedModel ? seedImageComponents(rememberedModel) : {},
+    rememberedModel && !getImagesMachine() ? seedImageComponents(rememberedModel) : {},
   );
   const componentFieldsOwner = useRef(initialComponents);
   const [textEncoderFiles, setTextEncoderFiles] = useState((initialComponents.textEncoderFiles ?? []).join("\n"));
@@ -5268,32 +5269,14 @@ export function ImagesPage({
     const instance = state.instances.find((i) => i.id === imagesMachine);
     return !instance || !hasLinkedConsent(instance);
   });
-  const imagesMachineRemoved = useLinkedMachinesStore(
-    (state) =>
-      imagesMachine !== null &&
-      state.loadedAt > 0 &&
-      !state.instances.some((i) => i.id === imagesMachine),
-  );
-  // A removed machine answers nothing, so its tracking is retired here; a re-addressed one keeps its
-  // running work there, since switching mid-sequence would send the rest to this machine.
+  // A removed or re-addressed machine is not the one this work was started on: its requests would
+  // fail, or reach a new address without the notice, so retire the work's tracking and fall back now.
   useEffect(() => {
     if (!imagesMachineGone) return;
-    if (imagesMachineRemoved) {
-      dropResidentState();
-      setBusy(null);
-    } else if (busy !== null || queueWaiting || queueRunningId !== null) {
-      return;
-    }
+    dropResidentState();
+    setBusy(null);
     switchImagesMachine(null);
-  }, [
-    imagesMachineGone,
-    imagesMachineRemoved,
-    switchImagesMachine,
-    dropResidentState,
-    busy,
-    queueWaiting,
-    queueRunningId,
-  ]);
+  }, [imagesMachineGone, switchImagesMachine, dropResidentState]);
 
   // Every pick supersedes the previous one; direct-local branches bypass loadOrStage.
   const abandonPick = useCallback(() => {

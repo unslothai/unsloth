@@ -159,3 +159,7 @@ test("a linked machine never loads this machine's recalled build, and a switch d
   const helper = page.slice(at, page.indexOf("[loadGallery, refreshStatus]", at));
   assert.ok(helper.includes("statusTicket.current += 1;") && helper.includes("setStatus(null);"));
 });
+
+test("a restored linked target starts with no locally recalled component paths", () => {
+  assert.match(page, /rememberedModel && !getImagesMachine\(\) \? seedImageComponents\(rememberedModel\) : \{\}/);
+});

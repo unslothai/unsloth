@@ -320,7 +320,7 @@ test("an upgrade seeds the map from the last-model slot, so picking that model k
   assert.equal(store.get("unsloth:images:component-files"), undefined);
 
   const source = readSrc("features/images/images-page.tsx");
-  assert.match(source, /useState<ImageComponentFiles>\(\(\) =>\s*rememberedModel \? seedImageComponents\(rememberedModel\) : \{\},/);
+  assert.match(source, /useState<ImageComponentFiles>\(\(\) =>\s*rememberedModel && !getImagesMachine\(\) \? seedImageComponents\(rememberedModel\) : \{\},/);
 });
 
 test("a resident build with other components than the map's forgets the entry; a matching one keeps it", () => {
