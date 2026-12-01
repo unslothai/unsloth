@@ -3532,8 +3532,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "            if _ds is None: return _ds, True\n"
                     "            if not _unsloth_truncatable(_ds): return _ds, not _unsloth_pretokenized(_ds)\n"
                     "            _kw = {} if _unsloth_is_stream(_ds) else _unsloth_map_kw\n"
-                    # A split already proven within the cap (attestation or Arrow, no row read) would come back unchanged, so skip the full rewrite and its worker pool.
-                    "            _new = _ds if _unsloth_fits_unread(_ds) is True else _ds.map(_unsloth_truncate_rows, batched = True, **_kw)\n"
+                    # A file-backed split already proven within the cap (attestation or Arrow, no row read) would come back unchanged, so skip the full rewrite and its worker pool.
+                    # In-memory splits keep the map: its memory-mapped output is what keeps the num_proc filter below from pickling the whole table to every worker.
+                    "            _skip = bool(getattr(_ds, 'cache_files', None)) and _unsloth_fits_unread(_ds) is True\n"
+                    "            _new = _ds if _skip else _ds.map(_unsloth_truncate_rows, batched = True, **_kw)\n"
                     # TRL filters these right after truncating: a row whose prompt fills the cap is all -100 and contributes no loss. labels is only one of three supervision signals; completion-only and assistant-only rows carry completion_mask / assistant_masks instead. A mask is supervision when TRL will apply it, and the two are not symmetric: DataCollatorForLanguageModeling gates completion_mask on completion_only_loss but applies assistant_masks on presence, so gating on the flag left an all-zero mask and an all -100 row. A None completion_only_loss is NOT "on": TRL resolves it from the dataset shape (prompt plus completion), which a pre-tokenized split has neither of, so treating None as enabled deleted rows with valid full-sequence supervision.
                     "            _unsloth_cols = getattr(_new, 'column_names', None) or ()\n"
                     # One mode for every split, from the TRAIN sample, because that is what the collator uses. Per-split resolution disagreed with it whenever the schemas differ, so rows whose mask truncated to all zeros survived and went all -100 at eval.
