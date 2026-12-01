@@ -13367,6 +13367,11 @@ class DiffusionBackend:
                     from .diffusion_vae_noclone import install_on_pipe as install_vae_noclone
 
                     install_vae_noclone(pipe, logger)
+                    from .diffusion_vae_frame_cache import (
+                        install_on_pipe as install_vae_frame_cache,
+                    )
+
+                    install_vae_frame_cache(pipe, logger)
                     # Before the speed optims so their decode compile lands inside the non-finite check; `off` keeps fp32.
                     vae_fp16 = (
                         str(speed_mode or "").strip().lower() != SPEED_OFF
