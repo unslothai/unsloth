@@ -294,3 +294,65 @@ def test_unkeyed_names_still_exist():
     for module in (g8, cut, prefetch):
         names = g8._RACE_UNKEYED[module.__name__.rsplit(".", 1)[-1]]
         assert not [n for n in names if not hasattr(module, n)], module.__name__
+
+
+class _FakeNvml:
+    """The driver NVML entry points the key reads, answering for one card uuid."""
+
+    def __init__(self, uuid: str, mw: int):
+        self.uuid, self.mw, self.inits, self.shutdowns = uuid, mw, 0, 0
+
+    def nvmlInit_v2(self):
+        self.inits += 1
+        return 0
+
+    def nvmlShutdown(self):
+        self.shutdowns += 1
+        return 0
+
+    def nvmlDeviceGetHandleByUUID(self, uuid, handle):
+        return 0 if uuid == self.uuid.encode() else 13  # NVML_ERROR_NOT_FOUND
+
+    def nvmlDeviceGetPowerManagementLimit(self, handle, mw):
+        mw._obj.value = self.mw
+        return 0
+
+
+def test_a_power_limit_or_driver_change_invalidates_it(src, monkeypatch):
+    """Paired timing exists because a power-capped card picks other winners: a verdict raced at 300 W (or under
+    another driver's clock policy) must not be read back after the cap or the driver changed."""
+    import types
+
+    from core.inference import diffusion_probe_cache as probe_cache
+
+    props = types.SimpleNamespace(uuid = "5d3a0c1e-0000-1111-2222-333344445555")
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda index: props)
+    nvml = _FakeNvml("GPU-5d3a0c1e-0000-1111-2222-333344445555", 300000)
+    monkeypatch.setattr(g8, "_nvml_library", lambda: nvml, raising = False)
+    driver = {"build": "nvrm570.86"}
+    monkeypatch.setattr(probe_cache, "_driver_identity", lambda hip: driver["build"])
+
+    def key_in_a_new_process():
+        _new_process()
+        getattr(g8, "_POWER_LIMIT_W", {}).clear()
+        return g8._cut_cache_key(0)
+
+    first = key_in_a_new_process()
+    assert first and key_in_a_new_process() == first
+    assert "power_w=300|" in first
+    assert nvml.inits == nvml.shutdowns
+    nvml.mw = 250000
+    capped = key_in_a_new_process()
+    assert capped and capped != first
+    nvml.mw = 300000
+    assert key_in_a_new_process() == first
+    driver["build"] = "nvrm580.65"
+    updated = key_in_a_new_process()
+    assert updated and updated != first
+
+
+def test_no_nvml_still_keys(src, monkeypatch):
+    monkeypatch.setattr(g8, "_nvml_library", lambda: None, raising = False)
+    getattr(g8, "_POWER_LIMIT_W", {}).clear()
+    key = g8._cut_cache_key(0)
+    assert key and "power_w=|" in key

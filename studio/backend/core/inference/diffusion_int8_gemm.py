@@ -1113,8 +1113,70 @@ def _today_tiles(index: int) -> str:
     return f"today={cfg}+{_DEVICE_TILES.get(index, ())}+fix={_prefetch_fix_key()}"
 
 
+# index -> board power limit (W) as a string, read once per process
+_POWER_LIMIT_W: dict = {}
+
+
+def _nvml_library() -> Any:
+    """The driver's own NVML via ctypes (Studio installs no NVML Python package), or None."""
+    import ctypes
+
+    names = ("nvml.dll",) if os.name == "nt" else ("libnvidia-ml.so.1", "libnvidia-ml.so")
+    for name in names:
+        try:
+            return ctypes.CDLL(name)
+        except OSError:
+            continue
+    return None
+
+
+def _card_power_limit_w(index: int) -> str:
+    """Board power limit (W) configured on card ``index`` (``nvidia-smi -pl``), or "" when NVML cannot say (no
+    driver NVML, ROCm, a MIG slice); read once per process."""
+    if index in _POWER_LIMIT_W:
+        return _POWER_LIMIT_W[index]
+    found = ""
+    try:
+        import ctypes
+
+        import torch
+
+        uuid = (
+            ""
+            if torch.version.hip
+            else str(getattr(torch.cuda.get_device_properties(index), "uuid", "") or "")
+        )
+        lib = _nvml_library() if uuid else None
+        if lib is not None and lib.nvmlInit_v2() == 0:
+            try:
+                uuid = uuid if uuid.startswith(("GPU-", "MIG-")) else f"GPU-{uuid}"
+                handle, mw = ctypes.c_void_p(), ctypes.c_uint(0)
+                if (
+                    lib.nvmlDeviceGetHandleByUUID(uuid.encode(), ctypes.byref(handle)) == 0
+                    and lib.nvmlDeviceGetPowerManagementLimit(handle, ctypes.byref(mw)) == 0
+                    and mw.value > 0
+                ):
+                    found = str(int(round(mw.value / 1000.0)))
+            finally:
+                lib.nvmlShutdown()
+    except Exception:  # noqa: BLE001
+        found = ""
+    _POWER_LIMIT_W[index] = found
+    return found
+
+
+def _card_driver() -> str:
+    """The driver build this process runs on (as the tile probe cache keys it), or "" when unknown."""
+    try:
+        from .diffusion_probe_cache import _driver_identity
+        return str(_driver_identity(False) or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _cut_cache_key(index: int) -> Optional[str]:
-    """Card, toolchain, library build, today's tiles and the race code: an unrelated Studio edit keeps the verdicts."""
+    """Card, its power limit and driver, toolchain, library build, today's tiles and the race code: an unrelated
+    Studio edit keeps the verdicts."""
     try:
         import torch
 
@@ -1131,6 +1193,10 @@ def _cut_cache_key(index: int) -> Optional[str]:
             (
                 torch.cuda.get_device_name(index),
                 f"{cap[0]}.{cap[1]}",
+                # timing verdicts move with the board power limit (paired timing exists for a 300 W card) and the
+                # driver's clock policy: a card capped or updated since is raced again
+                f"power_w={_card_power_limit_w(index)}",
+                f"driver={_card_driver()}",
                 torch.__version__,
                 str(torch.version.cuda),
                 tv,
