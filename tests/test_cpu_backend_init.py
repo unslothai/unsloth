@@ -344,7 +344,12 @@ def test_cpu_embedding_lr_optimizer_keeps_bf16_stochastic_rounding():
     env = {
         k: v
         for k, v in os.environ.items()
-        if k not in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK", "UNSLOTH_BF16_STOCHASTIC_ROUNDING")
+        if k
+        not in (
+            "UNSLOTH_ALLOW_CPU",
+            "UNSLOTH_DISABLE_CPU_FALLBACK",
+            "UNSLOTH_BF16_STOCHASTIC_ROUNDING",
+        )
     }
     env.update(
         {
