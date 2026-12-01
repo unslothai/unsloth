@@ -32,8 +32,11 @@ _LOCK = threading.Lock()
 _STATE: dict = {}
 # (device index, temb rank, has norm2 affine) -> True once the fused block matched the stock block bit for bit
 _VERIFIED: dict = {}
-# keys whose self-check ran out of memory once (a second OOM caches stock)
+# keys whose self-check ran out of memory once (retried on the next call)
 _VERIFY_OOM: set = set()
+# key -> hidden_states numel whose self-check ran out of memory twice: stock from that size up, a smaller call
+# (a later, smaller render) checks again. Out of memory is not a verdict, so it never lands in _VERIFIED.
+_VERIFY_OOM_NUMEL: dict = {}
 # fused block calls since install (engagement evidence for tests and the A/B harness)
 _COUNTS = {"fused": 0, "stock": 0}
 
@@ -571,8 +574,15 @@ def _make_forward(stock: Callable) -> Callable:
         )
         ok = _VERIFIED.get(key)
         if ok is None:
+            numel = hidden_states.numel()
+            limit = _VERIFY_OOM_NUMEL.get(key)
+            if limit is not None and numel >= limit:
+                _COUNTS["stock"] += 1
+                return stock(self, hidden_states, encoder_hidden_states, temb, rotary_emb)
             ok = _verify(self, (hidden_states, encoder_hidden_states, temb, rotary_emb), stock)
-            if ok is None and key not in _VERIFY_OOM:
+            if ok is None:
+                if key in _VERIFY_OOM:
+                    _VERIFY_OOM_NUMEL[key] = numel
                 _VERIFY_OOM.add(key)
                 _COUNTS["stock"] += 1
                 return stock(self, hidden_states, encoder_hidden_states, temb, rotary_emb)
@@ -687,6 +697,7 @@ def install(
         _STATE["logger"] = logger
         _VERIFIED.clear()
         _VERIFY_OOM.clear()
+        _VERIFY_OOM_NUMEL.clear()
         _COUNTS["fused"] = _COUNTS["stock"] = 0
         cls.forward = _make_forward(stock)
     if logger is not None:
@@ -722,6 +733,7 @@ def uninstall() -> None:
             _STATE.pop(key, None)
         _VERIFIED.clear()
         _VERIFY_OOM.clear()
+        _VERIFY_OOM_NUMEL.clear()
         if stock is None or cls is None:
             return
         if getattr(cls.forward, "_unsloth_wan_fused", False):

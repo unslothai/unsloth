@@ -380,7 +380,35 @@ def test_self_check_out_of_memory_twice_keeps_stock(monkeypatch):
         got = [blk(x, enc, temb, rot) for _ in range(4)]
     assert all(torch.equal(want, g) for g in got)
     assert len(calls) == 2 and wf.counts() == {"fused": 0, "stock": 4}
-    assert list(wf._VERIFIED.values()) == [False]
+    # out of memory is not a verdict: stock from this size up, nothing cached in _VERIFIED
+    assert wf._VERIFIED == {} and list(wf._VERIFY_OOM_NUMEL.values()) == [x.numel()]
+
+
+def test_self_check_out_of_memory_twice_rechecks_a_smaller_call(monkeypatch):
+    """Two self-check OOMs keep stock at that size without re-running the check; a smaller call (a later, smaller
+    render in the same load) checks again and engages the fused block. CPU only: the check itself is stubbed."""
+    import types
+
+    monkeypatch.setattr(wf, "_kernels", lambda: {"modnorm": None})
+    monkeypatch.setattr(wf, "_eligible", lambda *args: True)
+    monkeypatch.setattr(wf, "_COUNTS", {"fused": 0, "stock": 0})
+    verdicts = iter([None, None, True])
+    checked = []
+
+    def _verify(block, args, stock):
+        checked.append(args[0].shape[1])
+        return next(verdicts)
+
+    monkeypatch.setattr(wf, "_verify", _verify)
+    monkeypatch.setattr(wf, "_fused_forward", lambda blk, x, *args: x + 1)
+    forward = wf._make_forward(lambda blk, x, *args: x)
+    blk = types.SimpleNamespace(norm2 = torch.nn.Identity())
+    big, small, temb = torch.zeros(1, 64, 8), torch.zeros(1, 16, 8), torch.zeros(1, 6, 8)
+    for x in (big, big, big, small, small, big):
+        forward(blk, x, None, temb, None)
+    assert checked == [64, 64, 16]
+    assert wf.counts() == {"fused": 3, "stock": 3}
+    assert list(wf._VERIFIED.values()) == [True]
 
 
 @pytest.mark.skipif(
