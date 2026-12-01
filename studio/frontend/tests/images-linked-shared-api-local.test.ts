@@ -112,3 +112,7 @@ test("a non-owner's restored linked target falls back to this machine", () => {
   const machines = readSrc("features/model-picker/linked/linked-machines.ts");
   assert.match(machines, /if \(!isAccountOwner\(\)\) useLinkedMachinesStore\.setState\(\{ instances: \[\], loadedAt: Date\.now\(\) \}\);/);
 });
+
+test("a linked load leaves this machine's model and component recall alone", () => {
+  assert.match(page, /if \(getImagesMachine\(\) \|\| !matchesRememberedModel\(target, loaded\)\) return;/);
+});

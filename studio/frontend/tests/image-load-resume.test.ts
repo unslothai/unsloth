@@ -88,7 +88,7 @@ test("a load that finished while the page was closed records its paths before th
   );
   const recorder = source.slice(source.indexOf("const rememberFinishedLoad = useCallback"));
   const body = recorder.slice(0, recorder.indexOf("}, []);"));
-  assert.match(body, /if \(!matchesRememberedModel\(target, loaded\)\) return;/);
+  assert.match(body, /if \(getImagesMachine\(\) \|\| !matchesRememberedModel\(target, loaded\)\) return;/);
   assert.match(body, /rememberImageModel\(remembered\);\s*setRememberedModel\(remembered\);/);
   assert.match(body, /rememberLoadedImageComponents\(target, loaded\)/);
 

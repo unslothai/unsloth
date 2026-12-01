@@ -3601,7 +3601,8 @@ export function ImagesPage({
 
   // Poll load-progress until the background load reaches "ready" or "error", updating the persistent toast in place.
   const rememberFinishedLoad = useCallback((target: LastLoad, loaded: DiffusionStatus, recovered = false) => {
-    if (!matchesRememberedModel(target, loaded)) return;
+    // The recall and its component paths describe this machine's loads.
+    if (getImagesMachine() || !matchesRememberedModel(target, loaded)) return;
     const remembered = withEngagedFamily(target, loaded);
     rememberImageModel(remembered);
     setRememberedModel(remembered);
@@ -4936,12 +4937,32 @@ export function ImagesPage({
     const instance = state.instances.find((i) => i.id === imagesMachine);
     return !instance || !hasLinkedConsent(instance);
   });
-  // Not under running work: its requests would land on this machine mid-sequence. A removed
-  // instance fails them, which ends the work and lets this run.
+  const imagesMachineRemoved = useLinkedMachinesStore(
+    (state) =>
+      imagesMachine !== null &&
+      state.loadedAt > 0 &&
+      !state.instances.some((i) => i.id === imagesMachine),
+  );
+  // A removed machine answers nothing, so its tracking is retired here; a re-addressed one keeps its
+  // running work there, since switching mid-sequence would send the rest to this machine.
   useEffect(() => {
-    if (!imagesMachineGone || busy !== null || queueWaiting || queueRunningId !== null) return;
+    if (!imagesMachineGone) return;
+    if (imagesMachineRemoved) {
+      dropResidentState();
+      setBusy(null);
+    } else if (busy !== null || queueWaiting || queueRunningId !== null) {
+      return;
+    }
     switchImagesMachine(null);
-  }, [imagesMachineGone, switchImagesMachine, busy, queueWaiting, queueRunningId]);
+  }, [
+    imagesMachineGone,
+    imagesMachineRemoved,
+    switchImagesMachine,
+    dropResidentState,
+    busy,
+    queueWaiting,
+    queueRunningId,
+  ]);
 
   // Every pick supersedes the previous one; direct-local branches bypass loadOrStage.
   const abandonPick = useCallback(() => {

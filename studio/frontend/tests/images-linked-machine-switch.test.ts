@@ -36,9 +36,10 @@ test("a machine switch drops the old shelf, fences its listings and reloads", ()
 test("a stored machine whose instance was removed falls back to this one", () => {
   assert.match(src, /if \(imagesMachine === null \|\| state\.loadedAt === 0\) return false;/);
   assert.match(src, /return !instance \|\| !hasLinkedConsent\(instance\);/);
-  assert.match(
-    src,
-    /if \(!imagesMachineGone \|\| busy !== null \|\| queueWaiting \|\| queueRunningId !== null\) return;\s+switchImagesMachine\(null\);/,
-  );
+  const effect = src.slice(src.indexOf("if (!imagesMachineGone) return;"));
+  const body = effect.slice(0, effect.indexOf("switchImagesMachine(null);"));
+  // A removed machine retires its tracking at once; a re-addressed one waits for running work.
+  assert.match(body, /if \(imagesMachineRemoved\) \{\s+dropResidentState\(\);\s+setBusy\(null\);/);
+  assert.match(body, /else if \(busy !== null \|\| queueWaiting \|\| queueRunningId !== null\) \{\s+return;/);
   assert.match(src, /if \(imagesMachine\) void refreshLinkedMachines\(true\);/);
 });
