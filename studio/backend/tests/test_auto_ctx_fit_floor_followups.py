@@ -1,17 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto keeps every layer, then the embedded MTP head, on the GPU before giving either up.
-
-1. A Hybrid Mamba target whose MTP head is all that keeps it off the GPU used to go to --fit on, where the head
-   stands down anyway (mtp_partial_offload) and llama.cpp moves layers to the CPU (Qwen3.8-27B IQ3_XXS, A100:
-   11-15 tok/s). Auto now re-prices the slot reduction without the head and keeps every layer on the GPU.
-2. An embedded NextN head that did not fit beside the largest Auto context was dropped for that context.
-   With the slots left at the default, Auto now keeps it at a smaller context, down to _FIT_MIN_CTX.
-
-Loads that already fit, named slots, explicit contexts, a forced head and speculation off keep their argv;
-the table pins it.
-"""
+"""Auto keeps every layer, then the embedded MTP head, on the GPU before giving either up."""
 
 from __future__ import annotations
 
@@ -34,7 +24,6 @@ from test_llama_cpp_placement import (  # noqa: E402
 MIB = 1024 * 1024
 CARD_MIB = 12 * 1024
 
-# Qwen3.8-27B-GGUF metadata (Hybrid Mamba, embedded NextN head).
 HYBRID = {
     "_architecture": "qwen35",
     "_vocab_size": 248320,
@@ -53,7 +42,6 @@ HYBRID = {
     "_ssm_group_count": 16,
     "_ssm_conv_kernel": 4,
 }
-# The same target without its recurrent layers: a plain dense model with a NextN head.
 DENSE_NEXTN = {
     k: v
     for k, v in HYBRID.items()
@@ -82,7 +70,6 @@ def _argv(
     metadata = HYBRID,
     slot_scaled_compute = True,
 ):
-    """The launched llama-server argv with paths, port and key file masked."""
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, vram_mib, vram_mib)])
 
     def read(_path):
@@ -144,16 +131,11 @@ class TestHybridDropsTheHeadBeforeAnyLayer:
         assert got == ("off", 1, n_ctx, "ngram-mod")
 
     def test_named_slots_are_priced_only_as_named(self, tmp_path):
-        """Four named slots do not fit even without the head: --fit on keeps them."""
         got = _flags(_argv(tmp_path, weights_mib = 10_800, from_default = False))
         assert got == ("on", 4, llama_cpp._LLAMA_FIT_MIN_CTX, "none")
 
 
 class TestFitOnGetsOneSlotAndTheFitFloor:
-    """Short even without the head: --fit on with one slot and llama.cpp's own context floor, so the
-    fitter trims KV before layers (IQ3_XXS, A100 11.7 GB free: 66/66 layers 48 tok/s, against 60/66 and
-    11 tok/s at 4 slots / 8192)."""
-
     @pytest.mark.parametrize("weights_mib", [11_400, 11_600])
     def test_default_slots_and_auto_context(self, tmp_path, weights_mib):
         got = _flags(_argv(tmp_path, weights_mib = weights_mib))
@@ -180,15 +162,11 @@ class TestFitOnGetsOneSlotAndTheFitFloor:
         assert got[0] == "on" and got[3] == "draft-mtp"
 
     def test_a_dense_target_keeps_its_head_under_fit(self, tmp_path):
-        """Only the Hybrid Mamba head stands down under --fit on, so only it is traded for layers."""
         got = _flags(_argv(tmp_path, weights_mib = 10_800, metadata = DENSE_NEXTN))
         assert got[0] == "on" and got[3] == "draft-mtp"
 
 
 class TestTheHeadIsKeptAtASmallerAutoContext:
-    """Real compute estimator on a 24 GB card: the extra slots cost little, so before this change the
-    default four slots kept the context and dropped the head (ngram-mod, 12-22k)."""
-
     @pytest.mark.parametrize("weights_mib", [21_376, 21_676, 21_976])
     def test_default_slots_keep_the_head_on_one_slot(self, tmp_path, weights_mib):
         got = _flags(_real(tmp_path, weights_mib))
@@ -196,7 +174,7 @@ class TestTheHeadIsKeptAtASmallerAutoContext:
         assert got[2] >= llama_cpp._FIT_MIN_CTX
 
     def test_below_the_auto_floor_the_head_still_gives_way(self, tmp_path):
-        """With the head the dense target would launch under _FIT_MIN_CTX: the context wins, as before."""
+        """With the head, the dense target would launch under _FIT_MIN_CTX, so the context wins."""
         got = _flags(_real(tmp_path, 9_288, vram_mib = CARD_MIB, metadata = DENSE_NEXTN))
         assert got == ("off", 4, 8_448, "ngram-mod")
 
@@ -220,8 +198,7 @@ def _real(
     )
 
 
-# Loads that fit today (nothing dropped, nothing offloaded), explicit contexts / slots and speculation
-# off: argv as launched before these changes (ceb461c766), masked.
+# Masked argv at ceb461c766 for loads where nothing was traded (fitting, explicit context or slots, speculation off).
 _PINNED = {
     "hybrid_12g_w9000": (
         dict(weights_mib = 9000),

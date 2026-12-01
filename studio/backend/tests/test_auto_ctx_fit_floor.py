@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto keeps every layer on the GPU down to llama.cpp's own fit floor before handing placement to --fit on.
-
-A Qwen3.8-27B-shaped load a few hundred MiB short at an 8192 context used to go to --fit on at 8192 with 4 slots
-and MTP off, which moves layers to the CPU (2-7x slower decode on a dense target). At 4096 the same card holds
-every layer and the MTP head on one slot.
-"""
+"""Auto keeps every layer on the GPU down to llama.cpp's own fit floor before --fit on."""
 
 from __future__ import annotations
 
@@ -43,6 +38,5 @@ class TestAutoTriesTheFitFloorBeforeOffload:
     @pytest.mark.parametrize("spec", ["auto", "off"])
     def test_a_load_short_even_at_4096_still_offloads(self, tmp_path, spec):
         got = _plan(tmp_path, weights_mib = 11_400, n_parallel = 4, spec = spec)
-        # Auto's Hybrid Mamba MTP head stands down under --fit on, which then gets the fit floor.
         ctx = llama_cpp._LLAMA_FIT_MIN_CTX if spec == "auto" else llama_cpp._AUTO_OFFLOAD_CTX
         assert (got["fit"], got["slots"], got["ctx"]) == ("on", 4, ctx)

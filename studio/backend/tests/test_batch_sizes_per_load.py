@@ -588,8 +588,7 @@ def test_the_recorded_micro_batch_is_derived_from_the_slots_that_launched():
     # pricing, fit-time reduction, the cut pin's layer split check, MoE
     # expert-spill raise, Inkling 2 resident raise, Inkling 2 --fit on regrowth margin, post-launch
     # record, four drafter-probe steps (per-slot compute buffer, candidate footprint, one-slot trim,
-    # slot commit; ref 8872), slot restore on GPU abandon, plan repriced on a drafterless retry, and
-    # the Auto fit floor's MTP head at fewer slots and one-slot --fit on fallback.
+    # slot commit; ref 8872), slot restore on GPU abandon, plan repriced on a drafterless retry, and the Auto fit floor's MTP head.
     assert len(calls) == 18, f"expected eighteen re-derivations, found {len(calls)}"
     # the record must not reuse the sizing pass's value
     compact = "".join(src.split())

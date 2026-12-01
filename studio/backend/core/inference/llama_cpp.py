@@ -29045,11 +29045,7 @@ class LlamaCppBackend:
                                         _n_ubatch = _effective_ubatch,
                                     )
                                 _both_fit_somewhere = True
-                        # An embedded NextN head doubles decode on a dense / hybrid target (Qwen3.8-27B
-                        # Q4_K_M, L4: 30 vs 15 tok/s), so Auto keeps it at a smaller context, down to
-                        # _FIT_MIN_CTX, rather than drop it to keep the largest one. The slot count
-                        # giving the head the most context wins; named slots and contexts keep the
-                        # rule above.
+                        # Keep the embedded NextN head (about 2x decode) at a smaller context, down to _FIT_MIN_CTX, not drop it.
                         if (
                             _target_fits_somewhere
                             and not _both_fit_somewhere
@@ -29061,7 +29057,7 @@ class LlamaCppBackend:
                             and not mtp_draft_path
                             and not self._key_length_mla
                         ):
-                            _head_best = None  # (context with the head, slots, target-only context)
+                            _head_best = None
                             for _s in range(n_parallel, 0, -1):
                                 for _n, _ctx_c, _budget_c, _ckpts_c in _target_placements:
                                     _c = _ctx_with_drafter(_n, _ctx_c, _budget_c, _s, _ckpts_c)
@@ -29085,7 +29081,9 @@ class LlamaCppBackend:
                                 if _head_slots != n_parallel:
                                     _mtp_slots_asked = n_parallel
                                     _mtp_slots_target_ctx = _head_target_ctx
-                                    n_parallel = _head_slots  # allow-slot-clamp: the head keeps more context at fewer slots
+                                    n_parallel = (
+                                        _head_slots  # allow-slot-clamp: the head keeps its context
+                                    )
                                     _effective_ubatch = _ubatch_for_slots(n_parallel)
                                     _compute_buffer_pipeline = _layer_compute_buffer(n_parallel)
                                     if mtp_overhead_fn is not None:
@@ -30190,9 +30188,7 @@ class LlamaCppBackend:
                     # slots past the pin budget make llama-server offload layers to host, collapsing
                     # decode ~3x (#6718); retry at fewer slots keeping the largest count fully on
                     # GPU and the chosen context; skips tensor mode, Metal, KV-inestimable paths.
-                    # Auto's embedded MTP head on a Hybrid Mamba target stands down under --fit on anyway
-                    # (mtp_partial_offload), so drop the head first: every layer on GPU without MTP decodes
-                    # 3-4x faster than --fit on moving layers to CPU (Qwen3.8-27B IQ3_XXS, A100: 48 vs 11-15 tok/s).
+                    # Hybrid Mamba's head stands down under --fit on anyway (mtp_partial_offload), so drop it first: every layer on GPU decodes 3-4x faster than --fit on moving layers to CPU.
                     _mtp_drop_keeps_layers = bool(
                         use_fit
                         and _mtp_will_engage
@@ -30211,9 +30207,7 @@ class LlamaCppBackend:
                         and self._can_estimate_kv()
                         and effective_ctx > 0
                     ):
-                        # Probe at _FIT_MIN_CTX, not _AUTO_OFFLOAD_CTX (a higher probe fails the slot reduction); must match _largest_ctx floor. Explicit contexts priced as given.
-                        # Auto then tries llama.cpp's own floor (_LLAMA_FIT_MIN_CTX): a model a few hundred MiB short at
-                        # 8192 still holds every layer (and its MTP head) at 4096; --fit on would cost a dense model 2-7x decode.
+                        # Probe at _FIT_MIN_CTX (a higher probe fails the slot reduction; must match _largest_ctx's floor), then _LLAMA_FIT_MIN_CTX: --fit on costs a dense model 2-7x decode.
                         _reduce_probes = (
                             [effective_ctx]
                             if explicit_ctx
@@ -30333,8 +30327,7 @@ class LlamaCppBackend:
                             )
                             _uf_slots = True
                         if _uf_slots and _mtp_drop_keeps_layers:
-                            # Same probes without the head's reserve (draft KV copy, rollback state,
-                            # draft graph); slots the user named are priced only as named.
+                            # Same probes without the head's reserve; named slots are priced only as named.
                             _mtp_kept = (
                                 mtp_overhead_fn,
                                 model_size_fit,
@@ -30362,10 +30355,7 @@ class LlamaCppBackend:
                                 mtp_overhead_fn, model_size_fit, _soft_overhead, _pin_fraction = (
                                     _mtp_kept
                                 )
-                                # Still short, so --fit on places the layers and the head stands
-                                # down there. One slot and llama.cpp's own context floor let the
-                                # fitter trim KV before layers (IQ3_XXS, A100, 11.7 GB free: 66/66
-                                # layers, 48 tok/s, against 60/66 and 11 tok/s at 4 slots / 8192).
+                                # One slot and llama.cpp's floor let --fit on trim KV before layers (A100 IQ3_XXS: 66/66 layers at 48 tok/s, vs 60/66 and 11 tok/s at 4 slots / 8192).
                                 if not _slots_named and n_parallel > 1:
                                     logger.info(
                                         "Auto: --fit on with one serving slot (asked %d) so "
