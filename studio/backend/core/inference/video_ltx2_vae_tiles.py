@@ -29,7 +29,9 @@ RAMP_LATENTS = 2
 DECODE_MIB_PER_FRAME_LATENT = 0.11
 DECODE_MIB_PER_FRAME_LATENT_FUSED = 0.075
 # Fused with frame-chunked convs (diffusion_vae_fused.LTX2_FRAME_CHUNK_ENV, every upsampler chunked): two full-size
-# activations at the peak instead of four.
+# activations at the peak instead of four. Measured (bf16, L4, LTX-2.5 VAE, untiled): 0.0428 at 1280x704x121, 0.0410
+# at x241, 0.0475 at 768x512x121 (about 0.039 per frame x latent pixel plus a fixed ~400 MiB, which _MARGIN_BYTES
+# covers); fused unchunked measured 0.0706 on the same card.
 DECODE_MIB_PER_FRAME_LATENT_CHUNKED = 0.045
 # Coefficients already sit ~5% over measured peaks; an OOM still retries in stock-size tiles.
 _MARGIN = 1.05
