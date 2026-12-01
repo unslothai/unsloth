@@ -3844,6 +3844,30 @@
       "evidence": "Obfusc: L299:             exec(compile(cached_bytes, cache_file, \"exec\"), module.__dict__)\nExec: L299:             exec(compile(cached_bytes, cache_file, \"exec\"), module.__dict__)",
       "evidence_hash": "ef22a4fe0d8ec7e2b0e4afc6e6a3d997cd94c981bf59790562217d4f9dd70732",
       "file_sha256": "0691bab07ddb44051ab1f5396fc4221c6d94a0b70c124ecc0c19d47dad630b09"
+    },
+    {
+      "package": "microsoft-copilot-sdk",
+      "file": "copilot/_cli_download.py",
+      "check": "C2 polling/beaconing loop detected",
+      "severity": "CRITICAL",
+      "evidence": "L241:         while True: sha256:fb00fb320c73f35da8aaeb07e3541685bc3a587cebc0706021939d37895c3043",
+      "evidence_hash": "69513d4afe13461676fdb52a27a5807b39c3d688e44c8dd378822a3ebbb5c69e"
+    },
+    {
+      "package": "microsoft-copilot-sdk",
+      "file": "copilot/_cli_download.py",
+      "check": "Creates archive with sensitive data AND makes network calls",
+      "severity": "CRITICAL",
+      "evidence": "Archive: L384:     with tarfile.open(fileobj=io.BytesIO(data), mode=\"r:gz\") as archive:\nNetwork: L34: from http.client import IncompleteRead | L37: from urllib.request import urlopen | L321:             with urlopen(url, timeout=timeout) as response:",
+      "evidence_hash": "3174a6500f5fc9acf7c3d8641e4b30540061327f544ec5c8a848cd5ebcf2e304"
+    },
+    {
+      "package": "microsoft-copilot-sdk",
+      "file": "copilot/client.py",
+      "check": "Harvests environment variables/secrets AND makes network calls",
+      "severity": "CRITICAL",
+      "evidence": "Env: L6580:         for key, value in os.environ.items():\nNetwork: L6736:             sock = socket.create_connection(\nL6737:                 (self._actual_host, self._runtime_port), timeout=TCP_CONNECTION_TIMEOUT\nL6738:             )",
+      "evidence_hash": "5de426a6226bb160b4612f26895f0884d439d1a9e522d0a7e2fb7649ff138d9c"
     }
   ]
 }
