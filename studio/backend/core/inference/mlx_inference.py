@@ -8237,7 +8237,7 @@ class MLXInferenceBackend:
             if len(images) > 1 and not self._multi_image_marker:
                 # Generation serves the newest picture alone, trimmed before the merge.
                 trim_image_turns(full_messages, images, limit = 1, keep = (len(images) - 1,))
-            full_messages = coalesce_consecutive_user_turns(full_messages)
+            full_messages = coalesce_consecutive_user_turns(full_messages, join_text_seam = True)
         else:
             full_messages = self._with_system_prompt(messages, system_prompt)
         return full_messages
@@ -8410,7 +8410,7 @@ class MLXInferenceBackend:
                 )
                 full_messages = list(full_messages)
                 trim_image_turns(full_messages, attached, limit = 1, keep = (keep,))
-            full_messages = coalesce_consecutive_user_turns(full_messages)
+            full_messages = coalesce_consecutive_user_turns(full_messages, join_text_seam = True)
 
         if self._is_vlm:
             stream = self._generate_vlm(

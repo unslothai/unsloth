@@ -10662,10 +10662,12 @@ class TestMergeUserContent:
             {"type": "text", "text": "and this?"},
         ]
 
-    def test_text_parts_meeting_at_the_seam_keep_a_blank_line(self):
-        img = {"type": "image"}
-        out = _merge_user_content([img, {"type": "text", "text": "receipt."}], "Total?")
-        assert out == [img, {"type": "text", "text": "receipt.\n\nTotal?"}]
+    def test_text_parts_meeting_at_the_seam_join_only_when_asked(self):
+        img, receipt = {"type": "image"}, {"type": "text", "text": "receipt."}
+        joined = _merge_user_content([img, receipt], "Total?", join_text_seam = True)
+        assert joined == [img, {"type": "text", "text": "receipt.\n\nTotal?"}]
+        kept = _merge_user_content([img, receipt], "Total?")
+        assert kept == [img, receipt, {"type": "text", "text": "Total?"}]
 
     @pytest.mark.parametrize(
         "note",
@@ -10677,11 +10679,11 @@ class TestMergeUserContent:
     )
     def test_an_empty_or_tool_note_part_is_not_joined(self, note):
         text, img = {"type": "text", "text": note}, {"type": "image"}
-        assert _merge_user_content([img, text], "Total?")[-2:] == [
+        assert _merge_user_content([img, text], "Total?", join_text_seam = True)[-2:] == [
             text,
             {"type": "text", "text": "Total?"},
         ]
-        assert _merge_user_content("Look.", [text, img])[:2] == [
+        assert _merge_user_content("Look.", [text, img], join_text_seam = True)[:2] == [
             {"type": "text", "text": "Look."},
             text,
         ]

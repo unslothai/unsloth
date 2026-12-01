@@ -2791,8 +2791,14 @@ def alternating_turns(messages: list) -> list:
     return turns
 
 
-def merge_user_content(a: Any, b: Any) -> Any:
-    """Join two user ``content`` values with a blank line: strings directly, part lists at a text|text seam."""
+def merge_user_content(
+    a: Any,
+    b: Any,
+    *,
+    join_text_seam: bool = False,
+) -> Any:
+    """Join two user ``content`` values: strings with a blank line, else as concatenated parts.
+    ``join_text_seam`` also joins text parts meeting at the seam, for templates that render parts bare."""
     if isinstance(a, str) and isinstance(b, str):
         if not a:
             return b
@@ -2820,20 +2826,24 @@ def merge_user_content(a: Any, b: Any) -> Any:
         )
 
     head, tail = _parts(a), _parts(b)
-    if head and tail and _prose(head[-1]) and _prose(tail[0]):
+    if join_text_seam and head and tail and _prose(head[-1]) and _prose(tail[0]):
         # Templates concatenate text parts bare, which would glue the two turns' words together.
         seam = {**head[-1], "text": _prose(head[-1]) + "\n\n" + _prose(tail[0])}
         return [*head[:-1], seam, *tail[1:]]
     return head + tail
 
 
-def coalesce_consecutive_user_turns(messages: list[dict]) -> list[dict]:
+def coalesce_consecutive_user_turns(
+    messages: list[dict], *, join_text_seam: bool = False
+) -> list[dict]:
     """Merges adjacent user turns only, never assistant or tool; strict templates reject two in a row."""
     out: list[dict] = []
     for m in messages:
         if m.get("role") == "user" and out and out[-1].get("role") == "user":
             prev = dict(out[-1])
-            prev["content"] = merge_user_content(prev.get("content"), m.get("content"))
+            prev["content"] = merge_user_content(
+                prev.get("content"), m.get("content"), join_text_seam = join_text_seam
+            )
             if prev.get("name") != m.get("name"):
                 prev.pop("name", None)
             out[-1] = prev

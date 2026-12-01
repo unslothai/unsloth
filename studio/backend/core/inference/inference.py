@@ -2482,7 +2482,7 @@ class InferenceBackend:
                     vision_messages, _prior_markers, list(images or []), image
                 )
             # After the markers: the route's image_ordinal counts the turns as sent.
-            vision_messages = coalesce_consecutive_user_turns(vision_messages)
+            vision_messages = coalesce_consecutive_user_turns(vision_messages, join_text_seam = True)
             if bool(tools) or has_tool_history or folded_system:
                 # The conversation the LAST render used, not the no-tools probe's (#10092).
                 rendered_with: dict = {"messages": vision_messages}
