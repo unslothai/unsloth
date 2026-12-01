@@ -11,10 +11,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""float8_training casts each weight to fp8 once per optimizer step (models/_float8_weight_cache.py): under
-checkpoint-style replay and gradient accumulation the weight casts drop from 3 x GA to 1 per layer and step, and
-losses, gradients and updated weights stay bitwise equal to torchao's per call casts."""
-
 from __future__ import annotations
 
 import copy
@@ -75,8 +71,6 @@ def _train(
     fused,
     casts = None,
 ):
-    """GA micro-batches per step, each a no-grad forward then a forward + backward (Unsloth's checkpoint replay
-    pattern). Returns per step (losses, grads, weights after the step, weight casts in the step)."""
     opt = torch.optim.AdamW(model.parameters(), lr = 1e-2, fused = fused)
     gen = torch.Generator(device = "cuda").manual_seed(1)
     out = []
@@ -117,7 +111,6 @@ def test_one_weight_cast_per_step_and_bitwise(monkeypatch, weight_casts, fused):
         assert all(torch.equal(a, b) for a, b in zip(ww, gw)), step
         # torchao: forward, replay and backward each cast every weight.
         assert wc == 3 * GA * LAYERS
-        # The first step runs uncached (it measures the run's peak); after it, one cast per weight and step.
         assert gc == (3 * GA * LAYERS if step == 0 else LAYERS), (step, gc)
 
 
@@ -163,13 +156,11 @@ def test_eval_inplace_write_and_compile(monkeypatch, weight_casts):
     with torch.no_grad():
         assert torch.equal(y, layer(x))
     monkeypatch.setenv("UNSLOTH_FLOAT8_WEIGHT_CACHE", "1")
-    # Eval drops the cached copy and runs torchao's forward.
     model.eval()
     with torch.no_grad():
         model(x)
     assert all(cache._ENTRY not in m.__dict__ for m in model)
     model.train()
-    # Traced: torchao's forward inside the graph, no graph break.
     compiled = torch.compile(model, fullgraph = True)
     compiled(x.requires_grad_()).float().sum().backward()
     assert all(torch.isfinite(p.grad).all() for p in model.parameters())
@@ -209,8 +200,7 @@ def _run(
 
 @pytest.mark.skipif(importlib.util.find_spec("bitsandbytes") is None, reason = "require bitsandbytes")
 def test_bitsandbytes_adamw8bit_updates_are_seen(monkeypatch):
-    """bitsandbytes' 8-bit AdamW writes weights from its own kernels (no version bump): the optimizer step count
-    still invalidates, so every step's weights equal the uncached run's bit for bit."""
+    """bitsandbytes' 8-bit AdamW writes weights without a version bump; the step count still invalidates the cache."""
     import bitsandbytes as bnb
     from unsloth.models import _float8_weight_cache as cache
 
@@ -222,16 +212,14 @@ def test_bitsandbytes_adamw8bit_updates_are_seen(monkeypatch):
     monkeypatch.setitem(cache._STATE, "steps", 0)
     hits = cache.STATS["hits"]
     got = _run(cached, bnb.optim.AdamW8bit(cached.parameters(), lr = 1e-2), 4)
-    assert cache.STATS["hits"] > hits  # engaged
-    assert not all(torch.equal(a, b) for a, b in zip(want[0], want[-1]))  # it trained
+    assert cache.STATS["hits"] > hits
+    assert not all(torch.equal(a, b) for a, b in zip(want[0], want[-1]))
     for step, (w, g) in enumerate(zip(want, got)):
         assert all(torch.equal(a, b) for a, b in zip(w, g)), step
 
 
 def test_in_backward_optimizer_is_never_cached(monkeypatch):
-    """Optimizers that step weights inside backward (auto-fit's InBackwardOptimizer, UNSLOTH_CPU_OPTIMIZER_STEP)
-    register post-accumulate-grad hooks: such weights keep torchao's per call cast, so a weight written
-    during one micro-batch's backward is never read stale by the next forward."""
+    """Hooked weights (in-backward optimizers) keep torchao's cast: nothing written in backward is read stale."""
     from unsloth.models import _float8_weight_cache as cache
     from unsloth.optimizers import auto_fit as af
 
@@ -239,7 +227,7 @@ def test_in_backward_optimizer_is_never_cached(monkeypatch):
     cached = copy.deepcopy(reference)
     _convert(reference, monkeypatch, "0")
     opt = af.InBackwardOptimizer(torch.optim.AdamW(reference.parameters(), lr = 1e-2), batch_bytes = 0)
-    want = _run(reference, opt, 3, opt.armed, ga = 1)  # it steps each gradient once
+    want = _run(reference, opt, 3, opt.armed, ga = 1)
     _convert(cached, monkeypatch, "1")
     monkeypatch.setitem(cache._STATE, "steps", 0)
     opt = af.InBackwardOptimizer(torch.optim.AdamW(cached.parameters(), lr = 1e-2), batch_bytes = 0)
@@ -249,15 +237,14 @@ def test_in_backward_optimizer_is_never_cached(monkeypatch):
     for step, (w, g) in enumerate(zip(want, got)):
         assert all(torch.equal(a, b) for a, b in zip(w, g)), step
 
-    # Flip: a weight rewritten inside backward by a kernel that does not bump its version would be read stale
-    # if a hooked weight were cached.
+    # Flip: if a hooked weight were cached, a rewrite in backward without a version bump would be read stale.
     model = _convert(_mlp(), monkeypatch, "1")
     layer = model[0]
     monkeypatch.setitem(cache._STATE, "steps", 5)
     x = torch.randn(4, 64, 256, device = "cuda", dtype = torch.bfloat16)
 
     def rewrite(p):
-        p.data.mul_(0.5)  # no version bump
+        p.data.mul_(0.5)
 
     layer.weight.register_post_accumulate_grad_hook(rewrite)
     layer(x).float().sum().backward()
@@ -269,8 +256,6 @@ def test_in_backward_optimizer_is_never_cached(monkeypatch):
 
 
 def test_off_under_torch_distributed(monkeypatch, tmp_path):
-    """FSDP2 (also a world of one, with or without CPU offload) regathers weights between uses: any process group
-    turns the cache off."""
     import torch.distributed as dist
     from unsloth.models import _float8_weight_cache as cache
 

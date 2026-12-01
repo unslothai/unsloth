@@ -11,31 +11,10 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Cast each float8_training weight to fp8 once per optimizer step instead of on every use.
+"""Cast each float8_training weight to fp8 once per optimizer step; the cast is bitwise what torchao computes.
 
-torchao's Float8Linear casts its high precision weight to fp8 (an amax reduction plus a scaled cast over the
-whole weight) in every forward and again in backward for the input gradient. Under gradient checkpointing and
-gradient accumulation that is 3 casts per micro-batch (forward, checkpoint replay, backward), so 3 x GA per
-optimizer step, although the weight only changes in optimizer.step(). With tensorwise weight scaling the forward
-and the input-gradient cast are the same tensor (one scalar scale, the same target dtype), so one fp8 copy per
-step serves every GEMM that reads the weight; the weight gradient still flows to the high precision parameter.
-The cached copy is exactly what torchao computes, so losses and gradients are bitwise unchanged.
-
-UNSLOTH_FLOAT8_WEIGHT_CACHE:
-  auto (default)  on in single process training; nothing is cached before the first optimizer step, and after
-                  every optimizer step the cache may only grow into memory left free at the run's own peak:
-                  free + reserved-unused - 2 x (largest step peak above resident memory) - max(1 GiB, 5%).
-  0 / off         off: torchao's own forward runs unchanged.
-  1 / on          on without the memory limit.
-A cached weight costs 1 byte per parameter. Entries are keyed on the optimizer step count, the weight's version
-counter and storage, so an optimizer step (fused optimizers included), load_state_dict or any in place write under
-torch.no_grad() casts again; a write through .data does neither and must call clear_float8_weight_cache(model).
-Skipped (torchao's forward runs): torch.compile traces, eval mode (which also drops the module's entry), inference
-mode, rowwise or other non-tensorwise weight scaling, weights that are tensor subclasses (DTensor, FSDP float8
-all-gather), weights with a post-accumulate-grad hook (optimizers stepping inside backward: auto-fit,
-UNSLOTH_CPU_OPTIMIZER_STEP), and any run with a torch.distributed process group (FSDP2 with or without CPU
-offload, DeepSpeed and tensor parallelism regather or rewrite weights between uses). A CUDA out of memory error
-while caching turns the cache off for the rest of the process."""
+UNSLOTH_FLOAT8_WEIGHT_CACHE: auto (default) bounds it by free memory after each step's peak; 0 off; 1 unbounded.
+A write through .data bypasses the version counter: call clear_float8_weight_cache(model) after it."""
 
 import inspect
 import os
@@ -57,12 +36,11 @@ _MARGIN_FRACTION = 0.05
 _TRANSIENT_SLACK = 2.0
 _ENTRY = "_unsloth_float8_weight_cache"
 _MODULES = weakref.WeakSet()
-# Process state: optimizer steps seen; disabled for good after an out of memory error.
 _STATE = {"steps": 0, "disabled": False, "hook": False}
-_BUDGET = {}  # device index -> bytes the cache may hold (None: unlimited)
-_HELD = {}  # device index -> bytes held
-_TRANSIENT = {}  # device index -> largest step peak above resident memory seen so far
-_SEEN = set()  # device indices of eligible weights
+_BUDGET = {}
+_HELD = {}
+_TRANSIENT = {}
+_SEEN = set()
 
 
 def _mode():
@@ -75,8 +53,7 @@ def _mode():
 
 
 def _distributed():
-    # Any process group, also a world of one: FSDP2 (CPU offload included), DeepSpeed and tensor parallelism
-    # regather or rewrite weights between uses outside optimizer.step().
+    # Any process group (even one rank): FSDP2, DeepSpeed and TP regather or rewrite weights outside optimizer.step().
     dist = torch.distributed
     return dist.is_available() and dist.is_initialized()
 
@@ -118,7 +95,6 @@ def _evict(index, target):
 
 
 def _fraction(index):
-    """torch.cuda.set_per_process_memory_fraction of the device (1.0 when unset or unknown)."""
     get = getattr(torch.cuda, "get_per_process_memory_fraction", None)
     if get is not None:
         try:
@@ -129,7 +105,7 @@ def _fraction(index):
 
 
 def _on_optimizer_step(optimizer, args, kwargs):
-    """Safe point: the step's activations are freed, so its peak above resident memory is measurable."""
+    """Safe point: activations are freed here, so peak minus allocated is the transient above resident memory."""
     _STATE["steps"] += 1
     if _STATE["disabled"] or not _MODULES:
         return
@@ -176,7 +152,6 @@ _CAST_KWARGS = None
 
 
 def _cast_kwargs():
-    """Extra keyword arguments torchao's weight cast takes in this release (allow_in_graph in newer ones)."""
     global _CAST_KWARGS
     if _CAST_KWARGS is None:
         from torchao.float8 import float8_linear
@@ -189,7 +164,6 @@ def _cast_kwargs():
 
 
 def _cast_weight_t(module, weight):
-    """torchao's forward weight cast of weight.t(), bit for bit."""
     from torchao.float8 import float8_linear
     from torchao.float8.float8_scaling_utils import get_maybe_axiswise_dim
     from torchao.float8.float8_training_tensor import GemmInputRole
@@ -222,8 +196,7 @@ def _impl_function():
 
 
 class _CachedWeightMatmul(torch.autograd.Function):
-    """torchao's matmul with the weight already cast: its forward and backward skip a weight that is already fp8,
-    and the weight gradient (grad_output x input, no weight read) goes to the high precision parameter."""
+    """torchao's matmul on the already cast weight; the weight gradient still reaches the high precision parameter."""
 
     @staticmethod
     def forward(ctx, x, weight_hp_t, weight_fp8_t, linear_mm_config, config):
@@ -247,7 +220,6 @@ def _cacheable_config(config):
 
 
 def _cached_weight(module, weight):
-    """The fp8 copy of weight.t() for this optimizer step, or None (torchao's own path)."""
     index = weight.device.index
     _SEEN.add(index)
     key = (_STATE["steps"], weight._version, weight.data_ptr(), index)
@@ -256,11 +228,11 @@ def _cached_weight(module, weight):
         if entry[0] == key:
             STATS["hits"] += 1
             return entry[1]
-        _drop(module)  # stale: freed before the new cast
+        _drop(module)  # stale: release its bytes before the budget check
     if _STATE["steps"] == 0:
-        return None  # the first step runs as without the cache and measures the run's own peak
+        return None  # step 0 runs uncached: it measures the run's own peak
     budget = _BUDGET.get(index, 0) if _mode() == "auto" else None
-    need = weight.numel()  # fp8: one byte per element
+    need = weight.numel()
     if budget is not None and _HELD.get(index, 0) + need > budget:
         STATS["declined"] += 1
         return None
@@ -290,8 +262,7 @@ def _forward(self, input):
         or weight.is_inference()
         or _mode() is None
         or _distributed()
-        # A post-accumulate-grad hook may step the weight inside backward (auto-fit's in-backward optimizer,
-        # UNSLOTH_CPU_OPTIMIZER_STEP), possibly through a kernel that does not bump its version counter.
+        # In-backward optimizers may write weights without a version bump: never cache a hooked weight.
         or bool(weight._post_accumulate_grad_hooks)
     ):
         if not self.training and _ENTRY in self.__dict__ and not torch.compiler.is_compiling():
@@ -315,8 +286,7 @@ _CLASS = []
 
 
 def _cached_class():
-    """A Float8Linear subclass (so isinstance and MRO checks still see Float8Linear) whose forward reads the
-    cache."""
+    """A Float8Linear subclass, so isinstance and MRO checks still see Float8Linear."""
     if not _CLASS:
         from torchao.float8.float8_linear import Float8Linear
         _CLASS.append(
@@ -335,15 +305,14 @@ def _cached_class():
 
 
 def __getattr__(name):
-    # Unpickling a model in a fresh process looks the class up here before any install built it.
+    # Unpickling in a fresh process looks the class up before any install built it.
     if name == "UnslothCachedFloat8Linear":
         return _cached_class()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def install_float8_weight_cache(model, module_names = None):
-    """Give model's torchao Float8Linear layers (all, or those named) the per step weight cast cache. Returns the
-    number of layers covered (0 when UNSLOTH_FLOAT8_WEIGHT_CACHE=0 or nothing is tensorwise)."""
+    """Install the cache on model's Float8Linear layers (all, or module_names); returns how many it covered."""
     if _mode() is None:
         return 0
     try:

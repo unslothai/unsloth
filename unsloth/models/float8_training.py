@@ -415,8 +415,7 @@ def convert_model_to_float8_training(
     }
     convert_to_float8_training(model, module_filter_fn = module_filter_fn, config = config)
     converted = [name for name, m in model.named_modules() if isinstance(m, Float8Linear)]
-    # Cast each weight to fp8 once per optimizer step (UNSLOTH_FLOAT8_WEIGHT_CACHE=0 turns it off). Layers under
-    # Accelerate dispatch hooks (offloaded weights move every forward) keep torchao's per call cast.
+    # Accelerate dispatch-hooked layers (offloaded weights move every forward) keep torchao's per call cast.
     from ._float8_weight_cache import install_float8_weight_cache
 
     install_float8_weight_cache(model, [n for n in converted if n not in dispatch_hooks])
