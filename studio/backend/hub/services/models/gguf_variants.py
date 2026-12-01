@@ -1254,16 +1254,21 @@ async def _mlx_precision_variants_answer(
     *info* is this request's own ``model_info`` (same token, files_metadata), reused if given."""
     if is_local_path(repo_id) or not _is_valid_repo_id(repo_id):
         return None
-    from hub.utils.mlx_variants import cached_precision_folder, looks_like_mlx_repo
+    from hub.utils.mlx_variants import (
+        cached_precision_folder,
+        cached_precision_snapshots,
+        is_complete_precision_checkpoint,
+        looks_like_mlx_repo,
+    )
     from hub.utils.snapshot_filters import (
         precision_variant_subfolders,
         repo_ships_root_safetensors,
     )
-    from utils.utils import hf_cache_snapshot_dir_for_repo
 
     def _listing() -> Optional[GgufVariantsResponse]:
         sizes: dict[str, int] = {}
         hashes: dict[str, Optional[str]] = {}
+        cached_folders: dict[str, tuple[Path, dict[str, int], bool]] = {}
         has_vision = False
         if not offline:
             from huggingface_hub import HfApi
@@ -1293,20 +1298,32 @@ async def _mlx_precision_variants_answer(
             # A caller refused this repo's cache learns nothing from it.
             if not cache_readable:
                 return None
-            snapshot = hf_cache_snapshot_dir_for_repo(repo_id)
-            if snapshot is None:
-                return None
-            sizes = {
-                path.relative_to(snapshot).as_posix(): path.stat().st_size
-                for path in snapshot.rglob("*")
-                if path.is_file()
-            }
-            for folder in precision_variant_subfolders(sizes):
+            for snapshot in cached_precision_snapshots(repo_id):
                 try:
-                    config = json.loads((snapshot / folder / "config.json").read_text("utf-8"))
+                    local_sizes = {
+                        path.relative_to(snapshot).as_posix(): path.stat().st_size
+                        for path in snapshot.rglob("*")
+                        if path.is_file()
+                    }
+                except OSError:
+                    continue
+                for folder, names in precision_variant_subfolders(local_sizes).items():
+                    previous = cached_folders.get(folder)
+                    if previous is not None and previous[2]:
+                        continue
+                    path = snapshot / folder
+                    complete = is_complete_precision_checkpoint(path)
+                    if previous is None or complete:
+                        cached_folders[folder] = (path, {name: local_sizes[name] for name in names}, complete)
+            for path, folder_sizes, _ in cached_folders.values():
+                sizes.update(folder_sizes)
+                try:
+                    config = json.loads((path / "config.json").read_text("utf-8"))
                 except (OSError, ValueError):
                     continue
-                has_vision = has_vision or isinstance(config.get("vision_config"), dict)
+                has_vision = has_vision or (
+                    isinstance(config, dict) and isinstance(config.get("vision_config"), dict)
+                )
         folders = precision_variant_subfolders(sizes)
         if not folders:
             return None
@@ -1328,8 +1345,11 @@ async def _mlx_precision_variants_answer(
                     quant = folder,
                     size_bytes = sum(sizes[name] for name in names),
                     download_size_bytes = sum(sizes[name] for name in names),
-                    downloaded = cache_readable
-                    and cached_precision_folder(repo_id, folder) is not None,
+                    downloaded = cache_readable and (
+                        cached_folders[folder][2]
+                        if folder in cached_folders
+                        else cached_precision_folder(repo_id, folder) is not None
+                    ),
                 )
                 for folder, names in folders.items()
             ),

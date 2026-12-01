@@ -3481,13 +3481,15 @@ _GGUF_REPO_NAME_RE = _re.compile(r"(?:^|[-_.])gguf(?:$|[-_.])", _re.IGNORECASE)
 
 
 def _looks_like_gguf_repo(repo_id: str, gguf_variant: Optional[str] = None) -> bool:
-    from hub.utils.mlx_variants import is_precision_folder
+    from hub.utils.mlx_variants import cached_precision_folder, is_precision_folder
 
     # A cached Transformers, diffusers, adapter or MLX precision-folder checkpoint can still load.
     names = ["config.json", "model_index.json", "adapter_config.json"]
     if is_precision_folder(gguf_variant):
         names.append(f"{gguf_variant.strip()}/config.json")
     if any((snap / name).is_file() for snap in _iter_hf_cache_snapshots(repo_id) for name in names):
+        return False
+    if gguf_variant and cached_precision_folder(repo_id, gguf_variant) is not None:
         return False
     return bool(gguf_variant) or bool(
         _GGUF_REPO_NAME_RE.search(repo_id.rstrip("/").rsplit("/", 1)[-1])

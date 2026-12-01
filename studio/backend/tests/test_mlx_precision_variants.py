@@ -270,6 +270,26 @@ def test_cached_precision_folder_needs_every_shard(monkeypatch, tmp_path):
     assert mlx_variants.cached_precision_folder(_REPO, "../8-bit") is None
 
 
+def test_offline_precision_listing_prefers_complete_copy(monkeypatch, tmp_path):
+    from hub.utils import mlx_variants
+
+    active, previous = tmp_path / "active", tmp_path / "previous"
+    partial, complete = active / "4-bit", previous / "4-bit"
+    partial.mkdir(parents = True)
+    complete.mkdir(parents = True)
+    (partial / "config.json").write_text("{}")
+    (partial / "model-00001-of-00002.safetensors").write_bytes(b"x")
+    (complete / "config.json").write_text('{"vision_config": {}}')
+    (complete / "model.safetensors").write_bytes(b"abc")
+    monkeypatch.setattr(mlx_variants, "cached_precision_snapshots", lambda repo: iter((active, previous)))
+
+    answer = asyncio.run(gguf_variants._mlx_precision_variants_answer(_REPO, None, offline = True))
+    row, = answer.response.variants
+    assert row.downloaded and answer.response.has_vision
+    assert row.size_bytes == sum(path.stat().st_size for path in complete.iterdir())
+    assert mlx_variants.cached_precision_folder(_REPO, "4-bit") == complete
+
+
 @pytest.mark.parametrize("variant", ["Q4_K_M", "UD-Q4_K_XL", "Q8_0", "../6-bit", "6-bit/../x"])
 def test_gguf_quant_names_never_resolve_as_folders(monkeypatch, variant):
     from hub.utils import mlx_variants

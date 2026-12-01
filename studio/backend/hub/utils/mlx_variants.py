@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Optional
 
@@ -25,19 +26,35 @@ def is_precision_folder(variant: Optional[str]) -> bool:
     return bool(variant) and PRECISION_FOLDER_RE.fullmatch(str(variant).strip()) is not None
 
 
+def cached_precision_snapshots(repo_id: str) -> Iterator[Path]:
+    """The main snapshot in each known Hub cache, with the active cache first."""
+    from hub.utils.hf_cache_state import iter_repo_cache_dirs, ref_snapshot_dir
+    from utils.utils import hf_cache_snapshot_dir_for_repo
+
+    primary = hf_cache_snapshot_dir_for_repo(repo_id)
+    if primary is not None:
+        yield primary
+    for repo_dir in iter_repo_cache_dirs("model", repo_id):
+        snapshot = ref_snapshot_dir(repo_dir)
+        if snapshot is not None and snapshot != primary:
+            yield snapshot
+
+
 def cached_precision_folder(repo_id: str, folder: str) -> Optional[Path]:
     """The cached ``<snapshot>/<folder>`` when it holds a complete checkpoint, else None. No network."""
     if not is_precision_folder(folder):
         return None
-    from utils.utils import checkpoint_directory_is_complete, hf_cache_snapshot_dir_for_repo
-
-    snapshot = hf_cache_snapshot_dir_for_repo(repo_id)
-    if snapshot is None:
-        return None
-    path = snapshot / folder
-    if (path / "config.json").is_file() and checkpoint_directory_is_complete(path):
-        return path
+    for snapshot in cached_precision_snapshots(repo_id):
+        path = snapshot / folder.strip()
+        if is_complete_precision_checkpoint(path):
+            return path
     return None
+
+
+def is_complete_precision_checkpoint(path: Path) -> bool:
+    from utils.utils import checkpoint_directory_is_complete
+
+    return (path / "config.json").is_file() and checkpoint_directory_is_complete(path)
 
 
 def precision_folder_config_dir(
