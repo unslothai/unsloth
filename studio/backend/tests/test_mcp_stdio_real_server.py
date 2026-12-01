@@ -174,3 +174,38 @@ def test_safe_arguments_survive_a_real_windows_batch_launcher(tmp_path, monkeypa
         "arguments": arguments,
         "marker": "batch",
     }
+
+
+@pytest.mark.timeout(45)
+def test_failed_stdio_probe_reports_child_stderr_and_padded_argument(tmp_path, monkeypatch):
+    # #20490: a space-padded path used to fail with only "Connection closed".
+    _reset_db(tmp_path, monkeypatch)
+    url = routes_mcp.encode_stdio_command(
+        McpStdioCommand(command = sys.executable, arguments = [f" {FIXTURE}"]),
+        current_subject = "u",
+    ).url
+
+    probe = asyncio.run(
+        routes_mcp.test_mcp_server(McpServerTestRequest(url = url), current_subject = "u")
+    )
+    assert probe.ok is False
+    assert "Server stderr:" in probe.error
+    assert FIXTURE.name in probe.error.split("Server stderr:", 1)[1]
+    assert probe.error.endswith(
+        "Argument 1 starts or ends with a space; remove it unless the server expects it"
+    )
+
+    created = asyncio.run(
+        routes_mcp.create_mcp_server(
+            McpServerCreate(display_name = "padded", url = url), current_subject = "u"
+        )
+    )
+    refreshed = asyncio.run(routes_mcp.refresh_mcp_server_tools(created.id, current_subject = "u"))
+    assert refreshed.ok is False
+    assert "Server stderr:" in refreshed.error
+
+
+def test_probe_error_is_unchanged_for_http_servers():
+    captured = mcp_client.StdioStderr()
+    captured.tail = "ignored"
+    assert mcp_client.stdio_probe_error("https://example.com/mcp", "boom", captured) == "boom"
