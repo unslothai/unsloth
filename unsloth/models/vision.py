@@ -4419,8 +4419,7 @@ class FastBaseModel:
             and kwargs.get("gguf_packed")
             and _offload_layers != "auto"
         ):
-            # A packed GGUF loads block by block like a checkpoint: each layer's packed blocks move to host RAM as
-            # it lands. "auto" sizes layers from a safetensors index, which a GGUF does not have.
+            # A packed GGUF loads layer by layer, so layers offload as they land; "auto" needs a safetensors index.
             pass
         elif _offload_layers and (
             kwargs.get("gguf_file") or kwargs.get("use_safetensors") is False

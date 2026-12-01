@@ -776,7 +776,6 @@ class DeepseekV41TopKRouter(nn.Module):
 
 
 def _packed_grouped_linear(*params):
-    """unsloth_zoo's grouped linear for packed expert stacks that bring their own grouped GEMM (GGUF), or None."""
     if not all(getattr(p, "packed_format", None) == "gguf" for p in params):
         return None
     try:
@@ -857,7 +856,6 @@ class _DeepseekV41Experts(nn.Module):
         if callable(getattr(param, "dequantize_experts", None)) and getattr(
             param, "packed_format", None
         ):
-            # unsloth_zoo packed stack (a GGUF one): this expert only.
             return param.dequantize_experts(idx, idx + 1, dtype = dtype)[0]
         if getattr(param, "mxfp4_scales", None) is not None:
             from unsloth_zoo.mxfp4_dequant import mxfp4_dequantize
@@ -893,7 +891,7 @@ class _DeepseekV41Experts(nn.Module):
         x = hidden_states[token_idx]
         grouped = _packed_grouped_linear(self.gate_up_proj, self.down_proj)
         if grouped is not None:
-            # Packed stacks (GGUF) through unsloth_zoo's grouped hook: no per-expert dequantize, dX flows.
+            # Packed GGUF stacks: grouped GEMM, no per-expert dequantize.
             _count("experts_packed_grouped")
             gate_up = grouped(x, self.gate_up_proj, counts, True).float()
             act = self._apply_gate(gate_up).to(x.dtype)

@@ -10,14 +10,7 @@
 # GNU Affero General Public License for more details.
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""`gguf_packed = True` on DeepSeek-V4.1 GGUFs (`deepseek41`, llama.cpp conversion/deepseek41.py).
-
-The fixture is a tiny native DeepSeek-V4.1 written the way llama.cpp writes the released model (ggml leaf names,
-routed experts stacked per projection, the engram gate folded to q * k, every engram table concatenated into one
-`per_layer_token_embd` with absolute head offsets), with the ggml types of unsloth/DeepSeek-V4.1-Flash-1017-GGUF
-UD-IQ1_S: IQ1_S / IQ2_XXS experts, Q6_K / Q5_K / Q8_0 linears, BF16 compressor and indexer, an IQ4_NL engram table,
-split across shards with the table alone in the last. The reference is the same values as a dense safetensors
-checkpoint, loaded the normal way."""
+"""`gguf_packed = True` on DeepSeek-V4.1 GGUFs: a tiny llama.cpp-written fixture, checked against its dense twin."""
 
 import os
 import sys
@@ -129,7 +122,6 @@ def _dequant(type_name, packed, shape):
     return dequantize_reference(packed.reshape(-1), _TYPES[type_name], shape, torch.float32)
 
 
-# leaf (native, after `model.layers.N.`) -> (gguf leaf, ggml type of a quantized 2-D weight)
 _LINEARS = {
     "self_attn.q_a_proj.weight": ("attn_q_a.weight", "Q5_K"),
     "self_attn.q_b_proj.weight": ("attn_q_b.weight", "Q6_K"),
@@ -141,7 +133,6 @@ _LINEARS = {
     "mlp.shared_experts.down_proj.weight": ("ffn_down_shexp.weight", "Q8_0"),
     "engram.wkv.weight": ("engram_kv.weight", "Q6_K"),
 }
-# leaf -> (gguf leaf, kept as) for values stored as plain floats
 _FLOATS = {
     "self_attn.sinks": ("attn_sinks.weight", "F32"),
     "self_attn.q_a_norm.weight": ("attn_q_a_norm.weight", "F32"),
@@ -165,20 +156,18 @@ _FLOATS = {
     "mlp.gate.e_score_correction_bias": ("exp_probs_b.bias", "F32"),
     "mlp.gate.e_score_correction_bias_vl": ("exp_probs_b_vl.bias", "F32"),
 }
-# per layer: (gate / up type, down type), as UD-IQ1_S mixes them
 _EXPERT_TYPES = ["IQ1_S", "IQ2_XXS", "IQ1_S", "IQ1_S", "IQ2_XXS", "IQ1_S"]
 
 
 def _build(tmp_path):
-    """(gguf paths, dense native state dict, engram rows per layer, config). The GGUF holds packed blocks; the state
-    dict holds exactly the values they decode to."""
+    """Shards, dense state dict, engram rows and config; dense values are exactly what the packed blocks decode to."""
     config, primes, offsets = _config()
     from unsloth.models.deepseek_v41 import modeling as dsv41
 
     torch.manual_seed(0)
     model = dsv41.DeepseekV41TextForCausalLM(config).float()
     sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
-    tensors = {}  # gguf name -> (type name, numpy raw, torch-order shape)
+    tensors = {}
     dense = {}
     seed = [1]
 
@@ -261,7 +250,6 @@ def _build(tmp_path):
             # llama.cpp: engram_gate = q_weight.float() * k_weight.float()
             put_float(f"blk.{layer}.engram_gate.weight", p + "engram.q_weight", "F32", q * k)
             dense[p + "engram.k_weight"] = torch.ones_like(k)
-    # One IQ4_NL table, every engram layer's rows in layer order.
     rows = sum(config.engram_num_embeddings)
     table = _packed("IQ4_NL", rows, config.engram_head_dim, 7)
     tensors["per_layer_token_embd.weight"] = (
@@ -323,7 +311,7 @@ def _metadata(config, primes, offsets):
         f"{a}.attention.indexer.top_k": ("u32", config.index_topk),
         f"{a}.attention.output_group_count": ("u32", config.o_groups),
         f"{a}.attention.output_lora_rank": ("u32", config.o_lora_rank),
-        # llama.cpp also lists the DSpark stages' (0) after the layers
+        # llama.cpp appends two zeros for the DSpark stages
         f"{a}.attention.compress_ratios": ("au32", list(config.compress_ratios) + [0, 0]),
         f"{a}.attention.compress_rope_freq_base": ("f32", config.compress_rope_theta),
         f"{a}.hyper_connection.count": ("u32", config.hc_mult),
@@ -381,7 +369,6 @@ def _write_one(path, kv, tensors, shard, count, total):
 
 
 def _write_split(tmp_path, config, primes, offsets, tensors):
-    """Three shards like the release: metadata only, the weights, the engram table alone."""
     kv = _metadata(config, primes, offsets)
     table = {"per_layer_token_embd.weight": tensors.pop("per_layer_token_embd.weight")}
     shards = [{}, tensors, table]
@@ -411,7 +398,6 @@ def _reference(
     config,
     dtype = torch.float32,
 ):
-    """The same values as a dense safetensors checkpoint, through the normal load."""
     from transformers import AutoModelForCausalLM
     from unsloth.models.deepseek_v41 import modeling as dsv41
 
@@ -435,8 +421,7 @@ def fixture(tmp_path_factory):
 
 
 def test_real_ud_iq1_s_names_all_map():
-    """Every tensor kind of unsloth/DeepSeek-V4.1-Flash-1017-GGUF UD-IQ1_S (from its shard headers) is mapped onto
-    the native model, or is the engram table read from the file."""
+    """Every tensor of the real UD-IQ1_S GGUF maps onto the native model, or is the engram table read from the file."""
     _skip_unless_supported()
     import copy
 
@@ -565,7 +550,6 @@ def test_packed_load_matches_the_dense_checkpoint(fixture):
     L = config.num_hidden_layers
     assert census["packed_experts"] == 2 * L
     assert census["types"]["IQ1_S"] + census["types"]["IQ2_XXS"] == 2 * L
-    # o_a_proj stays the grouped module with a dense weight; every other quantized Linear is packed.
     for layer in model.model.layers:
         assert type(layer.self_attn.o_a_proj) is dsv41.DeepseekV41GroupedLinear
         assert type(layer.self_attn.q_b_proj).__name__ == "UnslothGGUFLinear"
@@ -590,7 +574,6 @@ def test_packed_load_matches_the_dense_checkpoint(fixture):
         assert torch.equal(value, want), name
         checked.add(name)
     assert checked == set(dense)
-    # The engram rows come from the GGUF file, row by row, exactly.
     for layer_id, rows in engram_rows.items():
         table = model.model.engram_tables[str(layer_id)]
         store = table.frozen_table_store
@@ -647,7 +630,7 @@ def test_lora_grads_match_and_adapter_reloads(fixture):
         losses.append(out.loss.detach())
     torch.testing.assert_close(losses[0], losses[1], rtol = 1e-5, atol = 1e-5)
     grads = {n: p.grad for n, p in reference.named_parameters() if p.requires_grad}
-    # The indexer only selects (no gradient reaches it from the LM loss): its LoRA gets none, on both loads.
+    # The indexer only selects: no LM-loss gradient reaches its LoRA, on either load.
     assert {n for n, g in grads.items() if g is None} == {n for n in grads if ".indexer." in n}
     nonzero = 0
     for name, param in packed.named_parameters():
@@ -662,7 +645,6 @@ def test_lora_grads_match_and_adapter_reloads(fixture):
         scale = float(want.abs().max())
         torch.testing.assert_close(param.grad, want, rtol = 1e-4, atol = 1e-5 * scale, msg = name)
     assert nonzero == sum(g is not None for g in grads.values()) >= 30
-    # Save the adapter, reload it on a fresh packed load: the same logits.
     packed.eval()
     with torch.no_grad():
         want = packed(input_ids = ids).logits
@@ -674,7 +656,6 @@ def test_lora_grads_match_and_adapter_reloads(fixture):
 
 
 def test_engram_table_is_never_loaded(fixture, monkeypatch):
-    """The 110 GB table stays out of the weight load: no tensor read covers it."""
     tmp, paths, dense, engram_rows, config = fixture
     import transformers.integrations.gguf.reader as reader
 
@@ -721,8 +702,6 @@ def test_engram_layout_mismatch_is_refused(fixture):
 
 
 def test_grouped_expert_route_matches_the_per_expert_loop(fixture):
-    """The native experts' grouped route for packed GGUF stacks equals the per-expert dequantize loop, forward and
-    dX."""
     tmp, paths, dense, engram_rows, config = fixture
     from unsloth.models.deepseek_v41 import modeling as dsv41
 
@@ -746,7 +725,7 @@ def test_grouped_expert_route_matches_the_per_expert_loop(fixture):
             act = experts._apply_gate(x[t] @ gate_up[e].t())
             want[t] += w[t, k] * (act @ down[e].t())
     assert dsv41.DSV41_STATS["experts_packed_grouped"] > 0
-    # float32 sums in another order: within 1e-6 of the output scale.
+    # Reordered float32 sums: atol is 1e-6 of the output scale.
     torch.testing.assert_close(out, want, rtol = 1e-5, atol = 1e-6 * float(want.abs().max()))
     want.sum().backward()
     torch.testing.assert_close(gx, x.grad, rtol = 1e-5, atol = 1e-6 * float(x.grad.abs().max()))

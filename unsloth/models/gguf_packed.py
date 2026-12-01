@@ -1141,7 +1141,6 @@ def _check_every_parameter_fed(quantizer, model):
 
 
 def _arch_load_hooks(arch):
-    """`gguf_packed_archs.GGUF_ARCH_LOAD_HOOKS[arch]` or None."""
     try:
         from .gguf_packed_archs import GGUF_ARCH_LOAD_HOOKS
     except Exception:
@@ -1150,8 +1149,7 @@ def _arch_load_hooks(arch):
 
 
 def _finish_arch_tables(quantizer, model, checkpoint_file):
-    """Once per load, before the weights: bind the architecture's frozen tables to the GGUF shards (the tensors
-    `read_header` kept out of the load). Runs before transformers' load finishes, which refuses unbound tables."""
+    """Bind frozen tables to the GGUF shards before transformers' load ends, which refuses unbound ones."""
     header = getattr(quantizer, "header", None)
     hooks = _arch_load_hooks(getattr(header, "architecture", None))
     if hooks is None or hooks[2] is None or getattr(quantizer, "_unsloth_tables_bound", False):
@@ -1380,7 +1378,7 @@ def gguf_packed_load(gguf_path = None):
                     )
                 hooks = _arch_load_hooks(header.architecture)
                 if hooks is not None and hooks[0]:
-                    # Frozen tables (DeepSeek-V4.1's engram): never loaded, read row by row from the file.
+                    # Frozen tables (engram): never loaded; read row by row from the file later.
                     header = header._replace(
                         tensors = tuple(i for i in header.tensors if i.name not in hooks[0])
                     )

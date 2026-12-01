@@ -425,18 +425,7 @@ def _inkling2_loop_config(metadata, tensor_names):
     return _inkling2_config(metadata, tensor_names, prefix = "inkling2_loop")
 
 
-# ----------------------------------------------------------------------------------------------------------
-# DeepSeek-V4.1 (`deepseek41`, llama.cpp conversion/deepseek41.py) onto Unsloth's native model
-# (unsloth/models/deepseek_v41). llama.cpp renames only; beyond that it
-#   1. stacks the routed experts per projection (`ffn_{gate,up,down}_exps`, expert-major), joined here into
-#      `gate_up_proj` on rows, so the blocks stay packed;
-#   2. folds the engram gate's two vectors into one (`engram_gate` = q_weight * k_weight, exact in float32): it
-#      loads as q_weight and k_weight is set to 1 (`deepseek41_after_gguf_load`), so the engram multiplies back
-#      to the same product;
-#   3. concatenates the engram tables of every engram layer into `per_layer_token_embd` (rows in layer order,
-#      absolute head offsets in `deepseek41.ple.head_offsets`). That tensor is never loaded: each layer's
-#      frozen table reads its own row range from the file (`deepseek41_finish_gguf_load`).
-# ----------------------------------------------------------------------------------------------------------
+# DeepSeek-V4.1 (`deepseek41`, llama.cpp conversion/deepseek41.py): renames, plus the non-rename steps below.
 
 
 def _deepseek41(config):
@@ -445,7 +434,7 @@ def _deepseek41(config):
         WeightRenaming(r"^output_norm\.", "model.norm."),
         WeightRenaming(r"^output\.", "lm_head."),
         WeightRenaming(r"^blk\.", "model.layers."),
-        # The indexer's leaves first: `indexer.attn_q_b` would otherwise match the attention's `attn_q_b`.
+        # Indexer leaves first: `indexer.attn_q_b` would otherwise match `attn_q_b`.
         WeightRenaming(r"\.indexer\.attn_k\.", ".self_attn.indexer.k_proj."),
         WeightRenaming(r"\.indexer\.attn_q_b\.", ".self_attn.indexer.q_b_proj."),
         WeightRenaming(r"\.indexer\.k_norm\.", ".self_attn.indexer.k_norm."),
@@ -473,7 +462,7 @@ def _deepseek41(config):
         WeightRenaming(r"\.ffn_up_shexp\.", ".mlp.shared_experts.up_proj."),
         WeightRenaming(r"\.ffn_down_shexp\.", ".mlp.shared_experts.down_proj."),
         WeightRenaming(r"\.engram_kv\.", ".engram.wkv."),
-        # q_weight * k_weight, folded: loads as q_weight, and k_weight is set to 1 after the load.
+        # Folded: engram_gate = q_weight * k_weight, so k_weight is set to 1 after the load.
         WeightRenaming(r"\.engram_gate\.weight", ".engram.q_weight"),
     ]
     converters = [
@@ -488,8 +477,6 @@ def _deepseek41(config):
 
 
 def _deepseek41_config(metadata, tensor_names):
-    """Unsloth's native DeepSeek-V4.1 text config from the GGUF metadata llama.cpp writes (conversion/deepseek41.py).
-    The file has no DSpark / MTP stages (they ship as their own GGUF), so the model is built without them."""
     prefix = "deepseek41"
     get = lambda name, default = None: _gguf_values(metadata, prefix, name, default)  # noqa: E402,E731
     layers = int(get("block_count"))
@@ -597,14 +584,11 @@ def _deepseek41_config(metadata, tensor_names):
     return config
 
 
-# The engram tables of a DeepSeek-V4.1 GGUF, kept out of the load and bound to the file row by row.
 DEEPSEEK41_TABLE_TENSOR = "per_layer_token_embd.weight"
 
 
 def deepseek41_finish_gguf_load(model, tensor_paths, metadata):
-    """Bind each engram layer's frozen table to its rows of `per_layer_token_embd` in the GGUF (dequantized per
-    gathered row by unsloth_zoo's GGUF table reader), and the engram hash to the file's compressed token map.
-    `tensor_paths` = every shard of the file. Returns the number of tables bound."""
+    """Bind each engram layer's frozen table to its rows of `per_layer_token_embd` in the shards; returns the count."""
     from unsloth_zoo.frozen_table_store import FrozenTableStore
 
     text_model = getattr(model, "model", model)
@@ -622,7 +606,7 @@ def deepseek41_finish_gguf_load(model, tensor_paths, metadata):
     primes, local = engram_layout(
         tuple(layer_ids), text.engram_max_ngram_size, text.engram_n_heads, text.engram_vocab_size
     )
-    # The file's absolute head offsets must be this model's per-layer offsets plus each layer's first row.
+    # File head offsets are absolute: per-layer offsets plus each layer's first row.
     start, expected_sizes, expected_offsets = 0, [], []
     for layer_primes, layer_offsets, rows in zip(primes, local, text.engram_num_embeddings):
         expected_sizes += [p for per in layer_primes for p in per]
@@ -650,7 +634,7 @@ def deepseek41_finish_gguf_load(model, tensor_paths, metadata):
             name = f"deepseek_v41 engram layer {layer_id}",
         )
         table.bind(store)
-        # Rows decode to float32, as the released fp8 table does; the engram casts them to the stream dtype.
+        # Decode to float32, as the released fp8 table does; the engram casts to the stream dtype.
         table.table_dtype = torch.float32
         table.export_decoded = "weight"
         start += int(rows)
@@ -662,7 +646,6 @@ def deepseek41_finish_gguf_load(model, tensor_paths, metadata):
 
 
 def deepseek41_after_gguf_load(model):
-    """The values the file folds away: k_weight is 1 (engram_gate already holds q * k)."""
     with torch.no_grad():
         for name, param in model.named_parameters():
             if name.endswith(".engram.k_weight"):
@@ -684,16 +667,13 @@ EXTRA_GGUF_ARCHS = {
     "deepseek41": _deepseek41,
 }
 
-# gguf `general.architecture` -> (metadata, tensor names) -> config dict, for files transformers' GGUF config reader
-# does not know.
 EXTRA_GGUF_CONFIG_ARCHS = {
     "inkling2": _inkling2_config,
     "inkling2_loop": _inkling2_loop_config,
     "deepseek41": _deepseek41_config,
 }
 
-# gguf `general.architecture` -> (tensors kept out of the load, parameters the file folds away (regexes),
-# finish(model, shard paths, metadata) run once the module tree exists, after(model) run once the weights are in).
+# arch -> (tensors kept out of the load, folded parameter regexes, finish before the weights, after once loaded)
 GGUF_ARCH_LOAD_HOOKS = {
     "deepseek41": (
         (DEEPSEEK41_TABLE_TENSOR,),
