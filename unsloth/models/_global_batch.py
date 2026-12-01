@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_GLOBAL_BATCH_SIZE=<N> (opt-in): Trainer.__init__ sets gradient_accumulation_steps to
-N / (per_device_train_batch_size x data parallel ranks), nearest step count, so the global batch survives a GPU
-count change. Tensor / pipeline / context parallel peers share a batch: only data parallel ranks count."""
+"""UNSLOTH_GLOBAL_BATCH_SIZE: derive gradient accumulation from data parallel ranks; TP/PP/CP peers share a batch."""
 
 import os
 
@@ -13,7 +11,7 @@ ENV = "UNSLOTH_GLOBAL_BATCH_SIZE"
 
 
 def global_batch_gradient_accumulation(global_batch, per_device, dp):
-    """-> (gradient_accumulation_steps, resulting global batch). Rounds to the nearest step count, ties up."""
+    """Rounds to the nearest step count (ties up), minimum 1."""
     global_batch, per_device, dp = int(global_batch), int(per_device), int(dp)
     if global_batch < 1 or per_device < 1 or dp < 1:
         raise ValueError(
@@ -55,8 +53,7 @@ def _data_parallel_ranks(training_args, tp_env, environ):
 
 
 def _refresh_deepspeed_config(training_args):
-    # TrainingArguments.__post_init__ filled the DeepSpeed config from the old value; rebuild it as
-    # transformers' hyperparameter search does (a numeric ds value now mismatches and is refused there).
+    # __post_init__ filled the DeepSpeed config from the old value; rebuild as transformers' hyperparameter search does.
     from accelerate.utils import DeepSpeedPlugin
     from transformers.integrations.deepspeed import HfTrainerDeepSpeedConfig
 
@@ -70,8 +67,6 @@ def apply_global_batch_size(
     tp_env = None,
     environ = None,
 ):
-    """Before Trainer.__init__: set training_args.gradient_accumulation_steps for UNSLOTH_GLOBAL_BATCH_SIZE.
-    Returns (gradient_accumulation_steps, global batch) when it applied, else None."""
     environ = os.environ if environ is None else environ
     target = _requested(environ)
     if target is None or training_args is None:

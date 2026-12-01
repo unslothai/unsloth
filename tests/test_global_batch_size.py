@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_GLOBAL_BATCH_SIZE: gradient_accumulation_steps derived from the data parallel size (CPU, no model)."""
-
 import importlib.util
 import types
 from pathlib import Path
@@ -35,10 +33,10 @@ def _args(
         (64, 4, 2, 8, 64),
         (64, 4, 8, 2, 64),
         (64, 4, 16, 1, 64),
-        (64, 4, 32, 1, 128),  # more ranks than the batch needs: one step each
-        (60, 4, 8, 2, 64),  # 1.875 rounds to 2
-        (40, 4, 8, 1, 32),  # 1.25 rounds to 1
-        (48, 4, 8, 2, 64),  # 1.5: ties round up
+        (64, 4, 32, 1, 128),
+        (60, 4, 8, 2, 64),
+        (40, 4, 8, 1, 32),
+        (48, 4, 8, 2, 64),
         (1, 1, 1, 1, 1),
     ],
 )
@@ -68,18 +66,18 @@ def test_world_size_and_context_parallel(capsys):
     assert m.apply_global_batch_size(a, environ = env) == (8, 64)
     assert a.gradient_accumulation_steps == 8
     assert "gradient_accumulation_steps 3 -> 8" in capsys.readouterr().out
-    a = _args(context_parallel_size = 2)  # 4 ranks, 2 context parallel peers per batch: dp 2
+    a = _args(context_parallel_size = 2)
     assert m.apply_global_batch_size(a, environ = dict(env, WORLD_SIZE = "4")) == (8, 64)
     capsys.readouterr()
     a = _args()
     assert m.apply_global_batch_size(a, environ = dict(env, WORLD_SIZE = "8", RANK = "3")) == (2, 64)
-    assert capsys.readouterr().out == ""  # only rank 0 prints
+    assert capsys.readouterr().out == ""
 
 
 def test_tensor_parallel_layout_uses_its_dp():
     m = _module()
     a = _args()
-    tp_env = types.SimpleNamespace(dp = 2, tp = 4)  # 8 ranks, tp 4: two data parallel replicas
+    tp_env = types.SimpleNamespace(dp = 2, tp = 4)
     env = {"UNSLOTH_GLOBAL_BATCH_SIZE": "64", "WORLD_SIZE": "8"}
     assert m.apply_global_batch_size(a, tp_env, environ = env) == (8, 64)
 
@@ -150,5 +148,5 @@ def test_deepspeed_config_follows(ds_ga):
         assert config.config["gradient_accumulation_steps"] == 8
         assert config.config["train_batch_size"] == 16
         assert config.mismatches == []
-    else:  # a fixed ds value now disagrees: transformers refuses it at deepspeed_init
+    else:  # a fixed ds value now mismatches; transformers refuses it at deepspeed_init
         assert any("gradient_accumulation_steps" in m for m in config.mismatches)
