@@ -535,12 +535,13 @@ def capture_stdio_stderr(url: str, captured: StdioStderr):
                 sys.stderr.write(text)
         except (OSError, ValueError):
             pass
-        text = " ".join(_ANSI_ESCAPE.sub("", text).split())
-        if len(text) > _STDERR_TAIL_CHARS:
-            text = "..." + text[-_STDERR_TAIL_CHARS:]
         from utils.native_path_leases import redact_native_paths
 
-        captured.tail = redact_native_paths(text)
+        # Redact first: whitespace folding or truncation can split a registered path.
+        text = " ".join(_ANSI_ESCAPE.sub("", redact_native_paths(text)).split())
+        if len(text) > _STDERR_TAIL_CHARS:
+            text = "..." + text[-_STDERR_TAIL_CHARS:]
+        captured.tail = text
 
 
 def stdio_probe_error(url: str, detail: str, captured: StdioStderr) -> str:

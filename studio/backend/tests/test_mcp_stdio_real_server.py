@@ -209,3 +209,15 @@ def test_probe_error_is_unchanged_for_http_servers():
     captured = mcp_client.StdioStderr()
     captured.tail = "ignored"
     assert mcp_client.stdio_probe_error("https://example.com/mcp", "boom", captured) == "boom"
+
+
+def test_stderr_tail_redacts_native_paths_before_folding_whitespace(monkeypatch):
+    from utils import native_path_leases
+
+    secret = "/private/Customer  Name/model.gguf"
+    monkeypatch.setattr(native_path_leases, "_NATIVE_PATH_REDACTIONS", [secret])
+    captured = mcp_client.StdioStderr()
+    with mcp_client.capture_stdio_stderr("python server.py", captured):
+        sink = mcp_client._STDIO_STDERR.get()
+        sink.write(f"cannot read {secret}\n".encode())
+    assert captured.tail == "cannot read <native_path>"
