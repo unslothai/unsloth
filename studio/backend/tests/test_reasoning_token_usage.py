@@ -29,6 +29,7 @@ from .test_llama_cpp_tool_loop import (
     _sse,
     _usage_done,
 )
+from .test_responses_tool_passthrough import TestResponsesStreamAdapter as _ResponsesAdapter
 from .test_sf_client_tools_passthrough import (
     LOOKUP_TOOL,
     _CALL_XML,
@@ -529,3 +530,28 @@ def test_safetensors_nudge_keeps_the_dropped_attempts_reasoning(monkeypatch):
     assert not body["choices"][0]["message"].get("reasoning_content")
     assert body["usage"]["completion_tokens"] == 40
     assert body["usage"]["completion_tokens_details"]["reasoning_tokens"] > 0
+
+
+def test_gguf_responses_stream_counts_reasoning(monkeypatch):
+    _ResponsesAdapter._install_stream_mock(
+        monkeypatch,
+        [
+            {"choices": [{"index": 0, "delta": {"reasoning_content": "thinking"}}]},
+            {"choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"}]},
+            {
+                "choices": [],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 12, "total_tokens": 15},
+            },
+        ],
+    )
+    backend = inference_route.get_llama_cpp_backend()
+    backend.reasoning_tokens = lambda text, completion: min(len(text), completion)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    adapter = _ResponsesAdapter()
+    lines = adapter._stream_lines(
+        inference_route.ResponsesRequest(input = "hi", stream = True),
+        [ChatMessage(role = "user", content = "hi")],
+    )
+    [done] = adapter._payloads(lines, "response.completed")
+    assert done["response"]["usage"]["output_tokens"] == 12
+    assert done["response"]["usage"]["output_tokens_details"] == {"reasoning_tokens": 8}
