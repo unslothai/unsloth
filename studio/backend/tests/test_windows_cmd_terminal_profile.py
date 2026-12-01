@@ -546,7 +546,6 @@ def test_a_download_whose_launch_has_no_egress_rules_keeps_the_block(
 
 
 def test_an_approved_download_runs_in_the_container(windows, monkeypatch, tmp_path):
-    """An approval no longer replays cmd on the host, so the download stays contained like an unapproved one."""
     windows(bash_cap = _cap(False, MSYS), cmd_cap = _cap(True))
     monkeypatch.setattr(tools, "_reaches_host_paths", lambda kind, text: True)
     spawned, _result = _launch(

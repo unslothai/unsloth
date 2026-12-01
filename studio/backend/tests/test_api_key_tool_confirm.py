@@ -282,7 +282,6 @@ def test_operator_opt_in_restores_api_key_host_approval(monkeypatch, tmp_path, l
         mode = "auto",
     )
     assert statuses == [200]
-    # The approval grants the named paths inside the OS sandbox; it never unjails the call.
     assert launches == [("os-sandbox", "auto")]
 
 
@@ -299,7 +298,6 @@ def test_ui_session_host_approval_is_unchanged(monkeypatch, tmp_path, loop):
         mode = "auto",
     )
     assert statuses == [200]
-    # The approval grants the named paths inside the OS sandbox; it never unjails the call.
     assert launches == [("os-sandbox", "auto")]
 
 

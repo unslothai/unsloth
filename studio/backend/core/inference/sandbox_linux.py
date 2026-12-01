@@ -1000,7 +1000,6 @@ def _approved_grants(plan: ToolLaunchPlan, workdir: str) -> tuple[tuple[str, ...
             ):
                 logger.debug("approved path dropped at launch: %r", path)
                 continue
-            # Already writable inside the jail.
             if _within(path, workdir):
                 continue
             if path not in writes and path not in out:

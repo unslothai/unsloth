@@ -2919,7 +2919,6 @@ type ChatRuntimeStore = {
       computerUse?: ComputerUseAsk;
       /** The tool the approval is for: only a card naming that tool may ask or answer. */
       toolName?: string;
-      /** On High, the host paths the approved call may see inside the OS sandbox. */
       sandboxPaths?: SandboxPaths;
     }
   >;

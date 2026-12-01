@@ -144,11 +144,9 @@ def note_host_access(approval_id, tool_name, arguments) -> None:
 
 
 def sandbox_paths_for_card(tool_name, arguments, session_id, sandbox_level) -> "dict | None":
-    """On High: the host paths an approved call may read or write inside the OS sandbox, for its card."""
     if str(sandbox_level or "high").lower() != "high":
         return None
     from core.inference.tools import approval_sandbox_paths
-
     try:
         return approval_sandbox_paths(tool_name, arguments, session_id)
     except Exception:  # noqa: BLE001 - the card line is informational

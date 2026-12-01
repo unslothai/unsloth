@@ -10674,7 +10674,6 @@ _with_session_packages = os_sandbox.with_session_packages
 
 
 def _software_safeguards_launch(plan, fault: str):
-    """Prepare an unisolated launch, retaining session packages and recording *fault*."""
     full = plan.requested_mode == "full"
     return os_sandbox.PreparedSandboxLaunch(
         argv = plan.argv,
@@ -10730,7 +10729,6 @@ def _reaches_host_paths(kind: str, text: str) -> bool:
     return False
 
 
-# Per launch; a call naming more host paths than this keeps the rest hidden.
 _MAX_APPROVED_GRANTS = 32
 # A writable grant never covers a folder holding any of these: a write there runs code or swaps a key later.
 _WRITE_GRANT_BLOCKERS = frozenset(
@@ -10742,7 +10740,7 @@ _WRITE_GRANT_BLOCKERS = frozenset(
 
 
 def _host_path_operands(kind: str, text: str) -> "list[tuple[str, bool]]":
-    """The host paths that put the call in front of the user, each with whether it is written."""
+    """Host paths the call names that need approval, each with whether it is written."""
     found: "list[tuple[str, bool]]" = []
     try:
         if kind == "python":
@@ -10777,7 +10775,6 @@ def _host_path_operands(kind: str, text: str) -> "list[tuple[str, bool]]":
 
 
 def _vetted_host_grant(path: str, writing: bool) -> "str | None":
-    """The resolved file or folder to grant for one named path, or None to keep it hidden."""
     from storage.studio_db import is_denied_system_path
 
     try:
@@ -10859,7 +10856,6 @@ def _approved_host_grants(
 
 
 def _approved_grant_limitations(reads, writes, dropped) -> "tuple[str, ...]":
-    """What the approved call could see, recorded with the launch."""
     return (
         "user_approved_host_paths",
         *(f"approved_read:{path}" for path in reads),
@@ -10873,10 +10869,7 @@ def approval_sandbox_paths(
     arguments,
     session_id = None,
 ) -> "dict | None":
-    """For a High card: the host paths an approved call may read or write inside the OS sandbox.
-
-    None when the call names no host path, or no OS sandbox is known to work for the tool here.
-    """
+    """The OS-sandbox grants for a High card's approved call; None if it names no host path or no sandbox works."""
     if name not in ("python", "terminal"):
         return None
     if isinstance(arguments, str):
@@ -10933,10 +10926,7 @@ def _prepare_tool_launch(
     user_folder: bool = False,
     host_paths: "tuple[str, str] | None" = None,
 ):
-    """Fall back only when the backend is unavailable; unsafe workdirs, build failures and (outside `full`) planner errors refuse.
-
-    *host_paths* is the approved call's (kind, text), from which the granted host paths are read.
-    """
+    """Fall back only when the backend is unavailable; unsafe workdirs, build failures and (outside `full`) planner errors refuse."""
     if user_folder and plan.requested_mode == "auto":
         os_sandbox.recheck_overran_workdir(plan.workdir)
     if host_access_approved and plan.requested_mode == "auto" and _api_host_access_refused():

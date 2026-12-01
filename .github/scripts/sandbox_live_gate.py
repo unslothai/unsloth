@@ -1,13 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Fail a sandbox leg whose live confinement tests never ran.
-
-Reads pytest JUnit XML. A leg passes only when at least --min-live tests matching --live passed and no
-test skipped with a reason matching --forbid-skip (the "backend missing on this host" reasons). A leg
-documented as unable to host the backend passes --unavailable REASON instead: then no live pass is
-required, but the reason is printed so the summary says what was not proven.
-"""
+"""Fail a sandbox leg whose live confinement tests never ran (reads pytest JUnit XML)."""
 
 from __future__ import annotations
 

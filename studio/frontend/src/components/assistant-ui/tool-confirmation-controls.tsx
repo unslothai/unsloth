@@ -189,7 +189,7 @@ export function ToolConfirmationControls({
     ...(computerAsk?.risks ?? []),
     ...(computerAsk?.apps ?? []).map((app) => t("computerUse.approval.newApp", { app })),
   ];
-  // High only: an approved host-path call stays in the OS sandbox with just these paths visible.
+  // Sent only on High; hidden for disclosure and computer-use cards.
   const sandboxPaths = disclosure || computer ? undefined : confirmation?.sandboxPaths;
   const sandboxGrants = sandboxPaths
     ? [

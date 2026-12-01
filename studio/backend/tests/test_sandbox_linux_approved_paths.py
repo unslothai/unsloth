@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Host paths approved on a call's card reach the bwrap jail for that launch only."""
-
 from __future__ import annotations
 
 import os
@@ -99,7 +97,6 @@ def test_read_and_write_grants_appear_exactly_once_with_their_mode(tmp_path, out
     remount = argv.index("--remount-ro")
     for path in (read_file, read_dir, write_file):
         assert argv.index(path) < remount
-    # The writable bind lands after the remount and before the workdir binds and their protections.
     write_at = max(i for i, t in enumerate(argv) if t == "--bind-try" and argv[i + 1] == write_file)
     assert remount < write_at < argv.index("--bind")
     assert len(argv) == len(base) + 3 * 4

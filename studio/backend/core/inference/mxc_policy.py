@@ -301,14 +301,13 @@ def _approved_grant_problem(folder: str) -> str | None:
     journal = os.path.realpath(mxc_runtime.dacl_state_path())
     if _within(journal, folder):
         return "it contains the DACL restore journal"
-    # Bounded scan first, so the unbounded CREDENTIAL_FILES / reparse walk below only sees small trees.
+    # Bounded scan first, so the unbounded walk below only sees small trees.
     if os_sandbox._holds_a_nested_credential(folder):
         return "it holds a credential, a link out, or too many entries to check"
     return mxc_read_grants.ineligible_reason(folder, deep = True)
 
 
 def _approved_grants(paths) -> list[str]:
-    """Canonical folders for the user-approved paths of this launch only; a path that cannot be granted safely is dropped."""
     result: list[str] = []
     for path in paths or ():
         if not isinstance(path, str) or not path or not os.path.isabs(path):

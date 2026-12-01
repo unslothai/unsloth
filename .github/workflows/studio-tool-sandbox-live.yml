@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Runs the OS tool sandbox suites live on every standard GitHub-hosted image for public repos
-# (bubblewrap on Linux and WSL2, Seatbelt on macOS, Microsoft MXC on Windows). Each leg fails unless
-# at least one live confinement test passed there: a suite that only skipped proves nothing.
-# Aliases of a listed image (ubuntu-latest, macos-latest, windows-2025-vs2026,
-# windows-11-vs2026-arm) run the same OS image and are not repeated.
+# Each leg fails unless a live confinement test passed on it: a suite that only skipped proves nothing.
 
 name: Studio tool sandbox live
 
@@ -38,7 +34,6 @@ permissions:
 
 env:
   # pytest 9.2.0 breaks later monkeypatch undo of torch config; same cap as studio-backend-ci.yml.
-  # The rest is what the sandbox modules and tests/conftest.py import; nothing heavier.
   SANDBOX_TEST_DEPS: "'pytest<9.2' pytest-timeout structlog filelock psutil huggingface_hub httpx pydantic"
   LINUX_TESTS: tests/test_sandbox_linux*.py tests/test_sandbox_live_approved_call.py
   LINUX_LIVE: '::(test_live_|test_successive_pip_installs_in_the_jail|test_a_host_jvm_initialises_its_security_properties_inside_the_jail)'
@@ -55,8 +50,7 @@ jobs:
         os: [ubuntu-26.04, ubuntu-24.04, ubuntu-22.04, ubuntu-26.04-arm, ubuntu-24.04-arm, ubuntu-22.04-arm]
         unavailable: ['']
         include:
-          # Structurally unable: ubuntu-slim is an unprivileged container, so bwrap gets no user
-          # namespace. Run anyway so the summary shows it; the gate does not require a live pass.
+          # Structurally unable (no user namespaces in this container); run anyway so the summary shows it.
           - os: ubuntu-slim
             unavailable: 'unprivileged container without user namespaces'
     steps:
@@ -69,7 +63,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install bubblewrap and the AppArmor bwrap profile
-        # Same steps as studio-backend-ci.yml; apt retries are bounded.
+        # Same steps as studio-backend-ci.yml.
         timeout-minutes: 25
         continue-on-error: ${{ matrix.unavailable != '' }}
         env:
@@ -82,7 +76,7 @@ jobs:
           if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
             bash .github/scripts/retry-with-apt-lock.sh sudo sh -c \
               'apt-get install -y --no-install-recommends apparmor-profiles || { apt-get update && apt-get install -y --no-install-recommends apparmor-profiles; }'
-            # The package ships the profile disabled, under extra-profiles; it has to be copied in to load.
+            # The profile ships disabled under extra-profiles; copy it in to load it.
             [ -f /etc/apparmor.d/bwrap-userns-restrict ] || sudo install -m 644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ || true
             sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict || true
           fi
@@ -100,7 +94,6 @@ jobs:
         working-directory: studio/backend
         run: |
           shopt -s nullglob
-          # Word splitting expands the globs on purpose.
           # shellcheck disable=SC2206
           files=($LINUX_TESTS)
           python -m pytest -o addopts= -p no:cacheprovider -q -rs --timeout=600 \
@@ -168,8 +161,7 @@ jobs:
         os: [windows-latest, windows-11-arm]
         unavailable: ['']
         include:
-          # Structurally unable: Server 2022 is build 20348 and MXC needs build 26100 or newer.
-          # The suites still run (non-native tests must pass); no live pass is required.
+          # Server 2022 (build 20348) is below MXC's 26100 minimum; suites run, no live pass is required.
           - os: windows-2022
             unavailable: 'Windows build 20348; MXC needs build 26100 or newer'
     steps:
@@ -200,8 +192,7 @@ jobs:
           python studio/install_mxc_prebuilt.py --install-dir $dir
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::MXC install failed ($LASTEXITCODE)"; exit 1 }
           if (Test-Path -LiteralPath (Join-Path $dir 'wxc-host-prep.exe')) {
-            # No built-in container (Windows Server, or an older 26100 UBR): MXC 1.0.1 and its
-            # AppContainer tier, which needs the elevated host preparation and the opt-in.
+            # No built-in container (Server, or an older 26100 UBR): MXC 1.0.1 needs its AppContainer tier and opt-in.
             python studio/install_mxc_prebuilt.py --install-dir $dir --prepare-host
             if ($LASTEXITCODE -ne 0) { Write-Host "::error::MXC host preparation failed ($LASTEXITCODE)"; exit 1 }
             $legacy = python -c "import sys; sys.path.insert(0, 'studio'); from backend.core.inference import mxc_runtime; print(mxc_runtime.LEGACY_PIN.version)"
@@ -209,7 +200,6 @@ jobs:
             'UNSLOTH_MXC_ALLOW_DACL_FALLBACK=1' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
             Write-Host "MXC $legacy with the AppContainer tier"
           }
-          # The native tests copy this runtime into each test's isolated Studio home.
           "UNSLOTH_MXC_NATIVE_PACKAGE=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Windows sandbox suites

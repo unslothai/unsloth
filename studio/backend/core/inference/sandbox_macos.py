@@ -553,7 +553,6 @@ def _overlaps(path: str, roots: "tuple[str, ...]") -> bool:
 
 
 def _approved_grants(paths: "tuple[str, ...]", *, refused: "tuple[str, ...]") -> tuple[str, ...]:
-    """Per-launch grants; a path the profile cannot express, or one overlapping a deny, is dropped (the call stays jailed for it)."""
     home = os.path.realpath(os.path.expanduser("~"))
     kept: list[str] = []
     for path in dict.fromkeys(paths):
@@ -617,7 +616,6 @@ def _build_profile(
     approved_read_paths: tuple[str, ...] = (),
     approved_write_paths: tuple[str, ...] = (),
 ) -> str:
-    # This launch only: what the user approved on the card, vetted by tools.py and again here.
     state = studio_state_roots()
     granted_writes = _approved_grants(
         approved_write_paths, refused = (*state, *runtime_paths, *developer_paths)

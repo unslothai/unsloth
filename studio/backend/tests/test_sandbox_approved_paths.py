@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An approved host-path call on High stays in the OS sandbox with only the named paths granted."""
-
 from __future__ import annotations
 
 import os
@@ -25,7 +23,6 @@ def _grants_under_tmp(tmp_grants_allowed):
 
 @pytest.fixture
 def host(tmp_path, monkeypatch):
-    """A fake home with credentials and a data folder, neither under a silent root."""
     home = tmp_path / "home" / "alice"
     (home / ".ssh").mkdir(parents = True)
     (home / ".ssh" / "id_rsa").write_text("key\n")
@@ -50,7 +47,6 @@ def host(tmp_path, monkeypatch):
 
 
 def _jailed(monkeypatch, workdir):
-    """Stub the OS sandbox: record each plan and hand back an isolated launch that runs nothing."""
     planned: list = []
 
     def prepare(plan):

@@ -30,7 +30,6 @@ def _planted_workdir(tmp_path):
 
 
 def test_an_approved_host_path_launch_stays_in_the_os_sandbox(tmp_path, monkeypatch):
-    """Approval grants the named paths inside the jail; it never moves the launch onto the host."""
     workdir = _planted_workdir(tmp_path)
     planned = []
 

@@ -208,8 +208,7 @@ class ToolLaunchPlan:
     cancel_event: Any = None
     # Network only through a per-call proxy that refuses metadata and local addresses; unhonoured if unsupported.
     egress_proxy: bool = False
-    # Host paths the user approved on this call's card, granted inside the OS sandbox for this launch only
-    # (absolute, already resolved and vetted by tools.py; files or folders). Never inferred by a backend.
+    # Host paths the user approved for this launch only, vetted by tools.py; a backend never infers them.
     approved_read_paths: tuple[str, ...] = ()
     approved_write_paths: tuple[str, ...] = ()
 

@@ -24,7 +24,6 @@ _WRITE = "(allow file-write* "
 
 @pytest.fixture
 def host(monkeypatch, tmp_path):
-    """A fake home, Studio state root and runtime, all real directories under tmp_path."""
     home = tmp_path / "home"
     state = tmp_path / "studio_state"
     runtime = tmp_path / "runtime"
@@ -289,7 +288,6 @@ def test_live_an_approved_read_works_and_a_sibling_is_denied(tmp_path):
     other = _run(workdir, f"cat {shlex.quote(sibling)}", read = (approved,))
     assert other.returncode != 0 and "SIBLING_CONTENT" not in other.stdout
 
-    # Read-only: writing the approved file is still refused.
     write = _run(workdir, f"echo X > {shlex.quote(approved)}", read = (approved,))
     assert write.returncode != 0
     with open(approved) as handle:

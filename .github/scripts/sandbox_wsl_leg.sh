@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Runs as root inside a freshly imported WSL2 distro: installs bubblewrap and the Linux sandbox test
-# dependencies, then runs the bwrap suites as an unprivileged user, as Studio runs under WSL.
-# Usage: sandbox_wsl_leg.sh <checkout path inside WSL> <output dir inside WSL> <test globs...>
+# Runs the bwrap suites as an unprivileged user, as Studio does under WSL.
 set -euo pipefail
 src="$1"
 out="$2"

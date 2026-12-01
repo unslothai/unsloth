@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Approved host paths join one MXC launch's grants, never the persistent read-grant cache."""
 
 from __future__ import annotations
 
@@ -81,7 +80,6 @@ def test_empty_approvals_change_nothing(tmp_path, as_windows):
     request = mxc_policy.build_launch_request(plan, run_id = "r")
     assert _filesystem(request)["readwritePaths"] == [os.path.realpath(plan.workdir)]
     assert request["approvedGrants"] == []
-    # A plan built before the fields existed gives the same policy.
     legacy = mxc_policy.build_launch_request(
         os_sandbox.ToolLaunchPlan(
             argv = plan.argv, workdir = plan.workdir, env = plan.env, execution_kind = "python"
@@ -274,7 +272,6 @@ def test_native_approved_read_and_write_hold_for_one_launch(tmp_path):
     assert proc.returncode == 0, output
     assert (writes / "out.txt").read_text() == "w"
     assert not (reads / "new.txt").exists()
-    # The next launch without approvals cannot read the folder.
     plain = replace(
         plan,
         argv = (sys.executable, "-c", f"open({str(reads / 'sales.csv')!r}).read()"),
