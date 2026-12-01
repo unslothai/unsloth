@@ -630,6 +630,8 @@ def run_hires(
                     "source_driven": False,
                     "condition_pixels": 0,
                     "controlnet": False,
+                    # the refine pass carries no reference images, so no reference K/V cache
+                    "persistent_mib": 0,
                 }
             )
         except ImageActivationShortfallError as exc:
@@ -672,6 +674,7 @@ def run_hires(
         refine_s = 0.0
         upscale_info: dict = {}
         refine_negative: Optional[str] = None
+        warmup = bool(base.get("warmup_render"))
         state = getattr(backend, "_state", None)
         keep_resident = state is not None and getattr(state, "offload_policy", "none") in (
             None,
@@ -753,6 +756,8 @@ def run_hires(
                     f"Hires fix refine pass at {target[0]}x{target[1]}: {exc}"
                 ) from exc
             refined.extend(out["images"])
+            # a refine pass can engage the deferred compile inline
+            warmup = warmup or bool(out.get("warmup_render"))
             placements.append(out.get("denoiser_offload"))
             refine_s += time.perf_counter() - t_ref
             if out.get("negative_prompt") and not refine_negative:
@@ -760,6 +765,7 @@ def run_hires(
     result = dict(base)
     result["images"] = refined
     result["denoiser_offload"] = agreed_placement(placements)
+    result["warmup_render"] = warmup
     if refine_negative and not result.get("negative_prompt"):
         # Hires CFG engaged a negative the base pass's guidance left off; the recipe must still carry it.
         result["negative_prompt"] = refine_negative

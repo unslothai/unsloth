@@ -563,6 +563,9 @@ def normalize_model_override(
     if _coerce_bool(payload.get("mlx_fast_verify")):
         entry["mlx_fast_verify"] = True
 
+    if _coerce_bool(payload.get("mlx_preserve_dtype")):
+        entry["mlx_preserve_dtype"] = True
+
     from core.inference.npu_flm_args import NPU_IMG_PRE_RESIZE_MAX, NPU_POWER_MODES
 
     if payload.get("npu_power_mode") in NPU_POWER_MODES:
@@ -694,6 +697,9 @@ def model_override_load_kwargs(override: dict[str, Any], *, is_gguf: bool) -> di
     elif not is_gguf and override.get("load_in_4bit") is False:
         kwargs["load_in_4bit"] = False
 
+    if not is_gguf and override.get("mlx_preserve_dtype"):
+        kwargs["mlx_preserve_dtype"] = True
+
     max_seq_length = resolve_fit_max_seq_length(override, is_gguf = is_gguf)
     if max_seq_length is not None:
         kwargs["max_seq_length"] = max_seq_length
@@ -740,16 +746,16 @@ def model_override_load_kwargs(override: dict[str, Any], *, is_gguf: bool) -> di
     if mlx_kv_quant:
         kwargs["mlx_kv_quant"] = mlx_kv_quant
 
+    # MLX reads the micro-batch as its prefill step, the batch as its cap on a batched prefill and
+    # cache_ram as its prompt cache size.
+    for key in ("n_batch", "n_ubatch", "cache_ram"):
+        if override.get(key) is not None:
+            kwargs[key] = override[key]
     if is_gguf:
-        if override.get("n_batch") is not None:
-            kwargs["n_batch"] = override["n_batch"]
-        if override.get("n_ubatch") is not None:
-            kwargs["n_ubatch"] = override["n_ubatch"]
         for key in (
             "load_mode",
             "spec_draft_cache_type",
             "ctx_checkpoints",
-            "cache_ram",
             "engram_precision",
         ):
             if override.get(key) is not None:

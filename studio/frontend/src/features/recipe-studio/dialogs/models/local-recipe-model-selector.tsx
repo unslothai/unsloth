@@ -18,6 +18,12 @@ import {
   listGgufVariants,
   listLocalModels,
 } from "@/features/chat";
+import {
+  compactHaystackHasTerms,
+  compactSearchHaystack,
+  compactSearchTerms,
+  createHaystackCache,
+} from "@/lib/search-match";
 import { cn } from "@/lib/utils";
 import { RefreshGlyph } from "@/lib/refresh-icon";
 import { Link } from "@tanstack/react-router";
@@ -44,9 +50,15 @@ type LocalRecipeModelSelectorProps = {
   className?: string;
 };
 
-function normalizeForSearch(value: string): string {
-  return value.toLowerCase().replace(/[\s_.-]/g, "");
-}
+const localModelHaystack = createHaystackCache(
+  (model: LocalModelInfo) => [
+    model.id,
+    model.display_name,
+    model.model_id,
+    model.path,
+  ],
+  compactSearchHaystack,
+);
 
 function hasGgufSuffix(value: string | null | undefined): boolean {
   return GGUF_SUFFIX_PATTERN.test(value ?? "");
@@ -538,16 +550,13 @@ export function LocalRecipeModelSelector({
   );
 
   const filteredModels = useMemo(() => {
-    const needle = normalizeForSearch(query.trim());
-    if (!needle) {
+    const terms = compactSearchTerms(query);
+    if (terms.length === 0) {
       return models;
     }
-    return models.filter((model) => {
-      const haystack = normalizeForSearch(
-        `${model.id} ${model.display_name} ${model.model_id ?? ""} ${model.path}`,
-      );
-      return haystack.includes(needle);
-    });
+    return models.filter((model) =>
+      compactHaystackHasTerms(localModelHaystack(model), terms),
+    );
   }, [models, query]);
 
   const selectModel = useCallback(
