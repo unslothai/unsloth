@@ -1352,7 +1352,10 @@ class AnthropicPassthroughEmitter:
                 )
 
         if finish_reason:
-            self._stop_reason = openai_finish_to_anthropic_stop(finish_reason)
+            # OpenAI and vLLM finish a forced named tool with "stop". A missing finish or content_filter
+            # can leave the arguments cut off, so neither may ask the client to run the call.
+            had_tool_calls = finish_reason == "stop" and bool(self._tool_call_states)
+            self._stop_reason = openai_finish_to_anthropic_stop(finish_reason, had_tool_calls)
 
         return events
 
@@ -1368,9 +1371,8 @@ class AnthropicPassthroughEmitter:
                     events.extend(self._emit_text_delta(value))
                 elif kind == "tool_call":
                     events.extend(self._emit_healed_tool_use(value))
-        if (self._healed_tool_use or self._tool_call_states) and self._stop_reason != "max_tokens":
-            # A call must stop for tool use, as the non-streaming reply does: OpenAI and vLLM finish a forced
-            # named tool with "stop". A truncation still wins (its arguments may be incomplete).
+        if self._healed_tool_use and self._stop_reason != "max_tokens":
+            # A promoted call must stop for tool use; a truncation still wins (its arguments may be incomplete).
             self._stop_reason = "tool_use"
         if self._current_block_type is not None:
             events.append(self._close_current_block())
