@@ -409,12 +409,18 @@ def test_engage_declines_a_companion_split_and_load_time_loras(monkeypatch):
     )
     assert tp2.engage_for_plan(pipe, split) is split
     plan = _plan_cls()()
+    # UNSLOTH_DIFFUSION_TP_LORA=0: a load naming adapters keeps the normal plan
+    monkeypatch.setenv(tp2.TP_LORA_ENV, "0")
     assert tp2.engage_for_plan(pipe, plan, loras = [("style", 0.8)]) is plan
     assert calls == []
     assert (
         tp2.engage_for_plan(pipe, plan, loras = [("style", 0.0)]) is not plan
     )  # a zero weight names no adapter
     assert calls == [1]
+    # default: the shards carry request-time adapters (lora_view), so naming them does not keep the plan
+    monkeypatch.delenv(tp2.TP_LORA_ENV)
+    assert tp2.engage_for_plan(pipe, plan, loras = [("style", 0.8)]) is not plan
+    assert calls == [1, 1]
 
 
 def test_cfg_replica_declines_a_tensor_parallel_denoiser():
@@ -479,7 +485,8 @@ def test_fp16_tp_forward_stays_fp16_and_matches(monkeypatch):
     torch.testing.assert_close(a.float(), b.float(), rtol = 2e-2, atol = 2e-2)
 
 
-def test_lora_is_blocked_under_tp_and_peft_cannot_see_the_shards():
+def test_lora_is_blocked_under_tp_and_peft_cannot_see_the_shards(monkeypatch):
+    monkeypatch.setenv(tp2.TP_LORA_ENV, "0")  # the kill switch: no skeleton, adapters refused
     if os.environ.get("UNSLOTH_TP2_REQUIRE_REAL_MODEL") == "1":
         import peft
     else:
@@ -494,8 +501,12 @@ def test_lora_is_blocked_under_tp_and_peft_cannot_see_the_shards():
     with pytest.raises(ValueError):
         peft.inject_adapter_in_model(cfg, m)  # the reason render-time adapters are refused under TP
     reason = tp2.lora_block_reason(SimpleNamespace(transformer = m))
-    assert reason and tp2.TP_ENV in reason
+    assert reason and tp2.TP_ENV in reason and tp2.TP_LORA_ENV in reason
     assert tp2.lora_block_reason(SimpleNamespace(transformer = _tiny(layers = 1))) is None
+    monkeypatch.delenv(tp2.TP_LORA_ENV)
+    assert (
+        tp2.lora_block_reason(SimpleNamespace(transformer = m)) is None
+    )  # default: lora_view carries them
 
 
 def test_comm_choice_prefers_nccl_within_the_margin():
