@@ -419,12 +419,11 @@ def test_dflash_compute_reserve_covers_the_measurement_without_double_counting(d
     assert reserve - max(_DFLASH_MEASURED_COMPUTE_MIB.values()) < 8
 
 
-@pytest.mark.parametrize("extras, n_cpu_moe", [(["-ot", "exps=CPU"], None), ([], 4)])
-def test_a_skipped_nextn_block_keeps_the_expert_placement(tmp_path, monkeypatch, extras, n_cpu_moe):
-    """MTP off: the tensor table still matched the file with the skipped NextN block's bytes in it,
-    so on a real model (block far above the header slack) the experts on the CPU went unplaced."""
+@pytest.fixture
+def nextn_estimate(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
+    import core.inference.offload_layout as ol
     import routes.inference as ri
     from core.inference.llama_cpp import LlamaCppBackend
 
@@ -443,25 +442,64 @@ def test_a_skipped_nextn_block_keeps_the_expert_placement(tmp_path, monkeypatch,
     file_bytes = path.stat().st_size
     monkeypatch.setattr(ri, "_gguf_resident_file_gb", lambda cfg, **kw: file_bytes / 1024**3)
     monkeypatch.setattr(ri, "_estimate_host_has_no_gpu", lambda: False)
-    monkeypatch.setattr(ri, "_embedded_mtp_engages", lambda *a, **k: False)
     monkeypatch.setattr(LlamaCppBackend, "probe_build_number", classmethod(lambda cls, *a: 10300))
     # Scaled down with the model: the real block is hundreds of MiB against a 64 MiB slack.
     monkeypatch.setattr(ri, "_TENSOR_TABLE_HEADER_SLACK", MIB)
+    place_weights, placements = ol.place_weights, []
 
-    def estimate(extras, n_cpu_moe):
+    def place(*args, **kwargs):
+        placements.append(place_weights(*args, **kwargs))
+        return placements[-1]
+
+    monkeypatch.setattr(ol, "place_weights", place)
+
+    def estimate(
+        extras = (),
+        n_cpu_moe = None,
+        gpu_layers = 99,
+        mtp = False,
+    ):
+        monkeypatch.setattr(ri, "_embedded_mtp_engages", lambda *a, **k: mtp)
         ri._estimate_files_cache.clear()
-        return ri._gguf_memory_breakdown(
+        breakdown = ri._gguf_memory_breakdown(
             config,
             str(path),
             n_ctx = 512,
-            speculative_type = "off",
+            speculative_type = "draft-mtp" if mtp else "off",
             gpu_memory_mode = "manual",
-            gpu_layers = 99,
-            llama_extra_args = extras,
+            gpu_layers = gpu_layers,
+            llama_extra_args = list(extras),
             n_cpu_moe = n_cpu_moe,
         )
+        return breakdown, placements[-1]
 
-    placed = estimate(extras, n_cpu_moe)
+    return estimate
+
+
+@pytest.mark.parametrize("extras, n_cpu_moe", [(["-ot", "exps=CPU"], None), ([], 4)])
+def test_a_skipped_nextn_block_keeps_the_expert_placement(nextn_estimate, extras, n_cpu_moe):
+    """MTP off: the tensor table still matched the file with the skipped NextN block's bytes in it,
+    so on a real model (block far above the header slack) the experts on the CPU went unplaced."""
+    placed, _ = nextn_estimate(extras, n_cpu_moe)
     assert not placed.placement_unmodelled
     # 16 MiB of trunk experts go to the host; one block's 4 MiB is staged back for prompt processing.
-    assert estimate([], None).gpu_bytes - placed.gpu_bytes == 12 * MIB
+    assert nextn_estimate()[0].gpu_bytes - placed.gpu_bytes == 12 * MIB
+
+
+_HEAD, _TRUNK, _NEXTN = 4 * 4096, 4 * (64 + MIB), 4 * (8192 + 2 * MIB)
+
+
+@pytest.mark.parametrize(
+    "mtp, gpu_layers, expected",
+    [
+        (False, 2, _HEAD),
+        (False, 3, _HEAD + _TRUNK),
+        (True, 2, _HEAD + _NEXTN),
+        (True, 6, _HEAD + _NEXTN + 4 * _TRUNK),
+    ],
+)
+def test_the_nextn_block_takes_a_gpu_layer_and_weighs_only_with_mtp(
+    nextn_estimate, mtp, gpu_layers, expected
+):
+    _, placement = nextn_estimate(gpu_layers = gpu_layers, mtp = mtp)
+    assert placement.device_bytes == expected
