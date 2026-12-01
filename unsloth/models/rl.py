@@ -4760,6 +4760,14 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             logger.info(
                 f"Unsloth: Could not add the shared-prefix forward to {RLTrainer_name}: {e}"
             )
+    if trainer_file == "reward_trainer":
+        try:
+            from .dpo_prefix_share import wrap_reward_trainer
+            wrap_reward_trainer(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+        except Exception as e:
+            logger.info(
+                f"Unsloth: Could not add the shared-prefix forward to {RLTrainer_name}: {e}"
+            )
 
 
 # The AST fused-head forward ignores UNSLOTH_RETURN_HIDDEN_STATES; unwrapped, these trainers score full logits.
