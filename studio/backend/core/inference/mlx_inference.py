@@ -5009,7 +5009,6 @@ def _make_mlx_raw_logprob_recorder():
 @functools.cache
 def _byte_level_values():
     from transformers.convert_slow_tokenizer import bytes_to_unicode
-
     return {char: value for value, char in bytes_to_unicode().items()}
 
 
