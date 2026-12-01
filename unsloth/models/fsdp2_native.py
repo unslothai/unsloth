@@ -89,8 +89,7 @@ class FSDP2Config:
     # None = auto: frozen weights stay replicated if one GPU fits; else reshard all but last.
     reshard_after_forward: Optional[Union[bool, int]] = None
     cpu_offload: bool = False  # CPUOffloadPolicy
-    # With cpu_offload: offload only the last N decoder units (None = every unit and the root). The rest
-    # keep their shards, gradients and optimizer step on the GPU (env UNSLOTH_FSDP2_CPU_OFFLOAD_UNITS).
+    # Offload only the last N decoder units; the rest and the root stay on the GPU. None = all.
     cpu_offload_units: Optional[int] = None
     mesh: Optional[object] = None  # DeviceMesh; None = 1-D over WORLD_SIZE
     # "cpu": shard on a CPU mesh (gloo) even with CUDA present (TrainingArguments(use_cpu = True)).

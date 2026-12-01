@@ -320,7 +320,6 @@ def shard_model_layout(
     layout,
     mesh = None,
     offload_policy = None,
-    offload_units = None,
     ignored_params = None,
     extra_units = (),
     fully_shard_fn = None,
@@ -329,6 +328,7 @@ def shard_model_layout(
     forward_prefetch = 0,
     backward_prefetch = 0,
     shard_kwargs = None,
+    offload_units = None,
 ):
     """fully_shard each unit then the root following `layout`. Returns the units that were wrapped.
 
