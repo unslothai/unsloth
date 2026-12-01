@@ -22,8 +22,8 @@ the part that does not fit, once per step with layer-major GA (Kaggle 2x T4, Qwe
 A mixture-of-experts LoRA / QLoRA load that does not fit under DDP takes expert parallel instead of FSDP2 or
 block swap (UNSLOTH_EP_SIZE = ep, UNSLOTH_FSDP2=0) when each rank holding 1 / ep of the routed experts fits:
 ep is the largest size dividing the world and the config's routed expert count with at least 2 experts per rank
-(ep_native.ep_size_for), on one node, for a model family with an expert parallel parity run, a 16-bit or
-bitsandbytes checkpoint, and none of what the expert parallel loader refuses (fast_inference, offload_layers,
+(ep_native.ep_size_for), on one node, on transformers 5 (fused experts), for a model family with an expert
+parallel parity run, a 16-bit or bitsandbytes checkpoint, and none of what the expert parallel loader refuses (fast_inference, offload_layers,
 load_in_8bit, float8_training, full finetuning, an adapter or QAT load, a PEFT adapter repo); anything else keeps
 the choice above. UNSLOTH_PARALLEL_AUTO_EP=0 turns it off. A load that fits under DDP stays DDP.
 """
@@ -932,6 +932,16 @@ def _ep_auto_enabled():
     return str(os.environ.get(EP_AUTO, "")).strip().lower() not in _FALSY
 
 
+def _fused_experts_transformers():
+    """transformers 5+, whose MoE experts are fused tensors that expert parallel shards in place. 4.x keeps one
+    module per expert; its expert parallel exchange runs per expert and is not measured against FSDP2 / block swap."""
+    try:
+        import transformers
+        return int(str(transformers.__version__).split(".")[0]) >= 5
+    except Exception:
+        return False
+
+
 def _routed_experts(name, call, revision):
     """The config's routed expert count (num_experts / num_local_experts / n_routed_experts), None if not MoE."""
     config = _config(name, call, revision)
@@ -985,6 +995,8 @@ def _ep_probe(probe, call, name, revision, tensors, model_types, base, sizing, w
     family = next((t for t in model_types if t in _EP_AUTO_FAMILIES), None)
     if why is None and family is None:
         why = f"no expert parallel parity run covers {model_types[0] if model_types else 'this model'}"
+    if why is None and not _fused_experts_transformers():
+        why = "transformers 4.x keeps one module per expert (expert parallel is measured on transformers 5 only)"
     if why is None and any(dt.startswith("F8") or dt == "I32" for _, dt, _ in tensors):
         why = "FP8 / int32-packed checkpoints are not sized for expert parallel"
     if why is None:

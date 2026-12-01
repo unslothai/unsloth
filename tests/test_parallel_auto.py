@@ -1575,6 +1575,7 @@ def _ep_env(
     mp.setattr(auto, "_config", lambda name, call, revision: config, raising = False)
     _stub_loader_facts(auto, mp.setattr, model_types = (model_type,))
     mp.setattr(auto, "_local_world", lambda: local_world, raising = False)
+    mp.setattr(auto, "_fused_experts_transformers", lambda: True, raising = False)
 
 
 def _ep_load(auto, repo, **kwargs):
@@ -1702,6 +1703,15 @@ def test_ep_blockers_keep_todays_choice(clean, setup, kwargs, why):
     got, reason = _ep_load(auto, "Qwen/Qwen3-30B-A3B", **kwargs)
     assert got == "fsdp2" and "UNSLOTH_EP_SIZE" not in os.environ, reason
     assert f"no expert parallel: {why}" in reason, reason
+
+
+def test_ep_not_picked_on_transformers_4(clean):
+    mp, _, auto = clean
+    _ep_env(mp, auto, "Qwen/Qwen3-30B-A3B", budget_gib = 24)
+    mp.setattr(auto, "_fused_experts_transformers", lambda: False)
+    choice, reason = _ep_load(auto, "Qwen/Qwen3-30B-A3B")
+    assert choice != "ep" and "UNSLOTH_EP_SIZE" not in os.environ, reason
+    assert "transformers 4.x" in reason, reason
 
 
 def test_ep_load_refusal_reasons(clean):
