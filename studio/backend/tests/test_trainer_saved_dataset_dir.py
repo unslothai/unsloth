@@ -208,7 +208,6 @@ def test_a_url_chain_in_a_saved_dataset_path_is_refused(tmp_path, where):
 def test_a_saved_manifest_naming_a_share_is_refused_before_any_probe(
     tmp_path, monkeypatch, where, share
 ):
-    # On Windows the join keeps the share, and is_file / resolve on it already sign in over SMB.
     from datasets import Dataset, DatasetDict
     from utils.datasets.saved import load_saved_dataset
 

@@ -313,7 +313,6 @@ def _row_images(row: dict) -> list:
     if images is None:
         return []
     try:
-        # A row's path is dataset content: on Windows a share there would open SMB (NTLM sign-in).
         from unsloth_zoo.vision_utils import _refuse_network_share_image
     except ImportError:
         _refuse_network_share_image = None

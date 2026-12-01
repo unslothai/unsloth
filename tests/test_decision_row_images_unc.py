@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Clef training must not open a Windows network share a dataset row names as an image (SMB, NTLM leak)."""
-
 import ast
 import io
 import json
@@ -27,7 +25,6 @@ def _row_images(fake_zoo):
 
 @pytest.fixture
 def windows_zoo(monkeypatch):
-    # unsloth_zoo's share rule with its Windows branch forced on.
     def _is_network_share(path):
         p = path.replace("\\", "/")
         if p[:5].lower() == "file:":

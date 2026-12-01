@@ -40,7 +40,7 @@ def _is_saved_dataset_dict(path: Path) -> bool:
 
 
 def _refuse_share_entry(path: Path, entry) -> None:
-    # Joined onto the folder, a manifest's share path replaces it: on Windows any probe signs in over SMB.
+    # Joining a share path replaces the folder; on Windows probing it signs in over SMB.
     from utils.paths.path_utils import is_network_or_device_path
     if isinstance(entry, str) and is_network_or_device_path(entry):
         raise ValueError(f"saved dataset at {path} refers to a network or device path")
