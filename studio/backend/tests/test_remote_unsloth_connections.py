@@ -37,7 +37,7 @@ _FRAMES = [
         "browser_action": {"kind": "open"},
     },
     {"type": "tool_end", "tool_name": "python", "result": "4"},
-    {"choices": [{"index": 0, "delta": {"content": "The answer is 4."}}]},
+    {"choices": [{"index": 0, "delta": {"content": "The answer\u2028is 4."}}]},
     {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
 ]
 
@@ -72,7 +72,11 @@ def _remote_handler(handshake):
                 self._send(200, b'{"resolved":true}', "application/json")
                 return
             frames = _FRAMES if body.get("enable_tools") else _FRAMES[3:]
-            sse = "".join(f"data: {json.dumps(f)}\n\n" for f in frames) + "data: [DONE]\n\n"
+            # Unescaped U+2028 as a JSON serializer may send it, and the heartbeat a long tool sends.
+            sse = ": tool-heartbeat\n\n" + "".join(
+                f"data: {json.dumps(f, ensure_ascii = False)}\n\n" for f in frames
+            )
+            sse += "data: [DONE]\n\n"
             self._send(200, sse.encode(), "text/event-stream")
 
     return _Remote
@@ -105,6 +109,7 @@ def _chat(
 ):
     remote_unsloth._probe_cache.clear()
     frames: list[dict] = []
+    raw: list[str] = []
     with _Server(handler = _remote_handler(handshake)) as server:
         payload = ChatCompletionRequest(
             provider_type = provider_type,
@@ -123,7 +128,8 @@ def _chat(
             response = await ri._proxy_to_external_provider(payload, _request(ui_events))
             async for part in response.body_iterator:
                 text = part.decode() if isinstance(part, bytes) else part
-                for line in text.splitlines():
+                raw.append(text)
+                for line in text.split("\n"):
                     data = line[len("data:") :].strip() if line.startswith("data:") else ""
                     if data and data != "[DONE]":
                         frames.append(json.loads(data))
@@ -131,11 +137,12 @@ def _chat(
         _run(go)
         chats = [b for b in server.bodies if b["_path"].endswith("/chat/completions")]
         assert chats, "the route never reached the remote"
-        return frames, chats[-1]
+        return frames, chats[-1], "".join(raw)
 
 
 def test_tools_run_on_a_remote_that_advertises_them():
-    frames, body = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE)
+    frames, body, raw = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE)
+    assert ": tool-heartbeat" in raw
     assert body["enable_tools"] is True
     assert body["_headers"]["x-unsloth-events"] == "1"
     # Nothing local is offered as a schema: the remote picks and runs its own tools.
@@ -150,7 +157,7 @@ def test_tools_run_on_a_remote_that_advertises_them():
     assert frames[0]["approval_id"] == "appr-1"
     assert "browser_action" not in frames[1]
     assert any(
-        c.get("delta", {}).get("content") == "The answer is 4."
+        c.get("delta", {}).get("content") == "The answer\u2028is 4."
         for f in frames
         for c in f.get("choices", [])
     )

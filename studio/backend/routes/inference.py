@@ -32645,6 +32645,8 @@ async def _proxy_to_external_provider(
             api_type = api_type,
             **({"extra_headers": extra_headers} if extra_headers else {}),
         )
+        if extra_headers:
+            relay_client.set_header_context(payload.thread_id, model)
         relay_headers = relay_client._chat_headers(payload.thread_id)
         if await remote_unsloth.remote_runs_tools(_external_http_client(), base_url, relay_headers):
             return _relay_to_remote_unsloth(

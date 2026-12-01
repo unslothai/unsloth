@@ -17,6 +17,7 @@ from typing import Any, AsyncIterator, Callable, Optional
 import httpx
 
 from core.inference.external_provider import _native_server_path
+from core.inference.http_stream import aiter_sse_lines
 
 REMOTE_UNSLOTH_PROVIDER_TYPE = "unsloth_studio"
 PROTOCOL_VERSION = 1
@@ -161,7 +162,7 @@ def _error_message(status_code: int, text: str) -> str:
 async def stream_remote_chat(
     http: httpx.AsyncClient, base_url: str, headers: dict, body: dict, timeout: httpx.Timeout
 ) -> AsyncIterator[str]:
-    """Yields the remote's SSE ``data:`` lines unchanged."""
+    """Yields the remote's SSE data and comment lines unchanged."""
     async with http.stream(
         "POST",
         chat_url(base_url),
@@ -173,8 +174,9 @@ async def stream_remote_chat(
         if response.status_code != 200:
             text = (await response.aread()).decode("utf-8", "replace")
             raise RemoteUnslothError(_error_message(response.status_code, text))
-        async for line in response.aiter_lines():
-            if line.startswith("data:"):
+        # Comment lines carry the tool heartbeats that keep a durable run's lease alive.
+        async for line in aiter_sse_lines(response):
+            if line.startswith(("data:", ":")):
                 yield line
 
 
