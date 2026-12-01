@@ -82,7 +82,11 @@ def pertap_conv3d(
     """``F.conv3d`` (zero padding) as one Conv2d per temporal tap, chunked over output frames.
 
     Taps that read temporal padding are skipped (they contribute zero), so no frame-axis pad is built. Each tap's Conv2d
-    output is summed into an fp32 accumulator, bias added once in fp32, then cast to ``x.dtype``."""
+    output is summed into an fp32 accumulator, bias added once in fp32, then cast to ``x.dtype``.
+
+    fp16: each tap's Conv2d still runs in fp16 (the measured MPS speed), but a single tap can round past fp16's range
+    where the fp32 sum of all taps is finite (two taps at +Inf and -Inf sum to NaN, stock Conv3d gives the finite
+    value). A chunk whose fp32 sum is not finite is recomputed with fp32 Conv2d taps, so only that case pays for it."""
     import torch
     import torch.nn.functional as F
 
@@ -98,17 +102,20 @@ def pertap_conv3d(
     out = torch.empty((B, O, max(tout, 0), max(ho, 0), max(wo, 0)), device = x.device, dtype = x.dtype)
     if tout <= 0 or ho <= 0 or wo <= 0:
         return out
+    acc_dtype = torch.promote_types(x.dtype, torch.float32)  # fp32, or fp64 for fp64 input
+    recheck = x.dtype == torch.float16
     frame_bytes = max(
-        B * C * H * W * x.element_size(),  # one input frame copy
+        # one input frame copy (fp16: as the fp32 copy of the recompute)
+        B * C * H * W * (4 if recheck else x.element_size()),
         B * O * ho * wo * 4,  # one fp32 accumulator frame (>= the Conv2d output frame)
         1,
     )
     chunk = max(1, min(tout, int(chunk_bytes) // frame_bytes))
     taps = [weight[:, :, k].contiguous() for k in range(kt)]
-    acc_dtype = torch.promote_types(x.dtype, torch.float32)  # fp32, or fp64 for fp64 input
+    taps32 = None
     bias32 = None if bias is None else bias.to(acc_dtype).view(1, 1, -1, 1, 1)
-    for t0 in range(0, tout, chunk):
-        n = min(tout, t0 + chunk) - t0
+
+    def _chunk(t0: int, n: int, tap_weights: list, compute_dtype: Any) -> Any:
         acc = None
         for k in range(kt):
             # output j reads input frame j * st + k * dt - pt; keep the j whose frame exists
@@ -120,8 +127,11 @@ def pertap_conv3d(
                 continue
             i_lo = j_lo * st + offset
             frames = x[:, :, i_lo : i_lo + st * (m - 1) + 1 : st]  # (B, C, m, H, W)
-            frames = frames.transpose(1, 2).reshape(B * m, C, H, W)
-            y = F.conv2d(frames, taps[k], None, (sh, sw), (ph, pw), (dh, dw), groups)
+            frames = frames.transpose(1, 2)
+            if frames.dtype != compute_dtype:
+                frames = frames.to(compute_dtype, memory_format = torch.contiguous_format)
+            frames = frames.reshape(B * m, C, H, W)
+            y = F.conv2d(frames, tap_weights[k], None, (sh, sw), (ph, pw), (dh, dw), groups)
             del frames
             y = y.view(B, m, O, ho, wo)
             if acc is None and m == n:
@@ -133,6 +143,16 @@ def pertap_conv3d(
             del y
         if acc is None:
             acc = torch.zeros((B, n, O, ho, wo), device = x.device, dtype = acc_dtype)
+        return acc
+
+    for t0 in range(0, tout, chunk):
+        n = min(tout, t0 + chunk) - t0
+        acc = _chunk(t0, n, taps, x.dtype)
+        if recheck and not bool(torch.isfinite(acc).all()):
+            del acc
+            if taps32 is None:
+                taps32 = [t.to(acc_dtype) for t in taps]
+            acc = _chunk(t0, n, taps32, acc_dtype)
         if bias32 is not None:
             acc.add_(bias32)
         out[:, :, t0 : t0 + n] = acc.transpose(1, 2)
