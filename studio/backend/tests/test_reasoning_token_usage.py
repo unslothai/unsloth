@@ -31,6 +31,7 @@ from .test_llama_cpp_tool_loop import (
 )
 from .test_sf_client_tools_passthrough import (
     _ScriptedBackend,
+    _ToolLoopBackend,
     _call,
     _collect_sse,
     _fixed,
@@ -363,6 +364,68 @@ def test_passthrough_non_streaming_body_counts_reasoning(monkeypatch):
     assert usage["completion_tokens_details"] == {"reasoning_tokens": 8}
 
 
+def test_passthrough_nudge_counts_both_attempts_reasoning(monkeypatch):
+    def reply(reasoning, completion):
+        return {
+            "id": "c",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "gguf",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": "ok",
+                        "reasoning_content": reasoning,
+                    },
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 3,
+                "completion_tokens": completion,
+                "total_tokens": 3 + completion,
+            },
+        }
+
+    replies = [reply("r" * 30, 40), reply("s" * 10, 20)]
+
+    class _Client:
+        async def post(
+            self,
+            _url,
+            json = None,
+            timeout = None,
+            headers = None,
+        ):
+            return httpx.Response(200, json = replies.pop(0))
+
+        async def aclose(self):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+    monkeypatch.setattr(inference_route, "_cancelable_nonstreaming_client", lambda: _Client())
+    monkeypatch.setattr(inference_route, "nudge_enabled", lambda *_a, **_k: True)
+    monkeypatch.setattr(inference_route, "nudge_should_retry", lambda *_a, **_k: True)
+    monkeypatch.setattr(inference_route, "response_has_promotable_calls", lambda *_a, **_k: True)
+    monkeypatch.setattr(inference_route, "_nudge_retry_messages", lambda *_a, **_k: [])
+    tool = {"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}
+    response = asyncio.run(
+        inference_route._openai_passthrough_non_streaming(
+            _passthrough_llama(), _passthrough_payload(tools = [tool]), "gguf", monitor_id = None
+        )
+    )
+    usage = json.loads(response.body)["usage"]
+    assert usage["completion_tokens"] == 60
+    assert usage["completion_tokens_details"] == {"reasoning_tokens": 40}
+
+
 SF_STATS = {"usage": {"prompt_tokens": 5, "completion_tokens": 40, "total_tokens": 45}}
 SF_REPLY = "<think>" + "r" * 30 + "</think>" + "a" * 10
 
@@ -409,3 +472,35 @@ def test_safetensors_stream_usage_chunk_estimates_reasoning_tokens(monkeypatch):
     objects = _sse_objects(_collect_sse(response))
     usage = [o for o in objects if o.get("usage")][-1]["usage"]
     assert usage["completion_tokens_details"] == _details(30)
+
+
+class _TwoPassLoop(_ToolLoopBackend):
+    def generate_chat_completion_with_tools(
+        self,
+        *,
+        stats_holder = None,
+        **kwargs,
+    ):
+        stats_holder["stats"] = SF_STATS
+        yield {"type": "content", "text": "<think>" + "r" * 30 + "</think>"}
+        yield {
+            "type": "tool_start",
+            "tool_name": "web_search",
+            "tool_call_id": "t1",
+            "arguments": {},
+        }
+        yield {"type": "tool_end", "tool_name": "web_search", "tool_call_id": "t1", "result": "x"}
+        yield {"type": "content", "text": "a" * 10}
+
+
+def test_safetensors_tool_loop_counts_reasoning_from_earlier_passes(monkeypatch):
+    body = _json_body(
+        _call(
+            _request(stream = False, enable_tools = True, enable_thinking = True),
+            monkeypatch,
+            _TwoPassLoop(_fixed("")),
+            supports_reasoning = True,
+        )
+    )
+    assert body["choices"][0]["message"]["content"] == "a" * 10
+    assert body["usage"]["completion_tokens_details"] == _details(30)

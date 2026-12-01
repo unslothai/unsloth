@@ -38783,6 +38783,19 @@ async def produce_openai_chat_completions(
                 prefilled = _sf_resumes_thought if continued else _sf_reasoning_prefilled
                 gen = sf_generate_with_tools()
                 raw_text = None
+                pending = None
+
+                def _tally_pass():
+                    # Usage sums every pass, but only the last pass's text is kept.
+                    if pending is not None:
+                        r, v = _extract_responses_reasoning(
+                            pending[0],
+                            parse_think_markers = _sf_parse_think,
+                            reasoning_prefilled = pending[1],
+                        )
+                        _sf_text_tally[0] += len(r)
+                        _sf_text_tally[1] += len(v)
+
                 for event in gen:
                     if cancel_event.is_set():
                         break
@@ -38799,14 +38812,18 @@ async def produce_openai_chat_completions(
                     if _event_type == "content":
                         raw_text = event.get("text", "")
                         prefilled = _sf_resumes_thought if continued else _sf_reasoning_prefilled
+                        pending = (raw_text, prefilled)
                     elif _event_type == "tool_start" or (
                         _event_type == "status" and not event.get("text")
                     ):
                         continued = False
+                        _tally_pass()
+                        pending = None
                     elif _event_type == "context_truncated":
                         _sf_context_truncation = _accumulate_context_truncation(
                             _sf_context_truncation, event
                         )
+                _tally_pass()
                 if raw_text is not None:
                     full_text = _strip_tool_xml_for_display(
                         raw_text,
@@ -38840,9 +38857,7 @@ async def produce_openai_chat_completions(
             _sf_msg_kwargs = {"content": _visible_text}
             if _reasoning_text:
                 _sf_msg_kwargs["reasoning_content"] = _reasoning_text
-            _sf_usage = _with_reasoning_estimate(
-                (_stats or {}).get("usage") or {}, len(_reasoning_text), len(_visible_text)
-            )
+            _sf_usage = _with_reasoning_estimate((_stats or {}).get("usage") or {}, *_sf_text_tally)
             response = ChatCompletion(
                 id = completion_id,
                 created = created,
@@ -52665,6 +52680,7 @@ async def _openai_passthrough_non_streaming_upstream(
     # Opt-in single-retry nudge with the prompt prefix intact (KV cache reuse); the retry replaces
     # the original only when it yields a usable call.
     usage_aggregated = False
+    reasoning_sources = [data]
     if (
         _allowed_tools
         and nudge_enabled(payload.nudge_tool_calls, response_format = body.get("response_format"))
@@ -52690,6 +52706,9 @@ async def _openai_passthrough_non_streaming_upstream(
                 else:
                     data = _sum_passthrough_attempt_stats(first_data, retry_data, first_data)
                 usage_aggregated = data is not first_data and data is not retry_data
+                if usage_aggregated:
+                    # Usage bills both attempts, so count the dropped attempt's reasoning too.
+                    reasoning_sources = [first_data, retry_data]
         except asyncio.CancelledError:
             api_monitor.finish(monitor_id, "cancelled")
             raise
@@ -52749,7 +52768,9 @@ async def _openai_passthrough_non_streaming_upstream(
         data.get("usage"),
         [
             (choice.get("message") or {}).get("reasoning_content") or ""
-            for choice in data.get("choices") or []
+            for source in reasoning_sources
+            if isinstance(source, dict)
+            for choice in source.get("choices") or []
             if isinstance(choice, dict)
         ],
         llama_backend,
