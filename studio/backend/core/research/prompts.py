@@ -93,6 +93,38 @@ remain in the report, but it must be labeled as an inference and paired with a v
 Make the outline synthesize relationships across domains instead of listing the research steps."""
 
 
+def _planner_response_format(max_steps: int) -> dict:
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "research_plan",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "minLength": 1},
+                    "steps": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": max_steps,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "title": {"type": "string", "minLength": 1},
+                                "query": {"type": "string", "minLength": 1},
+                            },
+                            "required": ["title", "query"],
+                            "additionalProperties": False,
+                        },
+                    },
+                },
+                "required": ["title", "steps"],
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
 def _planner_system_prompt(max_steps: int, website_policy: dict | None = None) -> str:
     policy_prompt = website_policy_prompt(website_policy)
     return f"""Create a rigorous web research plan for the user's question.

@@ -198,6 +198,62 @@ def test_supported_json_mode_keeps_the_format(research_call, provider):
 
 
 @pytest.mark.parametrize(
+    "phase,provider,uses_schema",
+    [
+        ("planning", False, True),
+        ("decision", False, False),
+        ("planning", True, False),
+    ],
+)
+def test_marco_plan_schema_is_scoped_to_local_planning(research_call, phase, provider, uses_schema):
+    config = research_call.run["config"]
+    config["model"] = r"C:\models\Marco-DeepResearch-8B-Q4_K_M.gguf"
+    config["budgets"]["maxSteps"] = 3
+    if provider:
+        config["inferenceRequest"] = {
+            "providerType": "openai",
+            "providerId": "connection",
+            "externalModel": "Marco-DeepResearch-8B",
+        }
+    sent = []
+
+    def serve(request):
+        sent.append(json.loads(request.content))
+        return _completion()
+
+    research_call.install(httpx.MockTransport(serve))
+    research_call.complete(phase = phase)
+
+    response_format = sent[0]["response_format"]
+    if uses_schema:
+        assert response_format["type"] == "json_schema"
+        schema = response_format["json_schema"]["schema"]
+        assert schema["required"] == ["title", "steps"]
+        steps = schema["properties"]["steps"]
+        assert (steps["minItems"], steps["maxItems"]) == (1, 3)
+        assert steps["items"]["required"] == ["title", "query"]
+    else:
+        assert response_format == {"type": "json_object"}
+
+
+def test_marco_plan_schema_retries_when_local_grammar_is_unavailable(research_call):
+    config = research_call.run["config"]
+    config["model"] = "ATH-MaaS/Marco-DeepResearch-8B"
+    config["budgets"]["maxSteps"] = 3
+    sent = []
+
+    def serve(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(400, json = _REFUSAL) if len(sent) == 1 else _completion()
+
+    research_call.install(httpx.MockTransport(serve))
+    assert json.loads(research_call.complete(phase = "planning")[0]) == {"ok": True}
+    first, retry = sent
+    assert first.pop("response_format")["type"] == "json_schema"
+    assert first == retry
+
+
+@pytest.mark.parametrize(
     "status,body,provider,json_mode",
     [
         (400, {"error": {"code": "unsupported_parameter", "param": "temperature"}}, False, True),

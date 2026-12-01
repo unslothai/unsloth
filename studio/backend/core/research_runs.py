@@ -26,6 +26,7 @@ import httpx
 from auth import storage as auth_storage
 from core.inference.external_provider import _SERVED_WINDOW_PROVIDERS, ExternalProviderClient
 from core.inference.llama_admission import llama_admission_config_from_env
+from core.inference.marco_reasoning import is_marco_deepresearch
 from core.inference.message_content import message_text_with_pastes
 from core.inference.npu_backend import is_npu_model_path
 from core.inference.providers import validate_provider_base_url
@@ -68,6 +69,7 @@ from core.research.prompts import (
     _REPORT_BOUNDARY_MARKER,
     _REPORT_SYSTEM_PROMPT,
     _SYNTHESIS_AUDIT_SYSTEM_PROMPT,
+    _planner_response_format,
     _planner_system_prompt,
     _system_prompt_with_instructions,
 )
@@ -1808,6 +1810,15 @@ class ResearchSupervisor:
             payload["reasoning_effort"] = inference["reasoningEffort"]
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
+            # Marco can produce a different valid JSON object instead of a research plan.
+            if (
+                phase == "planning"
+                and not _external_provider_run(inference)
+                and is_marco_deepresearch(payload["model"])
+            ):
+                payload["response_format"] = _planner_response_format(
+                    int(config["budgets"]["maxSteps"])
+                )
         report = ""
         reasoning = ""
         pending_report = ""
@@ -1970,7 +1981,7 @@ class ResearchSupervisor:
                             # Only reachable before a body byte is touched, so a re-send cannot duplicate report text.
                             if (
                                 not _external_provider_run(inference)
-                                and payload.get("response_format") == {"type": "json_object"}
+                                and "response_format" in payload
                                 and isinstance(exc, httpx.HTTPStatusError)
                                 and await _response_format_unsupported(exc.response)
                             ):
