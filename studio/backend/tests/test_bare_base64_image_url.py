@@ -10,15 +10,19 @@ from PIL import Image
 from models.inference import ImageUrl
 
 
-def _png_b64() -> str:
+def _image_b64(fmt: str) -> str:
     buf = BytesIO()
-    Image.new("RGB", (2, 2), (1, 2, 3)).save(buf, format = "PNG")
+    Image.new("RGB", (2, 2), (1, 2, 3)).save(buf, format = fmt)
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def test_a_bare_base64_image_becomes_a_data_url():
-    payload = _png_b64()
-    assert ImageUrl(url = payload).url == "data:image/png;base64," + payload
+@pytest.mark.parametrize(
+    ("fmt", "mime"),
+    [("PNG", "image/png"), ("JPEG", "image/jpeg"), ("WEBP", "image/webp")],
+)
+def test_a_bare_base64_image_becomes_a_data_url(fmt, mime):
+    payload = _image_b64(fmt)
+    assert ImageUrl(url = payload).url == f"data:{mime};base64,{payload}"
 
 
 @pytest.mark.parametrize(
