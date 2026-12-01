@@ -80,6 +80,16 @@ def test_tensor_parallel_layout_uses_its_dp():
     tp_env = types.SimpleNamespace(dp = 2, tp = 4)
     env = {"UNSLOTH_GLOBAL_BATCH_SIZE": "64", "WORLD_SIZE": "8"}
     assert m.apply_global_batch_size(a, tp_env, environ = env) == (8, 64)
+    a = _args()
+    pure_tp = types.SimpleNamespace(dp = 1)
+    assert m.apply_global_batch_size(a, pure_tp, environ = env) == (16, 64)
+
+
+def test_manual_tensor_parallel_model_uses_its_dp_mesh():
+    src = (Path(__file__).resolve().parents[1] / "unsloth/models/_utils.py").read_text()
+    block = src[src.index("from ._global_batch import apply_global_batch_size") :]
+    block = block[: block.index("_original_trainer_init(self, *args, **kwargs)")]
+    assert "_is_unsloth_tensor_parallel(model)" in block and "_tp_meshes(model)" in block
 
 
 def test_inexact_target_reports_the_batch_it_uses(capsys):

@@ -38,7 +38,7 @@ def _requested(environ):
 
 
 def _data_parallel_ranks(training_args, tp_env, environ):
-    if tp_env is not None and getattr(tp_env, "dp", None):
+    if getattr(tp_env, "dp", None) is not None:
         return max(1, int(tp_env.dp))
     try:
         world = int(environ.get("WORLD_SIZE", "1") or 1)

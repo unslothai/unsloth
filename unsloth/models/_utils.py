@@ -7093,9 +7093,18 @@ def patch_gradient_accumulation_fix(Trainer):
                     pass
             if os.environ.get("UNSLOTH_GLOBAL_BATCH_SIZE"):
                 from ._global_batch import apply_global_batch_size
+
+                layout = tp_env
+                if layout is None and _is_unsloth_tensor_parallel(model):
+                    # apply_tensor_parallel without UNSLOTH_TP_SIZE: tp peers read the same rows.
+                    import types
+                    from .tp_native import _tp_meshes
+
+                    dp_mesh = _tp_meshes(model)[1]
+                    layout = types.SimpleNamespace(dp = dp_mesh.size() if dp_mesh is not None else 1)
                 apply_global_batch_size(
                     kwargs["args"] if "args" in kwargs else (args[1] if len(args) > 1 else None),
-                    tp_env,
+                    layout,
                 )
             # After native FSDP2's shard over mesh['dp']: the tp Trainer setup checks the (dp, tp) world.
             tensor_parallel = _tensor_parallel_trainer_pre(model)
