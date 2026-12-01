@@ -91,3 +91,19 @@ def test_cached_preview_of_an_unknown_split_is_a_cache_miss(cached_repo):
 
     assert exc.value.status_code == 404
     assert exc.value.detail["code"] == "dataset_local_cache_miss"
+
+
+@pytest.mark.parametrize("split", ["train_sft[:3]", "train_sft+test_sft"])
+def test_cached_preview_caps_a_split_expression(cached_repo, split):
+    rows, _ = formatting.load_preview_slice(
+        CheckFormatRequest(
+            dataset_name = REPO,
+            train_split = split,
+            prefer_local_cache = True,
+            local_path = str(cached_repo),
+        ),
+        None,
+        2,
+    )
+
+    assert rows["text"] == ["train_sft row 0", "train_sft row 1"]

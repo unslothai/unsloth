@@ -317,7 +317,9 @@ def _load_cached_hf_preview_slice(request: CheckFormatRequest, preview_size: int
     except Exception as exc:
         logger.debug("Cached dataset preview failed for %s: %s", snapshot, exc)
         return None
-    return (preview, None) if len(preview) else None
+    if not len(preview):
+        return None
+    return preview.select(range(min(preview_size, len(preview)))), None
 
 
 def _load_processed_hf_preview_slice(
