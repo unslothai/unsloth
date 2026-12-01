@@ -303,9 +303,9 @@ def _square_transpose_available():
 
 
 def _square_transpose_op():
-    """Return the registered op: AOTAutograd traces fake tensors, and a raw Triton launch on one fails the compile."""
+    """Raw Triton launches fail on AOTAutograd fake tensors; the registered op does not."""
     try:
-        from ..kernels import fp8_lora  # noqa: F401  (registers unsloth::fp8_transpose_square)
+        from ..kernels import fp8_lora  # noqa: F401
     except Exception:
         return None
     return getattr(getattr(torch.ops, "unsloth", None), "fp8_transpose_square", None)
@@ -316,7 +316,6 @@ def _square_transpose_routable(t):
 
 
 def _install_square_transpose():
-    """Patch torchao's preprocess_addmm once per process with the byte-exact opaque square-tile transpose."""
     if not _square_transpose_available():
         return False
     from torchao.float8 import float8_ops

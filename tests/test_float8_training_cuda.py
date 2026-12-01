@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """float8_training on a real fp8 GPU: token counts not divisible by 16 train in eager and compiled mode,
-an offloaded (CPU) embedding does not block CUDA-linear conversion, and the compiled tensorwise wgrad is finite."""
+an offloaded (CPU) embedding does not block CUDA-linear conversion."""
 
 from __future__ import annotations
 
@@ -67,14 +67,12 @@ def test_offloaded_embedding_does_not_block_conversion():
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_compiled_tensorwise_weight_gradient_is_finite(seed, monkeypatch):
-    # L4 + pointwise autotuning: stock path gave NaN here (6 of 6 fresh caches); other GPUs install the transpose by hand.
+    # Other GPUs install the transpose by hand; 8.9 exercises the stock path.
     from torchao.float8 import float8_ops
     from unsloth.kernels import fp8_lora
 
     monkeypatch.setattr(float8_ops, "preprocess_addmm", float8_ops.preprocess_addmm)
-    # Unsloth's import turns pointwise autotuning off, which hides the bad launch config; users can turn it back on.
     monkeypatch.setattr(torch._inductor.config.triton, "autotune_pointwise", True)
-    # A compile failure must raise, not fall back to eager (where the fused kernel never runs).
     monkeypatch.setattr(torch._dynamo.config, "suppress_errors", False)
     if torch.cuda.get_device_capability() != (8, 9):
         assert f8t._install_square_transpose()
@@ -93,7 +91,6 @@ def test_compiled_tensorwise_weight_gradient_is_finite(seed, monkeypatch):
     torch.compile(model, fullgraph = True)(xi).backward(grad)
     wgrad, ref = model[0].weight.grad.float(), grad.float().t() @ x.float()
     assert torch.isfinite(wgrad).all() and torch.isfinite(xi.grad).all()
-    # fp8 (e5m2 x e4m3) error is ~0.06 here, 0.5+ when corrupt.
     assert (wgrad - ref).norm() / ref.norm() < 0.1
     assert fp8_lora.FP8_LORA_STATS["transpose_opaque"] > 0
     torch._dynamo.reset()

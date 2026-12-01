@@ -531,10 +531,9 @@ def _transpose_fake(w8):
 
 @_opaque_under_compile("fp8_transpose_square", _transpose_fake)
 def fp8_transpose_opaque(w8: torch.Tensor) -> torch.Tensor:
-    """fp8_transpose as an opaque op under torch.compile, so Inductor cannot fuse it into a neighbouring cast."""
     _count("transpose_opaque")
     out = fp8_transpose(w8)
-    # A custom op must not return its input's storage (.t().contiguous() of an [n, 1] tensor is a view).
+    # Must not alias the input: .t().contiguous() of an [n, 1] tensor is a view.
     return out.clone() if out.data_ptr() == w8.data_ptr() and out.numel() else out
 
 

@@ -204,7 +204,7 @@ def test_named_recipe_only_where_measured_faster(monkeypatch, cap, name, hip, al
     monkeypatch.setattr(
         f8t, "_probe_float8_gemm", lambda d, r: probed.append(f8t._recipe_scaling(r))
     )
-    # CI hosts lack Triton; this row tests the name gate, so fake the transpose.
+    # CI has no Triton; this row tests only the name gate.
     monkeypatch.setattr(f8t, "_square_transpose_available", lambda: True)
     if allowed:
         f8t._check_hardware(torch.device("cuda", 0), "tensorwise")
@@ -236,7 +236,7 @@ def test_tensorwise_on_sm89_needs_the_square_transpose(monkeypatch):
         f8t._check_hardware(torch.device("cuda", 0), "tensorwise")
     with pytest.raises(RuntimeError, match = "NaN weight gradients") as refused:
         f8t._check_hardware(torch.device("cuda", 0), _emulated_config("tensorwise"))
-    # Name the real trigger (autotuning), not "every gradient is NaN", which is false.
+    # Name autotuning as the trigger; "every gradient" would overstate it.
     assert "autotune" in str(refused.value) and "every gradient" not in str(refused.value)
     assert "UNSLOTH_FLOAT8_SQUARE_TRANSPOSE=0" in str(refused.value)
     f8t._check_hardware(torch.device("cuda", 0), _emulated_config("rowwise"))
