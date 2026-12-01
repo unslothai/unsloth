@@ -1250,13 +1250,18 @@ class LlamaServerBackend:
             if name is None:
                 raise MediaEmbeddingUnsupported()
             logger.info("fetching vision projector %s/%s for media sources", repo_id, name)
-            return hf_hub_download(
-                repo_id = repo_id,
-                filename = name,
-                revision = revision,
-                token = token,
-                cache_dir = str(repo_dir.parent),
-            )
+            try:
+                return hf_hub_download(
+                    repo_id = repo_id,
+                    filename = name,
+                    revision = revision,
+                    token = token,
+                    cache_dir = str(repo_dir.parent),
+                )
+            except Exception as exc:  # noqa: BLE001 - a dropped transfer is the same "not now"
+                raise MediaEmbeddingUnsupported(
+                    f"Could not download the {repo_id} vision projector: {exc}"
+                ) from exc
 
     def encode_media(
         self,

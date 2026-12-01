@@ -190,6 +190,33 @@ def test_oversized_video_frames_are_refused_before_decoding(tmp_path, monkeypatc
         media.items(_mp4(tmp_path / "big.mp4", seconds = 1), "big.mp4")
 
 
+def test_disguised_eps_is_not_decoded(tmp_path):
+    path = tmp_path / "photo.png"
+    path.write_bytes(b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 10 10\nshowpage\n")
+    from PIL import UnidentifiedImageError
+
+    with pytest.raises(UnidentifiedImageError):
+        media.items(str(path), "photo.png")
+
+
+def test_projector_download_failure_is_unsupported(tmp_path, monkeypatch):
+    import huggingface_hub
+
+    snap = tmp_path / "models--unsloth--embeddinggemma-2-GGUF" / "snapshots" / "abc"
+    snap.mkdir(parents = True)
+    model = snap / "embeddinggemma-2-Q8_0.gguf"
+    model.write_bytes(b"x")
+
+    def dropped(*a, **k):
+        raise ConnectionError("Connection reset by peer")
+
+    monkeypatch.setattr(huggingface_hub, "list_repo_files", lambda *a, **k: ["mmproj-Q8_0.gguf"])
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", dropped)
+    backend = LlamaServerBackend.__new__(LlamaServerBackend)
+    with pytest.raises(media.MediaEmbeddingUnsupported, match = "Could not download"):
+        backend._resolve_mmproj(str(model))
+
+
 def test_transparent_image_keeps_its_content(tmp_path):
     from PIL import Image
 
@@ -341,8 +368,9 @@ def test_pick_mmproj_prefers_configured_variant(monkeypatch):
     assert LlamaServerBackend._pick_mmproj(["model-F16.gguf"]) is None
 
 
-def test_build_cmd_adds_mmproj_only_when_given():
+def test_build_cmd_adds_mmproj_only_when_given(monkeypatch):
     backend = LlamaServerBackend.__new__(LlamaServerBackend)
+    monkeypatch.setattr(LlamaServerBackend, "_help_text", staticmethod(lambda binary: ""))
     plain = backend._build_cmd("llama-server", "m.gguf", 1, use_gpu = False, pooling = "mean")
     assert "--mmproj" not in plain
     with_proj = backend._build_cmd(

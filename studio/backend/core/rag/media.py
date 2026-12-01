@@ -47,7 +47,7 @@ def media_kind(path: str) -> str:
 def _jpeg(image) -> bytes:
     from PIL import Image
 
-    if image.mode != "RGB":
+    if image.mode != "RGB" or "transparency" in image.info:
         # convert("RGB") turns transparent pixels black; composite onto white instead.
         rgba = image.convert("RGBA")
         image = Image.new("RGB", rgba.size, "white")
@@ -69,7 +69,9 @@ def _stamp(seconds: float) -> str:
 
 def _image_items(path: str, label: str) -> list[MediaItem]:
     from PIL import Image, ImageOps
-    with Image.open(path) as image:
+
+    # Only the advertised formats: Pillow would otherwise sniff EPS and hand it to Ghostscript.
+    with Image.open(path, formats = ("PNG", "JPEG", "WEBP")) as image:
         if image.width * image.height > _MAX_PIXELS:
             raise ValueError("Image exceeds the 40 megapixel limit.")
         return [MediaItem("image", f"[Image] {label}", _jpeg(ImageOps.exif_transpose(image)))]
@@ -126,7 +128,10 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
             else 0.0
         )
         if not duration and stream.time_base:
-            last = max((p.pts for p in container.demux(stream) if p.pts is not None), default = None)
+            last = max(
+                (p.pts + (p.duration or 0) for p in container.demux(stream) if p.pts is not None),
+                default = None,
+            )
             duration = float(last * stream.time_base) - start if last is not None else 0.0
         for t in frame_times(duration):
             if stream.time_base:
