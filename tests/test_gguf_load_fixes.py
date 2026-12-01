@@ -426,3 +426,31 @@ def test_real_mlx_backend_refuses_gguf(tmp_path):
         pytest.skip("unsloth did not select the MLX backend here")
     for name, outcome in probe["cases"].items():
         assert outcome.startswith("NotImplementedError: Unsloth: the MLX backend"), (name, outcome)
+
+
+@pytest.mark.parametrize("adapter", (False, True))
+def test_a_failed_load_of_a_gguf_only_base_names_gguf_file(tmp_path, adapter):
+    # Without gguf_file the load failed inside a download: "incomplete snapshot ... check your network connection".
+    import json
+
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "m-Q4_K_M.gguf").write_bytes(b"GGUF")
+    (base / "mmproj-F16.gguf").write_bytes(b"GGUF")
+    name = base
+    if adapter:
+        name = tmp_path / "lora"
+        name.mkdir()
+        (name / "adapter_config.json").write_text(
+            json.dumps({"base_model_name_or_path": str(base)}), encoding = "utf-8"
+        )
+    hint = _gguf_load().gguf_only_base_hint(str(name))
+    assert "gguf_file" in hint and "gguf_packed" in hint and "m-Q4_K_M.gguf" in hint
+    assert "mmproj" not in hint
+    assert ("was trained on" in hint) == adapter
+    # A repo with weights of its own, and one without any GGUF, keep their own error.
+    (base / "model.safetensors").write_bytes(b"x")
+    assert _gguf_load().gguf_only_base_hint(str(name)) is None
+    (base / "model.safetensors").unlink()
+    (base / "m-Q4_K_M.gguf").unlink()
+    assert _gguf_load().gguf_only_base_hint(str(name)) is None

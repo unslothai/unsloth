@@ -16,6 +16,7 @@ __all__ = [
     "refuse_gguf_fast_inference",
     "refuse_gguf_packed_on_cpu",
     "has_tokenizer_files",
+    "gguf_only_base_hint",
     "load_gguf_tokenizer_if_missing",
 ]
 
@@ -162,6 +163,41 @@ def has_tokenizer_files(
         if isinstance(found, str):
             return True
     return False
+
+
+def gguf_only_base_hint(model_name, token = None):
+    """What to pass when `model_name`, or the base of the adapter it names, holds only GGUF weights; else None. Without
+    `gguf_file` such a load fails deep inside a download with a message about the network connection."""
+    import json
+
+    base, adapter = model_name, os.path.join(model_name, "adapter_config.json")
+    if os.path.isfile(adapter):
+        try:
+            with open(adapter, encoding = "utf-8") as f:
+                base = json.load(f).get("base_model_name_or_path") or model_name
+        except Exception:
+            pass
+    try:
+        if os.path.isdir(base):
+            files = os.listdir(base)
+        else:
+            from huggingface_hub import HfApi
+            files = HfApi().list_repo_files(base, token = token)
+    except Exception:
+        return None
+    ggufs = sorted(f for f in files if f.lower().endswith(".gguf") and "mmproj" not in f.lower())
+    if not ggufs or any(f.endswith((".safetensors", ".bin")) for f in files):
+        return None
+    listed = ", ".join(ggufs[:4]) + (", ..." if len(ggufs) > 4 else "")
+    if base != model_name:
+        return (
+            f"Unsloth: the adapter {model_name} was trained on {base}, which holds only GGUF weights. Pass the file it "
+            f'was trained on: from_pretrained({model_name!r}, gguf_file = "...", gguf_packed = True). It has: {listed}.'
+        )
+    return (
+        f"Unsloth: {model_name} holds only GGUF weights. Pick a file with gguf_file = \"...\", and add gguf_packed = "
+        f"True to train a LoRA on its packed weights (without it the file is dequantized to 16-bit). It has: {listed}."
+    )
 
 
 def load_gguf_tokenizer_if_missing(

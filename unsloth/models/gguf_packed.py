@@ -31,6 +31,7 @@ import types
 import torch
 from torch import nn
 
+from .._gguf_load import gguf_only_base_hint
 from ..kernels import gguf_reference as _ref
 
 __all__ = [
@@ -750,8 +751,17 @@ def gguf_packed_config_scope(fn):
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         model_name = kwargs.get("model_name", args[0] if args else None)
-        if not kwargs.get("gguf_file") or not isinstance(model_name, (str, os.PathLike)):
+        if not isinstance(model_name, (str, os.PathLike)):
             return fn(*args, **kwargs)
+        if not kwargs.get("gguf_file"):
+            try:
+                return fn(*args, **kwargs)
+            except Exception as error:
+                # Only a failed load pays for the lookup.
+                hint = gguf_only_base_hint(os.fspath(model_name), kwargs.get("token"))
+                if hint is None or hint in str(error):
+                    raise
+                raise ValueError(hint) from error
         # The loaders may change their kwargs: read what the RoPE restore below needs first.
         where = {k: kwargs.get(k) for k in ("revision", "token", "cache_dir", "local_files_only")}
         gguf_file, name = kwargs["gguf_file"], os.fspath(model_name)

@@ -5095,7 +5095,8 @@ class FastBaseModel:
             bnb_config = None
         elif not load_in_4bit and not load_in_8bit and not full_finetuning:
             # FastModel passes load_in_4bit = False with a quantization_config, which still quantizes.
-            if user_quantization_config is None:
+            # A packed GGUF base keeps its own quantization.
+            if user_quantization_config is None and not kwargs.get("gguf_packed"):
                 print(
                     "Unsloth: QLoRA and full finetuning all not selected. Switching to 16bit LoRA."
                 )
