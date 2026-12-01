@@ -7166,6 +7166,7 @@ export function ImagesPage({
             </Field>
             {upsamplerCapability.supported && (
               <EnhancePromptControls
+                key={imagesMachine ?? ""}
                 enabled={enhanceOn}
                 onEnabledChange={changeEnhancePrompt}
                 modelKey={`${status?.repo_id ?? ""}|${status?.gguf_filename ?? ""}|${loadEpoch}`}
@@ -7474,6 +7475,7 @@ export function ImagesPage({
               <p className="pt-2 text-xs text-muted-foreground">{status.hires_unavailable_reason}</p>
             ) : null}
             <EmbeddingsField
+              key={imagesMachine ?? ""}
               family={status?.family}
               enabled={embeddingsEnabled}
               onInsert={insertEmbedding}

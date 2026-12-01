@@ -14,6 +14,7 @@ import {
   type PromptUpsamplerPreviewRequest,
   type PromptUpsamplerStatus,
 } from "./lib/prompt-enhance";
+import { ip } from "./api";
 
 async function parseJson<T>(response: Response): Promise<T> {
   if (!response.ok) {
@@ -28,7 +29,7 @@ export async function getPromptUpsamplerStatus(
 ): Promise<PromptUpsamplerStatus> {
   return parsePromptUpsamplerStatus(
     await parseJson<unknown>(
-      await authFetch(upsamplerRouteFor(PROMPT_UPSAMPLER_ROUTES.status, family), { signal }),
+      await authFetch(ip(upsamplerRouteFor(PROMPT_UPSAMPLER_ROUTES.status, family)), { signal }),
     ),
   );
 }
@@ -39,7 +40,7 @@ export async function startPromptUpsamplerDownload(
   family?: string | null,
 ): Promise<void> {
   await parseJson<unknown>(
-    await authFetch(upsamplerRouteFor(PROMPT_UPSAMPLER_ROUTES.download, family), {
+    await authFetch(ip(upsamplerRouteFor(PROMPT_UPSAMPLER_ROUTES.download, family)), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(hfToken ? { hf_token: hfToken } : {}),
@@ -50,7 +51,7 @@ export async function startPromptUpsamplerDownload(
 /** Stop the download. Partial files stay cached, so a later download resumes. */
 export async function cancelPromptUpsamplerDownload(family?: string | null): Promise<void> {
   await parseJson<unknown>(
-    await authFetch(upsamplerRouteFor(PROMPT_UPSAMPLER_ROUTES.cancel, family), { method: "POST" }),
+    await authFetch(ip(upsamplerRouteFor(PROMPT_UPSAMPLER_ROUTES.cancel, family)), { method: "POST" }),
   );
 }
 
@@ -59,7 +60,7 @@ export async function previewEnhancedPrompt(
   body: PromptUpsamplerPreviewRequest,
 ): Promise<{ enhanced_prompt: string }> {
   return parseJson(
-    await authFetch(PROMPT_UPSAMPLER_ROUTES.preview, {
+    await authFetch(ip(PROMPT_UPSAMPLER_ROUTES.preview), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -74,7 +75,7 @@ export async function warmPromptUpsampler(signal?: AbortSignal): Promise<string>
   await pendingRelease;
   signal?.throwIfAborted();
   const body = await parseJson<{ warm?: unknown }>(
-    await authFetch(PROMPT_UPSAMPLER_ROUTES.warm, { method: "POST", signal }),
+    await authFetch(ip(PROMPT_UPSAMPLER_ROUTES.warm), { method: "POST", signal }),
   );
   return typeof body.warm === "string" ? body.warm : "";
 }
@@ -84,7 +85,7 @@ let pendingRelease: Promise<void> = Promise.resolve();
 /** Enhance prompt turned off: cancel a warm start still launching and stop an idle server. Best effort. */
 export function releasePromptUpsampler(): Promise<void> {
   const release = (async () => {
-    await parseJson<unknown>(await authFetch(PROMPT_UPSAMPLER_ROUTES.release, { method: "POST" }));
+    await parseJson<unknown>(await authFetch(ip(PROMPT_UPSAMPLER_ROUTES.release), { method: "POST" }));
   })();
   pendingRelease = release.catch(() => {});
   return release;

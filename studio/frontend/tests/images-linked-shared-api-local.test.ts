@@ -61,3 +61,10 @@ test("a machine switch drops adapter picks and refetches the adapter catalogs", 
 test("the local VRAM budget slider is hidden on a linked machine", () => {
   assert.match(page, /!external && !imagesMachine && imageGpuDevices\.length > 0 && \(\s+<VramBudgetControl/);
 });
+
+test("prompt enhancement and embeddings follow the Images page's machine", () => {
+  const upsampler = readSrc("features/images/prompt-upsampler-api.ts");
+  assert.equal((upsampler.match(/authFetch\(ip\(/g) ?? []).length, (upsampler.match(/authFetch\(/g) ?? []).length);
+  assert.match(page, /<EnhancePromptControls\s+key=\{imagesMachine \?\? ""\}/);
+  assert.match(page, /<EmbeddingsField\s+key=\{imagesMachine \?\? ""\}/);
+});
