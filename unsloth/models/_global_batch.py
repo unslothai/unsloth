@@ -1,15 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_GLOBAL_BATCH_SIZE=<N> (opt-in): keep the global batch when the number of data parallel GPUs changes.
-
-The global batch is per_device_train_batch_size x gradient_accumulation_steps x data parallel ranks, so the same
-script on 1, 2 or 8 GPUs trains with a different effective batch (and a different learning-rate / step count
-trade-off). With this set, Trainer.__init__ derives gradient_accumulation_steps = N / (per_device x dp ranks),
-overriding the configured value. Tensor / pipeline parallel peers share a batch and context parallel peers split
-one sequence, so only the data parallel dimension counts. GRPO-style configs (steps_per_generation) are left alone. When N is not a multiple of per_device x dp, the
-nearest gradient_accumulation_steps (at least 1) is used and the global batch that results is printed.
-"""
+"""UNSLOTH_GLOBAL_BATCH_SIZE=<N> (opt-in): Trainer.__init__ sets gradient_accumulation_steps to
+N / (per_device_train_batch_size x data parallel ranks), nearest step count, so the global batch survives a GPU
+count change. Tensor / pipeline / context parallel peers share a batch: only data parallel ranks count."""
 
 import os
 
@@ -60,6 +54,17 @@ def _data_parallel_ranks(training_args, tp_env, environ):
     return max(1, world // max(1, cp))
 
 
+def _refresh_deepspeed_config(training_args):
+    # TrainingArguments.__post_init__ filled the DeepSpeed config from the old value; rebuild it as
+    # transformers' hyperparameter search does (a numeric ds value now mismatches and is refused there).
+    from accelerate.utils import DeepSpeedPlugin
+    from transformers.integrations.deepspeed import HfTrainerDeepSpeedConfig
+
+    training_args.hf_deepspeed_config = HfTrainerDeepSpeedConfig(training_args.deepspeed)
+    training_args.hf_deepspeed_config.trainer_config_process(training_args)
+    training_args.deepspeed_plugin = DeepSpeedPlugin(hf_ds_config = training_args.hf_deepspeed_config)
+
+
 def apply_global_batch_size(
     training_args,
     tp_env = None,
@@ -84,6 +89,8 @@ def apply_global_batch_size(
     ga, actual = global_batch_gradient_accumulation(target, per_device, dp)
     before = getattr(training_args, "gradient_accumulation_steps", None)
     training_args.gradient_accumulation_steps = ga
+    if getattr(training_args, "hf_deepspeed_config", None) is not None and training_args.deepspeed:
+        _refresh_deepspeed_config(training_args)
     if rank0:
         note = (
             ""

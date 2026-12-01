@@ -123,3 +123,32 @@ def test_trainer_init_calls_it():
     src = (Path(__file__).resolve().parents[1] / "unsloth/models/_utils.py").read_text()
     call = src.index("apply_global_batch_size(")
     assert call < src.index("_original_trainer_init(self, *args, **kwargs)", call)
+
+
+@pytest.mark.parametrize("ds_ga", ["auto", 1])
+def test_deepspeed_config_follows(ds_ga):
+    pytest.importorskip("deepspeed")
+    transformers = pytest.importorskip("transformers")
+    ds = {
+        "train_micro_batch_size_per_gpu": "auto",
+        "gradient_accumulation_steps": ds_ga,
+        "train_batch_size": "auto",
+        "zero_optimization": {"stage": 2},
+    }
+    args = transformers.TrainingArguments(
+        output_dir = "unused",
+        per_device_train_batch_size = 2,
+        gradient_accumulation_steps = 1,
+        deepspeed = ds,
+        report_to = "none",
+    )
+    env = {"UNSLOTH_GLOBAL_BATCH_SIZE": "16", "WORLD_SIZE": "1"}
+    assert _module().apply_global_batch_size(args, environ = env) == (8, 16)
+    config = args.hf_deepspeed_config
+    assert args.deepspeed_plugin.hf_ds_config is config
+    if ds_ga == "auto":
+        assert config.config["gradient_accumulation_steps"] == 8
+        assert config.config["train_batch_size"] == 16
+        assert config.mismatches == []
+    else:  # a fixed ds value now disagrees: transformers refuses it at deepspeed_init
+        assert any("gradient_accumulation_steps" in m for m in config.mismatches)
