@@ -43,7 +43,12 @@ BUDGET = "UNSLOTH_PARALLEL_AUTO_GB"
 OFFLOAD = "UNSLOTH_PARALLEL_AUTO_OFFLOAD"
 # Exported beside RESOLVED=ddp when the parent streamed its load: a child's first load streams too.
 OFFLOAD_RESOLVED = "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESOLVED"
-DDP, FSDP2 = "ddp", "fsdp2"
+EP_AUTO = "UNSLOTH_PARALLEL_AUTO_EP"
+EP_SIZE = "UNSLOTH_EP_SIZE"
+DDP, FSDP2, EP = "ddp", "fsdp2", "ep"
+# Families with an expert parallel parity run (see parallel_capabilities).
+_EP_AUTO_FAMILIES = ("qwen3_moe", "olmoe", "glm4_moe", "gpt_oss", "llama4", "qwen3_vl_moe")
+_EXPERT_COUNT_KEYS = ("num_experts", "num_local_experts", "n_routed_experts")
 # Matches loader_utils._plan_fits_first_device. Kaggle 2x T4 sweep: DDP training peak above post-setup
 # reserved was 0.97 GB median, 3.04 GB p90 (21% of a 14.56 GB T4).
 _ACTIVATION_SHARE = 0.2
@@ -86,8 +91,10 @@ def check_auto_env(environ = None):
     environ = os.environ if environ is None else environ
     fsdp2 = str(environ.get("UNSLOTH_FSDP2", "")).strip().lower()
     inherited = str(environ.get(RESOLVED, "")).strip().lower()
-    # Before the inherited return: a parent never sets these, so a child that has one asks for another axis.
-    for name in ("UNSLOTH_TP_SIZE", "UNSLOTH_PP_SIZE", "UNSLOTH_CP_SIZE", "UNSLOTH_EP_SIZE"):
+    # A parent sets none of these, except EP_SIZE beside its own ep pick.
+    for name in ("UNSLOTH_TP_SIZE", "UNSLOTH_PP_SIZE", "UNSLOTH_CP_SIZE", EP_SIZE):
+        if name == EP_SIZE and inherited == EP and fsdp2 == "0":
+            continue
         if str(environ.get(name, "")).strip() not in ("", "1"):
             raise ValueError(
                 f"Unsloth: {FLAG}=auto only chooses the data parallel mode (DDP or FSDP2), but "
@@ -104,6 +111,19 @@ def check_auto_env(environ = None):
             offload_pending = offload,
         )
         return
+    if inherited == EP and fsdp2 == "0":
+        try:
+            ep = int(str(environ.get(EP_SIZE, "")).strip())
+        except ValueError:
+            ep = 0
+        if ep > 1:
+            _STATE.update(
+                choice = EP,
+                reason = f"inherited {RESOLVED}={EP} ({EP_SIZE}={ep})",
+                offload = False,
+                offload_pending = False,
+            )
+            return
     if fsdp2:
         raise ValueError(
             f"Unsloth: {FLAG}=auto picks DDP or FSDP2 itself, but UNSLOTH_FSDP2={environ.get('UNSLOTH_FSDP2')} "
@@ -609,6 +629,22 @@ def _resolve(
             state = state,
             margin = need - weights - state,
         )
+        ep = (offload or {}).get("ep")
+        if ep is not None:
+            ep_fits, ep_need = decide(ep["weights"], ep["state"], capacity, total)
+            entry.update(
+                ep_size = ep["size"] if ep_fits else None,
+                ep_experts = ep["experts"],
+                ep_need = ep_need,
+                ep_weights = ep["weights"],
+                ep_state = ep["state"],
+            )
+            if not ep_fits:
+                entry["ep_why"] = (
+                    f"expert parallel ep={ep['size']} would still need {_gib(ep_need)} of {_gib(capacity)}"
+                )
+        elif (offload or {}).get("ep_why"):
+            entry["ep_why"] = offload["ep_why"]
         if offload is not None and not fits:
             entry["offload"], entry["offload_why"] = _offload_plan(
                 weights,
@@ -622,6 +658,9 @@ def _resolve(
         entry = dict(fits = False, why = f"could not size the model ({type(exc).__name__}: {exc})")
     entries = _gather(entry)
     choice = DDP if all(e.get("fits") for e in entries) else FSDP2
+    ep_sizes = {e.get("ep_size") for e in entries}
+    if choice == FSDP2 and len(ep_sizes) == 1 and None not in ep_sizes:
+        return _resolve_ep(entries, ep_sizes.pop())
     streamed = (
         choice == FSDP2
         and all(e.get("fits") or e.get("offload") for e in entries)
@@ -648,6 +687,28 @@ def _resolve(
     return choice
 
 
+def _resolve_ep(entries, ep):
+    tight = min(entries, key = lambda e: e["capacity"] - e["ep_need"])
+    over = max(entries, key = lambda e: e.get("need", 0) - e.get("capacity", 0))
+    reason = (
+        f"Unsloth: {FLAG}=auto picked expert parallel ep={ep} ({EP_SIZE}={ep}, UNSLOTH_FSDP2=0): each rank holds "
+        f"{tight['ep_experts'] // ep} of the {tight['ep_experts']} routed experts and their LoRA, so weights "
+        f"{_gib(tight['ep_weights'])} + training state {_gib(tight['ep_state'])} + activation margin "
+        f"{_gib(tight['ep_need'] - tight['ep_weights'] - tight['ep_state'])} fits in {_gib(tight['capacity'])}"
+        + (f", while DDP needs {_gib(over['need'])}" if "need" in over else "")
+        + f'. Set {EP_AUTO}=0 for the DDP / FSDP2 choice without expert parallel, or {FLAG}="fsdp=1" to '
+        f"force FSDP2."
+    )
+    os.environ["UNSLOTH_FSDP2"] = "0"
+    os.environ[EP_SIZE] = str(ep)
+    os.environ[RESOLVED] = EP
+    os.environ.pop(OFFLOAD_RESOLVED, None)
+    _STATE.update(choice = EP, reason = reason, offload = False, offload_pending = False)
+    if str(os.environ.get("RANK", "0")).strip() in ("", "0"):
+        print(reason)
+    return EP
+
+
 def _describe(
     choice,
     entries,
@@ -663,8 +724,10 @@ def _describe(
             f"{head} with offload_layers = 'auto': weights {_gib(tight['weights'])} + training state "
             f"{_gib(tight['state'])} + activation margin {_gib(tight['margin'])} does not fit in "
             f"{_gib(tight['capacity'])}, and {tight['offload_why']} (block swap copies it once per step with "
-            f"layer-major GA; sharded FSDP2 would all-gather half the weights twice per micro-batch). Set "
-            f"{OFFLOAD}=0 or {FLAG}=\"fsdp=1\" to force FSDP2."
+            f"layer-major GA; sharded FSDP2 would all-gather half the weights twice per micro-batch"
+            + (f"; no expert parallel: {tight['ep_why']}" if tight.get("ep_why") else "")
+            + "). Set "
+            f'{OFFLOAD}=0 or {FLAG}="fsdp=1" to force FSDP2.'
         )
     routed = next((e for e in entries if e.get("route")), None)
     if choice == DDP and routed is not None:
@@ -689,6 +752,7 @@ def _describe(
                 f"rank {rank} needs {_gib(e['need'])} (weights {_gib(e['weights'])} + training state "
                 f"{_gib(e['state'])} + activation margin {_gib(e['margin'])}) but has {_gib(e['capacity'])}"
                 + (f" (no offload_layers: {e['offload_why']})" if e.get("offload_why") else "")
+                + (f" (no expert parallel: {e['ep_why']})" if e.get("ep_why") else "")
             )
     split = (
         " (the ranks disagree, so all take FSDP2)" if any(e.get("fits") for e in entries) else ""
@@ -905,6 +969,103 @@ def _loaded_dtype(dtype, supports_bf16):
     raise ValueError(f"dtype {dtype!r} is not sized")
 
 
+def _ep_auto_enabled():
+    return str(os.environ.get(EP_AUTO, "")).strip().lower() not in _FALSY
+
+
+def _fused_experts_transformers():
+    try:
+        import transformers
+        return int(str(transformers.__version__).split(".")[0]) >= 5
+    except Exception:
+        return False
+
+
+def _routed_experts(name, call, revision):
+    config = _config(name, call, revision)
+    config = config.get_text_config() if hasattr(config, "get_text_config") else config
+    for key in _EXPERT_COUNT_KEYS:
+        value = getattr(config, key, None)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 1:
+            return value
+    return None
+
+
+def _is_routed_expert(key):
+    low = key.lower()
+    return ".experts." in low and "shared_expert" not in low
+
+
+def _ep_load_refusal(call, base):
+    if call.get("fast_inference"):
+        return "vLLM (fast_inference) is on"
+    for key in ("offload_layers", "block_swap_layers"):
+        if call.get(key) not in (None, 0, False):
+            return f"{key} = {call.get(key)!r} asks for block swap"
+    for key, why in (
+        ("full_finetuning", "full finetuning is not sized for expert parallel"),
+        ("load_in_8bit", "expert parallel does not load load_in_8bit"),
+        ("float8_training", "expert parallel does not train float8_training"),
+        ("text_only", "text_only loads a decoder the repo config does not describe"),
+    ):
+        if call.get(key):
+            return why
+    for key in ("qat_scheme", "tp_plan", "tp_size", "device_mesh", "distributed_config", "config"):
+        if call.get(key) is not None:
+            return f"{key} was passed"
+    if base is not None:
+        return "a PEFT adapter loads in full on every rank"
+    if call.get("use_safetensors") is False or call.get("state_dict") is not None:
+        return "expert parallel loading reads safetensors checkpoints"
+    if _world(os.environ) != _local_world():
+        return "the launch spans more than one node"
+    return None
+
+
+def _ep_probe(probe, call, name, revision, tensors, model_types, base, sizing, weights, trainable):
+    experts = _routed_experts(name, call, revision)
+    if experts is None:
+        return
+    why = _ep_load_refusal(call, base)
+    family = next((t for t in model_types if t in _EP_AUTO_FAMILIES), None)
+    if why is None and family is None:
+        why = f"no expert parallel parity run covers {model_types[0] if model_types else 'this model'}"
+    if why is None and not _fused_experts_transformers():
+        why = "transformers 4.x keeps one module per expert (expert parallel is measured on transformers 5 only)"
+    if why is None and any(dt.startswith("F8") or dt == "I32" for _, dt, _ in tensors):
+        why = "FP8 / int32-packed checkpoints are not sized for expert parallel"
+    if why is None:
+        method = _checkpoint_quant_method(name, call, revision)
+        if method not in (None, "bitsandbytes"):
+            why = f"{method} checkpoints are not sized for expert parallel"
+    ep = None
+    if why is None:
+        from .models.ep_native import ep_size_for
+        from .parallel_capabilities import _family_ep_blocker
+
+        ep = ep_size_for(experts, _world(os.environ))
+        if ep is None:
+            why = f"no ep size divides both the world ({_world(os.environ)}) and {experts} experts"
+        else:
+            why = _family_ep_blocker(family, bool(sizing.get("load_in_4bit")), ep, experts) or None
+    routed = [t for t in tensors if _is_routed_expert(t[0])]
+    if why is None and not routed:
+        why = "no routed expert tensors in the checkpoint"
+    if why is not None:
+        probe["ep_why"] = why
+        return
+    expert_weights, expert_lora = checkpoint_estimate(routed, **sizing)
+    gone_weights = expert_weights - expert_weights // ep
+    gone_lora = expert_lora - expert_lora // ep
+    ep_trainable = trainable - gone_lora
+    probe["ep"] = dict(
+        size = ep,
+        experts = experts,
+        weights = weights - gone_weights - 4 * gone_lora,
+        state = training_state_bytes(ep_trainable, grad_itemsize = 4),
+    )
+
+
 def resolve_for_load(loader, args, kwargs):
     """First Unsloth `from_pretrained` under UNSLOTH_PARALLEL=auto: size the checkpoint before it loads."""
     if _STATE["choice"] is not None or not auto_requested():
@@ -1046,8 +1207,7 @@ def resolve_for_load(loader, args, kwargs):
                 fp8 = "nf4_all" if quantize_all.strip().lower() in _TRUTHY else "nf4"
             elif not _fp8_kept_on_load():
                 fp8 = "dequantized"
-        weights, trainable = checkpoint_estimate(
-            tensors,
+        sizing = dict(
             load_in_4bit = load_in_4bit and not load_in_16bit,
             load_in_8bit = load_in_8bit and not load_in_16bit,
             full_finetuning = full,
@@ -1056,6 +1216,7 @@ def resolve_for_load(loader, args, kwargs):
             hidden_size = _hidden_size(name, call, revision),
             fp8 = fp8,
         )
+        weights, trainable = checkpoint_estimate(tensors, **sizing)
         if adapter:
             # The adapter's own weights (float32 trainable copies) replace the r = 16 guess.
             numel = sum(math.prod(shape) if shape else 1 for _, _, shape in adapter)
@@ -1068,6 +1229,22 @@ def resolve_for_load(loader, args, kwargs):
             grad_itemsize = dtype_bytes if full else 4,
             bucket_copy = not full or _full_finetune_bucket_copy(),
         )
+        if _ep_auto_enabled():
+            try:
+                _ep_probe(
+                    probe,
+                    call,
+                    name,
+                    revision,
+                    tensors,
+                    model_types,
+                    base,
+                    sizing,
+                    weights,
+                    trainable,
+                )
+            except Exception as exc:
+                probe["ep_why"] = f"could not size expert parallel ({type(exc).__name__}: {exc})"
         return weights, state, 0
 
     choice = _resolve(estimate, install_trainer_init = True, offload = probe)

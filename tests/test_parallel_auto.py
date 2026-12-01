@@ -1294,7 +1294,7 @@ def test_tight_lora_load_streams_under_ddp_instead_of_fsdp2(clean):
         ({"nvlink": None}, {}, "NVML could not tell"),
         ({"host_gib": 4}, {}, "host RAM per local rank"),
         ({"budget_gib": 4}, {}, "over half"),
-        ({"local_world": 1}, {}, "more than one node"),
+        ({"local_world": 1}, {}, "the launch spans more than one node"),
         ({"cuda": "block swap here needs an NVIDIA CUDA GPU"}, {}, "NVIDIA CUDA GPU"),
         ({}, {"offload_layers": 0}, "offload_layers = 0 was passed"),
         ({}, {"device_map": "balanced"}, "device_map = 'balanced'"),
@@ -1501,6 +1501,241 @@ def test_streamed_ddp_refuses_an_explicit_null_device_map(clean):
     _, _, auto = clean
     why = auto._block_swap_refusal({"device_map": None})
     assert why is not None and "device_map" in why, why
+
+
+_MOE_CONFIGS = {
+    "Qwen/Qwen3-30B-A3B": dict(
+        model_type = "qwen3_moe", layers = 48, hidden = 2048, heads = 32, kv = 4, head_dim = 128,
+        vocab = 151936, experts = 128, inter = 768, key = "num_experts", mlp = "mlp",
+        w = ("gate_proj", "up_proj", "down_proj"), qk_norm = 128,
+    ),
+    "allenai/OLMoE-1B-7B-0125-Instruct": dict(
+        model_type = "olmoe", layers = 16, hidden = 2048, heads = 16, kv = 16, head_dim = 128,
+        vocab = 50304, experts = 64, inter = 1024, key = "num_experts", mlp = "mlp",
+        w = ("gate_proj", "up_proj", "down_proj"), qk_norm = 2048,
+    ),
+    "mistralai/Mixtral-8x7B-v0.1": dict(
+        model_type = "mixtral", layers = 32, hidden = 4096, heads = 32, kv = 8, head_dim = 128,
+        vocab = 32000, experts = 8, inter = 14336, key = "num_local_experts", mlp = "block_sparse_moe",
+        w = ("w1", "w3", "w2"), qk_norm = 0,
+    ),
+}  # fmt: skip
+
+
+def _moe_header(c):
+    h, out = c["hidden"], []
+    out += [
+        ("model.embed_tokens.weight", "BF16", (c["vocab"], h)),
+        ("lm_head.weight", "BF16", (c["vocab"], h)),
+    ]
+    out.append(("model.norm.weight", "BF16", (h,)))
+    q, kv = c["heads"] * c["head_dim"], c["kv"] * c["head_dim"]
+    for i in range(c["layers"]):
+        p = f"model.layers.{i}"
+        out += [
+            (f"{p}.self_attn.q_proj.weight", "BF16", (q, h)),
+            (f"{p}.self_attn.k_proj.weight", "BF16", (kv, h)),
+            (f"{p}.self_attn.v_proj.weight", "BF16", (kv, h)),
+            (f"{p}.self_attn.o_proj.weight", "BF16", (h, q)),
+            (f"{p}.input_layernorm.weight", "BF16", (h,)),
+            (f"{p}.post_attention_layernorm.weight", "BF16", (h,)),
+            (f"{p}.{c['mlp']}.gate.weight", "BF16", (c["experts"], h)),
+        ]
+        if c["qk_norm"]:
+            out += [(f"{p}.self_attn.q_norm.weight", "BF16", (c["qk_norm"],))] * 2
+        gate, up, down = c["w"]
+        for e in range(c["experts"]):
+            x = f"{p}.{c['mlp']}.experts.{e}"
+            out += [
+                (f"{x}.{gate}.weight", "BF16", (c["inter"], h)),
+                (f"{x}.{up}.weight", "BF16", (c["inter"], h)),
+                (f"{x}.{down}.weight", "BF16", (h, c["inter"])),
+            ]
+    return out
+
+
+def _ep_env(
+    mp,
+    auto,
+    repo,
+    budget_gib = 15,
+    model_type = None,
+    local_world = 2,
+):
+    _auto_env(mp, auto, budget_mib = budget_gib * 1024)
+    for key in ("UNSLOTH_EP_SIZE", "UNSLOTH_PARALLEL_AUTO_EP"):
+        mp.setenv(key, "")
+        mp.delenv(key)
+    if repo in _MOE_CONFIGS:
+        c = _MOE_CONFIGS[repo]
+        header = _moe_header(c)
+        config = types.SimpleNamespace(**{c["key"]: c["experts"]}, quantization_config = None)
+        model_type = model_type or c["model_type"]
+    else:
+        header, config, model_type = _BIG, types.SimpleNamespace(quantization_config = None), "llama"
+    mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: header)
+    mp.setattr(auto, "_config", lambda name, call, revision: config, raising = False)
+    _stub_loader_facts(auto, mp.setattr, model_types = (model_type,))
+    mp.setattr(auto, "_local_world", lambda: local_world, raising = False)
+    mp.setattr(auto, "_fused_experts_transformers", lambda: True, raising = False)
+
+
+def _ep_load(auto, repo, **kwargs):
+    kwargs = {"load_in_4bit": True, **kwargs}
+    return auto.resolve_for_load(_from_pretrained, (repo,), kwargs), auto._STATE["reason"]
+
+
+def test_ep_headers_size_like_the_hub_checkpoints(clean):
+    _, _, auto = clean
+    want = {"Qwen/Qwen3-30B-A3B": 15.94, "allenai/OLMoE-1B-7B-0125-Instruct": 3.70,
+            "mistralai/Mixtral-8x7B-v0.1": 23.41}  # fmt: skip
+    for repo, gib in want.items():
+        w, _ = auto.checkpoint_estimate(
+            _moe_header(_MOE_CONFIGS[repo]), load_in_4bit = True,
+            skip_modules = _real_quant_skip_modules([_MOE_CONFIGS[repo]["model_type"]]),
+        )  # fmt: skip
+        assert abs(w / _GiB - gib) < 0.05, (repo, w / _GiB)
+
+
+def test_ep_picked_when_ddp_does_not_fit_and_half_the_experts_do(clean):
+    mp, env, auto = clean
+    _ep_env(mp, auto, "Qwen/Qwen3-30B-A3B", budget_gib = 24)
+    got, reason = _ep_load(auto, "Qwen/Qwen3-30B-A3B")
+    assert got == "ep", reason
+    assert os.environ["UNSLOTH_EP_SIZE"] == "2" and os.environ["UNSLOTH_FSDP2"] == "0"
+    assert os.environ["UNSLOTH_PARALLEL_AUTO_RESOLVED"] == "ep"
+    assert "picked expert parallel ep=2" in reason and "64 of the 128 routed experts" in reason
+    assert "UNSLOTH_PARALLEL_AUTO_EP=0" in reason, reason
+    environ = {k: os.environ[k] for k in ("UNSLOTH_PARALLEL", "UNSLOTH_FSDP2", "UNSLOTH_EP_SIZE",
+                                         "UNSLOTH_PARALLEL_AUTO_RESOLVED", "WORLD_SIZE")}  # fmt: skip
+    auto._STATE.update(choice = None, reason = None)
+    env.apply_parallel_env(environ)
+    assert auto.resolved_choice() == "ep"
+    mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: pytest.fail("the child sized again"))
+    assert _ep_load(auto, "Qwen/Qwen3-30B-A3B")[0] == "ep"
+    for bad in ({"UNSLOTH_EP_SIZE": ""}, {"UNSLOTH_FSDP2": "1"}):
+        auto._STATE.update(choice = None, reason = None)
+        with pytest.raises(ValueError):
+            env.apply_parallel_env({**environ, **bad})
+
+
+def test_ep_preferred_over_streamed_ddp(clean):
+    mp, _, auto = clean
+    _ep_env(mp, auto, "Qwen/Qwen3-30B-A3B", budget_gib = 24)
+    mp.setattr(auto, "_discrete_cuda_why", lambda: None, raising = False)
+    mp.setattr(auto, "_nvlink_active", lambda: False, raising = False)
+    mp.setattr(auto, "_host_share", lambda: 512 * _GiB, raising = False)
+    mp.setattr(auto, "_block_swap_refusal", lambda call: None, raising = False)
+    kwargs = {"load_in_4bit": True}
+    assert auto.resolve_for_load(_from_pretrained, ("Qwen/Qwen3-30B-A3B",), kwargs) == "ep"
+    assert (
+        "offload_layers" not in kwargs
+        and "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESOLVED" not in os.environ
+    )
+
+
+def test_ep_not_picked_when_half_the_experts_still_do_not_fit(clean):
+    mp, _, auto = clean
+    _ep_env(mp, auto, "Qwen/Qwen3-30B-A3B", budget_gib = 15)
+    got, reason = _ep_load(auto, "Qwen/Qwen3-30B-A3B")
+    assert got == "fsdp2" and "UNSLOTH_EP_SIZE" not in os.environ, reason
+    assert "no expert parallel: expert parallel ep=2 would still need" in reason, reason
+
+
+def test_moe_that_fits_stays_ddp(clean):
+    mp, _, auto = clean
+    _ep_env(mp, auto, "allenai/OLMoE-1B-7B-0125-Instruct", budget_gib = 15)
+    got, reason = _ep_load(auto, "allenai/OLMoE-1B-7B-0125-Instruct")
+    assert got == "ddp" and "UNSLOTH_EP_SIZE" not in os.environ, reason
+    assert "expert parallel" not in reason
+
+
+@pytest.mark.parametrize("budget_gib", [15, 24])
+def test_moe_without_an_ep_parity_run_keeps_todays_choice(clean, budget_gib):
+    mp, _, auto = clean
+    _ep_env(mp, auto, "mistralai/Mixtral-8x7B-v0.1", budget_gib = budget_gib)
+    got, reason = _ep_load(auto, "mistralai/Mixtral-8x7B-v0.1")
+    assert got == "fsdp2" and "UNSLOTH_EP_SIZE" not in os.environ, reason
+    assert "no expert parallel parity run covers mixtral" in reason
+
+
+def test_dense_model_is_unchanged(clean):
+    mp, _, auto = clean
+    _ep_env(mp, auto, "org/dense", budget_gib = 7.5)
+    got, reason = _ep_load(auto, "org/dense", load_in_4bit = False)
+    assert (
+        got == "fsdp2" and "expert parallel" not in reason and "UNSLOTH_EP_SIZE" not in os.environ
+    )
+
+
+def test_ep_kill_switch(clean):
+    mp, _, auto = clean
+    _ep_env(mp, auto, "Qwen/Qwen3-30B-A3B", budget_gib = 24)
+    mp.setenv("UNSLOTH_PARALLEL_AUTO_EP", "0")
+    got, reason = _ep_load(auto, "Qwen/Qwen3-30B-A3B")
+    assert (
+        got == "fsdp2" and "UNSLOTH_EP_SIZE" not in os.environ and "expert parallel" not in reason
+    )
+
+
+@pytest.mark.parametrize(
+    "setup, kwargs, why",
+    [
+        ({}, {"offload_layers": "auto"}, "offload_layers = 'auto' asks for block swap"),
+        ({}, {"full_finetuning": True}, "full finetuning is not sized"),
+        ({}, {"load_in_8bit": True}, "expert parallel does not load load_in_8bit"),
+        ({}, {"float8_training": True}, "expert parallel does not train float8_training"),
+        ({}, {"qat_scheme": "int4"}, "qat_scheme was passed"),
+        ({"local_world": 1}, {}, "the launch spans more than one node"),
+        ({"model_type": "jetmoe"}, {}, "no expert parallel parity run covers jetmoe"),
+    ],
+)
+def test_ep_blockers_keep_todays_choice(clean, setup, kwargs, why):
+    mp, _, auto = clean
+    _ep_env(mp, auto, "Qwen/Qwen3-30B-A3B", budget_gib = 24, **setup)
+    got, reason = _ep_load(auto, "Qwen/Qwen3-30B-A3B", **kwargs)
+    assert got == "fsdp2" and "UNSLOTH_EP_SIZE" not in os.environ, reason
+    assert f"no expert parallel: {why}" in reason, reason
+
+
+def test_ep_not_picked_on_transformers_4(clean):
+    mp, _, auto = clean
+    _ep_env(mp, auto, "Qwen/Qwen3-30B-A3B", budget_gib = 24)
+    mp.setattr(auto, "_fused_experts_transformers", lambda: False)
+    choice, reason = _ep_load(auto, "Qwen/Qwen3-30B-A3B")
+    assert choice != "ep" and "UNSLOTH_EP_SIZE" not in os.environ, reason
+    assert "transformers 4.x" in reason, reason
+
+
+def test_ep_load_refusal_reasons(clean):
+    _, _, auto = clean
+    assert "vLLM" in auto._ep_load_refusal({"fast_inference": True}, None)
+    assert "PEFT adapter" in auto._ep_load_refusal({}, "org/base")
+    assert "device_mesh" in auto._ep_load_refusal({"device_mesh": object()}, None)
+
+
+def test_tp_env_load_resolves_auto_before_reading_the_ep_size(clean, monkeypatch):
+    mp, _, auto = clean
+    tp_env = importlib.import_module("unsloth.models.tp_env")
+    ep_native = importlib.import_module("unsloth.models.ep_native")
+    seen = []
+    mp.setattr(
+        auto,
+        "resolve_for_load",
+        lambda loader, a, k: os.environ.__setitem__("UNSLOTH_EP_SIZE", "2"),
+    )
+    mp.setenv("UNSLOTH_PARALLEL", "auto")
+    mp.setenv("UNSLOTH_EP_SIZE", "")
+    mp.delenv("UNSLOTH_EP_SIZE")
+    mp.setattr(tp_env, "env_layout", lambda: None)
+    mp.setattr(
+        ep_native,
+        "ep_env_load",
+        lambda fn, a, k, sharded: seen.append(ep_native.ep_env_size()) or "m",
+    )
+    mp.setattr(ep_native, "ep_refuse_per_expert_lists", lambda model: None)
+    load = tp_env.tensor_parallel_env_load(_from_pretrained)
+    assert load("org/moe") == "m" and seen == [2]
 
 
 def _kfd_tree(root, gpus, links):

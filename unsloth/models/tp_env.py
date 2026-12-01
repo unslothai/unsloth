@@ -174,6 +174,10 @@ def tensor_parallel_env_load(fn):
 
     @functools.wraps(fn)
     def from_pretrained(*args, **kwargs):
+        if not _DEPTH["load"] and os.environ.get("UNSLOTH_PARALLEL", "").strip().lower() == "auto":
+            # Before UNSLOTH_EP_SIZE is read below: auto may pick expert parallel.
+            from ..parallel_auto import resolve_for_load
+            resolve_for_load(fn, args, kwargs)
         layout = env_layout()
         if layout is None and not _DEPTH["load"]:
             from .ep_native import ep_env_size
