@@ -294,9 +294,12 @@ const SELECT_TRIGGER_CLASS = `panel-select-trigger grid h-8! min-w-0 grid-cols-[
 const NUMBER_INPUT_CLASS = `panel-field h-8 ${INPUT_WIDTH_CLASS}`;
 const TEXT_INPUT_CLASS = `panel-field h-8 ${INPUT_WIDTH_CLASS} min-w-0`;
 
-/** A blank field's placeholder: the value the loaded model runs at, when known. */
-function autoPlaceholder(served: number | null | undefined): string {
-  return served != null ? `auto (${served})` : "auto";
+/** A blank field's placeholder and tooltip: the value the loaded model runs at, when known. The
+ *  bare number, since "auto (2048)" overflows the 84px field. */
+function autoFieldProps(served: number | null | undefined) {
+  return served != null
+    ? { placeholder: String(served), title: `Auto: ${served} in use` }
+    : { placeholder: "auto" };
 }
 
 // Mirrors the backend's Auto default once GPU-only placement is impossible.
@@ -1453,7 +1456,7 @@ function ParallelSlotsRow({
         max={N_PARALLEL_MAX}
         step={1}
         value={config.nParallel ?? ""}
-        placeholder={autoPlaceholder(served)}
+        {...autoFieldProps(served)}
         onChange={(event) => {
           const raw = event.target.value;
           if (raw === "") {
@@ -2462,7 +2465,7 @@ function GgufAdvancedSettings({
               max={N_BATCH_MAX}
               step={1}
               value={config.nBatch ?? ""}
-              placeholder={autoPlaceholder(served?.nBatch)}
+              {...autoFieldProps(served?.nBatch)}
               onChange={(event) => {
                 const raw = event.target.value;
                 if (raw === "") {
@@ -2510,7 +2513,7 @@ function GgufAdvancedSettings({
               max={N_BATCH_MAX}
               step={1}
               value={config.nUbatch ?? ""}
-              placeholder={autoPlaceholder(served?.nUbatch)}
+              {...autoFieldProps(served?.nUbatch)}
               onChange={(event) => {
                 const raw = event.target.value;
                 if (raw === "") {

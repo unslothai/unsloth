@@ -370,11 +370,13 @@ test("a blank GGUF runtime field shows the value the loaded model runs at", () =
     new URL("../src/features/model-picker/components/model-config-page.tsx", import.meta.url),
     "utf8",
   );
-  assert.match(source, /served != null \? `auto \(\$\{served\}\)` : "auto"/);
-  for (const field of ["served\\?\\.nBatch", "served\\?\\.nUbatch"]) {
-    assert.match(source, new RegExp(`placeholder=\\{autoPlaceholder\\(${field}\\)\\}`));
+  assert.match(
+    source,
+    /\{ placeholder: String\(served\), title: `Auto: \$\{served\} in use` \}\s*:\s*\{ placeholder: "auto" \}/,
+  );
+  for (const field of ["served", "served\\?\\.nBatch", "served\\?\\.nUbatch"]) {
+    assert.match(source, new RegExp(`\\{\\.\\.\\.autoFieldProps\\(${field}\\)\\}`));
   }
-  assert.match(source, /placeholder=\{autoPlaceholder\(served\)\}/);
   // Only the loaded model's page gets values; any other page keeps "auto".
   assert.match(source, /served=\{\s*isActiveModel\s*\?/);
 });
