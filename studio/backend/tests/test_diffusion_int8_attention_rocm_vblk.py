@@ -207,6 +207,18 @@ def test_a_failed_layout_launch_drops_only_the_layout(monkeypatch):
     )  # the long kernel still serves
 
 
+def test_a_layout_that_raised_in_the_long_check_is_never_persisted(monkeypatch):
+    """A transient launch error in the block V^T equality check must be retried by the next process, not stored as
+    a reusable rejection; a layout that ran and differed stays reusable."""
+    _fake_gfx1151(monkeypatch, fail = lambda config: bool(config.get("vblk")))
+    found = _verify(monkeypatch)
+    assert found["vblk_equal"] is False and "vblk_error" in found and not I._VBLK_VERIFIED
+    verdict = {"ok": True, "impl": "triton", "ms": {}, "long": found}
+    assert not I._storable(verdict)
+    differs = {k: v for k, v in found.items() if k != "vblk_error"}
+    assert I._storable(dict(verdict, long = differs))
+
+
 def test_persisted_verdict_restores_the_layout(monkeypatch):
     class Store:
         def get(self, card, key):

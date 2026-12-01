@@ -2132,8 +2132,10 @@ def _verdict_key(key: tuple) -> str:
 
 
 def _storable(found: dict) -> bool:
-    """Reusable only if exception-free (failures may be transient) and, when timed and passing, has all race sizes."""
-    if found.get("error") or found.get("failed") or (found.get("long") or {}).get("failed"):
+    """Reusable only if exception-free (failures may be transient) and, when timed and passing, has all race sizes.
+    A block V^T layout that raised in the long check counts too: only a layout that ran and differed is reusable."""
+    long = found.get("long") or {}
+    if found.get("error") or found.get("failed") or long.get("failed") or long.get("vblk_error"):
         return False
     return not (
         found.get("ok") and found.get("timed") and len(found.get("ms") or {}) < len(RACE_TOKENS)
