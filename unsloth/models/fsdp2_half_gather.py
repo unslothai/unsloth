@@ -3,10 +3,7 @@
 
 """All-gather float32 decoder Linear shards as float16 under float16 autocast, widened to float32 on arrival.
 
-Bitwise equal to FSDP2's float32 gather while each such Linear runs under that autocast (it casts the
-weight to float16 anyway); a Linear seen outside it goes back to float32 gathers. Needs param_dtype None:
-a float16 gather would make float16 gradients overflow under the loss scale. Ranks and backward re-gathers
-repeat the forward choice, so collective sizes match."""
+Needs param_dtype None: a float16 gather would make float16 gradients overflow under the loss scale."""
 
 from __future__ import annotations
 
@@ -201,8 +198,7 @@ def _use_half(fsdp_param):
 
 
 def _check_precision(module, args):
-    """Pre-hook: a float16-gathered weight used outside float16 autocast lost its low bits; gather it in
-    float32 from now on (same block code on every rank, so ranks agree)."""
+    """Outside float16 autocast a float16-rounded weight loses low bits: gather it in float32 from now on."""
     for fp in module.__dict__.get("_unsloth_half_params", ()):
         if (
             getattr(fp, "_unsloth_half_rounded", False)
@@ -214,7 +210,7 @@ def _check_precision(module, args):
 
 
 def _warn_fallback():
-    # Called from the gather: dynamo cannot trace warnings.warn inside a compiled block.
+    # dynamo cannot trace warnings.warn inside a compiled block.
     if (
         _STATS["precision_fallbacks"]
         and not _PATCH.get("warned")

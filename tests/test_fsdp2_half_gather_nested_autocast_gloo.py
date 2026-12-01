@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A decoder Linear that runs outside float16 autocast (an autocast disabled or bfloat16 region inside its
-block) must not keep a float16 all-gathered weight (fsdp2_half_gather): once seen, it is all-gathered in
-float32 again, so later steps are bitwise equal to FSDP2's float32 gather. Two gloo ranks."""
-
 from __future__ import annotations
 
 import datetime
@@ -90,8 +86,7 @@ def _worker(rank, world, queue, cfg):
         torch.manual_seed(7)
         model = _Model(cfg["inner"])
         if cfg["compiled"]:
-            # Like _block_compile: the block forward is compiled, FSDP's hooks stay on the module call.
-            # fullgraph: the Linear pre-hook must trace without a graph break.
+            # Like _block_compile: compile block.forward so FSDP's hooks stay on the module call.
             block = model.layers[0]
             block.forward = torch.compile(block.forward, fullgraph = True, backend = "aot_eager")
         policy = MixedPrecisionPolicy(param_dtype = None)
@@ -145,13 +140,10 @@ def test_linear_outside_float16_autocast_goes_back_to_float32_gather(tmp_path, i
         pytest.skip("no torch.compile")
     off = _run(tmp_path, inner = inner, enabled = False, compiled = compiled)
     on = _run(tmp_path, inner = inner, enabled = True, compiled = compiled)
-    # Both Linears are marked and the first forward gathers them in float16: the path is engaged.
     assert on["marked"] == 2 and on["stats"]["half_gathers"] >= 2, on["stats"]
     assert off["marked"] == 0
-    # The step that saw it already used the rounded weight; every later step matches the float32 gather.
     for step in (1, 2):
         assert torch.equal(on["outs"][step], off["outs"][step]), step
         assert torch.equal(on["grads"][step], off["grads"][step]), step
-    # proj runs outside float16 autocast: it falls back once; up_proj keeps the float16 gather.
     assert on["stats"].get("precision_fallbacks") == 1, on["stats"]
     assert on["stats"]["half_gathers"] > 2, on["stats"]
