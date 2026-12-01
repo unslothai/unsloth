@@ -91,6 +91,11 @@ def _sharded(trainer):
         loaded = sys.modules.get(f"{package}.{module}")
         if loaded is not None and getattr(loaded, check, lambda m: False)(model):
             return True
+    # A trained MTP head is stitched into the saved shards right after save_pretrained returns.
+    save = sys.modules.get(f"{package.rsplit('.', 1)[0]}.save")
+    attached = getattr(save, "_attached_mtp_head", None)
+    if attached is not None and attached(model) is not None:
+        return True
     return False
 
 

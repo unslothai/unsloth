@@ -377,6 +377,22 @@ def test_checkpoint_reader_detection():
     assert not m._reads_checkpoint(callback("UnslothMFUCallback"))
 
 
+def test_attached_mtp_head_keeps_the_save_synchronous(async_on, monkeypatch, tmp_path):
+    import types
+
+    m = async_on
+    package = m.__package__ or "unsloth.models"
+    fake = types.ModuleType("fake_save")
+    fake._attached_mtp_head = lambda model: getattr(model, "_unsloth_mtp_head", None)
+    monkeypatch.setitem(sys.modules, f"{package.rsplit('.', 1)[0]}.save", fake)
+    run = _trainer(tmp_path / "async", use_async = True)
+    assert not m._sharded(run)
+    run.model._unsloth_mtp_head = torch.nn.Linear(2, 2)
+    assert m._sharded(run)
+    run.train()
+    assert m.ASYNC_CHECKPOINT_STATS["deferred_saves"] == 0, m.ASYNC_CHECKPOINT_STATS
+
+
 def _ddp_worker(rank, world, port, out, root):
     os.environ.update(
         MASTER_ADDR = "127.0.0.1",
