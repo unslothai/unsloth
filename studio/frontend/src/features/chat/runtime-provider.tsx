@@ -2553,7 +2553,6 @@ function useStudioRuntimeAdapters(
       } catch {
         parentsAtRead = undefined;
       }
-      // Retry when the idle view changed during the read.
       return readStoredChatMessages(remoteId)
         .then(({ messages, fromBackend, backendMessages }) => {
           if (isSavedHistoryReconciliationSuperseded(remoteId, generation)) {
