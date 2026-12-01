@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The sm_75 (T4) int8 LoRA base; on newer GPUs the sm75 fixture forces the sm_75 configuration."""
-
 import math
 
 import pytest
@@ -83,7 +81,6 @@ def test_forward_and_dgrad(sm75, M, N, K, dtype):
     assert IL.INT8_LORA_STATS["fwd_int_mm"] == 1
     ref = x.double() @ w.double().t() + delta.double()
     assert _rel(y, ref) < 0.03
-    # dgrad uses the dequantized weight: tight bound there, loose against the fp weight.
     w_deq = IL.dequantize_weight(wq, ws, torch.float32)
     assert _rel(dx, dy.double() @ w_deq.double()) < (2e-3 if dtype == torch.float16 else 1e-2)
     assert _rel(dx, dy.double() @ w.double()) < 0.03
@@ -116,7 +113,6 @@ def test_nan_rows_and_large_activations(sm75):
     x[3, 7] = float("nan")
     y = IL._mm(*IL.quantize_rotated_rows(x), wq, ws, None, torch.float16)
     assert torch.isnan(y[3]).all() and not torch.isnan(y[4]).any()
-    # 6000 * sqrt(128) overflows fp16; the sm_75 rotation uses H / 128 to stay in range.
     x = torch.full((2048, 2048), 6000.0, device = "cuda", dtype = torch.float16)
     y = IL._mm(*IL.quantize_rotated_rows(x), wq, ws, None, torch.float32)
     ref = x.double() @ w.double().t()

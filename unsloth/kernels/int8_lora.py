@@ -98,7 +98,7 @@ def _one_pass_block(n) -> Optional[int]:
 # Triton >= 3.8's sm_8x prefetch pass splits 8-bit dots and the tiles spill (0.2x bf16 on A100); skipping it for
 # these kernels gives 1.5x bf16 on A100 / 1.7x on L4, bit-identical. Older Triton keeps it (3.2 is faster with it).
 _SKIP_PREFETCH = os.environ.get("UNSLOTH_INT8_LORA_SKIP_PREFETCH", "1") != "0"
-# sm_75 has no Triton int8 MMA, so its forward runs on cuBLAS torch._int_mm; UNSLOTH_INT8_LORA_SM75=0 turns it off.
+# sm_75 has no Triton int8 MMA, so its forward runs on cuBLAS torch._int_mm.
 _SM75 = os.environ.get("UNSLOTH_INT8_LORA_SM75", "1") != "0"
 
 
@@ -518,7 +518,6 @@ if triton is not None:
 
     @triton.jit
     def _int8_dequant_rows_kernel(q_ptr, s_ptr, o_ptr, K, BLOCK: tl.constexpr):
-        # Rotated weight rows (q * s) in o's dtype; dequantize_weight un-rotates them with cuBLAS.
         row = tl.program_id(0).to(tl.int64)
         offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
         mask = offs < K
@@ -598,7 +597,7 @@ def _sm75_const(
 
 
 def _quantize_rotated_rows_cublas(x: torch.Tensor):
-    """One cuBLAS GEMM by H / 128 (cannot overflow fp16); the sqrt(128) column scale restores H / sqrt(128)."""
+    """Rotate by H / 128 (no fp16 overflow); the sqrt(128) column scale restores H / sqrt(128)."""
     M, K = x.shape
     xr = torch.mm(x.reshape(-1, GROUP), _sm75_const("h", x.device, x.dtype)).view(M, K)
     return quantize_rows_scaled(xr, _sm75_const("c", x.device, torch.float32, K))
@@ -830,7 +829,7 @@ def int8_lora_dgrad(
     transposed here (1 byte per weight, a few percent of the GEMM)."""
     _count("dgrad")
     if _arch(dy.device).cublas:
-        # sm_75: no int8 dgrad (its un-rotation has no fast path); 16-bit GEMM on the dequantized weight.
+        # sm_75: no int8 dgrad (no fast un-rotation); 16-bit GEMM on the dequantized weight.
         w = dequantize_weight(wq, ws, dy.dtype)
         return torch.mm(dy, w) if delta is None else torch.addmm(delta, dy, w)
     if wqt is None:
@@ -933,7 +932,7 @@ class Int8LoRABaseState(Fp8LoRABaseState):
         return out
 
     def _int8_dgrad(self, dY, W):
-        """Int8 dgrad on sm_75 only without a usable 16-bit weight; a resident 16-bit master is exact and free."""
+        """Int8 dgrad, except on sm_75 with a usable resident 16-bit master (exact and free)."""
         if not self._use_fp8(dY):
             return False
         return not _arch(dY.device).cublas or (
