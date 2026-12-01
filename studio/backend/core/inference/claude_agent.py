@@ -92,7 +92,13 @@ def _read_cli_version(cli: str) -> Optional[str]:
 
 def find_cli() -> Optional[str]:
     cli = shutil.which("claude")
-    if cli is None or sys.platform != "win32" or not cli.lower().endswith((".cmd", ".bat")):
+    if cli is None:
+        # The native installer's target, often missing from the PATH Studio started with.
+        native = (
+            Path.home() / ".local" / "bin" / ("claude.exe" if sys.platform == "win32" else "claude")
+        )
+        return str(native) if native.is_file() and os.access(native, os.X_OK) else None
+    if sys.platform != "win32" or not cli.lower().endswith((".cmd", ".bat")):
         return cli
     # The SDK refuses .cmd/.bat shims on Windows, so run the claude.exe behind npm's shim or the native install.
     for exe in (

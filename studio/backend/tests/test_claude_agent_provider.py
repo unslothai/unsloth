@@ -301,6 +301,8 @@ def _install(
         claude.write_text("#!/bin/sh\n")
         claude.chmod(0o755)
     monkeypatch.setenv("PATH", str(bin_dir))
+    # find_cli falls back to ~/.local/bin, so the host's own `claude` must not leak in.
+    monkeypatch.setattr(claude_agent.Path, "home", lambda: tmp_path / "home")
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
     return sdk
 
@@ -832,6 +834,17 @@ def test_windows_runs_the_exe_behind_an_npm_shim(monkeypatch, tmp_path):
     native = tmp_path / "home" / ".local" / "bin" / "claude.exe"
     native.parent.mkdir(parents = True)
     native.write_bytes(b"MZ")
+    assert claude_agent.find_cli() == str(native)
+
+
+def test_a_native_install_off_the_path_is_still_found(monkeypatch, tmp_path):
+    # The native installer writes ~/.local/bin/claude, which a Studio started earlier may not have on PATH.
+    _install(monkeypatch, tmp_path, cli = False)
+    assert claude_agent.find_cli() is None
+    native = tmp_path / "home" / ".local" / "bin" / "claude"
+    native.parent.mkdir(parents = True)
+    native.write_text("#!/bin/sh\n")
+    native.chmod(0o755)
     assert claude_agent.find_cli() == str(native)
 
 
@@ -1472,6 +1485,22 @@ def test_deleting_a_chat_forgets_its_claude_session(monkeypatch, tmp_path):
         encoding = "utf-8"
     )
     assert routes.count("_forget_claude_agent_sessions,") == 3
+
+
+def test_a_managed_account_cannot_forget_the_owners_claude_session(monkeypatch, tmp_path):
+    from fastapi.concurrency import run_in_threadpool
+
+    from routes import chat_history
+    from utils.account_context import AccountContext, bind_account, reset_account
+
+    _install(monkeypatch, tmp_path, turns = [_reply("Hi Ada.")])
+    _stream([U1], thread_id = "t1")
+    token = bind_account(AccountContext("b" * 32, "bob"))
+    try:
+        asyncio.run(run_in_threadpool(chat_history._forget_claude_agent_sessions, ["t1"]))
+    finally:
+        reset_account(token)
+    assert _record() is not None
 
 
 def test_deleting_a_project_forgets_its_chats_claude_sessions(monkeypatch, tmp_path):
