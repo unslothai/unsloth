@@ -445,7 +445,7 @@ if triton is not None:
         K,
         stride_d,
         HAS_D: tl.constexpr,  # add d (the running input gradient) in the epilogue
-        INV_SQRT_G: tl.constexpr,
+        INV_SQRT_G: tl.constexpr,  # 1 / sqrt(G), the Hadamard normalisation
         G: tl.constexpr,  # output columns per program = the Hadamard block, fixed 128
         BLOCK_M: tl.constexpr,  # rows of c per program
         BLOCK_R: tl.constexpr,  # reduction (N) step
@@ -539,7 +539,12 @@ if triton is not None:
         )
 
     @triton.jit
-    def _fwht_rows(y, BLOCK_M: tl.constexpr, G: tl.constexpr, LOG_G: tl.constexpr):
+    def _fwht_rows(
+        y,
+        BLOCK_M: tl.constexpr,  # rows of y
+        G: tl.constexpr,  # the Hadamard block
+        LOG_G: tl.constexpr,  # log2(G) butterfly stages
+    ):
         # y [BLOCK_M, G] fp32 -> y @ H (Sylvester +-1, unnormalised). Each stage adds / subtracts the pairs that
         # differ in the lowest index bit and moves that bit to the top, so after LOG_G stages the order is back.
         for _ in tl.static_range(LOG_G):
@@ -556,11 +561,11 @@ if triton is not None:
         M,
         K,
         stride_d,
-        HAS_D: tl.constexpr,
-        INV_SQRT_G: tl.constexpr,
-        G: tl.constexpr,
-        LOG_G: tl.constexpr,
-        BLOCK_M: tl.constexpr,
+        HAS_D: tl.constexpr,  # add d (the running input gradient)
+        INV_SQRT_G: tl.constexpr,  # 1 / sqrt(G), the Hadamard normalisation
+        G: tl.constexpr,  # the Hadamard block, fixed 128
+        LOG_G: tl.constexpr,  # log2(G) butterfly stages
+        BLOCK_M: tl.constexpr,  # rows per program
     ):
         # c[m, kblock] = (as[m] * acc[m, kblock]) @ H / sqrt(G) (+ d), acc = int32 product of the int8 codes
         offs_m = tl.program_id(0).to(tl.int64) * BLOCK_M + tl.arange(0, BLOCK_M)
