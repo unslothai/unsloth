@@ -2197,7 +2197,6 @@ def _release_render_on_unload(method):
 def _is_warmup_render(
     count_before: int, deferred_engaged: bool, compiled_inline: bool, waited_for_bg: bool
 ) -> bool:
-    """Includes one-time compile: waited on a bg compile, or compiled inline on the first or deferred-engaging render."""
     if waited_for_bg:
         return True
     return bool(compiled_inline) and (count_before == 0 or bool(deferred_engaged))
@@ -16898,7 +16897,6 @@ class DiffusionBackend:
                 pass
 
     def _engage_deferred_speed(self, state: _LoadState) -> bool:
-        """Engage the deferred `default` profile and its auto static skip; False when skipped or declined."""
         object.__setattr__(state, "speed_deferred", False)
         if getattr(getattr(state, "pipe", None), "_unsloth_unet_streamed", False):
             logger.info(
