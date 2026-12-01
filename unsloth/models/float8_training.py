@@ -52,6 +52,29 @@ def _load_precision():
 
 
 _precision = _load_precision()
+
+
+def _load_weight_cache():
+    """models/_float8_weight_cache.py, also when this file is loaded on its own (see _load_precision)."""
+    try:
+        from . import _float8_weight_cache
+        return _float8_weight_cache
+    except ImportError:
+        import importlib.util
+        import os
+        import sys
+
+        name = "_unsloth_float8_weight_cache_standalone"
+        if name in sys.modules:
+            return sys.modules[name]
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_float8_weight_cache.py")
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        return module
+
+
 _PRECISION_NAMES = _precision.FLOAT8_TRAINING_NAMES
 _check_precision_recipe = _precision.check_recipe
 _find_routers = _precision.find_routers
@@ -415,6 +438,10 @@ def convert_model_to_float8_training(
     }
     convert_to_float8_training(model, module_filter_fn = module_filter_fn, config = config)
     converted = [name for name, m in model.named_modules() if isinstance(m, Float8Linear)]
+    # Accelerate dispatch-hooked layers (offloaded weights move every forward) keep torchao's per call cast.
+    _load_weight_cache().install_float8_weight_cache(
+        model, [n for n in converted if n not in dispatch_hooks]
+    )
     if dispatch_hooks:
         _reattach_dispatch_hooks(model, converted, dispatch_hooks)
     name = (
@@ -1201,8 +1228,10 @@ def enable_fp8_lora(
             device = state.device if state is not None and state.offloaded else base.weight.device
             if device.type != "cuda" or _is_rocm_torch(torch):
                 why = f"weight on {device}"
-            elif torch.cuda.get_device_capability(device) < ((8, 0) if int8 else (8, 9)):
-                why = "compute capability below " + ("8.0" if int8 else "8.9")
+            elif int8:
+                why = kernels._device_refusal(device)
+            elif torch.cuda.get_device_capability(device) < (8, 9):
+                why = "compute capability below 8.9"
         if why is None and id(base) in swapped:
             why = "block-swapped layer"
         if why is None and uses.get(id(base.weight), 0) > 1:

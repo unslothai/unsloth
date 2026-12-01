@@ -568,6 +568,7 @@ _HUB_UPLOAD_IGNORE = ["export_metadata.json", "._*"]
 _REAP_REPORT = "reap_report.json"
 
 _STAGING_PREFIX = "unsloth-hub-upload-"
+_WEIGHT_SHARD = re.compile(r"model.*-\d{5}-of-\d{5}")
 
 
 def _card_base_model(model) -> str:
@@ -603,7 +604,12 @@ def _dir_is_fresh(directory):
     )
 
 
-def _copy_replacing_links(source, destination):
+def _write_replacing_links(
+    source,
+    destination,
+    *,
+    move = False,
+):
     # copytree writes through a destination symlink or hard link, changing the file it points at.
     for dirpath, _, files in os.walk(source):
         target = os.path.join(destination, os.path.relpath(dirpath, source))
@@ -614,7 +620,8 @@ def _copy_replacing_links(source, destination):
             dst = os.path.join(target, name)
             if os.path.lexists(dst):
                 os.unlink(dst)
-            shutil.copy2(os.path.join(dirpath, name), dst)
+            # shutil.move copies when the destination is a mount on another filesystem.
+            (shutil.move if move else shutil.copy2)(os.path.join(dirpath, name), dst)
 
 
 def _holds_checkpoint_weights(directory, files = None):
@@ -1739,7 +1746,7 @@ class ExportBackend:
                 logger.info(f"Saving merged model locally to: {save_directory}")
                 # Reused folders may hold leftovers, so only a fresh one is pushed as is.
                 save_dir_was_empty = _dir_is_fresh(save_directory)
-                ensure_dir(Path(save_directory))
+                ensure_dir(Path(save_directory).parent if is_compressed else Path(save_directory))
                 if (
                     push_to_hub
                     and not (is_compressed or is_torchao or save_dir_was_empty)
@@ -1769,7 +1776,63 @@ class ExportBackend:
                     )
                     else {}
                 )
-                if _IS_MLX:
+                final_dir = (
+                    f"{save_directory}-{compressed_suffix}"
+                    if (is_compressed or is_torchao)
+                    else save_directory
+                )
+                # The compressor first writes a 16-bit merge to its save_directory, so stage it away from the user's folder.
+                if is_compressed:
+                    destination = Path(final_dir)
+                    if destination.is_symlink():
+                        raise ValueError("Compressed export destination cannot be a symbolic link")
+                    try:
+                        from core.export.reap import _register_staging, sweep_reap_staging
+                    except ImportError as exc:
+                        logger.warning(f"Could not load REAP staging cleanup: {exc}")
+                        _register_staging = sweep_reap_staging = None
+                    if sweep_reap_staging is not None:
+                        sweep_reap_staging()
+                    try:
+                        staging = tempfile.TemporaryDirectory(
+                            prefix = ".unsloth-compressed-", dir = destination.parent
+                        )
+                    except OSError:
+                        if not destination.is_dir():
+                            raise
+                        staging = _staging_dir(destination.parent)
+                    # Cancel kills the worker before TemporaryDirectory can clean up, so the orchestrator sweeps it.
+                    if _register_staging is not None:
+                        _register_staging(staging.name)
+                    with staging as work_dir:
+                        staged = Path(work_dir) / Path(save_directory).name
+                        self.current_model.save_pretrained_merged(
+                            str(staged),
+                            self.current_tokenizer,
+                            save_method = save_method,
+                            **consent_kw,
+                            **merged_token_kw,
+                        )
+                        compressed = staged.with_name(f"{staged.name}-{compressed_suffix}")
+                        if not compressed.is_dir():
+                            raise RuntimeError(
+                                "Compressed export did not produce its output folder"
+                            )
+                        if destination.is_dir():
+                            # Same stale-shard cleanup save_pretrained does when it writes in place.
+                            for stale in destination.iterdir():
+                                if (
+                                    _WEIGHT_SHARD.fullmatch(
+                                        stale.name.replace(".bin", "").replace(".safetensors", "")
+                                    )
+                                    and stale.is_file()
+                                    and not (compressed / stale.name).exists()
+                                ):
+                                    stale.unlink()
+                            _write_replacing_links(compressed, destination, move = True)
+                        else:
+                            shutil.move(compressed, destination)
+                elif _IS_MLX:
                     self.current_model.save_pretrained_merged(
                         save_directory,
                         self.current_tokenizer,
@@ -1785,12 +1848,6 @@ class ExportBackend:
                         **merged_token_kw,
                     )
 
-                # Compressed / torchao writes to the "<dir>-<suffix>" sibling; report that as output.
-                final_dir = (
-                    f"{save_directory}-{compressed_suffix}"
-                    if (is_compressed or is_torchao)
-                    else save_directory
-                )
                 self._write_export_metadata(final_dir)
                 if not _IS_MLX:
                     # Compressed / torchao siblings carry no stitched MTP head; an EAGLE-3 drafter ships.
@@ -2939,7 +2996,7 @@ class ExportBackend:
                 staged = os.path.join(tmp_dir, Path(directory).name)
                 ensure_dir(Path(staged))
                 ggufs = save_lora_gguf(staged)
-                _copy_replacing_links(staged, directory)
+                _write_replacing_links(staged, directory)
                 staged_gguf_dir = staged
                 return [os.path.join(directory, os.path.basename(f)) for f in ggufs]
             final_ggufs = sorted(

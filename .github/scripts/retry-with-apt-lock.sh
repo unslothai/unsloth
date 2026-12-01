@@ -157,13 +157,47 @@ stop_orphaned_apt() {
   sudo dpkg --configure -a > /dev/null 2>&1 || true
 }
 
+# Image sets amd64v3 apt variant; mirrors publish v3 builds after baseline, so installs 404 (runner-images #15409).
+APT_VARIANT_CONF="${APT_VARIANT_CONF:-/etc/apt/apt.conf.d/zz-unsloth-ci-baseline-arch}"
+
+use_baseline_apt_arch() {
+  [ "${APT_BASELINE_ARCH:-1}" = "1" ] || return 0
+  [ -d "$(dirname "$APT_VARIANT_CONF")" ] && command -v apt-config > /dev/null 2>&1 || return 0
+  variants="$(apt-config dump 2> /dev/null \
+    | sed -n 's/^APT::Architecture-Variants[: ]*"\([^"]\{1,\}\)";$/\1/p' | paste -sd' ')"
+  [ -n "$variants" ] || return 0
+  # zz- sorts after the image's file, so this #clear drops the variant it sets.
+  if ! printf '#clear APT::Architecture-Variants;\n' | sudo tee "$APT_VARIANT_CONF" > /dev/null 2>&1; then
+    echo "::warning::could not write ${APT_VARIANT_CONF}; apt keeps the ${variants} variant"
+    return 0
+  fi
+  echo "apt architecture variant ${variants} cleared; each attempt refreshes the indexes first until one succeeds"
+  # Cached indexes carry the variant name, so apt finds none until a refresh succeeds; restored below if none does.
+  BASELINE_REFRESHED="${RUNNER_TEMP:-/tmp}/unsloth-apt-baseline-refreshed.$$"
+  rm -f "$BASELINE_REFRESHED"
+}
+
+# Plain `apt-get update` exits 0 on fetch failures, hence --error-on=any. Runs inside the
+# attempt's timeout so callers' step budgets still cover the helper.
+REFRESH_THEN_RUN='if [ ! -e "$0" ]; then
+  if sudo apt-get update -qq --error-on=any; then : > "$0"
+  else echo "::warning::apt-get update after clearing the apt architecture variant failed"; fi
+fi
+exec "$@"'
+
 prefer_fast_apt_mirror
 configure_apt_fail_fast
+use_baseline_apt_arch
 
 for attempt in $(seq 1 "$ATTEMPTS"); do
   rc=0
   # `|| rc=$?` stays exempt from any caller -e.
-  timeout --signal=TERM --kill-after=30 "$ATTEMPT_TIMEOUT" "$@" || rc=$?
+  if [ -n "${BASELINE_REFRESHED:-}" ]; then
+    timeout --signal=TERM --kill-after=30 "$ATTEMPT_TIMEOUT" \
+      bash -c "$REFRESH_THEN_RUN" "$BASELINE_REFRESHED" "$@" || rc=$?
+  else
+    timeout --signal=TERM --kill-after=30 "$ATTEMPT_TIMEOUT" "$@" || rc=$?
+  fi
   if [ "$rc" -eq 0 ]; then
     [ "$attempt" -gt 1 ] && echo "::notice::succeeded on attempt ${attempt}"
     exit 0
@@ -185,5 +219,9 @@ for attempt in $(seq 1 "$ATTEMPTS"); do
   release_apt_locks
 done
 
+if [ -n "${BASELINE_REFRESHED:-}" ] && [ ! -e "$BASELINE_REFRESHED" ]; then
+  sudo rm -f "$APT_VARIANT_CONF" > /dev/null 2>&1 || true
+  echo "::warning::the baseline index refresh never succeeded; apt keeps the ${variants} variant"
+fi
 echo "::error::'$*' failed ${ATTEMPTS} times; the attempt warnings above say which way each one went"
 exit 1
