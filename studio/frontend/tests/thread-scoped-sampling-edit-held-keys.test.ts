@@ -12,7 +12,7 @@ const { store: localStorageFake } = installLocalStorageFake();
 localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./thread-sampling-resolver.mjs", import.meta.url);
 
-const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
+const { deepMerge, settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
 const { threadRows } = await import("./helpers/store-stubs/chat-history-storage.ts");
 const { editedSamplingKey, mergeBackendRecommendedInference } = await import(
   "../src/features/chat/presets/preset-policy.ts"
@@ -54,12 +54,19 @@ interface Store {
 
 let scenario = 0;
 
-async function world(t: TestContext) {
+async function world(t: TestContext, { reload = false } = {}) {
   const tick = enableCountedTimers(t);
   scenario += 1;
-  settingsHttp.settings = {};
-  settingsHttp.puts.length = 0;
-  threadRows.reset();
+  if (!reload) {
+    settingsHttp.settings = {};
+    settingsHttp.puts.length = 0;
+    threadRows.reset();
+    localStorageFake.delete("unsloth_chat_edited_sampling_keys");
+  } else {
+    for (const put of settingsHttp.puts.splice(0)) {
+      settingsHttp.settings = deepMerge(settingsHttp.settings, put);
+    }
+  }
   const mod = (await import(`${STORE_URL}?scenario=edit-scope-${scenario}`)) as Store;
   const qwen = (await import(`${QWEN_PARAMS_URL}?scenario=edit-scope-${scenario}`)) as {
     applyQwenThinkingParams: (on: boolean) => void;
@@ -103,8 +110,11 @@ async function world(t: TestContext) {
       );
     },
     moveTemperature(value: number) {
-      state().setActivePresetSource("modified" as never, editedSamplingKey("temperature") as never);
-      state().setParams({ ...state().params, temperature: value } as never);
+      this.move("temperature", value);
+    },
+    move(key: string, value: number) {
+      state().setActivePresetSource("modified" as never, editedSamplingKey(key as never) as never);
+      state().setParams({ ...state().params, [key]: value } as never);
     },
   };
 }
@@ -201,4 +211,68 @@ test("the Qwen thinking switch keeps a chat's temperature that matches the other
   await w.drain();
   assert.equal(w.state().params.temperature, 0.7);
   assert.equal(w.state().params.topP, 0.95);
+});
+
+test("a chat's temperature that matches the other mode survives a reload", async (t) => {
+  await t.test("before the reload", async (st) => {
+    const before = await world(st);
+    before.open("A");
+    before.load(QWEN);
+    await before.drain();
+    before.moveTemperature(0.7);
+    await before.drain();
+  });
+
+  const w = await world(t, { reload: true });
+  w.open("A");
+  w.load(QWEN);
+  await w.drain();
+  w.think(false);
+  await w.drain();
+  w.think(true);
+  await w.drain();
+  assert.equal(w.state().params.temperature, 0.7);
+  assert.equal(w.state().params.topP, 0.95);
+});
+
+test("after a reload the Qwen thinking switch still moves the values it wrote", async (t) => {
+  await t.test("before the reload", async (st) => {
+    const before = await world(st);
+    before.open("A");
+    before.load(QWEN);
+    await before.drain();
+    before.moveTemperature(0.2);
+    await before.drain();
+    before.think(false);
+    await before.drain();
+  });
+
+  const w = await world(t, { reload: true });
+  w.open("A");
+  w.load(QWEN);
+  await w.drain();
+  assert.equal(w.state().params.topP, 0.8);
+  w.think(true);
+  await w.drain();
+  assert.equal(w.state().params.temperature, 0.2);
+  assert.equal(w.state().params.topP, 0.95);
+});
+
+test("choosing Default in a chat ends its earlier slider edits", async (t) => {
+  const w = await world(t);
+  w.open("A");
+  w.load(QWEN);
+  await w.drain();
+  w.moveTemperature(0.2);
+  await w.drain();
+  w.state().setActivePresetSource("builtin-default" as never);
+  w.think(false);
+  await w.drain();
+  assert.equal(w.state().params.temperature, 0.7);
+  w.move("topK", 30);
+  await w.drain();
+  w.think(true);
+  await w.drain();
+  assert.equal(w.state().params.temperature, 0.6);
+  assert.equal(w.state().params.topK, 30);
 });

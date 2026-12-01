@@ -1356,15 +1356,47 @@ function restoreThreadScopedParams(params: InferenceParams): InferenceParams {
   return hasKeys(kept) ? { ...params, ...kept } : params;
 }
 
-/** Sliders moved in each chat this session: its saved values cannot tell them from a writer's. */
-const chatEditedSamplingKeys = new Map<string, Set<string>>();
+const CHAT_EDITED_SAMPLING_KEYS_KEY = "unsloth_chat_edited_sampling_keys";
+/** Sliders moved in each chat: its saved values cannot tell them from a writer's. */
+let chatEditedSamplingKeys: Map<string, Set<string>> | null = null;
+
+function editedSamplingKeysByChat(): Map<string, Set<string>> {
+  if (chatEditedSamplingKeys !== null) return chatEditedSamplingKeys;
+  chatEditedSamplingKeys = new Map();
+  try {
+    const stored: unknown = JSON.parse(readStorageValue(CHAT_EDITED_SAMPLING_KEYS_KEY) ?? "{}");
+    if (isPlainObject(stored)) {
+      for (const [threadId, keys] of Object.entries(stored)) {
+        if (Array.isArray(keys)) {
+          chatEditedSamplingKeys.set(threadId, new Set(keys.filter((key) => typeof key === "string")));
+        }
+      }
+    }
+  } catch {
+    // Unreadable markers fall back to comparing values.
+  }
+  return chatEditedSamplingKeys;
+}
+
+function setChatEditedSamplingKeys(threadId: string, keys: Set<string> | null): void {
+  const byChat = editedSamplingKeysByChat();
+  if (keys === null) {
+    if (!byChat.delete(threadId)) return;
+  } else {
+    byChat.set(threadId, keys);
+  }
+  writeStorageValue(
+    CHAT_EDITED_SAMPLING_KEYS_KEY,
+    JSON.stringify(Object.fromEntries(Array.from(byChat, ([id, set]) => [id, [...set]]))),
+  );
+}
 
 /** Keys the open chat holds; an unedited value equal to `written` came from that writer. */
 export function chatSamplingKeys(
   written: Partial<InferenceParams> = {},
 ): RecommendedSamplingKey[] {
   const threadId = useChatRuntimeStore.getState().activeThreadId;
-  const edited = threadId === null ? undefined : chatEditedSamplingKeys.get(threadId);
+  const edited = threadId === null ? undefined : editedSamplingKeysByChat().get(threadId);
   return RECOMMENDED_SAMPLING_KEYS.filter((key) => {
     if (!isThreadScopedParamKey(key)) return false;
     const value = firstSetThreadScopedValue(
@@ -5401,9 +5433,14 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       editedKey && threadId !== null && threadCapturesSampling() && isThreadScopedParamKey(editedKey)
         ? editedKey
         : undefined;
-    if (chatKey && threadId !== null) {
-      const keys = chatEditedSamplingKeys.get(threadId) ?? new Set<string>();
-      chatEditedSamplingKeys.set(threadId, keys.add(chatKey));
+    if (threadId !== null && threadCapturesSampling()) {
+      // Mirrors presetEditedKeysPatch: leaving `modified` ends every edit.
+      if (activePresetSource !== "modified") {
+        setChatEditedSamplingKeys(threadId, null);
+      } else if (chatKey) {
+        const keys = editedSamplingKeysByChat().get(threadId) ?? new Set<string>();
+        setChatEditedSamplingKeys(threadId, keys.add(chatKey));
+      }
     }
     const heldKey = chatKey ? undefined : editedKey;
     set((state) => {
