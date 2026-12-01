@@ -546,3 +546,16 @@ def test_one_pass_chunked_gather_grads(kernel, monkeypatch, bias):
     torch.testing.assert_close(head.weight.grad.double(), ref_w.grad, atol = kernel, rtol = kernel)
     if b is not None:
         torch.testing.assert_close(head.bias.grad.double(), ref_b.grad, atol = kernel, rtol = kernel)
+
+
+def test_one_pass_gather_ignores_autocast():
+    h, w, b, ids = _support_case(4, True, False)
+    head = torch.nn.Linear(H, V, dtype = torch.float32).requires_grad_(False)
+    head.weight.data = w.float() * 7
+    head.bias.data = b.float()
+    rows, flat = h.float().reshape(-1, H), ids.reshape(-1, ids.shape[-1])
+    ref = usd._transformed_logits(rows, head, flat, 0.9, 0.0, 0.0, 30.0)
+    with torch.autocast("cpu", dtype = torch.bfloat16):
+        out = usd._transformed_logits(rows, head, flat, 0.9, 0.0, 0.0, 30.0)
+    assert out.dtype == torch.float32
+    torch.testing.assert_close(out, ref, atol = 0, rtol = 0)

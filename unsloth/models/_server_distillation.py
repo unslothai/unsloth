@@ -139,17 +139,19 @@ class _GatheredLogits(torch.autograd.Function):
 
 def _transformed_logits(hidden, head, ids, temperature, multiply, divide, softcap):
     bias = head.bias.reshape(-1) if head.bias is not None else None
-    x = _GatheredLogits.apply(hidden, head.weight, bias, ids)
-    scale = 1.0
-    if multiply:
-        scale *= float(multiply)
-    if divide:
-        scale /= float(divide)
-    if scale != 1.0:
-        x = x * scale
-    if softcap:
-        x = float(softcap) * torch.tanh(x / float(softcap))
-    return x * (1.0 / float(temperature))
+    # Autocast would round the fp32 gather to 16 bits; the kernel disables it too.
+    with torch.autocast(device_type = hidden.device.type, enabled = False):
+        x = _GatheredLogits.apply(hidden, head.weight, bias, ids)
+        scale = 1.0
+        if multiply:
+            scale *= float(multiply)
+        if divide:
+            scale /= float(divide)
+        if scale != 1.0:
+            x = x * scale
+        if softcap:
+            x = float(softcap) * torch.tanh(x / float(softcap))
+        return x * (1.0 / float(temperature))
 
 
 def _student_support_logps(trainer, route, hidden, ids):
