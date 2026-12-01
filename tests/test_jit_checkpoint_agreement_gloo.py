@@ -237,3 +237,26 @@ def test_sigusr1_keeps_an_existing_handler_and_the_kill_switch(monkeypatch):
     trainer, callback = _trainer()
     assert _module().install_jit_checkpoint_agreement(trainer)
     assert signal.getsignal(signal.SIGUSR1) is signal.SIG_DFL
+
+
+@sigusr1
+def test_sigusr1_reaches_the_trainer_that_is_training():
+    # A second Trainer in the same process (or one built after a train() that raised) must not leave
+    # SIGUSR1 on the first one's callback, or the run in progress never saves.
+    import signal
+
+    first, first_cb = _trainer()
+    assert _module().install_jit_checkpoint_agreement(first)
+    second, second_cb = _trainer()
+    assert _module().install_jit_checkpoint_agreement(second)
+    second_cb.on_train_begin(None, None, None)
+    assert _drive_signal(first_cb, signal_at = None) == []
+    assert _drive_signal(second_cb, signal_at = 2) == [2]
+    second_cb.on_train_end(None, None, None)
+    assert signal.getsignal(signal.SIGUSR1) is signal.SIG_DFL
+    first_cb.on_train_begin(None, None, None)
+    assert _drive_signal(first_cb, signal_at = 1) == [1]
+    second_cb.on_train_end(None, None, None)  # not its handler any more: left alone
+    assert signal.getsignal(signal.SIGUSR1) is not signal.SIG_DFL
+    first_cb.on_train_end(None, None, None)
+    assert signal.getsignal(signal.SIGUSR1) is signal.SIG_DFL

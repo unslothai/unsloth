@@ -105,10 +105,15 @@ def _sigusr1_wanted():
 
 def _install_sigusr1(callback):
     """SIGUSR1 marks the save pending through the same rank-agreed checks. Only over the default action."""
-    if getattr(callback, "_unsloth_sigusr1_previous", None) is not None or not _sigusr1_wanted():
+    if not _sigusr1_wanted():
         return False
     try:
-        if signal.getsignal(signal.SIGUSR1) is not signal.SIG_DFL:
+        current = signal.getsignal(signal.SIGUSR1)
+        if current is getattr(callback, "_unsloth_sigusr1_handler", None):
+            return True
+        # Another Trainer's handler (built later, or its train() raised before train end) yields to this one.
+        previous = getattr(current, "_unsloth_jit_previous", current)
+        if previous is not signal.SIG_DFL:
             return False  # a handler someone else installed (or one outside Python) stays
 
         def _sigusr1_handler(signum, frame):
@@ -116,19 +121,22 @@ def _install_sigusr1(callback):
             if manager is not None and not getattr(manager, "_unsloth_jit_done", False):
                 manager._enable_checkpoint()
 
-        callback._unsloth_sigusr1_previous = signal.signal(signal.SIGUSR1, _sigusr1_handler)
+        _sigusr1_handler._unsloth_jit_previous = previous
+        signal.signal(signal.SIGUSR1, _sigusr1_handler)
+        callback._unsloth_sigusr1_handler = _sigusr1_handler
         return True
     except (ValueError, OSError):  # not the main thread of the main interpreter
         return False
 
 
 def _restore_sigusr1(callback):
-    previous = getattr(callback, "_unsloth_sigusr1_previous", None)
-    if previous is None:
+    handler = getattr(callback, "_unsloth_sigusr1_handler", None)
+    callback._unsloth_sigusr1_handler = None
+    if handler is None:
         return
-    callback._unsloth_sigusr1_previous = None
     try:
-        signal.signal(signal.SIGUSR1, previous)
+        if signal.getsignal(signal.SIGUSR1) is handler:
+            signal.signal(signal.SIGUSR1, handler._unsloth_jit_previous)
     except (ValueError, OSError):
         pass
 
@@ -160,7 +168,7 @@ def _wrap_train_begin(callback):
         if manager is not None:
             manager._unsloth_jit_done = False
             setattr(manager, _PENDING, False)
-        _install_sigusr1(callback)  # restored by the previous train end
+        _install_sigusr1(callback)
         return original(*args, **kwargs)
 
     on_train_begin._unsloth_jit_agreement = True
