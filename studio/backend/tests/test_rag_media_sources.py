@@ -140,6 +140,33 @@ def test_streamed_video_without_duration_is_sampled_past_the_first_frame(tmp_pat
     ]
 
 
+def test_video_starting_late_is_sampled_over_its_own_length(tmp_path, monkeypatch):
+    from fractions import Fraction
+
+    av = pytest.importorskip("av")
+    monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 1.0)
+    path = tmp_path / "cut.mkv"
+    # A cut or remuxed segment: frames keep their original times, 100 s in.
+    with av.open(str(path), "w") as out:
+        stream = out.add_stream("mpeg4", rate = 10)
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+        stream.codec_context.time_base = Fraction(1, 10)
+        for i in range(30):
+            frame = av.VideoFrame.from_ndarray(
+                np.full((48, 64, 3), i * 8, dtype = np.uint8), format = "rgb24"
+            )
+            frame.pts, frame.time_base = 1000 + i, Fraction(1, 10)
+            for packet in stream.encode(frame):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+    assert [i.text for i in media.items(str(path), "cut.mkv")] == [
+        "[Video] cut.mkv at 0:00",
+        "[Video] cut.mkv at 0:01",
+        "[Video] cut.mkv at 0:02",
+    ]
+
+
 def test_portrait_phone_video_frames_are_upright(tmp_path):
     import struct
 
@@ -479,6 +506,41 @@ def test_unreachable_hub_is_unsupported_so_reembed_keeps_the_label(tmp_path, mon
     backend = LlamaServerBackend.__new__(LlamaServerBackend)
     with pytest.raises(media.MediaEmbeddingUnsupported, match = "Could not reach Hugging Face"):
         backend._resolve_mmproj(str(model))
+
+
+def test_a_projector_that_will_not_load_leaves_text_serving(monkeypatch):
+    backend = LlamaServerBackend.__new__(LlamaServerBackend)
+    backend._media_wanted, backend._mmproj_path = True, None
+    monkeypatch.setattr(backend, "_use_gpu", lambda: False)
+    starts = []
+
+    def spawn_once(use_gpu, model_name = None):
+        backend._mmproj_path = "mmproj-Q8_0.gguf" if backend._media_wanted else None
+        starts.append(backend._mmproj_path)
+        if backend._mmproj_path:
+            raise RuntimeError("llama-server exited: failed to load the projector")
+
+    monkeypatch.setattr(backend, "_spawn_once", spawn_once)
+    backend._spawn()
+    assert starts == ["mmproj-Q8_0.gguf", None] and backend._media_wanted is False
+
+
+def test_media_follows_a_backend_retired_mid_document(monkeypatch):
+    old = LlamaServerBackend.__new__(LlamaServerBackend)
+    new = LlamaServerBackend.__new__(LlamaServerBackend)
+    old._closed = True
+
+    def unloaded(images, *, model_name = None):
+        raise RuntimeError("llama-server embedding backend was unloaded")
+
+    monkeypatch.setattr(old, "encode_media", unloaded)
+    monkeypatch.setattr(new, "encode_media", lambda images, *, model_name = None: [[1.0]])
+    monkeypatch.setattr(new, "served_embedding_identity", lambda: None)
+    backends = iter([old, new])
+    monkeypatch.setattr(embeddings, "_get_backend", lambda model_name = None: next(backends))
+    monkeypatch.setattr(embeddings, "_backend_choice", lambda *a: "llama-server")
+    monkeypatch.setattr(embeddings, "_identity", lambda *a: "llama-server:x")
+    assert embeddings.encode_media_with_identity([b"a"]) == ([[1.0]], "llama-server:x")
 
 
 def test_frontend_media_list_matches_backend():

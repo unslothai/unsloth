@@ -1523,7 +1523,17 @@ def encode_media_with_identity(images: list[bytes], *, model_name: str | None = 
     backend = _get_backend(model_name)
     if not _is_llama_backend(backend):
         raise MediaEmbeddingUnsupported()
-    vectors = backend.encode_media(images, model_name = model_name)
+    try:
+        vectors = backend.encode_media(images, model_name = model_name)
+    except RuntimeError:
+        # As encode(): an unload or device change retired this backend mid-document.
+        if not getattr(backend, "_closed", False):
+            raise
+        replacement = _get_backend(model_name)
+        if replacement is backend or not _is_llama_backend(replacement):
+            raise
+        backend = replacement
+        vectors = backend.encode_media(images, model_name = model_name)
     return vectors, _identity(True, name, backend, backend.served_embedding_identity())
 
 

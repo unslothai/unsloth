@@ -832,6 +832,12 @@ class LlamaServerBackend:
             # A shutdown refusal is terminal: no CPU fallback, it would hit the same latch.
             if is_process_shutting_down():
                 raise
+            if self._mmproj_path is not None:
+                # A projector that will not load (new binary, new model) must not take text down.
+                logger.warning("embed server failed with the vision projector; serving text only")
+                self._media_wanted = False
+                self._spawn(model_name)
+                return
             if use_gpu and not config.embed_device_requires_gpu():
                 logger.warning("embed server GPU start failed; falling back to CPU")
                 self._force_cpu = True
@@ -1279,6 +1285,8 @@ class LlamaServerBackend:
                     self._media_wanted = False
                     self._restart(model_name)
                     raise
+                if not self._media_wanted:
+                    raise RuntimeError("llama-server could not load the vision projector")
                 if self._mmproj_path is None:
                     raise MediaEmbeddingUnsupported()
             rows: list = []
