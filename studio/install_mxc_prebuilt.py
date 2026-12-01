@@ -45,6 +45,17 @@ def _verify_archive(archive: Path, pin: mxc_runtime.MxcPin) -> None:
         )
 
 
+def _redacted(text: str, url: str) -> str:
+    """Hide a registry's user:password (urllib echoes it in InvalidURL) without parsing the URL."""
+    netloc = url.split("://", 1)[-1].split("/", 1)[0]
+    if "@" not in netloc:
+        return text
+    userinfo = netloc.rsplit("@", 1)[0]
+    for secret in sorted({userinfo, userinfo.partition(":")[2]} - {""}, key = len, reverse = True):
+        text = text.replace(secret, "***")
+    return text
+
+
 def _download(destination: Path, pin: mxc_runtime.MxcPin) -> None:
     failures = []
     for url in pin.urls:
@@ -64,7 +75,7 @@ def _download(destination: Path, pin: mxc_runtime.MxcPin) -> None:
         # ValueError / HTTPException: malformed registry URL (no scheme, bad port).
         except (OSError, ValueError, http.client.HTTPException, MxcInstallError) as exc:
             destination.unlink(missing_ok = True)
-            failures.append(f"{url.split('@microsoft/')[0]}: {exc}")
+            failures.append(_redacted(f"{url.split('@microsoft/')[0]}: {exc}", url))
     raise MxcInstallError(
         f"could not download the pinned Microsoft MXC package: {'; '.join(failures)}"
     )

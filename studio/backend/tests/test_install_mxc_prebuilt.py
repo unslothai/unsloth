@@ -1076,3 +1076,21 @@ def test_a_malformed_mirror_falls_back_and_reports_every_failed_source(
     assert registry.rstrip("/") + "/: " in str(raised.value)
     assert "https://registry.npmjs.org/: <urlopen error blocked>" in str(raised.value)
     assert not destination.exists()
+
+
+def test_download_failures_never_echo_mirror_credentials(tmp_path, monkeypatch, no_registry_env):
+    monkeypatch.setenv("NPM_CONFIG_REGISTRY", "https://deploy:s3cr3t-token@mirror.example/npm/")
+    real_urlopen = installer.urllib.request.urlopen
+
+    def fake_urlopen(request, timeout):
+        if request.full_url.startswith(_PUBLIC):
+            raise installer.urllib.error.URLError("blocked")
+        return real_urlopen(request, timeout = timeout)
+
+    monkeypatch.setattr(installer.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(installer.MxcInstallError) as raised:
+        installer._download(tmp_path / "mxc.tgz", _served_pin(b"archive"))
+    message = str(raised.value)
+    assert "s3cr3t-token" not in message
+    assert "https://***@mirror.example/npm/: " in message
+    assert "https://registry.npmjs.org/: <urlopen error blocked>" in message
