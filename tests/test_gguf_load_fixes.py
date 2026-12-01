@@ -454,3 +454,22 @@ def test_a_failed_load_of_a_gguf_only_base_names_gguf_file(tmp_path, adapter):
     (base / "model.safetensors").unlink()
     (base / "m-Q4_K_M.gguf").unlink()
     assert _gguf_load().gguf_only_base_hint(str(name)) is None
+
+
+@pytest.mark.parametrize("used_as", (None, "eos_token"))
+def test_tokens_transformers_adds_past_the_gguf_vocabulary_are_dropped(used_as):
+    # Llama 3 GGUFs got GPT-2's `<|endoftext|>` as one more token: the embedding was resized for it, and llama.cpp's
+    # converter refused the LoRA that then carried the embedding.
+    tokenizers = pytest.importorskip("tokenizers")
+    from transformers import PreTrainedTokenizerFast
+
+    vocab = {"a": 0, "b": 1, "<|eot_id|>": 2}
+    backend = tokenizers.Tokenizer(tokenizers.models.BPE(vocab = vocab, merges = []))
+    backend.add_special_tokens(["<|eot_id|>", "<|endoftext|>"])
+    assert backend.token_to_id("<|endoftext|>") == 3
+    eos = "<|endoftext|>" if used_as else "<|eot_id|>"
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object = backend, eos_token = eos)
+    tokenizer = _gguf_load()._drop_tokens_outside_the_gguf(tokenizer)
+    # A token the tokenizer uses for a role is kept; the file's own special tokens always are.
+    assert len(tokenizer) == (4 if used_as else 3)
+    assert tokenizer.encode("a<|eot_id|>") == [0, 2]
