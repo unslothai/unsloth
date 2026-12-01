@@ -5477,7 +5477,7 @@ export const cs = {
       auto: "Překládat při psaní",
       autoDescription: "Spustí se automaticky po načtení modelu.",
       saveHistory: "Ukládat historii",
-      saveHistoryDescription: "Ukládá se pouze v tomto prohlížeči.",
+      saveHistoryDescription: "Uloženo v Unsloth Studio a sdíleno všemi vašimi zařízeními.",
       showPrompt: "Zobrazit prompt",
       showPromptDescription: "Zobrazit přesné pokyny odeslané modelu.",
       keepNames: "Zachovat původní jména",
@@ -5485,7 +5485,7 @@ export const cs = {
         "Za každým jménem zobrazit jeho původní pravopis, např. डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Neuloženo do historie: úložiště prohlížeče je plné.",
+      notSaved: "Neuloženo do historie.",
       title: "Historie",
       search: "Hledat v historii",
       empty: "Vaše překlady se zobrazí zde.",
@@ -5493,7 +5493,7 @@ export const cs = {
       clearAll: "Vymazat vše",
       clearTitle: "Vymazat historii překladů?",
       clearDescription:
-        "Tím se z tohoto prohlížeče odstraní všechny uložené překlady.",
+        "Tím odstraníte všechny uložené překlady na všech vašich zařízeních.",
       delete: "Smazat překlad",
       export: "Exportovat",
       chatRecent: "Chatovat s posledními překlady",

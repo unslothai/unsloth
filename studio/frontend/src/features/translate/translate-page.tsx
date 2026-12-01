@@ -1329,6 +1329,20 @@ export function TranslatePage() {
     })),
   );
   const navigate = useNavigate();
+  // Other browsers and addresses add to the same history: reload it whenever this tab comes back.
+  useEffect(() => {
+    const sync = () => {
+      if (document.visibilityState === "visible")
+        void useTranslateStore.getState().syncHistory();
+    };
+    sync();
+    window.addEventListener("focus", sync);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      window.removeEventListener("focus", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, []);
   const gpu = useGpuInfo();
   const offeredModels = useMemo(
     () => offeredTranslateModels(gpu.checkpointQuantFormats),

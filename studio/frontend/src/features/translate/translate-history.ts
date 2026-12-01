@@ -64,8 +64,7 @@ export function parseHistory(value: unknown): TranslateHistoryEntry[] {
   return capHistory(entries);
 }
 
-/** Newest first; translating the same text into the same language again replaces the older entry. */
-export function addHistoryEntry(
+export function addHistoryEntryUncapped(
   history: readonly TranslateHistoryEntry[],
   entry: Omit<TranslateHistoryEntry, "id" | "at">,
   now: number = Date.now(),
@@ -74,14 +73,24 @@ export function addHistoryEntry(
   const rest = history.filter(
     (item) => !(item.source === entry.source && item.target === entry.target),
   );
-  return capHistory([
+  return [
     {
       ...entry,
       id: `${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
       at: now,
     },
     ...rest,
-  ]);
+  ];
+}
+
+/** Newest first; translating the same text into the same language again replaces the older entry. */
+export function addHistoryEntry(
+  history: readonly TranslateHistoryEntry[],
+  entry: Omit<TranslateHistoryEntry, "id" | "at">,
+  now: number = Date.now(),
+): TranslateHistoryEntry[] {
+  if (entry.output.trim() === "") return [...history];
+  return capHistory(addHistoryEntryUncapped(history, entry, now));
 }
 
 const historyHaystack = createHaystackCache<TranslateHistoryEntry>((entry) => [

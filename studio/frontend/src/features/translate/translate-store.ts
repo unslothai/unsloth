@@ -3,6 +3,12 @@
 
 import { create } from "zustand";
 import {
+  BROWSER_ACCOUNT_FENCE_KEY,
+  BROWSER_ACCOUNT_KEY,
+  accountTransitionPending,
+  sameBrowserAccount,
+} from "@/lib/account-transition";
+import {
   DEFAULT_TARGET_LANGUAGE,
   findTranslateLanguage,
   suggestedTargetLanguage,
@@ -23,8 +29,15 @@ import {
   translatePromptModel,
 } from "./models";
 import {
+  addTranslateHistory,
+  clearTranslateHistory,
+  importTranslateHistory,
+  loadTranslateHistory,
+  removeTranslateHistory,
+} from "./history-api";
+import {
   type TranslateHistoryEntry,
-  addHistoryEntry,
+  addHistoryEntryUncapped,
   parseHistory,
 } from "./translate-history";
 import {
@@ -43,7 +56,8 @@ import {
 } from "./translate-text";
 
 const PREFS_KEY = "unsloth_translate_prefs";
-const HISTORY_KEY = "unsloth_translate_history";
+/** Where history lived before Unsloth Studio kept it; imported once, then removed. */
+const LEGACY_HISTORY_KEY = "unsloth_translate_history";
 const RECENT_LANGUAGES = 3;
 export const AUTO_SOURCE = "auto";
 export const TRANSLATE_SOURCE_MAX_CHARS = 50_000;
@@ -89,7 +103,7 @@ type TranslateState = {
   error: TranslateError | null;
   result: Result | null;
   attempt: Result | null;
-  /** The browser's storage had no room for the shown translation's history entry. */
+  /** Unsloth Studio did not save the shown translation's history entry. */
   historyUnsaved: boolean;
   /** Models that served a translation this session: translating as you type never starts a download. */
   readyModels: string[];
@@ -106,6 +120,8 @@ type TranslateState = {
   stop: () => void;
   clear: () => void;
   restore: (entry: TranslateHistoryEntry) => void;
+  /** Loads the history every browser shares, first adding this browser's older local entries. */
+  syncHistory: () => Promise<void>;
   removeHistory: (id: string) => void;
   clearHistory: () => void;
 };
@@ -215,19 +231,75 @@ function loadPrefs(): TranslatePrefs {
   });
 }
 
-/** Drops the oldest entries until the rest fits; null when not even the newest fits, leaving storage as it was. */
-function saveHistory(
-  history: TranslateHistoryEntry[],
-): TranslateHistoryEntry[] | null {
-  const least = Math.min(1, history.length);
-  for (let keep = history.length; keep >= least; keep -= 1) {
-    const kept = history.slice(0, keep);
-    if (writeJson(HISTORY_KEY, kept)) return kept;
+function readStorage(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
   }
-  return null;
 }
 
-const storedHistory = () => parseHistory(readJson(HISTORY_KEY));
+function removeStorage(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    return;
+  }
+}
+
+const accountStorage = { getItem: readStorage };
+let historyAccount = readStorage(BROWSER_ACCOUNT_KEY);
+function historyAllowed(): boolean {
+  if (
+    accountTransitionPending() ||
+    readStorage(BROWSER_ACCOUNT_FENCE_KEY) ||
+    !sameBrowserAccount(historyAccount, accountStorage)
+  ) {
+    return false;
+  }
+  historyAccount = readStorage(BROWSER_ACCOUNT_KEY);
+  return true;
+}
+
+// One history request at a time, so each response replaces the list in the order they were sent.
+let historyQueue: Promise<unknown> = Promise.resolve();
+function queueHistory(task: () => Promise<void>): Promise<void> {
+  const run = async () => {
+    if (!historyAllowed()) return;
+    await task();
+  };
+  const next = historyQueue.then(run, run);
+  historyQueue = next.catch(() => undefined);
+  return next;
+}
+
+/** Applies `change` at once; when the server rejects it and cannot be reached, puts the list back. */
+function mutateHistory(
+  change: (history: TranslateHistoryEntry[]) => TranslateHistoryEntry[],
+  request: () => Promise<unknown>,
+): void {
+  if (!historyAllowed()) return;
+  const show = (history: TranslateHistoryEntry[]) =>
+    useTranslateStore.setState({ history });
+  const before = useTranslateStore.getState().history;
+  const after = change(before);
+  show(after);
+  void queueHistory(async () => {
+    try {
+      const saved = await request();
+      if (historyAllowed()) show(parseHistory(saved));
+    } catch {
+      if (!historyAllowed()) return;
+      try {
+        const saved = await loadTranslateHistory();
+        if (historyAllowed()) show(parseHistory(saved));
+      } catch {
+        if (historyAllowed() && useTranslateStore.getState().history === after)
+          show(before);
+      }
+    }
+  });
+}
 
 function resultOf(source: string, prefs: TranslatePrefs): Result {
   return {
@@ -302,7 +374,7 @@ function sameDraft(a: string, b: string): boolean {
 
 export const useTranslateStore = create<TranslateState>((set, get) => ({
   prefs: loadPrefs(),
-  history: storedHistory(),
+  history: [],
   source: "",
   output: "",
   phase: null,
@@ -455,44 +527,58 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       if (!current()) return;
       controller = null;
       const state = get();
-      // Onto the stored list, not this window's: another window may have added entries since.
-      let history = state.history;
-      let historyUnsaved = false;
-      if (state.prefs.saveHistory) {
-        const stored = storedHistory();
-        const previous = stored[0];
+      set({
+        phase: null,
+        output,
+        result: request,
+        historyUnsaved: false,
+        readyModels: state.readyModels.includes(request.modelKey)
+          ? state.readyModels
+          : [...state.readyModels, request.modelKey],
+      });
+      if (!state.prefs.saveHistory) return;
+      // Onto the latest list, not this run's: an earlier save may still be on its way.
+      await queueHistory(async () => {
+        if (!get().prefs.saveHistory) return;
+        const stored = get().history;
+        const previous =
+          auto && autoEntryId
+            ? stored.find((entry) => entry.id === autoEntryId)
+            : undefined;
         const replaces =
-          auto &&
           previous !== undefined &&
-          previous.id === autoEntryId &&
           previous.target === prefs.target &&
           sameDraft(previous.source, source);
-        const rest = replaces ? stored.slice(1) : stored;
-        const added = addHistoryEntry(rest, {
+        const rest = replaces
+          ? stored.filter((entry) => entry.id !== previous.id)
+          : stored;
+        const added = addHistoryEntryUncapped(rest, {
           source,
           output,
           target: prefs.target,
           from: prefs.from === AUTO_SOURCE ? null : prefs.from,
           model,
         });
-        if (added[0] !== rest[0]) {
-          const saved = saveHistory(added);
-          if (saved) autoEntryId = auto ? added[0].id : null;
-          history = saved ?? stored;
-          historyUnsaved = saved === null;
-        } else {
-          history = stored;
+        if (added[0] === rest[0]) return;
+        const kept = new Set(added.map((entry) => entry.id));
+        try {
+          const saved = await addTranslateHistory(
+            added[0],
+            stored.filter((entry) => !kept.has(entry.id)).map((entry) => entry.id),
+          );
+          if (!historyAllowed()) return;
+          const history = parseHistory(saved);
+          // The server keeps the list as it was when its cap cannot keep this entry.
+          const stays = history.some((entry) => entry.id === added[0].id);
+          if (stays) autoEntryId = auto ? added[0].id : null;
+          set({
+            history,
+            ...(!stays && get().result === request && { historyUnsaved: true }),
+          });
+        } catch {
+          if (historyAllowed() && get().result === request)
+            set({ historyUnsaved: true });
         }
-      }
-      set({
-        phase: null,
-        output,
-        result: request,
-        history,
-        historyUnsaved,
-        readyModels: state.readyModels.includes(request.modelKey)
-          ? state.readyModels
-          : [...state.readyModels, request.modelKey],
       });
     } catch (error) {
       flushOutput();
@@ -555,21 +641,41 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     });
   },
 
-  removeHistory: (id) => {
-    set({
-      history:
-        saveHistory(storedHistory().filter((entry) => entry.id !== id)) ??
-        storedHistory(),
-    });
-  },
+  syncHistory: () =>
+    queueHistory(async () => {
+      const legacy = parseHistory(readJson(LEGACY_HISTORY_KEY));
+      let saved: unknown;
+      if (legacy.length) {
+        try {
+          saved = await importTranslateHistory(legacy);
+          if (!historyAllowed()) return;
+          removeStorage(LEGACY_HISTORY_KEY);
+        } catch {
+          if (!historyAllowed()) return;
+          saved = await loadTranslateHistory();
+          if (!historyAllowed()) return;
+          // The import may have committed with its reply lost: re-importing later would undo a clear.
+          const ids = new Set(parseHistory(saved).map((entry) => entry.id));
+          if (legacy.every((entry) => ids.has(entry.id)))
+            removeStorage(LEGACY_HISTORY_KEY);
+        }
+      } else {
+        saved = await loadTranslateHistory();
+        if (!historyAllowed()) return;
+      }
+      set({ history: parseHistory(saved) });
+    }).catch(() => undefined),
+
+  removeHistory: (id) =>
+    mutateHistory(
+      (history) => history.filter((entry) => entry.id !== id),
+      () => removeTranslateHistory(id),
+    ),
 
   clearHistory: () => {
-    set({ history: [] });
-    try {
-      window.localStorage.removeItem(HISTORY_KEY);
-    } catch {
-      // Nothing was stored.
-    }
+    // This browser's entries that never reached Unsloth Studio go too, or the next sync adds them back.
+    if (historyAllowed()) removeStorage(LEGACY_HISTORY_KEY);
+    mutateHistory(() => [], clearTranslateHistory);
   },
 }));
 
@@ -592,9 +698,6 @@ export function translationIsStale(
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
-    if (event.key === HISTORY_KEY || event.key === null) {
-      useTranslateStore.setState({ history: storedHistory() });
-    }
     // Another window's settings, so its next write does not undo this one's.
     if (event.key === PREFS_KEY || event.key === null) {
       useTranslateStore.setState({ prefs: loadPrefs() });
