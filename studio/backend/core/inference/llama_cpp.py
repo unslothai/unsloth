@@ -481,6 +481,7 @@ from core.tool_healing import (
 
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.child_stdio import utf8_child_env
+from utils.download_capacity import download_free_bytes
 from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 from utils.prebuilt.runtime_libs import oneapi_lib_dirs as _oneapi_lib_dirs
 from utils.log_retention import prune_log_dir
@@ -7816,7 +7817,9 @@ _MOE_CACHE_AUTO_TOKENS = ("--moe-cache-mib", "auto")
 # (unknown r keeps the split). Cache vs split decode / prompt t/s, L4 gemma-4-26B-A4B:
 # r 0.23 23.5/384 vs 24.5/448, r 0.53 44.9/556 vs 31.2/593, r 0.82 48.5/592 vs 42.0/897.
 # RTX PRO 6000 Qwen3.8-Flash-Next: r <= 0.745 decode +24-42%, r 0.846 prompt -6-40%.
-_MOE_CACHE_MIN_RESIDENT_SHARE = 0.35
+# Inkling-2-Mini UD-Q4_K_M at 200K on 16 GB, r 0.33: decode 1.6x (RTX card) to 3.0x (B200 held
+# to 16 GB), prompt flat. Break-even sits near r 0.24 (L4 gemma r 0.23 decode 0.96x).
+_MOE_CACHE_MIN_RESIDENT_SHARE = 0.25
 _MOE_CACHE_MAX_RESIDENT_SHARE = 0.75
 # Drafted launches may get the cache. L4 gemma-4 decode cache/split at r 0.53/0.82/0.23:
 # MTP 1.76x/1.25x/0.96x, ngram-mod 1.19x/0.87x/1.11x (the band covers the losses).
@@ -8058,37 +8061,75 @@ def _override_places_tensor_on_device(
     extra_args: Optional[Iterable[str]] = None,
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
-    """Whether an ``--override-tensor`` (argv or env) may put ``name`` on a device."""
-    source_env = os.environ if env is None else env
-    values: list[str] = []
-    env_value = str(source_env.get("LLAMA_ARG_OVERRIDE_TENSOR") or "").strip()
-    if env_value:
-        values.append(env_value)
-    args = [str(a) for a in extra_args or ()]
-    for i, raw in enumerate(args):
-        if _flag_name(raw) in {"-ot", "--override-tensor"}:
-            _, eq, inline = raw.partition("=")
-            value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
-            if value:
-                values.append(value)
-    for value in values:
-        for part in value.split(","):
-            pattern, eq, target = part.rpartition("=")
-            if not eq or not pattern:
-                continue
-            on_host = _override_targets_host(f"{pattern}={target}")
-            if "[:" in pattern:
-                # A POSIX class is std::regex syntax Python reads literally: unknown, so a host
-                if not on_host:
-                    return True
-                continue
-            try:
-                if not re.search(pattern, name):
-                    continue
-            except re.error:
+    """Whether the first tensor override (env or argv) matching ``name`` may put it on a device; a
+    device pattern Python cannot read counts as a match."""
+    from core.inference.offload_layout import std_regex
+
+    for pattern, on_host in _main_tensor_overrides(extra_args, env):
+        regex = std_regex(pattern)
+        if regex is None:
+            if not on_host:
                 return True
+        elif regex.search(name):
             return not on_host
     return False
+
+
+def _main_tensor_overrides(
+    extra_args: Optional[Iterable[str]] = None,
+    env: Optional[Mapping[str, str]] = None,
+    *,
+    n_cpu_moe: Optional[int] = None,
+) -> list[tuple[str, bool]]:
+    """The main model's ``(pattern, on_host)`` tensor overrides in llama.cpp's order: inherited env
+    by option (-ot, -cmoe, -ncmoe, -ncffn), Studio's ``--n-cpu-moe``, then argv. Draft flags place
+    the drafter and are not read."""
+    from core.inference.offload_layout import (
+        FFN_DENSE_OVERRIDE,
+        FFN_EXPS_OVERRIDE,
+        block_ffn_overrides,
+    )
+
+    source_env = os.environ if env is None else env
+    overrides: list[tuple[str, bool]] = []
+
+    def add_value(value: str) -> None:
+        # parse_tensor_buffer_overrides: comma-separated, split at the first '='.
+        for part in str(value).split(","):
+            # An empty pattern is a valid regex that matches every tensor.
+            pattern, eq, target = part.partition("=")
+            if eq:
+                overrides.append((pattern, _override_targets_host(f"x={target}")))
+
+    def add_count(raw: Optional[str], body: str) -> None:
+        try:
+            count = int(str(raw).strip())
+        except (TypeError, ValueError):
+            return
+        overrides.extend((pattern, True) for pattern in block_ffn_overrides(count, body))
+
+    if source_env.get("LLAMA_ARG_OVERRIDE_TENSOR"):
+        add_value(source_env["LLAMA_ARG_OVERRIDE_TENSOR"])
+    if str(source_env.get("LLAMA_ARG_CPU_MOE") or "") in _LLAMA_ARG_TRUE_VALUES:
+        overrides.append((FFN_EXPS_OVERRIDE, True))
+    add_count(source_env.get("LLAMA_ARG_N_CPU_MOE"), FFN_EXPS_OVERRIDE)
+    add_count(source_env.get("LLAMA_ARG_N_CPU_FFN"), FFN_DENSE_OVERRIDE)
+    if n_cpu_moe:
+        add_count(str(n_cpu_moe), FFN_EXPS_OVERRIDE)
+    args = [str(a) for a in extra_args or ()]
+    for i, raw in enumerate(args):
+        flag = _flag_name(raw)
+        _, eq, inline = raw.partition("=")
+        value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
+        if flag in {"-ot", "--override-tensor"}:
+            add_value(value)
+        elif flag in _MOE_OFFLOAD_FLAGS - _CPU_MOE_COUNT_FLAGS:
+            overrides.append((FFN_EXPS_OVERRIDE, True))
+        elif flag in _CPU_MOE_COUNT_FLAGS:
+            add_count(value, FFN_EXPS_OVERRIDE)
+        elif flag in _CPU_FFN_COUNT_FLAGS:
+            add_count(value, FFN_DENSE_OVERRIDE)
+    return overrides
 
 
 @functools.lru_cache(maxsize = 8)
@@ -12149,6 +12190,36 @@ class LlamaCppBackend:
             logger.debug("GGUF tensor scan failed for %s (%s)", model_path, e)
             result = None
         self._gguf_tensor_scan_cache = (key, result)
+        return result
+
+    def _gguf_tensor_table(self, model_path: Optional[str]) -> "Optional[dict[str, int]]":
+        """Bytes of every tensor in the files llama-server reads, by name; cached per file
+        identity like ``_gguf_tensor_scan``. None when a shard is missing or unreadable."""
+        if not model_path:
+            return None
+        paths = self._gguf_files_read(model_path)
+        ple_path = self._ple_path_for(model_path)
+        try:
+            key = tuple((p, st.st_size, st.st_mtime_ns) for p in paths for st in (os.stat(p),))
+        except OSError:
+            return None
+        cached = getattr(self, "_gguf_tensor_table_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        try:
+            table: dict[str, int] = {}
+            for p in paths:
+                _arch, part, _experts = self._gguf_scan_tensor_bytes(p, also = lambda _name: True)
+                if p == ple_path:
+                    table.update(part)
+                    continue
+                for name, size in part.items():
+                    table[name] = table.get(name, 0) + size
+            result: Optional[dict[str, int]] = table
+        except Exception as e:  # unreadable or truncated: no table
+            logger.debug("GGUF tensor table read failed for %s (%s)", model_path, e)
+            result = None
+        self._gguf_tensor_table_cache = (key, result)
         return result
 
     def _unloaded_nextn_bytes(self, model_path: Optional[str]) -> int:
@@ -22404,7 +22475,7 @@ class LlamaCppBackend:
 
             if total_download_bytes > 0:
                 Path(download_cache_dir).mkdir(parents = True, exist_ok = True)
-                free_bytes = shutil.disk_usage(download_cache_dir).free
+                free_bytes = download_free_bytes(download_cache_dir)
 
                 total_gb = total_download_bytes / 1e9
                 free_gb = free_bytes / 1e9
@@ -22908,7 +22979,7 @@ class LlamaCppBackend:
             logger.info("Reusing cached %s Engram table: %s", table.precision, cached)
             return cached
         Path(cache_dir).mkdir(parents = True, exist_ok = True)
-        free_bytes = shutil.disk_usage(cache_dir).free
+        free_bytes = download_free_bytes(cache_dir)
         if table.size_bytes > free_bytes:
             raise RuntimeError(
                 f"Not enough disk space to download the {table.precision} Engram table "
@@ -23400,6 +23471,17 @@ class LlamaCppBackend:
             return True
 
     @staticmethod
+    def _foreign_arch_image_task(
+        gguf_path: Optional[str], model_identifier: Optional[str]
+    ) -> Optional[str]:
+        try:
+            from hub.services.models.catalog_classification import _foreign_arch_image_task
+            return _foreign_arch_image_task((model_identifier, os.path.basename(gguf_path or "")))
+        except Exception as e:  # noqa: BLE001 -- a failed probe keeps the arch's own refusal
+            logger.debug("Family probe failed for unrunnable media arch: %s", e)
+            return None
+
+    @staticmethod
     def _ambiguous_image_arch_is_pickable(
         gguf_path: Optional[str], model_identifier: Optional[str]
     ) -> bool:
@@ -23474,7 +23556,12 @@ class LlamaCppBackend:
                     "CSM decoder. Run the model's Transformers build (for example "
                     "unsloth/csm-1b) from the Audio page instead."
                 )
-            if arch in self._UNRUNNABLE_MEDIA_ARCHES:
+            named_task = (
+                self._foreign_arch_image_task(gguf_path, self._model_identifier)
+                if arch in self._UNRUNNABLE_MEDIA_ARCHES
+                else None
+            )
+            if arch in self._UNRUNNABLE_MEDIA_ARCHES and named_task is None:
                 return (
                     f"This is an image / video generation GGUF (architecture '{arch}'), "
                     "which cannot run as a chat model. Unsloth Studio cannot run this "
@@ -23493,8 +23580,11 @@ class LlamaCppBackend:
                     "run as a chat model. Unsloth cannot assemble this particular model "
                     "from a GGUF, so the Video page does not list it either."
                 )
-            if arch in self._IMAGE_ARCHES:
-                if self._image_arch_is_pickable(gguf_path, self._model_identifier, arch):
+            if named_task is not None or arch in self._IMAGE_ARCHES:
+                if named_task == "text-to-image" or (
+                    named_task is None
+                    and self._image_arch_is_pickable(gguf_path, self._model_identifier, arch)
+                ):
                     return (
                         f"This is an image-generation GGUF (architecture '{arch}'), which "
                         "cannot run as a chat model. Open it from the Images page instead."
@@ -24127,7 +24217,12 @@ class LlamaCppBackend:
                     "chat/completion model. Run the model's Transformers build (for example "
                     "unsloth/csm-1b) from Unsloth's Audio page instead."
                 )
-            if arch in LlamaCppBackend._UNRUNNABLE_MEDIA_ARCHES:
+            named_task = (
+                LlamaCppBackend._foreign_arch_image_task(gguf_path, model_identifier)
+                if arch in LlamaCppBackend._UNRUNNABLE_MEDIA_ARCHES
+                else None
+            )
+            if arch in LlamaCppBackend._UNRUNNABLE_MEDIA_ARCHES and named_task is None:
                 return (
                     f"'{arch}' is an image / video generation GGUF, which llama-server "
                     "cannot run as a chat/completion model. Unsloth Studio cannot run "
@@ -24147,11 +24242,17 @@ class LlamaCppBackend:
                     "model from a GGUF, so the Video page does not list it either."
                 )
             if (
-                arch in LlamaCppBackend._IMAGE_ARCHES
-                and LlamaCppBackend._image_arch_is_pickable(gguf_path, model_identifier, arch)
-            ) or (
-                arch in LlamaCppBackend._AMBIGUOUS_IMAGE_ARCHES
-                and LlamaCppBackend._ambiguous_image_arch_is_pickable(gguf_path, model_identifier)
+                named_task == "text-to-image"
+                or (
+                    arch in LlamaCppBackend._IMAGE_ARCHES
+                    and LlamaCppBackend._image_arch_is_pickable(gguf_path, model_identifier, arch)
+                )
+                or (
+                    arch in LlamaCppBackend._AMBIGUOUS_IMAGE_ARCHES
+                    and LlamaCppBackend._ambiguous_image_arch_is_pickable(
+                        gguf_path, model_identifier
+                    )
+                )
             ):
                 return (
                     f"'{arch}' is a diffusion (image-generation) GGUF, which "
@@ -24159,7 +24260,7 @@ class LlamaCppBackend:
                     "Unsloth's Images page to generate with local diffusion "
                     "GGUFs such as FLUX and Qwen-Image."
                 )
-            if arch in LlamaCppBackend._IMAGE_ARCHES:
+            if named_task is not None or arch in LlamaCppBackend._IMAGE_ARCHES:
                 return (
                     f"'{arch}' is a diffusion (image-generation) GGUF, which "
                     "llama-server cannot run as a chat/completion model. No image engine "
@@ -41141,6 +41242,57 @@ class LlamaCppBackend:
             return None
 
     def _window_thinking_budget(
+        self,
+        messages: list[dict],
+        tools: Optional[list],
+        max_tokens: Optional[int],
+        requested: Optional[int],
+        enable_thinking: Optional[bool],
+        chat_template_kwargs: Optional[dict],
+        continue_final_message: bool = False,
+        cancel_event = None,
+    ) -> Optional[int]:
+        budget = self._room_thinking_budget(
+            messages,
+            tools,
+            max_tokens,
+            requested,
+            enable_thinking,
+            chat_template_kwargs,
+            continue_final_message,
+            cancel_event,
+        )
+        if not continue_final_message or (cancel_event is not None and cancel_event.is_set()):
+            return budget
+        return self._resumed_thought_budget(messages, budget)
+
+    def _resumed_thought_budget(self, messages: list, budget: Optional[int]) -> Optional[int]:
+        """Charge a resumed partial to the budget, or prefill spends it and runs through the forced close."""
+        from core.inference.chat_template_helpers import (
+            neutralize_control_markup_in_messages,
+            trailing_assistant_resume_kind,
+        )
+
+        if trailing_assistant_resume_kind(messages) != "reasoning_content":
+            return budget
+        limit = getattr(self, "_reasoning_budget", -1) if budget is None else budget
+        if limit < 0:
+            return budget
+        # Counted as sent: sanitizing can split a quoted marker into several tokens.
+        (sent,) = neutralize_control_markup_in_messages(messages[-1:], None, self.markup_profile)
+        partial = sent["reasoning_content"]
+        tokens = (
+            self._llama_post_json(
+                "/tokenize", {"content": partial, "add_special": False, "parse_special": True}
+            )
+            or {}
+        ).get("tokens")
+        if not isinstance(tokens, list):
+            return budget
+        # One spare token covers a boundary merge: short reopens the hole, long costs one token.
+        return max(limit, len(tokens) + 1)
+
+    def _room_thinking_budget(
         self,
         messages: list[dict],
         tools: Optional[list],

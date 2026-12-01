@@ -5398,6 +5398,8 @@ class DiffusionBackend:
         self._slot_turn_changed = threading.Condition(threading.Lock())
         self._slot_listeners: list[Callable[[], None]] = []
         self._unclaimed_turns: set = set()
+        self._prelaunch: set = set()
+        self._prelaunch_changed = threading.Condition(threading.Lock())
         self._state: Optional[_LoadState] = None
         self._loading: Optional[_LoadingState] = None
         try:
@@ -5598,6 +5600,43 @@ class DiffusionBackend:
                     idle_since = None
                 self._slot_turn_changed.wait(timeout = 0.1)
 
+    def _set_prelaunch(self, cancel: threading.Event, on: bool) -> None:
+        changed = getattr(self, "_prelaunch_changed", None)
+        if changed is None:
+            return
+        with changed:
+            if on:
+                self._prelaunch.add(cancel)
+            elif cancel in self._prelaunch:
+                self._prelaunch.discard(cancel)
+            else:
+                return
+            changed.notify_all()
+
+    def _next_render_prelaunch(self) -> bool:
+        if getattr(self, "_prelaunch", None):
+            return True
+        if self._generate_lock.locked():
+            return False
+        with self._slot_turn_changed:
+            return any(turn not in self._unclaimed_turns for turn in self._slot_turns)
+
+    def wait_render_host(self, timeout: float) -> float:
+        """Wait up to timeout seconds while a render is pending its first denoise step."""
+        changed = getattr(self, "_prelaunch_changed", None)
+        if timeout <= 0 or changed is None:
+            return 0.0
+        start = time.monotonic()
+        deadline = start + timeout
+        with changed:
+            while self._next_render_prelaunch():
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                # Hand-off is not notified: poll briefly.
+                changed.wait(timeout = min(left, 0.005))
+        return time.monotonic() - start
+
     @contextmanager
     def _generation_slot(self, cancel: threading.Event):
         """FIFO slot. Yields to teardown fences after taking the lock; the zero-fence check and cancel registration
@@ -5627,6 +5666,7 @@ class DiffusionBackend:
                         with self._slot_turn_changed:
                             first = self._slot_turns[0] is turn
                         if first:
+                            self._set_prelaunch(cancel, True)
                             break
                         self._generate_lock.release()
                         self._notify_slot_listeners()
@@ -5647,6 +5687,7 @@ class DiffusionBackend:
                 if admitted:
                     self._leave_slot_turn(turn)
                     break
+                self._set_prelaunch(cancel, False)
                 self._generate_lock.release()
                 if cancelled:
                     raise RuntimeError(DIFFUSION_CANCELLED_MSG)
@@ -5673,6 +5714,7 @@ class DiffusionBackend:
                     self._generate_lock.release()
                 self._notify_slot_listeners()
         finally:
+            self._set_prelaunch(cancel, False)
             self._leave_slot_turn(turn)
             if not admitted:
                 with self._generation_cancel_lock:
@@ -15734,7 +15776,7 @@ class DiffusionBackend:
                 info["components"][name] = "converted"
             elif getattr(decision, "dense_denoiser", False):
                 # the float16 weights each call sees are the ones the dense load converts once, so output is unchanged
-                mib = prepare_streamed_encoder_(module, dtype)
+                mib = prepare_streamed_encoder_(module, dtype, keep_mapping = False)
                 info["components"][name] = (
                     f"{MAPPED_DENOISER_PREFIX} {decision.storage_dtypes[name]}, layerwise cast to "
                     f"{str(dtype).replace('torch.', '')} ({mib} MiB)"
@@ -16750,20 +16792,6 @@ class DiffusionBackend:
         if not quant_baked:
             if not specs:
                 return  # no adapters baked, none requested
-            if str(getattr(state, "transformer_quant", None) or "").strip().lower() == "nvfp4":
-                from core.inference import diffusion_lora
-
-                # A per-layer NVFP4 policy base cannot take adapters at load either: give the status's reason, not a
-                # reload that would fail the same way.
-                refused = diffusion_lora.lora_unavailable_reason(
-                    engine = "diffusers",
-                    family = getattr(getattr(state, "family", None), "name", None),
-                    model_kind = getattr(state, "kind", None),
-                    transformer_quant = state.transformer_quant,
-                    base_repo = getattr(state, "base_repo", None),
-                )
-                if refused:
-                    raise LoraSelectionError(refused)
             raise LoraReloadRequiredError(
                 f"This {_quant_build_label(state)} build was loaded without LoRA adapters, and a quantized "
                 "transformer takes adapters only when it loads. " + LORA_RELOAD_REMEDY
@@ -18153,6 +18181,8 @@ class DiffusionBackend:
                     if done <= gen.step:
                         return
                     gen.phase = "denoise"
+                    if cancel in getattr(self, "_prelaunch", ()):
+                        self._set_prelaunch(cancel, False)
                     # Monotonic: a wall-clock adjustment (NTP) mid-denoise would skew the ETA.
                     now = time.monotonic()
                     gen.step = done
@@ -18178,6 +18208,8 @@ class DiffusionBackend:
                     _report(ticker.completed())
 
                 def _on_step(pipe, step_index, timestep, callback_kwargs):
+                    if cancel in getattr(self, "_prelaunch", ()):
+                        self._set_prelaunch(cancel, False)
                     if static_skip:
                         mark_step_end(state.pipe)
                     if gen.phase == "encode":
@@ -18427,6 +18459,7 @@ class DiffusionBackend:
 
                         def _enter_decode_phase() -> None:
                             """Host runs ahead of GPU: flip at the boundary; CPU has no queue."""
+                            self._set_prelaunch(cancel, False)
                             if float_seeds is not None:
                                 # Before the VAE decode's compile adds its own names.
                                 float_seeds.keep()

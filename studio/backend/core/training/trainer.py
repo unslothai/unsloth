@@ -1097,6 +1097,8 @@ class UnslothTrainer:
         summary = f"Stopped early at step {es.stopped_at}. " if es.stopped_at is not None else ""
         if es.restored:
             summary += f"Kept the weights from step {es.best_step} (eval loss {es.best_loss:.4f}). "
+        elif es.restore_failed:
+            summary += f"Could not restore the best weights from step {es.best_step}. "
         return summary
 
     def _calculate_total_steps(self, num_samples, batch_size, grad_accum, num_epochs, max_steps):
@@ -1179,6 +1181,7 @@ class UnslothTrainer:
             self.trainer._save_checkpoint(self.trainer.model, trial = None)
             if self._early_stopping is not None:
                 self._early_stopping.save_checkpoint(self.trainer.args, self.trainer.state)
+                self._early_stopping.release_best_weights()
             self.trainer.save_model()
             if main_rank:
                 self.tokenizer.save_pretrained(output_dir)
@@ -1192,6 +1195,8 @@ class UnslothTrainer:
                 ),
             )
         elif self.should_stop:
+            if self._early_stopping is not None:
+                self._early_stopping.release_best_weights()
             msg = f"{label} training cancelled" if label else "Training cancelled"
             logger.info(f"\n{msg}.\n")
             self._update_progress(is_training = False, status_message = "Training cancelled.")
@@ -5391,6 +5396,8 @@ class UnslothTrainer:
         finally:
             # Backstop for returns that skip train(), e.g. a preflight error after workers already forked.
             self._release_online_dataloader()
+            if self._early_stopping is not None:
+                self._early_stopping.release_best_weights()
             self.is_training = False
 
     def _patch_adapter_config(self, output_dir: str) -> None:
