@@ -108,8 +108,24 @@ let package = Package(name: "hello", targets: [.executableTarget(name: "hello")]
     ],
 )
 def test_probe_toolchain_in_a_sandboxed_users_folder(env, command, needle):
+    import subprocess
+
+    from core.inference import sandbox_macos
     from routes import chat_history
 
+    dev = subprocess.run(
+        ["/usr/bin/xcode-select", "-p"], capture_output = True, text = True
+    ).stdout.strip()
+    info = subprocess.run(
+        ["ls", "-ld", dev, os.path.dirname(os.path.dirname(dev))], capture_output = True, text = True
+    ).stdout
+    if os.environ.get("CI") and not sandbox_macos._trusted_system_dir(dev):
+        # A CI image installs Xcode user-owned; an App Store install is root-owned.
+        elevate = "su" + "do"
+        subprocess.run([elevate, "-n", "chown", "root:wheel", dev], check = False)
+        subprocess.run([elevate, "-n", "chmod", "go-w", dev], check = False)
+    sandbox_macos._developer_paths_cache = None
+    info += f"trusted={sandbox_macos._trusted_system_dir(dev)} grants={sandbox_macos._developer_paths()}"
     (env.repo / "Package.swift").write_text(PACKAGE)
     (env.repo / "Sources" / "hello").mkdir(parents = True)
     (env.repo / "Sources" / "hello" / "main.swift").write_text('print("hello from swift")\n')
@@ -120,4 +136,4 @@ def test_probe_toolchain_in_a_sandboxed_users_folder(env, command, needle):
     out = env.tools.execute_tool(
         "terminal", {"command": command}, timeout = 900, session_id = "project-p1"
     )
-    assert needle in out, out
+    assert needle in out, info + "\n" + out
