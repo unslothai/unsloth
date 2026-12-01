@@ -110,6 +110,26 @@ def test_default_on_for_gfx1151_and_measured_vaes_only(gpu, monkeypatch):
     assert R.install(_vae()) == 0
 
 
+def test_ltx2_vae_is_default_on_with_its_own_kill_switch(gpu, monkeypatch):
+    """LTX-2.x joins Wan once its prebuild routes every conv (gfx1151: 42/42); UNSLOTH_..._LTX2=0 keeps it on
+    MIOpen without touching Wan, and the global switch still turns everything off."""
+    assert R.DEFAULT_ON_VAES == ("AutoencoderKLWan", "AutoencoderKLLTX2Video")
+    ltx = type("AutoencoderKLLTX2Video", (torch.nn.Module,), {})
+    wan = type("AutoencoderKLWan", (torch.nn.Module,), {})
+
+    def vae(cls):
+        v = cls()
+        v.conv = torch.nn.Conv3d(8, 8, 3, padding = 1)
+        return v
+
+    assert R.install(vae(ltx)) == 1 and R.install(vae(wan)) == 1
+    monkeypatch.setenv(R.VAE_KILL_ENVS["AutoencoderKLLTX2Video"], "0")
+    assert R.install(vae(ltx)) == 0 and R.install(vae(wan)) == 1
+    monkeypatch.delenv(R.VAE_KILL_ENVS["AutoencoderKLLTX2Video"])
+    monkeypatch.setenv(R.ENABLE_ENV, "0")
+    assert R.install(vae(ltx)) == 0
+
+
 def test_env_on_routes_any_vae_class(gpu, monkeypatch):
     monkeypatch.setenv(R.ENABLE_ENV, "1")
     assert R.install(_vae()) == 2

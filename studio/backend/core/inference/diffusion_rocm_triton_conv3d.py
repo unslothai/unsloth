@@ -4,8 +4,10 @@
 """ROCm gfx11: route a video VAE's ``nn.Conv3d`` through the Triton conv3d vendored from ROCm/aiter instead of MIOpen.
 
 gfx1151 Wan 2.2 5B VAE decode 1.61x, PSNR 54.7 dB vs MIOpen, but peak memory 11.8 -> 18.7 GiB, so each call checks
-free memory first. ``Conv3d._conv_forward`` is wrapped per instance (covers ``WanCausalConv3d`` and the ``nn.Conv3d``
-in ``LTX2VideoCausalConv3d``); unsupported calls stay on MIOpen, a shape that failed once is not retried, and OOM /
+free memory first. gfx1151 LTX-2.5 VAE 768x512x121 decode 6.1 -> 5.1 s, 54.9 dB vs an fp32 reference (MIOpen bf16
+48.6 dB), peak 6.01 -> 6.06 GiB; ``UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D_LTX2=0`` keeps LTX-2.x on MIOpen.
+``Conv3d._conv_forward`` is wrapped per instance (covers ``WanCausalConv3d`` and the ``nn.Conv3d`` in
+``LTX2VideoCausalConv3d``); unsupported calls stay on MIOpen, a shape that failed once is not retried, and OOM /
 torch._dynamo errors are re-raised. ``UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D``: 1 on for any gfx11, 0 off, unset = only
 ``DEFAULT_ON_ARCHES``; ``UNSLOTH_DIFFUSION_ROCM_AITER_CONV3D=1`` is an alias for 1. 3x3x3 convs run the direct
 (cblocked / general) kernels, bf16 per-conv error 0.70x MIOpen's; ``UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D_WINOGRAD=1``
@@ -40,7 +42,9 @@ PREBUILD_ENV = "UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D_PREBUILD"
 SELFCHECK_REL_L2 = 1e-2
 # Archs / VAE classes routed with the env unset (measured end to end).
 DEFAULT_ON_ARCHES: tuple = ("gfx1151",)
-DEFAULT_ON_VAES: tuple = ("AutoencoderKLWan",)
+DEFAULT_ON_VAES: tuple = ("AutoencoderKLWan", "AutoencoderKLLTX2Video")
+# Per-class kill switch of a default-on VAE (0: that class stays on MIOpen while ENABLE_ENV is unset).
+VAE_KILL_ENVS: dict = {"AutoencoderKLLTX2Video": "UNSLOTH_DIFFUSION_ROCM_TRITON_CONV3D_LTX2"}
 # Archs whose kernel tables were tuned (ROCm/aiter PR #6973); other gfx11 archs borrow them (explicit opt-in only).
 TUNED_ARCHES = ("gfx1151",)
 # Free memory kept back beyond the workspace: the larger of these.
@@ -1238,12 +1242,19 @@ def _prebuild_child_run(job: dict) -> int:
     return 0
 
 
+def _default_on_vae(name: str) -> bool:
+    if name not in DEFAULT_ON_VAES:
+        return False
+    kill = VAE_KILL_ENVS.get(name)
+    return not (kill and (os.environ.get(kill) or "").strip().lower() in _FALSE)
+
+
 def install(vae: Any, logger: Any = None) -> int:
     """Wrap every eligible ``nn.Conv3d`` of ``vae`` (per instance). Returns the number wrapped; 0 when off, not ROCm
     gfx11, or Triton is missing. The device is checked again at call time (speed optims run before placement)."""
     if vae is None or not requested() or not callable(getattr(vae, "modules", None)):
         return 0
-    if _env_mode() is None and type(vae).__name__ not in DEFAULT_ON_VAES:
+    if _env_mode() is None and not _default_on_vae(type(vae).__name__):
         return 0
     try:
         import torch
