@@ -95,11 +95,11 @@ type ChatModelNoticeProps = {
   selectableModelIds: ReadonlySet<string>;
   loadedModels: readonly LoadedChatModelSlot[];
   onSwitch: (target: ChatModelSwitchTarget) => void;
-  /** false = deferred: the open stays unsettled so a later change retries. */
+  /** A promise = deferred: the open stays unsettled and retries once it settles. */
   onAutoSwitch: (
     target: ChatModelSwitchTarget,
     stillWanted: () => boolean,
-  ) => boolean;
+  ) => Promise<void> | null;
 };
 
 /** Adopts a chat's model only if loaded or connected; otherwise it is offered, since a local load evicts. */
@@ -137,6 +137,7 @@ export function ChatModelNotice({
     createdKeyRef.current = createdKey;
   }, [createdKey]);
   const autoSwitchRef = useRef<ChatModelAutoSwitch>({ settled: false });
+  const [retryTick, setRetryTick] = useState(0);
   // Unmounting (Compare, a Project) ends the open too, so a pending switch must not land after it.
   useEffect(
     () => () => {
@@ -155,13 +156,19 @@ export function ChatModelNotice({
     autoSwitchRef.current = state;
     if (switchTo) {
       const key = createdKeyRef.current;
-      const dispatched = onAutoSwitch(
+      const deferred = onAutoSwitch(
         switchTo,
         () => autoSwitchRef.current === state && createdKeyRef.current === key,
       );
-      if (!dispatched) autoSwitchRef.current = { threadId, settled: false };
+      if (deferred) {
+        const retry = { threadId, settled: false };
+        autoSwitchRef.current = retry;
+        void deferred.then(() => {
+          if (autoSwitchRef.current === retry) setRetryTick((tick) => tick + 1);
+        });
+      }
     }
-  }, [active, threadId, resident, loadedTarget, onAutoSwitch]);
+  }, [active, threadId, resident, loadedTarget, onAutoSwitch, retryTick]);
   // Drop the portaled UI off-route, retaining the successful read and history subscription.
   if (!active) return null;
   if (!createdModel || resident) return null;

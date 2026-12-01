@@ -172,9 +172,9 @@ import {
 } from "../utils/deep-research-handoff";
 import {
   consumeQueuedChatRunSettings,
-  shouldPersistRunModel,
   snapshotQueuedChatRunSettings,
 } from "../utils/queued-chat-run-settings";
+import { persistChatModelSelection } from "../utils/chat-model-selection-persistence";
 import {
   mergeQueuedModelCapabilities,
   type QueuedModelCapabilities,
@@ -4782,18 +4782,13 @@ export function createOpenAIStreamAdapter(
         if (!resolvedThreadId || !modelId) {
           return;
         }
-        try {
-          const storedThread = await readThreadRecord?.();
-          if (!shouldPersistRunModel(storedThread, modelId, modelGgufVariant)) {
-            return;
-          }
-          await updateStoredChatThread(resolvedThreadId, {
-            modelId,
-            modelGgufVariant,
-          });
-        } catch {
-          // Only what the chat offers back on reopen.
-        }
+        // Queued with picker saves for this chat, so the later of a send and a pick is what stays.
+        await persistChatModelSelection(
+          resolvedThreadId,
+          modelId,
+          modelGgufVariant,
+          readThreadRecord ? () => readThreadRecord() : undefined,
+        );
       };
       if (queuedRunSettings) {
         runtime = { ...runtime, ...queuedRunSettings };

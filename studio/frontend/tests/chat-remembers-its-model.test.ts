@@ -178,6 +178,37 @@ test("the latest quick model pick wins the chat model write", async () => {
   assert.equal(rows.get("thread")?.modelGgufVariant, "Q8_0");
 });
 
+test("a send and a pick share one queue per chat, the later one wins", async () => {
+  const rows = new Map<string, ThreadRecord>([
+    ["thread", testThread("thread", { modelId: "model-c" })],
+  ]);
+  let releaseSendRead!: () => void;
+  const sendRead = new Promise<void>((resolve) => {
+    releaseSendRead = resolve;
+  });
+  const writes: string[] = [];
+  const persist = createChatModelSelectionPersistence(
+    (threadId) => Promise.resolve(rows.get(threadId)),
+    (threadId, patch) => {
+      writes.push(patch.modelId);
+      const current = rows.get(threadId);
+      if (current) rows.set(threadId, { ...current, ...patch });
+      return Promise.resolve();
+    },
+  );
+  const send = persist("thread", "model-a", null, (threadId) =>
+    sendRead.then(() => rows.get(threadId)),
+  );
+  const pick = persist("thread", "model-b", null);
+  const settled = persist.whenSettled("thread");
+  releaseSendRead();
+  await Promise.all([send, pick, settled]);
+  assert.deepEqual(writes, ["model-b"]);
+  assert.equal(rows.get("thread")?.modelId, "model-b");
+  assert.equal(persist.isPending("thread"), false);
+  await persist.whenSettled("thread");
+});
+
 test("a model pick does not overwrite compare or a known variant with an unknown one", async () => {
   const rows = new Map<string, ThreadRecord>([
     ["compare", testThread("compare", { modelId: "model-a", modelGgufVariant: null, pairId: "pair" })],
@@ -381,9 +412,13 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
   // A pick still being written defers the switch; the notice leaves the open unsettled to retry.
   assert.match(
     auto,
-    /if \(openThreadId && persistChatModelSelection\.isPending\(openThreadId\)\) \{\s*return false;\s*\}\s*handleCheckpointChange\(/,
+    /if \(openThreadId && persistChatModelSelection\.isPending\(openThreadId\)\) \{\s*return persistChatModelSelection\.whenSettled\(openThreadId\);\s*\}\s*handleCheckpointChange\(/,
   );
-  assert.match(notice, /if \(!dispatched\) autoSwitchRef\.current = \{ threadId, settled: false \};/);
+  assert.match(
+    notice,
+    /if \(deferred\) \{\s*const retry = \{ threadId, settled: false \};\s*autoSwitchRef\.current = retry;\s*void deferred\.then\(\(\) => \{\s*if \(autoSwitchRef\.current === retry\) setRetryTick\(\(tick\) => tick \+ 1\);/,
+  );
+  assert.match(notice, /\[active, threadId, resident, loadedTarget, onAutoSwitch, retryTick\]/);
   // A user pick still in its preflight has published no loading flag yet; it counts as in flight.
   assert.match(page, /const userPick = !meta\?\.adoptOnly;\s*if \(userPick\) localPicksInFlightRef\.current \+= 1;/);
   assert.match(
@@ -698,9 +733,11 @@ test("a send records the model and GGUF variant it ran on", () => {
   );
   assert.match(persistence, /modelGgufVariant: string \| null/);
   assert.match(persistence, /modelGgufVariant,/);
-  assert.match(persistence, /shouldPersistRunModel\(storedThread, modelId, modelGgufVariant\)/);
-  // A failed write only loses the offer on reopen.
-  assert.match(persistence, /\} catch \{/);
+  // The picker's per-chat queue, so the later of a send and a pick is the one saved.
+  assert.match(
+    persistence,
+    /await persistChatModelSelection\(\s*resolvedThreadId,\s*modelId,\s*modelGgufVariant,\s*readThreadRecord \? \(\) => readThreadRecord\(\) : undefined,\s*\);/,
+  );
   assert.match(adapter, /activeGgufVariant: state\.activeGgufVariant/);
   assert.match(adapter, /activeGgufVariant: status\.gguf_variant \?\? null/);
   assert.match(

@@ -4913,9 +4913,9 @@ export function ChatPage({
       // A pick since the chat opened wins, even one read late or still being written across a route round trip.
       const picks = picksAtOpenRef.current;
       const openThreadId = noticeOpenKey;
-      // Deferred, not dropped: the notice retries once the write lands and changes the saved model.
+      // Deferred, not dropped: the notice retries once the write settles.
       if (openThreadId && persistChatModelSelection.isPending(openThreadId)) {
-        return false;
+        return persistChatModelSelection.whenSettled(openThreadId);
       }
       handleCheckpointChange(target.modelId, {
         ...chatModelSwitchMeta(target, loraModels),
@@ -4927,7 +4927,7 @@ export function ChatPage({
           localPicksInFlightRef.current === 0 &&
           !(openThreadId && persistChatModelSelection.isPending(openThreadId)),
       });
-      return true;
+      return null;
     },
     [handleCheckpointChange, loraModels, noticeOpenKey],
   );

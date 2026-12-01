@@ -44,7 +44,11 @@ export function createChatModelSelectionPersistence(
   threadId: string,
   modelId: string,
   modelGgufVariant: string | null,
-) => Promise<void>) & { isPending: (threadId: string) => boolean } {
+  read?: ReadThread,
+) => Promise<void>) & {
+  isPending: (threadId: string) => boolean;
+  whenSettled: (threadId: string) => Promise<void>;
+} {
   const tickets = new Map<string, number>();
   const chains = new Map<string, Promise<void>>();
 
@@ -52,6 +56,7 @@ export function createChatModelSelectionPersistence(
     threadId: string,
     modelId: string,
     modelGgufVariant: string | null,
+    read: ReadThread = readThread,
   ): Promise<void> => {
     const ticket = (tickets.get(threadId) ?? 0) + 1;
     tickets.set(threadId, ticket);
@@ -62,7 +67,7 @@ export function createChatModelSelectionPersistence(
         if (tickets.get(threadId) !== ticket) {
           return;
         }
-        const thread = await readThread(threadId);
+        const thread = await read(threadId);
         if (tickets.get(threadId) !== ticket) {
           return;
         }
@@ -83,6 +88,7 @@ export function createChatModelSelectionPersistence(
   };
   return Object.assign(persist, {
     isPending: (threadId: string) => chains.has(threadId),
+    whenSettled: (threadId: string) => chains.get(threadId) ?? Promise.resolve(),
   });
 }
 
