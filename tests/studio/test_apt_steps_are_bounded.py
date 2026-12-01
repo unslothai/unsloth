@@ -217,7 +217,7 @@ def test_the_helper_makes_apt_fail_fast() -> None:
     )
 
     # Must be configured before the retry loop, or the first (stalling) attempt runs unconfigured.
-    # Matched as the bare call line, so other setup steps may sit between it and the loop.
+    # Bare call line, so the function definition and comment mentions don't match.
     configure = source.index("\nconfigure_apt_fail_fast\n")
     loop = source.index('for attempt in $(seq 1 "$ATTEMPTS")')
     assert configure < loop, (

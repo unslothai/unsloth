@@ -157,10 +157,7 @@ stop_orphaned_apt() {
   sudo dpkg --configure -a > /dev/null 2>&1 || true
 }
 
-# The Ubuntu 26.04 image sets APT::Architecture-Variants "amd64v3" (runner-images #15409), and the
-# mirrors publish an update's v3 builds after its baseline ones, so installs 404 on *_amd64v3.deb
-# even after `apt-get update` (krb5 1.22.1-2ubuntu4.1, pipewire 1.6.2-1ubuntu1.2). The baseline
-# builds always exist and CI gains nothing from v3, so clear the variant and refresh the indexes once.
+# Image sets amd64v3 apt variant; mirrors publish v3 builds after baseline, so installs 404 (runner-images #15409).
 APT_VARIANT_CONF="${APT_VARIANT_CONF:-/etc/apt/apt.conf.d/zz-unsloth-ci-baseline-arch}"
 
 use_baseline_apt_arch() {
@@ -169,14 +166,13 @@ use_baseline_apt_arch() {
   variants="$(apt-config dump 2> /dev/null \
     | sed -n 's/^APT::Architecture-Variants[: ]*"\([^"]\{1,\}\)";$/\1/p' | paste -sd' ')"
   [ -n "$variants" ] || return 0
-  # `#clear` drops the list whichever file set it; zz- sorts after the image's own file.
+  # zz- sorts after the image's own file, so this #clear drops the variant that file sets.
   if ! printf '#clear APT::Architecture-Variants;\n' | sudo tee "$APT_VARIANT_CONF" > /dev/null 2>&1; then
     echo "::warning::could not write ${APT_VARIANT_CONF}; apt keeps the ${variants} variant"
     return 0
   fi
   echo "apt architecture variant ${variants} cleared; refreshing the indexes for the baseline builds"
-  # Indexes fetched under the variant name its files, so apt locates nothing until a refresh
-  # succeeds; plain `apt-get update` exits 0 on fetch failures, hence --error-on=any.
+  # Plain `apt-get update` exits 0 on fetch failures, hence --error-on=any.
   for refresh in $(seq 1 "$ATTEMPTS"); do
     timeout --signal=TERM --kill-after=30 "$ATTEMPT_TIMEOUT" sudo apt-get update -qq --error-on=any \
       && return 0

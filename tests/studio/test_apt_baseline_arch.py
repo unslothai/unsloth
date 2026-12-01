@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""retry-with-apt-lock.sh clears an apt architecture variant before running the command.
-
-The Ubuntu 26.04 runner image sets APT::Architecture-Variants "amd64v3" (runner-images #15409). The
-mirrors publish an update's amd64v3 builds after its baseline ones, so `apt-get install` 404s on
-*_amd64v3.deb even after `apt-get update` (krb5 1.22.1-2ubuntu4.1 on 2026-11-30 and 2026-12-01,
-pipewire 1.6.2-1ubuntu1.2 on 2026-11-29). These tests run the real helper with `sudo`, `apt-config`
-and `apt-get` stubbed on PATH, so nothing touches the host's apt.
-"""
+"""Tests retry-with-apt-lock.sh clearing an apt architecture variant, with apt and sudo stubbed."""
 
 import os
 import stat
@@ -43,13 +36,11 @@ def _run(
     conf = conf_dir / "zz-unsloth-ci-baseline-arch"
     calls = tmp_path / "calls.log"
 
-    # sudo runs the command as is; only tee into the real apt.conf.d is swallowed.
     _stub(
         bin_dir,
         "sudo",
         'case "$1" in tee) [ "${2#/etc/apt/apt.conf.d}" != "$2" ] && exec cat > /dev/null ;; esac\nexec "$@"\n',
     )
-    # Reports the variant until the helper's #clear file exists, as apt does.
     dump_file = tmp_path / "apt-config.dump"
     dump_file.write_text(dump, encoding = "utf-8")
     _stub(
@@ -57,7 +48,6 @@ def _run(
         "apt-config",
         f'if [ -f "{conf}" ]; then echo \'APT::Architecture-Variants "";\'; else cat "{dump_file}"; fi\n',
     )
-    # apt-get update fails the first `update_fails` times it runs.
     fails = tmp_path / "update.fails"
     _stub(
         bin_dir,
@@ -97,7 +87,6 @@ def test_a_configured_variant_is_cleared_and_the_indexes_refreshed_before_the_co
     proc, log, conf = _run(tmp_path, VARIANT)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert conf.read_text(encoding = "utf-8") == "#clear APT::Architecture-Variants;\n"
-    # The refresh must come first: indexes fetched under the variant name its files.
     assert log == ["apt-get update -qq --error-on=any", "attempt"]
     assert "amd64v3 cleared" in proc.stdout
 
@@ -128,7 +117,6 @@ def test_the_list_form_is_recognised(tmp_path):
 
 
 def test_a_failed_refresh_restores_the_variant_and_still_runs_the_command(tmp_path):
-    # Stale variant indexes with the variant cleared make apt unable to locate any package.
     proc, log, conf = _run(tmp_path, VARIANT, update_fails = 1)
     assert proc.returncode == 0
     assert log == ["apt-get update -qq --error-on=any", "attempt"]
