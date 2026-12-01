@@ -956,6 +956,32 @@ def test_save_keeps_fixed_recurrent_state_in_estimate(monkeypatch, tmp_path):
     assert posts == []
 
 
+@pytest.mark.parametrize(
+    "tokens, checkpoints, free_gib, saves",
+    [
+        ([35000, 0], 32, 7.5, False),  # 2.1 GiB KV, 4.7 of checkpoints, 1 margin
+        ([35000, 0], 32, 8, True),  # the empty slot reserves none
+        ([90000, 0], 32, 100, True),  # 10.2 GiB with checkpoints: the cap counts written bytes
+        ([35000, 35000], 64, 16.5, False),  # 23 GiB: never more than the whole window's 16
+        ([35000, 35000], 64, 17.5, True),
+    ],
+)
+def test_save_reserves_disk_for_context_checkpoints(
+    monkeypatch, tmp_path, tokens, checkpoints, free_gib, saves
+):
+    backend = _long_context_backend(tmp_path, monkeypatch, n_slots = 2)
+    backend._slot_ctx_checkpoints = checkpoints
+    backend._rollback_state_bytes = lambda n_parallel = 1: n_parallel * 150 << 20
+    _fake_disk(monkeypatch, free = int(free_gib * (1 << 30)))
+    _fake_slots(
+        monkeypatch,
+        [{"id": i, "id_task": i, "n_prompt_tokens": n} for i, n in enumerate(tokens)],
+    )
+    posts = _record_posts(monkeypatch)
+    assert (backend.save_slots_for_resume() is not None) is saves
+    assert bool(posts) is saves
+
+
 def test_save_counts_tokens_restored_onto_a_slot_with_no_task(monkeypatch, tmp_path):
     # A second reload before any reply: the restored slot has no id_task in /slots.
     backend = _long_context_backend(tmp_path, monkeypatch, n_slots = 2)
