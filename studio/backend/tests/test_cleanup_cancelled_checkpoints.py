@@ -167,3 +167,72 @@ def test_non_numeric_tmp_checkpoint_suffix_preserved(outputs_setup):
     assert user_final.exists(), "user dir tmp-checkpoint-final must be preserved"
     assert user_backup.exists(), "user dir tmp-checkpoint-backup must be preserved"
     assert user_notes.exists(), "user dir tmp-checkpoint-user-notes must be preserved"
+
+
+@pytest.mark.parametrize("cancelled", [True, False])
+def test_force_terminate_removes_early_stopping_snapshots(outputs_setup, cancelled):
+    import threading
+    from types import SimpleNamespace
+
+    from core.training import training
+
+    out = outputs_setup / "run-killed"
+    out.mkdir()
+    checkpoint = _mk_dir(out, "checkpoint-10")
+    partial = _mk_dir(out, "tmp-checkpoint-20")
+    snapshot = _mk_dir(out, ".studio-early-stopping-abc123")
+    backend = training.TrainingBackend.__new__(training.TrainingBackend)
+    backend.__dict__.update(
+        _lock = threading.Lock(),
+        _proc = SimpleNamespace(pid = 4242, is_alive = lambda: False, join = lambda timeout = None: None),
+        _cancel_requested = cancelled,
+        _cancel_cleanup_output_dir = out if cancelled else None,
+        _output_dir = None if cancelled else out,
+        _pump_thread = None,
+    )
+
+    backend.force_terminate()
+
+    assert not snapshot.exists()
+    assert checkpoint.exists()
+    assert partial.exists() is not cancelled
+
+
+def test_pump_worker_exit_removes_early_stopping_snapshots(outputs_setup):
+    import threading
+    from types import SimpleNamespace
+
+    from core.training import training
+
+    out = outputs_setup / "run-crashed"
+    out.mkdir()
+    checkpoint = _mk_dir(out, "checkpoint-10")
+    partial = _mk_dir(out, "tmp-checkpoint-20")
+    snapshot = _mk_dir(out, ".studio-early-stopping-abc123")
+    backend = training.TrainingBackend.__new__(training.TrainingBackend)
+    backend.__dict__.update(
+        _lock = threading.Lock(),
+        _proc = SimpleNamespace(is_alive = lambda: False, exitcode = -9),
+        _event_queue = object(),
+        _read_queue = lambda q, timeout_sec = 0.25: None,
+        _drain_queue = lambda q: [],
+        _needs_xet_respawn = False,
+        current_job_id = "run-crashed",
+        _output_dir = str(out),
+        _cancel_cleanup_output_dir = None,
+        _cancel_requested = False,
+        _should_stop = False,
+        _terminal_finalize_payload = None,
+        _progress = SimpleNamespace(
+            is_training = True, error = None, output_dir = str(out), step = 10, status_message = ""
+        ),
+        _unexpected_exit_message = lambda proc: "worker killed",
+        _ensure_db_run_created = lambda: None,
+        _finalize_run_in_db = lambda **kw: None,
+    )
+
+    backend._pump_loop()
+
+    assert not snapshot.exists()
+    assert checkpoint.exists()
+    assert partial.exists()

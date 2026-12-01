@@ -320,6 +320,16 @@ def _strided_processor_for(base: Any) -> Any:
                 and self._unsloth_qk_rope
                 and _fusable_norm(attn.norm_q)
                 and _fusable_norm(attn.norm_k)
+                # The fused op has no backward, so gradient calls take the stock norm + rope.
+                and not (
+                    torch.is_grad_enabled()
+                    and (
+                        query.requires_grad
+                        or key.requires_grad
+                        or attn.norm_q.weight.requires_grad
+                        or attn.norm_k.weight.requires_grad
+                    )
+                )
             ):
                 # Through torch.ops, not the Python wrapper: dynamo graph-breaks inside the wrapper's lru_cache.
                 cos, sin = rotary_emb

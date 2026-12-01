@@ -127,6 +127,7 @@ from utils.current_date_prompt_settings import strip_current_date_update_note
 from utils.host_policy import _literal_ip_address
 from core.inference.providers import _metadata_host as _provider_metadata_host
 from utils import sandbox_file_size_limit, sandbox_memory_limit, tool_result_limit
+from utils.child_stdio import console_output_encoding
 from core.inference import tool_facts
 from core.inference.tool_confinement import ToolConfinementUnavailable, account_confinement
 from integrations.unreal import CALL_GUIDE as UNREAL_CALL_GUIDE
@@ -16158,27 +16159,6 @@ def build_rag_autoinject(
         )
 
 
-_ATTACHMENT_OVERVIEW = re.compile(
-    r"^\s*(?:(?:can|could|would) you\s+)?(?:please\s+)?"
-    r"(?:summari[sz]e|compare|contrast|review|analy[sz]e)\s+"
-    r"(?:(?P<quantifier>all|both|each)(?: of)?(?: the| these| my)? |"
-    r"(?:these |the |my )?(?P<two>two) |"
-    # A bare "the documents" may mean knowledge-base or project files.
-    r"these |my |the (?=attached |attachments\b))(?:attached )?"
-    r"(?:files|docs|documents|attachments|pdfs|reports)\b"
-    r"(?=\s*(?:[.!?]?\s*$|(?:on|about|regarding|in|with respect to|and)\b))"
-    r"|^\s*what\s+are\s+(?:these|my|the attached)\s+"
-    r"(?:files|docs|documents|attachments|pdfs|reports)\s+about\s*\??\s*$",
-    re.IGNORECASE,
-)
-_ATTACHMENT_OVERVIEW_EXCLUSION = re.compile(
-    r"(?:[.!?;\n]\s*|\band\s+)(?:please\s+)?"
-    r"(?:ignore|exclude|omit|skip|leave out|do not (?:include|cover))\b"
-    r"|\b(?:except|excluding|other than)\b",
-    re.IGNORECASE,
-)
-
-
 def _cover_thread_attachments(
     query,
     thread_id,
@@ -16191,15 +16171,9 @@ def _cover_thread_attachments(
     """Keep one hit per attachment and preserve any project hits."""
     if not thread_docs or not 1 < len(thread_docs) <= top_k:
         return None
-    request = _ATTACHMENT_OVERVIEW.match(query)
-    if (
-        not request
-        or _ATTACHMENT_OVERVIEW_EXCLUSION.search(query)
-        or (
-            len(thread_docs) != 2
-            and (request.group("two") or (request.group("quantifier") or "").lower() == "both")
-        )
-    ):
+    from core.rag.document_query import requested_document_set_size
+
+    if requested_document_set_size(query) not in (0, len(thread_docs)):
         return None
     if ranked_thread_lead is not None:
         lead_id = ranked_thread_lead.get("chunkId")
@@ -16345,10 +16319,16 @@ def _build_rag_autoinject(
         if thread_docs is not None and not thread_docs:
             return None
         scope_kwargs = _scope_retrieval_kwargs(rag_scope)
+        lexical = scope_kwargs["mode"] == "lexical"
         found = retrieve(
-            max_tokens = max_tokens, scope_thread_id = thread_id, min_dense_score = None, **scope_kwargs
+            max_tokens = max_tokens,
+            scope_thread_id = thread_id,
+            min_dense_score = None,
+            # A named file's cover would end the lexical search before the hybrid retry finds its answer.
+            name_thread_documents = not lexical,
+            **scope_kwargs,
         )
-        if not found and scope_kwargs["mode"] == "lexical":
+        if not found and lexical:
             found = retrieve(
                 max_tokens = max_tokens,
                 scope_thread_id = thread_id,
@@ -16417,6 +16397,8 @@ def _build_rag_autoinject(
                     scope_thread_id = thread_id,
                     scope_project_id = rag_scope.get("project_id"),
                     min_dense_score = floor,
+                    # A forced slot would count as grounded and skip the attachment's own fallback below.
+                    name_thread_documents = not whole_doc_requested,
                     **_scope_retrieval_kwargs(rag_scope),
                 )
                 # Do not let project hits crowd out the attachment.
@@ -24715,8 +24697,8 @@ def _python_exec(
             # close_fds leaves 0-2 open, so an unset stdin would be the server's.
             stdin = subprocess.DEVNULL,
             text = True,
-            # Decode as utf-8 (PYTHONIOENCODING); errors=replace so non-ASCII output can't crash Windows reads.
-            encoding = "utf-8",
+            # PYTHONIOENCODING covers Python's output only; os.system() output is OEM on Windows.
+            encoding = console_output_encoding(),
             errors = "replace",
         )
         if sys.platform == "win32":
@@ -24977,8 +24959,7 @@ def _bash_exec(
             # See _python_exec: the server's stdin must not reach a tool call.
             stdin = subprocess.DEVNULL,
             text = True,
-            # utf-8 with replace so the streaming reader never swallows a decode error.
-            encoding = "utf-8",
+            encoding = console_output_encoding(),
             errors = "replace",
         )
         if sys.platform == "win32":

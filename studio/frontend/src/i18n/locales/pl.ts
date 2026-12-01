@@ -5011,6 +5011,10 @@ export const pl = {
         "Liczba pełnych przejść przez zbiór danych. Ustaw 0, aby trenować według maks. liczby kroków.",
       saveSteps: "Kroki zapisu",
       saveStepsTooltip: "Zapisuj punkt kontrolny co N kroków. 0, aby wyłączyć.",
+      keepLatestCheckpoints: "Ogranicz liczbę punktów kontrolnych",
+      keepLatestCheckpointsTooltip:
+        "Zachowuje podaną liczbę najnowszych punktów kontrolnych i usuwa starsze. Wyłącz tę opcję, aby zachować wszystkie punkty.",
+      checkpointLimit: "Liczba punktów kontrolnych do zachowania",
       evalSteps: "Kroki ewaluacji",
       evalStepsTooltip:
         "Część łącznej liczby kroków trenowania między ewaluacjami (0-1). Ustaw 0, aby wyłączyć ewaluację. Np. 0,01 = ewaluacja co 1% kroków.",
