@@ -291,8 +291,7 @@ def test_unreadable_geometry_keeps_the_stock_decode():
     assert vt.install(vae) is False
 
 
-# bf16 decode peak per latent of tile area, (unfused, fused) MiB: one untiled ``_decode`` of a t x t latent, t = 8 to
-# 128, on the real diffusers VAE weights (B200, diffusers 0.41.0.dev0, temp calibration run); the worst side per VAE.
+# bf16 peak MiB/latent of tile area (unfused/fused); diffusers 0.41.0.dev0; worst side per VAE.
 _MEASURED_MIB_PER_LATENT = {
     "AutoencoderKLQwenImage": (8, 0.270, 0.179),  # Qwen-Image / Qwen-Image-Edit / Krea-2
     "AutoencoderKLQwenImage21": (
@@ -512,8 +511,7 @@ def test_no_stock_fallback_where_the_stock_tile_is_as_large(monkeypatch, build):
 
 
 def test_floor_fit_uses_the_fused_peak_so_qwen_image_21_keeps_its_wide_floor(monkeypatch):
-    """Qwen-Image-2.1's fused floor tile peaks at ~0.43 GiB: it stays on the wide floor down to that (where #12696
-    would OOM), not at the 1.7 GiB unfused figure."""
+    """Fused 0.43 GiB peak (not 1.7 unfused) keeps Qwen-Image-2.1 wide tiles where #12696 OOMs."""
     vae = _qwen_image_21()
     assert vt.install(vae)
     vae._unsloth_vae_fused_installed = 5
@@ -585,26 +583,41 @@ def test_geometry_and_blend_weights_are_cached_per_vae(monkeypatch):
 
 
 def _image_family_vae_classes():
-    """Every image family's VAE class, from the diffusers pipeline's own ``vae`` annotation."""
+    """Every image family's VAE class: the diffusers pipeline's own ``vae`` annotation, else (a modular or
+    Studio-built pipeline: FLUX.3, Anima, MOSS-Image, MiniMax-H3-Image) the pinned vae/config.json in the seam guard's
+    fixture. A family with neither is missing from the result, which the caller fails on."""
+    import json
+    from pathlib import Path
+
     from core.inference.diffusion_families import _FAMILIES
 
+    fixture = json.loads(
+        (Path(__file__).resolve().parent / "fixtures" / "vae_tile_configs.json").read_text(
+            encoding = "utf-8"
+        )
+    )["families"]
     out = {}
     for fam in _FAMILIES:
         pipe = getattr(diffusers, fam.pipeline_class, None)
-        if pipe is None:
-            continue
-        ann = inspect.signature(pipe.__init__).parameters.get("vae")
-        if ann is None:
-            continue
-        hint = ann.annotation
-        name = hint if isinstance(hint, str) else getattr(hint, "__name__", str(hint))
-        out[fam.name] = name.split(".")[-1].split("|")[0].strip()
+        ann = inspect.signature(pipe.__init__).parameters.get("vae") if pipe is not None else None
+        if ann is not None and ann.annotation is not inspect.Parameter.empty:
+            hint = ann.annotation
+            name = hint if isinstance(hint, str) else getattr(hint, "__name__", str(hint))
+            out[fam.name] = name.split(".")[-1].split("|")[0].strip()
+        elif fam.name in fixture:
+            out[fam.name] = fixture[fam.name]["config"]["_class_name"]
     return out
 
 
+# VAEs that tile with their own release layout instead of the rule's, with the measurement that keeps them.
+OWN_TILER = {
+    "AutoencoderKLMiniMaxH3Image": "the release's 256 px tiles / 64 px overlaps (its decoder works at that tile; "
+    "untiled is out of distribution): test_vae_tile_geometry.SMALLER_GEOMETRY_OK, seam audit at 2048",
+}
+
+
 def test_every_image_family_vae_is_covered_or_kept_stock_on_purpose():
-    """A new image family (or a diffusers that renames a VAE) must land on a VAE whose tile geometry the rule reads,
-    or be listed in KEEP_STOCK with the measured reason: a VAE the rule cannot read keeps stock tiles silently."""
+    """Unreadable VAEs keep stock tiles: new families need a readable VAE or KEEP_STOCK entry."""
     readable = {
         "AutoencoderKL",
         "AutoencoderKLFlux2",
@@ -612,10 +625,15 @@ def test_every_image_family_vae_is_covered_or_kept_stock_on_purpose():
         "AutoencoderKLQwenImage21",
         "AutoencoderKLHunyuanImage",
     }
+    from core.inference.diffusion_families import _FAMILIES
+
     found = _image_family_vae_classes()
-    assert found, "no image family resolved its VAE class"
+    missing = [f.name for f in _FAMILIES if f.name not in found]
+    assert (
+        not missing
+    ), f"image families whose VAE class resolved nowhere (skipped silently before): {missing}"
     for fam, cls in found.items():
-        assert cls in readable or cls in vt.KEEP_STOCK, (fam, cls)
+        assert cls in readable or cls in vt.KEEP_STOCK or cls in OWN_TILER, (fam, cls)
 
 
 def test_load_installs_for_every_image_family():

@@ -76,53 +76,33 @@ class _AnthropicCompactingHandler(BaseHTTPRequestHandler):
         self.wfile.write(sse)
 
 
-class _AnthropicQuotingHandler(_AnthropicCompactingHandler):
-    events = [
-        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
-        {
-            "type": "content_block_delta",
-            "index": 0,
-            "delta": {"type": "text_delta", "text": 'The event is called "compaction_block'},
-        },
-        {"type": "content_block_stop", "index": 0},
-        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {}},
-        {"type": "message_stop"},
-    ]
+def _is_summary_call(body: dict) -> bool:
+    first = (body.get("messages") or [{}])[0]
+    return first.get("role") == "system" and str(first.get("content") or "").startswith(
+        "You write the handover summary"
+    )
 
 
-class _OpenAICompactionRejectingHandler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-
-    def log_message(self, *args, **kwargs) -> None:
-        return
+class _SummaryRefusingHandler(_Handler):
+    """Answers chat turns and refuses the summary call, as a provider out of credit would."""
 
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}")
-        self.server.recorded.append(body)  # type: ignore[attr-defined]
-        if "context_management" in body:
-            payload = json.dumps(
-                {
-                    "error": {
-                        "message": "context_management is unavailable for this deployment",
-                        "type": "invalid_request_error",
-                    }
-                }
+        if not _is_summary_call(body):
+            self.server.recorded.append(body)  # type: ignore[attr-defined]
+            sse = (
+                'data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}\n\n'
+                'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+                "data: [DONE]\n\n"
             ).encode()
-            self.send_response(400)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+        else:
+            self.server.summary_calls = getattr(self.server, "summary_calls", 0) + 1  # type: ignore[attr-defined]
+            sse = json.dumps({"error": {"message": "insufficient credit"}}).encode()
+            self.send_response(402)
             self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
-            return
-
-        sse = (
-            b"event: response.completed\n"
-            b'data: {"type":"response.completed",'
-            b'"response":{"output":[],"usage":{"input_tokens":0,"output_tokens":0}}}\n\n'
-        )
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
         self.send_header("Content-Length", str(len(sse)))
         self.end_headers()
         self.wfile.write(sse)
@@ -177,6 +157,12 @@ def _proxy(
         return chunks, server.bodies[-1]
 
 
+def _sent_turns(sent: dict) -> int:
+    """Messages sent, not counting the summary turn and its reply."""
+    from core.inference import cloud_compaction
+    return len(sent["messages"]) - len(cloud_compaction.summary_turn_ids(sent["messages"]))
+
+
 def _truncations(chunks: list[dict]) -> list[dict]:
     return [c["context_truncated"] for c in chunks if "context_truncated" in c]
 
@@ -194,7 +180,7 @@ def test_auto_compact_drops_the_oldest_turns_before_a_provider_without_compactio
     assert sent["messages"][-1]["content"] == "latest question"
     [truncation] = _truncations(chunks)
     assert truncation["fits"] is True
-    assert truncation["dropped_messages"] == len(_long_chat()) - len(sent["messages"])
+    assert truncation["dropped_messages"] == len(_long_chat()) - _sent_turns(sent)
 
 
 def test_auto_compact_off_forwards_the_whole_chat():
@@ -209,60 +195,6 @@ def test_a_chat_within_the_threshold_is_forwarded_untouched():
         "openrouter", short, context_overflow = "truncate_oldest", compaction_threshold = 6_000
     )
     assert len(sent["messages"]) == len(short)
-    assert _truncations(chunks) == []
-
-
-def test_a_provider_compaction_is_reported_as_a_summarized_compaction():
-    chat = _long_chat(turns = 2)
-    chunks, sent = _proxy(
-        "anthropic",
-        chat,
-        handler = _AnthropicCompactingHandler,
-        model = "claude-sonnet-4-6",
-        context_overflow = "truncate_oldest",
-        compaction_threshold = 150_000,
-    )
-    assert sent["context_management"]["edits"][0]["trigger"]["value"] == 150_000
-    assert len(sent["messages"]) == len(chat) - 1
-    [truncation] = _truncations(chunks)
-    assert truncation == {
-        "dropped_messages": 4,
-        "boundary_messages": 4,
-        "fits": True,
-        "summarized": True,
-    }
-
-
-def test_a_rejected_provider_compaction_falls_back_to_local_fitting(monkeypatch):
-    monkeypatch.setattr(ep_mod, "_is_openai_family_cloud", lambda _base_url: True)
-    monkeypatch.setattr(ri, "compacts_server_side", lambda *_args: True)
-    chat = _long_chat()
-    chunks, sent = _proxy(
-        "openai",
-        chat,
-        handler = _OpenAICompactionRejectingHandler,
-        model = "gpt-5.5",
-        context_overflow = "truncate_oldest",
-        compaction_threshold = 6_000,
-    )
-    serialized = json.dumps(sent["input"])
-    assert "context_management" not in sent
-    assert "question 0" not in serialized
-    assert "latest question" in serialized
-    [truncation] = _truncations(chunks)
-    assert truncation["fits"] is True
-    assert truncation["dropped_messages"] > 0
-
-
-def test_model_text_naming_a_compaction_block_is_not_a_compaction():
-    chunks, _ = _proxy(
-        "anthropic",
-        _long_chat(turns = 2),
-        handler = _AnthropicQuotingHandler,
-        model = "claude-sonnet-4-6",
-        context_overflow = "truncate_oldest",
-        compaction_threshold = 150_000,
-    )
     assert _truncations(chunks) == []
 
 
@@ -281,7 +213,7 @@ def test_the_trimmed_prompt_leaves_the_whole_reply_room_in_the_window():
     assert estimate_messages_tokens_conservative(sent["messages"]) + 8_192 < 16_384
     assert sent["messages"][-1]["content"] == "latest question"
     [truncation] = _truncations(chunks)
-    assert truncation["dropped_messages"] == len(chat) - len(sent["messages"])
+    assert truncation["dropped_messages"] == len(chat) - _sent_turns(sent)
 
 
 def test_a_reply_cap_near_the_window_is_lowered_rather_than_emptying_the_chat():
@@ -294,7 +226,8 @@ def test_a_reply_cap_near_the_window_is_lowered_rather_than_emptying_the_chat():
         compaction_threshold = 12_288,
         context_window = 16_384,
     )
-    assert sum(m["content"].startswith("question") for m in sent["messages"]) >= 3
+    # The summary stands in for the rest; the newest turns stay verbatim.
+    assert sum(m["content"].startswith("question") for m in sent["messages"]) >= 2
     assert sent["max_tokens"] <= 16_384 // 2
     assert estimate_messages_tokens_conservative(sent["messages"]) + sent["max_tokens"] < 16_384
 
@@ -327,8 +260,8 @@ def test_a_tool_enabled_chat_starts_from_the_saved_boundary(monkeypatch):
 
     monkeypatch.setattr(
         llama_cpp,
-        "_sticky_compaction_state",
-        lambda thread_id, *a, **k: (20 if thread_id else 0, False),
+        "_sticky_compaction_details",
+        lambda thread_id, *a, **k: (20 if thread_id else 0, False, False, False),
     )
     monkeypatch.setattr(llama_cpp, "_keeps_compaction_boundary", lambda thread_id: False)
 
@@ -337,9 +270,11 @@ def test_a_tool_enabled_chat_starts_from_the_saved_boundary(monkeypatch):
 
     # The tool loop polls for a disconnect and would stop before reaching the provider.
     monkeypatch.setattr(Request, "is_disconnected", connected)
+    # The saved boundary belongs to the evicting fit, which now runs when no summary can be had.
     _, sent = _proxy(
         "openrouter",
         _long_chat(),
+        handler = _SummaryRefusingHandler,
         thread_id = "saved-thread",
         enable_tools = True,
         enabled_tools = ["python"],

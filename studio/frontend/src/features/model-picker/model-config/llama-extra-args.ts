@@ -474,8 +474,8 @@ const MANAGED_CONTROL_FLAGS: Record<string, string> = {
 
 /** The backend appends these last and reconciles sizing ones, so this explains which value wins. */
 const CONTROL_OWNED_FLAGS: Record<string, string> = {
-  "--ctx-size": "Context Length",
-  "-c": "Context Length",
+  "--ctx-size": "Context",
+  "-c": "Context",
   "--batch-size": "Batch Size",
   "-b": "Batch Size",
   "--ubatch-size": "Micro-batch Size",
@@ -617,6 +617,16 @@ const RATIO_VALUE_FLAGS = new Set(["--tensor-split", "-ts"]);
 
 /** llama.cpp splits on this class, so "3/1" is "3,1". */
 const RATIO_DELIMITER = /[,/]+/;
+
+export function tensorSplitOverrideCount(tokens: readonly string[]): number | null {
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    const flag = extraArgFlagName(tokens[i]);
+    if (flag === null || !RATIO_VALUE_FLAGS.has(flag)) continue;
+    const value = valueIsAttached(tokens[i], flag) ? tokens[i].split("=")[1] : tokens[i + 1];
+    return value?.split(RATIO_DELIMITER).filter((part) => part.trim() !== "").length ?? 0;
+  }
+  return null;
+}
 
 const NON_FINITE = /^[+-]?(nan|inf(inity)?)$/i;
 

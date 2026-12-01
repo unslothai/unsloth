@@ -102,10 +102,19 @@ def full_access_permitted() -> bool:
 
 
 def api_full_access_refused() -> bool:
-    """An API key (or keyless API access) asked for full access: like a local stdio MCP command, running
-    outside the sandbox is the Unsloth UI's to choose, unless the operator sets the env opt-in."""
+    """API-key/keyless full access is refused unless UNSLOTH_STUDIO_ALLOW_API_FULL_ACCESS=1."""
     from utils.account_context import via_api_key_context
     return via_api_key_context() and os.environ.get("UNSLOTH_STUDIO_ALLOW_API_FULL_ACCESS") != "1"
+
+
+def server_folder_pick_permitted() -> bool:
+    """Path-named folders run tools unsandboxed: only on a loopback bind with no tunnel/LAN (the bind decides, not the MCP env)."""
+    from utils.account_context import is_owner_context, via_api_key_context
+    from utils.host_policy import serves_this_machine_only
+
+    if not is_owner_context() or via_api_key_context():
+        return False
+    return serves_this_machine_only()
 
 
 def _forbid(detail: str) -> HTTPException:

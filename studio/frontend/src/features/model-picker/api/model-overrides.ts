@@ -17,6 +17,7 @@ import {
   normalizeMlxKvQuant,
   type PerModelConfig,
   normalizePerModelConfig,
+  npuLoadFields,
   perModelConfigSnapshot,
 } from "../model-config/per-model-config";
 import { forgetPerModelConfigsForOverrideKeys } from "../model-config/saved-run-settings";
@@ -45,10 +46,17 @@ export interface ApiModelOverride {
   mlx_int8_prefill?: boolean;
   mlx_ane_prefill?: boolean;
   mlx_fast_verify?: boolean;
+  mlx_preserve_dtype?: boolean;
   // biome-ignore lint/style/useNamingConvention: API schema
   mlx_ple_offload?: "off" | number | null;
   // biome-ignore lint/style/useNamingConvention: API schema
   mlx_expert_offload?: "off" | number | null;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  npu_power_mode?: string | null;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  npu_prefill_chunk_len?: number | null;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  npu_img_pre_resize?: number | null;
   // Stored only when false: absent is the 4-bit default.
   // biome-ignore lint/style/useNamingConvention: API schema
   load_in_4bit?: boolean;
@@ -365,8 +373,12 @@ export function fromApiOverride(
     mlxInt8Prefill: override.mlx_int8_prefill ?? local.mlxInt8Prefill,
     mlxAnePrefill: override.mlx_ane_prefill ?? local.mlxAnePrefill,
     mlxFastVerify: override.mlx_fast_verify ?? local.mlxFastVerify,
+    mlxPreserveDtype: override.mlx_preserve_dtype ?? local.mlxPreserveDtype,
     mlxPleOffload: override.mlx_ple_offload ?? local.mlxPleOffload,
     mlxExpertOffload: override.mlx_expert_offload ?? local.mlxExpertOffload,
+    npuPowerMode: override.npu_power_mode ?? local.npuPowerMode,
+    npuPrefillChunkLen: override.npu_prefill_chunk_len ?? local.npuPrefillChunkLen,
+    npuImgPreResize: override.npu_img_pre_resize ?? local.npuImgPreResize,
     loadIn4bit: override.load_in_4bit ?? local.loadIn4bit,
     chatTemplateOverride:
       override.chat_template_override ?? local.chatTemplateOverride,
@@ -406,6 +418,10 @@ export function toApiOverride(config: PerModelConfig | null): ApiModelOverride {
     mlx_expert_offload: config.mlxExpertOffload ?? null,
     // Null clears a stored table; travels with mirrors_engram_precision.
     engram_precision: config.engramPrecision ?? null,
+    npu_power_mode: null,
+    npu_prefill_chunk_len: null,
+    npu_img_pre_resize: null,
+    ...npuLoadFields(config),
   };
   if (config.maxSeqLength && config.maxSeqLength > 0) {
     payload.max_seq_length = config.maxSeqLength;
@@ -473,6 +489,9 @@ export function toApiOverride(config: PerModelConfig | null): ApiModelOverride {
   if (config.mlxFastVerify) {
     payload.mlx_fast_verify = true;
   }
+  if (config.mlxPreserveDtype) {
+    payload.mlx_preserve_dtype = true;
+  }
   if (config.loadIn4bit === false) {
     payload.load_in_4bit = false;
   }
@@ -499,8 +518,7 @@ export function toApiOverride(config: PerModelConfig | null): ApiModelOverride {
     const tensorSplit = normalizeTensorSplit(config.tensorSplit, config.selectedGpuIds);
     // Explicit null clears a saved split; an older client omitting it keeps its value.
     payload.tensor_split = tensorSplit;
-    // Sent only when it is not the legacy default, so a physical pin's payload is
-    // unchanged from before this field.
+    // Sent only when not the legacy default, so physical pins keep their pre-field payload.
     if (gpuIndexKind !== "physical") {
       payload.gpu_index_kind = gpuIndexKind;
     }

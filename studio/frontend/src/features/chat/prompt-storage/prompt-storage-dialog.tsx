@@ -21,7 +21,19 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
+import { authFetch } from "@/features/auth";
+import {
+  SANDBOX_FILE_TOOLS,
+  isSandboxToolResult,
+  sandboxFilePath,
+} from "@/components/assistant-ui/sandbox-files";
 
+import {
+  createHaystackCache,
+  haystackHasTerms,
+  matchesSearch,
+  searchTerms,
+} from "@/lib/search-match";
 import { cn } from "@/lib/utils";
 import { BookmarkIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import {
@@ -90,10 +102,11 @@ import type { ThreadRecord, MessageRecord } from "../types";
 import {
   buildNamedConversationsMarkdown,
   conversationExportBasename,
+  conversationModelLabel,
   createConversationMarkdownBuilder,
   createConversationMarkdownExporter,
 } from "../utils/conversation-markdown-export";
-import { csvDocument, csvEscape, CSV_MIME } from "../utils/csv-export";
+import { COMBINED_CSV_HEADER, csvDocument, csvEscape, CSV_MIME, PROMPT_LISTS_CSV_HEADER } from "../utils/csv-export";
 import { parseCsv } from "../utils/csv-parse";
 import {
   canMergeConversationExport,
@@ -118,11 +131,15 @@ import {
   type NamedConversationHtml,
   buildConversationHtmlBody,
   buildConversationHtmlDocument,
+  isDataImage,
 } from "../utils/conversation-html";
 import { renderConversationPdf } from "../api/chat-export-api";
 import { planChatItemSources } from "../utils/project-source-plan";
 import { stripSearchImageTokens } from "../search-images/search-images.ts";
 import { saveMarkdownAsProjectSource } from "@/features/rag/api/save-markdown-source";
+
+const promptHaystack = createHaystackCache((entry: PromptEntry) => [entry.name, entry.text]);
+const listHaystack = createHaystackCache((entry: PromptListEntry) => [entry.name, ...entry.items]);
 
 function newId(): string {
   return crypto.randomUUID().replace(/-/g, "").slice(0, 12);
@@ -195,10 +212,14 @@ function exportListCsv(entry: PromptListEntry): Promise<void> {
 }
 
 function exportAllListsCsv(entries: PromptListEntry[]): Promise<void> {
+  const numbered = entries.length > 1;
   const rows = entries
-    .flatMap((e) => e.items.map((text, i) => `${csvEscape(e.name)},${i + 1},${csvEscape(text)}`))
+    .flatMap((e, n) =>
+      e.items.map((text, i) => `${numbered ? `${n + 1},` : ""}${csvEscape(e.name)},${i + 1},${csvEscape(text)}`),
+    )
     .join("\n");
-  return downloadBlob(csvDocument(["list_name,order,prompt_text", rows]), "prompt-lists.csv", CSV_MIME);
+  const header = numbered ? PROMPT_LISTS_CSV_HEADER : "list_name,order,prompt_text";
+  return downloadBlob(csvDocument([header, rows]), "prompt-lists.csv", CSV_MIME);
 }
 
 function contentBlocksToText(content: unknown): string {
@@ -338,7 +359,10 @@ function messageToText(msg: { content: unknown; attachments?: unknown }): string
   return parts.join("\n\n");
 }
 
-function messageToMarkdown(msg: { content: unknown; attachments?: unknown }): string {
+function messageToMarkdown(
+  msg: { content: unknown; attachments?: unknown },
+  format: "markdown" | "pdf" = "markdown",
+): string {
   const normalizeToolResult = toolResultModelText;
   const blocks = contentBlocksToMarkdownBlocks(msg.content, normalizeToolResult);
   if (Array.isArray(msg.attachments)) {
@@ -356,7 +380,7 @@ function messageToMarkdown(msg: { content: unknown; attachments?: unknown }): st
       );
     }
   }
-  return renderConversationBlocks(blocks);
+  return renderConversationBlocks(blocks, format);
 }
 
 // OpenAI messages format: tool_calls + role tool, images as image_url, audio dropped.
@@ -595,30 +619,106 @@ export const exportConversationMarkdown = (
 
 async function loadConversationForHtml(
   threadId: string,
+  format: "html" | "pdf",
   title?: string,
   liveBranch?: string[] | null,
 ): Promise<NamedConversationHtml | null> {
   const messages = await loadDisplayedBranchMessages(threadId, { liveBranch });
   if (!messages) return null;
   const thread =
-    title === undefined
+    title === undefined || format === "pdf"
       ? await getStoredChatThread(threadId).catch(() => undefined)
       : undefined;
   return {
     title: title ?? (thread?.title?.trim() || "Conversation"),
-    messages: messages.map((msg) => ({
-      role: String(msg.role ?? ""),
-      content: stripSearchImageTokens(
-        msg.role === "user" ? messageToText(msg) : messageToMarkdown(msg),
-      ),
+    model: format === "pdf" ? conversationModelLabel(thread?.modelId) || undefined : undefined,
+    messages: await Promise.all(messages.map(async (msg) => {
+      const images: string[] = [];
+      const rest = {
+        content: takeDataImages(await withSandboxImages(msg.content), images),
+        attachments: msg.attachments?.map((attachment) => ({
+          content: takeDataImages(attachment?.content, images),
+        })),
+      };
+      return {
+        role: String(msg.role ?? ""),
+        content: stripSearchImageTokens(
+          msg.role === "user" || msg.role === "system"
+            ? messageToText(rest)
+            : messageToMarkdown(rest, format === "pdf" ? "pdf" : "markdown"),
+        ),
+        images,
+      };
     })),
   };
 }
 
-async function pdfBytes(title: string, body: string): Promise<Uint8Array> {
+async function withSandboxImages(content: unknown): Promise<unknown> {
+  if (!Array.isArray(content)) return content;
+  const parts = await Promise.all(
+    content.map(async (part) => {
+      const { type, toolName, result } = (part ?? {}) as Record<string, unknown>;
+      if (
+        type !== "tool-call" ||
+        typeof toolName !== "string" ||
+        !SANDBOX_FILE_TOOLS.has(toolName) ||
+        !isSandboxToolResult(result)
+      ) {
+        return [part];
+      }
+      const { sessionId, images } = result as { text: string; sessionId: string; images: unknown[] };
+      const pictures = await Promise.all(
+        images
+          .filter((name): name is string => typeof name === "string" && name.length > 0)
+          .map((name) => sandboxImageMarkdown(sessionId, name)),
+      );
+      return [part, ...pictures.map((text) => ({ type: "text", text }))];
+    }),
+  );
+  return parts.flat();
+}
+
+// marked overflows V8's fixed regexp backtrack stack on a data URL of about 8M characters.
+const MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
+
+async function sandboxImageMarkdown(sessionId: string, name: string): Promise<string> {
+  const alt = name.replace(/[\\[\]]/g, "\\$&");
+  const blob = await authFetch(sandboxFilePath(sessionId, name))
+    .then((response) => (response.ok ? response.blob() : null))
+    .catch(() => null);
+  const src = blob && blob.size <= MAX_INLINE_IMAGE_BYTES ? await blobDataUrl(blob) : "";
+  return isDataImage(src) ? `![${alt}](${src})` : `[image: ${alt}]`;
+}
+
+function blobDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+    reader.onerror = () => resolve("");
+    reader.readAsDataURL(blob);
+  });
+}
+
+function takeDataImages(content: unknown, images: string[]): unknown {
+  if (!Array.isArray(content)) return content;
+  return content.filter((part) => {
+    const { type, image } = (part ?? {}) as { type?: unknown; image?: unknown };
+    if (type !== "image" || typeof image !== "string" || !isDataImage(image)) {
+      return true;
+    }
+    images.push(image);
+    return false;
+  });
+}
+
+async function pdfBytes(title: string, body: string, model?: string): Promise<Uint8Array> {
   const pending = toast.loading("Rendering PDF...");
   try {
-    return await renderConversationPdf(title, body);
+    if (body.includes('<code class="language-')) {
+      const { highlightPdfCode } = await import("../utils/pdf-code");
+      body = await highlightPdfCode(body);
+    }
+    return await renderConversationPdf(title, body, model);
   } finally {
     toast.dismiss(pending);
   }
@@ -629,7 +729,7 @@ async function exportConversationDocument(
   format: "html" | "pdf",
   liveBranch?: string[] | null,
 ): Promise<void> {
-  const conversation = await loadConversationForHtml(threadId, undefined, liveBranch);
+  const conversation = await loadConversationForHtml(threadId, format, undefined, liveBranch);
   if (!conversation) return;
   const body = buildConversationHtmlBody([conversation]);
   if (!body) { toast.info("No exportable content."); return; }
@@ -643,7 +743,7 @@ async function exportConversationDocument(
     return;
   }
   await downloadBlob(
-    await pdfBytes(conversation.title, body),
+    await pdfBytes(conversation.title, body, conversation.model),
     `${basename}.pdf`,
     CONVERSATION_PDF_MIME_TYPE,
   );
@@ -793,13 +893,34 @@ async function buildThreadContent(
     return await buildConversationMarkdownForThread(threadId);
   }
 
+  const rows = csvMessageRows(messages);
+  return rows.length > 0 ? rows.join("\n") : null;
+}
+
+function csvMessageRows(messages: MessageRecord[]): string[] {
   const rows: string[] = [];
   for (const msg of messages) {
     const content = messageToText(msg);
     if (!content.trim()) continue;
     rows.push(`${csvEscape(msg.role as string)},${csvEscape(content)}`);
   }
-  return rows.length > 0 ? rows.join("\n") : null;
+  return rows;
+}
+
+async function combinedConversationsCsv(threadIds: string[]): Promise<string | null> {
+  const rows: string[] = [];
+  let chat = 0;
+  for (const { id, title } of await titledConversations(threadIds)) {
+    const messages = await loadConversationMessages(id, {
+      includeSiblings: exportFormatIncludesSiblings("csv"),
+    });
+    const messageRows = messages ? csvMessageRows(messages) : [];
+    if (messageRows.length === 0) continue;
+    chat++;
+    const lead = `${chat},${csvEscape(title)},`;
+    for (const row of messageRows) rows.push(lead + row);
+  }
+  return rows.length > 0 ? csvDocument([COMBINED_CSV_HEADER, ...rows]) : null;
 }
 
 function csvHeader(format: ConvExportFormat): string {
@@ -835,7 +956,7 @@ export async function exportBulkConversationsMerged(
   if (format === "html" || format === "pdf") {
     const conversations: NamedConversationHtml[] = [];
     for (const { id, title } of await titledConversations(threadIds)) {
-      const conversation = await loadConversationForHtml(id, title);
+      const conversation = await loadConversationForHtml(id, format, title);
       if (conversation) conversations.push(conversation);
     }
     const body = buildConversationHtmlBody(conversations);
@@ -844,7 +965,7 @@ export async function exportBulkConversationsMerged(
     await downloadBlob(
       format === "html"
         ? buildConversationHtmlDocument(title, body)
-        : await pdfBytes(title, body),
+        : await pdfBytes(title, body, conversations.length === 1 ? conversations[0].model : undefined),
       `${basename}.${format}`,
       exportMime(format),
     );
@@ -863,6 +984,13 @@ export async function exportBulkConversationsMerged(
       `${basename}.md`,
       CONVERSATION_MARKDOWN_MIME_TYPE,
     );
+    return;
+  }
+
+  if (format === "csv" && threadIds.length > 1) {
+    const body = await combinedConversationsCsv(threadIds);
+    if (!body) { toast.info("No exportable content."); return; }
+    await downloadBlob(body, `${basename}.csv`, CSV_MIME);
     return;
   }
 
@@ -933,13 +1061,13 @@ export async function exportBulkConversationsSeparate(
 
   for (const id of threadIds) {
     if (format === "html" || format === "pdf") {
-      const conversation = await loadConversationForHtml(id);
+      const conversation = await loadConversationForHtml(id, format);
       const body = conversation ? buildConversationHtmlBody([conversation]) : "";
       if (!conversation || !body) continue;
       files[`${id}.${ext}`] =
         format === "html"
           ? strToU8(buildConversationHtmlDocument(conversation.title, body))
-          : await pdfBytes(conversation.title, body);
+          : await pdfBytes(conversation.title, body, conversation.model);
       continue;
     }
     const content = await buildThreadContent(id, format);
@@ -1307,23 +1435,26 @@ async function importListsFromText(text: string, isCsv: boolean): Promise<{ coun
   const lists: PromptListEntry[] = [];
   let skipped = 0;
   if (isCsv) {
-    const rows = parseCsv(text).slice(1);
-    const listMap = new Map<string, Array<{ order: number; text: string }>>();
-    for (const cells of rows) {
+    const [header = [], ...rows] = parseCsv(text);
+    const numbered = header.map((cell) => cell.trim().toLowerCase()).join(",") === PROMPT_LISTS_CSV_HEADER;
+    const listMap = new Map<string, { name: string; items: Array<{ order: number; text: string }> }>();
+    for (const row of rows) {
+      const cells = numbered ? row.slice(1) : row;
       const listName = cells[0]?.trim();
-      const promptText = cells[2]?.trim();
-      if (listName && promptText) {
+      const promptText = cells[2];
+      if (listName && promptText?.trim()) {
         const order = parseInt(cells[1] ?? "0", 10) || 0;
-        if (!listMap.has(listName)) listMap.set(listName, []);
-        listMap.get(listName)!.push({ order, text: promptText });
+        const key = numbered ? row[0] : listName;
+        if (!listMap.has(key)) listMap.set(key, { name: listName, items: [] });
+        listMap.get(key)!.items.push({ order, text: promptText });
       }
     }
-    for (const [listName, items] of listMap.entries()) {
+    for (const { name, items } of listMap.values()) {
       const sorted = items.sort((a, b) => a.order - b.order).map((x) => x.text);
       if (sorted.length > 0) {
         lists.push({
           id: newId(),
-          name: listName,
+          name,
           items: sorted,
           createdAt: now(),
           updatedAt: now(),
@@ -2535,21 +2666,19 @@ export function PromptStorageDialog({
     [],
   );
 
+  const listTerms = useMemo(() => searchTerms(searchQuery), [searchQuery]);
+
   const filteredPrompts = useMemo(() => {
     const all = promptEntries ?? [];
-    if (!searchQuery.trim()) return all;
-    const q = searchQuery.toLowerCase();
-    return all.filter(
-      (e) => e.name.toLowerCase().includes(q) || e.text.toLowerCase().includes(q),
-    );
-  }, [promptEntries, searchQuery]);
+    if (listTerms.length === 0) return all;
+    return all.filter((e) => haystackHasTerms(promptHaystack(e), listTerms));
+  }, [promptEntries, listTerms]);
 
   const filteredLists = useMemo(() => {
     const all = promptLists ?? [];
-    if (!searchQuery.trim()) return all;
-    const q = searchQuery.toLowerCase();
-    return all.filter((e) => e.name.toLowerCase().includes(q));
-  }, [promptLists, searchQuery]);
+    if (listTerms.length === 0) return all;
+    return all.filter((e) => haystackHasTerms(listHaystack(e), listTerms));
+  }, [promptLists, listTerms]);
 
   // During render, not an effect, to avoid painting a blank pane; visible tab only.
   if (activeTab === "prompts") {
@@ -2574,15 +2703,14 @@ export function PromptStorageDialog({
   );
 
   const suggestions = useMemo(() => {
-    if (!searchQuery.trim()) return [];
-    const q = searchQuery.toLowerCase();
+    if (listTerms.length === 0) return [];
     const source: { name: string }[] =
       activeTab === "prompts" ? (promptEntries ?? []) : (promptLists ?? []);
     return source
-      .filter((e) => e.name.toLowerCase().includes(q))
+      .filter((e) => matchesSearch(listTerms, e.name))
       .slice(0, 7)
       .map((e) => e.name);
-  }, [searchQuery, activeTab, promptEntries, promptLists]);
+  }, [listTerms, activeTab, promptEntries, promptLists]);
 
   const handleUsePrompt = useCallback(
     (text: string) => {

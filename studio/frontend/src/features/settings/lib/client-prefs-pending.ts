@@ -9,6 +9,7 @@ export const PENDING_SECTIONS = [
   "browser",
   "chat",
   "plusMenu",
+  "material",
   "timeFormat",
   "spellcheck",
 ] as const;
@@ -38,7 +39,6 @@ export function writePending(pending: Pending): void {
       localStorage.removeItem(pendingKey());
     }
   } catch {
-    // storage unavailable
   }
 }
 

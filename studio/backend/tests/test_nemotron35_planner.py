@@ -231,6 +231,8 @@ def _nextn_gguf(tmp_path, arch, nextn):
         kv,
         [
             ("token_embd.weight", 256),
+            # Untied head: a tied one is priced twice on GPU offload (#19824), skewing weights_bytes.
+            ("output.weight", 256),
             ("blk.0.attn_norm.weight", 64),
             ("blk.1.ffn_up_exps.weight", 512),
             ("blk.2.nextn.eh_proj.weight", 1024),
@@ -240,16 +242,32 @@ def _nextn_gguf(tmp_path, arch, nextn):
     return str(path)
 
 
-def test_unloaded_nextn_bytes_are_the_head_block_only(tmp_path):
+@pytest.mark.parametrize("arch", ["nemotron_h_moe", "qwen35", "qwen35moe", "glm5-next", "glm5next"])
+def test_unloaded_nextn_bytes_are_the_head_block_only(tmp_path, arch):
     from core.inference.llama_cpp import LlamaCppBackend
 
-    path = _nextn_gguf(tmp_path, "nemotron_h_moe", 1)
+    path = _nextn_gguf(tmp_path, arch, 1)
     b = LlamaCppBackend(manages_processes = False)
     b._read_gguf_metadata(path)
     assert b._unloaded_nextn_bytes(path) == 4 * (1024 + 2048)
 
 
-@pytest.mark.parametrize("arch, nextn", [("qwen35moe", 1), ("glm4moe", 1), ("nemotron_h_moe", 0)])
+@pytest.mark.parametrize(
+    "arch, kept", [("qwen35", True), ("qwen35moe", True), ("glm5-next", False)]
+)
+def test_builds_before_the_nextn_skip_keep_the_block(tmp_path, monkeypatch, arch, kept):
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    path = _nextn_gguf(tmp_path, arch, 1)
+    b = LlamaCppBackend(manages_processes = False)
+    b._read_gguf_metadata(path)
+    monkeypatch.setattr(LlamaCppBackend, "probe_build_number", classmethod(lambda cls, *a: 10211))
+    assert b._unloaded_nextn_bytes(path) == (0 if kept else 4 * (1024 + 2048))
+    monkeypatch.setattr(LlamaCppBackend, "probe_build_number", classmethod(lambda cls, *a: 10212))
+    assert b._unloaded_nextn_bytes(path) == 4 * (1024 + 2048)
+
+
+@pytest.mark.parametrize("arch, nextn", [("glm4moe", 1), ("nemotron_h_moe", 0), ("qwen35", 0)])
 def test_unloaded_nextn_bytes_are_zero_elsewhere(tmp_path, arch, nextn):
     from core.inference.llama_cpp import LlamaCppBackend
 
@@ -257,6 +275,97 @@ def test_unloaded_nextn_bytes_are_zero_elsewhere(tmp_path, arch, nextn):
     b = LlamaCppBackend(manages_processes = False)
     b._read_gguf_metadata(path)
     assert b._unloaded_nextn_bytes(path) == 0
+
+
+@pytest.mark.parametrize("engages", [False, True])
+def test_estimate_drops_the_nextn_block_unless_mtp_engages(tmp_path, monkeypatch, engages):
+    from types import SimpleNamespace
+
+    import routes.inference as ri
+
+    path = _nextn_gguf(tmp_path, "qwen35", 1)
+    config = SimpleNamespace(
+        identifier = "local/model", gguf_file = path, is_gguf = True, gguf_mmproj_file = None
+    )
+    file_bytes = Path(path).stat().st_size
+    monkeypatch.setattr(ri, "_gguf_resident_file_gb", lambda cfg, **kw: file_bytes / 1024**3)
+    monkeypatch.setattr(ri, "_embedded_mtp_engages", lambda *a, **k: engages)
+    ri._estimate_files_cache.clear()
+    b = ri._gguf_memory_breakdown(config, path, n_ctx = 512, speculative_type = "off")
+    assert b.weights_bytes == file_bytes - (0 if engages else 4 * (1024 + 2048))
+
+
+def test_a_bare_draft_file_keeps_the_nextn_block_priced(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import routes.inference as ri
+    from core.inference.llama_cpp import _draft_file_may_infer_mtp
+
+    path = _nextn_gguf(tmp_path, "qwen35", 1)
+    assert _draft_file_may_infer_mtp(["-md", path])
+    assert not _draft_file_may_infer_mtp(["-md", path, "--spec-type", "draft-simple"])
+    monkeypatch.setenv("LLAMA_ARG_SPEC_DRAFT_MODEL", path)
+    assert not _draft_file_may_infer_mtp([])
+    config = SimpleNamespace(
+        identifier = "local/model", gguf_file = path, is_gguf = True, gguf_mmproj_file = None
+    )
+    file_bytes = Path(path).stat().st_size
+    monkeypatch.setattr(ri, "_gguf_resident_file_gb", lambda cfg, **kw: file_bytes / 1024**3)
+    monkeypatch.setattr(ri, "_embedded_mtp_engages", lambda *a, **k: False)
+    monkeypatch.setattr(ri, "_charged_drafter_path", lambda *a, **k: None)
+    ri._estimate_files_cache.clear()
+    b = ri._gguf_memory_breakdown(
+        config, path, n_ctx = 512, speculative_type = "off", llama_extra_args = ["-md", path]
+    )
+    assert b.weights_bytes == file_bytes
+
+
+@pytest.mark.parametrize(
+    "arch, engages", [("glm5-next", True), ("glm5next", True), ("deepseek2", False)]
+)
+def test_auto_keeps_a_fast_mla_head_engaged(monkeypatch, arch, engages):
+    from types import SimpleNamespace
+
+    import routes.inference as ri
+
+    monkeypatch.delenv("UNSLOTH_MLA_MTP_ENABLED", raising = False)
+    monkeypatch.setattr(
+        ri.LlamaCppBackend,
+        "probe_server_capabilities",
+        classmethod(lambda cls, *a, **k: {"found": True, "mtp_token": True}),
+    )
+    probe = SimpleNamespace(_nextn_predict_layers = 1, _kv_lora_rank = 512, _architecture = arch)
+    config = SimpleNamespace(identifier = "org/Big-100B-GGUF")
+    assert ri._embedded_mtp_engages(probe, config, "auto", []) is engages
+
+
+@pytest.mark.parametrize(
+    "identifier, kv_lora_rank",
+    [("unsloth/Qwen3.5-0.8B-GGUF", None), ("unsloth/GLM-4.7-Flash-GGUF", 512)],
+)
+def test_a_trained_head_stays_engaged_in_auto(monkeypatch, tmp_path, identifier, kv_lora_rank):
+    import json
+    from types import SimpleNamespace
+
+    import routes.inference as ri
+
+    monkeypatch.delenv("UNSLOTH_MLA_MTP_ENABLED", raising = False)
+    monkeypatch.setattr(
+        ri.LlamaCppBackend,
+        "probe_server_capabilities",
+        classmethod(lambda cls, *a, **k: {"found": True, "mtp_token": True}),
+    )
+    probe = SimpleNamespace(
+        _nextn_predict_layers = 1, _kv_lora_rank = kv_lora_rank, _architecture = "qwen35"
+    )
+    gguf = tmp_path / "model.Q4_K_M.gguf"
+    gguf.write_bytes(b"GGUF")
+    config = SimpleNamespace(identifier = identifier, gguf_file = str(gguf))
+    assert not ri._embedded_mtp_engages(probe, config, "auto", [])
+    (tmp_path / "drafter.json").write_text(
+        json.dumps({"strategy": "mtp", "mtp_trained": True, "files": []})
+    )
+    assert ri._embedded_mtp_engages(probe, config, "auto", [], gguf_path = str(gguf))
 
 
 def test_tensor_scan_is_unchanged_without_also(tmp_path):

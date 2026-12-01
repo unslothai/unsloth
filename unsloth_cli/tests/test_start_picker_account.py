@@ -80,7 +80,9 @@ def test_idle_picker_scans_the_authenticated_account(
     start._connect(KEY if key_source == "explicit" else None, None, launch = False)
 
     name = "owner" if account is OWNER else "alice"
-    assert _loads(fake_studio) == [{"require_idle": True, "model_path": targets[name]}]
+    assert _loads(fake_studio) == [
+        {"require_idle": True, "use_saved_settings": True, "model_path": targets[name]}
+    ]
     assert scans == [account["account_id"]]
     assert current_account().is_owner
 
@@ -114,7 +116,12 @@ def test_picked_file_validation_uses_the_authenticated_scan_root(
     start._connect(KEY, None, load = load, launch = False, gguf_only = True)
 
     assert _loads(fake_studio) == [
-        {"require_idle": True, "model_path": str(file), "gguf_variant": "Q8_0"}
+        {
+            "require_idle": True,
+            "use_saved_settings": True,
+            "model_path": str(file),
+            "gguf_variant": "Q8_0",
+        }
     ]
     assert current_account().is_owner
 
@@ -275,7 +282,9 @@ def test_managed_picker_excludes_forbidden_cached_models(policy_catalog, fake_st
     result = CliRunner().invoke(start.start_app, [agent, "--no-launch", "--api-key", KEY])
 
     assert result.exit_code == 0, result.output
-    assert _loads(fake_studio) == [{"require_idle": True, "model_path": expected}]
+    assert _loads(fake_studio) == [
+        {"require_idle": True, "use_saved_settings": True, "model_path": expected}
+    ]
     assert len(checked) == 1
     assert "1. Denied" not in result.output
 

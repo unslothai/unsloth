@@ -272,6 +272,12 @@ const FIELDS: FieldCase[] = [
     same: true,
     different: false,
   },
+  {
+    key: "mlxPreserveDtype",
+    statusKey: "mlx_preserve_dtype",
+    same: true,
+    different: false,
+  },
   { key: "mlxPleOffload", statusKey: "mlx_offload", same: 0.5, different: "off", wrap: offloadRequest("ple") },
   {
     key: "mlxExpertOffload",
@@ -492,6 +498,10 @@ test("every PerModelConfig field is either compared or deliberately excluded", (
     "selectedGpuIndexKind",
     // Compared through standing.splitRatio, which the caller seeds from it.
     "tensorSplit",
+    // NPU picks never adopt a resident: loadNpuModel always reaches /load, which compares them.
+    "npuPowerMode",
+    "npuPrefillChunkLen",
+    "npuImgPreResize",
   ]);
   const unclassified = [...declared].filter(
     (field) => !compared.has(field) && !excluded.has(field),
