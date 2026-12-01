@@ -3,13 +3,13 @@
 
 """Native FSDP2 (gloo world of 2): a trainable, untied input embedding is its own unit, resharded after forward.
 
-The root never reshards after forward (lm_head and the final norm run first in backward), so a trainable
-tok_embeddings unit) the gathered table is freed after the lookup and never gathered in backward:
-tok_embeddings unit) the gathered table is freed after the lookup and gathered again only for its gradient:
+The root never reshards after forward (lm_head and the final norm run first in backward). As its own unit
+(torchtitan's tok_embeddings unit) the gathered table is freed after the lookup and never gathered in backward:
 
 * during the decoder blocks' backward and its own gradient the table is sharded (a DTensor) instead of gathered
   (a plain tensor): FSDP2's set_unshard_in_backward(False) skips the backward all-gather;
-* losses and every gradient match the root placement (UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING=0) exactly;
+* losses and every gradient match the root placement (UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING=0) exactly,
+  also under gradient accumulation (every UNSLOTH_FSDP2_GA_SYNC mode);
 * PEFT's trained copy of embed_tokens (modules_to_save) moves, its frozen original does not;
 * tied tables and tables below split_large_root_embeddings stay in the root."""
 
@@ -21,6 +21,7 @@ if multiprocessing.parent_process() is not None or getattr(
 ):
     os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
 
+import contextlib  # noqa: E402
 import datetime  # noqa: E402
 import math  # noqa: E402
 import sys  # noqa: E402
@@ -67,6 +68,9 @@ def _run_case(native, case):
     from torch.distributed.tensor import DTensor
 
     rank = torch.distributed.get_rank()
+    ga_mode = case[3:] if case.startswith("ga_") else None
+    if ga_mode:
+        os.environ["UNSLOTH_FSDP2_GA_SYNC"] = ga_mode
     model = _model(tied = case == "tied", lora = case == "lora")
     counter = getattr(native, "INPUT_EMBEDDING_SPLITS", [0])  # absent before this change
     before = counter[0]
@@ -103,10 +107,15 @@ def _run_case(native, case):
     g = torch.Generator().manual_seed(100 + rank)
     losses, grads = [], {}
     for step in range(3):
-        ids = torch.randint(0, 32000, (2, 12), generator = g)
-        loss = model(input_ids = ids, labels = ids).loss
-        loss.backward()
-        losses.append(loss.item())
+        for micro in range(2 if ga_mode else 1):
+            ids = torch.randint(0, 32000, (2, 12), generator = g)
+            ctx = (
+                native._no_grad_sync(model) if ga_mode and micro == 0 else contextlib.nullcontext()
+            )
+            with ctx:
+                loss = model(input_ids = ids, labels = ids).loss
+                loss.backward()
+            losses.append(loss.item())
         if step == 0:
             for n, p in model.named_parameters():
                 if p.grad is not None:
@@ -198,7 +207,7 @@ def _run(
 _OFF = {"UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING": "0"}
 
 
-@pytest.mark.parametrize("case", ["full", "lora"])
+@pytest.mark.parametrize("case", ["full", "lora", "ga_skip", "ga_each", "ga_defer"])
 def test_trainable_input_embedding_is_its_own_resharded_unit(case):
     pytest.importorskip("transformers")
     if case == "lora":
@@ -210,15 +219,16 @@ def test_trainable_input_embedding_is_its_own_resharded_unit(case):
         assert s["reshard_after_forward"] and r["reshard_after_forward"], (rank, s, r)
         # Failing before: the table stayed in the root, gathered through every block's backward.
         assert s["splits"] == 1 and s["extra_units"] == 1, (rank, s["splits"], s["extra_units"])
-        assert s["sharded_in_backward"] == [True] * 3, (rank, s["sharded_in_backward"])
+        n = 6 if case.startswith("ga_") else 3
+        if case != "ga_defer":  # defer keeps units gathered across micro-batches by design
+            assert s["sharded_in_backward"] == [True] * n, (rank, s["sharded_in_backward"])
+            assert s["sharded_at_embedding_backward"] == [True] * n, (
+                rank,
+                s["sharded_at_embedding_backward"],
+            )
         assert r["splits"] == 0 and r["extra_units"] == 0, (rank, r["splits"], r["extra_units"])
-        assert r["sharded_in_backward"] == [False] * 3, (rank, r["sharded_in_backward"])
-        # No backward all-gather: the embedding gradient needs only the token ids and the output gradient.
-        assert s["sharded_at_embedding_backward"] == [True] * 3, (
-            rank,
-            s["sharded_at_embedding_backward"],
-        )
-        assert r["sharded_at_embedding_backward"] == [False] * 3, (
+        assert r["sharded_in_backward"] == [False] * n, (rank, r["sharded_in_backward"])
+        assert r["sharded_at_embedding_backward"] == [False] * n, (
             rank,
             r["sharded_at_embedding_backward"],
         )
