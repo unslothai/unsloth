@@ -269,12 +269,10 @@ def _build(
 
 
 class _Skip(Exception):
-    """Raised in every rank (before any collective) when this transformers has no stacked layout to test."""
+    """Raised on every rank before any collective, or the other ranks hang."""
 
 
 def _fused_only(tpn, model):
-    """transformers 4.x keeps most families' experts as a per-expert ModuleList, covered by
-    test_ep_expert_lists_gloo. 5.x stacks them all, so a ModuleList there fails instead of skipping."""
     blocks = tpn.moe_blocks_with_experts(model)
     if _transformers_major() < 5 and any(
         type(b._modules.get("experts")) is torch.nn.ModuleList for b in blocks
@@ -788,7 +786,7 @@ def _spawn(
             out.append(torch.load(path, weights_only = False) if os.path.exists(path) else None)
         skips = [r["skip"] for r in out if r is not None and "skip" in r]
         if skips:
-            assert len(skips) == world, out  # every rank builds the same model
+            assert len(skips) == world, out
             pytest.skip(skips[0])
         return out
 
@@ -924,8 +922,6 @@ def test_ep_adapter_save_gathers_only_lora_factors_onto_rank0():
     assert rank1["received"] == 0, rank1
     assert rank0["received"] == rank0["lora"], rank0
     if not rank0["listed"]:
-        # Stacks: all the factors are smaller than one base stack. A per-expert ModuleList (transformers 4.x)
-        # has base weights of one expert each, smaller than every expert's factors together.
         assert rank0["lora"] < rank0["smallest_base"], rank0
 
 
