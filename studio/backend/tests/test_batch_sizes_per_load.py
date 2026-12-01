@@ -695,6 +695,12 @@ def test_launched_batch_sizes_apply_llama_defaults_and_clamps():
     assert _launched_batch_sizes(base, env, None, causal = True) == (4096, 1024)
     cmd = [*base, "--batch-size", "1024", "--ubatch-size", "2048", "-b", "512", "-ub", "0"]
     assert _launched_batch_sizes(cmd, env, None, causal = True) == (512, 512)
+    # An embedding or rerank server runs the whole batch in one micro-batch.
+    emb = [*base, "--embedding"]
+    assert _launched_batch_sizes(emb, {}, 8192, causal = False) == (512, 512)
+    assert _launched_batch_sizes([*emb, "-ub", "1024"], {}, 8192, causal = False) == (1024, 1024)
+    assert _launched_batch_sizes([*base, "--rerank"], {}, 8192, causal = False) == (512, 512)
+    assert _launched_batch_sizes([*emb, "-b", "256"], {}, 8192, causal = False) == (256, 256)
 
 
 def test_status_reports_the_running_batch_sizes_beside_the_requested_ones():
