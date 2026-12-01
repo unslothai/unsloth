@@ -788,6 +788,30 @@ def _packed_grouped_linear(*params):
     return packed_expert_grouped_linear if PACKED_EXPERT_OWN_GROUPED_LINEAR else None
 
 
+def _take_expert_lora(module, name):
+    """(first [E, in, r], second [E, r, out], scaling) stashed by unsloth_zoo's PEFT wrapper for `name`, or None."""
+    try:
+        from unsloth_zoo.temporary_patches.moe_utils import take_moe_lora_stash
+    except Exception:
+        return None
+    lora = take_moe_lora_stash(module, name)
+    return None if lora is None else lora[:3]
+
+
+def _add_expert_lora(out, x, lora, sizes):
+    """out + per-expert (x @ first_e @ second_e) * scaling over expert-sorted rows (fp32 `out`)."""
+    if lora is None:
+        return out
+    first, second, scaling = lora
+    deltas = []
+    for expert_idx, rows in enumerate(torch.split(x, sizes)):
+        if rows.shape[0]:
+            deltas.append((rows @ first[expert_idx].to(x.dtype)) @ second[expert_idx].to(x.dtype))
+    if not deltas:
+        return out
+    return out + torch.cat(deltas).float() * scaling
+
+
 class _DeepseekV41Experts(nn.Module):
     """Routed experts as 3-D tensors (transformers' experts layout): ``gate_up_proj`` [E, 2I, H] holds [w1; w3],
     ``down_proj`` [E, H, I]."""
@@ -892,9 +916,17 @@ class _DeepseekV41Experts(nn.Module):
         grouped = _packed_grouped_linear(self.gate_up_proj, self.down_proj)
         if grouped is not None:
             _count("experts_packed_grouped")
-            gate_up = grouped(x, self.gate_up_proj, counts, True).float()
+            # Expert LoRA that PEFT's wrapper stashed for the experts forward (it cannot fold into packed blocks).
+            gate_up_lora = _take_expert_lora(self, "gate_up_proj")
+            down_lora = _take_expert_lora(self, "down_proj")
+            sizes = counts.tolist() if gate_up_lora is not None or down_lora is not None else None
+            gate_up = _add_expert_lora(
+                grouped(x, self.gate_up_proj, counts, True).float(), x, gate_up_lora, sizes
+            )
             act = self._apply_gate(gate_up).to(x.dtype)
-            out = grouped(act, self.down_proj, counts, True).float()
+            out = _add_expert_lora(
+                grouped(act, self.down_proj, counts, True).float(), act, down_lora, sizes
+            )
             final = torch.zeros(
                 n_tok, hidden_states.shape[-1], dtype = torch.float32, device = hidden_states.device
             )

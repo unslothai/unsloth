@@ -754,3 +754,44 @@ def test_offload_load_keeps_packed_layers_off_the_disk_tier(monkeypatch):
     assert "UNSLOTH_OFFLOAD_DISK" not in os.environ
     with gp.gguf_packed_no_disk_spill(False):
         assert "UNSLOTH_OFFLOAD_DISK" not in os.environ
+
+
+def test_routed_expert_lora_on_packed_stacks_matches_dense(fixture):
+    """Expert LoRA (PEFT target_parameters) on the native experts path: the packed GGUF stacks cannot take PEFT's
+    folded W + dW, so the grouped route applies the LoRA PEFT's wrapper stashed. Loss and every LoRA grad, including
+    the routed experts', equal the dense checkpoint's."""
+    tmp, paths, dense, engram_rows, config = fixture
+    import peft
+
+    def wrap(model):
+        torch.manual_seed(5)
+        return peft.get_peft_model(
+            model,
+            peft.LoraConfig(
+                r = 4,
+                lora_alpha = 8,
+                target_modules = ["q_a_proj"],
+                init_lora_weights = False,
+                target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
+            ),
+        ).train()
+
+    packed = wrap(_gguf_load(paths))
+    reference = wrap(_reference(tmp, dense, engram_rows, config))
+    ids = torch.randint(3, _VOCAB, (2, 16), generator = torch.Generator().manual_seed(6))
+    losses = []
+    for model in (packed, reference):
+        out = model(input_ids = ids, labels = ids)
+        out.loss.backward()
+        losses.append(out.loss.detach())
+    torch.testing.assert_close(losses[0], losses[1], rtol = 1e-5, atol = 1e-5)
+    want = {n: p.grad for n, p in reference.named_parameters() if p.requires_grad}
+    experts = 0
+    for name, param in packed.named_parameters():
+        if not param.requires_grad:
+            continue
+        assert param.grad is not None and want[name] is not None, name
+        experts += ".experts." in name
+        scale = float(want[name].abs().max())
+        torch.testing.assert_close(param.grad, want[name], rtol = 1e-4, atol = 1e-5 * scale, msg = name)
+    assert experts == 4 * config.num_hidden_layers
