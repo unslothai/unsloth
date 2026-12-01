@@ -58,6 +58,15 @@ AMBIGUOUS_DIFFUSION_GGUF_ARCHS = frozenset({"lumina2"})
 PLACEHOLDER_DIFFUSION_GGUF_ARCHS = frozenset({"pig", "cow"})
 VIDEO_GGUF_ARCHS = frozenset({"ltxv", "wan"})
 
+# Speculative-decoding draft heads: llama.cpp only builds them beside the target model's context
+# ("dflash requires ctx_other to be set"), so they never load on their own (#20647).
+DRAFTER_ONLY_GGUF_ARCHS = frozenset({"dflash", "eagle3"})
+
+
+def is_drafter_only_gguf_architecture(architecture: Optional[str]) -> bool:
+    """Whether ``general.architecture`` names a draft head that cannot run without its target model."""
+    return bool(architecture) and architecture.strip().lower() in DRAFTER_ONLY_GGUF_ARCHS
+
 
 # ``general.architecture`` of every GGUF audio.cpp writes. Only audiocpp_server reads these (speech,
 # music, transcription); llama.cpp has no such architecture.
