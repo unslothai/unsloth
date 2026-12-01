@@ -898,7 +898,10 @@ def _tree(root):
     found = {}
     for path in sorted(Path(root).rglob("*")):
         if path.is_file():
-            data = path.read_bytes().replace(str(root).encode(), b"<ROOT>")
+            data = path.read_bytes()
+            # The manifest stores the root JSON-escaped (doubled backslashes on Windows).
+            for form in (json.dumps(str(root))[1:-1], str(root)):
+                data = data.replace(form.encode(), b"<ROOT>")
             found[path.relative_to(root).as_posix()] = data
     return found
 
