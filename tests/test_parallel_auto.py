@@ -1463,7 +1463,6 @@ def test_streamed_ddp_refuses_an_explicit_null_device_map(clean):
 
 
 def _kfd_tree(root, gpus, links):
-    """A KFD sysfs topology: node 0 is the CPU, nodes 1..gpus are GPUs; links = [(from, to, type, kind)]."""
     for node in range(gpus + 1):
         path = root / str(node)
         (path / "io_links").mkdir(parents = True)
@@ -1489,7 +1488,6 @@ PCIE, XGMI = 2, 11
 @pytest.mark.parametrize(
     "gpus, links, expected",
     [
-        # Two Radeon cards on PCIe: each GPU links to the CPU, and the GPUs reach each other over PCIe.
         (
             2,
             [
@@ -1500,7 +1498,6 @@ PCIE, XGMI = 2, 11
             ],
             False,
         ),
-        # An Instinct hive: XGMI between the GPUs (KFD lists it as an io_link).
         (
             2,
             [
@@ -1511,11 +1508,8 @@ PCIE, XGMI = 2, 11
             ],
             True,
         ),
-        # Only as a p2p link.
         (2, [(1, 0, PCIE, "io_links"), (1, 2, XGMI, "p2p_links")], True),
-        # XGMI to a CPU node (APU / CPU-attached fabric) is not a GPU-to-GPU link.
         (1, [(1, 0, XGMI, "io_links")], False),
-        # No GPU node at all: cannot tell.
         (0, [], None),
     ],
 )
@@ -1530,13 +1524,12 @@ def test_xgmi_probe_without_kfd_cannot_tell(tmp_path):
 
 
 def _rocm_pcie_host(mp, auto, tmp_path, link_type):
-    """A ROCm torch on a discrete (non UMA) 2-GPU host whose KFD topology links the GPUs with link_type."""
-    _offload_env(mp, auto, nvlink = None)  # NVML never answers on ROCm; the planner must not need it
+    _offload_env(mp, auto, nvlink = None)
     mp.setattr(auto, "_discrete_cuda_why", auto._discrete_cuda_why_real, raising = False)
     mp.setattr(auto, "_gpu_link", auto._gpu_link_real, raising = False)
     mp.setattr(torch.version, "hip", "7.2.0", raising = False)
     mp.setattr(torch.cuda, "is_available", lambda: True)
-    # A discrete card (is_integrated_unified_memory_gpu is lru_cached per process, so patch it, not the env).
+    # Patch the call, not the env: is_integrated_unified_memory_gpu is lru_cached per process.
     uma = importlib.import_module("unsloth.models._uma_safetensors")
     mp.setattr(uma, "is_integrated_unified_memory_gpu", lambda: False)
     tree = _kfd_tree(
@@ -1548,8 +1541,6 @@ def _rocm_pcie_host(mp, auto, tmp_path, link_type):
 
 
 def test_rocm_pcie_pair_streams_under_ddp_like_a_cuda_pcie_pair(clean, tmp_path):
-    """Two discrete ROCm GPUs on PCIe, a LoRA load slightly over the budget: DDP + offload_layers = "auto",
-    the layout the NVML path picks for a PCIe CUDA pair, read from KFD's topology instead of NVML."""
     mp, _, auto = clean
     _rocm_pcie_host(mp, auto, tmp_path, PCIE)
     kwargs = {"load_in_4bit": False}
@@ -1579,7 +1570,6 @@ def test_rocm_unknown_topology_keeps_fsdp2(clean, tmp_path):
 
 
 def test_xgmi_probe_skips_gpus_the_device_cgroup_hides(tmp_path, monkeypatch):
-    """KFD answers EPERM on a GPU node a container was not given: the visible PCIe pair still reads False."""
     _, auto = _modules()
     root = _kfd_tree(
         tmp_path / "nodes",

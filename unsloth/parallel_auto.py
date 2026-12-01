@@ -13,11 +13,8 @@ fully_shard(ignored_params)); a built model with packed weights on such a torch 
 
 A LoRA / QLoRA load that does not fit takes DDP + from_pretrained(offload_layers = "auto") instead of FSDP2
 when block swap can stream it: at most half of the weights over the GPU budget, no NVLink between the GPUs
-(NVML; on ROCm no XGMI link, from KFD's sysfs topology; unknown keeps FSDP2), one node, and enough host RAM
-per local rank. Sharded FSDP2 all-gathers the other ranks' frozen weights over the same PCIe link twice per
-micro-batch, while block swap copies only the part that does not fit, once per step with layer-major GA
-(Kaggle 2x T4, Qwen3-8B 16-bit LoRA, GA 4: 12.3 s/step vs 18.8 s/step). UNSLOTH_PARALLEL_AUTO_OFFLOAD=0
-keeps FSDP2. An explicit offload_layers = N (block swap, which native FSDP2 refuses) takes DDP.
+(NVML; on ROCm, KFD's XGMI topology; unknown keeps FSDP2). Streaming beats sharded FSDP2 on Kaggle 2x T4:
+Qwen3-8B 16-bit LoRA, 12.3 vs 18.8 s/step; explicit offload_layers = N takes DDP, as native FSDP2 refuses block swap.
 """
 
 from __future__ import annotations
@@ -347,8 +344,7 @@ def _nvlink_active():
             pass
 
 
-# KFD's topology (amdgpu): one node per CPU socket and GPU, each with io_links / p2p_links naming the
-# other end and the link type. CRAT_IOLINK_TYPE_XGMI in drivers/gpu/drm/amd/amdkfd/kfd_crat.h.
+# Link type 11 is CRAT_IOLINK_TYPE_XGMI (drivers/gpu/drm/amd/amdkfd/kfd_crat.h).
 _KFD_TOPOLOGY = "/sys/class/kfd/kfd/topology/nodes"
 _KFD_LINK_XGMI = 11
 
@@ -359,7 +355,7 @@ def _kfd_properties(path):
         with open(path, encoding = "ascii", errors = "replace") as f:
             lines = f.read().splitlines()
     except PermissionError:
-        # kfd_topology.c answers EPERM for a GPU the device cgroup hides (a container given some GPUs): skip it.
+        # kfd_topology.c answers EPERM for GPUs the device cgroup hides: skip them.
         return props
     for line in lines:
         parts = line.split()
@@ -372,9 +368,7 @@ def _kfd_properties(path):
 
 
 def _xgmi_active(root = None):
-    """The ROCm counterpart of _nvlink_active: True when two AMD GPUs on this host share an XGMI (Infinity
-    Fabric) link, False when none do (PCIe only), None when KFD's sysfs topology cannot tell (no amdgpu
-    driver, Windows, no readable GPU node)."""
+    """True if two AMD GPUs here share an XGMI link, False if none do, None when KFD's topology cannot tell."""
     root = root or _KFD_TOPOLOGY
     try:
         nodes = {int(name): os.path.join(root, name) for name in os.listdir(root) if name.isdigit()}
@@ -400,9 +394,7 @@ def _xgmi_active(root = None):
 
 
 def _gpu_link():
-    """(active, link name, source) for the GPUs' direct links: XGMI from KFD on ROCm, NVLink from NVML else."""
     from .rocm_build import is_rocm_torch
-
     if is_rocm_torch():
         return _xgmi_active(), "XGMI link", "KFD's topology"
     return _nvlink_active(), "NVLink", "NVML"
@@ -425,7 +417,6 @@ def _host_share():
 
 
 def _discrete_cuda_why():
-    """None when block swap has a discrete CUDA or ROCm GPU to stream to, else why not."""
     import torch
 
     if not torch.cuda.is_available():
