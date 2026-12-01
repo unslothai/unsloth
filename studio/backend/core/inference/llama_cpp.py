@@ -294,6 +294,7 @@ def _fit_context(messages, **kwargs):
     sticky_tool_answer = bool(kwargs.pop("sticky_tool_answer", False))
     checkpoint_source = kwargs.pop("checkpoint_source", None)
     replay_only = bool(kwargs.pop("replay_only", False))
+    keep_previous_image = bool(kwargs.pop("keep_previous_image", False))
     if replay_only and int(kwargs.get("sticky_dropped") or 0) <= 0:
         return messages, None
     if kwargs.get("count_tokens") is not None:
@@ -322,6 +323,7 @@ def _fit_context(messages, **kwargs):
                 sticky_tool_answer = sticky_tool_answer,
                 checkpoint_source = checkpoint_source,
                 replay_only = True,
+                keep_previous_image = keep_previous_image,
                 **kwargs,
             )
         return fit_rolling_context(messages, replay_only = True, **kwargs)
@@ -343,6 +345,7 @@ def _fit_context(messages, **kwargs):
                 sticky_manual = sticky_manual,
                 sticky_tool_answer = sticky_tool_answer,
                 checkpoint_source = checkpoint_source,
+                keep_previous_image = keep_previous_image,
                 **kwargs,
             )
             if truncation is not None and truncation.get("fits"):
@@ -366,6 +369,7 @@ def _fit_context(messages, **kwargs):
                 sticky_manual = sticky_manual,
                 sticky_tool_answer = sticky_tool_answer,
                 checkpoint_source = checkpoint_source,
+                keep_previous_image = keep_previous_image,
                 **kwargs,
             )
             # can_reset=False has no phase two; a refusal falls through to rolling.
@@ -542,6 +546,7 @@ from state.tool_approvals import (
     new_approval_id,
     decision_reason,
     note_host_access,
+    sandbox_paths_for_card,
     wait_tool_decision,
 )
 from utils.paths.path_utils import _is_wsl, is_appledouble_metadata
@@ -8315,6 +8320,14 @@ def _join_thoughts(before: str, thought: str) -> str:
     return f"{before.rstrip()}\n\n{thought.lstrip()}" if before.strip() else thought
 
 
+def _with_reasoning_tokens(usage, count):
+    if not count:
+        return usage
+    details = dict((usage or {}).get("completion_tokens_details") or {})
+    details["reasoning_tokens"] = count
+    return {**(usage or {}), "completion_tokens_details": details}
+
+
 def _backfill_usage_from_timings(usage, timings):
     """Fills usage from timings when absent or zero, so the UI's t/s is not diluted by wall-clock time."""
     if not timings:
@@ -9101,7 +9114,8 @@ def client_tool_calls_in(
         if name not in client_tool_names:
             continue
         arguments = function.get("arguments")
-        if arguments is None:
+        # A no-argument call can stream as a bare name; the caller json.loads what it gets.
+        if arguments is None or (isinstance(arguments, str) and not arguments.strip()):
             arguments = "{}"
         elif not isinstance(arguments, str):
             arguments = json.dumps(arguments, ensure_ascii = False)
@@ -40923,6 +40937,7 @@ class LlamaCppBackend:
                     keeps_boundary = _keeps_compaction_boundary(thread_id),
                     can_reset = _can_reset,
                     recall_offered = False,
+                    keep_previous_image = getattr(self, "is_vision", False),
                     **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                 )
                 if truncation:
@@ -41180,6 +41195,9 @@ class LlamaCppBackend:
                     )
                     # A length-cut thought is compacted and searched next turn, not resumed.
                     _spent = (_metadata_usage or {}).get("completion_tokens") or 0
+                    _metadata_usage = _with_reasoning_tokens(
+                        _metadata_usage, self.reasoning_tokens(reasoning_text, _spent)
+                    )
                     if (
                         record_cut_thought
                         and _metadata_finish_reason == "length"
@@ -41241,7 +41259,68 @@ class LlamaCppBackend:
         except Exception:
             return None
 
+    def reasoning_tokens(self, reasoning: str, completion_tokens) -> int:
+        if not reasoning or not completion_tokens:
+            return 0
+        tokens = (
+            self._llama_post_json("/tokenize", {"content": reasoning, "add_special": False}) or {}
+        ).get("tokens")
+        # llama-server reports no reasoning count; if /tokenize fails, estimate ~4 chars/token.
+        count = len(tokens) if isinstance(tokens, list) else -(-len(reasoning) // 4)
+        return min(count, int(completion_tokens))
+
     def _window_thinking_budget(
+        self,
+        messages: list[dict],
+        tools: Optional[list],
+        max_tokens: Optional[int],
+        requested: Optional[int],
+        enable_thinking: Optional[bool],
+        chat_template_kwargs: Optional[dict],
+        continue_final_message: bool = False,
+        cancel_event = None,
+    ) -> Optional[int]:
+        budget = self._room_thinking_budget(
+            messages,
+            tools,
+            max_tokens,
+            requested,
+            enable_thinking,
+            chat_template_kwargs,
+            continue_final_message,
+            cancel_event,
+        )
+        if not continue_final_message or (cancel_event is not None and cancel_event.is_set()):
+            return budget
+        return self._resumed_thought_budget(messages, budget)
+
+    def _resumed_thought_budget(self, messages: list, budget: Optional[int]) -> Optional[int]:
+        """Charge a resumed partial to the budget, or prefill spends it and runs through the forced close."""
+        from core.inference.chat_template_helpers import (
+            neutralize_control_markup_in_messages,
+            trailing_assistant_resume_kind,
+        )
+
+        if trailing_assistant_resume_kind(messages) != "reasoning_content":
+            return budget
+        limit = getattr(self, "_reasoning_budget", -1) if budget is None else budget
+        if limit < 0:
+            return budget
+        # Counted as sent: sanitizing can split a quoted marker into several tokens.
+        (sent,) = neutralize_control_markup_in_messages(messages[-1:], None, self.markup_profile)
+        partial = sent["reasoning_content"]
+        tokens = (
+            self._llama_post_json(
+                "/tokenize", {"content": partial, "add_special": False, "parse_special": True}
+            )
+            or {}
+        ).get("tokens")
+        if not isinstance(tokens, list):
+            return budget
+        # One spare token covers a boundary merge: short reopens the hole, long costs one token.
+        return max(limit, len(tokens) + 1)
+
+    def _room_thinking_budget(
         self,
         messages: list[dict],
         tools: Optional[list],
@@ -41413,6 +41492,7 @@ class LlamaCppBackend:
         )
         from core.inference.studio_tool_loop import _WEB_FETCH_CONCURRENCY, _web_fetch_host
         from core.inference.tools import (
+            _PAGE_CONTEXT_SHARE,
             StartedUrlRead,
             build_rag_autoinject,
             compaction_receipt_field,
@@ -41583,6 +41663,7 @@ class LlamaCppBackend:
             yield from _initial_search_events()
 
         _accumulated_completion_tokens = 0
+        _loop_reasoning: list[str] = []
         _accumulated_predicted_ms = 0.0
         _accumulated_predicted_n = 0
         # GGUF buffers reasoning; emit server-side timing before answer text.
@@ -41729,7 +41810,9 @@ class LlamaCppBackend:
                 _usage["prompt_tokens_details"] = _fu["prompt_tokens_details"]
             return {
                 "type": "metadata",
-                "usage": _usage,
+                "usage": _with_reasoning_tokens(
+                    _usage, self.reasoning_tokens("".join(_loop_reasoning), _tc)
+                ),
                 "timings": _mt,
                 "finish_reason": finish_reason,
             }
@@ -42149,6 +42232,7 @@ class LlamaCppBackend:
                         sticky_manual = _iteration_sticky_manual,
                         sticky_tool_answer = _iteration_tool_answer,
                         force_reset = _iteration_force_reset,
+                        keep_previous_image = getattr(self, "is_vision", False),
                         **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                     )
                     # Accounted for in this request now, whatever the fit decided.
@@ -42427,6 +42511,7 @@ class LlamaCppBackend:
                             tools_withheld = _memory_tool_withheld(thread_id, tools),
                         ),
                         recall_offered = "search_conversation" in (_enabled_tool_names or ()),
+                        keep_previous_image = getattr(self, "is_vision", False),
                         **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                     )
                     _loop_cut = _loop_cut or bool(truncation and truncation.get("dropped_messages"))
@@ -42812,6 +42897,7 @@ class LlamaCppBackend:
                                     if _reasoning_started_at is None:
                                         _reasoning_started_at = time.monotonic()
                                     reasoning_accum += reasoning
+                                    _loop_reasoning.append(reasoning)
                                     if detect_state != _S_DRAINING:
                                         if not in_thinking:
                                             # A suppressed pass's wraps are recorded only if the pass is released.
@@ -43962,6 +44048,12 @@ class LlamaCppBackend:
                     start_event["awaiting_confirmation"] = needs_confirm
                     if image_share is not None:
                         start_event["image_disclosure"] = image_share["disclosure"]
+                    if needs_confirm:
+                        sandbox_paths = sandbox_paths_for_card(
+                            decision.tool_name, decision.arguments, session_id, sandbox_level
+                        )
+                        if sandbox_paths is not None:
+                            start_event["sandbox_paths"] = sandbox_paths
 
                     try:
                         # Gated calls are not running yet; a counting badge while waiting on a human reads as a hang.
@@ -44456,6 +44548,59 @@ class LlamaCppBackend:
                                                     _rescued,
                                                 )
                                                 _result_budget = max(_result_budget, _rescued)
+                                    if (
+                                        _read_host is not None
+                                        and _preflight_succeeded
+                                        and _iteration_can_reset
+                                        and _request_uses_checkpoint(context_policy)
+                                        and _result_budget
+                                        < int(self._effective_context_length * _PAGE_CONTEXT_SHARE)
+                                        and not forced_name
+                                        and not _pending
+                                        and not batch_mcp_images
+                                        and not deferred_noop_msgs
+                                        and not _over_cap
+                                        and not has_unpriced_media(conversation)
+                                    ):
+                                        from core.inference.checkpoint import fit_checkpoint_context
+
+                                        probe = [*conversation, _size_probe]
+                                        if _compact_after_execution:
+                                            probe = compact_executed_call_arguments(
+                                                probe, decision.tool_call_id
+                                            )
+                                        try:
+                                            _, preview = fit_checkpoint_context(
+                                                probe,
+                                                context_length = self._effective_context_length,
+                                                max_tokens = max_tokens,
+                                                count_tokens = lambda fitted: _fit_count_tokens(
+                                                    fitted, safe_tools, _reasoning_kw
+                                                ),
+                                                protected_message_ids = _rolling_anchor_ids,
+                                                can_reset = lambda: not _archive_is_degraded(),
+                                                searchable = "search_conversation"
+                                                in _enabled_tool_names,
+                                                estimate_message = self._estimate_countable_message,
+                                                headroom_ratio = compaction_headroom_ratio,
+                                                force_reset = True,
+                                            )
+                                            if preview and preview.get("checkpoint_started"):
+                                                _result_budget = max(
+                                                    _result_budget,
+                                                    tool_result_budget(
+                                                        self._effective_context_length,
+                                                        max_tokens,
+                                                        preview["prompt_tokens_after"]
+                                                        + _pending_args,
+                                                    )
+                                                    // (len(_pending) + 1),
+                                                )
+                                        except Exception:
+                                            logger.debug(
+                                                "Web result checkpoint preview failed",
+                                                exc_info = True,
+                                            )
                                     kwargs["result_budget_tokens"] = _result_budget
                                     _last_result_budget[0] = kwargs["result_budget_tokens"]
                                     # Known before the tool runs; the repeat guard below would only reach it three calls later.
@@ -44905,6 +45050,7 @@ class LlamaCppBackend:
                     sticky_dropped = _final_sticky,
                     sticky_is_checkpoint = _final_sticky_is_checkpoint,
                     sticky_tool_answer = _final_tool_answer,
+                    keep_previous_image = getattr(self, "is_vision", False),
                     **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                 )
                 _sticky_boundary_applied = True
@@ -45076,6 +45222,7 @@ class LlamaCppBackend:
                         # The final pass again, so again tool_choice is "none".
                         tools_withheld = True,
                     ),
+                    keep_previous_image = getattr(self, "is_vision", False),
                     **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                 )
                 if truncation:
@@ -45309,6 +45456,7 @@ class LlamaCppBackend:
                                         if _final_reasoning_started_at is None:
                                             _final_reasoning_started_at = time.monotonic()
                                         reasoning_text += reasoning
+                                        _loop_reasoning.append(reasoning)
                                         if not in_thinking:
                                             if reasoning_provenance is not None and not cumulative:
                                                 reasoning_provenance["wrapped"] = (

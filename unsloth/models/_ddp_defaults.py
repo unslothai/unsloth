@@ -567,10 +567,8 @@ _LAZY_KWARG = "lazy_bucket_allocation"
 _LAZY_HANDLER_CLASSES = {}
 
 
-def _ddp_lazy_buckets_reason():
-    """Why DDP must not get lazy_bucket_allocation = True, or None. Opt-in: UNSLOTH_DDP_LAZY_BUCKETS=1."""
-    if os.environ.get("UNSLOTH_DDP_LAZY_BUCKETS", "0") != "1":
-        return "off"
+def _ddp_has_lazy_buckets():
+    """None when this torch's DDP takes lazy_bucket_allocation (torch >= 2.15), else why not."""
     import inspect
 
     try:
@@ -582,6 +580,37 @@ def _ddp_lazy_buckets_reason():
     if _LAZY_KWARG not in parameters:
         return f"torch {torch.__version__} DDP has no {_LAZY_KWARG} (torch >= 2.15)"
     return None
+
+
+def _ddp_lazy_buckets_reason(full_finetune = True, grad_accum = 1):
+    """Why DDP must not get lazy_bucket_allocation = True, or None. Unset = on for full finetuning with
+    gradient accumulation >= 2, where the reducer's bucket outlives the bucket-view gradients zero_grad dropped."""
+    mode = os.environ.get("UNSLOTH_DDP_LAZY_BUCKETS", "").strip().lower()
+    if mode in ("0", "false", "off", "no"):
+        return "off"
+    if mode not in ("1", "true", "on", "yes"):
+        if not full_finetune:
+            return "off"  # LoRA: the buckets hold only the adapters' gradients (MBs)
+        try:
+            grad_accum = int(grad_accum or 1)
+        except (TypeError, ValueError):
+            grad_accum = 1
+        if grad_accum < 2:
+            # One micro-batch: the bucket-view gradients are the buckets, nothing to free.
+            return "off"
+        if os.environ.get("UNSLOTH_DDP_GRADIENT_AS_BUCKET_VIEW", "1") == "0":
+            return "off"
+        # torch < 2.15 by default: nothing to say; a forced =1 says why it did not apply.
+        return "off" if _ddp_has_lazy_buckets() is not None else None
+    return _ddp_has_lazy_buckets()
+
+
+def _grad_accum_steps(trainer, accelerator):
+    for source in (getattr(trainer, "args", None), accelerator):
+        value = getattr(source, "gradient_accumulation_steps", None)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return 1
 
 
 def _lazy_buckets_handler(handler):
@@ -616,7 +645,11 @@ def _lazy_buckets_handler(handler):
     return handler
 
 
-def _prepare_ddp_handler(accelerator, model):
+def _prepare_ddp_handler(
+    accelerator,
+    model,
+    grad_accum = 1,
+):
     from accelerate.utils import DDPCommunicationHookType, DistributedDataParallelKwargs
 
     handler = accelerator.ddp_handler
@@ -648,14 +681,17 @@ def _prepare_ddp_handler(accelerator, model):
         _note("hook", f"Unsloth: DDP gradient all-reduce in {hook} (UNSLOTH_DDP_COMM_HOOK={hook}).")
     elif hook and hook not in _COMM_HOOKS and hook not in ("0", "none", "off"):
         _note("hook_bad", f"Unsloth: UNSLOTH_DDP_COMM_HOOK={hook} ignored (use bf16 or fp16).")
-    # Opt-in (torch >= 2.15): gradient buckets are allocated as their gradients become ready and released after
-    # backward, so they no longer sit beside the forward's activations. Measured on 2x T4 full finetuning
-    # (Qwen3-0.6B): peak allocated 9.91 -> 7.69 GiB, same step time, same losses.
-    lazy = _ddp_lazy_buckets_reason()
+    # torch >= 2.15: buckets allocated during backward and released after it, so they no longer sit beside the
+    # next micro-batch's fresh gradients. UNSLOTH_DDP_LAZY_BUCKETS=0 keeps torch's default, =1 forces it on.
+    lazy = _ddp_lazy_buckets_reason(_is_full_finetune(model), grad_accum)
     if lazy is None:
         handler = _lazy_buckets_handler(handler)
         changed = True
-        _note("lazy", "Unsloth: DDP lazy_bucket_allocation = True (UNSLOTH_DDP_LAZY_BUCKETS=1).")
+        _note(
+            "lazy",
+            f"Unsloth: DDP lazy_bucket_allocation = True (gradient accumulation {grad_accum}; "
+            "UNSLOTH_DDP_LAZY_BUCKETS=0 to disable).",
+        )
     elif lazy != "off":
         _note("lazy_bad", f"Unsloth: DDP lazy_bucket_allocation = False ({lazy}).")
     if changed:
@@ -677,7 +713,9 @@ def install_unsloth_ddp_comm_defaults(trainer):
             # Native FSDP2 shards in Trainer.__init__; accelerate never builds DDP for it.
             if getattr(model, "_unsloth_fsdp2_native", False) is not True:
                 try:
-                    _prepare_ddp_handler(accelerator, model)
+                    _prepare_ddp_handler(
+                        accelerator, model, _grad_accum_steps(trainer, accelerator)
+                    )
                 except Exception as e:
                     _note("err_pre", f"Unsloth: DDP defaults skipped ({e}).")
             out = prepare_model(*args, **kwargs)

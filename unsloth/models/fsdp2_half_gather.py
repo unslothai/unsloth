@@ -3,9 +3,9 @@
 
 """All-gather float32 decoder Linear shards as float16 under float16 autocast, widened to float32 on arrival.
 
-Training stays bitwise equal to FSDP2's float32 gather. Needs param_dtype None: a float16 gather would make
-float16 gradients overflow under the loss scale. Ranks and backward re-gathers repeat the forward choice, so
-collective sizes match."""
+Bitwise equal to a float32 gather under that autocast; otherwise it falls back to float32.
+Ranks and backward re-gathers repeat the forward choice so collective sizes match. Needs param_dtype None:
+a float16 gather would make float16 gradients overflow under the loss scale."""
 
 from __future__ import annotations
 
@@ -41,8 +41,9 @@ _STATS = {
     "refreshes": 0,
     "lazy_refreshes": 0,
     "shadow_bytes": 0,
+    "precision_fallbacks": 0,
 }
-_PATCH = {"inputs": None, "copy_out": None, "unshard": None, "step_hook": None}
+_PATCH = {"inputs": None, "copy_out": None, "unshard": None, "step_hook": None, "warned": False}
 # Devices that keep FSDP2's gather; tests clear this to run on a gloo CPU mesh.
 _SKIP_DEVICE_TYPES = ("cpu",)
 
@@ -198,6 +199,34 @@ def _use_half(fsdp_param):
     return use
 
 
+def _check_precision(module, args):
+    for fp in module.__dict__.get("_unsloth_half_params", ()):
+        if (
+            getattr(fp, "_unsloth_half_rounded", False)
+            and getattr(fp, "_unsloth_half_candidate", False)
+            and not _autocast_fp16(fp.device.type)
+        ):
+            fp._unsloth_half_candidate = False
+            _STATS["precision_fallbacks"] += 1
+
+
+def _warn_fallback():
+    # dynamo cannot trace warnings.warn inside a compiled block.
+    if (
+        _STATS["precision_fallbacks"]
+        and not _PATCH.get("warned")
+        and not torch.compiler.is_compiling()
+    ):
+        _PATCH["warned"] = True
+        import warnings
+        warnings.warn(
+            "Unsloth: an FSDP2 decoder Linear ran outside float16 autocast with a float16 all-gathered "
+            "weight; it is all-gathered in float32 from now on. UNSLOTH_FSDP2_HALF_GATHER=0 keeps "
+            "every gather float32 from the first step.",
+            stacklevel = 3,
+        )
+
+
 def _half_input(fsdp_param):
     data = _shard_data(fsdp_param)
     _STATS["half_gathers"] += 1
@@ -313,6 +342,7 @@ def _patch_collectives():
         return False
 
     def _get_param_all_gather_inputs(fsdp_params, *args, **kwargs):
+        _warn_fallback()
         picks = [_use_half(p) for p in fsdp_params]
         if not any(picks):
             _STATS["fp32_gathers"] += sum(
@@ -339,7 +369,9 @@ def _patch_collectives():
                 all_gather_result = wide
         out = copy_out(all_gather_result, fsdp_params, group, *args, **kwargs)
         for i, fp in enumerate(fsdp_params):
-            if getattr(fp, "_unsloth_half_candidate", False):
+            if getattr(fp, "_unsloth_half_candidate", False) or getattr(
+                fp, "_unsloth_half_rounded", False
+            ):
                 fp._unsloth_half_rounded = bool(half and half[i])
         return out
 
@@ -419,6 +451,13 @@ def install_half_gather(
         return 0
     for fp in chosen:
         fp._unsloth_half_candidate = True
+        module = fp._module_info.module
+        marked = module.__dict__.get("_unsloth_half_params")
+        if marked is None:
+            marked = module.__dict__["_unsloth_half_params"] = []
+            module.register_forward_pre_hook(_check_precision)
+        if not any(x is fp for x in marked):
+            marked.append(fp)
         if getattr(fp, "offload_to_cpu", False):
             _REGISTRY[id(fp.sharded_param)] = weakref.ref(fp)
     if _REGISTRY:

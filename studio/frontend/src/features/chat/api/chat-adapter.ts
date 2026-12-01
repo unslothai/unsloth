@@ -89,6 +89,7 @@ function userTexts(
 import { endBrowserAgentRun } from "@/features/browser/agent/agent-store";
 import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
 import { computerUseAsk } from "@/features/computer-use/summary";
+import { sandboxPathsFrom } from "../utils/sandbox-paths";
 import { computerUseToolsForTurn } from "@/features/computer-use/tools";
 import { shownBrowserChat } from "@/features/browser/panel-availability";
 import { projectHasSources } from "@/features/rag/api/rag-api";
@@ -354,7 +355,7 @@ import type {
   OpenAIReasoningContentPart,
   ProviderCompactionContentPart,
 } from "../types/api";
-import { modelReadsSamplingSeed, type ChatModelRow } from "../types/runtime";
+import { modelReadsSamplingSeed } from "../types/runtime";
 import { loadFallbackNotice } from "../utils/mmproj-fallback";
 import {
   getStoredChatThread,
@@ -4491,19 +4492,11 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             ),
           },
         );
-        const defaultModel: ChatModelRow = {
-          id: DEFAULT_CHAT_MODEL_REPO,
-          name: loadResp.display_name ?? DEFAULT_CHAT_MODEL_LABEL,
-          isVision: loadResp.is_vision ?? false,
-          isLora: false,
-          isGguf: true,
-          isMlx: false,
-          isAudio: false,
-          hasAudioInput: false,
-        };
-        if (!store.models.some((m) => m.id === DEFAULT_CHAT_MODEL_REPO)) {
-          store.setModels([...store.models, defaultModel]);
-        }
+        syncModelCapabilities(DEFAULT_CHAT_MODEL_REPO, {
+          ...loadResp,
+          display_name: loadResp.display_name ?? DEFAULT_CHAT_MODEL_LABEL,
+          is_gguf: loadResp.is_gguf ?? true,
+        });
         useChatRuntimeStore.setState({
           ...loadedContextFields(loadResp),
           supportsReasoning: loadResp.supports_reasoning ?? false,
@@ -8054,6 +8047,7 @@ export function createOpenAIStreamAdapter(
                         cancelId,
                         computerUseAsk(toolEvent.computer_use),
                         toolEvent.tool_name as string,
+                        sandboxPathsFrom(toolEvent.sandbox_paths),
                       );
                   }
                 } else if (toolEvent.type === "tool_end") {

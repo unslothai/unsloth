@@ -358,6 +358,7 @@ export interface GalleryImage {
   batch_size: number;
   generation_seconds?: number | null;
   generation_count?: number | null;
+  warmup_render?: boolean | null;
   model: string | null;
   // Repo id alone is not enough; recipes need quant, torchao, adapters, engine (seed varies).
   engine?: string | null;

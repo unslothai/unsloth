@@ -340,6 +340,7 @@ METAL_IMPLICIT_GEMM_CONV_TAGS = frozenset(
         "master-982-0518b34-u6bc0f39",
         "master-982-0518b34-ub6ed0ee",
         "master-982-0518b34-u9213d05",
+        "master-982-0518b34-u626b0cc",
     }
 )
 METAL_IMPLICIT_GEMM_CONV_MIN_BUILD = 983
@@ -363,7 +364,12 @@ def metal_implicit_gemm_conv(binary: Optional[str]) -> bool:
 # Unsloth prebuilts whose Vulkan --offload-to-cpu keeps offloaded weights in pageable RAM, not GTT
 # (unslothai/stable-diffusion.cpp#106, upstream #2450). Older pins keep them in GTT.
 VULKAN_PAGEABLE_OFFLOAD_TAGS = frozenset(
-    {"master-982-0518b34-u6bc0f39", "master-982-0518b34-ub6ed0ee", "master-982-0518b34-u9213d05"}
+    {
+        "master-982-0518b34-u6bc0f39",
+        "master-982-0518b34-ub6ed0ee",
+        "master-982-0518b34-u9213d05",
+        "master-982-0518b34-u626b0cc",
+    }
 )
 
 
@@ -379,7 +385,6 @@ def metal_vae_conv_direct_decision(
     binary: Optional[str] = None,
     family_default: bool = False,
 ) -> tuple[bool, str]:
-    """Direct conv on a Metal VAE: the family default or the opt-in, Apple Silicon, implicit GEMM build (or force)."""
     import os
 
     forced = (os.environ.get("UNSLOTH_SD_CPP_CONV_DIRECT") or "").strip().lower()
@@ -396,6 +401,9 @@ def metal_vae_conv_direct_decision(
         )
     if not apple_silicon_machine():
         return False, "off: not an Apple Silicon Mac"
+    # Paravirtual Metal lacks the simdgroup ops the implicit GEMM kernel needs.
+    if opt != "force" and metal_is_paravirtual():
+        return False, "off: paravirtual Metal GPU (macOS VM)"
     if (_vae_backend(backend_args, None) or "").strip().lower() == "cpu":
         return False, "off: VAE runs on the CPU"
     if opt != "force" and not metal_implicit_gemm_conv(binary):

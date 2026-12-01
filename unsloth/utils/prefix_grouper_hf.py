@@ -311,13 +311,23 @@ def torch_tree_chunk_gated_delta_rule(
     return torch.cat(outs, dim = 1), None
 
 
+@functools.lru_cache(maxsize = None)
 def _trl_tree_ops():
     try:
+        import inspect
+
         from trl.kernels.tree_gated_delta_rule import (
             tree_causal_conv1d,
             tree_chunk_gated_delta_rule,
         )
+        first = [
+            next(iter(inspect.signature(f).parameters))
+            for f in (tree_causal_conv1d, tree_chunk_gated_delta_rule)
+        ]
     except Exception:
+        return None
+    # TRL < 1.19 takes (hidden_states, ..., tree, conv), not the stock op first: use the torch tree there.
+    if first != ["conv", "chunk"]:
         return None
     return tree_causal_conv1d, tree_chunk_gated_delta_rule
 
@@ -325,6 +335,20 @@ def _trl_tree_ops():
 def _use_trl_kernel(tensor):
     # TRL's Triton kernels only for 16-bit CUDA: its fp32 delta rule is ~1e-3 off the exact recurrence (fla: 4e-6; B200, TRL 1.19).
     return tensor.is_cuda and tensor.dtype in (torch.float16, torch.bfloat16)
+
+
+@functools.lru_cache(maxsize = None)
+def _trl_delta_rule_backward_broken(device_index) -> bool:
+    # TRL's chunk_bwd_dqkwg raises on the builds flagged here (fla #640), so backward fails after a good forward.
+    try:
+        import triton
+        from packaging.version import Version
+
+        major = torch.cuda.get_device_capability(device_index)[0]
+        version = Version(triton.__version__)
+    except Exception:
+        return False
+    return major == 9 and Version("3.4.0") <= version < Version("3.7.1")
 
 
 def tree_conv_op(conv, hidden_states, *args, **kwargs):
@@ -336,7 +360,11 @@ def tree_conv_op(conv, hidden_states, *args, **kwargs):
 
 def tree_chunk_op(chunk, query, *args, **kwargs):
     ops = _trl_tree_ops()
-    if ops is not None and _use_trl_kernel(query):
+    if (
+        ops is not None
+        and _use_trl_kernel(query)
+        and not _trl_delta_rule_backward_broken(query.device.index)
+    ):
         return ops[1](chunk, query, *args, **kwargs)
     return torch_tree_chunk_gated_delta_rule(chunk, query, *args, **kwargs)
 
@@ -380,12 +408,17 @@ def _tree_counts():
     return counts
 
 
-@torch.compiler.disable
 def _gdn_pre_hook(module, args, kwargs):
     """Pre-hook, not a forward wrapper: an instance-level forward (packing's kwargs-mode wrapper) cannot bypass it."""
-    seg = kwargs.get("prefix_seg_info", None)
-    if seg is None:
+    # Undecorated so plain calls stay fullgraph-traceable; the disabled tree path is in _gdn_tree_pre_hook.
+    if kwargs.get("prefix_seg_info", None) is None:
         return None
+    return _gdn_tree_pre_hook(module, args, kwargs)
+
+
+@torch.compiler.disable
+def _gdn_tree_pre_hook(module, args, kwargs):
+    seg = kwargs["prefix_seg_info"]
     if kwargs.get("cache_params", None) is not None or len(args) > 1:
         raise RuntimeError(
             "PrefixGrouper: prefix_seg_info requires prefill with no recurrent cache."
@@ -400,20 +433,22 @@ def _gdn_pre_hook(module, args, kwargs):
         raise RuntimeError("PrefixGrouper: the tree-kernel dispatch counters are unavailable.")
     kwargs = {k: v for k, v in kwargs.items() if k != "prefix_seg_info" and k not in _TREE_KWARGS}
     kwargs.update(_tree_kwargs(seg, hidden.device))
-    module.__dict__.setdefault("_unsloth_pg_tree_before", []).append(
-        tuple(counts[n] for n in _GDN_OP_NAMES)
-    )
+    # One slot, not a stack: non-reentrant checkpoint recompute can skip the post-hook, so a stack would grow.
+    module.__dict__["_unsloth_pg_tree_before"] = tuple(counts[n] for n in _GDN_OP_NAMES)
     return args, kwargs
 
 
-@torch.compiler.disable
 def _gdn_post_hook(module, args, kwargs, output):
     if "tree_segment_parents" not in kwargs:
         return None
-    stack = module.__dict__.get("_unsloth_pg_tree_before")
-    if not stack:
+    return _gdn_tree_post_hook(module, args, kwargs, output)
+
+
+@torch.compiler.disable
+def _gdn_tree_post_hook(module, args, kwargs, output):
+    before = module.__dict__.pop("_unsloth_pg_tree_before", None)
+    if before is None:
         return None
-    before = stack.pop()
     counts = _tree_counts()
     if any(counts[n] - b < 1 for n, b in zip(_GDN_OP_NAMES, before)):
         raise RuntimeError(

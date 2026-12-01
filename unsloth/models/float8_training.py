@@ -1201,8 +1201,10 @@ def enable_fp8_lora(
             device = state.device if state is not None and state.offloaded else base.weight.device
             if device.type != "cuda" or _is_rocm_torch(torch):
                 why = f"weight on {device}"
-            elif torch.cuda.get_device_capability(device) < ((8, 0) if int8 else (8, 9)):
-                why = "compute capability below " + ("8.0" if int8 else "8.9")
+            elif int8:
+                why = kernels._device_refusal(device)
+            elif torch.cuda.get_device_capability(device) < (8, 9):
+                why = "compute capability below 8.9"
         if why is None and id(base) in swapped:
             why = "block-swapped layer"
         if why is None and uses.get(id(base.weight), 0) > 1:
