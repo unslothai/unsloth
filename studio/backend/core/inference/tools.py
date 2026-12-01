@@ -11714,7 +11714,8 @@ def _project_keeps_sandbox(session_id: "str | None") -> bool:
         from storage.studio_db import get_chat_project
         project = get_chat_project(session_id[len(_PROJECT_SESSION_PREFIX) :])
     except Exception:
-        return False
+        # Asked only for a chosen folder: an unreadable setting keeps the sandbox, never host access.
+        return True
     return bool((project or {}).get("sandboxWorkingFolder"))
 
 

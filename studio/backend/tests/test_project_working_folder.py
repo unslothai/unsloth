@@ -417,6 +417,31 @@ def test_a_project_can_keep_the_os_sandbox_in_the_users_folder(env, monkeypatch)
     assert "unsafe" not in out and len(reached) == 2
 
 
+def test_an_unreadable_folder_sandbox_setting_keeps_the_sandbox(env, monkeypatch):
+    import sys
+    from core.inference import os_sandbox
+
+    reached = []
+
+    def refuse(plan):
+        reached.append(plan.workdir)
+        raise os_sandbox.WorkdirUnsafeError("stop here")
+
+    real = studio_db.get_chat_project
+
+    def locked(project_id):
+        if sys._getframe(1).f_code.co_name == "_project_keeps_sandbox":
+            raise sqlite3.OperationalError("database is locked")
+        return real(project_id)
+
+    monkeypatch.setattr(os_sandbox, "prepare_tool_launch", refuse)
+    monkeypatch.setattr(studio_db, "get_chat_project", locked)
+    _use_repo(env)
+    env.tools.execute_tool("terminal", {"command": "pwd"}, session_id = "project-p1")
+    env.tools.execute_tool("python", {"code": "print(1)"}, session_id = "project-p1")
+    assert reached == [os.path.realpath(env.repo)] * 2
+
+
 def test_windows_cmd_isolated_is_required_when_the_project_keeps_the_sandbox(env, monkeypatch):
     from core.inference import os_sandbox
 
