@@ -10882,9 +10882,12 @@ def _prepare_tool_launch(
             off_workdir = not user_folder,
             host_script = host_script,
         )
-    # Picked folders are host access unless the project keeps the sandbox; a planted scan finding cannot drop it.
-    if user_folder and not folder_sandboxed and plan.requested_mode == "auto":
-        return _software_safeguards_launch(plan, "user_working_folder")
+    # Picked folders are host access, decided up front; a planted scan finding cannot drop it.
+    if user_folder and plan.requested_mode == "auto":
+        if not folder_sandboxed:
+            return _software_safeguards_launch(plan, "user_working_folder")
+        # The owner asked for the sandbox here: refuse rather than fall back to the host.
+        plan = dataclasses.replace(plan, requested_mode = "required")
     try:
         prepared = os_sandbox.prepare_tool_launch(plan)
         if folder_sandboxed:
@@ -11684,16 +11687,22 @@ def _is_managed_project_workdir(session_id: "str | None", workdir: str) -> bool:
         return False
 
 
-def _is_user_project_folder(session_id: "str | None", workdir: str) -> bool:
-    """Whether *workdir* is the owner's chosen folder for this project; False when unsure, which keeps isolation."""
+def _chosen_project(session_id: "str | None", workdir: str) -> "dict | None":
+    """The project row when *workdir* is the owner's chosen folder for it; None when unsure, which keeps isolation."""
     if not session_id or not session_id.startswith(_PROJECT_SESSION_PREFIX):
-        return False
+        return None
     try:
         from storage.studio_db import available_project_working_folder, get_chat_project
         project = get_chat_project(session_id[len(_PROJECT_SESSION_PREFIX) :])
-        return available_project_working_folder(project) == os.path.realpath(workdir)
+        if available_project_working_folder(project) == os.path.realpath(workdir):
+            return project
     except Exception:
-        return False
+        pass
+    return None
+
+
+def _is_user_project_folder(session_id: "str | None", workdir: str) -> bool:
+    return _chosen_project(session_id, workdir) is not None
 
 
 def _project_workdir_for(session_id: "str | None") -> "str | None":
@@ -11704,19 +11713,6 @@ def _project_workdir_for(session_id: "str | None") -> "str | None":
     if not _usable_session_id(session_id) and not session_id.startswith(_PROJECT_SESSION_PREFIX):
         return None
     return _get_project_workdir(session_id)
-
-
-def _project_keeps_sandbox(session_id: "str | None") -> bool:
-    """Whether the owner kept the OS sandbox on for this project's chosen folder (opt-in)."""
-    if not session_id or not session_id.startswith(_PROJECT_SESSION_PREFIX):
-        return False
-    try:
-        from storage.studio_db import get_chat_project
-        project = get_chat_project(session_id[len(_PROJECT_SESSION_PREFIX) :])
-    except Exception:
-        # Asked only for a chosen folder: an unreadable setting keeps the sandbox, never host access.
-        return True
-    return bool((project or {}).get("sandboxWorkingFolder"))
 
 
 def session_runs_in_user_folder(session_id: "str | None") -> bool:
@@ -24750,7 +24746,7 @@ def _python_exec(
             _refresh_sandbox_memory_limit()
         # Managed accounts keep their own boundary as the outer contract; `confines`, not `is not None` (placeholder).
         if confinement is None or not confinement.confines:
-            chosen_folder = _is_user_project_folder(session_id, workdir)
+            chosen = _chosen_project(session_id, workdir)
             prepared = _prepare_tool_launch(
                 os_sandbox.ToolLaunchPlan(
                     argv = (sys.executable, "-u", tmp_path),
@@ -24763,9 +24759,9 @@ def _python_exec(
                     cancel_event = cancel_event,
                 ),
                 host_access_approved = host_access_approved and _reaches_host_paths("python", code),
-                user_folder = chosen_folder,
+                user_folder = chosen is not None,
                 host_script = code,
-                folder_sandboxed = chosen_folder and _project_keeps_sandbox(session_id),
+                folder_sandboxed = bool(chosen and chosen.get("sandboxWorkingFolder")),
             )
             proc = os_sandbox.spawn_prepared_launch(
                 prepared, **_apply_prepared_launch(prepared, popen_kwargs)
@@ -25013,8 +25009,9 @@ def _bash_exec(
         requested_mode = _requested_execution_mode(tool_execution_mode, disable_sandbox)
         host_reach_approved = host_access_approved and _reaches_host_paths("terminal", command)
         # A chosen project folder in Auto keeps this cmd but runs it with software safeguards, unless the project keeps the sandbox.
-        chosen_folder = _is_user_project_folder(session_id, workdir)
-        folder_sandboxed = chosen_folder and _project_keeps_sandbox(session_id)
+        chosen = _chosen_project(session_id, workdir)
+        chosen_folder = chosen is not None
+        folder_sandboxed = bool(chosen and chosen.get("sandboxWorkingFolder"))
         host_folder = chosen_folder and not folder_sandboxed
         if (
             profile == "cmd_isolated"

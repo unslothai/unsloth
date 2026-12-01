@@ -430,7 +430,7 @@ def test_an_unreadable_folder_sandbox_setting_keeps_the_sandbox(env, monkeypatch
     real = studio_db.get_chat_project
 
     def locked(project_id):
-        if sys._getframe(1).f_code.co_name == "_project_keeps_sandbox":
+        if sys._getframe(1).f_code.co_name == "_chosen_project":
             raise sqlite3.OperationalError("database is locked")
         return real(project_id)
 
@@ -440,6 +440,26 @@ def test_an_unreadable_folder_sandbox_setting_keeps_the_sandbox(env, monkeypatch
     env.tools.execute_tool("terminal", {"command": "pwd"}, session_id = "project-p1")
     env.tools.execute_tool("python", {"code": "print(1)"}, session_id = "project-p1")
     assert reached == [os.path.realpath(env.repo)] * 2
+
+
+def test_a_sandboxed_users_folder_refuses_instead_of_running_on_the_host(env, monkeypatch):
+    from core.inference import os_sandbox
+
+    modes = []
+
+    def unavailable(plan):
+        modes.append(plan.requested_mode)
+        raise os_sandbox.SandboxUnavailableError("no sandbox on this host")
+
+    monkeypatch.setattr(os_sandbox, "prepare_tool_launch", unavailable)
+    _use_repo(env)
+    _keep_sandbox(env)
+    out = env.tools.execute_tool("terminal", {"command": "pwd"}, session_id = "project-p1")
+    ran = env.tools.execute_tool(
+        "python", {"code": "import os; print(os.getcwd())"}, session_id = "project-p1"
+    )
+    assert modes == ["required", "required"]
+    assert os.path.realpath(env.repo) not in out + ran
 
 
 def test_windows_cmd_isolated_is_required_when_the_project_keeps_the_sandbox(env, monkeypatch):
