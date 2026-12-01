@@ -310,7 +310,16 @@ def _launch(
 
     m, k = a.shape
     n = b.shape[1]
-    c = torch.empty((m, n), device = a.device, dtype = output_dtype)
+    try:
+        c = torch.empty((m, n), device = a.device, dtype = output_dtype)
+    except Exception as exc:
+        # The result itself does not fit: every fallback needs this much too, so the caller must not treat it as
+        # autotuning's benchmark buffers (``eager_gemm``).
+        try:
+            exc._fp8_gemm_output_oom = True
+        except Exception:  # noqa: BLE001 - an exception type without attributes stays as it is
+            pass
+        raise
 
     def grid(meta: dict) -> tuple:
         # -(-x // y): SymInt-safe ceil division
@@ -413,7 +422,11 @@ def eager_gemm(
             with torch.cuda.device(a.device) if other_card else contextlib.nullcontext():
                 out = _launch(_fp8_rowwise_gemm, a, a_scale, b, b_scale, bias, output_dtype)
     except Exception as exc:  # noqa: BLE001
-        if key not in _STATE["tuned"] and _is_oom(exc):
+        if (
+            key not in _STATE["tuned"]
+            and _is_oom(exc)
+            and not getattr(exc, "_fp8_gemm_output_oom", False)
+        ):
             # Autotuning's benchmark buffers did not fit: this shape keeps the fallback for a while, then tunes again
             # (memory frees between renders), backing off 30 s, 60 s, ... up to 16 min.
             delay = _SKIP_RETRY_S if skip is None else min(2 * skip[1], _SKIP_RETRY_MAX_S)
