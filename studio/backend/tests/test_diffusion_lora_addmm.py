@@ -286,11 +286,12 @@ def test_stacked_adapters_add_in_one_epilogue_pass(monkeypatch, pinned):
         _pin(m)
     x = torch.randn(6, 64, dtype = torch.bfloat16)
     ref = _stock(m, x)
-    exact = m[0].base_layer(x).float()
-    for name in ("a", "b", "c"):
-        a = m[0].lora_A[name].weight.float()
-        b = m[0].lora_B[name].weight.float()
-        exact += (x.float() @ a.t()) @ b.t() * float(m[0].scaling[name])
+    with torch.no_grad():
+        exact = m[0].base_layer(x).float()
+        for name in ("a", "b", "c"):
+            a = m[0].lora_A[name].weight.float()
+            b = m[0].lora_B[name].weight.float()
+            exact += (x.float() @ a.t()) @ b.t() * float(m[0].scaling[name])
     calls = []
     real = torch.addmm
 
