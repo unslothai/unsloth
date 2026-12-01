@@ -1,23 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Permanent G1 guard (single runs never regress because of batching) for the video queue, the clips that share
-one denoise (video_batch) and the image queue's slot turn. Any PR touching core/inference/video_batch.py,
-core/inference/video_queue.py, core/inference/image_queue.py, the batch paths of core/inference/video.py or the
-queue / batch code in routes/video.py must keep this file green.
-
-G1: one request alone (an idle queue, nothing waiting behind it) is
-
-* G1-wait: started with no seal wait, coalescing timer, condition wait or poll, and no batch policy lookup on
-  the idle path;
-* G1-bytes: byte-identical (initial noise, denoise call, frames) whether UNSLOTH_VIDEO_BATCH is unset (Auto),
-  ``off`` or ``force``;
-* G1-memory: priced as one clip (no batch rows reserved, no batch calibration key);
-* G1-graphs: never routed through the eager-batch stance, the per-row decode layer or the per-row encoders, so
-  no compiled or captured entry is bypassed or keyed on a batch shape.
-
-The numeric checks reuse the tiny real Diffusers Wan pipeline of test_video_batch.py on the CPU (random weights,
-no downloads)."""
+"""Permanent G1 guard for the video queue, shared-denoise clips and the image slot turn: one clip alone never waits,
+is byte-identical under every UNSLOTH_VIDEO_BATCH mode, and is priced and run as one clip."""
 
 from __future__ import annotations
 
@@ -34,8 +19,7 @@ from core.inference import video_batch
 
 
 def _load_helpers():
-    """test_video_batch.py's tiny Wan backend and queue-entry helpers, loaded by path (a repo-level ``tests``
-    package can shadow this one), so this guard reuses them instead of duplicating them."""
+    """Load test_video_batch.py by path (a repo-level ``tests`` package can shadow this one) and reuse its helpers."""
     import importlib.util
     import pathlib
     import sys
@@ -54,13 +38,11 @@ def _load_helpers():
 _vb = _load_helpers()
 
 _MODES = (None, "off", "force")
-# The clip-saving fixture of test_video_batch.py: saved[video_id] = (frames, recipe).
 saved = _vb.saved
 
 
 @pytest.fixture
 def few_threads():
-    """The tiny renders are latency bound: oversubscribed CPU threads only slow them."""
     import torch
 
     before = torch.get_num_threads()
@@ -79,7 +61,6 @@ def _set_mode(monkeypatch, mode):
 
 
 def _instrument(monkeypatch, backend):
-    """Record every batch-only hook a lone clip must never reach, the denoise call and the initial noise."""
     record = {"batch_hooks": [], "calls": [], "noise": []}
 
     def _spy(name, fn):
@@ -155,10 +136,6 @@ def _lone_render(saved, mode, video_id):
 def test_g1_lone_clip_is_byte_identical_and_never_touches_the_batch_path(
     monkeypatch, saved, few_threads
 ):
-    """G1-wait, G1-bytes, G1-memory, G1-graphs on the engine: one clip alone, under Auto (env unset), ``off`` and
-    ``force``, never seals, never forms a batch, never reaches a per-row / eager / batch-policy hook, passes the
-    plain single prompt and single seeded generator to the pipeline, draws byte-identical initial noise and
-    returns byte-identical frames, with a request shape (the calibration / pricing input) carrying no batch."""
     import torch
 
     runs = {mode: _lone_render(saved, mode, f"lone-{mode}") for mode in _MODES}
@@ -174,7 +151,7 @@ def test_g1_lone_clip_is_byte_identical_and_never_touches_the_batch_path(
             mode,
             type(call.get("generator")),
         )
-        # No seal wait can hide in a lone render: far below the seal's bound.
+        # No seal wait can hide in a lone render: it finishes under the seal's bound.
         assert run["elapsed"] < video_batch.SEAL_TIMEOUT_S, (mode, run["elapsed"])
 
     base = runs["off"]
@@ -201,9 +178,6 @@ def test_g1_lone_clip_is_byte_identical_and_never_touches_the_batch_path(
 
 
 def test_g1_a_drainer_sealed_batch_with_no_riders_never_waits(monkeypatch):
-    """G1-wait: the seal wait is bounded by the drainer's word; once the drainer sealed (it seals in a
-    ``finally`` on every pass), ``_seal_batch_rows`` returns at the first wait with no rider, no timer tick and
-    no batch counted, so even a clip that opened a batch nobody joined starts its denoise at once."""
     forming = video_batch.Forming(key = ("k",), state = object())
     forming.sealed.set()
     waits: list = []
@@ -224,9 +198,6 @@ def test_g1_a_drainer_sealed_batch_with_no_riders_never_waits(monkeypatch):
     assert video_batch.counts() == stats
 
 
-# ---- routes: the idle path and a lone queued clip ------------------------------------------------
-
-
 def _forbid_batch_policy(monkeypatch, routes):
     def _boom(name):
         def fail(*_a, **_k):
@@ -244,8 +215,6 @@ def _forbid_batch_policy(monkeypatch, routes):
 
 @pytest.mark.parametrize("mode", _MODES)
 def test_g1_idle_direct_start_runs_before_any_batch_policy_or_timer(monkeypatch, mode):
-    """G1-wait on the route: a request on an idle engine with nothing queued starts inside ``_start_now``,
-    the first thing the create route does, with no batch policy read, no coalescing wait and no queue entry."""
     from routes import video as routes
 
     _set_mode(monkeypatch, mode)
@@ -272,8 +241,6 @@ def test_g1_idle_direct_start_runs_before_any_batch_policy_or_timer(monkeypatch,
 
 @pytest.mark.parametrize("mode", _MODES)
 def test_g1_a_lone_queued_clip_starts_alone_without_opening_or_sealing_a_batch(monkeypatch, mode):
-    """G1-wait / G1-graphs on the drainer: the only clip in the queue starts with ``batch=None`` (so the
-    engine never builds a Forming, an AllCancelled or a seal wait), and no seal or join is attempted."""
     head, routes = _vb._entry("h")
     _set_mode(monkeypatch, mode)
     calls: list = []
@@ -299,8 +266,6 @@ def test_g1_a_lone_queued_clip_starts_alone_without_opening_or_sealing_a_batch(m
 
 
 def test_g1_one_clip_is_priced_as_one_clip():
-    """G1-memory: the batch price of one row is exactly the one-clip price (never a reserved extra row), with
-    and without a recorded one-clip peak."""
     from core.inference import video_stream_residency as vsr
 
     key = vsr.calibration_key("wan2.2-ti2v-5b", "r", "group", "cuda:0", probe = "g1-single")
@@ -313,13 +278,7 @@ def test_g1_one_clip_is_priced_as_one_clip():
     assert video_batch.auto_size_decline(types.SimpleNamespace(family = None), 1) is None
 
 
-# ---- image queue: a single job takes the slot at once --------------------------------------------
-
-
 def test_g1_a_single_image_job_takes_the_slot_without_waiting(monkeypatch):
-    """G1-wait on the image FIFO: with no direct run in flight, no settle window, no held multi-run sequence and
-    no render on the engine, the queue's real idle gate (routes.inference._wait_for_direct_image_runs) returns
-    on its first check, and the lone job is running on the next loop turn, with no sleep."""
     from core.inference.image_queue import ImageGenerationQueue
     from routes import inference as image_routes
 

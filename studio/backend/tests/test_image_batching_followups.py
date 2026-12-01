@@ -292,9 +292,7 @@ def test_a_streamed_load_still_primes_and_keys_as_before(offload_policy):
     diffusion.prime_coalesce_tokenizers(family, types.SimpleNamespace(tokenizer_2 = direct))
     backend = types.SimpleNamespace()
     _plan(backend, family, types.SimpleNamespace(tokenizer_2 = primed), offload_policy = offload_policy)
-    assert (
-        backend.coalesce_plan("a red fox", False) is None
-    )  # asks for the copy: the next render makes it
+    assert backend.coalesce_plan("a red fox", False) is None
     diffusion.prime_coalesce_tokenizers_for(backend._state)
     assert primed in diffusion._KEY_TOKENIZERS
     prompts = ["a red fox", "a blue car", " ".join(["fox"] * 300)]

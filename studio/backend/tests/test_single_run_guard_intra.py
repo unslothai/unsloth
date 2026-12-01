@@ -1,24 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Permanent G1 guard for the intra-call / family batching paths of Studio images: a single run is never worse for
-batching existing. Any PR touching these files must keep this file green:
-
-  diffusion_cfg_batch.py, diffusion_cfg_pair.py (CFG cond/uncond in one forward or one block upload),
-  diffusion_minimax_h3_image_batch.py, diffusion_minimax_h3_image_batch_race.py (H3-Image lockstep / batched forward),
-  diffusion_moss_image.py (layer-major batch), diffusion_qwenimage21.py (per-row layout, text-length runs),
-  diffusion_sd_controls.py (SD / SDXL CLIP chunk-count runs), diffusion_flux3.py / diffusion_anima.py (rows in one
-  modular call), diffusion_multigpu.py (UNSLOTH_DIFFUSION_BATCH_SPLIT).
-
-G1 (a single run): one request alone, with N=1 or with batch_size > 1 / a prompt or seed list inside that request.
-Its clauses, named in each test's docstring:
-  G1a no wait: no timer, partner wait or cross-request hold enters the call;
-  G1b same bytes: output identical to the path's kill switch (where the path engages at N > 1 by design, N=1 must
-      not engage it at all);
-  G1c no reservation: no extra VRAM / host-RAM headroom and no measurement / verdict store for a batch shape;
-  G1d no cache churn: never declines, evicts or recompiles a CUDA graph / compiled entry because of a batch shape.
-
-CPU only: tiny stub modules, no weights, no downloads. Whole file well under 30 s."""
+"""Permanent G1 guard for the intra-call / family batching paths: a single run is never worse for batching existing."""
 
 from __future__ import annotations
 
@@ -40,8 +23,6 @@ from core.inference import diffusion_cfg_batch as cb  # noqa: E402
 
 
 def _no_wait(monkeypatch):
-    """G1a probe: any sleep / Event.wait / Condition.wait on the calling thread fails the test (other threads, such
-    as tqdm's monitor, keep the real ones)."""
     import threading
 
     me = threading.get_ident()
@@ -62,9 +43,6 @@ def _no_wait(monkeypatch):
     monkeypatch.setattr(time, "sleep", guard(time.sleep))
     monkeypatch.setattr(threading.Event, "wait", guard(threading.Event.wait))
     monkeypatch.setattr(threading.Condition, "wait", guard(threading.Condition.wait))
-
-
-# --- CFG batch (diffusion_cfg_batch / diffusion_cfg_pair) ------------------------------------------------------------
 
 
 class Flux2Transformer2DModel(torch.nn.Module):
@@ -120,7 +98,6 @@ def _cfg_loop(
     batch = 1,
     steps = 5,
 ):
-    """diffusers FLUX.2 loop: one latent object per step, cond then uncond call on it, CFG combine."""
     g = torch.Generator().manual_seed(0)
     latents = torch.randn(batch, 4, 8, generator = g)
     pos, neg = torch.randn(batch, 5, 8, generator = g), torch.randn(batch, 5, 8, generator = g)
@@ -177,15 +154,13 @@ def _cfg_run(
 def test_cfg_batch_resident_cpu_single_request_is_the_kill_switch_bytes(
     cfg_env, monkeypatch, batch
 ):
-    """G1a + G1b + G1c: a resident denoiser off CUDA arms the router but never doubles a call (no device timer to
-    price it): the same bytes and per-call batches as UNSLOTH_DIFFUSION_CFG_BATCH=0, no sleep, no verdict stored."""
     (ref, ref_preds), ref_calls, declined, _ = _cfg_run(
         monkeypatch, offloaded = False, batch = batch, mode = "0"
     )
     assert declined == f"{cb.CFG_BATCH_ENV}=0"
     _no_wait(monkeypatch)
     (got, preds), calls, declined, status = _cfg_run(monkeypatch, offloaded = False, batch = batch)
-    assert declined is None  # armed: this checks the armed path, not a decline
+    assert declined is None
     assert calls == ref_calls == [batch] * 10
     assert status["batched_steps"] == 0 and "no device timer" in (status["shape_off"] or "")
     assert torch.equal(got, ref) and all(torch.equal(a, b) for a, b in zip(preds, ref_preds))
@@ -196,18 +171,13 @@ def test_cfg_batch_resident_cpu_single_request_is_the_kill_switch_bytes(
 def test_cfg_batch_offloaded_engages_inside_one_request_without_waits_or_row_change(
     cfg_env, monkeypatch, batch
 ):
-    """G1a + G1b + G1c for the one CFG path that engages at N=1 by design (an offloaded load doubles cond + uncond
-    into one call from step 2, documented "not always bit-exact": it trades GEMM tiling, not rows). On rows that are
-    independent the merge / predict / split wiring returns the kill switch's bytes, enters no wait, and writes no
-    verdict (untimed, off CUDA). The bit-exact request is speed_mode=off (next test)."""
+    """An offloaded load engages at N=1 by design (cond + uncond merged from step 2; documented as not always bit-exact)."""
     (ref, ref_preds), ref_calls, _, _ = _cfg_run(monkeypatch, offloaded = True, batch = batch, mode = "0")
     _no_wait(monkeypatch)
     (got, preds), calls, declined, status = _cfg_run(monkeypatch, offloaded = True, batch = batch)
     assert declined is None
     assert ref_calls == [batch] * 10
-    assert (
-        calls == [batch, batch] + [2 * batch] * 4
-    )  # engaged: one doubled call per guided step from step 2
+    assert calls == [batch, batch] + [2 * batch] * 4
     assert status["batched_steps"] == 4 and status["hits"] == 4 and status["misses"] == 0
     assert torch.equal(got, ref) and all(torch.equal(a, b) for a, b in zip(preds, ref_preds))
     assert not cfg_env.exists()
@@ -215,8 +185,6 @@ def test_cfg_batch_offloaded_engages_inside_one_request_without_waits_or_row_cha
 
 @pytest.mark.parametrize("offloaded", [False, True])
 def test_cfg_batch_speed_mode_off_is_never_armed(cfg_env, monkeypatch, offloaded):
-    """G1b: an explicit speed_mode=off request (the bit-identical reference path) keeps one branch per call: the
-    router is not installed and the denoiser's forward slot is untouched."""
     model = Flux2Transformer2DModel()
     if offloaded:
         _offloaded(model)
@@ -231,9 +199,6 @@ def test_cfg_batch_speed_mode_off_is_never_armed(cfg_env, monkeypatch, offloaded
 def test_cfg_batch_never_displaces_cuda_graphs_or_a_compiled_resident_denoiser(
     cfg_env, monkeypatch
 ):
-    """G1d: a pipe replaying CUDA graphs, a denoiser compiled whole, or compiled blocks kept resident (not on the
-    compiled-resident list) decline the router, so no doubled shape ever reaches a captured graph or a compiled
-    entry of the cond-only shape."""
     model = Flux2Transformer2DModel()
     pipe = _Pipe(model)
     pipe._unsloth_cuda_graphs = {"captured": True}
@@ -253,8 +218,6 @@ def test_cfg_batch_never_displaces_cuda_graphs_or_a_compiled_resident_denoiser(
 
 
 def test_cfg_batch_router_passes_through_under_dynamo_tracing(cfg_env, monkeypatch):
-    """G1d: while Dynamo traces, the armed router calls the plain forward with the request's own batch (no doubled
-    shape is traced, so no batch-2 entry joins or evicts the compile cache)."""
     model = _offloaded(Flux2Transformer2DModel())
     pipe = _Pipe(model)
     assert cb.install_cfg_batch(pipe, offload_policy = "group") is None
@@ -267,8 +230,6 @@ def test_cfg_batch_router_passes_through_under_dynamo_tracing(cfg_env, monkeypat
 
 
 def test_cfg_batch_memory_gate_reads_nothing_off_cuda(cfg_env, monkeypatch):
-    """G1c: the doubled call's memory gate only reads free memory (never reserves); off CUDA it reads nothing at
-    all, and a plain first-branch call off CUDA records no activation peak."""
     monkeypatch.setattr(cb, "_usable_free_mib", lambda d: pytest.fail("read free memory off CUDA"))
     router = cb.CfgBatchRouter(Flux2Transformer2DModel(), reason = "t")
     shape = cb._Shape(((1, 4, 8),))
@@ -291,23 +252,17 @@ def test_cfg_batch_memory_gate_reads_nothing_off_cuda(cfg_env, monkeypatch):
 
 
 def test_cfg_pair_declines_a_resident_denoiser(cfg_env):
-    """G1b: block-level CFG pairing (diffusion_cfg_pair) only arms on a streamed denoiser; a resident one keeps the
-    plain forward (and the pairing itself keeps every block call's own shapes: bit-identical by construction)."""
     pipe = _Pipe(Flux2Transformer2DModel())
     assert cb.cfg_pair_decline(pipe, offload_policy = "none") == "the denoiser stays on the card"
 
 
 def test_hidream_pipeline_batches_its_own_branches_and_the_router_stays_out(cfg_env):
-    """G1b + G1d: HiDream's pipeline already doubles its latents for CFG (torch.cat([latents] * 2), unchanged by
-    #20105 / #20135, which only toggled cross-request batching): the router never arms on it."""
+    """HiDream's pipeline already doubles its latents for CFG, so the router never arms on it."""
     model = HiDreamImageTransformer2DModel()
     assert cb.cfg_policy(model)[0] == "pipeline"
     pipe = _Pipe(model)
     assert cb.install_cfg_batch(pipe, offload_policy = "none") is not None
     assert "forward" not in model.__dict__
-
-
-# --- MiniMax-H3-Image lockstep / batched forward ---------------------------------------------------------------------
 
 
 @pytest.fixture(scope = "module")
@@ -324,8 +279,6 @@ def h3():
 
 @pytest.mark.parametrize("mode", ["1", None, "0"])
 def test_h3_one_image_never_reaches_lockstep_batched_forward_or_the_race(h3, monkeypatch, mode):
-    """G1a + G1b + G1c: one image is refused before any placement, room, race verdict or batch cap is read, under the
-    forced, Auto and off settings alike, so it runs the unchanged single-image path (_render_one)."""
     from core.inference import diffusion_minimax_h3_image_batch as hb
     from core.inference import diffusion_minimax_h3_image_batch_race as race
 
@@ -345,8 +298,6 @@ def test_h3_one_image_never_reaches_lockstep_batched_forward_or_the_race(h3, mon
 
 
 def test_h3_batched_row_ops_at_one_row_are_the_stock_kernel_call(h3, monkeypatch):
-    """G1b: the batch-aware row-mod ops and step merge are pass-through at batch 1: the same kernel call with the same
-    tensor objects (no flatten, no repeat, no cat), so a one-image forward is the stock forward."""
     from core.inference import diffusion_minimax_h3_image_batch as hb
 
     seen = []
@@ -366,9 +317,6 @@ def test_h3_batched_row_ops_at_one_row_are_the_stock_kernel_call(h3, monkeypatch
     call = {"hidden_states": x, "encoder_hidden_states": torch.zeros(1, 2, 4)}
     merged = hb.merge_step_calls([call])
     assert merged == call and merged["hidden_states"] is x
-
-
-# --- MOSS-Image layer-major batch ------------------------------------------------------------------------------------
 
 
 @pytest.fixture(scope = "module")
@@ -415,8 +363,6 @@ def _moss_render(moss, model, rows):
 
 
 def test_moss_one_image_request_is_the_kill_switch_bytes(moss, monkeypatch):
-    """G1a + G1b: a one-image MOSS request on an offloaded DiT (where layer-major would engage for 2+ rows) runs every
-    forward per sample: zero layer-major forwards, and the same bytes as UNSLOTH_MOSS_LAYER_MAJOR=0."""
     from test_diffusion_moss_layer_major import _tiny
 
     model = _tiny(moss)
@@ -432,8 +378,7 @@ def test_moss_one_image_request_is_the_kill_switch_bytes(moss, monkeypatch):
 
 
 def test_moss_two_image_request_rows_equal_their_solo_renders(moss, monkeypatch):
-    """G1b at batch_size 2 in ONE request: layer-major engages and each row is bit-identical to that image rendered
-    alone (the kill switch's per-sample batch is only close: its batch-2 modulation GEMM rounds differently)."""
+    """Each row equals its solo render; the kill switch is not a reference here (batch-2 GEMM rounds differently)."""
     from test_diffusion_moss_layer_major import _tiny
 
     model = _tiny(moss)
@@ -445,16 +390,11 @@ def test_moss_two_image_request_rows_equal_their_solo_renders(moss, monkeypatch)
         assert torch.equal(both[i], _moss_render(moss, model, [row])[0])
 
 
-# --- Qwen-Image-2.1 per-row layout / text-length runs, SD / SDXL chunk runs, FLUX.3 / Anima rows ---------------------
-
-
 class QwenImage21Transformer2DModel(torch.nn.Module):
     pass
 
 
 def test_qwen21_one_prompt_never_tokenizes_or_lays_out_rows(monkeypatch):
-    """G1a + G1b: one job (or one prompt repeated as batch_size 2) is one run without a tokenizer pass; a one-row
-    text mask never builds per-row RoPE tables (the stock row-0 layout)."""
     from core.inference import diffusion_qwenimage21 as q21
 
     monkeypatch.setattr(q21, "_prompt_tokens", lambda *a: pytest.fail("tokenized a single run"))
@@ -471,8 +411,6 @@ def test_qwen21_one_prompt_never_tokenizes_or_lays_out_rows(monkeypatch):
 
 
 def test_sd_chunk_runs_keep_one_prompt_whole(monkeypatch):
-    """G1a + G1b: SD / SDXL chunk-count runs (#19745) never split or encode-probe a single prompt (N=1 or one prompt
-    at batch_size 2): one run, the call the kill-free path makes."""
     from core.inference import diffusion_sd_controls as sdc
 
     monkeypatch.setattr(sdc, "_clip_chunk_counts", lambda *a, **k: pytest.fail("chunk probe"))
@@ -485,8 +423,6 @@ def test_sd_chunk_runs_keep_one_prompt_whole(monkeypatch):
 
 @pytest.mark.parametrize("env", [None, "0"])
 def test_flux3_and_anima_one_row_is_one_call_whatever_the_switch(monkeypatch, env):
-    """G1b: FLUX.3 (#20071) and Anima row grouping return the one-call-per-row plan for a single row before reading
-    the text step, encoder or tokenizer, with UNSLOTH_DIFFUSION_FLUX3_BATCH / UNSLOTH_DIFFUSION_ANIMA_BATCH on or off."""
     pytest.importorskip("diffusers")
     from core.inference import diffusion_anima as anima
     from core.inference import diffusion_flux3 as f3
@@ -517,14 +453,9 @@ def test_flux3_and_anima_one_row_is_one_call_whatever_the_switch(monkeypatch, en
     assert anima.prompt_length_runs(tok, [("a cat", 1)]) == [[("a cat", 1)]]
 
 
-# --- multi-GPU batch split (diffusion_multigpu UNSLOTH_DIFFUSION_BATCH_SPLIT) ----------------------------------------
-
-
 @pytest.mark.parametrize("env", [None, "0"])
 def test_batch_split_never_engages_or_waits_for_one_row(monkeypatch, env):
-    """G1a + G1b: a batch of one never splits across cards: _batch_split returns before any replica, worker or
-    partner wait (run_pair), with UNSLOTH_DIFFUSION_BATCH_SPLIT on or off. An even batch inside one request is what
-    engages it (checked so this test cannot pass on a dead path)."""
+    """A batch of one never splits or waits; the even batch at the end shows the split path is live."""
     pytest.importorskip("diffusers")
     from core.inference import diffusion_multigpu as mg
 
