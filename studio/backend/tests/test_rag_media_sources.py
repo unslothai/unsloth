@@ -105,6 +105,52 @@ def test_video_items_one_per_sampled_frame(tmp_path, monkeypatch):
     assert [i.jpeg for i in again] == [i.jpeg for i in items]
 
 
+def test_streamed_video_without_duration_is_sampled_past_the_first_frame(tmp_path, monkeypatch):
+    av = pytest.importorskip("av")
+    monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 1.0)
+
+    class _Pipe:
+        # No seek: the muxer cannot go back to write a duration, like a browser recording.
+        def __init__(self):
+            self.buf = io.BytesIO()
+
+        def write(self, data):
+            return self.buf.write(data)
+
+    pipe = _Pipe()
+    with av.open(pipe, "w", format = "matroska") as out:
+        stream = out.add_stream("mpeg4", rate = 10)
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+        for i in range(30):
+            frame = av.VideoFrame.from_ndarray(
+                np.full((48, 64, 3), i * 8, dtype = np.uint8), format = "rgb24"
+            )
+            for packet in stream.encode(frame):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+    path = tmp_path / "live.mkv"
+    path.write_bytes(pipe.buf.getvalue())
+    with av.open(str(path)) as container:
+        assert container.duration is None
+    assert [i.text for i in media.items(str(path), "live.mkv")] == [
+        "[Video] live.mkv at 0:00",
+        "[Video] live.mkv at 0:01",
+        "[Video] live.mkv at 0:02",
+    ]
+
+
+def test_transparent_image_keeps_its_content(tmp_path):
+    from PIL import Image
+
+    path = tmp_path / "logo.png"
+    image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    image.paste((0, 0, 0, 255), (16, 16, 48, 48))
+    image.save(path)
+    with Image.open(io.BytesIO(media.items(str(path), "logo.png")[0].jpeg)) as out:
+        assert out.getpixel((2, 2))[0] > 240 and out.getpixel((32, 32))[0] < 16
+
+
 def test_media_exts_stay_out_of_linked_folders_and_chat():
     assert not (config.MEDIA_SOURCE_EXTS & config.UPLOAD_EXTS)
     assert ".png" in config.MEDIA_SOURCE_EXTS and ".mp4" in config.MEDIA_SOURCE_EXTS

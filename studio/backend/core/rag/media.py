@@ -42,7 +42,11 @@ def media_kind(path: str) -> str:
 def _jpeg(image) -> bytes:
     from PIL import Image
 
-    image = image.convert("RGB")
+    if image.mode != "RGB":
+        # convert("RGB") drops alpha, so transparent pixels turn black; composite on white instead.
+        rgba = image.convert("RGBA")
+        image = Image.new("RGB", rgba.size, "white")
+        image.paste(rgba, mask = rgba.getchannel("A"))
     edge = max(1, config.MEDIA_MAX_EDGE)
     if max(image.size) > edge:
         image.thumbnail((edge, edge), Image.Resampling.BICUBIC)
@@ -97,6 +101,10 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
             if stream.start_time and stream.time_base
             else 0.0
         )
+        if not duration and stream.time_base:
+            # Streamed WebM (browser recordings) has no duration header: read packet times, no decoding.
+            last = max((p.pts for p in container.demux(stream) if p.pts is not None), default = None)
+            duration = float(last * stream.time_base) - start if last is not None else 0.0
         for t in frame_times(duration):
             # Seek to the keyframe before t, then decode forward: cost is one GOP per frame, not the whole file.
             if stream.time_base:
