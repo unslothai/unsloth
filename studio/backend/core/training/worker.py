@@ -5927,7 +5927,6 @@ def _prune_mlx_stop_checkpoints(trainer, output_dir, stop_step: int) -> None:
     if not limit or limit <= 0:
         return
 
-    # Preserve the point just saved for Resume and the best checkpoint retained by MLX.
     best_step = getattr(getattr(trainer, "state", None), "best_global_step", None)
     protected_steps = {stop_step, best_step}
     protected_count = 0

@@ -200,7 +200,7 @@ def apply_save_strategy(
     save_steps_val,
     save_total_limit = 2,
 ):
-    # Save Steps 0 disables periodic checkpoints. HF otherwise defaults to every 500 steps.
+    # HF otherwise saves every 500 steps.
     if save_steps_val and save_steps_val > 0:
         config["save_steps"] = save_steps_val
         config["save_strategy"] = "steps"
