@@ -1263,6 +1263,8 @@ export interface SlideBox {
   image?: Blob;
   crop?: { l: number; t: number; r: number; b: number };
   table?: string[][];
+  /** Rows of `table` that are headers. Only the first row when absent. */
+  headerRows?: number[];
   caption?: string;
 }
 
@@ -1407,7 +1409,7 @@ function readDiagram(doc: Document, limit: number): NonNullable<SlideBox["paragr
   return paragraphs;
 }
 
-function readChart(doc: Document, budget: number): { caption?: string; table: string[][] } | null {
+function readChart(doc: Document, budget: number): { caption?: string; table: string[][]; headerRows?: number[] } | null {
   const serNodes = all(doc, "ser");
   const width = Math.min(serNodes.length, MAX_CHART_SERIES) + 1;
   if (serNodes.length && width > Math.min(budget, MAX_CHART_CELLS)) return { table: [["…"]] };
@@ -1432,13 +1434,36 @@ function readChart(doc: Document, budget: number): { caption?: string; table: st
   });
   if (!series.length) return null;
   const categories = series.find((s) => s.categories.length)?.categories ?? [];
-  const count = series.reduce((n, s) => Math.max(n, s.values.length), categories.length);
-  const table = [["", ...series.map((s) => s.name)]];
-  for (let i = 0; i < count; i++) table.push([categories[i] ?? String(i + 1), ...series.map((s) => s.values[i] ?? "")]);
+  // Scatter and bubble series each cache their own X values, so one shared column is only right when they all match.
+  const shared = JSON.stringify(categories);
+  const ownX =
+    !serNodes.some((ser) => children(ser, "cat")[0]) &&
+    series.some((s) => s.categories.length && JSON.stringify(s.categories) !== shared);
+  const table: string[][] = [];
+  let headerRows: number[] | undefined;
+  if (ownX) {
+    // One block per series, each shaped like the table of a chart with that series alone.
+    headerRows = [];
+    for (const s of series) {
+      headerRows.push(table.length);
+      table.push(["", s.name]);
+      const count = Math.max(s.categories.length, s.values.length);
+      for (let i = 0; i < count; i++) table.push([s.categories[i] ?? String(i + 1), s.values[i] ?? ""]);
+    }
+    const rows = Math.floor(Math.min(budget, MAX_CHART_CELLS) / 2);
+    if (table.length > rows) {
+      table.length = rows;
+      cut = true;
+    }
+  } else {
+    table.push(["", ...series.map((s) => s.name)]);
+    const count = series.reduce((n, s) => Math.max(n, s.values.length), categories.length);
+    for (let i = 0; i < count; i++) table.push([categories[i] ?? String(i + 1), ...series.map((s) => s.values[i] ?? "")]);
+  }
   if (cut) table.push(["…"]);
   const title = first(doc, "title");
   const caption = title ? clip(all(title, "t").map((t) => t.textContent ?? "").join("")) : "";
-  return { caption: caption || undefined, table };
+  return { caption: caption || undefined, table, headerRows };
 }
 
 const clip = (text: string) => (text.length > MAX_CELL_TEXT ? text.slice(0, MAX_CELL_TEXT) : text);

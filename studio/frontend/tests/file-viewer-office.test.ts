@@ -407,6 +407,78 @@ test("pptx attachments keep hidden slides and the deck's slide numbers", async (
   );
 });
 
+test("pptx: scatter series keep their own X values in the viewer and in chat text", async () => {
+  const { extractOfficeAttachmentText } = await import("../src/features/chat/attachment-content.ts");
+  const P = "http://schemas.openxmlformats.org/presentationml/2006/main";
+  const A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+  const C = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+  const cache = (tag: string, values: (string | number)[]) =>
+    `<c:${tag}><c:numRef><c:numCache>${values.map((v, i) => `<c:pt idx="${i}"><c:v>${v}</c:v></c:pt>`).join("")}</c:numCache></c:numRef></c:${tag}>`;
+  const ser = (name: string, x: [string, (string | number)[]], y: [string, number[]]) =>
+    `<c:ser><c:tx><c:strRef><c:strCache><c:pt idx="0"><c:v>${name}</c:v></c:pt></c:strCache></c:strRef></c:tx>${cache(...x)}${cache(...y)}</c:ser>`;
+  const deck = (plot: string) =>
+    zipSync({
+      "ppt/presentation.xml": strToU8(
+        `<p:presentation xmlns:p="${P}" xmlns:r="${REL}"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>`,
+      ),
+      "ppt/_rels/presentation.xml.rels": rels(`<Relationship Id="rId1" Type="${REL}/slide" Target="slides/slide1.xml"/>`),
+      "ppt/slides/slide1.xml": strToU8(
+        `<p:sld xmlns:p="${P}" xmlns:a="${A}" xmlns:r="${REL}"><p:cSld><p:spTree><p:graphicFrame><a:graphic><a:graphicData>` +
+          `<c:chart xmlns:c="${C}" r:id="rId2"/></a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>`,
+      ),
+      "ppt/slides/_rels/slide1.xml.rels": rels(`<Relationship Id="rId2" Type="${REL}/chart" Target="../charts/chart1.xml"/>`),
+      "ppt/charts/chart1.xml": strToU8(`<c:chartSpace xmlns:c="${C}"><c:chart><c:plotArea>${plot}</c:plotArea></c:chart></c:chartSpace>`),
+    });
+  const chart = (zip: Uint8Array) => readPptx(zip).slides[0]?.boxes[0];
+  const table = (zip: Uint8Array) => chart(zip)?.table;
+  const scatter = (pilotX: number[], productionX: number[], productionY: number[]) =>
+    deck(
+      `<c:scatterChart>${ser("Pilot", ["xVal", pilotX], ["yVal", [10, 20]])}` +
+        `${ser("Production", ["xVal", productionX], ["yVal", productionY])}</c:scatterChart>`,
+    );
+
+  const own = scatter([1, 2], [100, 200], [50, 60]);
+  assert.deepEqual(table(own), [
+    ["", "Pilot"],
+    ["1", "10"],
+    ["2", "20"],
+    ["", "Production"],
+    ["100", "50"],
+    ["200", "60"],
+  ]);
+  assert.deepEqual(chart(own)?.headerRows, [0, 3]);
+  assert.equal(
+    await extractOfficeAttachmentText(new File([own], "deck.pptx"), "PPTX"),
+    "Slide 1\n\tPilot\n1\t10\n2\t20\n\tProduction\n100\t50\n200\t60",
+  );
+  assert.deepEqual(table(scatter([5, 6], [5, 6, 7], [50, 60, 70]))?.slice(3), [
+    ["", "Production"],
+    ["5", "50"],
+    ["6", "60"],
+    ["7", "70"],
+  ]);
+
+  const sharedRows = [
+    ["", "Pilot", "Production"],
+    ["1", "10", "50"],
+    ["2", "20", "60"],
+  ];
+  assert.deepEqual(table(scatter([1, 2], [1, 2], [50, 60])), sharedRows);
+  assert.equal(chart(scatter([1, 2], [1, 2], [50, 60]))?.headerRows, undefined);
+  assert.deepEqual(
+    table(deck(`<c:barChart>${ser("Pilot", ["cat", [1, 2]], ["val", [10, 20]])}${ser("Production", ["cat", [1, 2]], ["val", [50, 60]])}</c:barChart>`)),
+    sharedRows,
+  );
+
+  const many = Array.from({ length: 3000 }, (_, i) => i);
+  const capped = table(
+    deck(`<c:scatterChart>${ser("A", ["xVal", many], ["yVal", many])}${ser("B", ["xVal", many.map((i) => i + 0.5)], ["yVal", many])}</c:scatterChart>`),
+  )!;
+  assert.deepEqual(capped.at(-1), ["…"]);
+  assert.equal(capped.slice(0, -1).flat().length, 5000);
+  assert.deepEqual(capped.at(-2), ["832.5", "832"]);
+});
+
 test("sheet limits cap rows, columns and parsed sheets", () => {
   const cells = (r: number) => Array.from({ length: 5 }, (_, c) => `<c r="${"ABCDE"[c]}${r}"><v>${r}</v></c>`).join("");
   const rows = Array.from({ length: 10 }, (_, i) => `<row r="${i + 1}">${cells(i + 1)}</row>`).join("");
