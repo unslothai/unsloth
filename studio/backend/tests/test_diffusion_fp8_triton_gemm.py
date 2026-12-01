@@ -43,12 +43,12 @@ _REAL_PERSISTED, _REAL_PERSIST = tg._persisted, tg._persist
 _CHECK_OPERANDS = tg._check_operands
 
 
-@pytest.fixture(autouse = True)
+@pytest.fixture(autouse=True)
 def _clean(monkeypatch):
     us.uninstall()
     compile_config._reset_for_tests()
     for name in (us.UNIT_SCALE_ENV, us.MIN_ROWS_ENV, tg.ENV):
-        monkeypatch.delenv(name, raising = False)
+        monkeypatch.delenv(name, raising=False)
     for k in us._COUNTS:
         us._COUNTS[k] = 0
     us._ROWWISE.clear()
@@ -84,11 +84,11 @@ class _Kernel:
         self,
         monkeypatch,
         *,
-        verify = True,
-        eager_result = "ref",
-        traced = True,
-        fast = True,
-        precise = False,
+        verify=True,
+        eager_result="ref",
+        traced=True,
+        fast=True,
+        precise=False,
     ):
         self.eager, self.traced, self.verified = [], [], []
         # Accuracy verdict per accumulate mode (fast, precise), any dtype.
@@ -127,9 +127,9 @@ def _status(
     eager,
     compiled,
     *,
-    fast = True,
-    precise = False,
-    kinds = None,
+    fast=True,
+    precise=False,
+    kinds=None,
 ):
     if kinds is None:
         kinds = ([f"0bf16{m}" for m, on in (("f", fast), ("p", precise)) if on]) if compiled else []
@@ -143,27 +143,27 @@ def _status(
 
 
 def _call(
-    m = 32,
-    bias = False,
-    out = torch.bfloat16,
-    fast = True,
+    m=32,
+    bias=False,
+    out=torch.bfloat16,
+    fast=True,
 ):
     a, sa, b, sb = rf._operands(m)
     bv = torch.randn(48).to(torch.bfloat16) if bias else None
     return f8t.addmm_float8_unwrapped_inference(
-        rf._Dev(a), sa, b, sb, out, bias = bv, use_fast_accum = fast
+        rf._Dev(a), sa, b, sb, out, bias=bv, use_fast_accum=fast
     ), (a, sa, b, sb, bv)
 
 
 @pytest.mark.parametrize("cap", [(12, 0), (12, 1), (8, 9)])
 @pytest.mark.parametrize("bias", [False, True])
 def test_fallback_card_runs_the_fused_kernel_in_eager(monkeypatch, cap, bias):
-    calls = rf._fake_card(monkeypatch, cap, rowwise_ok = False)
+    calls = rf._fake_card(monkeypatch, cap, rowwise_ok=False)
     k = _Kernel(monkeypatch)
     tq._make_quant_config(tq.TQ_FP8)
     assert k.verified == [(0, torch.bfloat16)]
     calls.clear()
-    got, (a, sa, b, sb, bv) = _call(bias = bias)
+    got, (a, sa, b, sb, bv) = _call(bias=bias)
     assert k.eager == [torch.bfloat16] and calls == []  # no tensorwise GEMM, no epilogue
     assert torch.equal(got, rf._reference(a, sa, b, sb, bv).to(torch.bfloat16))
     assert us.stats()["triton_gemm"] == 1 and us.stats()["unit_scale"] == 0
@@ -175,7 +175,7 @@ def test_fallback_card_runs_the_fused_kernel_in_eager(monkeypatch, cap, bias):
 @pytest.mark.parametrize("cap,compiled", [((12, 0), True), ((12, 1), True), ((8, 9), False)])
 def test_traced_calls_take_the_triton_op_on_sm12x_only(monkeypatch, cap, compiled):
     # sm_89: the compiled fallback is as fast or faster at 512 rows (L4), so a trace keeps the tensorwise GEMM there.
-    calls = rf._fake_card(monkeypatch, cap, rowwise_ok = False)
+    calls = rf._fake_card(monkeypatch, cap, rowwise_ok=False)
     k = _Kernel(monkeypatch)
     tq._make_quant_config(tq.TQ_FP8)
     calls.clear()
@@ -196,7 +196,7 @@ def test_kill_switch_keeps_the_tensorwise_route_and_its_tag(monkeypatch):
     monkeypatch.setattr(ccfg, "cache_key_tag", "")
     monkeypatch.setenv(tg.ENV, "0")
     assert cc.graph_switches().get(tg.ENV) == "off"
-    calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok = False)
+    calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok=False)
     k = _Kernel(monkeypatch)
     tq._make_quant_config(tq.TQ_FP8)
     assert k.verified == []
@@ -204,14 +204,14 @@ def test_kill_switch_keeps_the_tensorwise_route_and_its_tag(monkeypatch):
     calls.clear()
     _call()
     assert calls == ["tensorwise32"] and k.eager == []
-    assert us.gemm_path(0)["triton_gemm"] == _status(False, False, fast = False)
+    assert us.gemm_path(0)["triton_gemm"] == _status(False, False, fast=False)
 
 
 def test_compiled_kernel_keys_the_compile_cache_on_its_source(monkeypatch):
     import torch.compiler.config as ccfg
 
     monkeypatch.setattr(ccfg, "cache_key_tag", "")
-    rf._fake_card(monkeypatch, (12, 0), rowwise_ok = False)
+    rf._fake_card(monkeypatch, (12, 0), rowwise_ok=False)
     _Kernel(monkeypatch)
     tq._make_quant_config(tq.TQ_FP8)
     digest = tg.source_digest()
@@ -226,7 +226,7 @@ def test_eager_only_card_keeps_the_fallback_tag(monkeypatch):
     import torch.compiler.config as ccfg
 
     monkeypatch.setattr(ccfg, "cache_key_tag", "")
-    rf._fake_card(monkeypatch, (8, 9), rowwise_ok = False)
+    rf._fake_card(monkeypatch, (8, 9), rowwise_ok=False)
     _Kernel(monkeypatch)
     tq._make_quant_config(tq.TQ_FP8)
     assert ccfg.cache_key_tag == "unsloth_fp8_unit_scale=256:rowwise-missing=0:acc32=0"
@@ -236,8 +236,8 @@ def test_no_triton_op_keeps_compiled_on_the_fallback(monkeypatch):
     import torch.compiler.config as ccfg
 
     monkeypatch.setattr(ccfg, "cache_key_tag", "")
-    rf._fake_card(monkeypatch, (12, 0), rowwise_ok = False)
-    k = _Kernel(monkeypatch, traced = False)
+    rf._fake_card(monkeypatch, (12, 0), rowwise_ok=False)
+    k = _Kernel(monkeypatch, traced=False)
     tq._make_quant_config(tq.TQ_FP8)
     assert ccfg.cache_key_tag == "unsloth_fp8_unit_scale=256:rowwise-missing=0:acc32=0"
     assert us.gemm_path(0)["triton_gemm"] == _status(True, False)
@@ -247,7 +247,7 @@ def test_no_triton_op_keeps_compiled_on_the_fallback(monkeypatch):
 
 @pytest.mark.parametrize("cap", [(10, 0), (9, 0), (10, 3)])
 def test_unmeasured_arches_keep_the_tensorwise_route(monkeypatch, cap):
-    calls = rf._fake_card(monkeypatch, cap, rowwise_ok = False)
+    calls = rf._fake_card(monkeypatch, cap, rowwise_ok=False)
     k = _Kernel(monkeypatch)
     tq._make_quant_config(tq.TQ_FP8)
     assert k.verified == []
@@ -257,8 +257,8 @@ def test_unmeasured_arches_keep_the_tensorwise_route(monkeypatch, cap):
 
 
 def test_failed_self_check_keeps_the_tensorwise_route(monkeypatch):
-    calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok = False)
-    k = _Kernel(monkeypatch, verify = False)
+    calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok=False)
+    k = _Kernel(monkeypatch, verify=False)
     tq._make_quant_config(tq.TQ_FP8)
     calls.clear()
     _call()
@@ -267,8 +267,8 @@ def test_failed_self_check_keeps_the_tensorwise_route(monkeypatch):
 
 def test_a_declined_eager_launch_falls_back_to_the_tensorwise_gemm(monkeypatch):
     # eager_gemm returns None (capture before tuning, a failed launch, an OOM while autotuning): same call, old route.
-    calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok = False)
-    k = _Kernel(monkeypatch, eager_result = None)
+    calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok=False)
+    k = _Kernel(monkeypatch, eager_result=None)
     tq._make_quant_config(tq.TQ_FP8)
     calls.clear()
     got, (a, sa, b, sb, bv) = _call()
@@ -281,7 +281,7 @@ def test_a_declined_eager_launch_falls_back_to_the_tensorwise_gemm(monkeypatch):
 def test_rocm_never_loads_the_kernel(monkeypatch):
     from core import _torchao_stub
 
-    rf._fake_card(monkeypatch, (12, 0), rowwise_ok = False)
+    rf._fake_card(monkeypatch, (12, 0), rowwise_ok=False)
     monkeypatch.setenv(us.UNIT_SCALE_ENV, "fallback")
     k = _Kernel(monkeypatch)
     monkeypatch.setattr(_torchao_stub, "torch_is_rocm", lambda: True)
@@ -302,12 +302,12 @@ def test_rowwise_cards_never_reach_the_kernel(monkeypatch):
         "_triton_cards",
         lambda *a, **k: seen.append(a) or (frozenset(), frozenset(), frozenset(), None),
     )
-    rf._fake_card(monkeypatch, (12, 0), rowwise_ok = True)
+    rf._fake_card(monkeypatch, (12, 0), rowwise_ok=True)
     tq._make_quant_config(tq.TQ_FP8)
     assert us.stats()["installed"] is False
     us.uninstall()
-    rf._fake_card(monkeypatch, (8, 9), rowwise_ok = True)
-    us.install(fast_accum = False)
+    rf._fake_card(monkeypatch, (8, 9), rowwise_ok=True)
+    us.install(fast_accum=False)
     assert us.stats()["installed"] is True and us.fallback_cards() == frozenset()
     assert all(not in_use for in_use, *_ in seen)
 
@@ -320,36 +320,36 @@ def _meta_operands(
     k,
     n,
     *,
-    a_dtype = torch.float8_e4m3fn,
-    col_major = True,
-    bias = None,
+    a_dtype=torch.float8_e4m3fn,
+    col_major=True,
+    bias=None,
 ):
-    a = torch.empty((m, k), device = "meta", dtype = a_dtype)
-    w = torch.empty((n, k), device = "meta", dtype = torch.float8_e4m3fn)
-    b = w.t() if col_major else torch.empty((k, n), device = "meta", dtype = torch.float8_e4m3fn)
-    sa = torch.empty((m, 1), device = "meta")
-    sb = torch.empty((n, 1), device = "meta").t()
-    bv = torch.empty((n,), device = "meta", dtype = torch.bfloat16) if bias else None
+    a = torch.empty((m, k), device="meta", dtype=a_dtype)
+    w = torch.empty((n, k), device="meta", dtype=torch.float8_e4m3fn)
+    b = w.t() if col_major else torch.empty((k, n), device="meta", dtype=torch.float8_e4m3fn)
+    sa = torch.empty((m, 1), device="meta")
+    sb = torch.empty((n, 1), device="meta").t()
+    bv = torch.empty((n,), device="meta", dtype=torch.bfloat16) if bias else None
     return a, sa, b, sb, bv
 
 
 def test_eligible_gate():
     E = tg.eligible
-    a, sa, b, sb, bv = _meta_operands(4608, 3072, 18432, bias = True)
+    a, sa, b, sb, bv = _meta_operands(4608, 3072, 18432, bias=True)
     assert E(a, sa, b, sb, bv, torch.bfloat16) and E(a, sa, b, sb, None, torch.float16)
     assert not E(a, sa, b, sb, bv, torch.float32)
     assert not E(
-        *_meta_operands(77, 3072, 3072, a_dtype = torch.float8_e5m2)[:4], None, torch.bfloat16
+        *_meta_operands(77, 3072, 3072, a_dtype=torch.float8_e5m2)[:4], None, torch.bfloat16
     )
-    assert not E(*_meta_operands(77, 3072, 3072, col_major = False)[:4], None, torch.bfloat16)
+    assert not E(*_meta_operands(77, 3072, 3072, col_major=False)[:4], None, torch.bfloat16)
     a2, sa2, b2, sb2, _ = _meta_operands(77, 3072, 3072)
     assert not E(
         a2.t().contiguous().t(), sa2, b2, sb2, None, torch.bfloat16
     )  # column-major activation
     assert not E(
-        a2, sa2, b2, torch.empty((1, 1), device = "meta"), None, torch.bfloat16
+        a2, sa2, b2, torch.empty((1, 1), device="meta"), None, torch.bfloat16
     )  # tensorwise weight scale
-    assert not E(a2, sa2, b2, sb2, torch.empty((3071,), device = "meta"), torch.bfloat16)
+    assert not E(a2, sa2, b2, sb2, torch.empty((3071,), device="meta"), torch.bfloat16)
     # 32-bit offsets: an output past 2**31 elements keeps the fallback
     big = _meta_operands(80000, 3072, 27648)
     assert not E(*big[:4], None, torch.bfloat16)
@@ -472,10 +472,10 @@ def test_kernel_matches_the_reference_under_the_triton_interpreter(tmp_path):
     env = {**os.environ, "TRITON_INTERPRET": "1", "CUDA_VISIBLE_DEVICES": ""}
     p = subprocess.run(
         [sys.executable, "-I", str(script), str(BACKEND)],
-        capture_output = True,
-        text = True,
-        env = env,
-        timeout = 900,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=900,
     )
     assert p.returncode == 0, (p.stdout + p.stderr)[-4000:]
 
@@ -494,10 +494,10 @@ def test_triton_op_registers_and_traces_with_fake_tensors():
         "ScalarType output_dtype) -> Tensor"
     )
     with FakeTensorMode():
-        a = torch.empty(77, 208, dtype = torch.float8_e4m3fn)
-        w = torch.empty(144, 208, dtype = torch.float8_e4m3fn)
+        a = torch.empty(77, 208, dtype=torch.float8_e4m3fn)
+        w = torch.empty(144, 208, dtype=torch.float8_e4m3fn)
         sa, sb = torch.empty(77, 1), torch.empty(144, 1).t()
-        out = op(a, sa, w.t(), sb, torch.empty(144, dtype = torch.bfloat16), torch.bfloat16)
+        out = op(a, sa, w.t(), sb, torch.empty(144, dtype=torch.bfloat16), torch.bfloat16)
         assert out.shape == (77, 144) and out.dtype == torch.bfloat16
         assert op(a, sa, w.t(), sb, None, torch.float16).dtype == torch.float16
 
@@ -506,7 +506,7 @@ def test_triton_op_registers_and_traces_with_fake_tensors():
 
     a = torch.zeros(77, 208).to(torch.float8_e4m3fn)
     w = torch.zeros(144, 208).to(torch.float8_e4m3fn)
-    g = make_fx(f, tracing_mode = "symbolic")(a, torch.ones(77, 1), w.t(), torch.ones(1, 144))
+    g = make_fx(f, tracing_mode="symbolic")(a, torch.ones(77, 1), w.t(), torch.ones(1, 144))
     assert "unsloth_studio.fp8_rowwise_gemm" in g.code
 
 
@@ -516,18 +516,18 @@ def test_each_accumulate_mode_takes_the_kernel_on_its_own_accuracy_verdict(
 ):
     # Fast and precise accumulate requests are gated separately, eager and traced: a mode whose accuracy check failed
     # keeps the tensorwise cuBLAS GEMM, the other one still takes the kernel.
-    calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok = False)
-    k = _Kernel(monkeypatch, fast = fast_ok, precise = precise_ok)
+    calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok=False)
+    k = _Kernel(monkeypatch, fast=fast_ok, precise=precise_ok)
     tq._make_quant_config(tq.TQ_FP8)
     status = us.gemm_path(0)["triton_gemm"]
-    assert status == _status(True, fast_ok or precise_ok, fast = fast_ok, precise = precise_ok)
+    assert status == _status(True, fast_ok or precise_ok, fast=fast_ok, precise=precise_ok)
     for traced in (False, True):
         _traced_calls(monkeypatch, traced)
         for fast, ok in ((True, fast_ok), (False, precise_ok)):
             calls.clear()
             k.eager.clear()
             k.traced.clear()
-            _call(fast = fast)
+            _call(fast=fast)
             took = k.traced if traced else k.eager
             assert (took == [torch.bfloat16]) is ok and (calls == []) is ok, (traced, fast)
 
@@ -543,20 +543,20 @@ def test_prequant_checkpoint_load_routes_precise_gemms_to_the_kernel(
     # kernel, eager and (sm_12x) traced, exactly like the quantize_ route.
     from core.inference import diffusion_prequant as dp
 
-    calls = rf._fake_card(monkeypatch, cap, rowwise_ok = False)
-    k = _Kernel(monkeypatch, precise = True)
+    calls = rf._fake_card(monkeypatch, cap, rowwise_ok=False)
+    k = _Kernel(monkeypatch, precise=True)
     meta = {"scheme": "fp8"}
     if meta_fast is not None:
         meta["fast_accum"] = meta_fast
     dp._install_fp8_unit_scale_for({"metadata": meta, "state_dict": {}})
     assert us.stats()["installed"] is True and us.fallback_cards() == frozenset({0})
-    assert us.gemm_path(0)["triton_gemm"] == _status(True, compiled, precise = True)
+    assert us.gemm_path(0)["triton_gemm"] == _status(True, compiled, precise=True)
     calls.clear()
-    _call(fast = False)
+    _call(fast=False)
     assert k.eager == [torch.bfloat16] and calls == []
     monkeypatch.setattr(us, "_traced", lambda t: True)
     monkeypatch.setattr(us, "_compiling", lambda: True)
-    _call(fast = False)
+    _call(fast=False)
     if compiled:
         assert k.traced == [torch.bfloat16] and calls == []
     else:
@@ -565,15 +565,15 @@ def test_prequant_checkpoint_load_routes_precise_gemms_to_the_kernel(
 
 def test_traced_call_needs_a_self_checked_dtype(monkeypatch):
     # No launch can run inside a trace, so a dtype the install did not check (fp16 here) keeps the fallback there.
-    calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok = False)
+    calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok=False)
     k = _Kernel(monkeypatch)
     tq._make_quant_config(tq.TQ_FP8)
     calls.clear()
     monkeypatch.setattr(us, "_traced", lambda t: True)
     monkeypatch.setattr(us, "_compiling", lambda: True)
-    _call(out = torch.float16)
+    _call(out=torch.float16)
     assert k.traced == [] and calls == ["tensorwise32"]
-    _call(out = torch.bfloat16)
+    _call(out=torch.bfloat16)
     assert k.traced == [torch.bfloat16]
 
 
@@ -583,7 +583,7 @@ def test_traced_kinds_are_frozen_at_install_and_named_in_the_tag(monkeypatch):
     import torch.compiler.config as ccfg
 
     monkeypatch.setattr(ccfg, "cache_key_tag", "")
-    calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok = False)
+    calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok=False)
     k = _Kernel(monkeypatch)
     tq._make_quant_config(tq.TQ_FP8)
     tag = ccfg.cache_key_tag
@@ -591,7 +591,7 @@ def test_traced_kinds_are_frozen_at_install_and_named_in_the_tag(monkeypatch):
     k.verified.append((0, torch.float16))  # the eager fp16 self-check passed since
     _traced_calls(monkeypatch, True)
     calls.clear()
-    _call(out = torch.float16)
+    _call(out=torch.float16)
     assert k.traced == [] and calls == ["tensorwise32"] and ccfg.cache_key_tag == tag
     _traced_calls(monkeypatch, False)
     us.uninstall()
@@ -599,12 +599,12 @@ def test_traced_kinds_are_frozen_at_install_and_named_in_the_tag(monkeypatch):
     assert ccfg.cache_key_tag.endswith(":kinds=0bf16f+0fp16f")
     assert us.gemm_path(0)["triton_gemm"]["compiled_kinds"] == ["0bf16f", "0fp16f"]
     _traced_calls(monkeypatch, True)
-    _call(out = torch.float16)
+    _call(out=torch.float16)
     assert k.traced == [torch.float16]
 
 
 def test_traced_call_keeps_the_fallback_after_a_launch_failure(monkeypatch):
-    calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok = False)
+    calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok=False)
     k = _Kernel(monkeypatch)
     tq._make_quant_config(tq.TQ_FP8)
     monkeypatch.setattr(tg, "card_failed", lambda index: True)
@@ -615,7 +615,7 @@ def test_traced_call_keeps_the_fallback_after_a_launch_failure(monkeypatch):
 
 
 def test_install_survives_a_failing_kernel_setup(monkeypatch):
-    calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok = False)
+    calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok=False)
     _Kernel(monkeypatch)
 
     def boom(cap):
@@ -662,8 +662,8 @@ def test_autotune_key_tells_apart_what_triton_does():
         def stride(i):
             return a.stride(i)
 
-    bf = torch.empty((3072,), device = "meta", dtype = torch.bfloat16)
-    f32 = torch.empty((3072,), device = "meta", dtype = torch.float32)
+    bf = torch.empty((3072,), device="meta", dtype=torch.bfloat16)
+    f32 = torch.empty((3072,), device="meta", dtype=torch.float32)
     keys = {
         tg._key(_A, sa, b, sb, None, torch.bfloat16),
         tg._key(_A, sa, b, sb, bf, torch.bfloat16),
@@ -678,11 +678,11 @@ def test_autotune_key_tells_apart_what_triton_does():
 
 def test_eligible_bounds_strided_offsets():
     # A row-padded activation view: sizes fit 32 bits, the offsets the kernel forms do not.
-    base = torch.empty((40000, 60000), device = "meta", dtype = torch.float8_e4m3fn)
+    base = torch.empty((40000, 60000), device="meta", dtype=torch.float8_e4m3fn)
     a = base[:, :3072]
-    w = torch.empty((3072, 3072), device = "meta", dtype = torch.float8_e4m3fn)
-    sa = torch.empty((40000, 1), device = "meta")
-    sb = torch.empty((3072, 1), device = "meta").t()
+    w = torch.empty((3072, 3072), device="meta", dtype=torch.float8_e4m3fn)
+    sa = torch.empty((40000, 1), device="meta")
+    sb = torch.empty((3072, 1), device="meta").t()
     assert a.numel() < 2**31 and (a.shape[0] - 1) * a.stride(0) > 2**31
     assert not tg.eligible(a, sa, w.t(), sb, None, torch.bfloat16)
     assert tg.eligible(a.contiguous(), sa, w.t(), sb, None, torch.bfloat16)
@@ -695,14 +695,14 @@ class _Deferred:
         self,
         monkeypatch,
         *,
-        bf16_oom = True,
-        precise_oom = False,
+        bf16_oom=True,
+        precise_oom=False,
     ):
         self.bf16_ok, self.precise_ok = not bf16_oom, not precise_oom
         self.bf16_calls, self.precise_calls = [], []
         self.capturing = False
         self.precise_known = set()
-        monkeypatch.setattr(us, "_TRITON_RETRY_S", 0.0, raising = False)
+        monkeypatch.setattr(us, "_TRITON_RETRY_S", 0.0, raising=False)
 
         def verify(index, dt):
             self.bf16_calls.append((index, dt))
@@ -716,14 +716,14 @@ class _Deferred:
 
         monkeypatch.setattr(tg, "verify", verify)
         monkeypatch.setattr(tg, "verified", lambda index, dt: self.bf16_ok and dt == torch.bfloat16)
-        monkeypatch.setattr(tg, "check_pending", lambda index, dt: not self.bf16_ok, raising = False)
+        monkeypatch.setattr(tg, "check_pending", lambda index, dt: not self.bf16_ok, raising=False)
         monkeypatch.setattr(tg, "verify_accuracy", verify_accuracy)
         monkeypatch.setattr(tg, "accurate", lambda index, dt, fast: index in self.precise_known)
         monkeypatch.setattr(
             tg,
             "accuracy_pending",
             lambda index: self.bf16_ok and index not in self.precise_known,
-            raising = False,
+            raising=False,
         )
         monkeypatch.setattr(tg, "_capturing", lambda device: self.capturing)
 
@@ -741,7 +741,7 @@ def test_oom_deferred_self_check_retries_from_an_eager_call(monkeypatch):
     import torch.compiler.config as ccfg
 
     monkeypatch.setattr(ccfg, "cache_key_tag", "")
-    calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok = False)
+    calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok=False)
     k = _Kernel(monkeypatch)
     d = _Deferred(monkeypatch)
     tq._make_quant_config(tq.TQ_FP8)
@@ -756,7 +756,7 @@ def test_oom_deferred_self_check_retries_from_an_eager_call(monkeypatch):
     _call()
     assert k.eager == [torch.bfloat16] and calls == []
     # graphs traced from here on keep the fallback until the next install
-    assert us.gemm_path(0)["triton_gemm"] == _status(True, False, precise = True)
+    assert us.gemm_path(0)["triton_gemm"] == _status(True, False, precise=True)
     assert ccfg.cache_key_tag == fallback_tag
     _traced_calls(monkeypatch, True)
     calls.clear()
@@ -765,7 +765,7 @@ def test_oom_deferred_self_check_retries_from_an_eager_call(monkeypatch):
     _traced_calls(monkeypatch, False)
     # The next install (the next load) rebuilds the dispatcher: compiled path and its cache tag.
     us.install()
-    assert us.gemm_path(0)["triton_gemm"] == _status(True, True, precise = True)
+    assert us.gemm_path(0)["triton_gemm"] == _status(True, True, precise=True)
     assert ccfg.cache_key_tag == (
         f"{fallback_tag}:gemm=triton-0-{tg.source_digest()}:kinds=0bf16f+0bf16p"
     )
@@ -775,7 +775,7 @@ def test_oom_deferred_self_check_retries_from_an_eager_call(monkeypatch):
 
 
 def test_deferred_self_check_never_retries_inside_a_capture_or_a_trace(monkeypatch):
-    calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok = False)
+    calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok=False)
     k = _Kernel(monkeypatch)
     d = _Deferred(monkeypatch)
     tq._make_quant_config(tq.TQ_FP8)
@@ -794,10 +794,10 @@ def test_deferred_self_check_never_retries_inside_a_capture_or_a_trace(monkeypat
 
 
 def test_deferred_self_check_backs_off_between_retries(monkeypatch):
-    rf._fake_card(monkeypatch, (12, 0), rowwise_ok = False)
+    rf._fake_card(monkeypatch, (12, 0), rowwise_ok=False)
     _Kernel(monkeypatch)
     d = _Deferred(monkeypatch)
-    monkeypatch.setattr(us, "_TRITON_RETRY_S", 3600.0, raising = False)
+    monkeypatch.setattr(us, "_TRITON_RETRY_S", 3600.0, raising=False)
     tq._make_quant_config(tq.TQ_FP8)
     for _ in range(5):
         _call()
@@ -810,43 +810,43 @@ def test_oom_deferred_accuracy_check_retries_from_an_eager_call(monkeypatch):
     import torch.compiler.config as ccfg
 
     monkeypatch.setattr(ccfg, "cache_key_tag", "")
-    calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok = False)
+    calls = rf._fake_card(monkeypatch, (12, 0), rowwise_ok=False)
     k = _Kernel(monkeypatch)
-    d = _Deferred(monkeypatch, bf16_oom = False, precise_oom = True)
+    d = _Deferred(monkeypatch, bf16_oom=False, precise_oom=True)
     tq._make_quant_config(tq.TQ_FP8)
     tag = "unsloth_fp8_unit_scale=256:rowwise-missing=0:acc32=0"
     assert ccfg.cache_key_tag == tag
-    assert us.gemm_path(0)["triton_gemm"] == _status(True, False, fast = False)
+    assert us.gemm_path(0)["triton_gemm"] == _status(True, False, fast=False)
     for fast in (True, False):
         calls.clear()
-        _call(fast = fast)
+        _call(fast=fast)
         assert calls == ["tensorwise32"] and k.eager == []
     d.passes()
     calls.clear()
-    _call(fast = False)
+    _call(fast=False)
     assert k.eager == [torch.bfloat16] and calls == []
     # A GEMM traced now keeps the fallback the cache tag names; the next install moves both.
     _traced_calls(monkeypatch, True)
     for fast in (True, False):
         calls.clear()
-        _call(fast = fast)
+        _call(fast=fast)
         assert k.traced == [] and calls == ["tensorwise32"]
     _traced_calls(monkeypatch, False)
     us.install()
     assert ccfg.cache_key_tag == f"{tag}:gemm=triton-0-{tg.source_digest()}:kinds=0bf16f+0bf16p"
     _traced_calls(monkeypatch, True)
-    _call(fast = False)
-    _call(fast = True)
+    _call(fast=False)
+    _call(fast=True)
     assert k.traced == [torch.bfloat16, torch.bfloat16]
 
 
 def test_a_real_self_check_failure_is_not_retried(monkeypatch):
-    rf._fake_card(monkeypatch, (12, 0), rowwise_ok = False)
+    rf._fake_card(monkeypatch, (12, 0), rowwise_ok=False)
     _Kernel(monkeypatch)
     d = _Deferred(monkeypatch)
     tq._make_quant_config(tq.TQ_FP8)
     monkeypatch.setattr(
-        tg, "check_pending", lambda index, dt: False, raising = False
+        tg, "check_pending", lambda index, dt: False, raising=False
     )  # a mismatch verdict, cached
     _call()
     _call()
@@ -859,8 +859,8 @@ def test_a_real_self_check_failure_is_not_retried(monkeypatch):
 def _accuracy_env(
     monkeypatch,
     *,
-    shapes = ((48, 3072, 64), (48, 9216, 64)),
-    fp32_out = True,
+    shapes=((48, 3072, 64), (48, 9216, 64)),
+    fp32_out=True,
 ):
     import contextlib
 
@@ -918,14 +918,14 @@ def test_accuracy_shapes_are_production_gemms():
     "kernel_err,fast_err,precise_err,want",
     [
         # 2.9x cuBLAS precise (the Spark residue ratio) but far under every floor: all kinds pass.
-        (2.9e-7, 1e-7, 1e-7, dict(bf16f = True, bf16p = True, fp16f = True, fp16p = True)),
+        (2.9e-7, 1e-7, 1e-7, dict(bf16f=True, bf16p=True, fp16f=True, fp16p=True)),
         # Over the fp16 floor and 1.05x cuBLAS precise, under cuBLAS fast and the bf16 floor.
-        (2e-5, 1e-4, 1e-6, dict(bf16f = True, bf16p = True, fp16f = True, fp16p = False)),
+        (2e-5, 1e-4, 1e-6, dict(bf16f=True, bf16p=True, fp16f=True, fp16p=False)),
         # Above both floors: the 1.05x rule decides, per accumulate mode.
-        (1.04e-4, 1e-3, 1e-4, dict(bf16f = True, bf16p = True, fp16f = True, fp16p = True)),
-        (1.2e-4, 1e-3, 1e-4, dict(bf16f = True, bf16p = False, fp16f = True, fp16p = False)),
+        (1.04e-4, 1e-3, 1e-4, dict(bf16f=True, bf16p=True, fp16f=True, fp16p=True)),
+        (1.2e-4, 1e-3, 1e-4, dict(bf16f=True, bf16p=False, fp16f=True, fp16p=False)),
         # A kernel off by a quarter of a bf16 ulp: nothing ships.
-        (1e-3, 1e-4, 1e-6, dict(bf16f = False, bf16p = False, fp16f = False, fp16p = False)),
+        (1e-3, 1e-4, 1e-6, dict(bf16f=False, bf16p=False, fp16f=False, fp16p=False)),
     ],
 )
 def test_accuracy_gate_compares_with_the_existing_path_per_kind(
@@ -978,7 +978,7 @@ def test_accuracy_gate_passes_fp32_accumulation_and_fails_a_14_bit_accumulator(m
 
 
 def test_accuracy_gate_compares_with_a_bf16_accumulator_where_fp32_out_is_missing(monkeypatch):
-    run, _ = _accuracy_env(monkeypatch, fp32_out = False)
+    run, _ = _accuracy_env(monkeypatch, fp32_out=False)
     info = run(_exact, lambda a, b, fast: _exact(a, b))
     assert info["existing_acc"] == "bfloat16" and all(info["ok"].values())
 
@@ -1018,9 +1018,9 @@ def verdict_cache(monkeypatch, tmp_path):
         "driver": "nvrm580.95",
         "torch": "2.9.0",
     }
-    monkeypatch.delenv("UNSLOTH_DIFFUSION_PROBE_CACHE", raising = False)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_PROBE_CACHE", raising=False)
     monkeypatch.setattr(pc, "_cache_file", lambda: tmp_path / "diffusion_quant_probe.json")
-    monkeypatch.setattr(pc, "fingerprint", lambda card: dict(fp, card = card))
+    monkeypatch.setattr(pc, "fingerprint", lambda card: dict(fp, card=card))
     monkeypatch.setattr(tg, "_persisted", _REAL_PERSISTED)
     monkeypatch.setattr(tg, "_persist", _REAL_PERSIST)
 
@@ -1031,7 +1031,7 @@ def verdict_cache(monkeypatch, tmp_path):
 
     new_process()
     return types.SimpleNamespace(
-        fp = fp, new_process = new_process, path = tmp_path / "diffusion_fp8_triton_gemm.json"
+        fp=fp, new_process=new_process, path=tmp_path / "diffusion_fp8_triton_gemm.json"
     )
 
 
@@ -1069,13 +1069,14 @@ def test_accuracy_verdict_cache_key_change_is_a_miss(monkeypatch, verdict_cache,
     if change == "driver":
         verdict_cache.fp["driver"] = "nvrm590.10"
     elif change == "gpu":
-        verdict_cache.fp.update(gpu_name = "NVIDIA GeForce RTX 4090", capability = "8.9")
+        verdict_cache.fp.update(gpu_name="NVIDIA GeForce RTX 4090", capability="8.9")
     elif change == "torch":
         verdict_cache.fp["torch"] = "2.10.0"
     elif change == "shapes":
         monkeypatch.setattr(tg, "_ACC_SHAPES", ((48, 3072, 64),))
     elif change == "source":
         from core.inference import diffusion_probe_cache as pc
+
         monkeypatch.setattr(pc.Namespace, "_source_digest", lambda self: "edited")
     else:
         us._FP32_OUT[0] = False  # the tensorwise path it was measured against changed
@@ -1100,7 +1101,7 @@ def test_accuracy_verdict_cache_never_stores_an_error_or_an_oom(monkeypatch, ver
 
 def test_accuracy_verdict_cache_ignores_a_corrupt_file(monkeypatch, verdict_cache):
     run, seen = _accuracy_env(monkeypatch)
-    verdict_cache.path.write_text("{not json", encoding = "utf-8")
+    verdict_cache.path.write_text("{not json", encoding="utf-8")
     info = run(_exact, lambda a, b, fast: _exact(a, b))
     assert seen and all(info["ok"].values())
     verdict_cache.new_process()
@@ -1294,9 +1295,9 @@ def test_triton_below_the_floor_keeps_the_fallback(tmp_path):
     script.write_text(_OLD_TRITON)
     p = subprocess.run(
         [sys.executable, "-I", str(script), str(BACKEND)],
-        capture_output = True,
-        text = True,
-        timeout = 300,
+        capture_output=True,
+        text=True,
+        timeout=300,
     )
     assert p.returncode == 0 and "OK" in p.stdout, (p.stdout + p.stderr)[-4000:]
 
@@ -1345,17 +1346,17 @@ def test_epilogue_ptx_rounds_to_nearest_without_ftz_or_fma(tmp_path):
     env.pop("TRITON_INTERPRET", None)
     p = subprocess.run(
         [sys.executable, "-I", str(script), str(BACKEND)],
-        capture_output = True,
-        text = True,
-        env = env,
-        timeout = 900,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=900,
     )
     assert p.returncode == 0, (p.stdout + p.stderr)[-4000:]
 
 
 def test_eager_output_allocation_oom_propagates_on_an_untuned_shape(monkeypatch):
     if not tg.available():
-        pytest.skip("no triton")
+        pytest.skip(reason="Triton is not importable here, so the fused fp8 GEMM cannot launch")
     monkeypatch.setattr(tg, "_capturing", lambda device: False)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setitem(tg._STATE, "failed", {})
@@ -1395,15 +1396,15 @@ def test_eager_output_allocation_oom_propagates_on_an_untuned_shape(monkeypatch)
 def test_capture_key_splits_triton_specializations():
     # Each is its own Triton binary: a warm launch of one must not admit the other into a graph capture.
     m, k, n = 64, 256, 64
-    a = torch.zeros((m, k), dtype = torch.float8_e4m3fn)
-    b = torch.zeros((n, k), dtype = torch.float8_e4m3fn).t()
+    a = torch.zeros((m, k), dtype=torch.float8_e4m3fn)
+    b = torch.zeros((n, k), dtype=torch.float8_e4m3fn).t()
     sb = torch.ones((1, n))
     sa_one = torch.ones((m, 1))
     sa_sixteen = torch.ones((m, 16))[:, :1]
     assert sa_one.stride(0) == 1 and sa_sixteen.stride(0) == 16
     key = lambda a, sa: tg._key(a, sa, b, sb, None, torch.bfloat16)  # noqa: E731
     assert key(a, sa_one) != key(a, sa_sixteen)
-    flat = torch.zeros((m * k + 16,), dtype = torch.float8_e4m3fn)
+    flat = torch.zeros((m * k + 16,), dtype=torch.float8_e4m3fn)
     aligned = flat[: m * k].view(m, k)
     offset = flat[1 : 1 + m * k].view(m, k)
     assert aligned.data_ptr() % 16 == 0 and offset.data_ptr() % 16 != 0
