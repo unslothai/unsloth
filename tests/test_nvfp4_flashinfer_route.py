@@ -1,0 +1,224 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+# Opt-in FlashInfer W4A16 forward for decode-sized NVFP4 rows on sm_120. CPU: routing, the 128x4 scale swizzle and
+# the operand plumbing (a stand-in mm_bf16_fp4 that undoes the swizzle); sm_120 GPU: parity with dense FlashInfer.
+import importlib.util
+import os
+import types
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+
+@pytest.fixture
+def N(monkeypatch):
+    os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
+    from unsloth.kernels import nvfp4
+
+    monkeypatch.setattr(nvfp4, "_IS_HIP", False)
+    monkeypatch.setattr(nvfp4, "_fused_env", lambda: ("auto", None))
+    monkeypatch.setattr(nvfp4, "_FLASHINFER_CACHE", {})
+    return nvfp4
+
+
+def _unswizzle(sf, n, k_sf):
+    # flashinfer.gemm.gemm_bf16_fp4._unswizzle_sf_128x4 (FlashInfer 0.7.6), the layout FlashInfer reads.
+    pad = (k_sf + 3) // 4
+    rows = torch.arange(n)[:, None]
+    cols = torch.arange(k_sf)[None, :]
+    offset = (
+        ((rows // 128) * pad + cols // 4) * 512
+        + (rows % 32) * 16
+        + ((rows % 128) // 32) * 4
+        + (cols % 4)
+    )
+    return sf.view(torch.uint8).reshape(-1)[offset]
+
+
+def _weight(
+    n,
+    k,
+    gs = 7.3,
+    seed = 0,
+):
+    g = torch.Generator().manual_seed(seed)
+    packed = torch.randint(0, 256, (n, k // 2), dtype = torch.uint8, generator = g)
+    scale = (torch.rand(n, k // 16, generator = g) * 3 + 0.01).to(torch.float8_e4m3fn)
+    return packed, scale, torch.tensor([gs])
+
+
+def _fake_mm(N, calls):
+    def mm_bf16_fp4(a, b, sf, alpha, backend):
+        calls.append(backend)
+        n, k = b.shape[0], b.shape[1] * 2
+        scale = _unswizzle(sf, n, k // 16).view(torch.float8_e4m3fn)
+        W = N._nvfp4_dequantize_torch(b, scale, torch.ones(1), torch.float32)
+        return ((a.float() @ W.t()) * alpha).to(a.dtype)
+
+    return mm_bf16_fp4
+
+
+@pytest.mark.parametrize("n, k", [(128, 128), (256, 4096), (384, 2048), (100, 48)])
+def test_swizzle_is_the_inverse_of_flashinfer_layout(N, n, k):
+    _, scale, _ = _weight(n, k)
+    sf = N._swizzle_128x4(scale, n, k // 16)
+    assert sf.numel() == ((n + 127) // 128) * ((k // 16 + 3) // 4) * 512
+    assert torch.equal(_unswizzle(sf, n, k // 16), scale.view(torch.uint8))
+
+
+@pytest.mark.parametrize("M", [1, 4, 16])
+def test_operands_reproduce_the_dense_forward(N, monkeypatch, M):
+    calls = []
+    monkeypatch.setattr(N, "_FLASHINFER", _fake_mm(N, calls))
+    packed, scale, gs = _weight(256, 512)
+    X = torch.randn(M, 512)
+    Y = N._nvfp4_matmul_fwd_flashinfer(X, packed, scale, gs)
+    ref = X @ N._nvfp4_dequantize_torch(packed, scale, gs, torch.float32).t()
+    assert calls == ["cute-dsl-native"]
+    torch.testing.assert_close(Y, ref, rtol = 1e-5, atol = 1e-4)
+
+
+def test_a_flashinfer_refusal_turns_the_route_off(N, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise ValueError("unsupported")
+
+    monkeypatch.setattr(N, "_FLASHINFER", refuse)
+    packed, scale, gs = _weight(128, 256)
+    assert N._nvfp4_matmul_fwd_flashinfer(torch.randn(2, 256), packed, scale, gs) is None
+    assert N._flashinfer_mm() is False
+
+
+def test_operands_are_cached_and_rebuilt_on_in_place_writes(N):
+    packed, scale, gs = _weight(128, 256)
+    first = N._flashinfer_operands(packed, scale, gs)
+    assert N._flashinfer_operands(packed, scale, gs) is first
+    gs.mul_(2.0)
+    second = N._flashinfer_operands(packed, scale, gs)
+    assert second is not first
+    torch.testing.assert_close(second[1], 1.0 / gs)
+    scale.copy_((scale.float() * 0.5).to(torch.float8_e4m3fn))
+    third = N._flashinfer_operands(packed, scale, gs)
+    assert torch.equal(_unswizzle(third[0], 128, 16), scale.view(torch.uint8))
+    # Replaced operands stay alive while the scales do (a captured CUDA graph may still read them).
+    retired = N._FLASHINFER_CACHE[id(scale)][5]
+    assert retired[0] is first and retired[1] is second
+
+
+@pytest.mark.parametrize("gs", [0.0, float("inf"), float("nan")])
+def test_bad_global_scale_stays_dense(N, gs):
+    packed, scale, g = _weight(128, 256, gs = gs)
+    assert N._flashinfer_operands(packed, scale, g) is None
+
+
+def test_nan_block_scale_stays_dense(N):
+    packed, scale, gs = _weight(128, 256)
+    scale.view(torch.uint8)[3, 2] = 0x7F
+    assert N._flashinfer_operands(packed, scale, gs) is None
+
+
+def _rows(
+    rows,
+    width,
+    dtype = torch.bfloat16,
+):
+    t = torch.zeros((rows, width), dtype = dtype)
+    return types.SimpleNamespace(
+        is_cuda = True,
+        get_device = lambda: 0,
+        numel = t.numel,
+        dtype = t.dtype,
+        shape = t.shape,
+        device = t.device,
+    )
+
+
+def _route(
+    N,
+    monkeypatch,
+    rows = 1,
+    cap = (12, 0),
+    dtype = torch.bfloat16,
+    mode = "auto",
+    n = 256,
+    k = 512,
+    available = True,
+    weight = None,
+):
+    monkeypatch.setattr(N, "_FLASHINFER", (lambda *a, **kw: None) if available else False)
+    monkeypatch.setattr(N, "_fused_env", lambda: (mode, None))
+    monkeypatch.setattr(N, "_device_capability", lambda index: cap)
+    packed, scale, gs = weight or _weight(n, k)
+    return N._flashinfer_ok(_rows(rows, k, dtype), packed, scale, gs)
+
+
+def test_routes_decode_rows_on_sm120(N, monkeypatch):
+    assert _route(N, monkeypatch, rows = 1)
+    assert _route(N, monkeypatch, rows = 16)
+    assert _route(N, monkeypatch, cap = (12, 1))
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"rows": 17},
+        {"cap": (10, 0)},
+        {"cap": (8, 9)},
+        {"dtype": torch.float16},
+        {"mode": "0"},
+        {"available": False},
+        {"n": 192},
+        {"k": 192},
+    ],
+    ids = lambda kw: "-".join(f"{a}={b}" for a, b in kw.items()),
+)
+def test_everything_else_keeps_the_triton_or_dense_path(N, monkeypatch, kw):
+    assert not _route(N, monkeypatch, **kw)
+
+
+def test_float32_block_scales_keep_the_triton_path(N, monkeypatch):
+    packed, scale, gs = _weight(256, 512)
+    assert not _route(N, monkeypatch, weight = (packed, scale.float(), gs))
+
+
+def test_off_unless_opted_in(N, monkeypatch):
+    monkeypatch.setattr(N, "_FLASHINFER", None)
+    monkeypatch.delenv("UNSLOTH_NVFP4_FLASHINFER", raising = False)
+    assert N._flashinfer_mm() is False
+
+
+def test_opt_in_without_flashinfer_installed_is_off(N, monkeypatch):
+    monkeypatch.setattr(N, "_FLASHINFER", None)
+    monkeypatch.setenv("UNSLOTH_NVFP4_FLASHINFER", "1")
+    if importlib.util.find_spec("flashinfer") is not None:
+        pytest.skip("flashinfer is installed")
+    assert N._flashinfer_mm() is False
+
+
+def _has_sm120_flashinfer():
+    if not torch.cuda.is_available() or torch.version.hip is not None:
+        return False
+    if torch.cuda.get_device_capability() not in ((12, 0), (12, 1)):
+        return False
+    try:
+        from flashinfer import mm_bf16_fp4  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not _has_sm120_flashinfer(), reason = "needs sm_120 / sm_121 and FlashInfer")
+@pytest.mark.parametrize("M", [1, 2, 7, 16, 17])
+@pytest.mark.parametrize("n, k", [(1024, 4096), (4096, 12288), (12288, 4096)])
+def test_sm120_matches_dense(N, monkeypatch, M, n, k):
+    monkeypatch.setattr(N, "_FLASHINFER", None)
+    monkeypatch.setenv("UNSLOTH_NVFP4_FLASHINFER", "1")
+    packed, scale, gs = (t.cuda() for t in _weight(n, k, gs = 7.3, seed = M))
+    X = torch.randn(3, M, k, device = "cuda", dtype = torch.bfloat16)[1]
+    before = N._FLASHINFER_CALLS["fwd"]
+    Y = N._nvfp4_matmul_fwd(X, packed, scale, gs)
+    ref = X.float() @ N._nvfp4_dequantize_torch(packed, scale, gs, torch.float32).t()
+    assert N._FLASHINFER_CALLS["fwd"] == before + (M <= 16)
+    err = (Y.float() - ref).norm() / ref.norm()
+    assert err < 1e-2, err
