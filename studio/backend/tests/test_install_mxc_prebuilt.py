@@ -90,7 +90,7 @@ def _serve(
     monkeypatch.setattr(installer.mxc_runtime, "selected_pin", lambda: pin)
     monkeypatch.setattr(installer.mxc_runtime, "target_pin", lambda: pin)
     monkeypatch.setattr(
-        installer, "_download", lambda destination, _pin: destination.write_bytes(archive)
+        installer, "_download", lambda destination, *_: destination.write_bytes(archive)
     )
     return pin
 
@@ -192,7 +192,7 @@ def test_matching_install_is_reused_without_download(tmp_path, monkeypatch, offi
     monkeypatch.setattr(
         installer,
         "_download",
-        lambda _destination, _pin: pytest.fail("verified installation was downloaded again"),
+        lambda _destination, *_: pytest.fail("verified installation was downloaded again"),
     )
     assert installer.install_mxc_release(install_dir) is False
 
@@ -290,7 +290,7 @@ def test_non_windows_host_never_downloads(tmp_path, monkeypatch):
     monkeypatch.setattr(
         installer,
         "_download",
-        lambda _destination, _pin: pytest.fail("non-Windows installer attempted a download"),
+        lambda _destination, *_: pytest.fail("non-Windows installer attempted a download"),
     )
     with pytest.raises(installer.MxcInstallError, match = "Windows-only"):
         installer.install_mxc_release(tmp_path / "installed")
@@ -654,7 +654,7 @@ def test_a_candidate_that_fails_qualification_never_replaces_the_working_runtime
     archive = _archive([(_EXEC_MEMBER, newer, stat.S_IFREG | 0o644)])
     candidate = _pin(archive, {("x86_64", "exec"): newer}, version = "9.9.10")
     monkeypatch.setattr(
-        installer, "_download", lambda destination, _pin: destination.write_bytes(archive)
+        installer, "_download", lambda destination, *_: destination.write_bytes(archive)
     )
     seen = []
 
@@ -844,7 +844,7 @@ def test_a_failed_replay_leaves_the_retiring_runtime_installed(
     archive = _archive([(_EXEC_MEMBER, newer, stat.S_IFREG | 0o644)])
     candidate = _pin(archive, {("x86_64", "exec"): newer}, version = "9.9.10")
     monkeypatch.setattr(
-        installer, "_download", lambda destination, _pin: destination.write_bytes(archive)
+        installer, "_download", lambda destination, *_: destination.write_bytes(archive)
     )
     with pytest.raises(installer.MxcInstallError):
         installer.install_mxc_release(install_dir, candidate)
@@ -1006,15 +1006,41 @@ def _served_pin(payload):
     )
 
 
-def _fake_registry(monkeypatch, responses):
+class _Response(io.BytesIO):
+    def __init__(
+        self,
+        body,
+        length = "auto",
+    ):
+        super().__init__(body)
+        self.served = 0
+        self.headers = (
+            {}
+            if length is None
+            else {"Content-Length": str(len(body)) if length == "auto" else length}
+        )
+
+    def read(self, size = -1):
+        chunk = super().read(size)
+        self.served += len(chunk)
+        return chunk
+
+
+def _fake_registry(
+    monkeypatch,
+    responses,
+    timeouts = None,
+):
     requested = []
 
     def fake_urlopen(request, timeout):
         requested.append(request.full_url)
+        if timeouts is not None:
+            timeouts.append(timeout)
         reply = responses[request.full_url.split("@microsoft/")[0]]
         if isinstance(reply, Exception):
             raise reply
-        return io.BytesIO(reply)
+        return reply if isinstance(reply, _Response) else _Response(reply)
 
     monkeypatch.setattr(installer.urllib.request, "urlopen", fake_urlopen)
     return requested
@@ -1027,7 +1053,7 @@ def test_download_uses_the_mirror_alone_when_it_serves_the_pinned_archive(
     pin = _served_pin(b"archive")
     requested = _fake_registry(monkeypatch, {"https://mirror.example/npm/": b"archive"})
     destination = tmp_path / "mxc.tgz"
-    installer._download(destination, pin)
+    installer._download_verified(destination, pin)
     assert destination.read_bytes() == b"archive"
     assert requested == [_tarball("https://mirror.example/npm/", pin)]
 
@@ -1050,7 +1076,7 @@ def test_download_falls_back_to_the_public_registry(
         monkeypatch, {"https://mirror.example/npm/": mirror_reply, _PUBLIC: b"archive"}
     )
     destination = tmp_path / "mxc.tgz"
-    installer._download(destination, pin)
+    installer._download_verified(destination, pin)
     assert destination.read_bytes() == b"archive"
     assert requested == [_tarball("https://mirror.example/npm/", pin), _tarball(_PUBLIC, pin)]
 
@@ -1072,7 +1098,7 @@ def test_a_malformed_mirror_falls_back_and_reports_every_failed_source(
     monkeypatch.setattr(installer.urllib.request, "urlopen", fake_urlopen)
     destination = tmp_path / "mxc.tgz"
     with pytest.raises(installer.MxcInstallError) as raised:
-        installer._download(destination, _served_pin(b"archive"))
+        installer._download_verified(destination, _served_pin(b"archive"))
     assert registry.rstrip("/") + "/: " in str(raised.value)
     assert "https://registry.npmjs.org/: <urlopen error blocked>" in str(raised.value)
     assert not destination.exists()
@@ -1089,8 +1115,52 @@ def test_download_failures_never_echo_mirror_credentials(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(installer.urllib.request, "urlopen", fake_urlopen)
     with pytest.raises(installer.MxcInstallError) as raised:
-        installer._download(tmp_path / "mxc.tgz", _served_pin(b"archive"))
+        installer._download_verified(tmp_path / "mxc.tgz", _served_pin(b"archive"))
     message = str(raised.value)
     assert "s3cr3t-token" not in message
     assert "https://***@mirror.example/npm/: " in message
     assert "https://registry.npmjs.org/: <urlopen error blocked>" in message
+
+
+def test_the_mirror_gets_a_short_timeout_only_while_a_fallback_remains(
+    tmp_path, monkeypatch, no_registry_env
+):
+    pin = _served_pin(b"archive")
+    timeouts = []
+    _fake_registry(monkeypatch, {_PUBLIC: b"archive"}, timeouts)
+    installer._download_verified(tmp_path / "public.tgz", pin)
+    monkeypatch.setenv("NPM_CONFIG_REGISTRY", "https://mirror.example/npm/")
+    _fake_registry(
+        monkeypatch,
+        {"https://mirror.example/npm/": TimeoutError("timed out"), _PUBLIC: b"archive"},
+        timeouts,
+    )
+    installer._download_verified(tmp_path / "fallback.tgz", pin)
+    assert timeouts == [
+        installer._LAST_SOURCE_TIMEOUT_S,
+        installer._MIRROR_TIMEOUT_S,
+        installer._LAST_SOURCE_TIMEOUT_S,
+    ]
+    assert installer._MIRROR_TIMEOUT_S < installer._LAST_SOURCE_TIMEOUT_S
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        _Response(b"archive", length = "9"),
+        _Response(b"archive" * 1000, length = None),
+    ],
+    ids = ["wrong_content_length", "oversized_body"],
+)
+def test_a_wrong_sized_body_is_rejected_without_reading_it_all(
+    tmp_path, monkeypatch, no_registry_env, reply
+):
+    monkeypatch.setenv("NPM_CONFIG_REGISTRY", "https://mirror.example/npm/")
+    requested = _fake_registry(
+        monkeypatch, {"https://mirror.example/npm/": reply, _PUBLIC: b"archive"}
+    )
+    destination = tmp_path / "mxc.tgz"
+    installer._download_verified(destination, _served_pin(b"archive"))
+    assert destination.read_bytes() == b"archive"
+    assert reply.served <= len(b"archive") + 1
+    assert [url.startswith(_PUBLIC) for url in requested] == [False, True]

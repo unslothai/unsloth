@@ -56,20 +56,35 @@ def _redacted(text: str, url: str) -> str:
     return text
 
 
-def _download(destination: Path, pin: mxc_runtime.MxcPin) -> None:
+# A mirror with the public registry behind it gets less time per socket operation: a mirror
+# that drops packets must not stall setup for long before the fallback.
+_MIRROR_TIMEOUT_S = 20
+_LAST_SOURCE_TIMEOUT_S = 60
+
+
+def _download(destination: Path, url: str, size: int, timeout: float) -> None:
+    request = urllib.request.Request(url, headers = {"User-Agent": "unsloth-studio-mxc-prebuilt"})
+    with urllib.request.urlopen(request, timeout = timeout) as response:
+        announced = response.headers.get("Content-Length")
+        if announced is not None and announced.strip() != str(size):
+            raise MxcInstallError(f"served {announced} bytes, expected {size}")
+        with destination.open("wb") as out:
+            # One byte past the pin is enough to reject an oversized body without reading it all.
+            remaining = size + 1
+            while remaining and (chunk := response.read(min(1024 * 1024, remaining))):
+                out.write(chunk)
+                remaining -= len(chunk)
+            out.flush()
+            os.fsync(out.fileno())
+
+
+def _download_verified(destination: Path, pin: mxc_runtime.MxcPin) -> None:
+    urls = pin.urls
     failures = []
-    for url in pin.urls:
+    for index, url in enumerate(urls):
+        timeout = _LAST_SOURCE_TIMEOUT_S if index == len(urls) - 1 else _MIRROR_TIMEOUT_S
         try:
-            request = urllib.request.Request(
-                url, headers = {"User-Agent": "unsloth-studio-mxc-prebuilt"}
-            )
-            with (
-                urllib.request.urlopen(request, timeout = 60) as response,
-                destination.open("wb") as out,
-            ):
-                shutil.copyfileobj(response, out, length = 1024 * 1024)
-                out.flush()
-                os.fsync(out.fileno())
+            _download(destination, url, pin.archive_size, timeout)
             _verify_archive(destination, pin)
             return
         # ValueError / HTTPException: malformed registry URL (no scheme, bad port).
@@ -293,8 +308,7 @@ def install_mxc_release(
         stage = Path(tempfile.mkdtemp(prefix = f".{install_dir.name}-", dir = install_dir.parent))
         try:
             archive = stage / ".mxc-sdk.tgz"
-            _download(archive, pin)
-            _verify_archive(archive, pin)
+            _download_verified(archive, pin)
             try:
                 with tarfile.open(archive, "r:gz") as bundle:
                     for target, entry in _validate_archive_entries(bundle, pin).items():
