@@ -71,3 +71,17 @@ def test_live_an_approved_call_cannot_reach_what_the_card_did_not_name(layout):
     assert "done" in out
     assert "OTHER-ROW" not in out
     assert "SECRET-KEY" not in out
+
+
+def test_live_an_approved_rm_removes_the_named_host_file(layout):
+    _home, data, _workdir = layout
+    _run(f"rm {data}/other.csv", True)
+    assert not (data / "other.csv").exists()
+    assert (data / "sales.csv").exists()
+
+
+def test_live_an_approved_host_binary_runs(layout):
+    _home, data, _workdir = layout
+    tool = data / "mytool"
+    shutil.copy2(shutil.which("echo") or "/bin/echo", tool)
+    assert "TOOL-RAN" in _run(f"{tool} TOOL-RAN", True)

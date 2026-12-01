@@ -85,7 +85,10 @@ def test_an_approved_read_file_is_a_read_only_literal(host):
     target = host["data"] / "sales.csv"
     target.write_text("x")
     profile = host["render"](read = (str(target),))
-    assert _rules_naming(profile, target) == {("(allow file-read* file-test-existence", "literal")}
+    assert _rules_naming(profile, target) == {
+        ("(allow file-read* file-test-existence", "literal"),
+        ("(allow file-map-executable", "literal"),
+    }
     # The parent gets traversal metadata only, never a listing.
     assert _rules_naming(profile, host["data"]) == {("(allow file-read-metadata", "literal")}
     assert all(not line.startswith(_WRITE) for line in _lines_naming(profile, target))
@@ -96,6 +99,8 @@ def test_an_approved_read_folder_is_a_subpath(host):
     assert _rules_naming(profile, host["data"]) == {
         ("(allow file-read* file-test-existence", "literal"),
         ("(allow file-read* file-test-existence", "subpath"),
+        ("(allow file-map-executable", "literal"),
+        ("(allow file-map-executable", "subpath"),
     }
 
 
@@ -109,6 +114,7 @@ def test_an_approved_write_grants_write_and_read_on_that_file_only(host):
         ("(allow file-read* file-test-existence", "literal"),
         ("(allow file-write*", "literal"),
     }
+    # Writable, so never mapped executable.
     assert not _lines_naming(profile, sibling)
     # Lands before the runtime deny, so last-match-wins keeps that deny on top.
     lines = profile.splitlines()
@@ -184,7 +190,8 @@ def test_a_write_grant_into_the_runtime_is_dropped_but_a_read_is_kept(host):
     target.write_text("x")
     assert host["render"](write = (str(target),)) == host["render"]()
     assert _rules_naming(host["render"](read = (str(target),)), target) == {
-        ("(allow file-read* file-test-existence", "literal")
+        ("(allow file-read* file-test-existence", "literal"),
+        ("(allow file-map-executable", "literal"),
     }
 
 

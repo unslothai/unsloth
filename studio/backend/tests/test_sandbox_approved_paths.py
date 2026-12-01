@@ -98,6 +98,15 @@ def test_an_approved_write_to_a_new_file_grants_its_folder(host, monkeypatch):
     assert _grants(planned) == [("auto", (), (host["data"],))]
 
 
+def test_an_approved_rm_of_a_host_file_grants_a_removable_target(host, monkeypatch):
+    planned = _jailed(monkeypatch, host["workdir"])
+    target = os.path.join(host["data"], "sales.csv")
+    tools._bash_exec(f"rm {target}", None, 60, _SESSION, host_access_approved = True)
+    # Linux binds a file grant onto itself, which rm cannot unlink: the vetted folder is granted instead.
+    expected = host["data"] if sys.platform.startswith("linux") else target
+    assert _grants(planned) == [("auto", (), (expected,))]
+
+
 @pytest.mark.parametrize("exists", [True, False])
 def test_the_reported_cache_dir_call_stays_jailed_without_the_home(host, monkeypatch, exists):
     planned = _jailed(monkeypatch, host["workdir"])

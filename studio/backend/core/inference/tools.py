@@ -10761,6 +10761,9 @@ def _host_path_operands(kind: str, text: str) -> "list[tuple[str, bool]]":
                         found.extend(_path_gate._terminal_path_operands(raw, variant))
     except Exception:  # noqa: BLE001 - unreadable code grants nothing
         return []
+    if kind != "python" and _is_approvable_rm(text):
+        # The one approvable delete: its operands are removed, so they need a writable grant.
+        found = [(path, True) for path, _writing in found]
     operands: "list[tuple[str, bool]]" = []
     for path, writing in found:
         if not isinstance(path, str):
@@ -10826,6 +10829,10 @@ def _vetted_host_grant(path: str, writing: bool) -> "str | None":
     # A credential file is readable only when the card named it, not through a link to it.
     if sensitive and not _references_sensitive_path(named):
         return None
+    if writing and sys.platform.startswith("linux"):
+        # bwrap binds a file grant onto itself, and a mount point cannot be unlinked or renamed over:
+        # an approved rm or atomic save needs the vetted folder; a folder that fails stays a file grant.
+        return _vetted_host_grant(os.path.dirname(target), True) or target
     return target
 
 

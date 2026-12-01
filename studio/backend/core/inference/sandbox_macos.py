@@ -684,6 +684,16 @@ def _build_profile(
             if (approved_read_filters := _path_filters(granted_reads))
             else []
         ),
+        # An approved native binary must map to run; never a writable grant, so nothing written here runs.
+        *(
+            [_rule("allow file-map-executable", approved_exec_filters)]
+            if (
+                approved_exec_filters := _path_filters(
+                    tuple(path for path in granted_reads if not _within_any(path, granted_writes))
+                )
+            )
+            else []
+        ),
         # AFTER the read allowances (Seatbelt is last-match-wins), or a Studio home under a read root leaks auth.db.
         *_studio_state_rules(runtime_paths, developer_paths, workdir, private_tmp),
         _rule("allow file-write*", write_filters),
