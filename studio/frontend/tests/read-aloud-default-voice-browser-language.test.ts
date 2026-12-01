@@ -117,3 +117,18 @@ test("an explicit language and an explicit voice still win", () => {
     "Google UK English Female",
   );
 });
+
+test("browser language order decides before a secondary language keeps the device default", () => {
+  assert.equal(speakWith(LINUX_CHROME_VOICES, ["en-US", "de-DE"]).voice?.name, "Google US English");
+});
+
+test("an explicit regional tag picks its own voice over the browser language voice", () => {
+  const voices = [
+    voice("Google Deutsch", "de-DE", true),
+    voice("Google 普通话（中国大陆）", "zh-CN"),
+    voice("Google 粤語（香港）", "zh-HK"),
+  ];
+  const u = speakWith(voices, ["zh-CN"], "zh-HK");
+  assert.equal(u.voice?.name, "Google 粤語（香港）");
+  assert.equal(u.lang, "zh-HK");
+});
