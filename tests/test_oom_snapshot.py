@@ -63,6 +63,10 @@ def test_enable_records_and_observer_dumps_once(monkeypatch, tmp_path):
     m._on_oom(0, 1 << 40, 0, 0)  # a retried OOM does not write a second file
     assert len(calls["dump"]) == 1 and m.OOM_SNAPSHOT_STATE["dumps"] == calls["dump"]
     assert os.path.basename(calls["dump"][0]).startswith(f"oom_rank0_pid{os.getpid()}_dev0_")
+    m.OOM_SNAPSHOT_STATE["max_dumps"] = 3
+    m._on_oom(0, 1 << 40, 0, 0)
+    m._on_oom(0, 1 << 40, 0, 0)
+    assert len(set(calls["dump"])) == 3  # same-second retries do not overwrite each other
 
 
 def test_import_hook_is_env_gated():
@@ -90,10 +94,11 @@ print("DUMPS", len(m.OOM_SNAPSHOT_STATE["dumps"]))
 
 
 @pytest.mark.gpu
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason = "needs a CUDA GPU to raise a real out of memory error"
+)
 @pytest.mark.parametrize("on", ["1", "0"])
 def test_forced_oom_writes_a_loadable_snapshot(tmp_path, on):
-    if not torch.cuda.is_available():
-        pytest.skip("needs a GPU")
     out = tmp_path / "snaps"
     proc = subprocess.run(
         [sys.executable, "-c", _GPU_CHILD, str(ROOT), str(out), on],

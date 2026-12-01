@@ -56,7 +56,8 @@ def _on_oom(device, alloc, device_allocated, device_free):
         rank = os.environ.get("RANK", "0")
         stamp = time.strftime("%Y%m%d_%H%M%S")
         path = os.path.join(
-            directory, f"oom_rank{rank}_pid{os.getpid()}_dev{device}_{stamp}.pickle"
+            directory,
+            f"oom_rank{rank}_pid{os.getpid()}_dev{device}_{stamp}_{len(state['dumps'])}.pickle",
         )
         torch.cuda.memory._dump_snapshot(path)
         state["dumps"].append(path)
