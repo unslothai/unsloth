@@ -36,6 +36,8 @@ NATIVE = torch.cuda.get_device_capability() >= (
 def sm75(monkeypatch):
     index = torch.cuda.current_device()
     monkeypatch.setattr(IL, "_ARCH", {index: IL._arch_for((7, 5))})
+    # the 16-bit input gradient (UNSLOTH_INT8_LORA_SM75_DGRAD=0); int8_dgrad below turns the int8 one on
+    monkeypatch.setattr(IL, "_SM75_INT8_DGRAD", False)
     IL.reset_int8_lora_stats()
     IL.clear_int8_lora_cache()
     yield
@@ -190,7 +192,20 @@ def test_row_strided_input(sm75):
     assert torch.equal(q0, q1) and torch.equal(s0, s1)
 
 
-# Opt-in int8 input gradient on sm_75 (UNSLOTH_INT8_LORA_SM75_DGRAD=1): cuBLAS torch._int_mm + register FWHT.
+# Int8 input gradient on sm_75 (default; UNSLOTH_INT8_LORA_SM75_DGRAD=0 turns it off): torch._int_mm + register FWHT.
+def test_int8_dgrad_default_on():
+    import subprocess, sys
+    code = "import unsloth.kernels.int8_lora as m; print(m._SM75_INT8_DGRAD)"
+    for env, want in ((None, "True"), ("0", "False"), ("1", "True")):
+        e = {
+            k: v for k, v in __import__("os").environ.items() if k != "UNSLOTH_INT8_LORA_SM75_DGRAD"
+        }
+        if env is not None:
+            e["UNSLOTH_INT8_LORA_SM75_DGRAD"] = env
+        out = subprocess.run([sys.executable, "-c", code], env = e, capture_output = True, text = True)
+        assert out.stdout.strip().splitlines()[-1] == want, out.stderr[-2000:]
+
+
 @pytest.fixture
 def int8_dgrad(sm75, monkeypatch):
     monkeypatch.setattr(IL, "_SM75_INT8_DGRAD", True)

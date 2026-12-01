@@ -101,9 +101,10 @@ def _one_pass_block(n) -> Optional[int]:
 _SKIP_PREFETCH = os.environ.get("UNSLOTH_INT8_LORA_SKIP_PREFETCH", "1") != "0"
 # sm_75 has no Triton int8 MMA, so its forward runs on cuBLAS torch._int_mm.
 _SM75 = os.environ.get("UNSLOTH_INT8_LORA_SM75", "1") != "0"
-# sm_75 input gradient in int8 (opt-in): cuBLAS torch._int_mm, then one Triton pass that applies the row scales and
-# undoes the block rotation with a register Walsh-Hadamard butterfly (no tensor cores). Off: the 16-bit GEMM.
-_SM75_INT8_DGRAD = os.environ.get("UNSLOTH_INT8_LORA_SM75_DGRAD", "0") == "1"
+# sm_75 input gradient in int8: cuBLAS torch._int_mm, then one Triton pass that applies the row scales and undoes the
+# block rotation with a register Walsh-Hadamard butterfly (no tensor cores). T4 LoRA step 1.15x (Qwen3-4B) / 1.07x
+# (1.7B) over the 16-bit input gradient. UNSLOTH_INT8_LORA_SM75_DGRAD=0: the 16-bit GEMM on the (rebuilt) weight.
+_SM75_INT8_DGRAD = os.environ.get("UNSLOTH_INT8_LORA_SM75_DGRAD", "1") != "0"
 
 
 def _triton_version():
@@ -926,7 +927,7 @@ def int8_lora_dgrad(
         if _SM75_INT8_DGRAD:
             _count("dgrad_int_mm")
             return _dgrad_cublas(dy, wq, ws, wqt, delta)
-        # sm_75 default: 16-bit GEMM on the dequantized weight.
+        # UNSLOTH_INT8_LORA_SM75_DGRAD=0: 16-bit GEMM on the dequantized weight.
         w = dequantize_weight(wq, ws, dy.dtype)
         return torch.mm(dy, w) if delta is None else torch.addmm(delta, dy, w)
     if wqt is None:
@@ -1029,7 +1030,7 @@ class Int8LoRABaseState(Fp8LoRABaseState):
         return out
 
     def _int8_dgrad(self, dY, W):
-        """Int8 dgrad, except on sm_75 (unless its int8 dgrad is on) with a usable resident 16-bit master."""
+        """Int8 dgrad, except on sm_75 with its int8 dgrad off and a usable resident 16-bit master."""
         if not self._use_fp8(dY):
             return False
         return (

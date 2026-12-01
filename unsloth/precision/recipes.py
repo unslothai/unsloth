@@ -706,9 +706,13 @@ _add(
                 "QLoRA, peak memory 8.3 GB vs 11.2 GB fp16 / 10.0 GB NF4; Qwen3-1.7B bs 4: 1.04x fp16 (under A/A + "
                 "5%), 1.05x NF4, 9.5 GB vs 10.2 GB. Eval loss after 10 / 8 steps vs fp16: +0.03% (1.7B), -0.18% (4B); "
                 "NF4 +3.2% / +1.6%. Path: cuBLAS torch._int_mm forward (Triton has no int8 MMA on sm_75), the block "
-                "rotation as a cuBLAS block-diagonal GEMM, the input gradient as a 16-bit GEMM on the dequantized "
-                "weight (no int8 un-rotation). Projection GEMMs alone (QKV + O + MLP fwd + bwd, 2048 / 8192 rows): "
-                "1.03-1.17x fp16. UNSLOTH_INT8_LORA_SM75=0 turns it off",
+                "rotation as a cuBLAS block-diagonal GEMM. Projection GEMMs alone (QKV + O + MLP fwd + bwd, 2048 / "
+                "8192 rows): 1.03-1.17x fp16. Input gradient in int8 (torch._int_mm, then a Triton pass that undoes "
+                "the rotation with a register Walsh-Hadamard butterfly), Colab T4, same harness, 3 runs per arm: "
+                "1.150x (Qwen3-4B, A/A 2.6%) / 1.071x (1.7B, A/A 1.5%) the step time of the 16-bit input gradient "
+                "on the rebuilt weight, eval loss within +0.07%, same peak memory; per layer 1.18-1.49x. "
+                "UNSLOTH_INT8_LORA_SM75_DGRAD=0 keeps the 16-bit input gradient, UNSLOTH_INT8_LORA_SM75=0 turns "
+                "sm_75 off",
             ),
             "sm80": Gate(
                 "explicit",
