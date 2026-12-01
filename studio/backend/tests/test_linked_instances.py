@@ -885,6 +885,38 @@ def test_a_linked_url_image_request_never_returns_the_remotes_own_url(monkeypatc
     assert url.startswith("http://studio.local:8888/api/inference/images/gallery/local-1/")
 
 
+def test_a_linked_jpeg_request_is_answered_by_the_remote_as_sent(monkeypatch):
+    from fastapi import Response
+
+    import routes.inference as inference
+    from models.inference import ImageGenerationRequest
+
+    sent = []
+
+    async def resolve(request, model):
+        return ({"id": "i", "name": "wsl"}, "unsloth/flux")
+
+    async def forward(request, path, target, **kwargs):
+        sent.append(kwargs.get("body_overrides"))
+        return Response(json.dumps({"data": [{"b64_json": "jpeg"}]}), media_type = "application/json")
+
+    monkeypatch.setattr(inference.linked_instances, "resolve", resolve)
+    monkeypatch.setattr(inference.linked_instances, "forward", forward)
+    endpoint = getattr(
+        inference.openai_image_generations, "__wrapped__", inference.openai_image_generations
+    )
+    response = asyncio.run(
+        endpoint(
+            ImageGenerationRequest(prompt = "a cat", model = "@wsl/unsloth/flux", output_format = "jpeg"),
+            _request({}),
+            current_subject = "unsloth",
+            hf_token = None,
+        )
+    )
+    assert sent == [None]
+    assert json.loads(response.body)["data"][0] == {"b64_json": "jpeg"}
+
+
 def test_catalog_lists_only_models_a_forwarded_endpoint_serves(monkeypatch):
     linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
     remote = [
