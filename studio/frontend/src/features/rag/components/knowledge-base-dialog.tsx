@@ -558,7 +558,7 @@ function KnowledgeBaseDocuments({
           )}
         >
           No documents yet. Upload or drop documents, spreadsheets, slides,
-          e-books, email, text or code.
+          e-books, email, text, code, images or videos.
         </div>
       ) : (
         <div

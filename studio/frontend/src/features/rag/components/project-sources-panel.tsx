@@ -202,7 +202,8 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
               Give this project context
             </p>
             <p className="max-w-sm text-sm text-muted-foreground">
-              Add documents, spreadsheets, slides, e-books, email, text or code.
+              Add documents, spreadsheets, slides, e-books, email, text, code,
+              images or videos.
               Every chat in this project can use them.
             </p>
           </div>
