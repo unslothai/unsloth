@@ -1,23 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_ASYNC_CHECKPOINT=1: a Trainer checkpoint's large files are written by a background thread.
-
-Trainer._save_checkpoint runs as usual, but the model weights (safetensors / pytorch_model*.bin shards) and
-optimizer.pt are only copied to host memory while training waits; a background thread writes them, then
-trainer_state.json, then runs the checkpoint rotation. The copy finishes before _save_checkpoint returns, so the
-next optimizer step cannot change what is written.
-
-- Each deferred file is written to `<name>.unsloth-tmp` and renamed, so a file is either whole or absent.
-- trainer_state.json is renamed in last, and older checkpoints are rotated out only after the new one is complete,
-  so a crash while writing never removes the last complete checkpoint.
-- The next save, the last step of the run, loading the best model and train() returning wait for the writer; a
-  writer error is raised there. The run's final checkpoint is written synchronously (nothing is left to overlap).
-- The host copy is plain pageable memory (no pinned buffer), at most UNSLOTH_ASYNC_CHECKPOINT_RAM_FRACTION (0.5) of
-  the available RAM when the save starts. A file that does not fit is written synchronously, as before.
-- One process, or DDP (only the writing rank defers). FSDP, DeepSpeed, tensor / pipeline / expert parallel,
-  native FSDP2 and push_to_hub keep the synchronous save.
-"""
+"""UNSLOTH_ASYNC_CHECKPOINT=1: a background thread writes large checkpoint files from host copies taken during the save.
+Files appear atomically; trainer_state.json goes last; old checkpoints rotate only after the new one completes."""
 
 import copy
 import os
@@ -44,8 +29,8 @@ ASYNC_CHECKPOINT_STATS = {
     "deferred_saves": 0,
     "deferred_files": 0,
     "sync_files": 0,
-    "snapshot_s": 0.0,  # training stalled: the save call, including the host copies
-    "write_s": 0.0,  # background: file writes, rename, rotation
+    "snapshot_s": 0.0,  # training stall: the whole save call, host copies included
+    "write_s": 0.0,
     "last_stall_s": 0.0,
     "last_write_s": 0.0,
 }
@@ -56,7 +41,6 @@ def async_checkpoint_enabled():
 
 
 def _ram_budget():
-    """Bytes the host copies of one checkpoint may take; None when available RAM is unknown (then sync)."""
     try:
         fraction = float(os.environ.get(_RAM_ENV, "0.5"))
     except ValueError:
@@ -80,7 +64,6 @@ def _ram_budget():
 
 
 def _sharded(trainer):
-    """True when the save involves more than one rank's copy of the model (kept synchronous)."""
     args = getattr(trainer, "args", None)
     if (
         getattr(trainer, "is_fsdp_enabled", False)
@@ -132,7 +115,6 @@ def _tensors(obj, found, seen):
 
 
 def _snapshot(obj):
-    """Deep copy with every tensor copied to host memory (aliases stay aliases); (copy, bytes)."""
     found = {}
     _tensors(obj, found, set())
     memo = {key: _host_copy(tensor) for key, tensor in found.items()}
@@ -150,7 +132,7 @@ def _inside(path, directory):
     try:
         path = os.path.abspath(os.fspath(path))
     except TypeError:
-        return False  # a file object
+        return False
     return path.startswith(os.path.abspath(directory) + os.sep)
 
 
@@ -161,8 +143,6 @@ def _atomic(write, path):
 
 
 class _Deferral:
-    """Within one _save_checkpoint call: large writes into output_dir become host copies + queued writes."""
-
     def __init__(self, trainer, output_dir):
         self.trainer = trainer
         self.output_dir = output_dir
@@ -219,7 +199,7 @@ class _Deferral:
 
         self._patch(st, "save_file", save_file)
         self._patch(torch, "save", save)
-        # Bound at import by `from safetensors.torch import save_file as safe_save_file`.
+        # These modules bound save_file at import; patch their names too.
         for name in (
             "transformers.modeling_utils",
             "transformers.trainer",
@@ -238,7 +218,7 @@ class _Deferral:
 
             return rotate
 
-        # transformers 4.x: Trainer._rotate_checkpoints; 5.x: trainer_utils.rotate_checkpoints.
+        # transformers 4.x: Trainer method; 5.x: module-level rotate_checkpoints. Patch whichever exists.
         if hasattr(trainer, "_rotate_checkpoints"):
             self._patch(
                 trainer, "_rotate_checkpoints", recorder(trainer._rotate_checkpoints), instance = True
@@ -255,9 +235,7 @@ class _Deferral:
                 if not _inside(json_path, self.output_dir):
                     return real_json(state, json_path)
                 temp = os.fspath(json_path) + _TMP
-                real_json(
-                    state, temp
-                )  # the state as of this step, renamed in once the files are written
+                real_json(state, temp)
                 self.state_json = (temp, os.fspath(json_path))
 
             self._patch(state, "save_to_json", save_to_json, instance = True)
@@ -317,7 +295,6 @@ def _writer(trainer, deferral):
 
 
 def wait_for_async_checkpoint(trainer):
-    """Blocks until the trainer's background checkpoint write is done; raises its error, if any."""
     pending = trainer.__dict__.pop(_PENDING, None)
     if pending is None:
         return
@@ -340,8 +317,7 @@ def _final_step(trainer):
 def _callback(trainer):
     from transformers import TrainerCallback
     class _AsyncCheckpointDrain(TrainerCallback):
-        """Training ends after this step: the end-of-training code (best model load, save_total_limit=1 cleanup,
-        callbacks) must see every checkpoint complete."""
+        """Waits for pending writes before end-of-training code (best-model load, save_total_limit cleanup) runs."""
 
         def on_step_end(self, args, state, control, **kwargs):
             if _final_step(trainer) or control.should_training_stop:
@@ -354,7 +330,6 @@ def _callback(trainer):
 
 
 def install_async_checkpoint(trainer):
-    """Called after Trainer.__init__. True when this trainer's checkpoints are written in the background."""
     if not async_checkpoint_enabled() or trainer.__dict__.get(_INSTALLED):
         return False
     original_save = trainer._save_checkpoint
@@ -363,7 +338,7 @@ def install_async_checkpoint(trainer):
 
     def _save_checkpoint(model, trial, *args, **kwargs):
         wait_for_async_checkpoint(trainer)
-        # The last checkpoint of a run is written as before: nothing is left to overlap it with.
+        # The final checkpoint stays synchronous: nothing is left to overlap it with.
         if _sharded(trainer) or _final_step(trainer):
             return original_save(model, trial, *args, **kwargs)
         from transformers.trainer_utils import PREFIX_CHECKPOINT_DIR

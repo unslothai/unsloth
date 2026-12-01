@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_ASYNC_CHECKPOINT=1 (models/_async_checkpoint.py) on CPU: a real transformers Trainer on a tiny Llama,
-one process and two DDP ranks (gloo). The background-written checkpoints must be byte-for-byte the tensors a
-synchronous save writes, even while the next steps change the weights during the write, and a resume from one
-must end bitwise where an uninterrupted run ends. The module is loaded on its own (no GPU)."""
-
 import importlib.util
 import json
 import multiprocessing
@@ -108,21 +103,20 @@ def _trainer(
 
 
 def _checkpoint(directory):
-    """{file: tensors or json} for a checkpoint directory (rng state files are per run, also compared)."""
     out = {}
     for name in sorted(os.listdir(directory)):
         path = os.path.join(directory, name)
         if name.endswith(".safetensors"):
             out[name] = safetensors_torch.load_file(path)
         elif name == "training_args.bin":
-            out[name] = None  # holds the output_dir: presence only
+            out[name] = None  # holds the output_dir, which differs per run
         elif name.endswith((".pt", ".pth", ".bin")):
             out[name] = torch.load(path, weights_only = False)
         elif name == "trainer_state.json":
             with open(path) as f:
                 out[name] = json.load(f)
         else:
-            out[name] = None  # config / args: presence only
+            out[name] = None
     return out
 
 
@@ -177,7 +171,6 @@ def _slow_writes(
     m,
     seconds = 0.3,
 ):
-    """Each background file write starts late, so the next steps change the live weights during the write."""
     real = m._atomic
     threads = []
 
@@ -204,7 +197,6 @@ def test_async_files_match_sync_while_training_moves_on(async_on, monkeypatch, t
     threads = _slow_writes(monkeypatch, m)
     run = _trainer(tmp_path / "async", use_async = True)
     run.train()
-    # Steps 2 and 4 are written in the background (model + optimizer each); step 6 ends the run and is synchronous.
     assert m.ASYNC_CHECKPOINT_STATS["deferred_saves"] == 2, m.ASYNC_CHECKPOINT_STATS
     assert m.ASYNC_CHECKPOINT_STATS["deferred_files"] == 4, m.ASYNC_CHECKPOINT_STATS
     assert threads and set(threads) == {"unsloth-async-checkpoint"}, threads
@@ -225,13 +217,11 @@ def test_async_files_match_sync_while_training_moves_on(async_on, monkeypatch, t
 
 
 def test_training_resumes_after_the_host_copy_not_after_the_write(async_on, monkeypatch, tmp_path):
-    """The step after a background save must run while that save's files are still being written: training
-    waits for the device-to-host copy only. A synchronous save (the base) finishes its writes first."""
     from transformers import TrainerCallback
 
     m = async_on
     delay = 1.0
-    writes = []  # (path, start, end) of each background file write
+    writes = []
     real = m._atomic
 
     def slow(write, path):
@@ -251,9 +241,9 @@ def test_training_resumes_after_the_host_copy_not_after_the_write(async_on, monk
     run.add_callback(Clock())
     run.train()
     ckpt2 = [w for w in writes if w[0] == "checkpoint-2"]
-    assert len(ckpt2) == 2, writes  # model.safetensors + optimizer.pt
+    assert len(ckpt2) == 2, writes
     write_done = max(end for _, _, end in ckpt2)
-    # Step 3 started (and step 4 ran) before checkpoint-2's files were written.
+    # Step 3 began while checkpoint-2's last file write was still running.
     assert steps[3] < write_done - delay, (steps, writes)
     stall = m.ASYNC_CHECKPOINT_STATS["snapshot_s"] / m.ASYNC_CHECKPOINT_STATS["deferred_saves"]
     write = m.ASYNC_CHECKPOINT_STATS["write_s"] / m.ASYNC_CHECKPOINT_STATS["deferred_saves"]
@@ -346,8 +336,7 @@ def _ddp_worker(rank, world, port, out, root):
 
         m._atomic = slow
         run.train()
-        # transformers' DDP resume maps optimizer.pt to args.device, which on CPU is "cpu:0": torch.load
-        # cannot restore that location (a sync checkpoint fails the same way). Map to "cpu" instead.
+        # transformers maps optimizer.pt to "cpu:0" on CPU, which torch.load cannot restore; remap to "cpu".
         real_load = torch.load
 
         def load(
@@ -388,7 +377,6 @@ def test_two_rank_ddp_gloo(tmp_path):
     for r in results.values():
         assert "error" not in r, r["error"]
         assert r["resume_bitwise"], r
-    # Only the writing rank has large files to defer (two saves x model + optimizer).
     assert results[0]["stats"]["deferred_files"] == 4, results
     assert results[1]["stats"]["deferred_files"] == 0, results
     for name in _checkpoints(tmp_path / "sync"):

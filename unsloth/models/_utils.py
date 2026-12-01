@@ -7165,7 +7165,6 @@ def patch_gradient_accumulation_fix(Trainer):
             except Exception as e:
                 logger.warning_once(f"Unsloth: rank-agreed JIT checkpoint skipped ({e})")
             try:
-                # UNSLOTH_ASYNC_CHECKPOINT=1: checkpoint weights / optimizer.pt written by a background thread.
                 from ._async_checkpoint import install_async_checkpoint
                 install_async_checkpoint(self)
             except Exception as e:
