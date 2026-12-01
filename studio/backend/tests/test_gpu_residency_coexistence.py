@@ -449,6 +449,131 @@ class TestCanLoadAlongside(_ArbiterResetMixin, unittest.TestCase):
             self.assertFalse(gr.mlx_slots_outgrow_price(o, 4))
 
 
+GIB = 1024 * MIB
+
+
+def _amdgpu_card(root: Path, card: int, slot: str, vram, gtt):
+    """A fake /sys/class/drm/card<N>/device with amdgpu memory files: vram and gtt are (total, used) bytes."""
+    device = root / "class" / "drm" / f"card{card}" / "device"
+    device.mkdir(parents = True)
+    (device / "vendor").write_text("0x1002\n")
+    (device / "uevent").write_text(f"DRIVER=amdgpu\nPCI_SLOT_NAME={slot}\n")
+    for pool, (total, used) in (("vram", vram), ("gtt", gtt)):
+        (device / f"mem_info_{pool}_total").write_text(f"{total}\n")
+        (device / f"mem_info_{pool}_used").write_text(f"{used}\n")
+
+
+class TestLinuxAmdApuPool(_ArbiterResetMixin, unittest.TestCase):
+    """#20563: a Linux AMD APU (Strix Halo) is one pool, not a refused unified device."""
+
+    SLOT = "0000:c5:00.0"
+
+    def setUp(self):
+        super().setUp()
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.available_mib = 100 * 1024
+
+    def _card(self, vram = (1 * GIB, 0), gtt = (112 * GIB, 0)):
+        _amdgpu_card(self.root, 1, self.SLOT, vram, gtt)
+
+    def _check(self, need, owner = arb.DIFFUSION, *, apus = (0,), row = None, pci = None):
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        row = row or {"index": 0, "vram_total_gb": 1.0, "vram_used_gb": 0.5, "unified_memory": True}
+        util = {"index_kind": "physical", "devices": [row]}
+        with (
+            _cuda(),
+            patch("utils.hardware.get_visible_gpu_utilization", return_value = util),
+            patch.object(gr, "_SYSFS_ROOT", str(self.root)),
+            patch.object(gr, "_linux_rocm_apu_ids", return_value = set(apus)),
+            patch(
+                "utils.hardware.hardware._rocm_kfd_gpu_pci_ids",
+                return_value = [self.SLOT] if pci is None else pci,
+            ),
+            patch.object(
+                LlamaCppBackend,
+                "_available_system_memory_mib",
+                staticmethod(lambda: self.available_mib),
+            ),
+            patch(
+                "core.inference.diffusion_memory.plan_keeps_transformer_resident",
+                return_value = True,
+            ),
+        ):
+            return gr.can_load_alongside(owner, need)
+
+    def test_an_apu_beside_a_resident_chat_model_is_priced_as_one_pool(self):
+        # A 26B chat model in llama-server holds 18 GiB of GTT; the carve-out is half used.
+        self._card(vram = (1 * GIB, 512 * MIB), gtt = (112 * GIB, 18 * GIB))
+        fits, info = self._check(_need({0: 20 * 1024}, kind = "image"))
+        self.assertTrue(fits)
+        self.assertEqual(info["free_mib"], {0: 512 + 94 * 1024})
+
+    def test_gtt_is_capped_at_available_ram_and_the_carve_out_is_not(self):
+        self._card(vram = (1 * GIB, 0), gtt = (112 * GIB, 0))
+        self.available_mib = 10 * 1024
+        _, info = self._check(_need({0: 1}))
+        self.assertEqual(info["free_mib"], {0: 1024 + 10 * 1024})
+        fits, info = self._check(_need({0: 11 * 1024 - gr.FIT_MARGIN_MIB + 1}))
+        self.assertFalse(fits)
+        self.assertEqual((info["reason"], info["short_mib"]), ("short", {0: 1}))
+
+    def test_a_full_pool_is_short_with_numbers(self):
+        self._card(gtt = (112 * GIB, 110 * GIB))
+        fits, info = self._check(_need({0: 4096}))
+        self.assertFalse(fits)
+        self.assertEqual(info["reason"], "short")
+        self.assertEqual(info["free_mib"], {0: 1024 + 2 * 1024})
+
+    def test_idle_headroom_of_other_residents_is_still_subtracted(self):
+        self._card()
+        self._resident(arb.VIDEO, {0}, _need({0: 5000}, weights = 3000, headroom = 2000))
+        _, info = self._check(_need({0: 1}, kind = "other"))
+        self.assertEqual(info["free_mib"], {0: 1024 + 100 * 1024 - 2000})
+
+    def test_the_apu_reading_wins_over_whatever_the_telemetry_row_says(self):
+        self._card()
+        row = {"index": 0, "vram_total_gb": 113.0, "vram_used_gb": 112.0}
+        _, info = self._check(_need({0: 1}), row = row)
+        self.assertEqual(info["free_mib"], {0: 1024 + 100 * 1024})
+
+    def test_the_planner_sees_a_unified_pool(self):
+        from core.inference import diffusion_memory
+
+        self._card()
+        plan = MagicMock(return_value = "plan")
+        with _parent_ids((0,)), patch.object(diffusion_memory, "plan_diffusion_memory", plan):
+            self.assertTrue(self._check(_need({0: 1000}, kind = "image"))[0])
+        memory = plan.call_args.kwargs["device_memory"]
+        self.assertEqual(
+            (memory.memory_kind, memory.total_mib), ("unified_memory", 113 * 1024)
+        )
+
+    def test_unreadable_readings_keep_the_default_deny(self):
+        denied = (False, {"reason": "unified_memory", "gpu": 0})
+        # No amdgpu card at the APU's PCI address.
+        self.assertEqual(self._check(_need({0: 1})), denied)
+        self._card()
+        self.assertEqual(self._check(_need({0: 1}), pci = []), denied)
+        self.available_mib = None
+        self.assertEqual(self._check(_need({0: 1})), denied)
+        self.available_mib = 100 * 1024
+        (self.root / "class/drm/card1/device/mem_info_gtt_used").unlink()
+        self.assertEqual(self._check(_need({0: 1})), denied)
+
+    def test_a_discrete_amd_card_keeps_its_vram_row(self):
+        self._card()
+        row = {"index": 0, "vram_total_gb": 24.0, "vram_used_gb": 4.0}
+        _, info = self._check(_need({0: 1}), apus = (), row = row)
+        self.assertEqual(info["free_mib"], {0: 20 * 1024})
+
+    def test_off_linux_no_device_is_an_apu_here(self):
+        with patch.object(gr.sys, "platform", "win32"):
+            self.assertEqual(gr._linux_rocm_apu_ids(), set())
+
+
 class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
     def setUp(self):
         import json
