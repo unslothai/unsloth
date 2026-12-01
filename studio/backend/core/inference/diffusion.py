@@ -14051,7 +14051,6 @@ class DiffusionBackend:
                         state_committed = True
                         commit_load_budget_fraction("image")
                     try:
-                        # A token-split load builds its replica now, not inside the first render's second step.
                         from .diffusion_multigpu import build_token_split_replica_at_load
                         build_token_split_replica_at_load(pipe, logger)
                     except Exception:  # noqa: BLE001 - the first split step builds it instead, never a failed load

@@ -202,3 +202,23 @@ def test_no_router_no_build():
     pipe = _Pipe()
     pipe.transformer = _model()
     assert mg.build_token_split_replica_at_load(pipe) is not None
+
+
+def test_the_load_path_builds_the_replica_after_publishing_the_state():
+    import ast
+    from pathlib import Path
+
+    src = (Path(mg.__file__).parent / "diffusion.py").read_text(encoding = "utf-8")
+    calls = [
+        n.lineno
+        for n in ast.walk(ast.parse(src))
+        if isinstance(n, ast.Call)
+        and getattr(n.func, "id", None) == "build_token_split_replica_at_load"
+    ]
+    publish = [
+        n.lineno
+        for n in ast.walk(ast.parse(src))
+        if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "_publish_state_locked"
+    ]
+    assert len(calls) == 1
+    assert any(p < calls[0] < p + 15 for p in publish)

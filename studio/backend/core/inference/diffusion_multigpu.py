@@ -4488,7 +4488,6 @@ class CfgParallelRouter:
             "sequence_splits": 0,
             "sequence_split_skip": None,
             "sequence_split_released": None,
-            # "built" when the token-split replica was built at load (build_token_split_replica_at_load), else why not
             "replica_at_load": None,
         }
         # why this load's calls are never split by tokens (set once a split failed), else None
@@ -5136,11 +5135,8 @@ class CfgParallelRouter:
             self.disable(f"denoiser gained hooks after the replica was built ({hooked})")
 
     def build_at_load(self, tokens: Optional[int]) -> Optional[str]:
-        """Build the replica now, at load, for a load whose default request has one branch per step of ``tokens``
-        tokens that split across the two cards. Lazily, the second step of the first render built it (the first only
-        learns there is one call per step), so that render paid the copy inside a step and split one step fewer than
-        later renders. Built here, every step of every render splits the same way. None when built, else why not; a
-        failed build leaves the router armed, so the first split step tries again as it would have anyway."""
+        """Build the token-split replica at load so the first render splits every step. None when built, else why
+        not; a failed build leaves the router armed for the lazy build."""
         from . import diffusion_sequence_parallel as sp
 
         module = self.module_ref()
@@ -5163,10 +5159,7 @@ class CfgParallelRouter:
         if why is None:
             why = self._build_replica(None, at_load = True)
         if why is not None:
-            self.stats["replica_at_load"] = why
             return why
-        self.stats["replica_at_load"] = "built"
-        # the first render probes the weights as every render does, and splits from its first step like later ones
         self.probed_this_render = False
         self.last_render_single = True
         return None
@@ -5252,7 +5245,6 @@ class CfgParallelRouter:
                     with outside_capture():
                         _torch().cuda.empty_cache()
             if at_load:
-                # only an early build: the router stays armed and the first split step builds it as before
                 if self.logger is not None:
                     self.logger.info(
                         "diffusion.multigpu: replica not built at load (%s); the first split step builds it",
@@ -5953,7 +5945,7 @@ def install_cfg_parallel(
     return reason
 
 
-# 0 = build the token-split replica inside the first render (its second step), as before this lever.
+# 0 = keep the lazy build inside the first render
 REPLICA_AT_LOAD_ENV = "UNSLOTH_DIFFUSION_REPLICA_AT_LOAD"
 
 
@@ -5969,11 +5961,8 @@ def replica_at_load_enabled() -> bool:
 
 
 def build_token_split_replica_at_load(pipe: Any, logger: Any = None) -> Optional[str]:
-    """Build the CFG router's replica at the end of the load when the load's default request is unguided and its
-    image plus text tokens clear the split floor priced at load (``diffusion_sequence_parallel.min_tokens``): its
-    renders split every step by tokens, so the first one would otherwise build the replica inside its second step.
-    The weights are copied straight to the replica card (nothing staged on the primary) and the build happens before
-    any render, so no step waits on it. None when built, else why not."""
+    """Build the router's replica at load when the default request is unguided and clears the token-split floor,
+    instead of inside the first render's second step. None when built, else why not."""
     if not replica_at_load_enabled():
         return f"{REPLICA_AT_LOAD_ENV}=0"
     try:
