@@ -1354,8 +1354,6 @@ def test_epilogue_ptx_rounds_to_nearest_without_ftz_or_fma(tmp_path):
 
 
 def test_eager_output_allocation_oom_propagates_on_an_untuned_shape(monkeypatch):
-    # The [M, N] result itself not fitting is no autotuning OOM: the tensorwise fallback needs as much (fp32 even),
-    # so the OOM reaches the caller, nothing backs off and the card stays on.
     if not tg.available():
         pytest.skip("no triton")
     monkeypatch.setattr(tg, "_capturing", lambda device: False)
@@ -1395,14 +1393,13 @@ def test_eager_output_allocation_oom_propagates_on_an_untuned_shape(monkeypatch)
 
 
 def test_capture_key_splits_triton_specializations():
-    # Stride 1 binds as a constant and stride 16 as a divisible int, and an offset view loses the 16-byte pointer
-    # hint: each is its own Triton binary, so a warm launch of one must not let the other into a graph capture.
+    # Each is its own Triton binary: a warm launch of one must not admit the other into a graph capture.
     m, k, n = 64, 256, 64
     a = torch.zeros((m, k), dtype = torch.float8_e4m3fn)
     b = torch.zeros((n, k), dtype = torch.float8_e4m3fn).t()
     sb = torch.ones((1, n))
-    sa_one = torch.ones((m, 1))  # stride(0) == 1
-    sa_sixteen = torch.ones((m, 16))[:, :1]  # stride(0) == 16
+    sa_one = torch.ones((m, 1))
+    sa_sixteen = torch.ones((m, 16))[:, :1]
     assert sa_one.stride(0) == 1 and sa_sixteen.stride(0) == 16
     key = lambda a, sa: tg._key(a, sa, b, sb, None, torch.bfloat16)  # noqa: E731
     assert key(a, sa_one) != key(a, sa_sixteen)
@@ -1412,4 +1409,4 @@ def test_capture_key_splits_triton_specializations():
     assert aligned.data_ptr() % 16 == 0 and offset.data_ptr() % 16 != 0
     assert aligned.stride() == offset.stride()
     assert key(aligned, sa_one) != key(offset, sa_one)
-    assert key(aligned, sa_one) == key(a, sa_one)  # same binary, same key
+    assert key(aligned, sa_one) == key(a, sa_one)

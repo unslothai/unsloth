@@ -313,11 +313,10 @@ def _launch(
     try:
         c = torch.empty((m, n), device = a.device, dtype = output_dtype)
     except Exception as exc:
-        # The result itself does not fit: every fallback needs this much too, so the caller must not treat it as
-        # autotuning's benchmark buffers (``eager_gemm``).
+        # Output-tensor OOM, not autotuning's: every fallback needs it too, so ``eager_gemm`` must not back off.
         try:
             exc._fp8_gemm_output_oom = True
-        except Exception:  # noqa: BLE001 - an exception type without attributes stays as it is
+        except Exception:  # noqa: BLE001
             pass
         raise
 
@@ -354,9 +353,7 @@ def _launch(
 def _key(
     a: Any, a_scale: Any, b: Any, b_scale: Any, bias: Optional[Any], output_dtype: Any
 ) -> tuple:
-    """What Triton's autotuner (sizes in its key + every tensor argument's dtype) and JIT specialization (strides
-    equal to 1, divisible by 16, and data pointers divisible by 16) tell apart: a launch matching a recorded key
-    neither tunes nor compiles. Stride 1 and stride 16 are different binaries (a constant vs a divisible int)."""
+    """Triton's JIT specialization (stride == 1, stride % 16, pointer % 16): a recorded key neither tunes nor compiles."""
     return (
         a.device.index,
         _bucket(int(a.shape[0])),
@@ -377,12 +374,11 @@ def _key(
 
 
 def _ptr_aligned(t: Any) -> Optional[bool]:
-    """Triton's pointer specialization: the data pointer divisible by 16 (an offset view may not be)."""
     if t is None:
         return None
     try:
         return int(t.data_ptr()) % 16 == 0
-    except Exception:  # noqa: BLE001 - no storage (a stand-in): one class
+    except Exception:  # noqa: BLE001
         return None
 
 

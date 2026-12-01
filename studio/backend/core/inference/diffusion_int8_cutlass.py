@@ -739,7 +739,7 @@ def paired_cost_us(fns: dict, base_name: str) -> dict:
 
     def pair(fn: Callable) -> Callable:
         def run() -> None:
-            fn()  # dropped before today's path runs: its [M, N] output never sits beside today's
+            fn()  # its [M, N] output must not sit beside today's
             base()
 
         return run

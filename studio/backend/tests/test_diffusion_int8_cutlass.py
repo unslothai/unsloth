@@ -714,8 +714,6 @@ def test_paired_cost_is_the_pair_minus_one_call_of_todays_path(monkeypatch):
 
 
 def test_paired_timing_frees_the_candidate_output_before_todays_path(monkeypatch):
-    """Each pair drops the candidate's [M, N] output before today's path runs: holding it would time the pair with
-    an extra output resident (256 MiB at 16384 x 8192 bf16), a peak no denoise step has."""
     import gc
     import weakref
 
@@ -730,7 +728,7 @@ def test_paired_timing_frees_the_candidate_output_before_todays_path(monkeypatch
     def today():
         gc.collect()
         ref = last.pop("ref", None)
-        if ref is not None:  # the candidate's pair
+        if ref is not None:
             seen["live"].append(ref() is not None)
         return torch.empty(4)
 

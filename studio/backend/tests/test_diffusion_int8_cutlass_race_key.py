@@ -297,8 +297,6 @@ def test_unkeyed_names_still_exist():
 
 
 class _FakeNvml:
-    """The driver NVML entry points the key reads, answering for one card uuid."""
-
     def __init__(self, uuid: str, mw: int):
         self.uuid, self.mw, self.inits, self.shutdowns = uuid, mw, 0, 0
 
@@ -319,8 +317,6 @@ class _FakeNvml:
 
 
 def test_a_power_limit_or_driver_change_invalidates_it(src, monkeypatch):
-    """Paired timing exists because a power-capped card picks other winners: a verdict raced at 300 W (or under
-    another driver's clock policy) must not be read back after the cap or the driver changed."""
     import types
 
     from core.inference import diffusion_probe_cache as probe_cache

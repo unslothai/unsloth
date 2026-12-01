@@ -208,8 +208,6 @@ def test_a_failed_layout_launch_drops_only_the_layout(monkeypatch):
 
 
 def test_a_layout_that_raised_in_the_long_check_is_never_persisted(monkeypatch):
-    """A transient launch error in the block V^T equality check must be retried by the next process, not stored as
-    a reusable rejection; a layout that ran and differed stays reusable."""
     _fake_gfx1151(monkeypatch, fail = lambda config: bool(config.get("vblk")))
     found = _verify(monkeypatch)
     assert found["vblk_equal"] is False and "vblk_error" in found and not I._VBLK_VERIFIED
@@ -248,13 +246,11 @@ def _adopt_with_real_warm(monkeypatch, long):
 
 
 def test_a_restored_layout_is_warmed_before_serving(monkeypatch):
-    """The fresh long check compiles the block V^T kernel eagerly; a restored verdict must too, or the first
-    56-head long call (possibly under graph capture) is its cold compile."""
+    """A restored layout is warmed like a fresh one, or the first long call pays the block V^T compile."""
     calls = _fake_gfx1151(monkeypatch)
     found = _adopt_with_real_warm(monkeypatch, {"ok": True, "vblk_equal": True})
     assert found and (0, HD, "torch.float32", "triton") in I._VBLK_VERIFIED
     assert [c[2].get("vblk") for c in calls] == [None, None, 1]
-    # served after the restore: the layout runs, no compile left for it
     calls.clear()
     I.int8_attention_impl(*_qkv(56, 9000))
     assert [c[2].get("vblk") for c in calls] == [1]

@@ -727,7 +727,6 @@ def _rows_cache_key(ckey: str) -> str:
 
 
 def _inherit_cache_key(ckey: str) -> str:
-    """{shape key: {bucket: serving point}} of the buckets ``_persist_inherited`` copied from a point's verdict."""
     return ckey + "|inherited"
 
 
@@ -737,10 +736,6 @@ def _inherited_sources(table: dict, ckey: Optional[str]) -> dict:
 
 
 def _sift_inherited(hit: dict, sources: Any) -> tuple:
-    """(``hit`` without the inherited buckets their point no longer decides, {bucket: point} of the ones kept).
-
-    An inherited bucket stands only while the band still covers it (``cut.decided_rows``, so ``DECIDED_ROWS=0``
-    races it again) and its point still holds the tile it copied (a vetoed or re-raced point does not hand down)."""
     from . import diffusion_int8_cutlass as cut
 
     if not isinstance(sources, dict) or not sources:
@@ -762,7 +757,7 @@ def _sift_inherited(hit: dict, sources: Any) -> tuple:
 
 
 def _forget_inherited(table: dict, ckey: str, skey: str, buckets: Any) -> None:
-    """A bucket raced for real is no longer inherited (``table`` is written by the caller)."""
+    """Drops raced buckets from the inherited marks; the caller writes ``table``."""
     ikey = _inherit_cache_key(ckey)
     sources = table.get(ikey)
     if not isinstance(sources, dict) or not isinstance(sources.get(skey), dict):
@@ -1035,7 +1030,7 @@ _RACE_UNKEYED = {
         "_sources_digest",
         "_cut_cache_key",
         "_today_tiles",
-        # which cached buckets were inherited: bookkeeping around the verdicts, not a race input
+        # inherited-bucket bookkeeping, not a race input
         "_inherit_cache_key",
         "_inherited_sources",
         "_sift_inherited",
@@ -1113,7 +1108,6 @@ def _today_tiles(index: int) -> str:
     return f"today={cfg}+{_DEVICE_TILES.get(index, ())}+fix={_prefetch_fix_key()}"
 
 
-# index -> board power limit (W) as a string, read once per process
 _POWER_LIMIT_W: dict = {}
 
 
@@ -1131,8 +1125,6 @@ def _nvml_library() -> Any:
 
 
 def _card_power_limit_w(index: int) -> str:
-    """Board power limit (W) configured on card ``index`` (``nvidia-smi -pl``), or "" when NVML cannot say (no
-    driver NVML, ROCm, a MIG slice); read once per process."""
     if index in _POWER_LIMIT_W:
         return _POWER_LIMIT_W[index]
     found = ""
@@ -1166,7 +1158,6 @@ def _card_power_limit_w(index: int) -> str:
 
 
 def _card_driver() -> str:
-    """The driver build this process runs on (as the tile probe cache keys it), or "" when unknown."""
     try:
         from .diffusion_probe_cache import _driver_identity
         return str(_driver_identity(False) or "")
@@ -1175,8 +1166,6 @@ def _card_driver() -> str:
 
 
 def _cut_cache_key(index: int) -> Optional[str]:
-    """Card, its power limit and driver, toolchain, library build, today's tiles and the race code: an unrelated
-    Studio edit keeps the verdicts."""
     try:
         import torch
 
@@ -1193,8 +1182,7 @@ def _cut_cache_key(index: int) -> Optional[str]:
             (
                 torch.cuda.get_device_name(index),
                 f"{cap[0]}.{cap[1]}",
-                # timing verdicts move with the board power limit (paired timing exists for a 300 W card) and the
-                # driver's clock policy: a card capped or updated since is raced again
+                # a verdict raced under another power limit or driver is raced again
                 f"power_w={_card_power_limit_w(index)}",
                 f"driver={_card_driver()}",
                 torch.__version__,
@@ -1359,7 +1347,7 @@ def _cutlass_plan(
                 else {}
             )
             for b, p in inherited.items():
-                if b in entry:  # a step veto of the point this load undoes the bucket too
+                if b in entry:
                     _CUT_INHERITED.setdefault(index, {}).setdefault((key, p), set()).add(b)
             if len(entry) == len(points):
                 plan[key] = entry
@@ -1766,9 +1754,7 @@ def _step_back(index: int, losers: list) -> None:
     for key, b in dropped:
         entry = plan.get(key)
         if entry and int(b) in entry:
-            entry[int(b)] = (
-                None  # read back as inherited at load: it loses with its point, as through ``decided_point``
-            )
+            entry[int(b)] = None  # read back as inherited: loses with its point
     _CUT_PLAN[index] = {k_: v for k_, v in plan.items() if any(t is not None for t in v.values())}
     if dropped:
         try:
@@ -2410,7 +2396,7 @@ def _run16(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
             return cut.launch(a, w, xs, ws, bias, _CUT_FAMILY[index], tile, torch.float16)
         except Exception as exc:  # noqa: BLE001
             if _is_oom(exc):
-                raise  # the eager reference needs more memory: keep the plan, as ``_run`` does
+                raise  # the reference needs more memory too: keep the plan, as _run does
             _CUT_PLAN.pop(index, None)
     return cut.reference(a, w, xs, ws, bias, torch.float16)
 

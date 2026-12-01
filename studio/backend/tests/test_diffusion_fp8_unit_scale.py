@@ -353,7 +353,6 @@ def test_compiled_graph_after_a_cached_rowwise_one_uses_the_dispatcher(tmp_path)
         pytest.skip(
             "the base arm compiles torchao's row-wise fp8 GEMM, which this torch build lacks on this card"
         )
-    # None is no verdict (an OOM, an unexpected error, a wrong answer): a broken supported build must show up here.
     assert probe is True, "the row-wise fp8 probe was inconclusive on this sm_89+ card"
     backend = Path(__file__).resolve().parents[1]
     env = {
@@ -510,7 +509,6 @@ def test_the_cache_tag_survives_a_failing_compile_config(monkeypatch):
 
 
 def test_fp32_accumulator_check_oom_is_retried_not_cached(monkeypatch):
-    # One OOM during the tiny fp32-output check says nothing about the card: no cached bf16 verdict for the process.
     real_ones = torch.ones
     monkeypatch.setattr(torch, "ones", lambda *a, device = None, **k: real_ones(*a, **k))
     calls = []
@@ -525,19 +523,17 @@ def test_fp32_accumulator_check_oom_is_retried_not_cached(monkeypatch):
     monkeypatch.setattr(torch, "_scaled_mm", scaled_mm)
     us._FP32_OUT.clear()
     try:
-        assert us._fp32_out_runs(0) is False  # this call: bf16 accumulator
+        assert us._fp32_out_runs(0) is False
         assert 0 not in us._FP32_OUT
         oom[0] = False
         assert us._fp32_out_runs(0) is True and len(calls) == 2
-        assert us._fp32_out_runs(0) is True and len(calls) == 2  # a measured verdict is cached
+        assert us._fp32_out_runs(0) is True and len(calls) == 2
 
         def refused(*a, **k):
             raise RuntimeError("fp32 output is not supported")
 
         us._FP32_OUT.clear()
         monkeypatch.setattr(torch, "_scaled_mm", refused)
-        assert (
-            us._fp32_out_runs(1) is False and us._FP32_OUT[1] is False
-        )  # a real refusal stays cached
+        assert us._fp32_out_runs(1) is False and us._FP32_OUT[1] is False
     finally:
         us._FP32_OUT.clear()

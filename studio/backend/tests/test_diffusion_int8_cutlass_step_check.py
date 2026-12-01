@@ -913,7 +913,6 @@ def test_a_step_veto_published_after_inheritance_drops_the_inherited_buckets(mon
 
 
 def _inherited_disk(monkeypatch) -> tuple:
-    """A first session whose prompts moved the joint rows into in-band buckets it inherited and persisted."""
     disk: dict = {}
     s = _Studio(monkeypatch, "capped_wins", disk)
     s.load()
@@ -929,7 +928,6 @@ def _inherited_disk(monkeypatch) -> tuple:
 
 
 def test_decided_rows_zero_races_the_buckets_an_earlier_load_inherited(monkeypatch):
-    """DECIDED_ROWS=0 restores a race per bucket even for buckets a previous load persisted by inheritance."""
     disk, key, moved, _point = _inherited_disk(monkeypatch)
     monkeypatch.setenv(cut.DECIDED_ROWS_ENV, "0")
     s2 = _Studio(monkeypatch, "capped_wins", disk)
@@ -938,7 +936,6 @@ def test_decided_rows_zero_races_the_buckets_an_earlier_load_inherited(monkeypat
     s2.idle()
     assert s2.races["in_render"] == 0
     assert s2.races["outside"] > 0, "the inherited buckets were read back as measured winners"
-    # raced for real now: no longer marked inherited, so the next load reads it back without racing
     marked = disk.get("modelled card|race key|inherited", {}).get(repr(key), {})
     assert str(moved) not in marked
     s3 = _Studio(monkeypatch, "capped_wins", disk)
@@ -953,7 +950,7 @@ def test_a_step_veto_in_a_later_load_drops_the_buckets_inherited_from_its_point(
     s2 = _Studio(monkeypatch, "capped_wins", disk)
     s2.load()
     assert s2.races == {"in_render": 0, "outside": 0}
-    assert moved in g8._CUT_PLAN[0][key]  # read back as inherited, no race
+    assert moved in g8._CUT_PLAN[0][key]
     read_back = [moved]
     g8._step_back(0, [(key, point)])
     cached = disk["modelled card|race key"][repr(key)]
