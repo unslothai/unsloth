@@ -38973,6 +38973,37 @@ class LlamaCppBackend:
         env = (os.environ.get("LLAMA_ARG_CACHE_PROMPT") or "").strip().lower()
         return env in _LLAMA_ARG_FALSE_VALUES
 
+    def _slot_cached_tokens(self) -> Optional[int]:
+        """Tokens held across the saved slots per GET /slots; None when unknown (endpoint off, old build)."""
+        try:
+            resp = httpx.get(
+                f"{self.base_url}/slots",
+                headers = self._auth_headers,
+                timeout = 2.0,
+                trust_env = False,
+                verify = _local_ssl_context(),
+            )
+            if resp.status_code != 200:
+                return None
+            slots = resp.json()
+            if not isinstance(slots, list):
+                return None
+            wanted = set(range(self.effective_parallel_slots))
+            total = 0
+            seen = 0
+            for slot in slots:
+                if not isinstance(slot, dict) or slot.get("id") not in wanted:
+                    continue
+                seen += 1
+                # A slot that never ran a task has no id_task and holds nothing.
+                n = slot.get("n_prompt_tokens") if "id_task" in slot else 0
+                if type(n) is not int or n < 0:
+                    return None
+                total += n
+            return total if seen else None
+        except Exception:
+            return None
+
     def save_slots_for_resume(
         self, should_abort: Optional[Callable[[], bool]] = None
     ) -> Optional[dict]:
@@ -39004,12 +39035,19 @@ class LlamaCppBackend:
         ):
             logger.debug("Skipping slot save: model files changed on disk since load")
             return None
+        filled = self._slot_cached_tokens()
+        if filled == 0:
+            logger.debug("Skipping slot save: no slot holds cached tokens")
+            return None
         try:
-            estimate = self._estimate_kv_cache_bytes(
+            context_total = (
                 self._kv_cache_context_total
                 or self._effective_context_length
                 or self._context_length
-                or 0,
+                or 0
+            )
+            estimate = self._estimate_kv_cache_bytes(
+                context_total,
                 max(self._effective_cache_types, key = _kv_bytes_per_elem),
                 n_parallel = self.effective_parallel_slots,
                 swa_full = self._swa_full,
@@ -39017,10 +39055,14 @@ class LlamaCppBackend:
                 n_ubatch = self._n_ubatch,
                 flash_attn = self._flash_attn_enabled,
             )
+            # A save writes only the cached tokens, not the whole window (#9037).
+            if estimate > 0 and filled is not None and 0 < filled < context_total:
+                estimate = -(-estimate * filled // context_total)
             # Skip the write when the estimate alone exceeds the cap; no write-then-discard.
             if estimate > _SLOT_SAVE_MAX_BYTES:
-                logger.debug(
-                    "Skipping slot save: estimated %d bytes exceeds cap %d",
+                logger.info(
+                    "Skipping slot save: estimated %d bytes exceeds cap %d "
+                    "(raise UNSLOTH_SLOT_SAVE_MAX_BYTES to keep long chats across a reload)",
                     estimate,
                     _SLOT_SAVE_MAX_BYTES,
                 )
@@ -39088,7 +39130,7 @@ class LlamaCppBackend:
         if not entries:
             return None
         if total_bytes > _SLOT_SAVE_MAX_BYTES:
-            logger.debug(
+            logger.info(
                 "Discarding slot save: %d bytes exceeds cap %d",
                 total_bytes,
                 _SLOT_SAVE_MAX_BYTES,
