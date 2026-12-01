@@ -1095,7 +1095,10 @@ def training_precision_preflight_error(
         # Reject before eviction; _resolve_base_precision repeats this in the child.
         from core.training.diffusion_block_swap import rocm_w8a8_train_opt_in
 
-        rocm_w8a8 = torch_is_rocm() and rocm_w8a8_train_opt_in(mode, cfg)
+        # Only the DiT trainer builds the W8A8 base; the H3 trainers' int8 is torchao weight-only.
+        rocm_w8a8 = (
+            torch_is_rocm() and fam in _DIT_TRAIN_FAMILIES and rocm_w8a8_train_opt_in(mode, cfg)
+        )
         if mode in ("int8", "fp8", "mxfp8") and torch_is_rocm() and not rocm_w8a8:
             return (
                 f"base_precision={mode!r} is a torchao NVIDIA tensor-core path (int8 sm_80+, fp8 "

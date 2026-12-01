@@ -117,6 +117,13 @@ def test_preflight_fresh_int8_run_unchanged(rocm_preflight):
     assert common.training_precision_preflight_error("qwen-image", "int8") is None
 
 
+@pytest.mark.parametrize("family", ["minimax-h3", "minimax-h3-image"])
+def test_preflight_keeps_rocm_int8_refused_for_h3(rocm_preflight, family):
+    # The H3 trainers quantize int8 with torchao weight-only, never the W8A8 base the opt-in admits.
+    reason = common.training_precision_preflight_error(family, "int8")
+    assert reason is not None and _ROCM_MSG in reason
+
+
 def test_route_passes_the_resume_config_to_the_preflight():
     import ast
     import inspect
