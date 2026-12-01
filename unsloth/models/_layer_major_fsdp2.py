@@ -154,8 +154,6 @@ def fsdp2_layer_major_blocker(root, layers):
                 return "a decoder unit reshards to a smaller mesh after forward (reshard_after_forward = int)"
             if getattr(group, "_is_hsdp", False):
                 return "hybrid sharding (HSDP)"
-            if type(getattr(group, "offload_policy", None)).__name__ == "CPUOffloadPolicy":
-                return "FSDP2 CPU offload"
             if not getattr(group, "unshard_in_backward", True):
                 return "a decoder unit with unshard_in_backward = False"
             try:
@@ -168,8 +166,6 @@ def fsdp2_layer_major_blocker(root, layers):
             return "the FSDP2 root is inside a forward or backward"
         if getattr(group, "_is_hsdp", False):
             return "hybrid sharding (HSDP)"
-        if type(getattr(group, "offload_policy", None)).__name__ == "CPUOffloadPolicy":
-            return "FSDP2 CPU offload"
     return None
 
 
