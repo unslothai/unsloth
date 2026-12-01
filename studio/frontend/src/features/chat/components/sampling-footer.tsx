@@ -164,23 +164,21 @@ export default function SamplingFooter({
     if (!stillOn()) {
       return null;
     }
-    const qwen = status.supports_reasoning
-      ? qwenThinking(
-          modelId,
-          status.reasoning_always_on === true ||
-            store.getState().reasoningEnabled,
-        )
-      : null;
-    return {
-      status,
-      recommended: {
-        ...recommendedSampling(
-          status.inference as Record<string, unknown> | undefined,
-          defaults,
-        ),
-        ...qwen,
-      },
+    const base = recommendedSampling(
+      status.inference as Record<string, unknown> | undefined,
+      defaults,
+    );
+    // Qwen3's recommendation depends on the thinking mode, layered on as the load paths do.
+    const recommendFor = (reasoningEnabled: boolean) => {
+      const qwen = status.supports_reasoning
+        ? qwenThinking(
+            modelId,
+            status.reasoning_always_on === true || reasoningEnabled,
+          )
+        : null;
+      return { ...base, ...qwen };
     };
+    return { status, recommendFor };
   };
 
   const forget = () =>
@@ -203,7 +201,7 @@ export default function SamplingFooter({
       ) {
         await store
           .getState()
-          .returnForgottenSamplingToModel(modelId, forgotten, read.recommended);
+          .returnForgottenSamplingToModel(modelId, forgotten, read.recommendFor);
       }
     });
 
@@ -214,9 +212,10 @@ export default function SamplingFooter({
         return;
       }
       const state = store.getState();
-      state.setParams({ ...state.params, ...read.recommended });
+      const recommended = read.recommendFor(state.reasoningEnabled);
+      state.setParams({ ...state.params, ...recommended });
       // Otherwise the next model keeps this one's recommendation as if the user had picked it.
-      state.releasePresetEditedKeys(Object.keys(read.recommended));
+      state.releasePresetEditedKeys(Object.keys(recommended));
     });
 
   const status = samplingSaveStatus(remember, saved, current);

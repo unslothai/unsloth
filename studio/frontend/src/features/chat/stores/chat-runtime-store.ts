@@ -3148,7 +3148,7 @@ type ChatRuntimeStore = {
   returnForgottenSamplingToModel: (
     modelId: string,
     forgotten: Partial<Record<string, number>>,
-    recommended: Partial<InferenceParams>,
+    recommendFor: (reasoningEnabled: boolean) => Partial<InferenceParams>,
   ) => Promise<void>;
   setLastOpenRouterChosenModel: (chosen: string | null) => void;
   setReasoningStyle: (style: ReasoningStyle) => void;
@@ -6177,7 +6177,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         ),
       };
     }),
-  returnForgottenSamplingToModel: async (modelId, forgotten, recommended) => {
+  returnForgottenSamplingToModel: async (modelId, forgotten, recommendFor) => {
     // A chat still reading its settings shows the defaults for now: wait for its own.
     if (
       pendingPairingThreadId !== null &&
@@ -6189,11 +6189,19 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     if (
       pendingPairingThreadId !== null ||
       state.params.checkpoint !== modelId ||
-      state.activePresetSource === "custom"
+      state.activePresetSource === "custom" ||
+      (state.activePresetSource === "modified" &&
+        getPresetSource(state.activePreset) === "custom")
     ) {
       return;
     }
     const newChat = threadScopedSettingsThreadId === null;
+    // Inside a chat this resets the next new chat, so its thinking mode picks Qwen's values.
+    const recommended = recommendFor(
+      newChat
+        ? state.reasoningEnabled
+        : (globalThreadScopedDefaults?.reasoningEnabled ?? state.reasoningEnabled),
+    );
     const shown = (newChat ? state.params : globalThreadScopedDefaults) as Record<
       string,
       unknown

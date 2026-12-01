@@ -596,9 +596,9 @@ test("Forget returns a new chat's forgotten sliders to the model's own", async (
   assert.equal(w.store().paramsByModel[QWEN]?.topK, 17);
   assert.equal(w.store().paramsByModel[QWEN]?.temperature, undefined);
   w.store().setParams({ ...w.store().params, topP: 0.77 });
-  await w.store().returnForgottenSamplingToModel(LLAMA, forgotten, MODEL_DEFAULTS);
+  await w.store().returnForgottenSamplingToModel(LLAMA, forgotten, () => MODEL_DEFAULTS);
   assert.equal(w.store().params.temperature, 0.9);
-  await w.store().returnForgottenSamplingToModel(QWEN, forgotten, MODEL_DEFAULTS);
+  await w.store().returnForgottenSamplingToModel(QWEN, forgotten, () => MODEL_DEFAULTS);
   assert.equal(w.store().params.temperature, MODEL_DEFAULTS.temperature);
   assert.equal(w.store().params.presencePenalty, MODEL_DEFAULTS.presencePenalty);
   assert.equal(w.store().params.topP, 0.77);
@@ -613,6 +613,23 @@ test("Forget returns a new chat's forgotten sliders to the model's own", async (
   // The returned recommendation is the model's own, not an override to replay.
   assert.equal(w.store().paramsByModel[QWEN]?.temperature, undefined);
   assert.equal(w.store().paramsByModel[QWEN]?.presencePenalty, undefined);
+});
+
+test("Forget leaves an edited custom preset's sliders alone", async () => {
+  const w = await raceWorld();
+  await w.store().hydratePersistedSettings();
+  w.store().setParams(
+    { ...w.store().params, ...MODEL_DEFAULTS, checkpoint: QWEN },
+    { fromModelDefaults: true },
+  );
+  const forgotten = { temperature: 0.9, topP: 0.5 };
+  w.store().setParams({ ...w.store().params, ...forgotten });
+  w.store().setActivePreset("Pirate");
+  w.store().setActivePresetSource("modified");
+  w.store().forgetRememberedSamplingForModel(QWEN, forgotten);
+  await w.store().returnForgottenSamplingToModel(QWEN, forgotten, () => MODEL_DEFAULTS);
+  assert.equal(w.store().params.temperature, 0.9);
+  assert.equal(w.store().params.topP, 0.5);
 });
 
 test("Forget inside a chat returns only the next new chat's forgotten sliders", async (t) => {
@@ -631,12 +648,16 @@ test("Forget inside a chat returns only the next new chat's forgotten sliders", 
   w.store().setParams({ ...w.store().params, temperature: 0.23 });
   await settle(w.mod, tick);
 
+  const newChatThinking = w.store().reasoningEnabled;
+  w.store().setReasoningEnabled(!newChatThinking);
   w.store().forgetRememberedSamplingForModel(QWEN);
-  await w.store().returnForgottenSamplingToModel(
-    QWEN,
-    { temperature: 0.86 },
-    { temperature: MODEL_DEFAULTS.temperature },
-  );
+  const asked: boolean[] = [];
+  await w.store().returnForgottenSamplingToModel(QWEN, { temperature: 0.86 }, (thinking: boolean) => {
+    asked.push(thinking);
+    return { temperature: MODEL_DEFAULTS.temperature };
+  });
+  // The next new chat is reset, so its thinking mode picks the recommendation, not this chat's.
+  assert.deepEqual(asked, [newChatThinking]);
   assert.equal(w.store().params.temperature, 0.23);
   await settle(w.mod, tick);
   w.open("B");

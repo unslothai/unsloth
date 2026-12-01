@@ -235,7 +235,7 @@ test("every apply site filters the recommendation by the held keys", () => {
   );
   assert.match(
     readSrc("features/chat/components/sampling-footer.tsx"),
-    /releasePresetEditedKeys\(Object\.keys\(read\.recommended\)\)/,
+    /releasePresetEditedKeys\(Object\.keys\(recommended\)\)/,
   );
 });
 

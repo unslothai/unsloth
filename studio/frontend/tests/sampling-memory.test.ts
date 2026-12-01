@@ -152,15 +152,19 @@ test("Reset layers Qwen3's thinking-mode table over the base recommendation", as
   );
   assert.match(
     footer,
-    /const qwen = status\.supports_reasoning\s*\?\s*qwenThinking\(\s*modelId,\s*status\.reasoning_always_on === true \|\|\s*store\.getState\(\)\.reasoningEnabled,?\s*\)\s*:\s*null;/,
+    /const qwen = status\.supports_reasoning\s*\?\s*qwenThinking\(\s*modelId,\s*status\.reasoning_always_on === true \|\| reasoningEnabled,?\s*\)\s*:\s*null;/,
   );
   assert.match(
     footer,
-    /recommended: \{\s*\.\.\.recommendedSampling\([\s\S]*?\),\s*\.\.\.qwen,\s*\},/,
+    /const recommended = read\.recommendFor\(state\.reasoningEnabled\);/,
   );
   assert.match(
     footer,
-    /state\.setParams\(\{ \.\.\.state\.params, \.\.\.read\.recommended \}\);/,
+    /return \{ \.\.\.base, \.\.\.qwen \};/,
+  );
+  assert.match(
+    footer,
+    /state\.setParams\(\{ \.\.\.state\.params, \.\.\.recommended \}\);/,
   );
 });
 
