@@ -274,7 +274,6 @@ def _exit_after_shutdown(resp_queue: Any) -> None:
     except Exception:
         pass
     try:
-        # Windows ROCm: unsynchronized GPU work makes os._exit spin forever in the HIP runtime's DLL detach.
         from utils.gpu_exit_drain import drain_gpu_before_exit
         drain_gpu_before_exit(0)
     except Exception:

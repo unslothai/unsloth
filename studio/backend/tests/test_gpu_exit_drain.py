@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import atexit
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -138,3 +139,17 @@ def test_server_and_worker_exits_drain_before_os_exit(monkeypatch):
     monkeypatch.setattr(worker.os, "_exit", lambda code: order.append(f"exit {code}"))
     worker._exit_after_shutdown(SimpleNamespace(close = lambda: None, join_thread = lambda: None))
     assert order == ["drain 0", "exit 0"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "TerminateProcess is Windows only")
+def test_terminate_current_process_ends_with_the_status():
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]);"
+        "from utils.gpu_exit_drain import _terminate_current_process;"
+        "_terminate_current_process(7); print('survived')"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code, str(_BACKEND_ROOT)], capture_output = True, text = True, timeout = 60
+    )
+    assert proc.returncode == 7
+    assert "survived" not in proc.stdout

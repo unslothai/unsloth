@@ -1635,7 +1635,7 @@ def _exit_without_finalizing() -> NoReturn:
         except Exception:
             # CPython's own exit status when it cannot flush a standard stream.
             status = 120
-    # Windows ROCm: unsynchronized GPU work (a cancelled or failed render) makes os._exit spin forever.
+    # Windows ROCm: os._exit hangs on unsynchronized GPU work.
     try:
         from utils.gpu_exit_drain import drain_gpu_before_exit
         drain_gpu_before_exit(status)
