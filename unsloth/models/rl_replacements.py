@@ -2443,6 +2443,43 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
     unwrapped._unsloth_prefix_grouper_nograd_disabled = True
 
 
+def _unsloth_grpo_collective_notice(model, layout = None):
+    import sys
+
+    owner = sys.modules.get("unsloth.models.rl_replacements") or sys.modules.get(__name__)
+    if getattr(owner, "_UNSLOTH_GRPO_COLLECTIVE_NOTICE_SHOWN", False):
+        return False
+    setattr(owner, "_UNSLOTH_GRPO_COLLECTIVE_NOTICE_SHOWN", True)
+    off = ("0", "false", "no", "off")
+    disabled = []
+    if os.environ.get("UNSLOTH_GRPO_SEQ_PACKING", "1").lower() not in off:
+        disabled.append("sequence packing")
+        if os.environ.get("UNSLOTH_GRPO_PREFIX_GROUPER", "1").lower() not in off:
+            disabled.append("PrefixGrouper")
+    if not disabled:
+        return False
+    try:
+        import torch.distributed as dist
+        if dist.is_available() and dist.is_initialized() and dist.get_rank() != 0:
+            return False
+    except Exception:
+        pass
+    if layout is None:
+        layout = "FSDP / DeepSpeed ZeRO-3"
+        attrs = getattr(model, "__dict__", {})
+        if attrs.get("_unsloth_ep", None) is not None:
+            layout = "expert parallel"
+        elif attrs.get("_unsloth_tp", None) is not None:
+            layout = "tensor parallel"
+    print(
+        f"Unsloth: GRPO {' and '.join(disabled)} turned off under {layout}: every rank must run the "
+        "same forwards there, and their layout and self-verify forwards are rank-local. GRPO uses the "
+        "padded path (DDP and single-GPU runs keep them).",
+        flush = True,
+    )
+    return True
+
+
 def _unsloth_grpo_refuse_rank_local_forwards(self, model):
     """Sharded FSDP2: packing/PrefixGrouper verify forwards are rank-local and would hang the collective."""
     try:
@@ -2455,6 +2492,10 @@ def _unsloth_grpo_refuse_rank_local_forwards(self, model):
     unwrapped._unsloth_seq_packing_nograd_ok = False
     unwrapped._unsloth_seq_packing_grad_ok = False
     unwrapped._unsloth_prefix_grouper_nograd_disabled = True
+    try:
+        _unsloth_grpo_collective_notice(unwrapped)
+    except Exception:
+        pass
     return True
 
 
@@ -7717,6 +7758,7 @@ RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_training_sta
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_packing_leaks))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_enable_packed_varlen))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_refuse_boundary_blind_packing))
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_collective_notice))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_refuse_rank_local_forwards))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_autocast_unscored))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_autocast_kwargs))
