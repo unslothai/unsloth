@@ -1339,6 +1339,9 @@ def _replace_with_packed_modules_factory(original):
         experts_plan = {name: t for name, t in plan.items() if name.endswith(expert_suffixes)}
         rest = {name: t for name, t in plan.items() if name not in experts_plan}
         replaced = original(model, rest, kernel, dtype)
+        # The file's MTP block is renamed to a module the model does not have, and its tensors are dropped.
+        modules = dict(model.named_modules())
+        experts_plan = {n: t for n, t in experts_plan.items() if n.rpartition(".")[0] in modules}
         if experts_plan and gguf_expert_param_class() is None:
             print(
                 "Unsloth: this unsloth_zoo cannot keep GGUF MoE experts packed, so they are dequantized to 16-bit "
