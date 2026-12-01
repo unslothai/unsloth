@@ -693,6 +693,12 @@ export const vi = {
       clearDataFailed: "Không thể xóa dữ liệu trang web. Hãy thử lại.",
     },
   },
+  toolApproval: {
+    sandboxed: "Vẫn chạy trong sandbox của hệ điều hành. Chỉ thấy: {paths}.",
+    sandboxedNoPaths: "Vẫn chạy trong sandbox của hệ điều hành. Các đường dẫn được nêu vẫn bị ẩn.",
+    readOnly: "{path} (chỉ đọc)",
+    writable: "{path} (ghi được)",
+  },
   computerUse: {
     label: "Sử dụng máy tính",
     pill: "Máy tính",

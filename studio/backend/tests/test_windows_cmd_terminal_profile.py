@@ -413,6 +413,15 @@ def test_approval_and_blocklist_read_cmd_control_flow(windows, monkeypatch, tmp_
     assert result.startswith("Blocked command(s) for safety: rmdir"), result
 
 
+def test_an_approved_host_path_cmd_stays_required(windows, monkeypatch, tmp_path):
+    windows(bash_cap = _cap(False, MSYS), cmd_cap = _cap(True))
+    monkeypatch.setattr(tools, "_reaches_host_paths", lambda kind, text: True)
+    plan, _result = _exec(
+        monkeypatch, tmp_path, "type C:\\data\\notes.txt", host_access_approved = True
+    )
+    assert plan.requested_mode == "required"
+
+
 def test_an_approval_that_stays_in_the_workdir_keeps_cmd_isolation_required(
     windows, monkeypatch, tmp_path
 ):
@@ -536,14 +545,14 @@ def test_a_download_whose_launch_has_no_egress_rules_keeps_the_block(
     assert result == "Blocked command(s) for safety: curl"
 
 
-def test_a_download_that_could_replay_on_the_host_keeps_the_block(windows, monkeypatch, tmp_path):
+def test_an_approved_download_runs_in_the_container(windows, monkeypatch, tmp_path):
+    """An approval no longer replays cmd on the host, so the download stays contained like an unapproved one."""
     windows(bash_cap = _cap(False, MSYS), cmd_cap = _cap(True))
     monkeypatch.setattr(tools, "_reaches_host_paths", lambda kind, text: True)
-    spawned, result = _launch(
+    spawned, _result = _launch(
         monkeypatch, tmp_path, "curl https://example.com", host_access_approved = True
     )
-    assert not spawned
-    assert result == "Blocked command(s) for safety: curl"
+    assert spawned
 
 
 def test_a_download_under_account_confinement_keeps_the_block(windows, monkeypatch, tmp_path):

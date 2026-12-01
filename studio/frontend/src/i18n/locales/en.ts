@@ -627,6 +627,12 @@ export const en = {
       clearDataFailed: "Couldn't clear site data. Try again.",
     },
   },
+  toolApproval: {
+    sandboxed: "Stays in the OS sandbox. It can see only: {paths}.",
+    sandboxedNoPaths: "Stays in the OS sandbox. The paths it names stay hidden from it.",
+    readOnly: "{path} (read-only)",
+    writable: "{path} (writable)",
+  },
   computerUse: {
     label: "Computer use",
     pill: "Computer",

@@ -630,6 +630,12 @@ export const ru = {
       clearDataFailed: "Не удалось очистить данные сайтов. Повторите попытку.",
     },
   },
+  toolApproval: {
+    sandboxed: "Остаётся в песочнице ОС. Видит только: {paths}.",
+    sandboxedNoPaths: "Остаётся в песочнице ОС. Указанные пути остаются скрытыми.",
+    readOnly: "{path} (только чтение)",
+    writable: "{path} (запись)",
+  },
   computerUse: {
     label: "Работа с компьютером",
     pill: "Компьютер",

@@ -630,6 +630,12 @@ export const ar = {
       clearDataFailed: "تعذّر مسح بيانات المواقع. حاول مرة أخرى.",
     },
   },
+  toolApproval: {
+    sandboxed: "يبقى داخل بيئة نظام التشغيل المعزولة. لا يرى إلا: {paths}.",
+    sandboxedNoPaths: "يبقى داخل بيئة نظام التشغيل المعزولة. تبقى المسارات المذكورة مخفية عنه.",
+    readOnly: "{path} (قراءة فقط)",
+    writable: "{path} (قابل للكتابة)",
+  },
   computerUse: {
     label: "استخدام الحاسوب",
     pill: "الحاسوب",

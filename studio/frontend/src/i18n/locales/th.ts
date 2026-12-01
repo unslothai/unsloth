@@ -666,6 +666,12 @@ export const th = {
       clearDataFailed: "ไม่สามารถล้างข้อมูลไซต์ได้ ลองอีกครั้ง",
     },
   },
+  toolApproval: {
+    sandboxed: "ยังอยู่ใน sandbox ของระบบ มองเห็นได้เฉพาะ: {paths}",
+    sandboxedNoPaths: "ยังอยู่ใน sandbox ของระบบ เส้นทางที่ระบุจะยังถูกซ่อนไว้",
+    readOnly: "{path} (อ่านอย่างเดียว)",
+    writable: "{path} (เขียนได้)",
+  },
   computerUse: {
     label: "การใช้คอมพิวเตอร์",
     pill: "คอมพิวเตอร์",

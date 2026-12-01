@@ -692,6 +692,12 @@ export const tr = {
       clearDataFailed: "Site verileri temizlenemedi. Yeniden deneyin.",
     },
   },
+  toolApproval: {
+    sandboxed: "İşletim sistemi korumalı alanında kalır. Yalnızca şunları görür: {paths}.",
+    sandboxedNoPaths: "İşletim sistemi korumalı alanında kalır. Adı geçen yollar gizli kalır.",
+    readOnly: "{path} (salt okunur)",
+    writable: "{path} (yazılabilir)",
+  },
   computerUse: {
     label: "Bilgisayar kullanımı",
     pill: "Bilgisayar",
