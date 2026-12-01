@@ -4821,9 +4821,7 @@ async def delete_cached_model(
 
 
 def _resolve_cached_model_path(repo_id: str, variant: Optional[str]) -> Path:
-    """Absolute path of a cached repo (newest snapshot dir) or, with *variant*, that quant's main GGUF file
-    (first split of a sharded quant). Paths come from the HF cache scan only, so callers cannot probe
-    arbitrary paths."""
+    """Path of a cached repo, a GGUF variant's first file, or an MLX precision folder."""
 
     cache_scans = _all_hf_cache_scans()
 
@@ -4875,6 +4873,17 @@ def _resolve_cached_model_path(repo_id: str, variant: Optional[str]) -> Path:
             if matches:
                 # Path-sorted so a sharded quant deterministically yields its first split.
                 return sorted(matches, key = lambda m: m[0].lower())[0][1]
+        from hub.utils.mlx_variants import cached_precision_folder
+
+        precision_folder = cached_precision_folder(repo_id, want)
+        if precision_folder is not None and not precision_folder.is_symlink():
+            precision_snapshot = precision_folder.parent.resolve()
+            if any(
+                Path(rev.snapshot_path).resolve() == precision_snapshot
+                for rev in candidate_revisions
+                if rev.snapshot_path is not None
+            ):
+                return precision_folder
         raise HTTPException(
             status_code = 404,
             detail = f"Variant {variant} not found in cache for {repo_id}",
@@ -4949,7 +4958,7 @@ async def get_cached_model_path(
     variant: str = Query("", description = "Quantization variant (empty for whole repo)"),
     current_subject: str = Depends(get_current_subject),
 ):
-    """Absolute on-disk path of a cached repo or one of its GGUF variants."""
+    """Absolute on-disk path of a cached repo or one of its variants."""
     if account_access.managed_account():
         await asyncio.to_thread(account_access.require_model_access, repo_id)
     path = await asyncio.to_thread(_resolve_cached_path_for_row, repo_id, variant.strip() or None)
@@ -4962,7 +4971,7 @@ async def reveal_cached_model(
     variant: Optional[str] = Body(None),
     current_subject: str = Depends(get_current_subject),
 ):
-    """Reveal a cached repo (or one GGUF variant's file) in the OS file manager."""
+    """Reveal a cached repo or one of its variants in the OS file manager."""
     account_access.require_installation_owner()
     if account_access.managed_account():
         await asyncio.to_thread(account_access.require_model_access, repo_id)
