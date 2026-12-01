@@ -583,9 +583,8 @@ def _ddp_has_lazy_buckets():
 
 
 def _ddp_lazy_buckets_reason(full_finetune = True, grad_accum = 1):
-    """Why DDP must not get lazy_bucket_allocation = True, or None. UNSLOTH_DDP_LAZY_BUCKETS unset = on for
-    full finetuning with gradient accumulation >= 2 (the case where the reducer's bucket outlives the
-    bucket-view gradients that zero_grad dropped); =1 forces it on, =0 keeps torch's default."""
+    """Why DDP must not get lazy_bucket_allocation = True, or None. Unset = on for full finetuning with
+    gradient accumulation >= 2, where the reducer's bucket outlives the bucket-view gradients zero_grad dropped."""
     mode = os.environ.get("UNSLOTH_DDP_LAZY_BUCKETS", "").strip().lower()
     if mode in ("0", "false", "off", "no"):
         return "off"
@@ -682,10 +681,8 @@ def _prepare_ddp_handler(
         _note("hook", f"Unsloth: DDP gradient all-reduce in {hook} (UNSLOTH_DDP_COMM_HOOK={hook}).")
     elif hook and hook not in _COMM_HOOKS and hook not in ("0", "none", "off"):
         _note("hook_bad", f"Unsloth: UNSLOTH_DDP_COMM_HOOK={hook} ignored (use bf16 or fp16).")
-    # Full finetuning with gradient accumulation (torch >= 2.15): gradient buckets are allocated as their
-    # gradients become ready and released after backward, so they no longer sit beside the next micro-batch's
-    # fresh gradients and activations. Measured on 2x T4 (Qwen3-0.6B, GA 2): peak allocated 9.91 -> 7.69 GiB,
-    # same step time, same losses. UNSLOTH_DDP_LAZY_BUCKETS=0 keeps torch's default, =1 forces it on.
+    # torch >= 2.15: buckets allocated during backward and released after it, so they no longer sit beside the
+    # next micro-batch's fresh gradients. UNSLOTH_DDP_LAZY_BUCKETS=0 keeps torch's default, =1 forces it on.
     lazy = _ddp_lazy_buckets_reason(_is_full_finetune(model), grad_accum)
     if lazy is None:
         handler = _lazy_buckets_handler(handler)

@@ -137,9 +137,8 @@ def training_state_bytes(
 
 
 def _full_finetune_bucket_copy():
-    """Whether DDP full finetuning keeps a bucket copy beside the gradients. Not when _ddp_defaults turns on
-    gradient_as_bucket_view and (torch >= 2.15) lazy_bucket_allocation: one micro-batch's bucket-view
-    gradients are the buckets, and with accumulation lazy allocation frees the buckets after backward."""
+    """Whether DDP full finetuning keeps a bucket copy beside the gradients: not under _ddp_defaults' bucket view
+    (GA 1: the gradients are the buckets) plus lazy buckets (GA >= 2: freed after backward, torch >= 2.15)."""
     if os.environ.get("UNSLOTH_DDP_GRADIENT_AS_BUCKET_VIEW", "1") == "0":
         return True
     if os.environ.get("UNSLOTH_DDP_LAZY_BUCKETS", "").strip().lower() in (
