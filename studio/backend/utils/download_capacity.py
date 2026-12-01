@@ -20,7 +20,12 @@ _CF_NUMBER_SINT64_TYPE = 4
 def _core_foundation():
     cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
     ptr = ctypes.c_void_p
-    cf.CFURLCreateFromFileSystemRepresentation.argtypes = [ptr, ctypes.c_char_p, ctypes.c_long, ctypes.c_bool]
+    cf.CFURLCreateFromFileSystemRepresentation.argtypes = [
+        ptr,
+        ctypes.c_char_p,
+        ctypes.c_long,
+        ctypes.c_bool,
+    ]
     cf.CFURLCreateFromFileSystemRepresentation.restype = ptr
     cf.CFURLCopyResourcePropertyForKey.argtypes = [ptr, ptr, ctypes.POINTER(ptr), ptr]
     cf.CFURLCopyResourcePropertyForKey.restype = ctypes.c_bool
