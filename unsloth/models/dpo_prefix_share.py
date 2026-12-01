@@ -21,6 +21,8 @@ forwards, ``COST_DECLINED_COUNT`` the ones the cost gate alone kept unshared.
 RewardTrainer (TRL >= 0.24) scores the same ``[chosen..., rejected...]`` layout through a sequence
 classifier: ``wrap_reward_trainer`` runs its backbone on the same flat stream. There the unshared
 forward is the right padded ``[2B, L]`` batch, so its gates count pad columns as saved tokens too.
+Opt in with ``UNSLOTH_REWARD_PREFIX_SHARE=1`` (default 0): Qwen2.5-0.5B RM, B = 8, UltraFeedback,
+L4 -43% step time, A100 +44%, peak memory -85% / -74%.
 
 Active dropout (p > 0) or NEFTune keeps a training forward unshared: one shared prompt dropout mask
 for both rows changes the expected DPO gradient, and NEFTune noise scales with sequence length.
@@ -854,6 +856,8 @@ def wrap_reward_trainer(trainer_cls):
             break
     if function is None or not callable(function):
         return []
+    if getattr(function, "_unsloth_dpo_prefix_share", False):
+        return ["compute_loss"]
     try:
         params = list(inspect.signature(function).parameters)
         source = inspect.getsource(function)
@@ -863,5 +867,20 @@ def wrap_reward_trainer(trainer_cls):
         return []
     if "input_ids_chosen" in source or "chunks=2" not in source.replace(" ", ""):
         return []
-    setattr(trainer_cls, "compute_loss", _wrap_method(function, count_padding = True))
+    shared = _wrap_method(function, count_padding = True)
+
+    @functools.wraps(function)
+    def compute_loss(self, model, *args, **kwargs):
+        if not reward_prefix_share_on():
+            return function(self, model, *args, **kwargs)
+        return shared(self, model, *args, **kwargs)
+
+    compute_loss._unsloth_dpo_prefix_share = True
+    setattr(trainer_cls, "compute_loss", compute_loss)
     return ["compute_loss"]
+
+
+def reward_prefix_share_on() -> bool:
+    """RewardTrainer opt-in (UNSLOTH_REWARD_PREFIX_SHARE=1); UNSLOTH_DPO_PREFIX_SHARE=0 still wins."""
+    value = os.environ.get("UNSLOTH_REWARD_PREFIX_SHARE", "0").strip().lower()
+    return value in ("1", "true", "yes", "on")

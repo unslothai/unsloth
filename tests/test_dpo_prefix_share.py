@@ -1066,3 +1066,34 @@ def test_wrap_reward_trainer_scopes_single_forward_compute_loss():
     dps.wrap_reward_trainer(Child)
     assert Child.compute_loss is first
     assert Child().compute_loss("m", {}) == ("loss", "m")
+
+
+def test_reward_share_is_opt_in(monkeypatch):
+    entered = []
+
+    @contextlib.contextmanager
+    def fake_share(
+        trainer,
+        *models,
+        count_padding = False,
+    ):
+        entered.append(count_padding)
+        yield
+
+    class Reward:
+        def compute_loss(
+            self,
+            model,
+            inputs,
+            return_outputs = False,
+            num_items_in_batch = None,
+        ):
+            rewards_chosen, rewards_rejected = torch.chunk(inputs, chunks = 2)
+            return model
+
+    monkeypatch.setattr(dps, "preference_prefix_share", fake_share)
+    assert dps.wrap_reward_trainer(Reward) == ["compute_loss"]
+    monkeypatch.delenv("UNSLOTH_REWARD_PREFIX_SHARE", raising = False)
+    assert Reward().compute_loss("m", torch.zeros(2)) == "m" and entered == []
+    monkeypatch.setenv("UNSLOTH_REWARD_PREFIX_SHARE", "1")
+    assert Reward().compute_loss("m", torch.zeros(2)) == "m" and entered == [True]

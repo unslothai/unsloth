@@ -5,7 +5,7 @@
 
 * Per-row rewards and LoRA + score-head grads from the flat stream match the padded [2B, L] forward
   in fp32 over many layouts, in train and eval mode.
-* RewardTrainer (TRL >= 0.24, one [2B, L] forward) runs the decoder on P + C + R real tokens per pair
+* RewardTrainer (TRL >= 0.24, one [2B, L] forward, UNSLOTH_REWARD_PREFIX_SHARE=1) runs the decoder on P + C + R real tokens per pair
   instead of 2B x L padded columns (fails without the feature), and its losses match
   UNSLOTH_DPO_PREFIX_SHARE=0 step for step inside the A/A spread (64 extra pad columns).
 
@@ -211,6 +211,7 @@ def test_rewards_and_grads_match_padded(loaded, name, spec, B, train, monkeypatc
 def test_reward_trainer_runs_shared_and_matches(loaded, tmp_path, monkeypatch):
     """Flip test: without the feature the decoder sees 2B x L columns per forward."""
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED", "0")
+    monkeypatch.setenv("UNSLOTH_REWARD_PREFIX_SHARE", "1")
     import torch
     import trl
     from datasets import Dataset
