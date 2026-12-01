@@ -6496,7 +6496,9 @@ export function ImagesPage({
     }
     if (status?.loaded) {
       const kind = status.model_kind;
+      // The recall is this machine's: a linked build must not replace it.
       if (
+        !getImagesMachine() &&
         status.repo_id &&
         (kind === "pipeline" ||
           ((kind === "gguf" || kind === "single_file") && status.gguf_filename))

@@ -144,3 +144,11 @@ test("SAM 3 readiness and segmentation follow the Images page's machine", () => 
   assert.equal((segment.match(/authFetch\(ip\(/g) ?? []).length, (segment.match(/authFetch\(/g) ?? []).length);
   assert.match(page, /useDetailerSegmenter\(detailerCapable, `\$\{imagesMachine \?\? ""\}\|/);
 });
+
+test("Generate leaves this machine's recall alone, and Settings edits refresh the shared instance list", () => {
+  const generate = page.slice(page.indexOf("const handleGenerateWithRecall = useCallback("));
+  const guard = generate.indexOf("!getImagesMachine() &&");
+  assert.ok(guard > 0 && guard < generate.indexOf("rememberImageModel(model);"));
+  const section = readSrc("features/settings/components/linked-instances-section.tsx");
+  assert.equal((section.match(/void refreshLinkedMachines\(true\);/g) ?? []).length, 4);
+});
