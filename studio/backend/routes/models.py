@@ -3449,12 +3449,13 @@ async def get_kv_cache_estimate(
             "inherited_device_pin": None,
         }
         try:
-            from utils.models.model_config import is_local_path
+            from utils.models.model_config import _local_gguf_companion_search_root, is_local_path
 
             is_local = is_local_path(repo_id)
             path, weights_bytes = _resolve_quant_gguf(repo_id, quant, is_local)
             if not path:
                 return null
+            companion_root = _local_gguf_companion_search_root(repo_id, path) if is_local else None
 
             from core.inference.llama_cpp import LlamaCppBackend
 
@@ -3660,9 +3661,8 @@ async def get_kv_cache_estimate(
                         from utils.models.drafters.dflash import detect_dflash_file
                         from utils.models.model_config import detect_dspark_file
 
-                        _root = repo_id if is_local else None
-                        _has_dspark = bool(detect_dspark_file(path, search_root = _root))
-                        _has_dflash = bool(detect_dflash_file(path, search_root = _root))
+                        _has_dspark = bool(detect_dspark_file(path, search_root = companion_root))
+                        _has_dflash = bool(detect_dflash_file(path, search_root = companion_root))
                     if (
                         _caps.get("supports_dspark")
                         and _has_dspark
@@ -3689,7 +3689,7 @@ async def get_kv_cache_estimate(
                     if _snapshot_dir_of(path) is not None:
                         mmproj = _companion_snapshot_sibling(path, _mmproj_picker(repo_id, path))
                     else:
-                        mmproj = detect_mmproj_file(path, search_root = repo_id if is_local else None)
+                        mmproj = detect_mmproj_file(path, search_root = companion_root)
                     if mmproj:
                         projector = int(_Be._get_gguf_size_bytes(mmproj) * _Be._MMPROJ_VRAM_SAFETY)
                 except Exception as e:
@@ -3718,7 +3718,7 @@ async def get_kv_cache_estimate(
                     )
 
                     drafter_path, drafter_bytes = _resolve_mtp_drafter(
-                        path, search_root = repo_id if is_local else None
+                        path, search_root = companion_root
                     )
                     # Auto declines MTP on a sub-3B embedded head (per-token cost regresses); separate drafter exempt
                     _mode = (speculative_type or "").lower()

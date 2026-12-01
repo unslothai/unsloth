@@ -3079,6 +3079,11 @@ def _local_gguf_companion_search_root(selected_path: str, gguf_file: str) -> str
         return str(search_dir)
     if re.fullmatch(quant_dir_re, search_dir.name, re.IGNORECASE):
         return str(search_dir.parent)
+    if re.search(quant_dir_re, search_dir.name, re.IGNORECASE):
+        model_root = _registered_custom_model_root(str(search_dir))
+        parent = Path(os.path.abspath(search_dir)).parent
+        if model_root is not None and parent.is_relative_to(model_root):
+            return str(search_dir.parent)
     return str(search_dir)
 
 
