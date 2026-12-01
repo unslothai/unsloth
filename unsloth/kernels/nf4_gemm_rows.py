@@ -8,6 +8,8 @@
 # without it (Unsloth's bitsandbytes stand-in) these rows would dequantize the whole weight and run a
 # 16-bit GEMM per decode step. Tensor cores only: Triton emits no mma on sm75, so T4 never takes it.
 # Split K (SPLIT_K > 1) writes fp32 partials that a second launch sums in a fixed order (deterministic).
+# A bias is added to the fp32 sum before the one rounding to 16 bits, as F.linear and bitsandbytes' fused fp16
+# gemm_4bit do: adding it after the rounding turned a finite fp16 result into inf when the bias cancels.
 
 import functools
 from typing import Optional
@@ -35,6 +37,7 @@ def _nf4_gemm_rows_kernel(
     ABSMAX2,
     OFFSET,
     LUT,
+    BIAS,
     Y,
     P,
     M,
@@ -46,6 +49,7 @@ def _nf4_gemm_rows_kernel(
     NESTED: tl.constexpr,  # double quantized state
     USE_MUL_RN: tl.constexpr,  # libdevice mul_rn available (CUDA)
     SPLIT_K: tl.constexpr,  # K splits; > 1 writes fp32 partials for the reduce kernel
+    HAS_BIAS: tl.constexpr,  # BIAS (N,) added in fp32 before the store
     BLOCK_M: tl.constexpr,  # every row in one tile (MAX_ROWS)
     BLOCK_N: tl.constexpr,  # output columns per program
     BLOCK_K: tl.constexpr,  # reduction step, a multiple of BLOCKSIZE
@@ -97,6 +101,8 @@ def _nf4_gemm_rows_kernel(
         # 16-bit operands: input_precision does not apply (no TF32 rounding of fp32 inputs here).
         acc = tl.dot(x, tl.trans(w), acc)
     if SPLIT_K == 1:
+        if HAS_BIAS:
+            acc += tl.load(BIAS + rn, mask = n_mask, other = 0.0).to(tl.float32)[None, :]
         tl.store(
             Y + rm[:, None] * N + rn[None, :],
             acc.to(Y.dtype.element_ty),
@@ -113,10 +119,12 @@ def _nf4_gemm_rows_kernel(
 @triton.jit(do_not_specialize = ["M", "N"])
 def _splitk_sum_kernel(
     P,
+    BIAS,
     Y,
     M,
     N,
     SPLIT_K: tl.constexpr,  # number of partials, summed in index order
+    HAS_BIAS: tl.constexpr,  # BIAS (N,) added in fp32 after the partials
     BLOCK_M: tl.constexpr,  # every row in one tile (MAX_ROWS)
     BLOCK_N: tl.constexpr,  # output columns per program
 ):
@@ -127,6 +135,8 @@ def _splitk_sum_kernel(
     acc = tl.zeros((BLOCK_M, BLOCK_N), dtype = tl.float32)
     for s in tl.static_range(SPLIT_K):
         acc += tl.load(P + s * (BLOCK_M * N) + rm[:, None] * N + rn[None, :], mask = mask, other = 0.0)
+    if HAS_BIAS:
+        acc += tl.load(BIAS + rn, mask = rn < N, other = 0.0).to(tl.float32)[None, :]
     tl.store(Y + rm[:, None] * N + rn[None, :], acc.to(Y.dtype.element_ty), mask = mask)
 
 
@@ -212,8 +222,10 @@ def _run(
     N,
     K,
     config,
+    bias = None,
 ):
     block_n, block_k, split, num_warps, num_stages = config
+    has_bias = bias is not None
     M = X.shape[0]
     nested = code2 is not None
     out = torch.empty((M, N), dtype = X.dtype, device = X.device)
@@ -230,6 +242,7 @@ def _run(
         absmax2 if nested else absmax,
         offset if nested else absmax,
         code,
+        bias if has_bias else absmax,
         out,
         partials,
         M,
@@ -241,6 +254,7 @@ def _run(
         NESTED = nested,
         USE_MUL_RN = _HAS_MUL_RN,
         SPLIT_K = split,
+        HAS_BIAS = has_bias and split == 1,
         BLOCK_M = MAX_ROWS,
         BLOCK_N = block_n,
         BLOCK_K = block_k,
@@ -251,10 +265,12 @@ def _run(
     if split > 1:
         reduce[(triton.cdiv(N, 128),)](
             partials,
+            bias if has_bias else partials,
             out,
             M,
             N,
             SPLIT_K = split,
+            HAS_BIAS = has_bias,
             BLOCK_M = MAX_ROWS,
             BLOCK_N = 128,
             num_warps = 4,
@@ -276,6 +292,7 @@ def _nf4_gemm_rows_op(
     blocksize2: int,
     out_features: int,
     in_features: int,
+    bias: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     # Under dynamic=True the weight sizes arrive as SymInts: specialize them, as nf4_gemv._launch does (an
     # unhashable SymInt in the config lookup made Dynamo run the whole frame eagerly).
@@ -297,22 +314,39 @@ def _nf4_gemm_rows_op(
         out_features,
         in_features,
         config,
+        bias,
     )
 
 
-def nf4_gemm_rows(X, W_u8, absmax, code2, absmax2, offset, code, blocksize, blocksize2, shape):
+def nf4_gemm_rows(
+    X,
+    W_u8,
+    absmax,
+    code2,
+    absmax2,
+    offset,
+    code,
+    blocksize,
+    blocksize2,
+    shape,
+    bias = None,
+):
     """X (M, K) contiguous 16-bit, 2 <= M <= MAX_ROWS -> (M, N) in X's dtype, or None where the kernel does
-    not apply (the caller dequantizes). Traced as unsloth::nf4_gemm_rows under torch.compile."""
+    not apply (the caller dequantizes). bias: a contiguous (N,) tensor on X's device, added in fp32 before the
+    rounding. Traced as unsloth::nf4_gemm_rows under torch.compile."""
     N, K = int(shape[0]), int(shape[1])
     blocksize = int(blocksize)
     nested = code2 is not None
     blocksize2 = int(blocksize2) if nested else 0
     config = _check(X, N, K, blocksize, blocksize2, nested)
-    if config is None:
+    if config is None or (
+        bias is not None
+        and (bias.shape != (N,) or not bias.is_contiguous() or bias.device != X.device)
+    ):
         return None
     if torch.compiler.is_compiling():
         return _nf4_gemm_rows_op(
-            X, W_u8, absmax, code2, absmax2, offset, code, blocksize, blocksize2, N, K
+            X, W_u8, absmax, code2, absmax2, offset, code, blocksize, blocksize2, N, K, bias
         )
     with torch.cuda.device(X.device):
         return _run(
@@ -330,4 +364,5 @@ def nf4_gemm_rows(X, W_u8, absmax, code2, absmax2, offset, code, blocksize, bloc
             N,
             K,
             config,
+            bias,
         )
