@@ -117,6 +117,7 @@ function harness(name = "ThreadContextUsageRecount") {
       scriptAccess: "ask" as "ask" | "never",
     },
     browserToolSelections: [] as unknown[],
+    globalPrompt: { systemPrompt: "", systemVariables: "" },
   };
   const writes: Array<savedUsage.BranchContextUsage | null> = [];
   const refs: Array<{ current: unknown }> = [];
@@ -159,6 +160,8 @@ function harness(name = "ThreadContextUsageRecount") {
       }, storeSource),
     }, refreshSource),
     useChatRuntimeStore,
+    useGlobalSystemPromptStore: (selector: (snapshot: typeof world.globalPrompt) => unknown) =>
+      selector(world.globalPrompt),
     useBrowserAgentStore,
     browserAgentToolsForTurn,
     useAui: () => aui,
@@ -180,7 +183,7 @@ function harness(name = "ThreadContextUsageRecount") {
     },
     setActiveBranchReader: (reader: typeof branchReader) => { branchReader = reader; },
     messagesContainImage: () => world.image,
-    findLatestUserAudioBase64: () => world.audio ? "audio" : null,
+    hasUncountableChatAudio: () => world.audio,
     findLatestUserVideoBase64: () => world.video ? "video" : null,
   });
   const render = () => {
@@ -279,7 +282,7 @@ test("changing reasoning after opening a legacy chat estimates and recounts its 
   assert.equal(h.world.recounts.length, 1);
 });
 
-for (const setting of ["systemPrompt", "chatTemplate", "tools"] as const) {
+for (const setting of ["systemPrompt", "globalSystemPrompt", "chatTemplate", "tools"] as const) {
   test(`returning to a saved reasoning mode recounts after ${setting} changes`, () => {
     const h = harness();
     const enabled = contextUsageReasoningKey({ enable_thinking: true });
@@ -293,6 +296,8 @@ for (const setting of ["systemPrompt", "chatTemplate", "tools"] as const) {
     h.render();
     if (setting === "systemPrompt") {
       h.state.params.systemPrompt = "Updated instructions";
+    } else if (setting === "globalSystemPrompt") {
+      h.world.globalPrompt = { ...h.world.globalPrompt, systemPrompt: "Answer in English." };
     } else if (setting === "chatTemplate") {
       h.state.loadedChatTemplateOverride = "updated-template";
     } else {

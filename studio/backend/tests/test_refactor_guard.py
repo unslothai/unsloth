@@ -107,8 +107,7 @@ def test_a_deleted_patch_target_is_not_written_off_as_environmental():
 
 
 def test_no_guarded_function_is_driven_by_a_sentinel():
-    """Every guarded function has to be actually called, or its golden digest pins
-    nothing and an arbitrary rewrite of it passes."""
+    """Each guarded function must be really called, or its golden digest pins nothing."""
     # The whole corpus: some functions only vary once rarer serializations appear.
     corpus = refactor_guard.build_corpus()
     undrivable = sorted(
@@ -166,8 +165,7 @@ def test_strip_tool_markup_is_pinned_at_both_final_values():
 
 
 def test_an_unrelated_addition_elsewhere_does_not_fail_the_guard():
-    """Additions are not regressions, and a guard that cries on them gets re-snapshotted
-    blind. A dropped symbol still has to fail."""
+    """Additions aren't regressions (or the guard is re-snapshotted blind); a drop must fail."""
     import copy
 
     base = refactor_guard.ast_inventory()

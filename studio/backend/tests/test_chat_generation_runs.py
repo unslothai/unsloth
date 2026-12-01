@@ -685,7 +685,8 @@ def test_an_explicit_delete_still_removes_a_detached_generated_assistant(chat_ho
 @pytest.mark.parametrize(
     "override,detail",
     [
-        ({"provider_id": "external"}, "only for local"),
+        # No caller to check the saved-key gate against, so it stays on the live stream.
+        ({"provider_id": "external"}, "legacy streaming path"),
         ({"rag_scope": {"access_token": "secret"}}, "Credentials"),
         ({"rag_scope": {"signing_key": "secret"}}, "Credentials"),
         ({"rag_scope": {"ssh_key": "secret"}}, "Credentials"),
@@ -921,14 +922,114 @@ _INLINE_PNG_PART = {
 }
 
 
-def test_a_text_only_follow_up_carrying_an_earlier_inline_image_stays_legacy():
-    """The case turn-scoping opened. No top-level image_base64 is set on a text-only follow-up, so
-    the field-shaped guard admitted it, and a durable run persists its request verbatim: the
-    thread's earlier screenshot would be written into request_json again on every follow-up."""
-    messages = [
+def _image_thread(*follow_up):
+    return [
         {"role": "user", "content": [{"type": "text", "text": "what is this?"}, _INLINE_PNG_PART]},
         {"role": "assistant", "content": "A red square."},
-        {"role": "user", "content": [{"type": "text", "text": "and what colour was it again?"}]},
+        *follow_up,
+    ]
+
+
+def test_a_text_follow_up_to_an_inline_image_is_admitted_without_storing_the_blob():
+    from core.inference.chat_generation_runs import detach_embedded_media
+
+    messages = _image_thread(
+        {"role": "user", "content": [{"type": "text", "text": "and what colour was it again?"}]}
+    )
+    sanitized = _sanitize_request(_model(messages = messages))
+    images = detach_embedded_media(sanitized)
+    url = _INLINE_PNG_PART["image_url"]["url"]
+    assert url not in json.dumps(sanitized)
+    assert list(images.values()) == [url]
+
+
+def test_a_recording_on_an_earlier_turn_is_rehydrated_in_place():
+    from core.inference.chat_generation_runs import _attach_embedded_media, detach_embedded_media
+    from core.inference.context_window import (
+        estimate_message_tokens_with_priced_images,
+        messages_with_priced_images,
+    )
+    from models.inference import ChatCompletionRequest
+    from routes.inference import (
+        _normalise_chat_content_parts,
+        _openai_llama_admission_media_tokens,
+        _openai_messages_for_gguf_chat,
+    )
+
+    audio = "c2F2ZWQtcmVjb3JkaW5n"
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Listen"},
+                {"type": "input_audio", "input_audio": {"data": audio}, "studio_replay": True},
+            ],
+        },
+        {"role": "assistant", "content": "I heard it."},
+        {"role": "user", "content": "What was said?"},
+    ]
+    sanitized = _sanitize_request(_model(messages = messages))
+    media = detach_embedded_media(sanitized)
+    assert list(media.values()) == [audio]
+    assert audio not in json.dumps(sanitized)
+
+    _attach_embedded_media(sanitized, media)
+    payload = ChatCompletionRequest.model_validate(sanitized)
+    _normalise_chat_content_parts(payload)
+    rendered, _ = _openai_messages_for_gguf_chat(payload, True)
+    part = rendered[0]["content"][-1]
+    assert part["input_audio"]["data"] == audio
+    assert "studio_replay" not in part
+    assert payload.audio_base64 is None
+    assert rendered[-1]["content"] == messages[-1]["content"]
+    tokens = part["studio_audio_tokens"]
+    assert tokens > 0
+    assert _openai_llama_admission_media_tokens(payload, fitted_messages = rendered) == tokens
+    assert _openai_llama_admission_media_tokens(payload, fitted_messages = rendered[1:]) == 0
+    priced = messages_with_priced_images(rendered, lambda _: 0)
+    assert priced[0]["content"][-1] == {"type": "text", "text": " the" * tokens}
+    assert estimate_message_tokens_with_priced_images(rendered[0], lambda _: 0) == (
+        estimate_message_tokens_with_priced_images(
+            {"role": "user", "content": rendered[0]["content"][:-1]}, lambda _: 0
+        )
+        + tokens
+    )
+
+
+def test_durable_audio_replay_cannot_mark_a_new_recording_as_history():
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "input_audio", "input_audio": {"data": "YQ=="}, "studio_replay": True},
+            ],
+        },
+    ]
+    with pytest.raises(Exception, match = "one earlier user message"):
+        _sanitize_request(_model(messages = messages))
+
+
+def test_a_different_image_is_a_different_stored_request():
+    from core.inference.chat_generation_runs import detach_embedded_media
+
+    follow_up = {"role": "user", "content": "again"}
+    first = _sanitize_request(_model(messages = _image_thread(follow_up)))
+    other = _image_thread(follow_up)
+    other[0]["content"][1] = {
+        "type": "image_url",
+        "image_url": {"url": "data:image/png;base64,AAAA"},
+    }
+    second = _sanitize_request(_model(messages = other))
+    detach_embedded_media(first)
+    detach_embedded_media(second)
+    assert first != second
+
+
+def test_an_image_on_the_latest_turn_stays_legacy():
+    messages = [
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "hi"},
+        {"role": "user", "content": [{"type": "text", "text": "what is this?"}, _INLINE_PNG_PART]},
     ]
     with pytest.raises(Exception, match = "Media chat runs use the legacy streaming path"):
         _sanitize_request(_model(messages = messages))

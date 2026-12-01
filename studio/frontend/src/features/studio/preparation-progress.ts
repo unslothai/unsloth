@@ -17,12 +17,19 @@ const PREPARATION_PHASES = new Set<TrainingPhase>([
   "configuring",
 ]);
 
+// Mirrors core/training/startup_progress.py; only trainer callbacks emit these.
+export function hasTrainingLoopStarted(message: string): boolean {
+  return /^(?:starting training loop|running first training step|first training step finished|training in progress)\b/i.test(message.trim());
+}
+
 // The worker reports `training` once the trainer is built, with dataset mapping still ahead.
 export function shouldShowPreparationStatus(
   phase: TrainingPhase,
   currentStep: number,
   isStarting: boolean,
+  message = "",
 ): boolean {
+  if (hasTrainingLoopStarted(message)) return false;
   if (isStarting) return true;
   return (
     PREPARATION_PHASES.has(phase) || (phase === "training" && currentStep <= 0)
@@ -74,8 +81,7 @@ function mentionsResource(haystack: string, name?: string): boolean {
   }
 }
 
-// No bare `token`: `tokenizing` is dataset work, `tokenizer` is model loading. Audio codecs only
-// preprocess the dataset.
+// No bare token: tokenizing is dataset work, tokenizer is model loading. Codecs: dataset only.
 const DATASET_PREPARATION_RE =
   /tokenizing|dataset|standardiz|\bmap\b|\bfilter\b|generating|resolving data|casting|formatting|\bsamples\b|local files|encoding audio|preprocessing|\brows\b|slic|snac|bicodec|outetts|whisper|codec|audio|eval split|chat template|\bconverting\b/i;
 

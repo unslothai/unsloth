@@ -498,8 +498,7 @@ def test_auto_reapplies_when_hardware_detection_changes(monkeypatch, tmp_path):
 
 
 def test_pinning_a_detected_install_to_its_own_backend_is_a_real_change(monkeypatch, tmp_path):
-    """auto -> cuda on a CUDA box installs the same bundle, and still matters: it
-    stops the next update from re-detecting the machine onto something else."""
+    """Pinning auto to cuda reinstalls the same bundle but stops later updates re-detecting."""
     install_dir = _install(monkeypatch, tmp_path, backend = "cuda", backend_request = "auto")
     _patch_installer(
         monkeypatch,
@@ -660,8 +659,7 @@ def test_status_reports_the_install_and_the_options(monkeypatch, tmp_path):
         },
     )
     monkeypatch.setattr(
-        # Bound into the update module at import, so the freshness module's copy
-        # is not the one it calls.
+        # The update module binds this at import, so patching the freshness copy misses it.
         upd,
         "latest_release_assets",
         lambda repo, force_refresh = False: {"app-b9596-mix-abc-linux-x64-cuda12.tar.gz": 1234},
@@ -1198,8 +1196,7 @@ def test_an_explicit_auto_in_the_environment_still_gets_the_migration(monkeypatc
 
 
 def test_an_explicit_recheck_re_resolves_the_backend(monkeypatch, tmp_path):
-    # The resolver is memoized for 24h, so force_refresh has to reach it or "check again"
-    # answers from the pre-change resolve for the rest of the TTL.
+    # Resolver is memoized for 24h, so force_refresh must reach it or a recheck stays stale.
     _install(monkeypatch, tmp_path, backend = "rocm", backend_request = "auto")
     _drifted(monkeypatch)
     seen: list = []
@@ -1266,3 +1263,518 @@ def test_a_deliberate_switch_still_takes_the_repair_branch(monkeypatch):
     monkeypatch.setattr(whisper_upd, "repair_pairing_plan", lambda: marker)
     monkeypatch.setattr(whisper_upd, "slim_pairing_is_stale", lambda: True)
     assert _whisper_phase_plan("vulkan", llama_will_run = True) is marker
+
+
+def test_a_sycl_llama_runtime_pairs_with_the_cpu_slim_whisper(monkeypatch, tmp_path):
+    import utils.llama_cpp_freshness as llama_freshness
+
+    whisper_binary = _slim_whisper(monkeypatch, tmp_path)
+    marker_path = Path(whisper_binary).parents[2] / whisper_upd._INSTALL_MARKER_NAME
+    marker_path.write_text(
+        json.dumps({**json.loads(marker_path.read_text()), "backend": "cpu"}), encoding = "utf-8"
+    )
+    monkeypatch.setattr(upd, "_find_binary", lambda: "llama-server")
+    monkeypatch.setattr(
+        llama_freshness,
+        "read_install_marker",
+        lambda _binary: {"backend": "sycl", "asset": "app-b1-linux-x64-sycl.tar.gz"},
+    )
+    monkeypatch.setattr(
+        whisper_upd, "_install_latest", lambda *a, **k: pytest.fail("whisper has no sycl build")
+    )
+
+    assert whisper_upd.slim_pairing_is_stale() is False
+    assert whisper_upd.run_repair_phase({}, lambda progress: None) == {}
+
+
+import utils.hardware.amd as amd_hw  # noqa: E402
+import utils.llama_cpp_path_settings as path_settings  # noqa: E402
+
+_MIXED_HOST_PAYLOAD = {
+    "backends": [
+        {
+            "backend": "auto",
+            "available": True,
+            "resolved_backend": "cuda",
+            "release_tag": "b9596-mix-abc",
+            "asset": "app-b9596-mix-abc-linux-x64-cuda12.tar.gz",
+        },
+        {"backend": "cpu", "available": True, "resolved_backend": "cpu"},
+        {"backend": "cuda", "available": True, "resolved_backend": "cuda"},
+        {
+            "backend": "rocm",
+            "available": False,
+            "reason": "unavailable",
+            "detail": "no rocm prebuilt bundle attempts were available",
+        },
+        {"backend": "vulkan", "available": False, "reason": "no_prebuilt", "detail": "x"},
+    ]
+}
+
+
+def _host(
+    monkeypatch,
+    tmp_path,
+    *,
+    vendors,
+    rocm_tools = True,
+    nodes_block = False,
+    hint = None,
+):
+    """Pins every host probe the status reads, so the answer is the same on any runner."""
+    _install(monkeypatch, tmp_path)
+    monkeypatch.setattr(upd, "_resolve_backends_for_host", lambda *a, **k: _MIXED_HOST_PAYLOAD)
+    monkeypatch.setattr(upd, "latest_release_assets", lambda repo, force_refresh = False: {})
+    monkeypatch.setattr(
+        path_settings,
+        "host_gpu_vendors",
+        lambda *, reachable = True: None if vendors is None else set(vendors),
+    )
+    monkeypatch.setattr(amd_hw.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(amd_hw, "_rocm_tools_installed", lambda: rocm_tools)
+    monkeypatch.setattr(amd_hw, "amd_closed_nodes_block_the_runtime", lambda **k: nodes_block)
+    monkeypatch.setattr(amd_hw, "amd_node_permission_hint", lambda **k: hint)
+    return {option["backend"]: option for option in upd.get_backend_status()["options"]}
+
+
+def test_rocm_on_an_amd_card_without_rocm_installed_says_install_rocm(monkeypatch, tmp_path):
+    options = _host(monkeypatch, tmp_path, vendors = {"nvidia", "amd"}, rocm_tools = False)
+
+    rocm = options["rocm"]
+    assert rocm["available"] is False
+    assert rocm["applies_to_host"] is True
+    assert rocm["unavailable_reason"] == "rocm_not_installed"
+    assert "Install ROCm" in rocm["unavailable_hint"]
+    # The resolver's own message still reaches the API.
+    assert rocm["unavailable_detail"] == "no rocm prebuilt bundle attempts were available"
+    assert options["cuda"]["applies_to_host"] is True
+    assert options["vulkan"]["applies_to_host"] is True
+    assert options["vulkan"]["unavailable_hint"] is None
+
+
+def test_rocm_behind_a_closed_kfd_or_render_node_gives_the_group_repair(monkeypatch, tmp_path):
+    repair = (
+        "Add the account to the render,video groups ...: sudo usermod -a -G render,video someone"
+    )
+    options = _host(monkeypatch, tmp_path, vendors = {"amd"}, nodes_block = True, hint = repair)
+
+    assert options["rocm"]["unavailable_reason"] == "rocm_no_access"
+    assert options["rocm"]["unavailable_hint"] == repair
+
+
+def test_a_closed_node_with_no_specific_hint_still_names_render_and_video(monkeypatch, tmp_path):
+    options = _host(monkeypatch, tmp_path, vendors = {"amd"}, nodes_block = True, hint = None)
+
+    assert options["rocm"]["unavailable_reason"] == "rocm_no_access"
+    assert "render and video" in options["rocm"]["unavailable_hint"]
+
+
+def test_rocm_with_rocm_working_but_no_build_keeps_the_resolver_reason(monkeypatch, tmp_path):
+    options = _host(monkeypatch, tmp_path, vendors = {"amd"})
+
+    assert options["rocm"]["applies_to_host"] is True
+    assert options["rocm"]["unavailable_reason"] == "unavailable"
+    assert options["rocm"]["unavailable_hint"] is None
+
+
+def test_rocm_is_not_offered_on_a_host_with_no_amd_card(monkeypatch, tmp_path):
+    options = _host(monkeypatch, tmp_path, vendors = {"nvidia"}, rocm_tools = False)
+
+    assert options["rocm"]["applies_to_host"] is False
+    # No AMD card, so no ROCm advice either.
+    assert options["rocm"]["unavailable_reason"] == "unavailable"
+    assert options["rocm"]["unavailable_hint"] is None
+
+
+def test_unknown_gpus_keep_unavailable_gpu_backends_hidden(monkeypatch, tmp_path):
+    options = _host(monkeypatch, tmp_path, vendors = None)
+
+    assert options["rocm"]["applies_to_host"] is False
+    assert options["vulkan"]["applies_to_host"] is False
+    assert options["cpu"]["applies_to_host"] is True
+
+
+def test_the_rocm_blocker_is_linux_only(monkeypatch):
+    monkeypatch.setattr(amd_hw.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(amd_hw, "_rocm_tools_installed", lambda: False)
+
+    assert amd_hw.rocm_runtime_blocker() is None
+
+
+def test_physical_vendors_keep_an_amd_card_whose_kfd_is_missing(tmp_path, monkeypatch):
+    monkeypatch.setattr(path_settings.sys, "platform", "linux")
+    monkeypatch.setattr(path_settings.os.path, "isdir", lambda p: False)
+    monkeypatch.setattr(path_settings.os.path, "exists", lambda p: p == "/dev/nvidiactl")
+    monkeypatch.setattr(path_settings, "_DRM_ROOT", str(tmp_path))
+    for var in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
+        monkeypatch.delenv(var, raising = False)
+    for card, vendor in (("card0", "0x1002"), ("card1", "0x10de")):
+        (tmp_path / card / "device").mkdir(parents = True)
+        (tmp_path / card / "device" / "vendor").write_text(vendor + "\n", encoding = "utf-8")
+
+    assert path_settings.host_gpu_vendors() == {"nvidia"}
+    assert path_settings.host_gpu_vendors(reachable = False) == {"amd", "nvidia"}
+
+
+def test_windows_dlls_are_not_physical_gpu_evidence(tmp_path, monkeypatch):
+    # The HIP SDK ships amdhip64.dll on hosts with no AMD card.
+    system32 = tmp_path / "System32"
+    system32.mkdir()
+    (system32 / "amdhip64_6.dll").write_bytes(b"")
+    monkeypatch.setattr(path_settings.sys, "platform", "win32")
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+
+    assert path_settings.host_gpu_vendors() == {"amd"}
+    assert path_settings.host_gpu_vendors(reachable = False) is None
+
+
+def _hold_until_joined(waiters: int) -> None:
+    """Block the leader until ``waiters`` callers are parked on it (a fixed sleep raced slow thread start-up)."""
+    from utils.prebuilt import single_flight
+
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        with single_flight._lock:
+            entries = list(single_flight._inflight.values())
+        # Event.wait parks each joiner on the event's condition (CPython keeps them in _waiters).
+        if entries and all(len(e["done"]._cond._waiters) >= waiters for e in entries):
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"{waiters} callers never joined the in-flight call")
+
+
+def _counting_resolver_run(
+    monkeypatch,
+    *,
+    delay = 0.0,
+    hold_for = 0,
+):
+    calls: list = []
+
+    def _run(cmd, **kwargs):
+        calls.append(list(cmd))
+        if hold_for and len(calls) == 1:
+            _hold_until_joined(hold_for)
+        time.sleep(delay)
+        payload = {"backends": [{"backend": "auto", "available": True, "resolved_backend": "cuda"}]}
+        return type("Result", (), {"returncode": 0, "stdout": json.dumps(payload)})()
+
+    monkeypatch.setattr(upd._flow.subprocess, "run", _run)
+    return calls
+
+
+def _resolver_kwargs(tmp_path, memo, **overrides):
+    kwargs = {
+        "force_refresh": True,
+        "memo": memo,
+        "installer_script": lambda: tmp_path / "install.py",
+        "log_message": "test resolver failed",
+        "mode": ("--resolve-backends", "latest"),
+    }
+    kwargs.update(overrides)
+    return kwargs
+
+
+def test_concurrent_forced_resolves_share_one_child(monkeypatch, tmp_path):
+    calls = _counting_resolver_run(monkeypatch, hold_for = 2)
+    memo: dict = {}
+    results: list = []
+    threads = [
+        threading.Thread(
+            target = lambda: results.append(
+                upd._flow.resolve_prebuilt_for_host(**_resolver_kwargs(tmp_path, memo))
+            )
+        )
+        for _ in range(3)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(calls) == 1
+    assert len(results) == 3 and all(r == results[0] and r for r in results)
+    upd._flow.resolve_prebuilt_for_host(**_resolver_kwargs(tmp_path, memo))
+    assert len(calls) == 2
+
+
+def test_concurrent_resolves_with_different_keys_do_not_share(monkeypatch, tmp_path):
+    calls = _counting_resolver_run(monkeypatch, delay = 0.2)
+    memo: dict = {}
+    threads = [
+        threading.Thread(
+            target = upd._flow.resolve_prebuilt_for_host,
+            kwargs = _resolver_kwargs(tmp_path, memo, extra_env = env),
+        )
+        for env in (None, {"UNSLOTH_ROCM_GFX_REMEMBERED": "gfx1151"})
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(calls) == 2
+
+
+def test_a_forced_resolve_reuses_only_within_max_age(monkeypatch, tmp_path):
+    calls = _counting_resolver_run(monkeypatch)
+    memo: dict = {}
+    first = upd._flow.resolve_prebuilt_for_host(**_resolver_kwargs(tmp_path, memo))
+    assert len(calls) == 1
+    # Forced without max_age: always a fresh child (folder change, install poll, apply).
+    upd._flow.resolve_prebuilt_for_host(**_resolver_kwargs(tmp_path, memo))
+    assert len(calls) == 2
+    # Forced with max_age and a young answer: reused, same payload.
+    assert (
+        upd._flow.resolve_prebuilt_for_host(**_resolver_kwargs(tmp_path, memo, max_age = 120))
+        == first
+    )
+    assert len(calls) == 2
+    # Older than max_age, or from the future (clock moved back): re-resolved.
+    memo["at"] -= 121
+    upd._flow.resolve_prebuilt_for_host(**_resolver_kwargs(tmp_path, memo, max_age = 120))
+    assert len(calls) == 3
+    memo["at"] += 3600
+    upd._flow.resolve_prebuilt_for_host(**_resolver_kwargs(tmp_path, memo, max_age = 120))
+    assert len(calls) == 4
+    upd._flow.resolve_prebuilt_for_host(
+        **_resolver_kwargs(tmp_path, memo, max_age = 120, extra_args = ("--install-dir", "x"))
+    )
+    assert len(calls) == 5
+
+
+def test_concurrent_forced_asset_reads_share_one_fetch(monkeypatch):
+    fetched: list = []
+
+    def _fetch(repo, timeout = 5.0):
+        fetched.append(repo)
+        if len(fetched) == 1:
+            _hold_until_joined(1)
+        return {"a.tar.gz": 1}
+
+    monkeypatch.setattr(freshness, "_fetch_latest_release_assets", _fetch)
+    results: list = []
+    threads = [
+        threading.Thread(
+            target = lambda: results.append(
+                freshness.latest_release_assets("unslothai/llama.cpp", force_refresh = True)
+            )
+        )
+        for _ in range(2)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert fetched == ["unslothai/llama.cpp"]
+    assert results == [{"a.tar.gz": 1}, {"a.tar.gz": 1}]
+    # max_age reuses the young list; a plain forced read fetches again.
+    freshness.latest_release_assets("unslothai/llama.cpp", force_refresh = True, max_age = 120)
+    assert len(fetched) == 1
+    freshness.latest_release_assets("unslothai/llama.cpp", force_refresh = True)
+    assert len(fetched) == 2
+
+
+def test_an_install_during_a_resolve_drops_its_pre_install_answer(monkeypatch, tmp_path):
+    release_first = threading.Event()
+    first_started = threading.Event()
+    calls: list = []
+
+    def _run(cmd, **kwargs):
+        calls.append(len(calls))
+        n = len(calls)
+        if n == 1:
+            first_started.set()
+            assert release_first.wait(10)
+        payload = {"backends": [], "run": n}
+        return type("Result", (), {"returncode": 0, "stdout": json.dumps(payload)})()
+
+    monkeypatch.setattr(upd._flow.subprocess, "run", _run)
+    memo: dict = {}
+    results: dict = {}
+    before = threading.Thread(
+        target = lambda: results.__setitem__(
+            "before", upd._flow.resolve_prebuilt_for_host(**_resolver_kwargs(tmp_path, memo))
+        )
+    )
+    before.start()
+    assert first_started.wait(10)
+    # The install finishes while that child still runs.
+    upd.single_flight.invalidate(memo)
+    # A caller after the install does not join the pre-install flight: it runs its own child.
+    after = upd._flow.resolve_prebuilt_for_host(**_resolver_kwargs(tmp_path, memo, max_age = 120))
+    assert after["run"] == 2 and len(calls) == 2
+    release_first.set()
+    before.join(10)
+    assert not before.is_alive()
+    # The pre-install caller still gets its own answer, but it is never stored or reused.
+    assert results["before"]["run"] == 1
+    assert memo["value"]["run"] == 2
+    assert (
+        upd._flow.resolve_prebuilt_for_host(**_resolver_kwargs(tmp_path, memo, max_age = 120))["run"]
+        == 2
+    )
+    assert len(calls) == 2
+
+
+def test_an_install_during_an_asset_read_drops_its_pre_install_sizes(monkeypatch):
+    release_first = threading.Event()
+    first_started = threading.Event()
+    fetched: list = []
+
+    def _fetch(repo, timeout = 5.0):
+        fetched.append(repo)
+        n = len(fetched)
+        if n == 1:
+            first_started.set()
+            assert release_first.wait(10)
+        return {"a.tar.gz": n}
+
+    monkeypatch.setattr(freshness, "_fetch_latest_release_assets", _fetch)
+    repo = "unslothai/llama.cpp"
+    results: dict = {}
+    before = threading.Thread(
+        target = lambda: results.__setitem__(
+            "before", freshness.latest_release_assets(repo, force_refresh = True)
+        )
+    )
+    before.start()
+    assert first_started.wait(10)
+    freshness.reset_caches()
+    after = freshness.latest_release_assets(repo, force_refresh = True, max_age = 120)
+    assert after == {"a.tar.gz": 2} and len(fetched) == 2
+    release_first.set()
+    before.join(10)
+    assert not before.is_alive()
+    assert results["before"] == {"a.tar.gz": 1}
+    assert freshness._assets_memo[repo][1] == {"a.tar.gz": 2}
+    assert freshness.latest_release_assets(repo, force_refresh = True, max_age = 120) == {"a.tar.gz": 2}
+    assert len(fetched) == 2
+
+
+def test_a_re_entrant_same_key_single_flight_call_returns(monkeypatch):
+    from utils.prebuilt import single_flight
+
+    out: dict = {}
+
+    def _inner():
+        return "inner"
+
+    def _outer():
+        return ("outer", single_flight.run(("reentry-test",), _inner))
+
+    worker = threading.Thread(
+        target = lambda: out.__setitem__("v", single_flight.run(("reentry-test",), _outer)),
+        daemon = True,
+    )
+    worker.start()
+    worker.join(5)
+    assert not worker.is_alive(), "re-entrant single_flight.run deadlocked"
+    assert out["v"] == ("outer", "inner")
+    assert ("reentry-test",) not in single_flight._inflight
+
+
+def test_the_install_path_invalidates_the_backends_memo():
+    import inspect
+
+    source = inspect.getsource(upd._run_llama_phase)
+    assert "single_flight.invalidate(_backends_memo)" in source
+    assert "_backends_memo.clear()" not in source
+
+
+# Captured at import, before the autouse fixture stubs it out.
+_fetch_latest_release_tag = freshness._fetch_latest_release_tag
+
+
+def test_the_release_tag_read_keeps_the_same_release_asset_sizes(monkeypatch):
+    monkeypatch.setattr(freshness, "_fetch_latest_release_tag", _fetch_latest_release_tag)
+    release = {
+        "tag_name": "b9600",
+        "assets": [{"name": "app-b9600-linux-x64-cpu.tar.gz", "size": 7}],
+    }
+    monkeypatch.setattr(freshness._flow, "_fetch_newest_published_release", lambda *a, **k: release)
+    monkeypatch.setattr(
+        freshness,
+        "_fetch_latest_release_assets",
+        lambda *a, **k: pytest.fail("the asset list must come from the tag read"),
+    )
+    assert freshness.latest_published_release("unslothai/llama.cpp", force_refresh = True) == "b9600"
+    assert freshness.latest_release_assets(
+        "unslothai/llama.cpp", force_refresh = True, max_age = 120
+    ) == {"app-b9600-linux-x64-cpu.tar.gz": 7}
+
+
+def _picker_counts(monkeypatch, tmp_path):
+    _install(monkeypatch, tmp_path)
+    monkeypatch.setattr(upd, "_resolve_backends_for_host", _resolve_backends_for_host)
+    calls = _counting_resolver_run(monkeypatch)
+    fetched: list = []
+
+    def _fetch(repo, timeout = 5.0):
+        fetched.append(repo)
+        return {"app-b9596-mix-abc-linux-x64-cuda12.tar.gz": 5}
+
+    monkeypatch.setattr(freshness, "_fetch_latest_release_assets", _fetch)
+    return calls, fetched
+
+
+def test_opening_the_picker_after_the_update_check_reuses_its_resolve(monkeypatch, tmp_path):
+    calls, fetched = _picker_counts(monkeypatch, tmp_path)
+    marker = upd.read_install_marker(upd._find_binary())
+    # The page-load forced update check runs the same resolve for an automatic install.
+    upd._pending_backend_migration(upd._find_binary(), marker, force_refresh = True)
+    assert len(calls) == 1
+    forced = upd.get_backend_status(force_refresh = True)
+    assert len(calls) == 2 and len(fetched) == 1
+    opened = upd.get_backend_status(force_refresh = True, max_age = 120)
+    assert len(calls) == 2 and len(fetched) == 1
+    assert opened == forced
+    # Folder change / apply / poll stay forced.
+    upd.get_backend_status(force_refresh = True)
+    assert len(calls) == 3 and len(fetched) == 2
+    upd._backends_memo["at"] -= upd._BACKEND_STATUS_MAX_AGE_CAP_SECONDS + 1
+    freshness._assets_memo["unslothai/llama.cpp"] = (
+        freshness._assets_memo["unslothai/llama.cpp"][0]
+        - upd._BACKEND_STATUS_MAX_AGE_CAP_SECONDS
+        - 1,
+        freshness._assets_memo["unslothai/llama.cpp"][1],
+    )
+    upd.get_backend_status(force_refresh = True, max_age = 10**9)
+    assert len(calls) == 4 and len(fetched) == 3
+
+
+def test_a_finished_install_is_never_answered_from_the_reuse_window(monkeypatch, tmp_path):
+    calls, _ = _picker_counts(monkeypatch, tmp_path)
+    upd.get_backend_status(force_refresh = True)
+    assert len(calls) == 1
+    # _run_llama_phase drops both caches after the installer swaps the tree.
+    freshness.reset_caches(drop_disk = True)
+    upd.single_flight.invalidate(upd._backends_memo)
+    upd.get_backend_status(force_refresh = True, max_age = 120)
+    assert len(calls) == 2
+
+
+def test_the_backend_route_passes_the_reuse_window_only_when_asked(monkeypatch):
+    import asyncio
+
+    import routes.llama as llama_routes
+
+    seen: list = []
+
+    def _status(**kwargs):
+        seen.append(kwargs)
+        return {"supported": False, "reason": "not_installed", "job": {}}
+
+    monkeypatch.setattr(llama_routes, "get_backend_status", _status)
+    asyncio.run(
+        llama_routes.llama_backend_status(
+            force_refresh = True, max_age_seconds = None, current_subject = "u"
+        )
+    )
+    asyncio.run(
+        llama_routes.llama_backend_status(
+            force_refresh = True, max_age_seconds = 120, current_subject = "u"
+        )
+    )
+    assert seen == [
+        {"force_refresh": True, "max_age": None},
+        {"force_refresh": True, "max_age": 120},
+    ]

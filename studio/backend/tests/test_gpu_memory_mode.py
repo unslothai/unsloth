@@ -596,9 +596,9 @@ def test_remote_vulkan_diffusion_preflight_runs_before_teardown(monkeypatch):
     preflight = src.index("_preflight_model_path = self._download_gguf(")
     teardown = src.index("# ── Phase 1: kill old process")
     assert preflight < teardown
-    phase_two = src.index("model_path = _preflight_model_path", teardown)
-    download = src.index("model_path = self._download_gguf(", teardown)
-    assert phase_two < download
+    carried = src.index("model_path = _preflight_model_path")
+    download = src.index("model_path = self._download_gguf(", carried)
+    assert preflight < carried < download < teardown
 
 
 def test_local_vulkan_diffusion_preflight_runs_before_teardown():
@@ -822,8 +822,7 @@ def test_start_diffusion_server_resets_tensor_parallel():
     backend._tensor_parallel = True
     backend._clear_split_state()
     assert backend._tensor_parallel is False
-    # Taken from the request rather than the effective pin, which a forced-CPU launch on
-    # virtualised Metal clears.
+    # Taken from the request, since a forced-CPU Metal launch clears the effective pin.
     assert "_pinned = (fit_gpus or [sorted(gpu_ids)[0]]) if gpu_ids else None" in src
     assert "self._gpu_ids = _pinned if not _pv_diffusion_cpu else None" in src
 
@@ -839,8 +838,7 @@ def test_unmasked_child_gpu_map_is_known_only_for_one_gpu(monkeypatch, parent_id
 
 
 def _patch_split_pin_env(monkeypatch, *, inherited, reported):
-    """Point the pin helper at a fake inherited mask and picker report.
-    ``reported`` None = enumeration unavailable (falls back to ascending)."""
+    """Fake an inherited mask and picker report; a None report falls back to ascending order."""
     import utils.hardware as hw
 
     monkeypatch.setattr(
@@ -1248,7 +1246,7 @@ def _launch_diffusion(monkeypatch, tmp_path, *, gguf_gib, gpus, gpu_ids, **kwarg
     monkeypatch.setattr(
         LlamaCppBackend, "_effective_gpu_count", staticmethod(lambda *_a: len(gpus))
     )
-    monkeypatch.setattr(llama_cpp_module, "_swa_cache_path", lambda: tmp_path / "swa.json")
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(llama_cpp_module.subprocess, "Popen", _FakePopen)
     monkeypatch.setattr(
         backend,
@@ -1607,9 +1605,7 @@ def test_manual_explicit_layers_emits_the_promoted_ratio_once(tmp_path):
 
 
 def test_manual_auto_layers_does_not_judge_a_rewrite_that_never_happens():
-    """At Auto layers the launcher drops both copies of the ratio, so the route must not refuse
-    a value over the six-digit rendering it will never produce (the strip predicate and the
-    reserialized predicate are the same question)."""
+    """Auto layers drop the ratio, so the route must not judge a rewrite that never happens."""
     route_src = (Path(_BACKEND_DIR) / "routes" / "inference.py").read_text(encoding = "utf-8")
     for marker in (
         "reserialized = _resolved_layers >= 0",

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { Hand, type LucideProps, ShieldCheck } from "lucide-react";
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
 import type { ComponentType } from "react";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useFullAccessAllowed } from "@/features/auth/account-session";
 import { useSettingsDialogStore } from "@/features/settings";
 import { useT } from "@/i18n";
@@ -29,6 +28,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { ChevronDownStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
+import { HandIcon, ShieldCheckIcon } from "@/lib/hugeicons-derived";
 import { ShieldAlertGlyph } from "@/lib/shield-alert-icon";
 import { SparklesGlyph } from "@/lib/sparkles-icon";
 import { openExternalLink } from "@/lib/open-link";
@@ -36,9 +36,9 @@ import { MenuTickIcon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import {
   ComputerTerminal01Icon,
-  Folder01Icon,
   InternetIcon,
 } from "@hugeicons/core-free-icons";
+import { Folder01Icon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type SandboxCapability,
@@ -54,13 +54,32 @@ import {
   useSandboxSetupDialogStore,
 } from "./sandbox-setup-dialog";
 import {
+  loadDefaultPermissionMode,
   type PermissionMode,
+  settingsPermissionMode,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
 
-/** The hand reads larger than the shields; scale keeps its box. */
-function ApprovalHandIcon({ className, ...props }: LucideProps) {
-  return <Hand className={cn("scale-[0.92]", className)} {...props} />;
+type GlyphProps = { className?: string; strokeWidth?: number };
+
+function ApprovalHandIcon({ className, strokeWidth }: GlyphProps) {
+  return (
+    <HugeiconsIcon
+      icon={HandIcon}
+      className={className}
+      strokeWidth={strokeWidth}
+    />
+  );
+}
+
+function ShieldCheckGlyph({ className, strokeWidth }: GlyphProps) {
+  return (
+    <HugeiconsIcon
+      icon={ShieldCheckIcon}
+      className={className}
+      strokeWidth={strokeWidth}
+    />
+  );
 }
 
 /** Full access stays last: it disables approval prompts and the sandbox. */
@@ -80,12 +99,12 @@ export const PERMISSION_MODE_OPTIONS: readonly {
     value: "auto",
     label: "Approve for me",
     description: "Only ask for actions that look risky",
-    icon: ShieldCheck,
+    icon: ShieldCheckGlyph,
   },
   {
     value: "off",
     label: "Run automatically",
-    description: "Never ask, but keep code in the sandbox",
+    description: "Never ask. MCP runs outside the sandbox",
     icon: SparklesGlyph,
   },
   {
@@ -251,7 +270,7 @@ function SandboxLevelMenuPicker({ onOsSandboxMissing }: { onOsSandboxMissing?: (
           <span className="min-w-0">{t("settings.sandbox.levelPickerTitle")}</span>
           <DropdownMenuPrimitive.Item
             // my-0!: drops the menu item margin so it lines up with the question.
-            className="my-0! shrink-0 cursor-pointer rounded-sm font-normal text-muted-foreground underline decoration-muted-foreground/50 underline-offset-[3px] outline-hidden transition-colors hover:text-foreground hover:decoration-foreground/60 data-[highlighted]:text-foreground data-[highlighted]:decoration-foreground/60"
+            className="my-0! shrink-0 cursor-pointer rounded-sm font-normal text-muted-foreground shadow-none! underline decoration-muted-foreground/50 underline-offset-[3px] outline-hidden transition-colors hover:text-foreground hover:decoration-foreground/60 data-[highlighted]:text-foreground data-[highlighted]:decoration-foreground/60"
             onSelect={() => openExternalLink(SANDBOX_DOCS_URL)}
           >
             {t("settings.sandbox.learnMore")}
@@ -359,7 +378,13 @@ export function PermissionModeMenuItems({
             option.value === "full" && "menu-item-full-access",
           )}
         >
-          <option.icon className="mt-0.5 size-4 shrink-0" strokeWidth={2} />
+          <option.icon
+            className={cn(
+              "permission-mode-icon mt-[calc(0.14rem*var(--ui-font-scale,1))] size-[calc(var(--ui-icon-size)*1.15)] shrink-0",
+              option.value === "ask" && "scale-[0.94]",
+            )}
+            strokeWidth={2}
+          />
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="text-ui-13 leading-tight">{option.label}</span>
             <span className="text-xs font-normal leading-snug text-muted-foreground">
@@ -384,8 +409,15 @@ export function useActivePermissionMode() {
 }
 
 export function usePermissionModeChoice() {
-  const { permissionMode, fullAccessAllowed } = useAccountPermissionMode();
-  const setPermissionMode = useChatRuntimeStore((s) => s.setPermissionMode);
+  const { fullAccessAllowed } = useAccountPermissionMode();
+  const saved = useSyncExternalStore(
+    useChatRuntimeStore.subscribe,
+    loadDefaultPermissionMode,
+    loadDefaultPermissionMode,
+  );
+  const live = useChatRuntimeStore((s) => s.permissionMode);
+  const permissionMode = settingsPermissionMode(live, saved, fullAccessAllowed);
+  const setPermissionMode = useChatRuntimeStore((s) => s.setDefaultPermissionMode);
   const [confirmOpen, setConfirmOpen] = useState(false);
   return {
     permissionMode,

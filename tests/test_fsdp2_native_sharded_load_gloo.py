@@ -36,6 +36,31 @@ def _load_module():
 
 VLM = "trl-internal-testing/tiny-Qwen2_5_VLForConditionalGeneration"
 
+# Per-expert checkpoints stacked on load (gate + up concatenated); gpt-oss stores its stack (interleaved).
+MOE = {
+    "qwen3_moe": (
+        "Qwen3MoeConfig",
+        dict(head_dim = 8, moe_intermediate_size = 8, num_experts = 12, decoder_sparse_step = 1),
+    ),
+    "mixtral": ("MixtralConfig", dict(head_dim = 8, num_local_experts = 12)),
+    "glm4_moe": (
+        "Glm4MoeConfig",
+        dict(
+            head_dim = 8,
+            moe_intermediate_size = 8,
+            n_routed_experts = 12,
+            n_shared_experts = 1,
+            first_k_dense_replace = 1,
+            n_group = 1,
+            topk_group = 1,
+        ),
+    ),
+    "gpt_oss": (
+        "GptOssConfig",
+        dict(head_dim = 8, num_local_experts = 12, layer_types = ["sliding_attention", "full_attention"]),
+    ),
+}
+
 
 def _auto(arch):
     import transformers
@@ -52,7 +77,45 @@ def _save(
     overrides = None,
     remap = False,
 ):
-    if arch == "qwen2_5_vl":
+    if arch == "nemotron_h":
+        pytest.importorskip("transformers.models.nemotron_h")
+        from transformers import NemotronHConfig, NemotronHForCausalLM
+
+        torch.manual_seed(0)
+        model = NemotronHForCausalLM(
+            NemotronHConfig(
+                vocab_size = 128,
+                hidden_size = 16,
+                intermediate_size = 32,
+                layers_block_type = ["moe", "full_attention"],
+                num_attention_heads = 2,
+                num_key_value_heads = 2,
+                head_dim = 8,
+                n_routed_experts = 12,
+                moe_intermediate_size = 32,
+                moe_shared_expert_intermediate_size = 32,
+                moe_latent_size = 8,
+                num_experts_per_tok = 2,
+                use_mamba_kernels = False,
+            )
+        ).bfloat16()
+    elif arch in MOE:
+        import transformers
+
+        name, kwargs = MOE[arch]
+        config = getattr(transformers, name)(
+            vocab_size = 128,
+            hidden_size = 16,
+            intermediate_size = 32,
+            num_hidden_layers = 2,
+            num_attention_heads = 2,
+            num_key_value_heads = 2,
+            num_experts_per_tok = 2,
+            **{**kwargs, **(overrides or {})},
+        )
+        torch.manual_seed(0)
+        model = transformers.AutoModelForCausalLM.from_config(config, torch_dtype = torch.float32)
+    elif arch == "qwen2_5_vl":
         import transformers
 
         config = transformers.AutoConfig.from_pretrained(VLM)
@@ -104,11 +167,27 @@ def _raised(fn):
 
 
 def _prep(model, mode):
-    if mode in ("lora", "lora_mts"):
+    if mode in ("lora", "lora_mts", "expert_lora"):
         from peft import LoraConfig, get_peft_model
 
         torch.manual_seed(1)
-        if mode == "lora":
+        if mode == "expert_lora":
+            stacks = sorted(
+                {
+                    "experts." + n.rsplit(".", 1)[-1]
+                    for n, p in model.named_parameters()
+                    if n.rsplit(".", 2)[-2] == "experts" and p.ndim == 3
+                }
+            )
+            assert stacks, "no stacked expert parameters"
+            config = LoraConfig(
+                r = 4,
+                lora_alpha = 8,
+                target_modules = "all-linear",
+                target_parameters = stacks,
+                init_lora_weights = False,
+            )
+        elif mode == "lora":
             config = LoraConfig(
                 r = 4, lora_alpha = 8, target_modules = "all-linear", init_lora_weights = False
             )
@@ -200,10 +279,12 @@ def _case(
     native, loading = _load_module()
     AutoModelForCausalLM = _auto(arch)
 
-    kw = dict(torch_dtype = torch.float32, attn_implementation = "eager")
+    dtype = torch.bfloat16 if arch == "nemotron_h" else torch.float32
+    element_size = torch.empty((), dtype = dtype).element_size()
+    kw = dict(torch_dtype = dtype, attn_implementation = "eager")
     if remap:
         kw["key_mapping"] = REMAP
-    base_config = native.FSDP2Config(param_dtype = torch.float32, fit_layout = fit, device = "cpu")
+    base_config = native.FSDP2Config(param_dtype = dtype, fit_layout = fit, device = "cpu")
 
     full = _prep(AutoModelForCausalLM.from_pretrained(ckpt, **kw), mode)
     config = _ignoring(base_config, full, ignore)
@@ -213,6 +294,30 @@ def _case(
     with loading.fsdp2_sharded_loading() as state:
         model = AutoModelForCausalLM.from_pretrained(ckpt, **kw)
     stats = dict(model._unsloth_fsdp2_load_stats)
+    state_keys = model.state_dict().keys()
+    buffer_bytes = sum(
+        b.numel() * element_size for n, b in model.named_buffers() if n in state_keys
+    )
+    if arch == "nemotron_h" or arch in MOE:
+        experts = getattr(model.config, "num_local_experts", None) or getattr(
+            model.config, "num_experts", None
+        )
+        experts = experts or model.config.n_routed_experts
+        stacks = [
+            (n, p)
+            for n, p in model.named_parameters()
+            if n.rsplit(".", 2)[-2] == "experts" and p.ndim == 3
+        ]
+        assert stacks
+        for name, param in stacks:
+            info = getattr(param, loading._PRELOAD)
+            assert info["shape"][0] == experts, (name, info)
+            start, stop = info["rows"]
+            assert param.shape[0] == stop - start > 0, (name, info)
+            assert (start, stop) == (
+                rank * -(-experts // world),
+                min(experts, (rank + 1) * -(-experts // world)),
+            ), (name, info)
     loaded_numel = sum(p.numel() for p in model.parameters())
     full_numel = sum(
         p.numel() for p in AutoModelForCausalLM.from_pretrained(ckpt, **kw).parameters()
@@ -223,7 +328,7 @@ def _case(
         if info is not None:
             start, stop = info["rows"]
             assert tuple(p.shape) == (stop - start,) + info["shape"][1:]
-            expect_sliced += p.numel() * 4
+            expect_sliced += p.numel() * element_size
     ids = torch.randint(0, 100, (2, 7), generator = torch.Generator().manual_seed(1))
     unsharded = _raised(lambda: model(input_ids = ids))
     model = _prep(model, mode)
@@ -251,6 +356,8 @@ def _case(
         "ref": ref,
         "out": out,
         "stats": stats,
+        "buffer_bytes": buffer_bytes,
+        "element_size": element_size,
         "expect_sliced": expect_sliced,
         "numel": (loaded_numel, full_numel),
         "unsharded": unsharded,
@@ -302,10 +409,106 @@ def _case_dora(rank, world, tmp, ckpt):
     # The full load still takes DoRA (the refusal is scoped to sharded-loaded weights).
     full = AutoModelForCausalLM.from_pretrained(ckpt, **kw)
     out["full"] = _raised(lambda: get_peft_model(full, dora))
+    # Trainable tokens copy embedding rows, which a chunked embedding holds only partly: refused at shard time.
+    with loading.fsdp2_sharded_loading():
+        model = AutoModelForCausalLM.from_pretrained(ckpt, **kw)
+    tokens = LoraConfig(
+        r = 4, lora_alpha = 8, target_modules = "all-linear", trainable_token_indices = [0, 1]
+    )
+    out["tokens"] = _raised(
+        lambda: native.shard_model(
+            get_peft_model(model, tokens),
+            native.FSDP2Config(param_dtype = torch.float32, device = "cpu"),
+        )
+    )
     return out
 
 
-CASES = {"parity": _case, "refusals": _case_refusals, "dora": _case_dora}
+def _lora_factors(model):
+    return {
+        n: _full_tensor(p)
+        for n, p in model.named_parameters()
+        if ".lora_A." in n or ".lora_B." in n
+    }
+
+
+def _full_tensor(t):
+    t = t.full_tensor() if hasattr(t, "full_tensor") else t
+    return t.detach().clone()
+
+
+def _one_step(native, model, ids):
+    """One forward / backward / AdamW step: (loss, clipped grad norm, full grads, full trained factors)."""
+    opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr = 1e-2)
+    loss = model(input_ids = ids, labels = ids).loss
+    loss.backward()
+    norm = float(native.native_clip_grad_norm_(model.parameters(), 1.0))
+    grads = {
+        n: _full_tensor(p.grad)
+        for n, p in model.named_parameters()
+        if p.requires_grad and p.grad is not None
+    }
+    opt.step()
+    return float(loss), norm, grads, _lora_factors(model)
+
+
+def _case_random_init(rank, world, tmp, ckpt, init):
+    """A random LoRA init under sharded loading vs one process (a full load, no FSDP2) from the same seed.
+    Rank 1 draws from another seed: shard_model's first-rank sync must make every rank agree."""
+    from peft import LoraConfig, get_peft_model
+    from transformers import AutoModelForCausalLM
+
+    native, loading = _load_module()
+    kw = dict(torch_dtype = torch.float32, attn_implementation = "eager")
+    lora = lambda r = 4, i = init: LoraConfig(
+        r = r, lora_alpha = 8, target_modules = "all-linear", init_lora_weights = i
+    )
+    ids = torch.randint(0, 100, (2, 7), generator = torch.Generator().manual_seed(1))
+    out = {}
+
+    torch.manual_seed(1)
+    ref = get_peft_model(AutoModelForCausalLM.from_pretrained(ckpt, **kw), lora())
+    out["init_ref"] = _lora_factors(ref)
+    out["step_ref"] = _one_step(native, ref, ids)
+
+    with loading.fsdp2_sharded_loading():
+        model = AutoModelForCausalLM.from_pretrained(ckpt, **kw)
+    torch.manual_seed(1 + rank)
+    model = get_peft_model(model, lora())
+    out["init_local"] = _lora_factors(model)  # before shard_model: this rank's own draw, full size
+    out["sliced"] = sum(
+        1 for p in model.parameters() if getattr(p, loading._PRELOAD, None) is not None
+    )
+    config = native.FSDP2Config(param_dtype = torch.float32, device = "cpu")
+    out["error"] = _raised(lambda: native.shard_model(model, config))
+    if out["error"] is None:
+        out["init_sharded"] = _lora_factors(model)
+        out["step"] = _one_step(native, model, ids)
+
+    for name, kwargs in (
+        ("odd_r", dict(r = 3, i = "orthogonal")),
+        ("pissa", dict(i = "pissa")),
+        ("olora", dict(i = "olora")),
+    ):
+        with loading.fsdp2_sharded_loading():
+            other = AutoModelForCausalLM.from_pretrained(ckpt, **kw)
+
+        def attempt():
+            peft_model = get_peft_model(other, lora(**kwargs))
+            native.shard_model(
+                peft_model, native.FSDP2Config(param_dtype = torch.float32, device = "cpu")
+            )
+
+        out[name] = _raised(attempt)
+    return out
+
+
+CASES = {
+    "parity": _case,
+    "refusals": _case_refusals,
+    "dora": _case_dora,
+    "random_init": _case_random_init,
+}
 
 
 def _worker(rank, world, port, case, tmp, kwargs):
@@ -377,6 +580,14 @@ def _spawn(
         ("llama", {"intermediate_size": 37}, "full", False),
         ("qwen3", None, "lora", False),
         ("qwen3", None, "full", False),
+        ("nemotron_h", None, "full", False),
+        ("nemotron_h", None, "expert_lora", False),
+        ("qwen3_moe", None, "full", False),
+        ("qwen3_moe", None, "expert_lora", False),
+        ("qwen3_moe", {"num_experts": 5}, "full", False),  # uneven chunks
+        ("mixtral", None, "lora", False),
+        ("glm4_moe", None, "expert_lora", False),
+        ("gpt_oss", None, "full", False),
         ("qwen2_5_vl", None, "lora", False),  # vision tower + projector linears sliced too
         # FSDP2Config.ignored_params naming a sharded-loaded weight: gathered whole and kept replicated.
         ("llama", {"intermediate_size": 37}, "full", "ignore"),
@@ -411,10 +622,13 @@ def test_sharded_loading_matches_full_load_shard_model(arch, overrides, mode, fi
         stats = res["stats"]
         # This rank read only its own rows of the sliced weights, everything else whole, nothing twice.
         assert stats["read_bytes_sliced"] == res["expect_sliced"] > 0, stats
-        assert stats["read_bytes_full"] == stats["replicated_numel"] * 4, stats
+        size = res["element_size"]
+        assert (
+            stats["read_bytes_full"] == stats["replicated_numel"] * size + res["buffer_bytes"]
+        ), stats
         loaded, full = res["numel"]
-        assert loaded == full - stats["sharded_numel"] + res["expect_sliced"] // 4 < full
-    assert sum(sliced) == results[0]["stats"]["sharded_numel"] * 4
+        assert loaded == full - stats["sharded_numel"] + res["expect_sliced"] // size < full
+    assert sum(sliced) == results[0]["stats"]["sharded_numel"] * results[0]["element_size"]
 
 
 def test_sharded_loading_refusals():
@@ -422,7 +636,7 @@ def test_sharded_loading_refusals():
         _save("llama", ckpt, None)
         results = _spawn("refusals", ckpt = ckpt)
     for res in results:
-        assert "16-bit safetensors checkpoints only" in (res["4bit"] or ""), res["4bit"]
+        assert "safetensors checkpoints only" in (res["4bit"] or ""), res["4bit"]
         assert "QLoRA" in res["4bit"]
         assert "1-D shard mesh" in (res["2d"] or ""), res["2d"]
         assert "cpu_offload" in (res["offload"] or ""), res["offload"]
@@ -435,6 +649,44 @@ def test_sharded_loading_refuses_dora():
     for res in results:
         assert res["full"] is None, res["full"]
         assert "use_dora" in (res["dora"] or "") and "full" in res["dora"], res["dora"]
+        assert "trainable_token_indices" in (res["tokens"] or ""), res["tokens"]
+
+
+@pytest.mark.parametrize("init", ["orthogonal", "gaussian", True])
+def test_sharded_loading_random_lora_init_matches_one_process(init):
+    """Random LoRA inits read only full in/out features and dtype, not sharded rows; after
+    shard_model's sync every rank holds the one-process init, and an AdamW step matches."""
+    with tempfile.TemporaryDirectory() as ckpt:
+        _save("llama", ckpt, {"intermediate_size": 37})
+        results = _spawn("random_init", ckpt = ckpt, init = init)
+    for rank, res in enumerate(results):
+        assert res["sliced"] > 0
+        assert res["error"] is None, res["error"]
+        ref = res["init_ref"]
+        assert set(res["init_local"]) == set(res["init_sharded"]) == set(ref) and ref
+        for name, full in ref.items():
+            assert res["init_local"][name].shape == full.shape, name
+            if rank == 0:  # same seed as the one-process run: the sharded rows change nothing
+                assert torch.equal(res["init_local"][name], full), name
+            assert torch.equal(res["init_sharded"][name], full), name
+        if init == "orthogonal":
+            for name, A in ref.items():
+                if ".lora_A." in name:
+                    B = ref[name.replace(".lora_A.", ".lora_B.")]
+                    assert A.abs().sum() > 0 and B.abs().sum() > 0, name
+                    torch.testing.assert_close(B @ A, torch.zeros_like(B @ A), rtol = 0, atol = 1e-6)
+        loss_ref, norm_ref, grads_ref, step_ref = res["step_ref"]
+        loss, norm, grads, step = res["step"]
+        assert loss == pytest.approx(loss_ref, rel = 1e-6)
+        assert norm == pytest.approx(norm_ref, rel = 1e-5)
+        assert set(grads) == set(grads_ref) and grads
+        for name in grads_ref:
+            torch.testing.assert_close(grads[name], grads_ref[name], rtol = 1e-4, atol = 1e-6, msg = name)
+        for name in step_ref:
+            torch.testing.assert_close(step[name], step_ref[name], rtol = 1e-4, atol = 1e-6, msg = name)
+        assert "rank to be even" in (res["odd_r"] or ""), res["odd_r"]
+        for name in ("pissa", "olora"):
+            assert "reads the base weight" in (res[name] or ""), (name, res[name])
 
 
 def test_chunk_rows_match_fully_shard():
