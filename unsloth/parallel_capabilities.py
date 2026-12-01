@@ -2342,8 +2342,10 @@ def check_layout(
     the rules and feature declarations only (the model and trainer are not known yet)."""
     size = cp if cp is not None else getattr(layout, "cp", 1)
     if size > 1 and cp_backend in (None, "auto"):
-        from .context_parallel import resolve_cp_backend
-        cp_backend = resolve_cp_backend("auto", size, model, tp = getattr(layout, "tp", 1))
+        from .context_parallel import packs_rows, resolve_cp_backend
+        cp_backend = resolve_cp_backend(
+            "auto", size, model, tp = getattr(layout, "tp", 1), packed = packs_rows(args)
+        )
     check(
         query_from(layout, trainer_cls, model, args, cp, cp_backend, optimizer, peft_config),
         cells = cells,
