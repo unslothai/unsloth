@@ -191,8 +191,7 @@ function Lens({
       if (fillCopy) fillCopy.style.filter = blur || (host.hasAttribute(GLASS_MOVING_ATTR) ? "none" : "");
       if (wash) {
         const fills: string[] = [];
-        // Only fills painted over the wallpaper: an ancestor holding the workspace (the Desktop shell's opaque
-        // background, <body>) paints under it, and would hide the copy in the corner cards and floating monitors.
+        // Stop at an ancestor holding the workspace (<body>, the Desktop shell): its fill paints under the wallpaper.
         for (
           let node = host.parentElement;
           node && node !== document.body && !node.contains(workspace);
