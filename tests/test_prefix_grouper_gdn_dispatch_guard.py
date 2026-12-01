@@ -126,3 +126,28 @@ def test_trl_delta_rule_not_picked_where_its_backward_raises(
         if cached is not None and hasattr(cached, "cache_clear"):
             cached.cache_clear()
     assert calls == (["trl"] if use_trl else ["torch"])
+
+
+@pytest.mark.parametrize("new_api", [True, False])
+def test_trl_tree_ops_only_with_the_stock_op_first_api(monkeypatch, new_api):
+    mod = types.ModuleType("trl.kernels.tree_gated_delta_rule")
+    if new_api:
+        mod.tree_causal_conv1d = (
+            lambda conv, hidden_states, weight, bias = None, activation = None, **tree: None
+        )
+        mod.tree_chunk_gated_delta_rule = lambda chunk, query, key, value, g, beta, **tree: None
+    else:
+        mod.tree_causal_conv1d = lambda hidden_states, weight, bias, activation, tree, conv: None
+        mod.tree_chunk_gated_delta_rule = (
+            lambda q, k, v, g, beta, tree, use_qk_l2norm_in_kernel: None
+        )
+    monkeypatch.setitem(__import__("sys").modules, "trl.kernels.tree_gated_delta_rule", mod)
+    pghf._trl_tree_ops.cache_clear()
+    try:
+        ops = pghf._trl_tree_ops()
+    finally:
+        pghf._trl_tree_ops.cache_clear()
+    if new_api:
+        assert ops == (mod.tree_causal_conv1d, mod.tree_chunk_gated_delta_rule)
+    else:
+        assert ops is None
