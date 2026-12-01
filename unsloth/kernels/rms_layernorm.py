@@ -949,21 +949,18 @@ _eager_kernel = lambda kernel: kernel
 _SAVE_OUTPUT = os.environ.get("UNSLOTH_RMSNORM_SAVE_OUTPUT", "0") == "1"
 
 
-# Bumped by invalidate_save_output_cache(): a frozen norm weight written outside an optimizer step.
 _SAVE_OUTPUT_EPOCH = 0
 
 
 def invalidate_save_output_cache():
-    """Recheck every cached save-output verdict on the next forward (call after writing norm weights
-    in place outside an optimizer step, e.g. a manual load)."""
+    """Recheck cached save-output verdicts. Call after in-place norm-weight writes outside an optimizer step."""
     global _SAVE_OUTPUT_EPOCH
     _SAVE_OUTPUT_EPOCH += 1
 
 
 def _save_output_ok(W, gemma, dtype):
     # Y / W needs |W| (|1 + W| for Gemma) clear of 0 and fp16 Y not subnormal.
-    # Decided once per optimizer step (fused steps included, via _OPTIMIZER_STEPS) or explicit
-    # invalidation, never per forward from _version / data_ptr. The verdict lives on the tensor.
+    # Cached per optimizer step (_OPTIMIZER_STEPS) or explicit invalidation; never keyed on _version / data_ptr.
     if torch.is_inference(W):
         # Inference weights cannot be saved for backward: save X.
         return False

@@ -15,8 +15,6 @@ SCORING_ROUTES = {"hidden_states": 0, "logits": 0}
 
 _TRL_CLASS_NAMES = ("ServerDistillationTrainer", "_UnslothServerDistillationTrainer")
 _TRL_MODULE = "trl.experimental.server_distillation.server_distillation_trainer"
-# Structural gate (no source-text match): the TRL methods the fused path calls, with the parameters it passes.
-# Semantic drift in TRL's compute_loss is caught by the parity tests against the installed TRL.
 _REQUIRED_PARAMETERS = {
     "compute_loss": ("model", "inputs", "return_outputs", "num_items_in_batch"),
     "_compute_prompt_length": ("inputs",),
@@ -40,7 +38,6 @@ def _has_parameters(function, names):
 
 
 def _trl_structure_matches(trainer_cls, owner):
-    # TRL's class (or the alias Unsloth's generated module binds to it), or Unsloth's generated copy of it.
     if owner.__module__ != _TRL_MODULE and owner.__name__ != "_UnslothServerDistillationTrainer":
         return False
     for name, parameters in _REQUIRED_PARAMETERS.items():

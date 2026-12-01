@@ -402,8 +402,6 @@ def test_half_gather_unaligned_byte_buffer(tmp_path, offload):
 
 
 def test_offload_shadow_freshness_is_not_keyed_on_version_or_pointer():
-    # R: no per-forward cache keyed on _version / data_ptr. The shadow is re-rounded after an optimizer
-    # step (post-step hook) or an explicit invalidation (a state-dict load), never on a version bump.
     import types
 
     half = _half_module()

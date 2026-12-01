@@ -38,7 +38,6 @@ def test_guard_cache_follows_explicit_invalidation():
 
 
 def test_guard_is_decided_once_per_step_not_per_version_or_pointer(monkeypatch):
-    # R: no per-forward cache keyed on _version / data_ptr. Within a step the verdict stands.
     checks = []
     finfo = torch.finfo
     monkeypatch.setattr(torch, "finfo", lambda dtype: checks.append(dtype) or finfo(dtype))

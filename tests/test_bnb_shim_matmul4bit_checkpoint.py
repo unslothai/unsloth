@@ -92,14 +92,11 @@ NO_GETTER = (
 
 
 def test_moved_view_without_the_saved_hooks_getter():
-    # torch 2.6 has no torch._C._autograd._top_saved_tensors_default_hooks: the fallback must still see it.
     out = run(NO_GETTER + "DTYPE = torch.float32\n" + MOVED_VIEW)
     assert out["equal"], out
 
 
 def test_fallback_never_walks_the_stack():
-    # R: no code-path choice by walking the stack. The torch 2.6 fallback decides from hook contexts entered,
-    # so every MatMul4Bit forward (inside and outside a checkpoint) runs with the module's sys._getframe raising.
     out = run(
         NO_GETTER
         + """
@@ -124,7 +121,7 @@ with torch.utils.checkpoint.set_checkpoint_early_stop(False):
 print("OUT " + json.dumps({"saved": seen, "depth": getattr(_fn._CHECKPOINT_DEPTH, "n", 0)}))
 """
     )
-    # Plain forward keeps the attribute; checkpoint forward and its recompute save the weight.
+    # Plain forward keeps the attribute (0); checkpoint forward and recompute save it (1, 1).
     assert out == {"saved": [0, 1, 1], "depth": 0}, out
 
 

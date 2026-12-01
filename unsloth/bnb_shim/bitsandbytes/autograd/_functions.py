@@ -13,12 +13,11 @@ import torch.nn.functional as F_nn
 from .. import functional as F
 
 _TOP_HOOKS = getattr(torch._C._autograd, "_top_saved_tensors_default_hooks", None)
-# torch 2.6 has no hook getter: count, per thread, the checkpoint forward / recompute hook contexts entered.
+# torch 2.6 has no hook getter: count checkpoint hook contexts entered, per thread.
 _CHECKPOINT_DEPTH = threading.local()
 
 
 def _install_checkpoint_depth_counter():
-    """Wrap __enter__ / __exit__ of torch.utils.checkpoint's two saved-tensors hook classes once, at load."""
     try:
         import torch.utils.checkpoint as cp
     except Exception:
@@ -68,7 +67,6 @@ def _in_checkpoint_saved_tensors_hooks():
         return getattr(pack, "__qualname__", "").startswith(
             ("_checkpoint_hook.", "_recomputation_hook.")
         )
-    # torch 2.6 has no hook getter: inside a checkpoint forward or recompute hook context.
     return getattr(_CHECKPOINT_DEPTH, "n", 0) > 0
 
 

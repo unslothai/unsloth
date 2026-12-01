@@ -74,7 +74,6 @@ def test_guarded_files_never_read_version_hip_directly():
 
 
 def _torch_version_str_calls(path):
-    # Inside the ROCm helpers only: compiled code calls them. Eager uses (cache keys) may str() it.
     tree = ast.parse(path.read_text(encoding = "utf-8"))
     helpers = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in _HELPERS]
     return sorted(
@@ -91,7 +90,6 @@ def _torch_version_str_calls(path):
 
 
 def test_rocm_helpers_never_str_a_torch_version():
-    # str(torch.__version__) is a TorchVersion C str() that Dynamo cannot trace under fullgraph.
     calls = {p: _torch_version_str_calls(ROOT / p) for p in _GUARDED}
     assert not any(calls.values()), f"read torch.version.__version__ (plain str) instead: {calls}"
 

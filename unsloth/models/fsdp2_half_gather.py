@@ -81,14 +81,11 @@ def _shard_data(fsdp_param):
     return getattr(fsdp_param, "_sharded_param_data", None)
 
 
-# Shadow freshness: the post-step hook re-rounds stepped shards (fused steps bump no _version), and writes
-# outside a step (state-dict loads, DCP resume) bump this epoch so the next gather re-rounds lazily.
-# Never keyed on _version / data_ptr.
+# Never key shadow freshness on _version / data_ptr: fused steps bump no _version.
 _EPOCH = [0]
 
 
 def invalidate_offload_half_shadows(*args, **kwargs):
-    """Mark every float16 host copy stale (after writing float32 shards outside an optimizer step)."""
     _EPOCH[0] += 1
 
 
@@ -422,7 +419,6 @@ def install_half_gather(
             _REGISTRY[id(fp.sharded_param)] = weakref.ref(fp)
     if _REGISTRY:
         _install_step_hook()
-        # load_state_dict / set_model_state_dict write the float32 shards in place: re-round on the next gather.
         if not getattr(model, "_unsloth_half_gather_load_hook", False):
             model.register_load_state_dict_post_hook(invalidate_offload_half_shadows)
             model._unsloth_half_gather_load_hook = True

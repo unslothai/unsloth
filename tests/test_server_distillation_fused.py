@@ -368,7 +368,6 @@ def test_return_outputs_and_source_drift():
 
 
 def test_gate_is_structural_not_source_text():
-    # A reworded TRL compute_loss (same module, class name and helper signatures) keeps the fused route.
     trl_cls = _trl_class()
 
     def compute_loss(
@@ -387,7 +386,6 @@ def test_gate_is_structural_not_source_text():
     reworded.__module__ = usd._TRL_MODULE
     assert usd.wrap_server_distillation(type("Y", (reworded,), {}))
 
-    # A helper whose parameters changed disables it.
     def forward_kl(self, teacher_result, log_probs, labels):
         return None
 

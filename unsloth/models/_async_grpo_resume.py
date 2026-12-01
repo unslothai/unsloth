@@ -153,7 +153,7 @@ def _trl_has_resume_cursor(trainer_class):
     import inspect
     import sys
 
-    # TRL's AsyncGRPOTrainer module, found from any class in the MRO (Unsloth's and users' subclasses live elsewhere).
+    # TRL's module, found via the MRO: Unsloth's and users' subclasses live elsewhere.
     for klass in trainer_class.__mro__:
         module = sys.modules.get(klass.__module__)
         loop = getattr(module, "AsyncRolloutLoop", None)
@@ -172,8 +172,6 @@ def patch_async_grpo_resume(trainer_class):
     methods = [getattr(trainer_class, name, None) for name in names]
     if not all(callable(m) for m in methods) or getattr(methods[0], "_unsloth_resume", False):
         return False
-    # The cursor this extends: TRL's rollout loop restarts at `dataset_start_index`, which the trainer records as
-    # `prompt_index` in rollout_state.json. Gate on that structure (no source-text match).
     if not _trl_has_resume_cursor(trainer_class):
         return False
     trainer_class._save_checkpoint = _wrap_save_checkpoint(methods[0])

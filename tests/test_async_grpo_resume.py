@@ -222,8 +222,6 @@ def test_patch_is_idempotent_and_skips_trl_without_the_cursor():
 
 
 def test_patch_gates_on_trl_structure_not_source_text():
-    # A reworded TRL (here: overrides whose text has none of the old markers) keeps the patch engaged; a class
-    # outside TRL's async GRPO module does not get it.
     class Reworded(async_module.AsyncGRPOTrainer):
         def _save_checkpoint(self, model, trial):
             return super()._save_checkpoint(model, trial)
