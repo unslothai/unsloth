@@ -278,7 +278,7 @@ def test_the_default_threshold_takes_a_1024px_image_but_not_512px(monkeypatch):
 
 
 def test_priced_floor_caps_at_the_shipped_one_and_needs_a_measurement():
-    # T4 (about 48 TFLOPS fp16): klein 9B splits from 667 tokens, 4B from 1500 (512 px is 1536); a fast card keeps 4096
+    # T4 (about 48 TFLOPS fp16): klein 9B splits from 667 tokens, 4B from 1500
     assert sp.priced_min_tokens(9e9, 48.0) == 667
     assert sp.priced_min_tokens(4e9, 48.0) == 1500
     assert sp.priced_min_tokens(9e9, 600.0) == sp.MIN_TOKENS
@@ -288,7 +288,6 @@ def test_priced_floor_caps_at_the_shipped_one_and_needs_a_measurement():
 
 
 def test_a_load_floor_lets_the_router_split_a_call_under_the_shipped_threshold(monkeypatch):
-    # what placement notes for a load it gave the layer split up for: the router's refusal reads the same floor
     monkeypatch.delenv(sp.SP_ENV)
     model = _model()
     with torch.no_grad():
@@ -302,7 +301,7 @@ def test_a_load_floor_lets_the_router_split_a_call_under_the_shipped_threshold(m
     assert torch.equal(out, ref)
     sp.note_min_tokens(model, None)
     assert sp.min_tokens(model) == sp.MIN_TOKENS
-    assert sp.min_tokens(_model()) == sp.MIN_TOKENS  # another load keeps the shipped floor
+    assert sp.min_tokens(_model()) == sp.MIN_TOKENS
 
 
 F2 = "Flux2Transformer2DModel"

@@ -1850,10 +1850,7 @@ def _sequence_split_layout_refusal(denoiser: Any, request: Any, selection: Any) 
 
 
 def _note_split_floor(denoiser: Any, selection: Any, partner: Any) -> str:
-    """A FLUX.2 replica placement fixes the router's token split floor for this load (sp.min_tokens), priced on the
-    primary's measured GEMM rate: a request smaller than the default must not leave the replica card idle where a split
-    still pays (slow cards), while a fast or unmeasured card keeps MIN_TOKENS. Returns the clause the placement reason
-    carries (what single-branch steps run), or "" for a denoiser the router never splits by tokens."""
+    """Note a FLUX.2 replica's priced split floor (sp.min_tokens); returns the placement clause, "" if none."""
     from . import diffusion_sequence_parallel as sp
 
     try:
@@ -1888,8 +1885,6 @@ def _note_split_floor(denoiser: Any, selection: Any, partner: Any) -> str:
 
 
 def sequence_split_floor(denoiser: Any, selection: Any) -> int:
-    """Fewest tokens per call worth a token split of ``denoiser`` on the selection's primary
-    (``diffusion_sequence_parallel.priced_min_tokens``); MIN_TOKENS when the card's GEMM rate is unmeasured."""
     from . import diffusion_sequence_parallel as sp
     try:
         from .diffusion_memory import _DIT_COMPUTE_EFFICIENCY
@@ -4790,7 +4785,6 @@ class CfgParallelRouter:
         if why is not None:
             self.stats["sequence_split_skip"] = why
             if why != self._split_skip_logged and self.logger is not None:
-                # the status says what runs: this load's single-branch steps stay whole on the primary
                 self._split_skip_logged = why
                 self.logger.info(
                     "diffusion.multigpu: single-branch steps run whole on %s, %s idle (no token split: %s)",
@@ -5670,7 +5664,6 @@ def _resident_graph(module: Any) -> Any:
 
 
 def _token_split_clause(denoiser: Any) -> str:
-    """The armed log's token split condition: what the router will actually split (diffusion_sequence_parallel)."""
     try:
         from . import diffusion_sequence_parallel as sp
 

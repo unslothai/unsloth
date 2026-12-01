@@ -943,15 +943,12 @@ _KLEIN_1024 = {"tokens": 5070, "text_tokens": 512}
 
 
 def test_klein_replica_placed_for_the_token_split_also_splits_a_smaller_request(monkeypatch):
-    # Kaggle 2x T4, klein 9B: placement took the replica over the layer split for a token split priced at the 1024 px
-    # default, but a 512 px render (1024 + 512 tokens) was refused by the router's fixed 4096 floor: cuda:1 held the
-    # replica's slot and ran nothing (1.46 s/step against 1.17 s/step when split). The router's floor is this load's
-    # priced one, so the request the placement gave the layer split up for splits too.
+    # Kaggle 2x T4 regression: the fixed 4096 router floor refused a 512 px render, idling the placed replica.
     from core.inference import diffusion_sequence_parallel as sp
 
     _flux2_plan(monkeypatch)
     monkeypatch.delenv(sp.SP_ENV, raising = False)
-    monkeypatch.setattr(mg, "logical_weight_elements", lambda module: 9e9)  # klein 9B
+    monkeypatch.setattr(mg, "logical_weight_elements", lambda module: 9e9)
     d = _wan5b(monkeypatch, guided = False, cls = Flux2Transformer2DModel, **_KLEIN_1024)
     recorded = _recorded(d)
     assert recorded.chosen == "cfg_replica", recorded
@@ -959,11 +956,9 @@ def test_klein_replica_placed_for_the_token_split_also_splits_a_smaller_request(
     with torch.no_grad():
         assert sp.refusal(denoiser, 1024 + 512) is None
     floor = sp.min_tokens(denoiser)
-    # 0.25 s at 25 TFLOPS for 2 x 9e9 FLOPs per token
     assert floor == sp.priced_min_tokens(9e9, 25.0) == 348 < sp.MIN_TOKENS
     with torch.no_grad():
         assert sp.refusal(denoiser, 256 + 64) == f"{256 + 64} tokens, under {floor}"
-    # the placement says which steps split, and what runs below that
     assert (
         f"single-branch steps of {floor} tokens or more split by tokens; smaller ones run whole on cuda:0"
         in recorded.summary
@@ -977,9 +972,7 @@ def test_unmeasured_card_keeps_the_shipped_split_floor(monkeypatch):
     monkeypatch.delenv(sp.SP_ENV, raising = False)
     monkeypatch.setattr(mg, "logical_weight_elements", lambda module: 9e9)
     monkeypatch.setattr(mg, "_gemm_tflops", lambda o, d: None)
-    monkeypatch.setattr(
-        mg, "probe_devices", lambda ordinals: {}
-    )  # unnamed cards pair (no CUDA here)
+    monkeypatch.setattr(mg, "probe_devices", lambda ordinals: {})
     denoiser = Flux2Transformer2DModel()
     note = mg._note_split_floor(denoiser, types.SimpleNamespace(primary = 0), 1)
     assert sp.min_tokens(denoiser) == sp.MIN_TOKENS
@@ -987,8 +980,6 @@ def test_unmeasured_card_keeps_the_shipped_split_floor(monkeypatch):
 
 
 def test_guided_flux2_replica_also_splits_its_single_branch_requests(monkeypatch):
-    # klein base: the replica is placed for guided steps; a render with guidance off runs one branch per step, which
-    # the same priced floor splits on that replica instead of leaving cuda:1 idle
     from core.inference import diffusion_sequence_parallel as sp
 
     _flux2_plan(monkeypatch)
@@ -1002,7 +993,6 @@ def test_guided_flux2_replica_also_splits_its_single_branch_requests(monkeypatch
 
 
 def test_wan_replica_keeps_the_shipped_split_floor(monkeypatch):
-    # the priced floor is FLUX.2 only: Wan's single-branch calls keep MIN_TOKENS
     from core.inference import diffusion_sequence_parallel as sp
 
     _flux2_plan(monkeypatch)

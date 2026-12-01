@@ -3,8 +3,7 @@
 
 """Two-card Ulysses sequence parallel (guidance-free); bit-exact only if GEMMs keep a row's bits at
 any row count; swaps match by module and call kind, not call order; plan mismatch or error keeps
-one card; UNSLOTH_DIFFUSION_SEQUENCE_PARALLEL: 0 never, unset from MIN_TOKENS (or the load's priced floor),
-force any length.
+one card; UNSLOTH_DIFFUSION_SEQUENCE_PARALLEL: 0 never, unset from MIN_TOKENS or the priced floor, force any length.
 FLUX.2 runs one joint text + image sequence: each card holds half the text and half the image tokens,
 and every self-attention rebuilds the one-card key order (all text, then all image tokens)."""
 
@@ -22,10 +21,7 @@ from typing import Any, Callable, Optional
 SP_ENV = "UNSLOTH_DIFFUSION_SEQUENCE_PARALLEL"
 # Below this many tokens per call the two swaps per layer cost more than half the step saves (images, short clips).
 MIN_TOKENS = 4096
-# A load placement prices for the token split (diffusion_multigpu._sequence_split_layout_refusal) lowers that floor to
-# the size whose one-card step is priced at this many seconds on its own card: the swaps cost about as much per token
-# at any size, so on a slow card (T4) the split still wins well under 4096 tokens (2x T4, 512 px: klein 4B 1.4x per
-# image, 9B 1.25x per step). Never above MIN_TOKENS, so a fast card keeps 4096.
+# Load-priced split floor: the call size whose one-card step takes this long (2x T4, 512 px: klein 9B 1.25x per step).
 SPLIT_MIN_STEP_S = 0.25
 _LOAD_MIN_TOKENS: "weakref.WeakKeyDictionary[Any, int]" = weakref.WeakKeyDictionary()
 # A card waiting longer than this on the other card's half gives up (both abort, the step reruns on one card).
@@ -182,9 +178,6 @@ def priced_min_tokens(
     tflops: Optional[float],
     efficiency: float = 1.0,
 ) -> int:
-    """The smallest call (tokens) a split is worth on a card of ``tflops`` for a denoiser of ``params`` weights: where
-    its one-card step is priced at SPLIT_MIN_STEP_S (``2 x params x tokens`` FLOPs), capped at MIN_TOKENS. Unmeasured
-    card or unknown size: MIN_TOKENS."""
     try:
         rate = float(tflops) * 1e12
         flops_per_token = 2.0 * float(params) * float(efficiency)
@@ -196,7 +189,6 @@ def priced_min_tokens(
 
 
 def note_min_tokens(module: Any, tokens: Optional[int]) -> None:
-    """This load's split floor for ``module`` (placement prices it); None forgets it (MIN_TOKENS again)."""
     with contextlib.suppress(TypeError):
         if tokens is None:
             _LOAD_MIN_TOKENS.pop(module, None)
@@ -205,7 +197,6 @@ def note_min_tokens(module: Any, tokens: Optional[int]) -> None:
 
 
 def min_tokens(module: Any) -> int:
-    """Fewest tokens per call that ``module`` splits outside ``force``: its load's priced floor, else MIN_TOKENS."""
     try:
         return int(_LOAD_MIN_TOKENS.get(module, MIN_TOKENS))
     except TypeError:
