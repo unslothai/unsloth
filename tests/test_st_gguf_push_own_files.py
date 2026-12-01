@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""save_pretrained_gguf(push_to_hub=True) on a SentenceTransformer uploads the local folder named
-like the repo id. Files an earlier save left in that folder must not ride along: only what this
-export wrote (or rewrote) is uploaded."""
-
 from __future__ import annotations
 
 import os

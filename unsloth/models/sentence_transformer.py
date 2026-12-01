@@ -514,7 +514,6 @@ def _save_pretrained_torchao(
 
 
 def _folder_file_stamps(folder):
-    """Relative posix path -> (mtime_ns, size) for every file already under folder."""
     stamps = {}
     for root, _dirs, files in os.walk(folder):
         for name in files:
@@ -529,7 +528,7 @@ def _folder_file_stamps(folder):
 
 
 def _files_written_since(folder, before):
-    """upload_folder allow_patterns naming only files this export created or rewrote."""
+    """Files created or rewritten since `before`, glob-escaped because upload_folder allow_patterns are globs."""
     import glob
 
     after = _folder_file_stamps(folder)
@@ -551,7 +550,7 @@ def _save_pretrained_gguf(
     **kwargs,
 ):
     """Saves the SentenceTransformer model to GGUF format by saving the inner transformer model, converting it, and placing the resulting GGUF files in the save directory."""
-    # save_directory doubles as the repo id: files an earlier save left there must not ride along on the push.
+    # save_directory is also the repo id: snapshot it so earlier saves' files stay out of the push.
     before_export = _folder_file_stamps(save_directory) if push_to_hub else None
     self.save_pretrained(save_directory)
 
