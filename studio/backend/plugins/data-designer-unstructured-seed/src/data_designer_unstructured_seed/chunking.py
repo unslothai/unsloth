@@ -17,6 +17,8 @@ MAX_CHUNK_SIZE = 20000
 _MIN_BREAK_RATIO = 0.6
 _CACHE_DIR = LazyPath(unstructured_seed_cache_root)
 _WHITESPACE = re.compile(r"\s+")
+# Same matches as \n{3,}, but the literal prefix lets re skip to each newline instead of trying every offset.
+_BLANK_LINE_RUN = re.compile(r"\n\n\n+")
 # Bump when chunk output changes so cached Parquet seeds are rebuilt.
 _CHUNKER_VERSION = 2
 
@@ -214,6 +216,9 @@ def _materialize_multi_file(
 ) -> tuple[Path, list[dict[str, str]] | None, Any]:
     """(path, rows, None) after chunking, or (path, None, the cached DataFrame) on a cache hit."""
     chunk_size, chunk_overlap = resolve_chunking(chunk_size, chunk_overlap)
+    # A file listed again adds no rows a preview or run needs; re-reading it only grows memory.
+    seen: set[Path] = set()
+    file_entries = [e for e in file_entries if not (e[0] in seen or seen.add(e[0]))]
     cache_key = _compute_multi_file_cache_key(file_entries, chunk_size, chunk_overlap)
     cached = _CACHE_DIR / f"{cache_key}.parquet"
     if cached.exists():
@@ -252,7 +257,7 @@ def load_unstructured_text_file(path: Path) -> str:
 
 def normalize_unstructured_text(text: str) -> str:
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    return re.sub(r"\n{3,}", "\n\n", normalized).strip()
+    return _BLANK_LINE_RUN.sub("\n\n", normalized).strip()
 
 
 def split_text_into_chunks(*, text: str, chunk_size: int, chunk_overlap: int) -> list[str]:

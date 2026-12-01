@@ -21,8 +21,7 @@ logger = logging.getLogger(__name__)
 
 HfTokenArg = Optional[Union[str, Literal[False]]]
 
-# Anonymous sentinel kept apart from None so an ambient-token slot is not served to an API key.
-# Not hex, so no digest collides.
+# Not None, so an ambient-token slot is not served to an API key; not hex, no digest collides.
 ANONYMOUS_CACHE_IDENTITY = "anon"
 # Prefixes a UI session's cache identity. Kept short because it lands in dict keys.
 UI_CACHE_IDENTITY_PREFIX = "ui:"
@@ -39,7 +38,6 @@ class AmbientAuthorizedToken(str):
 
 
 def hf_token_arg(hf_token: Optional[str], *, allow_ambient_token: bool) -> HfTokenArg:
-    """Return the explicit token, or choose ambient versus anonymous access."""
     token = (hf_token or "").strip()
     if token:
         return AmbientAuthorizedToken(token) if allow_ambient_token else token
@@ -62,8 +60,7 @@ _REPO_ACCESS_PROBE_TIMEOUT_S = 10.0
 
 
 def apply_token_to_child_env(env: MutableMapping[str, str], hf_token: HfTokenArg) -> None:
-    """Omitting a token does not deny one: the child inherits the parent env, so only the sentinel
-    scrubs."""
+    """Omitting a token does not deny one: the child inherits env, so only the sentinel scrubs."""
     if isinstance(hf_token, str) and hf_token and saved_token_rejected(hf_token):
         hf_token = False
     if isinstance(hf_token, str) and hf_token:
@@ -149,8 +146,7 @@ def _denial_is_remembered(key: tuple[str, ...]) -> bool:
 
 
 def _with_remembered_denial(key: tuple[str, ...], verdict: Optional[bool]) -> Optional[bool]:
-    """ "Could not ask" reads as the last answer if that was no; once any refusal is evicted, no
-    key may claim it was never refused."""
+    """Once a refusal is evicted from memory, no key may claim it was never refused."""
     if verdict is None and (_denial_is_remembered(key) or _denial_memory_lost_an_entry()):
         return False
     return verdict
@@ -233,10 +229,11 @@ def cache_reads_authorized(
         return False
     if not hf_token:
         return True
-    if isinstance(hf_token, AmbientAuthorizedToken):
-        # Same caller class reads the cache tokenless from the None branch above.
-        return True
     repo = (repo_id or "").strip()
+    if isinstance(hf_token, AmbientAuthorizedToken):
+        # A managed session reads the shared cache only for a granted or public repo.
+        if not _managed_cache_read_ungranted(repo, repo_type, offline = offline):
+            return True
     if not repo:
         return False
     if _is_local_path(repo):
@@ -281,6 +278,22 @@ def cached_read_refused(
         is_anonymous(hf_token)
         and public_cache_read_authorized(repo_id = repo_id, repo_type = repo_type, offline = offline)
     )
+
+
+def _managed_cache_read_ungranted(repo_id: str, repo_type: str, *, offline: bool) -> bool:
+    """True only for a managed account and a repo it holds no grant for and is not public."""
+    from utils.account_context import is_owner_context
+
+    if is_owner_context():
+        return False
+    if not repo_id or _is_local_path(repo_id):
+        return True
+    try:
+        from hub.services.models import account_access
+        return not account_access.repo_visible(repo_id, repo_type, offline = offline)
+    except Exception:
+        # Fail closed: the caller then asks the Hub with the account's own token.
+        return True
 
 
 def _is_local_path(repo_id: str) -> bool:
@@ -431,8 +444,7 @@ def forget_a_fetch_that_moved_nothing(
     repo_id: str,
     repo_type: Optional[str] = "model",
 ) -> None:
-    """Taken back only if the disk shows the failed call moved nothing and it is still this call's
-    record."""
+    """Taken back only if the disk shows nothing moved and the record is still this call's."""
     if not record or not repo_id:
         return
     try:
@@ -459,8 +471,7 @@ def recording_a_request_token_fetch(
     repo_id: str,
     repo_type: Optional[str] = "model",
 ):
-    """Record the fetch around the call that performs it, and take the record back if that call
-    raised without leaving anything on disk. See ``forget_a_fetch_that_moved_nothing``."""
+    """Record the fetch; take the record back if the call raises and leaves nothing on disk."""
     record = note_repo_fetched_with_a_request_token(token, repo_id, repo_type)
     try:
         yield
@@ -522,8 +533,7 @@ def _host_credential_identities() -> "Optional[dict]":
 
 
 def _note_host_credential_identities(tokens: Iterable[str]) -> None:
-    """The memo is set only once the identity is KNOWN to be in the ledger: a missing entry
-    authorizes MORE, not less."""
+    """Only set the memo once the identity is in the ledger; a missing entry authorizes more."""
     for token in tokens:
         if not isinstance(token, str) or not token:
             continue
@@ -673,8 +683,7 @@ def _cache_provenance_is_establishable(repo_id: Optional[str], repo_type: Option
 
 def _denial_can_be_overturned(repo_id: str, repo_type: str, token: Optional[str]) -> bool:
     """Remember denials only where _resolve_unaskable would say yes; caller repo ids can flood the cache."""
-    # BEFORE the rule below: a denial dropped during an unreadable store would be authorized
-    # by the next outage.
+    # A denial dropped while the store is unreadable would be authorized by the next outage.
     if not _cache_provenance_is_establishable(repo_id, repo_type):
         return True
     try:
@@ -747,8 +756,7 @@ def _explicit_token_reaches_repo(
     repo_type: str,
     offline: bool = False,
 ) -> Optional[bool]:
-    # None asks the public question under its own key (a public repo answers 200 for any token, so a
-    # shared key would let any string claim it); the endpoint is part of the key too.
+    # Anonymous gets its own key, or any token could claim a public repo; endpoint keyed too.
     key = (
         repo_id.casefold(),
         repo_type,
@@ -981,7 +989,6 @@ _hub_token_rejections: ContextVar[Optional[HubTokenRejections]] = ContextVar(
 
 @contextmanager
 def collecting_hub_token_rejections():
-    """Scope one request's rejection notes; nested scopes share the outer one."""
     existing = _hub_token_rejections.get()
     if existing is not None:
         yield existing
@@ -1010,7 +1017,6 @@ def hub_token_rejections() -> Optional[HubTokenRejections]:
 
 
 def _sent_credential(hf_token: HfTokenArg) -> Optional[str]:
-    """The credential a read with *hf_token* puts on the wire, or None when it sends none."""
     if is_anonymous(hf_token):
         return None
     if isinstance(hf_token, str):
@@ -1053,8 +1059,7 @@ _HUB_401_TEXT = re.compile(r"^(?:[A-Za-z]\w*: )?401 Client Error\b")
 
 
 def is_token_rejection(exc: BaseException) -> bool:
-    """A 401 anywhere in the chain: transports wrap Hub errors, and the download ladder rebuilds
-    a child's error from its text."""
+    """A 401 anywhere in the chain counts: transports wrap Hub errors and ladders rebuild text."""
     seen: set[int] = set()
     pending: list[Optional[BaseException]] = [exc]
     while pending:
@@ -1074,7 +1079,6 @@ def is_token_rejection(exc: BaseException) -> bool:
 
 
 def is_rejected_credential_error(exc: BaseException, hf_token: HfTokenArg) -> bool:
-    """Whether *exc* is Hugging Face refusing the credential a read with *hf_token* sent."""
     if is_anonymous(hf_token) or _is_probe_timeout(exc):
         return False
     return is_token_rejection(exc) and _sent_credential(hf_token) is not None
@@ -1116,8 +1120,7 @@ def _is_missing_file(exc: BaseException) -> bool:
 
 
 def call_with_anonymous_retry(read, hf_token: HfTokenArg):
-    """Retries anonymously only on a rejected credential; if that fails too, the original error is
-    raised."""
+    """Anonymous retry on a rejected credential; if that fails, the original error is raised."""
     if _credential_rejected_this_request(hf_token):
         # Refused earlier in this request: anonymous first, the credential only if that fails.
         try:

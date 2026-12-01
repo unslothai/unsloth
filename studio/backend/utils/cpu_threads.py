@@ -17,8 +17,7 @@ _THREAD_POOL_ENV_VARS = (
     "OPENBLAS_NUM_THREADS",
     "NUMEXPR_NUM_THREADS",
 )
-# Every OpenBLAS worker gets its own buffer and a failed allocation kills the process (#12374); past 8 threads
-# numpy gains little on SMT siblings, so the defaults are capped and fitted to the free memory.
+# Failed OpenBLAS buffer allocs kill the process (#12374); 8-thread cap for SMT, memory-fitted.
 _OPENBLAS_DEFAULT_MAX = 8
 _OPENBLAS_THREAD_COST = 32 << 20  # numpy's buffer
 _OPENBLAS_MEMORY_SHARE = 0.1
@@ -315,12 +314,8 @@ _fitted_affinity: Optional[int] = None
 
 
 def fit_threads_to_affinity() -> None:
-    """Fit torch's pool on this thread, and the ROCm OpenBLAS one, to the CPUs Windows lets this process use.
-
-    Affinity is often narrowed after launch (Task Manager), and neither pool reads it: 16 threads on one
-    allowed CPU spin against each other (#14313). Widening it again restores the launch counts. Cheap
-    enough to call before every CPU batch; a no-op off Windows, before torch loads, or while unrestricted.
-    """
+    """Fits torch and ROCm OpenBLAS thread pools to the Windows affinity mask, since neither reads
+    it after launch (issue 14313); no-op off Windows, before torch loads, or unrestricted."""
     if sys.platform != "win32" or "torch" not in sys.modules:
         return
     global _torch_threads_unfitted, _fitted_affinity

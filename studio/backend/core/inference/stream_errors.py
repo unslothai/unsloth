@@ -27,6 +27,26 @@ KV_STARVATION_MESSAGE = (
     "Context Length in Model settings."
 )
 
+# llama-server's tool-call parser rejecting a reply (b11000+ PEG, older parser, non-JSON args); the text is dropped.
+_TOOL_PARSE_REJECTIONS = (
+    "the model produced output that does not match the expected",
+    "failed to parse input at pos",
+    "failed to parse tool call arguments as json",
+)
+
+# llama-server failing on an attached image or audio clip.
+_MEDIA_FAILURE_MARKERS = (
+    "failed to process mtmd chunk",
+    "failed to load image or audio file",
+)
+
+# Same constraint as KV_STARVATION_MESSAGE: none of isContextLimitError's substrings.
+_MEDIA_FAILURE_HINT = (
+    "The model server could not process an attached image or audio clip. This usually means "
+    "there was not enough free GPU memory or KV cache for it while other chats were generating. "
+    "Try again, attach a smaller image, or lower the Context Length or GPU layers in Model settings."
+)
+
 _OVERSIZE_HINT = "Raise the Context Length in Model settings, or shorten the request."
 
 _GENERIC_MESSAGE = "The model stopped generating early."
@@ -67,7 +87,6 @@ class LlamaStreamError(RuntimeError):
 
 
 def stream_error_from_chunk(chunk: Any) -> Optional[LlamaStreamError]:
-    """A raisable error for a streamed chunk, or None when the chunk is not one."""
     message = error_message_from_chunk(chunk)
     if message is None:
         return None
@@ -110,12 +129,28 @@ def is_context_oversize(message: Optional[str]) -> bool:
     return any(marker in lowered for marker in _OVERSIZE_MARKERS)
 
 
+def is_media_failure(message: Optional[str]) -> bool:
+    """Whether llama-server failed on the request's image or audio rather than on its text."""
+    if not message:
+        return False
+    lowered = message.lower()
+    return any(marker in lowered for marker in _MEDIA_FAILURE_MARKERS)
+
+
+def is_tool_parse_rejection(chunk: Any) -> bool:
+    message = error_message_from_chunk(chunk)
+    return bool(message) and message.lower().startswith(_TOOL_PARSE_REJECTIONS)
+
+
 def describe_stream_error(message: Optional[str], *, prefix: str = "") -> str:
     """Starvation gets its own text; oversize keeps server token counts; other errors pass through unchanged, since a fixed string made them undiagnosable."""
     if is_kv_starvation(message):
         body = KV_STARVATION_MESSAGE
     elif is_context_oversize(message):
         body = f"{message.rstrip('. ')}. {_OVERSIZE_HINT}"
+    elif is_media_failure(message):
+        # Server text kept for bug reports, after the remedy.
+        body = f"{_MEDIA_FAILURE_HINT} (llama-server: {message.rstrip('. ')})"
     elif message:
         body = message
     else:

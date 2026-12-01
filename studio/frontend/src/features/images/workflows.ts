@@ -2,14 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
-  AiImageIcon,
-  ArrowExpand01Icon,
   Edit03Icon,
   MagicWand01Icon,
   ZoomInAreaIcon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 // Relative with .ts: the node tests import this file and cannot resolve @/.
+import { ExpandArrowsIcon } from "../../lib/expand-icons.ts";
+import { AiImageIcon } from "../../lib/hugeicons-derived.ts";
 import { ImagesIcon } from "../../lib/hugeicons-derived.ts";
 import { PaintbrushIcon } from "../../lib/paintbrush-icon.ts";
 
@@ -64,7 +64,7 @@ export const WORKFLOW_TABS: Array<{
   {
     id: "extend",
     label: "Extend",
-    icon: ArrowExpand01Icon,
+    icon: ExpandArrowsIcon,
     requires: "outpaint",
     hint: "Grow the canvas and fill the edges",
   },
@@ -84,6 +84,9 @@ export const WORKFLOW_TABS: Array<{
   },
 ];
 
+/** Create and Edit only: the others need a strength or mask, which servers' /images/edits do not take uniformly. */
+export const CONNECTION_WORKFLOWS: readonly WorkflowId[] = ["create", "edit"];
+
 export const BACKEND_WORKFLOW_RECIPE_LABELS: Record<string, string> = {
   txt2img: "Create",
   img2img: "Transform",
@@ -98,6 +101,10 @@ export const BACKEND_WORKFLOW_RECIPE_LABELS: Record<string, string> = {
 export function recipeWorkflowLabel(workflow: string | null | undefined): string {
   if (!workflow || workflow === "txt2img") return "Create";
   return BACKEND_WORKFLOW_RECIPE_LABELS[workflow] ?? workflow;
+}
+
+export function recipeWorkflowTab(workflow: string | null | undefined): WorkflowId {
+  return WORKFLOW_TABS.find((t) => t.requires === workflow)?.id ?? "create";
 }
 
 export const WORKFLOW_EXAMPLE_PROMPTS: Record<WorkflowId, string> = {

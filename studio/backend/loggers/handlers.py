@@ -108,11 +108,12 @@ _QUIET_SUCCESS_PATHS = {
     "/api/inference/video/load-progress",
     "/api/inference/images/generate-progress",
     "/api/inference/video/generate-progress",
+    # The Images queue panel's list; enqueue, move, cancel and clear are not GETs and still log.
+    "/api/inference/images/queue",
     # Polled by the Images page while the FLUX.3 prompt upsampler downloads.
     "/api/inference/images/prompt-upsampler/status",
     "/api/llama/update-status",
-    # Engine status, re-read every 5s by the Hub while the vLLM GPU probe runs and by the open Settings engine list.
-    # The UI shows each answer, install jobs log their own progress, and a failed read (non-2xx) still logs.
+    # UI shows answers; install jobs log their own progress; failed (non-2xx) reads still log.
     "/api/engines",
     "/api/export/logs",
     "/api/export/status",
@@ -133,6 +134,9 @@ _QUIET_SUCCESS_PATHS = {
     "/api/models/loras",
     # Suppression is GET-only, so the PUT that actually writes a profile change still logs.
     "/api/settings/personalization",
+    # Cross-device chat sync reads one revision number every 4s; a changed thread is then fetched and logged.
+    "/api/chat/revision",
+    "/api/chat/sidebar-sections",
 }
 # After its first 2xx, chat list 401s are real failures, not the bootstrap race.
 _AUTH_REFRESH_PATH = "/api/auth/refresh"
@@ -168,10 +172,8 @@ _CHAT_LIST_POST_READ_PATHS = frozenset({"/api/chat/sidebar/rows"})
 
 
 def _is_quiet_success(method: str, path: str, status_code: int, pre_auth: bool) -> bool:
-    """GET-only, plus the listed POST reads. Suppress a 2xx poll line that carries no signal, plus a chat list
-    poll's transient pre-auth 401 (only in the bootstrap window before the first successful token refresh).
-    Mutations, real (post-refresh) auth failures, and all other errors always log. --verbose disables the whole
-    suppressor, except for the log viewer's own reads."""
+    """Quiet 2xx polls and pre-refresh 401s of chat list POSTs; mutations always log; --verbose
+    disables this, except the log viewer's own reads."""
     if method == "POST" and path in _CHAT_LIST_POST_READ_PATHS:
         if _VERBOSE_ACCESS_LOG:
             return False
@@ -222,9 +224,7 @@ class _DropDuplicateAsgiException(logging.Filter):
 
 
 def install_uvicorn_duplicate_exception_filter() -> None:
-    """Attach the duplicate-traceback filter to uvicorn's error logger. Same logger-level filter technique as
-    run.py's startup-line rewrite; safe to call more than once because a second identical install only re-checks
-    the same records."""
+    """Safe to call more than once: a second install only re-checks the same records."""
     logging.getLogger("uvicorn.error").addFilter(_DropDuplicateAsgiException())
 
 
@@ -327,8 +327,6 @@ class LoggingMiddleware:
 
 
 def filter_sensitive_data(logger, method_name, event_dict):
-    """Structlog processor to redact native path leases from logs."""
-
     def filter_value(value):
         if isinstance(value, str):
             try:

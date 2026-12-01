@@ -68,9 +68,8 @@ def axis_weights(
     margin: int = MARGIN_LATENTS,
     ramp: int = RAMP_LATENTS,
 ) -> list:
-    """Per-tile fp32 blend weights along one axis, summing to 1 at every pixel: 0 within ``margin`` latents of a
-    shared edge, linear over the next ``ramp``. Overlaps >= 16 put every pixel >= 8 latents inside some tile, so a
-    margin under 8 keeps the sum positive."""
+    """Per-tile fp32 blend weights along one axis, summing to 1 per pixel: 0 within margin latents
+    of an edge, linear over ramp; with overlap >= 16, margin under 8 keeps the sum positive."""
     size = min(tile, length) * scale
     build = float64_device(device)
     pos = (torch.arange(size, dtype = torch.float64, device = build) + 0.5) / scale
@@ -112,10 +111,15 @@ DECODE_MIB_PER_LATENT_BY_CLASS = {
     "AutoencoderKLFlux2": (0.17, 0.09),
 }
 DECODE_MIB_PER_LATENT_BY_RATIO = {8: (0.27, 0.18), 16: (1.7, 0.43), 32: (1.3, 1.3)}
+# Strip decode 16-bit peak = slope MiB per latent + four strip buffers (measured 48-256);
+# AutoencoderKL matches FLUX.2's largest pass; a larger one scales the slope (diffusion_vae_strips).
+DECODE_STRIPS_MIB_PER_LATENT_BY_CLASS = {"AutoencoderKLFlux2": 0.048, "AutoencoderKL": 0.048}
 DECODE_MIB_PER_LATENT = 1.7
 DECODE_MIB_RATIO = 16
 FREE_FRACTION = 0.75
 MAX_TILE_ENV = "UNSLOTH_DIFFUSION_VAE_MAX_TILE"
+# "0" keeps CPU / MPS decodes at the floor tile (no memory reading), as before the host budget.
+HOST_BUDGET_ENV = "UNSLOTH_DIFFUSION_VAE_HOST_BUDGET"
 
 
 def decode_mib_per_latent(
@@ -234,9 +238,8 @@ def choose_tiles(
     overlap: int = OVERLAP_LATENTS,
     stock_tile: int = 0,
 ) -> tuple[int, int]:
-    """Tile (height, width) in latents within ``max_area`` (at least the floor tile). Stock tiles under the floor:
-    fewest decoded latents. Stock tile == floor (AutoencoderKL, FLUX.2 edge sliver): fewest calls, then largest
-    tile, never decoding more latents per side than stock (1600 px: two 120-latent tiles, not 128 + 104 + 8)."""
+    """Tile in latents within max_area, at least the floor; stock under the floor: fewest decoded
+    latents; stock == floor: fewest calls, then largest tile, never more per side than stock."""
     floor = (min(tile, height), min(tile, width))
     if max_area is None or max_area <= floor[0] * floor[1]:
         max_area = floor[0] * floor[1]
@@ -304,12 +307,100 @@ def _free_mib(
     return (free - out_bytes) / 2**20, elem / 2
 
 
+def host_budget_disabled() -> bool:
+    return (os.environ.get(HOST_BUDGET_ENV) or "").strip().lower() in ("0", "off", "false", "no")
+
+
+def _host_free_mib(vae: Any, z: Any) -> Optional[tuple[float, float]]:
+    """Host free MiB for a CPU/MPS decode, net of planner reserve and fp32 output accumulator; else None."""
+    kind = getattr(getattr(z, "device", None), "type", None)
+    if kind not in ("cpu", "mps") or host_budget_disabled():
+        return None
+    from .diffusion_memory import (
+        DeviceMemory,
+        _available_system_memory_mib,
+        _host_ram_capacity_mib,
+        _safe_device_budget_mib,
+        _windows_commit_headroom_mib,
+        snapshot_device_memory,
+    )
+
+    if kind == "cpu":
+        # An enforcing cgroup kills the process past its limit (no OOM to retry on), and Windows fails on commit.
+        free = _available_system_memory_mib()
+        commit = _windows_commit_headroom_mib()
+        if free is not None and commit is not None:
+            free = min(free, commit)
+        memory = DeviceMemory("cpu", "cpu", "system_memory", free, _host_ram_capacity_mib())
+    else:
+        memory = snapshot_device_memory(types.SimpleNamespace(device = kind, backend = kind))
+    budget = _safe_device_budget_mib(memory)
+    if budget is None:
+        return None
+    ratio = _geometry(vae)[0]
+    frames = z.shape[2] if z.dim() == 5 else 1
+    out_bytes = 4 * 4 * z.shape[0] * frames * z.shape[-2] * z.shape[-1] * ratio * ratio
+    elem = next(vae.decoder.parameters()).element_size()
+    return budget - out_bytes / 2**20, elem / 2
+
+
 def _fused(vae: Any) -> bool:
     return (
         bool(getattr(vae, "_unsloth_vae_fused_installed", 0))
         and not getattr(vae, "_unsloth_vae_fused_failed", False)
         and not getattr(vae, "_unsloth_vae_fused_structural", False)
     )
+
+
+def _strips(vae: Any) -> bool:
+    """The fused decode runs in row strips (diffusion_vae_strips)."""
+    if not _fused(vae) or type(vae).__name__ not in DECODE_STRIPS_MIB_PER_LATENT_BY_CLASS:
+        return False
+    try:
+        from .diffusion_vae_strips import engaged
+        return engaged(vae)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _strips_slope(vae: Any) -> float:
+    """The class's strip slope, scaled up for a decoder whose largest pass per latent exceeds the measured one's."""
+    from .diffusion_vae_strips import _REF_PASS_ELEMS_PER_LATENT, largest_pass_elems
+
+    slope = DECODE_STRIPS_MIB_PER_LATENT_BY_CLASS[type(vae).__name__]
+    return slope * max(1.0, largest_pass_elems(vae.decoder, 1, 1) / _REF_PASS_ELEMS_PER_LATENT)
+
+
+def strips_decode_mib(vae: Any, z: Any, height: int, width: int) -> Optional[float]:
+    """16-bit peak MiB of the strip decode of a (height, width) latent tile, or None when that decode would not take
+    the strip path (not engaged, fp32, or a tile small enough that its largest pass fits in one strip)."""
+    try:
+        if not _strips(vae) or next(vae.decoder.parameters()).element_size() != 2:
+            return None
+        from .diffusion_vae_strips import largest_pass_elems, strip_elems
+
+        strip = strip_elems(z.device)
+        if largest_pass_elems(vae.decoder, height, width) < 2 * strip:
+            return None
+        slope = _strips_slope(vae)
+        return slope * int(height) * int(width) + 4 * strip * 2 / 2**20
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _strips_tile_area(vae: Any, z: Any, budget_mib: float) -> Optional[int]:
+    """Largest square-ish tile area the strip decode fits in ``budget_mib``, else None."""
+    try:
+        if not _strips(vae) or next(vae.decoder.parameters()).element_size() != 2:
+            return None
+        from .diffusion_vae_strips import strip_elems
+
+        const = 4 * strip_elems(z.device) * 2 / 2**20
+        area = int((budget_mib - const) / _strips_slope(vae))
+        side = int(area**0.5)
+        return area if area > 0 and strips_decode_mib(vae, z, side, side) is not None else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def decode_platform_cap(vae: Any, z: Any) -> Optional[int]:
@@ -328,7 +419,8 @@ def decode_platform_cap(vae: Any, z: Any) -> Optional[int]:
 
 
 def decode_tile_budget(vae: Any, z: Any) -> Optional[int]:
-    """Largest decode tile area (latents) that fits ``FREE_FRACTION`` of the free VRAM now; None off CUDA."""
+    """Largest decode tile area (latents) that fits ``FREE_FRACTION`` of the free VRAM now (CPU / MPS: of the safe
+    host budget, ``UNSLOTH_DIFFUSION_VAE_HOST_BUDGET=0`` = None); None on other devices or with no reading."""
     raw = (os.environ.get(MAX_TILE_ENV) or "").strip()
     if raw.isdigit() and int(raw) > 0:
         return int(raw) ** 2
@@ -337,18 +429,22 @@ def decode_tile_budget(vae: Any, z: Any) -> Optional[int]:
         return cap
     try:
         _, tile, _ = _geometry(vae)
-        # Stock tile == floor: grow only into device-free memory; decoding out of the allocator cache stalled on
-        # flushes (FLUX.1 1600 px, 8 GB tier: 0.21 s vs stock 0.08).
+        # Stock == floor: grow only into free VRAM; allocator-cache decodes stall on flushes.
         stock_tile = vae.__dict__.get("_unsloth_wide_stock_tile") or (stock_tiles(vae) or (0, 0))[0]
         large_stock = stock_tile >= tile > TILE_LATENTS
         free = _free_mib(vae, z, cached = not large_stock)
+        if free is None:
+            # CPU / MPS: one pool, nothing cached to stall on, so the stock-tile rule above does not apply.
+            free = _host_free_mib(vae, z)
         if free is None:
             return None
         mib, scale = free
         per_latent = (
             decode_mib_per_latent(_geometry(vae)[0], _fused(vae), type(vae).__name__) * scale
         )
-        return max(0, int(FREE_FRACTION * mib / per_latent))
+        area = max(0, int(FREE_FRACTION * mib / per_latent))
+        strips = _strips_tile_area(vae, z, FREE_FRACTION * mib)
+        return max(area, strips) if strips is not None else area
     except Exception:  # noqa: BLE001 - unknown budget: the 32-latent tiles the planner budgeted
         return None
 
@@ -511,8 +607,7 @@ def stock_tiles(vae: Any) -> Optional[tuple[int, int]]:
 
 
 def stock_layout_ok(stock: tuple[int, int], height: int, width: int) -> bool:
-    """Whether every stock tile is >= 32 latents and every overlap >= 16. diffusers starts a tile every ``tile -
-    overlap`` latents until the canvas ends, so the last tile can be a sliver (8 latents on a 200-latent side)."""
+    """Whether stock tile >= 32 latents, overlap >= 16; diffusers' last tile can be a sliver."""
     tile, overlap = stock
     if tile < TILE_LATENTS or overlap < OVERLAP_LATENTS:
         return False
@@ -603,6 +698,75 @@ def _log_stock_fallback(vae: Any, reason: str) -> None:
         logger.warning(msg, type(vae).__name__, reason)
 
 
+def _log_full_map_once(vae: Any, engaged: bool, reason: str) -> None:
+    logger = vae.__dict__.get("_unsloth_wide_logger")
+    seen = vae.__dict__.setdefault("_unsloth_full_map_logged", set())
+    if logger is None or engaged in seen:
+        return
+    seen.add(engaged)
+    if engaged:
+        logger.info(
+            "diffusion.vae_tiling: %s decodes the whole map (GroupNorm over the full image): %s",
+            type(vae).__name__,
+            reason,
+        )
+    else:
+        logger.warning(
+            "diffusion.vae_tiling: %s decodes in tiles (per-tile colour shift possible): %s",
+            type(vae).__name__,
+            reason,
+        )
+
+
+def full_map_decode(
+    vae: Any,
+    z: Any,
+    return_dict: bool = True,
+) -> Any:
+    """Whole-map decode of a VAE ``strips.full_map_ok`` reproduces, when its peak fits ``FREE_FRACTION`` of free
+    memory (per-tile GroupNorm stats shift colour); None to tile."""
+    try:
+        import torch
+
+        from . import diffusion_vae_strips as strips
+
+        if torch.compiler.is_compiling() or z.dim() != 4 or not strips.full_map_ok(vae):
+            return None
+        if (os.environ.get(MAX_TILE_ENV) or "").strip():
+            _log_full_map_once(vae, False, f"{MAX_TILE_ENV} is set")
+            return None
+        free = _free_mib(vae, z)
+        if free is None:
+            free = _host_free_mib(vae, z)
+        need = strips.full_map_decode_mib(vae, z)
+        if free is None:
+            _log_full_map_once(vae, False, "no free-memory reading on this device")
+            return None
+        if need > FREE_FRACTION * free[0]:
+            _log_full_map_once(
+                vae,
+                False,
+                f"its peak ~{need:.0f} MiB exceeds {FREE_FRACTION:.0%} of the {free[0]:.0f} MiB free",
+            )
+            return None
+    except Exception:  # noqa: BLE001 - unknown figures: the tiles
+        return None
+    try:
+        dec = strips.full_map_decode(vae, z)
+    except Exception as exc:  # noqa: BLE001 - the tiles are the fallback
+        _clear_partial(vae, z)
+        _log_full_map_once(vae, False, f"the whole-map decode failed ({type(exc).__name__}: {exc})")
+        return None
+    _log_full_map_once(
+        vae, True, f"peak ~{need:.0f} MiB fits {FREE_FRACTION:.0%} of the {free[0]:.0f} MiB free"
+    )
+    if not return_dict:
+        return (dec,)
+    from diffusers.models.autoencoders.vae import DecoderOutput
+
+    return DecoderOutput(sample = dec)
+
+
 def install(vae: Any, logger: Any = None) -> bool:
     """Route ``vae``'s tiled decode / encode through the wide tiles where stock falls under the floor. Idempotent;
     False when not covered. ``_unsloth_decode_tile_side`` carries the real decode tile side for the memory estimates."""
@@ -626,6 +790,9 @@ def install(vae: Any, logger: Any = None) -> bool:
         z: Any,
         return_dict: bool = True,
     ) -> Any:
+        full = full_map_decode(self, z, return_dict)
+        if full is not None:
+            return full
         if wide_tiles_disabled() or stock_layout_ok(geometry, z.shape[-2], z.shape[-1]):
             return _stock(z, return_dict)
         # Never trade an OOM for quality: floor tile cannot fit (or OOMs) -> the smaller stock tiles. Before
@@ -706,6 +873,7 @@ def uninstall(vae: Any) -> None:
         "_unsloth_wide_weights",
         "_unsloth_wide_logger",
         "_unsloth_wide_fallback_logged",
+        "_unsloth_full_map_logged",
         "_unsloth_wide_stock_tile",
     ):
         vae.__dict__.pop(name, None)
