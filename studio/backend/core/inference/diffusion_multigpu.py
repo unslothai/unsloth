@@ -1841,24 +1841,48 @@ def _sequence_split_layout_refusal(denoiser: Any, request: Any, selection: Any) 
     scaled = per_call_scaled(denoiser)
     if scaled is not None:
         return f"per-call activation scaling ({scaled}) never splits by tokens"
-    # The router splits calls from this load's floor (sp.min_tokens), priced here on the primary's measured GEMM rate:
-    # a request smaller than the default must not leave the replica idle where a split still pays (slow cards).
-    floor = sequence_split_floor(denoiser, selection)
-    sp.note_min_tokens(denoiser, floor)
     if not request.tokens or not request.text_tokens:
         return "the default request's token count is unknown"
     tokens = int(request.tokens) + int(request.text_tokens)
-    if sp.mode() != "force" and tokens < floor:
-        return f"the default request has {tokens} tokens, under {floor}"
+    if sp.mode() != "force" and tokens < sp.MIN_TOKENS:
+        return f"the default request has {tokens} tokens, under {sp.MIN_TOKENS}"
     return None
 
 
-def _split_floor_note(denoiser: Any, selection: Any) -> str:
+def _note_split_floor(denoiser: Any, selection: Any, partner: Any) -> str:
+    """A FLUX.2 replica placement fixes the router's token split floor for this load (sp.min_tokens), priced on the
+    primary's measured GEMM rate: a request smaller than the default must not leave the replica card idle where a split
+    still pays (slow cards), while a fast or unmeasured card keeps MIN_TOKENS. Returns the clause the placement reason
+    carries (what single-branch steps run), or "" for a denoiser the router never splits by tokens."""
     from . import diffusion_sequence_parallel as sp
-    if sp.mode() == "force":
+
+    try:
+        if type(denoiser).__name__ not in sp.SP_JOINT_PREFIX or sp.mode() == "off":
+            return ""
+        if sp.read_plan(type(denoiser)) is None:
+            return ""
+        if sp.mode() == "force":
+            return " (single-branch steps split by tokens: forced)"
+        probes = probe_devices((int(selection.primary), int(partner)))
+
+        def probed(device: Any) -> Optional[tuple]:
+            probe = probes.get(device.index)
+            return (probe.name,) if probe is not None and probe.name else None
+
+        unpaired = sp.pair_refusal(
+            f"cuda:{int(selection.primary)}",
+            f"cuda:{int(partner)}",
+            type(denoiser).__name__,
+            identify = probed,
+        )
+        if unpaired is not None:
+            return f" (single-branch steps run whole on cuda:{int(selection.primary)}: {unpaired})"
+        floor = sequence_split_floor(denoiser, selection)
+        sp.note_min_tokens(denoiser, floor)
+    except Exception:  # noqa: BLE001 - the shipped floor stands
         return ""
     return (
-        f" (steps of {sp.min_tokens(denoiser)} tokens or more; smaller ones run whole on cuda:"
+        f" (single-branch steps of {floor} tokens or more split by tokens; smaller ones run whole on cuda:"
         f"{int(selection.primary)})"
     )
 
@@ -1962,8 +1986,7 @@ def replica_layout(
             "the default request is guided, so each step runs its second branch on the replica at the same time"
             if request.guided
             else "the default request has one branch per step, so each step runs half its tokens on the replica"
-            + _split_floor_note(denoiser, selection)
-        )
+        ) + _note_split_floor(denoiser, selection, partner)
         return (
             f"one card plus a CFG replica on cuda:{partner} ({need} MiB fits there; {runs})"
             + (
@@ -2052,8 +2075,7 @@ def replica_layout(
             "the default request is guided, so the replica runs the second branch beside the first"
             if request.guided
             else "the default request has one branch per step, so the replica runs half of each step's tokens"
-            + _split_floor_note(denoiser, selection)
-        )
+        ) + _note_split_floor(denoiser, selection, partner)
         return (
             f"one card plus a CFG replica on cuda:{partner}: {runs}; predicted {priced}; "
             f"{CFG_REPLICA_PLACEMENT_ENV}=0 keeps the {label}"

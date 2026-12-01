@@ -964,7 +964,10 @@ def test_klein_replica_placed_for_the_token_split_also_splits_a_smaller_request(
     with torch.no_grad():
         assert sp.refusal(denoiser, 256 + 64) == f"{256 + 64} tokens, under {floor}"
     # the placement says which steps split, and what runs below that
-    assert f"steps of {floor} tokens or more; smaller ones run whole on cuda:0" in recorded.summary
+    assert (
+        f"single-branch steps of {floor} tokens or more split by tokens; smaller ones run whole on cuda:0"
+        in recorded.summary
+    )
 
 
 def test_unmeasured_card_keeps_the_shipped_split_floor(monkeypatch):
@@ -973,16 +976,61 @@ def test_unmeasured_card_keeps_the_shipped_split_floor(monkeypatch):
     _flux2_plan(monkeypatch)
     monkeypatch.delenv(sp.SP_ENV, raising = False)
     monkeypatch.setattr(mg, "logical_weight_elements", lambda module: 9e9)
-    _priced(monkeypatch, need_mib = 9582, compute_s = 2.65, tokens = 5070)
     monkeypatch.setattr(mg, "_gemm_tflops", lambda o, d: None)
-    pipe = _DitPipe(Flux2Transformer2DModel())
-    mg.note_default_request(pipe, guided = False, steps = 4, **_KLEIN_1024)
-    selection = types.SimpleNamespace(primary = 0)
-    assert (
-        mg._sequence_split_layout_refusal(pipe.transformer, mg.default_request(pipe), selection)
-        is None
+    monkeypatch.setattr(
+        mg, "probe_devices", lambda ordinals: {}
+    )  # unnamed cards pair (no CUDA here)
+    denoiser = Flux2Transformer2DModel()
+    note = mg._note_split_floor(denoiser, types.SimpleNamespace(primary = 0), 1)
+    assert sp.min_tokens(denoiser) == sp.MIN_TOKENS
+    assert f"single-branch steps of {sp.MIN_TOKENS} tokens or more" in note
+
+
+def test_guided_flux2_replica_also_splits_its_single_branch_requests(monkeypatch):
+    # klein base: the replica is placed for guided steps; a render with guidance off runs one branch per step, which
+    # the same priced floor splits on that replica instead of leaving cuda:1 idle
+    from core.inference import diffusion_sequence_parallel as sp
+
+    _flux2_plan(monkeypatch)
+    monkeypatch.delenv(sp.SP_ENV, raising = False)
+    monkeypatch.setattr(mg, "logical_weight_elements", lambda module: 9e9)
+    d = _wan5b(monkeypatch, guided = True, cls = Flux2Transformer2DModel, **_KLEIN_1024)
+    assert _recorded(d).chosen == "cfg_replica"
+    assert sp.min_tokens(d.pipe.transformer) == 348
+    with torch.no_grad():
+        assert sp.refusal(d.pipe.transformer, 1024 + 512) is None
+
+
+def test_wan_replica_keeps_the_shipped_split_floor(monkeypatch):
+    # the priced floor is FLUX.2 only: Wan's single-branch calls keep MIN_TOKENS
+    from core.inference import diffusion_sequence_parallel as sp
+
+    _flux2_plan(monkeypatch)
+    monkeypatch.setattr(mg, "logical_weight_elements", lambda module: 9e9)
+    d = _wan5b(monkeypatch)
+    assert _recorded(d).chosen == "cfg_replica"
+    assert sp.min_tokens(d.pipe.transformer) == sp.MIN_TOKENS
+
+
+def test_two_different_cards_keep_single_branch_steps_whole(monkeypatch):
+    from core.inference import diffusion_sequence_parallel as sp
+
+    _flux2_plan(monkeypatch)
+    monkeypatch.delenv(sp.SP_ENV, raising = False)
+    monkeypatch.setattr(mg, "_NAMES", {})
+    monkeypatch.setenv(
+        mg.CFG_PARALLEL_ENV, "force"
+    )  # CFG force places a guided replica on another card model
+    d = _wan5b(
+        monkeypatch,
+        guided = True,
+        cls = Flux2Transformer2DModel,
+        names = ("NVIDIA GeForce RTX 5090", "NVIDIA GeForce RTX 5080"),
+        **_KLEIN_1024,
     )
-    assert sp.min_tokens(pipe.transformer) == sp.MIN_TOKENS
+    assert _recorded(d).chosen == "cfg_replica", _recorded(d)
+    assert "single-branch steps run whole on cuda:0" in _recorded(d).summary
+    assert sp.min_tokens(d.pipe.transformer) == sp.MIN_TOKENS
 
 
 @pytest.mark.parametrize(
