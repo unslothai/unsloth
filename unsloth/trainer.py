@@ -534,7 +534,7 @@ def _env_size_above_one(name) -> bool:
 
 
 def _tp_cp_env_requested(cp_size = 1) -> bool:
-    """cp x tp (both above 1) refuses packed rows; TP alone does not (test_tp_packed_rows_gloo.py)."""
+    """cp x tp refuses packed rows; TP alone does not (test_tp_packed_rows_gloo.py)."""
     cp = (isinstance(cp_size, int) and cp_size > 1) or _env_size_above_one("UNSLOTH_CP_SIZE")
     return cp and _env_size_above_one("UNSLOTH_TP_SIZE")
 

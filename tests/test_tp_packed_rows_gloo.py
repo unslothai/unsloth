@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed rows under TP (2 gloo CPU ranks) match one process: three documents per row, attention block-diagonal."""
-
 import multiprocessing
 import os
 
@@ -88,7 +86,7 @@ def _case(rank, world, tmp, vocab_parallel):
     per_document = total / n_items
     ce = None
     if vocab_parallel:
-        # Raw labels, not shifted: vocab_parallel_cross_entropy shifts them itself (ref shifts by hand).
+        # Unshifted labels: vocab_parallel_cross_entropy shifts them itself.
         raw = labels
         valid = int((raw[:, 1:] != -100).sum())
         ce = {}

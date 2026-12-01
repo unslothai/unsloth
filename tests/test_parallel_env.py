@@ -590,7 +590,7 @@ def test_every_refusal_names_its_axis_and_the_alternative(query, axis, instead):
         dict(pp = 2, tp = 2, dp = 2, fsdp2 = True),
         dict(tp = 2, mode = "qlora"),
         dict(dp = 4, mode = "full", fsdp2 = True),
-        dict(tp = 2, packing = True),  # packed rows match one process (test_tp_packed_rows_gloo.py)
+        dict(tp = 2, packing = True),  # packed-row numerics: test_tp_packed_rows_gloo.py
         dict(dp = 2, tp = 2, packing = True, fsdp2 = True),
     ],
 )
