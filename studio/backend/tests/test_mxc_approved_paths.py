@@ -16,7 +16,7 @@ from core.inference import mxc_adapter, mxc_policy, mxc_read_grants, mxc_runtime
 
 
 @pytest.fixture(autouse = True)
-def _dacl_journal_outside_grants(monkeypatch, tmp_path):
+def _dacl_journal_outside_grants(monkeypatch, tmp_path, tmp_grants_allowed):
     if sys.platform == "win32":
         return
     outside = Path(os.path.abspath(os.sep)) / "unsloth-test-dacl-journal-never-created"
@@ -217,7 +217,7 @@ def test_an_approved_folder_swapped_for_a_link_refuses_dispatch(tmp_path, as_win
 
 
 def _require_native_mxc():
-    from test_mxc_native_windows import _require_native_mxc as require
+    from .test_mxc_native_windows import _require_native_mxc as require
     require()
 
 

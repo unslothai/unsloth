@@ -18,6 +18,11 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason = "POSIX paths")
 _SESSION = "__LOCALID_approved_paths"
 
 
+@pytest.fixture(autouse = True)
+def _grants_under_tmp(tmp_grants_allowed):
+    pass
+
+
 @pytest.fixture
 def host(tmp_path, monkeypatch):
     """A fake home with credentials and a data folder, neither under a silent root."""

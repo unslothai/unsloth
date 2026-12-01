@@ -7,7 +7,10 @@ the card named. Runs where the OS sandbox engages (bubblewrap on Linux and WSL, 
 from __future__ import annotations
 
 import os
+from pathlib import Path
+import shutil
 import sys
+import tempfile
 
 import pytest
 
@@ -28,7 +31,21 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture
-def layout(tmp_path, monkeypatch):
+def base(tmp_path):
+    if sys.platform != "darwin":
+        yield tmp_path
+        return
+    # macOS temp folders sit under /private/var, a denied system path; real user data lives under the home.
+    base = Path(os.path.realpath(tempfile.mkdtemp(prefix = "unsloth-sbx-live-", dir = Path.home())))
+    try:
+        yield base
+    finally:
+        shutil.rmtree(base, ignore_errors = True)
+
+
+@pytest.fixture
+def layout(base, monkeypatch):
+    tmp_path = base
     home, data, workdir = tmp_path / "home", tmp_path / "data", tmp_path / "chat"
     (home / ".ssh").mkdir(parents = True)
     (data / "cache").mkdir(parents = True)
