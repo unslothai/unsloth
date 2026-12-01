@@ -49,7 +49,8 @@ private LAN address needs a self-hosted or local account (same rule as every oth
 ## The handshake
 
 `GET /v1/unsloth/capabilities`, authenticated like the rest of `/v1` (Bearer key, or `x-api-key`).
-The same body is served at `/api/unsloth/capabilities`.
+That is the only mount for it, and the reply carries `Cache-Control: no-store` — a peer has to see a
+capability change inside its own TTL, and no intermediary can judge how old the answer is.
 
 ```json
 {
@@ -132,4 +133,4 @@ cloud metadata endpoints are refused, and managed accounts stay restricted to pu
 
 `studio/backend/tests/test_remote_unsloth_connections.py` covers the registry row, the handshake shape,
 a probe that raises, junk/older-instance handling on the client, additive model rows, and the borrowed
-vs owned HTTP client paths.
+vs owned HTTP client paths, and that the handshake reply is not cacheable.

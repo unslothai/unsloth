@@ -36,7 +36,7 @@ import threading
 import time
 from typing import Any, Iterable, Optional
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 
 from auth.authentication import get_current_subject
 
@@ -212,10 +212,16 @@ def _api_key_prefix() -> str:
 @router.get(CAPABILITIES_ROUTE_PATH)
 @router.get("")
 async def read_instance_capabilities(
-    request: Request, current_subject: str = Depends(get_current_subject)
+    request: Request,
+    response: Response,
+    current_subject: str = Depends(get_current_subject),
 ):
     """Advertise this instance's identity and feature surface to a peer Unsloth."""
     from main import STUDIO_VERSION  # noqa: PLC0415 - keeps this module importable standalone
+
+    # A handshake goes stale the moment the peer gains or loses a feature, and no intermediary
+    # can tell how old this answer is, so nothing between here and the peer may keep one.
+    response.headers["Cache-Control"] = "no-store"
     return build_handshake(
         route_paths = [getattr(route, "path", "") for route in request.app.routes],
         studio_version = str(STUDIO_VERSION),

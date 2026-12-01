@@ -2282,7 +2282,6 @@ app.include_router(systemone_router, prefix = "/v1", tags = ["systemone"])
 app.include_router(llama_compat_router, tags = ["openai-compat"])
 # Peer-facing handshake for Remote Unsloth connections (#20442); same catch-all constraint.
 app.include_router(unsloth_instance_router, prefix = "/v1/unsloth", tags = ["openai-compat"])
-app.include_router(unsloth_instance_router, prefix = "/api/unsloth", tags = ["unsloth"])
 app.include_router(preview_router, prefix = "/p", tags = ["preview"])
 app.include_router(providers_router, prefix = "/api/providers", tags = ["providers"])
 

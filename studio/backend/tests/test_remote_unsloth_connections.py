@@ -424,3 +424,30 @@ def test_probe_closes_a_client_it_opened(monkeypatch):
 def test_handshake_body_is_json_serialisable():
     body = build_handshake(route_paths = list(PROBED_ENDPOINTS), probe_live = False)
     assert json.loads(json.dumps(body))["object"] == "unsloth.instance.capabilities"
+
+
+def test_handshake_response_forbids_caching(monkeypatch):
+    """A cached handshake would hide a feature the peer gained, so nothing may keep one."""
+    import sys
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from routes import unsloth_instance
+
+    # Mount the router on its own: this checks the response contract, not the whole app, and
+    # the probe runs are stubbed so the test does not pay for them.
+    monkeypatch.setitem(sys.modules, "main", SimpleNamespace(STUDIO_VERSION = "test"))
+    monkeypatch.setattr(
+        unsloth_instance,
+        "build_handshake",
+        lambda **_: {"object": "unsloth.instance.capabilities", "protocol_version": 1},
+    )
+    app = FastAPI()
+    app.include_router(unsloth_instance.router, prefix = "/v1/unsloth")
+    app.dependency_overrides[unsloth_instance.get_current_subject] = lambda: "test-subject"
+
+    response = TestClient(app).get("/v1/unsloth/capabilities")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
