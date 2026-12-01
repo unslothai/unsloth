@@ -21,10 +21,7 @@ from typing import Any, Callable, Optional
 SP_ENV = "UNSLOTH_DIFFUSION_SEQUENCE_PARALLEL"
 # Below this many tokens per call the two swaps per layer cost more than half the step saves (images, short clips).
 MIN_TOKENS = 4096
-# Min PRICED one-card step (2 x params x tokens at the probed GEMM rate) for a token split to pay. Kaggle 2x T4, klein
-# 4B, split vs one card in one kernel: 0.26 / 0.20 s/step at 256 px (768 tokens), 0.26 / 0.26 at 384 px (1088), 0.26 /
-# 0.37 at 512 px (1536). At 0.15 the floor is ~910-935 tokens at the usual 47-48 TFLOPS probe reading, over 768 down to
-# a 40 TFLOPS reading and under 1536 up to 79 (a T4's fp16 peak is 65), so probe noise cannot idle the second card.
+# Min priced one-card step (2 x params x tokens / probed GEMM rate) for a split to pay; 0.15 s is measured on Kaggle 2x T4.
 SPLIT_MIN_STEP_S = 0.15
 _LOAD_MIN_TOKENS: "weakref.WeakKeyDictionary[Any, int]" = weakref.WeakKeyDictionary()
 # A card waiting longer than this on the other card's half gives up (both abort, the step reruns on one card).

@@ -300,9 +300,6 @@ KLEIN_4B, KLEIN_9B = 3_875_544_576, 9_078_581_248
 
 
 def test_t4_floor_keeps_a_512px_klein_request_split_across_the_probe_spread():
-    # Kaggle 2x T4, klein 4B, 4 steps, split vs one card in one kernel: 0.26 / 0.20 s/step at 256 px (768 tokens),
-    # 0.26 / 0.26 at 384 px (1088), 0.26 / 0.37 at 512 px (1536). The fp16 GEMM probe reads 27-49 TFLOPS on a T4 (65 is
-    # its tensor-core peak); the floor used to be 1496-1569 tokens at a 46-49 reading, idling a card on 512 px above 47.6.
     for tflops in (27.0, 35.0, 44.0, 46.5, 48.6, 50.0, 55.0, 60.0, 65.0):
         for params in (KLEIN_4B, KLEIN_9B):
             floor = sp.priced_min_tokens(params, tflops)
