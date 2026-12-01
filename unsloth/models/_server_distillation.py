@@ -117,15 +117,13 @@ def _teacher_overlap_enabled():
 
 
 def _teacher_call(trainer, inputs, prompt_length):
-    # No grad, as on the main thread under the trainer: grad mode is per thread.
+    # Grad mode is per thread, so the worker sets no_grad itself.
     with torch.no_grad():
         return trainer._get_teacher_token_logprobs_from_server(inputs, prompt_length)
 
 
 def _start_teacher(trainer, inputs, prompt_length):
-    """Send the teacher request on a worker thread before the student forward, so the server's latency
-    hides behind it. The worker only sees CPU copies of the ids and masks, so it never syncs on the
-    student's queued GPU work (that would hold the request until the forward ends). None: run inline."""
+    """Copy inputs to CPU here: a GPU sync in the worker would wait on the student's queued work."""
     if not _teacher_overlap_enabled():
         return None
     import concurrent.futures
@@ -145,7 +143,7 @@ def _start_teacher(trainer, inputs, prompt_length):
 
 
 def _finish_teacher(future):
-    # A failed step still waits for its request, so it never runs into the next batch's.
+    # Wait so the request never outlives a failed step. Its error is dropped: the caller re-raises.
     if future is not None:
         try:
             future.result()
@@ -185,7 +183,6 @@ def _fused_compute_loss(self, model, inputs, route):
         "prompt_attention_mask": prompt_mask,
     }
 
-    # The request depends only on the batch: start it first and join it before support scoring.
     prompt_length = self._compute_prompt_length(inputs)
     pending = _start_teacher(self, inputs, prompt_length)
     try:
@@ -195,7 +192,6 @@ def _fused_compute_loss(self, model, inputs, route):
         unwrapped, head, _ = route
         dense = not _unsloth_pref_returns_hidden_states(unwrapped, hidden, head.weight)
         if dense:
-            # Forward ignored the hidden-state flag and returned logits: score densely and stop asking.
             self.__dict__["_unsloth_server_distillation_fused_off"] = True
             _fallback(self, "forward returned logits, not hidden states")
 

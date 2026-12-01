@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""ServerDistillationTrainer: the teacher server request runs beside the student forward."""
-
 from __future__ import annotations
 
 import os
@@ -24,8 +22,6 @@ _Model, _batch, _teacher, _placed, _trainer, _classes = (
 
 
 class _SlowModel(_Model):
-    """Student whose forward takes ``delay`` seconds, recording when it ran."""
-
     def __init__(self, delay, log):
         super().__init__()
         self.delay, self.log = delay, log
@@ -74,8 +70,6 @@ def _slow_teacher(
 
 @pytest.mark.parametrize("beta,K", [(0.0, 4), (1.0, 1)])
 def test_teacher_request_overlaps_student_forward(monkeypatch, beta, K):
-    # A 0.5 s teacher server and a 0.5 s student forward: the step takes ~0.5 s, not ~1 s, with the
-    # same loss and grads, bit for bit, as the sequential path (UNSLOTH_SERVER_DISTILLATION_OVERLAP=0).
     import time
 
     stock, fused = _classes()
@@ -106,7 +100,6 @@ def test_teacher_request_overlaps_student_forward(monkeypatch, beta, K):
             t.__dict__.get("_unsloth_server_distillation_teacher_overlapped", 0),
         )
     on, off = results["1"], results["0"]
-    # Overlap: the teacher started before the student forward ended, and on a worker thread.
     assert on[3]["teacher"] < on[3]["student_end"] and on[3]["student"] < on[3]["teacher_end"]
     assert on[4] == 1 and off[4] == 0
     assert on[3]["teacher_thread"].startswith("unsloth-teacher") and not on[3]["teacher_grad"]
@@ -133,7 +126,6 @@ def test_teacher_errors_raise_and_never_outlive_the_step(monkeypatch):
     with pytest.raises(TimeoutError, match = "teacher timed out"):
         fused.compute_loss(t, model, dict(inputs))
 
-    # A student forward that fails still waits for its in-flight request before raising.
     class _Broken(_SlowModel):
         def forward(self, *args, **kwargs):
             raise RuntimeError("student OOM")
