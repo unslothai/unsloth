@@ -13,6 +13,7 @@ import json
 
 import os
 import re
+import tempfile
 from typing import Optional
 
 _OPEN = "<carried_forward>"
@@ -78,10 +79,7 @@ def write(thread_id: Optional[str], messages: list[dict]) -> Optional[str]:
 
 
 def _replace_file(path: str, text: str) -> None:
-    """Tool code can write the chat folder, so the name may be a planted link: write a fresh file
-    beside it and rename it over the name, which replaces a link instead of following it."""
-    import tempfile
-
+    """Tool code can write the chat folder: rename a fresh file over the name so a planted link is replaced, not followed."""
     folder, name = os.path.split(path)
     fd, temp = tempfile.mkstemp(dir = folder, prefix = f".{name}.", suffix = ".tmp")
     try:
