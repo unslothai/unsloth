@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import lru_cache
 from pathlib import Path
 from typing import Iterable
@@ -1234,8 +1234,9 @@ class LlamaServerBackend:
                     name = "embed-mmproj-listing",
                 )
             except Exception as exc:  # noqa: BLE001
-                raise RuntimeError(
-                    f"could not list {repo_id} for its vision projector: {exc}"
+                # Unsupported for now, so re-embed falls back to the label instead of failing.
+                raise MediaEmbeddingUnsupported(
+                    f"Could not reach Hugging Face for the {repo_id} vision projector: {exc}"
                 ) from exc
             name = self._pick_mmproj(names)
             if name is None:
@@ -1261,6 +1262,11 @@ class LlamaServerBackend:
         from .media import MediaEmbeddingUnsupported
 
         self._served_identity_local.value = None
+        if self._mmproj_path is None and self._model_path is not None:
+            # The first projector download (~550 MB) runs outside _serve_lock so text search keeps
+            # answering; the locked resolve below is the one that counts.
+            with suppress(Exception):
+                self._resolve_mmproj(self._model_path)
         with self._operation(), self._serve_lock:
             self._ensure_ready(model_name)
             if self._mmproj_path is None:

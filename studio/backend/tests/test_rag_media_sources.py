@@ -438,6 +438,49 @@ def test_encode_media_refusal_leaves_the_text_server_alone(monkeypatch):
     backend._shutdown()
 
 
+def test_first_projector_download_does_not_hold_the_text_lock(monkeypatch):
+    import threading
+
+    backend, posted, restarts = _fake_backend(monkeypatch, mmproj = None)
+    free = []
+
+    def lock_is_free():
+        if backend._serve_lock.acquire(timeout = 1):
+            backend._serve_lock.release()
+            free.append(True)
+        else:
+            free.append(False)
+
+    def fetch(path, *, fetch = True):
+        probe = threading.Thread(target = lock_is_free)
+        probe.start()
+        probe.join()
+        raise media.MediaEmbeddingUnsupported()
+
+    monkeypatch.setattr(backend, "_resolve_mmproj", fetch)
+    with pytest.raises(media.MediaEmbeddingUnsupported):
+        backend.encode_media([b"a"])
+    assert free[0] is True
+    backend._shutdown()
+
+
+def test_unreachable_hub_is_unsupported_so_reembed_keeps_the_label(tmp_path, monkeypatch):
+    import huggingface_hub
+
+    snap = tmp_path / "models--unsloth--embeddinggemma-300m-GGUF" / "snapshots" / "abc"
+    snap.mkdir(parents = True)
+    model = snap / "embeddinggemma-300m-Q8_0.gguf"
+    model.write_bytes(b"x")
+
+    def offline(*a, **k):
+        raise ConnectionError("[Errno 111] Connection refused")
+
+    monkeypatch.setattr(huggingface_hub, "list_repo_files", offline)
+    backend = LlamaServerBackend.__new__(LlamaServerBackend)
+    with pytest.raises(media.MediaEmbeddingUnsupported, match = "Could not reach Hugging Face"):
+        backend._resolve_mmproj(str(model))
+
+
 def test_frontend_media_list_matches_backend():
     import re
     from pathlib import Path
