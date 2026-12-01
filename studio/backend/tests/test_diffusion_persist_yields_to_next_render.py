@@ -28,8 +28,9 @@ def _timed_wait(backend, timeout, out):
 def test_no_render_in_the_slot_returns_at_once():
     backend = DiffusionBackend()
     t0 = time.monotonic()
-    assert backend.wait_render_host(2.0) < 0.05
-    assert time.monotonic() - t0 < 0.05
+    # Well under the 2 s timeout; a tighter bound fails when a -n 4 worker is descheduled.
+    assert backend.wait_render_host(2.0) < 1.0
+    assert time.monotonic() - t0 < 1.0
 
 
 def test_zero_timeout_never_waits():
