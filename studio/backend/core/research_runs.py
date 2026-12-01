@@ -318,14 +318,15 @@ def _research_question_context(
     thread_id: str,
     user_message_id: str,
     override: str = "",
-) -> tuple[str, str]:
-    """The handoff override folds in the conversation and wins; the raw user message is the fallback."""
+) -> tuple[str, str, str]:
+    """Return the handoff question, conversation context, and original user text."""
     messages = list_chat_messages(thread_id)
     by_id = {str(message["id"]): message for message in messages}
     user = by_id.get(user_message_id)
-    question = override.strip() or _extract_text(user or {})
+    user_text = _extract_text(user or {})
+    question = override.strip() or user_text
     if not user:
-        return question, "[]"
+        return question, "[]", user_text
 
     ancestors: list[dict] = []
     seen = {user_message_id}
@@ -356,7 +357,7 @@ def _research_question_context(
         if remaining <= 0:
             break
     turns.reverse()
-    return question, json.dumps(turns, ensure_ascii = False)
+    return question, json.dumps(turns, ensure_ascii = False), user_text
 
 
 def _positive_int_or_none(value: object) -> int | None:
@@ -2336,7 +2337,7 @@ class ResearchSupervisor:
                 return
 
     async def _plan(self, run: dict) -> None:
-        question, conversation_context = await asyncio.to_thread(
+        question, conversation_context, _user_text = await asyncio.to_thread(
             _research_question_context,
             run["threadId"],
             run["userMessageId"],
@@ -2463,9 +2464,10 @@ class ResearchSupervisor:
         document_sources: list[dict] = []
         used_queries: set[str] = set()
         fetched_urls: set[str] = set()
+        failed_fetches: set[str] = set()
         completed_steps = 0
         step_error = ""
-        question, conversation_context = await asyncio.to_thread(
+        question, conversation_context, user_text = await asyncio.to_thread(
             _research_question_context,
             run["threadId"],
             run["userMessageId"],
@@ -2474,7 +2476,9 @@ class ResearchSupervisor:
         question_urls = [
             url
             for url in dict.fromkeys(
-                _question_url(question, match) for match in _QUESTION_URL.finditer(question)
+                _question_url(text, match)
+                for text in dict.fromkeys((user_text, question))
+                for match in _QUESTION_URL.finditer(text)
             )
             if check_url_access(url, website_policy)[0]
         ]
@@ -2895,6 +2899,9 @@ class ResearchSupervisor:
                 await self._check_worker_write(run["id"], written)
             tool_failed = is_tool_error(result)
             step_failed = _research_step_failed(result, rag_sources)
+            if action["action"] == "fetch" and step_failed and argument not in failed_fetches:
+                failed_fetches.add(argument)
+                fetched_urls.discard(argument)
             scraped_section = ""
             if (
                 action["action"] == "search"

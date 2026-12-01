@@ -4974,6 +4974,9 @@ else
         if [ "$BUILD_OK" = true ]; then
             # Set Release explicitly (llama.cpp only defaults to it on non-MSVC/Xcode).
             CMAKE_ARGS="-DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=ON -DGGML_NATIVE=ON $(_llama_relocatable_rpath_args)"
+            # Studio has its own UI: skip llama-server's embedded one, whose configure-time HF download can fail
+            # the build. The WEBUI spelling covers trees from ggml-org/llama.cpp#22937 until the rename in #23064.
+            CMAKE_ARGS="$CMAKE_ARGS -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_WEBUI=OFF -DLLAMA_BUILD_WEBUI=OFF"
             # --depth 1 makes llama.cpp stamp build 1; Studio needs the tag's number (#12798).
             if [ -z "$_LLAMA_PR" ] && [ "$_RESOLVED_SOURCE_REF_KIND" != "commit" ] \
                 && [[ "$_RESOLVED_SOURCE_REF" =~ ^b([0-9]+)$ ]]; then

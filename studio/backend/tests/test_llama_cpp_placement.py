@@ -5272,6 +5272,9 @@ def test_the_resident_expert_share():
         # L4, gemma-4-26B-A4B UD-Q4_K_XL under the --fit split at 8 / 12 / 16 GB.
         (0.197, False),
         (0.23, False),
+        (0.25, True),
+        # Inkling-2-Mini UD-Q4_K_M at 200K on 16 GB: the cache decodes 1.6-3.0x the split.
+        (0.33, True),
         (0.35, True),
         (0.494, True),
         (0.527, True),
@@ -6394,7 +6397,7 @@ def test_a_device_list_still_sees_an_auto_filtered_vulkan_igpu(monkeypatch):
     assert src.index("_vulkan_igpu_ids = (") < src.index(
         "_gpu_mem = self._vulkan_auto_gpu_memory(_gpu_mem)"
     )
-    assert src.count("integrated_gpu_ids = _vulkan_igpu_ids") == 7
+    assert src.count("integrated_gpu_ids = _vulkan_igpu_ids") == 8
 
 
 def test_the_oversized_readings_share_their_preflights_ram_snapshot():

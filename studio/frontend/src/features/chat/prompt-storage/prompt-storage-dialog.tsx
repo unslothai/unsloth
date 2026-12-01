@@ -28,6 +28,12 @@ import {
   sandboxFilePath,
 } from "@/components/assistant-ui/sandbox-files";
 
+import {
+  createHaystackCache,
+  haystackHasTerms,
+  matchesSearch,
+  searchTerms,
+} from "@/lib/search-match";
 import { cn } from "@/lib/utils";
 import { BookmarkIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import {
@@ -131,6 +137,9 @@ import { renderConversationPdf } from "../api/chat-export-api";
 import { planChatItemSources } from "../utils/project-source-plan";
 import { stripSearchImageTokens } from "../search-images/search-images.ts";
 import { saveMarkdownAsProjectSource } from "@/features/rag/api/save-markdown-source";
+
+const promptHaystack = createHaystackCache((entry: PromptEntry) => [entry.name, entry.text]);
+const listHaystack = createHaystackCache((entry: PromptListEntry) => [entry.name, ...entry.items]);
 
 function newId(): string {
   return crypto.randomUUID().replace(/-/g, "").slice(0, 12);
@@ -1432,8 +1441,8 @@ async function importListsFromText(text: string, isCsv: boolean): Promise<{ coun
     for (const row of rows) {
       const cells = numbered ? row.slice(1) : row;
       const listName = cells[0]?.trim();
-      const promptText = cells[2]?.trim();
-      if (listName && promptText) {
+      const promptText = cells[2];
+      if (listName && promptText?.trim()) {
         const order = parseInt(cells[1] ?? "0", 10) || 0;
         const key = numbered ? row[0] : listName;
         if (!listMap.has(key)) listMap.set(key, { name: listName, items: [] });
@@ -2657,21 +2666,19 @@ export function PromptStorageDialog({
     [],
   );
 
+  const listTerms = useMemo(() => searchTerms(searchQuery), [searchQuery]);
+
   const filteredPrompts = useMemo(() => {
     const all = promptEntries ?? [];
-    if (!searchQuery.trim()) return all;
-    const q = searchQuery.toLowerCase();
-    return all.filter(
-      (e) => e.name.toLowerCase().includes(q) || e.text.toLowerCase().includes(q),
-    );
-  }, [promptEntries, searchQuery]);
+    if (listTerms.length === 0) return all;
+    return all.filter((e) => haystackHasTerms(promptHaystack(e), listTerms));
+  }, [promptEntries, listTerms]);
 
   const filteredLists = useMemo(() => {
     const all = promptLists ?? [];
-    if (!searchQuery.trim()) return all;
-    const q = searchQuery.toLowerCase();
-    return all.filter((e) => e.name.toLowerCase().includes(q));
-  }, [promptLists, searchQuery]);
+    if (listTerms.length === 0) return all;
+    return all.filter((e) => haystackHasTerms(listHaystack(e), listTerms));
+  }, [promptLists, listTerms]);
 
   // During render, not an effect, to avoid painting a blank pane; visible tab only.
   if (activeTab === "prompts") {
@@ -2696,15 +2703,14 @@ export function PromptStorageDialog({
   );
 
   const suggestions = useMemo(() => {
-    if (!searchQuery.trim()) return [];
-    const q = searchQuery.toLowerCase();
+    if (listTerms.length === 0) return [];
     const source: { name: string }[] =
       activeTab === "prompts" ? (promptEntries ?? []) : (promptLists ?? []);
     return source
-      .filter((e) => e.name.toLowerCase().includes(q))
+      .filter((e) => matchesSearch(listTerms, e.name))
       .slice(0, 7)
       .map((e) => e.name);
-  }, [searchQuery, activeTab, promptEntries, promptLists]);
+  }, [listTerms, activeTab, promptEntries, promptLists]);
 
   const handleUsePrompt = useCallback(
     (text: string) => {

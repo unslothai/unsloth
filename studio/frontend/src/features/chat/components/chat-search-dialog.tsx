@@ -32,6 +32,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
+import { foldSearchText, searchHaystack } from "@/lib/search-match";
 import { useNavigate } from "@tanstack/react-router";
 import { Command as CommandPrimitive } from "cmdk";
 import { GitBranchIcon, type LucideIcon } from "lucide-react";
@@ -68,6 +69,7 @@ import { useChatSearchStore } from "../stores/chat-search-store";
 import { isCompactChatSearchList } from "../utils/chat-search-list-height";
 import {
   ALL_TAB_GROUP_LIMIT,
+  CHAT_SEARCH_KINDS,
   CHAT_SEARCH_TABS,
   type ChatSearchKind,
   type ChatSearchRow,
@@ -76,6 +78,7 @@ import {
   haystackMatches,
   queryTokens,
   recentRows,
+  selectVisibleChats,
   stepTab,
   tabStepForKey,
 } from "../utils/chat-search-tabs";
@@ -83,23 +86,6 @@ import {
 // Mount a few rows during the open animation; the rest follow once it settles.
 const INITIAL_ROW_COUNT = 24;
 const FULL_ROW_REVEAL_MS = 220;
-
-const KINDS = CHAT_SEARCH_TABS.filter(
-  (tab): tab is ChatSearchKind => tab !== "all",
-);
-
-// Filter here (cmdk shouldFilter=false): every token must be a substring, user messages first.
-export function selectVisibleChats<
-  T extends { userSearchText: string; searchText: string },
->(items: T[], search: string): T[] {
-  const tokens = queryTokens(search);
-  if (tokens.length === 0) return items;
-  const userHits = items.filter((it) =>
-    haystackMatches(it.userSearchText, tokens),
-  );
-  if (userHits.length > 0) return userHits;
-  return items.filter((it) => haystackMatches(it.searchText, tokens));
-}
 
 type WhenKey = "today" | "pastWeek" | "pastMonth" | "older";
 
@@ -251,8 +237,8 @@ export function ChatSearchDialog() {
   };
 
   const chats = useMemo(() => {
-    const untitled = t("shell.search.untitledChat").toLowerCase();
-    const compare = t("shell.search.compare").toLowerCase();
+    const untitled = foldSearchText(t("shell.search.untitledChat"));
+    const compare = foldSearchText(t("shell.search.compare"));
     return items.map((item) => {
       const extra = [
         item.title ? "" : untitled,
@@ -287,7 +273,7 @@ export function ChatSearchDialog() {
           kind: "projects" as const,
           title: project.name,
           time: activityAt(project),
-          haystack: project.name.toLowerCase(),
+          haystack: foldSearchText(project.name),
           icon: ProjectIcon,
           open: () =>
             navigate({ to: "/chat", search: { project: project.id } }),
@@ -299,7 +285,7 @@ export function ChatSearchDialog() {
         ...sources.fineTunes.map((entry) => {
           const row = libraryRow(entry, "models", navigate);
           const label = t(modelLabelKey(entry.item) ?? "library.modelKind.model");
-          return { ...row, meta: label, haystack: `${row.haystack} ${label.toLowerCase()}` };
+          return { ...row, meta: label, haystack: `${row.haystack} ${foldSearchText(label)}` };
         }),
       ].sort((a, b) => b.time - a.time),
     };
@@ -307,9 +293,11 @@ export function ChatSearchDialog() {
 
   const matchAll = useCallback(
     (search: string): Record<ChatSearchKind, Row[]> => ({
-      chats: selectVisibleChats(chats, search)
-        .map((item) => chatRow(item, t, navigate))
-        .sort((a, b) => b.time - a.time),
+      chats: selectVisibleChats(chats, search).flatMap((tier) =>
+        tier
+          .map((item) => chatRow(item, t, navigate))
+          .sort((a, b) => b.time - a.time),
+      ),
       projects: filterRows(rowsByKind.projects, search),
       files: filterRows(rowsByKind.files, search),
       models: filterRows(
@@ -328,7 +316,7 @@ export function ChatSearchDialog() {
   const visibleActions = ACTIONS.filter(
     (action) =>
       available[action.id] &&
-      haystackMatches(t(action.labelKey).toLowerCase(), queryTokens(query)),
+      haystackMatches(foldSearchText(t(action.labelKey)), queryTokens(query)),
   );
 
   const groupsFor = (
@@ -338,7 +326,7 @@ export function ChatSearchDialog() {
     tab !== "all"
       ? [{ rows: rows[tab].slice(0, rowLimit) }]
       : queried
-        ? KINDS.map((kind) => ({
+        ? CHAT_SEARCH_KINDS.map((kind) => ({
             heading: t(`shell.search.tabs.${kind}`),
             rows: rows[kind].slice(0, ALL_TAB_GROUP_LIMIT),
           }))
@@ -577,14 +565,12 @@ function downloadedModelRows(
         kind: "models",
         title: row.repoId,
         time: row.lastModified ?? 0,
-        haystack: [
+        haystack: searchHaystack(
           row.repoId,
-          row.formatVariant ?? "",
+          row.formatVariant,
           row.modelFormat,
-          FORMAT_LABELS[row.modelFormat] ?? "",
-        ]
-          .join(" ")
-          .toLowerCase(),
+          FORMAT_LABELS[row.modelFormat],
+        ),
         icon: DashboardCircleIcon,
         meta: FORMAT_LABELS[row.modelFormat],
         open: open(row.id),
@@ -599,16 +585,14 @@ function downloadedModelRows(
         kind: "models",
         title,
         time: row.updatedAt ?? 0,
-        haystack: [
+        haystack: searchHaystack(
           title,
-          row.repoId ?? "",
+          row.repoId,
           row.sourceLabel,
           row.path,
           row.modelFormat,
-          FORMAT_LABELS[row.modelFormat] ?? "",
-        ]
-          .join(" ")
-          .toLowerCase(),
+          FORMAT_LABELS[row.modelFormat],
+        ),
         icon: DashboardCircleIcon,
         meta: row.sourceLabel,
         hidden: isHiddenModelId(row.id, row.repoId, row.path, row.title),
@@ -663,14 +647,12 @@ function libraryRow(
     kind,
     title: item.name,
     time: libraryTime(item),
-    haystack: [
+    haystack: searchHaystack(
       item.name,
-      item.fileName ?? "",
-      item.threadTitle ?? "",
-      item.model?.baseModel ?? "",
-    ]
-      .join(" ")
-      .toLowerCase(),
+      item.fileName,
+      item.threadTitle,
+      item.model?.baseModel,
+    ),
     icon,
     open: () =>
       navigate({

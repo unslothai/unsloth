@@ -13,7 +13,9 @@ import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
@@ -24,18 +26,13 @@ import { authFetch } from "@/features/auth";
 import { refreshContextUsage, useChatRuntimeStore } from "@/features/chat";
 import { listChatProjects } from "@/features/chat/api/chat-api";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import {
+  type LearnedMemory,
+  requestLearnedMemory as requestMemory,
+} from "../api/learned-memory";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
-
-type Memory = {
-  enabled: boolean;
-  thread_enabled: boolean;
-  revision: number;
-  used_bytes: number;
-  max_bytes: number;
-  entries: Record<string, { value: string }>;
-};
 
 type MemoryDraft = { kind: "new" | "edit"; key: string; value: string };
 
@@ -49,72 +46,6 @@ function newMemoryDraft(): MemoryDraft {
     value: "",
   };
 }
-function parseMemory(body: unknown): Memory {
-  if (
-    typeof body !== "object" ||
-    body === null ||
-    !("enabled" in body) ||
-    typeof body.enabled !== "boolean" ||
-    !("thread_enabled" in body) ||
-    typeof body.thread_enabled !== "boolean" ||
-    !("revision" in body) ||
-    typeof body.revision !== "number" ||
-    !("used_bytes" in body) ||
-    typeof body.used_bytes !== "number" ||
-    !("max_bytes" in body) ||
-    typeof body.max_bytes !== "number" ||
-    !("entries" in body) ||
-    typeof body.entries !== "object" ||
-    body.entries === null
-  ) {
-    throw new Error("Invalid memory response.");
-  }
-  const entries: Memory["entries"] = {};
-  for (const [key, entry] of Object.entries(body.entries)) {
-    if (
-      typeof entry !== "object" ||
-      entry === null ||
-      !("value" in entry) ||
-      typeof entry.value !== "string"
-    )
-      throw new Error("Invalid memory fact.");
-    entries[key] = { value: entry.value };
-  }
-  return {
-    enabled: body.enabled,
-    thread_enabled: body.thread_enabled,
-    revision: body.revision,
-    used_bytes: body.used_bytes,
-    max_bytes: body.max_bytes,
-    entries,
-  };
-}
-
-async function requestMemory(query: string, patch?: object): Promise<Memory> {
-  const response = await authFetch(
-    `/api/settings/learned-memory?${query}`,
-    patch
-      ? {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(patch),
-        }
-      : undefined,
-  );
-  if (!response.ok) {
-    const body: unknown = await response.json();
-    throw new Error(
-      typeof body === "object" &&
-        body !== null &&
-        "detail" in body &&
-        typeof body.detail === "string"
-        ? body.detail
-        : "Could not save memory.",
-    );
-  }
-  return parseMemory(await response.json());
-}
-
 export function LearnedMemorySection() {
   const ref = useRef<HTMLDivElement>(null);
   const scrollTarget = useSettingsDialogStore((state) => state.scrollTarget);
@@ -166,12 +97,17 @@ export function LearnedMemorySection() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent align="end">
-                <SelectItem value="personal">Personal</SelectItem>
-                {projects.map((project) => (
-                  <SelectItem key={project.id} value={project.id}>
-                    {project.name}
-                  </SelectItem>
-                ))}
+                <SelectItem value="personal">Personal · all chats</SelectItem>
+                {projects.length > 0 && (
+                  <SelectGroup>
+                    <SelectLabel>Projects</SelectLabel>
+                    {projects.map((project) => (
+                      <SelectItem key={project.id} value={project.id}>
+                        {project.name}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                )}
               </SelectContent>
             </Select>
           }
@@ -187,7 +123,7 @@ function MemoryEditor({
   scopeControl,
 }: { projectId: string; threadId?: string; scopeControl: ReactNode }) {
   const factId = useId();
-  const [memory, setMemory] = useState<Memory | null>(null);
+  const [memory, setMemory] = useState<LearnedMemory | null>(null);
   const [draft, setDraft] = useState(newMemoryDraft);
   const [confirmClear, setConfirmClear] = useState(false);
   const [error, setError] = useState("");
@@ -306,7 +242,16 @@ function MemoryEditor({
           />
         </SettingsRow>
       )}
-      <SettingsRow label="Memories for">{scopeControl}</SettingsRow>
+      <SettingsRow
+        label="Memories for"
+        description={
+          projectId
+            ? "Used only in this project's chats, along with your personal memories. Good for its stack, conventions and decisions."
+            : "Used in every chat, project chats included. Good for preferences like answer style or the tools you use."
+        }
+      >
+        {scopeControl}
+      </SettingsRow>
       {omitted > 0 && (
         <p aria-live="polite" className="text-xs">
           {omitted} older memories won't be included in this chat because its
@@ -347,8 +292,11 @@ function MemoryEditor({
         ))}
       {memory && count === 0 && (
         <p className="py-3 text-xs text-muted-foreground">
-          No saved memories yet. Add one below, or ask the model to remember
-          something when memory is on.
+          {projectId
+            ? "No memories for this project yet. Add one below, or ask the model to remember something in one of this project's chats."
+            : "No personal memories yet. Add one below, or ask the model to remember something when memory is on."}{" "}
+          The model picks where to save: preferences go to personal, project
+          details to the project.
         </p>
       )}
       <div className="flex flex-col gap-2 py-3">
@@ -362,7 +310,11 @@ function MemoryEditor({
           fieldSizing="fixed"
           rows={3}
           className="max-h-[calc(240px*var(--ui-space-scale,1))] resize-y text-sm md:text-sm"
-          placeholder="e.g. I prefer concise answers with code examples."
+          placeholder={
+            projectId
+              ? "e.g. This project uses FastAPI and pytest."
+              : "e.g. I prefer concise answers with code examples."
+          }
           value={draft.value}
           disabled={!memory || busy}
           onChange={(event) =>
