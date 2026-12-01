@@ -171,7 +171,8 @@ def _kernels() -> Optional[dict]:
         X, MEAN, RSTD, W, BIAS, OUT, D, BLOCK: tl.constexpr
     ):  # block size along hidden
         # Matches PyTorch's gamma * (...) + beta, which nvcc contracts to one fma.
-        row = tl.program_id(0)
+        # int64: row * D passes 2**31 past row 419,431 at D=5120; int32 wraps to an out-of-bounds read.
+        row = tl.program_id(0).to(tl.int64)
         col = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
         mask = col < D
         x = tl.load(X + row * D + col, mask = mask, other = 0.0).to(tl.float32)
@@ -196,7 +197,7 @@ def _kernels() -> Optional[dict]:
         BLOCK: tl.constexpr,  # PAIRS rotary pairs per row, HALF hd // 2, BLOCK block size along hidden
     ):
         # Each product a separately rounded fp32 multiply, then one fp16 rounding, matching stock.
-        row = tl.program_id(0)
+        row = tl.program_id(0).to(tl.int64)  # int64 row * 2 * PAIRS, as in _affine_norm
         l = row % L
         idx = tl.arange(0, BLOCK)
         mask = idx < PAIRS
