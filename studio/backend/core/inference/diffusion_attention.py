@@ -3951,6 +3951,7 @@ def _run_cudnn_head_dim_probe(device: str, dtype: Any, head_dim: int) -> bool:
         from torch.backends.cuda import SDPAParams, can_use_cudnn_attention
     except ImportError:
         SDPAParams = can_use_cudnn_attention = None
+    direct = None
     if SDPAParams is not None and can_use_cudnn_attention is not None:
         try:
             params = SDPAParams(q, q, q, None, 0.0, False, False)
@@ -3959,13 +3960,19 @@ def _run_cudnn_head_dim_probe(device: str, dtype: Any, head_dim: int) -> bool:
         if not can_use_cudnn_attention(params, False):
             return False
         # cuDNN can still build no engine (a cu128 torch with the CUDA 13 NVRTC the Docker image uses on sm_121).
+        # sdpa_kernel's flags are process-wide and would fail other threads' attention, CPU included; only the gate
+        # makes the bare op safe to ask (alone it accepts head_dim 256).
+        direct = torch._scaled_dot_product_cudnn_attention
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
     try:
-        with sdpa_kernel([SDPBackend.CUDNN_ATTENTION]):
-            torch.nn.functional.scaled_dot_product_attention(q, q, q)
-    except torch.cuda.OutOfMemoryError:
-        raise
+        if direct is not None:
+            direct(q, q, q, None, False)
+        else:
+            with sdpa_kernel([SDPBackend.CUDNN_ATTENTION]):
+                torch.nn.functional.scaled_dot_product_attention(q, q, q)
+    except (torch.cuda.OutOfMemoryError, TypeError):
+        raise  # TypeError: the op was re-signed, so no answer
     except Exception:  # noqa: BLE001 - "No available kernel" is the answer
         return False
     return True
