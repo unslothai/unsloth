@@ -23,7 +23,6 @@ async function entries(
   return ((await res.json()) as Record<string, unknown>)[key];
 }
 
-// A 401 retry must not cross accounts, in this tab or in others.
 function send(method: string, path: string, body?: unknown) {
   const epoch = getAuthSessionEpoch();
   const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);

@@ -193,7 +193,6 @@ function usableModelId(
 ): TranslateModelId | null {
   const id = migrateTranslateModelId(value);
   return isTranslateModelId(id) &&
-    // The menu no longer offers "the model picked in Chat".
     id !== CHAT_TRANSLATE_MODEL &&
     (id !== CUSTOM_TRANSLATE_MODEL || customModel)
     ? id
@@ -424,7 +423,6 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     modelPicks += 1;
     void queueHistory(async () => {
       try {
-        // The latest pick, which another tab may have replaced while this waited.
         await saveTranslateModel(sharedModel(get().prefs));
         unsentPick = false;
       } catch {
@@ -564,7 +562,6 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
           : [...state.readyModels, request.modelKey],
       });
       if (!state.prefs.saveHistory) return;
-      // Use the latest list, not this run's: an earlier save may still be pending.
       await queueHistory(async () => {
         if (!get().prefs.saveHistory) return;
         const stored = get().history;
@@ -680,8 +677,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
           if (!historyAllowed()) return;
           saved = await loadTranslateHistory();
           if (!historyAllowed()) return;
-          // A lost reply may hide a committed import; re-importing would undo deletes.
-          // The merge is all-or-nothing, but the cap may trim rows: one kept id proves it.
+          // Re-importing after a lost reply would undo deletes; one kept id proves it committed.
           const ids = new Set(parseHistory(saved).map((entry) => entry.id));
           if (legacy.some((entry) => ids.has(entry.id)))
             removeStorage(LEGACY_HISTORY_KEY);
@@ -698,7 +694,6 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     return queueHistory(async () => {
       const remote =
         (await loadTranslateModel()) as Partial<SharedModel> | null;
-      // A pick made meanwhile is newer and its save is already queued.
       if (!historyAllowed() || picks !== modelPicks) return;
       const { prefs } = get();
       if (unsentPick || remote == null) {
