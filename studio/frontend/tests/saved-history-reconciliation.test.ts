@@ -635,3 +635,33 @@ test("deleting the first prompt elsewhere keeps the turns that became roots", ()
   ]);
   assert.equal(output?.headId, "a2");
 });
+
+test("a remote delete on the viewed branch keeps that branch when sibling roots exist", () => {
+  const at = <T extends object>(message: T, ms: number) => ({ ...message, createdAt: new Date(ms) });
+  const initial = {
+    headId: "a1",
+    messages: [
+      { parentId: null, message: at(userRuntime("u1", "u1"), 1) },
+      { parentId: "u1", message: at(assistantRuntime("a1", "a1"), 2) },
+      { parentId: null, message: at(userRuntime("u1e", "u1e"), 3) },
+      { parentId: "u1e", message: at(assistantRuntime("a1e", "a1e"), 4) },
+    ],
+  };
+  const server = [stored("u1", "user", null, 1), stored("u1e", "user", null, 3), stored("a1e", "assistant", "u1e", 4)];
+  let output: typeof initial | undefined;
+  const view = {
+    threadListItem: () => ({ getState: () => ({ remoteId: "thread-1" }) }),
+    thread: () => ({
+      export: () => initial,
+      import: (updated: typeof initial) => { output = updated; },
+    }),
+  };
+  const changed = reconcileOrdinarySavedMessagesInView(view as never, "thread-1", server, {
+    editingMessageId: null,
+    toThreadMessage: toRuntime,
+    idsAtRead: new Set(["u1", "a1", "u1e", "a1e"]),
+    topology: { messages: server, confirmedAtRead: new Set(["u1", "a1", "u1e", "a1e"]) },
+  });
+  assert.equal(changed, true);
+  assert.equal(output?.headId, "u1");
+});

@@ -234,6 +234,7 @@ function reconcileStoredTopology(
         id: message.id, parentId, role: message.role, createdAt: message.createdAt.getTime(),
       })),
       head,
+      { explicitParents: true },
     ) ?? null;
   }
   return { ...exported, headId, messages: ordered };
