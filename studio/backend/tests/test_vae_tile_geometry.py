@@ -522,9 +522,7 @@ def test_probe_ignores_free_host_memory(monkeypatch):
     assert len(tiles) >= 2, tiles
 
 
-# VAE class -> measured verdict of the tiled fallback of a GroupNorm decoder the whole-map strips do not reproduce
-# (each tile normalised with its own statistics: colour boxes, #17966). Such a decoder must also free the card for an
-# untiled decode first (diffusion_vae_tiling.free_for_whole_map). Measurement required.
+# Measured tiled fallback of each GroupNorm decoder the whole-map strips do not reproduce (#17966).
 TILED_GROUPNORM_OK: dict[str, str] = {
     "AutoencoderKLHunyuanImage": "L4, 2048 px, 2 photo latents: 32-latent tiles draw no line (boundary gradient at "
     "or under the non-boundary control) but drift in colour (PSNR 34-40 dB, tile means up to 3.2 levels apart), so "

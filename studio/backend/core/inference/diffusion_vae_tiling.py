@@ -41,9 +41,7 @@ def wide_tiles_disabled() -> bool:
     return (os.environ.get(WIDE_TILES_ENV) or "").strip().lower() in ("0", "off", "false", "no")
 
 
-# A GroupNorm decoder's tiles each normalise with their own statistics (HunyuanImage-2.1 at 2048 on an L4: 32-latent
-# tiles 34-40 dB from untiled, tile means up to 3.2 levels apart), so before tiling one the rest of the pipeline leaves
-# the card, as a decode that evicts other models to fit does; a whole map that then fits decodes untiled.
+# GroupNorm tiles normalise over themselves (colour drift between tiles): free the card for an untiled decode first.
 GROUP_NORM_FREE_FIRST_ENV = "UNSLOTH_DIFFUSION_VAE_GROUPNORM_FREE_FIRST"
 
 
@@ -71,9 +69,8 @@ def tiles_split_group_norm(vae: Any) -> bool:
 
 
 def free_for_whole_map(vae: Any, z: Any) -> bool:
-    """Frees the card (the OOM retry's free_first) when a GroupNorm decoder's whole map does not fit the free memory
-    now; True if that freed anything. The whole map is the whole-map strip decode where it reproduces the VAE, else
-    one tile."""
+    """Frees the card (the OOM retry's free_first) when a GroupNorm decoder's whole map does not fit now; True if
+    that freed anything."""
     if (
         group_norm_free_first_disabled()
         or (os.environ.get(MAX_TILE_ENV) or "").strip()
@@ -862,8 +859,7 @@ def install(vae: Any, logger: Any = None) -> bool:
         if wide_tiles_disabled() or stock_layout_ok(geometry, z.shape[-2], z.shape[-1]):
             return _stock(z, return_dict)
         if z.shape[0] > 1:
-            # One row at a time, as a sliced decode does: the budget and floor fit are per-row figures (a tile of
-            # B rows needs B times them), so an unsliced batch took other tiles than a solo render and OOMed into stock.
+            # Per row: the tile budget and floor fit are priced for one image.
             import torch
 
             dec = torch.cat([_wide(self, z[i : i + 1], False)[0] for i in range(z.shape[0])])

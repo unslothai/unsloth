@@ -564,10 +564,7 @@ def test_oom_retries_at_the_floor_then_in_the_stock_tiles(monkeypatch):
 
 
 def test_a_batch_decodes_each_row_in_a_solo_renders_tiles(monkeypatch):
-    """Batched requests reach the wide tiles unsliced only through the decode OOM retry's tiled rung. One tile of B
-    rows needs B times the per-row figure the budget and the floor-fit check use, and the B-row accumulator shrinks
-    the budget, so a batch took other (and too large) tiles than the same seeds rendered alone, and an OOM there ends
-    in the stock tiles (Qwen-Image-2.1: 16-latent tiles, the seam lines). Each row decodes as it would alone."""
+    """An unsliced batch (the OOM retry's tiled rung) decodes each row in the tiles it takes alone."""
     monkeypatch.delenv(vt.MAX_TILE_ENV)
     vae = _qwen_image_21()
     assert vt.install(vae)
@@ -625,10 +622,7 @@ def _free_first_setup(monkeypatch, vae, before, after):
 
 
 def test_a_group_norm_decoder_frees_the_card_for_one_whole_map_tile(monkeypatch):
-    """HunyuanImage-2.1's decoder normalises each tile with its own GroupNorm statistics (measured on an L4 at 2048:
-    32-latent tiles PSNR 34-40 dB vs untiled, tile means up to 3.2 levels apart) and the whole-map strips do not
-    reproduce it. Before tiling it, the rest of the pipeline leaves the card (as a decode that evicts other models
-    to fit does), and a whole map that then fits decodes as one tile: the untiled decode."""
+    """HunyuanImage-2.1 (GroupNorm, no whole-map strips): freeing the card lets the whole map decode as one tile."""
     vae = _hunyuan_image()
     z = torch.randn(1, 8, 96, 96, generator = torch.Generator().manual_seed(2))
     with torch.no_grad():
@@ -642,8 +636,7 @@ def test_a_group_norm_decoder_frees_the_card_for_one_whole_map_tile(monkeypatch)
 
 
 def test_free_first_only_where_tiles_would_split_group_norm_statistics(monkeypatch):
-    """No GroupNorm (Qwen-Image-2.1: its tiles are line-free), a whole map that already fits, and the kill switch all
-    keep the card as it is."""
+    """No GroupNorm, a whole map that already fits, and the kill switch all keep the card as it is."""
     q = _qwen_image_21()
     assert vt.install(q)
     state = _free_first_setup(monkeypatch, q, before = 3000.0, after = 1e6)
