@@ -206,8 +206,12 @@ def int8_lora_supported(device) -> Optional[str]:
         return "Triton is not installed (on Windows: pip install triton-windows)"
     if device.type != "cuda" or is_rocm_torch(torch):
         return f"needs an NVIDIA GPU (got {device})"
-    if torch.cuda.get_device_capability(device) < (8, 0):
+    cap = tuple(torch.cuda.get_device_capability(device))
+    if cap < (8, 0):
         return "needs int8 tensor cores with Triton int8 dot support (compute capability 8.0+)"
+    if cap[0] >= 10 and _triton_version() < (3, 3):
+        # Triton 3.2 aborts the process (an assert, past any try / except) lowering tl.dot for sm_100 / sm_120.
+        return f"Triton {triton.__version__} cannot build tl.dot for sm_{cap[0]}{cap[1]} (needs Triton 3.3+)"
     return None
 
 

@@ -75,7 +75,7 @@ _PB_LOCK = threading.RLock()
 KICK_DEBOUNCE_S = 3.0
 # Manifest re-read at most this often while calls are cold.
 MANIFEST_POLL_S = 1.0
-# A variant a child failed to build twice stays on MIOpen in this process.
+# A variant a child fails to build twice stays on MIOpen until unload; an OOM skip is not charged.
 MAX_ATTEMPTS = 2
 # Free memory the prebuild child needs (its HIP context plus the largest literal-shape input).
 PREBUILD_MIN_FREE = 2 << 30
@@ -507,8 +507,18 @@ def _merge_manifest(
         pass
 
 
-def _sc_key(mod: Any, dtype: Any) -> str:
-    return f"{dtype}|{bool(getattr(mod, 'ALLOW_WINOGRAD', False))}"
+def _arch(index: Optional[int]) -> str:
+    import torch
+    return _device_arch(torch, index).split(":")[0]
+
+
+def _sc_key(
+    mod: Any,
+    dtype: Any,
+    arch: Optional[str] = None,
+) -> str:
+    arch = _arch(None) if arch is None else arch
+    return f"{dtype}|{bool(getattr(mod, 'ALLOW_WINOGRAD', False))}|{arch}"
 
 
 def _selfcheck_ready(mod: Any, input: Any) -> bool:
@@ -523,7 +533,7 @@ def _selfcheck_ready(mod: Any, input: Any) -> bool:
     )
     if state_key in _STATE:
         return True
-    sk = _sc_key(mod, input.dtype)
+    sk = _sc_key(mod, input.dtype, _arch(_index(torch, input.device)))
     if sk not in _PB.get("selfcheck", {}):
         _refresh()
     ok = _PB.get("selfcheck", {}).get(sk)
@@ -549,15 +559,21 @@ _DIRECT_ROUTES = ("ONE_X_ONE_X_ONE", "GENERAL", "CBLOCKED_NCDHW")
 
 
 def _variant_key(
-    mod: Any, x_shape, w_shape, stride, padding, dilation, dtype, has_bias, aligned
+    mod: Any,
+    x_shape,
+    w_shape,
+    stride,
+    padding,
+    dilation,
+    dtype,
+    has_bias,
+    aligned,
+    arch = None,
 ) -> str:
     """Key of the compiled variants ``mod.conv3d`` launches for this call, computed without compiling.
 
-    The direct kernels take N / D / H / W / OD / P / Q / M as runtime ints (``do_not_specialize``), so a call needs
-    the binaries of any other call with the same route, channels, kernel, stride, padding, dilation, dtype, bias
-    presence, tile configs (the table's ``any`` entry or a tuned literal shape), input pointer alignment and, for the
-    NCDHWc pack, whether ``D*H*W`` is a multiple of 16 (Triton specialises that int). Winograd keeps spatial
-    constexprs: its key is the exact shape."""
+    NCDHWc pack, ``D*H*W`` specialisation class (``_int_spec``), gfx target ``arch`` (None: current card).
+    Winograd keeps spatial constexprs: exact-shape key."""
     import json
 
     from .rocm_triton_conv3d._config import format_prepack_shape_key_3d, format_shape_key_3d
@@ -586,6 +602,7 @@ def _variant_key(
         str(dtype),
         bool(has_bias),
         bool(aligned),
+        _arch(None) if arch is None else arch,
     ]
     if route not in _DIRECT_ROUTES:
         return json.dumps(head + [list(x_shape)])
@@ -602,8 +619,13 @@ def _variant_key(
         key = format_shape_key_3d(N, C, D, H, W, K, 3, 3, 3, *stride, *padding, *dilation)
         pack = format_prepack_shape_key_3d(N, C, D, H, W, _BLOCK)
         configs = [config_prepack(shape_key = pack, M = D * H * W), config_cblocked(shape_key = key, M = M)]
-        tail = (D * H * W) % 16 == 0
+        tail = _int_spec(D * H * W)
     return json.dumps(head + [[sorted(c.items()) for c in configs], tail])
+
+
+def _int_spec(v: int) -> str:
+    """Triton's specialisation class of an int kernel argument: one binary per class."""
+    return "1" if v == 1 else ("16" if v % 16 == 0 else "")
 
 
 def _literal_inputs(mod: Any, w_shape, stride, padding, dilation) -> list:
@@ -664,6 +686,7 @@ def _spec(x_shape, w_shape, stride, padding, dilation, dtype, has_bias, aligned,
 
 def _shrink(mod: Any, spec: dict, vkey: str) -> dict:
     args = (tuple(spec["stride"]), tuple(spec["padding"]), tuple(spec["dilation"]))
+    arch = _arch(int(spec["device"]))
     for x in _tiny_inputs(spec["x"], spec["w"], *args):
         try:
             if (
@@ -675,6 +698,7 @@ def _shrink(mod: Any, spec: dict, vkey: str) -> dict:
                     "torch." + spec["dtype"],
                     spec["bias"],
                     spec["aligned"],
+                    arch,
                 )
                 == vkey
             ):
@@ -694,7 +718,16 @@ def _variant_ready(mod: Any, input: Any, weight: Any, bias: Any, key: tuple, log
     if vk is None:
         try:
             vk = _variant_key(
-                mod, key[0], key[1], key[2], key[3], key[4], input.dtype, bias is not None, aligned
+                mod,
+                key[0],
+                key[1],
+                key[2],
+                key[3],
+                key[4],
+                input.dtype,
+                bias is not None,
+                aligned,
+                _arch(_index(torch, input.device)),
             )
         except Exception:  # noqa: BLE001 - unknown variant: MIOpen, never an inline compile
             vk = ""
@@ -777,11 +810,13 @@ def _kick(logger: Any = None) -> bool:
                 del _PENDING[k]
                 _ATTEMPTS[k] = _ATTEMPTS.get(k, 0) + 1
             mod = _kernels()
+            manifest = _manifest_path()
             job = {
                 "name": "rocm conv3d",
                 "owner": "video",
                 "device": device,
-                "manifest": _manifest_path(),
+                "manifest": manifest,
+                "oom_report": _oom_report_path(manifest),
                 "winograd": bool(getattr(mod, "ALLOW_WINOGRAD", False)),
                 "selfcheck": sorted({s["selfcheck"] for s in batch.values() if "selfcheck" in s}),
                 "specs": [dict(s, key = k) for k, s in batch.items() if "x" in s],
@@ -809,10 +844,36 @@ def _kick(logger: Any = None) -> bool:
         return False
 
 
+def _oom_report_path(manifest: Optional[str]) -> Optional[str]:
+    return f"{manifest}.oom.{os.getpid()}.json" if manifest else None
+
+
+def _take_oom_report() -> list:
+    import json
+
+    path = _oom_report_path(_manifest_path())
+    if path is None:
+        return []
+    try:
+        with open(path, "r", encoding = "utf-8") as f:
+            keys = json.load(f)
+    except Exception:  # noqa: BLE001
+        return []
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    return [k for k in keys if isinstance(k, str)] if isinstance(keys, list) else []
+
+
 def _child_exit(_exitcode: Any = None) -> None:
+    oom = _take_oom_report()
     with _PB_LOCK:
         _PB["live"] = False
         _PB["inflight"] = set()
+        for k in oom:
+            if _ATTEMPTS.get(k, 0) > 0:
+                _ATTEMPTS[k] -= 1
     _refresh(force = True)
     with _PB_LOCK:
         for k in [k for k in _PENDING if k in _READY]:
@@ -829,6 +890,8 @@ def cancel_pending() -> None:
             t.cancel()
         _PB["timer"] = None
         _PENDING.clear()
+        # A child killed by unload, or starved by load, is no verdict: reset the budget.
+        _ATTEMPTS.clear()
 
 
 def _ordered_convs(vae: Any) -> list:
@@ -864,7 +927,8 @@ def prebuild(vae: Any, logger: Any = None) -> int:
             if not _device_ok(torch, w.device.index):
                 continue
             device = _index(torch, w.device)
-            sk = _sc_key(mod, w.dtype)
+            arch = _arch(device)
+            sk = _sc_key(mod, w.dtype, arch)
             if sk not in _PB.get("selfcheck", {}):
                 queued.setdefault(
                     "selfcheck|" + sk,
@@ -876,7 +940,7 @@ def prebuild(vae: Any, logger: Any = None) -> int:
             shapes += _literal_inputs(mod, tuple(w.shape), *args)
             for x in shapes:
                 try:
-                    vk = _variant_key(mod, x, tuple(w.shape), *args, w.dtype, has_bias, True)
+                    vk = _variant_key(mod, x, tuple(w.shape), *args, w.dtype, has_bias, True, arch)
                 except Exception:  # noqa: BLE001
                     continue
                 if vk in _READY or vk in queued:
@@ -909,6 +973,25 @@ def _child_device(torch: Any, index: int) -> Any:
     return torch.device("cuda", index)
 
 
+def _report_oom(path: Optional[str], oom: list, key: str) -> None:
+    """Child side: rewrite the OOM list per skip, so a later kill keeps earlier ones."""
+    import json
+
+    oom.append(key)
+    if not path:
+        return
+    try:
+        os.makedirs(
+            os.path.dirname(path), exist_ok = True
+        )  # a first child may OOM before any manifest write
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", encoding = "utf-8") as f:
+            json.dump(oom, f)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
 def _prebuild_child(job: dict) -> None:
     """Child side: compile each variant on zeros (no weights), self-check first; the manifest grows per variant."""
     import torch
@@ -919,10 +1002,18 @@ def _prebuild_child(job: dict) -> None:
         return
     mod.ALLOW_WINOGRAD = bool(job.get("winograd"))
     path = job["manifest"]
+    arch = _arch(int(job["device"]))
+    oom: list = []
     for name in job.get("selfcheck", []):
         dtype = getattr(torch, name)
-        ok = _selfcheck(torch, mod, dev, dtype)
-        _merge_manifest(path, selfcheck = {_sc_key(mod, dtype): ok})
+        sk = _sc_key(mod, dtype, arch)
+        try:
+            ok = _selfcheck(torch, mod, dev, dtype)
+        except torch.OutOfMemoryError:  # no verdict: reported, so the parent refunds the attempt
+            torch.cuda.empty_cache()
+            _report_oom(job.get("oom_report"), oom, "selfcheck|" + sk)
+            continue
+        _merge_manifest(path, selfcheck = {sk: ok})
     with torch.no_grad():
         for spec in job.get("specs", []):
             dtype = getattr(torch, spec["dtype"])
@@ -938,7 +1029,7 @@ def _prebuild_child(job: dict) -> None:
                     x = torch.zeros(numel + 8, device = dev, dtype = dtype)[1 : numel + 1].view(x_shape)
                 aligned = x.data_ptr() % 16 == 0
                 if (
-                    _variant_key(mod, x_shape, w_shape, *args, dtype, spec["bias"], aligned)
+                    _variant_key(mod, x_shape, w_shape, *args, dtype, spec["bias"], aligned, arch)
                     != spec["key"]
                 ):
                     continue
@@ -950,6 +1041,7 @@ def _prebuild_child(job: dict) -> None:
                 del x, w, b
             except torch.OutOfMemoryError:
                 torch.cuda.empty_cache()
+                _report_oom(job.get("oom_report"), oom, spec["key"])
                 continue
             except Exception:  # noqa: BLE001 - this variant stays on MIOpen
                 continue
