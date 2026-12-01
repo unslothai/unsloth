@@ -104,7 +104,7 @@ class _GatheredLogits(torch.autograd.Function):
             rows = weight.index_select(0, ids[s:e].reshape(-1)).view(e - s, K, H).to(dtype)
             out[s:e] = torch.bmm(rows, hidden[s:e].to(dtype).unsqueeze(-1)).squeeze(-1)
         if bias is not None:
-            out += bias.to(dtype)[ids]
+            out = out + bias.to(dtype)[ids]
         ctx.save_for_backward(hidden, weight, ids)
         ctx.bias_dtype = bias.dtype if bias is not None else None
         return out
