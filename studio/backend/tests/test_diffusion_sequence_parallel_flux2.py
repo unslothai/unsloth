@@ -28,8 +28,7 @@ LAYERS, SINGLE = 1, 2
 
 
 def _assert_split_matches(out, ref):
-    """A token split is bit-exact only where a CPU GEMM gives a row the same bits at any row count (the module
-    docstring); macOS Accelerate does not, so there the split must match one card to float32 rounding."""
+    """Bit-exact only if GEMMs keep each row's bits at any row count; macOS Accelerate does not."""
     if sys.platform == "darwin":
         torch.testing.assert_close(out, ref, rtol = 1e-4, atol = 1e-5)
     else:
@@ -288,7 +287,6 @@ def test_the_default_threshold_takes_a_1024px_image_but_not_512px(monkeypatch):
 
 
 def test_priced_floor_caps_at_the_shipped_one_and_needs_a_measurement():
-    # T4 (about 48 TFLOPS fp16): klein 9B splits from 667 tokens, 4B from 1500
     assert sp.priced_min_tokens(9e9, 48.0) == 667
     assert sp.priced_min_tokens(4e9, 48.0) == 1500
     assert sp.priced_min_tokens(9e9, 600.0) == sp.MIN_TOKENS

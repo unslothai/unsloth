@@ -3,7 +3,7 @@
 
 """Two-card Ulysses sequence parallel (guidance-free); bit-exact only if GEMMs keep a row's bits at
 any row count; swaps match by module and call kind, not call order; plan mismatch or error keeps
-one card; UNSLOTH_DIFFUSION_SEQUENCE_PARALLEL: 0 never, unset from MIN_TOKENS or the priced floor, force any length.
+one card.
 FLUX.2 runs one joint text + image sequence: each card holds half the text and half the image tokens,
 and every self-attention rebuilds the one-card key order (all text, then all image tokens)."""
 
@@ -21,7 +21,7 @@ from typing import Any, Callable, Optional
 SP_ENV = "UNSLOTH_DIFFUSION_SEQUENCE_PARALLEL"
 # Below this many tokens per call the two swaps per layer cost more than half the step saves (images, short clips).
 MIN_TOKENS = 4096
-# Load-priced split floor: the call size whose one-card step takes this long (2x T4, 512 px: klein 9B 1.25x per step).
+# Min one-card step seconds for a token split to pay (2x T4, 512 px: klein 9B 1.25x per step).
 SPLIT_MIN_STEP_S = 0.25
 _LOAD_MIN_TOKENS: "weakref.WeakKeyDictionary[Any, int]" = weakref.WeakKeyDictionary()
 # A card waiting longer than this on the other card's half gives up (both abort, the step reruns on one card).

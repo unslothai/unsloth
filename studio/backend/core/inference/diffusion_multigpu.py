@@ -1850,9 +1850,7 @@ def _sequence_split_layout_refusal(denoiser: Any, request: Any, selection: Any) 
 
 
 def _note_split_floor(denoiser: Any, selection: Any, partner: Any) -> str:
-    """Note a FLUX.2 replica's priced split floor (sp.min_tokens); returns the placement clause, "" if none."""
     from . import diffusion_sequence_parallel as sp
-
     try:
         if type(denoiser).__name__ not in sp.SP_JOINT_PREFIX or sp.mode() == "off":
             return ""
@@ -1876,7 +1874,7 @@ def _note_split_floor(denoiser: Any, selection: Any, partner: Any) -> str:
             return f" (single-branch steps run whole on cuda:{int(selection.primary)}: {unpaired})"
         floor = sequence_split_floor(denoiser, selection)
         sp.note_min_tokens(denoiser, floor)
-    except Exception:  # noqa: BLE001 - the shipped floor stands
+    except Exception:  # noqa: BLE001
         return ""
     return (
         f" (single-branch steps of {floor} tokens or more split by tokens; smaller ones run whole on cuda:"
@@ -1892,7 +1890,7 @@ def sequence_split_floor(denoiser: Any, selection: Any) -> int:
         return sp.priced_min_tokens(
             logical_weight_elements(denoiser), tflops, _DIT_COMPUTE_EFFICIENCY
         )
-    except Exception:  # noqa: BLE001 - unpriced: the shipped floor
+    except Exception:  # noqa: BLE001
         return sp.MIN_TOKENS
 
 

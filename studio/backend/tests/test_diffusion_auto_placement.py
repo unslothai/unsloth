@@ -943,7 +943,7 @@ _KLEIN_1024 = {"tokens": 5070, "text_tokens": 512}
 
 
 def test_klein_replica_placed_for_the_token_split_also_splits_a_smaller_request(monkeypatch):
-    # Kaggle 2x T4 regression: the fixed 4096 router floor refused a 512 px render, idling the placed replica.
+    # Kaggle 2x T4 regression: the fixed 4096 floor refused a 512 px render, idling the replica.
     from core.inference import diffusion_sequence_parallel as sp
 
     _flux2_plan(monkeypatch)
@@ -1008,9 +1008,7 @@ def test_two_different_cards_keep_single_branch_steps_whole(monkeypatch):
     _flux2_plan(monkeypatch)
     monkeypatch.delenv(sp.SP_ENV, raising = False)
     monkeypatch.setattr(mg, "_NAMES", {})
-    monkeypatch.setenv(
-        mg.CFG_PARALLEL_ENV, "force"
-    )  # CFG force places a guided replica on another card model
+    monkeypatch.setenv(mg.CFG_PARALLEL_ENV, "force")
     d = _wan5b(
         monkeypatch,
         guided = True,
