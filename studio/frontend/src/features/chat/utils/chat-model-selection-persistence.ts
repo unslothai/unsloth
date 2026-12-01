@@ -44,29 +44,37 @@ export function createChatModelSelectionPersistence(
   threadId: string,
   modelId: string,
   modelGgufVariant: string | null,
+  intent?: number,
 ) => Promise<void>) & {
+  /** Orders a save by when it was decided: a send takes one before its preflight awaits. */
+  intent: () => number;
   isPending: (threadId: string) => boolean;
   whenSettled: (threadId: string) => Promise<void>;
 } {
-  const tickets = new Map<string, number>();
+  let sequence = 0;
+  // Kept after the queue drains, so a late save from an older intent still loses.
+  const latest = new Map<string, number>();
   const chains = new Map<string, Promise<void>>();
 
   const persist = (
     threadId: string,
     modelId: string,
     modelGgufVariant: string | null,
+    intent: number = ++sequence,
   ): Promise<void> => {
-    const ticket = (tickets.get(threadId) ?? 0) + 1;
-    tickets.set(threadId, ticket);
+    if (intent < (latest.get(threadId) ?? 0)) {
+      return Promise.resolve();
+    }
+    latest.set(threadId, intent);
     const previous = chains.get(threadId) ?? Promise.resolve();
     const next = previous
       .catch(() => undefined)
       .then(async () => {
-        if (tickets.get(threadId) !== ticket) {
+        if (latest.get(threadId) !== intent) {
           return;
         }
         const thread = await readThread(threadId);
-        if (tickets.get(threadId) !== ticket) {
+        if (latest.get(threadId) !== intent) {
           return;
         }
         if (!shouldPersistRunModel(thread, modelId, modelGgufVariant)) {
@@ -78,13 +86,13 @@ export function createChatModelSelectionPersistence(
       .finally(() => {
         if (chains.get(threadId) === next) {
           chains.delete(threadId);
-          tickets.delete(threadId);
         }
       });
     chains.set(threadId, next);
     return next;
   };
   return Object.assign(persist, {
+    intent: () => ++sequence,
     isPending: (threadId: string) => chains.has(threadId),
     whenSettled: (threadId: string) => chains.get(threadId) ?? Promise.resolve(),
   });

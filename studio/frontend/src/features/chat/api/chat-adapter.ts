@@ -4775,7 +4775,9 @@ export function createOpenAIStreamAdapter(
         releasePreStreamRunForThreadIds([unstable_threadId, resolvedThreadId]);
       const queuedRunSettings = consumeQueuedChatRunSettings(resolvedThreadId);
       let queuedEmptyModelRuntime: QueuedResolvedModelRuntime | null = null;
-      // Once per send: a Deep Research handoff re-entering here would overwrite a pick made mid-turn.
+      // Once per send, ordered as of now: a pick made during preflight or mid-turn (Deep Research
+      // re-enters here) is newer than this send's model.
+      const runModelIntent = persistChatModelSelection.intent();
       let runModelPersisted = false;
       const persistRunModel = async (
         modelId: string,
@@ -4790,6 +4792,7 @@ export function createOpenAIStreamAdapter(
           resolvedThreadId,
           modelId,
           modelGgufVariant,
+          runModelIntent,
         );
       };
       if (queuedRunSettings) {

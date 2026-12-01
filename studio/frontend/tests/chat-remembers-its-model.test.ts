@@ -111,7 +111,7 @@ test("an explicit pick is written to the open chat before any send", () => {
   );
   assert.match(
     picker,
-    /const shownThreadId =\s*view\.mode === "single"\s*\? \(view\.threadId \?\? newChatShownId \?\? newChatThreadId \?\? undefined\)\s*: \(projectChatShownId \?\? undefined\);\s*if \(value && shownThreadId\) \{/,
+    /const shownThreadId =\s*view\.mode === "single"\s*\? \(view\.threadId \?\?\s*newChatShownId \?\?\s*\(view\.newThreadNonce \? newChatThreadId : activeThreadId\) \?\?\s*undefined\)\s*: \(projectChatShownId \?\? undefined\);\s*if \(value && shownThreadId\) \{/,
   );
   const persistAt = picker.indexOf("persistChatModelSelection(");
   const delegateAt = picker.indexOf("handleCheckpointChange(value, meta);", persistAt);
@@ -209,6 +209,31 @@ test("a send and a pick share one queue per chat, the later one wins", async () 
   assert.equal(rows.get("thread")?.modelId, "model-a");
   assert.equal(persist.isPending("thread"), false);
   await persist.whenSettled("thread");
+});
+
+test("a send's model loses to a pick made after the send was decided", async () => {
+  const rows = new Map<string, ThreadRecord>([["thread", testThread("thread", { modelId: "model-c" })]]);
+  const writes: string[] = [];
+  const persist = createChatModelSelectionPersistence(
+    (threadId) => Promise.resolve(rows.get(threadId)),
+    (threadId, patch) => {
+      writes.push(patch.modelId);
+      const current = rows.get(threadId);
+      if (current) rows.set(threadId, { ...current, ...patch });
+      return Promise.resolve();
+    },
+  );
+  // The send takes its order, awaits its preflight, and the user picks B meanwhile.
+  const sendIntent = persist.intent();
+  await persist("thread", "model-b", null);
+  await persist("thread", "model-a", null, sendIntent);
+  assert.deepEqual(writes, ["model-b"]);
+  // A pick still pending when a send is decided is not dropped by it.
+  const pending = persist("thread", "model-d", null);
+  const laterSend = persist.intent();
+  await pending;
+  await persist("thread", "model-d", null, laterSend);
+  assert.deepEqual(writes, ["model-b", "model-d"]);
 });
 
 test("a model pick does not overwrite compare or a known variant with an unknown one", async () => {
@@ -730,7 +755,7 @@ test("a chat thread keeps the GGUF variant it started on", () => {
 test("a send records the model and GGUF variant it ran on", () => {
   const persistence = slice(
     adapter,
-    "let runModelPersisted = false;",
+    "const runModelIntent = persistChatModelSelection.intent();",
     "if (queuedRunSettings)",
   );
   // The Deep Research handoff calls it again with the turn's model; only the send's first call writes.
@@ -743,7 +768,7 @@ test("a send records the model and GGUF variant it ran on", () => {
   // The picker's per-chat queue, so the later of a send and a pick is the one saved.
   assert.match(
     persistence,
-    /await persistChatModelSelection\(\s*resolvedThreadId,\s*modelId,\s*modelGgufVariant,\s*\);/,
+    /await persistChatModelSelection\(\s*resolvedThreadId,\s*modelId,\s*modelGgufVariant,\s*runModelIntent,\s*\);/,
   );
   assert.match(adapter, /activeGgufVariant: state\.activeGgufVariant/);
   assert.match(adapter, /activeGgufVariant: status\.gguf_variant \?\? null/);
