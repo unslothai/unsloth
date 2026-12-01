@@ -8,7 +8,9 @@ faster at equal error (3x3x3, 128-1024 channels, T = 8-31, bf16 and fp16), and a
 (128ch, T = 61, 256x416) hung the GPU into a kernel watchdog panic. torch 2.14.1's native Conv3d is within 1.10x or
 faster except at wide channels over small frames (1.35x left at 1024ch, T = 8, 32x52), so from 2.14 only that shape
 rule engages, plus the size guard: a call whose input or output tensor exceeds ``SIZE_GUARD_BYTES`` always takes the
-chunked path, and every op inside it touches at most ``CHUNK_BYTES`` per tensor.
+chunked path, and every op inside it touches at most ``CHUNK_BYTES`` per tensor, or one frame when a single frame
+is larger (chunks are whole frames: a 96ch 1280x720 fp32 accumulator frame is 337 MiB). The bound is there to split
+the 1.7 GB Conv3d that hung the GPU; a one-frame Conv2d of that size is ordinary image-VAE work.
 
 The patch wraps ``Conv3d._conv_forward`` per instance, so each VAE's own causal padding (Wan / Qwen-Image zero frames
 and feature cache, LTX-2 first-frame replicate, HunyuanVideo-1.5 replicate F.pad, MiniMax-H3 zero frames) runs
@@ -34,7 +36,7 @@ WIDE_CHANNELS = 1024
 WIDE_MAX_HW = 8192
 # Any call with an input or output tensor over this takes the chunked per-tap path (panic guard, any torch).
 SIZE_GUARD_BYTES = 2**30
-# Per-op tensor bound inside the per-tap path: frame chunk, Conv2d output and fp32 accumulator.
+# Per-op tensor bound inside the per-tap path: frame chunk, Conv2d output and fp32 accumulator (one frame minimum).
 CHUNK_BYTES = 256 * 2**20
 ENGAGE_DEVICE_TYPES = ("mps",)
 ENGAGE_DTYPES = ("bfloat16", "float16", "float32")
