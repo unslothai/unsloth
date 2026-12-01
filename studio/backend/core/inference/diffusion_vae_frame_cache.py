@@ -1,15 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Single-frame Wan-lineage VAE encode / decode without the temporal feature cache; bitwise stock.
-
-diffusers' ``_encode`` / ``_decode`` (and their tiled forms) hand the encoder / decoder a fresh ``feat_cache`` even for
-one frame. Every causal conv then stores a clone of its input frame there, ~36 decoder and ~29 encoder copies at full
-feature-map size, that no later chunk reads before ``clear_cache()`` drops them. With one frame the first chunk is the
-only chunk, and a fresh cache makes each causal conv zero-pad its front exactly as no cache does, so passing
-``feat_cache=None`` gives the same output while the clones are never made. Multi-frame calls keep the cache.
-
-UNSLOTH_DIFFUSION_VAE_FRAME_CACHE=0 disables."""
+"""Single-frame Wan-lineage VAE encode / decode with ``feat_cache=None``: bitwise stock, without the per-conv frame
+clones diffusers' fresh cache keeps. One frame is the only chunk, and a fresh cache zero-pads each causal conv exactly as
+no cache does. Multi-frame calls keep the cache. UNSLOTH_DIFFUSION_VAE_FRAME_CACHE=0 disables."""
 
 from __future__ import annotations
 
@@ -23,7 +17,6 @@ MARK = "_unsloth_vae_frame_cache"
 _FALSE = ("0", "false", "no", "off")
 
 _VAE_CLASSES = frozenset({"AutoencoderKLQwenImage", "AutoencoderKLQwenImage21", "AutoencoderKLWan"})
-# Engagement count per part ("encoder" / "decoder"): a silent fallback to the cached path shows as 0.
 ENGAGED: dict = {}
 
 
@@ -39,8 +32,6 @@ def _one_frame(t: Any) -> bool:
 
 
 def _gated_slot(inner: Any, gate: threading.local) -> Any:
-    """``_encode`` / ``_decode`` that marks this thread as inside a single-frame call."""
-
     def call(x: Any, *args: Any, **kwargs: Any) -> Any:
         if not _one_frame(x) or disabled():
             return inner(x, *args, **kwargs)
