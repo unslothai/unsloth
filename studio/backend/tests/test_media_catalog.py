@@ -89,7 +89,6 @@ def _h3_ids(device):
 
 @pytest.mark.parametrize("device", ["mps", "cpu"])
 def test_where_the_h3_pipeline_cannot_load_only_its_gguf_is_listed(selectable, monkeypatch, device):
-    # Apple Silicon / CPU: the pipeline needs CUDA or ROCm, the GGUF runs on sd.cpp (#20307).
     monkeypatch.delenv("UNSLOTH_H3_IMAGE_ALLOW_ANY_DEVICE", raising = False)
     assert _h3_ids(device) == [(H3_GGUF, "image", True)]
 
@@ -103,7 +102,6 @@ def test_on_cuda_the_h3_pipeline_stays_and_its_gguf_joins_it(selectable, device)
 
 
 def test_the_h3_gguf_row_survives_an_unselectable_pipeline(selectable):
-    # sd.cpp needs no diffusers pipeline class, so the GGUF stays listed when the pipeline is not.
     selectable.add(H3)
     assert _h3_ids("mps") == [(H3_GGUF, "image", True)]
 
@@ -131,7 +129,7 @@ def test_the_catalog_refusal_matches_the_loader(monkeypatch, device):
     fam = next(f for f in diffusion_families._FAMILIES if f.name == H3)
     assert fam.catalog_gguf_repo == h3i.H3_IMAGE_GGUF_REPO
     loader_refuses = bool(h3i.h3_image_device_refusal(device))
-    # "" is an unread device: the catalog lists every family, the loader (which always has a device) refuses.
+    # "" is an unread device: the catalog refuses nothing there, but the loader does.
     assert diffusion_families.pipeline_device_refused(fam, device) == (
         loader_refuses and device != ""
     )

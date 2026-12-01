@@ -132,9 +132,8 @@ class DiffusionFamily:
     gguf_loadable: bool = True
     # Transformer-only GGUFs load only via sd.cpp (MOSS-Image); its .safetensors single files load on diffusers.
     native_transformer_files_only: bool = False
-    # The GGUF repo the media catalog lists beside the base (MiniMax-H3-Image); None = the base row only.
     catalog_gguf_repo: Optional[str] = None
-    # True: the full pipeline loads only on CUDA (NVIDIA, or AMD through ROCm); elsewhere only the GGUF runs.
+    # Full pipeline loads only on CUDA (ROCm included).
     pipeline_cuda_only: bool = False
     single_file_loadable: bool = True
     # Optional diffusers pipeline classes for image-conditioned workflows, built via ``Pipeline.from_pipe`` (no
@@ -1604,7 +1603,6 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             " as <Picture 1>, <Picture 2> and say what to keep and what to change."
         ),
         native_transformer_files_only = True,
-        # The pipeline streams and quantizes through CUDA / ROCm; the GGUFs run on sd.cpp everywhere.
         catalog_gguf_repo = "unsloth/MiniMax-H3-Image-GGUF",
         pipeline_cuda_only = True,
         single_file_loadable = False,
@@ -3297,8 +3295,7 @@ def family_probe_class(fam: Any) -> str:
 
 
 def pipeline_device_refused(fam: Optional[DiffusionFamily], device: Optional[str]) -> bool:
-    """True when ``fam``'s full pipeline cannot load on ``device`` (MiniMax-H3-Image off CUDA / ROCm). Torch-free
-    twin of the loader's refusal; None (device unread) refuses nothing."""
+    """Torch-free twin of the loader's refusal of ``fam``'s full pipeline on ``device``."""
     if fam is None or not getattr(fam, "pipeline_cuda_only", False) or not device:
         return False
     kind = str(device).split(":")[0].strip().lower()

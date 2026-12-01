@@ -16,8 +16,6 @@ from .video_families import pipeline_available_video_families
 
 
 class MediaCatalogModel(BaseModel):
-    """One image or video model: a family's base repo, or its GGUF repo."""
-
     id: str
     kind: Literal["image", "video"]
     family: str
@@ -56,7 +54,6 @@ def _row(
 
 
 def media_catalog_payload(device: Optional[str] = None) -> MediaCatalogResponse:
-    """Every image family ``device`` can run (base, then its GGUF repo), then every such video family, in registry order."""
     bf16_gb = {
         info["family"]: info["estimated_resident_gb"].get("bf16")
         for info in family_inference_infos()
@@ -65,7 +62,6 @@ def media_catalog_payload(device: Optional[str] = None) -> MediaCatalogResponse:
     for fam in IMAGE_FAMILIES:
         if family_selectable(fam) and not pipeline_device_refused(fam, device):
             rows.append(_row("image", fam.name, fam.base_repo, bf16_gb.get(fam.name)))
-        # sd.cpp reads the GGUF without diffusers or CUDA: listed even where the pipeline is not.
         if fam.catalog_gguf_repo:
             rows.append(_row("image", fam.name, fam.catalog_gguf_repo, None, low_vram = True))
     for fam in pipeline_available_video_families(device = device):
