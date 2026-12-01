@@ -39,7 +39,7 @@ _IGNORED_METADATA_FILENAMES = {
     "state.json",
 }
 _REWRITABLE_MANIFEST_EXTENSIONS = (".json", ".jsonl", ".csv", ".parquet")
-# Concurrent audio fetches; below botocore's default pool of 10 connections per client.
+# Must stay below botocore's default pool of 10 connections per client.
 _AUDIO_DOWNLOAD_WORKERS = 8
 
 
@@ -243,10 +243,8 @@ def _download_structured(
             os.makedirs(os.path.dirname(local_path), exist_ok = True)
             _download_one(client, bucket, key, local_path, cancel_callback)
         return
-    # Bounded window submitted in key order. After a cancel or error nothing new starts, in-flight
-    # downloads finish (or hit the cancel check), and the earliest key's error is raised, as serially.
     workers = min(max_workers, len(local_by_key))
-    # One connection per worker: s3transfer's own ranged-GET threads would multiply the pool.
+    # One connection per worker: s3transfer's ranged-GET threads would multiply the pool.
     try:
         from boto3.s3.transfer import TransferConfig
         transfer_config = TransferConfig(use_threads = False)

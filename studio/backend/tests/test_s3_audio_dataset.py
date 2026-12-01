@@ -991,7 +991,6 @@ def test_parallel_audio_errors_raise_the_earliest_key(monkeypatch, tmp_path):
 
     def download_file(bucket, key, local_path, **kwargs):
         if key == keys[3]:
-            # Fail last in time but first in key order.
             later_failed.wait(5)
             time.sleep(0.05)
             raise OSError(f"boom {key}")
@@ -1004,7 +1003,6 @@ def test_parallel_audio_errors_raise_the_earliest_key(monkeypatch, tmp_path):
     with pytest.raises(OSError, match = "boom datasets/clips/c03.wav"):
         s3_dataset.download_s3_dataset(_cfg(), dest_dir = str(tmp_path))
     started = {key for _, key, _ in client.downloaded}
-    # No new download starts once an error is seen.
     assert keys[-1] not in started
     assert len(started) < len(keys)
 
@@ -1033,7 +1031,6 @@ def test_parallel_audio_cancel_stops_new_downloads(monkeypatch, tmp_path):
     client.download_file = download_file
     with pytest.raises(s3_dataset.S3DownloadCancelled):
         s3_dataset.prepare_s3_dataset_download(_cfg(), cancel_callback = cancelled.is_set)
-    # Only downloads submitted before the cancel can still begin; none after it.
     assert len(started_after_cancel) < s3_dataset._AUDIO_DOWNLOAD_WORKERS
     assert len(client.downloaded) < 6 + s3_dataset._AUDIO_DOWNLOAD_WORKERS
     assert not (tmp_path / "owned").exists()
