@@ -49,9 +49,11 @@ class S3DatasetDownload:
         self,
         files: list[str],
         temp_dir: Optional[str] = None,
+        audio_paths: frozenset[str] = frozenset(),
     ):
         self.files = files
         self.temp_dir = temp_dir
+        self.audio_paths = audio_paths
 
     def cleanup(self) -> None:
         if not self.temp_dir:
@@ -229,9 +231,8 @@ def _rewrite_audio_references(
     bucket: str,
     prefix: Optional[str],
 ) -> None:
-    """Rewrite audio values naming an audio key (prefix-relative, ``s3://`` URI, or
-    manifest-relative) to its local path; anything else is left as written. A value whose
-    prefix- and manifest-relative readings name different keys is refused."""
+    """Rewrite audio values naming a key (prefix-relative, s3:// URI, manifest-relative) to local
+    paths; others left as written; a value whose prefix and manifest readings differ is refused."""
     lookup: dict[str, str] = {}
     for key, local_path in audio_local_by_key.items():
         lookup[_key_relative_to_prefix(key, prefix)] = local_path
@@ -467,6 +468,7 @@ def prepare_s3_dataset_download(
         os.makedirs(target_dir, exist_ok = True)
 
         local_files: list[str] = []
+        audio_local_by_key: dict[str, str] = {}
         if audio_keys:
             local_by_key = _structured_local_paths(prefix, keys + audio_keys, target_dir)
             manifest_local_by_key = {key: local_by_key[key] for key in keys}
@@ -499,6 +501,7 @@ def prepare_s3_dataset_download(
     return S3DatasetDownload(
         files = local_files,
         temp_dir = target_dir if owns_temp_dir else None,
+        audio_paths = frozenset(audio_local_by_key.values()),
     )
 
 

@@ -555,6 +555,8 @@ _UNSUPPORTED_RUNTIME_LAYERS = (
 _IGNORABLE_LAYERS = (
     "application/vnd.ollama.image.draft",
     "application/vnd.ollama.image.embed",
+    "application/vnd.docker.distribution.manifest.v2+json",
+    "application/vnd.ollama.manifest.list.v2+json",
 )
 
 
@@ -618,6 +620,16 @@ def test_an_ignorable_layer_does_not_hide_the_primary_model(tmp_path, monkeypatc
     rows = ollama.scan_ollama_dir(root)
     assert len(rows) == 1
     assert ollama.is_ollama_manifest_ref(rows[0].load_id)
+
+
+def test_a_manifest_list_pull_anchor_is_listed(tmp_path, monkeypatch):
+    from hub.services.models import ollama
+
+    root = tmp_path / "ollama-list-pull"
+    _write_ollama_store(root, extra_layers = _METADATA_LAYERS + _IGNORABLE_LAYERS)
+    monkeypatch.setattr(ollama, "ollama_model_dirs", lambda: [root])
+
+    assert len(ollama.scan_ollama_dir(root)) == 1
 
 
 @pytest.mark.parametrize("unsupported", _UNSUPPORTED_RUNTIME_LAYERS)
@@ -920,6 +932,21 @@ def test_an_mlx_tag_lists_as_a_chat_only_safetensors_row(mlx_store, monkeypatch)
     assert ollama.scan_ollama_dir(root) == []
 
 
+def test_an_mlx_tag_pulled_with_a_downgrade_anchor_lists(mlx_store):
+    from hub.services.models import ollama, ollama_mlx
+
+    assert ollama._OLLAMA_MANIFEST_REFERENCE_MEDIA_TYPES <= ollama_mlx._ADMITTED_MEDIA_TYPES
+    root, tag_file, _ = mlx_store
+    manifest = json.loads(tag_file.read_text())
+    manifest["layers"] += [
+        {"mediaType": media_type, "digest": f"sha256:{c * 64}", "size": 1}
+        for media_type, c in zip(sorted(ollama._OLLAMA_MANIFEST_REFERENCE_MEDIA_TYPES), "ab")
+    ]
+    tag_file.write_text(json.dumps(manifest))
+    (row,) = ollama.scan_ollama_dir(root)
+    assert ollama.ollama_mlx_ref_for_path(row.id) is not None
+
+
 def test_an_unloaded_mlx_tag_resolves_for_the_api(mlx_store):
     from core.inference import local_model_resolver as resolver
     from hub.services.models import ollama
@@ -980,6 +1007,78 @@ def test_an_mlx_tag_the_checkpoint_cannot_serve_as_pulled_is_not_listed(tmp_path
         )
         tag_file.write_text(json.dumps(manifest))
         assert ollama.scan_ollama_dir(tmp_path / kind) == []
+
+
+def _rewrite_mlx_config(root: Path, tag_file: Path, **fields) -> None:
+    import hashlib
+
+    manifest = json.loads(tag_file.read_text())
+    config_blob = root / "blobs" / manifest["config"]["digest"].replace(":", "-")
+    text = json.dumps({**json.loads(config_blob.read_text()), **fields}).encode()
+    digest = hashlib.sha256(text).hexdigest()
+    (root / "blobs" / f"sha256-{digest}").write_bytes(text)
+    manifest["config"]["digest"] = f"sha256:{digest}"
+    tag_file.write_text(json.dumps(manifest))
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("mediaType", ["application/vnd.ollama.image.model"]),
+        ("capabilities", 1),
+        ("capabilities", "completion"),
+        ("size", "6"),
+        ("size", -1),
+        ("size", False),
+    ],
+)
+def test_a_wrongly_typed_mlx_field_does_not_hide_the_other_tags(
+    tmp_path, monkeypatch, field, value
+):
+    from hub.services.models import ollama, ollama_mlx
+
+    monkeypatch.setattr(ollama_mlx, "mlx_host", lambda: True)
+    root = tmp_path / "ollama"
+    tag_file = _write_ollama_mlx_store(root)[0]
+    (root / "blobs" / f"sha256-{'a' * 64}").write_bytes(b"GGUF")
+    gguf = tag_file.parent.parent / "llama3" / "latest"
+    gguf.parent.mkdir()
+    model_layer = {
+        "mediaType": "application/vnd.ollama.image.model",
+        "digest": f"sha256:{'a' * 64}",
+    }
+    gguf.write_text(json.dumps({"layers": [model_layer]}))
+    manifest = json.loads(tag_file.read_text())
+    if field == "mediaType":
+        manifest["layers"].append({**model_layer, "mediaType": value})
+    elif field == "size":
+        tensors = [layer for layer in manifest["layers"] if layer["mediaType"].endswith("tensor")]
+        tensors[1]["size"] = value
+    tag_file.write_text(json.dumps(manifest))
+    if field == "capabilities":
+        _rewrite_mlx_config(root, tag_file, capabilities = value)
+    rows = {row.model_id: row.size_bytes for row in ollama.scan_ollama_dir(root)}
+    if field == "size":
+        assert rows == {"ollama/gemma4:e4b-mlx": 0, "ollama/llama3:latest": 0}
+    else:
+        assert rows == {"ollama/llama3:latest": 0}
+
+
+@_APFS
+@pytest.mark.parametrize("renderer", [False, [], {}])
+def test_an_unhashable_mlx_renderer_fails_the_load_with_a_clear_error(mlx_store, renderer):
+    from hub.services.models import ollama
+
+    root, tag_file, _ = mlx_store
+    _rewrite_mlx_config(root, tag_file, renderer = renderer)
+    row_id = ollama.scan_ollama_dir(root)[0].id
+    ref = ollama.ollama_mlx_ref_for_path(row_id)
+    if renderer is False:
+        assert (Path(ollama.materialize_ollama_mlx_ref(ref)) / "config.json").is_file()
+        return
+    with pytest.raises(ValueError, match = "renderer"):
+        ollama.materialize_ollama_mlx_ref(ref)
+    assert not any(Path(row_id).parent.parent.glob(".mlx-*"))
 
 
 @_APFS

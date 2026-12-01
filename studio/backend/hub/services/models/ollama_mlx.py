@@ -1,13 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ollama tags in its MLX format (one safetensors blob per tensor) as standard MLX checkpoints.
-
-A load materializes a directory beside the tag's other links: tensor blobs are APFS clones, with
-the safetensors header renamed in place where Ollama names the quantization companions, and the
-smallest tensors are packed into one real shard, because mlx-lm sets a 2048 open-file soft limit
-and MLX keeps every safetensors file open. Each build is keyed by the manifest;
-the tag is identified by a stable path through an ``mlx`` link switched to the current build."""
+"""Ollama MLX-format tags (one safetensors blob per tensor) load as standard MLX checkpoints via
+APFS-cloned blobs, with the smallest tensors packed into one shard for mlx-lm's 2048 open-file
+limit; builds are keyed by manifest; a stable mlx link points at the current build."""
 
 from __future__ import annotations
 
@@ -43,6 +39,9 @@ _ADMITTED_MEDIA_TYPES = frozenset(
         "application/vnd.ollama.image.license",
         "application/vnd.ollama.image.template",
         "application/vnd.ollama.image.params",
+        # A pull's downgrade anchor (ollama.py's _OLLAMA_MANIFEST_REFERENCE_MEDIA_TYPES).
+        "application/vnd.docker.distribution.manifest.v2+json",
+        "application/vnd.ollama.manifest.list.v2+json",
     }
 )
 # Drafters ride in the same tensor set (Gemma4's assistant, Qwen3.6's MTP head).
@@ -98,13 +97,16 @@ def layout_problem(config: dict, layers: list) -> Optional[str]:
     """Why Unsloth Studio cannot serve this MLX tag as a chat model, or None."""
     if config.get("model_format") != "safetensors":
         return "it is not a safetensors model"
-    if "completion" not in (config.get("capabilities") or ()):
+    capabilities = config.get("capabilities")
+    if not isinstance(capabilities, list) or "completion" not in capabilities:
         return "it is not a chat model"
     unsupported = sorted(
         {
             str(layer.get("mediaType")) if isinstance(layer, dict) else "<invalid layer>"
             for layer in layers
-            if not isinstance(layer, dict) or layer.get("mediaType") not in _ADMITTED_MEDIA_TYPES
+            # str(): a list or object mediaType is unhashable.
+            if not isinstance(layer, dict)
+            or str(layer.get("mediaType")) not in _ADMITTED_MEDIA_TYPES
         }
     )
     if unsupported:
@@ -141,12 +143,14 @@ def model_info(
     if problem is not None:
         logger.debug("Skipping Ollama MLX tag %s: %s", tag_file, problem)
         return None
-    size = sum(
-        layer.get("size") or 0
+    sizes = [
+        layer.get("size", 0)
         for layer in layers
         if layer.get("mediaType") == TENSOR_MEDIA_TYPE
         and not layer["name"].startswith(_DRAFTER_PREFIXES)
-    )
+    ]
+    # A malformed size leaves the row's size unknown (0) rather than hiding the tag.
+    size = sum(sizes) if all(type(s) is int and s >= 0 for s in sizes) else 0
     file_type = config.get("file_type")
     model_id = f"ollama/{repo_name}:{tag}"
     capabilities = _capabilities_for_format("safetensors", "ollama").model_copy(
@@ -159,7 +163,7 @@ def model_info(
         model_id = model_id,
         display_name = f"{repo_name}:{tag} (MLX{f' {file_type}' if file_type else ''})",
         path = str(tag_file),
-        size_bytes = size if isinstance(size, int) else 0,
+        size_bytes = size,
         source = "ollama",
         updated_at = updated_at,
         model_format = "safetensors",
@@ -274,7 +278,10 @@ def _quantization(quant: dict[str, tuple]) -> Optional[dict]:
 
 
 def _bundled_chat_template(ollama_config: dict, config: dict) -> Optional[str]:
-    templates = _BUNDLED_TEMPLATES.get(ollama_config.get("renderer"))
+    renderer = ollama_config.get("renderer")
+    if isinstance(renderer, (list, dict)):
+        raise ValueError("Ollama MLX renderer is not a string")
+    templates = _BUNDLED_TEMPLATES.get(renderer)
     if templates is None:
         return None
     text_config = (
@@ -312,8 +319,7 @@ def _write_tensors(
     layers: list,
     strip: str = "",
 ) -> dict:
-    """*layers*' tensors as MLX shards and an index in *directory*, names without *strip*; returns
-    each packed module's (quant_type, group_size)."""
+    """Returns each packed module's (quant_type, group_size); writes MLX shards and an index."""
     tensors = []
     for layer in layers:
         blob = blob_path(blobs_dir, layer.get("digest"))

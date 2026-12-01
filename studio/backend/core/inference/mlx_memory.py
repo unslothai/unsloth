@@ -150,15 +150,22 @@ def _indexed_shards(model_dir: str) -> list:
     ]
 
 
-def mlx_shard_files(model_dir: str, config: Optional[dict] = None) -> list:
+def mlx_shard_files(
+    model_dir: str,
+    config: Optional[dict] = None,
+    *,
+    vision: Optional[bool] = None,
+) -> list:
     """The shards the package that would load this model actually reads."""
     names = [
         (os.path.basename(path), path)
         for path in glob.glob(os.path.join(model_dir, "*.safetensors"))
     ]
-    if config is None:
-        return [path for _, path in names]
-    if _builds_on_mlx_vlm(config):
+    if vision is None:
+        if config is None:
+            return [path for _, path in names]
+        vision = _builds_on_mlx_vlm(config)
+    if vision:
         return _indexed_shards(model_dir) or [
             path for name, path in names if name != "consolidated.safetensors"
         ]
@@ -201,7 +208,7 @@ def _checkpoint_tensors(model_dir: str, config: Optional[dict], dtype):
             if name == "__metadata__":
                 continue
             stored = getattr(mx, _SAFETENSORS_DTYPES.get(meta["dtype"], "float32"))
-            if stored in (mx.float32, mx.float16, mx.bfloat16):
+            if dtype is not None and stored in (mx.float32, mx.float16, mx.bfloat16):
                 stored = dtype
             tensors[name] = mx.zeros(tuple(meta["shape"]), dtype = stored)
     return tensors
@@ -265,6 +272,7 @@ def _resident_bytes(model_dir: str, config: dict, quantize: bool) -> int:
             f"{len(orphaned)} parameters this checkpoint does not supply, "
             f"beginning {orphaned[0]}"
         )
+    _unread_vision(model)
     if quantize:
         with contextlib.redirect_stdout(io.StringIO()):
             model, _ = _apply_mlx_quantization(
@@ -290,7 +298,7 @@ def mlx_weight_bytes(
     if not config:
         return shards
     if config.get("quantization") or config.get("quantization_config"):
-        return shards - _mapped_bytes(model_dir, config)
+        return shards - _mapped_bytes(model_dir, config) - _unread_vision_bytes(model_dir, config)
     try:
         return _resident_bytes(model_dir, config, quantize = load_in_4bit)
     except Exception as exc:
@@ -338,6 +346,34 @@ def _safetensors_header(shard: str) -> dict:
         if not 0 < length <= limit:
             raise ValueError(f"{shard} declares a {length}-byte safetensors header")
         return json.loads(handle.read(length))
+
+
+def mlx_saved_16bit_dtype(model_dir: str, *, vision: bool) -> Optional[str]:
+    try:
+        with open(os.path.join(model_dir, "config.json"), encoding = "utf-8") as handle:
+            config = json.load(handle)
+        text_config = config.get("text_config") or {}
+        if any(
+            section.get(key)
+            for section in (config, text_config)
+            for key in ("quantization", "quantization_config")
+        ):
+            return None
+        dtypes = {
+            meta["dtype"]
+            for shard in mlx_shard_files(model_dir, vision = vision)
+            for name, meta in _safetensors_header(shard).items()
+            if name != "__metadata__"
+        }
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return None
+    # Loader recasts stray fp32 (norms, SSM state), so ignore them.
+    dtypes = dtypes & {"F16", "BF16"} if dtypes & {"F16", "BF16"} else dtypes
+    if len(dtypes) == 1:
+        (dtype,) = dtypes
+        if dtype in ("F16", "BF16"):
+            return _SAFETENSORS_DTYPES[dtype]
+    return None
 
 
 def _runtime_dtype():
@@ -389,6 +425,72 @@ def _on_route(vision: Optional[bool]):
         yield
     finally:
         _ROUTE_VISION.reset(token)
+
+
+# Set where the load passes unsloth_zoo's drop_vision_weights, which never reads the vision modules.
+_DROPS_VISION: contextvars.ContextVar = contextvars.ContextVar("mlx_drops_vision", default = False)
+
+
+@contextlib.contextmanager
+def mlx_dropping_vision(config, disable_vision: bool):
+    """Price loads inside as Vision off leaves them: vision weights unread, unless it takes audio."""
+    from utils.audio_tokens import is_audio_input_type
+
+    drops = (
+        disable_vision
+        and getattr(config, "is_vision", False)
+        and not getattr(config, "is_lora", False)
+        and not is_audio_input_type(getattr(config, "audio_type", None))
+    )
+    token = _DROPS_VISION.set(bool(drops))
+    try:
+        yield
+    finally:
+        _DROPS_VISION.reset(token)
+
+
+# The prompt cache, in MiB, the load was asked for; None leaves the default share of memory.
+_PROMPT_CACHE_MIB: contextvars.ContextVar = contextvars.ContextVar(
+    "mlx_prompt_cache_mib", default = None
+)
+
+
+@contextlib.contextmanager
+def mlx_prompt_cache_chosen(mib: Optional[int]):
+    token = _PROMPT_CACHE_MIB.set(mib if mib is not None and mib >= 0 else None)
+    try:
+        yield
+    finally:
+        _PROMPT_CACHE_MIB.reset(token)
+
+
+def _unread_vision(model) -> set:
+    """Detach and name the modules a vision-dropping load never reads; none on an older unsloth_zoo."""
+    if not _DROPS_VISION.get():
+        return set()
+    try:
+        from unsloth_zoo.mlx.loader import _detach_vision_modules
+    except ImportError:
+        return set()
+    return set(_detach_vision_modules(model))
+
+
+def _unread_vision_bytes(model_dir: str, config: dict) -> int:
+    """Stored bytes of a pre-quantized checkpoint's tensors a vision-dropping load never reads."""
+    if not (_DROPS_VISION.get() and _builds_on_mlx_vlm(config)):
+        return 0
+    try:
+        model = _whole_model(config, _runtime_dtype())
+        unread = _unread_vision(model)
+        if not unread:
+            return 0
+        tensors = _checkpoint_tensors(model_dir, config, None)
+        if hasattr(model, "sanitize"):
+            tensors = model.sanitize(tensors)
+    except Exception as exc:
+        logger.debug("MLX estimate keeps the vision weights of %s: %s", model_dir, exc)
+        return 0
+    return sum(value.nbytes for name, value in tensors.items() if name.split(".", 1)[0] in unread)
 
 
 def _builds_on_mlx_vlm(config: dict) -> bool:
@@ -1113,9 +1215,8 @@ _TAIL_MAX = 1 << 24
 
 @functools.lru_cache(maxsize = 64)
 def _unfused_tails(route, widths, dtype_size: int, later: int):
-    """Unfused tails of up to 8 queries, and the first longer one that fuses.
-
-    Past 8 queries mlx's kernels only switch on as queries grow, so one boundary splits the two."""
+    """Unfused tails of up to 8 queries, plus the first longer one that fuses; past 8, mlx's kernels
+    only switch on as queries grow, so one boundary splits the two."""
 
     def unfused(r):
         return not _attention_fuses(route, widths, dtype_size, r, r + later)
@@ -1486,6 +1587,8 @@ def _size_load(
             drafter,
             drafter and _checkpoint_fingerprint(drafter[0]),
             offload,
+            _DROPS_VISION.get(),
+            _PROMPT_CACHE_MIB.get(),
         )
     except Exception:
         return _size_load_uncached(
