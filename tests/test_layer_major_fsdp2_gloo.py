@@ -107,7 +107,9 @@ def trainer_reports(zoo, tmp_path_factory):
 LAYERS, GA = 4, 4
 
 
-@pytest.mark.parametrize("arm", ["skip", "prefetch2", "dropout", "moe", "full_mixed"])
+@pytest.mark.parametrize(
+    "arm", ["skip", "prefetch2", "dropout", "moe", "full_mixed", "offload", "offload_full"]
+)
 def test_windows_are_bitwise_standard_with_one_gather_per_unit_and_pass(engine_reports, arm):
     for rank, r in engine_reports.items():
         a = r[arm]
@@ -123,7 +125,7 @@ def test_windows_are_bitwise_standard_with_one_gather_per_unit_and_pass(engine_r
         assert a["base_per_step"][1]["gathers"] >= GA * (1 + LAYERS + LAYERS - 1), (rank, a)
     if arm == "dropout":
         assert all(r[arm]["draws"] for r in engine_reports.values())
-    if arm == "full_mixed":
+    if arm in ("full_mixed", "offload_full"):
         assert all(r[arm]["replicated"] > 0 for r in engine_reports.values())
 
 

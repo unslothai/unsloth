@@ -276,6 +276,9 @@ def test_a_group_load_primes_only_while_its_denoiser_streams(monkeypatch):
     assert backend.request_batching()["mode"] == "serial"
     placement[0] = DENOISER_PARTIAL
     diffusion.prime_coalesce_tokenizers_for(backend._state)
+    assert _CopyCounted.copies == 0, "no request asked for a batch key yet"
+    assert backend.coalesce_plan("a red fox", False) is None
+    diffusion.prime_coalesce_tokenizers_for(backend._state)
     assert _CopyCounted.copies == 1
     assert backend.request_batching()["mode"] == "any"
 
@@ -289,6 +292,7 @@ def test_a_streamed_load_still_primes_and_keys_as_before(offload_policy):
     diffusion.prime_coalesce_tokenizers(family, types.SimpleNamespace(tokenizer_2 = direct))
     backend = types.SimpleNamespace()
     _plan(backend, family, types.SimpleNamespace(tokenizer_2 = primed), offload_policy = offload_policy)
+    assert backend.coalesce_plan("a red fox", False) is None
     diffusion.prime_coalesce_tokenizers_for(backend._state)
     assert primed in diffusion._KEY_TOKENIZERS
     prompts = ["a red fox", "a blue car", " ".join(["fox"] * 300)]

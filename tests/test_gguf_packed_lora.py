@@ -1088,3 +1088,24 @@ def test_fused_split_is_row_slices_of_the_same_bytes():
     orphan = GgufHeader("x.gguf", "qwen35", tensors[:1], 0)
     with pytest.raises(NotImplementedError, match = "attn_qkv_gate"):
         gp._split_fused_gguf_tensors(orphan)
+
+
+@pytest.mark.parametrize("packed", [True, False])
+def test_gguf_only_folder_config_comes_from_the_gguf(tmp_path, packed):
+    from transformers import AutoConfig
+
+    _write_llama_gguf(tmp_path / "tiny.gguf")
+    seen = []
+
+    @gp.gguf_packed_config_scope
+    def loader(model_name, **kwargs):
+        seen.append(AutoConfig.from_pretrained(model_name).model_type)
+
+    kwargs = {"gguf_file": "tiny.gguf"}
+    if packed:
+        kwargs[gp.GGUF_PACKED_KWARG] = True
+    loader(str(tmp_path), **kwargs)
+    assert seen == ["llama"]
+    # After the load, the folder is a plain path again: the GGUF scope must not leak.
+    with pytest.raises(Exception):
+        AutoConfig.from_pretrained(str(tmp_path))

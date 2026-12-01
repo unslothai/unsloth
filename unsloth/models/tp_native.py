@@ -1883,8 +1883,13 @@ def _moe_post_hook(module, args, output):
 # Uneven E is padded with zero experts the router never selects; inexact blocks keep the replicated path.
 _MOE_SHARD_ENV = "UNSLOTH_TP_MOE_SHARD"
 _EXPERT_CALL = ("hidden_states", "top_k_index", "top_k_weights")
-# Other names for the same experts call: gpt-oss (hidden_states, router_indices, routing_weights).
-_EXPERT_CALL_ALIASES = {"router_indices": "top_k_index", "routing_weights": "top_k_weights"}
+# Same args under other names: gpt-oss router_indices/routing_weights, Mxfp4StackedExperts topk_idx/topk_weight.
+_EXPERT_CALL_ALIASES = {
+    "router_indices": "top_k_index",
+    "routing_weights": "top_k_weights",
+    "topk_idx": "top_k_index",
+    "topk_weight": "top_k_weights",
+}
 _EXPERT_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
 # Frozen block-FP8 expert codes (transformers FP8Experts; e8m0 scale grids): sliced by expert, never computed on here.
 _EXPERT_CODE_DTYPES = tuple(
@@ -2450,15 +2455,25 @@ def _experts_reduce(y, group):
     return _ReduceFromTP.apply(y, group)
 
 
+# Eager CUDA index_put_ accumulate sorts and sums in opmath (bitwise repeatable); CPU index_put_ uses storage-dtype
+# atomics while index_add_ is serial, so other devices keep index_*. Inductor makes both atomic scatters.
 def _rows_gather(x, index):
-    """x[index] whose backward is a sorted accumulate; index_select's atomic index_add is not bitwise repeatable."""
+    """x.index_select(0, index); on CUDA x[index], whose backward is the sorted accumulate."""
+    if x.device.type != "cuda":
+        return x.index_select(0, index)
     return x[index]
 
 
-def _rows_sum(rows, index, src):
-    """index_add(0, index, src) into zeros, without atomics: sorted index_put_ accumulate, bitwise repeatable."""
-    out = src.new_zeros((rows, *src.shape[1:]))
+def _rows_add_(out, index, src):
+    """out.index_add_(0, index, src); on CUDA a sorted index_put_ accumulate, without atomics."""
+    if src.device.type != "cuda":
+        return out.index_add_(0, index, src)
     return out.index_put_((index,), src, accumulate = True)
+
+
+def _rows_sum(rows, index, src):
+    """index_add(0, index, src) into zeros (see _rows_add_)."""
+    return _rows_add_(src.new_zeros((rows, *src.shape[1:])), index, src)
 
 
 def _sharded_experts(shard, prior, hidden, index, weights):
@@ -3901,8 +3916,14 @@ def vocab_parallel_cross_entropy(
     labels = labels.reshape(-1)
     if n_items is None:
         n_items = (labels != -100).sum().clamp_min(1)
-    if _vocab_ce_compact() and not torch.compiler.is_compiling():
+    if (
+        _vocab_ce_compact()
+        and not torch.compiler.is_compiling()
+        and not (x.device.type == "cuda" and torch.cuda.is_current_stream_capturing())
+    ):
         # Ranks share labels, so they drop the same rows; all-ignored keeps 1 masked row for collectives and grads.
+        # nonzero syncs with the host, which CUDA graph capture forbids: captured calls keep every row.
+        # nonzero syncs with the host, which CUDA graph capture forbids.
         keep = (labels != -100).nonzero().squeeze(-1)
         if keep.numel() == 0:
             keep = keep.new_zeros(1)
@@ -6154,6 +6175,19 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
             "apply_tensor_parallel"
             if state["quantize_on_load"] is _tp_load_quantizing
             else "shard_model",
+        )
+    from .onthefly_quant import onthefly_fp4_active
+
+    fp4 = onthefly_fp4_active()
+    if fp4 is not None and not state.get("experts_only"):
+        # Meta builds never quantize on-the-fly FP4 (they stay 16 bit), so auto takes the whole load.
+        if state.get("auto"):
+            return original(cls, name, *args, **kwargs)
+        how = "unset UNSLOTH_FSDP2_SHARDED_LOAD" if label == "native FSDP2" else "a whole load"
+        raise ValueError(
+            f"Unsloth: {label} sharded loading cannot quantize load_in_4bit = '{fp4}' on load (each rank would "
+            f"train the 16-bit weights). Load without sharded loading ({how}): the {fp4} load quantizes layer "
+            "by layer, so each rank holds the 4-bit model; or load a pre-quantized checkpoint."
         )
     if callable(state["mesh"]):
         state["mesh"] = state["mesh"]()

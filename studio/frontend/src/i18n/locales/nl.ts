@@ -696,6 +696,12 @@ export const nl = {
       clearDataFailed: "Kan sitegegevens niet wissen. Probeer het opnieuw.",
     },
   },
+  toolApproval: {
+    sandboxed: "Blijft in de OS-sandbox. Ziet alleen: {paths}.",
+    sandboxedNoPaths: "Blijft in de OS-sandbox. De genoemde paden blijven verborgen.",
+    readOnly: "{path} (alleen lezen)",
+    writable: "{path} (schrijfbaar)",
+  },
   computerUse: {
     label: "Computergebruik",
     pill: "Computer",
@@ -5012,6 +5018,10 @@ export const nl = {
       saveSteps: "Opslagstappen",
       saveStepsTooltip:
         "Sla elke N stappen een checkpoint op. 0 om uit te schakelen.",
+      keepLatestCheckpoints: "Aantal checkpoints beperken",
+      keepLatestCheckpointsTooltip:
+        "Bewaart het opgegeven aantal nieuwste checkpoints en verwijdert oudere. Schakel dit uit om alle checkpoints te bewaren.",
+      checkpointLimit: "Aantal te bewaren checkpoints",
       evalSteps: "Evaluatiestappen",
       evalStepsTooltip:
         "Fractie van het totale aantal trainingsstappen tussen evaluaties (0-1). Stel in op 0 om evaluatie uit te schakelen. Bijv. 0,01 = evalueer elke 1% van de stappen.",

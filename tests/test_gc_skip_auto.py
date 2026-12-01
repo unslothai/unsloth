@@ -1106,6 +1106,7 @@ def _layout_planner(
         "UNSLOTH_GC_KEEP_LAYERS_TP",
         "UNSLOTH_GC_KEEP_LAYERS_PP",
         "UNSLOTH_GC_KEEP_LAYERS_FSDP2",
+        "UNSLOTH_GC_KEEP_LAYERS_EP",
         "UNSLOTH_VLLM_STANDBY",
     ):
         monkeypatch.delenv(key, raising = False)
@@ -1143,7 +1144,7 @@ def _layout_step(planner, model, layout):
     model(torch.zeros(1, 16, 4))
 
 
-@pytest.mark.parametrize("layout", ["tp", "pp", "fsdp2"])
+@pytest.mark.parametrize("layout", ["tp", "pp", "fsdp2", "ep"])
 def test_unset_env_plans_under_tensor_pipeline_parallel_and_fsdp2(monkeypatch, layout):
     planner, votes, model = _layout_planner(monkeypatch, layout)
     _layout_step(planner, model, layout)
@@ -1151,7 +1152,7 @@ def test_unset_env_plans_under_tensor_pipeline_parallel_and_fsdp2(monkeypatch, l
     monkeypatch.undo()
 
 
-@pytest.mark.parametrize("layout", ["tp", "pp", "fsdp2"])
+@pytest.mark.parametrize("layout", ["tp", "pp", "fsdp2", "ep"])
 def test_per_layout_kill_switch_keeps_every_layer_and_runs_no_collective(monkeypatch, layout):
     planner, votes, model = _layout_planner(monkeypatch, layout)
     monkeypatch.setenv(f"UNSLOTH_GC_KEEP_LAYERS_{layout.upper()}", "0")
@@ -1193,7 +1194,7 @@ def test_pipeline_stage_sizes_for_the_schedule_its_steps_ran(monkeypatch):
     monkeypatch.undo()
 
 
-@pytest.mark.parametrize("layout", ["tp", "pp", "fsdp2"])
+@pytest.mark.parametrize("layout", ["tp", "pp", "fsdp2", "ep"])
 def test_card_margin_applies_under_tensor_pipeline_parallel_and_fsdp2(monkeypatch, layout):
     """Margin is max(1 GiB, 5% of the card) (#20298): 2 GiB usable keeps layers on the 8 GiB card,
     none on the 40 GiB one."""
@@ -1371,7 +1372,7 @@ def test_auto_margin_is_five_percent_of_the_fraction_capped_memory(monkeypatch, 
     monkeypatch.undo()
 
 
-@pytest.mark.parametrize("layout", ["tp", "pp", "fsdp2"])
+@pytest.mark.parametrize("layout", ["tp", "pp", "fsdp2", "ep"])
 def test_card_margin_follows_the_fraction_cap_under_tensor_pipeline_parallel_and_fsdp2(
     monkeypatch, layout
 ):

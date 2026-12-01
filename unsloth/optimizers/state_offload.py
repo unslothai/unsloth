@@ -22,6 +22,19 @@ import os
 
 import torch
 
+try:
+    from ..rocm_build import is_rocm_torch
+except ImportError:
+    import importlib.util as _importlib_util
+
+    _spec = _importlib_util.spec_from_file_location(
+        "_unsloth_rocm_build",
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rocm_build.py"),
+    )
+    _rocm_build = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_rocm_build)
+    is_rocm_torch = _rocm_build.is_rocm_torch
+
 __all__ = [
     "optimizer_state_offload_enabled",
     "offload_optimizer_state",
@@ -661,7 +674,7 @@ class _StateOffloader:
         state is staged by its local shard, the only part this rank holds."""
         if not _overlap_enabled() or not self.pin_memory:
             return None
-        if getattr(torch.version, "hip", None) or not torch.cuda.is_available():
+        if is_rocm_torch(torch) or not torch.cuda.is_available():
             return None
         state = self.optimizer.state
         device = None
@@ -909,7 +922,7 @@ class _StateOffloader:
         """[(param, key, host, alias)] for params' offloaded state, or None when the ring must stage it."""
         if not _zero_copy_enabled() or self.zero_copy_failed or not self.pin_memory:
             return None
-        if getattr(torch.version, "hip", None) or not torch.cuda.is_available():
+        if is_rocm_torch(torch) or not torch.cuda.is_available():
             return None
         # bf16 stochastic rounding replaces the instance's step; the class step below would bypass it.
         if getattr(optimizer, "_unsloth_bf16_stochastic_rounding", None) is not None:

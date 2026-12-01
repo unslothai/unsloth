@@ -299,6 +299,7 @@ from .remote_code_shims import apply_remote_code_shims
 from .grouped_linear_lora import register_grouped_linear_lora
 from . import _decode_graphs, _generic_decode_graphs, _flex_decode, _decode_row_compaction
 from .inkling2 import inkling2_owns_modelopt_quantization
+from .gguf_packed import gguf_packed_no_disk_spill
 from .loader_utils import (
     _bnb_bits_requested,
     explain_weight_conversion_error,
@@ -4413,10 +4414,21 @@ class FastBaseModel:
                 _offload_layers,
                 "does not take a state_dict; save it as a safetensors checkpoint and load that.",
             )
-        if _offload_layers and (kwargs.get("gguf_file") or kwargs.get("use_safetensors") is False):
+        _gguf_packed_offload = bool(
+            _offload_layers
+            and kwargs.get("gguf_file")
+            and kwargs.get("gguf_packed")
+            and _offload_layers != "auto"
+        )
+        if _gguf_packed_offload:
+            pass
+        elif _offload_layers and (
+            kwargs.get("gguf_file") or kwargs.get("use_safetensors") is False
+        ):
             _offload_layers = refuse_block_swap_load(
                 _offload_layers,
-                "needs a safetensors checkpoint; it does not support gguf_file or use_safetensors = False.",
+                "needs a safetensors checkpoint (or a gguf_file with gguf_packed = True and a layer count); "
+                "it does not support gguf_file or use_safetensors = False.",
             )
 
         # Offline snapshot for the loads below; not popped, so the weight load still reads local_files_only from **kwargs. See _get_effective_local_files_only.
@@ -5302,6 +5314,7 @@ class FastBaseModel:
                 ):
                     try:
                         with (
+                            gguf_packed_no_disk_spill(_gguf_packed_offload),
                             begin_block_swap_load(
                                 _offload_layers, device_map, embeddings = bool(_embedding_needed)
                             ) as (_block_swap_state),
@@ -5540,6 +5553,26 @@ class FastBaseModel:
                         is not model_config,
                     )
 
+                from .ep_native import ep_env_size as _ep_env_size
+
+                _ep_vllm = _ep_env_size() > 1
+                if _ep_vllm:
+                    from .ep_native import ep_vllm_family_problem, _ep_vllm_refusal
+
+                    _ep_why = ep_vllm_family_problem(
+                        getattr(
+                            getattr(model_config, "get_text_config", lambda: model_config)(),
+                            "model_type",
+                            None,
+                        )
+                    )
+                    if _ep_why is None and "expert_parallel" not in allowed_args:
+                        _ep_why = "this unsloth_zoo has no expert parallel vLLM engine; upgrade unsloth_zoo"
+                    if _ep_why is None and is_vlm_config:
+                        _ep_why = "vision models are not proven"
+                    if _ep_why is not None:
+                        raise NotImplementedError(_ep_vllm_refusal(_ep_why))
+                    load_vllm_kwargs["expert_parallel"] = True
                 llm = load_vllm(**load_vllm_kwargs)
                 if os.environ.get("UNSLOTH_MEMORY_REPORT", "0") != "0":
                     from unsloth.utils.run_report import report_memory
@@ -5561,6 +5594,9 @@ class FastBaseModel:
                 if getattr(model, "_unsloth_vllm_nvfp4_layers", 0):
                     # NVFP4 layers hold vLLM's kept compressed-tensors tensors: run them W4A16 like a plain load.
                     _prepare_compressed_tensors_model(model)
+                if _ep_vllm:
+                    from .ep_native import ep_mark_vllm_local_experts
+                    ep_mark_vllm_local_experts(model, llm)
                 model.vllm_engine = llm
                 llm.shared_weights = True
                 model.fast_generate = model.vllm_engine.generate

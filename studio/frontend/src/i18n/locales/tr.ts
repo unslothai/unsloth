@@ -692,6 +692,12 @@ export const tr = {
       clearDataFailed: "Site verileri temizlenemedi. Yeniden deneyin.",
     },
   },
+  toolApproval: {
+    sandboxed: "İşletim sistemi korumalı alanında kalır. Yalnızca şunları görür: {paths}.",
+    sandboxedNoPaths: "İşletim sistemi korumalı alanında kalır. Adı geçen yollar gizli kalır.",
+    readOnly: "{path} (salt okunur)",
+    writable: "{path} (yazılabilir)",
+  },
   computerUse: {
     label: "Bilgisayar kullanımı",
     pill: "Bilgisayar",
@@ -4963,6 +4969,10 @@ export const tr = {
       saveSteps: "Kaydetme Adımları",
       saveStepsTooltip:
         "Her N adımda bir kontrol noktası kaydeder. Devre dışı bırakmak için 0.",
+      keepLatestCheckpoints: "Kontrol noktalarını sınırla",
+      keepLatestCheckpointsTooltip:
+        "Belirtilen sayıda en yeni kontrol noktasını tutar ve eskilerini siler. Tüm kontrol noktalarını tutmak için kapatın.",
+      checkpointLimit: "Tutulacak kontrol noktası sayısı",
       evalSteps: "Değerlendirme Adımları",
       evalStepsTooltip:
         "Değerlendirmeler arasındaki adımların toplam eğitim adımlarına oranı (0-1). Değerlendirmeyi devre dışı bırakmak için 0 ayarlayın. Örn. 0.01 = adımların her %1'inde değerlendir.",
