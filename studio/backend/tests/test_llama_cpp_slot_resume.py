@@ -832,13 +832,13 @@ def test_every_slot_save_test_fakes_the_disk():
     assert not unfaked, f"call _fake_disk(monkeypatch) first: {unfaked}"
 
 
-def _record_posts(monkeypatch):
-    # The save loop swallows exceptions, so record calls instead of raising from the fake.
+def _record_posts(monkeypatch, n_saved = 1):
+    # The save loop catches exceptions, so a raising fake would not fail the test.
     posts = []
 
     def fake_post(url, **kwargs):
         posts.append(url)
-        return _Resp(200, {"n_saved": 1})
+        return _Resp(200, {"n_saved": n_saved})
 
     monkeypatch.setattr(llama_cpp.httpx, "post", fake_post, raising = False)
     return posts
@@ -861,18 +861,11 @@ def test_save_sizes_cap_check_by_cached_tokens_not_whole_window(monkeypatch, tmp
     backend = _long_context_backend(tmp_path, monkeypatch)
     _fake_disk(monkeypatch)
     gets = _fake_slots(monkeypatch, [{"id": 0, "id_task": 7, "n_prompt_tokens": 35000}])
-    posts = []
-
-    def fake_post(url, **kwargs):
-        posts.append(url)
-        return _Resp(200, {"n_saved": 35000})
-
-    monkeypatch.setattr(llama_cpp.httpx, "post", fake_post, raising = False)
+    posts = _record_posts(monkeypatch, n_saved = 35000)
     manifest = backend.save_slots_for_resume()
-    assert manifest is not None
-    assert [e["n_saved"] for e in manifest["slots"]] == [35000]
     assert gets == [f"{backend.base_url}/slots"]
-    assert len(posts) == 1
+    assert posts == [f"{backend.base_url}/slots/0"]
+    assert [e["n_saved"] for e in manifest["slots"]] == [35000]
 
 
 def test_save_skipped_when_cached_tokens_alone_exceed_cap(monkeypatch, tmp_path):
@@ -891,21 +884,24 @@ def test_save_skipped_when_cached_tokens_alone_exceed_cap(monkeypatch, tmp_path)
     assert posts == []
 
 
-def test_save_scaled_estimate_sets_required_free_disk(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "free_gib, saves",
+    [(9.5, True), (8.5, False)],
+)
+def test_save_free_disk_check_uses_scaled_estimate(monkeypatch, tmp_path, free_gib, saves):
     backend = _long_context_backend(tmp_path, monkeypatch)
-    _fake_disk(monkeypatch)
+    # Half the window: 8 GiB plus the 1 GiB margin, not the whole window's 17 GiB.
+    _fake_disk(monkeypatch, free = int(free_gib * (1 << 30)))
     _fake_slots(monkeypatch, [{"id": 0, "id_task": 1, "n_prompt_tokens": 131072}])
-    # Half the window: 8 GiB plus the 1 GiB margin; 8.5 GiB free is not enough.
-    _fake_disk(monkeypatch, free = (8 << 30) + (1 << 29))
     posts = _record_posts(monkeypatch)
-    assert backend.save_slots_for_resume() is None
-    assert posts == []
+    assert (backend.save_slots_for_resume() is not None) is saves
+    assert len(posts) == int(saves)
 
 
 @pytest.mark.parametrize(
     "slots, status_code",
     [
-        (None, 404),  # --no-slots
+        (None, 501),  # --no-slots
         ({"error": "x"}, 200),
         ([{"id": 0, "id_task": 1}], 200),  # a build without n_prompt_tokens
         ([{"id": 0, "id_task": 1, "n_prompt_tokens": "35000"}], 200),
@@ -923,14 +919,6 @@ def test_save_falls_back_to_whole_window_when_slot_tokens_unknown(
     assert posts == []
 
 
-def test_save_whole_window_fallback_when_slots_unreachable(monkeypatch, tmp_path):
-    backend = _long_context_backend(tmp_path, monkeypatch)
-    _fake_disk(monkeypatch)
-    posts = _record_posts(monkeypatch)
-    assert backend.save_slots_for_resume() is None
-    assert posts == []
-
-
 def test_save_skipped_when_no_slot_has_run_a_task(monkeypatch, tmp_path):
     backend = _resume_backend(tmp_path, n_slots = 2)
     _fake_disk(monkeypatch)
@@ -941,6 +929,7 @@ def test_save_skipped_when_no_slot_has_run_a_task(monkeypatch, tmp_path):
 
 
 def test_save_cap_skip_is_logged_at_info(monkeypatch, tmp_path):
+    # GET /slots is unreachable (autouse fixture), so this is the whole-window fallback.
     backend = _long_context_backend(tmp_path, monkeypatch)
     _fake_disk(monkeypatch)
     posts = _record_posts(monkeypatch)
