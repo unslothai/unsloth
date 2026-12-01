@@ -153,6 +153,41 @@ def _probe_cache_dir():
     return os.path.join(base, "unsloth", "bnb_shim")
 
 
+def _driver_identity(rocm):
+    """The installed GPU driver, or None if unknown. No public torch API reports it, so this asks the driver
+    library (cuDriverGetVersion / hipDriverGetVersion, no context needed) and, on Linux, the kernel module's
+    build, which changes on a driver upgrade that keeps the same CUDA version."""
+    import ctypes
+
+    parts = []
+    if rocm:
+        names = (
+            ("amdhip64.dll", "amdhip64_6.dll", "amdhip64_7.dll")
+            if os.name == "nt"
+            else ("libamdhip64.so",)
+        )
+        symbol, module = "hipDriverGetVersion", "/sys/module/amdgpu/version"
+    else:
+        names = ("nvcuda.dll",) if os.name == "nt" else ("libcuda.so.1", "libcuda.so")
+        symbol, module = "cuDriverGetVersion", "/proc/driver/nvidia/version"
+    for name in names:
+        try:
+            version = ctypes.c_int(0)
+            if getattr(ctypes.CDLL(name), symbol)(ctypes.byref(version)) == 0 and version.value > 0:
+                parts.append(f"api{version.value}")
+                break
+        except Exception:
+            continue
+    try:
+        with open(module, encoding = "utf-8", errors = "replace") as handle:
+            build = handle.readline().strip()
+        if build:
+            parts.append(build)
+    except OSError:
+        pass
+    return "|".join(parts) or None
+
+
 def _probe_key(torch):
     """What the probe's verdict depends on, or None (probe, and cache nothing): the installed bitsandbytes
     (version, package directory, its files' mtimes), torch and its CUDA / HIP runtime, the driver, every
@@ -176,9 +211,8 @@ def _probe_key(torch):
             version = importlib.metadata.version(_NAME)
         except Exception:
             version = None
-        driver = getattr(torch._C, "_cuda_getDriverVersion", None)
         # Without a driver identity a driver upgrade that fixes the native library would keep the old verdict.
-        driver = driver() if driver is not None else None
+        driver = _driver_identity(_is_rocm_torch(torch))
         if not driver:
             return None
         return {
