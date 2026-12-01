@@ -10,7 +10,6 @@
 # GNU Affero General Public License for more details.
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""`gguf_packed = True` on DeepSeek-V4.1 GGUFs: a tiny llama.cpp-written fixture, checked against its dense twin."""
 
 import os
 import sys
@@ -160,7 +159,6 @@ _EXPERT_TYPES = ["IQ1_S", "IQ2_XXS", "IQ1_S", "IQ1_S", "IQ2_XXS", "IQ1_S"]
 
 
 def _build(tmp_path):
-    """Shards, dense state dict, engram rows and config; dense values are exactly what the packed blocks decode to."""
     config, primes, offsets = _config()
     from unsloth.models.deepseek_v41 import modeling as dsv41
 
@@ -424,7 +422,6 @@ def fixture(tmp_path_factory):
 
 
 def test_real_ud_iq1_s_names_all_map():
-    """Every tensor of the real UD-IQ1_S GGUF maps onto the native model, or is the engram table read from the file."""
     _skip_unless_supported()
     import copy
 
@@ -557,7 +554,6 @@ def test_packed_load_matches_the_dense_checkpoint(fixture):
         assert type(layer.self_attn.o_a_proj) is dsv41.DeepseekV41GroupedLinear
         assert type(layer.self_attn.q_b_proj).__name__ == "UnslothGGUFLinear"
         assert layer.mlp.experts.gate_up_proj.packed_format == "gguf"
-    # Every parameter equals the decoded file values.
     got = dict(model.named_parameters())
     checked = set()
     for name, module in model.named_modules():
@@ -633,7 +629,7 @@ def test_lora_grads_match_and_adapter_reloads(fixture):
         losses.append(out.loss.detach())
     torch.testing.assert_close(losses[0], losses[1], rtol = 1e-5, atol = 1e-5)
     grads = {n: p.grad for n, p in reference.named_parameters() if p.requires_grad}
-    # The indexer only selects: no LM-loss gradient reaches its LoRA, on either load.
+    # The indexer only selects, so no LM-loss gradient reaches its LoRA.
     assert {n for n, g in grads.items() if g is None} == {n for n in grads if ".indexer." in n}
     nonzero = 0
     for name, param in packed.named_parameters():
@@ -728,15 +724,12 @@ def test_grouped_expert_route_matches_the_per_expert_loop(fixture):
             act = experts._apply_gate(x[t] @ gate_up[e].t())
             want[t] += w[t, k] * (act @ down[e].t())
     assert dsv41.DSV41_STATS["experts_packed_grouped"] > 0
-    # Reordered float32 sums: atol is 1e-6 of the output scale.
     torch.testing.assert_close(out, want, rtol = 1e-5, atol = 1e-6 * float(want.abs().max()))
     want.sum().backward()
     torch.testing.assert_close(gx, x.grad, rtol = 1e-5, atol = 1e-6 * float(x.grad.abs().max()))
 
 
 def test_evicted_packed_weights_keep_their_shape(fixture):
-    """offload_layers swaps a block's packed parameters for empty placeholders until the layer is fetched: a packed
-    Linear and an expert stack still report their logical shape (PEFT and the load hooks read it then)."""
     tmp, paths, dense, engram_rows, config = fixture
     model = _gguf_load(paths)
     attn = model.model.layers[0].self_attn.q_b_proj
@@ -750,8 +743,6 @@ def test_evicted_packed_weights_keep_their_shape(fixture):
 
 
 def test_offload_load_keeps_packed_layers_off_the_disk_tier(monkeypatch):
-    """A layer spilled to disk mid-load becomes a placeholder the packed conversion would rebuild from: the packed
-    load runs with the disk tier off and leaves the caller's setting as it was."""
     disk = pytest.importorskip("unsloth_zoo.block_swap_disk")
     monkeypatch.setenv("UNSLOTH_OFFLOAD_DISK", "auto")
     with gp.gguf_packed_no_disk_spill():

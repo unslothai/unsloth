@@ -425,9 +425,6 @@ def _inkling2_loop_config(metadata, tensor_names):
     return _inkling2_config(metadata, tensor_names, prefix = "inkling2_loop")
 
 
-# DeepSeek-V4.1 (`deepseek41`, llama.cpp conversion/deepseek41.py): renames, plus the non-rename steps below.
-
-
 def _deepseek41(config):
     renamings = [
         WeightRenaming(r"^token_embd\.", "model.embed_tokens."),
@@ -462,11 +459,10 @@ def _deepseek41(config):
         WeightRenaming(r"\.ffn_up_shexp\.", ".mlp.shared_experts.up_proj."),
         WeightRenaming(r"\.ffn_down_shexp\.", ".mlp.shared_experts.down_proj."),
         WeightRenaming(r"\.engram_kv\.", ".engram.wkv."),
-        # Folded: engram_gate = q_weight * k_weight, so k_weight is set to 1 after the load.
+        # Folded: engram_gate = q_weight * k_weight; k_weight is reset to 1 after load.
         WeightRenaming(r"\.engram_gate\.weight", ".engram.q_weight"),
     ]
     converters = [
-        # gate first, up second: gate_up_proj holds [w1; w3].
         WeightConverter(
             source_patterns = [r"\.ffn_gate_exps\.weight", r"\.ffn_up_exps\.weight"],
             target_patterns = ".mlp.experts.gate_up_proj",
@@ -588,7 +584,6 @@ DEEPSEEK41_TABLE_TENSOR = "per_layer_token_embd.weight"
 
 
 def deepseek41_finish_gguf_load(model, tensor_paths, metadata):
-    """Bind each engram layer's frozen table to its rows of `per_layer_token_embd` in the shards; returns the count."""
     from unsloth_zoo.frozen_table_store import FrozenTableStore
 
     text_model = getattr(model, "model", model)
@@ -606,7 +601,6 @@ def deepseek41_finish_gguf_load(model, tensor_paths, metadata):
     primes, local = engram_layout(
         tuple(layer_ids), text.engram_max_ngram_size, text.engram_n_heads, text.engram_vocab_size
     )
-    # File head offsets are absolute: per-layer offsets plus each layer's first row.
     start, expected_sizes, expected_offsets = 0, [], []
     for layer_primes, layer_offsets, rows in zip(primes, local, text.engram_num_embeddings):
         expected_sizes += [p for per in layer_primes for p in per]
@@ -634,7 +628,6 @@ def deepseek41_finish_gguf_load(model, tensor_paths, metadata):
             name = f"deepseek_v41 engram layer {layer_id}",
         )
         table.bind(store)
-        # Decode to float32, as the released fp8 table does; the engram casts to the stream dtype.
         table.table_dtype = torch.float32
         table.export_decoded = "weight"
         start += int(rows)
@@ -673,7 +666,7 @@ EXTRA_GGUF_CONFIG_ARCHS = {
     "deepseek41": _deepseek41_config,
 }
 
-# arch -> (tensors kept out of the load, folded parameter regexes, finish before the weights, after once loaded)
+# arch -> (tensors kept out of the load, folded param regexes, finish before the weights, after load)
 GGUF_ARCH_LOAD_HOOKS = {
     "deepseek41": (
         (DEEPSEEK41_TABLE_TENSOR,),

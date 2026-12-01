@@ -891,7 +891,6 @@ class _DeepseekV41Experts(nn.Module):
         x = hidden_states[token_idx]
         grouped = _packed_grouped_linear(self.gate_up_proj, self.down_proj)
         if grouped is not None:
-            # Packed GGUF stacks: grouped GEMM, no per-expert dequantize.
             _count("experts_packed_grouped")
             gate_up = grouped(x, self.gate_up_proj, counts, True).float()
             act = self._apply_gate(gate_up).to(x.dtype)

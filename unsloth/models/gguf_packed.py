@@ -378,7 +378,6 @@ class UnslothGGUFLinear(nn.Linear):
     def shape(self):
         packed = self._parameters["weight_packed"]
         if packed.dim() != 2:
-            # offload_layers evicted the blocks to host RAM (an empty placeholder until the layer is fetched).
             return (self.out_features, self.in_features)
         block_elems, block_bytes = _ref.GGML_BLOCK[self.ggml_type]
         return (packed.shape[0], packed.shape[1] // block_bytes * block_elems)
@@ -403,7 +402,6 @@ class UnslothGGUFLinear(nn.Linear):
     def weight(self):
         # A fresh decode per read, never kept: writes are lost (merges densify first).
         if self._parameters["weight_packed"].dim() != 2:
-            # Evicted by offload_layers: only the shape and dtype are known until the layer is fetched.
             return torch.empty(self.shape, dtype = self.compute_dtype, device = "meta")
         return self.dequantize_weight()
 
@@ -826,8 +824,7 @@ def gguf_split_paths(path):
 
 
 def _shard_header(path, architecture):
-    """`GgufHeader.from_file` for a later shard of a split file: llama.cpp's gguf-split writes the `general.*` keys
-    into the first shard only, which transformers' reader requires."""
+    """GgufHeader.from_file rejects later split shards: gguf-split writes general.* only into the first."""
     import struct
     from math import prod
 
@@ -1191,7 +1188,7 @@ def _arch_load_hooks(arch):
 
 
 def _finish_arch_tables(quantizer, model, checkpoint_file):
-    """Bind frozen tables to the GGUF shards before transformers' load ends, which refuses unbound ones."""
+    """Bind frozen tables before transformers' load ends, which refuses unbound ones."""
     header = getattr(quantizer, "header", None)
     hooks = _arch_load_hooks(getattr(header, "architecture", None))
     if hooks is None or hooks[2] is None or getattr(quantizer, "_unsloth_tables_bound", False):
@@ -1200,7 +1197,6 @@ def _finish_arch_tables(quantizer, model, checkpoint_file):
 
     path = getattr(header, "path", None) or checkpoint_file
     paths = gguf_split_paths(path)
-    # The first shard holds the metadata (gguf-split writes only split.* keys into the others).
     metadata = read_gguf_metadata(paths[0])[0]
     hooks[2](model, paths, metadata)
     quantizer._unsloth_tables_bound = True
@@ -1208,9 +1204,7 @@ def _finish_arch_tables(quantizer, model, checkpoint_file):
 
 @contextlib.contextmanager
 def gguf_packed_no_disk_spill(active = True):
-    """offload_layers on a packed GGUF: no disk tier during the weight load. A layer spilled there becomes a
-    placeholder that convert_gguf_packed_model would rebuild from, dropping its disk reference; a load past host RAM
-    raises the host-fit error instead."""
+    """No disk tier on packed GGUF loads: a spilled layer becomes a placeholder rebuilt without its disk reference."""
     if not active:
         yield
         return
@@ -1439,7 +1433,6 @@ def gguf_packed_load(gguf_path = None):
                     )
                 hooks = _arch_load_hooks(header.architecture)
                 if hooks is not None and hooks[0]:
-                    # Frozen tables (engram): never loaded; read row by row from the file later.
                     header = header._replace(
                         tensors = tuple(i for i in header.tensors if i.name not in hooks[0])
                     )
