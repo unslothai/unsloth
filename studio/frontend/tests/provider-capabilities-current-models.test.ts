@@ -333,8 +333,8 @@ test("GPT-6 Sol and Luna subscription models use local Tools", () => {
     "gpt-6-luna": { vision: true, studio_tools: true },
   });
   for (const model of ["gpt-6-sol", "gpt-6-luna"]) {
-    assert.equal(providerModelSupportsStudioTools("openai_codex", model), true);
-    assert.equal(providerModelSupportsVision("openai_codex", model), true);
+    assert.equal(providerModelSupportsStudioTools("openai_codex", model, null), true);
+    assert.equal(providerModelSupportsVision("openai_codex", model, null), true);
     assert.deepEqual(selectCodeToolNames({
       codeToolsEnabled: true,
       hostedCodeExecutionForThisTurn: providerSupportsBuiltinCodeExecution("openai_codex", model),
@@ -376,7 +376,7 @@ test("ChatGPT subscription models expose Unsloth-owned search and local code too
       codeToolCanRun({
         hostedCodeExecutionForThisTurn,
         providerHostsCodeExecution: sandbox,
-        supportsStudioTools: providerModelSupportsStudioTools("openai_codex", model) === true,
+        supportsStudioTools: providerModelSupportsStudioTools("openai_codex", model, null) === true,
       }),
       true,
       model,
@@ -392,10 +392,10 @@ test("ChatGPT subscription vision gating follows the curated model", () => {
     "gpt-5.6-sol": { vision: true, studio_tools: true },
   });
   assert.equal(
-    providerModelSupportsVision("openai_codex", "gpt-5.3-codex-spark"),
+    providerModelSupportsVision("openai_codex", "gpt-5.3-codex-spark", null),
     false,
   );
-  assert.equal(providerModelSupportsVision("openai_codex", "gpt-5.6-sol"), true);
+  assert.equal(providerModelSupportsVision("openai_codex", "gpt-5.6-sol", null), true);
 });
 
 

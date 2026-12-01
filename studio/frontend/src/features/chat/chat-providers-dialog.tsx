@@ -544,10 +544,9 @@ export function ChatProvidersSettings({
   // also travel back to the provider as the next turn's input.
   const runsStudioToolsLocally =
     !decisionsOnly &&
-    providerModelSupportsStudioTools(
-      toExternalBackendProviderType(providerType),
-      null,
-    ) === true;
+    // Choosing a provider type here, not a saved connection: nothing has answered a handshake yet.
+    providerModelSupportsStudioTools(toExternalBackendProviderType(providerType), null, null) ===
+    true;
 
   const chooseProviderType = (value: string) => {
     if (editingProviderId) return;

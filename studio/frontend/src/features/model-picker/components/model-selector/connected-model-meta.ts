@@ -23,8 +23,9 @@ export function connectedModelMarks(opts: {
   apiType?: ProviderApiType;
 }): ConnectedModelMarks {
   const { providerType, modelId, baseUrl, apiType } = opts;
-  // null is unknown, drawn as no badge.
-  const vision = providerModelSupportsVision(providerType, modelId) === true;
+  // null is unknown, drawn as no badge. This view has no saved connection in its options, so a
+  // Remote Unsloth peer's own vision answer is not consulted - the row marks are catalog-shaped.
+  const vision = providerModelSupportsVision(providerType, modelId, null) === true;
   return {
     capabilities: {
       vision,

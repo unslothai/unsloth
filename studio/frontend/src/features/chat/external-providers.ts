@@ -269,8 +269,10 @@ const IMAGE_STRIPPING_PROVIDER_TYPES = new Set<string>(["deepseek"]);
 export function providerModelSupportsVision(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
-  /** Saved connection whose handshake to consult. Only Remote Unsloth answers. */
-  connectionId?: string | null,
+  /** Saved connection whose handshake to consult; only Remote Unsloth answers. Required, so a new
+   *  call site cannot silently drop it and fall back to guessing about a peer that already told
+   *  us otherwise - pass null explicitly when no saved connection is in hand. */
+  connectionId: string | null | undefined,
 ): boolean | null {
   // The instance refusing images applies to every slug it serves, so it outranks the per-model guess.
   const advertised = remoteUnslothFlagFor(providerType, connectionId, "vision_input");
@@ -341,8 +343,10 @@ export const PROVIDER_CAPABILITY_WILDCARD = "*";
 export function providerModelSupportsStudioTools(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
-  /** Saved connection whose handshake to consult. Only Remote Unsloth answers. */
-  connectionId?: string | null,
+  /** Saved connection whose handshake to consult; only Remote Unsloth answers. Required, so a new
+   *  call site cannot silently drop it and fall back to guessing about a peer that already told
+   *  us otherwise - pass null explicitly when no saved connection is in hand. */
+  connectionId: string | null | undefined,
 ): boolean | null {
   if (!providerType) return null;
   // A peer instance answers for itself, and its own word outranks the registry default: an

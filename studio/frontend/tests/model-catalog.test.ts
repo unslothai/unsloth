@@ -97,7 +97,7 @@ test("the live catalog wins over the snapshot and carries the default effort and
     assert.equal(getPublishedExternalMaxOutputTokens("openrouter", "deepseek/deepseek-v4-pro"), 65536);
 
     assert.equal(getExternalReasoningCapabilities("openrouter", "acme/plain-chat").supportsReasoning, false);
-    assert.equal(providerModelSupportsVision("openrouter", "acme/plain-chat"), true);
+    assert.equal(providerModelSupportsVision("openrouter", "acme/plain-chat", null), true);
 
     const mandatory = getExternalReasoningCapabilities("openrouter", "acme/always-thinking");
     assert.equal(mandatory.reasoningStyle, "enable_thinking");
@@ -115,13 +115,13 @@ test("the live catalog wins over the snapshot and carries the default effort and
 });
 
 test("vision follows the model rather than the provider type", () => {
-  assert.equal(providerModelSupportsVision("openrouter", "deepseek/deepseek-r1"), false);
-  assert.equal(providerModelSupportsVision("openrouter", "openai/gpt-5.5"), true);
-  assert.equal(providerModelSupportsVision("openrouter", "acme/never-heard-of-it"), true);
+  assert.equal(providerModelSupportsVision("openrouter", "deepseek/deepseek-r1", null), false);
+  assert.equal(providerModelSupportsVision("openrouter", "openai/gpt-5.5", null), true);
+  assert.equal(providerModelSupportsVision("openrouter", "acme/never-heard-of-it", null), true);
   // The catalog lists image input for v4-flash, but the backend strips DeepSeek images before sending.
-  assert.equal(providerModelSupportsVision("deepseek", "deepseek-v4-flash"), false);
-  assert.equal(providerModelSupportsVision("deepseek", "deepseek-v4-pro"), false);
-  assert.equal(providerModelSupportsVision("deepseek", "deepseek-unknown"), false);
+  assert.equal(providerModelSupportsVision("deepseek", "deepseek-v4-flash", null), false);
+  assert.equal(providerModelSupportsVision("deepseek", "deepseek-v4-pro", null), false);
+  assert.equal(providerModelSupportsVision("deepseek", "deepseek-unknown", null), false);
 });
 
 test("Ollama models resolve by tag then by base name", () => {
@@ -187,7 +187,7 @@ test("QwenCloud reads the Qwen catalog for its thinking toggle and vision", () =
     assert.equal(caps.reasoningStyle, "enable_thinking", model);
     assert.equal(caps.supportsReasoning, true, model);
     assert.equal(caps.supportsReasoningOff, true, model);
-    assert.equal(providerModelSupportsVision("qwencloud", model), true, model);
+    assert.equal(providerModelSupportsVision("qwencloud", model, null), true, model);
   }
 });
 
@@ -308,7 +308,7 @@ test("a served models.dev catalog outranks the bundled snapshot and feeds the na
       [...getExternalReasoningCapabilities("openrouter", "deepseek/deepseek-v4-pro").reasoningEffortLevels],
       ["none", "low"],
     );
-    assert.equal(providerModelSupportsVision("openrouter", "deepseek/deepseek-v4-pro"), true);
+    assert.equal(providerModelSupportsVision("openrouter", "deepseek/deepseek-v4-pro", null), true);
     const local = getExternalReasoningCapabilities("llama_cpp", "newmodel-8b-Q4_K_M.gguf");
     assert.deepEqual([...local.reasoningEffortLevels], ["low", "high"]);
     assert.equal(getExternalReasoningCapabilities("ollama", "gpt-oss:120b").supportsReasoning, true);
@@ -500,10 +500,10 @@ test("SGLang and Vertex connections read the registry entry they are sent as", (
   setProviderModelCapabilities("custom", { "*": { studio_tools: true } });
   setProviderModelCapabilities("gemini", { "gemini-3-pro": { studio_tools: true, vision: true } });
   try {
-    assert.equal(providerModelSupportsStudioTools("sglang", "qwen3"), true);
-    assert.equal(providerModelSupportsStudioTools("vertex", "gemini-3-pro"), true);
-    assert.equal(providerModelSupportsVision("vertex", "gemini-3-pro"), true);
-    assert.equal(providerModelSupportsStudioTools("cohere", "command-a"), null);
+    assert.equal(providerModelSupportsStudioTools("sglang", "qwen3", null), true);
+    assert.equal(providerModelSupportsStudioTools("vertex", "gemini-3-pro", null), true);
+    assert.equal(providerModelSupportsVision("vertex", "gemini-3-pro", null), true);
+    assert.equal(providerModelSupportsStudioTools("cohere", "command-a", null), null);
   } finally {
     setProviderModelCapabilities("custom", undefined);
     setProviderModelCapabilities("gemini", undefined);

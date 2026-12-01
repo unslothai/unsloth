@@ -62,7 +62,7 @@ test("an advertised answer is honoured per connection, not per provider type", (
   assert.equal(providers.providerModelSupportsStudioTools("unsloth_studio", "any-model", strict), false);
   assert.equal(providers.providerModelSupportsStudioTools("unsloth_studio", "any-model", capable), true);
   // Asked without a connection, it stays the registry default rather than inheriting either answer.
-  assert.equal(providers.providerModelSupportsStudioTools("unsloth_studio", "any-model"), true);
+  assert.equal(providers.providerModelSupportsStudioTools("unsloth_studio", "any-model", null), true);
 
   forget(strict);
   forget(capable);
