@@ -126,6 +126,11 @@ test("an explicit pick is written to the open chat before any send", () => {
   assert.match(page, /import \{ persistChatModelSelection \} from "\.\/utils\/chat-model-selection-persistence";/);
 });
 
+test("a stalled thread read cannot hold later model picks", () => {
+  const helper = readText("../src/features/chat/utils/chat-model-selection-persistence.ts");
+  assert.match(helper, /getStoredChatThreadReadResult\(threadId, \{ bounded: true \}\)/);
+});
+
 test("the latest quick model pick wins the chat model write", async () => {
   const rows = new Map<string, ThreadRecord>([
     ["thread", testThread("thread", { modelId: "model-a", modelGgufVariant: "Q4_K_M" })],
@@ -364,6 +369,16 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
   assert.match(auto, /isDownloaded: true,\s*adoptOnly: true,/);
   // Any pick of the user's after dispatch, staged or no-op, cancels the pending adoption.
   assert.match(auto, /stillWanted: \(\) => stillWanted\(\) && userPickCountRef\.current === picks,/);
+  // Counted from the open, so a pick made before the saved model was read still wins.
+  assert.match(auto, /const picks = picksAtOpenRef\.current;/);
+  assert.match(
+    page,
+    /const noticeOpenKey =\s*active && view\.mode === "single"\s*\? \(view\.threadId \?\? newChatThreadId \?\? null\)\s*: null;/,
+  );
+  assert.match(
+    page,
+    /useLayoutEffect\(\(\) => \{\s*picksAtOpenRef\.current = userPickCountRef\.current;\s*\}, \[noticeOpenKey\]\);/,
+  );
   assert.match(page, /if \(!meta\?\.adoptOnly\) userPickCountRef\.current \+= 1;\s*if \(!value\) return;/);
   assert.match(page, /adoptOnly: meta\?\.adoptOnly,\s*stillWanted: meta\?\.stillWanted,\s*\};\s*await stageOrLoad\(selection\);/);
   // Bails after the adopt check and before the lease that every /load holds.

@@ -15,8 +15,12 @@ type WriteThread = (
 async function readStoredThread(
   threadId: string,
 ): Promise<ThreadRecord | null | undefined> {
-  const { getStoredChatThread } = await import("./chat-history-storage");
-  return getStoredChatThread(threadId);
+  const { getStoredChatThreadReadResult } = await import(
+    "./chat-history-storage"
+  );
+  // Bounded: a stalled read would hold every later pick for this thread behind it.
+  return (await getStoredChatThreadReadResult(threadId, { bounded: true }))
+    .thread;
 }
 
 async function writeStoredThread(
