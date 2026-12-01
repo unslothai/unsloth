@@ -139,7 +139,7 @@ class _GatheredLogits(torch.autograd.Function):
 
 def _transformed_logits(hidden, head, ids, temperature, multiply, divide, softcap):
     bias = head.bias.reshape(-1) if head.bias is not None else None
-    # Autocast would round the fp32 gather to 16 bits; the kernel disables it too.
+    # Autocast would round the fp32 gather to 16 bits.
     with torch.autocast(device_type = hidden.device.type, enabled = False):
         x = _GatheredLogits.apply(hidden, head.weight, bias, ids)
         scale = 1.0
@@ -168,7 +168,7 @@ def _student_support_logps(trainer, route, hidden, ids):
         logit_scale_divide = divide,
         logit_softcapping = softcap,
     )
-    # Trainable 16-bit head: its reference-row gradient would be a difference of two 16-bit gradients.
+    # A trainable 16-bit head stays per-id: its reference-row grad would cancel in 16 bits.
     half_head_grad = torch.is_grad_enabled() and any(
         p is not None and p.requires_grad and p.dtype in (torch.float16, torch.bfloat16)
         for p in (head.weight, head.bias)
@@ -182,8 +182,9 @@ def _student_support_logps(trainer, route, hidden, ids):
         rows = hidden.unsqueeze(2).expand(B, T, K, H).reshape(B * T * K, H)
         logps = _kernel()(rows.to(device), head.weight, ids.reshape(-1).to(device), **kwargs)
     else:
-        # log p_k = log p_r + z_k - z_r, r = in-support argmax (shift <= 0). fp32 rows: grads sum in fp32, round once.
+        # log p_k = log p_r + z_k - z_r, r = in-support argmax so z_k - z_r <= 0.
         rows = hidden.reshape(B * T, H).to(device)
+        # Upcast so the kernel and shift grads into rows sum in fp32, rounded once.
         if rows.dtype in (torch.float16, torch.bfloat16):
             rows = rows.float()
         flat = ids.reshape(B * T, K).to(device)

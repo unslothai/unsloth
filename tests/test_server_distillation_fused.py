@@ -208,7 +208,6 @@ def _exact_kernel(
     logit_softcapping = 0.0,
     **kw,
 ):
-    # The zoo kernel multiplies in the head dtype whatever the hidden dtype.
     z = hidden.to(weight.dtype) @ weight.t()
     if bias is not None:
         z = z + bias
