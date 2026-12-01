@@ -237,7 +237,7 @@ def spawned_mlx_host(mlx_host, monkeypatch, tmp_path):
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
     monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(float32 = "float32"))
-    monkeypatch.setattr(stt_sidecar_module, "ensure_stt_available", lambda: None)
+    monkeypatch.setattr(stt_sidecar_module, "ensure_stt_available", lambda *, mlx = False: None)
     monkeypatch.setattr(stt_sidecar_module, "_pick_device", lambda _p = None: ("cpu", "float32"))
     return tmp_path / "hub"
 
