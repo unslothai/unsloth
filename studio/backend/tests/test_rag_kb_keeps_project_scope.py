@@ -466,3 +466,47 @@ def test_project_comparison_naming_one_file_keeps_both_and_leads_with_it(rag_con
         mode = "lexical",
     )
     assert [s["documentId"] for s in sources] == ["notice", "plan"]
+
+
+def test_project_comparison_naming_a_file_shared_with_the_kb_keeps_both_project_sources(rag_conn):
+    _add_doc(rag_conn, "kb_K", "kb_notice", "notice.pdf", "relocation relocation notice")
+    _add_doc(rag_conn, "project_P", "plan", "move plan.pdf", "relocation schedule")
+    _add_doc(rag_conn, "project_P", "notice", "notice.pdf", "Equipment moves in October.")
+
+    query = "Compare both project reports on relocation, starting with notice.pdf"
+    _, sources = tool.search_knowledge_base_with_sources(
+        query = query, scope_kb_id = "K", scope_project_id = "P", top_k = 2, mode = "lexical"
+    )
+    assert [s["documentId"] for s in sources] == ["notice", "plan"]
+    found = tool.search_for_autoinject(
+        query = query,
+        scope_kb_id = "K",
+        scope_project_id = "P",
+        top_k = 2,
+        mode = "lexical",
+        min_dense_score = None,
+    )
+    assert [s["documentId"] for s in found[1]] == ["notice", "plan"]
+
+
+def test_project_comparison_naming_a_kb_file_uses_its_pooled_passage(rag_conn, bow_embeddings):
+    for doc_id in ("p1", "p2", "p3"):
+        _add_doc(rag_conn, "project_P", doc_id, f"{doc_id}.pdf", "unrelated roadmap")
+    texts = ["Table of contents.", "customercompany figures"]
+    store.create_document(
+        rag_conn, scope = "kb_K", filename = "spec.txt", sha256 = "spec", document_id = "spec"
+    )
+    chunks = [Chunk(t, len(t.split()), None, i, i, 0, len(t)) for i, t in enumerate(texts)]
+    store.add_chunks(rag_conn, "kb_K", "spec", chunks, [_embed(t) for t in texts])
+    rag_conn.execute("UPDATE documents SET status='completed', num_chunks=2 WHERE id='spec'")
+    rag_conn.commit()
+
+    _, sources = tool.search_knowledge_base_with_sources(
+        query = "Compare all project sources on company customer in spec.txt",
+        scope_kb_id = "K",
+        scope_project_id = "P",
+        top_k = 3,
+        mode = "dense",
+    )
+    assert sources[0]["documentId"] == "spec"
+    assert "customercompany" in sources[0]["text"]

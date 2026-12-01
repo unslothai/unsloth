@@ -208,6 +208,7 @@ def _prioritize_named_documents(
     hits,
     limit,
     pool = (),
+    covered = (),
 ):
     if limit <= 0:
         return hits
@@ -235,6 +236,7 @@ def _prioritize_named_documents(
         key = lambda mention: (
             mention[0],
             mention[0] - mention[1],
+            mention[2]["id"] not in covered,
             ranks.get(mention[2]["id"], len(candidates)),
         )
     )
@@ -247,7 +249,9 @@ def _prioritize_named_documents(
             # Same-named files in other scopes wait until every distinct mention has a slot.
             (copies if (start, end) == span else matches).append(document)
         span = (start, end)
-    matches += copies
+    # A copy would evict a project source the comparison reserved.
+    if not covered:
+        matches += copies
     preferred = []
     for document in matches:
         # Files still indexing keep their span above, so a shorter name inside theirs stays unnamed.
@@ -359,7 +363,9 @@ def search_knowledge_base_with_sources(
         ranked = retrieval.filter_min_score(hits, min_score)
         hits = _cover_project_sources(conn, documents, hits, ranked, limit) if documents else ranked
         if not scope_conversation_id:
-            hits = _prioritize_named_documents(conn, scope, query, hits, limit)
+            hits = _prioritize_named_documents(
+                conn, scope, query, hits, limit, ranked, {d["id"] for d in documents}
+            )
         rows = store_rows(conn, hits)
     finally:
         conn.close()
@@ -423,7 +429,9 @@ def search_for_autoinject(
             named_scopes = [scope] if isinstance(scope, str) else scope
             if not name_thread_documents and scope_thread_id:
                 named_scopes = [s for s in named_scopes if s != thread_scope(scope_thread_id)]
-            strong = _prioritize_named_documents(conn, named_scopes, query, admitted, k, hits)
+            strong = _prioritize_named_documents(
+                conn, named_scopes, query, admitted, k, hits, {d["id"] for d in documents}
+            )
         if not strong:
             return None
         rows = store_rows(conn, strong)
