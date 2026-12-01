@@ -50,7 +50,11 @@ def _stock(m, x):
 
 @pytest.fixture(autouse = True)
 def _installed(monkeypatch):
+    from peft.tuners.lora import layer as lora_layer
+
     monkeypatch.delenv(la.LORA_ADDMM_ENV, raising = False)
+    # install() patches the PEFT class for the process; undo it so later files in this worker get PEFT's forward.
+    monkeypatch.setattr(lora_layer.Linear, "forward", lora_layer.Linear.forward)
     assert la.install()
     la.CALLS[:] = [0, 0]
 
