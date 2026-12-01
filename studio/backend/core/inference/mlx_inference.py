@@ -5020,8 +5020,7 @@ def _token_bytes_text(tokenizer, token_id):
     twice = tokenizer.decode([token_id, token_id], **kw)
     text = twice[len(alone) :] if twice.startswith(alone) else alone
     if "\ufffd" in text:
-        # A token can carry only part of a UTF-8 character. Decode replaces that
-        # piece for display, but clients need the original bytes to join pieces.
+        # Partial UTF-8 char: return the raw token bytes so clients can join pieces.
         from tokenizers.decoders import ByteLevel
 
         backend = getattr(tokenizer, "backend_tokenizer", None)
