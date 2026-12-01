@@ -384,7 +384,7 @@ def test_empty_patch_batch_matches_the_stock_conv(monkeypatch, hooked):
 def test_stock_input_keyword_still_works(monkeypatch, hooked):
     module, stock = _empty_and_keyword_cases(monkeypatch, hooked)
     x = torch.randn(3, 3, 2, 4, 4)
-    _got, calls = _engaged(monkeypatch, module, x)  # engage the CUDA predicate
+    _got, calls = _engaged(monkeypatch, module, x)
     with torch.no_grad():
         got = module.proj(input = x)
         ref = stock.proj(input = x)

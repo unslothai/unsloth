@@ -508,7 +508,6 @@ def _merge_manifest(
 
 
 def _arch(index: Optional[int]) -> str:
-    """gfx target of card ``index`` (None: current card): Triton builds one binary per target."""
     import torch
     return _device_arch(torch, index).split(":")[0]
 
@@ -573,11 +572,8 @@ def _variant_key(
 ) -> str:
     """Key of the compiled variants ``mod.conv3d`` launches for this call, computed without compiling.
 
-    The direct kernels take N / D / H / W / OD / P / Q / M as runtime ints (``do_not_specialize``), so a call needs
-    the binaries of any other call with the same route, channels, kernel, stride, padding, dilation, dtype, bias
-    presence, tile configs (the table's ``any`` entry or a tuned literal shape), input pointer alignment and, for the
-    NCDHWc pack, the ``D*H*W`` specialisation class (``_int_spec``), all for gfx target ``arch`` (None: current card).
-    Winograd keeps spatial constexprs: its key is the exact shape."""
+    NCDHWc pack, ``D*H*W`` specialisation class (``_int_spec``), gfx target ``arch`` (None: current card).
+    Winograd keeps spatial constexprs: exact-shape key."""
     import json
 
     from .rocm_triton_conv3d._config import format_prepack_shape_key_3d, format_shape_key_3d
@@ -849,7 +845,6 @@ def _kick(logger: Any = None) -> bool:
 
 
 def _oom_report_path(manifest: Optional[str]) -> Optional[str]:
-    """Where this process's child lists the variants it skipped for lack of memory."""
     return f"{manifest}.oom.{os.getpid()}.json" if manifest else None
 
 
@@ -862,7 +857,7 @@ def _take_oom_report() -> list:
     try:
         with open(path, "r", encoding = "utf-8") as f:
             keys = json.load(f)
-    except Exception:  # noqa: BLE001 - absent: nothing skipped
+    except Exception:  # noqa: BLE001
         return []
     try:
         os.remove(path)
@@ -876,7 +871,6 @@ def _child_exit(_exitcode: Any = None) -> None:
     with _PB_LOCK:
         _PB["live"] = False
         _PB["inflight"] = set()
-        # OOM says nothing about the variant: refund the attempt.
         for k in oom:
             if _ATTEMPTS.get(k, 0) > 0:
                 _ATTEMPTS[k] -= 1
@@ -896,7 +890,7 @@ def cancel_pending() -> None:
             t.cancel()
         _PB["timer"] = None
         _PENDING.clear()
-        # A child killed by this unload, or starved by this load, must not cost the next load its variants.
+        # A child killed by unload, or starved by load, is no verdict: reset the budget.
         _ATTEMPTS.clear()
 
 
@@ -980,7 +974,7 @@ def _child_device(torch: Any, index: int) -> Any:
 
 
 def _report_oom(path: Optional[str], oom: list, key: str) -> None:
-    """Child side: rewrite the OOM list after each skip, so a later kill still reports earlier ones."""
+    """Child side: rewrite the OOM list per skip, so a later kill keeps earlier ones."""
     import json
 
     oom.append(key)

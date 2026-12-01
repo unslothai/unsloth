@@ -1578,7 +1578,7 @@ def h3_vae_lever_calls(vae: Any) -> dict[str, int]:
     return dict(getattr(vae, H3_VAE_LEVER_CALLS_ATTR, None) or {})
 
 
-# Operand device a lever needs: the install checks only the host, so a CPU encoder on an MPS host stays stock.
+# Install checks only the host: a CPU operand on an MPS host must stay stock.
 _SINGLE_FRAME_DEVICE_TYPES = {LEVER_MPS_SINGLE_FRAME_ENCODER: "mps"}
 
 

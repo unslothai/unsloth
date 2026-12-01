@@ -1416,7 +1416,6 @@ def _h16_ok(
 
 
 def _is_oom(exc: BaseException) -> bool:
-    """An OOM from a fused launch surfaces to the caller: no kernel verdict is recorded, and no stock retry runs."""
     try:
         import torch
         named = tuple(
@@ -1453,7 +1452,7 @@ def _rotq_run(
         try:
             _H16_CALLS[0] += 1
             return _h16_launch(x2d, kind, v2d)
-        except Exception as exc:  # noqa: BLE001 - fall back
+        except Exception as exc:  # noqa: BLE001
             if _is_oom(exc):
                 raise
             _H16_DEVICE[index] = False
@@ -1463,7 +1462,7 @@ def _rotq_run(
     if rotquant_supported(x2d, group, cfg):
         try:
             return _rotq_launch(x2d, group, kind, cfg)
-        except Exception as exc:  # noqa: BLE001 - fall back
+        except Exception as exc:  # noqa: BLE001
             if _is_oom(exc):
                 raise
             if cfg != _ROTQ_DEVICE.get(index) and _ROTQ_DEVICE_K.get(index):
@@ -1532,7 +1531,7 @@ def _producer_run(
     if group == 256 and verdicts.get(index) and producer_layout_ok(prefix, gate, value):
         try:
             return _h16x_launch(prefix, gate, value, kind, act = act)
-        except Exception as exc:  # noqa: BLE001 - fall back
+        except Exception as exc:  # noqa: BLE001
             if _is_oom(exc):
                 raise
             verdicts[index] = False

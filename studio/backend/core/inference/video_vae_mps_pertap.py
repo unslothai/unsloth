@@ -1,21 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Apple MPS: a video VAE's Conv3d calls run as one Conv2d per temporal tap over (B*T, C, H, W), fp32 summed, bias once.
+"""Apple MPS: video VAE Conv3d runs as one Conv2d per temporal tap. Stock MPS Conv3d is slow below torch 2.14 and hung the GPU on a 1.7 GB bf16 call; oversized calls always take the chunked path.
 
-torch < 2.14 runs MPS Conv3d at 3-5 TFLOPS on an M5 Max while Conv2d reaches 36-46, so the per-tap form is 7.7-14x
-faster at equal error (3x3x3, 128-1024 channels, T = 8-31, bf16 and fp16), and a 1.7 GB stock bf16 Conv3d
-(128ch, T = 61, 256x416) hung the GPU into a kernel watchdog panic. torch 2.14.1's native Conv3d is within 1.10x or
-faster except at wide channels over small frames (1.35x left at 1024ch, T = 8, 32x52), so from 2.14 only that shape
-rule engages, plus the size guard: a call whose input or output tensor exceeds ``SIZE_GUARD_BYTES`` always takes the
-chunked path: every op inside it keeps its tensors within ``CHUNK_BYTES``, or one whole frame when a frame is larger.
+The patch wraps each instance's ``Conv3d._conv_forward``: the VAE's own causal padding runs first, so the conv sees bitwise the stock input.
 
-The patch wraps ``Conv3d._conv_forward`` per instance, so each VAE's own causal padding (Wan / Qwen-Image zero frames
-and feature cache, LTX-2 first-frame replicate, HunyuanVideo-1.5 replicate F.pad, MiniMax-H3 zero frames) runs
-unchanged ahead of it: the conv sees bitwise the stock input. Conv-level temporal zero padding is applied by dropping
-the taps that land in it (no 5-D F.pad on MPS).
-
-``UNSLOTH_VIDEO_VAE_MPS_PERTAP``: unset = the rule above, ``0`` = stock Conv3d everywhere, ``1`` = every call on MPS.
+``UNSLOTH_VIDEO_VAE_MPS_PERTAP``: unset = automatic, ``0`` = stock Conv3d everywhere, ``1`` = every call on MPS.
 """
 
 from __future__ import annotations
@@ -81,10 +71,9 @@ def pertap_conv3d(
     """``F.conv3d`` (zero padding) as one Conv2d per temporal tap, chunked over output frames.
 
     Taps that read temporal padding are skipped (they contribute zero), so no frame-axis pad is built. Each tap's Conv2d
-    output is summed into an fp32 accumulator, bias added once in fp32, then cast to ``x.dtype``.
+    output is summed in fp32, bias added once, then cast to ``x.dtype``.
 
-    fp16: taps stay in fp16 for MPS speed; a chunk whose fp32 sum is not finite is recomputed with fp32 taps.
-    One tap can overflow to Inf while the true sum is finite (+Inf and -Inf taps sum to NaN; stock Conv3d is finite)."""
+    fp16: taps stay fp16 for speed; a chunk whose fp32 sum is non-finite is redone with fp32 taps (one tap can overflow)."""
     import torch
     import torch.nn.functional as F
 

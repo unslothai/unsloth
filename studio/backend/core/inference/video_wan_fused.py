@@ -33,8 +33,7 @@ _STATE: dict = {}
 # (device index, temb rank, has norm2 affine) -> True once the fused block matched the stock block bit for bit
 _VERIFIED: dict = {}
 _VERIFY_OOM: set = set()
-# key -> hidden_states numel whose self-check OOMed twice: stock from that size up, a smaller call checks again.
-# OOM is not a verdict, so it never lands in _VERIFIED.
+# key -> numel whose self-check OOMed twice: stock from that size up. OOM is not a verdict: never in _VERIFIED.
 _VERIFY_OOM_NUMEL: dict = {}
 # fused block calls since install (engagement evidence for tests and the A/B harness)
 _COUNTS = {"fused": 0, "stock": 0}

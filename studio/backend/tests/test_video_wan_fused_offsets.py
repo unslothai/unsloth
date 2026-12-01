@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused Wan kernels take int64 row offsets (int32 ``row * D`` wraps at width 5120). Checked in TTIR, not launched."""
-
 from __future__ import annotations
 
 import inspect
@@ -78,7 +76,6 @@ def test_row_offsets_are_int64(name):
     pid = re.findall(r"(%[\w.]+) = tt\.get_program_id x : i32", text)
     assert len(pid) == 1
     widened = re.findall(rf"(%[\w.]+) = arith\.extsi {re.escape(pid[0])} : i32 to i64", text)
-    # so no int32 product of the row id reaches a pointer
     users = [
         l.strip()
         for l in text.splitlines()

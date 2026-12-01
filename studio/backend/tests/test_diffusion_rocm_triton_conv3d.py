@@ -739,12 +739,10 @@ def test_unload_restores_the_attempt_budget(cold, monkeypatch):
         with torch.no_grad():
             vae.conv(x)
         assert R._kick() is True
-        R._child_exit(-11)  # crashed before writing anything
+        R._child_exit(-11)
     with torch.no_grad():
         vae.conv(x)
-    assert not any(
-        not k.startswith("selfcheck|") for k in R._PENDING
-    )  # this load: MIOpen from now on
+    assert not any(not k.startswith("selfcheck|") for k in R._PENDING)
     R.cancel_pending()
     with torch.no_grad():
         vae.conv(x)
@@ -767,7 +765,7 @@ def test_a_variant_built_on_one_gfx_target_is_not_ready_on_another(cold, monkeyp
     vae = _vae()
     R.install(vae)
     x = _x((1, 8, 3, 6, 6))
-    for _ in range(2):  # self-check, then the variant, each built by a child on card 0
+    for _ in range(2):
         with torch.no_grad():
             vae.conv(x)
         assert R._kick() is True
@@ -779,7 +777,7 @@ def test_a_variant_built_on_one_gfx_target_is_not_ready_on_another(cold, monkeyp
     assert routed == 1
     current[0] = 1
     R._DEVICE_OK.clear()
-    R._VKEYS.clear()  # CPU stand-ins share one device index; real cards key their calls apart
+    R._VKEYS.clear()  # CPU stand-ins share an index; real cards key calls apart.
     with torch.no_grad():
         vae.conv(x)
     assert R.COUNTS["routed"] == routed, "card 1 ran a variant only card 0's target has"

@@ -380,7 +380,6 @@ def test_self_check_out_of_memory_twice_keeps_stock(monkeypatch):
         got = [blk(x, enc, temb, rot) for _ in range(4)]
     assert all(torch.equal(want, g) for g in got)
     assert len(calls) == 2 and wf.counts() == {"fused": 0, "stock": 4}
-    # OOM is not a verdict: nothing lands in _VERIFIED.
     assert wf._VERIFIED == {} and list(wf._VERIFY_OOM_NUMEL.values()) == [x.numel()]
 
 

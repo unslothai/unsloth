@@ -39,9 +39,7 @@ def mps(monkeypatch):
 
 @pytest.mark.parametrize("speed_mode", ["default", "eager", "max"])
 def test_apply_engages_the_lever_on_mps(mps, monkeypatch, speed_mode):
-    monkeypatch.setattr(
-        H, "_SINGLE_FRAME_DEVICE_TYPES", {}
-    )  # CPU tensors stand in for the MPS operand
+    monkeypatch.setattr(H, "_SINGLE_FRAME_DEVICE_TYPES", {})
     vae = AutoencoderKLMiniMaxH3(_convs()).double()
     x = torch.randn(1, 3, 1, 16, 16, dtype = torch.float64)
     want = vae.encoder(x)
@@ -123,7 +121,7 @@ def test_counters_do_not_recompile_under_torch_compile(monkeypatch, lever):
         for _ in range(5):
             torch.testing.assert_close(compiled(x), want)
     assert counter.frame_count == 1
-    assert calls == eager_calls  # traced calls are not counted
+    assert calls == eager_calls
     torch._dynamo.reset()
 
 

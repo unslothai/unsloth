@@ -137,9 +137,9 @@ def test_pertap_half_error_within_stock_mps(dtype, geom):
 @pytest.mark.parametrize(
     "frames, taps",
     [
-        ((256.0, 256.0, 256.0), (256.0, -256.0, 0.0)),  # taps at +Inf and -Inf, true sum 0
+        ((256.0, 256.0, 256.0), (256.0, -256.0, 0.0)),
         ((40000.0, 40000.0), (2.0, -2.0)),
-        ((60000.0, 60000.0), (2.0, 2.0)),  # a true overflow stays Inf, as stock
+        ((60000.0, 60000.0), (2.0, 2.0)),
         ((30000.0, 30000.0, 1.0), (4.0, -4.0, 0.5)),
     ],
 )
@@ -174,7 +174,7 @@ def test_fp16_recompute_only_when_a_tap_overflows(monkeypatch):
     assert dtypes and set(dtypes) == {torch.float16}
     dtypes.clear()
     big = x.clone()
-    big[:, :, 0] = 6e4  # one frame whose taps overflow fp16
+    big[:, :, 0] = 6e4
     got = P.pertap_conv3d(big, w, b, s, p, d, g)
     assert torch.float32 in dtypes
     ref = F.conv3d(big.double(), w.double(), b.double(), s, p, d, g).to(torch.float16)
