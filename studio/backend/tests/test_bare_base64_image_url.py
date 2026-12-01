@@ -31,3 +31,8 @@ def test_a_bare_base64_image_becomes_a_data_url(fmt, mime):
 )
 def test_urls_and_data_urls_are_left_alone(url):
     assert ImageUrl(url = url).url == url
+
+
+@pytest.mark.parametrize("payload", ["R0lGODlhAQABAAAAACw=", "A===BBBBCCCCDDDDEEEE"])
+def test_an_unrecognised_or_malformed_head_falls_back_to_png(payload):
+    assert ImageUrl(url = payload).url == "data:image/png;base64," + payload
