@@ -211,11 +211,12 @@ jobs:
           shopt -s nullglob
           files=(tests/test_mxc_native_windows.py tests/test_mxc_windows_backend.py tests/test_mxc_read_grants_windows_acl.py \
             tests/test_mxc_*approved*.py tests/test_sandbox_windows*.py)
-          # Not this workflow's scope: on hosted images the PowerShell and Git Bash container probes end with
+          # Not this workflow's scope: on hosted images the powershell.exe and Git Bash container probes end with
           # "did not complete cleanly" instead of their expected reasons; every other native test runs.
+          # Node ids are relative to the repository root (pytest's rootdir), not this working directory.
           python -m pytest -o addopts= -p no:cacheprovider -q -rs --timeout=600 \
-            --deselect "tests/test_mxc_native_windows.py::test_native_mxc_powershell_variants_pass_live_terminal_controls" \
-            --deselect "tests/test_mxc_native_windows.py::test_native_git_bash_is_named_and_not_reprobed" \
+            --deselect "studio/backend/tests/test_mxc_native_windows.py::test_native_mxc_powershell_variants_pass_live_terminal_controls[powershell.exe]" \
+            --deselect "studio/backend/tests/test_mxc_native_windows.py::test_native_git_bash_is_named_and_not_reprobed" \
             --junitxml="$RUNNER_TEMP/sbx-junit.xml" "${files[@]}"
 
       - name: Require a live confinement pass
