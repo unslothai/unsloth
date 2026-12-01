@@ -20,10 +20,6 @@ import {
   type CustomReasoningConfig,
   normalizeCustomReasoningConfig,
 } from "./custom-reasoning.ts";
-import {
-  REMOTE_UNSLOTH_PROVIDER_TYPE,
-  remoteUnslothFlagFor,
-} from "./remote-unsloth-capabilities.ts";
 
 export type NewModelCheckInterval = "launch" | "daily" | "weekly" | "off";
 
@@ -269,14 +265,7 @@ const IMAGE_STRIPPING_PROVIDER_TYPES = new Set<string>(["deepseek"]);
 export function providerModelSupportsVision(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
-  /** Saved connection whose handshake to consult; only Remote Unsloth answers. Required, so a new
-   *  call site cannot silently drop it and fall back to guessing about a peer that already told
-   *  us otherwise - pass null explicitly when no saved connection is in hand. */
-  connectionId: string | null | undefined,
 ): boolean | null {
-  // The instance refusing images applies to every slug it serves, so it outranks the per-model guess.
-  const advertised = remoteUnslothFlagFor(providerType, connectionId, "vision_input");
-  if (advertised !== null) return advertised;
 
   hydrateProviderModelCapabilities();
   if (providerType && modelId) {
@@ -343,16 +332,8 @@ export const PROVIDER_CAPABILITY_WILDCARD = "*";
 export function providerModelSupportsStudioTools(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
-  /** Saved connection whose handshake to consult; only Remote Unsloth answers. Required, so a new
-   *  call site cannot silently drop it and fall back to guessing about a peer that already told
-   *  us otherwise - pass null explicitly when no saved connection is in hand. */
-  connectionId: string | null | undefined,
 ): boolean | null {
   if (!providerType) return null;
-  // A peer instance answers for itself, and its own word outranks the registry default: an
-  // older or locked-down host must read as off rather than inherit "assume it can" (#20442).
-  const advertised = remoteUnslothFlagFor(providerType, connectionId, "tools");
-  if (advertised !== null) return advertised;
   hydrateProviderModelCapabilities();
   const capabilities = registryCapabilitiesFor(providerType);
   if (modelId) {
@@ -420,14 +401,8 @@ export function externalModelSupportsStudioTools(
     (candidate) => candidate.id === selection.providerId,
   );
   if (!provider) return false;
-  // The send path goes through here, so a Remote Unsloth that refused tools cannot be sent to
-  // with them even if a pill was left on by a stale render.
   return (
-    providerModelSupportsStudioTools(
-      provider.providerType,
-      selection.modelId,
-      provider.id,
-    ) === true
+    providerModelSupportsStudioTools(provider.providerType, selection.modelId) === true
   );
 }
 
@@ -508,15 +483,9 @@ export function connectionPickerValue(providerType: string): string {
   return isOpenCodeProviderType(providerType) ? "opencode" : providerType;
 }
 
+export const REMOTE_UNSLOTH_PROVIDER_TYPE = "unsloth_studio";
+
 export const CUSTOM_PROVIDER_PRESETS = [
-  // Another Unsloth instance: same native /v1 surface, plus a capability handshake, so it
-  // leads the local group instead of hiding behind the generic custom-server form (#20442).
-  {
-    providerType: REMOTE_UNSLOTH_PROVIDER_TYPE,
-    displayName: "Remote Unsloth",
-    baseUrlPlaceholder: "https://studio.example.com/v1",
-    modelIdsPlaceholder: "qwen3-14b\ndeepseek-r1",
-  },
   {
     providerType: "llama_cpp",
     displayName: "llama.cpp",
@@ -541,6 +510,12 @@ export const CUSTOM_PROVIDER_PRESETS = [
     displayName: "Ollama",
     baseUrlPlaceholder: "http://localhost:11434/v1",
     modelIdsPlaceholder: "gpt-oss:20b\nqwen3:14b",
+  },
+  {
+    providerType: REMOTE_UNSLOTH_PROVIDER_TYPE,
+    displayName: "Remote Unsloth",
+    baseUrlPlaceholder: "https://studio.example.com/v1",
+    modelIdsPlaceholder: "unsloth/Qwen3.5-9B-GGUF",
   },
   // Cloud platforms that need an endpoint and typed model IDs, so they use the same form as a custom server.
   {
@@ -729,13 +704,12 @@ export function toExternalBackendProviderType(
   providerType: string | null | undefined,
 ): string | undefined {
   if (!providerType) return undefined;
-  // A peer Unsloth has its own backend registry entry, so flattening it to "openai" would
-  // drop the capability handshake and every Unsloth-specific path with it (#20442).
-  if (providerType === REMOTE_UNSLOTH_PROVIDER_TYPE) return providerType;
   // vLLM /v1/responses 400s on strict-alternation templates; route it to chat completions.
   if (providerType === "vllm") return "vllm";
   if (providerType === "ollama") return "ollama";
   if (providerType === "llama_cpp") return "llama_cpp";
+  // Its own backend type: the backend relays tools to the remote Unsloth instead of running them here.
+  if (providerType === REMOTE_UNSLOTH_PROVIDER_TYPE) return providerType;
   if (providerType === "azure" || providerType === "bedrock") return providerType;
   // A plain OpenAI-compatible server: "openai" would send it to /v1/responses.
   if (providerType === "sglang") return LEGACY_CUSTOM_PROVIDER_TYPE;

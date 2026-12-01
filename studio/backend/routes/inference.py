@@ -197,6 +197,10 @@ from core.inference.llama_cpp import (
 )
 from core.inference.model_slots import ExtraSlot as _ExtraSlot
 from core.inference.llama_video_input import shrink_video_for_llama
+from core.inference.chat_template_helpers import (
+    coalesce_consecutive_user_turns as _coalesce_consecutive_user_turns,
+    merge_user_content as _merge_user_content,
+)
 
 
 def _positive_int_or_none(value: Any) -> Optional[int]:
@@ -3925,9 +3929,12 @@ from core.inference.providers import (
 from core.inference.external_provider import (
     ExternalProviderClient,
     llama_cpp_template_controls,
+    _client as _external_http_client,
     _is_kimi_k3,
     _is_openai_family_cloud,
 )
+from core.inference import remote_unsloth
+from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
 from core.inference.external_tool_transport import OAICompatTransport
 from core.inference.sse_control_frames import (
     is_ui_control_sse_line,
@@ -24167,6 +24174,11 @@ async def confirm_tool_call(
         full_access = full_access,
     )
     if not matched:
+        forwarded = await _forward_remote_approval_call(
+            request.approval_id, "/api/inference/tool-confirm", request
+        )
+        if forwarded is not None:
+            return forwarded
         raise HTTPException(status_code = 404, detail = "No pending tool call confirmation")
     # An older backend ignores the new request field; clients require this acknowledgement.
     return {"resolved": True, **({"full_access_granted": True} if full_access else {})}
@@ -24199,7 +24211,33 @@ async def tool_approval_status(
 
     POST rather than GET so the id travels in the body instead of a URL that lands in logs.
     """
-    return {"pending": tool_decision_is_pending(request.approval_id, request.session_id)}
+    if tool_decision_is_pending(request.approval_id, request.session_id):
+        return {"pending": True}
+    forwarded = await _forward_remote_approval_call(
+        request.approval_id, "/api/inference/tool-approval-status", request
+    )
+    return forwarded if forwarded is not None else {"pending": False}
+
+
+async def _forward_remote_approval_call(approval_id, path: str, request) -> Optional[dict]:
+    """An approval parked by a Remote Unsloth run is answered there; None if it is not one."""
+    try:
+        result = await remote_unsloth.forward_approval_call(
+            _external_http_client(),
+            approval_id,
+            current_account_id(),
+            path,
+            request.model_dump(exclude_none = True),
+        )
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code = 502, detail = f"Remote Unsloth unreachable: {exc}")
+    if result is None:
+        return None
+    status, content = result
+    if status != 200:
+        detail = content.get("detail") if isinstance(content, dict) else None
+        raise HTTPException(status_code = status, detail = detail or "Remote Unsloth refused")
+    return content
 
 
 @studio_router.get("/monitor")
@@ -24455,6 +24493,14 @@ async def generate_stream(
     backend = await asyncio.to_thread(get_inference_backend)
 
     if not backend.active_model_name:
+        if await asyncio.to_thread(_loaded_slot_ident):
+            raise HTTPException(
+                status_code = 400,
+                detail = (
+                    "The currently loaded model is not served by /generate/stream. "
+                    "Use POST /v1/chat/completions."
+                ),
+            )
         raise HTTPException(
             status_code = 400,
             detail = "No model loaded. Call POST /inference/load first.",
@@ -32585,6 +32631,35 @@ async def _proxy_to_external_provider(
             detail = "external_model is required when using an external provider.",
         )
 
+    if (
+        managed is None
+        and provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE
+        and studio_tool_loop
+        and _ui_events
+    ):
+        relay_client = await asyncio.to_thread(
+            ExternalProviderClient,
+            provider_type = provider_type,
+            base_url = base_url,
+            api_key = api_key,
+            api_type = api_type,
+            **({"extra_headers": extra_headers} if extra_headers else {}),
+        )
+        if extra_headers:
+            relay_client.set_header_context(payload.thread_id, model)
+        relay_headers = relay_client._chat_headers(payload.thread_id)
+        if await remote_unsloth.remote_runs_tools(_external_http_client(), base_url, relay_headers):
+            return _relay_to_remote_unsloth(
+                payload,
+                request,
+                client = relay_client,
+                headers = relay_headers,
+                base_url = base_url,
+                model = model,
+                current_subject = current_subject,
+            )
+        await relay_client.close()
+
     # Build messages, preserving multimodal content for vision providers
     from core.inference.providers import get_provider_info as _get_provider_info
 
@@ -33451,6 +33526,89 @@ async def _proxy_to_external_provider(
             "Cache-Control": "no-cache",
             "X-Accel-Buffering": "no",
         },
+    )
+
+
+def _relay_to_remote_unsloth(
+    payload: ChatCompletionRequest,
+    request: Request,
+    *,
+    client: ExternalProviderClient,
+    headers: dict,
+    base_url: str,
+    model: str,
+    current_subject: Optional[str],
+) -> StreamingResponse:
+    """The remote runs the tool loop; its frames reach this UI as if the model were local."""
+    body = remote_unsloth.relay_body(payload, model)
+    headers = {**headers, UI_STREAM_EVENTS_HEADER: "1"}
+    monitor_id = None
+    if not getattr(request.state, "skip_api_monitor", False):
+        monitor_id = api_monitor.start(
+            endpoint = request.url.path,
+            via_api_key = _request_used_api_key(request),
+            method = request.method,
+            model = model,
+            prompt = _monitor_prompt_from_messages(payload.messages),
+            subject = current_subject,
+        )
+    cancel_event = _external_cancel_event(request)
+    account_id = current_account_id()
+    approvals: list[str] = []
+
+    def _remember(approval_id: str) -> None:
+        approvals.append(approval_id)
+        remote_unsloth.remember_approval(approval_id, account_id, base_url, headers)
+
+    async def _stream():
+        # Closing the upstream request is the remote's Stop, so a local cancel only has to end this.
+        gen = _stop_on_cancel(
+            remote_unsloth.stream_remote_chat(
+                _external_http_client(), base_url, headers, body, client._stream_timeout
+            ),
+            cancel_event,
+        )
+        cancel_keys = tuple(key for key in (payload.cancel_id, payload.session_id) if key)
+        sent_done = False
+        try:
+            with _TrackedCancel.for_payload(cancel_event, payload, *cancel_keys, external = True):
+                async for line in gen:
+                    line = remote_unsloth.relay_sse_line(line, _remember)
+                    _monitor_openai_sse_line(monitor_id, line)
+                    if not _wants_stream_usage(payload) and _is_openai_usage_only_sse(line):
+                        continue
+                    yield f"{line}\n\n"
+                    if _is_openai_sse_done(line):
+                        sent_done = True
+            if not sent_done:
+                _monitor_openai_sse_line(monitor_id, "data: [DONE]")
+                yield "data: [DONE]\n\n"
+        except asyncio.CancelledError:
+            api_monitor.finish(monitor_id, "cancelled")
+            raise
+        except GeneratorExit:
+            api_monitor.finish(monitor_id, "cancelled")
+            raise
+        except Exception as exc:
+            logger.error("remote_unsloth.stream_error", error = str(exc))
+            api_monitor.fail(monitor_id, _friendly_error(exc))
+            error = {"error": {"message": _friendly_error(exc), "type": "server_error"}}
+            yield "data: " + json.dumps(error) + "\n\n"
+            yield "data: [DONE]\n\n"
+        finally:
+            cancel_event.set()
+            for approval_id in approvals:
+                remote_unsloth.forget_approval(approval_id)
+            try:
+                await gen.aclose()
+            except RuntimeError:
+                pass
+            await client.close()
+
+    return StreamingResponse(
+        _stream(),
+        media_type = "text/event-stream",
+        headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 
@@ -41112,23 +41270,6 @@ async def _openai_catalog_with_aliases(quant_pins: bool = False) -> list[dict]:
     return [o for o in objects if str(o.get("id", "")).lower() not in shadowed] + aliases
 
 
-def _unsloth_advertised_rows(rows: list) -> list:
-    """Stamp our own catalog with the Unsloth metadata block (unslothai/unsloth#20442).
-
-    A peer Studio reading ``/v1/models`` then learns this is Unsloth and which features it
-    offers, instead of having to guess from an OpenAI-shaped row. Additive only: every
-    OpenAI field is untouched, so a plain OpenAI client sees exactly what it saw before.
-    Any failure here returns the rows unchanged - a capability probe must never break a
-    model listing.
-    """
-    try:
-        from routes.unsloth_instance import decorate_catalog_rows
-        return decorate_catalog_rows(rows)
-    except Exception as exc:  # noqa: BLE001 - degrade to an unlabelled catalog
-        logger.debug("model catalog capability stamping skipped: %s", exc)
-        return rows
-
-
 # Some OpenAI-compatible clients (notably DEVONthink) probe ``/v1/models/``
 # literally and do not follow FastAPI's automatic slash redirect. Register the
 # slash form directly so model discovery reaches authentication and returns the
@@ -41145,18 +41286,16 @@ async def openai_list_models(
 
     Lists every model available on this server -- the loaded model(s) plus
     locally available (downloaded/cached) models -- not only what is resident in
-    memory. Each entry carries a clean public id and a ``loaded`` flag, plus an
-    ``unsloth`` block advertising this instance's capability surface (#20442).
+    memory. Each entry carries a clean public id and a ``loaded`` flag.
     """
     wanted = {m.strip() for m in (output_modalities or "").split(",")}
     if not wanted & {"all", "decisions"}:
-        rows = await _openai_catalog_with_aliases(quant_pins = True)
-        return {"object": "list", "data": _unsloth_advertised_rows(rows)}
+        return {"object": "list", "data": await _openai_catalog_with_aliases(quant_pins = True)}
     from routes.systemone import decision_model_objects
 
     data = [] if wanted == {"decisions"} else await _openai_catalog_with_aliases(quant_pins = True)
     data += await asyncio.to_thread(decision_model_objects)
-    return {"object": "list", "data": _unsloth_advertised_rows(data)}
+    return {"object": "list", "data": data}
 
 
 def _resident_gguf_quants() -> dict[str, str]:
@@ -46165,6 +46304,59 @@ def _inline_remote_image_url(
     return f"data:{mime};base64,{b64}", (len(b64) * 3) // 4
 
 
+# Chat clients resend every earlier image URL each turn; a fetched one must not spend the URL cap again.
+_REMOTE_IMAGE_CACHE: "collections.OrderedDict[str, tuple[float, str, int]]" = (
+    collections.OrderedDict()
+)
+_REMOTE_IMAGE_CACHE_MAX_CHARS = 64 * 1024 * 1024
+_REMOTE_IMAGE_CACHE_MAX_ENTRIES = 256
+_REMOTE_IMAGE_CACHE_TTL_S = 15 * 60
+_remote_image_cache_chars = 0
+_remote_image_cache_lock = threading.Lock()
+
+
+def _cached_remote_image(url: str) -> Optional[tuple[str, int]]:
+    global _remote_image_cache_chars
+    with _remote_image_cache_lock:
+        hit = _REMOTE_IMAGE_CACHE.pop(url, None)
+        if hit is None:
+            return None
+        now = time.monotonic()
+        if now - hit[0] > _REMOTE_IMAGE_CACHE_TTL_S:
+            _remote_image_cache_chars -= len(url) + len(hit[1])
+            return None
+        # Each use restarts the TTL, so a chat in use keeps its images.
+        _REMOTE_IMAGE_CACHE[url] = (now, hit[1], hit[2])
+        return hit[1], hit[2]
+
+
+def _remember_remote_image(url: str, data_url: str, size: int) -> None:
+    global _remote_image_cache_chars
+    chars = len(url) + len(data_url)
+    if chars > _REMOTE_IMAGE_CACHE_MAX_CHARS:
+        return
+    # The fetch accepts any 200 body; keep only one that decodes, so a retry refetches.
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(base64.b64decode(data_url.partition(",")[2]))) as img:
+            img.load()
+    except Exception:
+        return
+    with _remote_image_cache_lock:
+        old = _REMOTE_IMAGE_CACHE.pop(url, None)
+        if old is not None:
+            _remote_image_cache_chars -= len(url) + len(old[1])
+        _REMOTE_IMAGE_CACHE[url] = (time.monotonic(), data_url, size)
+        _remote_image_cache_chars += chars
+        while (
+            _remote_image_cache_chars > _REMOTE_IMAGE_CACHE_MAX_CHARS
+            or len(_REMOTE_IMAGE_CACHE) > _REMOTE_IMAGE_CACHE_MAX_ENTRIES
+        ):
+            key, (_, dropped, _) = _REMOTE_IMAGE_CACHE.popitem(last = False)
+            _remote_image_cache_chars -= len(key) + len(dropped)
+
+
 class _RemoteImageFetches:
     """One request's remote image budget: bytes, URL count and a shared deadline."""
 
@@ -46178,6 +46370,13 @@ class _RemoteImageFetches:
         scheme = _image_url_scheme(url)
         if not scheme:
             return url
+        cached = _cached_remote_image(url) if scheme == "https" else None
+        if cached is not None:
+            # Still spend bytes: they bound what the request inlines, fetched or not.
+            if cached[1] > self.remaining_bytes:
+                raise HTTPException(status_code = 400, detail = _REMOTE_IMAGE_FETCH_REFUSAL)
+            self.remaining_bytes -= cached[1]
+            return cached[0]
         # A zero max_bytes value means no limit to some fetch callers.
         if self.remaining_bytes <= 0 or self.remaining_fetches <= 0:
             raise HTTPException(
@@ -46193,6 +46392,7 @@ class _RemoteImageFetches:
             self.deadline = time.monotonic() + _REMOTE_IMAGE_REQUEST_DEADLINE_S
         data_url, spent = _inline_remote_image_url(url, scheme, self.remaining_bytes, self.deadline)
         self.remaining_bytes -= spent
+        _remember_remote_image(url, data_url, spent)
         return data_url
 
 
@@ -50895,42 +51095,6 @@ def _drop_empty_assistant_sentinels(messages: list[dict]) -> list[dict]:
     return out
 
 
-def _merge_user_content(a: Any, b: Any) -> Any:
-    """Join two user ``content`` values: strings with a blank line, else as concatenated parts."""
-    if isinstance(a, str) and isinstance(b, str):
-        if not a:
-            return b
-        if not b:
-            return a
-        return a + "\n\n" + b
-
-    def _parts(c: Any) -> list:
-        if c is None:
-            return []
-        if isinstance(c, str):
-            return [{"type": "text", "text": c}] if c else []
-        if isinstance(c, list):
-            return list(c)
-        return [{"type": "text", "text": str(c)}]
-
-    return _parts(a) + _parts(b)
-
-
-def _coalesce_consecutive_user_turns(messages: list[dict]) -> list[dict]:
-    """Merges adjacent user turns only, never assistant or tool; strict templates reject two in a row."""
-    out: list[dict] = []
-    for m in messages:
-        if m.get("role") == "user" and out and out[-1].get("role") == "user":
-            prev = dict(out[-1])
-            prev["content"] = _merge_user_content(prev.get("content"), m.get("content"))
-            if prev.get("name") != m.get("name"):
-                prev.pop("name", None)
-            out[-1] = prev
-            continue
-        out.append(m)
-    return out
-
-
 def _template_supports_tools(backend) -> bool:
     """Use passthrough, not supports_tools: folding would strip tools; unreadable backend returns True."""
     try:
@@ -51443,7 +51607,24 @@ def _build_openai_passthrough_body(
         # llama-server rejects both flags set true.
         body["continue_final_message"] = True
         body["add_generation_prompt"] = False
+        _size_resumed_thought_budget(body, llama_backend)
     return body
+
+
+async def _resize_resumed_thought_budget(body: dict, llama_backend, policy) -> None:
+    """After an overflow retry: truncate_middle can clip the resumed partial the budget was sized for."""
+    if policy == "truncate_middle" and body.get("continue_final_message"):
+        await asyncio.to_thread(_size_resumed_thought_budget, body, llama_backend)
+
+
+def _size_resumed_thought_budget(body: dict, llama_backend) -> None:
+    if llama_backend is None or not body.get("continue_final_message"):
+        return
+    budget = llama_backend._resumed_thought_budget(body["messages"], None)
+    if budget is None:
+        body.pop("thinking_budget_tokens", None)
+    else:
+        body["thinking_budget_tokens"] = budget
 
 
 async def _build_openai_passthrough_body_async(
@@ -51455,6 +51636,8 @@ async def _build_openai_passthrough_body_async(
         _request_has_image(payload)
         or _preserve_probe_pending(llama_backend)
         or is_ollama_manifest_ref(getattr(llama_backend, "model_identifier", None) or "")
+        # A resumed thought is tokenized against llama-server to size its budget.
+        or _continue_final_message(payload, thought = True)
     ):
         return await asyncio.to_thread(
             _build_openai_passthrough_body,
@@ -51809,6 +51992,7 @@ async def _openai_passthrough_stream_admitted(
                 and _apply_passthrough_truncation(err_text)
             ):
                 _truncate_budget -= 1
+                await _resize_resumed_thought_budget(body, llama_backend, _truncate_policy)
                 continue
             try:
                 await client.aclose()
@@ -52026,6 +52210,7 @@ async def _openai_passthrough_stream_admitted(
                         and _apply_passthrough_truncation(err_text)
                     ):
                         _truncate_budget -= 1
+                        await _resize_resumed_thought_budget(body, llama_backend, _truncate_policy)
                         send_task = _dispatch()
                         continue
 
@@ -52530,6 +52715,7 @@ async def _openai_passthrough_non_streaming_upstream(
                 and _apply_nonstream_truncation(resp.text)
             ):
                 _truncate_budget -= 1
+                await _resize_resumed_thought_budget(body, llama_backend, _truncate_policy)
                 continue
             api_monitor.fail(monitor_id, resp.text[:500])
             raise _openai_passthrough_error(resp.status_code, resp.text)
@@ -55000,6 +55186,7 @@ async def _generate_diffusion_image_run(
                         **_coalesced_recipe(result, index),
                         "generation_seconds": generation_seconds,
                         "generation_count": len(result["images"]),
+                        **({"warmup_render": True} if result.get("warmup_render") else {}),
                         "model": result.get("repo_id"),
                         **({"engine": result["engine"]} if result.get("engine") else {}),
                         # The BUILD the image came off, not just the repo id: a GGUF repo holds many quants, a dense load may be torchao-
@@ -57792,6 +57979,7 @@ async def _generate_openai_images(
         "batch_size": body.n,
         "generation_seconds": generation_seconds,
         "generation_count": len(result["images"]),
+        **({"warmup_render": True} if result.get("warmup_render") else {}),
         "model": result.get("repo_id"),
         # Same build record as /images/generate, so the gallery entry can name the GGUF quant and precision.
         "model_kind": result.get("model_kind"),

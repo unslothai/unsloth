@@ -25,7 +25,6 @@ export function useRagToolDisabled(): boolean {
     providerModelSupportsStudioTools(
       externalProvider?.providerType,
       externalSelection.modelId,
-      externalProvider?.id,
     ) !== true;
   return modelLoaded && (externalWithoutStudioTools || !supportsTools);
 }

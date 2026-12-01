@@ -17,7 +17,6 @@ import {
   listProviderModels,
   listProviderRegistry,
   migrateProviderApiKey,
-  probeRemoteUnslothCapabilities,
   updateProviderConfig,
 } from "./api/providers-api";
 import { normalizeCustomReasoningConfig } from "./custom-reasoning";
@@ -28,13 +27,6 @@ import {
   setProviderModelCatalog,
 } from "./model-catalog";
 import { learnModelDisplayNames } from "./model-display-names";
-import {
-  isRemoteUnslothProviderType,
-  pruneRemoteUnslothCapabilities,
-  remoteUnslothCapabilitiesFor,
-  remoteUnslothRecordFromProbe,
-  setRemoteUnslothCapabilities,
-} from "./remote-unsloth-capabilities";
 import {
   normalizeAutoCompactPercent,
   normalizeAutoCompactPercentByModel,
@@ -271,15 +263,6 @@ export async function syncExternalProvidersFromBackend(
 
   if (isCurrent && !isCurrent()) return existingProviders;
   pruneExternalProviderApiKeys(loadedConfigRows.map((config) => config.id));
-  // A recreated connection id must not inherit the answer its predecessor gave.
-  pruneRemoteUnslothCapabilities(loadedConfigRows.map((config) => config.id));
-  // The retry counters live here rather than in the capability store, so they need the
-  // same trim: a deleted connection would otherwise keep its counter for good.
-  for (const staleId of [...remoteCapabilityAttempts.keys()]) {
-    if (!loadedConfigRows.some((config) => config.id === staleId)) {
-      remoteCapabilityAttempts.delete(staleId);
-    }
-  }
   // Check the full server list, including switched-off connections. The selection can
   // outlive the provider in local storage if it was deleted before this tab opened.
   if (selected && !loadedConfigRows.some((config) => config.id === selected.providerId)) {
@@ -417,7 +400,6 @@ export async function syncExternalProvidersFromBackend(
 
   await settleTasksIfCurrent(backfillTasks, isCurrent);
   void refreshProviderModelCatalogs(syncedProviders, isCurrent);
-  void refreshRemoteUnslothCapabilities(syncedProviders, isCurrent);
   void tickNewlyListedModels(
     syncedProviders,
     registryRows.find((entry) => entry.provider_type === "openai_codex"),
@@ -660,9 +642,6 @@ async function tickNewlyListedModels(
 }
 
 const MODEL_CATALOG_TTL_MS = 24 * 60 * 60 * 1000;
-// How fresh a peer's capability handshake has to be before the composer may act on it.
-const REMOTE_CAPABILITIES_TTL_MS = 15 * 60 * 1000;
-const remoteCapabilityAttempts = new Map<string, number>();
 // Only the provider's own endpoint may write the per-type live catalog, not a gateway.
 const MODEL_CATALOG_PROVIDER_BASE_URLS: Record<string, string> = {
   openrouter: "https://openrouter.ai/api/v1",
@@ -693,41 +672,6 @@ export async function refreshModelsDevCatalog(isCurrent?: () => boolean): Promis
   } catch {
     // Offline: the bundled snapshot answers until the next sync.
     return false;
-  }
-}
-
-/**
- * Reads each Remote Unsloth connection's capability handshake (unslothai/unsloth#20442).
- *
- * The composer needs the answer before it can switch a control off honestly, so this runs from
- * the same sync as the model catalogs. A peer's feature surface changes when someone updates it,
- * not when this tab regains focus, hence the long TTL and the backoff on failures.
- */
-export async function refreshRemoteUnslothCapabilities(
-  providers: readonly ExternalProviderConfig[],
-  isCurrent?: () => boolean,
-): Promise<void> {
-  const remotes = providers.filter((provider) =>
-    isRemoteUnslothProviderType(provider.providerType),
-  );
-  if (remotes.length === 0) return;
-  const now = Date.now();
-  for (const provider of remotes) {
-    const known = remoteUnslothCapabilitiesFor(provider.id);
-    if (known && now - known.checkedAt < REMOTE_CAPABILITIES_TTL_MS) continue;
-    const attemptedAt = remoteCapabilityAttempts.get(provider.id);
-    if (!known && attemptedAt !== undefined && now - attemptedAt < RETRY_AFTER_MS) continue;
-    remoteCapabilityAttempts.set(provider.id, now);
-    try {
-      const probe = await probeRemoteUnslothCapabilities(provider.id);
-      if (isCurrent && !isCurrent()) return;
-      const record = remoteUnslothRecordFromProbe(probe);
-      if (!record) continue;
-      setRemoteUnslothCapabilities(provider.id, record);
-    } catch {
-      // Unreachable or unauthorized at the HTTP layer: keep what we knew and back off. The
-      // backend distinguishes those two; a transport failure here is not worth a toast.
-    }
   }
 }
 

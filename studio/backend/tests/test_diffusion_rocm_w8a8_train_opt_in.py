@@ -117,6 +117,12 @@ def test_preflight_fresh_int8_run_unchanged(rocm_preflight):
     assert common.training_precision_preflight_error("qwen-image", "int8") is None
 
 
+@pytest.mark.parametrize("family", ["minimax-h3", "minimax-h3-image"])
+def test_preflight_keeps_rocm_int8_refused_for_h3(rocm_preflight, family):
+    reason = common.training_precision_preflight_error(family, "int8")
+    assert reason is not None and _ROCM_MSG in reason
+
+
 def test_route_passes_the_resume_config_to_the_preflight():
     import ast
     import inspect
@@ -166,3 +172,24 @@ def test_cuda_w8a8_failure_still_falls_back_to_weight_only(int8_build, monkeypat
     assert run(False) is False and len(calls) == 1
     with pytest.raises(ValueError, match = "could not be built on this GPU"):
         run(False, fp16_amp = True)
+
+
+@pytest.mark.parametrize("opt_in", [True, False])
+def test_picker_offers_rocm_int8_where_start_accepts_it(rocm_preflight, dit_train_host, opt_in):
+    if not opt_in:
+        rocm_preflight.delenv(swap.ROCM_W8A8_TRAIN_ENV)
+    rocm_preflight.setattr(
+        common, "train_precision_modes", lambda: (["nf4", "bf16", "auto"], "auto")
+    )
+    infos = {i["name"]: i for i in common.family_train_infos()}
+    assert "qwen-image" in infos
+    for name, info in infos.items():
+        if name not in common._FLOW_TRAIN_FAMILIES:
+            continue
+        offered = "int8" in info["precision_modes"]
+        accepted = common.training_precision_preflight_error(name, "int8") is None
+        assert offered == accepted, name
+    assert ("int8" in infos["qwen-image"]["precision_modes"]) is opt_in
+    for h3 in ("minimax-h3", "minimax-h3-image"):
+        if h3 in infos:
+            assert "int8" not in infos[h3]["precision_modes"]

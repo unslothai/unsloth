@@ -613,6 +613,31 @@ def test_tiny_inputs_compile_what_a_real_480p_and_720p_decode_loads(cold, monkey
     )  # 720p hits tuned literal configs (5 more variants measured)
 
 
+def _triton_int_class(v: int):
+    jit = pytest.importorskip("triton.runtime.jit")
+    from triton.backends.compiler import BaseBackend
+    return jit.native_specialize_impl(BaseBackend, int(v), False, True, True)
+
+
+def test_a_shrunk_prebuild_input_keeps_the_pack_volume_specialisation(cold):
+    """Tiny input must specialise D*H*W as the real one does, or the manifest lists a binary never found."""
+    pytest.importorskip("triton")
+    mod = R._kernels()
+    w = (128, 128, 3, 3, 3)
+    seen = 0
+    for d, h, wd in ((1, 1, 3), (1, 1, 1), (1, 2, 2), (2, 2, 4), (1, 4, 4), (3, 5, 7), (2, 4, 8)):
+        x = (1, 128, d, h, wd)
+        vk = R._variant_key(mod, x, w, _O3, _O3, _O3, torch.bfloat16, False, True)
+        if not vk.startswith('["CBLOCKED_NCDHW"'):
+            continue
+        seen += 1
+        spec = R._spec(x, w, _O3, _O3, _O3, torch.bfloat16, False, True, 0)
+        tiny = R._shrink(mod, spec, vk)["x"]
+        real_m, tiny_m = d * h * wd, tiny[2] * tiny[3] * tiny[4]
+        assert _triton_int_class(tiny_m) == _triton_int_class(real_m), (x, tiny)
+    assert seen >= 5
+
+
 def test_cold_call_runs_miopen_and_queues_the_variant(cold):
     vae = _vae()
     R._STATE["mod"].calls = 0
@@ -680,6 +705,114 @@ def test_manifest_listed_variant_routes_and_matches(cold, monkeypatch):
         y = vae.conv(x)
     assert cold.calls == 1 and R.COUNTS["routed"] == 1
     assert torch.equal(y, F.conv3d(x, vae.conv.weight, vae.conv.bias, padding = 1))
+
+
+def _cold_variant(cold, monkeypatch):
+    monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
+    monkeypatch.setattr(R, "_child_device", lambda _t, _i: torch.device("cpu"))
+    vae = _vae()
+    R.install(vae)
+    R._merge_manifest(R._manifest_path(), selfcheck = {R._sc_key(R._kernels(), torch.bfloat16): True})
+    return vae
+
+
+def test_an_out_of_memory_skip_never_exhausts_the_variant(cold, monkeypatch):
+    vae = _cold_variant(cold, monkeypatch)
+    x = _x((1, 8, 3, 6, 6))
+    for attempt in range(MAX := R.MAX_ATTEMPTS + 2):
+        with torch.no_grad():
+            vae.conv(x)
+        assert R._kick() is True, f"attempt {attempt + 1}/{MAX} was never handed to a child"
+        job = cold.kicks[-1]
+        assert job["specs"], job
+        cold.fail = torch.OutOfMemoryError("HIP out of memory")
+        R._prebuild_child(job)
+        cold.fail = None
+        R._child_exit(0)
+    assert not R._read_manifest(R._manifest_path()).get("keys")
+
+
+def test_a_self_check_out_of_memory_never_exhausts_the_self_check(cold, monkeypatch):
+    monkeypatch.setattr(R, "DEFAULT_ON_VAES", ("Module",))
+    monkeypatch.setattr(R, "_child_device", lambda _t, _i: torch.device("cpu"))
+    in_child = [False]
+    real = R._selfcheck
+
+    def selfcheck(*a, **k):
+        if in_child[0]:
+            raise torch.OutOfMemoryError("HIP out of memory")
+        return real(*a, **k)
+
+    monkeypatch.setattr(R, "_selfcheck", selfcheck)
+    vae = _vae()
+    R.install(vae)
+    x = _x((1, 8, 3, 6, 6))
+    for attempt in range(MAX := R.MAX_ATTEMPTS + 2):
+        with torch.no_grad():
+            vae.conv(x)
+        assert R._kick() is True, f"attempt {attempt + 1}/{MAX} was never handed to a child"
+        job = cold.kicks[-1]
+        assert job["selfcheck"] == ["bfloat16"], job
+        in_child[0] = True
+        try:
+            R._prebuild_child(job)
+            exitcode = 0
+        except Exception:
+            exitcode = 1
+        in_child[0] = False
+        R._child_exit(exitcode)
+    assert not R._read_manifest(R._manifest_path()).get("selfcheck")
+
+
+def test_unload_restores_the_attempt_budget(cold, monkeypatch):
+    vae = _cold_variant(cold, monkeypatch)
+    x = _x((1, 8, 3, 6, 6))
+    for _ in range(R.MAX_ATTEMPTS):
+        with torch.no_grad():
+            vae.conv(x)
+        assert R._kick() is True
+        R._child_exit(-11)
+    with torch.no_grad():
+        vae.conv(x)
+    assert not any(not k.startswith("selfcheck|") for k in R._PENDING)
+    R.cancel_pending()
+    with torch.no_grad():
+        vae.conv(x)
+    assert R._kick() is True and cold.kicks[-1]["specs"]
+
+
+def test_a_variant_built_on_one_gfx_target_is_not_ready_on_another(cold, monkeypatch):
+    archs = {0: "gfx1151:xnack-", 1: "gfx1100"}
+    current = [0]
+    monkeypatch.setenv(R.ENABLE_ENV, "1")
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: current[0])
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda i = None, *_a: types.SimpleNamespace(
+            gcnArchName = archs[current[0] if i is None else int(i)]
+        ),
+    )
+    monkeypatch.setattr(R, "_child_device", lambda _t, _i: torch.device("cpu"))
+    vae = _vae()
+    R.install(vae)
+    x = _x((1, 8, 3, 6, 6))
+    for _ in range(2):
+        with torch.no_grad():
+            vae.conv(x)
+        assert R._kick() is True
+        R._prebuild_child(cold.kicks[-1])
+        R._child_exit(0)
+    with torch.no_grad():
+        vae.conv(x)
+    routed = R.COUNTS["routed"]
+    assert routed == 1
+    current[0] = 1
+    R._DEVICE_OK.clear()
+    R._VKEYS.clear()  # CPU stand-ins share an index; real cards key calls apart.
+    with torch.no_grad():
+        vae.conv(x)
+    assert R.COUNTS["routed"] == routed, "card 1 ran a variant only card 0's target has"
 
 
 def test_failed_child_selfcheck_keeps_miopen(cold, monkeypatch):

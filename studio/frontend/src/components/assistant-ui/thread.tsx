@@ -7147,7 +7147,6 @@ const ComposerToolsMenu: FC<{
       providerModelSupportsStudioTools(
         selectedExternalProvider?.providerType,
         externalSelection?.modelId,
-        selectedExternalProvider?.id,
       ) !== true) ||
     incognito;
   const { projects } = useChatProjects();

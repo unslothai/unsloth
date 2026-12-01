@@ -354,7 +354,7 @@ import type {
   OpenAIReasoningContentPart,
   ProviderCompactionContentPart,
 } from "../types/api";
-import { modelReadsSamplingSeed, type ChatModelRow } from "../types/runtime";
+import { modelReadsSamplingSeed } from "../types/runtime";
 import { loadFallbackNotice } from "../utils/mmproj-fallback";
 import {
   getStoredChatThread,
@@ -4491,19 +4491,11 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             ),
           },
         );
-        const defaultModel: ChatModelRow = {
-          id: DEFAULT_CHAT_MODEL_REPO,
-          name: loadResp.display_name ?? DEFAULT_CHAT_MODEL_LABEL,
-          isVision: loadResp.is_vision ?? false,
-          isLora: false,
-          isGguf: true,
-          isMlx: false,
-          isAudio: false,
-          hasAudioInput: false,
-        };
-        if (!store.models.some((m) => m.id === DEFAULT_CHAT_MODEL_REPO)) {
-          store.setModels([...store.models, defaultModel]);
-        }
+        syncModelCapabilities(DEFAULT_CHAT_MODEL_REPO, {
+          ...loadResp,
+          display_name: loadResp.display_name ?? DEFAULT_CHAT_MODEL_LABEL,
+          is_gguf: loadResp.is_gguf ?? true,
+        });
         useChatRuntimeStore.setState({
           ...loadedContextFields(loadResp),
           supportsReasoning: loadResp.supports_reasoning ?? false,
@@ -4922,7 +4914,6 @@ export function createOpenAIStreamAdapter(
             providerModelSupportsStudioTools(
               researchExternalProvider?.providerType,
               researchExternalSelection.modelId,
-              researchExternalProvider?.id,
             ) !== true)
         ) {
           throw new Error(
@@ -5382,7 +5373,6 @@ export function createOpenAIStreamAdapter(
         providerModelSupportsStudioTools(
           externalProvider?.providerType,
           externalSelection?.modelId,
-          externalProvider?.id,
         ) === true;
 
       const supportsStudioToolsForThisTurn = isExternalRequest
@@ -5798,7 +5788,6 @@ export function createOpenAIStreamAdapter(
           externalSupportsVision: providerModelSupportsVision(
             externalProvider?.providerType,
             externalSelection?.modelId,
-            externalProvider?.id,
           ),
           externalModelLabel: externalSelection?.modelId ?? null,
           loadedIsMultimodal: runtime.loadedIsMultimodal,

@@ -24,12 +24,12 @@ test("a provider the registry stopped listing loses its capability", () => {
   setProviderModelCapabilities("openai", {
     [PROVIDER_CAPABILITY_WILDCARD]: { studio_tools: true },
   });
-  assert.equal(providerModelSupportsStudioTools("llama_cpp", "any-gguf", null), true);
+  assert.equal(providerModelSupportsStudioTools("llama_cpp", "any-gguf"), true);
 
   pruneProviderModelCapabilities(["openai"]);
 
-  assert.equal(providerModelSupportsStudioTools("llama_cpp", "any-gguf", null), null);
-  assert.equal(providerModelSupportsStudioTools("openai", "gpt-5.4", null), true);
+  assert.equal(providerModelSupportsStudioTools("llama_cpp", "any-gguf"), null);
+  assert.equal(providerModelSupportsStudioTools("openai", "gpt-5.4"), true);
 });
 
 test("an empty registry clears everything rather than freezing it", () => {
@@ -40,7 +40,7 @@ test("an empty registry clears everything rather than freezing it", () => {
   // Clearing is the safe direction: an unknown capability reads as not capable.
   pruneProviderModelCapabilities([]);
 
-  assert.equal(providerModelSupportsStudioTools("vllm", "m", null), null);
+  assert.equal(providerModelSupportsStudioTools("vllm", "m"), null);
 });
 
 test("a row that stops declaring the capability is corrected in place", () => {
@@ -51,7 +51,7 @@ test("a row that stops declaring the capability is corrected in place", () => {
   setProviderModelCapabilities("ollama", {});
   pruneProviderModelCapabilities(["ollama"]);
 
-  assert.equal(providerModelSupportsStudioTools("ollama", "llama4", null), null);
+  assert.equal(providerModelSupportsStudioTools("ollama", "llama4"), null);
 });
 
 test("pruning a registry that lists everything changes nothing", () => {
@@ -61,5 +61,5 @@ test("pruning a registry that lists everything changes nothing", () => {
 
   pruneProviderModelCapabilities(["gemini", "openai", "anthropic"]);
 
-  assert.equal(providerModelSupportsStudioTools("gemini", "gemini-3-pro", null), true);
+  assert.equal(providerModelSupportsStudioTools("gemini", "gemini-3-pro"), true);
 });

@@ -274,13 +274,6 @@ import {
 import { codeToolCanRun } from "./api/code-tool-placement";
 import { modelCatalogVersion, subscribeModelCatalog } from "./model-catalog";
 import {
-  remoteUnslothCapabilitiesVersion,
-  remoteUnslothThinkingGate,
-  remoteUnslothToolsGate,
-  remoteUnslothVisionGate,
-  subscribeRemoteUnslothCapabilities,
-} from "./remote-unsloth-capabilities";
-import {
   type CompositionEvent,
   type ClipboardEvent,
   type DragEvent as ReactDragEvent,
@@ -966,46 +959,19 @@ export function SharedComposer({
     (s) => s.lastOpenRouterChosenModel,
   );
   useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
-  // The handshake can land after the composer rendered; a control that was greyed out because
-  // nothing was known has to light up when the instance answers (#20442).
-  useSyncExternalStore(
-    subscribeRemoteUnslothCapabilities,
-    remoteUnslothCapabilitiesVersion,
-  );
   const externalSelection = parseExternalModelId(checkpoint);
   const isExternalModel = externalSelection !== null;
   const selectedExternalProvider =
     externalSelection != null
       ? externalProviders.find((p) => p.id === externalSelection.providerId)
       : undefined;
-  const remoteConnectionId = externalSelection?.providerId ?? null;
-  // What the peer instance itself said, rather than what a vendor default implies. `allowed`
-  // stays null until a handshake arrives, so nothing here changes shape for other providers.
-  const remoteToolsGate = remoteUnslothToolsGate(
-    selectedExternalProvider?.providerType,
-    remoteConnectionId,
-  );
-  const remoteThinkingGate = remoteUnslothThinkingGate(
-    selectedExternalProvider?.providerType,
-    remoteConnectionId,
-  );
-  const remoteVisionGate = remoteUnslothVisionGate(
-    selectedExternalProvider?.providerType,
-    remoteConnectionId,
-  );
-  const remoteToolsRefused = remoteToolsGate.allowed === false;
-  // The same sentence explains every tool control that had to be turned off for this peer.
-  const remoteToolsTitle = remoteToolsRefused ? remoteToolsGate.reason : undefined;
   const imageUnavailableReason = getImageInputUnavailableReason({
     activeModel,
     isExternalModel,
     externalSupportsVision: providerModelSupportsVision(
       selectedExternalProvider?.providerType,
       externalSelection?.modelId,
-      remoteConnectionId,
     ),
-    externalRefusalReason:
-      remoteVisionGate.allowed === false ? remoteVisionGate.reason : null,
     externalModelLabel: externalSelection?.modelId ?? null,
     loadedIsMultimodal,
     modelLoaded,
@@ -1047,11 +1013,8 @@ export function SharedComposer({
     externalReasoningCaps?.supportsReasoningOff ?? supportsReasoningOff;
   const effectiveReasoningEffortLevels =
     externalReasoningCaps?.reasoningEffortLevels ?? reasoningEffortLevels;
-  const remoteThinkingRefused = remoteThinkingGate.allowed === false;
   const effectiveSupportsReasoning =
-    remoteThinkingRefused
-      ? false
-      : (externalReasoningCaps?.supportsReasoning ?? supportsReasoning);
+    externalReasoningCaps?.supportsReasoning ?? supportsReasoning;
   const reasoningLockedOn =
     effectiveSupportsReasoning &&
     (effectiveReasoningAlwaysOn || !effectiveSupportsReasoningOff);
@@ -1072,13 +1035,10 @@ export function SharedComposer({
     effectiveReasoningEnabled && displayedEffort !== "none";
   const reasoningDisabled =
     !modelLoaded || !(effectiveSupportsReasoning || supportsPreserveThinking);
-  // A refused control stays on screen and disabled: the instance was asked, and its answer is
-  // worth reading, rather than the pill quietly vanishing as if thinking never existed.
   const showReasoningControl =
     effectiveSupportsReasoning ||
     effectiveReasoningAlwaysOn ||
-    supportsPreserveThinking ||
-    remoteThinkingRefused;
+    supportsPreserveThinking;
   const isEffort =
     effectiveReasoningStyle === "reasoning_effort" ||
     effectiveReasoningStyle === "enable_thinking_effort";
@@ -1127,18 +1087,15 @@ export function SharedComposer({
   // Gemini backend silently drops.
   const isGeminiImageTier =
     isExternalGemini && supportsBuiltinImageGeneration;
-  // A peer that refused tools drops Search from the request silently, so the pill goes off with it.
   const searchDisabled =
-    remoteToolsRefused ||
-    (modelLoaded &&
-      (isGeminiImageTier
-        ? !supportsBuiltinWebSearch
-        : !(supportsTools || supportsBuiltinWebSearch)));
+    modelLoaded &&
+    (isGeminiImageTier
+      ? !supportsBuiltinWebSearch
+      : !(supportsTools || supportsBuiltinWebSearch));
   const externalUsesStudioTools =
     providerModelSupportsStudioTools(
       selectedExternalProvider?.providerType,
       externalSelection?.modelId,
-      remoteConnectionId,
     ) === true;
   const canRunCode = isExternalModel
     ? codeToolCanRun({
@@ -1152,7 +1109,6 @@ export function SharedComposer({
       })
     : supportsTools;
   const codeDisabled =
-    remoteToolsRefused ||
     (modelLoaded && (isGeminiImageTier || !canRunCode)) ||
     imageModeDisablesCode;
   // Images pill: the provider's own image generation on OpenAI cloud Responses-API models and the
@@ -2677,7 +2633,6 @@ export function SharedComposer({
     chatWithFiles: (
       <DropdownMenuItem
         disabled={ragDisabled}
-        title={remoteToolsTitle}
         className={
           ragEnabled && !ragDisabled ? "text-primary font-medium" : undefined
         }
@@ -2700,12 +2655,7 @@ export function SharedComposer({
     ),
     mcp: (
       <DropdownMenuItem
-        // MCP servers live here, so the peer's own `mcp` flag is not the gate; what it has to do
-        // is accept the tool calls those servers produce (#20442). Only a Remote Unsloth peer gets
-        // this path: for every other saved connection MCP stays off as it was before, however that
-        // vendor advertises Studio tools.
-        disabled={!supportsTools && remoteToolsGate.allowed !== true}
-        title={remoteToolsTitle}
+        disabled={!supportsTools}
         className={mcpEnabledForChat ? "text-primary font-medium" : undefined}
         onSelect={() => setMcpEnabledForChat(!mcpEnabledForChat)}
       >
@@ -3120,7 +3070,6 @@ export function SharedComposer({
             <button
               type="button"
               disabled={searchDisabled}
-              title={remoteToolsTitle}
               onClick={() => {
                 const next = !toolsEnabled;
                 setToolsEnabled(next);
@@ -3146,7 +3095,6 @@ export function SharedComposer({
             <button
               type="button"
               disabled={codeDisabled}
-              title={remoteToolsTitle}
               onClick={() => setCodeToolsEnabled(!codeToolsEnabled)}
               className="composer-pill-btn"
               data-pill-label="Tools"
@@ -3347,8 +3295,7 @@ export function SharedComposer({
                     <button
                       ref={triggerRef}
                       type="button"
-                      disabled={reasoningDisabled || remoteThinkingRefused}
-                      title={remoteThinkingRefused ? remoteThinkingGate.reason : undefined}
+                      disabled={reasoningDisabled}
                       className="unsloth-thinking-pill"
                       data-pill-label="Thinking settings"
                       data-active={thinkingActiveLook ? "true" : "false"}
@@ -3490,16 +3437,12 @@ export function SharedComposer({
               ) : (
                 <button
                   type="button"
-                  disabled={reasoningDisabled || reasoningLockedOn || remoteThinkingRefused}
-                  aria-disabled={
-                    reasoningDisabled || reasoningLockedOn || remoteThinkingRefused
-                  }
+                  disabled={reasoningDisabled || reasoningLockedOn}
+                  aria-disabled={reasoningDisabled || reasoningLockedOn}
                   title={
-                    remoteThinkingRefused
-                      ? remoteThinkingGate.reason
-                      : reasoningLockedOn
-                        ? "This model requires reasoning to stay on."
-                        : undefined
+                    reasoningLockedOn
+                      ? "This model requires reasoning to stay on."
+                      : undefined
                   }
                   onClick={() => {
                     if (reasoningLockedOn) return;

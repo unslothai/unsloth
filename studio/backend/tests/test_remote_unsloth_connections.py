@@ -1,433 +1,279 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Remote Unsloth connections (unslothai/unsloth#20442): handshake + client reading it.
-
-Covers both halves of the contract - what an instance advertises and what a peer concludes
-from it - because a mismatch there is exactly how a remote instance ends up looking like a
-generic llama.cpp server again.
-"""
+"""Remote Unsloth connections run tools on the remote and relay its frames (unslothai/unsloth#20442)."""
 
 from __future__ import annotations
 
-import asyncio
 import json
+import sys
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
 
 import httpx
-import pytest
+from starlette.requests import Request
 
-from core.inference.provider_model_capabilities import (
-    MODEL_CAPABILITY_PROVIDERS,
-    provider_model_capabilities,
-)
-from core.inference.providers import PROVIDER_REGISTRY, list_available_providers
-from core.inference.remote_unsloth import (
-    PROBE_ADVERTISED,
-    PROBE_NO_HANDSHAKE,
-    PROBE_UNAUTHORIZED,
-    PROBE_UNREACHABLE,
-    CAPABILITIES_URL_PATH,
-    MODEL_ROW_KEY,
-    PROBED_ENDPOINTS,
-    PROTOCOL_VERSION,
-    REMOTE_CAPABILITIES,
-    REMOTE_UNSLOTH_PROVIDER_TYPE,
-    capability_names,
-    decorate_model_rows,
-    handshake_url,
-    normalize_capabilities,
-    normalize_handshake,
-    probe_remote_instance_status,
-    remote_unsloth_model_capabilities,
-)
-from routes.unsloth_instance import advertised_endpoints, build_handshake
+import routes.inference as ri
+from core.inference import remote_unsloth
+from core.inference.browser_agent import BROWSER_TOOL_NAMES
+from models.inference import ChatCompletionRequest
 
-# keys old cached frontends read off every registry row; do not drop or rename
-LEGACY_REGISTRY_KEYS = frozenset(
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_external_provider_sampling_over_the_wire import _run, _Server  # noqa: E402
+
+_BROWSER_TOOL = sorted(BROWSER_TOOL_NAMES)[0]
+_HANDSHAKE = remote_unsloth.build_handshake(studio_version = "test", tools = True)
+_FRAMES = [
     {
-        "provider_type",
-        "display_name",
-        "base_url",
-        "default_models",
-        "model_capabilities",
-        "supports_streaming",
-        "supports_vision",
-        "supports_tool_calling",
-        "model_list_mode",
-        "auth_kind",
-        "base_url_editable",
-        "model_ids_editable",
-    }
-)
+        "type": "tool_start",
+        "tool_name": "python",
+        "approval_id": "appr-1",
+        "awaiting_confirmation": True,
+    },
+    {
+        "type": "tool_output",
+        "tool_name": "python",
+        "output": "4\n",
+        "browser_action": {"kind": "open"},
+    },
+    {"type": "tool_end", "tool_name": "python", "result": "4"},
+    {"choices": [{"index": 0, "delta": {"content": "The answer\u2028is 4."}}]},
+    {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+]
 
 
-def _registry_row() -> dict:
-    entry = next(
-        row
-        for row in list_available_providers(include_hidden = True)
-        if row["provider_type"] == REMOTE_UNSLOTH_PROVIDER_TYPE
-    )
-    return entry
+def _remote_handler(handshake):
+    class _Remote(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args, **kwargs) -> None:
+            return
+
+        def _send(self, status: int, body: bytes, content_type: str) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path == remote_unsloth.CAPABILITIES_PATH and handshake is not None:
+                self._send(200, json.dumps(handshake).encode(), "application/json")
+            else:
+                self._send(404, b'{"detail":"Not Found"}', "application/json")
+
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length) or b"{}")
+            body["_headers"] = {k.lower(): v for k, v in self.headers.items()}
+            body["_path"] = self.path
+            self.server.recorded.append(body)  # type: ignore[attr-defined]
+            if self.path == "/api/inference/tool-confirm":
+                self._send(200, b'{"resolved":true}', "application/json")
+                return
+            frames = _FRAMES if body.get("enable_tools") else _FRAMES[3:]
+            # Unescaped U+2028 as a JSON serializer may send it, and the heartbeat a long tool sends.
+            sse = ": tool-heartbeat\n\n" + "".join(
+                f"data: {json.dumps(f, ensure_ascii = False)}\n\n" for f in frames
+            )
+            sse += "data: [DONE]\n\n"
+            self._send(200, sse.encode(), "text/event-stream")
+
+    return _Remote
 
 
-def test_registry_row_is_a_self_hosted_preset():
-    info = PROVIDER_REGISTRY[REMOTE_UNSLOTH_PROVIDER_TYPE]
-    assert info["display_name"] == "Remote Unsloth"
-    # The remote host runs Studio's own tool loop, so local tools stay on for its models.
-    assert info["studio_tools"] is True
-    assert info["model_list_mode"] == "remote"
-    assert LEGACY_REGISTRY_KEYS <= set(_registry_row())
+def _request(ui_events: bool = True) -> Request:
+    async def receive() -> dict:
+        return {"type": "http.disconnect"}
 
-
-def test_registry_row_stays_hidden_until_bundles_know_it():
-    """Same rule as llama.cpp/vLLM/Ollama: the frontend preset renders it, not the row."""
-    visible = {row["provider_type"] for row in list_available_providers()}
-    assert REMOTE_UNSLOTH_PROVIDER_TYPE not in visible
-    assert _registry_row()["hidden"] is True
-
-
-def test_handshake_advertises_every_known_flag_as_a_bool():
-    body = build_handshake(route_paths = ["/v1/models"], probe_live = False)
-    assert body["object"] == "unsloth.instance.capabilities"
-    assert body["protocol_version"] == PROTOCOL_VERSION
-    assert set(body["capabilities"]) == set(REMOTE_CAPABILITIES)
-    assert all(isinstance(v, bool) for v in body["capabilities"].values())
-    assert body["capability_names"] == capability_names(body["capabilities"])
-    assert set(body["endpoints"]) == set(PROBED_ENDPOINTS)
-
-
-def test_endpoint_advertisement_reads_the_mounted_routes():
-    endpoints = advertised_endpoints(["/v1/models", "/v1/embeddings"])
-    assert endpoints["/v1/models"] is True
-    # Absent must read False: an unknown endpoint cannot be advertised as available.
-    assert endpoints["/v1/responses"] is False
-
-
-def test_a_failing_probe_cannot_fail_the_handshake(monkeypatch):
-    """One broken subsystem downgrades its own flag; it never 500s the capability list."""
-
-    def _boom(dotted: str) -> bool:
-        if dotted.endswith("studio_tool_loop"):
-            raise RuntimeError("sandboxed probe exploded")
-        return True
-
-    monkeypatch.setattr("routes.unsloth_instance._module_present", _boom)
-    body = build_handshake(route_paths = [], probe_live = False)
-    assert body["capabilities"]["tools"] is False
-    assert body["capabilities"]["rag"] is True
-    assert "tools" in body["probe_errors"]
-    assert "RuntimeError" in body["probe_errors"]["tools"]
-
-
-def test_normalize_capabilities_is_total_and_drops_unknown_names():
-    normalized = normalize_capabilities({"tools": 1, "mcp": None, "quantum_teleport": True})
-    assert set(normalized) == set(REMOTE_CAPABILITIES)
-    assert normalized["tools"] is True and normalized["mcp"] is False
-    assert "quantum_teleport" not in normalized
-
-
-@pytest.mark.parametrize(
-    "junk",
-    [
-        None,
-        [],
-        {},
-        {"object": "list", "data": []},  # an OpenAI-shaped body is not our handshake
-        {"object": "unsloth.instance.capabilities"},  # no protocol version
-        {"object": "unsloth.instance.capabilities", "protocol_version": True},
-        {"object": "unsloth.instance.capabilities", "protocol_version": 0},
-    ],
-)
-def test_normalize_handshake_rejects_anything_that_is_not_one(junk):
-    assert normalize_handshake(junk) is None
-
-
-def test_normalize_handshake_reports_flags_it_does_not_know():
-    """A newer remote must not silently confuse an older reader."""
-    payload = build_handshake(route_paths = ["/v1/models"], probe_live = False)
-    payload["capabilities"]["warp_drive"] = True
-    result = normalize_handshake(payload)
-    assert result is not None
-    assert "warp_drive" not in result["capabilities"]
-    assert result["unknown_capabilities"] == ["warp_drive"]
-
-
-def test_decorating_model_rows_is_additive_only():
-    row = {
-        "id": "qwen3-14b",
-        "object": "model",
-        "created": 1,
-        "owned_by": "unsloth",
-        "loaded": True,
-    }
-    stamped = decorate_model_rows([row, "junk"], capabilities = {"tools": True, "rag": False})[0]
-    for key, value in row.items():
-        assert stamped[key] == value, "OpenAI fields must not change"
-    assert stamped[MODEL_ROW_KEY]["protocol_version"] == PROTOCOL_VERSION
-    assert stamped[MODEL_ROW_KEY]["capabilities"] == ["tools"]
-
-
-def test_rows_a_server_never_stamped_are_not_credited():
-    models = [{"id": "plain-model"}, {"id": ""}, 42]
-    assert remote_unsloth_model_capabilities(models) == []
-
-
-def test_stamped_rows_map_onto_the_provider_capability_shape():
-    rows = decorate_model_rows(
-        [{"id": "qwen3-14b", "input_modalities": ["text", "image"], "max_output_tokens": 8192}],
-        capabilities = {"tools": True, "mcp": True, "rag": False},
-    )
-    entries = provider_model_capabilities(REMOTE_UNSLOTH_PROVIDER_TYPE, rows)
-    assert entries == [
+    headers = [(b"content-type", b"application/json")]
+    if ui_events:
+        headers.append((b"x-unsloth-events", b"1"))
+    return Request(
         {
-            "id": "qwen3-14b",
-            "input_modalities": ["text", "image"],
-            "max_output_tokens": 8192,
-            "supported_parameters": ["mcp", "tools"],
-        }
-    ]
-    from models.providers import ProviderModelCapabilityInfo
-
-    assert ProviderModelCapabilityInfo(**entries[0]).id == "qwen3-14b"
-
-
-def test_remote_unsloth_is_capability_probed():
-    assert REMOTE_UNSLOTH_PROVIDER_TYPE in MODEL_CAPABILITY_PROVIDERS
+            "type": "http",
+            "method": "POST",
+            "path": "/api/inference/chat/completions",
+            "headers": headers,
+            "query_string": b"",
+        },
+        receive,
+    )
 
 
-@pytest.mark.parametrize(
-    ("base_url", "expected"),
-    [
-        # A connection stores the OpenAI base, so the handshake hangs off its root.
-        ("http://192.168.1.20:8888/v1", "http://192.168.1.20:8888/v1/unsloth/capabilities"),
-        ("http://192.168.1.20:8888/v1/", "http://192.168.1.20:8888/v1/unsloth/capabilities"),
-        ("https://studio.example.com", "https://studio.example.com/v1/unsloth/capabilities"),
-        ("https://studio.example.com/", "https://studio.example.com/v1/unsloth/capabilities"),
-    ],
-)
-def test_handshake_url_works_from_a_v1_or_a_root_base(base_url, expected):
-    assert handshake_url(base_url) == expected
-
-
-async def _probe_with(handler):
-    """One probe against a mocked transport; the client is closed by the context manager."""
-    async with httpx.AsyncClient(transport = httpx.MockTransport(handler)) as client:
-        _, handshake = await probe_remote_instance_status(
-            "http://peer.local/v1", "sk-unsloth-x", client = client
-        )
-        return handshake
-
-
-def test_probe_reads_a_live_handshake():
-    body = build_handshake(route_paths = ["/v1/models"], studio_version = "2026.11.30")
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == CAPABILITIES_URL_PATH
-        assert request.headers["authorization"] == "Bearer sk-unsloth-x"
-        return httpx.Response(200, json = body)
-
-    result = asyncio.run(_probe_with(handler))
-    assert result is not None
-    assert result["protocol_version"] == PROTOCOL_VERSION
-    assert result["studio_version"] == "2026.11.30"
-    assert set(result["capabilities"]) == set(REMOTE_CAPABILITIES)
-
-
-@pytest.mark.parametrize(
-    "response",
-    [
-        None,  # transport error
-        httpx.Response(404, text = "not found"),  # pre-handshake build
-        httpx.Response(401, text = "unauthorized"),
-        httpx.Response(200, text = "<html>cloudflare</html>"),  # a proxy's page
-    ],
-)
-def test_probe_returns_none_when_there_is_no_usable_handshake(response):
-    def handler(request: httpx.Request) -> httpx.Response:
-        if response is None:
-            raise httpx.ConnectError("nothing listening")
-        return response
-
-    assert asyncio.run(_probe_with(handler)) is None
-
-
-async def _probe_status_with(handler):
-    async with httpx.AsyncClient(transport = httpx.MockTransport(handler)) as client:
-        return await probe_remote_instance_status(
-            "http://peer.local/v1", "sk-unsloth-x", client = client
-        )
-
-
-@pytest.mark.parametrize(
-    ("response", "expected"),
-    [
-        (None, PROBE_UNREACHABLE),
-        (httpx.Response(404, text = "not found"), PROBE_NO_HANDSHAKE),
-        (httpx.Response(401, text = "unauthorized"), PROBE_UNAUTHORIZED),
-        (httpx.Response(403, text = "forbidden"), PROBE_UNAUTHORIZED),
-        (httpx.Response(200, text = "<html>cloudflare</html>"), PROBE_NO_HANDSHAKE),
-    ],
-)
-def test_probe_status_says_why_there_is_no_handshake(response, expected):
-    """``None`` cannot tell the UI what to say.
-
-    An older peer is fine to keep using, a dead host is not, and a key that does not work needs
-    fixing first - so the reason has to survive the probe instead of collapsing into one value.
-    """
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if response is None:
-            raise httpx.ConnectError("nothing listening")
-        return response
-
-    status, handshake = asyncio.run(_probe_status_with(handler))
-    assert handshake is None
-    assert status == expected
-
-
-def test_probe_status_reports_an_advertised_peer():
-    body = build_handshake(route_paths = [], probe_live = False)
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json = body)
-
-    status, handshake = asyncio.run(_probe_status_with(handler))
-    assert status == PROBE_ADVERTISED
-    assert handshake is not None and handshake["protocol_version"] == PROTOCOL_VERSION
-
-
-def _saved_connection_probe(
-    monkeypatch,
-    provider_row,
-    status,
-    handshake = None,
+def _chat(
+    provider_type: str,
+    handshake = _HANDSHAKE,
+    ui_events: bool = True,
+    **fields,
 ):
-    """Drives the saved-connection route directly: the point is its contract, not its wiring."""
-    from fastapi import HTTPException
-
-    from routes import providers as providers_routes
-
-    providers_routes._remote_capabilities_cache.clear()
-    monkeypatch.setattr(providers_routes, "_own_provider_or_error", lambda pid: provider_row)
-    monkeypatch.setattr(providers_routes, "validate_provider_base_url", lambda url: url)
-    monkeypatch.setattr(
-        providers_routes, "resolve_provider_api_key_or_400", lambda *args, **kwargs: ""
-    )
-    calls = {"count": 0}
-
-    async def _probe(
-        base_url,
-        api_key = None,
-        timeout = 8.0,
-    ):
-        calls["count"] += 1
-        return status, handshake
-
-    monkeypatch.setattr(providers_routes, "probe_remote_instance_status", _probe)
-    try:
-        body = asyncio.run(
-            providers_routes.read_remote_unsloth_capabilities("conn-1", "subject", False)
+    remote_unsloth._probe_cache.clear()
+    frames: list[dict] = []
+    raw: list[str] = []
+    with _Server(handler = _remote_handler(handshake)) as server:
+        payload = ChatCompletionRequest(
+            provider_type = provider_type,
+            provider_base_url = server.base_url,
+            messages = [{"role": "user", "content": "what is 2+2? use python"}],
+            model = "unsloth/Qwen3-0.6B-GGUF",
+            stream = True,
+            enable_tools = True,
+            enabled_tools = ["python", "web_search", _BROWSER_TOOL],
+            session_id = "sess-1",
+            rag_scope = {"kb_id": "local-kb"},
+            **fields,
         )
-    except HTTPException as exc:
-        return exc.status_code, None, calls
-    return 200, body, calls
+
+        async def go() -> None:
+            response = await ri._proxy_to_external_provider(payload, _request(ui_events))
+            async for part in response.body_iterator:
+                text = part.decode() if isinstance(part, bytes) else part
+                raw.append(text)
+                for line in text.split("\n"):
+                    data = line[len("data:") :].strip() if line.startswith("data:") else ""
+                    if data and data != "[DONE]":
+                        frames.append(json.loads(data))
+
+        _run(go)
+        chats = [b for b in server.bodies if b["_path"].endswith("/chat/completions")]
+        assert chats, "the route never reached the remote"
+        return frames, chats[-1], "".join(raw)
 
 
-_REMOTE_ROW = {
-    "id": "conn-1",
-    "provider_type": REMOTE_UNSLOTH_PROVIDER_TYPE,
-    "base_url": "http://peer.local/v1",
-}
-
-
-def test_only_a_remote_unsloth_connection_can_be_probed(monkeypatch):
-    row = dict(_REMOTE_ROW, provider_type = "openai")
-    status_code, body, _ = _saved_connection_probe(monkeypatch, row, PROBE_ADVERTISED)
-    assert status_code == 400 and body is None
-
-
-def test_an_advertised_peer_reaches_the_ui_with_its_flags(monkeypatch):
-    handshake = normalize_handshake(
-        {
-            "object": "unsloth.instance.capabilities",
-            "protocol_version": PROTOCOL_VERSION,
-            "capabilities": {"tools": False, "image_generation": True},
-        }
+def test_tools_run_on_a_remote_that_advertises_them():
+    frames, body, raw = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE)
+    assert ": tool-heartbeat" in raw
+    assert body["enable_tools"] is True
+    assert body["_headers"]["x-unsloth-events"] == "1"
+    # Nothing local is offered as a schema: the remote picks and runs its own tools.
+    assert "tools" not in body
+    assert body["enabled_tools"] == ["python", "web_search"]
+    assert body["model"] == "unsloth/Qwen3-0.6B-GGUF"
+    assert body["session_id"] == "sess-1"
+    for field in ("provider_type", "provider_base_url", "rag_scope", "external_model"):
+        assert field not in body
+    types = [f.get("type") for f in frames]
+    assert types[:3] == ["tool_start", "tool_output", "tool_end"]
+    assert frames[0]["approval_id"] == "appr-1"
+    assert "browser_action" not in frames[1]
+    assert any(
+        c.get("delta", {}).get("content") == "The answer\u2028is 4."
+        for f in frames
+        for c in f.get("choices", [])
     )
-    assert handshake is not None
-    status_code, body, _ = _saved_connection_probe(
-        monkeypatch, _REMOTE_ROW, PROBE_ADVERTISED, handshake
-    )
-    assert status_code == 200
-    assert body.status == "advertised"
-    assert body.capabilities["tools"] is False
-    assert body.capabilities["image_generation"] is True
-    # The answer arrives as the full known vocabulary, so a client never infers "absent" from a gap.
-    assert set(body.capabilities) == set(REMOTE_CAPABILITIES)
+    # The approval was only reachable while the run streamed.
+    assert "appr-1" not in remote_unsloth._pending_approvals
 
 
-def test_a_peer_without_the_route_is_reported_not_empty(monkeypatch):
-    """An older build must read as "nothing known", never as "everything off"."""
-    status_code, body, _ = _saved_connection_probe(monkeypatch, _REMOTE_ROW, PROBE_NO_HANDSHAKE)
-    assert status_code == 200
-    assert body.status == "no_handshake"
-    assert body.capabilities == {}
+class _Relayed(Exception):
+    pass
 
 
-def test_one_peer_answer_is_reused_across_a_picker_open(monkeypatch):
-    """The composer asks per render; a handshake is cached, a model listing is not."""
-    status_code, _, calls = _saved_connection_probe(monkeypatch, _REMOTE_ROW, PROBE_NO_HANDSHAKE)
-    assert status_code == 200
-    from routes import providers as providers_routes
-
-    asyncio.run(providers_routes.read_remote_unsloth_capabilities("conn-1", "subject", False))
-    assert calls["count"] == 1
+class _LocalLoop(Exception):
+    pass
 
 
-def test_probe_borrows_a_client_without_closing_it():
-    """The connection flow probes, then lists models on the same client."""
-    body = build_handshake(route_paths = [], probe_live = False)
-    seen = {}
+def _route(
+    monkeypatch,
+    provider_type: str,
+    handshake = _HANDSHAKE,
+    ui_events: bool = True,
+) -> str:
+    """Which side would run the tools; both stand-ins stop before any model call."""
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["ok"] = True
-        return httpx.Response(200, json = body)
+    def relayed(*args, **kwargs):
+        raise _Relayed
 
-    client = httpx.AsyncClient(transport = httpx.MockTransport(handler))
-    status, handshake = asyncio.run(
-        probe_remote_instance_status("http://peer.local", None, client = client)
-    )
-    assert status == PROBE_ADVERTISED
-    assert handshake is not None and seen.get("ok") is True
-    # Still open for the caller's follow-up listing.
-    assert not client.is_closed
-    asyncio.run(client.aclose())
+    async def local_loop(*args, **kwargs):
+        raise _LocalLoop
 
-
-def test_probe_closes_a_client_it_opened(monkeypatch):
-    """An owned client must not leak, or every connection check leaks a transport."""
-    body = build_handshake(route_paths = [], probe_live = False)
-    opened = {}
-
-    def _client(timeout: float):
-        opened["client"] = httpx.AsyncClient(
-            transport = httpx.MockTransport(lambda request: httpx.Response(200, json = body))
+    monkeypatch.setattr(ri, "_relay_to_remote_unsloth", relayed)
+    monkeypatch.setattr(ri, "_select_request_tools", local_loop)
+    remote_unsloth._probe_cache.clear()
+    outcome = {}
+    with _Server(handler = _remote_handler(handshake)) as server:
+        payload = ChatCompletionRequest(
+            provider_type = provider_type,
+            provider_base_url = server.base_url,
+            messages = [{"role": "user", "content": "hi"}],
+            model = "m",
+            stream = True,
+            enable_tools = True,
+            permission_mode = "off",
         )
-        return opened["client"]
 
-    monkeypatch.setattr("core.inference.remote_unsloth._new_async_client", _client)
-    _, handshake = asyncio.run(probe_remote_instance_status("http://peer.local"))
-    assert handshake is not None
-    assert opened["client"].is_closed
+        async def go() -> None:
+            try:
+                await ri._proxy_to_external_provider(payload, _request(ui_events))
+            except _Relayed:
+                outcome["side"] = "remote"
+            except _LocalLoop:
+                outcome["side"] = "local"
+
+        _run(go)
+    return outcome["side"]
 
 
-def test_handshake_body_is_json_serialisable():
-    body = build_handshake(route_paths = list(PROBED_ENDPOINTS), probe_live = False)
-    assert json.loads(json.dumps(body))["object"] == "unsloth.instance.capabilities"
+def test_only_an_advertising_remote_unsloth_with_ui_frames_runs_the_tools(monkeypatch):
+    remote = remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE
+    off = remote_unsloth.build_handshake(studio_version = "test", tools = False)
+    assert _route(monkeypatch, remote) == "remote"
+    # An older or non-Unsloth server, or one started with --disable-tools: today's local loop.
+    assert _route(monkeypatch, remote, handshake = None) == "local"
+    assert _route(monkeypatch, remote, handshake = off) == "local"
+    # Headerless API callers cannot render remote frames.
+    assert _route(monkeypatch, remote, ui_events = False) == "local"
+    # Every other connection type is untouched, even when pointed at an Unsloth peer.
+    for provider_type in ("custom", "llama_cpp", "vllm", "ollama"):
+        assert _route(monkeypatch, provider_type) == "local"
+
+
+def test_handshake_requires_a_versioned_explicit_tools_flag():
+    assert remote_unsloth.handshake_runs_tools(_HANDSHAKE)
+    assert not remote_unsloth.handshake_runs_tools({**_HANDSHAKE, "protocol_version": 0})
+    assert not remote_unsloth.handshake_runs_tools({**_HANDSHAKE, "object": "list"})
+    assert not remote_unsloth.handshake_runs_tools({**_HANDSHAKE, "capabilities": {"tools": 1}})
+    assert not remote_unsloth.handshake_runs_tools("<html>")
+
+
+def test_urls_accept_a_base_with_or_without_v1():
+    for base in ("http://host:8888", "http://host:8888/v1", "http://host:8888/v1/"):
+        assert remote_unsloth.chat_url(base) == "http://host:8888/v1/chat/completions"
+        assert remote_unsloth.handshake_url(base) == "http://host:8888/v1/unsloth/capabilities"
+
+
+def test_approvals_are_forwarded_only_for_the_account_that_started_the_run():
+    with _Server(handler = _remote_handler(_HANDSHAKE)) as server:
+        remote_unsloth.remember_approval(
+            "appr-2", "owner", server.base_url, {"Authorization": "Bearer sk-unsloth-x"}
+        )
+        results = {}
+
+        async def go() -> None:
+            async with httpx.AsyncClient() as http:
+                body = {"approval_id": "appr-2", "decision": "allow", "session_id": "s"}
+                path = "/api/inference/tool-confirm"
+                results["other"] = await remote_unsloth.forward_approval_call(
+                    http, "appr-2", "someone-else", path, body
+                )
+                results["owner"] = await remote_unsloth.forward_approval_call(
+                    http, "appr-2", "owner", path, body
+                )
+                results["unknown"] = await remote_unsloth.forward_approval_call(
+                    http, "nope", "owner", path, body
+                )
+
+        _run(go)
+        remote_unsloth.forget_approval("appr-2")
+        assert results["other"] is None and results["unknown"] is None
+        assert results["owner"] == (200, {"resolved": True})
+        sent = server.bodies[-1]
+        assert sent["_headers"]["authorization"] == "Bearer sk-unsloth-x"
+        assert sent["decision"] == "allow"
 
 
 def test_handshake_response_forbids_caching(monkeypatch):
-    """A cached handshake would hide a feature the peer gained, so nothing may keep one."""
+    """A stale handshake decides where tools run, so nothing may hold one for a peer."""
     import sys
     from types import SimpleNamespace
 
@@ -436,16 +282,12 @@ def test_handshake_response_forbids_caching(monkeypatch):
 
     from routes import unsloth_instance
 
-    # Mount the router on its own: this checks the response contract, not the whole app, and
-    # the probe runs are stubbed so the test does not pay for them.
-    monkeypatch.setitem(sys.modules, "main", SimpleNamespace(STUDIO_VERSION = "test"))
+    monkeypatch.setitem(sys.modules, "main", SimpleNamespace(STUDIO_VERSION="test"))
     monkeypatch.setattr(
-        unsloth_instance,
-        "build_handshake",
-        lambda **_: {"object": "unsloth.instance.capabilities", "protocol_version": 1},
+        unsloth_instance, "build_handshake", lambda **_: {"object": "unsloth.instance.capabilities"}
     )
     app = FastAPI()
-    app.include_router(unsloth_instance.router, prefix = "/v1/unsloth")
+    app.include_router(unsloth_instance.router, prefix="/v1/unsloth")
     app.dependency_overrides[unsloth_instance.get_current_subject] = lambda: "test-subject"
 
     response = TestClient(app).get("/v1/unsloth/capabilities")

@@ -400,9 +400,7 @@ export function providerSupportsBuiltinWebSearch(
     return true;
   }
   if (providerType === "openai_codex") {
-    // Codex is never a saved Remote Unsloth connection (those are typed unsloth_studio), so there
-    // is no handshake to consult on this branch.
-    return providerModelSupportsStudioTools(providerType, modelId, null) === true;
+    return providerModelSupportsStudioTools(providerType, modelId) === true;
   }
 
   return (

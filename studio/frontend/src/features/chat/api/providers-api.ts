@@ -491,44 +491,6 @@ export async function listProviderModelCapabilities(payload: {
 }
 
 
-/** Mirrors `RemoteUnslothCapabilitiesResponse` on the backend (unslothai/unsloth#20442). */
-export interface RemoteUnslothCapabilityProbe {
-  provider_id: string;
-  status: "advertised" | "no_handshake" | "unauthorized" | "unreachable";
-  checked_at: number;
-  protocol_version?: number | null;
-  instance_id?: string;
-  studio_version?: string;
-  capabilities?: Record<string, boolean>;
-  capability_names?: string[];
-  endpoints?: Record<string, boolean>;
-  unknown_capabilities?: string[];
-  detail?: string | null;
-}
-
-const remoteCapabilityRequests = new Map<string, Promise<RemoteUnslothCapabilityProbe>>();
-
-/**
- * Asks a saved Remote Unsloth connection what its instance can do. The backend caches the
- * answer briefly, and the same connection asked twice in one tick shares one request.
- */
-export async function probeRemoteUnslothCapabilities(
-  providerId: string,
-): Promise<RemoteUnslothCapabilityProbe> {
-  const existing = remoteCapabilityRequests.get(providerId);
-  if (existing) return existing;
-  const request = (async () => {
-    const response = await authFetch(
-      `/api/providers/${encodeURIComponent(providerId)}/remote-capabilities`,
-    );
-    return parseJsonOrThrow<RemoteUnslothCapabilityProbe>(response);
-  })().finally(() => {
-    remoteCapabilityRequests.delete(providerId);
-  });
-  remoteCapabilityRequests.set(providerId, request);
-  return request;
-}
-
 export interface CodexSubscriptionModels {
   models: ProviderModelInfo[];
   /** Every model the plan returned, offered or not: absent from this means the account cannot reach
