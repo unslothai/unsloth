@@ -13,7 +13,7 @@ const block = src.slice(start, src.indexOf("const meta: ModelSelectorChangeMeta"
 
 test("a machine switch is refused while a load, generation or queued run is active", () => {
   assert.ok(start > 0);
-  const guard = block.indexOf("if (busy !== null || queueWaiting || queueRunningId !== null) return;");
+  const guard = block.indexOf("if (busy !== null || queueWaiting || queueRunningId !== null || enqueuing.current > 0) return;");
   assert.ok(guard > 0, "no busy guard in the machine switch");
   assert.ok(guard < block.indexOf("switchImagesMachine(machine);"));
 });

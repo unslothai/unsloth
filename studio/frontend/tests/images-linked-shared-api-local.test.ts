@@ -219,3 +219,9 @@ test("a resumed progress poll that outlives its run or machine leaves the next r
   assert.ok(fence > 0 && fence < resume.indexOf('setBusy((prev) => (prev === "generating" ? null : prev));'));
   assert.ok(resume.indexOf("const token = runToken.current;") < fence);
 });
+
+test("a queue submission stays on its machine and holds the page's machine until it lands", () => {
+  assert.match(page, /for \(let i = 0; i < runs && getImagesMachine\(\) === queueMachine; i\+\+\)/);
+  assert.equal((page.match(/queueRunningId !== null \|\| enqueuing\.current > 0/g) ?? []).length, 3);
+  assert.match(page, /\} finally \{\s+enqueuing\.current -= 1;/);
+});

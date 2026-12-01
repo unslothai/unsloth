@@ -2156,6 +2156,8 @@ export function ImagesPage({
   const followingJob = useRef<string | null>(null);
   const localRun = useRef(false);
   const queuedHere = useRef(new Set<string>());
+  // Queue submissions still on the wire: the page keeps its machine until they land.
+  const enqueuing = useRef(0);
   // Server time of the run behind sessionSeed, so a late queue poll never replaces a newer direct run's seed.
   const sessionSeedAt = useRef(0);
   const [sdChoice, setSdChoice] = useState<SdControlsChoice>(DEFAULT_SD_CONTROLS);
@@ -5067,7 +5069,7 @@ export function ImagesPage({
     }
     // A Hub pick downloads and stages on this machine, so it loads here too.
     if (getImagesMachine()) {
-      if (busy !== null || queueWaiting || queueRunningId !== null) {
+      if (busy !== null || queueWaiting || queueRunningId !== null || enqueuing.current > 0) {
         void navigateSelf({ to: "/images", search: {}, replace: true });
         toast.error("Finish the work on the linked machine before loading a model from this machine's Hub.");
         return;
@@ -5259,7 +5261,7 @@ export function ImagesPage({
     if (!routedItem) return;
     // Library items are this machine's images.
     if (getImagesMachine()) {
-      if (busy !== null || queueWaiting || queueRunningId !== null) {
+      if (busy !== null || queueWaiting || queueRunningId !== null || enqueuing.current > 0) {
         void navigateSelf({ to: "/images", search: {}, replace: true });
         toast.error("Finish the work on the linked machine before opening a local image.");
         return;
@@ -5332,7 +5334,7 @@ export function ImagesPage({
         return;
       }
       if (!downloadOnlyPick && machine !== getImagesMachine()) {
-        if (busy !== null || queueWaiting || queueRunningId !== null) return;
+        if (busy !== null || queueWaiting || queueRunningId !== null || enqueuing.current > 0) return;
         switchImagesMachine(machine);
       }
       const meta: ModelSelectorChangeMeta = machine
@@ -6203,9 +6205,14 @@ export function ImagesPage({
     saveLastPrompt(`images:${workflow}`, prompt);
     if (toQueue && !compare && !external) {
       try {
-        for (let i = 0; i < runs; i++) queuedHere.current.add((await enqueueDiffusionImage(requestFor(i))).id);
+        enqueuing.current += 1;
+        const queueMachine = getImagesMachine();
+        for (let i = 0; i < runs && getImagesMachine() === queueMachine; i++)
+          queuedHere.current.add((await enqueueDiffusionImage(requestFor(i))).id);
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "Could not queue the generation");
+      } finally {
+        enqueuing.current -= 1;
       }
       return;
     }
