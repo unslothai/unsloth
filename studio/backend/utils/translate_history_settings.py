@@ -11,7 +11,7 @@ MAX_TOTAL_CHARS = 1_000_000
 
 
 def _units(text: str) -> int:
-    # The page counts JavaScript string length (UTF-16 code units), where an emoji is 2.
+    # Counts like the page's JavaScript string length: UTF-16 units, so an emoji is 2.
     return len(text.encode("utf-16-le")) // 2
 
 
@@ -53,7 +53,6 @@ def get_translate_history() -> list[dict]:
 
 
 def add_translate_history(entry: dict, removes: Iterable[str] = ()) -> list[dict]:
-    """Changes nothing when the cap would drop the new entry."""
     dropped = set(removes)
 
     def change(entries: list[dict]) -> list[dict]:

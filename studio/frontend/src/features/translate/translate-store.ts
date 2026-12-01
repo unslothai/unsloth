@@ -121,7 +121,6 @@ type TranslateState = {
   clear: () => void;
   restore: (entry: TranslateHistoryEntry) => void;
   syncHistory: () => Promise<void>;
-  /** Adopts the model picked on another device; the first device with a pick shares it. */
   syncModel: () => Promise<void>;
   removeHistory: (id: string) => void;
   clearHistory: () => void;
@@ -277,7 +276,6 @@ function historyAllowed(): boolean {
   return true;
 }
 
-// One server request at a time, so each response applies in the order they were sent.
 let historyQueue: Promise<unknown> = Promise.resolve();
 function queueHistory(task: () => Promise<void>): Promise<void> {
   const run = async () => {
@@ -557,7 +555,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
           : [...state.readyModels, request.modelKey],
       });
       if (!state.prefs.saveHistory) return;
-      // Onto the latest list, not this run's: an earlier save may still be on its way.
+      // Use the latest list, not this run's: an earlier save may still be pending.
       await queueHistory(async () => {
         if (!get().prefs.saveHistory) return;
         const stored = get().history;
@@ -673,8 +671,8 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
           if (!historyAllowed()) return;
           saved = await loadTranslateHistory();
           if (!historyAllowed()) return;
-          // A lost reply may hide a committed import; re-importing would undo a delete.
-          // Merges all or nothing, and the cap may trim rows, so one kept id proves it.
+          // A lost reply may hide a committed import; re-importing would undo deletes.
+          // The merge is all-or-nothing, but the cap may trim rows: one kept id proves it.
           const ids = new Set(parseHistory(saved).map((entry) => entry.id));
           if (legacy.some((entry) => ids.has(entry.id)))
             removeStorage(LEGACY_HISTORY_KEY);
@@ -714,7 +712,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     ),
 
   clearHistory: () => {
-    // This browser's entries that never reached the server go too, or the next sync adds them back.
+    // Unsent entries in this browser go too, or the next sync re-adds them.
     if (historyAllowed()) removeStorage(LEGACY_HISTORY_KEY);
     mutateHistory(() => [], clearTranslateHistory);
   },

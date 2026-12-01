@@ -1329,7 +1329,6 @@ export function TranslatePage() {
     })),
   );
   const navigate = useNavigate();
-  // Other browsers and addresses share the history and model: reload them whenever this tab comes back.
   useEffect(() => {
     const sync = () => {
       if (document.visibilityState !== "visible") return;

@@ -5562,7 +5562,6 @@ class TranslateCustomModelPayload(BaseModel):
     sizeBytes: Optional[int] = Field(None, ge = 0)
 
 
-# Languages stay per device: the default target comes from the device's own languages.
 class TranslatePrefsPayload(BaseModel):
     model_config = ConfigDict(extra = "ignore")
 
