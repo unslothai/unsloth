@@ -507,8 +507,6 @@ def finalize_packed_experts(model) -> int:
 
 
 def _offloads(device_map, names) -> bool:
-    """Whether a device_map entry offloads one of the expert modules ``names``: disk / meta, or cpu beside an
-    accelerator. An unrelated offloaded module (an lm_head on cpu) leaves the experts packed."""
     if not isinstance(device_map, dict):
         return False
     offloaded = {"disk", "meta"}
@@ -542,8 +540,7 @@ def _before_loading(
     plan = _plan(model, checkpoint_files)
     if not plan:
         return
-    # cpu / disk offload of an experts module dispatches it before the fill could read the shards; transformers' own
-    # path is kept there.
+    # Accelerate dispatches an offloaded experts module before the fill can read its shards: leave it to transformers.
     if _offloads(device_map, [item["name"] for item in plan]):
         return
     _swap_in_placeholders(plan, model)

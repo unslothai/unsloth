@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""packed_expert_loader keeps a compressed-tensors NVFP4 / MXFP8 checkpoint's routed experts packed when the
-device_map offloads only an unrelated module (an lm_head on disk / cpu): the stacks match a plain load bitwise.
-An offload covering an experts module still leaves the load to transformers (accelerate dispatches it before
-the fill could read the shards). CPU only, fp32, tiny Qwen3-MoE."""
 
 import os
 import sys
@@ -14,7 +10,7 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "_shared"))
 
-pytest.importorskip("transformers.core_model_loading")  # transformers 5 weight converters only
+pytest.importorskip("transformers.core_model_loading")
 pytest.importorskip("compressed_tensors")
 
 import test_ep_packed_checkpoint_load_gloo as ckpt_load  # noqa: E402
@@ -36,8 +32,8 @@ def _loader():
         ({"model": 0, "lm_head": "cpu"}, False),
         ({"model": "cuda:0", "lm_head": "disk"}, False),
         ({"model.embed_tokens": "cpu", "model.layers": 0, "model.norm": 0, "lm_head": 0}, False),
-        ({"": "cpu"}, False),  # nothing dispatched: the fill reads the shards on cpu
-        ({"model": "cpu", "lm_head": "disk"}, False),  # cpu is the main device here, not an offload
+        ({"": "cpu"}, False),
+        ({"model": "cpu", "lm_head": "disk"}, False),
         ({"model.layers.0": "cpu", "model": 0, "lm_head": 0}, True),
         ({"model.layers.1.mlp.experts": "disk", "model": "cpu"}, True),
         ({"model.layers.0.mlp.experts.gate_up_proj": "cpu", "": 0}, True),
