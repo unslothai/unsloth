@@ -1525,7 +1525,6 @@ def _with_reasoning_estimate(usage, reasoning_chars: int, visible_chars: int):
     if not isinstance(usage, dict) or not reasoning_chars or _usage_reasoning_tokens(usage):
         return usage
     completion = int(usage.get("completion_tokens") or 0)
-    # The backend sent no split (safetensors/MLX), so price reasoning by its share of the text.
     share = round(completion * reasoning_chars / (reasoning_chars + visible_chars))
     details = dict(usage.get("completion_tokens_details") or {})
     details["reasoning_tokens"] = min(completion, max(1, share))

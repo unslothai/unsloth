@@ -41227,7 +41227,7 @@ class LlamaCppBackend:
         tokens = (
             self._llama_post_json("/tokenize", {"content": reasoning, "add_special": False}) or {}
         ).get("tokens")
-        # llama-server reports no reasoning count; without its tokenizer, ~4 chars per token.
+        # llama-server reports no reasoning count; if /tokenize fails, estimate ~4 chars/token.
         count = len(tokens) if isinstance(tokens, list) else -(-len(reasoning) // 4)
         return min(count, int(completion_tokens))
 
