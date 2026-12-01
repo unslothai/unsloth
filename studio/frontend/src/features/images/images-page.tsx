@@ -6216,6 +6216,9 @@ export function ImagesPage({
     genPollTimer.current = setInterval(() => void pollGenerateOnce(), 300);
     // Captured BEFORE the first POST: settleLostGeneration needs a record outside it as proof.
     const knownIds = new Set(galleryCache.images.map((image) => image.id));
+    // A fallback off a removed linked machine ends the sequence; its late replies belong to no gallery here.
+    const runMachine = getImagesMachine();
+    const sameMachine = () => getImagesMachine() === runMachine;
     try {
       // Not crypto.randomUUID: a LAN Studio over plain http is not a secure context.
       const sequenceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
@@ -6223,6 +6226,7 @@ export function ImagesPage({
         // Stop issuing more GPU generations once the page unmounted or Stop was pressed: the backend
         // cancel only reaches the denoise in flight, so a count > 1 request would run on.
         if (
+          !sameMachine() ||
           !shouldContinueGenerating({
             mounted: isMounted.current,
             stopRequested: cancelRequested.current,
@@ -6243,9 +6247,10 @@ export function ImagesPage({
           res = await generateDiffusionImage(requestFor(i), { id: sequenceId, more: i < runTotal - 1 });
         } catch (err) {
           // The tunnel caps the response near 100s; retrying would duplicate the work.
+          if (!sameMachine()) break;
           if (!(err instanceof GenerateResponseLostError)) throw err;
           await settleLostGeneration(() => isMounted.current, probeBaseline);
-          if (!isMounted.current) break;
+          if (!isMounted.current || !sameMachine()) break;
           await loadGallery();
           // A compare cell takes its record from what the gallery gained (matched by seed in compare/).
           const gained = galleryCache.images.filter((image) => !knownIds.has(image.id));
@@ -6262,7 +6267,7 @@ export function ImagesPage({
           setGenDone(i + 1);
           continue;
         }
-        if (!isMounted.current) break;
+        if (!isMounted.current || !sameMachine()) break;
         // Sorted, not prepended: new images are unpinned and go after the pinned group.
         stripEpoch.current += 1;
         // Deduplicated: a resync may already have fetched the record.

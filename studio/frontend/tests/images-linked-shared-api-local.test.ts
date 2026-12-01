@@ -124,3 +124,11 @@ test("linked loads skip the local load notice and this machine's component recon
   assert.match(page, /if \(getImagesMachine\(\) \|\| componentsReconciled\.current \|\| initialLoadProbe === "pending"\) return;/);
   assert.match(page, /if \(getImagesMachine\(\) \|\| initialLoadProbe === "pending" \|\| busy === "loading"\) return;/);
 });
+
+test("a generation sequence stops when the page leaves its machine and drops late replies", () => {
+  const loop = page.slice(page.indexOf("const runMachine = getImagesMachine();"));
+  assert.ok(loop.length > 0);
+  assert.match(loop, /!sameMachine\(\) \|\|\s+!shouldContinueGenerating\(/);
+  const reply = loop.indexOf("if (!isMounted.current || !sameMachine()) break;\n        // Sorted, not prepended");
+  assert.ok(reply > 0 && reply < loop.indexOf("setImages((prev) => mergeGenerated(prev, res.images));"));
+});
