@@ -153,6 +153,7 @@ test("a chat backup longer than the browser's longest string still downloads", a
       },
       "./branch-head": { readBranchHead: () => null },
       "./archived-chat-export": { filterArchivedChatExport: () => undefined },
+      "../attachment-originals": { backupAttachmentOriginals: async () => ({}) },
       "./chat-history-storage": { buildStoredChatExport: async () => backup },
     },
   );
@@ -168,6 +169,7 @@ test("a chat backup writes strings longer than one slice as the same JSON", asyn
     "@/lib/native-files": { downloadBlobStreaming: async () => undefined },
     "./branch-head": { readBranchHead: (threadId: string) => (threadId === "t2" ? "m2" : null) },
     "./archived-chat-export": { filterArchivedChatExport: () => undefined },
+    "../attachment-originals": {},
     "./chat-history-storage": { buildStoredChatExport: async () => undefined },
   });
   const slice = 1 << 24;

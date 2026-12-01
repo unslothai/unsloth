@@ -3,6 +3,7 @@
 
 import { downloadBlobStreaming } from "@/lib/native-files";
 
+import { backupAttachmentOriginals } from "../attachment-originals";
 import {
   type ChatExportData,
   filterArchivedChatExport,
@@ -45,6 +46,7 @@ function pushJson(parts: string[], value: unknown): void {
 export function chatExportBlob({
   messages,
   threads,
+  attachmentOriginals,
   ...rest
 }: ChatExportData): Blob {
   const selectedThreads = (threads as Array<{ id?: unknown }>).map((thread) => {
@@ -60,14 +62,24 @@ export function chatExportBlob({
     parts.push(i ? ",\n    " : "\n    ");
     pushJson(parts, message);
   });
-  parts.push("\n  ]\n}");
+  parts.push("\n  ]");
+  if (attachmentOriginals && Object.keys(attachmentOriginals).length > 0) {
+    parts.push(',\n  "attachmentOriginals": {');
+    Object.entries(attachmentOriginals).forEach(([sha256, data], i) => {
+      parts.push(i ? ",\n    " : "\n    ", JSON.stringify(sha256), ": ");
+      pushJson(parts, data);
+    });
+    parts.push("\n  }");
+  }
+  parts.push("\n}");
   return new Blob(parts, { type: "application/json" });
 }
 
 export async function downloadChatExport(): Promise<void> {
   const data = await buildChatExport();
+  const attachmentOriginals = await backupAttachmentOriginals(data.messages);
   await downloadBlobStreaming(
-    chatExportBlob(data),
+    chatExportBlob({ ...data, attachmentOriginals }),
     `unsloth-chats-${dateStamp()}.json`,
   );
 }
@@ -81,8 +93,9 @@ export async function downloadArchivedChatExport(): Promise<number> {
   if (archivedCount === 0) {
     return 0;
   }
+  const attachmentOriginals = await backupAttachmentOriginals(data.messages);
   await downloadBlobStreaming(
-    chatExportBlob(data),
+    chatExportBlob({ ...data, attachmentOriginals }),
     `unsloth-archived-chats-${dateStamp()}.json`,
   );
   return archivedCount;
