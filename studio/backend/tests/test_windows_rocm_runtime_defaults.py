@@ -82,17 +82,14 @@ def test_core_inference_applies_them_before_torch():
     assert torch_line is None or call_line < torch_line
 
 
-def test_import_leaves_other_platforms_untouched():
-    """Importing core.inference on this (non-Windows or non-ROCm) host sets neither variable."""
-    if sys.platform == "win32":
-        pytest.skip("checks the non-Windows no-op")
+def _import_core_inference(prelude: str = "") -> str:
     env = {
         k: v
         for k, v in os.environ.items()
         if k not in (PAL_DISABLE_SDMA_ENV, AMD_SERIALIZE_COPY_ENV)
     }
     code = (
-        "import os, core.inference; "
+        prelude + "import os, core.inference\n"
         f"print(os.environ.get({PAL_DISABLE_SDMA_ENV!r}), os.environ.get({AMD_SERIALIZE_COPY_ENV!r}))"
     )
     out = subprocess.run(
@@ -104,4 +101,22 @@ def test_import_leaves_other_platforms_untouched():
         timeout = 120,
     )
     assert out.returncode == 0, out.stderr[-2000:]
-    assert out.stdout.strip().splitlines()[-1] == "None None"
+    return out.stdout.strip().splitlines()[-1]
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason = "a Windows host with ROCm torch would legitimately set them"
+)
+def test_import_leaves_other_platforms_untouched():
+    assert _import_core_inference() == "None None"
+
+
+def test_import_sets_both_on_windows_rocm():
+    """Spoofed Windows + ROCm torch: importing core.inference alone sets both variables."""
+    prelude = (
+        "import sys, importlib.metadata as md\n"
+        "sys.platform = 'win32'\n"
+        "_v = md.version\n"
+        "md.version = lambda n: '2.11.0+rocm7.14.0' if n == 'torch' else _v(n)\n"
+    )
+    assert _import_core_inference(prelude) == "1 3"

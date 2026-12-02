@@ -29,8 +29,7 @@ try:
 except Exception:  # noqa: BLE001
     pass
 
-# Same Windows ROCm runtime defaults as main.py (PAL_DISABLE_SDMA=1, AMD_SERIALIZE_COPY=3), for entries that skip it;
-# read when HIP starts. Without them a Windows gfx1151 Qwen-Image-2.1 render came out as NaN latents.
+# Same Windows ROCm runtime defaults as main.py, for entries that skip it; must precede HIP init.
 try:
     from utils.rocm_pal_env import (
         apply_windows_rocm_runtime_defaults as _apply_windows_rocm_runtime_defaults,

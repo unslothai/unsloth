@@ -96,11 +96,9 @@ def apply_windows_rocm_runtime_defaults(
     platform: Optional[str] = None,
     torch_version: Optional[Callable[[], Optional[str]]] = None,
 ) -> list:
-    """Both defaults above, for a process that drives Studio's engines without importing main.py (``core.inference``
-    calls this on import). Without them a Windows gfx1151 process rendered Qwen-Image-2.1 1024 to NaN latents on 3
-    of 4 renders (int8 or bf16 DiT, any attention or int8 GEMM route); AMD_SERIALIZE_COPY=3 alone cleared it, and with
-    both every render matched a process that set them in its environment. Returns the names it set; a process
-    whose HIP runtime already started gets a stderr note, since the runtime reads these only once. Never raises."""
+    """Both defaults above, for processes that skip main.py (``core.inference`` calls this on import). Without them
+    a Windows gfx1151 Qwen-Image-2.1 render gave NaN latents on 3 of 4 renders. Returns the names it set; warns on
+    stderr if HIP already started (read once). Never raises."""
     env = os.environ if environ is None else environ
     names = [
         name
