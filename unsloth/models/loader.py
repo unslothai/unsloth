@@ -1009,6 +1009,25 @@ DISABLE_COMPILE_MODEL_NAMES = [
 ]
 
 
+def _dsv41_gguf_trains_eager(gguf_packed):
+    """DeepSeek-V4.1 on a packed GGUF trains eager unless UNSLOTH_DSV41_GGUF_COMPILE=1: every layer type (compress
+    ratio, KV / index source) times packed quant layout is its own compiled graph, so the first step compiles for
+    about an hour and later steps keep recompiling (UD-IQ1_S on an RTX PRO 6000: 215 s/step compiled, 45 eager)."""
+    if not gguf_packed or os.environ.get("UNSLOTH_DSV41_GGUF_COMPILE", "0") == "1":
+        return False
+    if os.environ.get("UNSLOTH_COMPILE_DISABLE", "0").lower() not in (
+        "1",
+        "true",
+        "yes",
+        "partial",
+    ):
+        print(
+            "Unsloth: DeepSeek-V4.1 GGUF trains without torch.compile (one compiled graph per layer type and quant "
+            "layout: about an hour to compile, slower steps). Set UNSLOTH_DSV41_GGUF_COMPILE=1 to compile anyway."
+        )
+    return True
+
+
 def _set_partial_compile_disable():
     # Keep a full disable full; true/yes become "1" since zoo only reads "1" / "partial" as off.
     value = os.environ.get("UNSLOTH_COMPILE_DISABLE", "0").lower()
@@ -3162,6 +3181,8 @@ class FastModel(FastBaseModel):
             except ImportError:
                 prepare_compiled_checkpoint = None
             if prepare_compiled_checkpoint is None or not prepare_compiled_checkpoint():
+                _set_partial_compile_disable()
+            elif _dsv41_gguf_trains_eager(_gguf_packed):
                 _set_partial_compile_disable()
         elif "csm" in model_types_all:
             _set_partial_compile_disable()  # Inference is too slow
