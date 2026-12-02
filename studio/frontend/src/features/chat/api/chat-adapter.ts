@@ -4816,7 +4816,7 @@ export function createOpenAIStreamAdapter(
       const queuedRunSettings = consumeQueuedChatRunSettings(resolvedThreadId);
       let queuedEmptyModelRuntime: QueuedResolvedModelRuntime | null = null;
       // A snapshot queued before its model resolved holds pre-load sampling; the load's applies only to that chat,
-      // and only to keys the queue-time pick left to the model.
+      // and only to keys neither the queue-time pick nor the chat itself owned.
       const queuedEmptyModelSampling = (
         live: ChatRuntimeState,
       ): Partial<InferenceParams> | undefined =>
@@ -4826,7 +4826,14 @@ export function createOpenAIStreamAdapter(
         live.activeThreadId === resolvedThreadId &&
         queuedEmptyModelRuntime?.samplingThreadId === resolvedThreadId
           ? (recommendedValuesForPick(
-              queuedEmptyModelRuntime.sampling ?? null,
+              queuedEmptyModelRuntime.sampling
+                ? Object.fromEntries(
+                    Object.entries(queuedEmptyModelRuntime.sampling).filter(
+                      ([key]) =>
+                        !((queuedRunSettings.chatOwnedSamplingKeys ?? []) as string[]).includes(key),
+                    ),
+                  )
+                : null,
               queuedRunSettings.activePresetSource,
               queuedRunSettings.presetEditedKeys,
             ) ?? undefined)

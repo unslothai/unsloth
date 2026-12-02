@@ -13,7 +13,7 @@ localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./store-settings-resolver.mjs", import.meta.url);
 
 const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
-const { useChatRuntimeStore } = await import(
+const { useChatRuntimeStore, chatOwnedSamplingKeys } = await import(
   "../src/features/chat/stores/chat-runtime-store.ts"
 );
 const policy = await import("../src/features/chat/presets/preset-policy.ts");
@@ -266,6 +266,7 @@ function queuedLoadSampling({
   capturedThread = "chat-a",
   presetSource = "builtin-default",
   editedKeys = [] as string[],
+  chatOwnedKeys = [] as string[],
   sampling = { temperature: 1, topK: 64 } as Record<string, number>,
 } = {}): Record<string, number> | undefined {
   assert.ok(queuedSamplingDecl?.initializer, "queuedEmptyModelSampling is no longer defined");
@@ -274,6 +275,7 @@ function queuedLoadSampling({
       params: {},
       activePresetSource: presetSource,
       presetEditedKeys: editedKeys,
+      chatOwnedSamplingKeys: chatOwnedKeys,
     },
     resolvedThreadId: queuedThread,
     queuedEmptyModelRuntime: { sampling, samplingThreadId: capturedThread },
@@ -301,4 +303,32 @@ test("a queued send keeps the sampling it owned when the preset changes before t
   live().setActivePresetSource("builtin-default");
   assert.equal(snapshot.activePresetSource, "modified");
   assert.deepEqual(snapshot.presetEditedKeys, ["temperature"]);
+});
+
+test("a queued send keeps the chat's own sampling when Default is reapplied before the load", () => {
+  live().setActiveThreadId("chat-a");
+  live().applyThreadScopedSettings("chat-a", { temperature: 0.27 });
+  const snapshot = queuedSettings.snapshotQueuedChatRunSettings(live(), {
+    deferModelResolution: true,
+    chatOwnedSamplingKeys: chatOwnedSamplingKeys(),
+  });
+  assert.equal(snapshot.activePresetSource, "builtin-default");
+  assert.deepEqual(snapshot.chatOwnedSamplingKeys, ["temperature"]);
+  assert.deepEqual(
+    queuedLoadSampling({
+      chatOwnedKeys: snapshot.chatOwnedSamplingKeys,
+      sampling: { temperature: 0.6, topK: 64 },
+    }),
+    { topK: 64 },
+  );
+
+  live().setActiveThreadId(null);
+  live().applyThreadScopedSettings(null, null);
+  assert.deepEqual(chatOwnedSamplingKeys(), []);
+
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  assert.match(
+    thread,
+    /snapshotQueuedChatRunSettings\(\s*chatStateAtQueueStart,\s*\{[^}]*chatOwnedSamplingKeys: chatOwnedSamplingKeys\(\)/,
+  );
 });

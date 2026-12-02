@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { RecommendedSamplingKey } from "../presets/preset-policy";
 import type { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import type { ThreadRecord } from "../types";
 
@@ -62,6 +63,8 @@ export type QueuedChatRunSettings = Pick<
   (typeof QUEUED_SETTING_KEYS)[number]
 > & {
   params: ChatRuntimeState["params"];
+  // Sampling the chat itself held at queue time; the load's recommendation cannot replace it.
+  chatOwnedSamplingKeys?: RecommendedSamplingKey[];
 };
 
 type PendingSettings = {
@@ -75,13 +78,19 @@ const pendingSettings: PendingSettings[] = [];
 
 export function snapshotQueuedChatRunSettings(
   state: ChatRuntimeState,
-  options?: { deferModelResolution?: boolean },
+  options?: {
+    deferModelResolution?: boolean;
+    chatOwnedSamplingKeys?: RecommendedSamplingKey[];
+  },
 ): QueuedChatRunSettings {
   const snapshot = {
     params: { ...state.params },
   } as QueuedChatRunSettings;
   for (const key of QUEUED_SETTING_KEYS) {
     Object.assign(snapshot, { [key]: state[key] });
+  }
+  if (options?.chatOwnedSamplingKeys) {
+    snapshot.chatOwnedSamplingKeys = [...options.chatOwnedSamplingKeys];
   }
   if (options?.deferModelResolution) {
     snapshot.params.checkpoint = "";
