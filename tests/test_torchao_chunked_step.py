@@ -60,7 +60,7 @@ def _run(
     )
 
 
-@pytest.mark.parametrize("name", ["AdamW4bit", "AdamW8bit"])
+@pytest.mark.parametrize("name", ["AdamW4bit", "Adam4bit"])
 def test_chunked_step_matches_torchao(name, monkeypatch):
     cls = getattr(torchao_optim, name)
     ref = _run(cls, False, "cpu", monkeypatch)
@@ -70,6 +70,12 @@ def test_chunked_step_matches_torchao(name, monkeypatch):
     assert ref[4] == out[4] == 3.0
     # 1000 rows of 64 in chunks of 256 rows: 4 slices per step, 3 steps.
     assert out[5]["chunked_params"] == 3 and out[5]["chunk_calls"] == 12
+
+
+@pytest.mark.parametrize("name", ["AdamW8bit", "AdamWFp8"])
+def test_8bit_and_fp8_left_alone(name):
+    opt = getattr(torchao_optim, name)([torch.nn.Parameter(torch.randn(1000, 64))], lr = 1e-3)
+    assert not _load("torchao_chunked_step").chunk_torchao_low_bit_step(opt)
 
 
 def test_kill_switch(monkeypatch):

@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Step torchao's low-bit Adam / AdamW on large weights in row chunks.
+"""Step torchao's 4-bit Adam / AdamW on large weights in row chunks.
 
-torchao's compiled per-weight step holds float32 copies of weight, gradient and both moments at once (~24 bytes per
+torchao's compiled 4-bit step holds float32 copies of weight, gradient and both moments at once (~24 bytes per
 element): on a 150k-vocabulary embedding that sets the run's peak. Row slices at state block boundaries run the same
-function, so the update is elementwise identical and the temporaries shrink to one chunk.
+function on one chunk at a time: the state comes out identical, a bfloat16 weight within one rounding step (Inductor
+fuses the two shapes differently).
 UNSLOTH_TORCHAO_CHUNKED_STEP=0 turns it off; UNSLOTH_TORCHAO_CHUNK_ELEMENTS sets the chunk size.
 """
 
@@ -56,9 +57,14 @@ def _single_param_adam(optimizer):
     module = sys.modules.get(type(optimizer).__module__)
     if module is None or not type(optimizer).__module__.startswith("torchao."):
         return None
-    base = getattr(module, "_AdamBase", None)
+    # Only the 4-bit state: torchao's 8-bit / fp8 steps fuse to ~0 bytes of temporaries, chunking would only cost.
+    four_bit = tuple(
+        c
+        for c in (getattr(module, n, None) for n in ("Adam4bit", "AdamW4bit"))
+        if isinstance(c, type)
+    )
     fn = getattr(module, "single_param_adam", None)
-    if base is None or fn is None or not isinstance(optimizer, base):
+    if not four_bit or fn is None or not isinstance(optimizer, four_bit):
         return None
     if not all(
         hasattr(optimizer, name)
