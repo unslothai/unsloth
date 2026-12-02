@@ -1036,6 +1036,13 @@ class UnslothTrainer:
                     return
                 trainer_ref._update_progress(status_message = startup.begin(args, state))
 
+            def on_save(self, args, state, control, **kwargs):
+                # A crashed or cancelled GGUF run leaves only its checkpoints: each must name its base GGUF.
+                if trainer_ref.gguf_file and state.is_world_process_zero:
+                    trainer_ref._patch_adapter_config(
+                        os.path.join(args.output_dir, f"checkpoint-{state.global_step}")
+                    )
+
             def on_step_begin(self, args, state, control, **kwargs):
                 if not trainer_ref.should_stop and (message := startup.step_begin()):
                     trainer_ref._update_progress(status_message = message)

@@ -447,3 +447,23 @@ def test_a_local_folder_trains_its_default_gguf_not_the_first_scan_hit(tmp_path,
     ):
         assert route._reject_untrainable_model_request(request) == "ok"
     assert Path(gguf_training.resolve_training_gguf(str(tmp_path), None, seen[0])) == large
+
+
+def test_each_checkpoint_of_a_gguf_run_names_its_base(tmp_path):
+    pytest.importorskip("transformers")
+    base = _write_gguf(tmp_path / "base" / "Qwen3-0.6B-Q4_K_M.gguf", "qwen3")
+    out = tmp_path / "run"
+    checkpoint = out / "checkpoint-5"
+    checkpoint.mkdir(parents = True)
+    (checkpoint / "adapter_config.json").write_text(json.dumps({"r": 16}))
+
+    methods = _trainer_methods("_create_progress_callback", "_patch_adapter_config")
+    trainer = SimpleNamespace(gguf_file = str(base), load_in_4bit = False, is_cpt = False)
+    trainer._patch_adapter_config = lambda d: methods._patch_adapter_config(trainer, d)
+    callback = methods._create_progress_callback(trainer)
+    callback.on_save(
+        SimpleNamespace(output_dir = str(out)),
+        SimpleNamespace(global_step = 5, is_world_process_zero = True),
+        None,
+    )
+    assert gguf_training.gguf_training_base(str(checkpoint)) == str(base.absolute())
