@@ -131,10 +131,8 @@ SUPPORTS_GPTOSS = transformers_version >= Version("4.55.0")
 SUPPORTS_GEMMA4 = transformers_version >= Version("5.5.0")
 # unsloth_zoo cannot share these models' vLLM weights with the training model.
 VLLM_UNSUPPORTED_MODEL_TYPES = ("gpt_oss",)
-# Inkling 2 (Mini = inkling2_loop, Small = inkling2) runs on vLLM's native Inkling 2, new in vLLM 0.35, through
-# unsloth_zoo.vllm_inkling2. Older vLLM (0.34.0 has only Inkling v1 and needs transformers < 5.23) or an older zoo
-# falls back to Unsloth inference.
 INKLING2_MODEL_TYPES_VLLM = ("inkling2", "inkling2_loop")
+# vLLM 0.34.0 has only Inkling v1, so the floor is 0.35.
 INKLING2_MIN_VLLM = (0, 35)
 # model_type -> unsloth_zoo.empty_model symbol that rebuilds it from vLLM; an older zoo falls back.
 _VLLM_NEEDS_ZOO_SYMBOL = {"nemotron_h": "extract_nemotron_h_mixer"}
@@ -144,8 +142,6 @@ VLLM_NEEDS_SM80_MODEL_TYPES = ("gemma4", "gemma4_text", "gemma4_unified", "gemma
 
 
 def _inkling2_vllm_missing():
-    """Why fast_inference cannot serve Inkling 2 here (vLLM < 0.35 or an unsloth_zoo without vllm_inkling2),
-    else None."""
     import importlib.util
 
     try:
