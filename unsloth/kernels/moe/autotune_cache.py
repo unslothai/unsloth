@@ -339,7 +339,7 @@ def _parse_nvrm_version(line: str) -> Optional[str]:
 
 
 def _nvml_driver_version() -> Optional[str]:
-    # Driver build ("576.02"); cuDriverGetVersion gives only the CUDA API level, shared by patch releases.
+    # cuDriverGetVersion is too coarse: patch releases share its CUDA API level.
     import ctypes
 
     names = ["libnvidia-ml.so.1"]
@@ -475,7 +475,7 @@ _TUNING_SEED = 0
 
 
 def _tuning_generator(device) -> torch.Generator:
-    """Private fixed-seed RNG for the operands; a global fork/restore would rewind other threads' draws."""
+    """Private generator: a global fork/restore would rewind other threads' draws."""
     if isinstance(device, int):
         device = torch.device("cuda", device)
     generator = torch.Generator(device = torch.device(device))
