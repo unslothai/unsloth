@@ -4661,7 +4661,7 @@ class UnslothTrainer:
                     return
 
                 try:
-                    from backend.data_utils import DeepSeekOCRDataCollator
+                    from utils.datasets.data_collators import DeepSeekOCRDataCollator
 
                     logger.info("Configuring DeepSeek OCR data collator...\n")
                     FastVisionModel.for_training(
@@ -4703,6 +4703,8 @@ class UnslothTrainer:
                 processor = self.tokenizer
 
                 audio_col_name = getattr(self, "_audio_vlm_audio_col", "audio")
+                from utils.datasets.data_collators import mask_padding_labels
+
                 image_col_name = getattr(self, "_audio_vlm_image_col", None)
                 # Placeholder ids stay out of the loss; LFM3-Audio keeps them on the processor, Gemma 3n on its tokenizer.
                 placeholder_ids = set()
@@ -4778,11 +4780,14 @@ class UnslothTrainer:
                         **image_kwargs,
                     )
 
-                    labels = batch["input_ids"].clone()
-                    labels[labels == processor.tokenizer.pad_token_id] = -100
-                    for token_id in placeholder_ids:
-                        labels[labels == token_id] = -100
-                    batch["labels"] = labels
+                    # Padding by position: with pad == eos an id mask would also drop every EOS target.
+                    batch["labels"] = mask_padding_labels(
+                        batch,
+                        pad_token_id = getattr(
+                            getattr(processor, "tokenizer", processor), "pad_token_id", None
+                        ),
+                        ignore_ids = placeholder_ids,
+                    )
                     if audio_response_masker is not None:
                         batch["labels"] = audio_response_masker(batch)["labels"]
                     return batch
