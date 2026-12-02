@@ -232,10 +232,8 @@ def _reuse_recompute_weight():
     return _RECOMPUTE_REUSE and _IN_CHECKPOINT_RECOMPUTE[0]
 
 
-# Bytes of decoded weights that recomputes have kept for their backward, per CUDA device, ever. The keep-layers
-# planner measures a layer in its recompute and subtracts what this grew by: a kept layer is never recomputed.
-# A device tensor made by the (eager) recompute marker on the device it runs on, added to in place so a compiled
-# layer does not recompile for each new value.
+# Decoded-weight bytes that recomputes have saved for their backward, per CUDA device, ever. A device tensor added to
+# in place: a Python int is a constant to dynamo, so a compiled layer would recompile for each new value.
 _RECOMPUTE_KEPT_BYTES = {}
 
 
@@ -441,9 +439,8 @@ class UnslothGGUFLinear(nn.Linear):
             counter = (
                 _RECOMPUTE_KEPT_BYTES.get(x.device.index) if keep_weight and x.is_cuda else None
             )
-            # `_GGUFLinearFunction` saves the decoded (out, in) weight in x's dtype. Compiled, a decode that is part of
-            # the graph (reference ops, a permuted projection's dense weight, a type or tracing the zoo lacks) is
-            # shared with the backward's and saved whether recomputed or not: a kept layer holds it too.
+            # Saved in x's dtype. Compiled, a decode inside the graph (reference ops, a permuted weight, a type or tracing
+            # the zoo lacks) is saved for the backward whether recomputed or not, so a kept layer holds it too.
             fused = getattr(gguf_ops(), "fused_linear", None)
             if counter is not None and (
                 not torch.compiler.is_compiling()

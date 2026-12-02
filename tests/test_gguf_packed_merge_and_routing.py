@@ -168,25 +168,20 @@ def _measure_in_recompute(layer, hidden, reuse):
             planner._probe_hook(0, layer, (hidden,), out)
     finally:
         gp._IN_CHECKPOINT_RECOMPUTE[0] = False
-    assert (
-        not planner.non_reentrant and not planner.unchecked
-    )  # the profiling step itself is unchanged
+    assert not planner.non_reentrant and not planner.unchecked
     return planner.layer_bytes
 
 
 @pytest.mark.parametrize("reuse", (True, False))
 @pytest.mark.parametrize("dtype", (torch.bfloat16, torch.float32))
 def test_the_planner_measures_what_a_kept_packed_layer_holds(dtype, reuse):
-    # A recompute of a packed GGUF layer keeps its decoded weights until its backward, which a layer kept out of
-    # checkpointing never does. Counted as activations, they made the planner keep 5 of 64 Qwen3.8-27B layers.
+    # A recompute of a packed GGUF layer keeps its decoded weights until its backward; a kept layer never does.
     if not torch.cuda.is_available() or not has_real_cuda():
         pytest.skip("measures CUDA allocations")
     layer = _Layer(dtype).cuda()
     hidden = torch.randn(1, 64, 256, device = "cuda", dtype = torch.bfloat16, requires_grad = True)
-    for warm_up in (
-        False,
-        True,
-    ):  # one-time allocations (cuBLAS workspace) stay out of both measurements
+    # One-time allocations (cuBLAS workspace) stay out of both measurements.
+    for warm_up in (False, True):
         gp._IN_CHECKPOINT_RECOMPUTE[0] = warm_up
         try:
             with torch.autocast("cuda", dtype = torch.bfloat16):
@@ -221,9 +216,8 @@ def _use_kernels(kernels, monkeypatch):
 def test_a_compiled_layer_is_never_measured_below_what_it_holds_kept(
     kernels, permuted, monkeypatch
 ):
-    # Compiled, whether a kept layer holds a decoded weight depends on the projection's path: a decode inside the
-    # graph is saved for the backward either way, so only the zoo's fused linear may be subtracted. Also, a Python
-    # int counter is a constant to dynamo: the layer recompiled on every call (a 27B step took 35 to 110 s, not 2).
+    # Compiled, a decode inside the graph is saved for the backward either way, so only the zoo's fused linear may be
+    # subtracted. Measuring must not recompile the layer.
     if not torch.cuda.is_available() or not has_real_cuda():
         pytest.skip("measures CUDA allocations")
     from torch._dynamo.utils import counters
@@ -257,8 +251,8 @@ def test_a_compiled_layer_is_never_measured_below_what_it_holds_kept(
                 and fused is not None
                 and fused(layer.q.ggml_type, layer.q.weight_packed)
             ):
-                assert measured == kept_bytes  # the subtraction this change is for
-        assert counters["stats"]["unique_graphs"] == graphs  # no recompile per call
+                assert measured == kept_bytes
+        assert counters["stats"]["unique_graphs"] == graphs
     finally:
         torch._dynamo.reset()
 
