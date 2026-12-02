@@ -480,7 +480,7 @@ def _merged_run(owner: Any, key: str, linears: tuple, x: Any) -> Optional[list]:
 
 
 def _f3_merged_ready(block: Any) -> bool:
-    """Whether the block's merged Q / K / V + MLP-input path applies. Traced: plain attribute reads only."""
+    """Traced: plain attribute reads only."""
     attn, ff = getattr(block, "attn", None), getattr(block, "ff", None)
     if attn is None or ff is None or getattr(attn, "fused_projections", False):
         return False
@@ -937,7 +937,7 @@ def _merge_into(owner: Any, key: str, linears: tuple) -> int:
 
 
 def merge_linears(transformer: Any, logger: Any = None) -> int:
-    """Merge each FLUX.3 block's Q / K / V + MLP input of a resident fp8 denoiser (before compile); idempotent."""
+    """Idempotent; run before compile."""
     if _mql.disabled() or type(transformer).__name__ != "Flux3Transformer2DModel":
         return 0
     attn_cls, ff_cls = _CLS.get("Flux3Attention"), _CLS.get("Flux3FeedForward")
@@ -956,7 +956,6 @@ def merge_linears(transformer: Any, logger: Any = None) -> int:
         return 0
     count = 0
     for m in transformer.modules():
-        # the patched forward reads the record (the span-aware FLUX.3 joint block: its recorded stock)
         patched = getattr(type(m).forward, _MARK, False) or type(m) in _SPAN_STOCK
         if (
             type(m).__name__ not in ("Flux3ModeTransformerBlock", "Flux3SingleTransformerBlock")

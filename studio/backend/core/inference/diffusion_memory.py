@@ -7895,7 +7895,7 @@ def _apply_group_offloading_packed(
     from .diffusion_pinned_arena import packable_bytes, pinned_arena_for_group_offload
 
     if type(module).__name__ == "Flux3Transformer2DModel":
-        # merged fp8 groups live outside the module tree: drop them before the hooks take the weights
+        # merged groups live outside the module tree: drop them before the hooks take the weights
         from .diffusion_flux_convrot_fused import retire_merged_linears
         retire_merged_linears(module, logger)
     kwargs = _with_dict_block_modules(apply, module, kwargs)

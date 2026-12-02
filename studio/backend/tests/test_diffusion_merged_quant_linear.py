@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Merged FLUX.3 Q / K / V + MLP input equals the stock block bit for bit; every fallback runs stock. Runs on CPU."""
-
 from __future__ import annotations
 
 import sys

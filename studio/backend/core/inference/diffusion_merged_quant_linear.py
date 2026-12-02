@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-row fp8 Linears reading one activation, run as one Linear over their concatenated rows (exact: per-row scales;
-only the GEMM's accumulation order may change). Each part's weight is a row view of the merged codes, so in-place
-writes reach both. int8 is not merged: its compiled block rounded differently."""
+"""Per-row fp8 Linears on one activation as one GEMM: exact up to accumulation order (per-row scales).
+Parts' weights are views of the merged codes (in-place writes reach both). int8 is not merged: it rounded differently."""
 
 from __future__ import annotations
 
@@ -56,7 +55,7 @@ class MergedLinears:
         self.module = module
         self.views = views
         self.splits = splits
-        # the views' codes / scales: an in-place ``param.data`` swap keeps the Parameter but not these
+        # ``param.data`` swaps keep the Parameter but not these snapshotted codes / scales
         self.payloads = tuple((v.qdata, v.scale) for v in views)
 
 
@@ -125,7 +124,6 @@ def mergeable(linears: tuple) -> bool:
 
 
 def merge(linears: tuple) -> Optional[MergedLinears]:
-    """One Linear over the parts' rows, each weight rebound to its slice; None (nothing changed) if unmergeable."""
     import torch
 
     if disabled() or not mergeable(linears):
@@ -160,7 +158,7 @@ def merge(linears: tuple) -> Optional[MergedLinears]:
 
 
 def live(rec: Any, linears: tuple, device: Any) -> bool:
-    """Whether ``rec`` still covers ``linears`` on ``device``. Traced: attribute reads and identity checks only."""
+    """Traced: attribute reads and identity checks only."""
     import torch
 
     if rec is None or len(rec.parts) != len(linears):
