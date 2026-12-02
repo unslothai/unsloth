@@ -427,7 +427,7 @@ def test_unpacked_tensors_size_at_the_load_dtype(tmp_path):
     }
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "gguf_packed loads need a CUDA GPU")
+@pytest.mark.skipif(not has_real_cuda(), reason = "gguf_packed loads need a CUDA GPU")
 def test_offloaded_packed_gguf_trains_with_the_llama_paths_padding(tmp_path):
     # Compare each route to its own right-padded loss: left padding shifts the loss, and the routes' kernels differ.
     _needs_packed_loading()
