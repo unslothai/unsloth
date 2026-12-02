@@ -585,9 +585,10 @@ def build_launch_request(
         for path in _approved_grants(getattr(plan, "approved_write_paths", ()))
         if not _within(path, workdir)
     ]
+    private_temp_dir = getattr(plan, "private_temp_dir", None)
     private_temp = (
-        [_safe_canonical_path(plan.private_temp_dir, directory = True)]
-        if plan.private_temp_dir is not None
+        [_safe_canonical_path(private_temp_dir, directory = True)]
+        if private_temp_dir is not None
         else []
     )
     readwrite = [workdir, *approved_write, *private_temp]
