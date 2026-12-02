@@ -108,7 +108,6 @@ def test_only_the_launch_owned_project_temp_dir_is_writable(tmp_path, as_windows
         request["config"]["process"]["env"]
     )
     mxc_policy.verify_launch_identities(request)
-    # Replacing the directory between planning and dispatch must fail like replacing the workdir.
     scratch.rename(parent / "finished-call")
     other_call.rename(scratch)
     with pytest.raises(mxc_policy.MxcPolicyError, match = "changed before WXC dispatch"):

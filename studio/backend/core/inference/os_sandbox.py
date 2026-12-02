@@ -211,7 +211,7 @@ class ToolLaunchPlan:
     # Host paths the user approved for this launch only, vetted by tools.py; a backend never infers them.
     approved_read_paths: tuple[str, ...] = ()
     approved_write_paths: tuple[str, ...] = ()
-    # Fresh, launch-owned scratch outside a user-selected project. POSIX backends use their own private temp.
+    # Per-launch scratch outside a chosen project folder.
     private_temp_dir: str | None = None
 
 
