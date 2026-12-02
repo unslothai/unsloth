@@ -617,3 +617,28 @@ def test_a_hub_adapter_is_read_at_its_revision_and_never_resolves_a_network_shar
     )
     module.gguf_only_base_hint("someone/lora", revision = "unc")
     assert "//evil-host/share/base" not in touched
+
+
+def test_the_gguf_hint_lists_the_files_of_the_requested_revision(monkeypatch):
+    # The hint for a pinned model repo listed main's files, naming a GGUF that revision does not have.
+    import huggingface_hub
+
+    module = _gguf_load()
+    files = {None: ["main-only.gguf"], "v2": ["v2-only.gguf"]}
+
+    class _Api:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def list_repo_files(
+            self,
+            repo_id,
+            token = None,
+            revision = None,
+        ):
+            return files[revision]
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", _Api)
+    monkeypatch.setattr(module, "adapter_base", lambda *args, **kwargs: None)
+    hint = module.gguf_only_base_hint("unsloth/Some-GGUF", revision = "v2")
+    assert "v2-only.gguf" in hint and "main-only.gguf" not in hint

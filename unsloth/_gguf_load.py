@@ -222,13 +222,18 @@ def gguf_only_base_hint(
 ):
     """What to pass when `model_name`, or the base of the adapter it names, holds only GGUF weights; else None. Without
     `gguf_file` such a load fails deep inside a download with a message about the network connection."""
-    base = adapter_base(model_name, token, revision, cache_dir, local_files_only) or model_name
+    adapter = adapter_base(model_name, token, revision, cache_dir, local_files_only)
+    base = adapter or model_name
     try:
         if os.path.isdir(base):
             files = os.listdir(base)
         else:
             from huggingface_hub import HfApi
-            files = HfApi().list_repo_files(base, token = token)
+
+            # `revision` is the adapter's when `model_name` is an adapter; else it is this repo's.
+            files = HfApi().list_repo_files(
+                base, token = token, revision = None if adapter else revision
+            )
     except Exception:
         return None
     ggufs = sorted(f for f in files if f.lower().endswith(".gguf") and "mmproj" not in f.lower())
