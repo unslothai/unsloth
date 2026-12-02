@@ -2,7 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Arch-independent fixes in the fused int8 GEMM and the ConvRot rotation kernel:
-- fp16 weight scales keep the (bf16 product) x scale in fp32 through the bias add, as torch does (both launchers);
+- fp16 weight scales keep the (bf16 product) x scale in fp32 through the bias add, as torch does (both GEMM launchers
+  and the fused GELU / SwiGLU epilogues);
 - a tile race whose probe ran out of memory stores no race verdict;
 - the eager rotation path re-raises OOM and retires a tile that failed to launch, like the compiled path.
 The launch and gate tests fake the kernels and run on CPU; the numeric test needs NVIDIA CUDA and Triton."""
@@ -16,6 +17,7 @@ import types
 import pytest
 
 from core.inference import diffusion_convrot_quant as cq
+from core.inference import diffusion_int8_fused as f8
 from core.inference import diffusion_int8_gemm as g8
 
 torch = pytest.importorskip("torch")
@@ -66,6 +68,30 @@ def test_weight_scales_other_than_bf16_skip_the_early_rounding(
         g8._launch_tma(a, w, xs, ws, bias, g8._FALLBACK_CONFIG)
     else:
         g8._launch(a, w, xs, ws, bias, g8._FALLBACK_CONFIG)
+    assert seen and seen[0]["WS_FP32"] is keep_fp32
+
+
+@pytest.mark.parametrize(
+    "ws_dtype, keep_fp32",
+    [("bfloat16", False), ("float16", True), ("float32", True)],
+)
+@pytest.mark.parametrize("swiglu", [False, True])
+def test_fused_epilogue_weight_scales_other_than_bf16_skip_the_early_rounding(
+    monkeypatch, ws_dtype, keep_fp32, swiglu
+):
+    seen: list = []
+    kernels = types.SimpleNamespace(dq_gelu_quant = _Kernel(seen), dq_swiglu_quant = _Kernel(seen))
+    monkeypatch.setattr(f8, "_kernels", lambda: kernels)
+    monkeypatch.setattr(f8, "_pin_rn", lambda device: False)
+    monkeypatch.setattr(torch.cuda, "device", lambda dev: contextlib.nullcontext())
+    c = torch.zeros(4, 256, dtype = torch.int32)
+    xs = torch.ones(4, dtype = torch.bfloat16)
+    ws = torch.ones(256, dtype = getattr(torch, ws_dtype))
+    bias = torch.zeros(256, dtype = torch.bfloat16)
+    if swiglu:
+        f8._launch_swiglu(c, xs, ws, bias, 128, 0, 128)
+    else:
+        f8._launch(c, xs, ws, bias, None)
     assert seen and seen[0]["WS_FP32"] is keep_fp32
 
 
@@ -162,3 +188,24 @@ def test_eager_rotation_retires_a_tile_that_failed_to_launch(monkeypatch, armed_
     assert cq._ROTQ_DEVICE[None] is None
     assert cq.convrot_act_quant(x, 256, True, exact = True) is None
     assert calls == [1]  # not relaunched on every call
+
+
+@needs_cuda
+def test_fused_epilogues_with_fp16_weight_scales_match_the_eager_chain_bit_for_bit():
+    if not (f8._triton_version_ok() and f8._kernels() is not None):
+        pytest.skip(reason = "Triton fused int8 epilogues need Triton >= 3.2 and a CUDA build")
+    dev = torch.device("cuda", torch.cuda.current_device())
+    g = torch.Generator(device = "cpu").manual_seed(0)
+    c = torch.randint(-(2**20), 2**20, (33, 200), generator = g, dtype = torch.int32).to(dev)
+    ws = (torch.rand(200, generator = g) * 1e-2 + 1e-4).to(torch.float16).to(dev)
+    bias = (torch.randn(200, generator = g) * 0.1).to(torch.bfloat16).to(dev)
+    for xs in (
+        (torch.rand(33, generator = g) * 1e-3 + 1e-5).to(dev),
+        (torch.rand(33, generator = g) * 1e-3 + 1e-5).to(torch.bfloat16).to(dev),
+    ):
+        q, s = f8._launch(c, xs, ws, bias, None)
+        q_ref, s_ref = f8.reference_dq_gelu_quant(c, xs, ws, bias, None)
+        assert torch.equal(q, q_ref) and torch.equal(s, s_ref)
+        q, s = f8._launch_swiglu(c, xs, ws, bias, 104, 0, 96)
+        q_ref, s_ref = f8.reference_dq_swiglu_quant(c, xs, ws, bias, 104, 0, 96)
+        assert torch.equal(q, q_ref) and torch.equal(s, s_ref)
