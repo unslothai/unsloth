@@ -315,6 +315,7 @@ def _cached_norm(weight, lora_A_weight, lora_B_weight, base_weight, scales, scal
         lora_A_weight.is_inference()
         or lora_B_weight.is_inference()
         or base_weight.is_inference()
+        or any(t.is_inference() for t in scales)
         or _uncacheable(weight)
     ):
         STATS["norm"] += 1

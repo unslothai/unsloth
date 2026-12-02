@@ -132,3 +132,16 @@ def test_cache_off_installs_no_optimizer_hook(monkeypatch):
     assert off._NORM_CACHE is False
     hooks = list(getattr(optim_mod, "_global_optimizer_post_hooks", {}).values())
     assert off._count_optimizer_step not in hooks
+
+
+def test_inference_scale_bypasses_the_cache(dora_mod):
+    mod = dora_mod
+    torch.manual_seed(3)
+    w, a, b = torch.randn(16, 24), torch.randn(4, 24), torch.randn(16, 4)
+    with torch.inference_mode():
+        scale = torch.ones(1)
+    base = torch.nn.Module()
+    base.weight = torch.nn.Parameter(w, requires_grad = False)
+    base.weight_scale_inv = scale
+    out = mod._dora_weight_norm(w, a, b, base, 1.0, torch.float32)
+    assert torch.equal(out, mod.factored_dora_weight_norm(w, a, b, 1.0, torch.float32))
