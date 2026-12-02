@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Measured per-card denoiser precision for Auto (diffusion_precision_race). CPU only: timings are faked, the card
-and its capability are mocked, the persisted cache is an in-memory stand-in."""
+and its capability are mocked, the persisted cache is an in-memory stand-in, and the idle worker runs inline."""
 
 from __future__ import annotations
 
@@ -41,11 +41,14 @@ def _isolated(monkeypatch):
     monkeypatch.setattr(r, "_namespace", lambda: ns)
     monkeypatch.setattr(r, "_room_for_race", lambda target, groups, tokens: ("Fake GPU", None))
     monkeypatch.setattr(tq, "_smoke_cache_device_key", lambda device, ordinal = None: CARD)
+    monkeypatch.setattr(r, "IDLE_S", 0.0)
+    monkeypatch.setattr(r, "_POLL_S", 0.0)
+    monkeypatch.setattr(r, "studio_busy", lambda: False)
     r.clear_active()
-    r._OVERRUNS.clear()
+    r.cancel_idle()
     yield ns
     r.clear_active()
-    r._OVERRUNS.clear()
+    r.cancel_idle()
 
 
 def _groups():
@@ -122,81 +125,6 @@ def test_missing_bf16_or_head_timing_decides_nothing():
 
 
 # --- the race and its cache ----------------------------------------------------------------------------------------
-
-
-def test_race_measures_scales_by_coverage_and_persists(_isolated):
-    timer = _timer({"bf16": 10.0, "int8": 13.0, "fp8": 12.0})
-    v = r.ensure_verdict(object(), "flux.1", _groups(), (TQ_INT8, TQ_FP8), card = CARD, timer = timer)
-    assert v is not None and v.status == r.STATUS_MEASURED and not v.cached
-    assert timer.calls == ["bf16", "int8", "fp8"]
-    assert set(v.times_ms) == {"bf16", "int8", "fp8"}
-    assert _isolated.puts == 1
-    # The active verdict is what Auto's readers see.
-    assert r.active_verdict(CARD, "flux.1") is v
-    # Second load: the persisted verdict, no timing at all.
-    r.clear_active()
-    again = _timer({"bf16": 99.0, "int8": 1.0, "fp8": 1.0})
-    hit = r.ensure_verdict(object(), "flux.1", _groups(), (TQ_INT8, TQ_FP8), card = CARD, timer = again)
-    assert hit is not None and hit.cached and again.calls == []
-    assert hit.times_ms == pytest.approx(v.times_ms, rel = 1e-3)
-
-
-def test_a_new_shape_set_or_card_measures_again(_isolated):
-    t1 = _timer({"bf16": 10.0, "int8": 9.0})
-    r.ensure_verdict(object(), "flux.1", _groups(), (TQ_INT8,), card = CARD, timer = t1)
-    t2 = _timer({"bf16": 10.0, "int8": 9.0})
-    bigger = _groups() + (r.GemmGroup("blocks.0.ff.w2", 12288, 3072, 20),)
-    r.ensure_verdict(object(), "flux.1", bigger, (TQ_INT8,), card = CARD, timer = t2)
-    assert t2.calls == ["bf16", "int8"]
-    t3 = _timer({"bf16": 10.0, "int8": 9.0})
-    r.ensure_verdict(object(), "flux.1", _groups(), (TQ_INT8,), card = "cuda:1", timer = t3)
-    assert t3.calls == ["bf16", "int8"]
-
-
-def test_force_re_measures_and_kill_switch_never_times(_isolated, monkeypatch):
-    t1 = _timer({"bf16": 10.0, "int8": 9.0})
-    r.ensure_verdict(object(), "z-image", _groups(), (TQ_INT8,), card = CARD, timer = t1)
-    monkeypatch.setenv(r.RACE_ENV, "force")
-    t2 = _timer({"bf16": 10.0, "int8": 9.0})
-    r.ensure_verdict(object(), "z-image", _groups(), (TQ_INT8,), card = CARD, timer = t2)
-    assert t2.calls == ["bf16", "int8"]
-    monkeypatch.setenv(r.RACE_ENV, "0")
-    t3 = _timer({"bf16": 10.0, "int8": 9.0})
-    assert r.ensure_verdict(object(), "z-image", _groups(), (TQ_INT8,), card = CARD, timer = t3) is None
-    assert t3.calls == []
-    # Off also hides any verdict set earlier from the readers.
-    assert r.active_verdict(CARD, "z-image") is None
-
-
-def test_budget_overrun_is_not_persisted_and_stops_after_two(_isolated):
-    def slow(fmt, groups, target, family, tokens, deadline):
-        slow.calls += 1
-        raise TimeoutError
-
-    slow.calls = 0
-    for _ in range(3):
-        assert (
-            r.ensure_verdict(object(), "flux.1", _groups(), (TQ_INT8,), card = CARD, timer = slow)
-            is None
-        )
-    assert slow.calls == 2
-    assert _isolated.puts == 0
-    assert r.active_verdict(CARD, "flux.1") is None
-
-
-def test_an_error_or_no_room_is_no_verdict(_isolated, monkeypatch):
-    def broken(fmt, *a, **k):
-        raise RuntimeError("boom")
-
-    assert (
-        r.ensure_verdict(object(), "flux.1", _groups(), (TQ_INT8,), card = CARD, timer = broken) is None
-    )
-    monkeypatch.setattr(
-        r, "_room_for_race", lambda *a: ("Fake GPU", "not enough free VRAM for the race")
-    )
-    t = _timer({"bf16": 10.0, "int8": 9.0})
-    assert r.ensure_verdict(object(), "flux.1", _groups(), (TQ_INT8,), card = CARD, timer = t) is None
-    assert t.calls == [] and _isolated.puts == 0
 
 
 def test_run_race_respects_its_wall_clock_budget():
@@ -357,96 +285,6 @@ def test_measured_int8_win_keeps_the_ladder(_cuda_card, monkeypatch):
     assert D._auto_keeps_bf16_reason(fam, "pipeline", fam.base_repo, _target()) is None
 
 
-def test_settle_skips_explicit_speed_off_and_lora_loads(monkeypatch):
-    from core.inference import diffusion as D
-
-    calls = []
-    monkeypatch.setattr(r, "race_for_load", lambda *a, **k: calls.append(a) or None)
-    backend = D.DiffusionBackend.__new__(D.DiffusionBackend)
-    backend._target_for_ordinal = lambda *a, **k: _target()
-    fam = _fam("flux.1")
-    base = fam.base_repo
-    backend._settle_precision_race(fam, base, "pipeline", {"transformer_quant": "int8"})
-    backend._settle_precision_race(fam, base, "pipeline", {"speed_mode": "off"})
-    backend._settle_precision_race(fam, base, "gguf", {})
-    backend._settle_precision_race(
-        _fam("sdxl"), "stabilityai/stable-diffusion-xl-base-1.0", "pipeline", {}
-    )
-    assert calls == []
-    backend._settle_precision_race(fam, base, "pipeline", {"transformer_quant": "auto"})
-    assert len(calls) == 1
-    monkeypatch.setenv(r.RACE_ENV, "0")
-    backend._settle_precision_race(fam, base, "pipeline", {})
-    assert len(calls) == 1
-
-
-def test_race_for_load_races_only_the_ladders_formats(monkeypatch, _cuda_card):
-    import torch
-
-    _cuda_card((8, 0))
-    seen = {}
-
-    class _Cls:
-        @staticmethod
-        def load_config(base, **kw):
-            seen["config"] = (base, kw.get("subfolder"))
-            return {}
-
-        @staticmethod
-        def from_config(config):
-            m = torch.nn.Module()
-            m.blocks = torch.nn.ModuleList([torch.nn.Linear(1024, 4096) for _ in range(2)])
-            return m
-
-    def fake_ensure(target, family, groups, formats, **kw):
-        seen["formats"] = formats
-        seen["groups"] = groups
-        return None
-
-    monkeypatch.setattr(r, "ensure_verdict", fake_ensure)
-    monkeypatch.setattr(tq, "_SMOKE_CACHE", {})
-    r.race_for_load(_fam("flux.1"), _target(), "black-forest-labs/FLUX.1-schnell", _Cls)
-    assert seen["config"] == ("black-forest-labs/FLUX.1-schnell", "transformer")
-    assert seen["formats"] == (TQ_INT8,)  # Ampere: the ladder offers int8 only
-    assert seen["groups"][0].count == 2
-    # A ROCm / non-CUDA target never races.
-    seen.clear()
-    rocm = types.SimpleNamespace(device = "cuda", backend = "rocm", dtype = torch.bfloat16, ordinal = None)
-    assert r.race_for_load(_fam("flux.1"), rocm, "x", _Cls) is None and seen == {}
-
-
-def test_a_family_fused_int8_path_is_never_raced(monkeypatch, _cuda_card):
-    import torch
-
-    _cuda_card((10, 0))
-    called = []
-    monkeypatch.setattr(r, "ensure_verdict", lambda *a, **k: called.append(a))
-    monkeypatch.setattr(tq, "_SMOKE_CACHE", {})
-
-    class QwenImage21SwiGLUFeedForward(torch.nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.proj = torch.nn.Linear(1024, 4096)
-
-    class _Cls:
-        @staticmethod
-        def load_config(base, **kw):
-            return {}
-
-        @staticmethod
-        def from_config(config):
-            m = torch.nn.Module()
-            m.ff = QwenImage21SwiGLUFeedForward()
-            return m
-
-    # By family (Qwen-Image-2.1's fused int8 MLP wins on B200 where the plain int8 GEMM loses) and by module class.
-    assert r.race_for_load(_fam("qwen-image-2.1"), _target(), "Qwen/Qwen-Image-2.1", _Cls) is None
-    assert (
-        r.race_for_load(_fam("flux.1"), _target(), "black-forest-labs/FLUX.1-schnell", _Cls) is None
-    )
-    assert called == []
-
-
 def test_turing_measured_fp16_win_drops_the_auto_int8(monkeypatch):
     import torch
 
@@ -510,49 +348,263 @@ def test_fp8_needs_a_wide_lead_over_int8():
     )
 
 
-def test_eager_and_compiled_verdicts_are_kept_apart(_isolated, monkeypatch):
-    monkeypatch.setattr(r, "_compiled_arms", lambda target: True)
-    t1 = _timer({"bf16": 10.0, "int8": 9.0})
-    r.ensure_verdict(object(), "flux.1", _groups(), (TQ_INT8,), card = CARD, timer = t1)
-    monkeypatch.setattr(r, "_compiled_arms", lambda target: False)
-    t2 = _timer({"bf16": 10.0, "int8": 9.0})
-    r.ensure_verdict(object(), "flux.1", _groups(), (TQ_INT8,), card = CARD, timer = t2)
-    assert t2.calls == ["bf16", "int8"]
-    keys = sorted(k for _card, k in _isolated.table)
-    assert any("|compiled|" in k for k in keys) and any("|eager|" in k for k in keys)
-
-
 def test_eager_env_forces_eager_arms(monkeypatch):
     monkeypatch.setenv(r.EAGER_ENV, "1")
     assert r._compiled_arms(_target()) is False
 
 
-def test_a100_verdict_is_reported_but_never_applied(monkeypatch, _cuda_card):
+# --- the load path reads, the idle worker measures ------------------------------------------------------------------
+
+
+class _Cls:
+    """A transformer class whose config and empty-weights model are tiny (two Linear shapes)."""
+
+    calls: list = []
+
+    @classmethod
+    def load_config(cls, base, **kw):
+        cls.calls.append(kw)
+        return {"hidden": 1024}
+
+    @staticmethod
+    def from_config(config):
+        import torch
+
+        m = torch.nn.Module()
+        m.blocks = torch.nn.ModuleList([torch.nn.Linear(1024, 4096) for _ in range(2)])
+        m.out = torch.nn.Linear(4096, 1024)
+        return m
+
+
+def _arms(per_format, *, on_call = None):
+    calls = []
+
+    def arm(
+        fmt,
+        groups,
+        target,
+        family,
+        tokens,
+        deadline,
+        abort = None,
+    ):
+        calls.append(fmt)
+        if on_call is not None:
+            on_call(fmt, abort)
+        value = per_format.get(fmt)
+        return None if value is None else float(value)
+
+    arm.calls = calls
+    return arm
+
+
+@pytest.fixture
+def _card10(monkeypatch, _cuda_card):
+    _cuda_card((10, 0))
+    monkeypatch.setattr(tq, "_SMOKE_CACHE", {})
+    monkeypatch.setattr(r, "_compiled_arms", lambda target: True)
+    _Cls.calls = []
+
+
+def _boom(*a, **k):
+    raise AssertionError("the load path must never time or compile")
+
+
+def test_the_load_path_never_measures(monkeypatch, _card10):
+    from core.inference import diffusion as D
+
+    monkeypatch.setattr(r, "_arm_ms", _boom)
+    monkeypatch.setattr(r, "run_race", _boom)
+    monkeypatch.setattr(r, "run_idle_job", _boom)
+    monkeypatch.setattr(r, "_meta_model", _boom)
+    # No saved verdict: the first load keeps today's pick and nothing is timed.
+    assert r.prepare_for_load(_fam("flux.3-klein"), _target(), "x", _Cls) is None
+    assert r.active_verdict(CARD, "flux.3-klein") is None
+    # The config is read from the cache only: a load path never downloads for the race.
+    assert _Cls.calls and all(kw.get("local_files_only") is True for kw in _Cls.calls)
+    backend = D.DiffusionBackend.__new__(D.DiffusionBackend)
+    backend._target_for_ordinal = lambda *a, **k: _target()
+    monkeypatch.setattr(D, "_family_model_class", lambda diffusers, name: _Cls)
+    fam = _fam("flux.3-klein")
+    backend._settle_precision_race(fam, fam.base_repo, "pipeline", {})
+    assert tq._auto_scheme_order("flux.3-klein", "cuda", (10, 0))[0] == TQ_INT8
+
+
+def test_a_verdict_measured_while_idle_applies_from_the_next_load(_isolated, monkeypatch, _card10):
+    family = "flux.3-klein"
+    monkeypatch.setattr(r, "_arm_ms", _arms({"bf16": 10.0, "int8": 13.0, "fp8": 12.0}))
+    job = r.queue_after_load(_fam(family), _target(), "x", _Cls, start = False)
+    assert job is not None and r.resolved_entry(CARD, family)["state"] == "pending"
+    r.run_idle_job(job)
+    assert _isolated.puts == 1
+    entry = r.resolved_entry(CARD, family)
+    assert entry["state"] == "measured, applies next load" and entry["times_ms"]["bf16"] > 0
+    # This load keeps its pick: nothing is active until the next load reads the verdict.
+    assert r.active_verdict(CARD, family) is None
+    assert tq.measured_keeps_bf16_reason(_target(), family) is None
+    # Next load: a lookup, and the verdict decides.
+    r.cancel_idle()
+    v = r.prepare_for_load(_fam(family), _target(), "x", _Cls)
+    assert v is not None and v.cached and not v.advisory
+    assert "bf16 kept" in tq.measured_keeps_bf16_reason(_target(), family)
+    assert r.resolved_entry(CARD, family)["state"] == "in use"
+    # And a load with a saved verdict queues no race.
+    assert r.queue_after_load(_fam(family), _target(), "x", _Cls, start = False) is None
+
+
+def test_a_request_during_the_race_aborts_it_and_it_resumes_when_idle(
+    _isolated, monkeypatch, _card10
+):
+    busy = {"on": False, "polls": 0}
+
+    def studio_busy():
+        if busy["on"]:
+            busy["polls"] += 1
+            if busy["polls"] >= 3:  # the request finished
+                busy["on"] = False
+            return True
+        return False
+
+    monkeypatch.setattr(r, "studio_busy", studio_busy)
+    seen = {"int8": 0}
+
+    def on_call(fmt, abort):
+        if fmt == "int8":
+            seen["int8"] += 1
+            if seen["int8"] == 1:
+                busy["on"] = True  # a request arrives mid-arm
+                assert abort()
+                raise r.RaceAborted
+
+    arm = _arms({"bf16": 10.0, "int8": 7.0, "fp8": 9.0}, on_call = on_call)
+    monkeypatch.setattr(r, "_arm_ms", arm)
+    job = r.queue_after_load(_fam("flux.3-klein"), _target(), "x", _Cls, start = False)
+    r.run_idle_job(job)
+    assert job.aborts == 1
+    # bf16 was not re-run; the aborted int8 arm ran again in the next idle spell.
+    assert arm.calls == ["bf16", "int8", "int8", "fp8"]
+    assert busy["polls"] >= 3
+    assert r.resolved_entry(CARD, "flux.3-klein")["state"] == "measured, applies next load"
+
+
+def test_the_real_arm_stops_at_the_first_check_once_a_request_is_in():
+    import torch
+    cpu = types.SimpleNamespace(
+        device = "cpu", backend = "cpu", dtype = torch.bfloat16, torch_device = "cpu"
+    )
+    with pytest.raises(r.RaceAborted):
+        r._arm_ms("bf16", _groups()[:1], cpu, "flux.1", 16, float("inf"), abort = lambda: True)
+
+
+def test_cancel_on_unload_stops_the_idle_race(_isolated, monkeypatch, _card10):
+    def on_call(fmt, abort):
+        r.cancel_idle()
+        assert abort()
+        raise r.RaceAborted
+
+    monkeypatch.setattr(r, "_arm_ms", _arms({"bf16": 10.0}, on_call = on_call))
+    job = r.queue_after_load(_fam("flux.3-klein"), _target(), "x", _Cls, start = False)
+    r.run_idle_job(job)
+    assert job.cancelled and _isolated.puts == 0
+    assert r.resolved_entry(CARD, "flux.3-klein") is None
+
+
+def test_kill_switch_and_force(_isolated, monkeypatch, _card10):
+    monkeypatch.setattr(r, "_arm_ms", _arms({"bf16": 10.0, "int8": 9.0, "fp8": 9.5}))
+    monkeypatch.setenv(r.RACE_ENV, "0")
+    assert r.queue_after_load(_fam("flux.1"), _target(), "x", _Cls, start = False) is None
+    assert r.prepare_for_load(_fam("flux.1"), _target(), "x", _Cls) is None
+    monkeypatch.delenv(r.RACE_ENV)
+    r.run_idle_job(r.queue_after_load(_fam("flux.1"), _target(), "x", _Cls, start = False))
+    assert _isolated.puts == 1
+    # A saved verdict: nothing queued, unless forced; forced loads also ignore it for this load.
+    assert r.queue_after_load(_fam("flux.1"), _target(), "x", _Cls, start = False) is None
+    monkeypatch.setenv(r.RACE_ENV, "force")
+    assert r.queue_after_load(_fam("flux.1"), _target(), "x", _Cls, start = False) is not None
+    assert r.prepare_for_load(_fam("flux.1"), _target(), "x", _Cls) is None
+
+
+def test_budget_overrun_twice_or_no_room_saves_nothing(_isolated, monkeypatch, _card10):
+    def over(fmt, *a, **k):
+        raise TimeoutError
+
+    monkeypatch.setattr(r, "_arm_ms", over)
+    job = r.queue_after_load(_fam("flux.1"), _target(), "x", _Cls, start = False)
+    r.run_idle_job(job)
+    assert job.overruns == 2 and job.status["state"] == "skipped" and _isolated.puts == 0
+    monkeypatch.setattr(r, "_arm_ms", _arms({"bf16": 10.0, "int8": 9.0}))
+    monkeypatch.setattr(
+        r, "_room_for_race", lambda *a: ("Fake GPU", "not enough free VRAM for the race")
+    )
+    job = r.queue_after_load(_fam("flux.1"), _target(), "x", _Cls, start = False)
+    r.run_idle_job(job)
+    assert job.status["state"] == "skipped" and _isolated.puts == 0
+
+
+def test_cache_keys_keep_card_formats_arm_and_shapes_apart(monkeypatch, _card10):
+    plan = r._plan_for_load(_fam("flux.1"), _target(), "x", _Cls)
+    assert plan.key.startswith("flux.1|fp8+int8|compiled|")
+    monkeypatch.setattr(r, "_compiled_arms", lambda target: False)
+    assert r._plan_for_load(_fam("flux.1"), _target(), "x", _Cls).key != plan.key
+    assert r.config_signature({"hidden": 1024}) != r.config_signature({"hidden": 2048})
+
+
+def test_loads_the_race_never_decides_for(monkeypatch, _card10):
+    from core.inference import diffusion as D
+
+    backend = D.DiffusionBackend.__new__(D.DiffusionBackend)
+    backend._target_for_ordinal = lambda *a, **k: _target()
+    fam = _fam("flux.1")
+    assert (
+        backend._precision_race_target(
+            fam, fam.base_repo, "pipeline", {"transformer_quant": "int8"}
+        )
+        is None
+    )
+    assert (
+        backend._precision_race_target(fam, fam.base_repo, "pipeline", {"speed_mode": "off"})
+        is None
+    )
+    assert backend._precision_race_target(fam, fam.base_repo, "gguf", {}) is None
+    assert backend._precision_race_target(_fam("sdxl"), "x", "pipeline", {}) is None
+    assert (
+        backend._precision_race_target(
+            fam, fam.base_repo, "pipeline", {"transformer_quant": "auto"}
+        )
+        is not None
+    )
+    # Qwen-Image-2.1 runs a family-fused int8 MLP the GEMM race does not model.
+    assert r._plan_for_load(_fam("qwen-image-2.1"), _target(), "x", _Cls) is None
+
+
+def test_a_fused_swiglu_class_is_skipped_while_idle(_isolated, monkeypatch, _card10):
     import torch
 
-    # No GPU run has validated the race on sm_80 yet: A100 keeps today's pick even when bf16 measured faster.
-    _cuda_card((8, 0))
-    monkeypatch.setattr(tq, "_SMOKE_CACHE", {})
+    class QwenImage21SwiGLUFeedForward(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(1024, 4096)
 
-    class _Cls:
-        @staticmethod
-        def load_config(base, **kw):
-            return {}
-
+    class _Fused(_Cls):
         @staticmethod
         def from_config(config):
             m = torch.nn.Module()
-            m.blocks = torch.nn.ModuleList([torch.nn.Linear(1024, 4096) for _ in range(2)])
+            m.ff = QwenImage21SwiGLUFeedForward()
             return m
 
-    monkeypatch.setattr(r, "_arm_ms", _timer({"bf16": 10.0, "int8": 13.0}))
-    v = r.race_for_load(_fam("flux.3-klein"), _target(), "x", _Cls)
+    monkeypatch.setattr(r, "_arm_ms", _boom)
+    job = r.queue_after_load(_fam("flux.1"), _target(), "x", _Fused, start = False)
+    r.run_idle_job(job)
+    assert job.status["state"] == "skipped" and _isolated.puts == 0
+
+
+def test_a100_verdict_is_reported_but_never_applied(_isolated, monkeypatch, _cuda_card):
+    _cuda_card((8, 0))
+    monkeypatch.setattr(tq, "_SMOKE_CACHE", {})
+    monkeypatch.setattr(r, "_arm_ms", _arms({"bf16": 10.0, "int8": 13.0}))
+    r.run_idle_job(r.queue_after_load(_fam("flux.3-klein"), _target(), "x", _Cls, start = False))
+    v = r.prepare_for_load(_fam("flux.3-klein"), _target(), "x", _Cls)
     assert v is not None and v.advisory
     assert tq.measured_keeps_bf16_reason(_target(), "flux.3-klein") is None
-    assert r.resolved_entry(CARD, "flux.3-klein")["advisory"] is True
-    # The same timings on another card class do apply.
-    r.clear_active()
-    _cuda_card((10, 0))
-    v = r.race_for_load(_fam("flux.3-klein"), _target(), "x", _Cls)
-    assert v is not None and not v.advisory
-    assert tq.measured_keeps_bf16_reason(_target(), "flux.3-klein") is not None
+    entry = r.resolved_entry(CARD, "flux.3-klein")
+    assert entry["advisory"] is True and entry["state"] == "advisory"

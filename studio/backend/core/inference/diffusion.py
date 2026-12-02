@@ -5080,6 +5080,30 @@ def _annotate_precision_race(resolved: Any, target: Any, fam: Any) -> None:
         pass
 
 
+def _live_precision_race_entry(entry: dict, state: Any) -> dict:
+    """``entry`` with ``measured`` re-read from the precision race (the verdict this load read, else the idle race's
+    state); ``entry`` itself when there is nothing to show. Never raises."""
+    try:
+        if entry.get("source") != "auto":
+            return entry
+        race_mod = sys.modules.get(f"{__package__}.diffusion_precision_race")
+        if race_mod is None:
+            return entry
+        from .diffusion_transformer_quant import _smoke_cache_device_key
+
+        ordinal = getattr(state, "placed_ordinal", None)
+        if ordinal is None:
+            ordinal = getattr(state, "gpu_ordinal", None)
+        live = race_mod.resolved_entry(
+            _smoke_cache_device_key("cuda", ordinal), getattr(state.family, "name", None)
+        )
+        if live is None or live == entry.get("measured"):
+            return entry
+        return {**entry, "measured": live}
+    except Exception:  # noqa: BLE001 - status detail only
+        return entry
+
+
 def _kick_early_probe_prewarm(fam: Any, target: Any) -> bool:
     """Compile the int8 probe kernels beside the weight reads, not after them. Never raises."""
     try:
@@ -7630,8 +7654,12 @@ class DiffusionBackend:
                 _prefetch_and_load(False)
             with self._load_cancel_lock:
                 # Only clear the marker if this load is still current (a superseder has its own token).
-                if self._load_token == token:
+                current = self._load_token == token
+                if current:
                     self._loading = None
+            if current:
+                # Measured while idle, for the next load; this load keeps the pick it already made.
+                self._queue_precision_race(fam, base, kind, kwargs)
         except Exception as exc:  # noqa: BLE001 - surfaced to the client via load_progress
             # A cancelled/superseded load raised below; don't log/stamp it onto the current load.
             if self._load_token != token:
@@ -8161,48 +8189,77 @@ class DiffusionBackend:
             logger.warning("diffusion.te_prequant_plan_failed: %s", exc)
             return {}
 
+    def _precision_race_target(self, fam: Any, base: Optional[str], kind: str, kwargs: dict) -> Any:
+        """(target, transformer class) when this is a load the measured precision verdict decides for (an Auto
+        official pipeline load on a CUDA card with a DiT denoiser), else None."""
+        from .diffusion_precision_race import race_enabled
+
+        if fam is None or kind != "pipeline" or not race_enabled():
+            return None
+        raw = kwargs.get("transformer_quant")
+        speed = kwargs.get("speed_mode")
+        if (
+            not (raw is None or str(raw).strip().lower() in ("", "auto"))
+            or (speed is not None and str(speed).strip().lower() == SPEED_OFF)
+            or getattr(fam, "denoiser_attr", "transformer") != "transformer"
+            or not getattr(fam, "transformer_class", None)
+            or _has_active_lora(kwargs.get("loras"))
+        ):
+            return None
+        import diffusers
+
+        target = self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
+        return target, _family_model_class(diffusers, fam.transformer_class)
+
     def _settle_precision_race(
         self, fam: Any, base: Optional[str], kind: str, kwargs: dict
     ) -> None:
-        """Times the denoiser's GEMM shapes per format on this card (persisted per card / toolchain / shapes) so
-        Auto's ladder reads a measured verdict: an Auto official pipeline load on a dense CUDA card only. Never raises."""
+        """Before the scheme is planned: the verdict an earlier idle race saved for this card and model becomes the
+        one Auto reads. A lookup only: nothing is timed or compiled on the load path. Never raises."""
         try:
-            from .diffusion_precision_race import race_enabled, race_for_load, set_active
+            from .diffusion_precision_race import prepare_for_load, set_active
             from .diffusion_transformer_quant import _smoke_cache_device_key
-
-            if fam is None or kind != "pipeline" or not race_enabled():
-                return
-            raw = kwargs.get("transformer_quant")
-            gpu_ordinal = kwargs.get("gpu_ordinal")
-            with diffusion_device_scope(gpu_ordinal):
-                target = self._target_for_ordinal(fam, gpu_ordinal)
-                card = _smoke_cache_device_key(
-                    str(getattr(target, "device", "cuda")), getattr(target, "ordinal", None)
-                )
-                auto = raw is None or str(raw).strip().lower() in ("", "auto")
-                speed = kwargs.get("speed_mode")
-                if (
-                    not auto
-                    or (speed is not None and str(speed).strip().lower() == SPEED_OFF)
-                    or getattr(fam, "denoiser_attr", "transformer") != "transformer"
-                    or not getattr(fam, "transformer_class", None)
-                    or _has_active_lora(kwargs.get("loras"))
-                ):
-                    set_active(card, getattr(fam, "name", None), None)
+            with diffusion_device_scope(kwargs.get("gpu_ordinal")):
+                found = self._precision_race_target(fam, base, kind, kwargs)
+                if found is None:
+                    if fam is not None:
+                        set_active(
+                            _smoke_cache_device_key("cuda", kwargs.get("gpu_ordinal")),
+                            getattr(fam, "name", None),
+                            None,
+                        )
                     return
-                import diffusers
-
-                race_for_load(
+                target, transformer_cls = found
+                prepare_for_load(
                     fam,
                     target,
                     base,
-                    _family_model_class(diffusers, fam.transformer_class),
+                    transformer_cls,
                     hf_token = kwargs.get("hf_token"),
-                    local_files_only = bool(kwargs.get("local_files_only")),
                     logger = logger,
                 )
         except Exception as exc:  # noqa: BLE001 - a missing verdict keeps the ladder
             logger.debug("diffusion.precision_race: not settled (%r)", exc)
+
+    def _queue_precision_race(self, fam: Any, base: Optional[str], kind: str, kwargs: dict) -> None:
+        """After a load: with no verdict saved for it, measure in idle time for the next load. Never raises."""
+        try:
+            from .diffusion_precision_race import queue_after_load
+            with diffusion_device_scope(kwargs.get("gpu_ordinal")):
+                found = self._precision_race_target(fam, base, kind, kwargs)
+                if found is None:
+                    return
+                target, transformer_cls = found
+                queue_after_load(
+                    fam,
+                    target,
+                    base,
+                    transformer_cls,
+                    hf_token = kwargs.get("hf_token"),
+                    logger = logger,
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("diffusion.precision_race: not queued (%r)", exc)
 
     @_plans_at_requested_speed
     def _pipeline_planned_denoiser_scheme(
@@ -19581,6 +19638,13 @@ class DiffusionBackend:
                 int8_gemm_mod.cancel_deferred_race()
             except Exception:  # noqa: BLE001 - teardown is best effort
                 pass
+        race_mod = sys.modules.get(f"{__package__}.diffusion_precision_race")
+        if race_mod is not None:
+            try:
+                # The idle precision race holds only its own synthetic Linears: flag it, never wait for it.
+                race_mod.cancel_idle(timeout = 0)
+            except Exception:  # noqa: BLE001
+                pass
         # Let a background prequant write finish so the next load never shares host RAM with it.
         prequant_cache = sys.modules.get(f"{__package__}.diffusion_prequant_cache")
         if prequant_cache is not None:
@@ -19719,6 +19783,11 @@ class DiffusionBackend:
             )
             if live is not resolved["attention_backend"]:
                 resolved = {**resolved, "attention_backend": live}
+        if isinstance(resolved, dict) and isinstance(resolved.get("transformer_quant"), dict):
+            # read live: the idle precision race moves from pending to "measured, applies next load" after the load
+            live_tq = _live_precision_race_entry(resolved["transformer_quant"], state)
+            if live_tq is not resolved["transformer_quant"]:
+                resolved = {**resolved, "transformer_quant": live_tq}
         if isinstance(resolved, dict):
             # read live: an auto load follows the env switch at fold time, as the fold itself does
             resolved = {

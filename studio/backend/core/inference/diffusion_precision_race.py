@@ -3,17 +3,19 @@
 
 """Measured per-card denoiser precision for Auto.
 
-At load (never on a request), the model's own dense GEMM shapes are timed in bf16 and in the quantized formats Auto
-could pick on this card (int8 with the family's ConvRot rotation and Studio's int8 GEMM, fp8), each built through
-the same ``quantize_transformer`` call a runtime load makes. The verdict is persisted per card, driver, toolchain,
-kernel sources and shape set (``diffusion_probe_cache.Namespace``), so it is measured once and re-measured when any
-of them changes (a faster int8 kernel moves the verdict by itself).
+Nothing here runs on a load or a request. After an Auto pipeline load, while Studio is idle (no generation or load
+running or queued, no render, no deferred CUTLASS race; the same signals the settle-GC and deferred CUTLASS checks
+use), a low-priority thread times the model's own dense GEMM shapes in bf16 and in the formats Auto could pick on this
+card (int8 with the family's ConvRot rotation and Studio's int8 GEMM, fp8; native int8 vs fp16 on Turing), each built
+through the same ``quantize_transformer`` call a runtime load makes and compiled as the denoiser runs. A request
+arriving aborts the arm in flight, which re-runs in the next idle spell. The verdict is persisted per card, driver,
+toolchain, kernel sources and shape set (``diffusion_probe_cache.Namespace``); the NEXT load reads it before planning
+(a lookup, never a measurement), so a first load keeps today's pick and pays nothing.
 
-What it decides, and only under Auto:
+What a verdict decides, and only under Auto:
   - bf16 is kept (when it fits resident, through the existing bf16-when-resident rule) if every quantized format
     measured slower than bf16 by more than the margin;
-  - fp8 moves ahead of int8 if it measured faster by more than the margin and the family's fp8 output passed the
-    accuracy gate against bf16;
+  - fp8 moves ahead of int8 if it measured well ahead and the family's fp8 output passed the accuracy gate;
   - otherwise the ladder's own order stands, so int8 stays first wherever it is not measured slower.
 Explicit picks never read it. ``UNSLOTH_DIFFUSION_PRECISION_RACE=0`` turns it off (``force`` re-measures)."""
 
@@ -68,6 +70,11 @@ _UNMODELLED_FUSED_FAMILIES = frozenset({"qwen-image-2.1"})
 # Auto's pick yet: no GPU run has checked it there (A100 / sm_80: Colab had no A100 for the validation run).
 _ADVISORY_CAPS = frozenset({(8, 0)})
 
+
+class RaceAborted(Exception):
+    """A request arrived: the arm in flight is dropped and re-run in a later idle spell."""
+
+
 STATUS_MEASURED = "measured"
 STATUS_BUDGET = "budget"
 STATUS_ERROR = "error"
@@ -89,8 +96,6 @@ _NAMESPACE: Any = None
 _LOCK = threading.Lock()
 # (card, family) -> PrecisionVerdict of the latest load on that card: the non-allocating readers ask this.
 _ACTIVE: dict[tuple[str, str], "PrecisionVerdict"] = {}
-# Budget overruns per persisted key in this process: a cold JIT can overrun once, a second overrun stops retrying.
-_OVERRUNS: dict[str, int] = {}
 
 
 def race_mode() -> str:
@@ -430,8 +435,15 @@ def _arm_ms(
     family: Optional[str],
     tokens: int,
     deadline: float,
+    abort: Optional[Callable[[], bool]] = None,
 ) -> Optional[float]:
-    """Weighted per-step ms of ``groups`` in ``fmt`` (None: the format does not build here). Raises TimeoutError."""
+    """Weighted per-step ms of ``groups`` in ``fmt`` (None: the format does not build here). Raises TimeoutError, or
+    RaceAborted as soon as ``abort()`` turns true (checked around every compile and timing)."""
+
+    def check() -> None:
+        if abort is not None and abort():
+            raise RaceAborted
+
     import torch
 
     from .diffusion_transformer_quant import DEFAULT_MIN_LINEAR_FEATURES, quantize_transformer
@@ -467,13 +479,17 @@ def _arm_ms(
         compiled = _compiled_arms(target)
         with torch.inference_mode(), _compile_scope(compiled):
             for g in groups:
+                check()
                 if time.perf_counter() > deadline:
                     raise TimeoutError
                 linear = module.get_submodule(g.fqn)
                 x = torch.randn(g.rows(tokens), g.in_features, device = device, dtype = dtype)
                 fn = _compiled_call(linear) if compiled else linear
                 fn(x)  # first call: compile / kernel JIT / tile probes, outside the timing
+                check()
                 total += g.count * _time_calls(lambda: fn(x), TIMED_REPS)
+                # A request that arrived during the timing shared the GPU with it: the sample is void.
+                check()
                 del x, fn
         return total
     finally:
@@ -630,6 +646,18 @@ def _namespace() -> Any:
     return _NAMESPACE
 
 
+def config_signature(config: Any, tokens: int = DEFAULT_TOKENS) -> str:
+    """The shape set's key, from the transformer config that fixes it (readable at load without building a model)."""
+    import hashlib
+    import json
+
+    try:
+        body = json.dumps(dict(config), sort_keys = True, default = str)
+    except Exception:  # noqa: BLE001
+        body = repr(config)
+    return hashlib.sha256(f"v{_FORMAT_VERSION}|m={int(tokens)}|{body}".encode()).hexdigest()[:20]
+
+
 def _entry_key(
     family: Optional[str],
     formats: tuple[str, ...],
@@ -639,69 +667,19 @@ def _entry_key(
     return f"{_family_key(family)}|{'+'.join(sorted(formats))}|{arm}|{sig}"
 
 
-def ensure_verdict(
-    target: Any,
-    family: Optional[str],
-    groups: tuple[GemmGroup, ...],
-    formats: tuple[str, ...],
-    *,
-    card: str,
-    tokens: int = DEFAULT_TOKENS,
-    logger: Any = None,
-    timer: Optional[Callable[..., Optional[float]]] = None,
-) -> Optional[PrecisionVerdict]:
-    """The persisted verdict for this card / toolchain / shape set, else a fresh race (persisted when it finished).
-    Sets the active verdict the Auto readers see; returns None when off or nothing could be measured."""
-    if not race_enabled() or not groups or not formats:
-        set_active(card, family, None)
-        return None
-    formats = tuple(dict.fromkeys(f for f in formats if f in RACED_FORMATS))
-    if not formats:
-        set_active(card, family, None)
-        return None
-    sig = shape_signature(groups, tokens)
-    key = _entry_key(family, formats, sig, "compiled" if _compiled_arms(target) else "eager")
-    ns = None
+def lookup_verdict(card: str, key: str) -> Optional[PrecisionVerdict]:
+    """The persisted verdict, never a measurement."""
     try:
-        ns = _namespace()
-    except Exception:  # noqa: BLE001 - no cache: race every process
-        ns = None
-    if race_mode() != "force" and ns is not None:
-        try:
-            hit = PrecisionVerdict.from_dict(ns.get(card, key))
-        except Exception:  # noqa: BLE001
-            hit = None
-        if hit is not None:
-            set_active(card, family, hit)
-            return hit
-    if _OVERRUNS.get(key, 0) >= 2:
-        set_active(card, family, None)
+        return PrecisionVerdict.from_dict(_namespace().get(card, key))
+    except Exception:  # noqa: BLE001
         return None
-    verdict = run_race(target, family, groups, formats, tokens = tokens, timer = timer)
-    if logger is not None:
-        try:
-            logger.info(
-                "diffusion.precision_race: %s %s on %s in %.0f ms: %s",
-                verdict.status,
-                family,
-                verdict.card_name or card,
-                verdict.elapsed_ms,
-                {k: round(v, 3) for k, v in verdict.times_ms.items()} or verdict.error,
-            )
-        except Exception:  # noqa: BLE001
-            pass
-    if verdict.status == STATUS_MEASURED:
-        if ns is not None:
-            try:
-                ns.put(card, key, verdict.as_dict())
-            except Exception:  # noqa: BLE001 - persistence is best effort
-                pass
-        set_active(card, family, verdict)
-        return verdict
-    if verdict.status == STATUS_BUDGET:
-        _OVERRUNS[key] = _OVERRUNS.get(key, 0) + 1
-    set_active(card, family, None)
-    return None
+
+
+def store_verdict(card: str, key: str, verdict: PrecisionVerdict) -> bool:
+    try:
+        return bool(_namespace().put(card, key, verdict.as_dict()))
+    except Exception:  # noqa: BLE001 - persistence is best effort
+        return False
 
 
 # --- Auto readers ---------------------------------------------------------------------------------------------------
@@ -729,94 +707,373 @@ def measured_decision(
 
 
 def resolved_entry(card: str, family: Optional[str]) -> Optional[dict[str, Any]]:
-    """What the ``resolved`` record shows under ``transformer_quant.measured``."""
+    """What ``resolved.transformer_quant.measured`` shows: the verdict this load read, else the idle race's state."""
     verdict = active_verdict(card, family)
-    if verdict is None:
-        return None
-    entry = verdict.as_dict()
-    entry["cached"] = bool(verdict.cached)
-    entry["advisory"] = bool(verdict.advisory)
-    return entry
+    if verdict is not None:
+        entry = verdict.as_dict()
+        entry["state"] = "advisory" if verdict.advisory else "in use"
+        entry["cached"] = bool(verdict.cached)
+        entry["advisory"] = bool(verdict.advisory)
+        return entry
+    with _LOCK:
+        job = _JOB[0]
+        if job is None or job.family != _family_key(family):
+            return None
+        return dict(job.status)
 
 
-# --- the load hook --------------------------------------------------------------------------------------------------
+# --- the load: read a saved verdict, never measure -----------------------------------------------------------------
 
 
-def race_for_load(
+@dataclass
+class _Plan:
+    card: str
+    family: str
+    cap: tuple
+    order: tuple
+    formats: tuple
+    config: Any
+    key: str
+    advisory: bool
+
+
+def _plan_for_load(
     fam: Any,
     target: Any,
     base: Optional[str],
     transformer_cls: Any,
     *,
     hf_token: Optional[str] = None,
-    local_files_only: bool = False,
+) -> Optional[_Plan]:
+    """What a verdict for this load is keyed on, from the cached config only (no download, no model, no GPU work);
+    None when the load is not one the race decides for."""
+    from .diffusion_transformer_quant import (
+        _ladder_order,
+        _smoke_cache_device_key,
+        _target_capability,
+        dense_transformer_supported,
+    )
+
+    family = getattr(fam, "name", None)
+    if not race_enabled() or getattr(target, "backend", None) != "cuda":
+        return None
+    if _family_key(family) in _UNMODELLED_FUSED_FAMILIES:
+        return None
+    cap = _target_capability(target)
+    if cap is None:
+        return None
+    if dense_transformer_supported(target):
+        order = _ladder_order(family, str(getattr(target, "device", "cuda")), cap)
+    else:
+        # A Turing fp16 card: Auto takes int8 only for its measured families (turing_auto_int8).
+        from .diffusion_transformer_quant import turing_auto_int8_reason
+        order = (INT8,) if turing_auto_int8_reason(target, family, measured = False) else ()
+    # Nothing to decide unless the ladder's head is a raced format.
+    if not order or order[0] not in RACED_FORMATS:
+        return None
+    formats = tuple(s for s in order if s in RACED_FORMATS)
+    from .diffusion_families import pinned_revision_kwargs
+
+    config = transformer_cls.load_config(
+        base,
+        subfolder = "transformer",
+        token = hf_token or None,
+        local_files_only = True,
+        **pinned_revision_kwargs(base),
+    )
+    card = _smoke_cache_device_key(
+        str(getattr(target, "device", "cuda")), getattr(target, "ordinal", None)
+    )
+    arm = "compiled" if _compiled_arms(target) else "eager"
+    return _Plan(
+        card = card,
+        family = _family_key(family),
+        cap = tuple(cap),
+        order = tuple(order),
+        formats = formats,
+        config = config,
+        key = _entry_key(family, formats, config_signature(config), arm),
+        advisory = tuple(cap) in _ADVISORY_CAPS,
+    )
+
+
+def prepare_for_load(
+    fam: Any,
+    target: Any,
+    base: Optional[str],
+    transformer_cls: Any,
+    *,
+    hf_token: Optional[str] = None,
     logger: Any = None,
 ) -> Optional[PrecisionVerdict]:
-    """At load, before the denoiser scheme is planned: settle this card's verdict for ``fam``'s denoiser (persisted
-    hit, else a timed race on its config's GEMM shapes). Only Auto pipeline loads on a dense CUDA host call it, and
-    only formats the ladder offers here are raced. Never raises; None leaves Auto on its ladder."""
+    """Before the denoiser scheme is planned: make a verdict saved by an earlier idle race the one Auto reads. Never
+    times, compiles or allocates; a first load (no verdict yet) keeps today's pick. Never raises."""
     family = getattr(fam, "name", None)
-    card = None
+    plan = None
     try:
-        from .diffusion_transformer_quant import (
-            DEFAULT_MIN_LINEAR_FEATURES,
-            _ladder_order,
-            _smoke_cache_device_key,
-            _target_capability,
-            dense_transformer_supported,
-        )
-
-        card = _smoke_cache_device_key(
-            str(getattr(target, "device", "cuda")), getattr(target, "ordinal", None)
-        )
-        if not race_enabled():
-            set_active(card, family, None)
-            return None
-        if getattr(target, "backend", None) != "cuda":
-            set_active(card, family, None)
-            return None
-        cap = _target_capability(target)
-        if cap is None:
-            set_active(card, family, None)
-            return None
-        if dense_transformer_supported(target):
-            order = _ladder_order(family, str(getattr(target, "device", "cuda")), cap)
-        else:
-            # A Turing fp16 card: Auto takes int8 only for its measured families (turing_auto_int8).
-            from .diffusion_transformer_quant import turing_auto_int8_reason
-            order = (INT8,) if turing_auto_int8_reason(target, family, measured = False) else ()
-        # Nothing to decide unless the ladder's head is a raced format.
-        if not order or order[0] not in RACED_FORMATS:
-            set_active(card, family, None)
-            return None
-        formats = tuple(s for s in order if s in RACED_FORMATS)
-        from .diffusion_families import pinned_revision_kwargs
-
-        config = transformer_cls.load_config(
-            base,
-            subfolder = "transformer",
-            token = hf_token or None,
-            local_files_only = bool(local_files_only),
-            **pinned_revision_kwargs(base),
-        )
-        model = _meta_model(transformer_cls, config)
-        fused = _unmodelled_fusion(family, model)
-        if fused is not None:
-            set_active(card, family, None)
-            if logger is not None:
-                logger.info("diffusion.precision_race: skipped for %s (%s)", family, fused)
-            return None
-        groups = gemm_groups(model, DEFAULT_MIN_LINEAR_FEATURES)
-        verdict = ensure_verdict(target, family, groups, formats, card = card, logger = logger)
-        if verdict is not None and tuple(cap) in _ADVISORY_CAPS:
-            verdict.advisory = True
-        return verdict
-    except Exception as exc:  # noqa: BLE001 - no verdict: Auto keeps its ladder
-        if card is not None:
-            set_active(card, family, None)
+        plan = _plan_for_load(fam, target, base, transformer_cls, hf_token = hf_token)
+    except Exception as exc:  # noqa: BLE001 - an uncached config is a first load
         if logger is not None:
-            try:
-                logger.info("diffusion.precision_race: skipped for %s (%r)", family, exc)
-            except Exception:  # noqa: BLE001
-                pass
+            logger.debug("diffusion.precision_race: no saved verdict read (%r)", exc)
+    if plan is None:
+        _clear_family(family)
         return None
+    verdict = None if race_mode() == "force" else lookup_verdict(plan.card, plan.key)
+    if verdict is not None:
+        verdict.advisory = plan.advisory
+    set_active(plan.card, family, verdict)
+    return verdict
+
+
+def _clear_family(family: Optional[str]) -> None:
+    with _LOCK:
+        for key in [k for k in _ACTIVE if k[1] == _family_key(family)]:
+            _ACTIVE.pop(key, None)
+
+
+# --- the idle race: after the load, between requests -----------------------------------------------------------------
+
+# Seconds Studio must stay idle before an arm starts, and between busy polls.
+IDLE_S = 2.0
+_POLL_S = 0.25
+# The one queued idle race (the latest load's).
+_JOB: list = [None]
+
+
+class _IdleJob:
+    def __init__(self, plan: _Plan, target: Any, transformer_cls: Any, logger: Any) -> None:
+        self.plan = plan
+        self.family = plan.family
+        self.target = target
+        self.transformer_cls = transformer_cls
+        self.logger = logger
+        self.cancelled = False
+        self.times: dict[str, Optional[float]] = {}
+        self.aborts = 0
+        self.overruns = 0
+        self.spent_ms = 0.0
+        self.card_name = ""
+        self.status: dict[str, Any] = {
+            "state": "pending",
+            "detail": "measures while Studio is idle",
+        }
+        self.thread: Optional[threading.Thread] = None
+
+
+def studio_busy() -> bool:
+    """A generation or load is running or queued, a render is under way, or the deferred CUTLASS race has work."""
+    try:
+        from . import diffusion_gc_settle
+        if diffusion_gc_settle._busy():
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from . import diffusion_int8_cutlass_defer as defer
+        if (
+            defer.render_active()
+            or defer.background_busy()
+            or defer.pending()
+            or defer.status().get("running")
+        ):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+def _wait_idle(job: _IdleJob) -> bool:
+    """Blocks until Studio has been idle for ``IDLE_S``; False when the job was cancelled."""
+    quiet_since: Optional[float] = None
+    while not job.cancelled:
+        if studio_busy():
+            quiet_since = None
+        elif quiet_since is None:
+            quiet_since = time.perf_counter()
+        elif time.perf_counter() - quiet_since >= IDLE_S:
+            return True
+        time.sleep(_POLL_S)
+    return False
+
+
+def _lower_thread_priority() -> None:
+    try:
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
+    except Exception:  # noqa: BLE001 - best effort (not on every OS)
+        pass
+
+
+def _use_card(target: Any) -> None:
+    """This thread's current CUDA device is the load's card (a new thread starts on device 0)."""
+    ordinal = getattr(target, "ordinal", None)
+    if ordinal is None:
+        return
+    try:
+        import torch
+        torch.cuda.set_device(int(ordinal))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _set_status(job: _IdleJob, **fields: Any) -> None:
+    with _LOCK:
+        job.status = {**fields}
+
+
+def run_idle_job(job: _IdleJob) -> None:
+    """The idle worker: one format arm per idle spell step; a request arriving aborts the arm in flight, which
+    re-runs in the next idle spell. The finished verdict is persisted for the NEXT load (this one keeps its pick)."""
+    _lower_thread_priority()
+    _use_card(job.target)
+    plan = job.plan
+    groups: Optional[tuple] = None
+    timed: tuple = ()
+    coverage = 1.0
+    try:
+        while not job.cancelled:
+            left = [f for f in (BF16,) + plan.formats if f not in job.times]
+            if not left:
+                break
+            if not _wait_idle(job):
+                return
+            if groups is None:
+                model = _meta_model(job.transformer_cls, plan.config)
+                fused = _unmodelled_fusion(plan.family, model)
+                if fused is not None:
+                    _set_status(job, state = "skipped", detail = fused)
+                    return
+                from .diffusion_transformer_quant import DEFAULT_MIN_LINEAR_FEATURES
+
+                groups = gemm_groups(model, DEFAULT_MIN_LINEAR_FEATURES)
+                del model
+                if not groups:
+                    _set_status(job, state = "skipped", detail = "no dense GEMMs to time")
+                    return
+                timed = tuple(groups[:MAX_GROUPS])
+                coverage = sum(g.flops for g in timed) / (sum(g.flops for g in groups) or 1)
+                continue
+            card_name, problem = _room_for_race(job.target, timed, DEFAULT_TOKENS)
+            if problem is not None:
+                _set_status(job, state = "skipped", detail = problem)
+                return
+            fmt = left[0]
+            _set_status(job, state = "measuring", detail = f"{fmt} arm", done = sorted(job.times))
+            t0 = time.perf_counter()
+            try:
+                ms = _arm_ms(
+                    fmt,
+                    timed,
+                    job.target,
+                    plan.family,
+                    DEFAULT_TOKENS,
+                    t0 + budget_ms() / 1000.0,
+                    abort = lambda: job.cancelled or studio_busy(),
+                )
+            except RaceAborted:
+                job.aborts += 1
+                _set_status(
+                    job,
+                    state = "pending",
+                    detail = "a request arrived; resumes when idle",
+                    aborts = job.aborts,
+                )
+                continue
+            except TimeoutError:
+                job.overruns += 1
+                if job.overruns >= 2:
+                    _set_status(job, state = "skipped", detail = "over its time budget twice")
+                    return
+                continue
+            finally:
+                job.spent_ms += (time.perf_counter() - t0) * 1000.0
+                _empty_cache()
+            if fmt == BF16 and not ms:
+                _set_status(job, state = "skipped", detail = "the bf16 arm did not run")
+                return
+            job.times[fmt] = (float(ms) / max(coverage, 1e-6)) if ms else None
+            job.card_name = card_name
+        if job.cancelled:
+            return
+        verdict = PrecisionVerdict(
+            status = STATUS_MEASURED,
+            times_ms = {k: v for k, v in job.times.items() if v},
+            coverage = coverage,
+            elapsed_ms = job.spent_ms,
+            card_name = job.card_name,
+        )
+        stored = store_verdict(plan.card, plan.key, verdict)
+        _set_status(
+            job,
+            **verdict.as_dict(),
+            state = "measured, applies next load",
+            stored = stored,
+            aborts = job.aborts,
+            advisory = plan.advisory,
+        )
+        if job.logger is not None:
+            job.logger.info(
+                "diffusion.precision_race: %s on %s measured while idle in %.0f ms (%d abort(s)): %s; applies from "
+                "the next load",
+                plan.family,
+                verdict.card_name or plan.card,
+                job.spent_ms,
+                job.aborts,
+                {k: round(v, 3) for k, v in verdict.times_ms.items()},
+            )
+    except Exception as exc:  # noqa: BLE001 - no verdict: Auto keeps its ladder
+        _set_status(job, state = "skipped", detail = repr(exc)[:200])
+
+
+def _empty_cache() -> None:
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def queue_after_load(
+    fam: Any,
+    target: Any,
+    base: Optional[str],
+    transformer_cls: Any,
+    *,
+    hf_token: Optional[str] = None,
+    logger: Any = None,
+    start: bool = True,
+) -> Optional[_IdleJob]:
+    """After a load finished: queue the idle race when no verdict is saved for it yet. Never raises."""
+    try:
+        plan = _plan_for_load(fam, target, base, transformer_cls, hf_token = hf_token)
+        if plan is None:
+            return None
+        if race_mode() != "force" and lookup_verdict(plan.card, plan.key) is not None:
+            return None
+        job = _IdleJob(plan, target, transformer_cls, logger)
+        cancel_idle()
+        with _LOCK:
+            _JOB[0] = job
+        if start:
+            job.thread = threading.Thread(
+                target = run_idle_job, args = (job,), name = "unsloth-precision-race", daemon = True
+            )
+            job.thread.start()
+        return job
+    except Exception as exc:  # noqa: BLE001
+        if logger is not None:
+            logger.debug("diffusion.precision_race: not queued (%r)", exc)
+        return None
+
+
+def cancel_idle(timeout: float = 0.0) -> None:
+    """Stop the idle race (unload / a new load). The arm in flight sees the flag at its next check; ``timeout`` > 0
+    also waits that long for the thread to leave (tests)."""
+    with _LOCK:
+        job, _JOB[0] = _JOB[0], None
+    if job is None:
+        return
+    job.cancelled = True
+    thread = job.thread
+    if timeout > 0 and thread is not None and thread is not threading.current_thread():
+        thread.join(timeout)
