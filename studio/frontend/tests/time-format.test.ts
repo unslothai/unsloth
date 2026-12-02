@@ -5,11 +5,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   TIME_FORMAT_STORAGE_KEY,
+  TIME_ZONE_STORAGE_KEY,
+  displayDay,
   getTimeFormat,
+  getTimeZone,
   setTimeFormat,
+  setTimeZone,
+  timeZoneChoices,
   withTimeFormat,
 } from "../src/lib/time-format.ts";
-import { formatMessageDate } from "../src/lib/format-message-date.ts";
+import {
+  formatFullMessageDate,
+  formatMessageDate,
+} from "../src/lib/format-message-date.ts";
 
 const store = new Map<string, string>();
 (globalThis as { localStorage?: unknown }).localStorage = {
@@ -78,4 +86,125 @@ test("system default is stored as no value, and junk reads as system", () => {
   assert.equal(store.has(TIME_FORMAT_STORAGE_KEY), false);
   store.set(TIME_FORMAT_STORAGE_KEY, "36h");
   assert.equal(getTimeFormat(), "system");
+});
+
+// Node re-reads TZ on assignment: the "browser" zone for one call.
+function browserIn<T>(timeZone: string, run: () => T): T {
+  const previous = process.env.TZ;
+  process.env.TZ = timeZone;
+  try {
+    return run();
+  } finally {
+    if (previous === undefined) {
+      delete process.env.TZ;
+    } else {
+      process.env.TZ = previous;
+    }
+  }
+}
+
+const dayLabels = {
+  today: (time: string) => `Today, ${time}`,
+  yesterday: (time: string) => `Yesterday, ${time}`,
+};
+
+test("a chosen zone is shown instead of the one the browser reports", () => {
+  setTimeFormat("12h");
+  setTimeZone("Asia/Kuala_Lumpur");
+  const instant = Date.UTC(2026, 10, 30, 1, 21, 5);
+  browserIn("UTC", () => {
+    assert.match(
+      formatFullMessageDate(instant, "en"),
+      /^Monday, November 30, 2026 at 9:21\sAM GMT\+8$/,
+    );
+    assert.match(
+      formatMessageDate(instant, instant, "en", dayLabels),
+      /^Today, 9:21\sAM$/,
+    );
+  });
+  setTimeZone(undefined);
+  browserIn("UTC", () => {
+    assert.match(formatFullMessageDate(instant, "en"), /at 1:21\sAM UTC$/);
+  });
+});
+
+test("today and yesterday are the chosen zone's calendar days", () => {
+  setTimeFormat("24h");
+  setTimeZone("Asia/Kuala_Lumpur");
+  // 15:00 UTC is 23:00 in Kuala Lumpur; two hours later it is already the next day there.
+  const sent = Date.UTC(2026, 10, 30, 15, 0);
+  const now = Date.UTC(2026, 10, 30, 17, 0);
+  browserIn("UTC", () => {
+    assert.equal(
+      formatMessageDate(sent, now, "en", dayLabels),
+      "Yesterday, 23:00",
+    );
+    assert.equal(
+      formatMessageDate(sent, sent, "en", dayLabels),
+      "Today, 23:00",
+    );
+  });
+  // 16:30 UTC on Dec 31 is already Jan 1 there, so it is not last year's message.
+  const newYear = Date.UTC(2026, 11, 31, 16, 30);
+  const later = Date.UTC(2027, 0, 5, 12, 0);
+  browserIn("UTC", () => {
+    assert.equal(
+      formatMessageDate(newYear, later, "en", dayLabels),
+      "Jan 1, 00:30",
+    );
+    assert.equal(displayDay(newYear).getFullYear(), 2027);
+  });
+  setTimeZone(undefined);
+  browserIn("UTC", () => {
+    assert.equal(formatMessageDate(sent, now, "en", dayLabels), "Today, 15:00");
+    assert.equal(displayDay(newYear).getFullYear(), 2026);
+  });
+});
+
+test("a caller's own zone outranks the chosen one", () => {
+  setTimeZone("Asia/Kuala_Lumpur");
+  assert.deepEqual(withTimeFormat({ hour: "numeric", timeZone: "UTC" }), {
+    hour: "numeric",
+    timeZone: "UTC",
+  });
+  assert.deepEqual(withTimeFormat({ hour: "numeric" }), {
+    hour: "numeric",
+    timeZone: "Asia/Kuala_Lumpur",
+  });
+});
+
+test("the browser's zone is stored as no value, and an unknown zone reads as the browser's", () => {
+  setTimeZone("Europe/Berlin");
+  assert.equal(store.get(TIME_ZONE_STORAGE_KEY), "Europe/Berlin");
+  assert.equal(getTimeZone(), "Europe/Berlin");
+  setTimeZone(undefined);
+  assert.equal(store.has(TIME_ZONE_STORAGE_KEY), false);
+  setTimeZone("Mars/Olympus_Mons");
+  assert.equal(store.has(TIME_ZONE_STORAGE_KEY), false);
+  store.set(TIME_ZONE_STORAGE_KEY, "Mars/Olympus_Mons");
+  assert.equal(getTimeZone(), undefined);
+  assert.deepEqual(withTimeFormat({ hour: "numeric" }), { hour: "numeric" });
+});
+
+test("the zone list offers UTC and the current choice with today's offset", () => {
+  const winter = Date.UTC(2026, 0, 15);
+  const zones = timeZoneChoices(
+    ["Asia/Kuala_Lumpur", undefined, "Mars/Olympus_Mons"],
+    winter,
+  );
+  const byId = new Map(zones.map((zone) => [zone.id, zone]));
+  assert.deepEqual(byId.get("Asia/Kuala_Lumpur"), {
+    id: "Asia/Kuala_Lumpur",
+    label: "Asia/Kuala Lumpur",
+    offset: "GMT+8",
+  });
+  assert.match(byId.get("UTC")?.offset ?? "", /^GMT(\+0)?$/);
+  assert.equal(byId.has("Mars/Olympus_Mons"), false);
+  assert.equal(byId.get("America/New_York")?.offset, "GMT-5");
+  const summer = timeZoneChoices([], Date.UTC(2026, 6, 15));
+  assert.equal(
+    summer.find((zone) => zone.id === "America/New_York")?.offset,
+    "GMT-4",
+  );
+  assert.equal(new Set(zones.map((zone) => zone.id)).size, zones.length);
 });

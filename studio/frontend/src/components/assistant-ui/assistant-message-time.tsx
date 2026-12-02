@@ -5,7 +5,7 @@ import { useChatPreferencesStore } from "@/features/chat";
 import { useLocale } from "@/i18n";
 import { formatFullMessageDate } from "@/lib/format-message-date";
 import { replyFinishedTimestamp } from "@/lib/message-timestamp";
-import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
+import { displayDay, useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { useAuiState } from "@assistant-ui/react";
 import { type FC, useState } from "react";
 
@@ -20,7 +20,7 @@ const ReplyTime: FC = () => {
   const locale = useLocale();
   useTimeFormat();
   const finishedAt = useAuiState(({ message }) => replyFinishedTimestamp(message));
-  const [currentYear] = useState(() => new Date().getFullYear());
+  const [mountedAt] = useState(() => Date.now());
   if (finishedAt === undefined) {
     return null;
   }
@@ -37,7 +37,8 @@ const ReplyTime: FC = () => {
           {
             month: "short",
             day: "numeric",
-            ...(date.getFullYear() !== currentYear && { year: "numeric" }),
+            ...(displayDay(finishedAt).getFullYear() !==
+              displayDay(mountedAt).getFullYear() && { year: "numeric" }),
             hour: "numeric",
             minute: "2-digit",
           },
