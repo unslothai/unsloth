@@ -121,7 +121,6 @@ def test_windows_are_bitwise_standard_with_one_gather_per_unit_and_pass(engine_r
             rank,
             a,
         )
-        # Window step: root, input unit once, L forward, L - 1 backward gathers (the last unit stays gathered)
         assert [s["gathers"] for s in a["head_per_step"]][1] == 2 * LAYERS + e, (rank, a)
         if arm != "prefetch2":
             standard = GA * (1 + e + LAYERS + LAYERS - 1)
@@ -161,7 +160,6 @@ def test_a_rank_stopping_rolls_every_rank_back_to_the_standard_step(engine_repor
         a = r[arm]
         assert a["windows"] == 0 and a["aborts"] == 1 and a["fsdp2"]["rollbacks"] == 1, (rank, a)
         assert a["losses_equal"] and a["grads_bitwise"] and a["weights_bitwise"], (rank, a)
-    # rank 1 aborts at layer 0 and drains units 2 and 3; the input embedding (gathered before unit 0) is not drained
     if arm.endswith("forward_abort"):
         assert engine_reports[1][arm]["fsdp2"]["drained_gathers"] == 2
         assert engine_reports[0][arm]["fsdp2"]["drained_gathers"] == 0

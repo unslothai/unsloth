@@ -152,7 +152,6 @@ def fsdp2_layer_major_blocker(root, layers):
         if isinstance(module, FSDPModule) and id(module) not in units:
             if any(module is e for e in extras):
                 continue
-            # any other extra unit would gather between decoder units, out of the window's order
             return "FSDP2 units other than the root, the input embedding and the decoder layers"
     try:
         extra_states = [e._get_fsdp_state() for e in extras]
@@ -221,7 +220,6 @@ class FSDP2LayerMajorProvider:
         self.units = list(layers)
         self.root_state = root._get_fsdp_state()
         self.unit_states = [unit._get_fsdp_state() for unit in self.units]
-        # split input-embedding units: states[L + 1:] (drain order: root, inputs, units)
         self.inputs = fsdp2_input_units(root)
         self.input_states = [m._get_fsdp_state() for m in self.inputs]
         self.states = [self.root_state] + self.unit_states + self.input_states
@@ -329,13 +327,12 @@ class FSDP2LayerMajorProvider:
         self._mark_issued(l + 1)
         before = self.saved["half"][0]
         if before is not None and _half_gather_stats().get("precision_fallbacks", 0) != before:
-            # standard accumulation would gather later micro-batches in float32: abort to the standard step
+            # later micro-batches would otherwise gather in float32: abort to the standard step
             from unsloth_zoo.block_swap_layer_major import LayerMajorAbort
             raise LayerMajorAbort(
                 "a decoder Linear ran outside float16 autocast with a float16 all-gathered weight"
             )
         if l == 0:
-            # all lookups are done: free the input tables until the step's end (no backward gather)
             first = len(self.units) + 1
             for i, module in enumerate(self.inputs, start = first):
                 self._mark_issued(i)
@@ -514,8 +511,7 @@ class FSDP2LayerMajorProvider:
         )
 
     def _gather_precision(self, module):
-        """Drain outside autocast with the payload dtype the windowed ranks send: fsdp2_half_gather picks float16
-        from float16 autocast, which this unit's last forward gather recorded."""
+        """Drain under float16 autocast if the unit's last forward gather was float16, to match the windowed ranks."""
         params = [
             fp for g in _groups(self._state_of(module)) for fp in getattr(g, "fsdp_params", ())
         ]

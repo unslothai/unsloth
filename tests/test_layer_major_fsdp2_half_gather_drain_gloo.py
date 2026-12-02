@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A rank that stops a layer-major window early drains the decoder gathers with the payload dtype the ranks still in
-their window send (float16 under fsdp2_half_gather), though the engine drains outside autocast. Two gloo ranks."""
-
 from __future__ import annotations
 
 import datetime
@@ -107,7 +104,6 @@ def _worker(rank, world, queue, store):
             fully_shard(block, **kw)
         fully_shard(model, **kw)
         half.install_half_gather(model, None, agree = lambda flag: flag)
-        # One standard float16-autocast step: every unit's forward gathers ran in float16.
         ids = torch.randint(0, 31, (2, 5), generator = torch.Generator().manual_seed(rank))
         with torch.autocast("cpu", dtype = torch.float16):
             loss = model(ids).sum()
@@ -115,13 +111,11 @@ def _worker(rank, world, queue, store):
         model.zero_grad(set_to_none = True)
         before = dict(half.half_gather_stats())
         if rank == 0:
-            # Still in its window: decoder units 1 and 2 gather inside the micro-step's float16 autocast.
             with torch.autocast("cpu", dtype = torch.float16):
                 for unit in layers[1:]:
                     unit.unshard()
                     unit.reshard()
         else:
-            # Stopped at decoder layer 0: the engine drains the rest on its own thread, outside autocast.
             provider = lmf.FSDP2LayerMajorProvider(model, layers)
             provider.issued, provider.root_was_sharded = {0, 1}, False
             provider.drain()
@@ -153,6 +147,6 @@ def test_a_draining_rank_gathers_in_the_window_s_float16(tmp_path):
                 p.kill()
     for rank, value in out.items():
         assert "error" not in value, (rank, value)
-    # Units 1 and 2: two Linears each, float16 on both ranks (a float32 drain aborts gloo on a size mismatch).
+    # Float16 on both ranks: a float32 drain aborts gloo on a size mismatch.
     assert out[0] == {"half_gathers": 2 * (LAYERS - 1), "fp32_gathers": 0}, out
     assert out[1] == out[0], out
