@@ -232,8 +232,7 @@ export function sanitizeStoredExtraArgs(
   return [...tokens];
 }
 
-// The load's recommended sampling: neutral, so the params these scenarios see are
-// exactly what the auto-load set before sampling was folded in.
+// Neutral recommended sampling: these scenarios see only what the auto-load itself set.
 export const RECOMMENDED_SAMPLING_KEYS = [
   "temperature",
   "topP",
