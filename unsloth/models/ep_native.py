@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import itertools
 import os
 
 import torch
@@ -1377,6 +1378,21 @@ def _sync_nonfinite(model, group):
             ),
             None,
         )
+    if target is None:
+        # No gradient at all on this rank (expert-only training, none of its experts routed to): GradScaler records
+        # no inf check for its optimizer (step asserts) and could not skip with its peers. One trainable parameter
+        # gets a zero gradient, as the stacked experts path keeps for experts no token was routed to.
+        p = next(
+            (
+                p
+                for p in itertools.chain(params, model.parameters())
+                if p.requires_grad and p.is_floating_point() and p.numel()
+            ),
+            None,
+        )
+        if p is not None:
+            p.grad = torch.zeros_like(p)
+            target = p.grad
     if target is not None:
         target.view(-1)[:1].masked_fill_(bad.to(target.device).bool(), float("inf"))
 
