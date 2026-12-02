@@ -16,13 +16,15 @@ from test_parallel_auto import (  # noqa: E402
 )
 
 _OFFLOAD = "UNSLOTH_OFFLOAD_OPTIMIZER_STATE"
+_CREDIT = "UNSLOTH_PARALLEL_AUTO_OFFLOAD_CREDIT"
 
 
 @pytest.fixture
 def opt(clean):  # noqa: F811
     mp, env, auto = clean
-    for key in (_OFFLOAD, _OFFLOAD + "_CHUNK_MB", _OFFLOAD + "_RESIDENT"):
-        mp.delenv(key, raising = False)
+    for key in (_OFFLOAD, _OFFLOAD + "_CHUNK_MB", _OFFLOAD + "_RESIDENT", _CREDIT):
+        mp.setenv(key, "")  # restored (removed) after the test
+        mp.delenv(key)
     mp.setenv("UNSLOTH_DDP_LAZY_BUCKETS", "0")  # keeps the bucket copy on every torch
     mp.setenv(
         "UNSLOTH_PARALLEL_AUTO_EP", "0"
@@ -286,3 +288,72 @@ def test_trainer_refuses_an_unchunked_optimizer_after_a_credited_ep_load(
             auto.resolve_for_trainer(torch.nn.Linear(4, 4), args)
     else:
         assert auto.resolve_for_trainer(torch.nn.Linear(4, 4), args) == "ep"
+
+
+class _UnchunkedOptimizer(torch.optim.SGD):
+    """Steps outside torch.optim / bitsandbytes / transformers / unsloth, like schedulefree: state_offload restores
+    its whole state for the step."""
+
+    def step(self, closure = None):
+        return super().step(closure)
+
+
+@pytest.mark.parametrize(
+    "supplied, raises",
+    [
+        (lambda p: torch.optim.AdamW(p), False),
+        (lambda p: _UnchunkedOptimizer(p, lr = 0.1), True),
+        (lambda p: _UnchunkedOptimizer, True),  # optimizer_cls_and_kwargs[0]
+        (lambda p: torch.optim.AdamW, False),
+    ],
+)
+def test_trainer_checks_a_supplied_optimizer_after_a_credited_load(opt, supplied, raises):
+    """Trainer(optimizers = (opt, None)) or optimizer_cls_and_kwargs: `optim` does not name what runs."""
+    mp, _, auto = opt
+    assert _load(mp, auto, True, 8) == "ddp"
+    model = torch.nn.Linear(4, 4)
+    args = types.SimpleNamespace(optim = "adamw_torch", optim_args = None)
+    optimizer = supplied(model.parameters())
+    if raises:
+        with pytest.raises(ValueError, match = "'custom'"):
+            auto.resolve_for_trainer(model, args, optimizer)
+    else:
+        assert auto.resolve_for_trainer(model, args, optimizer) == "ddp"
+
+
+def test_trainer_sizes_a_supplied_unchunked_optimizer_without_credit(opt):
+    mp, _, auto = opt
+    mp.setenv(_OFFLOAD, "1")
+    mp.setenv(_OFFLOAD + "_CHUNK_MB", "1")
+    auto._STATE.update(choice = None, reason = None)
+    _auto_env(mp, auto, budget_mib = 20)
+    model = torch.nn.Sequential(*(torch.nn.Linear(100, 1000, bias = False) for _ in range(10)))
+    args = types.SimpleNamespace(optim = "adamw_torch", optim_args = None)
+    assert auto.resolve_for_trainer(model, args, torch.optim.AdamW) == "ddp"
+    auto._STATE.update(choice = None, reason = None)
+    assert auto.resolve_for_trainer(model, args, _UnchunkedOptimizer) == "fsdp2"
+
+
+@pytest.mark.parametrize("choice", ["ddp", "ep"])
+def test_child_process_inherits_the_offload_credit_check(opt, choice):
+    """A child adopting the parent's layout (check_auto_env) keeps the parent's offload credit check."""
+    mp, _, auto = opt
+    assert _load(mp, auto, True, 8) == "ddp"
+    assert os.environ.get(_CREDIT) == "1"
+    environ = {
+        "UNSLOTH_PARALLEL": "auto",
+        "UNSLOTH_FSDP2": "0",
+        "UNSLOTH_PARALLEL_AUTO_RESOLVED": choice,
+        **({"UNSLOTH_EP_SIZE": "2"} if choice == "ep" else {}),
+        "WORLD_SIZE": "2",
+        _CREDIT: "1",
+    }
+    auto._STATE.update(choice = None, reason = None, offload_credit_decisive = False)
+    auto.check_auto_env(environ)
+    assert auto._STATE["choice"] == choice
+    args = types.SimpleNamespace(optim = "schedule_free_adamw", optim_args = None)
+    with pytest.raises(ValueError, match = "steps its whole state"):
+        auto.resolve_for_trainer(torch.nn.Linear(4, 4), args)
+    auto._STATE.update(choice = None, reason = None)
+    auto.check_auto_env({**environ, _CREDIT: ""})
+    assert auto.resolve_for_trainer(torch.nn.Linear(4, 4), args) == choice

@@ -45,6 +45,8 @@ BUDGET = "UNSLOTH_PARALLEL_AUTO_GB"
 OFFLOAD = "UNSLOTH_PARALLEL_AUTO_OFFLOAD"
 # Exported beside RESOLVED=ddp when the parent streamed its load: a child's first load streams too.
 OFFLOAD_RESOLVED = "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESOLVED"
+# "1": the resolved DDP / EP layout fit only through the chunked optimizer state offload credit.
+OFFLOAD_CREDIT = "UNSLOTH_PARALLEL_AUTO_OFFLOAD_CREDIT"
 EP_AUTO = "UNSLOTH_PARALLEL_AUTO_EP"
 EP_SIZE = "UNSLOTH_EP_SIZE"
 DDP, FSDP2, EP = "ddp", "fsdp2", "ep"
@@ -119,6 +121,8 @@ def check_auto_env(environ = None):
             reason = f"inherited {RESOLVED}={inherited}",
             offload = offload,
             offload_pending = offload,
+            offload_credit_decisive = inherited == DDP
+            and str(environ.get(OFFLOAD_CREDIT, "")).strip() == "1",
         )
         return
     if inherited == EP and fsdp2 == "0":
@@ -132,6 +136,7 @@ def check_auto_env(environ = None):
                 reason = f"inherited {RESOLVED}={EP} ({EP_SIZE}={ep})",
                 offload = False,
                 offload_pending = False,
+                offload_credit_decisive = str(environ.get(OFFLOAD_CREDIT, "")).strip() == "1",
             )
             return
     if fsdp2:
@@ -219,7 +224,7 @@ _OFFLOAD_CHUNKED_OPTIMS = frozenset(
         "adamw_bnb_8bit",
     )
     + ("adamw_8bit", "ademamix", "ademamix_8bit", "lion_8bit", "lion_32bit")
-    + ("rmsprop_bnb", "rmsprop_bnb_8bit", "rmsprop_bnb_32bit")
+    + ("rmsprop_bnb", "rmsprop_bnb_8bit", "rmsprop_bnb_32bit", "custom:chunked")
 )
 
 
@@ -899,9 +904,7 @@ def _resolve(
     os.environ["UNSLOTH_FSDP2"] = "1" if choice == FSDP2 else "0"
     os.environ[RESOLVED] = choice
     _STATE.update(choice = choice, reason = reason, offload = streamed, offload_pending = False)
-    _STATE["offload_credit_decisive"] = choice == DDP and any(
-        e.get("fits_full") is False for e in entries
-    )
+    _set_offload_credit(choice == DDP and any(e.get("fits_full") is False for e in entries))
     reserve = _offload_reserve(entry, offload) if streamed else 0
     if streamed:
         os.environ[OFFLOAD_RESOLVED] = "1"
@@ -922,6 +925,15 @@ def _resolve(
     return choice
 
 
+def _set_offload_credit(decisive):
+    """Record (and export to child processes, check_auto_env) whether the layout needed the offload credit."""
+    _STATE["offload_credit_decisive"] = bool(decisive)
+    if decisive:
+        os.environ[OFFLOAD_CREDIT] = "1"
+    else:
+        os.environ.pop(OFFLOAD_CREDIT, None)
+
+
 def _resolve_ep(entries, ep):
     tight = min(entries, key = lambda e: e["capacity"] - e["ep_need"])
     over = max(entries, key = lambda e: e.get("need", 0) - e.get("capacity", 0))
@@ -939,7 +951,7 @@ def _resolve_ep(entries, ep):
     os.environ[RESOLVED] = EP
     os.environ.pop(OFFLOAD_RESOLVED, None)
     _STATE.update(choice = EP, reason = reason, offload = False, offload_pending = False)
-    _STATE["offload_credit_decisive"] = any(e.get("ep_fits_full") is False for e in entries)
+    _set_offload_credit(any(e.get("ep_fits_full") is False for e in entries))
     if str(os.environ.get("RANK", "0")).strip() in ("", "0"):
         print(reason)
     return EP
@@ -1695,8 +1707,33 @@ def resolve_for_load(loader, args, kwargs):
     return choice
 
 
-def _trainer_optim(training_args):
-    """The Trainer's optim name; adamw_flash (adamw_torch + an optim_args marker, flash_adamw._is_marked) by its own."""
+def _custom_optim(optimizer):
+    """A Trainer `optimizers` instance or `optimizer_cls_and_kwargs` class: "custom:chunked" when state_offload
+    steps it chunked (_grad_only_step, not paged, no Q-GaLore weight_quant), else "custom"."""
+    cls = optimizer if isinstance(optimizer, type) else type(optimizer)
+    if getattr(optimizer, "is_paged", False) or any(
+        g.get("weight_quant", False)
+        for g in getattr(optimizer, "param_groups", ())
+        if isinstance(g, dict)
+    ):
+        return "custom"
+    try:
+        from .optimizers.state_offload import _CHUNK_SAFE_MODULES
+    except Exception:
+        return "custom"
+    for klass in getattr(cls, "__mro__", ()):
+        if "step" in vars(klass):
+            return (
+                "custom:chunked" if klass.__module__.startswith(_CHUNK_SAFE_MODULES) else "custom"
+            )
+    return "custom"
+
+
+def _trainer_optim(training_args, optimizer = None):
+    """The Trainer's optim name; adamw_flash (adamw_torch + an optim_args marker, flash_adamw._is_marked) by its own,
+    and a supplied optimizer (instance or class) by _custom_optim."""
+    if optimizer is not None:
+        return _custom_optim(optimizer)
     optim = getattr(training_args, "optim", None)
     optim = str(getattr(optim, "value", optim) or "").strip().lower()
     optim_args = str(getattr(training_args, "optim_args", None) or "").replace(" ", "")
@@ -1707,12 +1744,12 @@ def _trainer_optim(training_args):
     return optim
 
 
-def _check_load_offload_credit(training_args):
+def _check_load_offload_credit(training_args, optimizer = None):
     """A load that fit DDP only by crediting chunked optimizer state offload needs a Trainer optimizer that steps
     chunked (_OFFLOAD_CHUNKED_OPTIMS); any other stages its whole state on the GPU and would run out of memory."""
     if _STATE["choice"] not in (DDP, EP) or not _STATE.get("offload_credit_decisive"):
         return
-    optim = _trainer_optim(training_args)
+    optim = _trainer_optim(training_args, optimizer)
     if optim in _OFFLOAD_CHUNKED_OPTIMS:
         return
     raise ValueError(
@@ -1722,9 +1759,14 @@ def _check_load_offload_credit(training_args):
     )
 
 
-def resolve_for_trainer(model, training_args = None):
-    """Trainer.__init__ under UNSLOTH_PARALLEL=auto when no Unsloth load decided: size the built model."""
-    _check_load_offload_credit(training_args)
+def resolve_for_trainer(
+    model,
+    training_args = None,
+    optimizer = None,
+):
+    """Trainer.__init__ under UNSLOTH_PARALLEL=auto when no Unsloth load decided: size the built model.
+    `optimizer`: the Trainer's `optimizers[0]` or `optimizer_cls_and_kwargs[0]`, which `optim` does not describe."""
+    _check_load_offload_credit(training_args, optimizer)
     if _STATE["choice"] is not None or not auto_requested() or model is None:
         return _STATE["choice"]
 
@@ -1738,7 +1780,7 @@ def resolve_for_trainer(model, training_args = None):
         seen, weights, trainable, on_cuda = set(), 0, 0, 0
         full = getattr(model, "peft_config", None) is None
         bucket_copy = not full or _full_finetune_bucket_copy()
-        optim = _trainer_optim(training_args)
+        optim = _trainer_optim(training_args, optimizer)
         optim_args = getattr(training_args, "optim_args", None)
         per_param = optimizer_state_bytes(optim, optim_args)
         moments = largest = 0
