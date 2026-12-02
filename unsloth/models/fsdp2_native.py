@@ -1995,7 +1995,6 @@ def _auto_cpu_offload_units(
                 dist.all_reduce(t, op = dist.ReduceOp.MAX, group = config_mesh.get_group(dim))
         return int(t.item())
 
-    # Ranks one parameter is sharded over: the last (shard) dim of an HSDP mesh.
     world = mesh.size(mesh.ndim - 1) if mesh is not None else dist.get_world_size()
     n, total, budget = auto_cpu_offload_units(
         model, units, layout, ignored, device, world, param_dtype, agree, unit_reshard, prefetch

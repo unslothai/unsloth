@@ -318,7 +318,6 @@ def _offload_budget_bytes(device, params):
 
 
 def _static_bytes(params, world):
-    """Resident GPU bytes of the shards: storage, plus for trainable params a gradient and two float32 AdamW states."""
     total = 0
     for p in params:
         size = p.element_size()
@@ -362,11 +361,9 @@ def auto_cpu_offload_units(
     sharded = [p for p in rest if not whole(p)]
     replicated = [p for p in rest if whole(p)]
     fixed = _static_bytes(sharded, world) + _static_bytes(replicated, 1)
-    # The root never reshards after forward, so its weights stay gathered, in the compute dtype.
     gather_size = param_dtype.itemsize if isinstance(param_dtype, torch.dtype) else 4
     fixed += gather_size * sum(p.numel() for p in sharded)
-    # Units that keep their weights after forward (offloaded ones too) all stay gathered on the GPU; the last
-    # unit's own reshard_last_block is inside the prefetch allowance. Mirrors shard_model_layout.
+    # Mirrors shard_model_layout: root and kept units (offloaded too) stay gathered; resharded peak: (1 + depth) units.
     kept, resharded = [], []
     for i, (unit, params) in enumerate(targets):
         reshard = layout.reshard_after_forward
@@ -374,7 +371,6 @@ def auto_cpu_offload_units(
             chosen = unit_reshard_after_forward(i, unit)
             reshard = reshard if chosen is None else chosen
         (resharded if reshard is True else kept).append(sum(p.numel() for p in params))
-    # The current unit plus the deepest prefetch any path may set (config, layout or sharded env, default 2).
     depth = max(*prefetch, *sharded_prefetch_depths())
     fixed += gather_size * (sum(kept) + (1 + depth) * max(resharded, default = 0))
     budget = _offload_budget_bytes(device, list(model.parameters()))

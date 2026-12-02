@@ -205,12 +205,10 @@ def test_auto_cpu_offload_counts_units_kept_gathered(monkeypatch):
     for reshard in (True, False):
         layout = perf.FSDP2Layout(reshard_after_forward = reshard)
         perf.auto_cpu_offload_units(model, units, layout, set(), None, 2)
-    # Two units overridden to stay gathered under a resharding default.
     layout = perf.FSDP2Layout(reshard_after_forward = True)
     keep = lambda i, unit: False if i < 2 else None
     perf.auto_cpu_offload_units(
         model, units, layout, set(), None, 2, unit_reshard_after_forward = keep
     )
-    # A configured prefetch of four keeps five units gathered.
     perf.auto_cpu_offload_units(model, units, layout, set(), None, 2, prefetch = (4, 1))
     assert seen["fixed"] == [3 * 4 * 64, 5 * 4 * 64, (2 + 3) * 4 * 64, 5 * 4 * 64]
