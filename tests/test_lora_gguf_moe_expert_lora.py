@@ -321,11 +321,14 @@ def _gpt_oss_peft(
         layer_types = ["sliding_attention", "full_attention"],
     )
     base = GptOssForCausalLM(config)
-    if not is_transposed:
-        # Without transformers 5's is_transposed flag, PEFT swaps in / out features on gpt-oss too.
-        for module in base.modules():
-            if hasattr(module, "is_transposed"):
-                module.is_transposed = False
+    flagged = [module for module in base.modules() if hasattr(module, "is_transposed")]
+    if is_transposed and not flagged:
+        pytest.skip(
+            reason = "transformers < 5 has no is_transposed flag: the peft_swapped case covers it"
+        )
+    # Without transformers 5's is_transposed flag, PEFT >= 0.19 swaps in / out features on gpt-oss too.
+    for module in flagged:
+        module.is_transposed = is_transposed
     model = get_peft_model(
         base,
         LoraConfig(
@@ -365,8 +368,11 @@ _GPT_OSS_KEY = re.compile(
 @pytest.mark.parametrize("is_transposed", [True, False], ids = ["tf5", "peft_swapped"])
 def test_gpt_oss_expert_lora_is_written_as_stacked_ggml_pairs(tmp_path, ffn, stacks, is_transposed):
     model, adapter = _gpt_oss_peft(tmp_path, ffn, stacks, is_transposed)
-    swapped = {module._did_swap_in_out_features for _, module in _wrappers(model)}
-    assert swapped == {not is_transposed}
+    wrappers = [module for _, module in _wrappers(model)]
+    # PEFT < 0.19 never swaps, which lays B @ A out like the is_transposed case.
+    peft_swaps = hasattr(wrappers[0], "_did_swap_in_out_features")
+    swapped = {bool(getattr(module, "_did_swap_in_out_features", False)) for module in wrappers}
+    assert swapped == {peft_swaps and not is_transposed}
     tensors, config = _rewrite(model, adapter, tmp_path)
     alpha = float(config["lora_alpha"])
     pairs, rest = defaultdict(dict), {}
@@ -410,7 +416,7 @@ def test_gpt_oss_expert_lora_is_written_as_stacked_ggml_pairs(tmp_path, ffn, sta
 def test_gpt_oss_expert_names_map_to_the_expert_tensors():
     gguf = pytest.importorskip("gguf")
     if not hasattr(gguf.MODEL_ARCH, "GPT_OSS"):
-        pytest.skip("gguf too old for gpt-oss")
+        pytest.skip(reason = "installed gguf predates MODEL_ARCH.GPT_OSS")
     tensor_map = gguf.TensorNameMap(gguf.MODEL_ARCH.GPT_OSS, LAYERS)
     namespace = {"os": os, "re": re, "torch": torch}
     tree = ast.parse(_SAVE.read_text(encoding = "utf-8"))
