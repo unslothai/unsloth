@@ -12,12 +12,13 @@ import json
 import math
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
+import platform
 import re
 import sqlite3
 import sys
 import tempfile
 from typing import Any, Callable, Mapping, Optional
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 import typer
 
@@ -212,6 +213,26 @@ _SECRET_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 _URL_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s\"'<>]+")
+_URL_SECRET_QUERY_PARAMS = frozenset(
+    {
+        "sig",
+        "signature",
+        "x_amz_signature",
+        "x_amz_security_token",
+        "x_amz_credential",
+        "x_goog_signature",
+        "x_goog_credential",
+        "jwt",
+        "auth",
+        "key",
+        "apikey",
+        "api_key",
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "client_secret",
+    }
+)
 _HUB_ENDPOINT_FORBIDDEN_CHARS = frozenset(" \t\r\n\f\v;,'\"\\")
 _MODEL_ALIAS_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _MODEL_ALIAS_LOAD_SETTING_KEYS = frozenset(
@@ -389,8 +410,18 @@ def _looks_like_secret_key(key: str) -> bool:
     return bool(_SECRET_KEY_PATTERN.search(normalized))
 
 
-def _url_has_userinfo(candidate: str) -> bool:
-    """Return True if a URL string (or any URL embedded in it) carries userinfo/credentials."""
+def _query_or_fragment_has_secret(raw_params: str) -> bool:
+    if not raw_params:
+        return False
+    for param_name, _param_value in parse_qsl(raw_params, keep_blank_values = True):
+        normalized = _CAMEL_BOUNDARY.sub(r"\1_\2", param_name).replace("-", "_").lower()
+        if normalized in _URL_SECRET_QUERY_PARAMS or _looks_like_secret_key(param_name):
+            return True
+    return False
+
+
+def _url_has_credentials(candidate: str) -> bool:
+    """Return True if a URL (or embedded URL) carries userinfo or secret query/fragment params."""
     for match in _URL_TOKEN_RE.finditer(candidate):
         token = match.group(0)
         try:
@@ -401,11 +432,13 @@ def _url_has_userinfo(candidate: str) -> bool:
             continue
         if parts.username is not None or parts.password is not None or "@" in parts.netloc:
             return True
+        if _query_or_fragment_has_secret(parts.query) or _query_or_fragment_has_secret(parts.fragment):
+            return True
     return False
 
 
 def _looks_like_secret_value(value: str) -> bool:
-    if _url_has_userinfo(value):
+    if _url_has_credentials(value):
         return True
     return any(pattern.search(value) for pattern in _SECRET_VALUE_PATTERNS)
 
@@ -626,29 +659,161 @@ def _v_abs_path_list(*, max_items: Optional[int] = None) -> Callable[[str, Any],
     return _check
 
 
+_SENSITIVE_PATH_COMPONENTS: frozenset[str] = frozenset(
+    {
+        ".aws",
+        ".azure",
+        ".config",
+        ".docker",
+        ".gcloud",
+        ".gnupg",
+        ".huggingface",
+        ".kaggle",
+        ".kube",
+        ".modelscope",
+        ".ngc",
+        ".local",
+        ".mozilla",
+        ".pki",
+        ".thunderbird",
+        ".ssh",
+        ".1password",
+        ".bitwarden",
+        ".password-store",
+        "1password",
+        "bitwarden",
+        "keychains",
+        "keyrings",
+        "mozilla",
+        "thunderbird",
+    }
+)
+
+_SENSITIVE_PATH_CHECKED_KEYS: frozenset[str] = frozenset(
+    {
+        "hugging_face_cache_home",
+        "hugging_face_cache_history",
+        "hugging_face_download_homes",
+        "projects_home",
+        "projects_home_history",
+        "trusted_tool_folders",
+    }
+)
+
+
+def _denied_system_path_prefixes() -> list[str]:
+    system = platform.system()
+    if system == "Linux":
+        return ["/proc", "/sys", "/dev", "/etc", "/boot", "/run"]
+    if system == "Darwin":
+        return [
+            "/System",
+            "/Library",
+            "/dev",
+            "/etc",
+            "/private/etc",
+            "/tmp",
+            "/private/tmp",
+            "/var",
+            "/private/var",
+        ]
+    if system == "Windows":
+        win = os.environ.get("SystemRoot", r"C:\Windows")
+        pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+        pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        return [os.path.normcase(p) for p in (win, pf, pf86)]
+    return []
+
+
+def _is_denied_system_path(resolved_path: str) -> bool:
+    system = platform.system()
+    if system == "Windows":
+        check = os.path.normcase(resolved_path)
+        for extended, plain in (("\\\\?\\unc\\", "\\\\"), ("\\\\?\\", "")):
+            if check.startswith(extended):
+                check = plain + check[len(extended) :]
+                break
+        sep = "\\"
+    elif system == "Darwin":
+        check = resolved_path.casefold()
+        sep = "/"
+    else:
+        check = resolved_path
+        sep = "/"
+
+    for prefix in _denied_system_path_prefixes():
+        cmp_prefix = prefix.casefold() if system == "Darwin" else prefix
+        if check == cmp_prefix or check.startswith(cmp_prefix + sep):
+            return True
+    return False
+
+
+def _contains_sensitive_path_component(resolved_path: str) -> bool:
+    parts = os.path.normpath(resolved_path).split(os.sep)
+    return any(part.lower() in _SENSITIVE_PATH_COMPONENTS for part in parts)
+
+
+def _validate_single_host_path(key: str, raw_value: str, *, check_sensitive: bool) -> None:
+    candidate = Path(raw_value)
+    if not candidate.is_absolute():
+        raise SettingsTransferError(
+            f"Setting '{key}' ({raw_value!r}) is not a valid absolute path for this OS."
+        )
+    try:
+        resolved = candidate.resolve(strict = False)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise SettingsTransferError(
+            f"Setting '{key}' ({raw_value!r}) cannot be resolved on this host."
+        ) from exc
+    if resolved.parent == resolved:
+        raise SettingsTransferError(
+            f"Setting '{key}' ({raw_value!r}) cannot point to the filesystem or drive root."
+        )
+    resolved_str = str(resolved)
+    if _is_denied_system_path(resolved_str):
+        raise SettingsTransferError(
+            f"Setting '{key}' ({raw_value!r}) points into a denied system folder."
+        )
+    if check_sensitive and _contains_sensitive_path_component(resolved_str):
+        raise SettingsTransferError(
+            f"Setting '{key}' ({raw_value!r}) points into a credential or sensitive config folder."
+        )
+
+
 def _validate_host_machine_paths(machine_specific: Mapping[str, Any]) -> None:
-    """When `--include-machine` is active, require paths to be absolute on this host OS."""
+    """When `--include-machine` is active, enforce host-OS path validity and Studio's path policy."""
     for key in _MACHINE_PATH_SCALAR_KEYS:
         if key not in machine_specific:
             continue
         value = machine_specific[key]
         if value is None:
             continue
-        if not isinstance(value, str) or not Path(value).is_absolute():
+        if not isinstance(value, str):
             raise SettingsTransferError(
                 f"Setting '{key}' ({value!r}) is not a valid absolute path for this OS."
             )
+        _validate_single_host_path(
+            key,
+            value,
+            check_sensitive = key in _SENSITIVE_PATH_CHECKED_KEYS,
+        )
     for key in _MACHINE_PATH_LIST_KEYS:
         if key not in machine_specific:
             continue
         values = machine_specific[key]
         if not isinstance(values, list):
             continue
+        check_sensitive = key in _SENSITIVE_PATH_CHECKED_KEYS
         for idx, item in enumerate(values):
-            if not isinstance(item, str) or not Path(item).is_absolute():
+            if not isinstance(item, str):
                 raise SettingsTransferError(
                     f"Setting '{key}[{idx}]' ({item!r}) is not a valid absolute path for this OS."
                 )
+            _validate_single_host_path(
+                f"{key}[{idx}]",
+                item,
+                check_sensitive = check_sensitive,
+            )
 
 
 def _v_str_list(
@@ -1927,7 +2092,7 @@ def _contains_secret_or_credentials(key: str, value: Any) -> bool:
         candidate = value.strip()
         if "://" not in candidate:
             candidate = f"https://{candidate}"
-        if _url_has_userinfo(candidate):
+        if _url_has_credentials(candidate):
             return True
     return False
 

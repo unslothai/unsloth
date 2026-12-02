@@ -1008,3 +1008,111 @@ def test_cross_os_machine_paths_skip_on_portable_import_and_reject_on_include_ma
     )
     assert machine_res.exit_code == 1
     assert "not a valid absolute path for this OS" in machine_res.output
+
+
+@pytest.mark.parametrize(
+    "secret_url",
+    [
+        "https://example.test/?access_token=abc123",
+        "https://example.test/?apiKey=secret-value",
+        "https://example.test/#id_token=xyz789&state=1",
+        "https://example.test/?X-Amz-Signature=deadbeef",
+    ],
+)
+def test_url_query_and_fragment_credentials_are_scrubbed_rejected_and_redacted(
+    tmp_path, secret_url
+):
+    source_home = tmp_path / "source"
+    _seed_studio_db(
+        source_home,
+        {
+            "personalization": {"profile": {"greetingText": secret_url}},
+            "chat_memory_enabled": True,
+        },
+    )
+
+    # Export scrubs it
+    out_file = tmp_path / "out.yaml"
+    exp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(out_file), "--studio-home", str(source_home)],
+    )
+    assert exp_res.exit_code == 0, exp_res.output
+    assert secret_url not in out_file.read_text(encoding = "utf-8")
+    doc = yaml.safe_load(out_file.read_text(encoding = "utf-8"))
+    assert "personalization" not in doc["portable"]
+
+    # Import rejects it
+    bad_file = tmp_path / "bad.yaml"
+    bad_file.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {"personalization": {"profile": {"greetingText": secret_url}}},
+            }
+        ),
+        encoding = "utf-8",
+    )
+    target_home = tmp_path / "target"
+    imp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(bad_file), "--yes", "--studio-home", str(target_home)],
+    )
+    assert imp_res.exit_code == 1
+    assert not (target_home / "studio.db").exists()
+
+    # Existing DB value with query/fragment credential is redacted in diff preview
+    clean_file = tmp_path / "clean.yaml"
+    clean_file.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {"personalization": {"profile": {"greetingText": "https://example.test/?page=2"}}},
+            }
+        ),
+        encoding = "utf-8",
+    )
+    preview_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(clean_file), "--dry-run", "--studio-home", str(source_home)],
+    )
+    assert preview_res.exit_code == 0, preview_res.output
+    assert secret_url not in preview_res.output
+    assert "~ [portable] personalization: <redacted> ->" in preview_res.output
+
+
+def test_include_machine_rejects_denied_system_root_and_sensitive_paths(tmp_path):
+    target_home = tmp_path / "target"
+    denied_sys = r"C:\Windows" if sys.platform == "win32" else "/etc"
+    root_path = "C:\\" if sys.platform == "win32" else "/"
+    ssh_path = str(tmp_path / ".ssh" / "cache")
+    aws_path = str(tmp_path / ".aws" / "projects")
+
+    cases = [
+        ({"hugging_face_cache_home": denied_sys}, "denied system folder"),
+        ({"hugging_face_cache_home": root_path}, "filesystem or drive root"),
+        ({"hugging_face_cache_home": ssh_path}, "credential or sensitive config folder"),
+        ({"projects_home": aws_path}, "credential or sensitive config folder"),
+        ({"trusted_tool_folders": [denied_sys]}, "denied system folder"),
+    ]
+    for idx, (machine_payload, expected_msg) in enumerate(cases):
+        doc_path = tmp_path / f"bad_path_{idx}.yaml"
+        doc_path.write_text(
+            yaml.safe_dump({"schema_version": 1, "machine_specific": machine_payload}),
+            encoding = "utf-8",
+        )
+        res = runner.invoke(
+            unsloth_cli.app,
+            [
+                "settings",
+                "import",
+                str(doc_path),
+                "--include-machine",
+                "--yes",
+                "--studio-home",
+                str(target_home),
+            ],
+        )
+        assert res.exit_code == 1
+        assert expected_msg in res.output
+        assert not (target_home / "studio.db").exists()
