@@ -6178,7 +6178,6 @@ def _video_sidecar_card_reserve_mib(pipe: Any, plan: Any = None) -> Optional[dic
 
 
 def _request_uses_cfg(fam: Any, guidance: Any, guidance_2: Any) -> bool:
-    """Any denoise step runs an unconditional pass; a dual-DiT family counts its low-noise expert's scale too."""
     from .video_wan_cfg import request_uses_cfg
     return request_uses_cfg(guidance, guidance_2 if getattr(fam, "cfg2_kwarg", None) else None)
 
@@ -17750,9 +17749,6 @@ class VideoBackend:
                     kwargs[fam.cfg2_kwarg] = float(guidance_2)
                     if fam.supports_cfg and not fam.guidance_via_guider:
                         from .video_wan_cfg import wan_stage_cfg
-
-                        # Diffusers gates CFG on the first scale only: a 1.0 / 3.5 request would drop the low-noise
-                        # expert's guidance. Gate it per expert stage instead.
                         i2v_swap.enter_context(wan_stage_cfg(pipe, guidance, guidance_2))
                 if fam.modular_workflow:
                     kwargs["output"] = ["videos", "audio", "sampling_rate"]

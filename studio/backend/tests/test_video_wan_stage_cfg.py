@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wan 2.2 A14B: each expert stage runs CFG from its own scale (guidance_scale_2 was dropped at guidance <= 1).
-
-CPU only: a tiny random two-expert WanPipeline whose transformers record every forward."""
+"""Wan 2.2 A14B: each expert stage runs CFG from its own scale, on a tiny random CPU-only WanPipeline."""
 
 import ast
 from pathlib import Path
@@ -24,8 +22,6 @@ BOUNDARY_RATIO = 0.5
 
 
 class _Tokenizer:
-    """Deterministic stand-in for the UMT5 tokenizer: ids from the characters, padded to max_length."""
-
     def __call__(
         self,
         text,
@@ -99,7 +95,6 @@ def pipe():
 
 
 def _record(pipe):
-    """Per step and stage: how many forwards ran, and whether any saw the negative prompt's embeddings."""
     calls = []
     handles = []
     for stage, module in (("high", pipe.transformer), ("low", pipe.transformer_2)):
@@ -161,14 +156,12 @@ def _passes(per_step, stage):
 def test_low_noise_guidance_applies_when_high_noise_is_unguided(pipe):
     guided, steps = _render(pipe, 1.0, 3.5, staged = True)
     unguided, _ = _render(pipe, 1.0, 1.0, staged = True)
-    # CFG only in the low-noise expert: one forward per high-noise step, two per low-noise step.
     assert _passes(steps, "high") == [1]
     assert _passes(steps, "low") == [2]
     assert not torch.equal(guided, unguided)
 
 
 def test_stock_diffusers_drops_the_low_noise_scale(pipe):
-    # The defect this fixes: without the gate a 1.0 / 3.5 request renders exactly as 1.0 / 1.0.
     stock, steps = _render(pipe, 1.0, 3.5, staged = False)
     unguided, _ = _render(pipe, 1.0, 1.0, staged = False)
     assert _passes(steps, "low") == [1]
@@ -208,7 +201,6 @@ def test_request_cfg_counts_either_scale():
 
 
 def test_video_render_enters_the_stage_gate_with_guidance_scale_2():
-    """The render's cfg2 branch is what engages the gate (and the calibration key counts guidance_2)."""
     source = (Path(__file__).resolve().parents[1] / "core" / "inference" / "video.py").read_text()
     tree = ast.parse(source)
     for node in ast.walk(tree):
