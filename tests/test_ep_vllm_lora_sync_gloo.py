@@ -44,8 +44,6 @@ def _tiny_moe():
 
 
 class _AllocatedBytes(torch.utils._python_dispatch.TorchDispatchMode):
-    """Bytes of every new tensor the ops under it return (views excluded)."""
-
     def __enter__(self):
         self.n = 0
         return super().__enter__()
@@ -126,7 +124,6 @@ def _run(rank):
     alias += [n for n in experts if local[n].untyped_storage().data_ptr() in live]
     group = ep_native._mesh(model).get_group()
     ep_rank = dist.get_group_rank(group, dist.get_rank())
-    # What vLLM keeps of the padded tensor (this rank's expert block) is exactly the rank-local tensor.
     vllm_slice_matches = {}
     for n in experts:
         dim, groups, per, E, E_pad, ep = getattr(params[n], ep_native._EP)
@@ -286,7 +283,6 @@ def test_ep_vllm_rank_local_lora_sync_sends_only_this_ranks_rows():
                 ), key
             else:
                 assert res["local"][key].shape == res["lora"][key].shape, key
-        # ep = 2: the padded sync allocates the 1-GPU tensors (zeros, then cat), the rank-local one a copy of its own.
         local_bytes = sum(
             res["local"][k].numel() * res["local"][k].element_size() for k in res["experts"]
         )

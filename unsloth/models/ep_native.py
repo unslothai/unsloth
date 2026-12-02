@@ -363,12 +363,11 @@ def ep_mark_vllm_local_experts(model, llm):
 
 
 EP_VLLM_SYNCS = [0]
-EP_VLLM_RANK_LOCAL_SYNCS = [0]  # syncs that handed vLLM only this rank's expert rows
+EP_VLLM_RANK_LOCAL_SYNCS = [0]
 
 
 def _vllm_reads_rank_local(layout):
-    """vLLM reads lora_A as (experts, r, in) and lora_B as (out, r, experts): this rank's block of such a tensor is
-    a plain slice of the 1-GPU one, so it can go as is."""
+    """vLLM reads lora_A (experts, r, in) and lora_B (out, r, experts): a rank's block is a slice of the 1-GPU one."""
     dim, groups, per, E, E_pad, ep = layout
     return E_pad == E and ((dim == 0 and groups == 1) or (dim == 1 and per == 1))
 
@@ -378,8 +377,6 @@ def ep_rank_local_full_lora(
     state_dict,
     rank_local = False,
 ):
-    """The adapter for this rank's vLLM engine. Default: each expert LoRA zero-padded to the 1-GPU shape. rank_local
-    (the engine slices its own experts from a local-shaped tensor): only this rank's rows, no zero padding."""
     tagged = {n: p for n, p in model.named_parameters() if getattr(p, _EP, None) is not None}
     if not tagged:
         return state_dict
