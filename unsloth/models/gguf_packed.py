@@ -1632,16 +1632,55 @@ def _gguf_local_paths(model_name, gguf_file, hub_kwargs):
     return gguf_split_paths(first)
 
 
-def gguf_layer_bytes(path):
+def _dequantized_tensor_names(header, config):
+    """GGUF tensors the packed load dequantizes because they merge with sources of another quant type."""
+    if config is None:
+        return set()
+    import copy
+
+    import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
+    from transformers.core_model_loading import WeightConverter, WeightRenaming, rename_source_key
+
+    from .gguf_packed_archs import EXTRA_GGUF_ARCHS
+
+    builder = mapping_module.GGUF_ARCHS.get(header.architecture) or EXTRA_GGUF_ARCHS.get(
+        header.architecture
+    )
+    if builder is None:
+        return set()
+    mapping = builder(config)
+    mixed = _mixed_type_sources(header, mapping)
+    if not mixed:
+        return set()
+    mapping = copy.deepcopy(mapping)
+    renamings = [entry for entry in mapping if isinstance(entry, WeightRenaming)]
+    converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
+    return {
+        info.name
+        for info in header.tensors
+        if rename_source_key(info.name, renamings, converters)[0] in mixed
+    }
+
+
+def gguf_layer_bytes(
+    path,
+    config = None,
+    dtype = torch.bfloat16,
+):
+    """{layer index: bytes of its `blk.<i>.` tensors as the packed load holds them}."""
+    import math
     import re
 
     header, _ = _merged_header(path)
+    dense = _dequantized_tensor_names(header, config)
+    dtype_size = torch.empty((), dtype = dtype).element_size()
     out = {}
     for info in header.tensors:
         match = re.match(r"blk\.(\d+)\.", info.name)
         if match is not None:
             index = int(match.group(1))
-            out[index] = out.get(index, 0) + int(info.nbytes)
+            size = math.prod(info.shape) * dtype_size if info.name in dense else int(info.nbytes)
+            out[index] = out.get(index, 0) + size
     return out
 
 
@@ -1703,7 +1742,7 @@ def gguf_packed_block_swap_plan_kwargs(
     from unsloth_zoo.device_map_planner import build_meta_model, drop_no_placement_modules
 
     paths = _gguf_local_paths(model_name, gguf_file, dict(hub_kwargs or {}))
-    layer_bytes = gguf_layer_bytes(paths[0])
+    layer_bytes = gguf_layer_bytes(paths[0], config, dtype or torch.bfloat16)
     if not layer_bytes:
         raise ValueError(f"{gguf_file} has no blk.<i> tensors")
     previous = torch.get_default_dtype()

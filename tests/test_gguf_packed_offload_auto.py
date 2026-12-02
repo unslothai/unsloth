@@ -301,3 +301,83 @@ def test_fast_language_model_offloads_a_packed_llama_gguf(tmp_path, offload_laye
     with torch.no_grad():
         ids = torch.randint(0, _VOCAB, (1, 16), device = "cuda")
         assert torch.isfinite(model(input_ids = ids).logits).all()
+
+
+def _write_qwen3moe_gguf(path, up_types):
+    gguf = pytest.importorskip("gguf")
+    arch, hidden, experts, expert_ffn = "qwen3moe", 256, 4, 256
+    writer = gguf.GGUFWriter(str(path), arch)
+    for key, value in {
+        "context_length": 256,
+        "embedding_length": hidden,
+        "block_count": len(up_types),
+        "feed_forward_length": 512,
+        "expert_feed_forward_length": expert_ffn,
+        "expert_count": experts,
+        "expert_used_count": 2,
+        "attention.head_count": 2,
+        "attention.head_count_kv": 1,
+        "attention.key_length": 128,
+        "attention.value_length": 128,
+    }.items():
+        writer.add_uint32(f"{arch}.{key}", value)
+    writer.add_float32(f"{arch}.attention.layer_norm_rms_epsilon", 1e-6)
+    writer.add_float32(f"{arch}.rope.freq_base", 10000.0)
+    writer.add_string("tokenizer.ggml.model", "llama")
+    writer.add_array("tokenizer.ggml.tokens", [f"t{i}" for i in range(_VOCAB)])
+
+    def quantized(
+        name,
+        rows,
+        cols,
+        type_name,
+        n = 1,
+    ):
+        t = getattr(gguf.GGMLQuantizationType, type_name)
+        block = _blocks(type_name, n * rows, cols, 0)
+        writer.add_tensor(name, block.reshape(n, rows, -1) if n > 1 else block, raw_dtype = t)
+
+    norm = np.ones(hidden, dtype = np.float32)
+    quantized("token_embd.weight", _VOCAB, hidden, "Q8_0")
+    quantized("output.weight", _VOCAB, hidden, "Q8_0")
+    writer.add_tensor("output_norm.weight", norm)
+    for i, up in enumerate(up_types):
+        p = f"blk.{i}."
+        quantized(p + "attn_q.weight", 256, hidden, "Q8_0")
+        quantized(p + "attn_k.weight", 128, hidden, "Q8_0")
+        quantized(p + "attn_v.weight", 128, hidden, "Q8_0")
+        quantized(p + "attn_output.weight", hidden, 256, "Q8_0")
+        for leaf in ("attn_norm", "ffn_norm"):
+            writer.add_tensor(p + leaf + ".weight", norm)
+        for leaf in ("attn_q_norm", "attn_k_norm"):
+            writer.add_tensor(p + leaf + ".weight", norm[:128])
+        writer.add_tensor(p + "ffn_gate_inp.weight", np.zeros((experts, hidden), dtype = np.float32))
+        quantized(p + "ffn_gate_exps.weight", expert_ffn, hidden, "Q4_0", experts)
+        quantized(p + "ffn_up_exps.weight", expert_ffn, hidden, up, experts)
+        quantized(p + "ffn_down_exps.weight", hidden, expert_ffn, "Q8_0", experts)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+
+def test_mixed_type_merged_experts_size_as_dequantized(tmp_path):
+    # gate_exps + up_exps merge into gate_up_proj; differing quant types make the load dequantize both.
+    _needs_packed_loading()
+    from transformers import AutoConfig
+    from transformers.integrations.gguf.reader import GgufHeader
+
+    _write_qwen3moe_gguf(tmp_path / "moe.gguf", ["Q8_0", "Q4_0"])
+    path = str(tmp_path / "moe.gguf")
+    config = AutoConfig.from_pretrained(str(tmp_path), gguf_file = "moe.gguf")
+    merged = [
+        info
+        for info in GgufHeader.from_file(path).tensors
+        if info.name in ("blk.0.ffn_gate_exps.weight", "blk.0.ffn_up_exps.weight")
+    ]
+    raw = gp.gguf_layer_bytes(path)
+    sized = gp.gguf_layer_bytes(path, config, torch.bfloat16)
+    packed = sum(info.nbytes for info in merged)
+    dense = sum(2 * int(np.prod(info.shape)) for info in merged)
+    assert sized[0] == raw[0] - packed + dense
+    assert sized[1] == raw[1]
