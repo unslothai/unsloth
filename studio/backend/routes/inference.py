@@ -24231,6 +24231,13 @@ async def confirm_tool_call(
         full_access = full_access,
     )
     if not matched:
+        if full_access and request.approval_id in remote_unsloth._pending_approvals:
+            # The UI would save it as this chat's grant, and the next turn runs locally on it.
+            raise HTTPException(
+                status_code = 403,
+                detail = "Full access cannot be granted to a remote Unsloth from this machine; "
+                "approve the call, or grant Full access in the remote's own UI.",
+            )
         forwarded = await _forward_remote_approval_call(
             request.approval_id, "/api/inference/tool-confirm", request
         )
@@ -30957,7 +30964,7 @@ def _build_external_messages(
 
     replays_reasoning = (
         provider_type == "llama_cpp"
-        or (provider_type == "vllm" and preserve_thinking is True)
+        or (provider_type in ("vllm", "unsloth_studio") and preserve_thinking is True)
         or _is_kimi_k3(provider_type, model)
         # Thinking mode with tools answers 400 without it, and ignores it elsewhere
         # (api-docs.deepseek.com/guides/thinking_mode).

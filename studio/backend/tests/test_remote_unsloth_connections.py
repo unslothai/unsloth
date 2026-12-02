@@ -546,3 +546,58 @@ def test_a_peer_lookup_for_a_missing_sandbox_file_is_not_passed_on(monkeypatch, 
 
 async def _noop():
     return None
+
+
+def test_full_access_is_never_granted_to_a_remote_from_here(monkeypatch):
+    from fastapi import HTTPException
+
+    from auth import policy as auth_policy
+    from models.inference import ToolConfirmRequest
+
+    monkeypatch.setattr(auth_policy, "full_access_permitted", lambda: True)
+    monkeypatch.setattr(auth_policy, "api_full_access_refused", lambda: False)
+    forwarded = []
+
+    async def forward(approval_id, path, request):
+        forwarded.append(approval_id)
+        return {"resolved": True}
+
+    monkeypatch.setattr(ri, "_forward_remote_approval_call", forward)
+    remote_unsloth.remember_approval("appr-full", "owner", "http://peer", {})
+    result = {}
+
+    async def go() -> None:
+        full = ToolConfirmRequest(
+            approval_id = "appr-full", decision = "allow", session_id = "s", permission_mode = "full"
+        )
+        try:
+            await ri.confirm_tool_call(full, "owner")
+        except HTTPException as exc:
+            result["full"] = exc.status_code
+        plain = ToolConfirmRequest(approval_id = "appr-full", decision = "allow", session_id = "s")
+        result["plain"] = await ri.confirm_tool_call(plain, "owner")
+
+    _run(go)
+    remote_unsloth.forget_approval("appr-full")
+    assert result == {"full": 403, "plain": {"resolved": True}}
+    assert forwarded == ["appr-full"]
+
+
+def test_preserve_thinking_replays_earlier_reasoning_to_the_peer():
+    from models.inference import ChatMessage
+
+    history = [
+        ChatMessage(role = "user", content = "hi"),
+        ChatMessage(role = "assistant", content = "4", reasoning_content = "2+2"),
+        ChatMessage(role = "user", content = "again"),
+    ]
+    remote = remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE
+
+    def reasoning(preserve):
+        built = ri._build_external_messages(
+            history, False, provider_type = remote, preserve_thinking = preserve
+        )
+        return [m.get("reasoning_content") for m in built if m["role"] == "assistant"]
+
+    assert reasoning(True) == ["2+2"]
+    assert reasoning(None) == [None]
