@@ -154,8 +154,7 @@ def _probe_cache_dir():
 
 
 def _driver_identity(rocm):
-    """Driver API version plus the kernel module build (changes on upgrades keeping the API version), or None.
-    No torch API reports the driver."""
+    """API version plus kernel module build (catches upgrades keeping the API version); torch has no driver API."""
     import ctypes
 
     parts = []
