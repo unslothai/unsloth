@@ -840,8 +840,7 @@ def wrap_preference_trainer(trainer_cls):
     return wrapped
 
 
-# TRL >= 0.24 RewardTrainer.compute_loss runs chosen and rejected as one [2B, L] forward (rows i and i + B pair);
-# older TRL runs two forwards. Decided from the TRL version and the owning class, never from source text.
+# TRL >= 0.24: one [2B, L] forward, rows i and i + B pair. Gate on TRL version and owner, never source text.
 _REWARD_ONE_FORWARD_TRL = (0, 24)
 _REWARD_OWNERS = frozenset(("RewardTrainer.compute_loss", "_UnslothRewardTrainer.compute_loss"))
 _REWARD_DECLINE_WARNED = set()
@@ -859,7 +858,6 @@ def _trl_version():
 
 
 def _decline_reward(reason):
-    # Opt-in feature: say once why it is off instead of returning [] silently.
     if reward_prefix_share_on() and reason not in _REWARD_DECLINE_WARNED:
         _REWARD_DECLINE_WARNED.add(reason)
         import warnings
@@ -871,7 +869,6 @@ def _decline_reward(reason):
 
 
 def wrap_reward_trainer(trainer_cls):
-    """Only TRL's one-forward RewardTrainer.compute_loss (TRL >= 0.24): two forwards do not pair rows i and i + B."""
     function = None
     for klass in trainer_cls.__mro__:
         if "compute_loss" in klass.__dict__:
@@ -886,7 +883,7 @@ def wrap_reward_trainer(trainer_cls):
         return _decline_reward(
             f"TRL {trl_version} runs chosen and rejected as two forwards (needs >= 0.24)"
         )
-    # A custom compute_loss may split the batch differently; only TRL's own (or Unsloth's copy of it) is known.
+    # Custom compute_loss may split the batch differently; only TRL's own (or its Unsloth copy) is safe.
     if getattr(function, "__qualname__", None) not in _REWARD_OWNERS:
         return _decline_reward(
             f"compute_loss is overridden by {getattr(function, '__qualname__', function)!r}"

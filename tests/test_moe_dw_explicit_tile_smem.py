@@ -13,7 +13,7 @@ import types
 from pathlib import Path
 
 import pytest
-from torch_version_tag import drop_rocm_tag  # tests/_shared
+from torch_version_tag import drop_rocm_tag
 
 ROOT = Path(__file__).resolve().parents[1]
 

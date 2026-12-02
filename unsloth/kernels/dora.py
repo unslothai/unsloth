@@ -35,7 +35,7 @@ import torch.nn.functional as F
 
 try:
     from ..rocm_build import is_rocm_torch
-except ImportError:  # loaded by file path (tests): rocm_build.py has no imports of its own
+except ImportError:
     import importlib.util as _importlib_util
 
     _spec = _importlib_util.spec_from_file_location(
@@ -286,8 +286,7 @@ _NORM_EPOCH = 0
 
 
 def invalidate_dora_norm_cache():
-    """Recompute every cached DoRA weight norm. Call after writing a base, LoRA or scale tensor outside an
-    optimizer step through a path that skips the version counter (``.data`` writes, other streams)."""
+    """Invalidate all cached DoRA weight norms after a write that skips the version counter (.data, other streams)."""
     global _NORM_EPOCH
     _NORM_EPOCH += 1
 

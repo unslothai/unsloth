@@ -32,7 +32,7 @@ import torch
 
 try:
     from ..rocm_build import is_rocm_torch
-except ImportError:  # loaded by file path (tests): rocm_build.py has no imports of its own
+except ImportError:
     import importlib.util as _importlib_util
 
     _spec = _importlib_util.spec_from_file_location(
@@ -43,7 +43,7 @@ except ImportError:  # loaded by file path (tests): rocm_build.py has no imports
     _spec.loader.exec_module(_rocm_build)
     is_rocm_torch = _rocm_build.is_rocm_torch
 
-_ROCM = is_rocm_torch(torch)  # per-call gate in _fp8_accum_epilogue: read once
+_ROCM = is_rocm_torch(torch)
 
 __all__ = [
     "FP8_LORA_STATS",

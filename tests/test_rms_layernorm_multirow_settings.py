@@ -169,7 +169,7 @@ def test_multirow_self_check_gets_concrete_arguments(n):
 
     ns.update(
         torch = torch,
-        is_rocm_torch = lambda torch_mod = None: False,  # a CUDA build, also on a ROCm host
+        is_rocm_torch = lambda torch_mod = None: False,
         warnings = warnings,
         _settings = lambda n: (width, 4),
         _MULTIROW_CHECKED = {},

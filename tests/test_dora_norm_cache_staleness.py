@@ -148,7 +148,7 @@ def test_inference_scale_bypasses_the_cache(dora_mod):
 
 
 def test_explicit_invalidation_after_an_unversioned_write(dora_mod):
-    # A .data write skips the version counter, so the (step, version, pointer) key cannot see it; the epoch can.
+    # A .data write skips the version counter, so the cache key misses it; only the epoch catches it.
     mod = dora_mod
     layer = _layer()
     x = torch.randn(3, 24, dtype = torch.bfloat16)
@@ -160,7 +160,7 @@ def test_explicit_invalidation_after_an_unversioned_write(dora_mod):
         assert lora_B._version == version
         stale = layer(x)
         fresh = _fresh(mod, layer, x)
-        assert not torch.equal(stale, fresh)  # the hole the epoch closes
+        assert not torch.equal(stale, fresh)
         mod.invalidate_dora_norm_cache()
         computed = mod.STATS["norm"]
         assert torch.equal(layer(x), fresh)

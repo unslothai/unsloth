@@ -8,7 +8,7 @@ import torch
 
 from unsloth.kernels import cross_entropy_loss as ce_mod
 from unsloth.kernels.utils import MAX_FUSED_SIZE
-from torch_version_tag import drop_rocm_tag  # tests/_shared
+from torch_version_tag import drop_rocm_tag
 
 
 def _route(capability, vocab, monkeypatch):

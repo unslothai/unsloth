@@ -21,7 +21,7 @@ import torch
 
 try:
     from ..rocm_build import is_rocm_torch
-except ImportError:  # loaded by file path (tests): rocm_build.py has no imports of its own
+except ImportError:
     import importlib.util as _importlib_util
 
     _spec = _importlib_util.spec_from_file_location(

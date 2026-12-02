@@ -43,9 +43,7 @@ def _load(hip = "7.0", env = None):
             os.environ[k] = v
     torch.version.hip = hip
     torch.version.cuda = (old_cuda or "12.8") if hip is None else None
-    if (
-        hip is None
-    ):  # is_rocm_torch also reads the +rocm tag: a real ROCm host must still load as CUDA
+    if hip is None:  # is_rocm_torch also reads the +rocm tag, so strip it too
         torch.version.__version__ = old_tag.split("+")[0]
     try:
         spec = importlib.util.spec_from_file_location("_rsl_under_test", KERNEL)

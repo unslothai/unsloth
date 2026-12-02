@@ -1050,7 +1050,6 @@ def test_wrap_reward_trainer_scopes_single_forward_compute_loss(monkeypatch):
     dps.wrap_reward_trainer(Child)
     assert Child.compute_loss is first
     assert Child().compute_loss("m", {}) == ("loss", "m")
-    # TRL < 0.24 runs chosen and rejected as two forwards: never wrapped.
     monkeypatch.setattr(dps, "_trl_version", lambda: (0, 23))
     assert dps.wrap_reward_trainer(type("Old", (Trl,), {})) == []
     monkeypatch.setattr(dps, "_trl_version", lambda: None)
@@ -1058,8 +1057,6 @@ def test_wrap_reward_trainer_scopes_single_forward_compute_loss(monkeypatch):
 
 
 def test_wrap_reward_trainer_ignores_source_text(monkeypatch):
-    # The decision is the TRL version plus the owning class: a reworded split or a compute_loss without
-    # readable source (exec'd, zipimport, .pyc only) is still TRL's one-forward loss. Base read the source text.
     import textwrap
 
     monkeypatch.setattr(dps, "_trl_version", lambda: (1, 19), raising = False)
@@ -1097,7 +1094,7 @@ def test_wrap_reward_trainer_warns_once_on_decline(monkeypatch):
     with warnings.catch_warnings(record = True) as caught:
         warnings.simplefilter("always")
         assert dps.wrap_reward_trainer(Custom) == []
-    assert caught == []  # opt-in feature not asked for: stay quiet
+    assert caught == []
     monkeypatch.setenv("UNSLOTH_REWARD_PREFIX_SHARE", "1")
     with warnings.catch_warnings(record = True) as caught:
         warnings.simplefilter("always")
@@ -1107,7 +1104,6 @@ def test_wrap_reward_trainer_warns_once_on_decline(monkeypatch):
 
 
 def test_reward_share_engages_on_installed_trl(monkeypatch):
-    # Engagement on the real TRL RewardTrainer.compute_loss (run on the newest TRL as well as the pinned one).
     trl = pytest.importorskip("trl")
     from trl import RewardTrainer
 
@@ -1128,8 +1124,7 @@ def test_reward_share_engages_on_installed_trl(monkeypatch):
 
     monkeypatch.setattr(dps, "preference_prefix_share", fake_share)
     monkeypatch.setenv("UNSLOTH_REWARD_PREFIX_SHARE", "1")
-    # An imported unsloth swaps trl.RewardTrainer for its generated class, whose _UnslothRewardTrainer holds a
-    # copy of TRL's compute_loss (already wrapped there). Take TRL's own or that copy, unwrapped.
+    # Unwrap whichever compute_loss is found: an imported unsloth has already wrapped its copy.
     owner = next(k for k in RewardTrainer.__mro__ if "compute_loss" in k.__dict__)
     function = owner.__dict__["compute_loss"]
     while getattr(function, "_unsloth_dpo_prefix_share", False):

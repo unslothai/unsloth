@@ -90,7 +90,6 @@ def _torch_version_str_calls(path):
 
 
 def _kernel_files():
-    # Every file under unsloth/kernels, plus any other file that defines a Triton kernel.
     return sorted(
         p.relative_to(ROOT).as_posix()
         for p in (ROOT / "unsloth").rglob("*.py")

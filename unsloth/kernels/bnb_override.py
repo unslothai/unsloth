@@ -13,7 +13,7 @@ import torch.nn.functional as F
 from . import utils as _U
 from ..rocm_build import is_rocm_torch
 
-_ROCM = is_rocm_torch(torch)  # per-call gate in _eligible: read once
+_ROCM = is_rocm_torch(torch)
 
 __all__ = ["install_bnb_nf4_override", "uninstall_bnb_nf4_override"]
 
