@@ -249,6 +249,15 @@ def test_h3_image_te_bf16_auto_explicit_and_kill_switch(h3i, monkeypatch):
     assert h3i.planned_te_bf16_auto(None, "cuda", None)[0] is False
 
 
+def test_h3_image_te_bf16_auto_needs_host_room(h3i, monkeypatch):
+    _card(monkeypatch, B200, 191.5)
+    monkeypatch.setenv(h3i.HOST_BUDGET_ENV, "40")
+    fits, why = h3i.planned_te_bf16_auto(None, "cuda", None)
+    assert fits is False and "system memory" in why
+    monkeypatch.setenv(h3i.HOST_BUDGET_ENV, "400")
+    assert h3i.planned_te_bf16_auto(None, "cuda", None)[0] is True
+
+
 def test_h3_image_te_fit_edge(h3i):
     need = h3i.dit_gb_for(None) + h3i.te_gb_for(None) + h3i.H3_IMAGE_VAE_GB
     need += h3i.activation_gb(2048, 2048) + 1.5
