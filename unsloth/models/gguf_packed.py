@@ -1167,6 +1167,14 @@ def restore_gguf_rope_freqs(model, model_name, gguf_file, **hub_kwargs):
 
 @contextlib.contextmanager
 def _extra_gguf_config_archs():
+    """Within: transformers' GGUF readers know what Unsloth adds to them: the config tables
+    (`_extra_gguf_config_tables`) and the pre-tokenizer splits (`_extra_gguf_pre_tokenizer_splits`)."""
+    with _extra_gguf_pre_tokenizer_splits(), _extra_gguf_config_tables():
+        yield
+
+
+@contextlib.contextmanager
+def _extra_gguf_config_tables():
     """Within: transformers' GGUF config reader also knows the architectures in
     `gguf_packed_archs.EXTRA_GGUF_CONFIG_ARCHS` (Inkling 2), which it has no config mapping for."""
     try:
@@ -1180,27 +1188,37 @@ def _extra_gguf_config_archs():
     added = [arch for arch in EXTRA_GGUF_CONFIG_ARCHS if arch not in table]
     for arch in added:
         table[arch] = EXTRA_GGUF_CONFIG_ARCHS[arch]
-    splits, added_splits = _gguf_pre_tokenizer_splits(), []
-    if splits is not None:
-        from .gguf_packed_archs import EXTRA_GGUF_PRE_TOKENIZER_SPLITS
-        added_splits = [name for name in EXTRA_GGUF_PRE_TOKENIZER_SPLITS if name not in splits]
-        for name in added_splits:
-            splits[name] = EXTRA_GGUF_PRE_TOKENIZER_SPLITS[name]
     try:
         yield
     finally:
         for arch in added:
             table.pop(arch, None)
-        for name in added_splits:
+
+
+@contextlib.contextmanager
+def _extra_gguf_pre_tokenizer_splits():
+    """Within: transformers' `tokenizer.ggml.pre` split table also holds
+    `gguf_packed_archs.EXTRA_GGUF_PRE_TOKENIZER_SPLITS`; a name it lacks gets GPT-2's byte-level split."""
+    splits = getattr(_gguf_tokenizer_mapping(), "GGUF_PRE_TOKENIZER_SPLITS", None)
+    added = []
+    if splits is not None:
+        from .gguf_packed_archs import EXTRA_GGUF_PRE_TOKENIZER_SPLITS
+        added = [name for name in EXTRA_GGUF_PRE_TOKENIZER_SPLITS if name not in splits]
+        for name in added:
+            splits[name] = EXTRA_GGUF_PRE_TOKENIZER_SPLITS[name]
+    try:
+        yield
+    finally:
+        for name in added:
             splits.pop(name, None)
 
 
-def _gguf_pre_tokenizer_splits():
+def _gguf_tokenizer_mapping():
     try:
         from transformers.integrations.gguf import gguf_tokenizer_mapping
     except Exception:
         return None
-    return getattr(gguf_tokenizer_mapping, "GGUF_PRE_TOKENIZER_SPLITS", None)
+    return gguf_tokenizer_mapping
 
 
 # ----------------------------------------------------------------------------------------------------------

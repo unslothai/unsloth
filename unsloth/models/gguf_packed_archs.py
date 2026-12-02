@@ -1462,7 +1462,9 @@ def _glm5_next_mtp_tensors(metadata, tensor_names):
     return {name for name in tensor_names if name.startswith(blocks)}
 
 
-# glm4/glm5 use llama.cpp's llama-3 pre-tokenizer regex; without these, GPT-2's split makes `":\n"` two pre-tokens.
+# `tokenizer.ggml.pre` -> split regex, for names transformers' GGUF tokenizer reader lacks (it then falls back to
+# GPT-2's byte-level split). One shared table for every architecture. glm4 / glm5: llama.cpp's CHATGLM4 split
+# is the llama-3 regex (GPT-2's split makes `":\n"` two pre-tokens).
 _LLAMA3_SPLIT = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}"
     r"| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
