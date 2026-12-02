@@ -529,10 +529,12 @@ def _table(name, device):
 
 
 def _aligned(b, size):
-    # A field slice of a single block counts as contiguous, so .contiguous() keeps its byte offset into the block
-    # (and the row stride of a one-row view), which a wider dtype view refuses. Copy those to a fresh layout.
+    # A one-row slice is already contiguous, so .contiguous() keeps its odd byte offset / stride; view(wider) refuses it.
+    # storage_offset() is a Dynamo graph break, so compiled graphs keep the plain .contiguous() path.
     b = b.contiguous()
-    if b.storage_offset() % size == 0 and all(stride % size == 0 for stride in b.stride()[:-1]):
+    if torch.compiler.is_compiling() or (
+        b.storage_offset() % size == 0 and all(stride % size == 0 for stride in b.stride()[:-1])
+    ):
         return b
     return b.clone(memory_format = torch.contiguous_format)
 

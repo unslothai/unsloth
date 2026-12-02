@@ -174,8 +174,7 @@ def test_bf16_output_matches_cast(name):
 
 @pytest.mark.parametrize("name", list(ref.GGML_TYPE_IDS))
 def test_single_block_tensor(name):
-    # One block in total: every field slice is already contiguous and keeps its byte offset into the block, which a
-    # wider dtype view refused (Q5_0's qh at byte 2, IQ3_XXS's scale words at byte 66).
+    # Base crashed on Q5_0 (qh at byte 2) and IQ3_XXS (scales at byte 66).
     t = ref.GGML_TYPE_IDS[name]
     block = ref.GGML_BLOCK[t][0]
     rng = np.random.default_rng(11)
@@ -184,7 +183,6 @@ def test_single_block_tensor(name):
     for r in range(rows):
         one = ref.dequantize_gguf(torch.from_numpy(raw[r : r + 1].copy()), t, (1, cols))
         assert torch.equal(one.nan_to_num(), many[r : r + 1].nan_to_num()), (name, r)
-        # A one-row view of a larger tensor starts at an odd byte offset too.
         view = ref.dequantize_gguf(torch.from_numpy(raw)[r : r + 1], t, (1, cols))
         assert torch.equal(view.nan_to_num(), many[r : r + 1].nan_to_num()), (name, r)
     if _oracle_supports(name):
