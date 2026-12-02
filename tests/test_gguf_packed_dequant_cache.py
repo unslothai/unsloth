@@ -167,6 +167,23 @@ def test_kill_switch_keeps_the_packed_path(monkeypatch):
     assert calls == [False] and dc.cached_count() == 0
 
 
+def test_outside_training_runs_mains_path(monkeypatch, cache):
+    monkeypatch.setattr(dc, "_ACTIVE", 0)
+    module = _packed_linear()
+    calls = []
+    original = gp._packed_matmul
+
+    def spy(*args):
+        calls.append(len(args))  # main's call: no ops argument, so gguf_ops()
+        return original(*args)
+
+    monkeypatch.setattr(gp, "_packed_matmul", spy)
+    with torch.inference_mode():
+        module(torch.randn(8, 1024, device = "cuda", dtype = torch.bfloat16))
+    module(torch.randn(8, 1024, device = "cuda", dtype = torch.bfloat16))
+    assert calls == [7, 7] and dc.cached_count() == 0 and cache not in dc._SEEN
+
+
 def test_compiled_layer_has_no_graph_break_and_hits(monkeypatch, cache):
     module = _packed_linear()
     x = torch.randn(256, 1024, device = "cuda", dtype = torch.bfloat16, requires_grad = True)

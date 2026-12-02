@@ -261,22 +261,30 @@ def _cached_matmul(x, packed, ggml_type, shape, inverse, bias, transposed):
     UNSLOTH_NF4_DEQUANT_CACHE=0 turns it off."""
     if not _dequant_cache.gguf_route(packed):
         return _packed_matmul(x, packed, ggml_type, shape, inverse, bias, transposed)
+    compiling = torch.compiler.is_compiling()
+    # Eager outside Trainer.train() (generate, evaluation) nothing is cached: main's path, no per-call dispatch.
+    if not compiling and not _dequant_cache._ACTIVE:
+        return _packed_matmul(x, packed, ggml_type, shape, inverse, bias, transposed)
     if bias is not None and bias.dtype != x.dtype:
         bias = bias.to(x.dtype)
     x2 = x.reshape(-1, x.shape[-1])
-    out = torch.ops.unsloth.gguf_cached_mm(
-        x2, packed, int(ggml_type), [int(n) for n in shape], inverse, bias, bool(transposed)
-    )
+    args = (x2, packed, int(ggml_type), [int(n) for n in shape], inverse, bias, bool(transposed))
+    if compiling:
+        out = torch.ops.unsloth.gguf_cached_mm(*args)
+    else:
+        out = _dequant_cache._gguf_mm_impl(*args)
     return out.view(*x.shape[:-1], out.shape[-1])
 
 
 def _cached_weight(packed, ggml_type, shape, dtype, inverse, rows):
     """`_effective_weight`, from the dequant cache when it holds it."""
-    if not _dequant_cache.gguf_route(packed):
+    compiling = torch.compiler.is_compiling()
+    if not _dequant_cache.gguf_route(packed) or (not compiling and not _dequant_cache._ACTIVE):
         return _effective_weight(packed, ggml_type, shape, dtype, inverse)
-    return torch.ops.unsloth.gguf_cached_dense(
-        packed, int(ggml_type), [int(n) for n in shape], dtype, inverse, rows
-    )
+    args = (packed, int(ggml_type), [int(n) for n in shape], dtype, inverse, rows)
+    if compiling:
+        return torch.ops.unsloth.gguf_cached_dense(*args)
+    return _dequant_cache._gguf_dense_impl(*args)
 
 
 def _rows(x):
