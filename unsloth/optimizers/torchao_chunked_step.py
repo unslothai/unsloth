@@ -116,7 +116,16 @@ def chunk_torchao_low_bit_step(optimizer):
     fn = _single_param_adam(optimizer)
     if fn is None:
         return False
-    original = optimizer.step
+    hooked = getattr(type(optimizer), "step", None)
+    raw = getattr(hooked, "__wrapped__", None)
+    profile_hook_step = getattr(torch.optim.Optimizer, "profile_hook_step", None)
+    # torch's hook wrapper around torchao's step, so the pre-hooks run before any chunk is stepped.
+    if "step" in vars(optimizer) or raw is None or profile_hook_step is None:
+        return False
+
+    def original(closure):
+        return raw(optimizer, closure)
+
     compiled = torch.compile(fn, fullgraph = True, dynamic = False)
 
     def chunked(self, group, p, grad, rows):
@@ -192,6 +201,6 @@ def chunk_torchao_low_bit_step(optimizer):
             for _, p, grad, _ in large:
                 p.grad = grad
 
-    optimizer.step = types.MethodType(step, optimizer)
+    optimizer.step = types.MethodType(profile_hook_step(step), optimizer)
     setattr(optimizer, _MARK, True)
     return True

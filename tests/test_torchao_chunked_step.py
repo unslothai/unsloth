@@ -31,6 +31,7 @@ def _run(
     device,
     monkeypatch,
     steps = 3,
+    hooks = None,
 ):
     chunked = _load("torchao_chunked_step")
     monkeypatch.setenv("UNSLOTH_TORCHAO_CHUNK_ELEMENTS", str(256 * 64))
@@ -42,6 +43,9 @@ def _run(
         for _ in range(steps)
     ]
     opt = cls([big, small], lr = 1e-2, weight_decay = 0.1)
+    if hooks is not None:
+        opt.register_step_pre_hook(hooks[0])
+        opt.register_step_post_hook(hooks[1])
     if chunk:
         assert chunked.chunk_torchao_low_bit_step(opt)
     for g_big, g_small in grads:
@@ -76,6 +80,28 @@ def test_chunked_step_matches_torchao(name, monkeypatch):
 def test_8bit_and_fp8_left_alone(name):
     opt = getattr(torchao_optim, name)([torch.nn.Parameter(torch.randn(1000, 64))], lr = 1e-3)
     assert not _load("torchao_chunked_step").chunk_torchao_low_bit_step(opt)
+
+
+def test_step_hooks_run_once_and_first(monkeypatch):
+    """A pre-hook that rescales gradients is seen by the chunked weights too; each hook fires once per step."""
+    calls = {"pre": 0, "post": 0}
+
+    def pre(opt, args, kwargs):
+        calls["pre"] += 1
+        for group in opt.param_groups:
+            for p in group["params"]:
+                p.grad.mul_(0.5)
+
+    def post(opt, args, kwargs):
+        calls["post"] += 1
+
+    outs = []
+    for chunk in (False, True):
+        out = _run(torchao_optim.AdamW4bit, chunk, "cpu", monkeypatch, hooks = (pre, post))
+        outs.append(out)
+    for a, b in zip(outs[0][:4], outs[1][:4]):
+        assert torch.equal(a, b)
+    assert calls == {"pre": 6, "post": 6}
 
 
 def test_kill_switch(monkeypatch):
