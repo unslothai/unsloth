@@ -379,7 +379,7 @@ def _cpp_wrapper_write_marker(path):
     try:
         os.makedirs(os.path.dirname(path), exist_ok = True)
         tmp = f"{path}.{os.getpid()}.tmp"
-        with open(tmp, "w") as f:
+        with open(tmp, "w", encoding = "utf-8") as f:
             f.write("ok\n")
         os.replace(tmp, path)
         CPP_WRAPPER_WARM_STATS["markers"] += 1
