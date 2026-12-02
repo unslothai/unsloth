@@ -2204,16 +2204,23 @@ def packed_block_mask(
     sliding_window: Optional[int] = None,
     is_causal: bool = True,
 ) -> torch.Tensor:
-    """Additive (length, length) mask of one packed segment: causal and / or sliding window."""
-    block = torch.zeros((length, length), dtype = dtype, device = device)
+    """Additive (length, length) mask of one packed segment: causal and / or sliding window.
+
+    Query q attends key k when k <= q (causal) and q - k < sliding_window (window, only once
+    length > sliding_window). Built as one 1-byte bool band (in-place tril_ / triu_) filled into
+    the output, so the transients are length**2 bytes on top of the result, not ~14 bytes per
+    element (fp32 ones + triu, int64 distances, and two masked_fill copies) as before.
+    """
+    windowed = sliding_window is not None and sliding_window > 0 and length > sliding_window
+    if not is_causal and not windowed:
+        return torch.zeros((length, length), dtype = dtype, device = device)
+    allowed = torch.ones((length, length), dtype = torch.bool, device = device)
     if is_causal:
-        upper = torch.triu(torch.ones((length, length), device = device), diagonal = 1).bool()
-        block = block.masked_fill(upper, float("-inf"))
-    if sliding_window is not None and sliding_window > 0 and length > sliding_window:
-        idx = torch.arange(length, device = device)
-        dist = idx.unsqueeze(1) - idx.unsqueeze(0)
-        block = block.masked_fill(dist >= sliding_window, float("-inf"))
-    return block
+        allowed.tril_(0)
+    if windowed:
+        allowed.triu_(1 - sliding_window)
+    block = torch.full((length, length), float("-inf"), dtype = dtype, device = device)
+    return block.masked_fill_(allowed, 0.0)
 
 
 def packed_segment_lengths(
