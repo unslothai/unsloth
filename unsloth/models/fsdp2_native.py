@@ -6338,6 +6338,113 @@ def _env_tensor_parallel_dp_mesh(model):
     return fsdp2_dp_mesh(model)
 
 
+def _native_mesh(model):
+    for p in model.parameters():
+        mesh = getattr(p, "device_mesh", None)
+        if mesh is not None:
+            return mesh
+    return None
+
+
+def native_fsdp2_shard_reference(trainer, attribute = "ref_model"):
+    """UNSLOTH_FSDP2_SHARD_REF=1 under native FSDP2: TRL builds a full fine-tuning reference after
+    Trainer.__init__ and only places it on the device, so every rank holds all of it. Shard it over the
+    policy's mesh instead (frozen, per-block units): each rank keeps 1 / N of the reference weights and
+    all-gathers one unit at a time in the reference forward. Returns the sharded reference, else None."""
+    if not native_fsdp2_requested() or not _env_on("UNSLOTH_FSDP2_SHARD_REF", False):
+        return None
+    ref = getattr(trainer, attribute, None)
+    policy = getattr(trainer, "model", None)
+    if not isinstance(ref, nn.Module) or is_native_fsdp2(ref) or not is_native_fsdp2(policy):
+        return None
+    reason = None
+    if getattr(ref, "peft_config", None):
+        reason = "a PEFT reference"
+    elif getattr(getattr(trainer, "args", None), "sync_ref_model", False):
+        reason = "sync_ref_model updates the reference from the policy"
+    elif any(getattr(m, "_unsloth_ref_offload_state", None) is not None for m in ref.modules()):
+        reason = "UNSLOTH_OFFLOAD_REF_MODEL keeps it in host memory"
+    elif os.environ.get("UNSLOTH_TP_SIZE") or os.environ.get("UNSLOTH_PP_SIZE"):
+        reason = "tensor / pipeline parallel"
+    elif any(p.is_meta or not p.is_floating_point() for p in ref.parameters()):
+        reason = "it has quantized or meta parameters"
+    if reason is not None:
+        _print_rank0(
+            f"Unsloth: UNSLOTH_FSDP2_SHARD_REF is set, but the reference stays replicated: {reason}."
+        )
+        return None
+    ref.requires_grad_(False)
+    config = FSDP2Config.from_env()
+    config.shard_frozen = True
+    config.fit_layout = (
+        False  # per-block units: a single root unit would gather the whole reference
+    )
+    # No backward follows a reference forward: every unit, the last and the root too, reshards after it.
+    config.reshard_after_forward = True
+    config.reshard_last_block = True
+    config.replicate_io_tables = False
+    config.wrap_generate = False
+    config.mesh = _native_mesh(policy)
+    if _trainer_uses_cpu(getattr(trainer, "args", None)):
+        config.device = "cpu"
+    sharded = shard_model(ref, config)
+    if hasattr(sharded, "reshard"):
+        # Inside a scoring call (GRPO / RLOO read lm_head.weight after the forward) the root stays gathered
+        # until the call returns; see wrap_native_fsdp2_shard_reference.
+        sharded.register_forward_hook(
+            lambda module, args, output: None
+            if getattr(module, "_unsloth_ref_hold_root", False)
+            else module.reshard()
+        )
+    setattr(trainer, attribute, sharded)
+    _print_rank0(
+        "Unsloth: native FSDP2 sharded the frozen reference model (UNSLOTH_FSDP2_SHARD_REF=1)."
+    )
+    return sharded
+
+
+def wrap_native_fsdp2_shard_reference(trainer_cls):
+    """Run native_fsdp2_shard_reference after ``trainer_cls.__init__`` (TRL builds the reference there)."""
+    original_init = trainer_cls.__init__
+    if getattr(original_init, "_unsloth_fsdp2_shard_ref", False):
+        return trainer_cls
+
+    @functools.wraps(original_init)
+    def init(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        native_fsdp2_shard_reference(self)
+
+    init._unsloth_fsdp2_shard_ref = True
+    trainer_cls.__init__ = init
+    for name in ("_get_per_token_logps_and_entropies", "_get_per_token_logps"):
+        function = getattr(trainer_cls, name, None)
+        if callable(function) and not getattr(function, "_unsloth_fsdp2_shard_ref", False):
+            setattr(trainer_cls, name, _hold_reference_root(function))
+    return trainer_cls
+
+
+def _hold_reference_root(function):
+    @functools.wraps(function)
+    def wrapped(self, model, *args, **kwargs):
+        ref = getattr(self, "ref_model", None)
+        if (
+            model is None
+            or model is not ref
+            or not is_native_fsdp2(ref)
+            or not hasattr(ref, "reshard")
+        ):
+            return function(self, model, *args, **kwargs)
+        ref._unsloth_ref_hold_root = True
+        try:
+            return function(self, model, *args, **kwargs)
+        finally:
+            ref._unsloth_ref_hold_root = False
+            ref.reshard()
+
+    wrapped._unsloth_fsdp2_shard_ref = True
+    return wrapped
+
+
 def native_fsdp2_trainer_setup(
     trainer = None,
     model = None,
