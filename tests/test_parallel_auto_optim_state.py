@@ -219,8 +219,15 @@ def test_trainer_refuses_an_unchunked_optimizer_after_a_credited_load(opt, offlo
         assert auto.resolve_for_trainer(model, args) == choice
 
 
-def test_lora_load_charges_its_largest_adapter_matrix(opt):
-    """A fresh r = 16 adapter on a 4096 x 4096 layer: its largest matrix holds 16 x 4096 moments."""
+@pytest.mark.parametrize(
+    "shape, want",
+    [
+        ((4096, 4096), 16 * 4096),
+        ((64, 768, 2048), 64 * 16 * 2048),
+    ],  # dense; fused [E, in, out] stack
+)
+def test_lora_load_charges_its_largest_adapter_matrix(opt, shape, want):
+    """A fresh r = 16 adapter: its largest factor (E x r x max(in, out) on a fused expert stack) stages whole."""
     mp, _, auto = opt
     seen = []
     real = auto._state_with_offload
@@ -229,7 +236,7 @@ def test_lora_load_charges_its_largest_adapter_matrix(opt):
     )
     _stub_loader_facts(auto, mp.setattr, supports_bf16 = False)
     _auto_env(mp, auto, budget_mib = 350)
-    tensors = [("model.layers.0.mlp.up_proj.weight", "BF16", (4096, 4096))]
+    tensors = [("model.layers.0.mlp.up_proj.weight", "BF16", shape)]
     mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: tensors)
 
     def from_pretrained(
@@ -240,7 +247,7 @@ def test_lora_load_charges_its_largest_adapter_matrix(opt):
         return model_name
 
     auto.resolve_for_load(from_pretrained, ("org/model",), {})
-    assert seen and seen[0] == 16 * 4096 * 8, seen
+    assert seen and seen[0] == want * 8, seen
 
 
 def test_trainer_sizes_flash_adamw_by_its_own_name(opt):
@@ -410,3 +417,27 @@ def test_trainer_recharges_a_supplied_optimizers_own_state(opt, supplied, raises
             auto.resolve_for_trainer(model, args, supplied(model.parameters()))
     else:
         assert auto.resolve_for_trainer(model, args, supplied(model.parameters())) == "ddp"
+
+
+def test_trainer_init_reads_a_positional_optimizer():
+    """The Trainer.__init__ wrapper binds `optimizers` passed by position (native_fsdp2_trainer_init_arguments)."""
+    import ast
+    import inspect
+
+    transformers = pytest.importorskip("transformers")
+    from unsloth.models.fsdp2_native import native_fsdp2_trainer_init_arguments
+
+    init = transformers.Trainer.__init__
+    names = [n for n in inspect.signature(init).parameters if n != "self"]
+    supplied = (object(), None)
+    args = [None] * names.index("optimizers") + [supplied]
+    assert native_fsdp2_trainer_init_arguments(init, args, {})["optimizers"] is supplied
+    src = open(
+        os.path.join(os.path.dirname(__file__), "..", "unsloth", "models", "_utils.py")
+    ).read()
+    calls = {
+        n.func.id
+        for n in ast.walk(ast.parse(src))
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+    }
+    assert "native_fsdp2_trainer_init_arguments" in calls

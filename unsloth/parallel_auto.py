@@ -1669,7 +1669,10 @@ def resolve_for_load(loader, args, kwargs):
         if full:
             largest_trainable = max((math.prod(s) if s else 1 for _, _, s in tensors), default = 0)
         else:  # a LoRA A / B matrix: rank x the widest dimension
-            largest_trainable = _LORA_RANK * max((max(s) for _, _, s in tensors if s), default = 0)
+            # A fused expert stack [E, in, out] keeps one E x r x max(in, out) factor (staged whole).
+            largest_trainable = _LORA_RANK * max(
+                (math.prod(s[:-2]) * max(s[-2:]) for _, _, s in tensors if s), default = 0
+            )
         if adapter:
             # The adapter's own weights (float32 trainable copies) replace the r = 16 guess.
             numel = sum(math.prod(shape) if shape else 1 for _, _, shape in adapter)

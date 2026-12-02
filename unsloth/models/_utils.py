@@ -7005,9 +7005,12 @@ def patch_gradient_accumulation_fix(Trainer):
                 # No Unsloth from_pretrained chose DDP / FSDP2 yet: size the model handed in (once).
                 from ..parallel_auto import resolve_for_trainer
 
-                supplied = (kwargs.get("optimizers") or (None,))[0]
+                from .fsdp2_native import native_fsdp2_trainer_init_arguments
+
+                bound = native_fsdp2_trainer_init_arguments(_original_trainer_init, args, kwargs)
+                supplied = (bound.get("optimizers") or (None,))[0]
                 if supplied is None:
-                    supplied = kwargs.get("optimizer_cls_and_kwargs")  # (class, kwargs)
+                    supplied = bound.get("optimizer_cls_and_kwargs")  # (class, kwargs)
                 resolve_for_trainer(
                     model,
                     kwargs["args"] if "args" in kwargs else (args[1] if len(args) > 1 else None),
