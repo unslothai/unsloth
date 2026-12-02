@@ -4856,6 +4856,12 @@ def _unsloth_vllm_sync_peft_merged(trainer):
         )
         trainer.llm.reset_prefix_cache()
         return None
+    # TRL >= 1.11 serves with vLLM's own server, whose weight update is a layerwise reload: a fused
+    # module (qkv_proj, gate_up_proj) given only some shards rebuilds the rest from an empty buffer,
+    # so a frozen k_proj next to a q / v LoRA turns to garbage. Send that server every tensor.
+    layerwise_server = mode == "server" and callable(
+        getattr(trainer.vllm_client, "_start_weight_update", None)
+    )
     frozen_sync = _UnslothVllmFrozenSync(
         trainer,
         model,
@@ -4864,7 +4870,7 @@ def _unsloth_vllm_sync_peft_merged(trainer):
         adapted_ids = adapted_ids,
     )
     for name, tensor, param in _unsloth_vllm_iter_peft_merged(model, fix_name):
-        if not frozen_sync.keep(name, tensor, param):
+        if not layerwise_server and not frozen_sync.keep(name, tensor, param):
             continue
         if mode == "server":
             trainer.vllm_client.update_named_param(name, tensor)
