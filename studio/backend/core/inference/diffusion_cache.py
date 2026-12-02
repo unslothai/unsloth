@@ -245,9 +245,7 @@ _FBC_STREAM_NAMES = ("hidden_states", "encoder_hidden_states")
 
 
 def _fbcache_argument_names(metadata: Any) -> dict:
-    """The forward arguments FBCache's literal ``hidden_states`` / ``encoder_hidden_states`` lookups mean for this
-    block: the names its registry entry declares (Cosmos3: gen_seq / und_seq, Kandinsky 5: visual_embed), which
-    MagCache and SeaCache already read and diffusers' FBCache hooks do not."""
+    """Registry-declared names for FBCache's literal stream lookups (Cosmos3: gen_seq / und_seq)."""
     return {
         "hidden_states": getattr(metadata, "hidden_states_argument_name", None) or "hidden_states",
         "encoder_hidden_states": getattr(metadata, "encoder_hidden_states_argument_name", None)
@@ -256,8 +254,7 @@ def _fbcache_argument_names(metadata: Any) -> dict:
 
 
 class _FBCacheMetadataView:
-    """A hook's view of the shared registry metadata that resolves FBCache's literal stream names to the block's
-    declared argument names; every other attribute reads through to the registry's object."""
+    """Per-hook view of the shared registry metadata that maps the stream names; all else reads through."""
 
     def __init__(self, metadata: Any, names: dict):
         self.__dict__["_unsloth_metadata"] = metadata
@@ -282,24 +279,18 @@ class _FBCacheMetadataView:
 
 
 def _view_fbcache_metadata(hook: Any) -> None:
-    """Give one FBCache hook the name-resolving view when its block declares non-default stream names."""
     metadata = getattr(hook, "_metadata", None)
     if metadata is None or isinstance(metadata, _FBCacheMetadataView):
         return
     names = _fbcache_argument_names(metadata)
     if all(names[k] == k for k in _FBC_STREAM_NAMES):
-        return  # default names: the hook keeps the registry's own object, byte-identical behaviour
+        return
     hook._metadata = _FBCacheMetadataView(metadata, names)
 
 
 def install_fbcache_argument_names() -> bool:
-    """Make First-Block-Cache read the stream arguments a block's registry entry names.
-
-    diffusers' FBCache hooks look up ``"hidden_states"`` / ``"encoder_hidden_states"`` literally, so a block
-    registered with other names (Cosmos3's ``forward(und_seq, gen_seq, rotary_emb)``) raised ``Parameter
-    'hidden_states' not found in function signature`` on every cached render. Wraps ``initialize_hook`` (run when
-    ``enable_cache`` registers a hook) so such a hook resolves the declared names; blocks with the default names
-    keep the stock object. Process-wide and idempotent; must run before ``enable_cache``."""
+    """diffusers' FBCache hooks read ``"hidden_states"`` literally, so Cosmos3's ``forward(und_seq, gen_seq, ...)``
+    raised ``Parameter 'hidden_states' not found`` every render. Idempotent; must run before ``enable_cache``."""
     try:
         from diffusers.hooks.first_block_cache import FBCBlockHook, FBCHeadBlockHook
     except Exception:  # noqa: BLE001 - no FBCache in this diffusers
@@ -327,7 +318,6 @@ def install_fbcache_argument_names() -> bool:
 
 
 def _view_adopted_fbcache_metadata(transformer: Any) -> None:
-    """Hooks registered before ``install_fbcache_argument_names`` (an FBCache we adopt) get the view in place."""
     try:
         from diffusers.hooks.first_block_cache import _FBC_BLOCK_HOOK, _FBC_LEADER_BLOCK_HOOK
     except Exception:  # noqa: BLE001 - no FBCache in this diffusers
@@ -349,11 +339,8 @@ def _view_adopted_fbcache_metadata(transformer: Any) -> None:
 
 
 def _block_takes_cache_arguments(block_cls: Any, metadata: Any) -> bool:
-    """Whether ``block_cls.forward`` takes the stream arguments FBCache will read (after the name resolution above).
-
-    A registry entry naming an argument the forward does not have (ZImageTransformerBlock is registered under the
-    default names but takes ``x``) fails on every render; refusing at load reports it and renders uncached. A
-    forward taking ``**kwargs`` or one that cannot be introspected is allowed: enable_cache stays the judge."""
+    """False when the forward lacks a stream argument FBCache reads (ZImageTransformerBlock takes ``x``), which
+    would fail every render; ``**kwargs`` or an uninspectable forward passes."""
     import inspect
 
     forward = getattr(block_cls, "forward", None)
@@ -371,7 +358,6 @@ def _block_takes_cache_arguments(block_cls: Any, metadata: Any) -> bool:
 
 
 def _cache_blocks(transformer: Any) -> Optional[list]:
-    """The block instances FBCache hooks (diffusers' block-list identifiers), None when that cannot be read."""
     try:
         import torch
         from diffusers.hooks._common import _ALL_TRANSFORMER_BLOCK_IDENTIFIERS
@@ -389,7 +375,6 @@ def _cache_blocks(transformer: Any) -> Optional[list]:
 
 
 def _cache_blocks_take_arguments(transformer: Any) -> bool:
-    """False when a registered block's forward lacks an argument FBCache reads; True when unknown."""
     try:
         from diffusers.hooks._helpers import TransformerBlockRegistry
     except Exception:  # noqa: BLE001

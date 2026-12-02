@@ -30,9 +30,11 @@ def _diffusers():
         from diffusers.models.cache_utils import CacheMixin
         from diffusers.models.modeling_utils import ModelMixin
     except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"diffusers is not importable here: {type(exc).__name__}")
-    if "hidden_states_argument_name" not in inspect.signature(TransformerBlockMetadata).parameters:
-        pytest.skip("this diffusers registers no per-block argument names")
+        pytest.skip(reason = f"diffusers is not importable here: {type(exc).__name__}")
+    params = inspect.signature(TransformerBlockMetadata).parameters
+    # 0.39 has hidden_states_argument_name only; the Cosmos3 entry needs both.
+    if "encoder_hidden_states_argument_name" not in params:
+        pytest.skip(reason = "this diffusers registers no per-block stream argument names")
     return (
         torch,
         ConfigMixin,
