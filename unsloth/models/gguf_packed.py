@@ -623,7 +623,11 @@ def gguf_expert_param_class():
 
         def __deepcopy__(self, memo):
             if self.data.numel() == 0:
-                return self._evicted_shell(self.data.clone())
+                shell = self._evicted_shell(self.data.clone())
+                shell.packed_scales = self.packed_scales.clone()
+                if self.packed_global is not None:
+                    shell.packed_global = self.packed_global.clone()
+                return shell
             return super().__deepcopy__(memo)
 
         def _decode(

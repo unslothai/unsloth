@@ -753,6 +753,7 @@ def test_evicted_packed_weights_keep_their_shape(fixture):
         clone.numel() == 0
         and clone.packed_dims() == dims
         and clone.ggml_type == experts.gate_up_proj.ggml_type
+        and clone.packed_scales is not experts.gate_up_proj.packed_scales
     )
     resident = model.model.layers[1].mlp.experts.down_proj
     assert torch.equal(
