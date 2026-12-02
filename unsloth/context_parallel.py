@@ -1176,7 +1176,8 @@ class ContextParallelManager:
             if not ulysses:
                 raise ValueError(
                     "Unsloth: ring context parallelism does not support packed batches (position_ids "
-                    "that restart). Use context_parallel_backend = 'ulysses' with packed_seq_lengths."
+                    "that restart). Pass unpacked rows, or use context_parallel_backend = 'ulysses' "
+                    "with packed_seq_lengths."
                 )
             raise ValueError(
                 "Unsloth: Ulysses context parallelism needs packed_seq_lengths for packed batches; "
