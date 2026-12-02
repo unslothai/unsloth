@@ -59,7 +59,7 @@ include-package-data = true
 
 [tool.setuptools.package-data]
 "unsloth._vendor.clef" = ["LICENSE", "README.md", "clef_manifest.json"]
-unsloth_cli = ["codex_fallback_prompt.md", "pi_subagent.ts"]
+unsloth_cli = ["codex_fallback_prompt.md", "codex_lean_prompt.md", "pi_subagent.ts"]
 studio = [
     "*.sh",
     "*.ps1",

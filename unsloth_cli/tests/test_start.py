@@ -959,6 +959,37 @@ def test_write_codex_config_profile(tmp_path, monkeypatch):
     assert config["model_providers"]["unsloth_api"]["env_key"] == "UNSLOTH_STUDIO_AUTH_TOKEN"
 
 
+@pytest.mark.parametrize("modern_codex", [False, True])
+def test_codex_lean_profile_and_stock_launch_restores_config(tmp_path, monkeypatch, modern_codex):
+    monkeypatch.setattr(start, "_codex_supports_model_catalog", lambda: True)
+    monkeypatch.setattr(start, "_codex_supports_patch_line_endings", lambda: True)
+    monkeypatch.setattr(start, "_agent_version_at_least", lambda *_: modern_codex)
+    profile = tmp_path / "unsloth_api.config.toml"
+    catalog = tmp_path / "model-catalog.json"
+    start.write_codex_config(BASE, MODEL, tmp_path, lean = True)
+    settings = _parse_toml(profile.read_text())
+    assert settings["web_search"] == "disabled"
+    assert settings["features"]["apply_patch_preserve_line_endings"] is True
+    assert settings["features"]["view_image"] is False
+    if modern_codex:
+        assert settings["agents"]["enabled"] is False
+        assert settings["features"]["multi_agent_v2"]["enabled"] is False
+        assert "multi_agent" not in settings["features"]
+    else:
+        assert settings["features"]["multi_agent"] is False
+    assert json.loads(catalog.read_text())["models"][0]["base_instructions"] == (
+        start._CODEX_LEAN_PROMPT.read_text(encoding = "utf-8")
+    )
+
+    start.write_codex_config(BASE, MODEL, tmp_path)
+    settings = _parse_toml(profile.read_text())
+    assert "web_search" not in settings
+    assert settings["features"] == {"apply_patch_preserve_line_endings": True}
+    assert json.loads(catalog.read_text())["models"][0]["base_instructions"] == (
+        start._CODEX_FALLBACK_PROMPT.read_text(encoding = "utf-8")
+    )
+
+
 def test_write_codex_config_catalog_without_context_length(tmp_path, monkeypatch):
     monkeypatch.setattr(start, "_codex_supports_model_catalog", lambda: True)
     start.write_codex_config(BASE, {"id": "unsloth/no-window"}, tmp_path)
@@ -8697,6 +8728,68 @@ def test_agent_checks_the_context_fits_its_own_prompt(
     assert ("so it will compact often" in result.output) is (outcome == "tight")
     assert (f"--max-seq-length {suggested}" in result.output) is (suggested is not None)
     assert bool(launched) is (mode != "no-launch" and not refused)
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [["--lean"], ["--tools=Bash,Read,Edit,Write"], ["--tools", "Bash,Read,Edit,Write"]],
+)
+def test_claude_basic_tools_use_small_context_without_reloading(fake_studio, launched, flags):
+    fake_studio.state["models"] = [{**MODEL, "context_length": 16_384}]
+    result = CliRunner().invoke(start.start_app, ["claude", *flags, "-p", "hi"])
+    assert result.exit_code == 0, result.output
+    assert "too few" not in result.output
+    assert "16,000" not in result.output
+    [command] = launched
+    assert any("Bash,Read,Edit,Write" in arg for arg in command)
+    assert "--bare" not in command
+    assert not any(url.endswith("/api/inference/load") for _, url, _ in fake_studio)
+
+
+@pytest.mark.parametrize("accept", [True, False])
+def test_claude_offers_basic_tools_in_terminal_and_remembers_choice(
+    fake_studio, launched, monkeypatch, accept
+):
+    fake_studio.state["models"] = [{**MODEL, "context_length": 16_384}]
+
+    def terminal(*args):
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+        monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+
+    monkeypatch.setattr(start, "_require_gguf_for_agent", terminal)
+    runner = CliRunner()
+    result = runner.invoke(start.start_app, ["claude"], input = "y\n" if accept else "n\n")
+    assert result.exit_code == (0 if accept else 1), result.output
+    assert "Start with basic coding tools" in result.output
+    assert not any(url.endswith("/api/inference/load") for _, url, _ in fake_studio)
+    if accept:
+        assert "--tools=Bash,Read,Edit,Write" in launched[0]
+        result = runner.invoke(start.start_app, ["--continue"])
+        assert result.exit_code == 0, result.output
+        assert "--tools=Bash,Read,Edit,Write" in launched[1]
+    else:
+        assert not launched
+        assert "Add --lean" in result.output
+
+
+def test_codex_lean_script_uses_native_profile(fake_studio, monkeypatch):
+    fake_studio.state["models"] = [{**MODEL, "context_length": 16_384}]
+    monkeypatch.setattr(start, "_codex_supports_model_catalog", lambda: True)
+    recorded = {}
+
+    def launch(command, env, **kwargs):
+        recorded["command"] = command
+        profile = Path(env["CODEX_HOME"]) / "unsloth_api.config.toml"
+        recorded["profile"] = _parse_toml(profile.read_text())
+        return 0
+
+    monkeypatch.setattr(start, "_launch", launch)
+    args = ["exec", "--skip-git-repo-check", "hi"]
+    result = CliRunner().invoke(start.start_app, ["codex", "--lean", *args])
+    assert result.exit_code == 0, result.output
+    assert recorded["command"][-len(args) :] == args
+    assert recorded["profile"]["web_search"] == "disabled"
 
 
 def test_opencode_v2_prompt_fits_where_v1_does_not(fake_studio, launched, monkeypatch):
