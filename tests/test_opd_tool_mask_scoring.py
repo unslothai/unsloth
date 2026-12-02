@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""GRPO on-policy distillation: tool output tokens (tool_mask == 0) stay in the teacher's context but are not
-scored by its head, since their advantage is masked to 0 anyway. Advantages on every other token are unchanged."""
-
 import os
 import types
 
@@ -33,7 +30,7 @@ def _teacher():
     original = model.forward
 
     def forward(*args, **kwargs):
-        # Unsloth's forward under UNSLOTH_RETURN_HIDDEN_STATES=1: final hidden states as ``.logits``.
+        # Unsloth's UNSLOTH_RETURN_HIDDEN_STATES=1 forward: hidden states as ``.logits``.
         if os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") != "1":
             return original(*args, **kwargs)
         kwargs["output_hidden_states"] = True
@@ -57,7 +54,7 @@ def _output():
     completion_mask = torch.ones(B, C, dtype = torch.long)
     completion_mask[2, 7:] = 0
     tool_mask = torch.ones(B, C, dtype = torch.long)
-    tool_mask[0, 3:6] = 0  # a tool result in the middle of row 0
+    tool_mask[0, 3:6] = 0
     tool_mask[2, 2:4] = 0
     return dict(
         prompt_ids = prompt_ids,
@@ -111,11 +108,10 @@ def test_tool_tokens_skip_the_teacher_head(monkeypatch):
     without, rows_without = _run(monkeypatch, teacher, plain)
 
     mask = output["completion_mask"] * tool_mask
-    # Same advantages wherever one is kept: the tool tokens are still in every later token's context.
+    # Kept tokens match the no-tool run: tool tokens still sit in every later token's context.
     torch.testing.assert_close(with_tools, without * mask, rtol = 0, atol = 0)
     assert bool((with_tools[mask == 0] == 0).all())
     assert bool((without[(output["completion_mask"] == 1) & (tool_mask == 0)] != 0).any())
-    # The teacher's head scores only the kept tokens.
     assert rows_without == int(output["completion_mask"].sum())
     assert rows_with_tools == int(mask.sum())
     assert rows_with_tools < rows_without

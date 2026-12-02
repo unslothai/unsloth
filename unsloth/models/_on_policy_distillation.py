@@ -535,8 +535,7 @@ def score_completion_logps(
     ``terminal_ids``: where the target is one of these ids, the log of their summed probability replaces the token's.
     With ``terminal_gap`` the result is that value minus the token's own log-prob there and 0 everywhere else.
 
-    ``score_mask``: completion tokens to score (default ``completion_mask``). Tokens outside it stay in every row's
-    context but get 0 and skip the head, e.g. tool output under ``completion_mask * tool_mask``."""
+    ``score_mask``: tokens to score (default ``completion_mask``); the rest stay in context, get 0, and skip the head."""
     if score_mask is None or score_mask.shape != completion_mask.shape:
         score_mask = completion_mask
     input_ids = torch.cat([prompt_ids, completion_ids], dim = 1)
@@ -1022,7 +1021,7 @@ def grpo_add_distillation_advantages(trainer, output):
         # No sampling logprobs: the policy sampled the tokens itself, at the trainer's temperature.
         _refuse_unreconstructable_sampler(trainer, rescoring = True)
     terminal = getattr(trainer, "_unsloth_distillation_terminal_ids", None)
-    # Tool output tokens are context for both models but get no advantage: neither head scores them.
+    # Tool output is context only: neither head scores it.
     mask = completion_mask
     tool_mask = output.get("tool_mask", None)
     if tool_mask is not None and tool_mask.shape == completion_mask.shape:
