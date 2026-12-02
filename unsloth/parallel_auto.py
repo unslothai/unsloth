@@ -896,7 +896,14 @@ def _with_variant(filename, variant):
 
 
 def _safetensors_files(get, variant = None):
-    """model.safetensors, else the shards the index maps to (transformers' order); None when neither is complete."""
+    """model.safetensors, else the shards the index maps to (transformers' order); None when neither is complete
+    or config.json names other weights (transformers_weights)."""
+    config = get("config.json")
+    if config is not None:
+        import json
+        with open(config, "r", encoding = "utf-8") as f:
+            if json.load(f).get("transformers_weights"):
+                return None
     single = get(_with_variant("model.safetensors", variant))
     if single is not None:
         return [single]

@@ -180,6 +180,15 @@ def test_local_variant_sizes_the_variant_files(clean, tmp_path):
     assert _bytes(auto, tensors) == 4 * 2**20
 
 
+def test_config_transformers_weights_keeps_the_glob(clean, tmp_path):
+    """config.json transformers_weights loads another file: every file is sized, never only the default ones."""
+    _, _, auto = clean
+    root = _write_checkpoint(str(tmp_path / "ckpt"), "single")
+    with open(os.path.join(root, "config.json"), "w") as f:
+        json.dump({"transformers_weights": "consolidated.safetensors"}, f)
+    assert _bytes(auto, auto._checkpoint_tensors(root)) == 8 * 2**20
+
+
 def test_load_with_a_consolidated_copy_keeps_ddp(clean, tmp_path):
     """End to end: a 16-bit LoRA load of the indexed folder fits 9 MiB; sizing the consolidated copy too did not."""
     mp, _, auto = clean
