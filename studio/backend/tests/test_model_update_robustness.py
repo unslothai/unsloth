@@ -780,8 +780,16 @@ def test_reclaim_replaced_gguf_variant_prunes_superseded_no_symlink_file(monkeyp
         assert paths[kept].read_bytes() == payloads.get(kept, b"projector"), kept
 
 
+@pytest.mark.parametrize(
+    "digest",
+    (
+        hashlib.sha256(b"current").hexdigest(),
+        hashlib.sha1(b"blob 7\0current").hexdigest(),
+    ),
+    ids = ("lfs", "git"),
+)
 def test_reclaim_replaced_gguf_variant_keeps_no_symlink_copy_of_current_build(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, digest
 ):
     repo_id = "org/repo-GGUF"
     repo_path = tmp_path / "models--org--repo-GGUF"
@@ -813,7 +821,7 @@ def test_reclaim_replaced_gguf_variant_keeps_no_symlink_copy_of_current_build(
         D.reclaim_replaced_gguf_variant(
             repo_id,
             "Q4_K_M",
-            frozenset({hashlib.sha256(b"current").hexdigest()}),
+            frozenset({digest}),
             hub_cache = tmp_path,
             protected_revisions = frozenset({new}),
             published_revision = published,

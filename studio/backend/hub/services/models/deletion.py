@@ -654,10 +654,14 @@ def _is_superseded_snapshot_file(
         return False
     if old.st_size != new.st_size:
         return True
-    from hub.utils.snapshot_reuse import cached_file_digest
+    from hub.utils.snapshot_reuse import cached_file_digest, digest_kind
 
-    digest, _ = cached_file_digest(snap, "sha256")
-    return digest is not None and digest not in keep_main_hashes
+    kinds = {kind for value in keep_main_hashes if (kind := digest_kind(value))}
+    for kind in sorted(kinds):
+        digest, _ = cached_file_digest(snap, kind)
+        if digest is None or digest in keep_main_hashes:
+            return False
+    return bool(kinds)
 
 
 def _has_unprotected_snapshot(
@@ -699,11 +703,7 @@ def reclaim_replaced_gguf_variant(
     protected_revisions: frozenset[str] = frozenset(),
     published_revision: Optional[str] = None,
 ) -> dict:
-    """Prune stale main-GGUF files for a variant after a replacement verified. Intentionally narrower than user-driven delete: it removes only same-variant main files whose local blob hash is not in *keep_main_hashes*, then unlinks their blobs only if no remaining snapshot references them. Shared companions and sibling variants are left intact.
-
-    A publication-protocol caller holds its lock throughout this call and passes
-    the published and in-flight commits as ``protected_revisions``.
-    """
+    """Prune superseded weights for one GGUF variant under the caller's publication lock."""
     if not keep_main_hashes:
         logger.info(
             "Skipping stale GGUF reclaim for %s [%s]: current main hashes unresolved",
