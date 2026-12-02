@@ -71,6 +71,9 @@ def _remote_handler(peer_handshake):
                 _last_cancel = {k: v for k, v in body.items() if not k.startswith("_")}
                 self.send_body(200, b'{"cancelled":1}', "application/json")
                 return
+            if body.get("max_tokens") == 11:
+                self.send_sse([{"type": "tool_start", "tool_name": "deep_research"}])
+                return
             if body.get("max_tokens") == 9:
                 self.send_body(409, b'{"detail":"Model already busy"}', "application/json")
                 return
@@ -620,3 +623,11 @@ def test_a_peer_starts_deep_research_here_only_when_the_turn_offered_it():
     assert remote_unsloth.relay_sse_line(line, lambda _: None, deep_research = True) == line
     wrapped = "data: " + json.dumps({"choices": [], "_toolEvent": frame})
     assert remote_unsloth.relay_sse_line(wrapped, lambda _: None, deep_research = False) == ""
+
+
+def test_armed_deep_research_reaches_the_chat_and_unarmed_does_not():
+    remote = remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE
+    armed, _, _ = _chat(remote, max_tokens = 11, deep_research_armed = True)
+    unarmed, _, _ = _chat(remote, max_tokens = 11)
+    assert [f.get("tool_name") for f in armed] == ["deep_research"]
+    assert unarmed == []

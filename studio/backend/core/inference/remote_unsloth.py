@@ -20,6 +20,8 @@ HANDSHAKE_OBJECT = "unsloth.instance.capabilities"
 
 _PROBE_TTL_S = 60.0
 _PROBE_TIMEOUT = httpx.Timeout(5.0, connect = 5.0)
+# Past the peer's own 20 s deadline for fetching a cold thumbnail from the web.
+_THUMBNAIL_TIMEOUT = httpx.Timeout(30.0, connect = 5.0)
 _probe_cache: dict[tuple[str, str], tuple[float, bool]] = {}
 
 _LOCAL_ONLY_FIELDS = frozenset(
@@ -353,7 +355,7 @@ async def fetch_remote_search_image(
             response = await http.get(
                 _native_server_path(base_url, f"/api/inference/search-images/{image_id}"),
                 headers = {**headers, PEER_LOOKUP_HEADER: "1"},
-                timeout = _PROBE_TIMEOUT,
+                timeout = _THUMBNAIL_TIMEOUT,
                 follow_redirects = False,
             )
         except httpx.HTTPError:

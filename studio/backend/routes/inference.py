@@ -33621,7 +33621,10 @@ def _relay_to_remote_unsloth(
 ) -> StreamingResponse:
     body = remote_unsloth.relay_body(payload, model)
     offered = body.get("enabled_tools")
-    deep_research = offered is None or "deep_research" in offered
+    # The UI arms it by flag, not by name; the peer offers it on either.
+    deep_research = (
+        offered is None or "deep_research" in offered or bool(payload.deep_research_armed)
+    )
     # Stop also posts this to the peer, so a stream without one still gets an id to cancel by.
     remote_cancel_id = body.setdefault("cancel_id", uuid.uuid4().hex)
     from utils.current_date_prompt_settings import (
