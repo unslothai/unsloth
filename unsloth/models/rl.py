@@ -3417,14 +3417,14 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "        try:\n"
                     "            try:    _n = len(_ds)\n"
                     "            except Exception: _n = None\n"
-                    # iter() returning itself marks a single-pass stream: scanning would consume it, so it cannot be verified.
+                    # Single-pass stream (iter() returns itself): scanning would consume it, so it can't be verified.
                     "            _unsloth_rows = iter(_ds)\n"
                     "            if _unsloth_rows is iter(_ds): return False\n"
                     "            _seen = 0\n"
                     "            for _row in _unsloth_rows:\n"
                     "                if 'input_ids' not in _row: return True\n"
                     "                if len(_row['input_ids']) > _unsloth_cap: return False\n"
-                    # A scanned prefix proves nothing: a later overlength row would pass, as nothing truncates pre-tokenized rows here.
+                    # A clean prefix proves nothing: nothing truncates a later overlong pre-tokenized row.
                     "                _seen += 1\n"
                     "                if _n is None and _seen >= _UNSLOTH_SCAN_ROWS: return False\n"
                     "        except Exception:\n"
@@ -3539,7 +3539,6 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "            if _ds is None: return _ds, True\n"
                     "            if not _unsloth_truncatable(_ds): return _ds, not _unsloth_pretokenized(_ds)\n"
                     "            _kw = {} if _unsloth_is_stream(_ds) else _unsloth_map_kw\n"
-                    # The map materializes indexed rows and keeps in-memory blocks out of worker pickles.
                     "            _new = _ds if _unsloth_can_skip_map(_ds) else _ds.map(_unsloth_truncate_rows, batched = True, **_kw)\n"
                     # TRL filters these right after truncating: a row whose prompt fills the cap is all -100 and contributes no loss. labels is only one of three supervision signals; completion-only and assistant-only rows carry completion_mask / assistant_masks instead. A mask is supervision when TRL will apply it, and the two are not symmetric: DataCollatorForLanguageModeling gates completion_mask on completion_only_loss but applies assistant_masks on presence, so gating on the flag left an all-zero mask and an all -100 row. A None completion_only_loss is NOT "on": TRL resolves it from the dataset shape (prompt plus completion), which a pre-tokenized split has neither of, so treating None as enabled deleted rows with valid full-sequence supervision.
                     "            _unsloth_cols = getattr(_new, 'column_names', None) or ()\n"
