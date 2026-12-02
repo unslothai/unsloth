@@ -473,6 +473,17 @@ test("pptx: scatter series keep their own X values in the viewer and in chat tex
     table(deck(`<c:barChart>${ser("Pilot", ["cat", [1, 2]], ["val", [10, 20]])}${ser("Production", ["cat", [1, 2]], ["val", [50, 60]])}</c:barChart>`)),
     sharedRows,
   );
+  // A point past the table's row limit is cut without adding empty rows up to the limit.
+  const far = (values: number[], index: number) => Object.assign(values, { [index]: 9 });
+  assert.deepEqual(
+    table(
+      deck(
+        `<c:scatterChart>${ser("Pilot", ["xVal", far([1, 2], 1700)], ["yVal", far([10, 20], 1700)])}` +
+          `${ser("Production", ["xVal", far([1, 2], 1700)], ["yVal", far([50, 60], 1700)])}</c:scatterChart>`,
+      ),
+    ),
+    [...sharedRows, ["…"]],
+  );
   // A category chart keeps the table's row limit, so a point past it cannot supply the labels.
   assert.deepEqual(
     table(
@@ -500,6 +511,15 @@ test("pptx: scatter series keep their own X values in the viewer and in chat tex
   const cutLongest = blocks(3000, 2);
   assert.equal(cutLongest.slice(0, -1).flat().length, 5000);
   assert.deepEqual(cutLongest.slice(-4), [["", "Production"], ["0.5", "0"], ["1.5", "1"], ["…"]]);
+  // A block also stops at its last point inside the rows it is cut to.
+  const cutSparse = table(
+    deck(
+      `<c:scatterChart>${ser("Pilot", ["xVal", far([1, 2], 2400)], ["yVal", far([10, 20], 2400)])}` +
+        `${ser("Production", ["xVal", many(200, 0.5)], ["yVal", many(200)])}</c:scatterChart>`,
+    ),
+  )!;
+  assert.deepEqual(cutSparse.slice(0, 4), [["", "Pilot"], ["1", "10"], ["2", "20"], ["", "Production"]]);
+  assert.equal(cutSparse.length, 205);
   const cutBoth = blocks(3000, 3000);
   assert.equal(cutBoth.slice(0, -1).flat().length, 5000);
   assert.deepEqual(cutBoth.slice(-2), [["1248.5", "1248"], ["…"]]);

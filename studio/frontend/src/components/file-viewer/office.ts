@@ -1446,6 +1446,12 @@ function readChart(doc: Document, budget: number): { caption?: string; table: st
   const longest = xs.reduce((a, b) => (b.length > a.length ? b : a));
   // Scatter and bubble series each have their own X values, so one shared column is only right when they agree row by row.
   const ownX = xy && xs.some((x) => x.some((v, i) => v !== longest[i]));
+  // The rows a cache fills in a layout that shows `rows` of them: up to its last point among those rows.
+  const filled = (points: string[], rows: number) => {
+    let count = Math.min(points.length, rows);
+    while (count && !(count - 1 in points)) count--;
+    return count;
+  };
   const table: string[][] = [];
   let headerRows: number[] | undefined;
   if (ownX) {
@@ -1467,18 +1473,19 @@ function readChart(doc: Document, budget: number): { caption?: string; table: st
     for (const [k, s] of series.entries()) {
       headerRows.push(table.length);
       table.push(["", s.name]);
-      for (const [i, x] of xs[k]!.slice(0, quota).entries()) table.push([x, s.values[i] ?? ""]);
+      const count = Math.max(filled(s.categories, quota), filled(s.values, quota));
+      for (let i = 0; i < count; i++) table.push([xs[k]![i]!, s.values[i] ?? ""]);
     }
     if (table.length > blockRows) {
       table.length = blockRows;
       cut = true;
     }
   } else {
-    const categories = xy ? longest : (series.find((s) => s.categories.length)?.categories ?? []);
+    const categories = series.find((s) => filled(s.categories, limit))?.categories ?? [];
     table.push(["", ...series.map((s) => s.name)]);
-    const count = series.reduce((n, s) => Math.max(n, s.values.length), categories.length);
+    const count = series.reduce((n, s) => Math.max(n, filled(s.values, limit)), filled(categories, limit));
     if (series.some((s) => Math.max(s.categories.length, s.values.length) > limit)) cut = true;
-    for (let i = 0; i < Math.min(count, limit); i++) table.push([categories[i] ?? String(i + 1), ...series.map((s) => s.values[i] ?? "")]);
+    for (let i = 0; i < count; i++) table.push([(xy ? longest[i] : categories[i]) ?? String(i + 1), ...series.map((s) => s.values[i] ?? "")]);
   }
   if (cut) table.push(["…"]);
   const title = first(doc, "title");
