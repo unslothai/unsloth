@@ -3757,6 +3757,20 @@ def _hub_files(
     return Path(root)
 
 
+def dense_dit_cached(root: Path) -> bool:
+    """Every file load_h3_image_transformer opens is already under ``root``."""
+    native = _native_layout(root, "transformer", DIFFUSERS_TRANSFORMER_SUBFOLDER)
+    if native and not (root / PDD_HEADS_FILE).is_file():
+        return False
+    try:
+        shards = native_shard_map(
+            root / ("transformer" if native else DIFFUSERS_TRANSFORMER_SUBFOLDER)
+        )
+    except Exception:  # noqa: BLE001 - unreadable counts as missing
+        return False
+    return bool(shards) and all(path.is_file() for path in set(shards.values()))
+
+
 def _native_layout(root: Path, native: str, converted: str) -> bool:
     """True to read ``root/native``: whenever it is there, else only when no converted copy is."""
     return (root / native / "config.json").is_file() or not (
@@ -3992,9 +4006,10 @@ def resolve_dit_scheme(
     host_gb: Optional[float] = None,
     te_gb: Optional[float] = None,
     inflight: int = 1,
+    measured_bf16: bool = True,
 ) -> tuple[Optional[str], str]:
-    """(scheme or None for bf16, reason). Auto on NVIDIA sm_75+: int8, fp8, bf16 (int8 beat bf16 even where bf16 fits:
-    RTX PRO 6000 2048px 2.30 vs 3.52 s/image); ROCm and pre-Turing keep the fit-based pick. Explicit fp8 needs SM 8.9+."""
+    """(scheme or None for bf16, reason). Auto on NVIDIA: int8 beats bf16 even where bf16 fits (RTX PRO 6000 2048px,
+    2.30 vs 3.52 s/image); ROCm, pre-Turing and sm_100 keep the fit-based pick."""
     import torch
 
     req = (requested or "auto").strip().lower()
@@ -4021,13 +4036,23 @@ def resolve_dit_scheme(
         return "int8", "int8 requested"
     from core._torchao_stub import torch_is_rocm
 
-    from .diffusion_transformer_quant import hosted_auto_scheme_order
+    from .diffusion_transformer_quant import (
+        auto_bf16_when_resident_cap_reason,
+        hosted_auto_scheme_order,
+    )
 
     cap = tuple(torch.cuda.get_device_capability(dev))
     if torch_is_rocm() or cap < (7, 5):
         # ROCm reports gfx versions through the capability API, and pre-Turing cards have no int8 tensor cores: no
         # measurement covers either, so they keep the fit-based choice (bf16 only when it fits, else int8).
         return _auto_scheme_by_fit(vram_gb, width, height, host_gb, te_gb, inflight)
+    # measured_bf16=False: a cache-only load without the dense DiT keeps the hosted ladder.
+    keep_bf16 = (
+        auto_bf16_when_resident_cap_reason(H3_IMAGE_FAMILY_NAME, cap) if measured_bf16 else None
+    )
+    if keep_bf16 is not None:
+        scheme, why = _auto_scheme_by_fit(vram_gb, width, height, host_gb, te_gb, inflight)
+        return scheme, (f"{why}; {keep_bf16}" if scheme is None else why)
     order = hosted_auto_scheme_order(H3_IMAGE_FAMILY_NAME, cap)
     if not order:
         return None, f"auto: no int8 or fp8 rung on compute capability {cap[0]}.{cap[1]}, bf16"
@@ -4193,11 +4218,7 @@ def planned_dit_scheme(
     import torch
 
     dev = torch.device(device)
-    vram, host = device_budgets(dev)
-    if not os.environ.get(VRAM_BUDGET_ENV) and dev.type == "cuda" and torch.cuda.is_available():
-        vram = torch.cuda.mem_get_info(dev)[1] / 1e9
-    if host is not None and not os.environ.get(HOST_BUDGET_ENV):
-        host += max(0.0, float(reclaimable_host_gb))
+    vram, host = _planning_budgets(dev, reclaimable_host_gb)
     return resolve_dit_scheme(
         transformer_quant,
         device = dev,
@@ -4206,6 +4227,94 @@ def planned_dit_scheme(
         te_gb = te_gb_for(h3_image_te_scheme(text_encoder_quant)),
         inflight = stream_inflight() if dev.type == "cuda" else 1,
     )[0]
+
+
+def _planning_budgets(
+    dev: Any, reclaimable_host_gb: float = 0.0
+) -> tuple[Optional[float], Optional[float]]:
+    """(VRAM GB, host GB): whole card, since the load evicts the resident model."""
+    import torch
+
+    vram, host = device_budgets(dev)
+    if not os.environ.get(VRAM_BUDGET_ENV) and dev.type == "cuda" and torch.cuda.is_available():
+        vram = torch.cuda.mem_get_info(dev)[1] / 1e9
+    if host is not None and not os.environ.get(HOST_BUDGET_ENV):
+        host += max(0.0, float(reclaimable_host_gb))
+    return vram, host
+
+
+def te_bf16_fits(
+    vram_gb: Optional[float],
+    dit_gb: float,
+    *,
+    te_gb: float = H3_IMAGE_TE_BF16_READ_GB,
+    width: int = 2048,
+    height: int = 2048,
+) -> tuple[bool, str]:
+    from .diffusion_precision import te_bf16_auto_margin_mib
+
+    if vram_gb is None:
+        return False, "no accelerator budget"
+    need = dit_gb + te_gb + H3_IMAGE_VAE_GB + activation_gb(width, height) + 1.5
+    margin = te_bf16_auto_margin_mib(int(need * 1e9 / 2**20)) * 2**20 / 1e9
+    why = f"needs {need:.1f} + {margin:.1f} GB, card {vram_gb:.1f} GB"
+    return need + margin <= vram_gb, why
+
+
+def planned_te_bf16_auto(
+    transformer_quant: Optional[str],
+    device: Any,
+    text_encoder_quant: Optional[str],
+    reclaimable_host_gb: float = 0.0,
+) -> tuple[bool, str]:
+    import torch
+
+    from .diffusion_precision import te_bf16_auto_enabled, te_quant_is_auto
+
+    if not te_bf16_auto_enabled():
+        return False, "switched off"
+    if not te_quant_is_auto(text_encoder_quant):
+        return False, "explicit request"
+    dev = torch.device(device)
+    if dev.type != "cuda":
+        return False, f"{dev.type}: no CUDA card"
+    # Unified memory (ROCm APU, Jetson) would count one pool as both VRAM and host; the generic rule refuses it too.
+    try:
+        props = torch.cuda.get_device_properties(dev)
+        integrated = bool(
+            getattr(props, "integrated", False) or getattr(props, "is_integrated", False)
+        )
+    except Exception:  # noqa: BLE001 - unreadable keeps int8
+        return False, "device properties unreadable"
+    if integrated:
+        return False, "unified memory: no discrete VRAM"
+    vram, host = _planning_budgets(dev, reclaimable_host_gb)
+    te_gb = te_gb_for(None)
+    scheme, _ = resolve_dit_scheme(
+        transformer_quant,
+        device = dev,
+        vram_gb = vram,
+        host_gb = host,
+        te_gb = te_gb,
+        inflight = stream_inflight(),
+    )
+    dit_gb = dit_gb_for(scheme, adaln_table_enabled())
+    fits, why = te_bf16_fits(vram, dit_gb, te_gb = te_gb)
+    if fits:
+        # The loader stages the encoder through host memory; one it would reload per prompt keeps int8.
+        try:
+            plan = plan_placement(
+                vram_gb = vram,
+                host_gb = host,
+                dit_gb = dit_gb,
+                te_gb = te_gb,
+                inflight = stream_inflight(),
+            )
+        except RuntimeError as exc:
+            return False, f"{why}; host: {exc}"
+        if not plan.te_kept_on_host:
+            return False, f"{why}; host {host:.1f} GB would reload the bf16 encoder per prompt"
+    return fits, f"{why}, DiT {scheme or 'bf16'}"
 
 
 def build_transformer_skeleton(config: dict, *, table_grid: Optional[Sequence[float]]) -> Any:
@@ -6233,6 +6342,9 @@ def load_minimax_h3_image_pipeline(
     te_repo = te_repo or H3_IMAGE_TEXT_ENCODER_REPO
     te_scheme = "int8" if (text_encoder_quant or "").strip().lower() == "int8" else None
     inflight = stream_inflight() if device.type == "cuda" else 1
+    from huggingface_hub.constants import HF_HUB_OFFLINE
+
+    hosted_reachable = transformer is None and not loras and not os.path.isdir(str(repo_id))
     scheme, scheme_reason = resolve_dit_scheme(
         transformer_quant,
         device = device,
@@ -6242,6 +6354,8 @@ def load_minimax_h3_image_pipeline(
         host_gb = host,
         te_gb = te_gb_for(te_scheme) if text_encoder is None else _module_gb(text_encoder),
         inflight = inflight,
+        measured_bf16 = not (hosted_reachable and (local_files_only or HF_HUB_OFFLINE))
+        or dense_dit_cached(root),
     )
     table = adaln_table_enabled()
     h2d, block_tops = link_measurements(device, scheme) if device.type == "cuda" else (None, None)
