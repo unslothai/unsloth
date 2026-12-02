@@ -4097,7 +4097,7 @@ def apply_tensor_parallel(
     tp_plan = derive_tp_plan(model, tp, plan)
     head = None
     if tp > 1 and _vocab_parallel_requested(config):
-        head = _vocab_head_check(model, tp, _tp_chain(model))  # refused before anything changes
+        head = _vocab_head_check(model, tp, _tp_chain(model))
     if vllm_views:
         adopt_vllm_tp_views(model, tp_plan, tp_mesh, vocab_head = head)
     covered = set()

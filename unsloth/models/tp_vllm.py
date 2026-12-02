@@ -87,7 +87,7 @@ def adopt_vllm_tp_views(
     tp = tp_mesh.size()
     adopted = set()
     if vocab_head is not None:
-        # The vocab-parallel lm_head shards rows [r * V / tp, (r + 1) * V / tp), as vLLM's unpadded ParallelLMHead.
+        # vLLM's ParallelLMHead is unpadded, so rank r holds rows [r * V / tp, (r + 1) * V / tp).
         weight, _ = _weight(vocab_head)
         layout = getattr(weight, _VLLM_TP, None)
         if layout is not None:
