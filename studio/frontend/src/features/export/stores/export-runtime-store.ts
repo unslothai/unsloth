@@ -456,16 +456,17 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
       }
     };
 
+    const loadedPath =
+      params.sourceMode === "checkpoint" ? params.checkpointPath : params.source;
     try {
       if (params.sourceMode === "checkpoint") {
-        if (!params.checkpointPath) {
+        if (!loadedPath) {
           throw new Error("No checkpoint selected");
         }
-        const checkpointPath = params.checkpointPath;
         await runRecoverableOp((op_id) =>
           loadCheckpoint({
             op_id,
-            checkpoint_path: checkpointPath,
+            checkpoint_path: loadedPath,
             trust_remote_code: params.trustRemoteCode,
             approved_remote_code_fingerprint:
               params.approvedRemoteCodeFingerprint ?? null,
@@ -506,6 +507,7 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
           const { outputPath, details: mergedDetails } = await runRecoverableOp((op_id) =>
             exportMerged({
               op_id,
+              expected_checkpoint: loadedPath,
               save_directory: params.saveDirectory,
               format_type: sel.formatType,
               compressed_method: sel.compressedMethod,
@@ -530,6 +532,7 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
         const { outputPath, details } = await runRecoverableOp((op_id) =>
           exportGGUF({
             op_id,
+            expected_checkpoint: loadedPath,
             save_directory: params.saveDirectory,
             quantization_method: params.quantLevels,
             push_to_hub: pushToHub,
@@ -566,6 +569,7 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
         const { outputPath, details: loraDetails } = await runRecoverableOp((op_id) =>
           exportLoRA({
             op_id,
+            expected_checkpoint: loadedPath,
             save_directory: params.saveDirectory,
             push_to_hub: pushToHub,
             repo_id: params.repoId,
@@ -618,10 +622,17 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
     } finally {
       // Only the run that still owns the store releases ownership and frees the worker.
       if (isCurrent()) {
-        try {
-          await cleanupExport();
-        } catch {
-          // ignore
+        const held = await getExportStatus().then(
+          (status) => status.current_checkpoint,
+          () => null,
+        );
+        // Another window loaded its own checkpoint since; freeing the worker would kill its export.
+        if (isCurrent() && (!held || held === loadedPath)) {
+          try {
+            await cleanupExport();
+          } catch {
+            // ignore
+          }
         }
         if (isCurrent()) {
           set({ ownsRun: false });

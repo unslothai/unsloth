@@ -111,7 +111,7 @@ test("a cancel during the status preflight blocks every operation POST", async (
     assert.deepEqual(operationPosts(), []);
     assert.deepEqual(
       stub.calls.map((entry) => entry.name),
-      ["getExportStatus", "cancelExport", "cleanupExport"],
+      ["getExportStatus", "cancelExport", "getExportStatus", "cleanupExport"],
     );
 
     stub.resetStub();
