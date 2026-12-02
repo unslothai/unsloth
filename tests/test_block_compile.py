@@ -2807,6 +2807,27 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
     for item in mixed[:3]:
         M._experts_outside(item, hidden)
     assert [outside(item) for item in mixed[:3]] == [False, True, True]
+    # The budget is per device: layers on another card do not count.
+    split = [layer(), layer(), layer(), layer()]
+    for item in split[2:]:
+        item.mlp.experts.gate_up_proj = Params4bit(
+            torch.zeros(48, 1, device = "meta"), requires_grad = False
+        )
+        item.mlp.experts.gate_up_proj._original_shape = torch.Size((2, 6, 4))
+    for item in split:
+        item.__dict__["_unsloth_block_peers"] = split
+    for item in split[:2]:
+        M._experts_outside(item, hidden)
+    assert [outside(item) for item in split[:2]] == [True, True]
+    # A replan that checkpoints a kept layer reopens its decision.
+    kept = layer(False)
+    kept.__dict__["_unsloth_block_peers"] = [kept]
+    M._experts_outside(kept, hidden)
+    assert not outside(kept) and not M._experts_decision_stale(kept)
+    kept.gradient_checkpointing = True
+    assert M._experts_decision_stale(kept)
+    M._experts_outside(kept, hidden)
+    assert outside(kept) and not M._experts_decision_stale(kept)
 
 
 def test_selective_dequant_off_never_reads_a_packed_expert_stack(monkeypatch):

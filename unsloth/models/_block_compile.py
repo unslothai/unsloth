@@ -3691,7 +3691,7 @@ def _wrap(
             if _eager_setup_pending(self):
                 _eager_setup(self, hidden_states)
             return _inline(self, hidden_states, args, kwargs, mode)
-        if not self.__dict__.get("_unsloth_block_moe_done", False):
+        if _experts_decision_stale(self):
             _experts_outside(self, hidden_states)
         if _gdn_setup_pending(self):
             _prepare_gdn(self, hidden_states)
@@ -4020,12 +4020,12 @@ def _kept_bytes_per_layer(layer, experts, hidden_states):
     return rows * top_k * (shape[1] * shape[2] // hidden + hidden) * hidden_states.element_size()
 
 
-def _stores_kept_base(layer):
-    # Dense layers of mixed decoders (mlp_only_layers, interleaved MoE) keep nothing.
+def _stores_kept_base(layer, device):
+    # Dense layers (mlp_only_layers, interleaved MoE) keep nothing; the budget is per device (device_map).
     for module in layer.modules():
         experts = _experts_of(module)
         if experts is not None and _keep_base_wanted(layer, experts):
-            return True
+            return getattr(experts._parameters.get("gate_up_proj"), "device", device) == device
     return False
 
 
@@ -4044,11 +4044,19 @@ def _keep_base_pays(layer, experts, hidden_states):
         later = [
             peer
             for peer in peers[next(i for i, peer in enumerate(peers) if peer is layer) :]
-            if _stores_kept_base(peer)
+            if _stores_kept_base(peer, hidden_states.device)
         ]
     except Exception:
         return True
     return len(later) <= fits
+
+
+def _experts_decision_stale(layer):
+    state = layer.__dict__
+    if not state.get("_unsloth_block_moe_done", False):
+        return True
+    gc = state.get("_unsloth_block_moe_gc", None)
+    return gc is not None and gc != bool(getattr(layer, "gradient_checkpointing", False))
 
 
 def _experts_outside(
@@ -4072,6 +4080,10 @@ def _experts_outside(
             and not _lora_would_fold(experts)
             and not _selective_dequant_requested(experts)
         ):
+            # A later replan can flip this layer's checkpointing: the wrapper then decides again.
+            layer.__dict__["_unsloth_block_moe_gc"] = bool(
+                getattr(layer, "gradient_checkpointing", False)
+            )
             if not _keep_base_wanted(layer, experts):
                 continue
             if _checkpoint_plan_pending(layer, traced):
