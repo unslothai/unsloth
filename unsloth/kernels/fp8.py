@@ -381,7 +381,7 @@ def weight_dequant(
 
 
 # Triton lowers fp32 -> e4m3 .to() on sm89 as rz -> f16 then rn -> e4m3 (double rounding, off torch's RNE near ties).
-_FP8_RN_CAST = torch.version.hip is None and os.environ.get("UNSLOTH_FP8_RN_CAST", "1") != "0"
+_FP8_RN_CAST = not _is_rocm_torch(torch) and os.environ.get("UNSLOTH_FP8_RN_CAST", "1") != "0"
 
 
 def _fp8_rn_cast(tensor):

@@ -76,13 +76,31 @@ def _peft(model, seed = 0):
     return get_peft_model(model, config).eval()
 
 
-def _case_alias(rank, world, tmp, arch):
+def _as_vllm_head_view(model, rank, tp):
+    head = model.get_output_embeddings()
+    full = head.weight.detach()
+    buffer = full.chunk(tp, 0)[rank].contiguous()
+    head.weight = torch.nn.Parameter(buffer, requires_grad = False)
+    _tag(head.weight, 0, full.shape, tp, range(tp))
+    return buffer
+
+
+def _case_alias(
+    rank,
+    world,
+    tmp,
+    arch,
+    vocab_head = False,
+):
     from torch.distributed.device_mesh import init_device_mesh
 
+    if vocab_head:
+        os.environ["UNSLOTH_TP_VOCAB_PARALLEL"] = "1"
     repo, overrides = ARCHS[arch]
     ref = build(repo, overrides)
     model = build(repo, overrides, lora = False)
     buffers = _as_vllm_views(model, rank, world)
+    head_buffer = _as_vllm_head_view(model, rank, world) if vocab_head else None
     ptrs = {b.untyped_storage().data_ptr() for b in buffers}
     tagged = sum(1 for p in model.parameters() if getattr(p, "_unsloth_vllm_tp", None) is not None)
     model = _peft(model)
@@ -100,6 +118,18 @@ def _case_alias(rank, world, tmp, arch):
                 aliased += local.untyped_storage().data_ptr() in ptrs
                 if t.placements[0].is_shard():
                     shapes.add((tuple(t.shape), t.placements[0].dim, tuple(local.shape)))
+    head = None
+    if vocab_head:
+        inner = tpn._unwrap(model)
+        w = tpn._weight(inner.get_output_embeddings())[0]
+        head = dict(
+            vocab_parallel = tpn.is_vocab_parallel_head(inner.get_output_embeddings()),
+            dtensor = tpn._is_dtensor(w),
+            alias = tpn._is_dtensor(w)
+            and w.to_local().untyped_storage().data_ptr()
+            == head_buffer.untyped_storage().data_ptr(),
+            shape = (tuple(w.shape), tuple(w.to_local().shape)) if tpn._is_dtensor(w) else None,
+        )
     q = tpn._weight(model._unsloth_tp_plan.regions[0].projs[0].module)[0]
     before = q.to_local().clone()
     buffers[0].mul_(2)
@@ -126,6 +156,8 @@ def _case_alias(rank, world, tmp, arch):
         else None,
         "local_q": (tuple(q.to_local().shape), tuple(q.shape), q.placements[0].dim),
         "fsdp2_refused": "does not compose with Unsloth tensor parallelism",
+        "head": head,
+        "vocab_calls": dict(tpn.VOCAB_PARALLEL_CALLS),
     }
 
 
@@ -223,6 +255,47 @@ def test_tp2_trains_on_vllm_shard_views_without_a_copy(arch):
         assert res["write_through"]
         for full, dim, local in res["shapes"]:
             assert local[dim] * 2 == full[dim]
+
+
+def test_tp2_vocab_parallel_head_aliases_vllm_lm_head_rows():
+    results = _spawn("alias", 2, arch = "qwen3", vocab_head = True)
+    _check_parity(results, 2)
+    for res in results:
+        head = res["head"]
+        assert head["vocab_parallel"] and head["dtensor"] and head["alias"], head
+        full, local = head["shape"]
+        assert local[0] * 2 == full[0] and local[1] == full[1], head
+        assert res["vocab_calls"]["gather"] + res["vocab_calls"]["cross_entropy"] > 0, res[
+            "vocab_calls"
+        ]
+        assert res["aliased"] == res["tagged"] - 1, (
+            res["aliased"],
+            res["tagged"],
+        )  # the head is not in a region
+
+
+def _case_head_without_vocab_parallel(rank, world, tmp):
+    from torch.distributed.device_mesh import init_device_mesh
+
+    os.environ.pop("UNSLOTH_TP_VOCAB_PARALLEL", None)
+    repo, overrides = ARCHS["qwen3"]
+    model = build(repo, overrides, lora = False)
+    _as_vllm_views(model, rank, world)
+    _as_vllm_head_view(model, rank, world)
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
+    try:
+        tpn.apply_tensor_parallel(_peft(model), mesh["tp"])
+    except ValueError as e:
+        return {"error": str(e)}
+    return {"error": None}
+
+
+CASES["head_without_vocab_parallel"] = _case_head_without_vocab_parallel
+
+
+def test_tp2_refuses_a_vllm_lm_head_shard_without_the_vocab_parallel_head():
+    for res in _spawn("head_without_vocab_parallel", 2):
+        assert res["error"] and "UNSLOTH_TP_VOCAB_PARALLEL=1" in res["error"], res
 
 
 def test_tp2_refuses_views_the_plan_cannot_alias():

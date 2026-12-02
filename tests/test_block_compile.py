@@ -2658,6 +2658,181 @@ def test_checkpointed_bnb4bit_experts_leave_the_block_for_keep_base(monkeypatch)
     assert not outside(forced)
 
 
+def test_keep_base_experts_wait_for_the_keep_layers_plan(monkeypatch):
+    M = _load()
+
+    class Params4bit(torch.nn.Parameter):
+        pass
+
+    class ToyExperts(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.gate_up_proj = Params4bit(torch.zeros(2, 4, 4), requires_grad = False)
+
+        def forward(self, x):
+            return x * 2
+
+    def layer():
+        out = torch.nn.Module()
+        out.gradient_checkpointing = True
+        out.mlp = torch.nn.Module()
+        out.mlp.experts = ToyExperts()
+        return out
+
+    def outside(module):
+        return bool(getattr(module.mlp.experts, "_unsloth_block_outside", False))
+
+    monkeypatch.setattr(M, "_lora_would_fold", lambda experts: False)
+    for name in ("unsloth_zoo", "unsloth_zoo.temporary_patches"):
+        monkeypatch.setitem(sys.modules, name, sys.modules.get(name) or types.ModuleType(name))
+    new_zoo = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    new_zoo._torch_checkpoint_routing_frame = lambda create: None
+    keep_base = types.ModuleType("unsloth_zoo.temporary_patches.moe_gc_keep_base")
+    keep_base.keep_base_enabled = lambda: True
+    monkeypatch.setitem(sys.modules, new_zoo.__name__, new_zoo)
+    monkeypatch.setitem(sys.modules, keep_base.__name__, keep_base)
+    for key in (
+        "UNSLOTH_BLOCK_MOE",
+        "UNSLOTH_MOE_SELECTIVE_DEQUANT",
+        "UNSLOTH_MOE_DEQUANT_CHUNK_EXPERTS",
+        "UNSLOTH_MOE_GC_KEEP_BASE",
+    ):
+        monkeypatch.delenv(key, raising = False)
+    kept, checkpointed, other = layer(), layer(), layer()
+    planner = types.SimpleNamespace(kept = None, handles = [object()], layers = [kept, checkpointed])
+    utils = types.ModuleType("unsloth.models._utils")
+    utils._AutoCheckpointSkip = types.SimpleNamespace(LIVE = [planner])
+    monkeypatch.setitem(sys.modules, utils.__name__, utils)
+    for probe in (kept, checkpointed):
+        assert M._experts_may_move(probe) is True
+        M._experts_outside(probe)
+        assert not outside(probe)
+        assert probe.__dict__["_unsloth_block_moe_done"] is False
+    M._experts_outside(other)
+    assert outside(other)
+    assert other.__dict__["_unsloth_block_moe_done"] is True
+    planner.kept = [0]
+    kept.gradient_checkpointing = False
+    for probe, expected in ((kept, False), (checkpointed, True)):
+        M._experts_outside(probe)
+        assert outside(probe) is expected
+        assert probe.__dict__["_unsloth_block_moe_done"] is True
+    late = layer()
+    utils._AutoCheckpointSkip.LIVE = [types.SimpleNamespace(kept = None, handles = [], layers = [late])]
+    M._experts_outside(late)
+    assert outside(late)
+    compiled = layer()
+    never = types.SimpleNamespace(kept = None, handles = [object()], layers = [compiled], started = None)
+    utils._AutoCheckpointSkip.LIVE = [never]
+    M._experts_outside(compiled, traced = True)
+    assert outside(compiled)
+    assert compiled.__dict__["_unsloth_block_moe_done"] is True
+    eager_top = layer()
+    started = types.SimpleNamespace(kept = None, handles = [object()], layers = [eager_top], started = 0)
+    utils._AutoCheckpointSkip.LIVE = [started]
+    M._experts_outside(eager_top, traced = True)
+    assert not outside(eager_top)
+
+
+def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monkeypatch):
+    M = _load()
+
+    class Params4bit(torch.nn.Parameter):
+        pass
+
+    class ToyExperts(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.gate_up_proj = Params4bit(torch.zeros(48, 1), requires_grad = False)
+            self.gate_up_proj._original_shape = torch.Size((2, 6, 4))
+
+        def forward(self, x):
+            return x * 2
+
+    def layer(checkpointed = True):
+        out = torch.nn.Module()
+        out.gradient_checkpointing = checkpointed
+        out.mlp = torch.nn.Module()
+        out.mlp.top_k = 2
+        out.mlp.experts = ToyExperts()
+        return out
+
+    def outside(module):
+        return bool(getattr(module.mlp.experts, "_unsloth_block_outside", False))
+
+    monkeypatch.setattr(M, "_lora_would_fold", lambda experts: False)
+    for name in ("unsloth_zoo", "unsloth_zoo.temporary_patches"):
+        monkeypatch.setitem(sys.modules, name, sys.modules.get(name) or types.ModuleType(name))
+    new_zoo = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    new_zoo._torch_checkpoint_routing_frame = lambda create: None
+    keep_base = types.ModuleType("unsloth_zoo.temporary_patches.moe_gc_keep_base")
+    keep_base.keep_base_enabled = lambda: True
+    keep_base.keep_base_budget_bytes = lambda device: 500
+    monkeypatch.setitem(sys.modules, new_zoo.__name__, new_zoo)
+    monkeypatch.setitem(sys.modules, keep_base.__name__, keep_base)
+    for key in (
+        "UNSLOTH_BLOCK_MOE",
+        "UNSLOTH_MOE_SELECTIVE_DEQUANT",
+        "UNSLOTH_MOE_DEQUANT_CHUNK_EXPERTS",
+        "UNSLOTH_MOE_GC_KEEP_BASE",
+    ):
+        monkeypatch.delenv(key, raising = False)
+    monkeypatch.delitem(sys.modules, "unsloth.models._utils", raising = False)
+    layers = [layer(), layer(), layer(False), layer(), layer()]
+    M._set_block_peers(layers)
+    hidden = torch.zeros(1, 3, 4)
+    assert M._kept_bytes_per_layer(layers[0], layers[0].mlp.experts, hidden) == 240
+    for item in layers:
+        M._experts_outside(item, hidden)
+    assert [outside(item) for item in layers] == [False, False, False, True, True]
+    lone = layer()
+    M._set_block_peers([lone])
+    M._experts_outside(lone)
+    assert outside(lone)
+    short = [layer() for _ in range(4)]
+    M._set_block_peers(short)
+    for item in short:
+        M._experts_outside(item, torch.zeros(1, 1, 4))
+    assert all(outside(item) for item in short)
+    mixed = [layer(), layer(), layer(), torch.nn.Module(), torch.nn.Module()]
+    for item in mixed[3:]:
+        item.gradient_checkpointing = True
+    M._set_block_peers(mixed)
+    for item in mixed[:3]:
+        M._experts_outside(item, hidden)
+    assert [outside(item) for item in mixed[:3]] == [False, True, True]
+    split = [layer(), layer(), layer(), layer()]
+    for item in split[2:]:
+        item.mlp.experts.gate_up_proj = Params4bit(
+            torch.zeros(48, 1, device = "meta"), requires_grad = False
+        )
+        item.mlp.experts.gate_up_proj._original_shape = torch.Size((2, 6, 4))
+    M._set_block_peers(split)
+    for item in split[:2]:
+        M._experts_outside(item, hidden)
+    assert [outside(item) for item in split[:2]] == [True, True]
+    kept = layer(False)
+    M._set_block_peers([kept])
+    M._experts_outside(kept, hidden)
+    assert not outside(kept) and not M._experts_decision_stale(kept)
+    kept.gradient_checkpointing = True
+    assert M._experts_decision_stale(kept)
+    M._experts_outside(kept, hidden)
+    assert outside(kept) and not M._experts_decision_stale(kept)
+    import gc
+    import weakref
+
+    gone = [layer(), layer()]
+    M._set_block_peers(gone)
+    probe = weakref.ref(gone[1])
+    del gone
+    gc.disable()
+    try:
+        assert probe() is None
+    finally:
+        gc.enable()
+
+
 def test_selective_dequant_off_never_reads_a_packed_expert_stack(monkeypatch):
     # MXFP4 experts expose gate_up_proj as a property that dequantizes the whole stack.
     M = _load()

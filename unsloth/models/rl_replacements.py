@@ -4194,13 +4194,41 @@ RL_FUNCTIONS["grpo_trainer"].append(trainer__tool_call_loop)
 RL_FUNCTIONS["distillation_trainer"].append(trainer__tool_call_loop)
 
 
+def _unsloth_vllm_gguf_packed(module):
+    return getattr(module, "_unsloth_gguf_packed_linear", False) and isinstance(
+        getattr(module, "_parameters", {}).get("weight_packed"), torch.Tensor
+    )
+
+
+def _unsloth_vllm_gguf_modules(model):
+    """Keyed by id(weight_packed), since a packed GGUF base's `weight` is a new tensor on every read."""
+    return {
+        id(module._parameters["weight_packed"]): module
+        for module in model.modules()
+        if _unsloth_vllm_gguf_packed(module)
+    }
+
+
+@torch.no_grad()
+def _unsloth_vllm_gguf_weight(module, lora = None):
+    weight = module.dequantize_weight()
+    return weight if lora is None else _unsloth_vllm_merged_weight(lora, weight)
+
+
 def _unsloth_vllm_quantized(model):
     # FSDP2 turns Params4bit into a DTensor, so also read the load flags the model keeps.
     if getattr(model, "is_loaded_in_4bit", False) or getattr(model, "is_loaded_in_8bit", False):
         return True
     # transformers marks every quantizer it loads (GPTQ, AWQ, HQQ, torchao, compressed-tensors, ...).
     # A dequantize = True load removes all of these, so they only remain on a quantized model.
-    if getattr(model, "is_quantized", False) is True or getattr(model, "quantization_method", None):
+    method = getattr(model, "quantization_method", None)
+    # A packed GGUF load drops the quantizer but keeps quantization_method = "gguf"; its blocks are
+    # sent dequantized, and any it cannot dequantize are caught by the scans below.
+    if str(getattr(method, "value", method)).lower() == "gguf" and _unsloth_vllm_gguf_modules(
+        model
+    ):
+        method = None
+    if getattr(model, "is_quantized", False) is True or method:
         return True
     if getattr(model, "hf_quantizer", None) is not None:
         return True
@@ -4219,10 +4247,21 @@ def _unsloth_vllm_quantized(model):
             getattr(module, "W_q", None), torch.Tensor
         ):
             return True
+    for module in model.modules():
+        # A packed GGUF Linear is sent dequantized, so it does not count as quantized for vLLM.
+        packed = getattr(module, "_parameters", {}).get("weight_packed")
+        if (
+            isinstance(packed, torch.Tensor)
+            and not packed.is_floating_point()
+            and not _unsloth_vllm_gguf_packed(module)
+        ):
+            return True
     for param in model.parameters():
         if type(param).__name__ in ("Params4bit", "Int8Params"):
             return True
         if param.is_floating_point() and param.element_size() == 1:
+            return True
+        if getattr(param, "packed_format", None) is not None:
             return True
     return False
 
@@ -4237,6 +4276,9 @@ def _unsloth_vllm_lora_layers(model):
 
 def _unsloth_vllm_sync_unsafe(model):
     if _unsloth_vllm_quantized(model):
+        return True
+    # TRL's own walk would send the uint8 blocks as `*.weight_packed`.
+    if _unsloth_vllm_gguf_modules(model):
         return True
     if getattr(model, "peft_config", None):
         return True
@@ -4354,6 +4396,9 @@ def _unsloth_vllm_peft_unsupported(model):
         if any(any(True for _ in child.parameters()) for child in base.children()):
             problems.append(f"adapter on the composite module {module_name}")
             break
+    if _unsloth_vllm_gguf_modules(model) and not _unsloth_vllm_plain_lora(model):
+        # PEFT's own merge writes into `weight`, which a packed GGUF base recomputes on every read.
+        problems.append("an adapter other than plain LoRA on a packed GGUF base")
     for module in _unsloth_vllm_lora_layers(model):
         for adapter, variant in (getattr(module, "lora_variant", None) or {}).items():
             if adapter not in active:
@@ -4406,7 +4451,9 @@ def _unsloth_vllm_plain_lora(model):
         if id(module) not in lora_layers or type(module).__name__ not in _UNSLOTH_VLLM_PLAIN_LORA:
             return False
         base_layer = module.base_layer
-        if not isinstance(getattr(base_layer, "weight", None), torch.Tensor):
+        if not _unsloth_vllm_gguf_packed(base_layer) and not isinstance(
+            getattr(base_layer, "weight", None), torch.Tensor
+        ):
             return False
         if getattr(module, "lora_A", None) is not None and hasattr(base_layer, "base_layer"):
             return False
@@ -4466,6 +4513,8 @@ def _unsloth_vllm_sync_kind(trainer):
     # GatheredParameters, which discards in-place edits on exit; FSDP is refused since TRL merges
     # before gathering shards.
     kind = "peft_merged" if not sharded else "trl"
+    if sharded and _unsloth_vllm_gguf_modules(model):
+        problems.append("a packed GGUF base under FSDP or DeepSpeed ZeRO-3")
     if getattr(trainer, "is_fsdp_enabled", False):
         problems.append(
             "FSDP (TRL merges the adapters before it gathers the sharded weights; use DeepSpeed "
@@ -4727,6 +4776,8 @@ class _UnslothVllmFrozenSync:
     ):
         self.state = None
         self.frozen = {}
+        # Frozen packed GGUF blocks: sent dequantized (a new tensor per sync), so matched by parameter.
+        self.packed = {}
         if os.environ.get("UNSLOTH_VLLM_SYNC_FROZEN_WEIGHTS", "0") == "1":
             return
         _unsloth_vllm_watch_weight_resets(engine)
@@ -4750,6 +4801,10 @@ class _UnslothVllmFrozenSync:
             if param.requires_grad or id(param) in adapted:
                 continue
             self.frozen[(param.data_ptr(), tuple(param.shape), param.dtype)] = param
+        for module_param_id, module in _unsloth_vllm_gguf_modules(model).items():
+            param = module._parameters["weight_packed"]
+            if not param.requires_grad and module_param_id not in adapted:
+                self.packed[module_param_id] = param
 
     def keep(
         self,
@@ -4761,6 +4816,8 @@ class _UnslothVllmFrozenSync:
             return True
         nbytes = tensor.numel() * tensor.element_size()
         frozen = self.frozen.get((tensor.data_ptr(), tuple(tensor.shape), tensor.dtype))
+        if frozen is None and param is not None:
+            frozen = self.packed.get(id(param))
         if frozen is None or (param is not None and frozen is not param):
             self.state["sent"].pop(name, None)
             self.state["sent_bytes"] += nbytes
@@ -4783,9 +4840,18 @@ def _unsloth_vllm_iter_peft_merged(model, fix_name = None):
     plain = _unsloth_vllm_plain_lora(model)
     lora_of = {}
     groups = {}
+    gguf_of = _unsloth_vllm_gguf_modules(model)
+    if gguf_of and not plain:
+        raise RuntimeError(
+            "Unsloth: vLLM weight sync of a packed GGUF base supports plain LoRA adapters only."
+        )
     if plain:
         for module in _unsloth_vllm_lora_layers(model):
-            weight = getattr(module.base_layer, "weight", None)
+            base = module.base_layer
+            if _unsloth_vllm_gguf_packed(base):
+                lora_of[id(base._parameters["weight_packed"])] = module
+                continue
+            weight = getattr(base, "weight", None)
             if weight is not None:
                 lora_of[id(weight)] = module
     else:
@@ -4809,6 +4875,11 @@ def _unsloth_vllm_iter_peft_merged(model, fix_name = None):
             continue
         name = full_name.removeprefix("base_model.model.").replace(".base_layer", "")
         name = fix_name(_UNSLOTH_VLLM_MODULES_TO_SAVE.sub(".", name))
+        if id(param) in gguf_of:
+            if name.endswith(".weight_packed"):
+                name = name[: -len("_packed")]
+            yield name, _unsloth_vllm_gguf_weight(gguf_of[id(param)], lora_of.get(id(param))), param
+            continue
         if plain:
             module = lora_of.get(id(param))
             tensor = param.data if module is None else _unsloth_vllm_merged_weight(module, param)
@@ -4846,6 +4917,9 @@ def _unsloth_vllm_sync_peft_merged(trainer):
                 adapted_ids.add(id(weight))
     else:
         adapted_ids = set(_unsloth_vllm_tuner_groups(model))
+    for module in _unsloth_vllm_lora_layers(model):
+        if _unsloth_vllm_gguf_packed(module.base_layer):
+            adapted_ids.add(id(module.base_layer._parameters["weight_packed"]))
     fix_name = getattr(trainer, "_fix_param_name_to_vllm", None)
     runner = _unsloth_vllm_reload_runner(trainer.llm, llm_model) if mode == "colocate" else None
     if runner is not None:
@@ -4856,15 +4930,22 @@ def _unsloth_vllm_sync_peft_merged(trainer):
         )
         trainer.llm.reset_prefix_cache()
         return None
-    frozen_sync = _UnslothVllmFrozenSync(
-        trainer,
-        model,
-        llm_model if mode == "colocate" else trainer.vllm_client,
-        engine = trainer.llm if mode == "colocate" else None,
-        adapted_ids = adapted_ids,
+    # TRL >= 1.11 serves with vLLM's layerwise reload: a fused module given only some shards
+    # (frozen k_proj beside a q / v LoRA) rebuilds the rest from an empty buffer. Send it everything.
+    layerwise_server = mode == "server" and callable(
+        getattr(trainer.vllm_client, "_start_weight_update", None)
     )
+    frozen_sync = None
+    if not layerwise_server:
+        frozen_sync = _UnslothVllmFrozenSync(
+            trainer,
+            model,
+            llm_model if mode == "colocate" else trainer.vllm_client,
+            engine = trainer.llm if mode == "colocate" else None,
+            adapted_ids = adapted_ids,
+        )
     for name, tensor, param in _unsloth_vllm_iter_peft_merged(model, fix_name):
-        if not frozen_sync.keep(name, tensor, param):
+        if frozen_sync is not None and not frozen_sync.keep(name, tensor, param):
             continue
         if mode == "server":
             trainer.vllm_client.update_named_param(name, tensor)
@@ -5025,6 +5106,12 @@ def _unsloth_vllm_patch_iter_named_params(generation_cls):
 
     def _iter_named_params(self):
         if not _unsloth_vllm_generation_merges_out_of_place(self):
+            if _unsloth_vllm_gguf_modules(getattr(self, "model", None) or torch.nn.Module()):
+                raise RuntimeError(
+                    "Unsloth: this packed GGUF model cannot be synced into vLLM here (sharded "
+                    "training, offloaded layers, or an adapter other than plain LoRA). Train it on "
+                    "one process with a plain LoRA adapter, or load a 16-bit base."
+                )
             if _unsloth_vllm_generation_refuses_quantized(self, original):
                 return
             yield from original(self)
