@@ -88,3 +88,27 @@ def test_tensor_parallel_reads_a_packed_gguf_base_without_a_decode(monkeypatch):
     # A dense Linear still hands back its own parameter.
     dense = nn.Linear(4, 4)
     assert tp_native._weight(dense) == (dense.weight, dense)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_packed_mxfp4_base_without_a_decode(monkeypatch, dtype):
+    from unsloth.models import mxfp4_compressed_linear as mx
+    from unsloth.models import tp_native
+    from unsloth.models.llama import _base_weight_dtype, _has_packed_base
+
+    base = mx.make_mxfp4_packed_linear(256, 64, dtype = dtype)
+    base.weight_packed.data.zero_()
+    base.weight_scale.data.fill_(127)
+    decoded = []
+    real = mx.dequantize_mxfp4_packed
+    monkeypatch.setattr(
+        mx, "dequantize_mxfp4_packed", lambda *a, **k: decoded.append(1) or real(*a, **k)
+    )
+    for proj in (base, _LoraWrapped(base)):
+        assert _base_weight_dtype(proj) == dtype
+        assert not _has_packed_base(proj)
+        weight, got = tp_native._weight(proj)
+        assert got is base and tuple(weight.shape) == (64, 256)
+        assert weight.dtype == dtype and weight.device.type == "meta"
+    assert decoded == []
+    assert base.weight.dtype == dtype and tuple(base.weight.shape) == (64, 256)
