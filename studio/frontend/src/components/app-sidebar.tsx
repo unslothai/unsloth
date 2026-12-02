@@ -6393,10 +6393,12 @@ export function AppSidebar() {
                     </Tooltip>
                     <DropdownMenuContent
                       ref={moreContentRef}
-                      side="right"
+                      // The mobile drawer fills most of the screen, so a flyout to its right is cut off.
+                      side={isMobile ? "bottom" : "right"}
                       align="start"
                       sideOffset={6}
-                      className="sidebar-more-menu w-max min-w-48 max-w-72 p-1 [--icon-dot-ring:var(--popover)] dark:[--icon-dot-ring:var(--sidebar)]"
+                      collisionPadding={8}
+                      className="sidebar-more-menu w-max min-w-48 max-w-[min(18rem,calc(100vw-1rem))] p-1 [--icon-dot-ring:var(--popover)] dark:[--icon-dot-ring:var(--sidebar)]"
                       {...moreHover.content}
                       onPointerDownOutside={(event) => {
                         if (moreTriggerRef.current?.contains(event.target as Node)) event.preventDefault();
