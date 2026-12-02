@@ -155,12 +155,8 @@ def test_offload_chunk_holds_the_largest_parameter(opt, parts, want):
     assert _trainer_choice(mp, auto, "adamw_torch", parts = parts) == want, auto._STATE["reason"]
 
 
-@pytest.mark.parametrize(
-    "offload, parts, want", [(False, 8, "fsdp2"), (True, 8, "ddp"), (True, 1, "fsdp2")]
-)
-def test_load_credits_optimizer_state_offload(opt, offload, parts, want):
-    """Full finetune, 16 Mi params, 350 MiB: a 16 MiB offload chunk fits, but one 128 MiB tensor's state does not."""
-    mp, _, auto = opt
+def _load(mp, auto, offload, parts, **kwargs):
+    """Full finetune, 16 Mi params in `parts` tensors, T4 precision, 350 MiB per rank."""
     _stub_loader_facts(auto, mp.setattr, supports_bf16 = False)
     tensors = [
         (f"model.layers.{i}.mlp.up_proj.weight", "BF16", (4096 // parts, 4096))
@@ -180,7 +176,66 @@ def test_load_credits_optimizer_state_offload(opt, offload, parts, want):
     ):
         return model_name
 
-    got = auto.resolve_for_load(from_pretrained, ("org/model",), {"full_finetuning": True})
+    return auto.resolve_for_load(
+        from_pretrained, ("org/model",), {"full_finetuning": True, **kwargs}
+    )
+
+
+@pytest.mark.parametrize(
+    "offload, parts, want", [(False, 8, "fsdp2"), (True, 8, "ddp"), (True, 1, "fsdp2")]
+)
+def test_load_credits_optimizer_state_offload(opt, offload, parts, want):
+    """A 16 MiB offload chunk fits 350 MiB, but one 128 MiB tensor's state stages whole and does not."""
+    mp, _, auto = opt
+    got = _load(mp, auto, offload, parts)
     assert got == want, auto._STATE["reason"]
     state = "0.14 GiB" if offload and parts > 1 else "0.25 GiB"
     assert f"training state {state}" in auto._STATE["reason"], auto._STATE["reason"]
+
+
+@pytest.mark.parametrize(
+    "offload, optim, raises",
+    [
+        (True, "adamw_torch", False),
+        (True, types.SimpleNamespace(value = "adamw_8bit"), False),
+        (True, "schedule_free_adamw", True),
+        (True, "galore_adamw", True),
+        (False, "schedule_free_adamw", False),  # FSDP2, sized without any credit
+    ],
+)
+def test_trainer_refuses_an_unchunked_optimizer_after_a_credited_load(opt, offload, optim, raises):
+    """DDP fit at load only through the chunked offload credit: an optimizer that stages its whole state fails
+    at Trainer init, not at the first optimizer step."""
+    mp, _, auto = opt
+    choice = _load(mp, auto, offload, 8)
+    args = types.SimpleNamespace(optim = optim, optim_args = None)
+    model = torch.nn.Linear(4, 4)
+    if raises:
+        with pytest.raises(ValueError, match = "steps its whole state"):
+            auto.resolve_for_trainer(model, args)
+    else:
+        assert auto.resolve_for_trainer(model, args) == choice
+
+
+def test_lora_load_charges_its_largest_adapter_matrix(opt):
+    """A fresh r = 16 adapter on a 4096 x 4096 layer: its largest matrix holds 16 x 4096 moments."""
+    mp, _, auto = opt
+    seen = []
+    real = auto._state_with_offload
+    mp.setattr(
+        auto, "_state_with_offload", lambda *a, **k: seen.append(k.get("largest")) or real(*a, **k)
+    )
+    _stub_loader_facts(auto, mp.setattr, supports_bf16 = False)
+    _auto_env(mp, auto, budget_mib = 350)
+    tensors = [("model.layers.0.mlp.up_proj.weight", "BF16", (4096, 4096))]
+    mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: tensors)
+
+    def from_pretrained(
+        model_name = "x",
+        load_in_4bit = True,
+        **kwargs,
+    ):
+        return model_name
+
+    auto.resolve_for_load(from_pretrained, ("org/model",), {})
+    assert seen and seen[0] == 16 * 4096 * 8, seen

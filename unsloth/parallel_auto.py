@@ -70,7 +70,13 @@ _OFFLOAD_HOST_RESERVE = 4 * 1024**3
 OFFLOAD_RESERVE = "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESERVE"
 _FALSY = ("0", "false", "no", "off")
 
-_STATE = {"choice": None, "reason": None, "offload": False, "offload_pending": False}
+_STATE = {
+    "choice": None,
+    "reason": None,
+    "offload": False,
+    "offload_pending": False,
+    "offload_credit_decisive": False,
+}
 
 
 def auto_requested(environ = None):
@@ -843,6 +849,9 @@ def _resolve(
             state = state,
             margin = need - weights - state,
         )
+        state_full = (offload or {}).get("state_full")
+        if state_full is not None:
+            entry["fits_full"] = bool(decide(weights, state_full, capacity, total)[0])
         ep = (offload or {}).get("ep")
         if ep is not None:
             ep_fits, ep_need = decide(ep["weights"], ep["state"], capacity, total)
@@ -886,6 +895,9 @@ def _resolve(
     os.environ["UNSLOTH_FSDP2"] = "1" if choice == FSDP2 else "0"
     os.environ[RESOLVED] = choice
     _STATE.update(choice = choice, reason = reason, offload = streamed, offload_pending = False)
+    _STATE["offload_credit_decisive"] = choice == DDP and any(
+        e.get("fits_full") is False for e in entries
+    )
     reserve = _offload_reserve(entry, offload) if streamed else 0
     if streamed:
         os.environ[OFFLOAD_RESOLVED] = "1"
@@ -1452,6 +1464,7 @@ def _ep_probe(probe, call, name, revision, tensors, model_types, base, sizing, w
         state = _state_with_offload(
             training_state_bytes(ep_trainable, grad_itemsize = 4),
             ep_trainable * optimizer_state_bytes(),
+            largest = probe.get("largest_state", 0),
         ),
     )
 
@@ -1609,29 +1622,37 @@ def resolve_for_load(loader, args, kwargs):
             fp8 = fp8,
         )
         weights, trainable = checkpoint_estimate(tensors, **sizing)
-        largest_trainable = (
-            max((math.prod(shape) if shape else 1 for _, _, shape in tensors), default = 0)
-            if full
-            else 0
-        )
+        if full:
+            largest_trainable = max((math.prod(s) if s else 1 for _, _, s in tensors), default = 0)
+        else:  # a LoRA A / B matrix: rank x the widest dimension
+            largest_trainable = _LORA_RANK * max((max(s) for _, _, s in tensors if s), default = 0)
         if adapter:
             # The adapter's own weights (float32 trainable copies) replace the r = 16 guess.
             numel = sum(math.prod(shape) if shape else 1 for _, _, shape in adapter)
             weights += 4 * numel
             trainable = trainable if full else numel
             probe["adapter"] = 4 * numel
+            if not full:
+                largest_trainable = max(
+                    (math.prod(s) if s else 1 for _, _, s in adapter), default = 0
+                )
         elif not full:
             weights += 4 * trainable  # the fresh adapter's float32 parameters
             probe["adapter"] = 4 * trainable
-        state = _state_with_offload(
-            training_state_bytes(
-                trainable,
-                grad_itemsize = dtype_bytes if full else 4,
-                bucket_copy = not full or _full_finetune_bucket_copy(),
-            ),
-            trainable * optimizer_state_bytes(),
-            largest = optimizer_state_bytes() * largest_trainable,
+        full_state = training_state_bytes(
+            trainable,
+            grad_itemsize = dtype_bytes if full else 4,
+            bucket_copy = not full or _full_finetune_bucket_copy(),
         )
+        probe["largest_state"] = optimizer_state_bytes() * largest_trainable
+        state = _state_with_offload(
+            full_state,
+            trainable * optimizer_state_bytes(),
+            largest = probe["largest_state"],
+        )
+        if state < full_state:
+            # The Trainer's optimizer is not known yet: resolve_for_trainer checks it steps chunked.
+            probe["state_full"] = full_state
         if _ep_auto_enabled():
             try:
                 _ep_probe(
@@ -1667,8 +1688,25 @@ def resolve_for_load(loader, args, kwargs):
     return choice
 
 
+def _check_load_offload_credit(training_args):
+    """A load that fit DDP only by crediting chunked optimizer state offload needs a Trainer optimizer that steps
+    chunked (_OFFLOAD_CHUNKED_OPTIMS); any other stages its whole state on the GPU and would run out of memory."""
+    if _STATE["choice"] != DDP or not _STATE.get("offload_credit_decisive"):
+        return
+    optim = getattr(training_args, "optim", None)
+    optim = str(getattr(optim, "value", optim) or "").lower()
+    if optim in _OFFLOAD_CHUNKED_OPTIMS:
+        return
+    raise ValueError(
+        f"Unsloth: UNSLOTH_PARALLEL=auto chose DDP at load because UNSLOTH_OFFLOAD_OPTIMIZER_STATE=1 stages the "
+        f"optimizer state in chunks, but optim={optim!r} steps its whole state on the GPU, which does not fit. "
+        f'Use a chunked optimizer (adamw_torch, adamw_8bit, ...), or set UNSLOTH_PARALLEL="fsdp=1".'
+    )
+
+
 def resolve_for_trainer(model, training_args = None):
     """Trainer.__init__ under UNSLOTH_PARALLEL=auto when no Unsloth load decided: size the built model."""
+    _check_load_offload_credit(training_args)
     if _STATE["choice"] is not None or not auto_requested() or model is None:
         return _STATE["choice"]
 
