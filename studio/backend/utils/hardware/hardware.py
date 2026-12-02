@@ -23,7 +23,7 @@ from importlib.metadata import PackageNotFoundError, version as pkg_version
 import structlog
 from loggers import get_logger
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Optional, Dict, Any
 
 logger = get_logger(__name__)
@@ -185,76 +185,38 @@ def _running_under_rosetta() -> bool:
 TORCH_IMPORT_ERROR: Optional[str] = None
 # Detection epoch of the last broken import: retried (and logged) once per epoch, not on every poll.
 _TORCH_IMPORT_FAILED_EPOCH: Optional[int] = None
+_TORCH_IMPORT_BLOCK_HINT: Optional[str] = None
 
 
-# (reason, blocked file or folder, exact_file) when the failed torch import was a Windows code integrity refusal (#20702).
-TORCH_IMPORT_BLOCK: Optional[tuple[str, str, bool]] = None
-
-
-def _record_torch_import_block(exc: Optional[BaseException]) -> None:
-    """Remember whether ``exc`` is Smart App Control / WDAC refusing a file torch's import loaded. That host's GPU is fine, so the driver advice torch_cuda_unavailable carries would send its user the wrong way."""
-    global TORCH_IMPORT_BLOCK
-    TORCH_IMPORT_BLOCK = None
-    if exc is None:
-        return
+def _windows_torch_import_hint(exc: BaseException) -> Optional[str]:
+    if platform.system() != "Windows":
+        return None
     try:
         from utils.code_integrity import code_integrity_block_reason
-    except Exception:
-        # Also exec'd standalone (tests/python/test_e2e_no_torch_sandbox.py).
-        return
-    # The refusal can surface wrapped by torch's own import error; walk the chain.
+    except ImportError:
+        return None
+
     seen: set[int] = set()
     error: Optional[BaseException] = exc
     while error is not None and id(error) not in seen:
         seen.add(id(error))
-        try:
-            reason = code_integrity_block_reason(error)
-        except Exception:
-            reason = None
+        reason = code_integrity_block_reason(error)
         if reason is not None:
-            # CPython's DLL loader sets ImportError.path to the refused .pyd.
-            blocked = getattr(error, "path", None)
-            if isinstance(blocked, str) and blocked:
-                TORCH_IMPORT_BLOCK = (reason, blocked, True)
-            else:
-                TORCH_IMPORT_BLOCK = (reason, _python_env_site_packages(), False)
-            return
+            # ImportError.path names the requested extension. Windows can block a dependency instead.
+            path = error.path if isinstance(error, ImportError) else None
+            extension = PureWindowsPath(path).name if isinstance(path, str) and path else ""
+            location = f" while loading {extension}" if extension else ""
+            return (
+                f"PyTorch could not start. Windows reported a code integrity error{location} ({reason}). "
+                "Check the Code Integrity log in Windows Event Viewer for the affected file."
+            )
         error = error.__cause__ or error.__context__
-
-
-def _python_env_site_packages() -> str:
-    """The folder the refused file most likely sits in when the error does not name it."""
-    try:
-        import sysconfig
-        purelib = sysconfig.get_paths().get("purelib")
-        if purelib:
-            return str(purelib)
-    except Exception:
-        pass
-    return str(Path(sys.prefix))
-
-
-def torch_import_block_hint() -> Optional[str]:
-    """The Windows code integrity sentence for a torch import that Smart App Control or a policy refused, else None."""
-    block = TORCH_IMPORT_BLOCK
-    if block is None:
-        return None
-    reason, blocked, exact_file = block
-    try:
-        from utils.code_integrity import code_integrity_user_message
-    except Exception:
-        return None
-    return code_integrity_user_message(
-        blocked,
-        reason,
-        subject = "Unsloth's PyTorch environment",
-        exact_file = exact_file,
-    )
+    return None
 
 
 def _has_torch() -> bool:
     """True if PyTorch is importable. Any failure counts as "no torch": ensure_hardware_detected() re-runs while DEVICE is None, so an escaping OSError would make every request retry the import. The error is recorded, or the host is told to install the torch it already has."""
-    global TORCH_IMPORT_ERROR, _TORCH_IMPORT_FAILED_EPOCH
+    global TORCH_IMPORT_ERROR, _TORCH_IMPORT_FAILED_EPOCH, _TORCH_IMPORT_BLOCK_HINT
     if (
         TORCH_IMPORT_ERROR is not None
         and _TORCH_IMPORT_FAILED_EPOCH == DETECTION_EPOCH
@@ -266,13 +228,13 @@ def _has_torch() -> bool:
 
         TORCH_IMPORT_ERROR = None
         _TORCH_IMPORT_FAILED_EPOCH = None
-        _record_torch_import_block(None)
+        _TORCH_IMPORT_BLOCK_HINT = None
         return True
     except Exception as exc:
         # ImportError does NOT mean "not installed": a wheel with unresolved native libs raises it from torch's own __init__. Only ModuleNotFoundError naming torch itself is absent; a failed submodule is a broken install.
         absent = isinstance(exc, ModuleNotFoundError) and exc.name == "torch"
         TORCH_IMPORT_ERROR = None if absent else repr(exc)
-        _record_torch_import_block(None if absent else exc)
+        _TORCH_IMPORT_BLOCK_HINT = None if absent else _windows_torch_import_hint(exc)
         _TORCH_IMPORT_FAILED_EPOCH = None if absent else DETECTION_EPOCH
         if TORCH_IMPORT_ERROR is not None:
             logger.error("torch is installed but failed to import: %r", exc)
@@ -1516,12 +1478,13 @@ def _mismatch_verdict_for_this_host(
     _remember_the_vendors_behind_the_mismatch(establishing)
     detail = _reported_torch_label()
     _record_chat_only_hint(reason, detail)
+    remedy = _TORCH_IMPORT_BLOCK_HINT or "Repair the installation to restore GPU support."
     logger.warning(
         "GPUs are present on this host but PyTorch cannot use them (%s%s); "
-        "Train/Export disabled (chat-only). Repair the installation to restore GPU "
-        "support.",
+        "Train/Export disabled (chat-only). %s",
         reason,
         f", installed {detail}" if detail else "",
+        remedy,
     )
     return reason, detail
 
@@ -1546,8 +1509,7 @@ def _torch_gpu_mismatch_report() -> Dict[str, Any]:
     except Exception as exc:
         logger.debug("AMD device node hint failed: %s", exc)
         node_hint, wheel_targets_amd = None, False
-    # Smart App Control or a policy refused a file torch imports (#20702): the GPU, driver and wheel are fine.
-    blocked_hint = torch_import_block_hint()
+    blocked_hint = _TORCH_IMPORT_BLOCK_HINT
     return {
         "physical_devices": physical,
         "mismatch": {
@@ -1556,7 +1518,6 @@ def _torch_gpu_mismatch_report() -> Dict[str, Any]:
             "physical_count": len(physical),
             "sources": inventory.get("sources") or [],
             "permission_hint": blocked_hint or node_hint,
-            # Only a ROCm wheel is fully explained by the closed node; a refused import always is.
             "permission_hint_only": bool(blocked_hint)
             or bool(node_hint and reason == "torch_cuda_unavailable" and wheel_targets_amd),
         },
@@ -2216,8 +2177,7 @@ def _record_chat_only_hint(reason: Optional[str], detail: Optional[str]) -> None
         except Exception as exc:
             logger.debug("AMD device node hint failed: %s", exc)
     if reason in ("torch_cpu_build", "torch_cuda_unavailable"):
-        # A refused import is the whole story: the repair the reason points at reinstalls the same refused file.
-        hint = torch_import_block_hint() or hint
+        hint = _TORCH_IMPORT_BLOCK_HINT or hint
     _CHAT_ONLY_HINT = (reason, hint)
 
 
@@ -2229,7 +2189,7 @@ def _gpu_present_but_unusable_message(
     reason, detail = verdict if verdict is not None else current_chat_only_verdict()
     if reason not in ("torch_cpu_build", "torch_cuda_unavailable"):
         return None
-    blocked_hint = torch_import_block_hint()
+    blocked_hint = _TORCH_IMPORT_BLOCK_HINT
     if blocked_hint:
         return f"This host has a GPU, but {feature} cannot use it. {blocked_hint}"
     installed = f" (installed {detail})" if detail else ""

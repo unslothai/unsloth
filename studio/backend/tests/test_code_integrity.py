@@ -95,30 +95,11 @@ def test_an_administrator_policy_block_is_not_sent_to_smart_app_control():
     ],
 )
 def test_the_application_control_wording_offers_both_remedies(error):
-    """winerror 4551's text is what Smart App Control raises for a blocked .pyd (#20702), so it
-    must not send a Smart App Control user to an administrator."""
     reason = code_integrity_block_reason(error)
     assert reason == code_integrity_block_reason(_WinError(4551))
     message = code_integrity_user_message(r"C:\x", reason)
     assert "If Smart App Control is on" in message
     assert "managed by an administrator" in message
-
-
-def test_the_message_can_name_the_exact_file_and_what_it_belongs_to():
-    blocked = r"C:\venv\Lib\site-packages\numpy\linalg\_umath_linalg.cp313-win_arm64.pyd"
-    message = code_integrity_user_message(
-        blocked,
-        code_integrity_block_reason(_WinError(4551)),
-        subject = "Unsloth's PyTorch environment",
-        exact_file = True,
-    )
-    assert message.startswith("Windows blocked part of Unsloth's PyTorch environment: ")
-    assert f"The blocked file is {blocked}." in message
-    assert "local model runtime" not in message
-    # The default wording, used by llama.cpp and the NPU runtime, is unchanged.
-    default = code_integrity_user_message(r"C:\x", code_integrity_block_reason(_WinError(4551)))
-    assert "part of the local model runtime" in default
-    assert r"The blocked file is under C:\x." in default
 
 
 def test_an_invalid_image_hash_does_not_deny_corruption():

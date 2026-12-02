@@ -22,16 +22,13 @@ _BLOCK_STATUS_CODES = {
     0xC0000602: "the image was refused by a code integrity fail-fast",
 }
 
-_REASON_POLICY_VIOLATION = "code integrity blocked the image"
-
 # winerror equivalents; CI_BLOCKED is from unslothai/unsloth#6648.
 _BLOCK_WINERRORS = {
     577: _REASON_INVALID_HASH_WINERROR,
     1260: _REASON_ADMIN_POLICY,
-    4551: _REASON_POLICY_VIOLATION,
+    4551: _REASON_SAC_OR_POLICY,
 }
 
-# 0xC0E90002 and 4551 are SAC or WDAC, so only 1260 and the group policy wording prove admin.
 _ADMIN_POLICY_REASONS = frozenset({_REASON_ADMIN_POLICY})
 _SMART_APP_CONTROL_REASONS = frozenset({_REASON_SMART_APP_CONTROL})
 
@@ -44,7 +41,6 @@ _BAD_IMAGE_RE = re.compile(
 )
 _SAC_TEXT_RE = re.compile(r"blocked by smart app control", re.IGNORECASE)
 _ADMIN_POLICY_TEXT_RE = re.compile(r"blocked by group policy", re.IGNORECASE)
-# winerror 4551's own text, which Smart App Control raises too (#20702): not proof of an admin.
 _POLICY_VIOLATION_TEXT_RE = re.compile(r"application control policy has blocked", re.IGNORECASE)
 
 
@@ -86,24 +82,16 @@ def code_integrity_block_reason(error: object) -> str | None:
     if _ADMIN_POLICY_TEXT_RE.search(text):
         return _REASON_ADMIN_POLICY
     if _POLICY_VIOLATION_TEXT_RE.search(text):
-        return _REASON_POLICY_VIOLATION
+        return _REASON_SAC_OR_POLICY
     # "Bad Image" alone is not a block: a corrupt DLL prints it too.
     return None
 
 
-def code_integrity_user_message(
-    binary: str,
-    reason: str,
-    *,
-    subject: str = "the local model runtime",
-    exact_file: bool = False,
-) -> str:
-    """``subject`` names what the refused file belongs to; ``exact_file`` says ``binary`` is the file itself, not its folder."""
-    where = f"is {binary}" if exact_file else f"is under {binary}"
+def code_integrity_user_message(binary: str, reason: str) -> str:
     if reason in _INVALID_HASH_REASONS:
         return (
-            f"Windows refused to load part of {subject}: {reason}. "
-            f"The refused file {where}. "
+            f"Windows refused to load part of the local model runtime: {reason}. "
+            f"The refused file is under {binary}. "
             "Windows reports this both for a file a code integrity policy will not "
             "accept and for one that is damaged or was downloaded incompletely, so "
             "the error alone does not say which. Reinstalling the local runtime "
@@ -114,8 +102,8 @@ def code_integrity_user_message(
             "the policy is theirs to change."
         )
     opening = (
-        f"Windows blocked part of {subject}: {reason}. "
-        f"The blocked file {where}. "
+        f"Windows blocked part of the local model runtime: {reason}. "
+        f"The blocked file is under {binary}. "
         "This is a Windows code integrity policy refusing to load code it does not "
         "recognise, not a corrupt download, so reinstalling or running as "
         "administrator will not clear it. "
