@@ -121,9 +121,7 @@ def _qwen3moe(config):
 
 
 def _qwen3moe_config(metadata, tensor_names):
-    """Qwen3-MoE (Qwen3-30B-A3B, Qwen3-Coder, Qwen3-235B-A22B, ...). transformers' legacy reader drops
-    expert_feed_forward_length, so every file got Qwen3MoeConfig's default 768 expert width (right for the 30B,
-    wrong for the 235B / 480B and any other width, whose expert stacks then fail to load)."""
+    """Reads expert_feed_forward_length itself: transformers' legacy GGUF reader drops it."""
     prefix = "qwen3moe"
 
     def get(name, default = None):
@@ -153,9 +151,9 @@ def _qwen3moe_config(metadata, tensor_names):
         "num_experts": get("expert_count"),
         "num_experts_per_tok": get("expert_used_count"),
         "moe_intermediate_size": get("expert_feed_forward_length"),
-        # llama.cpp renormalizes the selected experts' weights for qwen3moe (transformers' legacy table sets it too).
+        # llama.cpp renormalizes selected expert weights for qwen3moe.
         "norm_topk_prob": True,
-        # A metadata-only first shard has no tensor names: assume untied then.
+        # Metadata-only first shard has no tensor names: assume untied.
         "tie_word_embeddings": bool(tensor_names) and "output.weight" not in tensor_names,
         "eos_token_id": metadata.get("tokenizer.ggml.eos_token_id"),
         "bos_token_id": metadata.get("tokenizer.ggml.bos_token_id"),

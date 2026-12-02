@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""Qwen3-MoE (`qwen3moe`) GGUFs take their expert width from the file. transformers' legacy GGUF config reader drops
-`qwen3moe.expert_feed_forward_length`, so every file got Qwen3MoeConfig's default 768: right for Qwen3-30B-A3B and
-Qwen3-Coder-30B-A3B, a size mismatch for Qwen3-235B-A22B (1536), Qwen3-Coder-480B (2560) or any other width.
-CPU, a tiny GGUF written from a random transformers model."""
+"""Expert width comes from the GGUF: transformers' legacy reader drops expert_feed_forward_length."""
 
 import numpy as np
 import pytest
@@ -136,7 +133,7 @@ def test_expert_width_comes_from_the_gguf(tmp_path):
 
 
 def test_config_of_the_published_qwen3_coder_30b_header():
-    # unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF UD-IQ1_S metadata (the 768-wide file the default happened to fit).
+    # Real header: unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF UD-IQ1_S (768-wide experts).
     from unsloth.models.gguf_packed_archs import EXTRA_GGUF_CONFIG_ARCHS
 
     metadata = {
