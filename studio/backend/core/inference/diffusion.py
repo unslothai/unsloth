@@ -266,6 +266,7 @@ from .diffusion_memory import (
     reference_kv_cache_mib,
     image_activation_verdict,
     ACTIVATION_REFUSE,
+    ACTIVATION_RUN,
     _offload_groups,
     graph_release_fits,
     guard_release_graphs_enabled,
@@ -409,6 +410,7 @@ from . import diffusion_bg_compile as bg_compile
 from . import diffusion_cuda_graph as cuda_graph
 from . import diffusion_batch_trace as batch_trace
 from . import diffusion_int8_cutlass_defer as int8_defer
+from . import diffusion_batch_idle_race as batch_idle_race
 from .diffusion_block_graph import compile_below_hooks_enabled, compile_pipe_below_offload_hooks
 from . import diffusion_render_thread as render_thread
 from .diffusion_postprocess import install as install_device_postprocess
@@ -5601,6 +5603,7 @@ class DiffusionBackend:
 
     def reserve_slot_turn(self) -> object:
         """Reserve a place at the back of the line; ``release_slot_turn`` if no generation takes it."""
+        batch_idle_race.activity()
         turn = object()
         with self._slot_turn_changed:
             self._slot_turns.append(turn)
@@ -5701,6 +5704,13 @@ class DiffusionBackend:
         """FIFO slot. Yields to teardown fences after taking the lock; the zero-fence check and cancel registration
         must share one _lock section."""
         admitted = False
+        # A request stops an idle batch race now (its render in flight ends at the next step); a race render is
+        # tracked so that stop reaches it, even while it waits for the slot.
+        racing = batch_idle_race.racing()
+        if racing:
+            batch_idle_race.track(cancel)
+        else:
+            batch_idle_race.activity()
         reserved = _RESERVED_SLOT_TURN.get()
         with self._slot_turn_changed:
             if reserved is not None and reserved in self._slot_turns:
@@ -5773,6 +5783,8 @@ class DiffusionBackend:
                     self._generate_lock.release()
                 self._notify_slot_listeners()
         finally:
+            if racing:
+                batch_idle_race.untrack(cancel)
             self._set_prelaunch(cancel, False)
             self._leave_slot_turn(turn)
             if not admitted:
@@ -7110,7 +7122,12 @@ class DiffusionBackend:
         """The deferred CUTLASS race (diffusion_int8_cutlass_defer) runs only between renders: this render waits for a
         race unit in flight (one weight shape), re-records its CUDA graphs once winners landed, and lets the race go
         on once it ends and Studio stays idle."""
-        refresh = int8_defer.render_begin(cancel = cancel)
+        batch_idle_race.render_begin()
+        try:
+            refresh = int8_defer.render_begin(cancel = cancel)
+        except BaseException:
+            batch_idle_race.render_end()
+            raise
         try:
             if refresh:
                 with self._lock:
@@ -7123,7 +7140,10 @@ class DiffusionBackend:
             with int8_defer.allow():
                 yield
         finally:
-            int8_defer.render_end(busy = self._bg_compile_running)
+            try:
+                int8_defer.render_end(busy = self._bg_compile_running)
+            finally:
+                batch_idle_race.render_end()
 
     # Outermost, so the resolved record reports the NVFP4 ask it replaced.
     @with_route_scope
@@ -14204,6 +14224,9 @@ class DiffusionBackend:
         )
         finish_encoder_pins_at_load(getattr(state, "pipe", None), logger)
         diffusion_gc_settle.arm_after_load(logger)
+        # Races the default shape once the first image ended and Studio stays idle (diffusion_batch_idle_race).
+        if self._state is not None:
+            batch_idle_race.arm(self, self._state, logger)
         # after the pins: their pageable sources are freed by now
         trim_host_heap_after_load(logger)
         return self.status()
@@ -18115,6 +18138,12 @@ class DiffusionBackend:
                     if guard_kv_mib and getattr(state.pipe, "_unsloth_measured_reserve", None):
                         # the measured reserve never saw the cache: stream that much more of the denoiser
                         extra_mib = int(extra_mib) + guard_kv_mib
+                    if batch_idle_race.racing() and guard_batch > 1 and int(extra_mib or 0) > 0:
+                        # The idle race never moves the resident model: refused before anything is released.
+                        from .diffusion_batch_race import MemoryRefused
+                        raise MemoryRefused(
+                            f"batch {guard_batch} would stream {int(extra_mib)} MiB of resident weights"
+                        )
                     if getattr(state.pipe, TIER_MOVED_ATTR, False):
                         extra_mib = _hold_captured_release(state, extra_mib)
                         guard_release_mib = extra_mib
@@ -18241,6 +18270,18 @@ class DiffusionBackend:
                             if restore_resident is None
                             else chained_restore(carried_restore, restore_resident)
                         )
+                    if batch_idle_race.racing() and guard_batch > 1:
+                        # Sized from the guard's measured / learned peaks: a batch that needs graph memory released,
+                        # VAE tiling or more room than the card has now is not raced.
+                        fits = image_activation_verdict(
+                            **{k: v for k, v in _guard_kwargs().items() if k != "logger"}
+                        )
+                        if fits.action != ACTIVATION_RUN or restore_resident is not None:
+                            from .diffusion_batch_race import MemoryRefused
+                            raise MemoryRefused(
+                                f"batch {guard_batch} does not fit beside the resident model "
+                                f"({fits.action}: {fits.message or 'no headroom left'})"
+                            )
                     guard_kwargs = _guard_kwargs()
                     guard_kwargs = _release_graphs_for_guard(
                         state, guard_kwargs, _guard_kwargs, logger
@@ -18281,6 +18322,10 @@ class DiffusionBackend:
                 except ValueError:
                     raise  # the refusal itself: the route turns this into a 400 with the reason
                 except Exception as exc:  # noqa: BLE001 - fail OPEN on a broken probe
+                    if batch_idle_race.racing() and guard_batch > 1:
+                        # A user's request fails open; the idle race only runs a batch it could size.
+                        from .diffusion_batch_race import MemoryRefused
+                        raise MemoryRefused(f"the headroom check failed ({exc})") from None
                     logger.warning(
                         "diffusion.generate: activation headroom re-check skipped (%s)", exc
                     )
@@ -19161,9 +19206,10 @@ class DiffusionBackend:
         sizes: Optional[tuple] = None,
         repeats: int = 5,
         accuracy: bool = True,
+        abort: Optional[Callable[[], bool]] = None,
     ) -> dict:
         """Race serial against batched on this idle engine and persist the verdicts (an explicit warm-up; never runs
-        while a request holds or waits for the slot)."""
+        while a request holds or waits for the slot). ``abort()`` True stops it as a waiting request does."""
         from . import diffusion_batch_race
         from .image_request_batching import collecting
 
@@ -19186,6 +19232,7 @@ class DiffusionBackend:
                 and not self._slot_turns
                 and self.generation_holder() is None
                 and not collecting()
+                and not (abort is not None and abort())
             )
 
         from .diffusion_batch_adapters import batched_forward
@@ -19300,6 +19347,122 @@ class DiffusionBackend:
                 if gated.get("quality_gate"):
                     verdict["quality_gate"] = gated["quality_gate"]
         return report
+
+    def _idle_race_defaults(self, state: Any) -> tuple[int, float]:
+        """The steps and guidance a request that leaves them out renders with (the route's resolution order)."""
+        found = _generation_defaults_for(
+            state.repo_id,
+            getattr(state, "gguf_filename", None),
+            getattr(state, "base_repo", None),
+            pipe_sample_sigmas(getattr(state, "pipe", None)),
+            family = getattr(state, "family", None),
+        )
+        if isinstance(found, dict) and found.get("steps"):
+            return int(found["steps"]), float(found["guidance"])
+        steps, guidance = default_generation_params(
+            getattr(state, "gguf_filename", None),
+            content_variant_hint(state.repo_id, getattr(state, "gguf_filename", None)),
+            state.repo_id,
+            getattr(state, "base_repo", None),
+        )
+        return int(steps), float(guidance)
+
+    def idle_batch_race_plan(self) -> dict:
+        """What the idle batch race (diffusion_batch_idle_race) does for the loaded model now: ``skip`` (for good on
+        this load, with the reason), ``wait`` (a passing condition), ``measured`` (every admitted size at the default
+        shape already has a stored verdict) or ``run`` the ``sizes`` still unmeasured."""
+        from . import diffusion_batch_race as race
+        from .diffusion_batch_adapters import batched_forward
+        from .image_request_batching import batch_max
+
+        state = self._state
+        if state is None:
+            return {"action": "skip", "reason": "no image model is loaded"}
+        if not batch_idle_race.enabled():
+            return {"action": "skip", "reason": f"turned off ({batch_idle_race.ENV}=0)"}
+        if batch_max() <= 1:
+            return {
+                "action": "skip",
+                "reason": "request batching is turned off (UNSLOTH_STUDIO_IMAGE_BATCH_MAX=1)",
+            }
+        family = getattr(state, "family", None)
+        pipe = getattr(state, "pipe", None)
+        if getattr(family, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
+            return {"action": "skip", "reason": "MiniMax-H3-Image requests never share a call"}
+        if not batched_forward(family, pipe):
+            return {
+                "action": "skip",
+                "reason": "this family's pipeline renders one image per forward",
+            }
+        card = race.card_of(state)
+        if card is None or race._slot(card) is None:
+            return {
+                "action": "skip",
+                "reason": "no CUDA card identity to key a verdict (CPU, MPS or an unidentified card)",
+            }
+        policy = _default_request_batching(state)
+        if policy["mode"] == "serial" and not policy.get("measurable"):
+            return {"action": "skip", "reason": policy["reason"]}
+        width = height = 1024
+        steps, guidance = self._idle_race_defaults(state)
+        if _step_cache_couples_rows(state, steps):
+            return {
+                "action": "skip",
+                "reason": "FBCache runs at the default step count; its batch-wide skip decision couples the rows",
+            }
+        if getattr(state, "speed_deferred", False):
+            return {
+                "action": "wait",
+                "reason": "waiting for the deferred speed profile (it engages on the third image)",
+            }
+        if _race_adapters_active(pipe):
+            return {
+                "action": "wait",
+                "reason": "LoRA adapters are active; the race renders adapter-free",
+            }
+        sizes = tuple(k for k in race.RACE_SIZES if k <= batch_max())
+        if not sizes:
+            return {"action": "skip", "reason": "no batch size to race"}
+        shape = {"width": width, "height": height, "steps": int(steps), "guidance": float(guidance)}
+        key = (
+            card,
+            race.load_key(state),
+            race.shape_key(width, height, float(guidance), int(steps)),
+        )
+        found = race.lookup(state, width, height, float(guidance), sizes, steps = int(steps))
+        missing = tuple(k for k in sizes if k not in found)
+        if not missing:
+            return {
+                "action": "measured",
+                "reason": "every admitted size has a stored verdict",
+                "sizes": sorted(found),
+                "shape": shape,
+            }
+        return {
+            "action": "run",
+            "shape": shape,
+            "sizes": missing,
+            "measured": tuple(sorted(found)),
+            "key": key,
+        }
+
+    def idle_batch_race(
+        self,
+        plan: dict,
+        abort: Optional[Callable[[], bool]] = None,
+    ) -> dict:
+        """Run ``plan`` (``idle_batch_race_plan``) as the owner's race would, stopping when ``abort()`` turns True."""
+        shape = plan["shape"]
+        return self.batch_race(
+            width = int(shape["width"]),
+            height = int(shape["height"]),
+            steps = int(shape["steps"]),
+            guidance = float(shape["guidance"]),
+            sizes = tuple(plan["sizes"]),
+            repeats = 5,
+            accuracy = True,
+            abort = abort,
+        )
 
     @contextmanager
     def generation_rider(self, cancel: threading.Event):
@@ -19571,6 +19734,7 @@ class DiffusionBackend:
         self._cn_pipes.clear()
         self._cn_models.clear()
         diffusion_upscalers.release_models()
+        batch_idle_race.disarm()
         self._state = None
         del state
         try:
@@ -19738,6 +19902,7 @@ class DiffusionBackend:
                 or getattr(state, "cuda_graphs", ())
             ),
             "request_batching": self.request_batching(),
+            "batch_race": batch_idle_race.status(),
             "batch_trace": _batch_trace_snapshot(),
             "cfg_batch": cfg_batch_status(state.pipe),
             "zimage_cfg_split": zimage_cfg_split_status(state.pipe),

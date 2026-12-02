@@ -1,0 +1,592 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Studio runs the batch race by itself: after a load's first image and an idle spell, once per load and shape, never
+on a user's request (a request mid-race is served after one denoise step, and the race resumes later), and only where
+batching could matter. Stub races and a fake clock; one test drives the real generation slot and run_race."""
+
+from __future__ import annotations
+
+import sys
+import threading
+import time
+import types
+from pathlib import Path
+
+import pytest
+
+from core.inference import diffusion_batch_idle_race as idle_race
+from core.inference import diffusion_batch_race as race
+from core.inference import diffusion_gc_settle as gc_settle
+from core.inference import diffusion_int8_cutlass_defer as int8_defer
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_image_batch_infra import _engine, _Image  # noqa: E402
+
+IDLE = idle_race._IDLE_S
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.t = 100.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+@pytest.fixture(autouse = True)
+def _isolated(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(idle_race, "_clock", clock)
+    monkeypatch.setattr(idle_race, "_AUTOSTART", [False])
+    monkeypatch.delenv(idle_race.ENV, raising = False)
+    monkeypatch.delenv(idle_race.IDLE_ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_STUDIO_IMAGE_BATCH_MAX", raising = False)
+    monkeypatch.setattr(gc_settle, "work_in_flight", lambda: 0)
+    monkeypatch.setattr(int8_defer, "pending", lambda index = None: False)
+    idle_race._reset_for_tests()
+    yield clock
+    idle_race._reset_for_tests()
+
+
+class _Stub:
+    """A backend with a fixed plan; its race returns ``report`` (or runs ``body(plan, abort)``)."""
+
+    def __init__(
+        self,
+        plan = None,
+        report = None,
+        body = None,
+    ) -> None:
+        self._state = object()
+        self._load_token = object()
+        self.plan = plan or {
+            "action": "run",
+            "shape": {"width": 1024, "height": 1024, "steps": 4, "guidance": 1.0},
+            "sizes": (2, 3, 4),
+            "measured": (),
+            "key": ("cuda:0", "load", "shape"),
+        }
+        self.report = report or {
+            "sizes": {str(k): {"promoted": k == 4, "persisted": True} for k in (2, 3, 4)}
+        }
+        self.body = body
+        self.runs: list = []
+
+    def _gc_settle_busy(self) -> bool:
+        return False
+
+    def _bg_compile_running(self) -> bool:
+        return False
+
+    def idle_batch_race_plan(self) -> dict:
+        return dict(self.plan)
+
+    def idle_batch_race(
+        self,
+        plan,
+        abort = None,
+    ) -> dict:
+        self.runs.append(plan)
+        if self.body is not None:
+            return self.body(plan, abort)
+        return self.report
+
+
+def _user_render(clock, at = None) -> None:
+    if at is not None:
+        clock.t = at
+    idle_race.render_begin()
+    idle_race.render_end()
+
+
+def _step(clock, at = None):
+    """One scheduler pass at ``at``: runs the race when it is due. Returns the poll decision."""
+    if at is not None:
+        clock.t = at
+    with idle_race._COND:
+        decision = idle_race.poll()
+    if decision[0] == "run":
+        idle_race.run_once(decision[1])
+    return decision
+
+
+# ------------------------------------------------------------------------------------------- when it starts
+
+
+def test_the_race_never_starts_before_the_first_render_and_the_idle_delay(_isolated):
+    clock = _isolated
+    backend = _Stub()
+    idle_race.arm(backend, backend._state)
+    assert idle_race.status()["label"] == "batch race: pending idle"
+    # A whole day without a render: nothing races (the first image is never delayed by the race).
+    assert _step(clock, at = 100.0 + 86400)[0] == "wait" and backend.runs == []
+    idle_race.render_begin()
+    assert _step(clock)[0] == "wait" and backend.runs == []
+    clock.t += 5.0
+    idle_race.render_end()
+    end = clock.t
+    assert _step(clock, at = end + IDLE - 0.1) == ("wait", pytest.approx(0.1))
+    assert backend.runs == []
+    assert _step(clock, at = end + IDLE)[0] == "run"
+    assert len(backend.runs) == 1
+    assert idle_race.status()["label"] == "batch race: measured (2, 3, 4)"
+    assert _step(clock, at = end + 10 * IDLE) == ("idle", None), "once per load and shape"
+
+
+def test_a_request_in_flight_or_moving_restarts_the_idle_clock(_isolated, monkeypatch):
+    clock = _isolated
+    backend = _Stub()
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    in_flight = {"n": 0}
+    monkeypatch.setattr(gc_settle, "work_in_flight", lambda: in_flight["n"])
+    clock.t = 120.0
+    in_flight["n"] = 1
+    idle_race.work_changed(True)  # a chat completion, a load, an upload: any non-GET request
+    assert _step(clock, at = 200.0) == ("wait", 1.0)
+    in_flight["n"] = 0
+    clock.t = 210.0
+    idle_race.work_changed(False)
+    assert _step(clock, at = 210.0 + IDLE - 1)[0] == "wait"
+    assert _step(clock, at = 210.0 + IDLE)[0] == "run"
+
+
+def test_deferred_cutlass_work_and_a_background_compile_go_first(_isolated, monkeypatch):
+    clock = _isolated
+    backend = _Stub()
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    monkeypatch.setattr(int8_defer, "pending", lambda index = None: True)
+    assert _step(clock, at = 1000.0) == ("wait", 1.0)
+    monkeypatch.setattr(int8_defer, "pending", lambda index = None: False)
+    backend._bg_compile_running = lambda: True
+    assert _step(clock, at = 1000.0) == ("wait", 1.0)
+    backend._bg_compile_running = lambda: False
+    assert _step(clock, at = 1000.0)[0] == "run"
+
+
+def test_the_idle_delay_is_configurable(_isolated, monkeypatch):
+    clock = _isolated
+    monkeypatch.setenv(idle_race.IDLE_ENV, "5")
+    backend = _Stub()
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    assert _step(clock, at = 104.9)[0] == "wait"
+    assert _step(clock, at = 105.0)[0] == "run"
+
+
+# ------------------------------------------------------------------------------------------- opt-outs and skips
+
+
+@pytest.mark.parametrize("value", ["0", "off", "false"])
+def test_the_kill_switch_never_races(_isolated, monkeypatch, value):
+    clock = _isolated
+    monkeypatch.setenv(idle_race.ENV, value)
+    backend = _Stub()
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    assert _step(clock, at = 1000.0) == ("idle", None) and backend.runs == []
+    assert idle_race.status()["label"].startswith("batch race: skipped (turned off")
+
+
+def test_a_skip_ends_the_job_with_its_reason(_isolated):
+    clock = _isolated
+    backend = _Stub(
+        plan = {"action": "skip", "reason": "this family's pipeline renders one image per forward"}
+    )
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    _step(clock, at = 100.0 + IDLE)
+    assert backend.runs == []
+    assert idle_race.status()["label"] == (
+        "batch race: skipped (this family's pipeline renders one image per forward)"
+    )
+    assert _step(clock, at = 10000.0) == ("idle", None)
+
+
+def test_stored_verdicts_skip_the_race_and_report_measured(_isolated):
+    clock = _isolated
+    backend = _Stub(plan = {"action": "measured", "sizes": [2, 3, 4], "reason": "stored"})
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    _step(clock, at = 100.0 + IDLE)
+    assert backend.runs == []
+    assert idle_race.status()["label"] == "batch race: measured (2, 3, 4)"
+
+
+def test_a_passing_condition_waits_for_another_idle_spell(_isolated):
+    clock = _isolated
+    backend = _Stub(plan = {"action": "wait", "reason": "waiting for the deferred speed profile"})
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    _step(clock, at = 100.0 + IDLE)
+    assert idle_race.status()["state"] == "pending"
+    assert idle_race.status()["reason"] == "waiting for the deferred speed profile"
+    assert _step(clock, at = 100.0 + 2 * IDLE - 1)[0] == "wait"
+    backend.plan = _Stub().plan
+    assert _step(clock, at = 100.0 + 2 * IDLE)[0] == "run" and len(backend.runs) == 1
+
+
+def test_free_vram_that_cannot_hold_batch_two_skips_and_stores_nothing(_isolated):
+    clock = _isolated
+    refused = {
+        str(k): {"promoted": False, "memory_refused": True, "persisted": False} for k in (2, 3, 4)
+    }
+    backend = _Stub(report = {"sizes": refused})
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    _step(clock, at = 100.0 + IDLE)
+    assert idle_race.status()["label"] == (
+        "batch race: skipped (free VRAM cannot hold batch 2 without moving the resident model)"
+    )
+    # The same load again in this process: the refusal is remembered, so no second race.
+    again = _Stub(report = {"sizes": refused})
+    idle_race.arm(again, again._state)
+    _user_render(clock, at = 1000.0)
+    _step(clock, at = 1000.0 + IDLE)
+    assert again.runs == [] and idle_race.status()["state"] == "skipped"
+
+
+def test_a_failed_race_is_skipped_not_retried_forever(_isolated):
+    clock = _isolated
+
+    def boom(plan, abort):
+        raise RuntimeError("kernel exploded")
+
+    backend = _Stub(body = boom)
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    _step(clock, at = 100.0 + IDLE)
+    assert (
+        idle_race.status()["state"] == "skipped"
+        and "kernel exploded" in idle_race.status()["reason"]
+    )
+    assert _step(clock, at = 10000.0) == ("idle", None)
+
+
+def test_an_unload_or_a_new_load_drops_the_job(_isolated):
+    clock = _isolated
+    backend = _Stub()
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    backend._state = object()  # another load committed without arming (or the slot was reloaded)
+    assert _step(clock, at = 100.0 + IDLE) == ("idle", None) and backend.runs == []
+    idle_race.arm(backend, backend._state)
+    idle_race.disarm()
+    assert idle_race.status()["label"] == "batch race: none"
+
+
+# ------------------------------------------------------------------------------------------- aborts
+
+
+def test_a_request_mid_race_aborts_it_and_it_resumes_in_a_later_idle_spell(_isolated):
+    clock = _isolated
+    cancels: list = []
+
+    def body(plan, abort):
+        cancel = threading.Event()
+        idle_race.track(cancel)
+        cancels.append(cancel)
+        if len(cancels) == 1:
+            # A non-GET request lands (on the server's thread) while the race's render is in flight.
+            request = threading.Thread(
+                target = lambda: (gc_settle._work_begin(), gc_settle._work_end())
+            )
+            request.start()
+            request.join()
+            assert cancel.is_set(), "the render in flight is cancelled at once"
+            assert abort()
+            return {"aborted": True, "sizes": {"4": {"aborted": "a request started waiting"}}}
+        return {"sizes": {str(k): {"promoted": False, "persisted": True} for k in plan["sizes"]}}
+
+    backend = _Stub(body = body)
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    _step(clock, at = 100.0 + IDLE)
+    found = idle_race.status()
+    assert found["state"] == "pending" and found["aborts"] == 1
+    # The request ended at clock.t: the race waits for another full idle spell.
+    stopped = clock.t
+    assert _step(clock, at = stopped + IDLE - 1)[0] == "wait"
+    assert _step(clock, at = stopped + IDLE)[0] == "run"
+    assert len(backend.runs) == 2 and idle_race.status()["state"] == "measured"
+
+
+def test_the_race_renders_never_preempt_themselves(_isolated):
+    seen = {}
+
+    def body(plan, abort):
+        cancel = threading.Event()
+        idle_race.track(cancel)
+        assert idle_race.racing()
+        idle_race.activity()  # its own generation-slot entries
+        idle_race.render_begin()
+        idle_race.render_end()
+        seen["cancelled"] = cancel.is_set()
+        seen["abort"] = abort()
+        return {"sizes": {"2": {"persisted": True}}}
+
+    clock = _isolated
+    backend = _Stub(body = body)
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    _step(clock, at = 100.0 + IDLE)
+    assert seen == {"cancelled": False, "abort": False}
+    assert idle_race.status()["label"] == "batch race: measured (2)"
+
+
+def test_a_request_between_poll_and_start_still_aborts(_isolated):
+    """A request that arrived after the poll but before ``running`` set no preempt; the abort check still sees it."""
+    clock = _isolated
+
+    def body(plan, abort):
+        return {"aborted": True, "sizes": {}} if abort() else {"sizes": {"2": {"persisted": True}}}
+
+    backend = _Stub(body = body)
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    clock.t = 100.0 + IDLE
+    with idle_race._COND:
+        kind, job = idle_race.poll()
+    assert kind == "run"
+    real_plan = backend.idle_batch_race_plan
+
+    def plan_then_request():
+        out = real_plan()
+        clock.t += 0.5
+        idle_race.activity()
+        clock.t += 0.5
+        return out
+
+    backend.idle_batch_race_plan = plan_then_request
+    idle_race.run_once(job)
+    assert idle_race.status()["state"] == "pending" and idle_race.status()["aborts"] == 1
+
+
+def test_a_memory_refusal_is_not_stored_and_smaller_sizes_still_race(monkeypatch):
+    stored = {}
+    monkeypatch.setattr(
+        race, "record", lambda state, w, h, g, k, v, steps = None: stored.setdefault(k, v) is v
+    )
+    calls = []
+
+    def generate(
+        prompt = None,
+        prompts = None,
+        seeds = None,
+        seed = None,
+        **kwargs,
+    ):
+        rows = list(prompts) if prompts else [prompt]
+        calls.append(len(rows))
+        if len(rows) > 2:
+            raise race.MemoryRefused(f"batch {len(rows)} would stream 900 MiB of resident weights")
+        return {"images": [_Image(hash((p, s))) for p, s in zip(rows, list(seeds or [seed]))]}
+
+    t = {"t": 0.0}
+
+    def clock():
+        t["t"] += 1.0
+        return t["t"]
+
+    report = race.run_race(
+        generate,
+        types.SimpleNamespace(cuda_graphs = ()),
+        idle = lambda: True,
+        width = 512,
+        height = 512,
+        sizes = (2, 4),
+        repeats = 3,
+        clock = clock,
+    )
+    four = report["sizes"]["4"]
+    assert four["memory_refused"] and four["persisted"] is False and 4 not in stored
+    assert "2" in report["sizes"] and 2 in stored
+    assert calls.count(4) == 1, "refused before it ran; no retries at that size"
+
+
+def test_a_render_cancelled_by_a_request_is_an_abort_not_an_error(monkeypatch):
+    monkeypatch.setattr(race, "record", lambda *a, **k: True)
+    state = {"idle": True, "n": 0}
+
+    def generate(
+        prompt = None,
+        prompts = None,
+        seeds = None,
+        seed = None,
+        **kwargs,
+    ):
+        state["n"] += 1
+        if state["n"] == 3:
+            state["idle"] = False  # a request arrived and cancelled this render
+            raise RuntimeError("Diffusion generation was cancelled.")
+        rows = list(prompts) if prompts else [prompt]
+        return {"images": [_Image(hash((p, s))) for p, s in zip(rows, list(seeds or [seed]))]}
+
+    report = race.run_race(
+        generate,
+        types.SimpleNamespace(cuda_graphs = ()),
+        idle = lambda: state["idle"],
+        width = 512,
+        height = 512,
+        sizes = (2,),
+        repeats = 3,
+        clock = time.perf_counter,
+    )
+    assert report["aborted"] and "aborted" in report["sizes"]["2"]
+
+
+# ------------------------------------------------------------------------------------------- the engine's plan
+
+
+def _plan_engine(
+    monkeypatch,
+    found = None,
+    **state,
+):
+    base = dict(
+        device = "cuda", gpu_ordinal = 0, speed_deferred = False, cache_auto = False, transformer_cache = None
+    )
+    base.update(state)
+    engine = _engine(**base)
+    engine._idle_race_defaults = lambda state: (4, 1.0)
+    monkeypatch.setattr(race, "_slot", lambda card: ("fp", "path", {}))
+    monkeypatch.setattr(race, "load_key", lambda state: "load")
+    monkeypatch.setattr(
+        race,
+        "lookup",
+        lambda state, w, h, g, sizes, steps = None: {
+            k: v for k, v in (found or {}).items() if k in sizes
+        },
+    )
+    race._UNIDENTIFIED.clear()
+    return engine
+
+
+def test_the_plan_races_the_default_shape_at_the_admitted_sizes(monkeypatch):
+    engine = _plan_engine(monkeypatch)
+    plan = engine.idle_batch_race_plan()
+    assert plan["action"] == "run" and plan["sizes"] == (2, 3, 4)
+    assert plan["shape"] == {"width": 1024, "height": 1024, "steps": 4, "guidance": 1.0}
+    monkeypatch.setenv("UNSLOTH_STUDIO_IMAGE_BATCH_MAX", "3")
+    assert engine.idle_batch_race_plan()["sizes"] == (2, 3)
+
+
+def test_the_plan_resumes_only_the_unmeasured_sizes_and_skips_a_measured_load(monkeypatch):
+    engine = _plan_engine(monkeypatch, found = {4: {"promoted": True}})
+    plan = engine.idle_batch_race_plan()
+    assert plan["sizes"] == (2, 3) and plan["measured"] == (4,)
+    engine = _plan_engine(monkeypatch, found = {k: {"promoted": False} for k in (2, 3, 4)})
+    plan = engine.idle_batch_race_plan()
+    assert plan["action"] == "measured" and plan["sizes"] == [2, 3, 4]
+
+
+@pytest.mark.parametrize(
+    "state, env, reason",
+    [
+        (dict(device = "cpu"), {}, "no CUDA card identity"),
+        (dict(device = "mps"), {}, "no CUDA card identity"),
+        (dict(family = types.SimpleNamespace(name = "moss-image")), {}, "one image per forward"),
+        ({}, {"UNSLOTH_STUDIO_IMAGE_BATCH_MAX": "1"}, "request batching is turned off"),
+        ({}, {idle_race.ENV: "0"}, "turned off"),
+        (dict(transformer_cache = "fbcache"), {}, "FBCache"),
+    ],
+)
+def test_the_plan_skips_loads_where_batching_cannot_matter(monkeypatch, state, env, reason):
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    engine = _plan_engine(monkeypatch, **state)
+    plan = engine.idle_batch_race_plan()
+    assert plan["action"] == "skip" and reason in plan["reason"]
+
+
+def test_the_plan_skips_a_structurally_serial_load(monkeypatch):
+    from core.inference import diffusion as diffusion_module
+
+    monkeypatch.setattr(
+        diffusion_module,
+        "_default_request_batching",
+        lambda state: {"mode": "serial", "reason": "per-tensor dynamic activation scales"},
+    )
+    plan = _plan_engine(monkeypatch).idle_batch_race_plan()
+    assert plan == {"action": "skip", "reason": "per-tensor dynamic activation scales"}
+
+
+def test_the_plan_waits_out_a_deferred_speed_profile_and_active_adapters(monkeypatch):
+    from core.inference import diffusion as diffusion_module
+
+    assert _plan_engine(monkeypatch, speed_deferred = True).idle_batch_race_plan()["action"] == "wait"
+    monkeypatch.setattr(diffusion_module, "_race_adapters_active", lambda pipe: True)
+    assert _plan_engine(monkeypatch).idle_batch_race_plan()["action"] == "wait"
+
+
+# ------------------------------------------------------------------------------------------- end to end
+
+
+def test_a_request_mid_race_is_served_after_one_step_not_after_the_race(_isolated, monkeypatch):
+    """The real generation slot, batch_race and run_race: a user request sent while the race renders waits for at most
+    one denoise step of the race's render in flight, the race aborts storing nothing for that size, and it finishes in a
+    later idle spell."""
+    clock = _isolated
+    stored = {}
+    monkeypatch.setattr(
+        race, "record", lambda state, w, h, g, k, v, steps = None: stored.setdefault(k, v) is v
+    )
+    engine = _plan_engine(monkeypatch)
+    timing = {"race_step_s": 0.02, "race_steps": 50}  # a race render: 1 s
+    race_renders = {"n": 0}
+    from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+
+    def generate(
+        prompt = None,
+        prompts = None,
+        seeds = None,
+        seed = None,
+        **kwargs,
+    ):
+        cancel = threading.Event()
+        with engine._generation_slot(cancel), engine._int8_defer_render(cancel):
+            racing = idle_race.racing()
+            if racing:
+                race_renders["n"] += 1
+            for _ in range(timing["race_steps"] if racing else 1):
+                if cancel.is_set():
+                    raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+                time.sleep(timing["race_step_s"] if racing else 0.0)
+            rows = list(prompts) if prompts else [prompt]
+            return {"images": [_Image(hash((p, s))) for p, s in zip(rows, list(seeds or [seed]))]}
+
+    engine.generate = generate
+    idle_race.arm(engine, engine._state)
+    first = generate(prompt = "the first image", seed = 1)
+    assert first["images"] and race_renders["n"] == 0
+    clock.t += IDLE
+    with idle_race._COND:
+        kind, job = idle_race.poll()
+    assert kind == "run"
+    worker = threading.Thread(target = idle_race.run_once, args = (job,), daemon = True)
+    worker.start()
+    deadline = time.monotonic() + 10
+    while race_renders["n"] < 2 and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert race_renders["n"] >= 2, "the race is rendering"
+    sent = time.monotonic()
+    served = generate(prompt = "a user's request", seed = 7)
+    waited = time.monotonic() - sent
+    assert served["images"]
+    # One race render is 1 s; the request waited for about one 20 ms step of it.
+    assert waited < 0.5, f"the request waited {waited:.2f}s behind the race"
+    worker.join(10)
+    assert not worker.is_alive()
+    found = idle_race.status()
+    assert found["state"] == "pending" and found["aborts"] == 1
+    assert stored == {}, "the size under way stores nothing"
+    # A later idle spell finishes it.
+    timing.update(race_step_s = 0.0, race_steps = 1)
+    clock.t += IDLE
+    with idle_race._COND:
+        kind, job = idle_race.poll()
+    assert kind == "run"
+    idle_race.run_once(job)
+    assert idle_race.status()["state"] == "measured" and set(stored) == {2, 3, 4}

@@ -475,6 +475,11 @@ class RaceRefused(RuntimeError):
     """The engine is not idle (or nothing is loaded): no race runs on a user's request."""
 
 
+class MemoryRefused(ValueError):
+    """The idle race's batch call would stream resident weights, release CUDA graphs or tile the VAE
+    (diffusion_batch_idle_race): this size is not raced, and nothing is stored for it."""
+
+
 def _pixels(images: Sequence[Any]) -> list:
     out = []
     for image in images:
@@ -599,6 +604,7 @@ def run_race(
         with (
             _graphs_bypassed(handles) if eager else _nullctx(),
             cuda_graph.forced_eager() if eager else _nullctx(),
+            _abort_on_request(idle, _Aborted),
         ):
             out = generate(prompt = prompt, seed = seed_, **common)
         return clock() - start, (out.get("images") or [None])[0]
@@ -620,6 +626,7 @@ def run_race(
             _graphs_bypassed(handles) if eager else _nullctx(),
             # generate() re-arms the graphs before every chunk; this scope keeps them bypassed through it.
             cuda_graph.forced_eager() if eager else _nullctx(),
+            _abort_on_request(idle, _Aborted),
         ):
             out = generate(
                 prompt = prompts[0],
@@ -734,6 +741,20 @@ def run_race(
             }
             report["aborted"] = True
             break
+        except MemoryRefused as exc:
+            # Refused before the call ran: nothing was allocated or recorded, and nothing is stored.
+            verdict = {
+                "promoted": False,
+                "skipped": str(exc) or "the batch call would move the resident model",
+                "memory_refused": True,
+                "size": size,
+                "layout": layout_token(layout),
+                "t": time.time(),
+            }
+            report["sizes"][str(size)] = verdict
+            verdict["batched_graphs_dropped"] = _drop_batched(handles, size)
+            verdict["persisted"] = False
+            continue
         except Exception as exc:  # noqa: BLE001 - only a capacity failure is a verdict; anything else raises
             if not _capacity_failure(exc):
                 raise
@@ -837,6 +858,20 @@ def _off_request_warm() -> Any:
 @contextmanager
 def _nullctx() -> Iterator[None]:
     yield
+
+
+@contextmanager
+def _abort_on_request(idle: Callable[[], bool], aborted: type) -> Iterator[None]:
+    """A render that failed because a request arrived (the idle race cancels its render in flight) is an abort, not
+    an error; a memory refusal stays itself."""
+    try:
+        yield
+    except MemoryRefused:
+        raise
+    except Exception:
+        if not idle():
+            raise aborted() from None
+        raise
 
 
 def _neighbour_check(
