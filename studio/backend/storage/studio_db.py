@@ -44,6 +44,10 @@ from utils.paths import (
 from utils.paths.external_media import is_linux_run_media_path, is_local_filesystem_root
 from utils.paths import path_utils as _path_utils
 from utils.paths.path_utils import macos_volume_ignores_case
+from utils.paths.project_folder_identity import (
+    APFS_IDENTITY_PREFIX,
+    project_working_folder_identity,
+)
 from utils.paths.scan_folder_health import is_readable_dir
 from utils.paths.sensitive import (
     contains_sensitive_path_component as _shared_contains_sensitive_path_component,
@@ -3561,6 +3565,9 @@ def upsert_chat_project(
     # Reimports update database metadata even when the recorded workspace is offline.
     # Callers that need its files validate availability with ensure_chat_project_workspace.
     root_path = root_path or _create_default_project_workspace(project)
+    if working_folder is not None:
+        path, identity = working_folder
+        folder_identity = project_working_folder_identity(path, identity)
     conn = get_connection()
     try:
         if working_folder is not None:
@@ -3597,10 +3604,9 @@ def upsert_chat_project(
             ),
         )
         if working_folder is not None:
-            path, (device, inode) = working_folder
             conn.execute(
                 "UPDATE chat_projects SET working_folder = ?, working_folder_identity = ? WHERE id = ?",
-                (path, f"{device}:{inode}", project["id"]),
+                (path, folder_identity, project["id"]),
             )
         conn.commit()
         saved = get_chat_project(project["id"]) or project
@@ -3651,6 +3657,7 @@ def set_chat_project_working_folder(
     identity: Optional[tuple[int, int]] = None,
 ) -> Optional[dict]:
     """The managed workspace is kept, so switching back finds its files."""
+    folder_identity = project_working_folder_identity(path, identity) if path and identity else None
     conn = get_connection()
     try:
         conn.execute(
@@ -3658,7 +3665,7 @@ def set_chat_project_working_folder(
             "updated_at = ? WHERE id = ?",
             (
                 path or None,
-                f"{identity[0]}:{identity[1]}" if path and identity else None,
+                folder_identity,
                 int(time.time() * 1000),
                 id,
             ),
@@ -3696,13 +3703,20 @@ def _working_folder_state(project: Optional[dict]) -> tuple[Optional[str], Optio
         return "missing", None
     if not stat.S_ISDIR(st.st_mode):
         return "replaced", None
-    identity = (project or {}).get("workingFolderIdentity")
-    if identity and identity != f"{st.st_dev}:{st.st_ino}":
-        return "replaced", None
     real = os.path.realpath(path)
     # Reached through a new ancestor link, the same inode sits somewhere else: not the folder picked.
     if os.path.normcase(real) != os.path.normcase(path):
         return "replaced", None
+    identity = (project or {}).get("workingFolderIdentity")
+    if identity:
+        device_inode = (st.st_dev, st.st_ino)
+        current_identity = (
+            project_working_folder_identity(path, device_inode)
+            if identity.startswith(APFS_IDENTITY_PREFIX)
+            else f"{st.st_dev}:{st.st_ino}"
+        )
+        if identity != current_identity:
+            return "replaced", None
     return "ok", real
 
 
