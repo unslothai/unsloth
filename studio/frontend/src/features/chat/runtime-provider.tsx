@@ -2295,6 +2295,13 @@ function createStudioDbAdapter(
         return streamTitle(title);
       }
 
+      // A decision model cannot answer the title prompt (it has no text generation).
+      if (useChatRuntimeStore.getState().loadedIsDecision) {
+        const title = fallbackTitleFromUserText(userText);
+        await persistTitle(title);
+        return streamTitle(title);
+      }
+
       const key = pairId ? `pair:${pairId}` : `thread:${remoteId}`;
       if (inflightTitleByKey.has(key)) {
         return streamTitle(thread.title || defaultTitle);
