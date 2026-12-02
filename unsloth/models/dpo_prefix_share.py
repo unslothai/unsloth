@@ -840,8 +840,38 @@ def wrap_preference_trainer(trainer_cls):
     return wrapped
 
 
+# TRL >= 0.24 RewardTrainer.compute_loss runs chosen and rejected as one [2B, L] forward (rows i and i + B pair);
+# older TRL runs two forwards. Decided from the TRL version and the owning class, never from source text.
+_REWARD_ONE_FORWARD_TRL = (0, 24)
+_REWARD_OWNERS = frozenset(("RewardTrainer.compute_loss", "_UnslothRewardTrainer.compute_loss"))
+_REWARD_DECLINE_WARNED = set()
+
+
+def _trl_version():
+    try:
+        import re
+        from importlib.metadata import version
+
+        match = re.match(r"(\d+)\.(\d+)", version("trl"))
+        return (int(match.group(1)), int(match.group(2))) if match else None
+    except Exception:
+        return None
+
+
+def _decline_reward(reason):
+    # Opt-in feature: say once why it is off instead of returning [] silently.
+    if reward_prefix_share_on() and reason not in _REWARD_DECLINE_WARNED:
+        _REWARD_DECLINE_WARNED.add(reason)
+        import warnings
+        warnings.warn(
+            f"Unsloth: UNSLOTH_REWARD_PREFIX_SHARE is set but the reward shared-prefix forward is off: {reason}.",
+            stacklevel = 3,
+        )
+    return []
+
+
 def wrap_reward_trainer(trainer_cls):
-    """Only the one-forward compute_loss (TRL >= 0.24): two forwards do not pair rows i and i + B."""
+    """Only TRL's one-forward RewardTrainer.compute_loss (TRL >= 0.24): two forwards do not pair rows i and i + B."""
     function = None
     for klass in trainer_cls.__mro__:
         if "compute_loss" in klass.__dict__:
@@ -851,15 +881,22 @@ def wrap_reward_trainer(trainer_cls):
         return []
     if getattr(function, "_unsloth_dpo_prefix_share", False):
         return ["compute_loss"]
+    trl_version = _trl_version()
+    if trl_version is None or trl_version < _REWARD_ONE_FORWARD_TRL:
+        return _decline_reward(
+            f"TRL {trl_version} runs chosen and rejected as two forwards (needs >= 0.24)"
+        )
+    # A custom compute_loss may split the batch differently; only TRL's own (or Unsloth's copy of it) is known.
+    if getattr(function, "__qualname__", None) not in _REWARD_OWNERS:
+        return _decline_reward(
+            f"compute_loss is overridden by {getattr(function, '__qualname__', function)!r}"
+        )
     try:
         params = list(inspect.signature(function).parameters)
-        source = inspect.getsource(function)
-    except (TypeError, ValueError, OSError):
-        return []
+    except (TypeError, ValueError):
+        return _decline_reward("compute_loss has no readable signature")
     if len(params) < 2 or params[1] != "model":
-        return []
-    if "input_ids_chosen" in source or "chunks=2" not in source.replace(" ", ""):
-        return []
+        return _decline_reward("compute_loss does not take the model second")
     shared = _wrap_method(function, count_padding = True)
 
     @functools.wraps(function)

@@ -1013,67 +1013,158 @@ def test_positional_input_ids_share(monkeypatch):
     assert torch.equal(got, ref)
 
 
-def test_wrap_reward_trainer_scopes_single_forward_compute_loss():
+def _reward_cls(qualname, body = None):
+    def compute_loss(
+        self,
+        model,
+        inputs,
+        return_outputs = False,
+        num_items_in_batch = None,
+    ):
+        if body is not None:
+            return body(self, model, inputs)
+        return ("loss", model)
+
+    compute_loss.__qualname__ = qualname
+    return type(qualname.split(".")[0], (), {"compute_loss": compute_loss})
+
+
+def test_wrap_reward_trainer_scopes_single_forward_compute_loss(monkeypatch):
+    monkeypatch.setattr(dps, "_trl_version", lambda: (1, 19))
+    Trl = _reward_cls("RewardTrainer.compute_loss")
+    Copy = _reward_cls("_UnslothRewardTrainer.compute_loss")
+    Custom = _reward_cls("MyRewardTrainer.compute_loss")
+
+    class Child(Trl):
+        pass
+
+    class UnslothReward(Copy):
+        pass
+
+    assert dps.wrap_reward_trainer(Custom) == []
+    assert dps.wrap_reward_trainer(Child) == ["compute_loss"]
+    assert dps.wrap_reward_trainer(UnslothReward) == ["compute_loss"]
+    assert getattr(Child.compute_loss, "_unsloth_dpo_prefix_share", False)
+    assert not getattr(Trl.compute_loss, "_unsloth_dpo_prefix_share", False)
+    first = Child.compute_loss
+    dps.wrap_reward_trainer(Child)
+    assert Child.compute_loss is first
+    assert Child().compute_loss("m", {}) == ("loss", "m")
+    # TRL < 0.24 runs chosen and rejected as two forwards: never wrapped.
+    monkeypatch.setattr(dps, "_trl_version", lambda: (0, 23))
+    assert dps.wrap_reward_trainer(type("Old", (Trl,), {})) == []
+    monkeypatch.setattr(dps, "_trl_version", lambda: None)
+    assert dps.wrap_reward_trainer(type("Unknown", (Trl,), {})) == []
+
+
+def test_wrap_reward_trainer_ignores_source_text(monkeypatch):
+    # The decision is the TRL version plus the owning class: a reworded split or a compute_loss without
+    # readable source (exec'd, zipimport, .pyc only) is still TRL's one-forward loss. Base read the source text.
     import textwrap
 
+    monkeypatch.setattr(dps, "_trl_version", lambda: (1, 19), raising = False)
     namespace = {}
     exec(
         textwrap.dedent(
             """
-            class NewReward:  # TRL >= 0.24: one [2B, L] forward
+            class RewardTrainer:
                 def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
-                    outputs = model(**inputs)
-                    rewards_chosen, rewards_rejected = torch.chunk(outputs.logits.squeeze(-1), chunks=2)
-                    return ("loss", model)
-
-            class OldReward:  # TRL < 0.24: two forwards
-                def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
-                    rewards_chosen = model(input_ids=inputs["input_ids_chosen"])
-                    rewards_rejected = model(input_ids=inputs["input_ids_rejected"])
-                    return torch.chunk(rewards_chosen, chunks=2)
+                    rewards_chosen, rewards_rejected = torch.chunk(model(**inputs).logits.squeeze(-1), 2)
+                    return model
             """
         ),
         {"torch": torch},
         namespace,
     )
-    # exec'd classes have no source file, so nothing is wrapped.
-    assert dps.wrap_reward_trainer(namespace["NewReward"]) == []
+    assert dps.wrap_reward_trainer(
+        type("UnslothRewardTrainer", (namespace["RewardTrainer"],), {})
+    ) == ["compute_loss"]
+    reworded = _reward_cls(
+        "RewardTrainer.compute_loss", lambda self, model, inputs: torch.tensor_split(inputs, 2)
+    )
+    assert dps.wrap_reward_trainer(type("UnslothRewardTrainer", (reworded,), {})) == [
+        "compute_loss"
+    ]
 
-    class NewReward:
-        def compute_loss(
+
+def test_wrap_reward_trainer_warns_once_on_decline(monkeypatch):
+    import warnings
+
+    monkeypatch.setattr(dps, "_trl_version", lambda: (1, 19))
+    monkeypatch.setattr(dps, "_REWARD_DECLINE_WARNED", set())
+    Custom = _reward_cls("MyRewardTrainer.compute_loss")
+    monkeypatch.delenv("UNSLOTH_REWARD_PREFIX_SHARE", raising = False)
+    with warnings.catch_warnings(record = True) as caught:
+        warnings.simplefilter("always")
+        assert dps.wrap_reward_trainer(Custom) == []
+    assert caught == []  # opt-in feature not asked for: stay quiet
+    monkeypatch.setenv("UNSLOTH_REWARD_PREFIX_SHARE", "1")
+    with warnings.catch_warnings(record = True) as caught:
+        warnings.simplefilter("always")
+        assert dps.wrap_reward_trainer(Custom) == []
+        assert dps.wrap_reward_trainer(type("Again", (Custom,), {})) == []
+    assert len(caught) == 1 and "overridden" in str(caught[0].message)
+
+
+def test_reward_share_engages_on_installed_trl(monkeypatch):
+    # Engagement on the real TRL RewardTrainer.compute_loss (run on the newest TRL as well as the pinned one).
+    trl = pytest.importorskip("trl")
+    from trl import RewardTrainer
+
+    from packaging.version import Version
+
+    if Version(trl.__version__).release[:2] < (0, 24):
+        pytest.skip(f"TRL {trl.__version__} runs two reward forwards")
+    entered = []
+
+    @contextlib.contextmanager
+    def fake_share(
+        trainer,
+        *models,
+        count_padding = False,
+    ):
+        entered.append(count_padding)
+        yield
+
+    monkeypatch.setattr(dps, "preference_prefix_share", fake_share)
+    monkeypatch.setenv("UNSLOTH_REWARD_PREFIX_SHARE", "1")
+    # An imported unsloth swaps trl.RewardTrainer for its generated class, whose _UnslothRewardTrainer holds a
+    # copy of TRL's compute_loss (already wrapped there). Take TRL's own or that copy, unwrapped.
+    owner = next(k for k in RewardTrainer.__mro__ if "compute_loss" in k.__dict__)
+    function = owner.__dict__["compute_loss"]
+    while getattr(function, "_unsloth_dpo_prefix_share", False):
+        function = function.__wrapped__
+    assert function.__qualname__ in (
+        "RewardTrainer.compute_loss",
+        "_UnslothRewardTrainer.compute_loss",
+    )
+    base = type(owner.__name__, (owner,), {"compute_loss": function})
+    cls = type("UnslothRewardTrainer", (base,), {})
+    assert dps.wrap_reward_trainer(cls) == ["compute_loss"]
+    assert cls.__dict__["compute_loss"] is not function
+
+    class Model(torch.nn.Module):
+        def forward(
             self,
-            model,
-            inputs,
-            return_outputs = False,
-            num_items_in_batch = None,
+            input_ids,
+            attention_mask = None,
+            use_cache = None,
         ):
-            if inputs:
-                outputs = model(**inputs)
-                rewards_chosen, rewards_rejected = torch.chunk(outputs.logits.squeeze(-1), chunks = 2)
-            return ("loss", model)
+            return types.SimpleNamespace(logits = input_ids.float().sum(-1, keepdim = True))
 
-    class OldReward:
-        def compute_loss(
-            self,
-            model,
-            inputs,
-            return_outputs = False,
-            num_items_in_batch = None,
-        ):
-            rewards_chosen = model(input_ids = inputs["input_ids_chosen"])
-            return torch.chunk(rewards_chosen, chunks = 2)
-
-    class Child(NewReward):
-        pass
-
-    assert dps.wrap_reward_trainer(OldReward) == []
-    assert dps.wrap_reward_trainer(Child) == ["compute_loss"]
-    assert getattr(Child.compute_loss, "_unsloth_dpo_prefix_share", False)
-    assert not getattr(NewReward.compute_loss, "_unsloth_dpo_prefix_share", False)
-    first = Child.compute_loss
-    dps.wrap_reward_trainer(Child)
-    assert Child.compute_loss is first
-    assert Child().compute_loss("m", {}) == ("loss", "m")
+    model = Model().eval()
+    trainer = cls.__new__(cls)
+    trainer.__dict__.update(
+        model = model,
+        args = types.SimpleNamespace(center_rewards_coefficient = None),
+        accelerator = types.SimpleNamespace(gather = lambda x: x, gather_for_metrics = lambda x: x),
+        _metrics = {"eval": __import__("collections").defaultdict(list)},
+        _total_train_tokens = 0,
+        _tp_size = 1,
+    )
+    ids = torch.tensor([[1, 2, 3], [1, 2, 4], [1, 2, 0], [1, 2, 1]])
+    loss = trainer.compute_loss(model, {"input_ids": ids, "attention_mask": torch.ones_like(ids)})
+    assert entered == [True] and torch.isfinite(loss)
 
 
 def test_reward_share_is_opt_in(monkeypatch):
@@ -1088,17 +1179,11 @@ def test_reward_share_is_opt_in(monkeypatch):
         entered.append(count_padding)
         yield
 
-    class Reward:
-        def compute_loss(
-            self,
-            model,
-            inputs,
-            return_outputs = False,
-            num_items_in_batch = None,
-        ):
-            rewards_chosen, rewards_rejected = torch.chunk(inputs, chunks = 2)
-            return model
-
+    monkeypatch.setattr(dps, "_trl_version", lambda: (1, 19))
+    Reward = _reward_cls(
+        "RewardTrainer.compute_loss",
+        lambda self, model, inputs: (torch.chunk(inputs, chunks = 2), model)[1],
+    )
     monkeypatch.setattr(dps, "preference_prefix_share", fake_share)
     assert dps.wrap_reward_trainer(Reward) == ["compute_loss"]
     monkeypatch.delenv("UNSLOTH_REWARD_PREFIX_SHARE", raising = False)

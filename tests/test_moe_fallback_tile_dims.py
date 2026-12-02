@@ -14,6 +14,7 @@ import types
 from pathlib import Path
 
 import pytest
+from torch_version_tag import drop_rocm_tag  # tests/_shared
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -196,6 +197,7 @@ def _device(ac, monkeypatch, capability, smem):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: capability)
     # An NVIDIA card: _fit_configs_to_smem leaves ROCm configs alone, also on a real ROCm host.
     monkeypatch.setattr(torch.version, "hip", None)
+    drop_rocm_tag(monkeypatch, torch)
     monkeypatch.setattr(ac, "_device_smem_per_block", lambda: smem)
 
 
@@ -284,6 +286,8 @@ def test_wide_dw_tile_only_on_sm80_plus_nvidia(ac, monkeypatch, available, hip, 
     # T4 (sm75): the 128-wide dW tile was 7-9x slower than 64 x 64 (fp16, torch 2.14); ROCm unmeasured.
     monkeypatch.setattr(torch.cuda, "is_available", lambda: available)
     monkeypatch.setattr(torch.version, "hip", hip)
+    if hip is None:
+        drop_rocm_tag(monkeypatch, torch)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: capability)
     assert ac._wide_dw_device_ok() is ok
 

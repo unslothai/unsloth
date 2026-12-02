@@ -19,6 +19,19 @@ import re
 
 import torch
 
+try:
+    from ..rocm_build import is_rocm_torch
+except ImportError:  # loaded by file path (tests): rocm_build.py has no imports of its own
+    import importlib.util as _importlib_util
+
+    _spec = _importlib_util.spec_from_file_location(
+        "_unsloth_rocm_build",
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rocm_build.py"),
+    )
+    _rocm_build = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_rocm_build)
+    is_rocm_torch = _rocm_build.is_rocm_torch
+
 __all__ = [
     "skinny_linear",
     "skinny_linear_supported",
@@ -34,7 +47,7 @@ _SUPPORTED = {}
 _ENV = os.environ.get("UNSLOTH_ROCM_SKINNY_LINEAR", "1")
 _CONFIG_ENV = os.environ.get("UNSLOTH_ROCM_SKINNY_LINEAR_CONFIG", "")
 _CUDA_ENV = os.environ.get("UNSLOTH_CUDA_SKINNY_LINEAR", "1")
-_HIP = torch.version.hip is not None
+_HIP = is_rocm_torch(torch)
 triton = None
 if (_ENV != "0") if _HIP else (_CUDA_ENV != "0" and torch.version.cuda is not None):
     try:
