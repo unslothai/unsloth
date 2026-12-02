@@ -547,16 +547,12 @@ def _kick_deferred_bg_compile(backend: Any) -> None:
             logger.debug("diffusion.hires: deferred compile kick failed: %s", exc)
 
 
-# One base image per loaded model, stored on the load state so unload / a model switch frees it.
+# One cached base per loaded model, on the load state so unload or a model switch frees it.
 _BASE_CACHE_ATTR = "_hires_base_cache"
 
 
 def _base_cache_key(kwargs: dict, state: Any, params: HiresParams) -> Optional[str]:
-    """Identity of a Hires base pass (the request minus the Hires fields), or None when it cannot be reused.
-
-    Only a pinned seed renders the same base again; the latent upscaler needs latents, not pixels.
-    UNSLOTH_HIRES_BASE_CACHE=0 turns reuse off.
-    """
+    """Key for reusing a Hires base pass (the request minus the Hires fields), or None when it cannot be reused."""
     if os.environ.get("UNSLOTH_HIRES_BASE_CACHE", "1").strip() == "0" or state is None:
         return None
     if params.upscaler == upscalers.LATENT:
@@ -569,13 +565,13 @@ def _base_cache_key(kwargs: dict, state: Any, params: HiresParams) -> Optional[s
         and getattr(controls, "variation_strength", None)
         and getattr(controls, "variation_seed", None) is None
     ):
-        return None  # a random variation seed
+        return None
     try:
         text = repr(sorted(kwargs.items()))
-    except Exception:  # noqa: BLE001 - an unkeyable request just renders
+    except Exception:  # noqa: BLE001
         return None
     if " at 0x" in text:
-        # A default repr names an address, which a later different object can reuse: never key on it.
+        # A default repr embeds an address that a new object can reuse; never key on it.
         return None
     lora_sig = None
     mod = sys.modules.get(f"{__package__}.diffusion")
@@ -616,11 +612,10 @@ def _base_cache_get(state: Any, key: Optional[str]) -> Optional[dict]:
 def _base_cache_put(state: Any, key: Optional[str], base: dict) -> None:
     if state is None:
         return
-    # A miss replaces (or, unkeyed, drops) the one entry, so a stale base never outlives the next render.
     entry = (key, _base_cache_copy(base)) if key is not None else None
     try:
         object.__setattr__(state, _BASE_CACHE_ATTR, entry)
-    except Exception:  # noqa: BLE001 - a state that takes no attribute just never reuses
+    except Exception:  # noqa: BLE001
         pass
 
 
@@ -779,7 +774,6 @@ def run_hires(
                 source = Image.new("RGB", target)
                 latent_from = image  # this image's (1, C, h, w) base latents
             elif params.upscaler == upscalers.LANCZOS:
-                # convert() to the same mode is a full copy; resize() already returns a new image.
                 rgb = image if image.mode == "RGB" else image.convert("RGB")
                 source = rgb.resize(target, Image.LANCZOS)
             else:

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Hires retry that changes only the refine settings reuses the base pass; anything else renders it again."""
-
 from __future__ import annotations
 
 import contextlib
@@ -42,8 +40,7 @@ def _generate(counter):
         if not ctx.refine:
             counter.append(dict(kw))
             if kw.get("seed") is None:
-                kw["seed"] = 1000 + len(counter)  # the engine draws a seed
-            # pixels depend on the seed and prompt, like a real base pass
+                kw["seed"] = 1000 + len(counter)
             shade = (int(kw.get("seed") or 0) * 7 + len(kw.get("prompt") or "")) % 256
             return {
                 "images": [Image.new("RGB", (256, 256), (shade, 10, 20))],
@@ -81,7 +78,6 @@ def test_refine_only_retry_reuses_the_base_and_matches_a_fresh_render(monkeypatc
     assert len(calls) == 1, "a refine-only retry rendered the base again"
     assert all(o["hires"]["base_reused"] for o in outs)
     assert all(o["warmup_render"] is False for o in outs)
-    # same bytes as a fresh render with reuse off
     monkeypatch.setenv("UNSLOTH_HIRES_BASE_CACHE", "0")
     fresh_calls = []
     fresh = _run(_Backend(), _generate(fresh_calls), hires.HiresParams(denoise = 0.6, steps = 5), _kw())
@@ -150,16 +146,14 @@ def test_reuse_is_freed_with_the_load_and_holds_one_entry(monkeypatch):
     b = _Backend()
     p = hires.HiresParams(denoise = 0.4, steps = 3)
     _run(b, gen, p, _kw(seed = 1))
-    _run(b, gen, p, _kw(seed = 2))  # replaces the one entry
+    _run(b, gen, p, _kw(seed = 2))
     _run(b, gen, p, _kw(seed = 1))
     assert len(calls) == 3
-    # a model switch publishes a new load state: nothing carries over
     b._state = types.SimpleNamespace(
         **{k: v for k, v in vars(b._state).items() if not k.startswith("_hires")}
     )
     _run(b, gen, p, _kw(seed = 1))
     assert len(calls) == 4
-    # unload drops the state, and the cached base with it
     old = b._state
     assert getattr(old, "_hires_base_cache", None) is not None
     b._state = None
@@ -173,9 +167,7 @@ def test_a_model_switch_with_the_same_request_does_not_reuse(monkeypatch):
     b = _Backend()
     p = hires.HiresParams(denoise = 0.4, steps = 3)
     _run(b, gen, p, _kw())
-    b._state = types.SimpleNamespace(
-        **{**vars(b._state), "repo_id": "other"}
-    )  # copied entry, new model
+    b._state = types.SimpleNamespace(**{**vars(b._state), "repo_id": "other"})
     _run(b, gen, p, _kw())
     assert len(calls) == 2
 
