@@ -175,6 +175,7 @@ studio = [
     # Windows on ARM: 46.0.7 publishes no win_arm64 wheel and the sdist needs Rust.
     "cryptography>=42.0.0,<=46.0.3; sys_platform == 'win32' and platform_machine == 'ARM64'",
     "httpx>=0.27.0",
+    "websockets>=15.0.1",
     "backports.zstd>=1.0.0 ; python_version >= '3.10' and python_version < '3.14'",
     "fastmcp>=4.1.5,<5",
     "microsoft-copilot-sdk==2.0.3 ; python_version >= '3.11'",

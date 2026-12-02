@@ -436,6 +436,12 @@ class ProviderModelReasoningInfo(BaseModel):
     default_enabled: Optional[bool] = None
 
 
+class ProviderSpeechModelInfo(BaseModel):
+    id: str
+    max_speed: float
+    shutdown_date: Optional[str] = None
+
+
 class ProviderModelCapabilityInfo(BaseModel):
     id: str
     input_modalities: Optional[list[str]] = None

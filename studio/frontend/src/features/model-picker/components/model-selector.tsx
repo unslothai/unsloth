@@ -109,6 +109,7 @@ interface ModelSelectorProps {
    *  `loadedModelIdOverride`: the trigger names it instead of the catalog row's stored precision. */
   loadedPrecisionOverride?: string | null;
   externalModels?: ExternalModelOption[];
+  connectedModelNotice?: string;
   value?: string;
   /** Whether the selection is actually resident. Omitted means a selection is a load. */
   loaded?: boolean;
@@ -316,6 +317,7 @@ function ModelSelectorContent({
   loadedModelIdOverride,
   loadedGgufVariantOverride,
   externalModels,
+  connectedModelNotice,
   value,
   loaded,
   onSelect,
@@ -339,6 +341,7 @@ function ModelSelectorContent({
   loadedModelIdOverride?: string;
   loadedGgufVariantOverride?: string | null;
   externalModels: ExternalModelOption[];
+  connectedModelNotice?: string;
   value?: string;
   loaded?: boolean;
   onSelect: (id: string, meta: ModelSelectorChangeMeta) => void;
@@ -361,7 +364,7 @@ function ModelSelectorContent({
   const t = useT();
   const smallScreen = useIsMobile();
   const hasSelection = Boolean(value);
-  const hasExternal = externalModels.length > 0;
+  const hasExternal = externalModels.length > 0 || Boolean(connectedModelNotice);
   const [npuStatus, setNpuStatus] = useNpuStatus(open && !task);
   const npu =
     !task && npuStatus?.supported === true
@@ -592,6 +595,7 @@ function ModelSelectorContent({
               loadedModelIdOverride={loadedModelIdOverride}
               loadedGgufVariantOverride={loadedGgufVariantOverride}
               externalModels={externalModels}
+              connectedModelNotice={connectedModelNotice}
               value={value}
               valueLoaded={loaded}
               onSelect={handlePick}
@@ -642,6 +646,7 @@ export function ModelSelector({
   loadedGgufVariantOverride,
   loadedPrecisionOverride,
   externalModels = [],
+  connectedModelNotice,
   value,
   activeGgufVariant,
   onValueChange,
@@ -832,6 +837,7 @@ export function ModelSelector({
         loadedModelIdOverride={loadedModelIdOverride}
         loadedGgufVariantOverride={loadedGgufVariantOverride}
         externalModels={externalModels}
+        connectedModelNotice={connectedModelNotice}
         value={selected}
         loaded={loaded}
         onSelect={handleSelect}

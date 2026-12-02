@@ -581,7 +581,7 @@ export function AudioPage({
     if (busy === "generating") setAnnouncement("");
   }, [busy]);
 
-  const speakConnection = useSpeakConnection();
+  const speakConnection = useSpeakConnection(active && mode === "speak" && ttsWorkflow === "speak");
   const connection =
     mode === "speak" && ttsWorkflow === "speak"
       ? speakConnection.connection
@@ -1134,7 +1134,11 @@ export function AudioPage({
     label: `open ${loadedModelHome === "speak" ? "Speak" : audioWorkflowTab(loadedModelHome).label}`,
     onClick: () => transitionWorkflow(loadedModelHome),
   };
-  const openSelector = useCallback(() => setSelectorOpen(true), []);
+  const refreshSpeechModels = speakConnection.refreshModels;
+  const openSelector = useCallback(() => {
+    setSelectorOpen(true);
+    if (mode === "speak" && ttsWorkflow === "speak") refreshSpeechModels();
+  }, [mode, refreshSpeechModels, ttsWorkflow]);
   const audioFailure = useAudioWorkspaceStore((state) => state.failure);
   const setAudioFailure = useAudioWorkspaceStore((state) => state.setFailure);
   const { status: runtimeUpdate, apply: applyRuntimeUpdate } =
@@ -1901,6 +1905,7 @@ export function AudioPage({
                     ? speakConnection.models
                     : undefined
               }
+              connectedModelNotice={speakConnection.modelNotice}
               rowFilter={selectorRowFilter}
               moreModels={selectorMoreModels}
               loadedModelIdOverride={
@@ -1950,7 +1955,10 @@ export function AudioPage({
               hubCapability="audio"
               placeholder="Select audio model"
               open={active && selectorOpen}
-              onOpenChange={(o) => setSelectorOpen(active && o)}
+              onOpenChange={(open) => {
+                if (active && open) openSelector();
+                else setSelectorOpen(false);
+              }}
             />
           </div>
         </div>
