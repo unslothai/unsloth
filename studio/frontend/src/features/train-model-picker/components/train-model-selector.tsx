@@ -413,7 +413,6 @@ export function TrainModelSelector({
     );
   }, [localRows, isTrainableLocalRow]);
 
-  // Downloaded chat GGUFs that cannot be trained stay visible, greyed out, with the reason.
   const blockedGgufModels = useMemo<TrainModelDeviceItem[]>(
     () => [
       ...cachedRows

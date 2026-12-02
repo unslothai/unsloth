@@ -479,7 +479,6 @@ LOCAL_DELETE_SOURCES = frozenset({"models_dir", "lmstudio", "custom", "ollama", 
 
 
 def _gguf_train_block_reason(gguf_path: str | Path) -> Optional[str]:
-    """Why the GGUF at gguf_path (a file, or a folder chat loads one from) cannot be LoRA-trained, else None."""
     from utils.models.gguf_training import gguf_training_block_reason
     from utils.models.model_config import detect_gguf_model
     from utils.paths.path_utils import file_contents_available_locally
@@ -514,7 +513,6 @@ def _capabilities_for_format(
     can_train = model_format in {"safetensors", "checkpoint"} and is_complete
     train_block_reason = None
     if model_format == "gguf" and is_complete and gguf_path is not None:
-        # A downloaded GGUF of a supported architecture trains a LoRA on its own packed weights.
         train_block_reason = _gguf_train_block_reason(gguf_path)
         can_train = train_block_reason is None
     return LocalModelCapabilities(

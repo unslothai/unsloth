@@ -12,7 +12,6 @@ export type ModelInventoryFormat =
   | "unknown";
 export interface ModelInventoryCapabilities {
   canTrain: boolean;
-  /** Why a downloaded GGUF cannot be trained (architecture, adapter, platform). */
   trainBlockReason?: string | null;
   canChat: boolean;
   canDelete: boolean;

@@ -303,7 +303,6 @@ def test_hf_dataset_preflight_skips_local_sources(tmp_path):
         hf_dataset = None,
         local_datasets = [str(dataset_path)],
     )
-    # The model gate stops the start right after the dataset checks this test is about.
     stop = HTTPException(status_code = 400, detail = {"code": "model_gate", "message": "stop"})
 
     with (
@@ -465,7 +464,6 @@ def test_hf_dataset_preflight_rejects_before_backend_start():
 @pytest.mark.parametrize(
     ("model_format", "training_type", "code", "expected"),
     [
-        # A claimed "gguf" format is no longer refused up front: GGUFs train (gguf_packed) after the path checks.
         (
             "adapter",
             "Full Finetuning",
@@ -982,7 +980,6 @@ def test_start_rejects_partial_adapter_local_dir(tmp_path):
 
 
 def test_start_rejects_an_unreadable_gguf_only_local_dir(tmp_path):
-    # A readable GGUF of a supported architecture trains (gguf_packed); this one is not a GGUF at all.
     route = _load_route_module("training_route_reject_gguf_dir")
     (tmp_path / "model-Q4_K_M.gguf").write_bytes(b"x")
     request = _request(model_name = str(tmp_path))
@@ -1627,7 +1624,6 @@ def test_untrainable_gate_rejects_remote_gguf_only_repository():
         with pytest.raises(HTTPException) as exc_info:
             route._reject_untrainable_model_request(request)
 
-    # Only a GGUF already downloaded trains; an uncached GGUF repo is never fetched for it.
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail["code"] == "training_gguf_not_downloaded"
     assert "Download it from Chat first" in exc_info.value.detail["message"]

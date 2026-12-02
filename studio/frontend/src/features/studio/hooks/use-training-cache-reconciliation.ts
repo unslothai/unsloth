@@ -88,7 +88,6 @@ function modelIdentityMatches(
   );
 }
 
-// A downloaded GGUF the inventory marks trainable (gguf_packed) is a training base too.
 function isTrainableRow(row: {
   model_format?: ModelInventoryFormat | null;
   capabilities?: { can_train?: boolean } | null;

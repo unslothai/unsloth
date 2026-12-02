@@ -203,7 +203,6 @@ class GgufVariantsResponse(BaseModel):
 
 class LocalModelCapabilities(BaseModel):
     can_train: bool = False
-    # Why a GGUF cannot be trained (unsupported architecture, adapter, platform); None when it can or is not a GGUF.
     train_block_reason: Optional[str] = None
     can_chat: bool = False
     can_delete: bool = False

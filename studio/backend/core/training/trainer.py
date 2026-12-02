@@ -582,7 +582,6 @@ class UnslothTrainer:
         self._model_accepts_audio_input = False
         self._audio_type = None
         self.diffusion_lm_profile = None
-        # The .gguf file a GGUF run trains on (gguf_packed); None for every other run.
         self.gguf_file = None
         self.gguf_lora_outtype = None
         self._use_gradient_checkpointing = "unsloth"
@@ -618,8 +617,7 @@ class UnslothTrainer:
         self._model_source = (load_name, revision, bool(local_files_only))
 
     def _load_gguf_tokenizer(self) -> None:
-        """A GGUF run is a text LoRA on the file's packed weights; its tokenizer is the folder's own, else the
-        GGUF's metadata (the same rule Unsloth's loader applies)."""
+        """Tokenizer: the folder's own, else the GGUF's metadata (the rule Unsloth's loader applies)."""
         from unsloth._gguf_load import load_gguf_tokenizer_if_missing
         from transformers import AutoTokenizer
 
@@ -654,8 +652,7 @@ class UnslothTrainer:
         logger.info("Loaded GGUF %s with its quantized blocks packed (gguf_packed)", self.gguf_file)
 
     def _export_gguf_lora(self, output_dir: str) -> None:
-        """After a GGUF run: the LoRA as a llama.cpp LoRA GGUF beside the adapter, and the record chat uses to run
-        it on the GGUF it was trained on. A failure leaves the safetensors adapter and only warns."""
+        """Export the LoRA as a llama.cpp GGUF; a failure keeps the safetensors adapter and only warns."""
         from utils.models.gguf_training import (
             DEFAULT_GGUF_LORA_OUTTYPE,
             record_exported_gguf_lora,

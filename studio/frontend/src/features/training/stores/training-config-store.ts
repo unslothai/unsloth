@@ -1175,7 +1175,6 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         }
         if (selectionChanged) Object.assign(patch, resolveTrainingToggleDefaults({ ...currentState, ...patch }));
         setUserEdit(patch);
-        // A GGUF trains a LoRA on its own packed weights: neither 4-bit QLoRA, full finetuning nor CPT apply.
         if (
           selectionChanged &&
           patch.modelFormat === "gguf" &&

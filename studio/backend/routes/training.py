@@ -245,7 +245,6 @@ class _ModelPreflightResult:
     cached_model_pin: Optional[tuple[str, str]]
     # The base an admitted adapter named at preflight; the worker refuses a different one.
     adapter_base_pin: Optional[str] = None
-    # The .gguf file a GGUF selection trains on (gguf_packed), resolved and checked at preflight.
     gguf_file: Optional[str] = None
 
 
@@ -1047,8 +1046,7 @@ def _gguf_training_preflight(
     model_local_path: Optional[str],
     search_path: Optional[str] = None,
 ) -> _ModelPreflightResult:
-    """A GGUF selection trains a LoRA on the file itself (gguf_packed): find the file chat would load, check its
-    architecture and the run's settings, and refuse with the reason the picker shows."""
+    """Find the GGUF chat would load and refuse, with the picker's reason, if it or the run's settings cannot train."""
     from utils.models.gguf_training import (
         gguf_architecture,
         gguf_training_block_reason,
@@ -1103,7 +1101,6 @@ def _reject_untrainable_model_request(
     hf_token: HfTokenArg = None,
 ) -> _ModelPreflightResult:
     model_format = (request.model_format or "").strip().lower()
-    # A GGUF selection goes through the same path and cache checks below, then trains on the file (gguf_packed).
     if model_format == "adapter" and not _continue_from_adapter_allowed(request):
         raise _training_start_error(
             400,
@@ -1295,7 +1292,6 @@ def _reject_untrainable_model_request(
                     _authorize_adapter_base(request.model_name, hf_token)
                 return _ModelPreflightResult(model_name, model_local_path, cached_model_pin)
             if remote_format == "gguf":
-                # Only a GGUF already downloaded can be trained; the preflight finds it in the cache.
                 return _gguf_training_preflight(request, model_name, model_local_path)
             if not _continue_from_adapter_allowed(request):
                 raise _training_start_error(
@@ -1391,7 +1387,6 @@ def _reject_untrainable_model_request(
             request,
             model_name,
             model_local_path,
-            # A quant is picked inside the folder; else the GGUF the scan found (also in a quant subfolder).
             search_path = str(path) if request.gguf_variant else gguf_hit,
         )
     if metadata_error is not None:

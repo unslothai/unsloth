@@ -26,7 +26,6 @@ export interface TrainModelDeviceItem extends TrainModelDisplayCandidate {
   readonly sourceLabel: string;
   readonly knownCached: boolean;
   readonly modelTypeFlags: ModelTypeCapabilityFlags;
-  /** Shown greyed out with this reason instead of being pickable (a GGUF of an unsupported architecture). */
   readonly disabledReason?: string;
 }
 

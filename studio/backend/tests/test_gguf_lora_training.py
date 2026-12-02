@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Training a LoRA on a downloaded GGUF (gguf_packed): which GGUFs the Train picker offers, the start checks, the
-worker gate, the transformers the run needs and the record a finished run leaves for chat."""
-
 import ast
 import json
 import sys
@@ -48,7 +45,6 @@ def _linux(monkeypatch):
 
 
 def _core_packed_archs():
-    """EXTRA_GGUF_ARCHS keys in unsloth/models/gguf_packed_archs.py, read without importing torch."""
     source = (_REPO / "unsloth" / "models" / "gguf_packed_archs.py").read_text(encoding = "utf-8")
     for node in ast.parse(source).body:
         if isinstance(node, ast.Assign) and any(
@@ -130,10 +126,8 @@ def test_inventory_marks_supported_gguf_rows_trainable(tmp_path):
     assert caps.can_train and caps.train_block_reason is None and caps.can_chat
     caps = _capabilities_for_format("gguf", "models_dir", gguf_path = bad.parent)
     assert not caps.can_train and "bert" in caps.train_block_reason
-    # A partial download never trains, and rows without a path keep the old answer.
     assert not _capabilities_for_format("gguf", "hf_cache", partial = True, gguf_path = good).can_train
     assert not _capabilities_for_format("gguf", "hf_cache").can_train
-    # Non-GGUF formats are unchanged.
     assert _capabilities_for_format("safetensors", "models_dir").can_train
 
 
@@ -150,7 +144,6 @@ def test_gguf_training_uses_its_own_transformers_sidecar(monkeypatch, tmp_path):
 
     assert tv.TRANSFORMERS_GGUF_VERSION == "5.18.0"
     assert f"transformers=={tv.TRANSFORMERS_GGUF_VERSION}" in tv._VENV_T5_GGUF_PACKAGES
-    # Not installed yet: online starts install it in the worker, offline ones are refused with the reason.
     monkeypatch.setattr(tv, "_venv_dir_is_valid_and_undamaged", lambda *a: False)
     monkeypatch.setattr(tv, "hf_env_offline", lambda: False)
     assert tv.gguf_training_transformers_ready() == (True, "5.18.0")
@@ -255,12 +248,10 @@ def test_a_gguf_run_and_its_checkpoints_name_their_base(tmp_path):
     assert gguf_training_base(run) == str(base.absolute())
     # A Trainer checkpoint inside the run has no record of its own: the run's names the base.
     assert gguf_training_base(run / "checkpoint-30") == str(base.absolute())
-    # The record alone is enough too.
     other = tmp_path / "outputs" / "other"
     other.mkdir()
     write_gguf_lora_record(other, base_gguf = str(base), lora_gguf = "x.gguf", outtype = "q8_0")
     assert gguf_training_base(other) == str(base.absolute())
-    # A base that is gone, or a run that never trained on a GGUF, is not a GGUF run.
     base.unlink()
     assert gguf_training_base(run) is None
     plain = tmp_path / "outputs" / "plain"
@@ -302,7 +293,6 @@ def test_an_exported_lora_gguf_is_named_after_its_base_and_recorded(tmp_path):
     assert record["lora_gguf"] == "Qwen3-0.6B-Q4_K_M-lora-q8_0.gguf"
     assert record["base_gguf"] == str(base.absolute())
     assert record["architecture"] == "qwen3"
-    # A split base drops its shard suffix; a taken name keeps the converter's.
     split = _write_gguf(tmp_path / "snap" / "M-Q8_0-00001-of-00002.gguf", "qwen3")
     raw2 = out / "x-lora-f16.gguf"
     raw2.write_bytes(b"lora")

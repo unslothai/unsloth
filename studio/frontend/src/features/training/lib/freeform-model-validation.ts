@@ -35,7 +35,6 @@ export function validateTrainingModelCandidate(
     return { ok: false, reasonKey: "studio.modelPicker.reasonEmptyId" };
   }
   if (candidate.modelFormat === "gguf" || isGgufLike(id)) {
-    // A downloaded GGUF of a supported architecture trains a LoRA on the file itself.
     if (!candidate.capabilities?.canTrain) {
       return {
         ok: false,

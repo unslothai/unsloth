@@ -993,7 +993,6 @@ def _stamp_training_precision(adapter_dir: str, fields: dict) -> None:
 
 
 def _gguf_training_base(checkpoint_path: str) -> Optional[str]:
-    """The base .gguf a LoRA trained on a GGUF names, else None (also when the helper is unavailable)."""
     try:
         from utils.models.gguf_training import gguf_training_base
     except ImportError:
@@ -1084,8 +1083,7 @@ class ExportBackend:
     def _load_gguf_trained_checkpoint(
         self, checkpoint_path: str, gguf_base: str, max_seq_length: int, token
     ) -> Tuple[bool, str]:
-        """A LoRA trained on a GGUF (gguf_packed) reloads on that same GGUF, packed: the base folder has no
-        config.json to load otherwise, and the LoRA GGUF export then names the GGUF it was trained on."""
+        """Reloads on the same GGUF, packed: the base folder has no config.json to load."""
         from unsloth import FastLanguageModel
 
         logger.info(f"Loading LoRA trained on GGUF {gguf_base}")
@@ -3157,7 +3155,6 @@ class ExportBackend:
                     final_ggufs = save_lora_gguf(save_directory)
                     gguf_base = getattr(self, "_gguf_base", None)
                     if gguf_base:
-                        # Named after the GGUF it was trained on, with the record chat uses to pair them.
                         from utils.models.gguf_training import record_exported_gguf_lora
                         final_ggufs = record_exported_gguf_lora(
                             save_directory, final_ggufs, gguf_base, outtype
