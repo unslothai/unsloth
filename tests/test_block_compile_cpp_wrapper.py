@@ -23,16 +23,19 @@ _DIR = os.path.join(os.path.dirname(__file__), "..", "unsloth", "models")
 
 
 @pytest.fixture(autouse = True)
-def _block_env(monkeypatch):
+def _block_env(monkeypatch, tmp_path):
     for key in (
         "UNSLOTH_BLOCK_COMPILE",
         "UNSLOTH_COMPILE_DISABLE",
         "UNSLOTH_FORCE_FLOAT32",
         "UNSLOTH_BLOCK_CPP_WRAPPER",
         "UNSLOTH_BLOCK_CPP_WRAPPER_AFTER",
+        "UNSLOTH_BLOCK_CPP_WRAPPER_WARM",
         "CXX",
     ):
         monkeypatch.delenv(key, raising = False)
+    # Warm-cache markers go to Inductor's cache dir: a fresh one per test, never the user's.
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "inductor_cache"))
     # The toolchain probe installs a wrapper on torch's lazy C++ launch; restore it after each test.
     try:
         from torch._inductor.runtime import triton_lazy_compile as lazy
@@ -248,6 +251,86 @@ def test_auto_switch_waits_for_enough_steps_left(monkeypatch, capsys):
         for _ in range(2):
             layer(x)
     assert calls[-1] == "cpp" and M.CPP_WRAPPER_STATS["regions"] == 1, calls
+
+
+def _run_toy(
+    M,
+    monkeypatch,
+    calls,
+    steps = 3,
+):
+    monkeypatch.setattr(torch, "compile", _fake_compile(calls))
+    cls = _toy_class()
+    M._wrap(cls, dict(M._COMPILE_OPTIONS))
+    layer = cls()
+    x = torch.randn(2, 4, 8)
+    with torch.no_grad():
+        for _ in range(steps):
+            layer(x)
+
+
+def test_warm_cache_starts_the_cpp_region_at_once(monkeypatch, tmp_path, capsys):
+    """A C++ region that built and ran before (same Inductor cache dir) starts at the first call of a
+    later process, without the call threshold or the steps-left gate; a fresh cache dir or
+    UNSLOTH_BLOCK_CPP_WRAPPER_WARM=0 keeps both gates."""
+    monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS", "0")
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "warm"))
+
+    def auto_process():
+        M = _load()
+        monkeypatch.setattr(M, "_CPP_WRAPPER_REASON", None)
+        assert M._CPP_WRAPPER_AFTER == 2000
+        monkeypatch.setattr(M, "_cpp_wrapper_steps_left", lambda: 150)  # a short run
+        return M
+
+    # Cold cache: a short auto run keeps the Python wrapper.
+    calls = []
+    _run_toy(auto_process(), monkeypatch, calls)
+    assert set(calls) == {"python"}, calls
+    # A run that built the C++ region (forced here; a long auto run does the same) leaves the marker.
+    M = _load()
+    monkeypatch.setattr(M, "_CPP_WRAPPER_REASON", None)
+    monkeypatch.setattr(M, "_CPP_WRAPPER_AFTER", 0)
+    calls = []
+    _run_toy(M, monkeypatch, calls)
+    assert set(calls) == {"cpp"}, calls
+    # Warm cache: the next short auto run uses the C++ region from its first block call.
+    capsys.readouterr()
+    M = auto_process()
+    calls = []
+    _run_toy(M, monkeypatch, calls)
+    assert calls and set(calls) == {"cpp"}, calls
+    assert M.CPP_WRAPPER_STATS == {"regions": 1, "fallbacks": 0}
+    assert "from the first step" in capsys.readouterr().out
+    # Kill switch.
+    monkeypatch.setenv("UNSLOTH_BLOCK_CPP_WRAPPER_WARM", "0")
+    calls = []
+    _run_toy(auto_process(), monkeypatch, calls)
+    assert set(calls) == {"python"}, calls
+    monkeypatch.delenv("UNSLOTH_BLOCK_CPP_WRAPPER_WARM")
+    # Another cache dir is cold again.
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "other"))
+    calls = []
+    _run_toy(auto_process(), monkeypatch, calls)
+    assert set(calls) == {"python"}, calls
+
+
+def test_failed_cpp_build_leaves_no_warm_marker(monkeypatch, tmp_path):
+    monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS", "0")
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path))
+    M = _load()
+    monkeypatch.setattr(M, "_CPP_WRAPPER_REASON", None)
+    monkeypatch.setattr(M, "_CPP_WRAPPER_AFTER", 0)
+    calls = []
+    monkeypatch.setattr(torch, "compile", _fake_compile(calls, fail_cpp = True))
+    cls = _toy_class()
+    M._wrap(cls, dict(M._COMPILE_OPTIONS))
+    with torch.no_grad():
+        cls()(torch.randn(2, 4, 8))
+    assert calls[-1] == "python", calls
+    assert not (tmp_path / "unsloth_block_cpp_wrapper").exists() or not list(
+        (tmp_path / "unsloth_block_cpp_wrapper").iterdir()
+    )
 
 
 def test_active_trainer_state_follows_trainer_train(monkeypatch):

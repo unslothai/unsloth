@@ -293,6 +293,87 @@ def _cpp_wrapper_steps_left():
 
 # regions: block classes given a C++ wrapper region; fallbacks: classes whose C++ build failed.
 CPP_WRAPPER_STATS = {"regions": 0, "fallbacks": 0}
+# Warm-cache admission: a C++ region that built and ran before leaves a marker in Inductor's cache dir, so a
+# later run with that cache (same torch, GPU, block class and options) rebuilds it from the cache at about
+# no cost (Colab L4 Qwen3-4B QLoRA, warm first step 32.7 s C++ vs 32.2 s Python) and starts it at the first
+# call instead of after _CPP_WRAPPER_AFTER calls and only with _CPP_WRAPPER_MIN_REMAINING steps left.
+# Clearing the cache dir clears the markers; a stale one costs at most one cold build (about a minute).
+# UNSLOTH_BLOCK_CPP_WRAPPER_WARM=0 keeps the call / steps-left gates on every run.
+_CPP_WRAPPER_WARM = os.environ.get("UNSLOTH_BLOCK_CPP_WRAPPER_WARM", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
+# admitted: block classes started at once from a marker; markers: markers written this process.
+CPP_WRAPPER_WARM_STATS = {"admitted": 0, "markers": 0}
+
+
+def _cpp_wrapper_marker_dir():
+    """Inductor's cache dir (TORCHINDUCTOR_CACHE_DIR, else its default), or None."""
+    try:
+        from torch._inductor.runtime.cache_dir_utils import cache_dir
+    except Exception:
+        try:
+            from torch._inductor.utils import cache_dir
+        except Exception:
+            return None
+    try:
+        return os.path.join(cache_dir(), "unsloth_block_cpp_wrapper")
+    except Exception:
+        return None
+
+
+def _cpp_wrapper_marker(cls, original, compile_options, device):
+    """Path of the marker for this block class's C++ region on `device`, or None."""
+    root = _cpp_wrapper_marker_dir()
+    if root is None:
+        return None
+    import hashlib
+
+    try:
+        name = torch.cuda.get_device_name(device) if device.type == "cuda" else device.type
+    except Exception:
+        name = device.type
+    try:
+        import transformers
+        tf_version = transformers.__version__
+    except Exception:
+        tf_version = ""
+    try:
+        source = inspect.getsource(original)
+    except (OSError, TypeError):
+        source = ""
+    key = repr(
+        (
+            torch.__version__,
+            getattr(torch.version, "cuda", None),
+            getattr(torch.version, "git_version", None),
+            name,
+            getattr(cls, "__module__", ""),
+            getattr(cls, "__qualname__", cls.__name__),
+            tf_version,
+            hashlib.sha256(source.encode()).hexdigest(),
+            sorted((str(k), repr(v)) for k, v in compile_options.items()),
+        )
+    )
+    return os.path.join(root, hashlib.sha256(key.encode()).hexdigest()[:32] + ".built")
+
+
+def _cpp_wrapper_write_marker(path):
+    if path is None:
+        return
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok = True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w") as f:
+            f.write("ok\n")
+        os.replace(tmp, path)
+        CPP_WRAPPER_WARM_STATS["markers"] += 1
+    except Exception:
+        pass  # a read-only cache dir only loses the warm start
+
+
 # Non-empty once the C++ wrapper probe failed: no block of the process uses the C++ wrapper after that.
 _CPP_WRAPPER_BROKEN = []
 _CPP_WRAPPER_PROBED = {}
@@ -3002,6 +3083,10 @@ def _wrap(
         "layers": set(),
         "calls": 0,
         "probe_ooms": 0,
+        # Warm-cache admission: None until the first wanted call looks for this class's marker.
+        "warm": None,
+        "marker": None,
+        "marked": False,
     }
 
     def cpp_wanted(kwargs):
@@ -3020,12 +3105,23 @@ def _wrap(
         if not cpp_wanted(kwargs):
             return False
         if cpp["region"] is None:
+            if cpp["warm"] is None:
+                cpp["marker"] = _cpp_wrapper_marker(
+                    cls, original, compile_options, hidden_states.device
+                )
+                cpp["warm"] = bool(
+                    _CPP_WRAPPER_WARM
+                    and _CPP_WRAPPER_AFTER > 0
+                    and cpp["marker"] is not None
+                    and os.path.exists(cpp["marker"])
+                )
             # Per layer seen, so a second model of the same class (or a deleted first one) still counts.
             cpp["layers"].add(id(self))
             cpp["calls"] += 1
-            if cpp["calls"] <= _CPP_WRAPPER_AFTER * len(cpp["layers"]):
+            if not cpp["warm"] and cpp["calls"] <= _CPP_WRAPPER_AFTER * len(cpp["layers"]):
                 return False
-            if _CPP_WRAPPER_AFTER > 0:  # auto: only a run that wins the cold build back
+            if _CPP_WRAPPER_AFTER > 0 and not cpp["warm"]:
+                # auto: only a run that wins the cold build back
                 left = _cpp_wrapper_steps_left()
                 if left is None or left < _CPP_WRAPPER_MIN_REMAINING:
                     # Not latched: a later, longer Trainer.train in this process can still switch.
@@ -3051,7 +3147,14 @@ def _wrap(
                 )
                 return False
             CPP_WRAPPER_STATS["regions"] += 1
-            if _CPP_WRAPPER_AFTER > 0:
+            if cpp["warm"]:
+                CPP_WRAPPER_WARM_STATS["admitted"] += 1
+                _rank0_note(
+                    "cpp_wrapper_warm",
+                    "Unsloth: the decoder blocks use Inductor's C++ wrapper from the first step (built "
+                    "before with this compile cache). UNSLOTH_BLOCK_CPP_WRAPPER_WARM=0 waits for a long run.",
+                )
+            elif _CPP_WRAPPER_AFTER > 0:
                 _rank0_note(
                     "cpp_wrapper",
                     "Unsloth: compiling the decoder blocks with Inductor's C++ wrapper (once, about a "
@@ -3066,8 +3169,18 @@ def _wrap(
             )
         return True
 
+    def cpp_marked(*args, **kwargs):
+        """The C++ region, which leaves its warm-cache marker after its first call that returned."""
+        out = cpp["region"](*args, **kwargs)
+        if not cpp["marked"]:
+            cpp["marked"] = True
+            _cpp_wrapper_write_marker(cpp["marker"])
+        return out
+
     def fast(kwargs):
-        return cpp["region"] if cpp["region"] is not None and cpp_wanted(kwargs) else compiled
+        if cpp["region"] is None or not cpp_wanted(kwargs):
+            return compiled
+        return cpp["region"] if cpp["marked"] else cpp_marked
 
     def python_wrapper_fallback(e):
         """A failed C++ build (compiler, headers, an op it cannot wrap): this class's blocks go back to
