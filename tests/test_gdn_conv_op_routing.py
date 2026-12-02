@@ -151,3 +151,32 @@ def test_conv_op_declines_unsupported_calls():
         assert G._conv_self_check(torch.device("cpu"), torch.float32) is False
     finally:
         del os.environ["UNSLOTH_BLOCK_GDN_CONV"]
+
+
+def test_conv_self_check_isolated_from_checkpoint_hooks(monkeypatch):
+    # First GDN forward inside a non-reentrant checkpoint: the check's own autograd.grad must not
+    # unpack through the checkpoint's hooks (that raised and silently kept the slow conv).
+    from torch.utils.checkpoint import checkpoint
+
+    spec = importlib.util.spec_from_file_location(
+        "_ugdn_convop_op2", os.path.join(_DIR, "_gdn_op.py")
+    )
+    G = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(G)
+
+    def fake_check(device, dtype):
+        x = torch.randn(4, 4, requires_grad = True)
+        torch.autograd.grad((x * x).sin().sum(), x)
+        return True
+
+    monkeypatch.setattr(G, "_conv_self_check", fake_check)
+    G._CONV_OP[0] = None
+
+    def layer(h):
+        G.conv_self_check(torch.device("cpu"), torch.float32)
+        return (h * 2).exp()
+
+    h = torch.randn(3, requires_grad = True)
+    checkpoint(layer, h, use_reentrant = False).sum().backward()
+    assert G._CONV_OP[0] is True
+    assert h.grad is not None

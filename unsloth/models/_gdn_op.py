@@ -117,7 +117,12 @@ def conv_self_check(device, dtype):
     if _CONV_OP[0] is None:
         _CONV_OP[0] = False
         try:
-            with torch.inference_mode(False), torch.enable_grad():
+            # Own hooks: a non-reentrant checkpoint's would pack the check's tensors (see _fla_ops).
+            with (
+                torch.inference_mode(False),
+                torch.enable_grad(),
+                saved_tensors_hooks(lambda t: t.detach(), lambda t: t),
+            ):
                 _CONV_OP[0] = bool(_conv_self_check(device, dtype))
         except torch.OutOfMemoryError:
             _CONV_OP[0] = None
