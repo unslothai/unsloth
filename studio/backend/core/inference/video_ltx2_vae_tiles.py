@@ -28,8 +28,11 @@ RAMP_LATENTS = 2
 # Decode peak MiB per output frame x latent pixel (bf16, B200, 2.3 VAE): measured 0.102-0.105 stock, ~0.071 fused.
 DECODE_MIB_PER_FRAME_LATENT = 0.11
 DECODE_MIB_PER_FRAME_LATENT_FUSED = 0.075
-# L4, bf16, LTX-2.5, untiled: ~0.039 per frame x latent pixel + ~400 MiB fixed (_MARGIN_BYTES covers it).
-DECODE_MIB_PER_FRAME_LATENT_CHUNKED = 0.045
+# Measured 0.0391 (bf16), rounded up; excludes the chunk workspace, which admission_decode_mib adds.
+DECODE_MIB_PER_FRAME_LATENT_CHUNKED = 0.04
+# B200: 399-403 MiB at the 128 MiB budget (3.15 budgets); 11-14 conv_out input frames at the smallest (12).
+CHUNK_WORKSPACE_BUDGETS = 3.15
+CHUNK_WORKSPACE_FRAMES = 12
 # Coefficients already sit ~5% over measured peaks; an OOM still retries in stock-size tiles.
 _MARGIN = 1.05
 _MARGIN_BYTES = 512 * 2**20
@@ -145,22 +148,33 @@ def _final_stage_chunks(vae: Any, batch: int, frames: int, th: int, tw: int) -> 
         budget = ltx_chunk_budget_mib()
         if budget > _LTX2_CHUNK_MIB:
             return False
-        decoder = vae.decoder
-        conv = decoder.conv_out
-        kernel = conv.kernel_size
-        kt = int(kernel[0] if isinstance(kernel, (tuple, list)) else kernel)
-        channels = int(conv.conv.in_channels)
-        patch = max(1, int(getattr(decoder, "patch_size", 1) or 1))
-        patch_t = max(1, int(getattr(decoder, "patch_size_t", 1) or 1))
-        ratio = int(vae.spatial_compression_ratio)
-        t = -(-max(1, frames) // patch_t)
-        per_frame = (
-            batch * channels * (th * ratio // patch) * (tw * ratio // patch) * _itemsize(vae)
-        )
+        kt, t, per_frame = _final_stage(vae, batch, frames, th, tw)
         step = max(kt, int(budget * 2**20) // max(1, per_frame))
         return kt >= 2 and step < t
     except Exception:  # noqa: BLE001
         return False
+
+
+def _final_stage(vae: Any, batch: int, frames: int, th: int, tw: int) -> tuple[int, int, int]:
+    decoder = vae.decoder
+    conv = decoder.conv_out
+    kernel = conv.kernel_size
+    kt = int(kernel[0] if isinstance(kernel, (tuple, list)) else kernel)
+    channels = int(conv.conv.in_channels)
+    patch = max(1, int(getattr(decoder, "patch_size", 1) or 1))
+    patch_t = max(1, int(getattr(decoder, "patch_size_t", 1) or 1))
+    ratio = int(vae.spatial_compression_ratio)
+    t = -(-max(1, frames) // patch_t)
+    per_frame = batch * channels * (th * ratio // patch) * (tw * ratio // patch) * _itemsize(vae)
+    return kt, t, per_frame
+
+
+def chunk_workspace_mib(vae: Any, batch: int, frames: int, th: int, tw: int) -> float:
+    from .diffusion_vae_fused import ltx_chunk_budget_mib
+
+    _, t, per_frame = _final_stage(vae, batch, frames, th, tw)
+    frames_mib = min(CHUNK_WORKSPACE_FRAMES, t) * per_frame / 2**20
+    return max(CHUNK_WORKSPACE_BUDGETS * ltx_chunk_budget_mib(), frames_mib)
 
 
 def tile_bytes(
@@ -307,13 +321,15 @@ def admission_decode_mib(
         fused = bool(getattr(vae, "_unsloth_vae_fused_installed", 0)) and not any(
             getattr(m, "_unsloth_vae_fused_failed", False) for m in vae.modules()
         )
+        workspace = 0.0
         if not fused:
             coef = ADMISSION_MIB_PER_FRAME_LATENT
         elif frame_chunked(vae, batch, out_frames, th, tw):
             coef = DECODE_MIB_PER_FRAME_LATENT_CHUNKED
+            workspace = chunk_workspace_mib(vae, batch, out_frames, th, tw)
         else:
             coef = DECODE_MIB_PER_FRAME_LATENT_FUSED
-        work = coef * max(2, itemsize) / 2 * batch * out_frames * th * tw
+        work = coef * max(2, itemsize) / 2 * batch * out_frames * th * tw + workspace
         clip = 0.0
         if (th, tw) != (lat_h, lat_w):
             # the tile path's clip buffer: fp32 when the planner budgeted it, else the decoder dtype
