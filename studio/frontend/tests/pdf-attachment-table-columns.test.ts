@@ -12,7 +12,6 @@ const { readAttachmentText } = await import("../src/features/chat/attachment-con
 
 type Placed = [x: number, y: number, text: string, font?: "F2"];
 
-// F1 for everything, F2 where a string asks for it.
 const HELVETICA = [
   "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
   "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>",
@@ -72,9 +71,7 @@ const grid = (rules: number[], rows: string[][]): Placed[] =>
 const edges = (count: number, top = TOP + 11) => Array.from({ length: count + 1 }, (_, r) => top - 15 * r);
 /** A stroked line at each x, the height of the rows whose flat rules are at `ys`. */
 const uprights = (xs: number[], ys: number[]) => xs.map((x) => `${x} ${ys.at(-1)} m ${x} ${ys[0]} l S`).join(" ");
-/** A stroked line at each y, from the first x to the last. */
 const flats = (xs: number[], ys: number[]) => ys.map((y) => `${xs[0]} ${y} m ${xs.at(-1)} ${y} l S`).join(" ");
-/** A grid of stroked lines around `count` rows. */
 const ruled = (xs: number[], count: number, top = TOP + 11) =>
   `${uprights(xs, edges(count, top))} ${flats(xs, edges(count, top))}`;
 
@@ -252,9 +249,8 @@ const UNCHANGED: [what: string, placed: Placed[], drawn: string, expected: strin
     WRAPPED_RULES,
     "Task Owner Notes\nReview the report\nfor the council\nLee Due Friday\nBook room Sam Done",
   ],
-  // Two printed lines between the same rules may be one wrapped cell or two rows. Read as one row, the next
-  // two tables would both say "North South", "$125,000", "$75,000" and lose which region earned which amount.
-  // Q3 stays empty so that row would still have a cell to lose.
+  // Two printed lines between the same rules may be one wrapped cell or two rows; read as one, the next two tables
+  // would both say "North South", "$125,000", "$75,000". Q3 stays empty so that row would still have a cell to lose.
   [
     "a table ruled under its headings and not between its rows",
     grid(QUARTERS, [["Region", "Q1", "Q2", "Q3"], ["North", "$125,000", "", ""], ["South", "", "$75,000", ""]]),

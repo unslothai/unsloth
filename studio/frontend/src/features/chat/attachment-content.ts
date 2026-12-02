@@ -1845,7 +1845,6 @@ const compose = (m: Matrix, n: unknown): Matrix =>
     ? multiply(m, Array.from(n as ArrayLike<number>) as Matrix)
     : m;
 
-/** Each drawing operator with the matrix in force when it runs. */
 function* withMatrix(
   OPS: Record<string, number>,
   fnArray: number[],
@@ -1896,8 +1895,7 @@ type PdfRow = { bounds: number[]; bottom: number; top: number; cells: string[]; 
 
 // Stands for one table row while the text around it is normalized.
 const PDF_ROW_MARK = "\u0000";
-// Edges this close are one border: a thick or doubled rule, or the sides of two neighbouring cells. A filled shape
-// is a rule when it is no thicker than this; a broader one is a background.
+// Edges this close are one border: a thick or doubled rule, or two cells' sides. A wider filled shape is a background.
 const PDF_RULE_NEAR = 3;
 
 const nearPdfRules = (a: number[], b: number[]) =>
@@ -2005,12 +2003,9 @@ function pdfTableRow(line: StructuredTextItem[], { upright, flat }: PdfRules): O
   return { bounds, bottom, top, cells: cells.map((text) => text.replace(/\s+/g, " ").trim()) };
 }
 
-/** The plain join of a page's items, except in a ruled table that leaves a cell empty: the join drops the cell,
- *  so the value beside it reads under the wrong heading. Each row of such a table becomes PDF_ROW_MARK and goes
- *  to `rows` with a tab per column. A cell is the box four rules enclose, and a row is one printed line of
- *  such cells. A table is rows stacked between the same upright rules, one of them with every cell filled, and
- *  nothing else printed inside its outline. `listRules` is asked only for a page with a line set in two or more
- *  pieces. */
+/** The plain join of a page's items, except that each row of a ruled table with an empty cell, which the join
+ *  would drop, becomes PDF_ROW_MARK and goes to `rows` with a tab per column. A table is rows stacked between the
+ *  same upright rules, one with every cell filled. `listRules` runs only for a page with a line in two pieces. */
 async function pdfPageText(
   page: StructuredTextItem[],
   rows: string[],
