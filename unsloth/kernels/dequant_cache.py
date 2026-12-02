@@ -92,6 +92,15 @@ def parse_mode(raw):
 _MODE = parse_mode(os.environ.get("UNSLOTH_NF4_DEQUANT_CACHE"))
 
 
+def gguf_explicit(raw):
+    return parse_mode(raw) is not None and (raw or "").strip().lower() not in ("", "auto")
+
+
+# "auto" admits GGUF packed Linears only on the reference decode: with the zoo kernels the dense cache measured ~7%
+# slower and +6.8 GB peak (Qwen3-4B Q4_K_M, A100). An explicit on / byte cap admits them on any decode.
+_GGUF_EXPLICIT = gguf_explicit(os.environ.get("UNSLOTH_NF4_DEQUANT_CACHE"))
+
+
 def cache_mode():
     return _MODE
 
@@ -959,8 +968,13 @@ except Exception:
     _HAS_GGUF_OPS = False
 
 
-def gguf_route(packed):
-    return _HAS_GGUF_OPS and _MODE is not None and packed.is_cuda
+def _gguf_admits(reference):
+    """reference: gguf_ops() is the torch reference decode (callers pass it: no import while tracing)."""
+    return _MODE is not None and (_GGUF_EXPLICIT or reference)
+
+
+def gguf_route(packed, reference):
+    return _HAS_GGUF_OPS and packed.is_cuda and _gguf_admits(reference)
 
 
 def _end_train():
@@ -1055,7 +1069,9 @@ def _has_nf4_weights(model):
             if _is_bnb_nf4(module.__dict__.get("quant_state")):
                 return True
             if getattr(type(module), "_unsloth_gguf_packed_linear", False):
-                return True
+                from ..models.gguf_packed import gguf_ops
+                if _gguf_admits(gguf_ops().name == "reference"):
+                    return True
             for param in module._parameters.values():
                 if _is_bnb_nf4(getattr(param, "quant_state", None)):
                     return True

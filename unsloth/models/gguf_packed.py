@@ -248,8 +248,12 @@ def _packed_matmul(
     return torch.nn.functional.linear(x, weight, None if bias is None else bias.to(x.dtype))
 
 
+def _gguf_route(packed):
+    return _dequant_cache.gguf_route(packed, gguf_ops().name == "reference")
+
+
 def _cached_matmul(x, packed, ggml_type, shape, inverse, bias, transposed):
-    if not _dequant_cache.gguf_route(packed):
+    if not _gguf_route(packed):
         return _packed_matmul(x, packed, ggml_type, shape, inverse, bias, transposed)
     compiling = torch.compiler.is_compiling()
     if not compiling and not _dequant_cache._ACTIVE:
@@ -267,7 +271,7 @@ def _cached_matmul(x, packed, ggml_type, shape, inverse, bias, transposed):
 
 def _cached_weight(packed, ggml_type, shape, dtype, inverse, rows):
     compiling = torch.compiler.is_compiling()
-    if not _dequant_cache.gguf_route(packed) or (not compiling and not _dequant_cache._ACTIVE):
+    if not _gguf_route(packed) or (not compiling and not _dequant_cache._ACTIVE):
         return _effective_weight(packed, ggml_type, shape, dtype, inverse)
     args = (packed, int(ggml_type), [int(n) for n in shape], dtype, inverse, rows)
     if compiling:
@@ -354,7 +358,7 @@ class _GGUFLinearFunction(torch.autograd.Function):
     ):
         ctx.ggml_type, ctx.shape = ggml_type, shape
         with torch.no_grad():
-            if not keep_weight and (inverse is None or _dequant_cache.gguf_route(packed)):
+            if not keep_weight and (inverse is None or _gguf_route(packed)):
                 ctx.save_for_backward(packed, inverse, None)
                 return _cached_matmul(x, packed, ggml_type, shape, inverse, bias, False)
             weight = _cached_weight(packed, ggml_type, shape, x.dtype, inverse, _rows(x))

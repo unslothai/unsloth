@@ -46,6 +46,7 @@ def cache(monkeypatch):
     monkeypatch.setattr(dc, "_MODE", "auto")
     monkeypatch.setattr(dc, "_DISABLED", False)
     monkeypatch.setattr(dc, "_ACTIVE", 1)
+    monkeypatch.setattr(dc, "_GGUF_EXPLICIT", True)  # admit on the zoo kernels too
     dc.clear_dequant_cache()
     dc.STATS.clear()
     index = torch.cuda.current_device()
@@ -161,7 +162,7 @@ def test_declined_admission_runs_the_packed_kernels(monkeypatch, cache):
 def test_kill_switch_keeps_the_packed_path(monkeypatch):
     monkeypatch.setattr(dc, "_MODE", None)
     module = _packed_linear()
-    assert not dc.gguf_route(module.weight_packed)
+    assert not gp._gguf_route(module.weight_packed)
     calls = []
     original = gp._packed_matmul
     monkeypatch.setattr(gp, "_packed_matmul", lambda *a: calls.append(a[6]) or original(*a))
@@ -205,7 +206,9 @@ def test_compiled_layer_has_no_graph_break_and_hits(monkeypatch, cache):
     assert torch.allclose(loss, reference, rtol = 1e-5, atol = 0)
 
 
-def test_trainer_scope_counts_gguf_models():
+def test_trainer_scope_counts_gguf_models(monkeypatch):
+    monkeypatch.setattr(dc, "_MODE", "auto")
+    monkeypatch.setattr(dc, "_GGUF_EXPLICIT", True)
     module = torch.nn.Sequential(_packed_linear())
     assert dc._has_nf4_weights(module)
     assert not dc._has_nf4_weights(torch.nn.Sequential(torch.nn.Linear(4, 4)))
