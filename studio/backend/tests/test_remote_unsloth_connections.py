@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Optional
 import json
 import sys
 from pathlib import Path
@@ -70,6 +71,9 @@ def _remote_handler(peer_handshake):
                 _last_cancel = {k: v for k, v in body.items() if not k.startswith("_")}
                 self.send_body(200, b'{"cancelled":1}', "application/json")
                 return
+            if body.get("max_tokens") == 9:
+                self.send_body(409, b'{"detail":"Model already busy"}', "application/json")
+                return
             if body.get("cancel_id") == "cut-short" or body.get("max_tokens") == 7:
                 self.send_body(
                     200,
@@ -91,6 +95,7 @@ def _chat(
     provider_type: str,
     handshake = HANDSHAKE,
     ui_events: bool = True,
+    headers: Optional[dict] = None,
     **fields,
 ):
     remote_unsloth._probe_cache.clear()
@@ -111,7 +116,7 @@ def _chat(
 
         async def go() -> None:
             response = await ri._proxy_to_external_provider(
-                payload, ui_request(_CHAT_PATH, ui_events)
+                payload, ui_request(_CHAT_PATH, ui_events, headers)
             )
             await read_sse(response, frames, raw)
             await asyncio.gather(*list(remote_unsloth._cancel_tasks))
@@ -590,3 +595,19 @@ def test_a_local_compact_archive_keeps_the_thread_local(monkeypatch):
     assert ri._thread_has_saved_compaction("t")
     monkeypatch.setattr(conversation_archive, "has_archive", lambda thread_id: False)
     assert not ri._thread_has_saved_compaction("t")
+
+
+def test_the_peer_dates_its_prompt_by_this_users_clock():
+    zone = {
+        "x-unsloth-timezone": "America/Los_Angeles",
+        "x-unsloth-timezone-offset-minutes": "-480",
+    }
+    _, body, _ = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE, headers = zone)
+    for name, value in zone.items():
+        assert body["_headers"][name] == value
+
+
+def test_a_peer_refusal_reaches_the_chat_with_its_reason():
+    frames, _, _ = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE, max_tokens = 9)
+    message = frames[-1]["error"]["message"]
+    assert "409" in message and "Model already busy" in message

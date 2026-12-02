@@ -33622,7 +33622,18 @@ def _relay_to_remote_unsloth(
     body = remote_unsloth.relay_body(payload, model)
     # Stop also posts this to the peer, so a stream without one still gets an id to cancel by.
     remote_cancel_id = body.setdefault("cancel_id", uuid.uuid4().hex)
-    headers = {**headers, UI_EVENTS_HEADER: "1"}
+    from utils.current_date_prompt_settings import (
+        CURRENT_DATE_TIMEZONE_HEADER,
+        CURRENT_DATE_TIMEZONE_OFFSET_HEADER,
+    )
+
+    # The peer dates its prompt and searches by the user's clock, not its own.
+    zone = {
+        name: value
+        for name in (CURRENT_DATE_TIMEZONE_HEADER, CURRENT_DATE_TIMEZONE_OFFSET_HEADER)
+        if 0 < len(value := request.headers.get(name, "").strip()) <= 64
+    }
+    headers = {**headers, **zone, UI_EVENTS_HEADER: "1"}
     monitor_id = None
     if not getattr(request.state, "skip_api_monitor", False):
         monitor_id = api_monitor.start(
@@ -33681,8 +33692,14 @@ def _relay_to_remote_unsloth(
             raise
         except Exception as exc:
             logger.error("remote_unsloth.stream_error", error = str(exc))
-            api_monitor.fail(monitor_id, _friendly_error(exc))
-            error = {"error": {"message": _friendly_error(exc), "type": "server_error"}}
+            # The peer's own status and detail ("409: model busy") tell the user what to do.
+            message = (
+                str(exc)
+                if isinstance(exc, remote_unsloth.RemoteUnslothError)
+                else _friendly_error(exc)
+            )
+            api_monitor.fail(monitor_id, message)
+            error = {"error": {"message": message, "type": "server_error"}}
             yield "data: " + json.dumps(error) + "\n\n"
             yield "data: [DONE]\n\n"
         finally:

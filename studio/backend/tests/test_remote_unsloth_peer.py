@@ -24,7 +24,11 @@ from core.inference import remote_unsloth
 HANDSHAKE = remote_unsloth.build_handshake(studio_version = "test", tools = True)
 
 
-def ui_request(path: str, ui_events: bool = True) -> Request:
+def ui_request(
+    path: str,
+    ui_events: bool = True,
+    extra: Optional[dict] = None,
+) -> Request:
     """A chat request as the routes see it, opted in to Unsloth's UI control frames or not."""
 
     async def receive() -> dict:
@@ -33,6 +37,7 @@ def ui_request(path: str, ui_events: bool = True) -> Request:
     headers = [(b"content-type", b"application/json")]
     if ui_events:
         headers.append((b"x-unsloth-events", b"1"))
+    headers += [(k.lower().encode(), v.encode()) for k, v in (extra or {}).items()]
     return Request(
         {
             "type": "http",
