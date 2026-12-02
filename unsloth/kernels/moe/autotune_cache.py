@@ -813,8 +813,7 @@ def _fp32_narrow_dw_device(device = None) -> bool:
         return False
 
 
-# gfx1151 auto-tunes the fitted 16-bit fallback dW tile to 4 warps; at 8 warps it runs 1.1-1.8x slower, and the
-# 64x128x64 tile returned wrong dW and faulted (illegal address) at small dims.
+# gfx1151 tunes the 16-bit fallback dW to 4 warps; at 8 the 64x128x64 tile returned wrong dW, then faulted.
 _ROCM_FALLBACK_DW_WARPS = 4
 
 
